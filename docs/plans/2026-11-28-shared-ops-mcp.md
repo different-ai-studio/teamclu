@@ -8,7 +8,7 @@ No arbitrary SQL, mutation tools, secret values, product bearer tokens, or reuse
 
 ## Authentication decision
 
-Use a dedicated Casdoor organization/application with only the enterprise WeChat (WeCom) provider enabled. A dedicated WeCom internal app is visible only to maintainers. Casdoor maps the fixed CorpID and WeCom UserID into an operations account. The MCP server accepts Casdoor access tokens only when JWT signature, exact issuer, exact MCP audience, time bounds, expected scope, and WeCom identity all match. It never trusts product tokens or roles embedded in a stale access token for current tool authorization.
+Use a dedicated Casdoor organization/application with only the enterprise WeChat (WeCom) provider enabled. A dedicated WeCom internal app is visible only to maintainers. Casdoor maps the fixed CorpID and WeCom UserID into an operations account. The MCP server accepts Casdoor access tokens only when JWT signature, exact issuer, exact MCP audience, time bounds, expected scope, WeCom identity, and live Casdoor introspection all match. It never trusts product tokens or roles embedded in a stale access token for current tool authorization.
 
 Casdoor is a candidate selected for isolated testing, not a claim of production compatibility. Official Casdoor documentation advertises WeCom sign-in, S256 PKCE, OAuth metadata, dynamic client registration or client ID metadata documents, resource indicators, and JWKS. Official OpenAI documentation requires those discovery and resource-audience behaviors for Codex/ChatGPT MCP OAuth. Isolated Codex login must verify the exact redirect and client-registration mode before release. Prefer CIMD with the dedicated organization issuer if its actual metadata and callback succeed; use a pre-registered public client only if the observed Codex client permits it. Keep DCR disabled unless the isolated test proves it is needed.
 
@@ -16,7 +16,7 @@ The MCP serves protected resource metadata and a Bearer challenge. Casdoor owns 
 
 ## Authorization
 
-A server-side policy maps a fixed CorpID + UserID to one or both groups: `maintainer` and `prod_ops`. `maintainer` may read the isolated migration ledger and a fixed, allowlisted schema inventory and service health. `prod_ops` adds the Prod environment for those tools; later App release status and redacted incident summaries require separate tool reviews. The initial service defaults to isolated environment only.
+A server-side policy binds the exact Casdoor subject to a fixed CorpID + UserID and maps it to one or both groups: `maintainer` and `prod_ops`. `maintainer` may read the isolated migration ledger and a fixed, allowlisted schema inventory and service health. `prod_ops` adds the Prod environment for those tools; later App release status and redacted incident summaries require separate tool reviews. The initial service defaults to isolated environment only.
 
 The same authorization function filters `tools/list` and guards `tools/call`. Unknown tool names, malformed arguments, missing identity, and direct calls to hidden tools fail closed. Policy is loaded on every operation so removing a group affects the next call on an existing session. A deployment policy update is not equivalent to revoking a Casdoor account or refresh token; emergency account revocation also needs token introspection or a session-deny mechanism. The isolated test will establish that behavior.
 

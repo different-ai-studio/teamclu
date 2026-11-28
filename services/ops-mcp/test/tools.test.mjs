@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { callTool, listTools } from '../src/tools.mjs';
 
-const alice = { corpId: 'corp-a', userId: 'alice' };
-const policy = { members: [{ corpId: 'corp-a', userId: 'alice', roles: ['maintainer'] }] };
+const alice = { corpId: 'corp-a', userId: 'alice', subject: 'ops/alice' };
+const policy = { members: [{ corpId: 'corp-a', userId: 'alice', subject: 'ops/alice', roles: ['maintainer'] }] };
 
 test('ledger query is fixed, bounded, and returns only approved columns', async () => {
   let sqlText, params;

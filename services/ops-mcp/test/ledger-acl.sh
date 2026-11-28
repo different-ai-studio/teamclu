@@ -25,6 +25,7 @@ GRANT USAGE ON SCHEMA _selfhost TO studio_test;
 GRANT SELECT ON _selfhost.schema_migrations TO studio_test;
 SQL
 psql -d teamclu_test -v ON_ERROR_STOP=1 -f "$root/services/ops-mcp/sql/ledger-reader-forward.sql" >/dev/null
+psql -d teamclu_test -v ON_ERROR_STOP=1 -f "$root/services/ops-mcp/sql/ledger-reader-forward.sql" >/dev/null
 reader_settings="$(PGUSER=teamclu_mcp_reader psql -d teamclu_test -Atc "SELECT current_user, current_setting('default_transaction_read_only')")"
 [[ "$reader_settings" == "teamclu_mcp_reader|on" ]]
 PGUSER=teamclu_mcp_reader node --input-type=module <<'JS' >/dev/null
@@ -36,10 +37,10 @@ const db = postgres({ host: process.env.PGHOST, port: Number(process.env.PGPORT)
 try {
   await verifyReader(db);
   const result = await callTool(
-    { corpId: 'corp-a', userId: 'alice' },
+    { corpId: 'corp-a', userId: 'alice', subject: 'ops/alice' },
     'list_teamclu_migrations',
     { environment: 'isolated', prefix: '20261128_', limit: 10 },
-    { members: [{ corpId: 'corp-a', userId: 'alice', roles: ['maintainer'] }] },
+    { members: [{ corpId: 'corp-a', userId: 'alice', subject: 'ops/alice', roles: ['maintainer'] }] },
     { isolated: db },
   );
   if (result.length !== 1 || result[0].filename !== '20261128_first.sql') {

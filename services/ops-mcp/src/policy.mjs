@@ -15,7 +15,8 @@ export async function loadPolicy(path) {
 export function authorize(identity, tool, environment, policy) {
   if (!Object.hasOwn(TOOL_ROLES, tool) || !['isolated', 'prod'].includes(environment)) return false;
   const member = policy.members.find(
-    (entry) => entry.corpId === identity.corpId && entry.userId === identity.userId,
+    (entry) => entry.corpId === identity.corpId && entry.userId === identity.userId &&
+    entry.subject === identity.subject,
   );
   if (!member || !Array.isArray(member.roles)) return false;
   if (!member.roles.includes('maintainer') && !member.roles.includes('prod_ops')) return false;

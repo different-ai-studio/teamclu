@@ -10,6 +10,8 @@ Install with `npm ci`. Set:
 - `OPS_MCP_ISSUER`: exact Casdoor operations organization issuer.
 - `OPS_MCP_JWKS_URI`: matching issuer JWKS URL.
 - `OPS_MCP_CORP_ID`: the expected WeCom CorpID.
+- `OPS_MCP_INTROSPECTION_URL`: exact Casdoor introspection HTTPS endpoint.
+- `OPS_MCP_INTROSPECTION_CLIENT_ID` and `OPS_MCP_INTROSPECTION_CLIENT_SECRET`: private resource-server introspection credentials from the approved secret channel.
 - `OPS_MCP_POLICY_PATH`: private policy JSON file, mounted read-only.
 - `OPS_MCP_ISOLATED_DATABASE_URL`: dedicated reader connection string.
 - `PORT`: optional HTTP port, default 3000.
@@ -20,12 +22,12 @@ Policy example (IDs are placeholders):
 
 ```json
 {"members":[
-  {"corpId":"ww_example","userId":"maintainer_a","roles":["maintainer"]},
-  {"corpId":"ww_example","userId":"operator_b","roles":["prod_ops"]}
+  {"corpId":"ww_example","userId":"maintainer_a","subject":"ops/maintainer_a","roles":["maintainer"]},
+  {"corpId":"ww_example","userId":"operator_b","subject":"ops/operator_b","roles":["prod_ops"]}
 ]}
 ```
 
-The service loads policy on each tool operation. Replacing the mounted policy removes access from existing MCP connections on their next operation. Policy file writes must be atomic. Token expiry and Casdoor account revocation are distinct; JWT signature validation alone does not detect Casdoor session revocation until token expiry. Configure a Casdoor access-token lifetime of 15 minutes or less (the MCP also enforces a 15-minute maximum age) and test the chosen account-revocation mechanism before release.
+The service loads policy on each tool operation. Replacing the mounted policy removes access from existing MCP connections on their next operation. Policy file writes must be atomic. The server checks Casdoor token introspection on every MCP request and fails closed when Casdoor is unavailable, so a revoked account or session cannot keep using a still-valid JWT. Configure a Casdoor access-token lifetime of 15 minutes or less (the MCP also enforces a 15-minute maximum age), and verify this behavior with a real account before release.
 
 The fixed reader SQL in `sql/` is a **review draft**, not an applied migration. The DBA must validate and apply it in the target isolated database, supply the login password through the approved secret channel, then separately authorize any Prod grant.
 

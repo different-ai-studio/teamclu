@@ -11,7 +11,14 @@ BEGIN
 END
 $preflight$;
 
-CREATE ROLE teamclu_mcp_reader LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE
+DO $create_role$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'teamclu_mcp_reader') THEN
+        CREATE ROLE teamclu_mcp_reader;
+    END IF;
+END
+$create_role$;
+ALTER ROLE teamclu_mcp_reader LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE
     NOREPLICATION NOBYPASSRLS;
 ALTER ROLE teamclu_mcp_reader SET default_transaction_read_only = on;
 ALTER ROLE teamclu_mcp_reader SET search_path = pg_catalog;
@@ -20,7 +27,11 @@ GRANT SELECT (filename, applied_at) ON TABLE _selfhost.schema_migrations TO team
 
 DO $verify$
 BEGIN
-    IF has_schema_privilege('teamclu_mcp_reader', 'amux', 'USAGE')
+    IF EXISTS (
+          SELECT 1 FROM pg_auth_members AS m
+          WHERE m.member = 'teamclu_mcp_reader'::regrole AND m.set_option
+      )
+      OR has_schema_privilege('teamclu_mcp_reader', 'amux', 'USAGE')
       OR has_schema_privilege('teamclu_mcp_reader', '_selfhost', 'CREATE')
       OR has_table_privilege('teamclu_mcp_reader', '_selfhost.schema_migrations', 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
       OR has_any_column_privilege('teamclu_mcp_reader', '_selfhost.schema_migrations', 'INSERT,UPDATE')
