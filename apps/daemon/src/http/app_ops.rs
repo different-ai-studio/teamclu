@@ -941,8 +941,36 @@ async fn resource(
                 "session",
                 "the session to make the app's main session",
             )?;
-            ops.agent_enable(row, &session, arg_str(args, "worktree").as_deref())
-                .await
+            // The main session's own worktree: as given, or made beside this
+            // machine's checkout of the app (spec 2026-11-29 §4.1).
+            let worktree = match arg_str(args, "worktree") {
+                Some(dir) => dir,
+                None => {
+                    let (checkout, _) = ops.app_workdir_on_this_machine(row).await.ok_or_else(|| {
+                        OpError::not_found(
+                            "no_checkout",
+                            "this machine has no checkout of the app to make the main session's worktree from",
+                        )
+                        .with_next("amuxd app checkout clone")
+                    })?;
+                    let label = row
+                        .get("slug")
+                        .and_then(Value::as_str)
+                        .or_else(|| row.get("id").and_then(Value::as_str))
+                        .unwrap_or("app")
+                        .to_string();
+                    let checkout = std::path::PathBuf::from(checkout);
+                    tokio::task::spawn_blocking(move || {
+                        crate::sync::main_session_worktree::ensure(&checkout, &label)
+                    })
+                    .await
+                    .map_err(|e| OpError::upstream("worktree_failed", e.to_string()))?
+                    .map_err(|e| OpError::conflict("worktree_failed", e))?
+                    .to_string_lossy()
+                    .into_owned()
+                }
+            };
+            ops.agent_enable(row, &session, Some(&worktree)).await
         }
         "agent_disable" => ops.agent_disable(row).await,
         "action_ls" => {

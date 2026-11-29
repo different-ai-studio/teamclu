@@ -7,8 +7,9 @@
 
 use serde_json::{json, Value};
 
+use crate::checkout::workspace_paths_match;
 use crate::error::ErrorKind;
-use crate::row::{app_path, items_of, row_id};
+use crate::row::{app_path, items_of, row_id, row_str};
 use crate::{AppOps, OpError};
 
 /// What `ack --status` takes.
@@ -89,6 +90,10 @@ impl AppOps<'_> {
             )
             .with_next("amuxd status")
         })?;
+        let seat = match worktree {
+            Some(dir) => Some(self.seat_on_worktree(row, session_id, &agent, dir).await?),
+            None => None,
+        };
         let m = self
             .put(
                 &app_path(&app_id, "/agent"),
@@ -100,11 +105,76 @@ impl AppOps<'_> {
             "action": "agent_enable",
             "app_id": app_id,
             "main_session": main_session_out(&m),
+            "seat_workspace_id": seat,
             "notes": [
                 "pages call teamclu.action(name, data) from <script src=\"/__teamclu/sdk.js\">; each action arrives in the main session",
                 "answer an action with `amuxd app action ack <id> --say \"…\"`",
             ],
         }))
+    }
+
+    /// Seat this daemon's agent in `session_id` on the main session's own
+    /// worktree: the workspace row for that folder (registered if this
+    /// machine has none), then the participant's workspace moved to it. A
+    /// turn there runs in a pi host of its own, which is how deploying from
+    /// the main session is refused (spec §4.7).
+    async fn seat_on_worktree(
+        &self,
+        row: &Value,
+        session_id: &str,
+        agent: &str,
+        worktree: &str,
+    ) -> Result<String, OpError> {
+        let team_id = row_str(row, "teamId")
+            .ok_or_else(|| OpError::upstream("no_team", "the app row names no team"))?;
+        let app_name = row_str(row, "name").unwrap_or("app");
+        let listing = self
+            .get(
+                &format!(
+                    "/v1/workspaces?teamId={}&limit=200&agentId={}",
+                    urlencoding::encode(team_id),
+                    urlencoding::encode(agent)
+                ),
+                "Listing this machine's workspaces",
+            )
+            .await?;
+        let existing = items_of(&listing).into_iter().find(|w| {
+            w.get("archived").and_then(Value::as_bool) != Some(true)
+                && row_str(w, "path").is_some_and(|p| workspace_paths_match(p, worktree))
+        });
+        let workspace_id = match existing.as_ref().and_then(|w| row_str(w, "id")) {
+            Some(id) => id.to_string(),
+            None => {
+                let created = self
+                    .post(
+                        "/v1/workspaces",
+                        &json!({
+                            "teamId": team_id,
+                            "agentId": agent,
+                            "createdByMemberId": null,
+                            "name": format!("{app_name} · 主会话"),
+                            "path": worktree,
+                            "archived": false,
+                        }),
+                        "Registering the main session's worktree",
+                    )
+                    .await?;
+                row_str(&created, "id").map(str::to_string).ok_or_else(|| {
+                    OpError::upstream("no_workspace_id", "the workspace write returned no id")
+                })?
+            }
+        };
+        self.put(
+            &format!(
+                "/v1/sessions/{}/participants/{}/workspace",
+                urlencoding::encode(session_id),
+                urlencoding::encode(agent)
+            ),
+            &json!({ "workspaceId": workspace_id }),
+            "Seating the agent on the main session's worktree",
+        )
+        .await?;
+        Ok(workspace_id)
     }
 
     /// `agent disable` — stop taking actions. The session stays.
@@ -213,7 +283,7 @@ mod tests {
     use crate::Method;
 
     fn row() -> Value {
-        json!({ "id": "a1", "name": "账本" })
+        json!({ "id": "a1", "name": "账本", "teamId": "t1" })
     }
 
     #[tokio::test]
@@ -230,6 +300,17 @@ mod tests {
     async fn enable_names_this_daemons_agent() {
         let cloud = FakeCloud::default();
         cloud.reply(
+            Method::Get,
+            "/v1/workspaces?teamId=t1&limit=200&agentId=agent-1",
+            json!({ "items": [] }),
+        );
+        cloud.reply(Method::Post, "/v1/workspaces", json!({ "id": "ws-main" }));
+        cloud.reply(
+            Method::Put,
+            "/v1/sessions/s1/participants/agent-1/workspace",
+            json!(null),
+        );
+        cloud.reply(
             Method::Put,
             "/v1/apps/a1/agent",
             json!({ "sessionId": "s1", "agentActorId": "agent-1", "enabled": true }),
@@ -241,6 +322,16 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(out["main_session"]["enabled"], true);
+        assert_eq!(out["seat_workspace_id"], "ws-main");
+        assert_eq!(
+            cloud.calls_to(
+                Method::Put,
+                "/v1/sessions/s1/participants/agent-1/workspace"
+            ),
+            vec![Some(json!({ "workspaceId": "ws-main" }))]
+        );
+        let created = cloud.calls_to(Method::Post, "/v1/workspaces");
+        assert_eq!(created[0].as_ref().unwrap()["path"], "/w/main");
         assert_eq!(
             cloud.calls_to(Method::Put, "/v1/apps/a1/agent"),
             vec![Some(
