@@ -196,97 +196,110 @@ interface Summary {
   gitHead: AppGitHead | null
 }
 
-/**
- * Every count the panel shows, in one pass.
- *
- * `allSettled`, not `all`: these are four independent surfaces and one of them
- * being unreachable (an app with no database, a storage bucket that is not
- * configured) must not blank the other three.
- */
-function useAppSummary(app: AppRow): { summary: Summary; loading: boolean } {
-  const managed = isGiteaManaged(app)
-  // Re-run when a tab reports it changed something these counts describe.
-  const revision = useAppsStore((s) => s.summaryRevision)
-  const [summary, setSummary] = React.useState<Summary>({
-    members: null,
-    tables: null,
-    files: null,
-    cronJobs: null,
-    env: null,
-    gitHead: null,
-  })
-  const [loading, setLoading] = React.useState(true)
+type SummaryLoading = Record<keyof Summary, boolean>
+type SummarySnapshot = { key: string; summary: Summary; loading: SummaryLoading }
 
-  React.useEffect(() => {
-    let cancelled = false
-    setLoading(true)
-    setSummary({
+function emptySummarySnapshot(key: string, managed: boolean): SummarySnapshot {
+  return {
+    key,
+    summary: {
       members: null,
       tables: null,
       files: null,
       cronJobs: null,
       env: null,
       gitHead: null,
-    })
+    },
+    loading: {
+      members: true,
+      tables: true,
+      files: true,
+      cronJobs: true,
+      env: true,
+      gitHead: managed,
+    },
+  }
+}
 
-    void (async () => {
-      const backend = getBackend().apps
-      const [access, tables, files, usage, cron, env, gitHead] = await Promise.allSettled([
-        backend.listAppAccess(app.id),
-        backend.listAppDataTables(app.id),
-        // No delimiter on purpose: this is a COUNT, and one level of the root
-        // folder is not the answer to "how many files does this app have".
-        backend.listAppFiles(app.id, { limit: 100 }),
-        backend.getAppStorageUsage(app.id),
-        backend.listAppCronJobs(app.id),
-        backend.listAppEnv(app.id),
-        // Only for a repo we host: an imported app's branch is on someone
-        // else's forge and this deployment holds no credential for it.
-        managed ? backend.getGitHead(app.id, { compare: true }) : Promise.resolve(null),
-      ])
+/** Each surface settles independently so one slow endpoint cannot hold the panel open. */
+function useAppSummary(app: AppRow): { summary: Summary; loading: SummaryLoading } {
+  const managed = isGiteaManaged(app)
+  // Re-run when a tab reports it changed something these counts describe.
+  const revision = useAppsStore((s) => s.summaryRevision)
+  const key = JSON.stringify([app.id, revision, managed])
+  const [snapshot, setSnapshot] = React.useState(() => emptySummarySnapshot(key, managed))
+  // The first render after an app switch must not display the previous app's
+  // counts before the effect has a chance to reset them.
+  const current = snapshot.key === key ? snapshot : emptySummarySnapshot(key, managed)
+
+  React.useEffect(() => {
+    let cancelled = false
+    setSnapshot(emptySummarySnapshot(key, managed))
+    const backend = getBackend().apps
+    const update = (change: (state: SummarySnapshot) => SummarySnapshot) => {
       if (cancelled) return
+      setSnapshot((state) => state.key === key ? change(state) : state)
+    }
+    const settle = <K extends keyof Summary>(field: K, request: () => Promise<Summary[K]>) => {
+      void Promise.resolve().then(request).then(
+        (value) => update((state) => ({
+          ...state,
+          summary: { ...state.summary, [field]: value },
+          loading: { ...state.loading, [field]: false },
+        })),
+        () => update((state) => ({ ...state, loading: { ...state.loading, [field]: false } })),
+      )
+    }
 
-      const filesPage = files.status === 'fulfilled' ? files.value : null
-      setSummary({
-        members: access.status === 'fulfilled' ? (access.value?.length ?? null) : null,
-        tables:
-          tables.status === 'fulfilled' && tables.value
-            ? tables.value.status === 'ok'
-              ? {
-                  count: tables.value.tables.length,
-                  first: tables.value.tables[0]?.name ?? null,
-                }
-              : { reason: tables.value.status }
-            : null,
-        files: filesPage
-          ? {
-              count: filesPage.items.length,
-              // One page was fetched; a further page means the count is a
-              // floor, not a total. Rendering "100 个文件" for an app with 500
-              // is wrong in the direction that looks entirely plausible.
-              more: Boolean(filesPage.nextCursor),
-              bytes: usage.status === 'fulfilled' ? (usage.value?.bytes ?? null) : null,
-            }
-          : null,
-        cronJobs: cron.status === 'fulfilled' ? (cron.value?.length ?? null) : null,
-        env:
-          env.status === 'fulfilled' && env.value
-            ? {
-                count: env.value.items.length,
-                secrets: env.value.items.filter((v) => v.isSecret).length,
-              }
-            : null,
-        gitHead: gitHead.status === 'fulfilled' ? gitHead.value : null,
-      })
-      setLoading(false)
-    })()
+    settle('members', async () => (await backend.listAppAccess(app.id))?.length ?? null)
+    settle('tables', async () => {
+      const result = await backend.listAppDataTables(app.id)
+      if (!result) return null
+      return result.status === 'ok'
+        ? { count: result.tables.length, first: result.tables[0]?.name ?? null }
+        : { reason: result.status }
+    })
+    let usedBytes: number | null = null
+    settle('files', async () => {
+      // This count needs an ungrouped first page; usage is an optional detail.
+      const page = await backend.listAppFiles(app.id, { limit: 100 })
+      return page ? {
+        count: page.items.length,
+        more: Boolean(page.nextCursor),
+        bytes: usedBytes,
+      } : null
+    })
+    void Promise.resolve().then(() => backend.getAppStorageUsage(app.id)).then(
+      (usage) => {
+        usedBytes = usage?.bytes ?? null
+        update((state) => {
+          const files = state.summary.files
+          if (!files || files.bytes === usedBytes) return state
+          return {
+            ...state,
+            summary: { ...state.summary, files: { ...files, bytes: usedBytes } },
+          }
+        })
+      },
+      () => {},
+    )
+    settle('cronJobs', async () => (await backend.listAppCronJobs(app.id))?.length ?? null)
+    settle('env', async () => {
+      const env = await backend.listAppEnv(app.id)
+      return env ? {
+        count: env.items.length,
+        secrets: env.items.filter((item) => item.isSecret).length,
+      } : null
+    })
+    // Imported repositories have no credential on our forge.
+    if (managed) settle('gitHead', () => backend.getGitHead(app.id, { compare: true }))
 
     return () => {
       cancelled = true
     }
-  }, [app.id, revision, managed])
+  }, [app.id, revision, managed, key])
 
-  return { summary, loading }
+  return { summary: current.summary, loading: current.loading }
 }
 
 interface AppControlPanelProps {
@@ -419,7 +432,7 @@ export function AppControlPanel({ app }: AppControlPanelProps) {
     // Still loading: the row shows a spinner, and the reason text has not been
     // decided yet. Saying "cannot read it right now" here would be a lie about
     // a request that is still in flight.
-    if (summaryLoading) return
+    if (summaryLoading.tables) return
     const tables = summary.tables
     // "The first table" is as good a start as any — the browser switches from
     // there. With nothing to open, say why rather than opening an empty tab.
@@ -500,7 +513,7 @@ export function AppControlPanel({ app }: AppControlPanelProps) {
         </div>
         <p className="mt-1 text-[11px] text-muted-foreground">{t(status.key, status.fallback)}</p>
         <div className="mt-2">
-          {summaryLoading && isGiteaManaged(app) ? (
+          {summaryLoading.gitHead ? (
             <div className="flex items-center gap-2 py-1 text-[12.5px] text-muted-foreground">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
               {t('common.loading', 'Loading…')}
@@ -537,7 +550,7 @@ export function AppControlPanel({ app }: AppControlPanelProps) {
           <SummaryRow
             label={t('apps.data.section', '线上数据')}
             value={tablesValue}
-            loading={summaryLoading}
+            loading={summaryLoading.tables}
             testId="app-control-open-data"
             disabled={!summary.tables || 'reason' in summary.tables || !summary.tables.first}
             onOpen={openData}
@@ -560,14 +573,14 @@ export function AppControlPanel({ app }: AppControlPanelProps) {
           <SummaryRow
             label={t('apps.files.tabTitle', '应用附件')}
             value={filesValue}
-            loading={summaryLoading}
+            loading={summaryLoading.files}
             testId="app-control-open-files"
             onOpen={() => openAppFiles(app, t('apps.files.tabTitle', '应用附件'))}
           />
           <SummaryRow
             label={t('apps.cron.tabTitle', '定时任务')}
             value={cronValue}
-            loading={summaryLoading}
+            loading={summaryLoading.cronJobs}
             testId="app-control-open-cron"
             onOpen={() => openAppCron(app, t('apps.cron.tabTitle', '定时任务'))}
           />
@@ -577,7 +590,7 @@ export function AppControlPanel({ app }: AppControlPanelProps) {
             label={t('apps.access.tabTitle', '协作权限')}
             description={t('apps.controlPanel.accessHint', '谁能管理应用')}
             value={membersValue}
-            loading={summaryLoading}
+            loading={summaryLoading.members}
             testId="app-control-open-access"
             onOpen={() => openAppAccess(app, t('apps.access.tabTitle', '协作权限'))}
           />
@@ -591,7 +604,7 @@ export function AppControlPanel({ app }: AppControlPanelProps) {
           <SummaryRow
             label={t('apps.env.tabTitle', '变量与密钥')}
             value={envValue}
-            loading={summaryLoading}
+            loading={summaryLoading.env}
             testId="app-control-open-env"
             onOpen={() => openAppEnv(app, t('apps.env.tabTitle', '变量与密钥'))}
           />
