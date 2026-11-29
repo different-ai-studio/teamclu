@@ -1,20 +1,20 @@
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
-import postgres from 'postgres';
 import { randomUUID } from 'node:crypto';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { challenge, resourceMetadata, type ResourceConfig } from './auth.js';
 import { createOAuth, type OAuthConfig } from './oauth.js';
-import { loadPolicy, TOOL_ROLES, type OpsIdentity, type OpsPolicy } from './policy.js';
-import { callTool, listTools, type Databases, type QueryDatabase } from './tools.js';
+import { loadPolicy, type OpsIdentity, type OpsPolicy } from './policy.js';
+import { createToolRouter } from './tools.js';
+import { connectToStudio, prodStudioUrl } from './studio.js';
 
 type OAuthHandler = ReturnType<typeof createOAuth>;
 type VerifyAccess = (header?: string) => Promise<OpsIdentity>;
 type HandlerDependencies = {
-  databases: Databases;
+  tools: ReturnType<typeof createToolRouter>;
   loadPolicy?: () => Promise<OpsPolicy>;
   audit?: (record: Record<string, unknown>) => void;
 } & ({ oauth: OAuthHandler; verify?: never } | { oauth?: never; verify: VerifyAccess });
@@ -45,24 +45,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
       !url.pathname.startsWith('/oauth/') || !url.pathname.endsWith('/client.json') ||
       url.username || url.password || url.search || url.hash;
   })) throw new Error('invalid Codex client metadata URL');
-  const prodDatabaseUrl = env.OPS_MCP_PROD_DATABASE_URL;
-  const isolatedDatabaseUrl = env.OPS_MCP_ISOLATED_DATABASE_URL;
-  const restrictedTestDatabaseUrl = env.OPS_MCP_RESTRICTED_TEST_DATABASE_URL;
-  if (prodDatabaseUrl) {
-    if (isolatedDatabaseUrl || restrictedTestDatabaseUrl) {
-      throw new Error('production and synthetic database settings are mutually exclusive');
-    }
-    const database = new URL(prodDatabaseUrl);
-    if (!['postgres:', 'postgresql:'].includes(database.protocol) ||
-        !/^pgm-[a-z0-9-]+\.rwlb\.rds\.aliyuncs\.com$/.test(database.hostname) ||
-        database.username !== 'teamclu_mcp_reader' ||
-        database.pathname !== '/teamclu_platform' || database.search !== '?sslmode=disable' ||
-        database.hash) {
-      throw new Error('production requires the platform reader on the private RDS endpoint and sslmode=disable');
-    }
-  } else {
-    required('OPS_MCP_ISOLATED_DATABASE_URL');
-  }
+  const studio = required('OPS_MCP_STUDIO_URL');
+  if (studio !== prodStudioUrl) throw new Error('OPS_MCP_STUDIO_URL must be the private Studio MCP endpoint');
   return {
     resource: resource.href,
     issuer: resource.origin,
@@ -74,25 +58,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     cimdClientIds,
     policyPath: required('OPS_MCP_POLICY_PATH'),
     port: Number(env.PORT ?? 3000),
-    prodDatabaseUrl,
-    isolatedDatabaseUrl,
-    restrictedTestDatabaseUrl,
+    studioUrl: new URL(studio),
   };
-}
-
-export async function verifyReader(db: QueryDatabase, expectedDatabase?: string) {
-  const rows = await db.unsafe(
-    "SELECT current_database() AS database, current_user AS role, current_setting('default_transaction_read_only') AS read_only",
-  );
-  if (rows[0]?.role !== 'teamclu_mcp_reader' || rows[0]?.read_only !== 'on' ||
-      (expectedDatabase && rows[0]?.database !== expectedDatabase)) {
-    throw new Error('MCP database must use the dedicated read-only role');
-  }
 }
 
 export function createHandler(config: ResourceConfig & { policyPath: string }, dependencies: HandlerDependencies) {
   const load = dependencies.loadPolicy ?? (() => loadPolicy(config.policyPath));
-  const databases = dependencies.databases;
+  const tools = dependencies.tools;
   const oauth = dependencies.oauth;
   const verify = dependencies.verify ?? dependencies.oauth.verify;
   const audit = dependencies.audit ?? ((record) => console.info(JSON.stringify(record)));
@@ -142,14 +114,15 @@ export function createHandler(config: ResourceConfig & { policyPath: string }, d
     if (req.method !== 'POST') { res.writeHead(405, { Allow: 'POST' }).end(); return; }
     const server = new Server({ name: 'teamclu-ops-mcp', version: '0.1.0' }, { capabilities: { tools: {} } });
     server.setRequestHandler(ListToolsRequestSchema, async () => {
-      const environment = 'configured';
+      const environment = 'prod';
       try {
         const policy = await load();
-        const tools = listTools(identity, Object.keys(databases), policy);
+        let studioUnavailable = false;
+        const visible = await tools.list(identity, policy, () => { studioUnavailable = true; });
         audit({ requestId, corpId: identity.corpId, userId: identity.userId,
-          tool: 'tools/list', environment, result: tools.length ? 'allowed' : 'denied',
-          count: tools.length, durationMs: Date.now() - started });
-        return { tools };
+          tool: 'tools/list', environment, result: studioUnavailable ? 'partial' : visible.length ? 'allowed' : 'denied',
+          count: visible.length, durationMs: Date.now() - started });
+        return { tools: visible };
       } catch {
         audit({ requestId, corpId: identity.corpId, userId: identity.userId,
           tool: 'tools/list', environment, result: 'error',
@@ -159,21 +132,21 @@ export function createHandler(config: ResourceConfig & { policyPath: string }, d
     });
     server.setRequestHandler(CallToolRequestSchema, async (request) => {
       const name = request.params.name;
-      const auditTool = Object.hasOwn(TOOL_ROLES, name) ? name : 'unknown_tool';
       const args = request.params.arguments ?? {};
-      const environment = args.environment;
+      let route: { tool: string; backend: 'local' | 'studio' | 'unknown' } = {
+        tool: 'unknown_tool', backend: 'unknown',
+      };
+      const log = (result: string) => audit({ requestId, corpId: identity.corpId, userId: identity.userId,
+        ...route, environment: 'prod', result, durationMs: Date.now() - started });
       try {
-        const policy = await load();
-        const result = await callTool(identity, name, args, policy, databases);
-        audit({ requestId, corpId: identity.corpId, userId: identity.userId,
-          tool: auditTool, environment, result: 'allowed', durationMs: Date.now() - started });
-        return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+        const { result } = await tools.call(identity, name, args, load, (matched) => { route = matched; });
+        log(result.isError ? 'error' : 'allowed');
+        return result;
       } catch (error) {
         const message = error instanceof Error ? error.message : 'internal_error';
-        audit({ requestId, corpId: identity.corpId, userId: identity.userId,
-          tool: auditTool, environment: typeof environment === 'string' && Object.hasOwn(databases, environment) ? environment : 'invalid', result: message === 'forbidden' ? 'denied' : 'error',
-          durationMs: Date.now() - started });
-        return { isError: true, content: [{ type: 'text', text: ['forbidden', 'invalid_arguments', 'environment_unavailable'].includes(message) ? message : 'internal_error' }] };
+        log(message === 'forbidden' ? 'denied' : 'error');
+        return { isError: true, content: [{ type: 'text',
+          text: ['forbidden', 'invalid_arguments'].includes(message) ? message : 'internal_error' }] };
       }
     });
     const transport = new StreamableHTTPServerTransport({
@@ -193,22 +166,10 @@ export function createHandler(config: ResourceConfig & { policyPath: string }, d
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = loadConfig();
-  const databases: Databases = {};
-  const dbOptions = { max: 2, idle_timeout: 5 };
-  if (config.prodDatabaseUrl) {
-    databases.prod = postgres(config.prodDatabaseUrl, { ...dbOptions, ssl: false });
-    await verifyReader(databases.prod, 'teamclu_platform');
-  } else if (config.isolatedDatabaseUrl) {
-    databases.isolated = postgres(config.isolatedDatabaseUrl, dbOptions);
-    await verifyReader(databases.isolated, 'teamclu_test');
-    if (config.restrictedTestDatabaseUrl) {
-      databases.restricted_test = postgres(config.restrictedTestDatabaseUrl, dbOptions);
-      await verifyReader(databases.restricted_test, 'teamclu_mcp_restricted_test');
-    }
-  }
+  const tools = createToolRouter(connectToStudio(config.studioUrl));
   const jwks: OAuthConfig['jwks'] = JSON.parse(await readFile(config.jwksPath, 'utf8'));
   const load = () => loadPolicy(config.policyPath);
   await load();
   const oauth = createOAuth({ ...config, jwks }, { loadPolicy: load });
-  http.createServer(createHandler(config, { databases, oauth, loadPolicy: load })).listen(config.port);
+  http.createServer(createHandler(config, { tools, oauth, loadPolicy: load })).listen(config.port);
 }

@@ -1,10 +1,12 @@
+import { createToolRouter } from '../src/tools.js';
+import { prodStudioUrl } from '../src/studio.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
 import type { OpsPolicy } from '../src/policy.js';
 import type { InitializeResult, ListToolsResult } from '@modelcontextprotocol/sdk/types.js';
-import { createHandler, loadConfig, verifyReader } from '../src/server.js';
+import { createHandler, loadConfig } from '../src/server.js';
 
 const config = {
   issuer: 'https://auth.example.test/orgs/ops',
@@ -24,7 +26,7 @@ test('HTTP MCP challenges unauthenticated requests and denies hidden direct call
       return identity;
     },
     loadPolicy: async () => policy,
-    databases: { isolated: { unsafe: async () => [{ filename: 'a.sql', applied_at: 'now' }] } },
+    tools: createToolRouter(),
     audit: (record) => audits.push(record),
   }));
   server.listen(0, '127.0.0.1');
@@ -61,7 +63,7 @@ test('HTTP MCP challenges unauthenticated requests and denies hidden direct call
     });
     assert.equal(init.result.serverInfo.name, 'teamclu-ops-mcp');
     const listed = await request<ListToolsResult>(2, 'tools/list', {});
-    assert.equal(listed.result.tools.length, 3);
+    assert.deepEqual(listed.result.tools.map((tool) => tool.name), ['get_service_health']);
     const denied = await request(3, 'tools/call', {
       name: 'apply_migration', arguments: { environment: 'isolated' },
     });
@@ -72,14 +74,14 @@ test('HTTP MCP challenges unauthenticated requests and denies hidden direct call
     });
     assert.equal(spoofed.result.isError, true);
     const ok = await request(4, 'tools/call', {
-      name: 'list_teamclu_migrations', arguments: { environment: 'isolated' },
+      name: 'get_service_health', arguments: {},
     });
     assert.equal(ok.result.isError, undefined);
     policy = { members: [] };
     const revokedList = await request<ListToolsResult>(5, 'tools/list', {});
     assert.equal(revokedList.result.tools.length, 0);
     const revokedCall = await request(6, 'tools/call', {
-      name: 'list_teamclu_migrations', arguments: { environment: 'isolated' },
+      name: 'get_service_health', arguments: {},
     });
     assert.equal(revokedCall.result.isError, true);
     assert.match(revokedCall.result.content[0].text, /forbidden/);
@@ -92,16 +94,6 @@ test('HTTP MCP challenges unauthenticated requests and denies hidden direct call
   }
 });
 
-test('startup rejects a privileged or writable database connection', async () => {
-  await assert.rejects(verifyReader({ unsafe: async () => [{ role: 'postgres', read_only: 'off' }] }));
-  await assert.rejects(verifyReader({ unsafe: async () => [{
-    database: 'teamclu_platform', role: 'teamclu_mcp_reader', read_only: 'on',
-  }] }, 'teamclu_test'));
-  await assert.doesNotReject(verifyReader({ unsafe: async () => [
-    { role: 'teamclu_mcp_reader', read_only: 'on' },
-  ] }));
-});
-
 test('configuration pins canonical MCP resource and Codex metadata host', () => {
   const env = {
     OPS_MCP_RESOURCE: 'https://mcp.example.test/mcp',
@@ -111,30 +103,13 @@ test('configuration pins canonical MCP resource and Codex metadata host', () => 
     OPS_MCP_OAUTH_JWKS_PATH: '/jwks.json',
     OPS_MCP_CORP_ID: 'ww_test'.replace('_', ''),
     OPS_MCP_POLICY_PATH: '/policy.json',
-    OPS_MCP_ISOLATED_DATABASE_URL: 'postgres://localhost/test',
+    OPS_MCP_STUDIO_URL: prodStudioUrl,
   };
   assert.equal(loadConfig(env).issuer, 'https://mcp.example.test');
+  assert.equal(loadConfig(env).studioUrl.href, prodStudioUrl);
+  assert.throws(() => loadConfig({ ...env, OPS_MCP_STUDIO_URL: 'https://example.test/api/mcp' }), /private Studio/);
+  assert.throws(() => loadConfig({ ...env, OPS_MCP_STUDIO_URL: undefined }), /missing OPS_MCP_STUDIO_URL/);
   assert.throws(() => loadConfig({ ...env, OPS_MCP_RESOURCE: 'https://mcp.example.test' }));
   assert.throws(() => loadConfig({ ...env, OPS_MCP_CIMD_CLIENT_IDS:
     'https://example.test/oauth/codex/client.json' }));
-});
-
-test('production mode selects only the private platform reader without database TLS', () => {
-  const env = {
-    OPS_MCP_RESOURCE: 'https://ops-mcp.teamclu.cn/mcp',
-    OPS_MCP_WECOM_AGENT_ID: '123',
-    OPS_MCP_WECOM_SECRET: 'fixture-secret',
-    OPS_MCP_OAUTH_COOKIE_KEY: 'a'.repeat(43),
-    OPS_MCP_OAUTH_JWKS_PATH: '/jwks.json',
-    OPS_MCP_CORP_ID: 'wwtest',
-    OPS_MCP_POLICY_PATH: '/policy.json',
-  };
-  const url = 'postgres://teamclu_mcp_reader@pgm-example.rwlb.rds.aliyuncs.com/teamclu_platform?sslmode=disable';
-  assert.equal(loadConfig({ ...env, OPS_MCP_PROD_DATABASE_URL: url }).prodDatabaseUrl, url);
-  assert.throws(() => loadConfig({ ...env, OPS_MCP_PROD_DATABASE_URL: url,
-    OPS_MCP_ISOLATED_DATABASE_URL: 'postgres://localhost/teamclu_test' }));
-  assert.throws(() => loadConfig({ ...env, OPS_MCP_PROD_DATABASE_URL: url.replace('disable', 'verify-full') }));
-  assert.throws(() => loadConfig({ ...env, OPS_MCP_PROD_DATABASE_URL: url.replace('teamclu_platform', 'other_db') }));
-  assert.throws(() => loadConfig({ ...env, OPS_MCP_PROD_DATABASE_URL: url.replace('teamclu_mcp_reader', 'postgres') }));
-  assert.throws(() => loadConfig({ ...env, OPS_MCP_PROD_DATABASE_URL: url.replace('.rwlb.rds.aliyuncs.com', '.example.test') }));
 });

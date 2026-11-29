@@ -1,82 +1,86 @@
-import { authorize, isDatabaseEnvironment, type OpsIdentity, type OpsPolicy } from './policy.js';
+import { authorize, type OpsIdentity, type OpsPolicy, type ToolRole } from './policy.js';
 
-import type { Tool } from '@modelcontextprotocol/sdk/types.js';
+import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 
-export interface QueryDatabase {
-  unsafe(query: string, parameters?: (string | number)[]): PromiseLike<readonly Record<string, unknown>[]>;
+export interface StudioSession {
+  listTools(): Promise<Tool[]>;
+  callTool(name: string, args: Record<string, unknown>): Promise<CallToolResult>;
 }
 
-export type Databases = Partial<Record<'isolated' | 'restricted_test' | 'prod', QueryDatabase>>;
+export type WithStudio = <T>(use: (studio: StudioSession) => Promise<T>) => Promise<T>;
 
-const toolDefinitions: Readonly<Record<string, Tool>> = Object.freeze({
-  list_teamclu_migrations: {
-    name: 'list_teamclu_migrations',
-    description: 'Read the TeamClu migration ledger. Results are bounded and contain filename and applied_at only.',
-    inputSchema: { type: 'object', properties: {
-      environment: { type: 'string', enum: ['isolated', 'restricted_test', 'prod'] },
-      prefix: { type: 'string', maxLength: 64 },
-      limit: { type: 'integer', minimum: 1, maximum: 100 },
-    }, required: ['environment'], additionalProperties: false },
-  },
-  list_allowed_schema: {
-    name: 'list_allowed_schema',
-    description: 'List the allowed TeamClu ledger columns.',
-    inputSchema: { type: 'object', properties: {
-      environment: { type: 'string', enum: ['isolated', 'restricted_test', 'prod'] },
-    }, required: ['environment'], additionalProperties: false },
-  },
-  get_service_health: {
-    name: 'get_service_health',
-    description: 'Read the shared MCP database health status, without credentials or internal endpoints.',
-    inputSchema: { type: 'object', properties: {
-      environment: { type: 'string', enum: ['isolated', 'restricted_test', 'prod'] },
-    }, required: ['environment'], additionalProperties: false },
-  },
-});
+type LocalTool = {
+  definition: Tool;
+  role: ToolRole;
+  call(args: Record<string, unknown>): CallToolResult | Promise<CallToolResult>;
+};
 
-export function listTools(identity: OpsIdentity, environments: string[], policy: OpsPolicy): Tool[] {
-  return Object.values(toolDefinitions).flatMap((tool) => {
-    const allowed = environments.filter((env) => authorize(identity, tool.name, env, policy));
-    if (!allowed.length) return [];
-    return [{
-      ...tool,
-      inputSchema: {
-        ...tool.inputSchema,
-        properties: { ...tool.inputSchema.properties, environment: { type: 'string', enum: allowed } },
-      },
-    }];
-  });
+const localTools = new Map<string, LocalTool>([[
+  'get_service_health',
+  {
+    definition: {
+      name: 'get_service_health',
+      description: 'Check that the ops MCP service is responding.',
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    },
+    role: 'maintainer',
+    call(args) {
+      if (Object.keys(args).length) throw new Error('invalid_arguments');
+      return { content: [{ type: 'text', text: '{"status":"ok"}' }], structuredContent: { status: 'ok' } };
+    },
+  },
+]]);
+
+async function studioCatalog(studio: StudioSession) {
+  const source = await studio.listTools();
+  const catalog = new Map<string, { definition: Tool; upstreamName: string }>();
+  const reserved = new Set([...localTools.keys(), ...source.map((tool) => tool.name)]);
+  const upstreamNames = new Set<string>();
+  for (const tool of source) {
+    let name = tool.name;
+    if (upstreamNames.has(name)) throw new Error('invalid_studio_catalog');
+    upstreamNames.add(name);
+    if (localTools.has(name)) {
+      do { name = `studio.${name}`; } while (reserved.has(name));
+      reserved.add(name);
+    }
+    catalog.set(name, { definition: { ...tool, name }, upstreamName: tool.name });
+  }
+  return catalog;
 }
 
-export async function callTool(identity: OpsIdentity, name: string, args: Record<string, unknown> | undefined,
-  policy: OpsPolicy, databases: Databases) {
-  const environment = args?.environment;
-  if (!isDatabaseEnvironment(environment) || !authorize(identity, name, environment, policy)) throw new Error('forbidden');
-  if (!args || typeof args !== 'object' || Array.isArray(args) ||
-      Object.keys(args).some((key) => !Object.hasOwn(toolDefinitions[name].inputSchema.properties ?? {}, key))) {
-    throw new Error('invalid_arguments');
-  }
-  const db = databases[environment];
-  if (!db) throw new Error('environment_unavailable');
-  if (name === 'list_teamclu_migrations') {
-    const prefix = args.prefix ?? '';
-    const limit = args.limit ?? 50;
-    if (typeof prefix !== 'string' || !/^[A-Za-z0-9_-]{0,64}$/.test(prefix) ||
-        typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('invalid_arguments');
-    const rows = await db.unsafe(
-      'SELECT filename, applied_at FROM _selfhost.schema_migrations WHERE left(filename, length($1)) = $1 ORDER BY applied_at DESC, filename DESC LIMIT $2',
-      [prefix, limit],
-    );
-    return rows.map((row) => ({ filename: row.filename, applied_at: row.applied_at }));
-  }
-  if (name === 'list_allowed_schema') {
-    const columns = await db.unsafe(
-      "SELECT attname AS name, format_type(atttypid, atttypmod) AS data_type, attnotnull AS not_null FROM pg_attribute WHERE attrelid = '_selfhost.schema_migrations'::regclass AND attnum > 0 AND NOT attisdropped AND attname IN ('filename', 'applied_at') ORDER BY attnum",
-    );
-    return { schema: '_selfhost', table: 'schema_migrations', columns: columns.map(
-      (column) => ({ name: column.name, data_type: column.data_type, not_null: column.not_null }),
-    ) };
-  }
-  await db.unsafe('SELECT 1');
-  return { database: 'ok' };
+export function createToolRouter(withStudio?: WithStudio) {
+  return {
+    async list(identity: OpsIdentity, policy: OpsPolicy, onStudioUnavailable: () => void = () => {}): Promise<Tool[]> {
+      const local = [...localTools.values()]
+        .filter((tool) => authorize(identity, tool.role, policy))
+        .map((tool) => tool.definition);
+      if (!withStudio || !authorize(identity, 'prod_ops', policy)) return local;
+      try {
+        return await withStudio(async (studio) => [
+          ...local, ...[...(await studioCatalog(studio)).values()].map((tool) => tool.definition),
+        ]);
+      } catch {
+        onStudioUnavailable();
+        return local;
+      }
+    },
+    async call(identity: OpsIdentity, name: string, args: Record<string, unknown>, loadPolicy: () => Promise<OpsPolicy>,
+      onRoute: (route: { tool: string; backend: 'local' | 'studio' }) => void = () => {}) {
+      const policy = await loadPolicy();
+      const local = localTools.get(name);
+      if (local) {
+        if (!authorize(identity, local.role, policy)) throw new Error('forbidden');
+        onRoute({ tool: name, backend: 'local' });
+        return { result: await local.call(args) };
+      }
+      if (!withStudio || !authorize(identity, 'prod_ops', policy)) throw new Error('forbidden');
+      return withStudio(async (studio) => {
+        const tool = (await studioCatalog(studio)).get(name);
+        if (!tool || !authorize(identity, 'prod_ops', await loadPolicy())) throw new Error('forbidden');
+        onRoute({ tool: name, backend: 'studio' });
+        return { result: await studio.callTool(tool.upstreamName, args) };
+      });
+    },
+  };
 }

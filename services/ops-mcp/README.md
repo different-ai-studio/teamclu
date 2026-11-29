@@ -1,6 +1,6 @@
 # TeamClu operations MCP
 
-A read-only MCP service for maintenance ledger, schema and database health queries. The service implements Codex OAuth with `oidc-provider` and uses a dedicated WeCom internal application to identify operators. See the [design](../../docs/superpowers/specs/2026-11-29-ops-mcp-wecom-oauth-design.md) and [test plan](../../docs/superpowers/plans/2026-11-29-ops-mcp-wecom-oauth.md).
+An MCP gateway for TeamClu maintainers. The gateway implements Codex OAuth with `oidc-provider` and uses a dedicated WeCom internal application to identify operators.
 
 ## Run
 
@@ -16,9 +16,7 @@ Install with Node 24 and `npm ci`. Build with `npm run build`, then start with `
 | `OPS_MCP_OAUTH_JWKS_PATH` | File containing private signing JWKs and their key IDs. |
 | `OPS_MCP_CIMD_CLIENT_IDS` | Optional exact list of comma-separated official Codex metadata URLs. The default is `https://chatgpt.com/oauth/codex/client.json`. |
 | `OPS_MCP_POLICY_PATH` | Path to the mounted JSON policy. |
-| `OPS_MCP_PROD_DATABASE_URL` | Production DSN for `teamclu_mcp_reader` on `teamclu_platform`. Use the private RDS hostname and `?sslmode=disable`. |
-| `OPS_MCP_ISOLATED_DATABASE_URL` | Reader DSN for the synthetic `teamclu_test` database. |
-| `OPS_MCP_RESTRICTED_TEST_DATABASE_URL` | Optional reader DSN for the second synthetic database, `teamclu_mcp_restricted_test`. |
+| `OPS_MCP_STUDIO_URL` | Canonical private Hangzhou Studio `/api/mcp` endpoint. |
 | `PORT` | Optional listener port. Defaults to 3000. |
 
 The WeCom callback is `/oauth/wecom`. Serve `/mcp`, `/auth` and its resume paths, `/token`, `/token/revocation`, `/jwks`, the OAuth discovery documents, and the WeCom callback intact through ingress. Limit direct workload access to the ingress path and avoid access logging that includes queries or headers. The trial has no dynamic registration endpoint and no refresh tokens. Restarting the single replica invalidates its in-memory OAuth state.
@@ -32,6 +30,12 @@ The WeCom callback is `/oauth/wecom`. Serve `/mcp`, `/auth` and its resume paths
 ]}
 ```
 
-The Hangzhou deployment configures only `prod`, which requires `prod_ops`. An ordinary maintainer sees no production tools and direct production calls are denied. Local fixtures can configure `isolated` and optionally `restricted_test`. Production and fixture DSNs are mutually exclusive. Apply policy updates atomically. To revoke an account, set `disabled: true`, increment its `authEpoch`, and preserve the entry. To restore it, keep the new epoch and clear `disabled`. Never roll the epoch backward. A role downgrade may keep the epoch so the current token can still use the remaining permissions. The service rereads the policy on each request.
+The local `get_service_health` tool is available to both roles. Studio tools require `prod_ops` for discovery and invocation. Apply policy updates atomically. To revoke an account, set `disabled: true`, increment its `authEpoch`, and preserve the entry. To restore it, keep the new epoch and clear `disabled`. Never roll the epoch backward. A role downgrade may keep the epoch so the current token can still use the remaining permissions. The service rereads the policy on each request.
 
-Use the reader SQL under `sql/` with the synthetic databases only. Use the approved Hangzhou production database release process and a separate reader Secret for the private platform RDS endpoint. The database hop is unencrypted. OAuth and MCP require HTTPS. The workload makes its HTTPS requests to WeCom and the Codex metadata endpoint directly. The service checks the connected database name, reader role and read-only mode before listening. To run validation locally, run `npm run build`, `npm run typecheck`, `npm test`, and `bash test/ledger-acl.sh`. The ledger check imports the compiled service.
+## Tool routing
+
+Register a local tool with its schema, required role and handler in `src/tools.ts`. The Studio adapter discovers the entire catalog from `tools/list`, including pages, and forwards the advertised name and arguments to `tools/call`. A Studio entry whose name collides with a local tool gets a `studio.` prefix. The gateway keeps the caller's OAuth token and policy local. It connects only to the configured private Studio service.
+
+Studio tool capabilities follow the privileges of the deployed Studio instance. In particular, forwarding `execute_sql` exposes the effective table read access of Studio's database role to `prod_ops`. Check the deployed tool catalog, runtime DB role and effective grants before enrolling the gateway and when upgrading Studio. A Studio upgrade can change the advertised tool list. Studio's `list_migrations` reads the Studio migration history.
+
+Validate locally with `npm run build`, `npm run typecheck` and `npm test`. The transport test exercises a local MCP server without production credentials.
