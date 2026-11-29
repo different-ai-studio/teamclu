@@ -9,22 +9,14 @@ export interface OpsIdentity {
 
 interface PolicyMember extends OpsIdentity {
   disabled?: boolean;
-  roles: Array<'maintainer' | 'prod_ops'>;
+  roles: ToolRole[];
 }
 
 export interface OpsPolicy {
   members: PolicyMember[];
 }
 
-export function isDatabaseEnvironment(value: unknown): value is 'isolated' | 'restricted_test' | 'prod' {
-  return value === 'isolated' || value === 'restricted_test' || value === 'prod';
-}
-
-export const TOOL_ROLES = Object.freeze({
-  list_teamclu_migrations: 'maintainer',
-  list_allowed_schema: 'maintainer',
-  get_service_health: 'maintainer',
-});
+export type ToolRole = 'maintainer' | 'prod_ops';
 
 export async function loadPolicy(path: string): Promise<OpsPolicy> {
   const parsed: OpsPolicy | null = JSON.parse(await readFile(path, 'utf8'));
@@ -45,8 +37,7 @@ export async function loadPolicy(path: string): Promise<OpsPolicy> {
   return parsed;
 }
 
-export function authorize(identity: OpsIdentity, tool: string, environment: unknown, policy: OpsPolicy) {
-  if (!Object.hasOwn(TOOL_ROLES, tool) || !isDatabaseEnvironment(environment)) return false;
+export function authorize(identity: OpsIdentity, role: ToolRole, policy: OpsPolicy) {
   const member = policy.members.find(
     (entry) => entry.corpId === identity.corpId && entry.userId === identity.userId &&
     entry.subject === identity.subject,
@@ -54,11 +45,5 @@ export function authorize(identity: OpsIdentity, tool: string, environment: unkn
   if (!member || member.disabled || !Number.isSafeInteger(identity.authEpoch) ||
       identity.authEpoch < 1 || identity.authEpoch !== member.authEpoch ||
       !Array.isArray(member.roles)) return false;
-  if (!member.roles.includes('maintainer') && !member.roles.includes('prod_ops')) return false;
-  if (environment !== 'isolated' && !member.roles.includes('prod_ops')) return false;
-  return true;
-}
-
-export function visibleTools(identity: OpsIdentity, environment: string, policy: OpsPolicy) {
-  return Object.keys(TOOL_ROLES).filter((name) => authorize(identity, name, environment, policy));
+  return member.roles.includes('prod_ops') || (role === 'maintainer' && member.roles.includes('maintainer'));
 }

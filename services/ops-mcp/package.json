@@ -14,8 +14,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
-    "oidc-provider": "9.15.1",
-    "postgres": "^3.4.9"
+    "oidc-provider": "9.15.1"
   },
   "devDependencies": {
     "@types/node": "^24.19.4",

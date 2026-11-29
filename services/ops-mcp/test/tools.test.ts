@@ -1,48 +1,73 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createToolRouter } from '../src/tools.js';
 import type { OpsPolicy } from '../src/policy.js';
-import { callTool, listTools, type QueryDatabase } from '../src/tools.js';
 
-const alice = { corpId: 'wwcorpa', userId: 'alice', subject: 'wecom:wwcorpa:alice', authEpoch: 1 };
-const policy: OpsPolicy = { members: [{ corpId: 'wwcorpa', userId: 'alice', subject: 'wecom:wwcorpa:alice', authEpoch: 1, roles: ['maintainer'] }] };
+const maintainer = { corpId: 'wwtest', userId: 'maintainer', subject: 'wecom:wwtest:maintainer', authEpoch: 1 };
+const operator = { corpId: 'wwtest', userId: 'operator', subject: 'wecom:wwtest:operator', authEpoch: 1 };
+const policy: OpsPolicy = { members: [
+  { ...maintainer, roles: ['maintainer'] }, { ...operator, roles: ['prod_ops'] },
+] };
+const studioTool = { name: 'execute_sql', inputSchema: { type: 'object' as const } };
 
-test('ledger query is fixed, bounded, and returns only approved columns', async () => {
-  let sqlText = '';
-  let params: (string | number)[] | undefined;
-  const db: QueryDatabase = { unsafe: async (text, values) => {
-    sqlText = text; params = values;
-    return [{ filename: '20261128_a.sql', applied_at: 'now', extra: 'secret' }];
-  } };
-  const result = await callTool(alice, 'list_teamclu_migrations',
-    { environment: 'isolated', prefix: '20261128_', limit: 2 }, policy, { isolated: db });
-  assert.deepEqual(result, [{ filename: '20261128_a.sql', applied_at: 'now' }]);
-  assert.match(sqlText, /_selfhost\.schema_migrations/);
-  assert.deepEqual(params, ['20261128_', 2]);
-  assert.equal(listTools(alice, ['isolated', 'restricted_test'], policy).length, 3);
+test('local and Studio tools share discovery and call authorization', async () => {
+  let connections = 0;
+  const calls: unknown[] = [];
+  const router = createToolRouter(async (use) => {
+    connections++;
+    return use({
+      listTools: async () => [studioTool],
+      callTool: async (name, args) => {
+        calls.push({ name, args });
+        return { isError: true, content: [{ type: 'text', text: 'permission denied by Studio' }] };
+      },
+    });
+  });
+  assert.deepEqual((await router.list(maintainer, policy)).map((tool) => tool.name), ['get_service_health']);
+  await assert.rejects(router.call(maintainer, studioTool.name, {}, async () => policy), /forbidden/);
+  assert.equal(connections, 0);
+  assert.deepEqual((await router.list(operator, policy)).map((tool) => tool.name), ['get_service_health', 'execute_sql']);
+  const args = { query: 'select 1' };
+  assert.deepEqual((await router.call(operator, studioTool.name, args, async () => policy)).result, {
+    isError: true, content: [{ type: 'text', text: 'permission denied by Studio' }],
+  });
+  assert.deepEqual(calls, [{ name: studioTool.name, args }]);
+  await assert.rejects(router.call(operator, 'made_up_tool', {}, async () => policy), /forbidden/);
+  await assert.rejects(router.call(operator, studioTool.name, args, async () => ({ members: [] })), /forbidden/);
+  assert.equal(calls.length, 1);
+  const local = await router.call(operator, 'get_service_health', {}, async () => policy);
+  assert.deepEqual(local.result.structuredContent, { status: 'ok' });
 });
 
-test('bad inputs and direct hidden calls never reach database', async () => {
-  let calls = 0;
-  const db: QueryDatabase = { unsafe: async () => { calls++; return []; } };
-  for (const [name, args] of [
-    ['apply_migration', { environment: 'isolated' }],
-    ['list_teamclu_migrations', { environment: 'restricted_test' }],
-    ['list_teamclu_migrations', { environment: 'isolated', limit: 1000 }],
-    ['list_teamclu_migrations', { environment: 'isolated', prefix: 'a%' }],
-    ['list_teamclu_migrations', { environment: 'isolated', sql: 'select 1' }],
-  ] as Array<[string, Record<string, unknown>]>) {
-    await assert.rejects(callTool(alice, name, args, policy, { isolated: db }));
-  }
-  assert.equal(calls, 0);
+test('Studio name collisions remain accessible without shadowing local tools', async () => {
+  const router = createToolRouter(async (use) => use({
+    listTools: async () => [{ ...studioTool, name: 'get_service_health' }],
+    callTool: async (name) => ({ content: [{ type: 'text', text: name }] }),
+  }));
+  const tools = await router.list(operator, policy);
+  assert.deepEqual(tools.map((tool) => tool.name), ['get_service_health', 'studio.get_service_health']);
+  const forwarded = await router.call(operator, 'studio.get_service_health', {}, async () => policy);
+  assert.deepEqual(forwarded.result.content, [{ type: 'text', text: 'get_service_health' }]);
 });
 
-test('schema query returns only allowlisted column names and types', async () => {
-  const db: QueryDatabase = { unsafe: async (query) => {
-    assert.match(query, /attname IN \('filename', 'applied_at'\)/);
-    return [{ name: 'filename', data_type: 'text', not_null: true, hidden: 'secret' }];
-  } };
-  const result = await callTool(alice, 'list_allowed_schema',
-    { environment: 'isolated' }, policy, { isolated: db });
-  assert.deepEqual(result, { schema: '_selfhost', table: 'schema_migrations',
-    columns: [{ name: 'filename', data_type: 'text', not_null: true }] });
+test('Studio downtime leaves local tools available and marks discovery partial', async () => {
+  const router = createToolRouter(async () => { throw new Error('Studio offline'); });
+  let partial = false;
+  const tools = await router.list(operator, policy, () => { partial = true; });
+  assert.deepEqual(tools.map((tool) => tool.name), ['get_service_health']);
+  assert.equal(partial, true);
+  const local = await router.call(operator, 'get_service_health', {}, async () => policy);
+  assert.deepEqual(local.result.structuredContent, { status: 'ok' });
+});
+
+test('revocation during Studio catalog discovery prevents forwarding', async () => {
+  let active = policy;
+  const router = createToolRouter(async (use) => use({
+    listTools: async () => {
+      active = { members: [] };
+      return [studioTool];
+    },
+    callTool: async () => assert.fail('a revoked operator must not reach Studio tools/call'),
+  }));
+  await assert.rejects(router.call(operator, studioTool.name, {}, async () => active), /forbidden/);
 });

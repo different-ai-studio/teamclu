@@ -1,3 +1,4 @@
+import { createToolRouter } from '../src/tools.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -16,7 +17,7 @@ interface AccessTokenResponse {
 }
 
 interface ListedTools {
-  result: { tools: Array<{ inputSchema: { properties: { environment: { enum: string[] } } } }> };
+  result: { tools: Array<{ name: string }> };
 }
 
 const issuer = 'https://mcp.example.test';
@@ -86,7 +87,10 @@ test('authorization code and PKCE flow reaches MCP and revokes the original toke
   };
   const oauth = createOAuth(oauthConfig, dependencies);
   const server = http.createServer(createHandler(config, {
-    oauth, loadPolicy, databases: { isolated: { unsafe: async () => [] }, restricted_test: { unsafe: async () => [] } }, audit: () => {},
+    oauth, loadPolicy, tools: createToolRouter(async (use) => use({
+      listTools: async () => [{ name: 'list_tables', inputSchema: { type: 'object' } }],
+      callTool: async () => ({ content: [] }),
+    })), audit: () => {},
   }));
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -194,11 +198,10 @@ test('authorization code and PKCE flow reaches MCP and revokes the original toke
   const listed = await list(token);
   assert.equal(listed.status, 200);
   const tools = (await listed.json() as ListedTools).result.tools;
-  assert.equal(tools.length, 3);
-  assert.deepEqual(tools[0].inputSchema.properties.environment.enum, ['isolated']);
+  assert.deepEqual(tools.map((tool) => tool.name), ['get_service_health']);
   members = [{ ...identity, authEpoch: 1, roles: ['prod_ops'] }];
   const operators = (await (await list(token)).json() as ListedTools).result.tools;
-  assert.deepEqual(operators[0].inputSchema.properties.environment.enum, ['isolated', 'restricted_test']);
+  assert.deepEqual(operators.map((tool) => tool.name), ['get_service_health', 'list_tables']);
   assert.equal((await list('product-token-that-is-not-minted-here')).status, 401);
   members = [{ ...identity, authEpoch: 2, disabled: true, roles: [] }];
   assert.equal((await list(token)).status, 401);
