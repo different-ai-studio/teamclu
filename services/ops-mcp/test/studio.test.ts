@@ -46,3 +46,18 @@ test('Studio transport initializes, traverses all catalog pages and preserves to
   assert.deepEqual(calls, [{ name: 'list_tables', arguments: { schemas: ['public'] } }]);
   assert.equal(receivedAuthorization, false);
 });
+
+test('Studio HTTP failures retain a safe stage and status for auditing', async (t) => {
+  const upstream = http.createServer((_req, res) => {
+    res.writeHead(502).end('upstream response detail');
+  });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  t.after(() => new Promise<void>((resolve) => upstream.close(() => resolve())));
+  const address = upstream.address();
+  assert.ok(address && typeof address !== 'string');
+  const withStudio = connectToStudio(new URL(`http://127.0.0.1:${address.port}/api/mcp`));
+  await assert.rejects(withStudio((studio) => studio.listTools()), {
+    message: 'studio_request_failed', stage: 'initialize', kind: 'http', code: 502,
+  });
+});

@@ -10,7 +10,7 @@ import { createOAuth, type OAuthConfig } from './oauth.js';
 import { codexMetadataProxy, createCimdFetch } from './cimd.js';
 import { loadPolicy, type OpsIdentity, type OpsPolicy } from './policy.js';
 import { createToolRouter } from './tools.js';
-import { connectToStudio, prodStudioUrl } from './studio.js';
+import { connectToStudio, prodStudioUrl, studioFailureAudit } from './studio.js';
 
 type OAuthHandler = ReturnType<typeof createOAuth>;
 type VerifyAccess = (header?: string) => Promise<OpsIdentity>;
@@ -122,10 +122,14 @@ export function createHandler(config: ResourceConfig & { policyPath: string }, d
       try {
         const policy = await load();
         let studioUnavailable = false;
-        const visible = await tools.list(identity, policy, () => { studioUnavailable = true; });
+        let failure: unknown;
+        const visible = await tools.list(identity, policy, (error) => {
+          studioUnavailable = true;
+          failure = error;
+        });
         audit({ requestId, corpId: identity.corpId, userId: identity.userId,
           tool: 'tools/list', environment, result: studioUnavailable ? 'partial' : visible.length ? 'allowed' : 'denied',
-          count: visible.length, durationMs: Date.now() - started });
+          count: visible.length, durationMs: Date.now() - started, ...studioFailureAudit(failure) });
         return { tools: visible };
       } catch {
         audit({ requestId, corpId: identity.corpId, userId: identity.userId,
@@ -140,15 +144,15 @@ export function createHandler(config: ResourceConfig & { policyPath: string }, d
       let route: { tool: string; backend: 'local' | 'studio' | 'unknown' } = {
         tool: 'unknown_tool', backend: 'unknown',
       };
-      const log = (result: string) => audit({ requestId, corpId: identity.corpId, userId: identity.userId,
-        ...route, environment: 'prod', result, durationMs: Date.now() - started });
+      const log = (result: string, error?: unknown) => audit({ requestId, corpId: identity.corpId, userId: identity.userId,
+        ...route, environment: 'prod', result, durationMs: Date.now() - started, ...studioFailureAudit(error) });
       try {
         const { result } = await tools.call(identity, name, args, load, (matched) => { route = matched; });
         log(result.isError ? 'error' : 'allowed');
         return result;
       } catch (error) {
         const message = error instanceof Error ? error.message : 'internal_error';
-        log(message === 'forbidden' ? 'denied' : 'error');
+        log(message === 'forbidden' ? 'denied' : 'error', error);
         return { isError: true, content: [{ type: 'text',
           text: ['forbidden', 'invalid_arguments'].includes(message) ? message : 'internal_error' }] };
       }

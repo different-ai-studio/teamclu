@@ -51,7 +51,7 @@ async function studioCatalog(studio: StudioSession) {
 
 export function createToolRouter(withStudio?: WithStudio) {
   return {
-    async list(identity: OpsIdentity, policy: OpsPolicy, onStudioUnavailable: () => void = () => {}): Promise<Tool[]> {
+    async list(identity: OpsIdentity, policy: OpsPolicy, onStudioUnavailable: (error: unknown) => void = () => {}): Promise<Tool[]> {
       const local = [...localTools.values()]
         .filter((tool) => authorize(identity, tool.role, policy))
         .map((tool) => tool.definition);
@@ -60,8 +60,8 @@ export function createToolRouter(withStudio?: WithStudio) {
         return await withStudio(async (studio) => [
           ...local, ...[...(await studioCatalog(studio)).values()].map((tool) => tool.definition),
         ]);
-      } catch {
-        onStudioUnavailable();
+      } catch (error) {
+        onStudioUnavailable(error);
         return local;
       }
     },
