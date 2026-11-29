@@ -1,12 +1,12 @@
-import { errors } from 'oidc-provider';
+import { errors, type AdapterFactory, type AdapterPayload } from 'oidc-provider';
 
 // A single trial replica owns this state. Restarting it invalidates its grants.
-export function createOAuthState() {
-  const records = new Map();
-  const key = (model, id) => `${model}:${id}`;
+export function createOAuthState(): AdapterFactory {
+  const records = new Map<string, { model: string; payload: AdapterPayload; expires: number }>();
+  const key = (model: string, id: string) => `${model}:${id}`;
   const now = () => Math.floor(Date.now() / 1000);
 
-  function read(recordKey) {
+  function read(recordKey: string) {
     const entry = records.get(recordKey);
     if (entry && entry.expires > now()) return entry;
     records.delete(recordKey);
@@ -31,6 +31,13 @@ export function createOAuthState() {
       for (const recordKey of records.keys()) {
         const entry = read(recordKey);
         if (entry?.model === model && entry.payload.uid === uid) return structuredClone(entry.payload);
+      }
+      return undefined;
+    },
+    async findByUserCode(userCode) {
+      for (const recordKey of records.keys()) {
+        const entry = read(recordKey);
+        if (entry?.model === model && entry.payload.userCode === userCode) return structuredClone(entry.payload);
       }
       return undefined;
     },

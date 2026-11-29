@@ -3,13 +3,25 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
 import { createHash, generateKeyPairSync } from 'node:crypto';
-import { createHandler } from '../src/server.mjs';
-import { createOAuth, wecomIdentity } from '../src/oauth.mjs';
-import { createWeCom } from '../src/wecom.mjs';
+import { createHandler } from '../src/server.js';
+import { createOAuth, wecomIdentity } from '../src/oauth.js';
+import { createWeCom } from '../src/wecom.js';
+import type { OpsPolicy } from '../src/policy.js';
+
+interface AccessTokenResponse {
+  access_token: string;
+  expires_in: number;
+  scope: string;
+  refresh_token?: string;
+}
+
+interface ListedTools {
+  result: { tools: Array<{ inputSchema: { properties: { environment: { enum: string[] } } } }> };
+}
 
 const issuer = 'https://mcp.example.test';
 const config = {
-  issuer, resource: `${issuer}/mcp`, corpId: 'wwcorp', wecomAgentId: '1000006',
+  issuer, policyPath: '/unused', resource: `${issuer}/mcp`, corpId: 'wwcorp', wecomAgentId: '1000006',
   cookieKey: 'x'.repeat(64), cimdClientIds: [], wecomSecret: 'fixture-secret',
   jwks: { keys: [{ ...generateKeyPairSync('rsa', { modulusLength: 2048 })
     .privateKey.export({ format: 'jwk' }), kid: 'test' }] },
@@ -19,8 +31,9 @@ const identity = wecomIdentity(config.corpId, 'alice');
 test('WeCom uses the internal app and only accepts a corporate member ID', async () => {
   let accessCalls = 0;
   const wecom = createWeCom(config, async (url, options) => {
+    assert.ok(url instanceof URL);
     assert.equal(url.hostname, 'qyapi.weixin.qq.com');
-    assert.equal(options.redirect, 'error');
+    assert.equal(options?.redirect, 'error');
     let body;
     if (url.pathname === '/cgi-bin/gettoken') {
       accessCalls++;
@@ -32,7 +45,7 @@ test('WeCom uses the internal app and only accepts a corporate member ID', async
       body = url.searchParams.get('code') === 'member'
         ? { errcode: 0, userid: 'alice' } : { errcode: 0, openid: 'visitor' };
     }
-    return { ok: true, json: async () => body };
+    return Response.json(body);
   });
   const login = new URL(wecom.loginUrl('state'));
   assert.equal(login.searchParams.get('redirect_uri'), `${issuer}/oauth/wecom`);
@@ -43,17 +56,17 @@ test('WeCom uses the internal app and only accepts a corporate member ID', async
 });
 
 test('authorization code and PKCE flow reaches MCP and revokes the original token', async (t) => {
-  let members = [{ ...identity, authEpoch: 1, roles: ['maintainer'] }];
+  let members: OpsPolicy['members'] = [{ ...identity, authEpoch: 1, roles: ['maintainer'] }];
   const loadPolicy = async () => ({ members });
   const redirectUri = 'http://127.0.0.1:54321/callback';
   const clientId = 'https://chatgpt.com/oauth/codex/client.json';
   const oauthConfig = { ...config, cimdClientIds: [clientId] };
   const localFetch = fetch;
   let metadataFetches = 0;
-  t.mock.method(globalThis, 'fetch', (url, opts) => {
+  t.mock.method(globalThis, 'fetch', (url: Parameters<typeof fetch>[0], opts?: RequestInit) => {
     if (String(url) !== clientId) return localFetch(url, opts);
     metadataFetches++;
-    assert.equal(opts.redirect, 'manual');
+    assert.equal(opts?.redirect, 'manual');
     return Promise.resolve(Response.json({
       client_id: clientId, application_type: 'native', token_endpoint_auth_method: 'none',
       redirect_uris: ['http://127.0.0.1/callback', 'http://localhost/callback'],
@@ -64,8 +77,8 @@ test('authorization code and PKCE flow reaches MCP and revokes the original toke
   const dependencies = {
     loadPolicy,
     wecom: {
-      loginUrl: (state) => `https://wecom.example.test/login?state=${state}`,
-      identify: async (code) => {
+      loginUrl: (state: string) => `https://wecom.example.test/login?state=${state}`,
+      identify: async (code: string) => {
         assert.equal(code, wecomCode);
         return 'alice';
       },
@@ -73,16 +86,19 @@ test('authorization code and PKCE flow reaches MCP and revokes the original toke
   };
   const oauth = createOAuth(oauthConfig, dependencies);
   const server = http.createServer(createHandler(config, {
-    oauth, loadPolicy, databases: { isolated: {}, restricted_test: {} }, audit: () => {},
+    oauth, loadPolicy, databases: { isolated: { unsafe: async () => [] }, restricted_test: { unsafe: async () => [] } }, audit: () => {},
   }));
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  t.after(() => new Promise((resolve) => server.close(resolve)));
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
 
-  const cookieJar = new Map();
-  async function request(target, opts = {}) {
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const port = address.port;
+  const cookieJar = new Map<string, string>();
+  async function request(target: string, opts: RequestInit & { headers?: Record<string, string> } = {}) {
     const url = new URL(target, issuer);
-    const response = await fetch(`http://127.0.0.1:${server.address().port}${url.pathname}${url.search}`, {
+    const response = await fetch(`http://127.0.0.1:${port}${url.pathname}${url.search}`, {
       ...opts, redirect: 'manual',
       headers: {
         'x-forwarded-proto': 'https', 'x-forwarded-host': new URL(issuer).host,
@@ -98,11 +114,13 @@ test('authorization code and PKCE flow reaches MCP and revokes the original toke
     return response;
   }
 
-  const metadata = await (await request('/.well-known/oauth-authorization-server')).json();
+  const metadata = await (await request('/.well-known/oauth-authorization-server')).json() as {
+    issuer: string; client_id_metadata_document_supported: boolean; code_challenge_methods_supported: string[];
+  };
   assert.equal(metadata.issuer, issuer);
   assert.equal(metadata.client_id_metadata_document_supported, true);
   assert.deepEqual(metadata.code_challenge_methods_supported, ['S256']);
-  const resource = await (await request('/.well-known/oauth-protected-resource/mcp')).json();
+  const resource = await (await request('/.well-known/oauth-protected-resource/mcp')).json() as { resource: string };
   assert.equal(resource.resource, config.resource);
 
   const verifier = 'a'.repeat(43);
@@ -112,17 +130,22 @@ test('authorization code and PKCE flow reaches MCP and revokes the original toke
     code_challenge: createHash('sha256').update(verifier).digest('base64url'),
     code_challenge_method: 'S256',
   });
-  const follow = (response) => {
+  const follow = (response: Response) => {
     const location = response.headers.get('location');
     assert.ok(location, `no redirect, HTTP ${response.status}`);
     return request(location);
   };
+  function redirectUrl(response: Response) {
+    const location = response.headers.get('location');
+    assert.ok(location, `expected redirect, HTTP ${response.status}`);
+    return new URL(location, issuer);
+  }
   async function authorize() {
     cookieJar.clear();
     const start = await request(`/auth?${params}`);
     assert.ok(start.headers.getSetCookie().some((cookie) => /\.sig=.*;.*Secure/i.test(cookie)));
     const wecom = await follow(start);
-    const state = new URL(wecom.headers.get('location')).searchParams.get('state');
+    const state = redirectUrl(wecom).searchParams.get('state');
     const callback = `/oauth/wecom?code=${wecomCode}&state=${state}`;
     assert.equal((await request(`/oauth/wecom?code=${wecomCode}a&state=${state}`)).status, 400);
     assert.equal((await request('/oauth/wecom?code=wecom-fixture-code&state=wrong')).status, 400);
@@ -132,36 +155,37 @@ test('authorization code and PKCE flow reaches MCP and revokes the original toke
     const consent = await follow(authenticated);
     const granted = await follow(consent);
     const finish = await follow(granted);
-    const clientReturn = new URL(finish.headers.get('location'));
+    const clientReturn = redirectUrl(finish);
     assert.equal(clientReturn.origin, new URL(redirectUri).origin);
     assert.equal(clientReturn.searchParams.get('state'), 'codex-state');
     assert.equal(clientReturn.searchParams.get('iss'), issuer);
-    assert.ok(clientReturn.searchParams.get('code'));
+    const code = clientReturn.searchParams.get('code');
+    assert.ok(code);
     return {
       grant_type: 'authorization_code', client_id: clientId, redirect_uri: redirectUri,
-      code: clientReturn.searchParams.get('code'), code_verifier: verifier,
+      code, code_verifier: verifier,
       resource: config.resource,
     };
   }
   const wrongResource = await request(`/auth?${new URLSearchParams({
     ...Object.fromEntries(params), resource: `${issuer}/other`,
   })}`);
-  assert.equal(new URL(wrongResource.headers.get('location')).searchParams.get('error'), 'invalid_target');
+  assert.equal(redirectUrl(wrongResource).searchParams.get('error'), 'invalid_target');
   const tokenParams = await authorize();
   assert.equal(metadataFetches, 1);
-  const form = (path, body) => request(path, {
+  const form = (path: string, body: Record<string, string>) => request(path, {
     method: 'POST', body: new URLSearchParams(body),
   });
   assert.equal((await form('/token', { ...tokenParams, code_verifier: 'b'.repeat(43) })).status, 400);
   const tokenResult = await form('/token', tokenParams);
-  const tokens = await tokenResult.json();
+  const tokens = await tokenResult.json() as AccessTokenResponse;
   assert.equal(tokenResult.status, 200, JSON.stringify(tokens));
   assert.equal(tokens.scope, 'ops:read');
   assert.ok(tokens.expires_in > 0 && tokens.expires_in <= 600);
   assert.equal(tokens.refresh_token, undefined);
   const token = tokens.access_token;
   assert.ok(token);
-  const list = (bearer) => request('/mcp', {
+  const list = (bearer: string) => request('/mcp', {
     method: 'POST',
     headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json',
       accept: 'application/json, text/event-stream' },
@@ -169,11 +193,11 @@ test('authorization code and PKCE flow reaches MCP and revokes the original toke
   });
   const listed = await list(token);
   assert.equal(listed.status, 200);
-  const tools = (await listed.json()).result.tools;
+  const tools = (await listed.json() as ListedTools).result.tools;
   assert.equal(tools.length, 3);
   assert.deepEqual(tools[0].inputSchema.properties.environment.enum, ['isolated']);
   members = [{ ...identity, authEpoch: 1, roles: ['prod_ops'] }];
-  const operators = (await (await list(token)).json()).result.tools;
+  const operators = (await (await list(token)).json() as ListedTools).result.tools;
   assert.deepEqual(operators[0].inputSchema.properties.environment.enum, ['isolated', 'restricted_test']);
   assert.equal((await list('product-token-that-is-not-minted-here')).status, 401);
   members = [{ ...identity, authEpoch: 2, disabled: true, roles: [] }];
@@ -181,9 +205,9 @@ test('authorization code and PKCE flow reaches MCP and revokes the original toke
   members = [{ ...identity, authEpoch: 2, roles: ['maintainer'] }];
   assert.equal((await list(token)).status, 401);
   const stale = await request(`/auth?${params}`);
-  assert.notEqual(new URL(stale.headers.get('location'), issuer).searchParams.has('code'), true);
+  assert.notEqual(new URL(stale.headers.get('location') ?? '/', issuer).searchParams.has('code'), true);
 
-  const revocable = await (await form('/token', await authorize())).json();
+  const revocable = await (await form('/token', await authorize())).json() as AccessTokenResponse;
   assert.equal((await list(revocable.access_token)).status, 200);
   assert.equal((await form('/token/revocation', { client_id: clientId, token: revocable.access_token })).status, 200);
   assert.equal((await list(revocable.access_token)).status, 401);
@@ -195,7 +219,7 @@ test('authorization code and PKCE flow reaches MCP and revokes the original toke
   const duplicate = await authorize();
   const exchanges = await Promise.all([form('/token', duplicate), form('/token', duplicate)]);
   assert.deepEqual(exchanges.map((response) => response.status).sort(), [200, 400]);
-  const expiring = await (await form('/token', await authorize())).json();
+  const expiring = await (await form('/token', await authorize())).json() as AccessTokenResponse;
   assert.equal((await list(expiring.access_token)).status, 200);
   await assert.rejects(createOAuth(oauthConfig, dependencies).verify(`Bearer ${expiring.access_token}`), /invalid_bearer/);
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 601_000 });

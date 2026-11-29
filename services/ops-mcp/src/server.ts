@@ -1,4 +1,4 @@
-import http from 'node:http';
+import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import postgres from 'postgres';
@@ -6,23 +6,35 @@ import { randomUUID } from 'node:crypto';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { challenge, resourceMetadata } from './auth.mjs';
-import { createOAuth } from './oauth.mjs';
-import { loadPolicy, TOOL_ROLES } from './policy.mjs';
-import { callTool, listTools } from './tools.mjs';
+import { challenge, resourceMetadata, type ResourceConfig } from './auth.js';
+import { createOAuth, type OAuthConfig } from './oauth.js';
+import { loadPolicy, TOOL_ROLES, type OpsIdentity, type OpsPolicy } from './policy.js';
+import { callTool, listTools, type Databases, type QueryDatabase } from './tools.js';
 
-export function loadConfig(env = process.env) {
-  const required = ['OPS_MCP_RESOURCE', 'OPS_MCP_CORP_ID', 'OPS_MCP_WECOM_AGENT_ID',
-    'OPS_MCP_WECOM_SECRET', 'OPS_MCP_POLICY_PATH', 'OPS_MCP_ISOLATED_DATABASE_URL',
-    'OPS_MCP_OAUTH_COOKIE_KEY', 'OPS_MCP_OAUTH_JWKS_PATH'];
-  for (const key of required) if (!env[key]) throw new Error(`missing ${key}`);
-  const resource = new URL(env.OPS_MCP_RESOURCE);
+type OAuthHandler = ReturnType<typeof createOAuth>;
+type VerifyAccess = (header?: string) => Promise<OpsIdentity>;
+type HandlerDependencies = {
+  databases: Databases;
+  loadPolicy?: () => Promise<OpsPolicy>;
+  audit?: (record: Record<string, unknown>) => void;
+} & ({ oauth: OAuthHandler; verify?: never } | { oauth?: never; verify: VerifyAccess });
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
+  function required(key: string): string {
+    const value = env[key];
+    if (!value) throw new Error(`missing ${key}`);
+    return value;
+  }
+  const corpId = required('OPS_MCP_CORP_ID');
+  const wecomAgentId = required('OPS_MCP_WECOM_AGENT_ID');
+  const cookieKey = required('OPS_MCP_OAUTH_COOKIE_KEY');
+  const resource = new URL(required('OPS_MCP_RESOURCE'));
   if (resource.protocol !== 'https:' || resource.href !== `${resource.origin}/mcp`) {
     throw new Error('OPS_MCP_RESOURCE must be the canonical HTTPS /mcp URL');
   }
-  if (!/^ww[a-zA-Z0-9]+$/.test(env.OPS_MCP_CORP_ID) ||
-      !/^\d+$/.test(env.OPS_MCP_WECOM_AGENT_ID) ||
-      !/^[a-zA-Z0-9_-]{43,}$/.test(env.OPS_MCP_OAUTH_COOKIE_KEY)) {
+  if (!/^ww[a-zA-Z0-9]+$/.test(corpId) ||
+      !/^\d+$/.test(wecomAgentId) ||
+      !/^[a-zA-Z0-9_-]{43,}$/.test(cookieKey)) {
     throw new Error('invalid WeCom identifiers or OAuth cookie key');
   }
   const cimdClientIds = (env.OPS_MCP_CIMD_CLIENT_IDS ??
@@ -36,20 +48,20 @@ export function loadConfig(env = process.env) {
   return {
     resource: resource.href,
     issuer: resource.origin,
-    corpId: env.OPS_MCP_CORP_ID,
-    wecomAgentId: env.OPS_MCP_WECOM_AGENT_ID,
-    wecomSecret: env.OPS_MCP_WECOM_SECRET,
-    cookieKey: env.OPS_MCP_OAUTH_COOKIE_KEY,
-    jwksPath: env.OPS_MCP_OAUTH_JWKS_PATH,
+    corpId,
+    wecomAgentId,
+    wecomSecret: required('OPS_MCP_WECOM_SECRET'),
+    cookieKey,
+    jwksPath: required('OPS_MCP_OAUTH_JWKS_PATH'),
     cimdClientIds,
-    policyPath: env.OPS_MCP_POLICY_PATH,
+    policyPath: required('OPS_MCP_POLICY_PATH'),
     port: Number(env.PORT ?? 3000),
-    isolatedDatabaseUrl: env.OPS_MCP_ISOLATED_DATABASE_URL,
+    isolatedDatabaseUrl: required('OPS_MCP_ISOLATED_DATABASE_URL'),
     restrictedTestDatabaseUrl: env.OPS_MCP_RESTRICTED_TEST_DATABASE_URL,
   };
 }
 
-export async function verifyReader(db, expectedDatabase) {
+export async function verifyReader(db: QueryDatabase, expectedDatabase?: string) {
   const rows = await db.unsafe(
     "SELECT current_database() AS database, current_user AS role, current_setting('default_transaction_read_only') AS read_only",
   );
@@ -59,14 +71,13 @@ export async function verifyReader(db, expectedDatabase) {
   }
 }
 
-export function createHandler(config, dependencies) {
+export function createHandler(config: ResourceConfig & { policyPath: string }, dependencies: HandlerDependencies) {
   const load = dependencies.loadPolicy ?? (() => loadPolicy(config.policyPath));
   const databases = dependencies.databases;
-  const oauth = dependencies.oauth ?? (dependencies.verify ? undefined :
-    createOAuth(config, { loadPolicy: load }));
-  const verify = dependencies.verify ?? oauth.verify;
+  const oauth = dependencies.oauth;
+  const verify = dependencies.verify ?? dependencies.oauth.verify;
   const audit = dependencies.audit ?? ((record) => console.info(JSON.stringify(record)));
-  return async (req, res) => {
+  return async (req: IncomingMessage, res: ServerResponse) => {
     const requestId = randomUUID();
     const started = Date.now();
     let url;
@@ -139,10 +150,11 @@ export function createHandler(config, dependencies) {
           tool: auditTool, environment, result: 'allowed', durationMs: Date.now() - started });
         return { content: [{ type: 'text', text: JSON.stringify(result) }] };
       } catch (error) {
+        const message = error instanceof Error ? error.message : 'internal_error';
         audit({ requestId, corpId: identity.corpId, userId: identity.userId,
-          tool: auditTool, environment: typeof environment === 'string' && Object.hasOwn(databases, environment) ? environment : 'invalid', result: error.message === 'forbidden' ? 'denied' : 'error',
+          tool: auditTool, environment: typeof environment === 'string' && Object.hasOwn(databases, environment) ? environment : 'invalid', result: message === 'forbidden' ? 'denied' : 'error',
           durationMs: Date.now() - started });
-        return { isError: true, content: [{ type: 'text', text: ['forbidden', 'invalid_arguments', 'environment_unavailable'].includes(error.message) ? error.message : 'internal_error' }] };
+        return { isError: true, content: [{ type: 'text', text: ['forbidden', 'invalid_arguments', 'environment_unavailable'].includes(message) ? message : 'internal_error' }] };
       }
     });
     const transport = new StreamableHTTPServerTransport({
@@ -162,17 +174,19 @@ export function createHandler(config, dependencies) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = loadConfig();
-  const databases = {
+  const databases: Databases & { isolated: QueryDatabase } = {
     isolated: postgres(config.isolatedDatabaseUrl, { max: 2, idle_timeout: 5 }),
   };
   if (config.restrictedTestDatabaseUrl) {
     databases.restricted_test = postgres(config.restrictedTestDatabaseUrl, { max: 2, idle_timeout: 5 });
   }
-  config.jwks = JSON.parse(await readFile(config.jwksPath, 'utf8'));
-  await loadPolicy(config.policyPath);
+  const jwks: OAuthConfig['jwks'] = JSON.parse(await readFile(config.jwksPath, 'utf8'));
+  const load = () => loadPolicy(config.policyPath);
+  await load();
   await verifyReader(databases.isolated, 'teamclu_test');
   if (databases.restricted_test) {
     await verifyReader(databases.restricted_test, 'teamclu_mcp_restricted_test');
   }
-  http.createServer(createHandler(config, { databases })).listen(config.port);
+  const oauth = createOAuth({ ...config, jwks }, { loadPolicy: load });
+  http.createServer(createHandler(config, { databases, oauth, loadPolicy: load })).listen(config.port);
 }

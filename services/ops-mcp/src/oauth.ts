@@ -1,17 +1,32 @@
 import { randomBytes } from 'node:crypto';
-import { Provider, errors } from 'oidc-provider';
-import { createWeCom } from './wecom.mjs';
-import { createOAuthState } from './oauth-state.mjs';
+import { Provider, errors, type Configuration } from 'oidc-provider';
+import { createWeCom, type WeComConfig } from './wecom.js';
+import { createOAuthState } from './oauth-state.js';
+
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { OpsIdentity, OpsPolicy } from './policy.js';
+import type { ResourceConfig } from './auth.js';
+
+export interface OAuthConfig extends ResourceConfig, WeComConfig {
+  cookieKey: string;
+  cimdClientIds: string[];
+  jwks: NonNullable<Configuration['jwks']>;
+}
+
+interface OAuthDependencies {
+  loadPolicy(): Promise<OpsPolicy>;
+  wecom?: ReturnType<typeof createWeCom>;
+}
 
 const scope = 'ops:read';
 const interactionPath = '/oauth/wecom';
 
-export function wecomIdentity(corpId, userId) {
+export function wecomIdentity(corpId: string, userId: string): Omit<OpsIdentity, 'authEpoch'> {
   return { corpId, userId, subject: `wecom:${corpId}:${userId}` };
 }
 
-export function createOAuth(config, { loadPolicy, wecom = createWeCom(config) }) {
-  const states = new Map();
+export function createOAuth(config: OAuthConfig, { loadPolicy, wecom = createWeCom(config) }: OAuthDependencies) {
+  const states = new Map<string, { uid: string; expires: number }>();
   const clientIds = new Set(config.cimdClientIds);
   const provider = new Provider(config.issuer, {
     adapter: createOAuthState(),
@@ -61,7 +76,7 @@ export function createOAuth(config, { loadPolicy, wecom = createWeCom(config) })
   provider.proxy = true;
   const providerHandler = provider.callback();
 
-  async function enrollment(userId) {
+  async function enrollment(userId: string) {
     const identity = wecomIdentity(config.corpId, userId);
     const policy = await loadPolicy();
     const member = policy.members.find((entry) => entry.corpId === identity.corpId &&
@@ -72,7 +87,7 @@ export function createOAuth(config, { loadPolicy, wecom = createWeCom(config) })
     return { ...identity, authEpoch: member.authEpoch };
   }
 
-  async function enrolledAccount(accountId) {
+  async function enrolledAccount(accountId: unknown) {
     const prefix = `wecom:${config.corpId}:`;
     if (typeof accountId !== 'string' || !accountId.startsWith(prefix)) return undefined;
     const parts = /^([a-zA-Z0-9_.@-]{1,128}):([1-9][0-9]*)$/.exec(accountId.slice(prefix.length));
@@ -81,23 +96,27 @@ export function createOAuth(config, { loadPolicy, wecom = createWeCom(config) })
     return identity && String(identity.authEpoch) === parts[2] ? identity : undefined;
   }
 
-  async function interact(req, res, url) {
+  async function interact(req: IncomingMessage, res: ServerResponse, url: URL) {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Referrer-Policy', 'no-referrer');
     const details = await provider.interactionDetails(req, res);
     if (details.prompt.name === 'consent') {
-      if (!await enrolledAccount(details.session?.accountId)) {
+      const accountId = details.session?.accountId;
+      const clientId = details.params.client_id;
+      if (typeof accountId !== 'string' || typeof clientId !== 'string' || !await enrolledAccount(accountId)) {
         return provider.interactionFinished(req, res, { error: 'access_denied' });
       }
       const grant = details.grantId ? await provider.Grant.find(details.grantId) : new provider.Grant({
-        accountId: details.session.accountId, clientId: details.params.client_id,
+        accountId, clientId,
       });
-      const scopes = details.prompt.details.missingOIDCScope ?? [];
-      if (scopes.length) grant.addOIDCScope(scopes.join(' '));
-      for (const [resource, resourceScopes] of Object.entries(
-        details.prompt.details.missingResourceScopes ?? {},
-      )) {
-        if (resource !== config.resource || resourceScopes.some((value) => value !== scope)) {
+      if (!grant) return provider.interactionFinished(req, res, { error: 'access_denied' });
+      const { missingOIDCScope, missingResourceScopes } = details.prompt.details;
+      if (Array.isArray(missingOIDCScope) && missingOIDCScope.length) {
+        grant.addOIDCScope(missingOIDCScope.join(' '));
+      }
+      for (const [resource, resourceScopes] of Object.entries(missingResourceScopes ?? {})) {
+        if (resource !== config.resource || !Array.isArray(resourceScopes) ||
+            resourceScopes.some((value) => value !== scope)) {
           return provider.interactionFinished(req, res, { error: 'invalid_scope' });
         }
         grant.addResourceScope(resource, resourceScopes.join(' '));
@@ -118,8 +137,8 @@ export function createOAuth(config, { loadPolicy, wecom = createWeCom(config) })
     }
     const state = url.searchParams.get('state');
     const code = url.searchParams.get('code');
-    const entry = states.get(state);
-    if (!entry || entry.expires <= Date.now() || entry.uid !== details.uid ||
+    const entry = state ? states.get(state) : undefined;
+    if (!state || !entry || entry.expires <= Date.now() || entry.uid !== details.uid ||
         url.searchParams.getAll('state').length !== 1 ||
         url.searchParams.getAll('code').length !== 1 ||
         !code || Buffer.byteLength(code) > 512) {
@@ -136,7 +155,7 @@ export function createOAuth(config, { loadPolicy, wecom = createWeCom(config) })
   }
 
   return {
-    async handler(req, res, url) {
+    async handler(req: IncomingMessage, res: ServerResponse, url: URL) {
       if (url.pathname !== interactionPath) return providerHandler(req, res);
       if (req.method !== 'GET') { res.writeHead(405, { Allow: 'GET' }).end(); return; }
       try {
@@ -145,7 +164,7 @@ export function createOAuth(config, { loadPolicy, wecom = createWeCom(config) })
         if (!res.headersSent) res.writeHead(400).end('WeCom sign-in could not be completed');
       }
     },
-    async verify(header) {
+    async verify(header?: string) {
       const match = /^Bearer ([A-Za-z0-9_-]{20,256})$/i.exec(header ?? '');
       if (!match) throw new Error('invalid_bearer');
       const token = await provider.AccessToken.find(match[1]);

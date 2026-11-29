@@ -1,4 +1,9 @@
-export function resourceMetadata(config) {
+export interface ResourceConfig {
+  resource: string;
+  issuer: string;
+}
+
+export function resourceMetadata(config: ResourceConfig) {
   return {
     resource: config.resource,
     authorization_servers: [config.issuer],
@@ -7,6 +12,6 @@ export function resourceMetadata(config) {
   };
 }
 
-export function challenge(config) {
+export function challenge(config: ResourceConfig) {
   return `Bearer resource_metadata="${config.issuer}/.well-known/oauth-protected-resource/mcp", scope="ops:read"`;
 }

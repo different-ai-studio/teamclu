@@ -1,6 +1,14 @@
-import { authorize } from './policy.mjs';
+import { authorize, type OpsIdentity, type OpsPolicy } from './policy.js';
 
-const toolDefinitions = Object.freeze({
+import type { Tool } from '@modelcontextprotocol/sdk/types.js';
+
+export interface QueryDatabase {
+  unsafe(query: string, parameters?: (string | number)[]): PromiseLike<readonly Record<string, unknown>[]>;
+}
+
+export type Databases = Partial<Record<'isolated' | 'restricted_test', QueryDatabase>>;
+
+const toolDefinitions: Readonly<Record<string, Tool>> = Object.freeze({
   list_teamclu_migrations: {
     name: 'list_teamclu_migrations',
     description: 'Read the TeamClu migration ledger. Results are bounded and contain filename and applied_at only.',
@@ -26,7 +34,7 @@ const toolDefinitions = Object.freeze({
   },
 });
 
-export function listTools(identity, environments, policy) {
+export function listTools(identity: OpsIdentity, environments: string[], policy: OpsPolicy): Tool[] {
   return Object.values(toolDefinitions).flatMap((tool) => {
     const allowed = environments.filter((env) => authorize(identity, tool.name, env, policy));
     if (!allowed.length) return [];
@@ -40,11 +48,12 @@ export function listTools(identity, environments, policy) {
   });
 }
 
-export async function callTool(identity, name, args, policy, databases) {
+export async function callTool(identity: OpsIdentity, name: string, args: Record<string, unknown> | undefined,
+  policy: OpsPolicy, databases: Databases) {
   const environment = args?.environment;
-  if (!authorize(identity, name, environment, policy)) throw new Error('forbidden');
+  if ((environment !== 'isolated' && environment !== 'restricted_test') || !authorize(identity, name, environment, policy)) throw new Error('forbidden');
   if (!args || typeof args !== 'object' || Array.isArray(args) ||
-      Object.keys(args).some((key) => !Object.hasOwn(toolDefinitions[name].inputSchema.properties, key))) {
+      Object.keys(args).some((key) => !Object.hasOwn(toolDefinitions[name].inputSchema.properties ?? {}, key))) {
     throw new Error('invalid_arguments');
   }
   const db = databases[environment];
@@ -53,7 +62,7 @@ export async function callTool(identity, name, args, policy, databases) {
     const prefix = args.prefix ?? '';
     const limit = args.limit ?? 50;
     if (typeof prefix !== 'string' || !/^[A-Za-z0-9_-]{0,64}$/.test(prefix) ||
-        !Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('invalid_arguments');
+        typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('invalid_arguments');
     const rows = await db.unsafe(
       'SELECT filename, applied_at FROM _selfhost.schema_migrations WHERE left(filename, length($1)) = $1 ORDER BY applied_at DESC, filename DESC LIMIT $2',
       [prefix, limit],
@@ -68,6 +77,6 @@ export async function callTool(identity, name, args, policy, databases) {
       (column) => ({ name: column.name, data_type: column.data_type, not_null: column.not_null }),
     ) };
   }
-  await db`SELECT 1`;
+  await db.unsafe('SELECT 1');
   return { database: 'ok' };
 }

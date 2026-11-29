@@ -1,19 +1,26 @@
 const server = 'https://qyapi.weixin.qq.com';
 
-export function createWeCom(config, fetchImpl = fetch) {
-  let access;
-  let pending;
-  async function request(path, params) {
+export interface WeComConfig {
+  issuer: string;
+  corpId: string;
+  wecomAgentId: string;
+  wecomSecret: string;
+}
+
+export function createWeCom(config: WeComConfig, fetchImpl: typeof fetch = fetch) {
+  let access: { token: string; expires: number } | undefined;
+  let pending: Promise<string> | undefined;
+  async function request(path: string, params: Record<string, string>) {
     const url = new URL(path, server);
-    url.search = new URLSearchParams(params);
+    url.search = new URLSearchParams(params).toString();
     const response = await fetchImpl(url, {
       redirect: 'error',
       signal: AbortSignal.timeout(5000),
     });
     if (!response.ok) throw new Error('wecom_http_error');
     const body = await response.json();
-    if (body.errcode !== 0) throw new Error('wecom_api_error');
-    return body;
+    if (!body || typeof body !== 'object' || !('errcode' in body) || body.errcode !== 0) throw new Error('wecom_api_error');
+    return body as Record<string, unknown>;
   }
 
   async function appToken() {
@@ -23,7 +30,7 @@ export function createWeCom(config, fetchImpl = fetch) {
       corpsecret: config.wecomSecret,
     }).then((body) => {
       if (typeof body.access_token !== 'string' || !body.access_token ||
-          !Number.isFinite(body.expires_in) || body.expires_in <= 0) {
+          typeof body.expires_in !== 'number' || !Number.isFinite(body.expires_in) || body.expires_in <= 0) {
         throw new Error('wecom_token_invalid');
       }
       access = {
@@ -36,15 +43,15 @@ export function createWeCom(config, fetchImpl = fetch) {
   }
 
   return {
-    loginUrl(state) {
+    loginUrl(state: string) {
       const url = new URL('https://login.work.weixin.qq.com/wwlogin/sso/login');
       url.search = new URLSearchParams({
         login_type: 'CorpApp', appid: config.corpId, agentid: config.wecomAgentId,
         redirect_uri: `${config.issuer}/oauth/wecom`, state,
-      });
+      }).toString();
       return url.href;
     },
-    async identify(code) {
+    async identify(code: string) {
       const body = await request('/cgi-bin/auth/getuserinfo', {
         access_token: await appToken(), code,
       });

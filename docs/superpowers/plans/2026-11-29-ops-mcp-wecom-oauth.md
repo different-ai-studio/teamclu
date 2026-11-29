@@ -20,10 +20,10 @@
 ### 1. 固化分支基线与 OAuth 边界
 
 - [ ] 用 `git status --short` 和 `git diff --stat` 记录已有改动，核对未跟踪的源文件，按以下任务复用验证后的代码。将此前 Casdoor 文档标为历史方案，并更新现行服务 README。
-- [ ] 在 `services/ops-mcp/src/wecom.mjs` 固定企业微信网页登录和服务端换码地址。验证上游成功状态与成员 UserID，拒绝外部用户、重复回调、跨浏览器 state 和超时回调。错误响应与日志统一去掉上游 URL 和凭据。
-- [ ] 在 `src/oauth.mjs` 和 `src/oauth-state.mjs` 确定 issuer、精确 MCP resource、官方 CIMD 允许名单、S256、授权码一次消费和短令牌。确认 SDK 对回调 Host、资源发现、令牌撤销、反向代理路径的行为。状态设置 TTL 和容量上限，单副本重启测试验证旧令牌失效。
-- [ ] 在 `src/server.mjs`、`src/policy.mjs`、`src/tools.mjs` 配置已启用的数据环境，共用 list/call 授权。校验策略中的单调 `authEpoch`，将其贯穿扫码会话、授权码和令牌。禁用时推进 epoch 并保留记录。恢复后同时拒绝旧令牌和撤权前建立的登录状态，要求重新扫码。验证原子策略更新与同一秒内撤权再恢复。确认所有 OAuth 回调和返回路径都匹配配置的 origin。
-- [ ] 对 `test/auth.test.mjs`、`test/server.test.mjs` 和既有权限测试补上测试矩阵中草稿尚未覆盖的项。在镜像使用的 Node 24 运行 `npm ci && npm test`，再运行 `bash test/ledger-acl.sh`。命令退出 0 才进入镜像检查。
+- [ ] 在 `services/ops-mcp/src/wecom.ts` 固定企业微信网页登录和服务端换码地址。验证上游成功状态与成员 UserID，拒绝外部用户、重复回调、跨浏览器 state 和超时回调。错误响应与日志统一去掉上游 URL 和凭据。
+- [ ] 在 `src/oauth.ts` 和 `src/oauth-state.ts` 确定 issuer、精确 MCP resource、官方 CIMD 允许名单、S256、授权码一次消费和短令牌。确认 SDK 对回调 Host、资源发现、令牌撤销、反向代理路径的行为。状态设置 TTL 和容量上限，单副本重启测试验证旧令牌失效。
+- [ ] 在 `src/server.ts`、`src/policy.ts`、`src/tools.ts` 配置已启用的数据环境，共用 list/call 授权。校验策略中的单调 `authEpoch`，将其贯穿扫码会话、授权码和令牌。禁用时推进 epoch 并保留记录。恢复后同时拒绝旧令牌和撤权前建立的登录状态，要求重新扫码。验证原子策略更新与同一秒内撤权再恢复。确认所有 OAuth 回调和返回路径都匹配配置的 origin。
+- [ ] 对 `test/auth.test.ts`、`test/server.test.ts` 和既有权限测试补上测试矩阵中草稿尚未覆盖的项。在镜像使用的 Node 24 运行 `npm ci && npm run build && npm run typecheck && npm test`，再运行 `bash test/ledger-acl.sh`。命令退出 0 才进入镜像检查。
 
 ### 2. 准备杭州隔离试运行
 

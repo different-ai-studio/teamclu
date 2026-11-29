@@ -1,13 +1,29 @@
 import { readFile } from 'node:fs/promises';
 
+export interface OpsIdentity {
+  corpId: string;
+  userId: string;
+  subject: string;
+  authEpoch: number;
+}
+
+interface PolicyMember extends OpsIdentity {
+  disabled?: boolean;
+  roles: Array<'maintainer' | 'prod_ops'>;
+}
+
+export interface OpsPolicy {
+  members: PolicyMember[];
+}
+
 export const TOOL_ROLES = Object.freeze({
   list_teamclu_migrations: 'maintainer',
   list_allowed_schema: 'maintainer',
   get_service_health: 'maintainer',
 });
 
-export async function loadPolicy(path) {
-  const parsed = JSON.parse(await readFile(path, 'utf8'));
+export async function loadPolicy(path: string): Promise<OpsPolicy> {
+  const parsed: OpsPolicy | null = JSON.parse(await readFile(path, 'utf8'));
   if (!parsed || !Array.isArray(parsed.members)) throw new Error('invalid ops policy');
   const subjects = new Set();
   for (const entry of parsed.members) {
@@ -25,8 +41,8 @@ export async function loadPolicy(path) {
   return parsed;
 }
 
-export function authorize(identity, tool, environment, policy) {
-  if (!Object.hasOwn(TOOL_ROLES, tool) || !['isolated', 'restricted_test'].includes(environment)) return false;
+export function authorize(identity: OpsIdentity, tool: string, environment: unknown, policy: OpsPolicy) {
+  if (!Object.hasOwn(TOOL_ROLES, tool) || (environment !== 'isolated' && environment !== 'restricted_test')) return false;
   const member = policy.members.find(
     (entry) => entry.corpId === identity.corpId && entry.userId === identity.userId &&
     entry.subject === identity.subject,
@@ -39,6 +55,6 @@ export function authorize(identity, tool, environment, policy) {
   return true;
 }
 
-export function visibleTools(identity, environment, policy) {
+export function visibleTools(identity: OpsIdentity, environment: string, policy: OpsPolicy) {
   return Object.keys(TOOL_ROLES).filter((name) => authorize(identity, name, environment, policy));
 }

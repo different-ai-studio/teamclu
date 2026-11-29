@@ -33,8 +33,8 @@ psql -d teamclu_mcp_restricted_test -v ON_ERROR_STOP=1 -c "UPDATE _selfhost.sche
 psql -d teamclu_mcp_restricted_test -v ON_ERROR_STOP=1 -f "$root/services/ops-mcp/sql/ledger-reader-forward.sql" >/dev/null
 PGUSER=teamclu_mcp_reader node --input-type=module <<'JS' >/dev/null
 import postgres from 'postgres';
-import { verifyReader } from './src/server.mjs';
-import { callTool } from './src/tools.mjs';
+import { verifyReader } from './dist/server.js';
+import { callTool } from './dist/tools.js';
 const connect = (database) => postgres({ host: process.env.PGHOST,
   port: Number(process.env.PGPORT), username: process.env.PGUSER, database, max: 1 });
 const db = connect('teamclu_test');

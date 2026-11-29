@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
-import { createHandler, loadConfig, verifyReader } from '../src/server.mjs';
+import type { OpsPolicy } from '../src/policy.js';
+import type { InitializeResult, ListToolsResult } from '@modelcontextprotocol/sdk/types.js';
+import { createHandler, loadConfig, verifyReader } from '../src/server.js';
 
 const config = {
   issuer: 'https://auth.example.test/orgs/ops',
@@ -12,10 +14,10 @@ const config = {
   policyPath: '/unused',
 };
 const identity = { corpId: 'wwcorpa', userId: 'alice', subject: 'wecom:wwcorpa:alice', authEpoch: 1, scopes: new Set(['ops:read']) };
-let policy = { members: [{ corpId: 'wwcorpa', userId: 'alice', subject: 'wecom:wwcorpa:alice', authEpoch: 1, roles: ['maintainer'] }] };
+let policy: OpsPolicy = { members: [{ corpId: 'wwcorpa', userId: 'alice', subject: 'wecom:wwcorpa:alice', authEpoch: 1, roles: ['maintainer'] }] };
 
 test('HTTP MCP challenges unauthenticated requests and denies hidden direct calls', async () => {
-  const audits = [];
+  const audits: Record<string, unknown>[] = [];
   const server = http.createServer(createHandler(config, {
     verify: async (header) => {
       if (header !== 'Bearer good') throw new Error('invalid token');
@@ -27,16 +29,19 @@ test('HTTP MCP challenges unauthenticated requests and denies hidden direct call
   }));
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  const base = `http://127.0.0.1:${server.address().port}`;
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const base = `http://127.0.0.1:${address.port}`;
   try {
     const metadata = await fetch(`${base}/.well-known/oauth-protected-resource`);
-    assert.equal((await metadata.json()).resource, config.resource);
+    assert.equal((await metadata.json() as { resource: string }).resource, config.resource);
     const unauth = await fetch(`${base}/mcp`, { method: 'POST' });
     assert.equal(unauth.status, 401);
-    assert.match(unauth.headers.get('www-authenticate'), /resource_metadata=/);
+    assert.match(unauth.headers.get('www-authenticate') ?? '', /resource_metadata=/);
     const product = await fetch(`${base}/mcp`, { method: 'POST', headers: { authorization: 'Bearer product' } });
     assert.equal(product.status, 401);
-    const request = async (id, method, params) => {
+    type ToolResult = { isError?: boolean; content: Array<{ text: string }> };
+    async function request<T = ToolResult>(id: number, method: string, params: Record<string, unknown>) {
       const response = await fetch(`${base}/mcp`, {
         method: 'POST',
         headers: {
@@ -47,15 +52,15 @@ test('HTTP MCP challenges unauthenticated requests and denies hidden direct call
         body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
       });
       assert.equal(response.status, 200);
-      return response.json();
-    };
-    const init = await request(1, 'initialize', {
+      return await response.json() as { result: T };
+    }
+    const init = await request<InitializeResult>(1, 'initialize', {
       protocolVersion: '2025-03-26',
       capabilities: {},
       clientInfo: { name: 'test', version: '1' },
     });
     assert.equal(init.result.serverInfo.name, 'teamclu-ops-mcp');
-    const listed = await request(2, 'tools/list', {});
+    const listed = await request<ListToolsResult>(2, 'tools/list', {});
     assert.equal(listed.result.tools.length, 3);
     const denied = await request(3, 'tools/call', {
       name: 'apply_migration', arguments: { environment: 'isolated' },
@@ -71,7 +76,7 @@ test('HTTP MCP challenges unauthenticated requests and denies hidden direct call
     });
     assert.equal(ok.result.isError, undefined);
     policy = { members: [] };
-    const revokedList = await request(5, 'tools/list', {});
+    const revokedList = await request<ListToolsResult>(5, 'tools/list', {});
     assert.equal(revokedList.result.tools.length, 0);
     const revokedCall = await request(6, 'tools/call', {
       name: 'list_teamclu_migrations', arguments: { environment: 'isolated' },

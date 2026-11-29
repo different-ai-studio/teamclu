@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { authorize, loadPolicy, visibleTools } from '../src/policy.mjs';
+import { authorize, loadPolicy, visibleTools, type OpsPolicy } from '../src/policy.js';
 
 const alice = { corpId: 'wwcorpa', userId: 'alice', subject: 'wecom:wwcorpa:alice', authEpoch: 1 };
 const bob = { corpId: 'wwcorpa', userId: 'bob', subject: 'wecom:wwcorpa:bob', authEpoch: 1 };
-const policy = { members: [
+const policy: OpsPolicy = { members: [
   { corpId: 'wwcorpa', userId: 'alice', subject: 'wecom:wwcorpa:alice', authEpoch: 1, roles: ['maintainer'] },
   { corpId: 'wwcorpa', userId: 'bob', subject: 'wecom:wwcorpa:bob', authEpoch: 1, roles: ['prod_ops'] },
 ] };
@@ -19,7 +19,7 @@ test('same policy gates visibility and direct invocation', () => {
   assert.equal(authorize(bob, 'list_teamclu_migrations', 'restricted_test', policy), true);
   assert.equal(authorize(bob, 'apply_migration', 'restricted_test', policy), false);
   assert.equal(authorize({ corpId: 'other', userId: 'alice', subject: 'wecom:wwcorpa:alice', authEpoch: 1 }, 'get_service_health', 'isolated', policy), false);
-  assert.equal(authorize({ corpId: 'wwcorpa', userId: 'alice', subject: 'ops/impostor' }, 'get_service_health', 'isolated', policy), false);
+  assert.equal(authorize({ corpId: 'wwcorpa', userId: 'alice', subject: 'ops/impostor', authEpoch: 1 }, 'get_service_health', 'isolated', policy), false);
 });
 
 test('policy removal takes effect on next read, including an existing identity', async () => {

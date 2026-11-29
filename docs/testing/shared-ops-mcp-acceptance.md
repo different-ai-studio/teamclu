@@ -6,7 +6,8 @@ The direct WeCom and Codex OAuth implementation runs in `services/ops-mcp`.
 The approved trial origin is `https://ops-mcp.teamclu.cn`. Deployment and live
 account acceptance are separate from this local verification.
 
-- Node 24.22.3 service suite passed 11 tests using synthetic WeCom responses
+- The TypeScript build and strict type checks passed on Node 24.22.3.
+  The service suite passed 11 tests using synthetic WeCom responses
   and a fixture matching the public Codex CIMD document. It covers discovery, signed cookies, S256, callback binding and
   replay, concurrent code exchange, exact resource checks, short opaque
   tokens, token revocation, expiration, restart, and epoch-based account
@@ -14,7 +15,7 @@ account acceptance are separate from this local verification.
   and that each role sees only the environments it can call.
 - A disposable PostgreSQL cluster verifies the two fixture ledger targets
   `teamclu_test` and `teamclu_mcp_restricted_test`. Each returns a different
-  synthetic migration filename. The reader is read-only and cannot retrieve
+  synthetic migration filename when queried through the compiled JavaScript. The reader is read-only and cannot retrieve
   the fixture's private column or unrelated table. A separate synthetic
   Studio reader retains its prior read privilege.
 - The previous branch's Casdoor tests are historical. The local tests do not
