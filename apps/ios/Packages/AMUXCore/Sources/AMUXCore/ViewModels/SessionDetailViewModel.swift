@@ -1977,6 +1977,11 @@ public final class SessionDetailViewModel {
             return
         }
         guard message.kind == .text else { return }
+        // An app page's action (kind `app_action` in the database) reaches
+        // live as text with no sender, which would draw as the reader's own
+        // bubble. History skips the kind, so live does too until it has a
+        // view of its own (docs/specs/2026-11-29-app-agent-session-design.md).
+        if Self.isAppActionMetadata(message.metadataJson) { return }
         let myActorID = teamcluService?.currentHumanActorId ?? ""
         if !myActorID.isEmpty, message.senderActorID == myActorID { return }
         let content = message.content
@@ -2000,6 +2005,14 @@ public final class SessionDetailViewModel {
             modelContext: modelContext
         )
         if dirty { recomputeGroups() }
+    }
+
+    /// Whether a live message's metadata marks it as an app page's action.
+    nonisolated static func isAppActionMetadata(_ json: String) -> Bool {
+        guard !json.isEmpty, let data = json.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return false }
+        return object["app_action"] is [String: Any]
     }
 
     /// Normalises an envelope's `actor_id` into a bucket key. No resolution
@@ -2474,6 +2487,7 @@ public final class SessionDetailViewModel {
             // to "user_message" still rehydrate. Drop once those rows
             // age out.
             case "user_message", "user_prompt", "text": kind = .userPrompt
+            // Everything else, `app_action` included, has no view here.
             default: continue
             }
             if kind == .output, let trace = record.trace,

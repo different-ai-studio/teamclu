@@ -329,17 +329,17 @@ impl DaemonServer {
     ///
     /// The permission mode is the session's own (remembered, or the default):
     /// a visitor's action must not widen what the agent may do.
-    pub(super) async fn cold_start_runtime_on_seat(&mut self, session_id: &str) -> bool {
+    pub(super) async fn cold_start_runtime_on_seat(&mut self, session_id: &str) -> SeatStart {
         let seat = match self
             .backend
             .fetch_session_workspace(session_id, self.backend.actor_id())
             .await
         {
             Ok(Some(ws)) if !ws.trim().is_empty() => ws,
-            Ok(_) => return false,
+            Ok(_) => return SeatStart::NoSeat,
             Err(e) => {
                 warn!(session_id = %session_id, error = %e, "cold start on seat: seat lookup failed");
-                return false;
+                return SeatStart::Failed(e.to_string());
             }
         };
         let worktree = match self.workspace_resolver.resolve(&seat).await {
@@ -354,7 +354,7 @@ impl DaemonServer {
                     workspace_id = %seat,
                     "cold start on seat: the seat's path is not on this machine"
                 );
-                return false;
+                return SeatStart::NotOnThisMachine;
             }
         };
         let agent_type = self.agents.lock().await.default_agent_type();
@@ -370,7 +370,7 @@ impl DaemonServer {
             )
             .await
         {
-            Ok(_) => true,
+            Ok(_) => SeatStart::Started,
             Err(e) => {
                 warn!(
                     session_id = %session_id,
@@ -378,7 +378,7 @@ impl DaemonServer {
                     error = %e.error_message,
                     "cold start on seat: start failed"
                 );
-                false
+                SeatStart::Failed(e.error_message)
             }
         }
     }
@@ -512,6 +512,49 @@ impl DaemonServer {
             acp_session_id,
         ));
         let _ = self.sessions.save(&self.sessions_path);
+    }
+}
+
+/// What [`DaemonServer::cold_start_runtime_on_seat`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum SeatStart {
+    Started,
+    /// The agent's participant row names no workspace.
+    NoSeat,
+    /// It names one whose path is not on this machine.
+    NotOnThisMachine,
+    /// The seat lookup or the start itself failed.
+    Failed(String),
+}
+
+impl SeatStart {
+    pub(super) fn is_started(&self) -> bool {
+        matches!(self, SeatStart::Started)
+    }
+
+    /// The line posted in the session when a mention could not be delivered
+    /// (spec 2026-11-29 §10): without it the sender only sees no reply.
+    pub(super) fn undelivered_notice(&self) -> Option<String> {
+        let why = match self {
+            SeatStart::Started => return None,
+            SeatStart::NoSeat => {
+                "它在这个会话里没有绑定工作区。请先为它选好工作区，再重新发送。".to_string()
+            }
+            SeatStart::NotOnThisMachine => {
+                "它在这个会话里绑定的工作区不在运行它的这台设备上。".to_string()
+            }
+            SeatStart::Failed(e) => format!("启动失败：{e}"),
+        };
+        Some(format!("agent 收到了提及，但没能处理这条消息：{why}"))
+    }
+
+    pub(super) fn reason_code(&self) -> &'static str {
+        match self {
+            SeatStart::Started => "started",
+            SeatStart::NoSeat => "no_seat",
+            SeatStart::NotOnThisMachine => "seat_not_on_this_machine",
+            SeatStart::Failed(_) => "start_failed",
+        }
     }
 }
 
@@ -1182,8 +1225,9 @@ mod tests {
             crate::runtime::test_support::install_capturing_backend(&mut manager)
         };
 
-        assert!(
-            !fixture.server.cold_start_runtime_on_seat("app-main").await,
+        assert_eq!(
+            fixture.server.cold_start_runtime_on_seat("app-main").await,
+            super::SeatStart::NoSeat,
             "no seat, no runtime"
         );
         assert!(captures.lock().unwrap().is_empty());
@@ -1192,7 +1236,11 @@ mod tests {
             ("app-main".to_string(), "agent-actor".to_string()),
             "ws-main".to_string(),
         );
-        assert!(fixture.server.cold_start_runtime_on_seat("app-main").await);
+        assert!(fixture
+            .server
+            .cold_start_runtime_on_seat("app-main")
+            .await
+            .is_started());
         let captures = captures.lock().unwrap();
         assert_eq!(captures.len(), 1, "one runtime started");
         assert_eq!(
@@ -1251,7 +1299,11 @@ mod tests {
             let mut manager = fixture.server.agents.lock().await;
             crate::runtime::test_support::install_capturing_backend(&mut manager)
         };
-        assert!(fixture.server.cold_start_runtime_on_seat("app-main").await);
+        assert!(fixture
+            .server
+            .cold_start_runtime_on_seat("app-main")
+            .await
+            .is_started());
         assert_eq!(only_permission(&captures), PermissionPolicy::Full);
     }
 }

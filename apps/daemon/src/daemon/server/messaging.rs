@@ -981,6 +981,70 @@ impl DaemonServer {
         Ok(())
     }
 
+    /// Tell the session that a mention of this daemon's agent went nowhere.
+    ///
+    /// Once per message: the inbox copy and the live copy of one message both
+    /// end up here. Written as a system message from the agent, which
+    /// `route_session_message` skips as self-authored, and it mentions no one,
+    /// so nothing routes it back.
+    async fn post_undelivered_notice(
+        &self,
+        session_id: &str,
+        message: &crate::proto::teamclu::Message,
+        started: &super::collab_runtime_ensure::SeatStart,
+    ) {
+        let Some(notice) = started.undelivered_notice() else {
+            return;
+        };
+        let Some(tc) = self.teamclu.as_ref() else {
+            return;
+        };
+        if !message.message_id.is_empty()
+            && !tc
+                .message_dedup()
+                .claim_message(session_id, &format!("undelivered:{}", message.message_id))
+        {
+            return;
+        }
+        let metadata_json = serde_json::json!({
+            "source": "daemon",
+            "undelivered": {
+                "messageId": message.message_id,
+                "reason": started.reason_code(),
+            },
+        })
+        .to_string();
+        let backend = self.backend.clone();
+        let persisted = tc
+            .emit_session_message(
+                crate::teamclu::session_manager::SessionMessageWrite {
+                    session_id,
+                    sender_actor_id: &self.actor_id,
+                    kind: crate::proto::teamclu::MessageKind::System,
+                    content: &notice,
+                    metadata_json: &metadata_json,
+                    model: "",
+                    turn_id: "",
+                    reply_to_message_id: &message.message_id,
+                    sequence: 0,
+                    claim_before_publish: true,
+                    persist_local: false,
+                    persist_backend: true,
+                    attachments: None,
+                    attachment_urls: Vec::new(),
+                },
+                Some(&backend),
+            )
+            .await;
+        info!(
+            session_id = %session_id,
+            message_id = %message.message_id,
+            reason = started.reason_code(),
+            persisted = ?persisted,
+            "route_session_message: mention undelivered; told the session"
+        );
+    }
+
     /// Announce a visitor's action on `session/{id}/live`.
     ///
     /// The gateway writes it with a database function, so no client published
@@ -1057,21 +1121,25 @@ impl DaemonServer {
             }
 
             // Never run here, but this daemon is mentioned: start on its seat
-            // in the session (spec 2026-11-29 D10) and deliver.
-            if mention_actor_ids.iter().any(|m| m == &self.actor_id)
-                && self.cold_start_runtime_on_seat(session_id).await
-            {
-                let runtime_ids = self.coalesce_session_runtimes(session_id).await;
-                if !runtime_ids.is_empty() {
-                    self.route_session_message_to_runtimes(
-                        session_id,
-                        message,
-                        mention_actor_ids,
-                        runtime_ids,
-                    )
-                    .await;
-                    return;
+            // in the session (spec 2026-11-29 D10) and deliver. When that is
+            // not possible, say so in the session instead of going quiet.
+            if mention_actor_ids.iter().any(|m| m == &self.actor_id) {
+                let started = self.cold_start_runtime_on_seat(session_id).await;
+                if started.is_started() {
+                    let runtime_ids = self.coalesce_session_runtimes(session_id).await;
+                    if !runtime_ids.is_empty() {
+                        self.route_session_message_to_runtimes(
+                            session_id,
+                            message,
+                            mention_actor_ids,
+                            runtime_ids,
+                        )
+                        .await;
+                        return;
+                    }
                 }
+                self.post_undelivered_notice(session_id, message, &started)
+                    .await;
             }
 
             // We're subscribed to session/{sid}/live but have no runtime
@@ -2249,5 +2317,77 @@ mod catchup_message_tests {
             message_attachment_urls(&proto),
             vec!["https://storage.test/attachments/t/s/a.jpg".to_string()]
         );
+    }
+}
+
+#[cfg(test)]
+mod undelivered_notice_tests {
+    use std::sync::Arc;
+
+    use crate::backend::mock::MockBackend;
+    use crate::daemon::server::tests::test_server_with_cloud_api;
+
+    fn mention(id: &str) -> crate::proto::teamclu::Message {
+        crate::proto::teamclu::Message {
+            message_id: id.to_string(),
+            session_id: "app-main".to_string(),
+            sender_actor_id: String::new(),
+            kind: crate::proto::teamclu::MessageKind::Text as i32,
+            content: "[App 动作] 账本 · submit".to_string(),
+            ..Default::default()
+        }
+    }
+
+    /// Spec 2026-11-29 §10: a mention that finds no seat says so in the
+    /// session, once, even though the inbox and live copies both arrive.
+    #[tokio::test]
+    async fn a_mention_with_no_seat_tells_the_session_once() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
+        let mock = MockBackend::with_identity("team-test", "agent-actor");
+        let mut fixture = test_server_with_cloud_api(Arc::new(mock.clone()));
+        let mentions = vec!["agent-actor".to_string()];
+
+        let msg = mention("m-1");
+        fixture
+            .server
+            .route_session_message("app-main", &msg, &mentions)
+            .await;
+        fixture
+            .server
+            .route_session_message("app-main", &msg, &mentions)
+            .await;
+
+        let st = mock.state();
+        assert_eq!(st.messages_inserted.len(), 1, "one notice for one message");
+        let notice = &st.messages_inserted[0];
+        assert_eq!(notice.kind, "system");
+        assert_eq!(notice.sender_actor_id, "agent-actor");
+        assert_eq!(notice.session_id, "app-main");
+        assert_eq!(notice.reply_to_message_id, "m-1");
+        assert!(
+            notice.content.contains("没有绑定工作区"),
+            "{}",
+            notice.content
+        );
+        let meta: serde_json::Value = serde_json::from_str(&notice.metadata_json).unwrap();
+        assert_eq!(meta["undelivered"]["reason"], "no_seat");
+        assert!(meta.get("mention_actor_ids").is_none());
+    }
+
+    /// A message that does not mention this agent is not its business.
+    #[tokio::test]
+    async fn an_unmentioned_message_with_no_runtime_posts_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
+        let mock = MockBackend::with_identity("team-test", "agent-actor");
+        let mut fixture = test_server_with_cloud_api(Arc::new(mock.clone()));
+
+        fixture
+            .server
+            .route_session_message("app-main", &mention("m-2"), &[])
+            .await;
+
+        assert!(mock.state().messages_inserted.is_empty());
     }
 }

@@ -323,7 +323,10 @@ const final = await h.wait({ timeoutMs: 120000 })  // 轮询 GET /__teamclu/acti
   - socket 正常绑定时，TCP 上的部署类操作一律拒绝（`use_the_socket`），因为同用户的任何进程都能读 root token。socket 没绑上时 TCP 照旧，避免这台机器完全没法部署。
   - Windows 没有能给出进程号的 socket，**部署限制在 Windows 上不生效**。
   - **剩下的缺口**：agent 拿 cloud token 直接调 Cloud API 的部署接口仍然能绕过。P2 让主会话 host 拿到的 cloud token 带一个标记，由 FC 拒绝部署路由。
-- **冷启动**（D10）：被 @ 但没有 runtime、也没有可恢复的绑定时，按 agent 在该会话里的座位冷启动。只认座位，不回落到默认工作区。找不到座位时目前只打 warn，「在会话里发一条系统消息说明原因」还没做。
+- **冷启动**（D10）：被 @ 但没有 runtime、也没有可恢复的绑定时，按 agent 在该会话里的座位冷启动。只认座位，不回落到默认工作区。被 @ 却没能启动时（没有座位、座位不在这台机器上、启动失败），daemon 以 agent 的身份在会话里写一条 `system` 消息说明原因，`reply_to` 指向原消息，`metadata.undelivered.reason` 是 `no_seat` / `seat_not_on_this_machine` / `start_failed`。inbox 和 live 两份副本会各到一次，所以按原消息 id 去重，只写一条。
+- **客户端核对**（§4.3）：
+  - Expo：历史里的 `app_action` 和实时推送的 text 都画成左侧气泡，显示 `content` 摘要，不会被当成自己发的，不用改。
+  - iOS：历史接口本来就跳过不认识的 kind，所以 `app_action` 不显示。但实时推送到的是发送者为空的 text，原来会被画成「You」的气泡，重新加载后又消失。现在实时路径看到 `metadata.app_action` 也跳过，和历史保持一致。这和上面「不丢弃、显示摘要」的目标不一样：iOS 目前看不到动作本身，只看得到 agent 的回复，要等 iOS 做了卡片才能补上。
 - **权限模式（11/29 已定：完全访问）**：主会话和渠道会话一样按无人值守处理。runtime 的 worktree 在 `.teamclu-main/` 下时，默认完全访问；主人明确选过的模式（客户端传入或该会话已记住的）仍然优先，所以主人可以主动收紧。部署始终被拒绝，和权限模式无关。
 - **enable 流程**：`amuxd app agent enable --session <id>` 不带 `--worktree` 时，在本机 checkout 旁边建 `.teamclu-main/<slug>`（分支 `teamclu/main-session`，已有分支只检出、不重置），登记为 workspace，再把 agent 在该会话里的座位移过去。checkout 不是 git 仓库时报错，提示用 `--worktree` 指定。
 
