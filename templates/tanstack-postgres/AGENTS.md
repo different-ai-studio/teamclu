@@ -112,6 +112,10 @@ app 可以开启**主会话**：主人的 agent 在一个专用 worktree 里照�
   保留，不要建这个前缀下的路由。
 - 访客必须登录；没登录时 SDK 会自动跳转平台登录，页面本身照旧公开。
 - 页面、数据格式、错误处理和 agent 怎么回复，都以内置 `app-actions` skill 为准。
+- **访客不是平台用户时**（比如求职者用 App 自己的短信登录），由服务端投递：用
+  `src/lib/server-action.ts` 的 `postServerAction`。要先由 app 管理员在 Agent 分组里
+  打开「允许 App 后端投递动作」，`clientId` 用业务主键（`application-<id>`），文件
+  先存进本 app 的存储再传 key。
 
 ## 登录（`auth_mode`）
 

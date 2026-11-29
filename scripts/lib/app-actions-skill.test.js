@@ -53,3 +53,28 @@ test('templates, the deploy skill and the app prompt route action work to app-ac
   assert.match(read('packages/app/src/lib/skills/deploy-app/SKILL.md'), /app-actions/);
   assert.match(read('apps/daemon/src/runtime/session_prompt.rs'), /app-actions/);
 });
+
+test('the skill documents server actions as the routes answer them', () => {
+  const skill = read(SKILL);
+  const routes = read('services/fc/src/lib/routes/apps.ts');
+  const start = routes.indexOf('router.post("/v1/apps/:appId/server-actions"');
+  const end = routes.indexOf('router.get("/v1/apps/:appId/server-actions/:actionId"');
+  assert.ok(start > 0 && end > start, 'found the server-action route');
+  const codes = [...routes.slice(start, end).matchAll(/ApiError\(\s*\d{3},\s*"([a-z_]+)"/g)].map(m => m[1]);
+  for (const code of codes) {
+    if (['unauthorized', 'internal_error'].includes(code)) continue;
+    if (code.startsWith('invalid_')) assert.ok(skill.includes('invalid_*'), code);
+    else assert.ok(skill.includes('`' + code + '`') || skill.includes(code), code);
+  }
+  const perMinute = routes.match(/SERVER_ACTIONS_PER_MINUTE = (\d+)/)[1];
+  assert.ok(skill.includes(`${perMinute} server actions a minute`), 'rate limit');
+  const repo = read('services/fc/src/lib/teamclu-apps/main-session-repo.ts');
+  assert.ok(repo.includes('/^[A-Za-z0-9_.:-]{1,128}$/') && skill.includes('^[A-Za-z0-9_.:-]{1,128}$'), 'clientId rule');
+  for (const term of ['TEAMCLU_ACTION_URL', 'TEAMCLU_ACTION_TOKEN', 'amuxd app agent server-actions on', 'server-action.ts', 'retry once after a `401`']) {
+    assert.ok(skill.includes(term), term);
+  }
+  const helper = read('templates/tanstack-postgres/src/lib/server-action.ts');
+  assert.match(helper, /export async function postServerAction/);
+  assert.match(helper, /res\.status === 401/);
+  assert.match(read('templates/tanstack-postgres/AGENTS.md'), /postServerAction/);
+});
