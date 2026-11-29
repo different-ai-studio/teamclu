@@ -110,7 +110,7 @@ App 页面引入 `/__teamclu/sdk.js`，调用 `teamclu.action('ping', {})`：
 ### 发现
 
 1. **普通会话的冷启动会静默卡在审批上。** 第一次让 agent 在开发会话里部署时，冷启动的 runtime 用的是会话默认的「需要审批」，没有桌面客户端在线去批，第一条命令就停了 18 分钟，会话里也看不到任何提示。主会话、渠道会话、cron 会话默认完全访问，不受影响。这是 D10 通用冷启动的一个缺口：要么给这种情况加个提示，要么让审批请求能被成员从别的端处理。这次靠在 `runtimes.toml` 给该会话记上 `full_access` 绕过，测完已删掉。
-   **已修（同日，`62832566d`、`94112e6d0`、`3dcd02a88`、`8f882eca6`）**：挂起的审批放进 daemon 的保留 presence（`LiveSession.pending_permissions`），桌面、iOS、Expo 打开会话时从这里补出审批卡片；挂起满 1 分钟，daemon 往会话里写一条系统消息说明在等谁批、批什么；满 30 分钟自动拒绝并写明原因。目前只有单测覆盖，还没在 self-host 上复测。
+   **已修（同日，`62832566d`、`94112e6d0`、`3dcd02a88`、`8f882eca6`）**：挂起的审批放进 daemon 的保留 presence（`LiveSession.pending_permissions`），桌面、iOS、Expo 打开会话时从这里补出审批卡片；挂起满 1 分钟，daemon 往会话里写一条系统消息说明在等谁批、批什么；满 30 分钟自动拒绝并写明原因。2026-11-29 23:25 起已在 self-host 上复测通过，见第 7 节。
 2. **「没有座位」实际很难出现。** 建会话时如果没指定工作区，FC 会自动给 agent 安排默认工作区作为座位，所以 `no_seat` 这个原因只在单测里覆盖到；联调用的是 `seat_not_on_this_machine`。
 3. **偏离手册**：简历按文本存在 App 自己的数据库里，没有走文件存储（避免改锁文件），所以 agent 用的是 `data rows`，不是 `files get`。文件存储本身是平台已有能力，不在这次范围。
 4. **测试环境的问题**：daemon 用的是临时 `HOME`，agent 在 `~/.agents/skills` 下看不到内置 skill，这次靠 prompt 里的命令说明也完成了。`app-actions` skill 在真机上能不能被读到，这次没有验证。
@@ -123,3 +123,18 @@ App 页面引入 `/__teamclu/sdk.js`，调用 `teamclu.action('ping', {})`：
 - 测试 App：已 undeploy（`uninstalled`）并删除，仓库已归档；数据库和本地 checkout 按平台规则保留。主会话已关闭，用来模拟座位不在本机的假工作区已归档。
 - 测试会话保留：开发会话 `31658d79…`、主会话 `d1b89328…`、两个座位测试会话 `0a02fd44…` / `7fec0434…`。
 - 本机：daemon 已停；`backend.toml`、`mcp.json`、`runtimes.toml` 已恢复；anon key、cookie jar、临时 `HOME` 已删除。
+
+## 7. 复测：审批无人处理（2026-11-29 23:23–23:56，分支 `7e762b1c1`）
+
+本机隔离 daemon 用分支代码；FC 和数据库不用动（这次的修复只涉及 daemon 和客户端）。建一个普通会话（不指定工作区，自动用默认工作区作为座位，权限默认「需要审批」），@agent 让它执行 `date`，全程没有客户端在线。
+
+| 检查 | 结果 |
+|---|---|
+| presence 保留消息里有挂起审批 | ✅ 15:25:24 冷启动；`mosquitto_sub` 抓到的 `ActorPresence` 解码后，会话 `60290829` 的 `pending_permissions` 里有 `bash: date`，`requester_actor_id` 是发消息的成员 |
+| 满 1 分钟写提示 | ✅ 15:26:28 写入一条 `system` 消息，`permission.state = waiting`，只有一条 |
+| 满 30 分钟自动拒绝 | ✅ 15:55:29（距请求约 30 分 02 秒），daemon 日志 `permission timed out; denied … resolved=true`；会话里写了「已自动拒绝」 |
+| 回合继续、presence 清空 | ✅ 15:55:35 agent 回复命令被权限门拒绝；presence 里这个会话的 `pending_permissions` 变为空 |
+
+桌面、iOS、Expo 补出审批卡片这一端只有单测覆盖，真机界面要等合进 integration 后看。
+
+**收尾时出的问题**：上一轮收尾把隔离 daemon 的 `backend.toml` 整份还原成了联调前的备份，覆盖掉了 daemon 期间轮换过的刷新令牌，测试账号登录失败。经确认，用 GoTrue 管理接口给这个账号重新签发了一个会话，只替换 `refresh_token` 那一行后恢复。这次收尾只改回 `url` 那一行。
