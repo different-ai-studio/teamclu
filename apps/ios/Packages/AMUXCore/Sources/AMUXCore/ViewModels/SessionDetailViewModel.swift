@@ -2007,6 +2007,32 @@ public final class SessionDetailViewModel {
         if dirty { recomputeGroups() }
     }
 
+    /// Show approvals an agent is still waiting on that this device never saw
+    /// live (it opened the session after the request fired). Each is applied
+    /// as the same `permissionRequest` event the live path delivers, as a
+    /// replay: no auto-approve, no "agent working" heartbeat, and the reducer
+    /// drops a request it already holds. A later resolution arrives on the
+    /// live topic this view is subscribed to.
+    public func restorePendingPermissions(from attachments: [AgentAttachment], modelContext: ModelContext) {
+        guard let sessionID = session?.sessionId else { return }
+        var dirty = false
+        for attachment in attachments where attachment.sessionID == sessionID {
+            for record in attachment.pendingPermissions where !record.requestID.isEmpty {
+                if handleAcpEvent(record.acpEvent,
+                                  sequence: 0,
+                                  runtimeID: attachment.actorID,
+                                  isHistoryReplay: true,
+                                  modelContext: modelContext) {
+                    dirty = true
+                }
+            }
+        }
+        if dirty {
+            try? modelContext.save()
+            recomputeGroups()
+        }
+    }
+
     /// Whether a live message's metadata marks it as an app page's action.
     nonisolated static func isAppActionMetadata(_ json: String) -> Bool {
         guard !json.isEmpty, let data = json.data(using: .utf8),

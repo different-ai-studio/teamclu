@@ -1081,6 +1081,9 @@ public struct SessionDetailView: View {
             }
             await viewModel.outboxSender?.start()
             viewModel.start(modelContext: modelContext)
+            // The pending-approval hook below may have fired before the
+            // session was set; apply what the attachments already carry.
+            viewModel.restorePendingPermissions(from: sessionAttachments, modelContext: modelContext)
             // Pick up where the user left off; never clobber what they have
             // already typed since the view appeared.
             if promptText.isEmpty, let sessionID = viewModel.session?.sessionId {
@@ -1115,6 +1118,10 @@ public struct SessionDetailView: View {
             // running → idle → detached). Re-shape the member sheet so the
             // row dot colour and the model list track it.
             Task { await viewModel.refreshMemberSheet() }
+        }
+        .onChange(of: pendingPermissionsKey, initial: true) { _, _ in
+            // An agent is waiting on an approval this device never saw live.
+            viewModel.restorePendingPermissions(from: sessionAttachments, modelContext: modelContext)
         }
         .onChange(of: viewModel.isStreaming) { _, newValue in
             // First ACP event arrived — the agent is definitely up even if
@@ -1205,6 +1212,13 @@ public struct SessionDetailView: View {
 
     /// Change-detection key over this session's attachments, read from the
     /// `@Query` — a handful of rows, no fetch.
+    private var pendingPermissionsKey: String {
+        sessionAttachments
+            .sorted(by: { $0.id < $1.id })
+            .map { "\($0.id):\($0.pendingPermissionsJSON)" }
+            .joined(separator: "|")
+    }
+
     private var attachmentStateKey: String {
         sessionAttachments
             .sorted(by: { $0.id < $1.id })

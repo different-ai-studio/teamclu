@@ -537,6 +537,7 @@ public final class SessionListViewModel {
             let resolvedModel = live.currentModel.isEmpty
                 ? deviceDefaultModel
                 : live.currentModel
+            let pendingJSON = PendingPermissionRecord.encode(live.pendingPermissions)
 
             let descriptor = FetchDescriptor<AgentAttachment>(
                 predicate: #Predicate { $0.id == id }
@@ -560,6 +561,9 @@ public final class SessionListViewModel {
                 // backend finishes probing; never blow away a known list with it.
                 if !modelsJSON.isEmpty { existing.availableModelsJSON = modelsJSON }
                 if !commandsJSON.isEmpty { existing.availableCommandsJSON = commandsJSON }
+                // Unlike the catalog, an empty list is meaningful here: the
+                // approvals were answered or timed out.
+                existing.pendingPermissionsJSON = pendingJSON
             } else {
                 let row = AgentAttachment(
                     actorID: actorID,
@@ -576,7 +580,8 @@ public final class SessionListViewModel {
                     currentModel: resolvedModel.isEmpty ? nil : resolvedModel,
                     availableModelsJSON: modelsJSON,
                     availableCommandsJSON: commandsJSON,
-                    lastEventTime: .now
+                    lastEventTime: .now,
+                    pendingPermissionsJSON: pendingJSON
                 )
                 modelContext.insert(row)
             }
