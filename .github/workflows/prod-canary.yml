@@ -1,10 +1,11 @@
 name: Self-Host Canary
 
 # Periodically probes the Cloud API on the self-host box
-# (https://api.teamclu-dev.ucar.cc — the "-dev" is historical naming; it is the
-# ONLY environment) to catch the failure mode we keep hitting: a deploy reports
-# success but the service is down, frozen on an old contract, or missing
-# critical runtime config (e.g. the mem/cpu incident in #362). Push-triggered CI
+# (https://api.teamclu-test.ucar.cc; it also answers on the older
+# api.teamclu-dev.ucar.cc until that name moves to Hangzhou production) to
+# catch the failure mode we keep hitting: a deploy reports success but the
+# service is down, frozen on an old contract, or missing critical runtime
+# config (e.g. the mem/cpu incident in #362). Push-triggered CI
 # cannot see this — only a live probe can. Stays SILENT on success to avoid
 # alert fatigue; only pings WeCom when something is actually wrong.
 
@@ -24,7 +25,7 @@ jobs:
       - name: Probe production endpoints
         id: probe
         env:
-          BASE: ${{ vars.PROD_API_URL || 'https://api.teamclu-dev.ucar.cc' }}
+          BASE: ${{ vars.PROD_API_URL || 'https://api.teamclu-test.ucar.cc' }}
         run: |
           set -uo pipefail
           fails=""
@@ -72,7 +73,7 @@ jobs:
         if: steps.probe.outputs.failed == 'true'
         env:
           WECOM_WEBHOOK_KEY: ${{ secrets.WECOM_WEBHOOK_KEY }}
-          BASE: ${{ vars.PROD_API_URL || 'https://api.teamclu-dev.ucar.cc' }}
+          BASE: ${{ vars.PROD_API_URL || 'https://api.teamclu-test.ucar.cc' }}
           DETAIL: ${{ steps.probe.outputs.report }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
