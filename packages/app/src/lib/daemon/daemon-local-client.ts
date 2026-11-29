@@ -968,6 +968,31 @@ export async function daemonLocalAppIds(teamId?: string | null): Promise<string[
   }
 }
 
+/**
+ * One `amuxd app` operation through the local daemon's `/v1/app-ops`, as the
+ * daemon's agent account. Answers the CLI contract's envelope:
+ * `{ v: 1, ok: true, data }` or `{ v: 1, ok: false, error: { code, message } }`.
+ *
+ * Over TCP like every desktop call: only the deploy class needs the socket,
+ * and the desktop never sends that through here.
+ */
+export async function daemonAppOps(
+  body: Record<string, unknown>,
+): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; code: string; message: string }> {
+  const result = await daemonFetch<{
+    ok?: boolean
+    data?: Record<string, unknown>
+    error?: { code?: string; message?: string }
+  }>('/v1/app-ops', { method: 'POST', body: JSON.stringify(body) })
+  if (!result.ok) return { ok: false, code: 'daemon_unreachable', message: result.error }
+  if (result.data.ok) return { ok: true, data: result.data.data ?? {} }
+  return {
+    ok: false,
+    code: result.data.error?.code ?? 'unknown',
+    message: result.data.error?.message ?? 'the daemon refused the operation',
+  }
+}
+
 interface InspectDirResult {
   isGitRepo: boolean
   /** `origin` on that checkout, when it has one. */

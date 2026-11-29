@@ -26,6 +26,7 @@ import { AppStatusDot } from './AppStatusDot'
 import { AppDeployActions } from './AppDeployActions'
 import { AppLocalPathRow } from './AppLocalPathRow'
 import { AppGitUrlRow, appGitCloneUrl } from './AppGitUrlRow'
+import { AppMainSessionRow } from './AppMainSessionRow'
 import type { AppGitHead, AppRow } from '@/lib/backend/types'
 import { formatBytes } from '@/lib/ui/format-bytes'
 
@@ -571,6 +572,9 @@ export function AppControlPanel({ app }: AppControlPanelProps) {
             testId="app-control-open-cron"
             onOpen={() => openAppCron(app, t('apps.cron.tabTitle', '定时任务'))}
           />
+        </Group>
+        <Group title={t('apps.mainSession.group', 'Agent')}>
+          <AppMainSessionRow app={app} />
         </Group>
         <Group title={t('apps.controlPanel.configGroup', '访问与配置')}>
           <SummaryRow

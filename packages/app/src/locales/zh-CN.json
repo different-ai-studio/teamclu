@@ -660,6 +660,12 @@
     "settings": "设置"
   },
   "chat": {
+    "appAction": {
+      "anonymous": "访客",
+      "app": "应用",
+      "title": "访客动作",
+      "data": "页面发来的数据"
+    },
     "attachFiles": "添加附件",
     "selectFiles": "选择文件",
     "attachmentReadFailed": "「{{name}}」读不到",
@@ -1514,6 +1520,20 @@
     "viewHistory": "查看历史"
   },
   "apps": {
+    "mainSession": {
+      "group": "Agent",
+      "label": "主会话",
+      "on": "已开启",
+      "onHint": "访客在页面上的动作会进到这里，可以改代码，不能部署",
+      "offHint": "开启后，页面调用 teamclu.action() 发来的动作会交给你的 agent 处理。",
+      "turnOn": "开启主会话",
+      "turnOnAgain": "重新开启",
+      "turnOff": "关闭",
+      "working": "处理中…",
+      "sessionTitle": "{{name}} · 主会话",
+      "enabled": "主会话已开启，页面里的动作会交给 agent 处理",
+      "enableFailed": "没能开启主会话：{{message}}"
+    },
     "empty": "还没有内容",
     "newSession": "新建会话",
     "backToList": "返回应用列表",

@@ -421,6 +421,10 @@ async function seatDaemonAndBind(
  */
 export function openAppSession(app: AppRow, sessionId: string): Promise<void> {
   return runAppSessionSetupOnce(app.id, sessionId, async () => {
+    // The app's main session keeps its agent on its own worktree
+    // (spec 2026-11-29 §4.1, §4.7): moving the seat back to the checkout
+    // would put its turns in the ordinary pi host, where deploying is allowed.
+    if (await isAppMainSession(app.id, sessionId)) return true
     // Independent: one asks who we are, the other makes sure the code is here.
     const [ctx, workdir] = await Promise.all([
       loadContext(app),
@@ -463,7 +467,10 @@ function rememberNewAppSession(app: AppRow, teamId: string, sessionId: string): 
 /**
  * Create an empty session linked to the app (no opening message).
  */
-export async function createAppSessionShell(app: AppRow): Promise<string | null> {
+export async function createAppSessionShell(
+  app: AppRow,
+  opts: { title?: string } = {},
+): Promise<string | null> {
   const ctx = await loadContext(app)
   if (!ctx.creatorActorId) {
     console.error('[app-session] cannot create a session: no current actor')
@@ -479,7 +486,7 @@ export async function createAppSessionShell(app: AppRow): Promise<string | null>
   const { sessionId } = await createSessionShell({
     teamId: ctx.teamId,
     creatorActorId: ctx.creatorActorId,
-    title: app.name,
+    title: opts.title ?? app.name,
     additionalActorIds: ctx.localDaemonActorId ? [ctx.localDaemonActorId] : [],
     appId: app.id,
     localWorkspace,
@@ -545,4 +552,35 @@ export async function startAppFirstSession(app: AppRow): Promise<string | null> 
     }).catch((e) => console.warn('[app-session] runtime start failed (non-fatal):', e))
   }
   return sessionId
+}
+
+// ── The app's main session (spec 2026-11-29) ──────────────────────────────
+
+/** Whether `sessionId` is the app's main session. A failed read answers no. */
+export async function isAppMainSession(appId: string, sessionId: string): Promise<boolean> {
+  try {
+    const main = await getBackend().apps.getAppMainSession(appId)
+    return main?.sessionId === sessionId
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Turn on the app's main session from the desktop: a new session on the app,
+ * then `amuxd app agent enable` through the local daemon, which makes the
+ * main session's worktree and seats its agent there.
+ */
+export async function enableAppMainSession(
+  app: AppRow,
+  title: string,
+  existingSessionId?: string,
+): Promise<{ ok: true; sessionId: string } | { ok: false; message: string }> {
+  // Turning it back on keeps the session it had, and its history.
+  const sessionId = existingSessionId ?? (await createAppSessionShell(app, { title }))
+  if (!sessionId) return { ok: false, message: 'could not create the session' }
+  const { daemonAppOps } = await import('@/lib/daemon/daemon-local-client')
+  const out = await daemonAppOps({ action: 'agent_enable', appId: app.id, args: { session: sessionId } })
+  if (!out.ok) return { ok: false, message: out.message }
+  return { ok: true, sessionId }
 }

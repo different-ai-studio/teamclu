@@ -660,6 +660,12 @@
     "settings": "Settings"
   },
   "chat": {
+    "appAction": {
+      "anonymous": "Visitor",
+      "app": "App",
+      "title": "Visitor action",
+      "data": "Data the page sent"
+    },
     "attachFiles": "Attach files",
     "selectFiles": "Select files",
     "attachmentReadFailed": "Could not read \"{{name}}\"",
@@ -1514,6 +1520,20 @@
     "viewHistory": "View history"
   },
   "apps": {
+    "mainSession": {
+      "group": "Agent",
+      "label": "Main session",
+      "on": "On",
+      "onHint": "Visitors' actions on the app's pages arrive here. It can change code, not deploy",
+      "offHint": "When on, actions a page sends with teamclu.action() go to your agent.",
+      "turnOn": "Turn on main session",
+      "turnOnAgain": "Turn on again",
+      "turnOff": "Turn off",
+      "working": "Working…",
+      "sessionTitle": "{{name}} · main session",
+      "enabled": "Main session is on — page actions now go to the agent",
+      "enableFailed": "Could not turn on the main session: {{message}}"
+    },
     "empty": "Nothing here yet",
     "newSession": "New session",
     "backToList": "Back to app list",

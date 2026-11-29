@@ -1492,6 +1492,18 @@ export interface AppAccessCandidate {
   connected: boolean;
 }
 
+/** `GET /v1/apps/:id/agent` — the app's main session (spec 2026-11-29 §4.1). */
+export interface AppMainSessionRow {
+  appId: string;
+  sessionId: string;
+  agentActorId: string;
+  enabled: boolean;
+  dailyActionCap: number;
+  worktreePath: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface AppSessionRow {
   id: string;
   teamId: string;
@@ -1629,6 +1641,10 @@ export interface AppsBackend {
   }): Promise<AppRow>;
   getApp(appId: string): Promise<AppRow | null>;
   listAppSessions(appId: string): Promise<AppSessionRow[]>;
+  /** The app's main session, or null when it has none. */
+  getAppMainSession(appId: string): Promise<AppMainSessionRow | null>;
+  /** Stop taking visitor actions. Needs admin; the session stays. */
+  disableAppMainSession(appId: string): Promise<AppMainSessionRow>;
   /**
    * Report the seed lifecycle the desktop drives. `provisionError` is why an
    * `error` happened; the server stores it so the row says what went wrong.

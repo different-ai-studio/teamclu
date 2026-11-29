@@ -159,6 +159,24 @@ export interface MessagePart {
   toolCall?: ToolCall;
 }
 
+/**
+ * A visitor's action on an app page, posted into the app's main session
+ * (docs/specs/2026-11-29-app-agent-session-design.md §4.3). Read from the
+ * message's `metadata.app_action`; the sender is null, so the card names the
+ * app and the visitor instead of an actor.
+ */
+export interface AppActionView {
+  id: string;
+  appId: string;
+  appName?: string;
+  name: string;
+  data: unknown;
+  userId?: string;
+  userEmail?: string;
+  page?: string;
+  gestureAgeMs?: number;
+}
+
 export interface Message {
   id: string;
   sessionId: string;
@@ -168,6 +186,8 @@ export interface Message {
   senderActorId?: string;
   role: "user" | "assistant" | "system";
   content: string;
+  /** Set when this message is a visitor's action on an app page. */
+  appAction?: AppActionView;
   /** Actor mentions rendered as UI-only chips before user-authored content.
    * Routing still uses the v2 envelope/metadata; these labels are not part of
    * the prompt delivered to an agent. */

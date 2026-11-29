@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   listAppSessions: vi.fn(),
+  getAppMainSession: vi.fn(),
+  daemonAppOps: vi.fn(),
   addParticipant: vi.fn(),
   setParticipantWorkspace: vi.fn(),
   listWorkspacesByIds: vi.fn(),
@@ -17,7 +19,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/lib/backend', () => ({
   getBackend: () => ({
-    apps: { listAppSessions: mocks.listAppSessions },
+    apps: { listAppSessions: mocks.listAppSessions, getAppMainSession: mocks.getAppMainSession },
     sessionMembers: {
       addParticipant: mocks.addParticipant,
       setParticipantWorkspace: mocks.setParticipantWorkspace,
@@ -58,6 +60,7 @@ vi.mock('@/lib/utils', () => ({ isTauri: () => true }))
 
 vi.mock('@/lib/daemon/daemon-local-client', () => ({
   daemonAppWorkdir: mocks.daemonAppWorkdir,
+  daemonAppOps: mocks.daemonAppOps,
 }))
 
 vi.mock('@/lib/daemon/daemon-workspaces', () => ({
@@ -85,6 +88,7 @@ beforeEach(() => {
   mocks.listWorkspacesByIds.mockResolvedValue([])
   mocks.listDaemonWorkspaces.mockResolvedValue([])
   mocks.setParticipantWorkspace.mockResolvedValue(undefined)
+  mocks.getAppMainSession.mockResolvedValue(null)
 })
 
 describe('ensureAppSession', () => {
@@ -308,5 +312,51 @@ describe("the local daemon's seat", () => {
     expect(mocks.listDaemonWorkspaces).toHaveBeenCalledWith('team-1')
     expect(mocks.createDaemonWorkspace).not.toHaveBeenCalled()
     expect(mocks.setParticipantWorkspace).toHaveBeenCalledWith('seat-shared-by-path', 'daemon-1', 'ws-shared')
+  })
+})
+
+describe("the app's main session (spec 2026-11-29)", () => {
+  beforeEach(() => {
+    mocks.ensureAppCheckout.mockResolvedValue(undefined)
+    mocks.addParticipant.mockResolvedValue(undefined)
+  })
+
+  it('opening the main session leaves its agent on its own worktree', async () => {
+    mocks.getAppMainSession.mockResolvedValue({ appId: 'app-1', sessionId: 'main-1', enabled: true })
+    const { openAppSession } = await import('@/lib/apps/app-session')
+    await openAppSession(app as never, 'main-1')
+    expect(mocks.addParticipant).not.toHaveBeenCalled()
+    expect(mocks.setParticipantWorkspace).not.toHaveBeenCalled()
+  })
+
+  it('opening any other app session still seats the agent on the checkout', async () => {
+    mocks.getAppMainSession.mockResolvedValue({ appId: 'app-1', sessionId: 'main-1', enabled: true })
+    const { openAppSession } = await import('@/lib/apps/app-session')
+    await openAppSession(app as never, 'other-1')
+    expect(mocks.addParticipant).toHaveBeenCalledWith('other-1', 'daemon-1')
+  })
+
+  it('turning it back on keeps the session it had', async () => {
+    mocks.daemonAppOps.mockResolvedValue({ ok: true, data: {} })
+    const { enableAppMainSession } = await import('@/lib/apps/app-session')
+    await expect(enableAppMainSession(app as never, 'Demo · 主会话', 'main-1')).resolves.toEqual({
+      ok: true,
+      sessionId: 'main-1',
+    })
+    expect(mocks.createSessionShell).not.toHaveBeenCalled()
+    expect(mocks.daemonAppOps).toHaveBeenCalledWith({
+      action: 'agent_enable',
+      appId: 'app-1',
+      args: { session: 'main-1' },
+    })
+  })
+
+  it('says why when the daemon refuses', async () => {
+    mocks.daemonAppOps.mockResolvedValue({ ok: false, code: 'no_checkout', message: 'no checkout here' })
+    const { enableAppMainSession } = await import('@/lib/apps/app-session')
+    await expect(enableAppMainSession(app as never, 't', 'main-1')).resolves.toEqual({
+      ok: false,
+      message: 'no checkout here',
+    })
   })
 })

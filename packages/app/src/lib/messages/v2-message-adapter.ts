@@ -12,6 +12,7 @@ import { splitAssistantProcessAndFinalParts } from "@/lib/agent/agent-reply-tran
 import type { Message as TeamcluMessage } from "@/lib/proto/teamclu_pb";
 import { MessageKind } from "@/lib/proto/teamclu_pb";
 import type {
+  AppActionView,
   Message as SdkMessage,
   MessagePart,
   ToolCall,
@@ -54,6 +55,34 @@ function parseMentionDeliverySnapshot(
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+/**
+ * `metadata.app_action` — a visitor's action on an app page. It arrives as a
+ * TEXT message on both paths: the live copy the daemon announces, and history,
+ * whose `app_action` kind string maps to TEXT like every kind this client
+ * does not know.
+ */
+export function parseAppAction(m: TeamcluMessage): AppActionView | undefined {
+  const raw = parseMetadata(m).app_action;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const a = raw as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === "string" && v.length > 0 ? v : undefined);
+  const id = str(a.id);
+  const appId = str(a.appId);
+  const name = str(a.name);
+  if (!id || !appId || !name) return undefined;
+  return {
+    id,
+    appId,
+    appName: str(a.appName),
+    name,
+    data: a.data ?? {},
+    userId: str(a.userId),
+    userEmail: str(a.userEmail),
+    page: str(a.page),
+    gestureAgeMs: typeof a.gestureAgeMs === "number" ? a.gestureAgeMs : undefined,
+  };
+}
+
 function adaptTeamcluMessageToSdk(m: TeamcluMessage): SdkMessage {
   const mentionActorIds = parseDisplayMentionActorIds(m);
   const mentionDeliverySnapshot = parseMentionDeliverySnapshot(m);
@@ -80,6 +109,7 @@ function adaptTeamcluMessageToSdk(m: TeamcluMessage): SdkMessage {
     role: kindToRole(m.kind),
     // Keep generated prose; only hide English agent-facing status notices.
     content: displayContent,
+    appAction: parseAppAction(m),
     mentionActorIds,
     mentionDeliverySnapshot,
     modelID: m.model || undefined,
