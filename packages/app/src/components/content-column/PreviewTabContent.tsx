@@ -2,7 +2,7 @@ import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { previewTabSource } from '@/lib/tabs/preview-tabs'
 import { dirnameOf } from '@/lib/fs-path'
-import { Message, MessageResponse } from '@/packages/ai/message'
+import { MarkdownDocument } from '@/packages/ai/message'
 
 /**
  * Body of a `preview` tab: a chat markdown file rendered as prose, or an html
@@ -30,11 +30,13 @@ export function PreviewTabContent({ target }: { target: string }) {
     if (!source.path) {
       setBody('')
       setFailed(true)
+      setLoading(false)
       return
     }
     let cancelled = false
     setFailed(false)
     setLoading(true)
+    setBody('')
     void import('@tauri-apps/plugin-fs')
       .then(({ readTextFile }) => readTextFile(source.path!))
       .then((text) => {
@@ -79,12 +81,10 @@ export function PreviewTabContent({ target }: { target: string }) {
     // data-chat-preview: links + right-click menu (ChatFileMenuHost); selectable text (globals.css).
     <div className="h-full overflow-auto bg-background" data-chat-preview>
       <article className="mx-auto w-full max-w-[760px] px-6 py-8">
-        {loading && !body ? (
+        {loading ? (
           <p className="text-[13px] text-faint">{t('common.loading', '加载中…')}</p>
         ) : (
-          <Message from="assistant" basePath={imageBasePath} className="block w-full min-w-0">
-            <MessageResponse className="w-full min-w-0">{body}</MessageResponse>
-          </Message>
+          <MarkdownDocument content={body} basePath={imageBasePath} />
         )}
       </article>
     </div>
