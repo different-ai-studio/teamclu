@@ -1,8 +1,8 @@
 import * as React from 'react'
-import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
 import { useTranslation } from 'react-i18next'
 import { previewTabSource } from '@/lib/tabs/preview-tabs'
+import { dirnameOf } from '@/lib/fs-path'
+import { Message, MessageResponse } from '@/packages/ai/message'
 
 /**
  * Body of a `preview` tab: a chat markdown file rendered as prose, or an html
@@ -13,6 +13,7 @@ export function PreviewTabContent({ target }: { target: string }) {
   const { t } = useTranslation()
   const source = previewTabSource(target)
   const [body, setBody] = React.useState('')
+  const [loading, setLoading] = React.useState(false)
   const [failed, setFailed] = React.useState(false)
 
   React.useEffect(() => {
@@ -23,6 +24,7 @@ export function PreviewTabContent({ target }: { target: string }) {
     if (source.text != null) {
       setBody(source.text)
       setFailed(false)
+      setLoading(false)
       return
     }
     if (!source.path) {
@@ -32,13 +34,20 @@ export function PreviewTabContent({ target }: { target: string }) {
     }
     let cancelled = false
     setFailed(false)
+    setLoading(true)
     void import('@tauri-apps/plugin-fs')
       .then(({ readTextFile }) => readTextFile(source.path!))
       .then((text) => {
-        if (!cancelled) setBody(text)
+        if (!cancelled) {
+          setBody(text)
+          setLoading(false)
+        }
       })
       .catch(() => {
-        if (!cancelled) setFailed(true)
+        if (!cancelled) {
+          setFailed(true)
+          setLoading(false)
+        }
       })
     return () => {
       cancelled = true
@@ -52,6 +61,7 @@ export function PreviewTabContent({ target }: { target: string }) {
       </p>
     )
   }
+
   if (source?.kind === 'html') {
     return (
       <iframe
@@ -62,12 +72,20 @@ export function PreviewTabContent({ target }: { target: string }) {
       />
     )
   }
+
+  const imageBasePath = source?.path ? dirnameOf(source.path) : undefined
+
   return (
-    // data-chat-preview: links inside the file get the chat's link handling
-    // and right-click menu (ChatFileMenuHost), as they did in the old panel.
-    <div className="h-full overflow-auto" data-chat-preview>
-      <article className="mx-auto max-w-[760px] px-6 py-5 text-[13.5px] leading-[1.7] text-ink-2 [&_a]:underline [&_h1]:mb-2 [&_h1]:text-[20px] [&_h1]:font-bold [&_h2]:mb-2 [&_h2]:mt-4 [&_h2]:text-[15px] [&_h2]:font-semibold [&_li]:my-1 [&_p]:my-2 [&_ul]:my-2 [&_ul]:list-disc [&_ul]:pl-5">
-        <ReactMarkdown remarkPlugins={[remarkGfm]}>{body}</ReactMarkdown>
+    // data-chat-preview: links + right-click menu (ChatFileMenuHost); selectable text (globals.css).
+    <div className="h-full overflow-auto bg-background" data-chat-preview>
+      <article className="mx-auto w-full max-w-[760px] px-6 py-8">
+        {loading && !body ? (
+          <p className="text-[13px] text-faint">{t('common.loading', '加载中…')}</p>
+        ) : (
+          <Message from="assistant" basePath={imageBasePath} className="block w-full min-w-0">
+            <MessageResponse className="w-full min-w-0">{body}</MessageResponse>
+          </Message>
+        )}
       </article>
     </div>
   )
