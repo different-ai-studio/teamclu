@@ -271,6 +271,24 @@ pub enum AgentCmd {
     ///
     /// Example: amuxd app agent disable
     Disable,
+    /// Let the app's own backend post actions (off by default).
+    ///
+    /// Anyone who can make the backend send a request can then wake the
+    /// agent, so it is the app admin's decision. Cannot be run from the
+    /// app's main session.
+    ///
+    /// Example: amuxd app agent server-actions on
+    ServerActions {
+        /// on or off.
+        #[arg(value_enum)]
+        state: OnOff,
+    },
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnOff {
+    On,
+    Off,
 }
 
 #[derive(Subcommand, Debug)]
@@ -1206,6 +1224,10 @@ fn group_body(action: &AppAction) -> Result<Option<(&'static str, Value)>, Usage
                 json!({ "session": session, "worktree": worktree.as_deref().map(|w| absolute(std::path::Path::new(w))).transpose()? }),
             ),
             AgentCmd::Disable => ("agent_disable", json!({})),
+            AgentCmd::ServerActions { state } => (
+                "agent_server_actions",
+                json!({ "enabled": *state == OnOff::On }),
+            ),
         },
         AppAction::Action(g) => match &g.cmd {
             ActionCmd::Ls { status, limit } => {

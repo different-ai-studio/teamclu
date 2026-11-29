@@ -43,6 +43,7 @@ fn main_session_out(m: &Value) -> Value {
         "agent_actor_id": m.get("agentActorId"),
         "enabled": m.get("enabled"),
         "daily_action_cap": m.get("dailyActionCap"),
+        "server_actions_enabled": m.get("serverActionsEnabled"),
         "worktree_path": m.get("worktreePath"),
     })
 }
@@ -193,6 +194,24 @@ impl AppOps<'_> {
         }))
     }
 
+    /// `agent server-actions on|off` — whether the app's backend may post
+    /// actions (spec 2026-11-29 §11.4). Needs admin; takes effect at once.
+    pub async fn agent_server_actions(&self, row: &Value, enabled: bool) -> Result<Value, OpError> {
+        let app_id = row_id(row)?;
+        let m = self
+            .put(
+                &app_path(&app_id, "/agent/server-actions"),
+                &json!({ "enabled": enabled }),
+                "Changing the app's server actions",
+            )
+            .await?;
+        Ok(json!({
+            "action": "agent_server_actions",
+            "app_id": app_id,
+            "main_session": main_session_out(&m),
+        }))
+    }
+
     /// `action ls` — the app's actions, newest first.
     pub async fn action_ls(
         &self,
@@ -338,6 +357,21 @@ mod tests {
                 json!({ "sessionId": "s1", "agentActorId": "agent-1", "worktreePath": "/w/main" })
             )]
         );
+    }
+
+    #[tokio::test]
+    async fn server_actions_put_the_switch_and_read_it_back() {
+        let cloud = FakeCloud::default();
+        cloud.reply(
+            Method::Put,
+            "/v1/apps/a1/agent/server-actions",
+            json!({ "sessionId": "s1", "enabled": true, "serverActionsEnabled": true }),
+        );
+        let (daemon, host) = (FakeDaemon::default(), TestHost);
+        let ops = AppOps::new(&cloud, &daemon, &host);
+        let out = ops.agent_server_actions(&row(), true).await.unwrap();
+        assert_eq!(out["action"], "agent_server_actions");
+        assert_eq!(out["main_session"]["server_actions_enabled"], true);
     }
 
     #[tokio::test]

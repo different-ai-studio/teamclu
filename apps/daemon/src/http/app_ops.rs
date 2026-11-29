@@ -411,9 +411,10 @@ const READ_ACTIONS: [&str; 24] = [
     "data_tables",
     "data_rows",
 ];
-const WRITE_ACTIONS: [&str; 37] = [
+const WRITE_ACTIONS: [&str; 38] = [
     "agent_enable",
     "agent_disable",
+    "agent_server_actions",
     "action_ack",
     "checkout_bind",
     "checkout_move",
@@ -544,7 +545,10 @@ pub fn envelope(out: Result<Value, OpError>) -> Value {
 /// work on it, deleting it. Refused from an app's main session (spec
 /// 2026-11-29 §4.7), and on unix accepted only over the socket, where the
 /// kernel says who is calling.
-const DEPLOY_CLASS: [&str; 13] = [
+const DEPLOY_CLASS: [&str; 14] = [
+    // Opens the app's agent to anyone who can reach the app's backend
+    // (spec 2026-11-29 §11.4): the owner's call, never the main session's.
+    "agent_server_actions",
     "deploy",
     "undeploy",
     "delete",
@@ -973,6 +977,13 @@ async fn resource(
             ops.agent_enable(row, &session, Some(&worktree)).await
         }
         "agent_disable" => ops.agent_disable(row).await,
+        "agent_server_actions" => {
+            let enabled = args
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| OpError::invalid("missing_enabled", "say on or off"))?;
+            ops.agent_server_actions(row, enabled).await
+        }
         "action_ls" => {
             let limit = args
                 .get("limit")
@@ -1208,6 +1219,8 @@ mod main_session_tests {
             "domain_set",
             "gate_set",
             "access_grant",
+            // Opening the agent to the app's backend is the owner's call.
+            "agent_server_actions",
         ] {
             assert!(DEPLOY_CLASS.contains(&action), "{action}");
         }
