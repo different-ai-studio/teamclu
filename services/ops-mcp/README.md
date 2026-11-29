@@ -1,38 +1,36 @@
-# TeamClu operations MCP (isolated)
+# TeamClu operations MCP
 
-Read-only MCP resource server for the TeamClu migration ledger, allowlisted schema columns, and database health. It uses a **separate** Casdoor/WeCom operations identity and PostgreSQL reader. It is not the Studio `/api/mcp` endpoint or a product Cloud API endpoint.
+A read-only MCP service for maintenance ledger, schema and database health queries. The service implements Codex OAuth with `oidc-provider` and uses a dedicated WeCom internal application to identify operators. See the [design](../../docs/superpowers/specs/2026-11-29-ops-mcp-wecom-oauth-design.md) and [test plan](../../docs/superpowers/plans/2026-11-29-ops-mcp-wecom-oauth.md).
 
-## Local configuration
+## Run
 
-Install with `npm ci`. Set:
+Install with Node 24 and `npm ci`. Start with `npm start`. The trial runs one replica behind a trusted HTTPS reverse proxy. The selected trial origin is `https://ops-mcp.teamclu.cn`. Configure these inputs through the workload Secret or read-only mounts.
 
-- `OPS_MCP_RESOURCE`: canonical HTTPS MCP resource origin, without trailing slash.
-- `OPS_MCP_ISSUER`: exact Casdoor operations organization issuer.
-- `OPS_MCP_JWKS_URI`: matching issuer JWKS URL.
-- `OPS_MCP_CORP_ID`: the expected WeCom CorpID.
-- `OPS_MCP_INTROSPECTION_URL`: exact Casdoor introspection HTTPS endpoint.
-- `OPS_MCP_INTROSPECTION_CLIENT_ID` and `OPS_MCP_INTROSPECTION_CLIENT_SECRET`: private resource-server introspection credentials from the approved secret channel.
-- `OPS_MCP_POLICY_PATH`: private policy JSON file, mounted read-only.
-- `OPS_MCP_ISOLATED_DATABASE_URL`: dedicated reader connection string.
-- `PORT`: optional HTTP port, default 3000.
+| Setting | Value |
+| --- | --- |
+| `OPS_MCP_RESOURCE` | Canonical HTTPS MCP URL ending in `/mcp`. Its origin is the OAuth issuer. |
+| `OPS_MCP_CORP_ID` | WeCom CorpID of the dedicated internal app. |
+| `OPS_MCP_WECOM_AGENT_ID` | WeCom AgentID of the dedicated internal app. |
+| `OPS_MCP_WECOM_SECRET` | WeCom application Secret. |
+| `OPS_MCP_OAUTH_COOKIE_KEY` | At least 32 random bytes encoded as base64url for signed interaction cookies. |
+| `OPS_MCP_OAUTH_JWKS_PATH` | File containing private signing JWKs and their key IDs. |
+| `OPS_MCP_CIMD_CLIENT_IDS` | Optional exact list of comma-separated official Codex metadata URLs. The default is `https://chatgpt.com/oauth/codex/client.json`. |
+| `OPS_MCP_POLICY_PATH` | Path to the mounted JSON policy. |
+| `OPS_MCP_ISOLATED_DATABASE_URL` | Reader DSN for the synthetic `teamclu_test` database. |
+| `OPS_MCP_RESTRICTED_TEST_DATABASE_URL` | Optional reader DSN for the second synthetic database, `teamclu_mcp_restricted_test`. |
+| `PORT` | Optional listener port. Defaults to 3000. |
 
-For a later authorized Prod deployment only, `OPS_MCP_PROD_DATABASE_URL` enables Prod calls for `prod_ops` members. Do not add a Prod URL in isolated tests.
+The WeCom callback is `/oauth/wecom`. Serve `/mcp`, `/auth` and its resume paths, `/token`, `/token/revocation`, `/jwks`, the OAuth discovery documents, and the WeCom callback intact through ingress. Limit direct workload access to the ingress path and avoid access logging that includes queries or headers. The trial has no dynamic registration endpoint and no refresh tokens. Restarting the single replica invalidates its in-memory OAuth state.
 
-Policy example (IDs are placeholders):
+## Member policy
 
 ```json
 {"members":[
-  {"corpId":"ww_example","userId":"maintainer_a","subject":"ops/maintainer_a","roles":["maintainer"]},
-  {"corpId":"ww_example","userId":"operator_b","subject":"ops/operator_b","roles":["prod_ops"]}
+  {"corpId":"wwexample","userId":"alice","subject":"wecom:wwexample:alice","authEpoch":1,"roles":["maintainer"]},
+  {"corpId":"wwexample","userId":"bob","subject":"wecom:wwexample:bob","authEpoch":1,"roles":["prod_ops"]}
 ]}
 ```
 
-The service loads policy on each tool operation. Replacing the mounted policy removes access from existing MCP connections on their next operation. Policy file writes must be atomic. The server checks Casdoor token introspection on every MCP request and fails closed when Casdoor is unavailable, so a revoked account or session cannot keep using a still-valid JWT. Configure a Casdoor access-token lifetime of 15 minutes or less (the MCP also enforces a 15-minute maximum age), and verify this behavior with a real account before release.
+Ordinary maintainers can query `isolated`. Operators can also query `restricted_test` when configured. Apply policy updates atomically. To revoke an account, set `disabled: true`, increment its `authEpoch`, and preserve the entry. To restore it, keep the new epoch and clear `disabled`. Never roll the epoch backward. A role downgrade may keep the epoch so the current token can still use the remaining permissions. The service rereads the policy on each request.
 
-The fixed reader SQL in `sql/` is a **review draft**, not an applied migration. The DBA must validate and apply it in the target isolated database, supply the login password through the approved secret channel, then separately authorize any Prod grant.
-
-## Acceptance and release handoff
-
-Run `npm test` for local auth, policy, HTTP protocol, and fixed-query checks. The real Codex OAuth path must be tested with two WeCom accounts after an administrator creates the dedicated application and isolated Casdoor organization. Capture issuer metadata, S256, audience, callback, client registration mode, visible tools, direct unauthorized call, revocation, and product-token denial. No credential or token value belongs in that evidence.
-
-ACK/GitOps remains with the k8s owner. A later release needs a pinned image digest, read-only Secret references, probes, network policy for Casdoor JWKS and the reader DB, Kong route, and Argo enrollment. No Prod or public ingress change is included here.
+Use the reader SQL under `sql/` with the synthetic databases only. The service checks the connected database name, reader role and read-only mode before listening. To run validation locally, use `npm test` and `bash test/ledger-acl.sh`.

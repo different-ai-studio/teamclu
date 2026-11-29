@@ -28,25 +28,38 @@ psql -d teamclu_test -v ON_ERROR_STOP=1 -f "$root/services/ops-mcp/sql/ledger-re
 psql -d teamclu_test -v ON_ERROR_STOP=1 -f "$root/services/ops-mcp/sql/ledger-reader-forward.sql" >/dev/null
 reader_settings="$(PGUSER=teamclu_mcp_reader psql -d teamclu_test -Atc "SELECT current_user, current_setting('default_transaction_read_only')")"
 [[ "$reader_settings" == "teamclu_mcp_reader|on" ]]
+createdb -T teamclu_test teamclu_mcp_restricted_test
+psql -d teamclu_mcp_restricted_test -v ON_ERROR_STOP=1 -c "UPDATE _selfhost.schema_migrations SET filename = '20261128_restricted.sql'" >/dev/null
+psql -d teamclu_mcp_restricted_test -v ON_ERROR_STOP=1 -f "$root/services/ops-mcp/sql/ledger-reader-forward.sql" >/dev/null
 PGUSER=teamclu_mcp_reader node --input-type=module <<'JS' >/dev/null
 import postgres from 'postgres';
 import { verifyReader } from './src/server.mjs';
 import { callTool } from './src/tools.mjs';
-const db = postgres({ host: process.env.PGHOST, port: Number(process.env.PGPORT),
-  username: process.env.PGUSER, database: 'teamclu_test', max: 1 });
+const connect = (database) => postgres({ host: process.env.PGHOST,
+  port: Number(process.env.PGPORT), username: process.env.PGUSER, database, max: 1 });
+const db = connect('teamclu_test');
+const restricted = connect('teamclu_mcp_restricted_test');
 try {
-  await verifyReader(db);
+  await verifyReader(db, 'teamclu_test');
+  await verifyReader(restricted, 'teamclu_mcp_restricted_test');
   const result = await callTool(
-    { corpId: 'corp-a', userId: 'alice', subject: 'ops/alice' },
+    { corpId: 'wwcorpa', userId: 'alice', subject: 'wecom:wwcorpa:alice', authEpoch: 1 },
     'list_teamclu_migrations',
     { environment: 'isolated', prefix: '20261128_', limit: 10 },
-    { members: [{ corpId: 'corp-a', userId: 'alice', subject: 'ops/alice', roles: ['maintainer'] }] },
+    { members: [{ corpId: 'wwcorpa', userId: 'alice', subject: 'wecom:wwcorpa:alice', authEpoch: 1, roles: ['maintainer'] }] },
     { isolated: db },
   );
   if (result.length !== 1 || result[0].filename !== '20261128_first.sql') {
     throw new Error('fixed ledger query returned unexpected rows');
   }
-} finally { await db.end(); }
+  const operator = { corpId: 'wwcorpa', userId: 'bob', subject: 'wecom:wwcorpa:bob', authEpoch: 1 };
+  const operatorRows = await callTool(operator, 'list_teamclu_migrations',
+    { environment: 'restricted_test' }, { members: [{ ...operator, roles: ['prod_ops'] }] },
+    { isolated: db, restricted_test: restricted });
+  if (operatorRows.length !== 1 || operatorRows[0].filename !== '20261128_restricted.sql') {
+    throw new Error('restricted query did not use the separate fixture database');
+  }
+} finally { await Promise.all([db.end(), restricted.end()]); }
 JS
 reader_query="SET ROLE teamclu_mcp_reader; SELECT filename, applied_at FROM _selfhost.schema_migrations"
 psql -d teamclu_test -v ON_ERROR_STOP=1 -Atc "$reader_query" | grep -q '20261128_first.sql'
@@ -57,5 +70,6 @@ for denied in   "SET ROLE teamclu_mcp_reader; SELECT private_note FROM _selfhost
   fi
 done
 psql -d teamclu_test -v ON_ERROR_STOP=1 -Atc "SET ROLE studio_test; SELECT private_note FROM _selfhost.schema_migrations" | grep -q 'must stay hidden'
+dropdb teamclu_mcp_restricted_test
 psql -d teamclu_test -v ON_ERROR_STOP=1 -f "$root/services/ops-mcp/sql/ledger-reader-rollback.sql" >/dev/null
 echo "isolated PostgreSQL ledger ACL: passed"

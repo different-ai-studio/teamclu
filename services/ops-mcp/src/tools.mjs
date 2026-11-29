@@ -1,11 +1,11 @@
-import { authorize, visibleTools } from './policy.mjs';
+import { authorize } from './policy.mjs';
 
 const toolDefinitions = Object.freeze({
   list_teamclu_migrations: {
     name: 'list_teamclu_migrations',
     description: 'Read the TeamClu migration ledger. Results are bounded and contain filename and applied_at only.',
     inputSchema: { type: 'object', properties: {
-      environment: { type: 'string', enum: ['isolated', 'prod'] },
+      environment: { type: 'string', enum: ['isolated', 'restricted_test'] },
       prefix: { type: 'string', maxLength: 64 },
       limit: { type: 'integer', minimum: 1, maximum: 100 },
     }, required: ['environment'], additionalProperties: false },
@@ -14,20 +14,30 @@ const toolDefinitions = Object.freeze({
     name: 'list_allowed_schema',
     description: 'List the allowed TeamClu ledger columns.',
     inputSchema: { type: 'object', properties: {
-      environment: { type: 'string', enum: ['isolated', 'prod'] },
+      environment: { type: 'string', enum: ['isolated', 'restricted_test'] },
     }, required: ['environment'], additionalProperties: false },
   },
   get_service_health: {
     name: 'get_service_health',
     description: 'Read the shared MCP database health status, without credentials or internal endpoints.',
     inputSchema: { type: 'object', properties: {
-      environment: { type: 'string', enum: ['isolated', 'prod'] },
+      environment: { type: 'string', enum: ['isolated', 'restricted_test'] },
     }, required: ['environment'], additionalProperties: false },
   },
 });
 
-export function listTools(identity, environment, policy) {
-  return visibleTools(identity, environment, policy).map((name) => toolDefinitions[name]);
+export function listTools(identity, environments, policy) {
+  return Object.values(toolDefinitions).flatMap((tool) => {
+    const allowed = environments.filter((env) => authorize(identity, tool.name, env, policy));
+    if (!allowed.length) return [];
+    return [{
+      ...tool,
+      inputSchema: {
+        ...tool.inputSchema,
+        properties: { ...tool.inputSchema.properties, environment: { type: 'string', enum: allowed } },
+      },
+    }];
+  });
 }
 
 export async function callTool(identity, name, args, policy, databases) {

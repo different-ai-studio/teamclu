@@ -12,7 +12,7 @@
 
 - 分支为 `codex/shared-mcp-readonly`。已有未提交的 OAuth、WeCom、MCP 权限、测试与镜像工作流草稿保留。此前本地通过 10 项测试和一次性 PostgreSQL 权限检查，使用模拟企微回调和测试 OAuth 客户端。此次未重跑，也未验证真实桌面端、实际企微回调或镜像部署。
 - 用户确认本计划后再动实现与部署。源码和 GitOps 按各自仓库的 PR 规则推进。TeamClu 源码分支推送和开 PR 仍遵循仓库要求的明确指令。
-- 真实试运行需要应用管理员确认可见范围仅含两位测试维护者，并提供其企微 UserID 和角色分配。两人各自扫码。旧 Casdoor 本地配置仅作为历史记录。通过隔离 Secret 交付企微应用凭据、OAuth cookie 签名密钥、服务签名 JWK、两套数据库凭据及维护者策略。
+- 用户担任 `prod_ops` 验收人，其企微 UserID 待提供。另一位 `maintainer` 待确定。真实试运行需应用管理员核对可见范围只含两位测试维护者，由两人各自扫码。旧 Casdoor 本地配置仅作为历史记录。通过隔离 Secret 交付企微应用凭据、OAuth cookie 签名密钥、服务签名 JWK、两套数据库凭据及维护者策略。
 - 使用 `isolated` 和 `restricted_test` 两套合成账本。试运行 Secret 只接受对应的 DB 地址。代码不得从旧 `OPS_MCP_PROD_DATABASE_URL` 自动回退。
 
 ## 实施顺序
@@ -29,7 +29,7 @@
 
 - [ ] 源码通过独立审查后，提交明确范围内的改动。检查 `services/ops-mcp/Dockerfile` 用锁文件构建，容器以非 root 用户运行。核对 `.github/workflows/prod-images.yml` 只对新的服务范围增加镜像，构建并记录 ACR VPC 镜像摘要及源码 SHA。
 - [ ] k8s agent 准备 GitOps 改动，使用专用 Service、单副本、探针、资源限制、独立 Secret 和 NetworkPolicy。用专用的试运行命名空间或经评审等效隔离边界承载服务与合成 DB。给两套账本各写入可区分的合成文件名，验证连接不会串库。限制 DNS、合成数据库以及预先批准的企微和 Codex 元数据 HTTPS 出口。令牌、企微 code 和回调 query 不进入访问日志。
-- [ ] k8s 与 domain agent 联合验证候选域名在现有 ALB 的 TLS SNI 和对应 Kong 路由。先核对清单、路由和回退差异，按评审后的顺序建立 DNS、域名验证和 HTTPS 入口。用实际 Pod 验证出口 IP 和企微 API 连通性后，再由企微管理员配置可信域名和所需的可信 IP。需要验域文件时由管理员提供企微后台生成的文件。
+- [ ] k8s 与 domain agent 联合验证已确认的 `ops-mcp.teamclu.cn`在现有 ALB 的 TLS SNI 和对应 Kong 路由。先核对清单、路由和回退差异，按评审后的顺序建立 DNS、域名验证和 HTTPS 入口。用实际 Pod 验证出口 IP 和企微 API 连通性后，再由企微管理员配置可信域名和所需的可信 IP。需要验域文件时由管理员提供企微后台生成的文件。
 - [ ] 仅部署已审查 revision。记录 GitOps SHA、Argo 观察到的 revision、运行镜像 digest、Pod 探针、HTTPS metadata 和无令牌请求被拒的证据。发布前准备针对这次试运行变更的回滚提交或明确的 revert 范围。
 
 ### 3. 验收并交付

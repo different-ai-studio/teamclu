@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { callTool, listTools } from '../src/tools.mjs';
 
-const alice = { corpId: 'corp-a', userId: 'alice', subject: 'ops/alice' };
-const policy = { members: [{ corpId: 'corp-a', userId: 'alice', subject: 'ops/alice', roles: ['maintainer'] }] };
+const alice = { corpId: 'wwcorpa', userId: 'alice', subject: 'wecom:wwcorpa:alice', authEpoch: 1 };
+const policy = { members: [{ corpId: 'wwcorpa', userId: 'alice', subject: 'wecom:wwcorpa:alice', authEpoch: 1, roles: ['maintainer'] }] };
 
 test('ledger query is fixed, bounded, and returns only approved columns', async () => {
   let sqlText, params;
@@ -16,7 +16,7 @@ test('ledger query is fixed, bounded, and returns only approved columns', async 
   assert.deepEqual(result, [{ filename: '20261128_a.sql', applied_at: 'now' }]);
   assert.match(sqlText, /_selfhost\.schema_migrations/);
   assert.deepEqual(params, ['20261128_', 2]);
-  assert.equal(listTools(alice, 'isolated', policy).length, 3);
+  assert.equal(listTools(alice, ['isolated', 'restricted_test'], policy).length, 3);
 });
 
 test('bad inputs and direct hidden calls never reach database', async () => {
@@ -24,7 +24,7 @@ test('bad inputs and direct hidden calls never reach database', async () => {
   const db = { unsafe: async () => { calls++; return []; } };
   for (const [name, args] of [
     ['apply_migration', { environment: 'isolated' }],
-    ['list_teamclu_migrations', { environment: 'prod' }],
+    ['list_teamclu_migrations', { environment: 'restricted_test' }],
     ['list_teamclu_migrations', { environment: 'isolated', limit: 1000 }],
     ['list_teamclu_migrations', { environment: 'isolated', prefix: 'a%' }],
     ['list_teamclu_migrations', { environment: 'isolated', sql: 'select 1' }],

@@ -2,7 +2,7 @@
 -- Keep TeamClu ledger permissions separate from the existing Studio login.
 DO $preflight$
 BEGIN
-    IF current_database() NOT IN ('teamclu_platform', 'teamclu_test') THEN
+    IF current_database() NOT IN ('teamclu_test', 'teamclu_mcp_restricted_test') THEN
         RAISE EXCEPTION 'Unexpected database for TeamClu ledger reader';
     END IF;
     IF to_regclass('_selfhost.schema_migrations') IS NULL THEN

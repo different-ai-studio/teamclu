@@ -1,5 +1,7 @@
 # TeamClu shared read-only operations MCP
 
+> Historical Casdoor proposal. See the [approved direct WeCom and Codex OAuth design](../superpowers/specs/2026-11-29-ops-mcp-wecom-oauth-design.md) for the current authentication and trial design.
+
 ## Purpose and boundaries
 
 Provide a shared, extensible read-only MCP endpoint for TeamClu maintainers. Operations identity is independent of TeamClu product identity. The first data source is the actual migration ledger, `_selfhost.schema_migrations(filename, applied_at)`. This work is isolated; Hangzhou Prod, public DNS/TLS, Kong, ACK, and live database privileges require a later release decision.

@@ -24,7 +24,7 @@
 
 - `maintainer` 只访问 `isolated`。 `prod_ops` 可额外访问 `restricted_test`，它也只包含合成数据。两套数据库使用分别配置的凭据和专用只读角色。列表和调用读同一授权规则，列表的环境枚举只展示当前身份可访问且实际配置的环境。
 - 工具仅提供固定的迁移账本、允许查看的列和数据库健康。请求参数经过校验，拒绝请求不触碰数据库。审计记录时间、请求 ID、已验证的运维身份、工具、环境和结果。网关和服务日志都避免记录回调 query、Authorization、令牌、凭据或查询行。
-- 候选域名 `ops-mcp-test.teamclu.cn`。域名 agent 已核对共享 ALB 的通配证书可覆盖候选域名，DNS 和路由尚未创建。企微后台最终确认可信域名与备案主体要求。如需验证文件，仅临时提供该应用要求的确切文件路径。可信 IP 使用实际 Pod 验证后的出口。
+- 已确认试运行域名 `ops-mcp.teamclu.cn`。发布前由域名 agent 针对该主机重新验证 DNS、共享 ALB 的 SNI 和证书。企微后台最终确认可信域名与备案主体要求。如需验证文件，仅临时提供该应用要求的确切文件路径。可信 IP 使用实际 Pod 验证后的出口。
 - 企微应用已创建，已有 CorpID、AgentID 和此前提供的测试凭据。部署凭据放到隔离服务的 Secret。真实扫码由两位维护者本人完成。杭州集群和 GitOps 交给 k8s agent，DNS 和证书交给 domain agent，infra agent 核对现有资源可否复用。
 
 参考 [OpenAI MCP 认证](https://developers.openai.com/plugins/build/auth)、[Codex 公开客户端元数据](https://chatgpt.com/oauth/codex/client.json)、[腾讯企微信任设置](https://cloud.tencent.com/document/product/1831/138258) 和 [杭州发布流程](../../release/hangzhou-production.md)。

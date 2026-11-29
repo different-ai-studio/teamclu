@@ -8,11 +8,11 @@ const config = {
   issuer: 'https://auth.example.test/orgs/ops',
   resource: 'https://mcp.example.test',
   jwksUri: 'https://auth.example.test/.well-known/jwks',
-  corpId: 'corp-a',
+  corpId: 'wwcorpa',
   policyPath: '/unused',
 };
-const identity = { corpId: 'corp-a', userId: 'alice', subject: 'ops/alice', scopes: new Set(['ops:read']) };
-let policy = { members: [{ corpId: 'corp-a', userId: 'alice', subject: 'ops/alice', roles: ['maintainer'] }] };
+const identity = { corpId: 'wwcorpa', userId: 'alice', subject: 'wecom:wwcorpa:alice', authEpoch: 1, scopes: new Set(['ops:read']) };
+let policy = { members: [{ corpId: 'wwcorpa', userId: 'alice', subject: 'wecom:wwcorpa:alice', authEpoch: 1, roles: ['maintainer'] }] };
 
 test('HTTP MCP challenges unauthenticated requests and denies hidden direct calls', async () => {
   const audits = [];
@@ -89,25 +89,27 @@ test('HTTP MCP challenges unauthenticated requests and denies hidden direct call
 
 test('startup rejects a privileged or writable database connection', async () => {
   await assert.rejects(verifyReader({ unsafe: async () => [{ role: 'postgres', read_only: 'off' }] }));
+  await assert.rejects(verifyReader({ unsafe: async () => [{
+    database: 'teamclu_platform', role: 'teamclu_mcp_reader', read_only: 'on',
+  }] }, 'teamclu_test'));
   await assert.doesNotReject(verifyReader({ unsafe: async () => [
     { role: 'teamclu_mcp_reader', read_only: 'on' },
   ] }));
 });
 
-test('configuration requires issuer-hosted token introspection', () => {
+test('configuration pins canonical MCP resource and Codex metadata host', () => {
   const env = {
-    OPS_MCP_RESOURCE: 'https://mcp.example.test',
-    OPS_MCP_ISSUER: 'https://auth.example.test/orgs/ops',
-    OPS_MCP_JWKS_URI: 'https://auth.example.test/.well-known/jwks',
-    OPS_MCP_INTROSPECTION_URL: 'https://auth.example.test/api/login/oauth/introspect',
-    OPS_MCP_INTROSPECTION_CLIENT_ID: 'resource-client',
-    OPS_MCP_INTROSPECTION_CLIENT_SECRET: 'test-secret',
-    OPS_MCP_CORP_ID: 'corp-a',
+    OPS_MCP_RESOURCE: 'https://mcp.example.test/mcp',
+    OPS_MCP_WECOM_AGENT_ID: '123',
+    OPS_MCP_WECOM_SECRET: 'test-secret',
+    OPS_MCP_OAUTH_COOKIE_KEY: 'a'.repeat(43),
+    OPS_MCP_OAUTH_JWKS_PATH: '/jwks.json',
+    OPS_MCP_CORP_ID: 'ww_test'.replace('_', ''),
     OPS_MCP_POLICY_PATH: '/policy.json',
     OPS_MCP_ISOLATED_DATABASE_URL: 'postgres://localhost/test',
   };
-  assert.equal(loadConfig(env).issuer, env.OPS_MCP_ISSUER);
-  assert.throws(() => loadConfig({ ...env, OPS_MCP_INTROSPECTION_URL:
-    'https://wrong.example.test/introspect' }));
-  assert.throws(() => loadConfig({ ...env, OPS_MCP_INTROSPECTION_CLIENT_SECRET: '' }));
+  assert.equal(loadConfig(env).issuer, 'https://mcp.example.test');
+  assert.throws(() => loadConfig({ ...env, OPS_MCP_RESOURCE: 'https://mcp.example.test' }));
+  assert.throws(() => loadConfig({ ...env, OPS_MCP_CIMD_CLIENT_IDS:
+    'https://example.test/oauth/codex/client.json' }));
 });
