@@ -12,6 +12,7 @@ import {
   JOB_COLUMNS as CRON_JOB_COLUMNS,
   executeAppCronJob,
 } from "../../app-cron-runner.js";
+import { APP_CRON_SIGNING_KEY_ENV, ensureAppCronSigningKey } from "../../app-cron-signing.js";
 import {
   assertTimeZone,
   computeNextRun,
@@ -1428,6 +1429,19 @@ export function makeAppsRepo(host: any) {
         // credential that is stored but never handed to the function is one the
         // app cannot use, and the failure only shows up on the second deploy.
         const storageEnv = await buildStorageEnvForFinalize(existing);
+        // Unlike the storage token, NOT fresh per finalize: a cron request can
+        // arrive while this deploy is swapping the function, and the old
+        // function must still verify it (app-cron-signing.ts).
+        // Optional, so never fatal: a key store hiccup or a misconfigured
+        // secrets key deploys the app without signatures, as before this
+        // existed, rather than failing a deploy that used to succeed.
+        let cronSigningKey: string | undefined;
+        try {
+          cronSigningKey = await ensureAppCronSigningKey(await serviceRoleClient("app cron signing key"), appId);
+        } catch (e) {
+          console.warn(`[apps] ${appId}: deploying without a cron signing key: ${e instanceof Error ? e.message : e}`);
+        }
+        const cronSigningEnv = cronSigningKey ? { [APP_CRON_SIGNING_KEY_ENV]: cronSigningKey } : undefined;
         // Read at finalize, not at deploy start: an env edit made while a build
         // was running belongs to the function that is about to be written, and
         // reading it earlier would ship the previous values under a deploy the
@@ -1444,6 +1458,7 @@ export function makeAppsRepo(host: any) {
           ossObjectName: appOssObjectName(appId),
           platformAuthEnv,
           storageEnv,
+          cronSigningEnv,
           userEnv,
           // What the daemon read out of the app's own declaration.
           declaration,
