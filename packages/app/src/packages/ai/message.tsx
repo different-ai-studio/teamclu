@@ -1161,6 +1161,68 @@ export function MessageResponse({
   )
 }
 
+/**
+ * File / document markdown — same GFM + Shiki / Mermaid components as chat,
+ * without the assistant chat pipeline (base64 scrub, bare-diagram fencing,
+ * filename → InlineImageCard heuristics). Used by the content-column preview
+ * tab so a workspace `.md` renders as written on disk.
+ */
+export function MarkdownDocument({
+  content,
+  basePath,
+  className,
+  ...props
+}: {
+  content: string
+  basePath?: string
+  className?: string
+} & Omit<React.ComponentProps<"div">, "children">) {
+  const markdownComponents = React.useMemo(
+    () => ({
+      ...markdownComponentsBase,
+      img: ({ src, alt }: { src?: string; alt?: string }) => {
+        // Same root check as chat: relative images resolve under the file's
+        // directory (`basePath`); paths that escape that root are dropped.
+        const resolvedSrc = resolveAgentImagePath(src || "", basePath)
+        if (!resolvedSrc) return null
+        if (!isRemoteOrInlineImage(resolvedSrc)) {
+          return (
+            <LocalImage
+              src={resolvedSrc}
+              alt={alt || "Image"}
+              className="my-2 max-h-80 max-w-full rounded-lg border object-contain"
+            />
+          )
+        }
+        return (
+          <ClickableImage
+            src={resolvedSrc}
+            alt={alt || "Image"}
+            className="my-2 max-h-80 max-w-full rounded-lg border object-contain"
+          />
+        )
+      },
+    }),
+    [basePath],
+  )
+
+  return (
+    <div
+      className={cn(
+        "chat-md max-w-none min-w-0 break-words text-foreground [overflow-wrap:anywhere]",
+        className,
+      )}
+      {...props}
+    >
+      <MarkdownRenderBoundary content={content}>
+        <ReactMarkdown remarkPlugins={remarkPluginsStable} components={markdownComponents}>
+          {content}
+        </ReactMarkdown>
+      </MarkdownRenderBoundary>
+    </div>
+  )
+}
+
 function InlineImageCard({ imageName, basePath }: { imageName: string; basePath: string }) {
   const { t } = useTranslation()
   const [failed, setFailed] = React.useState(false)
