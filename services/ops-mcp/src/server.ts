@@ -8,8 +8,6 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { challenge, resourceMetadata, type ResourceConfig } from './auth.js';
 import { createOAuth, type OAuthConfig } from './oauth.js';
-import { createOutbound } from './outbound.js';
-import { createWeCom } from './wecom.js';
 import { loadPolicy, TOOL_ROLES, type OpsIdentity, type OpsPolicy } from './policy.js';
 import { callTool, listTools, type Databases, type QueryDatabase } from './tools.js';
 
@@ -50,15 +48,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   const prodDatabaseUrl = env.OPS_MCP_PROD_DATABASE_URL;
   const isolatedDatabaseUrl = env.OPS_MCP_ISOLATED_DATABASE_URL;
   const restrictedTestDatabaseUrl = env.OPS_MCP_RESTRICTED_TEST_DATABASE_URL;
-  const httpsProxyUrl = prodDatabaseUrl ? required('OPS_MCP_HTTPS_PROXY') : env.OPS_MCP_HTTPS_PROXY;
-  if (httpsProxyUrl) {
-    const proxy = new URL(httpsProxyUrl);
-    if (proxy.protocol !== 'http:' || proxy.port !== '3128' ||
-        !/^[a-z0-9-]+\.[a-z0-9-]+\.svc\.cluster\.local$/.test(proxy.hostname) ||
-        proxy.href !== `${proxy.origin}/`) {
-      throw new Error('OPS_MCP_HTTPS_PROXY must target a cluster service on port 3128');
-    }
-  }
   if (prodDatabaseUrl) {
     if (isolatedDatabaseUrl || restrictedTestDatabaseUrl) {
       throw new Error('production and synthetic database settings are mutually exclusive');
@@ -88,7 +77,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     prodDatabaseUrl,
     isolatedDatabaseUrl,
     restrictedTestDatabaseUrl,
-    httpsProxyUrl,
   };
 }
 
@@ -221,10 +209,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const jwks: OAuthConfig['jwks'] = JSON.parse(await readFile(config.jwksPath, 'utf8'));
   const load = () => loadPolicy(config.policyPath);
   await load();
-  const outbound = config.httpsProxyUrl && createOutbound(config.httpsProxyUrl, config.cimdClientIds);
-  const oauth = createOAuth({ ...config, jwks }, {
-    loadPolicy: load,
-    ...(outbound ? { wecom: createWeCom(config, outbound.wecomFetch), cimdFetch: outbound.cimdFetch } : {}),
-  });
+  const oauth = createOAuth({ ...config, jwks }, { loadPolicy: load });
   http.createServer(createHandler(config, { databases, oauth, loadPolicy: load })).listen(config.port);
 }

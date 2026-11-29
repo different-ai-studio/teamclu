@@ -128,14 +128,9 @@ test('production mode selects only the private platform reader without database 
     OPS_MCP_OAUTH_JWKS_PATH: '/jwks.json',
     OPS_MCP_CORP_ID: 'wwtest',
     OPS_MCP_POLICY_PATH: '/policy.json',
-    OPS_MCP_HTTPS_PROXY: 'http://ops-mcp-egress.teamclu-prod.svc.cluster.local:3128',
   };
   const url = 'postgres://teamclu_mcp_reader@pgm-example.rwlb.rds.aliyuncs.com/teamclu_platform?sslmode=disable';
   assert.equal(loadConfig({ ...env, OPS_MCP_PROD_DATABASE_URL: url }).prodDatabaseUrl, url);
-  assert.throws(() => loadConfig({ ...env, OPS_MCP_PROD_DATABASE_URL: url,
-    OPS_MCP_HTTPS_PROXY: undefined }), /missing OPS_MCP_HTTPS_PROXY/);
-  assert.throws(() => loadConfig({ ...env, OPS_MCP_PROD_DATABASE_URL: url,
-    OPS_MCP_HTTPS_PROXY: 'http://proxy.example.test:3128' }), /cluster service/);
   assert.throws(() => loadConfig({ ...env, OPS_MCP_PROD_DATABASE_URL: url,
     OPS_MCP_ISOLATED_DATABASE_URL: 'postgres://localhost/teamclu_test' }));
   assert.throws(() => loadConfig({ ...env, OPS_MCP_PROD_DATABASE_URL: url.replace('disable', 'verify-full') }));
