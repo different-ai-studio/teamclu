@@ -194,4 +194,33 @@ final class SessionDetailViewModelChipTests: XCTestCase {
         XCTAssertEqual(vm.agentChipSelection, Set(["a1", "a2"]))
         XCTAssertEqual(Set(s.selectedAgentIds), Set(["a1", "a2"]))
     }
+
+    @MainActor
+    func test_inlineAtMention_resolvesFromChipRoster() {
+        let vm = SessionDetailViewModel.testInstance()
+        vm.bootstrapChips(
+            participants: [
+                SessionParticipant.testFixture(actorID: "a1", role: "agent", displayName: "miniA"),
+                SessionParticipant.testFixture(actorID: "a2", role: "agent", displayName: "miniB"),
+            ],
+            runtimeStates: [:]
+        )
+        XCTAssertEqual(vm.inlineMentionedAgentIDs(in: "@minib 看一下"), ["a2"])
+        XCTAssertEqual(vm.inlineMentionedAgentIDs(in: "no mention"), [])
+    }
+
+    @MainActor
+    func test_composeBody_usesDesktopMentionLine() {
+        let vm = SessionDetailViewModel.testInstance()
+        vm.bootstrapChips(
+            participants: [
+                SessionParticipant.testFixture(actorID: "a1", role: "agent", displayName: "miniA"),
+                SessionParticipant.testFixture(actorID: "a2", role: "agent", displayName: "miniB"),
+            ],
+            runtimeStates: [:]
+        )
+        XCTAssertEqual(vm.composeBodyWithMentions("hi", agentIDs: ["a2", "a1"]),
+                       "[Mentioned agents: miniA, miniB]\n\nhi")
+        XCTAssertEqual(vm.composeBodyWithMentions("hi", agentIDs: []), "hi")
+    }
 }
