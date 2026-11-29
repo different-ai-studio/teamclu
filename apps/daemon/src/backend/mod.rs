@@ -174,6 +174,17 @@ pub struct TeamSkillRow {
 }
 
 /// A short-lived signed URL for one version's package
+/// Query for the marketplace search. Every field is optional; `None` is not
+/// sent.
+#[derive(Debug, Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketplaceSearch {
+    pub q: Option<String>,
+    pub category: Option<String>,
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+}
+
 /// (`GET /v1/teams/:id/skills/:slug/versions/:v/download`).
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -290,6 +301,16 @@ pub struct ActorSessionRef {
     pub last_message_at: Option<String>,
 }
 
+/// A Cloud API answer kept whole: the status and the JSON body (a non-JSON
+/// body as a string, an empty one as `null`). For daemon routes that only
+/// pass a request through for the CLI (`http::team_cloud`), which answer with
+/// the same status instead of folding every refusal into a 500.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CloudReply {
+    pub status: u16,
+    pub body: serde_json::Value,
+}
+
 #[async_trait]
 pub trait Backend: Send + Sync {
     // ── Identity ──────────────────────────────────────────────────────────
@@ -298,6 +319,21 @@ pub trait Backend: Send + Sync {
 
     /// The actor (member or agent) this backend acts as.
     fn actor_id(&self) -> &str;
+
+    // ── Pass-through ──────────────────────────────────────────────────────
+    /// One Cloud API request as this daemon's account, its answer whatever
+    /// the status. Only `http::team_cloud` calls it, and only with paths it
+    /// builds itself: this is not an open proxy.
+    async fn cloud_request(
+        &self,
+        _method: reqwest::Method,
+        _path: &str,
+        _body: Option<serde_json::Value>,
+    ) -> BackendResult<CloudReply> {
+        Err(BackendError::NotFound(
+            "the Cloud API is unavailable on this backend".to_string(),
+        ))
+    }
 
     // ── Credentials ───────────────────────────────────────────────────────
     /// Current auth token for downstream services (MQTT, etc.). Implementations
@@ -438,6 +474,32 @@ pub trait Backend: Send + Sync {
     ) -> BackendResult<TeamSkillDownload> {
         Err(BackendError::NotFound(
             "team skill download unavailable on this backend".to_string(),
+        ))
+    }
+
+    /// Search the first-party skills marketplace
+    /// (`GET /v1/marketplace/skills`). The reply is the endpoint's JSON as-is;
+    /// `teamId` is sent so each row carries `adoptedByTeam`.
+    async fn marketplace_skills(
+        &self,
+        _team_id: &str,
+        _search: &MarketplaceSearch,
+    ) -> BackendResult<serde_json::Value> {
+        Err(BackendError::NotFound(
+            "marketplace unavailable on this backend".to_string(),
+        ))
+    }
+
+    /// Adopt a marketplace skill into the team registry
+    /// (`POST /v1/teams/:id/skills/adopt`). `body` is the endpoint's request
+    /// JSON (`marketplaceSlug`, optional `slug` and `version`).
+    async fn adopt_marketplace_skill(
+        &self,
+        _team_id: &str,
+        _body: &serde_json::Value,
+    ) -> BackendResult<serde_json::Value> {
+        Err(BackendError::NotFound(
+            "marketplace unavailable on this backend".to_string(),
         ))
     }
 

@@ -102,6 +102,11 @@ pub struct RecordedWorkspaceUpsert {
 #[derive(Default, Debug)]
 pub struct MockState {
     // ── Recorded writes ────────────────────────────────────────────────
+    /// `(method, path, body)` per `cloud_request`.
+    pub cloud_requests: Vec<(String, String, Option<serde_json::Value>)>,
+    /// Scripted `cloud_request` answers, keyed by `"METHOD /path?query"`.
+    /// Anything not scripted answers 200 `{}`.
+    pub cloud_replies: HashMap<String, super::CloudReply>,
     pub heartbeats: usize,
     pub upserted_workspaces: Vec<RecordedWorkspaceUpsert>,
     pub session_participants_upserted: Vec<(String, String)>,
@@ -151,6 +156,8 @@ pub struct MockState {
     pub team_skills: HashMap<String, Vec<super::TeamSkillRow>>,
     /// `(team_id, slug, version)` writes made by `record_team_skill_install`.
     pub team_skill_installs: Vec<(String, String, i64)>,
+    /// Request bodies sent to `adopt_marketplace_skill`.
+    pub marketplace_adopts: Vec<serde_json::Value>,
     /// `(team_id, slug)` removals made by `remove_team_skill_install`.
     pub team_skill_uninstalls: Vec<(String, String)>,
     /// `(grant, scope, requester_actor_id, request_id)` tuples that reached
@@ -226,6 +233,26 @@ impl Backend for MockBackend {
         Ok(self.state().bootstrap_mqtt.clone())
     }
 
+    async fn cloud_request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> BackendResult<super::CloudReply> {
+        let mut state = self.state.lock().unwrap();
+        state
+            .cloud_requests
+            .push((method.to_string(), path.to_string(), body));
+        Ok(state
+            .cloud_replies
+            .get(&format!("{method} {path}"))
+            .cloned()
+            .unwrap_or(super::CloudReply {
+                status: 200,
+                body: serde_json::json!({}),
+            }))
+    }
+
     async fn auth_token(&self) -> BackendResult<String> {
         Ok(self.auth_token.clone())
     }
@@ -279,6 +306,23 @@ impl Backend for MockBackend {
             .get(team_id)
             .cloned()
             .unwrap_or_default())
+    }
+
+    async fn adopt_marketplace_skill(
+        &self,
+        _team_id: &str,
+        body: &serde_json::Value,
+    ) -> BackendResult<serde_json::Value> {
+        self.state
+            .lock()
+            .unwrap()
+            .marketplace_adopts
+            .push(body.clone());
+        let slug = body["slug"]
+            .as_str()
+            .or_else(|| body["marketplaceSlug"].as_str())
+            .unwrap_or_default();
+        Ok(serde_json::json!({ "slug": slug, "latestVersion": 4 }))
     }
 
     async fn record_team_skill_install(

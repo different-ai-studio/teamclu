@@ -1,0 +1,180 @@
+import http, { type IncomingMessage, type ServerResponse } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+import { randomUUID } from 'node:crypto';
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { challenge, resourceMetadata, type ResourceConfig } from './auth.js';
+import { createOAuth, type OAuthConfig } from './oauth.js';
+import { codexMetadataProxy, createCimdFetch } from './cimd.js';
+import { loadPolicy, type OpsIdentity, type OpsPolicy } from './policy.js';
+import { createToolRouter } from './tools.js';
+import { connectToStudio, prodStudioUrl } from './studio.js';
+
+type OAuthHandler = ReturnType<typeof createOAuth>;
+type VerifyAccess = (header?: string) => Promise<OpsIdentity>;
+type HandlerDependencies = {
+  tools: ReturnType<typeof createToolRouter>;
+  loadPolicy?: () => Promise<OpsPolicy>;
+  audit?: (record: Record<string, unknown>) => void;
+} & ({ oauth: OAuthHandler; verify?: never } | { oauth?: never; verify: VerifyAccess });
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
+  function required(key: string): string {
+    const value = env[key];
+    if (!value) throw new Error(`missing ${key}`);
+    return value;
+  }
+  const corpId = required('OPS_MCP_CORP_ID');
+  const wecomAgentId = required('OPS_MCP_WECOM_AGENT_ID');
+  const cookieKey = required('OPS_MCP_OAUTH_COOKIE_KEY');
+  const resource = new URL(required('OPS_MCP_RESOURCE'));
+  if (resource.protocol !== 'https:' || resource.href !== `${resource.origin}/mcp`) {
+    throw new Error('OPS_MCP_RESOURCE must be the canonical HTTPS /mcp URL');
+  }
+  if (!/^ww[a-zA-Z0-9]+$/.test(corpId) ||
+      !/^\d+$/.test(wecomAgentId) ||
+      !/^[a-zA-Z0-9_-]{43,}$/.test(cookieKey)) {
+    throw new Error('invalid WeCom identifiers or OAuth cookie key');
+  }
+  const cimdClientIds = (env.OPS_MCP_CIMD_CLIENT_IDS ??
+    'https://chatgpt.com/oauth/codex/client.json').split(',').map((id) => id.trim());
+  if (cimdClientIds.some((id) => {
+    const url = new URL(id);
+    return url.origin !== 'https://chatgpt.com' || url.href !== id ||
+      !url.pathname.startsWith('/oauth/') || !url.pathname.endsWith('/client.json') ||
+      url.username || url.password || url.search || url.hash;
+  })) throw new Error('invalid Codex client metadata URL');
+  const cimdProxy = required('OPS_MCP_CIMD_PROXY');
+  if (cimdProxy !== codexMetadataProxy) throw new Error('OPS_MCP_CIMD_PROXY must be the private metadata proxy');
+  const studio = required('OPS_MCP_STUDIO_URL');
+  if (studio !== prodStudioUrl) throw new Error('OPS_MCP_STUDIO_URL must be the private Studio MCP endpoint');
+  return {
+    resource: resource.href,
+    issuer: resource.origin,
+    corpId,
+    wecomAgentId,
+    wecomSecret: required('OPS_MCP_WECOM_SECRET'),
+    cookieKey,
+    jwksPath: required('OPS_MCP_OAUTH_JWKS_PATH'),
+    cimdClientIds,
+    cimdProxy,
+    policyPath: required('OPS_MCP_POLICY_PATH'),
+    port: Number(env.PORT ?? 3000),
+    studioUrl: new URL(studio),
+  };
+}
+
+export function createHandler(config: ResourceConfig & { policyPath: string }, dependencies: HandlerDependencies) {
+  const load = dependencies.loadPolicy ?? (() => loadPolicy(config.policyPath));
+  const tools = dependencies.tools;
+  const oauth = dependencies.oauth;
+  const verify = dependencies.verify ?? dependencies.oauth.verify;
+  const audit = dependencies.audit ?? ((record) => console.info(JSON.stringify(record)));
+  return async (req: IncomingMessage, res: ServerResponse) => {
+    const requestId = randomUUID();
+    const started = Date.now();
+    let url;
+    try {
+      url = new URL(req.url ?? '/', config.issuer);
+    } catch {
+      res.writeHead(400).end();
+      return;
+    }
+    const { pathname } = url;
+    if (req.method === 'GET' && ['/.well-known/oauth-protected-resource/mcp', '/.well-known/oauth-protected-resource'].includes(pathname)) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(resourceMetadata(config)));
+      return;
+    }
+    if (req.method === 'GET' && pathname === '/healthz') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{"status":"ok"}');
+      return;
+    }
+    if (pathname !== '/mcp') {
+      const oauthRoute = ['/.well-known/oauth-authorization-server', '/.well-known/openid-configuration',
+        '/auth', '/jwks', '/token', '/token/revocation', '/oauth/wecom'].includes(pathname) ||
+        /^\/auth\/[a-zA-Z0-9_-]+$/.test(pathname);
+      if (oauth && oauthRoute) {
+        // There is one external issuer. Never derive it from caller-supplied forwarding headers.
+        req.headers['x-forwarded-proto'] = 'https';
+        req.headers['x-forwarded-host'] = new URL(config.issuer).host;
+        return oauth.handler(req, res, url);
+      }
+      res.writeHead(404).end();
+      return;
+    }
+    let identity;
+    try {
+      identity = await verify(req.headers.authorization);
+    } catch {
+      audit({ requestId, tool: 'mcp', environment: 'invalid', result: 'unauthorized',
+        durationMs: Date.now() - started });
+      res.writeHead(401, { 'WWW-Authenticate': challenge(config) }).end();
+      return;
+    }
+    if (req.method !== 'POST') { res.writeHead(405, { Allow: 'POST' }).end(); return; }
+    const server = new Server({ name: 'teamclu-ops-mcp', version: '0.1.0' }, { capabilities: { tools: {} } });
+    server.setRequestHandler(ListToolsRequestSchema, async () => {
+      const environment = 'prod';
+      try {
+        const policy = await load();
+        let studioUnavailable = false;
+        const visible = await tools.list(identity, policy, () => { studioUnavailable = true; });
+        audit({ requestId, corpId: identity.corpId, userId: identity.userId,
+          tool: 'tools/list', environment, result: studioUnavailable ? 'partial' : visible.length ? 'allowed' : 'denied',
+          count: visible.length, durationMs: Date.now() - started });
+        return { tools: visible };
+      } catch {
+        audit({ requestId, corpId: identity.corpId, userId: identity.userId,
+          tool: 'tools/list', environment, result: 'error',
+          durationMs: Date.now() - started });
+        throw new Error('internal_error');
+      }
+    });
+    server.setRequestHandler(CallToolRequestSchema, async (request) => {
+      const name = request.params.name;
+      const args = request.params.arguments ?? {};
+      let route: { tool: string; backend: 'local' | 'studio' | 'unknown' } = {
+        tool: 'unknown_tool', backend: 'unknown',
+      };
+      const log = (result: string) => audit({ requestId, corpId: identity.corpId, userId: identity.userId,
+        ...route, environment: 'prod', result, durationMs: Date.now() - started });
+      try {
+        const { result } = await tools.call(identity, name, args, load, (matched) => { route = matched; });
+        log(result.isError ? 'error' : 'allowed');
+        return result;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'internal_error';
+        log(message === 'forbidden' ? 'denied' : 'error');
+        return { isError: true, content: [{ type: 'text',
+          text: ['forbidden', 'invalid_arguments'].includes(message) ? message : 'internal_error' }] };
+      }
+    });
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+    });
+    try {
+      await server.connect(transport);
+      await transport.handleRequest(req, res);
+    } catch {
+      if (!res.headersSent) res.writeHead(500).end();
+    } finally {
+      await server.close();
+    }
+  };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const config = loadConfig();
+  const tools = createToolRouter(connectToStudio(config.studioUrl));
+  const jwks: OAuthConfig['jwks'] = JSON.parse(await readFile(config.jwksPath, 'utf8'));
+  const load = () => loadPolicy(config.policyPath);
+  await load();
+  const { fetchMetadata } = createCimdFetch(config.cimdProxy, config.cimdClientIds);
+  const oauth = createOAuth({ ...config, jwks }, { loadPolicy: load, fetchMetadata });
+  http.createServer(createHandler(config, { tools, oauth, loadPolicy: load })).listen(config.port);
+}

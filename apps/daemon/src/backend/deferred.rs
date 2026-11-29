@@ -129,6 +129,15 @@ impl Backend for DeferredBackend {
         self.inner()?.auth_token().await
     }
 
+    async fn cloud_request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> BackendResult<super::CloudReply> {
+        self.inner()?.cloud_request(method, path, body).await
+    }
+
     fn cached_credential_expiry_epoch(&self) -> Option<i64> {
         self.inner_opt()?.cached_credential_expiry_epoch()
     }
@@ -210,6 +219,22 @@ impl Backend for DeferredBackend {
         self.inner()?
             .team_skill_download(team_id, slug, version)
             .await
+    }
+
+    async fn marketplace_skills(
+        &self,
+        team_id: &str,
+        search: &super::MarketplaceSearch,
+    ) -> BackendResult<serde_json::Value> {
+        self.inner()?.marketplace_skills(team_id, search).await
+    }
+
+    async fn adopt_marketplace_skill(
+        &self,
+        team_id: &str,
+        body: &serde_json::Value,
+    ) -> BackendResult<serde_json::Value> {
+        self.inner()?.adopt_marketplace_skill(team_id, body).await
     }
 
     async fn record_team_skill_install(

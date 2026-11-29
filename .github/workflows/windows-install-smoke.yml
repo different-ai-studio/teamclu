@@ -67,7 +67,7 @@ jobs:
         env:
           SMOKE_EMAIL: ${{ secrets.WINDOWS_SMOKE_EMAIL }}
           SMOKE_PASSWORD: ${{ secrets.WINDOWS_SMOKE_PASSWORD }}
-          SMOKE_CLOUD_API_URL: https://api.teamclu-dev.ucar.cc
+          SMOKE_CLOUD_API_URL: https://api.teamclu-test.ucar.cc
         run: ./scripts/ci/windows-install-smoke.ps1 -Installer "$env:RUNNER_TEMP\setup.exe" -OutDir "$env:RUNNER_TEMP\smoke"
 
       - name: Upload screenshot and logs

@@ -1,5 +1,6 @@
 import { computeNextRun } from "./app-cron-schedule.js";
 import { appCurrentPublicUrl } from "./apps-public-host.js";
+import { CRON_SIGNED_HEADER_NAMES, loadAppCronSigningKey, newCronNonce, signedCronHeaders } from "./app-cron-signing.js";
 
 /**
  * The tick: claim every job that is due, send its request, record what happened.
@@ -276,6 +277,29 @@ async function executeJob(
   }
 
   const url = `${base}${job.path.startsWith("/") ? job.path : `/${job.path}`}`;
+  const method = job.method.toUpperCase();
+  // A body on GET/HEAD is not a request undici will send, and asking for one is
+  // a configuration mistake rather than something to fail on.
+  const body = method === "GET" || method === "HEAD" ? undefined : (job.body ?? undefined);
+  const headers = sanitizeCronHeaders(job.headers);
+  const signingKey = await loadAppCronSigningKey(db, job.app_id, ctx.env);
+  if (signingKey) {
+    // The job's own headers cannot pose as the platform's: drop any of the
+    // signed names before adding the real ones.
+    for (const name of CRON_SIGNED_HEADER_NAMES) delete headers[name];
+    // Signed over the path as the app will see it — after URL parsing has
+    // percent-encoded anything that needed it — not as the job row spells it.
+    const sent = new URL(url);
+    Object.assign(headers, signedCronHeaders({
+      key: signingKey,
+      jobId: job.id,
+      timestamp: Math.floor(Date.now() / 1000),
+      nonce: newCronNonce(),
+      method,
+      path: sent.pathname + sent.search,
+      body,
+    }));
+  }
   const controller = new AbortController();
   // Bounded by whatever is LEFT of the tick, not just by the job's own setting.
   //
@@ -291,13 +315,10 @@ async function executeJob(
   const budgetMs = Math.max(1000, Math.min(job.timeout_ms, ctx.deadline - Date.now()));
   const timer = setTimeout(() => controller.abort(), budgetMs);
   try {
-    const method = job.method.toUpperCase();
     const res = await ctx.doFetch(url, {
       method,
-      headers: sanitizeCronHeaders(job.headers),
-      // A body on GET/HEAD is not a request undici will send, and asking for
-      // one is a configuration mistake rather than something to fail on.
-      body: method === "GET" || method === "HEAD" ? undefined : (job.body ?? undefined),
+      headers,
+      body,
       // Manual, so the login wall's 302 is visible instead of being followed to
       // a login page that answers 200.
       redirect: "manual",
@@ -316,12 +337,13 @@ async function executeJob(
     }
 
     const ok = res.status >= 200 && res.status < 400;
+    const reason = ok ? null : await appErrorSummary(res);
     return finish(db, job, {
       startedAt,
       finishedAt: new Date(),
       status: ok ? "success" : "failed",
       responseStatus: res.status,
-      error: ok ? null : `应用返回 ${res.status}`,
+      error: ok ? null : `应用返回 ${res.status}${reason ? `：${reason}` : ""}`,
     });
   } catch (e) {
     const aborted = e instanceof Error && e.name === "AbortError";
@@ -338,6 +360,48 @@ async function executeJob(
     });
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/** How much of a failing response body is read to explain it. */
+const ERROR_BODY_READ_LIMIT = 4096;
+/** How much of that explanation is kept on the run row. */
+const ERROR_SUMMARY_LIMIT = 200;
+
+/**
+ * What the app said about a failure, when it said it as JSON.
+ *
+ * "应用返回 503" alone told the operator nothing: the app had answered
+ * `{"code":"SCHEDULE_CONFIG_MISSING","message":"定时任务凭据尚未配置"}`, which is
+ * the whole diagnosis. Only a JSON body's `code` / `message` / `error` is taken —
+ * an HTML error page is noise, and free text could be anything the app chose to
+ * print. Never throws; an unreadable body is simply no summary.
+ */
+async function appErrorSummary(res: Response): Promise<string | null> {
+  try {
+    const type = res.headers.get("content-type") ?? "";
+    if (!/\bjson\b/i.test(type) || !res.body) return null;
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    while (size < ERROR_BODY_READ_LIMIT) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      size += value.byteLength;
+    }
+    await reader.cancel().catch(() => {});
+    const text = Buffer.concat(chunks).toString("utf8", 0, Math.min(size, ERROR_BODY_READ_LIMIT));
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== "object") return null;
+    const pick = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
+    const nested = parsed.error && typeof parsed.error === "object" ? parsed.error : null;
+    const code = pick(parsed.code) ?? pick(nested?.code);
+    const message = pick(parsed.message) ?? pick(nested?.message) ?? pick(parsed.error);
+    const summary = [code, message && message !== code ? message : null].filter(Boolean).join(" ");
+    return summary ? summary.replace(/\s+/g, " ").slice(0, ERROR_SUMMARY_LIMIT) : null;
+  } catch {
+    return null;
   }
 }
 

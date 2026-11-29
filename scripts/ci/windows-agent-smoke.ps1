@@ -22,7 +22,7 @@
 #
 # Usage: windows-agent-smoke.ps1 -Amuxd <path> -OutDir <dir>
 # Env:   SMOKE_EMAIL, SMOKE_PASSWORD   test account (password login enabled)
-#        SMOKE_CLOUD_API_URL           default https://api.teamclu-dev.ucar.cc
+#        SMOKE_CLOUD_API_URL           default https://api.teamclu-test.ucar.cc
 
 param(
   [Parameter(Mandatory = $true)][string]$Amuxd,
@@ -32,7 +32,7 @@ param(
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
-$api = if ($env:SMOKE_CLOUD_API_URL) { $env:SMOKE_CLOUD_API_URL.TrimEnd('/') } else { 'https://api.teamclu-dev.ucar.cc' }
+$api = if ($env:SMOKE_CLOUD_API_URL) { $env:SMOKE_CLOUD_API_URL.TrimEnd('/') } else { 'https://api.teamclu-test.ucar.cc' }
 $runTag = "win-smoke-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
 $replyTimeoutSec = 300
 
