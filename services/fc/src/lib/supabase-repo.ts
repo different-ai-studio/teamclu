@@ -567,6 +567,11 @@ export function createSupabaseBusinessRepository(options) {
     // change the HTTP result of the seat write. Despite the name it is a plain
     // `inbox/<user_id>` publisher, and app access hints ride it too.
     publishSessionParticipantInbox,
+    // Optional agent-inbox publish for a message written by a database
+    // function rather than insertMessage: an app's server action
+    // (teamclu-apps/main-session-repo.ts). Inbox only, like the page-action
+    // gateway — no push for an app action.
+    publishAgentInbox,
   } = options;
 
   if (!supabaseUrl) throw new Error("SUPABASE_URL is required");
@@ -4742,7 +4747,7 @@ export function createSupabaseBusinessRepository(options) {
     }),
 
     // --- An app's main session and its actions (spec 2026-11-29) ---
-    ...makeAppMainSessionRepo({ supabase }),
+    ...makeAppMainSessionRepo({ supabase, publishAgentInbox }),
 
     // ─── Team skills registry ────────────────────────────────────────────────
     // docs/architecture/team-skills-registry.md

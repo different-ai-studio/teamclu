@@ -8849,6 +8849,123 @@ paths:
           $ref: "#/components/responses/Error"
         "404":
           $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/agent/server-actions:
+    put:
+      operationId: setAppServerActions
+      summary: "Turn the app's server actions on or off"
+      description: "docs/specs/2026-11-29-app-agent-session-design.md section 11.4. Needs admin on the app. Takes effect at once: the action token is already in the app's env."
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+      responses:
+        "200":
+          description: The main session.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppMainSession" }
+        "400":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/server-actions:
+    post:
+      operationId: postAppServerAction
+      summary: The app's backend posts an action into its main session
+      description: |
+        docs/specs/2026-11-29-app-agent-session-design.md section 11. The
+        caller is the deployed app, presenting `TEAMCLU_ACTION_TOKEN` from its
+        function env; there is no platform visitor. `subject` is what the app
+        declares and nothing verifies it. A wrong token and an unknown app are
+        the same 401. The same `clientId` again answers with the first action.
+        Rate-limited per app (60 a minute); the daily cap is shared with page
+        actions.
+      tags: [Apps]
+      security:
+        - appActionToken: []
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, clientId]
+              properties:
+                name: { type: string, pattern: "^[a-z][a-z0-9_.-]{0,63}$" }
+                data: {}
+                clientId: { type: string, pattern: "^[A-Za-z0-9_.:-]{1,128}$" }
+                subject:
+                  type: object
+                  properties:
+                    ref: { type: [string, "null"], maxLength: 200 }
+                    label: { type: [string, "null"], maxLength: 200 }
+      responses:
+        "202":
+          description: Stored (or the earlier action with this clientId).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, status]
+                properties:
+                  id: { type: string }
+                  status: { type: string }
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "429":
+          $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/server-actions/{actionId}:
+    get:
+      operationId: getAppServerAction
+      summary: One of the app's server actions, as its backend reads it
+      tags: [Apps]
+      security:
+        - appActionToken: []
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - name: actionId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The action.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, name, status]
+                properties:
+                  id: { type: string }
+                  name: { type: string }
+                  status: { type: string, enum: [queued, delivered, done, failed, expired] }
+                  reply: { type: [string, "null"] }
+                  result: {}
+                  subjectRef: { type: [string, "null"] }
+                  createdAt: { type: string, format: date-time }
+                  finishedAt: { type: [string, "null"], format: date-time }
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
   /v1/apps/{appId}/actions:
     get:
       operationId: listAppActions
@@ -10732,7 +10849,8 @@ paths:
       operationId: mintAppStorageCredentials
       summary: Temporary OSS credentials for the app itself
       description: |
-        THE ONLY ROUTE IN THIS API WHOSE CALLER IS NOT A PERSON. The deployed
+        A ROUTE WHOSE CALLER IS NOT A PERSON (with the two server-action
+        routes, which use their own token). The deployed
         app presents the per-app token that finalize sealed and injected into
         its function env (`TEAMCLU_STORAGE_TOKEN`), and receives STS credentials
         whose session policy confines them to `app-files/<appId>/`.
@@ -10775,6 +10893,13 @@ components:
         separate scheme: this is the one credential in the API that identifies
         a deployed app rather than a person, and collapsing it into bearerAuth
         would hide that from anyone reading the contract.
+    appActionToken:
+      type: http
+      scheme: bearer
+      description: |
+        The per-app action token (`TEAMCLU_ACTION_TOKEN`), NOT a user access
+        token and not the storage token: each identifies a deployed app for one
+        purpose only. Regenerated on every deploy with no grace for the old one.
   headers:
     RequestId:
       schema:
@@ -10941,18 +11066,25 @@ components:
         agentActorId: { type: string }
         enabled: { type: boolean }
         dailyActionCap: { type: integer }
+        serverActionsEnabled: { type: boolean }
         worktreePath: { type: [string, "null"] }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
     AppAction:
       type: object
-      required: [id, appId, sessionId, userId, name, data, status, createdAt]
+      required: [id, appId, sessionId, origin, name, data, status, createdAt]
       properties:
         id: { type: string }
         appId: { type: string }
         sessionId: { type: string }
         messageId: { type: [string, "null"] }
-        userId: { type: string }
+        origin:
+          type: string
+          enum: [page, server]
+          description: "page: a verified visitor on an app page. server: the app's backend; userId is null and subject is declared by the app."
+        userId: { type: [string, "null"] }
+        subjectRef: { type: [string, "null"] }
+        subjectLabel: { type: [string, "null"] }
         userEmail: { type: [string, "null"] }
         name: { type: string }
         data: {}

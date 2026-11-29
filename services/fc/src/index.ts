@@ -338,6 +338,8 @@ export function makeSystemRepoFactory() {
       // catalog writes. Admin endpoints never call getUser().
       publishableKey: serviceKey,
       accessToken: serviceKey,
+      // An app's server action wakes its agent through the inbox (spec 2026-11-29 §11).
+      publishAgentInbox: (message: Record<string, unknown>) => publishAgentInbox(message, pushDeps()),
       ...makeDeployDeps(),
       ...makeAppStorageDeps(),
       ...makeForgeDeps(),
