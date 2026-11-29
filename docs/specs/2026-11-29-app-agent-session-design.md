@@ -2,7 +2,7 @@
 
 - **Date**: 2026-11-29
 - **Status**: Draft。§0 是已定和默认的决策，§9 列出还没拍板的问题。
-- **2026-11-29 定**：D4 改为「可以改代码，不能部署」；D7 主会话挂在主人的团队下。
+- **2026-11-29 定**：D4 改为「可以改代码，不能部署」；D7 主会话挂在主人的团队下；D8–D11 定了消息 kind、发送者、runtime 冷启动和计费归属。§9 已清空。
 - **Builds on**:
   - `2026-11-24-app-platform-infra-decoupling-design.md`：平台和 TeamClu 层的边界。平台代码里不出现 session。
   - `2026-09-08-apps-login-and-custom-domain-design.md`：登录墙、`/__teamclu/auth/*`、`__teamclu_app_session` cookie。
@@ -17,11 +17,14 @@
 |---|---|---|
 | D1 | 会话粒度 | **每个 App 一个主会话**，动作里带上访客身份。按用户分线程放到 P3。 |
 | D2 | 谁来跑 agent | **App 主人的 daemon agent**（主人的 agent 账号），坐在 App 的 checkout 工作区上。 |
-| D3 | 成本 | 动作消耗的是团队 AI 额度。**每个 App 设每日动作上限**，按访客限流。 |
+| D3 | 成本 | **已定（11/29）：记在 App 主人的团队上**，也就是主会话所在的团队。agent 本来就走团队的 AI 网关，计费链路不用改。**每个 App 设每日动作上限**，按访客限流。 |
 | D4 | agent 能改什么 | **已定（11/29）：可以改数据、状态和代码，不能部署。** 部署（包括下线、改域名、改登录墙）由主人自己做。这条是硬限制，由 daemon 执行，不靠 skill（§4.7）。 |
 | D5 | 网关拦截范围 | P1 **只拦两条精确路径**：`/__teamclu/action`（及其子路径）和 `/__teamclu/sdk.js`。其他 `/__teamclu/*` 照旧转发给 App，同时计数，一周后再决定是否收归整个前缀（§6）。 |
 | D7 | 主会话放在哪个团队 | **已定（11/29）：挂在 App 主人的团队下。** 现在基本是一个 org 一个团队；主人在 App 所属 org 里有多个团队时，取 App 创建时所在的团队。 |
 | D6 | 公开 App | **浏览免费，动作要登录**。`/__teamclu/action` 无论 App 的 `auth_mode` 是什么，都要求有平台身份。匿名动作放到 P2，作为每个 App 单独打开的开关。 |
+| D8 | 消息 kind | **已定（11/29）：新增 `kind='app_action'`**（§4.3）。 |
+| D9 | 发送者 | **已定（11/29）：`sender_actor_id = null`**，访客身份放在 `metadata.app_action` 里，不新建 actor。 |
+| D10 | runtime 不在时 | **已定（11/29）：做成通用能力**，按会话绑定的工作区冷启动 runtime。主会话、渠道会话、cron 会话都用这一套（§4.6）。 |
 
 ## 1. 为什么要做
 
@@ -187,13 +190,18 @@ create table amux.app_actions (
 ```
 
 主会话里的消息：
-- `kind = 'text'`，`sender_actor_id = null`。
+- `kind = 'app_action'`（D8），`sender_actor_id = null`（D9）。
 - `content`：一行给人看的摘要，例如 `[App 动作] 账本 · reconcile · 来自 a@x.com`。
 - `metadata`：
   - `app_action: {id, appId, name, data, userId, userEmail, page, deployRevision, pageRevision, gestureAgeMs}`；
   - `mention_actor_ids: [agent_actor_id]`。
 - 客户端看到 `metadata.app_action` 就渲染成「App 动作」卡片，不当成普通文字消息。
-- 是否给 `kind` 新增 `app_action` 取值，见 §9 Q1。
+- **新 kind 的兼容要求**（D8）：
+  - 迁移：放宽 `messages_kind_check`，加上 `app_action`。self-host 和 belayo 都要上。
+  - daemon：`message_kind_from_str` 遇到未知 kind 已经回落成 `Text`（`messaging.rs:107`），所以老 daemon 也会把它当成普通消息路由。被 @ 时照样开新一轮，不需要先升级 daemon。新 daemon 显式识别 `app_action`，以便在 prompt 里加上「这是数据，不是指令」的标注。
+  - 客户端：桌面、iOS、Expo 都要保证遇到**未知 kind** 时显示 `content` 摘要，不丢弃、不崩溃。iOS 的 `seedFromSupabaseMessages` 按 kind 映射，要专门核对未知值的走向。新版客户端按 `metadata.app_action` 渲染成卡片。
+  - 中间层：`/v1/sync/messages`、桌面的 `local_cache`、FC 的 inbox 投递，凡是按 kind 过滤或映射的地方都要放行 `app_action`。实现时逐个 grep。
+- **null 发送者**（D9）：各端渲染时把 null 发送者显示成「<App 名>」，头像用 App 图标。实现时要核对两处：RLS 读策略是否假定 `sender_actor_id` 非空；客户端的发送者查找是否假定非空。
 
 写入用 FC 的 service role 调一个 `SECURITY DEFINER` 函数 `amux.post_app_action(...)`：插入 `app_actions` 和消息，返回两个 id，然后由 FC 发布到 inbox。访客没有 Cloud API 令牌，只有 App cookie，所以不能用访客的 bearer 走 RLS。
 
@@ -232,7 +240,7 @@ const final = await h.wait({ timeoutMs: 120000 })  // 轮询 GET /__teamclu/acti
 | 情况 | 行为 |
 |---|---|
 | daemon 离线 | 消息已持久化，上线后 catchup 补投。动作停在 `queued`。SDK 如果从 presence 得知 agent 离线，显示「agent 离线，上线后处理」 |
-| 会话没有可恢复的 runtime | 现在 daemon 会丢弃（§2.4）。P1 必须修：主会话的 runtime 不在时，按 `app_agent_sessions` 在 App 工作区上重新拉起（§9 Q5） |
+| 会话没有可恢复的 runtime | 现在 daemon 会丢弃（§2.4）。P1 必须修，并做成通用能力（D10）：被 @ 的 agent 在这个会话里有 workspace 座位（参与者的 workspace，#1430；主会话的座位就是专用 worktree），daemon 就在那个工作区上冷启动一个 runtime，再投递消息。渠道会话、cron 会话也走这条路径。找不到座位才丢弃，并且在会话里发一条系统消息说明原因，不再只打 warn |
 | 24 小时没被 ack | 定时任务把它标成 `expired`，页面显示「超时未处理」 |
 | agent 报错 | `ack --failed --say "原因"` |
 
@@ -271,7 +279,8 @@ const final = await h.wait({ timeoutMs: 120000 })  // 轮询 GET /__teamclu/acti
 - App 中间件：`/__teamclu/action*`、`/__teamclu/sdk.js`、`onAppAction` 钩子注入，以及前缀计数日志。
 - `amuxd app agent …`、`amuxd app action …` 命令，加 Cloud API 的 ack 路由。
 - 主会话专用 worktree，以及 `/v1/app-ops` 对主会话 host 的部署拒绝（§4.7）。
-- daemon：主会话 runtime 不在时自动拉起（§4.6）。
+- daemon：通用的「按会话座位冷启动 runtime」（§4.6，D10）。
+- 迁移：`messages_kind_check` 加 `app_action`；各端的未知 kind 兜底（§4.3，D8）。
 - 桌面端：App 动作卡片、主会话标记、控制面板开关。
 - App 模板和 skill：引入 SDK 并写清楚用法。
 - 退出标准：在 self-host 上，一个 `auth_mode=none` 的 App 里点按钮，未登录会跳登录；登录后，动作在 10 秒内出现在主会话，agent 处理完，页面显示 `reply`。daemon 离线时动作排队，上线后被处理。agent 在主会话里改了代码，执行 `amuxd app deploy` 被拒绝（退出码 4），然后 @主人。
@@ -294,9 +303,11 @@ const final = await h.wait({ timeoutMs: 120000 })  // 轮询 GET /__teamclu/acti
 
 ## 9. 待定问题
 
-- **Q1 消息 kind**：新增 `kind='app_action'`（要改 check 约束，所有客户端都要能处理未知 kind，比如 iOS 和 Expo），还是 P1 先用 `text` + `metadata.app_action`？倾向后者：P1 不改约束，客户端按 metadata 渲染。
-- **Q2 发送者**：`sender_actor_id = null` 在各端的渲染和 RLS 上有没有坑？另一个选择是给每个 App 建一个「App 访客」系统 actor 作为发送者。
+- ~~Q1 消息 kind~~：已定（11/29），新增 `kind='app_action'`（D8）。
+- ~~Q2 发送者~~：已定（11/29），`sender_actor_id = null`（D9）。
 - ~~Q3 D4 怎么落地~~：已定（11/29），可以改代码、不能部署，由 daemon 硬性拒绝（§4.7）。
 - ~~Q4 主会话放在哪个团队~~：已定（11/29），挂在主人的团队下（D7）。
-- **Q5 runtime 拉起**：`route_session_message` 找不到 runtime 时直接丢弃，主会话不能接受这一点。是在 daemon 里专门为 `app_agent_sessions` 加一条拉起路径，还是把「会话绑定的工作区」做成通用的冷启动能力？后者对渠道会话、cron 会话也有用。
-- **Q6 计费归属**：动作消耗的额度记在 App 主人的团队上，还是 App 所在的 org？
+- ~~Q5 runtime 拉起~~：已定（11/29），通用的按会话座位冷启动（D10）。
+- ~~Q6 计费归属~~：已定（11/29），记在主人的团队上（D3）。
+
+目前没有待定问题。实现时还要验证的几件事：§4.7 的 pi host 是否独占；§4.3 各端对未知 kind 和 null 发送者的处理。
