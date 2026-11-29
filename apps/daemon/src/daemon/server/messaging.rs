@@ -268,7 +268,7 @@ impl DaemonServer {
             }
         };
 
-        let (active_agent_type, catalog_models, live_sessions, actor_available_commands) = {
+        let (active_agent_type, catalog_models, mut live_sessions, actor_available_commands) = {
             let agents = self.agents.lock().await;
             (
                 agents.default_agent_type() as i32,
@@ -277,6 +277,13 @@ impl DaemonServer {
                 agents.actor_available_commands(),
             )
         };
+        // Approvals each session is waiting on, for a client that opens it
+        // after the live permission_request went by (permission_sweep.rs).
+        for live in &mut live_sessions {
+            live.pending_permissions = self
+                .permissions
+                .pending_requests_for_session(&live.session_id);
+        }
 
         let state = amux::ActorPresence {
             online: true,
@@ -451,8 +458,15 @@ impl DaemonServer {
                     .map(|h| h.session_id.clone())
                     .unwrap_or_default()
             };
-            self.permissions
-                .register_pending(&pr.request_id, &cloud_session_id);
+            // With the request itself, so the retained snapshot can carry it
+            // to a client that opens the session later, and the sweep can
+            // tell the session or time it out (permission_sweep.rs).
+            self.permissions.register_pending_request(
+                pr,
+                agent_id,
+                &cloud_session_id,
+                std::time::Instant::now(),
+            );
         }
 
         if let Some(amux::acp_event::Event::Error(ref err)) = acp_event.event {
@@ -1006,26 +1020,51 @@ impl DaemonServer {
         {
             return;
         }
-        let metadata_json = serde_json::json!({
+        let metadata = serde_json::json!({
             "source": "daemon",
             "undelivered": {
                 "messageId": message.message_id,
                 "reason": started.reason_code(),
             },
-        })
-        .to_string();
+        });
+        let persisted = self
+            .post_system_notice(session_id, &notice, &metadata, &message.message_id)
+            .await;
+        info!(
+            session_id = %session_id,
+            message_id = %message.message_id,
+            reason = started.reason_code(),
+            persisted = ?persisted,
+            "route_session_message: mention undelivered; told the session"
+        );
+    }
+
+    /// Write a system message from this daemon's agent into a session: the
+    /// way the daemon tells people something no live event will carry to a
+    /// client that is not watching (an undelivered mention, an approval
+    /// nobody answered). Self-authored, so `route_session_message` skips it;
+    /// it mentions no one, so nothing routes it back.
+    pub(crate) async fn post_system_notice(
+        &self,
+        session_id: &str,
+        content: &str,
+        metadata: &serde_json::Value,
+        reply_to_message_id: &str,
+    ) -> Option<crate::teamclu::session_manager::CloudPersist> {
+        let tc = self.teamclu.as_ref()?;
+        let metadata_json = metadata.to_string();
         let backend = self.backend.clone();
-        let persisted = tc
-            .emit_session_message(
+        Some(
+            tc.emit_session_message(
                 crate::teamclu::session_manager::SessionMessageWrite {
                     session_id,
                     sender_actor_id: &self.actor_id,
                     kind: crate::proto::teamclu::MessageKind::System,
-                    content: &notice,
+                    content,
                     metadata_json: &metadata_json,
                     model: "",
                     turn_id: "",
-                    reply_to_message_id: &message.message_id,
+                    reply_to_message_id,
                     sequence: 0,
                     claim_before_publish: true,
                     persist_local: false,
@@ -1035,14 +1074,8 @@ impl DaemonServer {
                 },
                 Some(&backend),
             )
-            .await;
-        info!(
-            session_id = %session_id,
-            message_id = %message.message_id,
-            reason = started.reason_code(),
-            persisted = ?persisted,
-            "route_session_message: mention undelivered; told the session"
-        );
+            .await,
+        )
     }
 
     /// Announce a visitor's action on `session/{id}/live`.
