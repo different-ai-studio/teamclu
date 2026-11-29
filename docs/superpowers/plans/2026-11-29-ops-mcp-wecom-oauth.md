@@ -62,7 +62,7 @@
 ## 杭州 Prod 发布与验收
 
 1. 提交源码 PR，包含生产配置校验、普通维护者拒绝访问生产、以及经 DBA 审阅的角色授权和 pgTAP。源码通过评审后构建 ACR 镜像，记录 SHA 与不可变摘要。
-2. 通过杭州批准的 ACK `db-migrations` 发布并验收独立 reader。确认连接身份、TLS、两列读取以及其他业务表和写入路径的有效拒绝。工作负载持有自己的连接 Secret，配置 `OPS_MCP_PROD_DATABASE_URL`，用 RDS 证书主机名及 `sslmode=verify-full`。生产与合成连接不能同时配置。
+2. DBA 先交付独立的 `teamclu_mcp_reader` 登录和凭据，再通过杭州批准的 ACK `db-migrations` 发布角色授权。预检须确认执行账号具有账本所需的授权选项。确认连接身份、TLS、两列读取以及其他业务表和写入路径的有效拒绝。工作负载持有自己的连接 Secret，配置 `OPS_MCP_PROD_DATABASE_URL`，用 RDS 证书主机名及 `sslmode=verify-full`。生产与合成连接不能同时配置。
 3. 在 `ops-mcp.teamclu.cn` 配置独立 Host 路由和只读策略。仅 `prod_ops` 可列出和调用生产工具。现有 WeCom 自建应用继续限制测试人员，保持已确认的企业身份映射。上线前需要用户的企微成员 UserID，另一位测试者可用普通维护者角色验证无生产权限。
 4. 以生产 Pod 验证实际企微 API 出口，先验证指定 Host、证书链、OAuth 发现与匿名请求拒绝，再发布 DNS。企微管理员按实际出口配置可信 IP，按后台提示验证正式域名。使用真实 Codex 桌面端完成两种角色、撤权和固定查询验收。
 5. 回滚时先关闭本次路由并停止 ops-mcp。撤回独立 Secret 和 DNS 变更，保留共享 ALB 与证书。若需撤销 reader 权限，通过同一生产数据库流程发布前向撤权，保留原迁移账本记录。

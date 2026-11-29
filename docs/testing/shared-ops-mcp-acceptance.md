@@ -3,11 +3,10 @@
 ## Local replacement of the Casdoor draft
 
 The direct WeCom and Codex OAuth implementation runs in `services/ops-mcp`.
-The approved trial origin is `https://ops-mcp.teamclu.cn`. Deployment and live
-account acceptance are separate from this local verification.
+The approved production origin is `https://ops-mcp.teamclu.cn`. The requested release connects directly to the Hangzhou platform migration ledger. Deployment and live account acceptance are separate from this local verification.
 
 - The TypeScript build and strict type checks passed on Node 24.22.3.
-  The service suite passed 11 tests using synthetic WeCom responses
+  The service suite passed 12 tests using synthetic WeCom responses
   and a fixture matching the public Codex CIMD document. It covers discovery, signed cookies, S256, callback binding and
   replay, concurrent code exchange, exact resource checks, short opaque
   tokens, token revocation, expiration, restart, and epoch-based account
@@ -24,8 +23,7 @@ account acceptance are separate from this local verification.
 
 ## Trial evidence to collect
 
-Run the [test and rollback plan](../superpowers/plans/2026-11-29-ops-mcp-wecom-oauth.md)
-using the approved trial host, two real WeCom accounts and synthetic data.
+Use the [Hangzhou production release and rollback plan](../superpowers/plans/2026-11-29-ops-mcp-wecom-oauth.md#杭州-prod-发布与验收) with the approved production host and two real WeCom accounts. In this deployment only `prod_ops` can read the platform ledger. An ordinary maintainer must see no tools and a direct call must be denied.
 Record the Codex desktop version, approved client registration identifier,
 issuer, observed callback format, permitted tool environments, denied direct
 call, revocation result, and workload digest. Redact tokens, signatures, codes
