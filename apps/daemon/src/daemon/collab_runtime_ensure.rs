@@ -135,7 +135,9 @@ impl DaemonServer {
         // reuses the live attachment, waited on an approval nobody in the chat
         // could give. An empty client mode keeps the last mode this session
         // ran with, which is what a daemon-only restart has.
+        // An app's main session runs unattended too (spec 2026-11-29 §9 Q7).
         let is_gateway = context.spawn_env.is_gateway
+            || crate::http::app_ops::is_main_session_worktree(&worktree)
             || self.session_has_gateway_binding(cloud_session_id).await;
         let permission =
             self.permission_for_session_start(cloud_session_id, is_gateway, client_permission_mode);
@@ -1193,5 +1195,63 @@ mod tests {
         assert!(fixture.server.cold_start_runtime_on_seat("app-main").await);
         let captures = captures.lock().unwrap();
         assert_eq!(captures.len(), 1, "one runtime started");
+        assert_eq!(
+            captures[0].permission,
+            PermissionPolicy::Ask,
+            "an ordinary seat keeps the session's own mode"
+        );
+    }
+
+    /// Spec 2026-11-29 §9 Q7: an app's main session (a seat on a
+    /// `.teamclu-main/` worktree) starts with full access, like a channel.
+    #[tokio::test]
+    async fn a_main_session_seat_starts_with_full_access() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
+        let root = tempfile::tempdir().unwrap();
+        let worktree = root.path().join(".teamclu-main").join("ledger");
+        std::fs::create_dir_all(&worktree).unwrap();
+        let mock = Arc::new(MockBackend::with_identity("team-test", "agent-actor"));
+        mock.state().workspaces_by_id.insert(
+            "ws-main".into(),
+            WorkspaceRow {
+                id: "ws-main".into(),
+                team_id: "team-test".into(),
+                path: Some(worktree.to_string_lossy().into_owned()),
+                archived: false,
+                agent_id: None,
+            },
+        );
+        mock.state().sessions.insert(
+            "app-main".into(),
+            crate::backend::BackendSessionAndParticipants {
+                session: crate::backend::BackendSessionRow {
+                    id: "app-main".into(),
+                    team_id: "team-test".into(),
+                    created_by_actor_id: Some("owner-actor".into()),
+                    primary_agent_id: Some("agent-actor".into()),
+                    mode: "collab".into(),
+                    title: "账本 · 主会话".into(),
+                    summary: String::new(),
+                    idea_id: None,
+                    parent_session_id: None,
+                    thread_root_message_id: None,
+                    created_at: chrono::Utc::now(),
+                },
+                participants: Vec::new(),
+            },
+        );
+        mock.state().session_workspaces.insert(
+            ("app-main".to_string(), "agent-actor".to_string()),
+            "ws-main".to_string(),
+        );
+        let backend: Arc<dyn Backend> = mock.clone();
+        let mut fixture = test_server_with_cloud_api(backend);
+        let captures = {
+            let mut manager = fixture.server.agents.lock().await;
+            crate::runtime::test_support::install_capturing_backend(&mut manager)
+        };
+        assert!(fixture.server.cold_start_runtime_on_seat("app-main").await);
+        assert_eq!(only_permission(&captures), PermissionPolicy::Full);
     }
 }
