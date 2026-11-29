@@ -217,6 +217,8 @@ mod tests {
     /// get as far as the flow itself.
     #[tokio::test]
     async fn the_socket_refuses_deploying_from_a_main_session_worktree() {
+        // The main folder's name follows the brand (`.teamclu-main` here).
+        let _brand = crate::test_brand_env::BrandEnvGuard::set("teamclu");
         let service = Arc::new(RuntimeContextService::new());
         let dir = tempfile::tempdir().unwrap();
         let state = state_with(Arc::clone(&service), dir.path());

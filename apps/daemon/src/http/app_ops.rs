@@ -565,14 +565,25 @@ const DEPLOY_CLASS: [&str; 14] = [
 ];
 
 /// The folder a main session's own worktree sits in
-/// (`<checkout's parent>/.teamclu-main/<app>`, spec §4.1).
-pub const MAIN_SESSION_WORKTREE_DIR: &str = ".teamclu-main";
+/// (`<checkout's parent>/<meta>-main/<app>`, spec §4.1): the brand's
+/// workspace meta dir name plus `-main`, so `.teamclu-main` for the official
+/// build and `.<brand>-main` for a white-label one. Resolved through
+/// `teamclu_runtime_env` rather than spelled, like every brand-owned name
+/// (docs/architecture/amuxd-home-layout-v2.md §6).
+pub fn main_session_worktree_dir_name() -> String {
+    let brand = teamclu_runtime_env::brand_short_name_from_env();
+    format!(
+        "{}-main",
+        teamclu_runtime_env::workspace_meta_dir_name(&brand)
+    )
+}
 
 /// Whether `worktree` is an app's main-session worktree.
 pub fn is_main_session_worktree(worktree: &str) -> bool {
+    let dir = main_session_worktree_dir_name();
     std::path::Path::new(worktree)
         .components()
-        .any(|c| c.as_os_str() == MAIN_SESSION_WORKTREE_DIR)
+        .any(|c| c.as_os_str() == dir.as_str())
 }
 
 fn main_session_refusal(action: &str) -> Json<Value> {
@@ -1203,10 +1214,21 @@ mod main_session_tests {
 
     #[test]
     fn a_main_session_worktree_is_one_under_the_main_folder() {
+        let _brand = crate::test_brand_env::BrandEnvGuard::set("teamclu");
         assert!(is_main_session_worktree("/u/apps/.teamclu-main/ledger"));
         assert!(is_main_session_worktree("/u/apps/.teamclu-main/ledger/src"));
         assert!(!is_main_session_worktree("/u/apps/ledger"));
         assert!(!is_main_session_worktree("/u/apps/x.teamclu-main/ledger"));
+    }
+
+    /// A white-label build names the folder after its own brand, never the
+    /// official one (docs/architecture/amuxd-home-layout-v2.md §6).
+    #[test]
+    fn a_white_label_build_uses_its_own_main_folder() {
+        let _brand = crate::test_brand_env::BrandEnvGuard::set("betly");
+        assert_eq!(main_session_worktree_dir_name(), ".betly-main");
+        assert!(is_main_session_worktree("/u/apps/.betly-main/ledger"));
+        assert!(!is_main_session_worktree("/u/apps/.teamclu-main/ledger"));
     }
 
     #[test]

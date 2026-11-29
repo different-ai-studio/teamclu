@@ -1257,7 +1257,10 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
         let root = tempfile::tempdir().unwrap();
-        let worktree = root.path().join(".teamclu-main").join("ledger");
+        let worktree = root
+            .path()
+            .join(crate::http::app_ops::main_session_worktree_dir_name())
+            .join("ledger");
         std::fs::create_dir_all(&worktree).unwrap();
         let mock = Arc::new(MockBackend::with_identity("team-test", "agent-actor"));
         mock.state().workspaces_by_id.insert(

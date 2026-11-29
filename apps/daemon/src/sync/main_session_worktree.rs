@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::http::app_ops::MAIN_SESSION_WORKTREE_DIR;
+use crate::http::app_ops::main_session_worktree_dir_name;
 use crate::process_util::CommandNoWindow;
 
 pub const MAIN_SESSION_BRANCH: &str = "teamclu/main-session";
@@ -54,7 +54,7 @@ pub fn worktree_path(checkout: &Path, app_label: &str) -> Option<PathBuf> {
     Some(
         checkout
             .parent()?
-            .join(MAIN_SESSION_WORKTREE_DIR)
+            .join(main_session_worktree_dir_name())
             .join(label),
     )
 }
@@ -115,6 +115,7 @@ mod tests {
 
     #[test]
     fn the_worktree_sits_beside_the_checkout_under_the_main_folder() {
+        let _brand = crate::test_brand_env::BrandEnvGuard::set("teamclu");
         let p = worktree_path(Path::new("/u/apps/ledger"), "账本 ledger").unwrap();
         assert_eq!(p, PathBuf::from("/u/apps/.teamclu-main/ledger"));
         assert!(crate::http::app_ops::is_main_session_worktree(
