@@ -15,6 +15,7 @@ Install with Node 24 and `npm ci`. Build with `npm run build`, then start with `
 | `OPS_MCP_OAUTH_COOKIE_KEY` | At least 32 random bytes encoded as base64url for signed interaction cookies. |
 | `OPS_MCP_OAUTH_JWKS_PATH` | File containing private signing JWKs and their key IDs. |
 | `OPS_MCP_CIMD_CLIENT_IDS` | Optional exact list of comma-separated official Codex metadata URLs. The default is `https://chatgpt.com/oauth/codex/client.json`. |
+| `OPS_MCP_HTTPS_PROXY` | Required in production. HTTP CONNECT proxy on a Kubernetes service at port 3128. Permit only the WeCom API and official Codex metadata host on port 443. |
 | `OPS_MCP_POLICY_PATH` | Path to the mounted JSON policy. |
 | `OPS_MCP_PROD_DATABASE_URL` | Production DSN for `teamclu_mcp_reader` on `teamclu_platform`. Use the private RDS hostname and `?sslmode=disable`. |
 | `OPS_MCP_ISOLATED_DATABASE_URL` | Reader DSN for the synthetic `teamclu_test` database. |
