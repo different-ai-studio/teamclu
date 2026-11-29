@@ -322,7 +322,7 @@ is explicitly documented and enforced by
 
 | URL | What |
 |---|---|
-| `https://api.teamclu-dev.ucar.cc` | Cloud API (`/v1`) — what clients call |
+| `https://api.teamclu-test.ucar.cc` | Cloud API (`/v1`) — what clients call. The box also answers on the older `api.teamclu-dev.ucar.cc` until that name is pointed at Hangzhou production |
 | `https://supabase.teamclu-dev.ucar.cc` | Supabase gateway (PostgREST / GoTrue / Storage) |
 | `https://studio.teamclu-dev.ucar.cc` | Supabase Studio (behind Kong basic-auth — `DASHBOARD_*` in the box's `.env`) |
 | `https://emqx.teamclu-dev.ucar.cc` | EMQX dashboard |

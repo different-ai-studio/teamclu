@@ -45,7 +45,7 @@ jobs:
       run:
         working-directory: apps/daemon/e2e/oss-sync
     env:
-      CLOUD_API_URL: ${{ inputs.cloud_api_url || vars.OSS_E2E_CLOUD_API_URL || 'https://api.teamclu-dev.ucar.cc' }}
+      CLOUD_API_URL: ${{ inputs.cloud_api_url || vars.OSS_E2E_CLOUD_API_URL || 'https://api.teamclu-test.ucar.cc' }}
       OSS_E2E_OWNER_EMAIL: ${{ secrets.OSS_E2E_OWNER_EMAIL }}
       OSS_E2E_OWNER_PASSWORD: ${{ secrets.OSS_E2E_OWNER_PASSWORD }}
       RUN_HEAVY: ${{ inputs.run_heavy && '1' || '0' }}
