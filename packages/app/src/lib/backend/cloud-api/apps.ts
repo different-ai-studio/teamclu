@@ -87,6 +87,12 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
     async disableAppMainSession(appId) {
       return client.delete<AppMainSessionRow>(`/v1/apps/${encodeURIComponent(appId)}/agent`);
     },
+    async setAppServerActions(appId, enabled) {
+      return client.put<AppMainSessionRow>(
+        `/v1/apps/${encodeURIComponent(appId)}/agent/server-actions`,
+        { enabled },
+      );
+    },
     async updateAppProvisionStatus(appId, provisionStatus, provisionError) {
       try {
         const body: { provisionStatus: string; provisionError?: string } = { provisionStatus };

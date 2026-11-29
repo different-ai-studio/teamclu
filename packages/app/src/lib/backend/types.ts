@@ -1499,6 +1499,8 @@ export interface AppMainSessionRow {
   agentActorId: string;
   enabled: boolean;
   dailyActionCap: number;
+  /** Whether the app's own backend may post actions (spec 2026-11-29 §11). */
+  serverActionsEnabled?: boolean;
   worktreePath: string | null;
   createdAt: string;
   updatedAt: string;
@@ -1645,6 +1647,8 @@ export interface AppsBackend {
   getAppMainSession(appId: string): Promise<AppMainSessionRow | null>;
   /** Stop taking visitor actions. Needs admin; the session stays. */
   disableAppMainSession(appId: string): Promise<AppMainSessionRow>;
+  /** Let the app's backend post actions, or stop it. Needs admin. */
+  setAppServerActions(appId: string, enabled: boolean): Promise<AppMainSessionRow>;
   /**
    * Report the seed lifecycle the desktop drives. `provisionError` is why an
    * `error` happened; the server stores it so the row says what went wrong.

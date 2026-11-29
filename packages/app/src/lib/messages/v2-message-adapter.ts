@@ -70,7 +70,14 @@ export function parseAppAction(m: TeamcluMessage): AppActionView | undefined {
   const appId = str(a.appId);
   const name = str(a.name);
   if (!id || !appId || !name) return undefined;
+  const subject =
+    a.subject && typeof a.subject === "object" && !Array.isArray(a.subject)
+      ? (a.subject as Record<string, unknown>)
+      : {};
   return {
+    origin: a.origin === "server" ? "server" : "page",
+    subjectRef: str(subject.ref),
+    subjectLabel: str(subject.label),
     id,
     appId,
     appName: str(a.appName),

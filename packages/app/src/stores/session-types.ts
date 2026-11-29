@@ -175,6 +175,11 @@ export interface AppActionView {
   userEmail?: string;
   page?: string;
   gestureAgeMs?: number;
+  /** `server`: posted by the app's backend, with no verified visitor. */
+  origin?: "page" | "server";
+  /** What the app declared the action is about. Not verified. */
+  subjectRef?: string;
+  subjectLabel?: string;
 }
 
 export interface Message {

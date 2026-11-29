@@ -664,7 +664,11 @@
       "anonymous": "访客",
       "app": "应用",
       "title": "访客动作",
-      "data": "页面发来的数据"
+      "data": "页面发来的数据",
+      "backend": "App 后端",
+      "serverTitle": "后端动作",
+      "declared": "App 声明",
+      "declaredHint": "由 App 后端声明，平台没有验证"
     },
     "attachFiles": "添加附件",
     "selectFiles": "选择文件",
@@ -1532,7 +1536,10 @@
       "working": "处理中…",
       "sessionTitle": "{{name}} · 主会话",
       "enabled": "主会话已开启，页面里的动作会交给 agent 处理",
-      "enableFailed": "没能开启主会话：{{message}}"
+      "enableFailed": "没能开启主会话：{{message}}",
+      "serverActions": "允许 App 后端投递动作",
+      "serverActionsHint": "访客不用登录平台，比如求职者上传简历后由后端触发评估",
+      "serverActionsConfirm": "打开后，任何能让这个 App 的后端发请求的人（公开 App 就是任何人）都可以间接唤醒你的 agent，它要读的内容可能来自陌生人。主会话是完全访问，建议放在一台专用机器上。确定打开吗？"
     },
     "empty": "还没有内容",
     "newSession": "新建会话",

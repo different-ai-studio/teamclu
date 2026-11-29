@@ -41,7 +41,7 @@ const ACTION = {
 
 describe("app actions in the message list", () => {
   it("reads metadata.app_action off a TEXT message", () => {
-    expect(parseAppAction(appActionMessage(ACTION))).toEqual(ACTION);
+    expect(parseAppAction(appActionMessage(ACTION))).toEqual({ ...ACTION, origin: "page" });
     expect(parseAppAction(appActionMessage(null))).toBeUndefined();
     expect(parseAppAction(appActionMessage({ id: "x", name: "y" }))).toBeUndefined();
   });
@@ -60,6 +60,34 @@ describe("app actions in the message list", () => {
     expect(screen.getByText("v@example.com")).toBeTruthy();
     expect(screen.getByText("/ledger")).toBeTruthy();
     expect(screen.getByText(/2026-11/)).toBeTruthy();
+  });
+
+  it("shows a backend action by what the app declared, marked as its claim", () => {
+    const server = {
+      id: "act-2",
+      appId: "app-1",
+      appName: "招聘",
+      origin: "server",
+      name: "resume.evaluate",
+      data: { fileKey: "resumes/a-123.pdf" },
+      subject: { ref: "a-123", label: "张三 · 申请 #123" },
+    };
+    const parsed = parseAppAction(appActionMessage(server))!;
+    expect(parsed.origin).toBe("server");
+    expect(parsed.subjectLabel).toBe("张三 · 申请 #123");
+    expect(parsed.userEmail).toBeUndefined();
+
+    render(<AppActionCard action={parsed} />);
+    expect(screen.getByText("后端动作")).toBeTruthy();
+    expect(screen.getByText("张三 · 申请 #123")).toBeTruthy();
+    expect(screen.getByText("App 声明")).toBeTruthy();
+    expect(screen.queryByText("访客动作")).toBeNull();
+  });
+
+  it("a backend action with no subject says it came from the backend", () => {
+    render(<AppActionCard action={{ id: "x", appId: "a", name: "sync", data: {}, origin: "server" }} />);
+    expect(screen.getByText("App 后端")).toBeTruthy();
+    expect(screen.queryByText("App 声明")).toBeNull();
   });
 
   it("shows no data section for an empty object", () => {

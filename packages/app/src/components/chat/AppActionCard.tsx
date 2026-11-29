@@ -21,7 +21,12 @@ export const AppActionCard = React.memo(function AppActionCard({
 }) {
   const { t } = useTranslation();
   const dataText = React.useMemo(() => formatData(action.data), [action.data]);
-  const visitor = action.userEmail ?? action.userId ?? t("chat.appAction.anonymous", "访客");
+  const fromServer = action.origin === "server";
+  // A server action has no verified visitor: show what the app declared,
+  // marked as its claim (spec 2026-11-29 §11.6).
+  const visitor = fromServer
+    ? action.subjectLabel ?? action.subjectRef ?? t("chat.appAction.backend", "App 后端")
+    : action.userEmail ?? action.userId ?? t("chat.appAction.anonymous", "访客");
   const time = timestamp
     ? timestamp.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
     : null;
@@ -38,7 +43,11 @@ export const AppActionCard = React.memo(function AppActionCard({
           {action.appName ?? t("chat.appAction.app", "应用")}
         </span>
         <span className="text-faint">·</span>
-        <span className="text-muted-foreground">{t("chat.appAction.title", "访客动作")}</span>
+        <span className="text-muted-foreground">
+          {fromServer
+            ? t("chat.appAction.serverTitle", "后端动作")
+            : t("chat.appAction.title", "访客动作")}
+        </span>
         {time && <span className="ml-auto font-mono text-[11px] text-faint">{time}</span>}
       </div>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2">
@@ -46,6 +55,14 @@ export const AppActionCard = React.memo(function AppActionCard({
           {action.name}
         </code>
         <span className="text-ink-2">{visitor}</span>
+        {fromServer && (action.subjectLabel || action.subjectRef) && (
+          <span
+            className="rounded border border-border-soft px-1 text-[10.5px] text-faint"
+            title={t("chat.appAction.declaredHint", "由 App 后端声明，平台没有验证")}
+          >
+            {t("chat.appAction.declared", "App 声明")}
+          </span>
+        )}
         {action.page && (
           <span className="truncate font-mono text-[11px] text-faint" title={action.page}>
             {action.page}

@@ -68,6 +68,28 @@ export function AppMainSessionRow({ app }: { app: AppRow }) {
     }
   }
 
+  const setServerActions = async (enabled: boolean) => {
+    if (
+      enabled &&
+      !window.confirm(
+        t(
+          'apps.mainSession.serverActionsConfirm',
+          '打开后，任何能让这个 App 的后端发请求的人（公开 App 就是任何人）都可以间接唤醒你的 agent，它要读的内容可能来自陌生人。主会话是完全访问，建议放在一台专用机器上。确定打开吗？',
+        ),
+      )
+    ) {
+      return
+    }
+    setBusy(true)
+    try {
+      setMain(await getBackend().apps.setAppServerActions(app.id, enabled))
+    } catch (e) {
+      toast.error(String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const turnOff = async () => {
     setBusy(true)
     try {
@@ -106,6 +128,27 @@ export function AppMainSessionRow({ app }: { app: AppRow }) {
           </span>
           <ChevronRight className="h-3.5 w-3.5 shrink-0 text-faint" />
         </button>
+        <label
+          className="mt-1 flex items-start gap-2 px-1.5 py-1 text-[12px] text-foreground"
+          data-testid="app-server-actions"
+        >
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={main?.serverActionsEnabled === true}
+            disabled={busy}
+            onChange={(e) => void setServerActions(e.target.checked)}
+          />
+          <span className="min-w-0">
+            {t('apps.mainSession.serverActions', '允许 App 后端投递动作')}
+            <span className="mt-0.5 block text-[11px] text-muted-foreground">
+              {t(
+                'apps.mainSession.serverActionsHint',
+                '访客不用登录平台，比如求职者上传简历后由后端触发评估',
+              )}
+            </span>
+          </span>
+        </label>
         <button
           type="button"
           disabled={busy}
