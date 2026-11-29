@@ -52,6 +52,35 @@ async function storageCredentials() {
 用量是**周期统计**的，不是实时计数：超配额时平台会停发新的写凭证，但那之前你可能
 已经写超了一点。不要在应用里依赖它做精确计费。
 
+## 定时任务
+
+控制面板「定时任务」到点由云端向本应用发请求，**不带登录身份**，所以定时接口一般是公开的
+—— 谁知道网址都能调。平台会给每次定时请求（包括「立即运行」）签名，密钥由部署注入为
+`TEAMCLU_CRON_SIGNING_KEY`（平台生成、跨部署不变，**不要自己设置，也不要另起一个
+`XXX_CRON_SECRET`**）。在 `server.mjs` 里处理定时路径时先校验：
+
+```js
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
+
+// body: 原始请求体文本（GET 为 ''）；path: url.pathname + url.search
+function verifyTeamcluCron(headers, method, path, body) {
+  const key = process.env.TEAMCLU_CRON_SIGNING_KEY
+  const jobId = headers['x-teamclu-cron-job']
+  const ts = Number(headers['x-teamclu-cron-timestamp'])
+  const sig = headers['x-teamclu-cron-signature']
+  if (!key || !jobId || !sig || !Number.isInteger(ts)) return false
+  if (Math.abs(Date.now() / 1000 - ts) > 300) return false
+  const payload = ['v1', String(ts), jobId, method.toUpperCase(), path,
+    createHash('sha256').update(body, 'utf8').digest('hex')].join('\n')
+  const expected = Buffer.from('v1=' + createHmac('sha256', key).update(payload, 'utf8').digest('hex'))
+  const supplied = Buffer.from(String(sig))
+  return expected.length === supplied.length && timingSafeEqual(expected, supplied)
+}
+```
+
+校验不过返回 401。不需要在定时任务上配 `Authorization` 头。出错时返回 JSON
+`{"code": "...", "message": "..."}`，运行记录里会显示这两项。
+
 ## 不要动的东西
 
 - **`server.mjs` 和 `build.mjs`** —— 它们保证 `pnpm build` 产出

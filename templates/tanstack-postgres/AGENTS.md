@@ -75,6 +75,29 @@ async function storageCredentials() {
 用量是**周期统计**的，不是实时计数：超配额时平台会停发新的写凭证，但那之前你可能
 已经写超了一点。不要在应用里依赖它做精确计费。
 
+## 定时任务
+
+控制面板「定时任务」到点由云端向本应用发请求，**不带登录身份**，所以定时接口一般是公开的
+—— 谁知道网址都能调。平台会给每次定时请求（包括「立即运行」）签名，密钥由部署注入：
+
+| 变量 | 含义 |
+|---|---|
+| `TEAMCLU_CRON_SIGNING_KEY` | 校验定时请求签名的密钥。平台生成、跨部署不变，**不要自己设置，也不要另起一个 `XXX_CRON_SECRET`** |
+
+定时接口一开头先校验，用现成的 `src/lib/teamclu-cron.ts`：
+
+```ts
+import { verifyTeamcluCron } from '../lib/teamclu-cron'
+
+const body = await request.text()            // 只读一次、按文本读，校验后再 JSON.parse
+const check = verifyTeamcluCron(request, body)
+if (!check.ok) return new Response(null, { status: check.status })
+```
+
+签名覆盖方法、路径（含查询串）、请求体和时间戳，5 分钟以外的请求一律拒绝。不需要在
+定时任务上配 `Authorization` 头。出错时返回 JSON `{"code": "...", "message": "..."}`，
+运行记录里会显示这两项，比只看到状态码好排查。
+
 ## 不要动的东西
 
 - **构建产物契约** —— `pnpm build` 必须产出 `.output/server/index.mjs` 且监听

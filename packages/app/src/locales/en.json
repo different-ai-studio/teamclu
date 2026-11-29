@@ -1773,7 +1773,7 @@
     },
     "cron": {
       "tabTitle": "Scheduled tasks",
-      "tabDescription": "At the scheduled time the cloud sends this app a request, whether or not this machine is on. The request carries no login, so the target page must be public — or check a header of your own, below.",
+      "tabDescription": "At the scheduled time the cloud sends this app a request, whether or not this machine is on. The request carries no login but is always signed by the platform: make the target page public and verify the signature with TEAMCLU_CRON_SIGNING_KEY, injected at deploy.",
       "empty": "No scheduled tasks yet.",
       "new": "New scheduled task",
       "editTitle": "Edit scheduled task",
