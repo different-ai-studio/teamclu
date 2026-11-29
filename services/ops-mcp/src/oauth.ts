@@ -49,7 +49,9 @@ export function createOAuth(config: OAuthConfig, {
     scopes: ['openid', scope],
     responseTypes: ['code'],
     clientAuthMethods: ['none'],
-    ttl: { AccessToken: 600, AuthorizationCode: 60, Interaction: 300, Session: 600, Grant: 600 },
+    ttl: { AccessToken: 7 * 24 * 60 * 60, AuthorizationCode: 60, Interaction: 300, Session: 600, Grant: 600 },
+    // MCP calls outlive the interactive login session and recheck membership on every request.
+    expiresWithSession: () => false,
     issueRefreshToken: () => false,
     interactions: { url: () => interactionPath },
     features: {

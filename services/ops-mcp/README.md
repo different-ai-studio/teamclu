@@ -20,7 +20,7 @@ Install with Node 24 and `npm ci`. Build with `npm run build`, then start with `
 | `OPS_MCP_STUDIO_URL` | Canonical private Hangzhou Studio `/api/mcp` endpoint. |
 | `PORT` | Optional listener port. Defaults to 3000. |
 
-The WeCom callback is `/oauth/wecom`. Serve `/mcp`, `/auth` and its resume paths, `/token`, `/token/revocation`, `/jwks`, the OAuth discovery documents, and the WeCom callback intact through ingress. Limit direct workload access to the ingress path and avoid access logging that includes queries or headers. The trial has no dynamic registration endpoint and no refresh tokens. Restarting the single replica invalidates its in-memory OAuth state.
+The WeCom callback is `/oauth/wecom`. Serve `/mcp`, `/auth` and its resume paths, `/token`, `/token/revocation`, `/jwks`, the OAuth discovery documents, and the WeCom callback intact through ingress. Limit direct workload access to the ingress path and avoid access logging that includes queries or headers. Access tokens expire after seven days. The service has no dynamic registration endpoint and no refresh tokens. Restarting the single replica invalidates its in-memory OAuth state.
 
 ## Member policy
 
