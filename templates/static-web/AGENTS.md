@@ -52,6 +52,13 @@ async function storageCredentials() {
 用量是**周期统计**的，不是实时计数：超配额时平台会停发新的写凭证，但那之前你可能
 已经写超了一点。不要在应用里依赖它做精确计费。
 
+## 定时任务
+
+这是纯静态站：`server.mjs` 只负责把 `public/` 发出去，而且属于下面「不要动的东西」，
+所以**这个模板不能写定时接口**，也没法校验平台给定时请求的签名
+（`TEAMCLU_CRON_SIGNING_KEY`）。需要定时任务（定时同步、定时拉数据之类）时，
+请让用户改用「数据应用」（tanstack-postgres 模板）新建一个应用，不要为此改写 `server.mjs`。
+
 ## 不要动的东西
 
 - **`server.mjs` 和 `build.mjs`** —— 它们保证 `pnpm build` 产出

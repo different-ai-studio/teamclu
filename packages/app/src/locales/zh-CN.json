@@ -1553,7 +1553,7 @@
     "deploying": "部署中…",
     "preview": "预览",
     "deployFailed": "部署失败",
-    "deployPrompt": "请把应用「{{name}}」部署上线。\n\n按 deploy-app 技能的流程来：先用 amuxd app status 看清当前状态；有没提交或没推送的改动就先提交并推送；然后运行 amuxd app deploy 发布。部署完成后告诉我线上地址、部署的版本，以及你验证了什么。",
+    "deployPrompt": "请把应用「{{name}}」部署上线。\n\n按 deploy-app 技能的流程来：先用 amuxd app show 看清当前状态；有没提交或没推送的改动就先提交并推送；然后运行 amuxd app deploy 发布。部署完成后告诉我线上地址、部署的版本，以及你验证了什么。",
     "deployPromptFailed": "没能把部署请求发给 AI，请打开应用会话后重试。",
     "deployViaAgentHint": "发一条消息让 AI 检查、提交并部署",
     "gitUrl": {
@@ -1800,7 +1800,7 @@
     },
     "cron": {
       "tabTitle": "定时任务",
-      "tabDescription": "到点由云端向这个应用发一个请求，本机关机照跑。请求不带登录身份 —— 目标页面要么是公开的，要么用下面的自定义 header 自己校验。",
+      "tabDescription": "到点由云端向这个应用发一个请求，本机关机照跑。请求不带登录身份。部署开启了平台签名时，每次请求都带签名 —— 目标页面设为公开，用部署注入的 TEAMCLU_CRON_SIGNING_KEY 校验即可；否则用下面的自定义 header 自己校验。",
       "empty": "还没有定时任务。",
       "new": "新建定时任务",
       "editTitle": "编辑定时任务",

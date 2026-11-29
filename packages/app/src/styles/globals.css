@@ -304,6 +304,8 @@ body {
 /* Allow text selection in specific content areas */
 [data-chat-messages],
 [data-chat-messages] *,
+[data-chat-preview],
+[data-chat-preview] *,
 pre,
 code,
 textarea,

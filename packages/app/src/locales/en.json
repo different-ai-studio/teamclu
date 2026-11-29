@@ -1553,7 +1553,7 @@
     "deploying": "Deploying…",
     "preview": "Preview",
     "deployFailed": "Deploy failed",
-    "deployPrompt": "Please deploy the app \"{{name}}\".\n\nFollow the deploy-app skill: check the current state with amuxd app status, commit and push any uncommitted or unpushed changes, then publish with amuxd app deploy. When it is done, tell me the live URL, the deployed revision, and what you verified.",
+    "deployPrompt": "Please deploy the app \"{{name}}\".\n\nFollow the deploy-app skill: check the current state with amuxd app show, commit and push any uncommitted or unpushed changes, then publish with amuxd app deploy. When it is done, tell me the live URL, the deployed revision, and what you verified.",
     "deployPromptFailed": "Could not send the deploy request to the AI. Open the app session and try again.",
     "deployViaAgentHint": "Send a message asking the AI to check, commit and deploy",
     "gitUrl": {
@@ -1800,7 +1800,7 @@
     },
     "cron": {
       "tabTitle": "Scheduled tasks",
-      "tabDescription": "At the scheduled time the cloud sends this app a request, whether or not this machine is on. The request carries no login, so the target page must be public — or check a header of your own, below.",
+      "tabDescription": "At the scheduled time the cloud sends this app a request, whether or not this machine is on. The request carries no login. Where this deployment signs cron requests, every one is signed: make the target page public and verify it with TEAMCLU_CRON_SIGNING_KEY, injected at deploy. Otherwise check a header of your own, below.",
       "empty": "No scheduled tasks yet.",
       "new": "New scheduled task",
       "editTitle": "Edit scheduled task",

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DEFAULT_CLOUD_API_URL="https://api.teamclu-dev.ucar.cc"
+DEFAULT_CLOUD_API_URL="https://api.teamclu-test.ucar.cc"
 CLOUD_API_URL="${1:-${TEAMCLU_CLOUD_API_URL:-${DEFAULT_CLOUD_API_URL}}}"
 LOG_DIR="${ROOT_DIR}/logs/dev"
 LOG_FILE="${LOG_DIR}/amuxd.log"

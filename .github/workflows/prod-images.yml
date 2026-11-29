@@ -8,7 +8,7 @@ on:
       image:
         description: Images to build from the selected main commit
         type: choice
-        options: [all, cloud-api, db-migrate, ai-gateway, amuxd]
+        options: [all, cloud-api, db-migrate, ai-gateway, amuxd, ops-mcp]
         default: all
 
 permissions:
@@ -44,6 +44,7 @@ jobs:
               "cloud-api": ("services/fc", "services/fc/Dockerfile"),
               "db-migrate": (".", "deploy/db-migrate-psql/Dockerfile"),
               "ai-gateway": ("services/ai-gateway", "services/ai-gateway/Dockerfile"),
+              "ops-mcp": ("services/ops-mcp", "services/ops-mcp/Dockerfile"),
               "amuxd": (".", "deploy/self-host/amuxd/Dockerfile"),
           }
           if os.environ["EVENT"] == "push":
@@ -59,6 +60,8 @@ jobs:
                       "git", "diff", "--no-renames", "--name-only", "-z", before, "HEAD",
                   ]).split(b"\0")
                   selected = []
+                  if any(path.startswith(b"services/ops-mcp/") for path in changed):
+                      selected.append("ops-mcp")
                   if any(path.startswith(b"services/fc/") for path in changed):
                       selected.append("cloud-api")
                   if any(

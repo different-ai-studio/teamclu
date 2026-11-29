@@ -434,6 +434,12 @@ export interface FinalizeInput {
    */
   storageEnv?: Record<string, string>;
   /**
+   * `TEAMCLU_CRON_SIGNING_KEY`, the key the scheduler signs this app's cron
+   * requests with (app-cron-signing.ts). Absent when the deployment has no app
+   * secrets key; the app then gets no signatures to verify.
+   */
+  cronSigningEnv?: Record<string, string>;
+  /**
    * The operator's own variables (amux.app_env_vars), secrets already opened.
    * Applied UNDER everything the platform sets, never over it — see the merge
    * in finalizeDeploy.
@@ -568,6 +574,7 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
   const platform: Record<string, string> = {};
   if (input.platformAuthEnv) Object.assign(platform, input.platformAuthEnv);
   if (input.storageEnv) Object.assign(platform, input.storageEnv);
+  if (input.cronSigningEnv) Object.assign(platform, input.cronSigningEnv);
   if (deps.extraEnv) Object.assign(platform, deps.extraEnv(input));
 
   if (input.userEnv) {
