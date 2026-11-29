@@ -194,7 +194,7 @@ impl AppOps<'_> {
         }))
     }
 
-    /// `agent server-actions on|off` — whether the app's backend may post
+    /// `agent server-actions enable|disable` — whether the app's backend may post
     /// actions (spec 2026-11-29 §11.4). Needs admin; takes effect at once.
     pub async fn agent_server_actions(&self, row: &Value, enabled: bool) -> Result<Value, OpError> {
         let app_id = row_id(row)?;

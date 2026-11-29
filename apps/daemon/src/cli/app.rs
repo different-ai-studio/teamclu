@@ -280,18 +280,22 @@ pub enum AgentCmd {
     /// agent, so it is the app admin's decision. Cannot be run from the
     /// app's main session.
     ///
-    /// Example: amuxd app agent server-actions on
+    /// Example: amuxd app agent server-actions enable
     ServerActions {
-        /// on or off.
+        /// enable or disable (on / off still accepted).
         #[arg(value_enum)]
-        state: OnOff,
+        state: Switch,
     },
 }
 
+/// `enable` / `disable`, the verbs for turning something on or off
+/// (docs/specs/2026-11-28-amuxd-cli-conventions.md).
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OnOff {
-    On,
-    Off,
+pub enum Switch {
+    #[value(alias = "on")]
+    Enable,
+    #[value(alias = "off")]
+    Disable,
 }
 
 #[derive(Subcommand, Debug)]
@@ -1232,7 +1236,7 @@ fn group_body(action: &AppAction) -> Result<Option<(&'static str, Value)>, Usage
             AgentCmd::Disable => ("agent_disable", json!({})),
             AgentCmd::ServerActions { state } => (
                 "agent_server_actions",
-                json!({ "enabled": *state == OnOff::On }),
+                json!({ "enabled": *state == Switch::Enable }),
             ),
         },
         AppAction::Action(g) => match &g.cmd {
