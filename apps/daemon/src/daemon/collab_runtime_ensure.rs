@@ -314,6 +314,73 @@ impl DaemonServer {
         false
     }
 
+    /// A mention in a session this daemon has never run: start a fresh
+    /// runtime on the agent's seat in that session — the workspace its
+    /// participant row names (#1430) — instead of dropping the message
+    /// (docs/specs/2026-11-29-app-agent-session-design.md §4.6, D10). An app's
+    /// main session, a channel session and a cron session all arrive here.
+    ///
+    /// Only the seat: the default workspace would put the turn wherever this
+    /// daemon happens to default to, which for an app's main session is the
+    /// wrong checkout and the wrong deploy rules. No seat, or a seat whose
+    /// path is not on this machine, returns false and the caller drops.
+    ///
+    /// The permission mode is the session's own (remembered, or the default):
+    /// a visitor's action must not widen what the agent may do.
+    pub(super) async fn cold_start_runtime_on_seat(&mut self, session_id: &str) -> bool {
+        let seat = match self
+            .backend
+            .fetch_session_workspace(session_id, self.backend.actor_id())
+            .await
+        {
+            Ok(Some(ws)) if !ws.trim().is_empty() => ws,
+            Ok(_) => return false,
+            Err(e) => {
+                warn!(session_id = %session_id, error = %e, "cold start on seat: seat lookup failed");
+                return false;
+            }
+        };
+        let worktree = match self.workspace_resolver.resolve(&seat).await {
+            Ok(ws)
+                if !ws.path.trim().is_empty() && std::path::Path::new(ws.path.trim()).is_dir() =>
+            {
+                ws.path
+            }
+            _ => {
+                warn!(
+                    session_id = %session_id,
+                    workspace_id = %seat,
+                    "cold start on seat: the seat's path is not on this machine"
+                );
+                return false;
+            }
+        };
+        let agent_type = self.agents.lock().await.default_agent_type();
+        info!(
+            session_id = %session_id,
+            workspace_id = %seat,
+            worktree = %worktree,
+            "cold start on seat: starting a runtime for a mention"
+        );
+        match self
+            .apply_start_runtime(
+                agent_type, &seat, &worktree, session_id, "", None, false, None, "", false, "",
+            )
+            .await
+        {
+            Ok(_) => true,
+            Err(e) => {
+                warn!(
+                    session_id = %session_id,
+                    workspace_id = %seat,
+                    error = %e.error_message,
+                    "cold start on seat: start failed"
+                );
+                false
+            }
+        }
+    }
+
     pub(super) async fn finalize_binding_resume(
         &mut self,
         cloud_session_id: &str,
@@ -1067,5 +1134,64 @@ mod tests {
             fixture.server.sessions.permission_mode("chat-session"),
             None
         );
+    }
+
+    /// Spec 2026-11-29 D10: a mention in a session this daemon never ran
+    /// starts a runtime on the agent's seat; with no seat, nothing starts.
+    #[tokio::test]
+    async fn a_mention_with_no_runtime_starts_one_on_the_seat_only() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
+        let workspace = tempfile::tempdir().unwrap();
+        let mock = Arc::new(MockBackend::with_identity("team-test", "agent-actor"));
+        mock.state().workspaces_by_id.insert(
+            "ws-main".into(),
+            WorkspaceRow {
+                id: "ws-main".into(),
+                team_id: "team-test".into(),
+                path: Some(workspace.path().to_string_lossy().into_owned()),
+                archived: false,
+                agent_id: None,
+            },
+        );
+        mock.state().sessions.insert(
+            "app-main".into(),
+            crate::backend::BackendSessionAndParticipants {
+                session: crate::backend::BackendSessionRow {
+                    id: "app-main".into(),
+                    team_id: "team-test".into(),
+                    created_by_actor_id: Some("owner-actor".into()),
+                    primary_agent_id: Some("agent-actor".into()),
+                    mode: "collab".into(),
+                    title: "账本 · 主会话".into(),
+                    summary: String::new(),
+                    idea_id: None,
+                    parent_session_id: None,
+                    thread_root_message_id: None,
+                    created_at: chrono::Utc::now(),
+                },
+                participants: Vec::new(),
+            },
+        );
+        let backend: Arc<dyn Backend> = mock.clone();
+        let mut fixture = test_server_with_cloud_api(backend);
+        let captures = {
+            let mut manager = fixture.server.agents.lock().await;
+            crate::runtime::test_support::install_capturing_backend(&mut manager)
+        };
+
+        assert!(
+            !fixture.server.cold_start_runtime_on_seat("app-main").await,
+            "no seat, no runtime"
+        );
+        assert!(captures.lock().unwrap().is_empty());
+
+        mock.state().session_workspaces.insert(
+            ("app-main".to_string(), "agent-actor".to_string()),
+            "ws-main".to_string(),
+        );
+        assert!(fixture.server.cold_start_runtime_on_seat("app-main").await);
+        let captures = captures.lock().unwrap();
+        assert_eq!(captures.len(), 1, "one runtime started");
     }
 }

@@ -1017,6 +1017,24 @@ impl DaemonServer {
                 return;
             }
 
+            // Never run here, but this daemon is mentioned: start on its seat
+            // in the session (spec 2026-11-29 D10) and deliver.
+            if mention_actor_ids.iter().any(|m| m == &self.actor_id)
+                && self.cold_start_runtime_on_seat(session_id).await
+            {
+                let runtime_ids = self.coalesce_session_runtimes(session_id).await;
+                if !runtime_ids.is_empty() {
+                    self.route_session_message_to_runtimes(
+                        session_id,
+                        message,
+                        mention_actor_ids,
+                        runtime_ids,
+                    )
+                    .await;
+                    return;
+                }
+            }
+
             // We're subscribed to session/{sid}/live but have no runtime
             // for it and no resumable historical runtime on disk. The daemon
             // cannot infer worktree/backend session details from the live
