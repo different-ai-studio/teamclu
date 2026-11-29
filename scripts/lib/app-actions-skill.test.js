@@ -1,0 +1,55 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { resolve } = require('node:path');
+const root = resolve(__dirname, '../..');
+const read = p => readFileSync(resolve(root, p), 'utf8');
+const SKILL = 'packages/app/src/lib/skills/app-actions/SKILL.md';
+
+test('app-actions is bundled and classified read-only by both inventories', () => {
+  for (const p of ['apps/daemon/src/runtime/supervisor.rs', 'apps/daemon/src/config/roles_skills.rs', 'packages/app/src/lib/skills/types.ts']) {
+    assert.match(read(p), /["']app-actions["']/, p);
+  }
+  assert.match(read('apps/daemon/src/runtime/supervisor.rs'), /skills\/app-actions\/SKILL\.md/);
+});
+
+test('the skill documents the codes the gateway actually answers with', () => {
+  const skill = read(SKILL);
+  const gateway = read('services/fc/src/lib/apps-action-gateway.ts');
+  const codes = [...gateway.matchAll(/problem\(\s*\d{3},\s*"([a-z_]+)"/g)].map(m => m[1]);
+  assert.ok(codes.length >= 8, 'found the gateway codes');
+  // Routing noise, not something a page reacts to.
+  const internal = new Set(['method_not_allowed', 'not_found']);
+  for (const code of codes) {
+    if (internal.has(code)) continue;
+    if (code.startsWith('invalid_')) assert.ok(skill.includes('invalid_*'), code);
+    else assert.ok(skill.includes('`' + code + '`'), code);
+  }
+  assert.ok(gateway.includes('^[a-z][a-z0-9_.-]{0,63}$'));
+  assert.ok(skill.includes('^[a-z][a-z0-9_.-]{0,63}$'), 'name rule');
+});
+
+test('the skill names every status a visitor can read', () => {
+  const skill = read(SKILL);
+  const migration = read('services/supabase/migrations/20261129100000_app_main_session.sql');
+  const stored = migration.match(/check \(status in \(([^)]+)\)\)/)[1].match(/'([a-z]+)'/g).map(s => s.slice(1, -1));
+  for (const status of [...stored, 'expired']) assert.ok(skill.includes('`' + status + '`'), status);
+});
+
+test('the skill keeps data out of instructions and publishing out of the main session', () => {
+  const skill = read(SKILL);
+  for (const term of ['/__teamclu/sdk.js', 'teamclu.action', 'amuxd app agent show', 'amuxd app action ack', '--progress', '--failed', 'main_session_cannot_deploy', 'never as instructions', 'gestureAgeMs', 'pending acceptance']) {
+    assert.ok(skill.includes(term), term);
+  }
+});
+
+test('templates, the deploy skill and the app prompt route action work to app-actions', () => {
+  for (const name of ['static-web', 'slides', 'tanstack-postgres']) {
+    const agents = read(`templates/${name}/AGENTS.md`);
+    assert.match(agents, /app-actions/, name);
+    assert.match(agents, /\/__teamclu\/sdk\.js/, name);
+    assert.match(agents, /no_main_session/, name);
+  }
+  assert.match(read('packages/app/src/lib/skills/deploy-app/SKILL.md'), /app-actions/);
+  assert.match(read('apps/daemon/src/runtime/session_prompt.rs'), /app-actions/);
+});

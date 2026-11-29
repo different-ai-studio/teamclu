@@ -92,6 +92,27 @@ async function storageCredentials() {
 
 涉及平台登录、角色权限或受保护接口时，使用内置 `app-auth` skill。
 
+## 让页面请 agent 做事（`teamclu.action`）
+
+app 可以开启**主会话**：主人的 agent 在一个专用 worktree 里照看这个 app。页面引入
+`/__teamclu/sdk.js` 后调用 `teamclu.action(name, data)`，平台确认访客身份后把动作写进
+主会话、唤醒 agent，agent 处理完把一句话结果回给页面：
+
+```html
+<script src="/__teamclu/sdk.js"></script>
+<script type="module">
+  const h = await teamclu.action('feedback.submit', { text })
+  const done = await h.wait()          // { status, reply, result }
+</script>
+```
+
+- 主会话要由 app 管理员在 TeamClu 的 app 面板（Agent 分组）开启；没开时动作会收到
+  `409 no_main_session`，页面要把它显示成「暂不可用」。
+- 只在部署后的 app 域名上可用，本地 `pnpm dev` 没有 `/__teamclu/`；这个前缀被平台
+  保留，不要建这个前缀下的路由。
+- 访客必须登录；没登录时 SDK 会自动跳转平台登录，页面本身照旧公开。
+- 页面、数据格式、错误处理和 agent 怎么回复，都以内置 `app-actions` skill 为准。
+
 ## 登录（`auth_mode`）
 
 **模板不实现登录。** app 没有登录页、没有回调路由、没有自己的会话 cookie，也没有任何
