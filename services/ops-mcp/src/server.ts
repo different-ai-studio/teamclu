@@ -7,6 +7,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { challenge, resourceMetadata, type ResourceConfig } from './auth.js';
 import { createOAuth, type OAuthConfig } from './oauth.js';
+import { codexMetadataProxy, createCimdFetch } from './cimd.js';
 import { loadPolicy, type OpsIdentity, type OpsPolicy } from './policy.js';
 import { createToolRouter } from './tools.js';
 import { connectToStudio, prodStudioUrl } from './studio.js';
@@ -45,6 +46,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
       !url.pathname.startsWith('/oauth/') || !url.pathname.endsWith('/client.json') ||
       url.username || url.password || url.search || url.hash;
   })) throw new Error('invalid Codex client metadata URL');
+  const cimdProxy = required('OPS_MCP_CIMD_PROXY');
+  if (cimdProxy !== codexMetadataProxy) throw new Error('OPS_MCP_CIMD_PROXY must be the private metadata proxy');
   const studio = required('OPS_MCP_STUDIO_URL');
   if (studio !== prodStudioUrl) throw new Error('OPS_MCP_STUDIO_URL must be the private Studio MCP endpoint');
   return {
@@ -56,6 +59,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     cookieKey,
     jwksPath: required('OPS_MCP_OAUTH_JWKS_PATH'),
     cimdClientIds,
+    cimdProxy,
     policyPath: required('OPS_MCP_POLICY_PATH'),
     port: Number(env.PORT ?? 3000),
     studioUrl: new URL(studio),
@@ -170,6 +174,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const jwks: OAuthConfig['jwks'] = JSON.parse(await readFile(config.jwksPath, 'utf8'));
   const load = () => loadPolicy(config.policyPath);
   await load();
-  const oauth = createOAuth({ ...config, jwks }, { loadPolicy: load });
+  const { fetchMetadata } = createCimdFetch(config.cimdProxy, config.cimdClientIds);
+  const oauth = createOAuth({ ...config, jwks }, { loadPolicy: load, fetchMetadata });
   http.createServer(createHandler(config, { tools, oauth, loadPolicy: load })).listen(config.port);
 }
