@@ -16,7 +16,7 @@ Install with Node 24 and `npm ci`. Build with `npm run build`, then start with `
 | `OPS_MCP_OAUTH_JWKS_PATH` | File containing private signing JWKs and their key IDs. |
 | `OPS_MCP_CIMD_CLIENT_IDS` | Optional exact list of comma-separated official Codex metadata URLs. The default is `https://chatgpt.com/oauth/codex/client.json`. |
 | `OPS_MCP_POLICY_PATH` | Path to the mounted JSON policy. |
-| `OPS_MCP_PROD_DATABASE_URL` | Production DSN for `teamclu_mcp_reader` on `teamclu_platform`. Use the RDS certificate hostname and `?sslmode=verify-full`. |
+| `OPS_MCP_PROD_DATABASE_URL` | Production DSN for `teamclu_mcp_reader` on `teamclu_platform`. Use the private RDS hostname and `?sslmode=disable`. |
 | `OPS_MCP_ISOLATED_DATABASE_URL` | Reader DSN for the synthetic `teamclu_test` database. |
 | `OPS_MCP_RESTRICTED_TEST_DATABASE_URL` | Optional reader DSN for the second synthetic database, `teamclu_mcp_restricted_test`. |
 | `PORT` | Optional listener port. Defaults to 3000. |
@@ -34,4 +34,4 @@ The WeCom callback is `/oauth/wecom`. Serve `/mcp`, `/auth` and its resume paths
 
 The Hangzhou deployment configures only `prod`, which requires `prod_ops`. An ordinary maintainer sees no production tools and direct production calls are denied. Local fixtures can configure `isolated` and optionally `restricted_test`. Production and fixture DSNs are mutually exclusive. Apply policy updates atomically. To revoke an account, set `disabled: true`, increment its `authEpoch`, and preserve the entry. To restore it, keep the new epoch and clear `disabled`. Never roll the epoch backward. A role downgrade may keep the epoch so the current token can still use the remaining permissions. The service rereads the policy on each request.
 
-Use the reader SQL under `sql/` with the synthetic databases only. Use the approved Hangzhou production database release process and a separate reader Secret for the platform database. Mount the RDS CA and set `NODE_EXTRA_CA_CERTS` if the RDS certificate chain requires it. The service checks the connected database name, reader role and read-only mode before listening. To run validation locally, run `npm run build`, `npm run typecheck`, `npm test`, and `bash test/ledger-acl.sh`. The ledger check imports the compiled service.
+Use the reader SQL under `sql/` with the synthetic databases only. Use the approved Hangzhou production database release process and a separate reader Secret for the platform database. The workload network policy must allow PostgreSQL traffic only to the reviewed private RDS address. The database hop is unencrypted. OAuth and MCP still require HTTPS. The service checks the connected database name, reader role and read-only mode before listening. To run validation locally, run `npm run build`, `npm run typecheck`, `npm test`, and `bash test/ledger-acl.sh`. The ledger check imports the compiled service.

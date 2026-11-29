@@ -1,5 +1,4 @@
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
-import { isIP } from 'node:net';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import postgres from 'postgres';
@@ -55,11 +54,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     }
     const database = new URL(prodDatabaseUrl);
     if (!['postgres:', 'postgresql:'].includes(database.protocol) ||
-        !database.hostname || isIP(database.hostname) || database.hostname.includes(':') ||
-        database.hostname.includes(',') || database.username !== 'teamclu_mcp_reader' ||
-        database.pathname !== '/teamclu_platform' || database.search !== '?sslmode=verify-full' ||
+        !/^pgm-[a-z0-9-]+\.rwlb\.rds\.aliyuncs\.com$/.test(database.hostname) ||
+        database.username !== 'teamclu_mcp_reader' ||
+        database.pathname !== '/teamclu_platform' || database.search !== '?sslmode=disable' ||
         database.hash) {
-      throw new Error('production requires the platform reader with a named TLS endpoint and sslmode=verify-full');
+      throw new Error('production requires the platform reader on the private RDS endpoint and sslmode=disable');
     }
   } else {
     required('OPS_MCP_ISOLATED_DATABASE_URL');
@@ -197,7 +196,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const databases: Databases = {};
   const dbOptions = { max: 2, idle_timeout: 5 };
   if (config.prodDatabaseUrl) {
-    databases.prod = postgres(config.prodDatabaseUrl, { ...dbOptions, ssl: { rejectUnauthorized: true } });
+    databases.prod = postgres(config.prodDatabaseUrl, { ...dbOptions, ssl: false });
     await verifyReader(databases.prod, 'teamclu_platform');
   } else if (config.isolatedDatabaseUrl) {
     databases.isolated = postgres(config.isolatedDatabaseUrl, dbOptions);

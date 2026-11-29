@@ -119,7 +119,7 @@ test('configuration pins canonical MCP resource and Codex metadata host', () => 
     'https://example.test/oauth/codex/client.json' }));
 });
 
-test('production mode selects only the platform reader and requires verified TLS', () => {
+test('production mode selects only the private platform reader without database TLS', () => {
   const env = {
     OPS_MCP_RESOURCE: 'https://ops-mcp.teamclu.cn/mcp',
     OPS_MCP_WECOM_AGENT_ID: '123',
@@ -129,11 +129,12 @@ test('production mode selects only the platform reader and requires verified TLS
     OPS_MCP_CORP_ID: 'wwtest',
     OPS_MCP_POLICY_PATH: '/policy.json',
   };
-  const url = 'postgres://teamclu_mcp_reader@rds.example.test/teamclu_platform?sslmode=verify-full';
+  const url = 'postgres://teamclu_mcp_reader@pgm-example.rwlb.rds.aliyuncs.com/teamclu_platform?sslmode=disable';
   assert.equal(loadConfig({ ...env, OPS_MCP_PROD_DATABASE_URL: url }).prodDatabaseUrl, url);
   assert.throws(() => loadConfig({ ...env, OPS_MCP_PROD_DATABASE_URL: url,
     OPS_MCP_ISOLATED_DATABASE_URL: 'postgres://localhost/teamclu_test' }));
-  assert.throws(() => loadConfig({ ...env, OPS_MCP_PROD_DATABASE_URL: url.replace('verify-full', 'require') }));
+  assert.throws(() => loadConfig({ ...env, OPS_MCP_PROD_DATABASE_URL: url.replace('disable', 'verify-full') }));
   assert.throws(() => loadConfig({ ...env, OPS_MCP_PROD_DATABASE_URL: url.replace('teamclu_platform', 'other_db') }));
   assert.throws(() => loadConfig({ ...env, OPS_MCP_PROD_DATABASE_URL: url.replace('teamclu_mcp_reader', 'postgres') }));
+  assert.throws(() => loadConfig({ ...env, OPS_MCP_PROD_DATABASE_URL: url.replace('.rwlb.rds.aliyuncs.com', '.example.test') }));
 });
