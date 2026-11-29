@@ -204,6 +204,59 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     return { body: out };
   });
 
+  // ── An app's main session and visitor actions (spec 2026-11-29) ──────────
+  router.get("/v1/apps/:appId/agent", async (ctx) => {
+    const out = await ctx.repository.getAppMainSession(decodeURIComponent(ctx.params.appId));
+    if (!out) throw new ApiError(404, "not_found", "this app has no main session");
+    return { body: out };
+  });
+
+  router.put("/v1/apps/:appId/agent", async (ctx) => {
+    const body = ctx.json ?? {};
+    const out = await ctx.repository.enableAppMainSession(decodeURIComponent(ctx.params.appId), {
+      sessionId: requireString(body.sessionId, "sessionId"),
+      agentActorId: requireString(body.agentActorId, "agentActorId"),
+      worktreePath: typeof body.worktreePath === "string" && body.worktreePath ? body.worktreePath : null,
+    });
+    return { body: out };
+  });
+
+  router.delete("/v1/apps/:appId/agent", async (ctx) => {
+    const out = await ctx.repository.disableAppMainSession(decodeURIComponent(ctx.params.appId));
+    return { body: out };
+  });
+
+  router.get("/v1/apps/:appId/actions", async (ctx) => {
+    const out = await ctx.repository.listAppActions(decodeURIComponent(ctx.params.appId), {
+      status: ctx.query?.get("status") || null,
+      limit: parseLimit(ctx.query?.get("limit")),
+    });
+    return { body: out };
+  });
+
+  router.get("/v1/apps/:appId/actions/:actionId", async (ctx) => {
+    const out = await ctx.repository.getAppAction(
+      decodeURIComponent(ctx.params.appId),
+      decodeURIComponent(ctx.params.actionId),
+    );
+    if (!out) throw new ApiError(404, "not_found", "no such action");
+    return { body: out };
+  });
+
+  router.post("/v1/apps/:appId/actions/:actionId/ack", async (ctx) => {
+    const body = ctx.json ?? {};
+    const out = await ctx.repository.ackAppAction(
+      decodeURIComponent(ctx.params.appId),
+      decodeURIComponent(ctx.params.actionId),
+      {
+        status: requireString(body.status, "status"),
+        reply: typeof body.reply === "string" ? body.reply : null,
+        result: body.result,
+      },
+    );
+    return { body: out };
+  });
+
   router.get("/v1/apps/:appId/sessions", async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const items = await ctx.repository.listAppSessions(appId);

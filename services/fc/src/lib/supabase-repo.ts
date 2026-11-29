@@ -131,6 +131,7 @@ import { makeKnowledgeAclRepo } from "./supabase-repo/knowledge-acl.js";
 import { makeWikiMaintainerRepo } from "./supabase-repo/wiki-maintainer.js";
 import { makeAppsRepo } from "./app-platform/service/apps.js";
 import { makeTeamCluAppsRepo } from "./teamclu-apps/repo.js";
+import { makeAppMainSessionRepo } from "./teamclu-apps/main-session-repo.js";
 import { teamCluAppTenant } from "./teamclu-apps/tenant.js";
 import { noTeamCluForge } from "./teamclu-apps/forge.js";
 import {
@@ -4739,6 +4740,9 @@ export function createSupabaseBusinessRepository(options) {
       forge,
       publishSessionParticipantInbox,
     }),
+
+    // --- An app's main session and its actions (spec 2026-11-29) ---
+    ...makeAppMainSessionRepo({ supabase }),
 
     // ─── Team skills registry ────────────────────────────────────────────────
     // docs/architecture/team-skills-registry.md

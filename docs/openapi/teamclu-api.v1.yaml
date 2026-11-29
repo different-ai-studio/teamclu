@@ -8786,6 +8786,153 @@ paths:
           $ref: "#/components/responses/Error"
         "503":
           $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/agent:
+    get:
+      operationId: getAppMainSession
+      summary: "The app's main session, where visitor actions arrive"
+      description: "docs/specs/2026-11-29-app-agent-session-design.md section 4.1. 404 when the app has none."
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+      responses:
+        "200":
+          description: The main session.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppMainSession" }
+        "404":
+          $ref: "#/components/responses/Error"
+    put:
+      operationId: enableAppMainSession
+      summary: "Make a session the app's main session and turn actions on"
+      description: "Needs admin on the app. The caller and the agent must both be participants of the session."
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sessionId, agentActorId]
+              properties:
+                sessionId: { type: string }
+                agentActorId: { type: string }
+                worktreePath: { type: [string, "null"] }
+      responses:
+        "200":
+          description: The main session, enabled.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppMainSession" }
+        "400":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+    delete:
+      operationId: disableAppMainSession
+      summary: "Turn the app's actions off"
+      description: Needs admin on the app. The session and its history stay.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+      responses:
+        "200":
+          description: The main session, disabled.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppMainSession" }
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/actions:
+    get:
+      operationId: listAppActions
+      summary: "Visitor actions on the app, newest first"
+      description: "Who works on the app (write or admin) reads all of them; a visitor reads their own."
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - name: status
+          in: query
+          schema: { type: string, enum: [queued, delivered, done, failed, expired] }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100 }
+      responses:
+        "200":
+          description: Actions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/AppAction" }
+        "400":
+          $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/actions/{actionId}:
+    get:
+      operationId: getAppAction
+      summary: One visitor action
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - name: actionId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The action.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppAction" }
+        "404":
+          $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/actions/{actionId}/ack:
+    post:
+      operationId: ackAppAction
+      summary: "Answer a visitor action"
+      description: "Needs write on the app. delivered with a reply is a progress line; done and failed finish the action, after which it cannot be acknowledged again (409 action_finished). An action unfinished for 24 hours is expired."
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - name: actionId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [delivered, done, failed] }
+                reply: { type: [string, "null"], maxLength: 4000 }
+                result: {}
+      responses:
+        "200":
+          description: The action as it now stands.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppAction" }
+        "400":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
   /v1/apps/{appId}/sessions:
     get:
       operationId: listAppSessions
@@ -10785,6 +10932,39 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorEnvelope"
   schemas:
+    AppMainSession:
+      type: object
+      required: [appId, sessionId, agentActorId, enabled, dailyActionCap, createdAt, updatedAt]
+      properties:
+        appId: { type: string }
+        sessionId: { type: string }
+        agentActorId: { type: string }
+        enabled: { type: boolean }
+        dailyActionCap: { type: integer }
+        worktreePath: { type: [string, "null"] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    AppAction:
+      type: object
+      required: [id, appId, sessionId, userId, name, data, status, createdAt]
+      properties:
+        id: { type: string }
+        appId: { type: string }
+        sessionId: { type: string }
+        messageId: { type: [string, "null"] }
+        userId: { type: string }
+        userEmail: { type: [string, "null"] }
+        name: { type: string }
+        data: {}
+        page: { type: [string, "null"] }
+        pageRevision: { type: [string, "null"] }
+        deployRevision: { type: [string, "null"] }
+        gestureAgeMs: { type: [integer, "null"] }
+        status: { type: string, enum: [queued, delivered, done, failed, expired] }
+        reply: { type: [string, "null"] }
+        result: {}
+        createdAt: { type: string, format: date-time }
+        finishedAt: { type: [string, "null"], format: date-time }
     OrgSsoDirectory:
       type: [object, "null"]
       description: The bound company's authorization of the WeCom 代开发 app that reads member names; null when not authorized.

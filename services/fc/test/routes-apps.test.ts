@@ -1104,3 +1104,54 @@ test('authenticated heartbeat runs persistent cleanup with raw service client an
  assert.equal(result.body.cleanup.processed,0);assert.ok(tables.includes('app_lifecycle_operations'));assert.ok(tables.includes('app_cron_jobs'));
  assert.deepEqual(result.body.deployKeys, deployKeys);
 });
+
+// ── An app's main session and visitor actions (spec 2026-11-29) ────────────
+
+test("GET /agent answers 404 for an app without a main session", async () => {
+  const { router, routes } = makeRouter();
+  registerApps(router);
+  await assert.rejects(
+    findRoute(routes, "GET", "/v1/apps/:appId/agent")[2]({
+      params: { appId: "app-1" },
+      repository: { getAppMainSession: async () => null },
+    }),
+    (err: any) => err.statusCode === 404,
+  );
+});
+
+test("PUT /agent requires a session and an agent, and passes the worktree", async () => {
+  const { router, routes } = makeRouter();
+  registerApps(router);
+  const handler = findRoute(routes, "PUT", "/v1/apps/:appId/agent")[2];
+  let seen: any;
+  const repository = { enableAppMainSession: async (id: string, input: any) => { seen = { id, input }; return { appId: id }; } };
+  await assert.rejects(handler({ params: { appId: "app-1" }, json: { agentActorId: "a" }, repository }),
+    (err: any) => err.statusCode === 400);
+  await handler({ params: { appId: "app-1" }, json: { sessionId: "s", agentActorId: "a", worktreePath: "/w" }, repository });
+  assert.deepEqual(seen, { id: "app-1", input: { sessionId: "s", agentActorId: "a", worktreePath: "/w" } });
+});
+
+test("GET /actions forwards status and limit", async () => {
+  const { router, routes } = makeRouter();
+  registerApps(router);
+  let seen: any;
+  const out = await findRoute(routes, "GET", "/v1/apps/:appId/actions")[2]({
+    params: { appId: "app-1" },
+    query: new URLSearchParams("status=queued&limit=5"),
+    repository: { listAppActions: async (id: string, opts: any) => { seen = { id, opts }; return { items: [] }; } },
+  });
+  assert.deepEqual(seen, { id: "app-1", opts: { status: "queued", limit: 5 } });
+  assert.deepEqual(out.body, { items: [] });
+});
+
+test("POST /actions/:id/ack forwards the answer", async () => {
+  const { router, routes } = makeRouter();
+  registerApps(router);
+  let seen: any;
+  await findRoute(routes, "POST", "/v1/apps/:appId/actions/:actionId/ack")[2]({
+    params: { appId: "app-1", actionId: "act-1" },
+    json: { status: "done", reply: "好了", result: { n: 1 } },
+    repository: { ackAppAction: async (id: string, actionId: string, input: any) => { seen = { id, actionId, input }; return {}; } },
+  });
+  assert.deepEqual(seen, { id: "app-1", actionId: "act-1", input: { status: "done", reply: "好了", result: { n: 1 } } });
+});

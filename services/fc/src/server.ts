@@ -10,6 +10,7 @@ import {
   traefikCustomDomainsLookup,
   appOrgRoleIdentitiesLookup,
   visitorRolesLookup,
+  appActionsHook,
 } from "./index.js";
 
 const app = createApp({
@@ -27,6 +28,8 @@ const app = createApp({
   listTraefikCustomDomains: traefikCustomDomainsLookup(),
   resolveRoleIdentities: appOrgRoleIdentitiesLookup(),
   resolveVisitorRoles: visitorRolesLookup(),
+  // /__teamclu/action on app hosts → the app's main session.
+  appActions: appActionsHook(),
 });
 
 const parsedPort = Number(process.env.PORT);
