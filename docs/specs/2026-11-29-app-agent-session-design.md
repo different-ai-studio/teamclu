@@ -311,3 +311,22 @@ const final = await h.wait({ timeoutMs: 120000 })  // 轮询 GET /__teamclu/acti
 - ~~Q6 计费归属~~：已定（11/29），记在主人的团队上（D3）。
 
 目前没有待定问题。实现时还要验证的几件事：§4.7 的 pi host 是否独占；§4.3 各端对未知 kind 和 null 发送者的处理。
+
+## 10. P1 实现记录（2026-11-29，分支 `feat/app-main-session`）
+
+和上文不一致或者补充的地方，以这里为准：
+
+- **超时不用定时任务**：`queued` / `delivered` 超过 24 小时，读的时候就算 `expired`（`amux.app_action_effective_status`），也不能再 ack。没有后台清理任务。
+- **公开 App 的按需登录**：平台层加了一个布尔标记 `actionLogin`，含义是「这个 App 接受动作」，由 lookup 按 `app_agent_sessions.enabled` 算出（读失败按 false 处理，所以代码先于迁移上线也不会影响任何 App）。带这个标记的 App，中心登录服务和 `/__teamclu/auth/callback` 在 `auth_mode != platform` 时也照常工作。这类 App 允许任何人注册登录，动作的准入是「任何已登录用户」。平台代码里仍然没有 session。
+- **部署限制的落地方式**（§4.7）：
+  - `/v1/app-ops` 同时挂在 runtime-context socket 上。CLI 在 unix 上走 socket，内核给出调用方进程号，沿祖先链找到 pi host，再看这个 host 的 worktree 是否在 `.teamclu-main/` 下。
+  - socket 正常绑定时，TCP 上的部署类操作一律拒绝（`use_the_socket`），因为同用户的任何进程都能读 root token。socket 没绑上时 TCP 照旧，避免这台机器完全没法部署。
+  - Windows 没有能给出进程号的 socket，**部署限制在 Windows 上不生效**。
+  - **剩下的缺口**：agent 拿 cloud token 直接调 Cloud API 的部署接口仍然能绕过。P2 让主会话 host 拿到的 cloud token 带一个标记，由 FC 拒绝部署路由。
+- **冷启动**（D10）：被 @ 但没有 runtime、也没有可恢复的绑定时，按 agent 在该会话里的座位冷启动。只认座位，不回落到默认工作区。找不到座位时目前只打 warn，「在会话里发一条系统消息说明原因」还没做。
+- **权限模式（待拍板）**：冷启动用会话自己的权限模式（记住的，否则默认的询问模式），访客动作不会放宽它。代价是需要审批的操作会等主人在聊天里批准。要不要给主会话默认完全访问，需要决定，见 §9 Q7。
+- **enable 流程**：`amuxd app agent enable --session <id>` 不带 `--worktree` 时，在本机 checkout 旁边建 `.teamclu-main/<slug>`（分支 `teamclu/main-session`，已有分支只检出、不重置），登记为 workspace，再把 agent 在该会话里的座位移过去。checkout 不是 git 仓库时报错，提示用 `--worktree` 指定。
+
+### 9 补充
+
+- **Q7 主会话的权限模式**：访客动作触发的回合，用询问模式（安全，但需要审批的操作会卡在等主人批准）还是完全访问（不卡，但任何登录访客都能通过提示词注入间接在主人机器上执行命令）？P1 先用询问模式。
