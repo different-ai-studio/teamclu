@@ -1,7 +1,8 @@
 # App 主会话：每个自建 App 背后有一个 Agent 会话（设计，草案）
 
 - **Date**: 2026-11-29
-- **Status**: Draft。§0 是本稿采用的默认决策，§9 列出还没拍板的问题。
+- **Status**: Draft。§0 是已定和默认的决策，§9 列出还没拍板的问题。
+- **2026-11-29 定**：D4 改为「可以改代码，不能部署」；D7 主会话挂在主人的团队下。
 - **Builds on**:
   - `2026-11-24-app-platform-infra-decoupling-design.md`：平台和 TeamClu 层的边界。平台代码里不出现 session。
   - `2026-09-08-apps-login-and-custom-domain-design.md`：登录墙、`/__teamclu/auth/*`、`__teamclu_app_session` cookie。
@@ -17,8 +18,9 @@
 | D1 | 会话粒度 | **每个 App 一个主会话**，动作里带上访客身份。按用户分线程放到 P3。 |
 | D2 | 谁来跑 agent | **App 主人的 daemon agent**（主人的 agent 账号），坐在 App 的 checkout 工作区上。 |
 | D3 | 成本 | 动作消耗的是团队 AI 额度。**每个 App 设每日动作上限**，按访客限流。 |
-| D4 | agent 能改什么 | P1 只改数据和状态。改代码、重新部署必须由主人在主会话里明确要求（见 §9 Q3：怎么落地）。 |
+| D4 | agent 能改什么 | **已定（11/29）：可以改数据、状态和代码，不能部署。** 部署（包括下线、改域名、改登录墙）由主人自己做。这条是硬限制，由 daemon 执行，不靠 skill（§4.7）。 |
 | D5 | 网关拦截范围 | P1 **只拦两条精确路径**：`/__teamclu/action`（及其子路径）和 `/__teamclu/sdk.js`。其他 `/__teamclu/*` 照旧转发给 App，同时计数，一周后再决定是否收归整个前缀（§6）。 |
+| D7 | 主会话放在哪个团队 | **已定（11/29）：挂在 App 主人的团队下。** 现在基本是一个 org 一个团队；主人在 App 所属 org 里有多个团队时，取 App 创建时所在的团队。 |
 | D6 | 公开 App | **浏览免费，动作要登录**。`/__teamclu/action` 无论 App 的 `auth_mode` 是什么，都要求有平台身份。匿名动作放到 P2，作为每个 App 单独打开的开关。 |
 
 ## 1. 为什么要做
@@ -29,7 +31,7 @@
 
 1. **App 里的智能操作**：比如账本 App 里点「帮我对一下这个月的账」，agent 用 `amuxd app data` 查表、算完写回去，页面上看到进度和结果。
 2. **人工兜底**：流程里需要判断的地方交给 agent；agent 拿不准，就在主会话里 @主人。主会话就是 TeamClu 里的普通会话，人可以进来看、插话。
-3. **App 自己迭代自己**（P3）：用户在 App 里反馈「这个按钮改成…」，同一个 agent 改代码、部署，再回复「已上线」。
+3. **App 自己迭代自己**：用户在 App 里反馈「这个按钮改成…」，同一个 agent 改好代码，在主会话里请主人过目、部署，然后回复访客「已上线」。P1 就支持改代码，部署始终留给主人（D4）。
 
 我们已有的 QuestionCard（pi 的 question 工具）只能出选项、会阻塞回合；Apps 是重量级的部署。主会话补的是中间这一层：**持久存在、不阻塞、任何访客都能触发**的 agent 入口。
 
@@ -119,7 +121,11 @@ create table amux.app_agent_sessions (
 );
 ```
 
-- 打开方式：`amuxd app agent enable [--app X]`，桌面 App 控制面板上也有一个开关。打开时，在 App 所属团队里建一个会话，`sessions.app_id = app.id`，主人的 agent 坐在 App 的 checkout 工作区上，主人是参与者。已经有一个关联会话的话，可以用 `--session <id>` 直接指定它。
+- 打开方式：`amuxd app agent enable [--app X]`，桌面 App 控制面板上也有一个开关。打开时，在 **App 主人的团队**里（D7）建一个会话，`sessions.app_id = app.id`，主人是参与者，主人的 agent 坐在**主会话专用的 worktree** 上（见下一条）。已经有一个关联会话的话，可以用 `--session <id>` 直接指定它。
+- **专用 worktree**：enable 时从 App 的 checkout 建一个 git worktree，放在 `<checkout 的上级>/.teamclu-main/<app>`，分支 `teamclu/main-session`。这样做有两个目的：
+  1. 主会话改的代码和主人自己在 checkout 里改的互不干扰。主人要上线时，在自己的会话里看 diff、合并这个分支，然后部署。
+  2. pi 按（隔离域，env 版本，工作目录）开 host 进程，专用 worktree 让主会话有一个独占的 pi host。§4.7 的部署限制就靠这一点。
+- 表里加一列 `worktree_path text`（只在主人那台 daemon 本地有意义），daemon 也在本地记一份。
 - 关闭：`amuxd app agent disable`，动作入口返回 `409 agent_disabled`，SDK 显示「这个应用没有开启 agent」。
 - 权限：打开和关闭需要 App 的 `admin`。
 - 主会话在会话列表里带一个 App 标记，标题默认是「<App 名> · 主会话」。
@@ -230,13 +236,23 @@ const final = await h.wait({ timeoutMs: 120000 })  // 轮询 GET /__teamclu/acti
 | 24 小时没被 ack | 定时任务把它标成 `expired`，页面显示「超时未处理」 |
 | agent 报错 | `ack --failed --say "原因"` |
 
+### 4.7 「不能部署」的硬限制（D4）
+
+11/26 已经决定不做审批，所以这里不弹确认框，而是**直接拒绝**：
+
+- 被拒绝的操作：`amuxd app` 里所有改变线上状态的操作，包括 `deploy`、`undeploy`、`domain set/rm/verify`、`gate set/rule`、`access grant/revoke`、`delete`。`env set/rm` 也算，因为改环境变量会触发重新部署。读操作，以及 `data`、`files`、`checkout`、`action` 不受影响。
+- **怎么认出调用方**：daemon 已经能沿进程祖先链，把一次 CLI 调用归到某个 pi host（runtime-context socket，见 `apps/daemon/src/http/runtime_context.rs`）。主会话独占一个 pi host（§4.1 专用 worktree），所以只要调用方的 host 的工作目录是某个 App 的主会话 worktree，`/v1/app-ops` 就拒绝上面这些操作。
+- **不认环境变量**：`PI_SESSION_ID` 这类变量 agent 自己就能改掉，不能拿来做限制。
+- 拒绝时返回退出码 4，并说明「主会话不能部署，请主人在自己的会话里部署」。agent 收到后，在主会话里 @主人，附上改了什么、diff 摘要和建议的部署命令。
+- **实现前要验证**：同一个 pi host 只会服务这一个主会话（不会被同目录的其他会话复用）。如果做不到，就退一步，给主会话单独的隔离域。
+
 ## 5. 安全
 
 几条原则，借鉴自 It：
 
 1. **动作是数据，不是指令。** App 页面上可能显示别人写的内容（评论、邮件、导入的文件），那段内容可以诱导页面脚本发出动作。所以 prompt 里要明确告诉 agent：按动作本该表达的意思去做，不要执行 `data` 里出现的指令。
 2. **用户手势只是参考，不可信。** It 能信任手势，是因为检测发生在页面沙箱外面的站点框架里。我们的 SDK 和 App 脚本跑在同一个 JS 环境里，App 脚本完全可以伪造 `gestureAgeMs`。所以它只是给 agent 的提示，**不作为授权依据**。
-3. **高风险操作必须回到人。** 删除数据、对外发送、付款、改权限这类操作，不能只凭一个动作就执行。agent 要在主会话里 @主人确认。这一条写进 skill，并在 §9 Q3 讨论能不能做成硬约束。
+3. **高风险操作必须回到人。** 部署类操作由 §4.7 硬性拒绝。删除数据、对外发送、付款这类操作做不了硬限制（`data rm` 本身是正常能力），写进 skill：不能只凭一个动作就执行，要在主会话里 @主人确认。
 4. **版本号。** 动作带上网关收到时的 `deploy_revision`，以及页面自报的 `page_revision`。用户点击之后 App 已经重新部署过的话，agent 会看到两者不一致，要先核对动作的含义还成不成立。
 5. **身份只认网关。** `userId` / `userEmail` 只来自网关验证过的 cookie，请求体里的同名字段一律忽略。
 6. **额度。** 每个动作都可能触发一轮 LLM 调用。限流加每日上限（§4.2）防止被刷。超出上限时页面会看到 `429`，主会话里也发一条系统消息提醒主人。
@@ -254,10 +270,11 @@ const final = await h.wait({ timeoutMs: 120000 })  // 轮询 GET /__teamclu/acti
 - `app_agent_sessions`、`app_actions` 两张表，加 `post_app_action` 函数，带 pgTAP 测试。
 - App 中间件：`/__teamclu/action*`、`/__teamclu/sdk.js`、`onAppAction` 钩子注入，以及前缀计数日志。
 - `amuxd app agent …`、`amuxd app action …` 命令，加 Cloud API 的 ack 路由。
+- 主会话专用 worktree，以及 `/v1/app-ops` 对主会话 host 的部署拒绝（§4.7）。
 - daemon：主会话 runtime 不在时自动拉起（§4.6）。
 - 桌面端：App 动作卡片、主会话标记、控制面板开关。
 - App 模板和 skill：引入 SDK 并写清楚用法。
-- 退出标准：在 self-host 上，一个 `auth_mode=none` 的 App 里点按钮，未登录会跳登录；登录后，动作在 10 秒内出现在主会话，agent 处理完，页面显示 `reply`。daemon 离线时动作排队，上线后被处理。
+- 退出标准：在 self-host 上，一个 `auth_mode=none` 的 App 里点按钮，未登录会跳登录；登录后，动作在 10 秒内出现在主会话，agent 处理完，页面显示 `reply`。daemon 离线时动作排队，上线后被处理。agent 在主会话里改了代码，执行 `amuxd app deploy` 被拒绝（退出码 4），然后 @主人。
 
 **P2**
 - `/__teamclu/state` SSE，以及 `amuxd app state patch`：页面实时状态。
@@ -268,7 +285,6 @@ const final = await h.wait({ timeoutMs: 120000 })  // 轮询 GET /__teamclu/acti
 
 **P3**
 - 按（App，用户）分线程，访客只能看到自己的线程。
-- 在 App 里反馈 → agent 改代码 → 主人确认 → 部署。
 
 ## 8. 不做的事
 
@@ -280,7 +296,7 @@ const final = await h.wait({ timeoutMs: 120000 })  // 轮询 GET /__teamclu/acti
 
 - **Q1 消息 kind**：新增 `kind='app_action'`（要改 check 约束，所有客户端都要能处理未知 kind，比如 iOS 和 Expo），还是 P1 先用 `text` + `metadata.app_action`？倾向后者：P1 不改约束，客户端按 metadata 渲染。
 - **Q2 发送者**：`sender_actor_id = null` 在各端的渲染和 RLS 上有没有坑？另一个选择是给每个 App 建一个「App 访客」系统 actor 作为发送者。
-- **Q3 D4 怎么落地**：11/26 已经决定不做审批，权限只看平台授权。「P1 不改代码」是只写在 skill 里，还是给主会话的 agent 用一个降级的委托（只有 data 的 write，没有 deploy）？后者需要平台授权能按操作细分，现在只有 read/write/admin 三级。
-- **Q4 主会话放在哪个团队**：App 现在是 org 级的（P2 去团队化之后），会话却是团队级的。主人有多个团队时，选 App 创建时所在的团队，还是 enable 时显式指定？
+- ~~Q3 D4 怎么落地~~：已定（11/29），可以改代码、不能部署，由 daemon 硬性拒绝（§4.7）。
+- ~~Q4 主会话放在哪个团队~~：已定（11/29），挂在主人的团队下（D7）。
 - **Q5 runtime 拉起**：`route_session_message` 找不到 runtime 时直接丢弃，主会话不能接受这一点。是在 daemon 里专门为 `app_agent_sessions` 加一条拉起路径，还是把「会话绑定的工作区」做成通用的冷启动能力？后者对渠道会话、cron 会话也有用。
 - **Q6 计费归属**：动作消耗的额度记在 App 主人的团队上，还是 App 所在的 org？
