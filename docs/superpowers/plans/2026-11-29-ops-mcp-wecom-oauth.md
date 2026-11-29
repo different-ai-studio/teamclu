@@ -1,5 +1,7 @@
 # ops-mcp 企微登录与 Codex OAuth 实施计划
 
+> 发布范围更新。按 [杭州 Prod 发布与验收](#杭州-prod-发布与验收) 直接接入生产只读账本。下文合成环境部署步骤为历史方案，合成数据仍用于本地验证。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans or superpowers:subagent-driven-development after this plan is approved. Use verification-before-completion before reporting any acceptance result.
 
 **目标**是在 `ops-mcp` 内完成企微身份验证和 Codex OAuth，再通过杭州隔离试运行验收两位维护者的实际权限。
@@ -56,3 +58,11 @@
 - **先隔离入口。** 门禁失效时由 k8s agent 先封闭试运行路由或将工作负载降为零，再通过 GitOps 固化。验证现有令牌无法调用该 HTTPS 入口。若只是镜像问题且已有通过验收的试运行版本，可回滚到其已核验 digest。首次部署的回滚目标为移除该试运行的入口与工作负载。
 - **撤回依赖。** domain agent 只撤回本轮新增 DNS 和验证文件，保留共享 ALB 与通配证书。管理员撤回专用测试应用在本轮增加的可信域名和 IP。关闭试运行 Secret 引用，按合成数据库保留约定回收凭据与数据。若发现凭据进入日志，单独轮换相关试运行凭据。
 - **验证回滚。** 核对域名和路由状态、Argo 同步结果、Pod 状态和没有仍可用的 OAuth/MCP 路径，保留操作时间与对应 revision。
+
+## 杭州 Prod 发布与验收
+
+1. 提交源码 PR，包含生产配置校验、普通维护者拒绝访问生产、以及经 DBA 审阅的角色授权和 pgTAP。源码通过评审后构建 ACR 镜像，记录 SHA 与不可变摘要。
+2. 通过杭州批准的 ACK `db-migrations` 发布并验收独立 reader。确认连接身份、TLS、两列读取以及其他业务表和写入路径的有效拒绝。工作负载持有自己的连接 Secret，配置 `OPS_MCP_PROD_DATABASE_URL`，用 RDS 证书主机名及 `sslmode=verify-full`。生产与合成连接不能同时配置。
+3. 在 `ops-mcp.teamclu.cn` 配置独立 Host 路由和只读策略。仅 `prod_ops` 可列出和调用生产工具。现有 WeCom 自建应用继续限制测试人员，保持已确认的企业身份映射。上线前需要用户的企微成员 UserID，另一位测试者可用普通维护者角色验证无生产权限。
+4. 以生产 Pod 验证实际企微 API 出口，先验证指定 Host、证书链、OAuth 发现与匿名请求拒绝，再发布 DNS。企微管理员按实际出口配置可信 IP，按后台提示验证正式域名。使用真实 Codex 桌面端完成两种角色、撤权和固定查询验收。
+5. 回滚时先关闭本次路由并停止 ops-mcp。撤回独立 Secret 和 DNS 变更，保留共享 ALB 与证书。若需撤销 reader 权限，通过同一生产数据库流程发布前向撤权，保留原迁移账本记录。

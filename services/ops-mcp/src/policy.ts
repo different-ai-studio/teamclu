@@ -16,6 +16,10 @@ export interface OpsPolicy {
   members: PolicyMember[];
 }
 
+export function isDatabaseEnvironment(value: unknown): value is 'isolated' | 'restricted_test' | 'prod' {
+  return value === 'isolated' || value === 'restricted_test' || value === 'prod';
+}
+
 export const TOOL_ROLES = Object.freeze({
   list_teamclu_migrations: 'maintainer',
   list_allowed_schema: 'maintainer',
@@ -42,7 +46,7 @@ export async function loadPolicy(path: string): Promise<OpsPolicy> {
 }
 
 export function authorize(identity: OpsIdentity, tool: string, environment: unknown, policy: OpsPolicy) {
-  if (!Object.hasOwn(TOOL_ROLES, tool) || (environment !== 'isolated' && environment !== 'restricted_test')) return false;
+  if (!Object.hasOwn(TOOL_ROLES, tool) || !isDatabaseEnvironment(environment)) return false;
   const member = policy.members.find(
     (entry) => entry.corpId === identity.corpId && entry.userId === identity.userId &&
     entry.subject === identity.subject,
@@ -51,7 +55,7 @@ export function authorize(identity: OpsIdentity, tool: string, environment: unkn
       identity.authEpoch < 1 || identity.authEpoch !== member.authEpoch ||
       !Array.isArray(member.roles)) return false;
   if (!member.roles.includes('maintainer') && !member.roles.includes('prod_ops')) return false;
-  if (environment === 'restricted_test' && !member.roles.includes('prod_ops')) return false;
+  if (environment !== 'isolated' && !member.roles.includes('prod_ops')) return false;
   return true;
 }
 

@@ -1,4 +1,4 @@
-import { authorize, type OpsIdentity, type OpsPolicy } from './policy.js';
+import { authorize, isDatabaseEnvironment, type OpsIdentity, type OpsPolicy } from './policy.js';
 
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 
@@ -6,14 +6,14 @@ export interface QueryDatabase {
   unsafe(query: string, parameters?: (string | number)[]): PromiseLike<readonly Record<string, unknown>[]>;
 }
 
-export type Databases = Partial<Record<'isolated' | 'restricted_test', QueryDatabase>>;
+export type Databases = Partial<Record<'isolated' | 'restricted_test' | 'prod', QueryDatabase>>;
 
 const toolDefinitions: Readonly<Record<string, Tool>> = Object.freeze({
   list_teamclu_migrations: {
     name: 'list_teamclu_migrations',
     description: 'Read the TeamClu migration ledger. Results are bounded and contain filename and applied_at only.',
     inputSchema: { type: 'object', properties: {
-      environment: { type: 'string', enum: ['isolated', 'restricted_test'] },
+      environment: { type: 'string', enum: ['isolated', 'restricted_test', 'prod'] },
       prefix: { type: 'string', maxLength: 64 },
       limit: { type: 'integer', minimum: 1, maximum: 100 },
     }, required: ['environment'], additionalProperties: false },
@@ -22,14 +22,14 @@ const toolDefinitions: Readonly<Record<string, Tool>> = Object.freeze({
     name: 'list_allowed_schema',
     description: 'List the allowed TeamClu ledger columns.',
     inputSchema: { type: 'object', properties: {
-      environment: { type: 'string', enum: ['isolated', 'restricted_test'] },
+      environment: { type: 'string', enum: ['isolated', 'restricted_test', 'prod'] },
     }, required: ['environment'], additionalProperties: false },
   },
   get_service_health: {
     name: 'get_service_health',
     description: 'Read the shared MCP database health status, without credentials or internal endpoints.',
     inputSchema: { type: 'object', properties: {
-      environment: { type: 'string', enum: ['isolated', 'restricted_test'] },
+      environment: { type: 'string', enum: ['isolated', 'restricted_test', 'prod'] },
     }, required: ['environment'], additionalProperties: false },
   },
 });
@@ -51,7 +51,7 @@ export function listTools(identity: OpsIdentity, environments: string[], policy:
 export async function callTool(identity: OpsIdentity, name: string, args: Record<string, unknown> | undefined,
   policy: OpsPolicy, databases: Databases) {
   const environment = args?.environment;
-  if ((environment !== 'isolated' && environment !== 'restricted_test') || !authorize(identity, name, environment, policy)) throw new Error('forbidden');
+  if (!isDatabaseEnvironment(environment) || !authorize(identity, name, environment, policy)) throw new Error('forbidden');
   if (!args || typeof args !== 'object' || Array.isArray(args) ||
       Object.keys(args).some((key) => !Object.hasOwn(toolDefinitions[name].inputSchema.properties ?? {}, key))) {
     throw new Error('invalid_arguments');

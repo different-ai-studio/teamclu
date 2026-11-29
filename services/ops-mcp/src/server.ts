@@ -1,4 +1,5 @@
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
+import { isIP } from 'node:net';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import postgres from 'postgres';
@@ -45,6 +46,24 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
       !url.pathname.startsWith('/oauth/') || !url.pathname.endsWith('/client.json') ||
       url.username || url.password || url.search || url.hash;
   })) throw new Error('invalid Codex client metadata URL');
+  const prodDatabaseUrl = env.OPS_MCP_PROD_DATABASE_URL;
+  const isolatedDatabaseUrl = env.OPS_MCP_ISOLATED_DATABASE_URL;
+  const restrictedTestDatabaseUrl = env.OPS_MCP_RESTRICTED_TEST_DATABASE_URL;
+  if (prodDatabaseUrl) {
+    if (isolatedDatabaseUrl || restrictedTestDatabaseUrl) {
+      throw new Error('production and synthetic database settings are mutually exclusive');
+    }
+    const database = new URL(prodDatabaseUrl);
+    if (!['postgres:', 'postgresql:'].includes(database.protocol) ||
+        !database.hostname || isIP(database.hostname) || database.hostname.includes(':') ||
+        database.hostname.includes(',') || database.username !== 'teamclu_mcp_reader' ||
+        database.pathname !== '/teamclu_platform' || database.search !== '?sslmode=verify-full' ||
+        database.hash) {
+      throw new Error('production requires the platform reader with a named TLS endpoint and sslmode=verify-full');
+    }
+  } else {
+    required('OPS_MCP_ISOLATED_DATABASE_URL');
+  }
   return {
     resource: resource.href,
     issuer: resource.origin,
@@ -56,8 +75,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     cimdClientIds,
     policyPath: required('OPS_MCP_POLICY_PATH'),
     port: Number(env.PORT ?? 3000),
-    isolatedDatabaseUrl: required('OPS_MCP_ISOLATED_DATABASE_URL'),
-    restrictedTestDatabaseUrl: env.OPS_MCP_RESTRICTED_TEST_DATABASE_URL,
+    prodDatabaseUrl,
+    isolatedDatabaseUrl,
+    restrictedTestDatabaseUrl,
   };
 }
 
@@ -174,19 +194,22 @@ export function createHandler(config: ResourceConfig & { policyPath: string }, d
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = loadConfig();
-  const databases: Databases & { isolated: QueryDatabase } = {
-    isolated: postgres(config.isolatedDatabaseUrl, { max: 2, idle_timeout: 5 }),
-  };
-  if (config.restrictedTestDatabaseUrl) {
-    databases.restricted_test = postgres(config.restrictedTestDatabaseUrl, { max: 2, idle_timeout: 5 });
+  const databases: Databases = {};
+  const dbOptions = { max: 2, idle_timeout: 5 };
+  if (config.prodDatabaseUrl) {
+    databases.prod = postgres(config.prodDatabaseUrl, { ...dbOptions, ssl: { rejectUnauthorized: true } });
+    await verifyReader(databases.prod, 'teamclu_platform');
+  } else if (config.isolatedDatabaseUrl) {
+    databases.isolated = postgres(config.isolatedDatabaseUrl, dbOptions);
+    await verifyReader(databases.isolated, 'teamclu_test');
+    if (config.restrictedTestDatabaseUrl) {
+      databases.restricted_test = postgres(config.restrictedTestDatabaseUrl, dbOptions);
+      await verifyReader(databases.restricted_test, 'teamclu_mcp_restricted_test');
+    }
   }
   const jwks: OAuthConfig['jwks'] = JSON.parse(await readFile(config.jwksPath, 'utf8'));
   const load = () => loadPolicy(config.policyPath);
   await load();
-  await verifyReader(databases.isolated, 'teamclu_test');
-  if (databases.restricted_test) {
-    await verifyReader(databases.restricted_test, 'teamclu_mcp_restricted_test');
-  }
   const oauth = createOAuth({ ...config, jwks }, { loadPolicy: load });
   http.createServer(createHandler(config, { databases, oauth, loadPolicy: load })).listen(config.port);
 }

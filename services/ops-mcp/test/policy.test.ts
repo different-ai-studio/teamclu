@@ -17,6 +17,8 @@ test('same policy gates visibility and direct invocation', () => {
   assert.equal(visibleTools(alice, 'restricted_test', policy).length, 0);
   assert.equal(authorize(alice, 'list_teamclu_migrations', 'restricted_test', policy), false);
   assert.equal(authorize(bob, 'list_teamclu_migrations', 'restricted_test', policy), true);
+  assert.equal(authorize(alice, 'list_teamclu_migrations', 'prod', policy), false);
+  assert.equal(authorize(bob, 'list_teamclu_migrations', 'prod', policy), true);
   assert.equal(authorize(bob, 'apply_migration', 'restricted_test', policy), false);
   assert.equal(authorize({ corpId: 'other', userId: 'alice', subject: 'wecom:wwcorpa:alice', authEpoch: 1 }, 'get_service_health', 'isolated', policy), false);
   assert.equal(authorize({ corpId: 'wwcorpa', userId: 'alice', subject: 'ops/impostor', authEpoch: 1 }, 'get_service_health', 'isolated', policy), false);
