@@ -25,6 +25,7 @@ mod error;
 mod files;
 mod local;
 mod logs;
+mod main_session;
 mod redact;
 mod resolve;
 mod resources;

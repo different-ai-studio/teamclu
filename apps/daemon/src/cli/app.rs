@@ -239,6 +239,84 @@ pub enum AppAction {
     Domain(Group<DomainCmd>),
     /// The deployed data_app's database, one row at a time.
     Data(Group<DataCmd>),
+    /// The app's main session: where visitors' actions arrive.
+    ///
+    /// A page calls teamclu.action(name, data) (<script src="/__teamclu/sdk.js">);
+    /// each action arrives in the main session for this daemon's agent.
+    Agent(Group<AgentCmd>),
+    /// Visitors' actions on the app's pages, and answering them.
+    Action(Group<ActionCmd>),
+}
+
+#[derive(Subcommand, Debug)]
+pub enum AgentCmd {
+    /// Whether the app has a main session, and which.
+    ///
+    /// Example: amuxd app agent show
+    Show,
+    /// Make a session the app's main session, answered by this daemon's agent.
+    ///
+    /// Needs admin on the app; you and the agent must be in the session.
+    ///
+    /// Example: amuxd app agent enable --session 3f2a…
+    Enable {
+        /// The session's id.
+        #[arg(long)]
+        session: String,
+        /// The main session's own worktree on this machine.
+        #[arg(long)]
+        worktree: Option<String>,
+    },
+    /// Stop taking actions. The session and its history stay.
+    ///
+    /// Example: amuxd app agent disable
+    Disable,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ActionCmd {
+    /// The app's actions, newest first.
+    ///
+    /// Example: amuxd app action ls --status queued
+    Ls {
+        /// queued, delivered, done, failed or expired.
+        #[arg(long)]
+        status: Option<String>,
+        /// Default 50, at most 100.
+        #[arg(long)]
+        limit: Option<u32>,
+    },
+    /// One action in full: what the page sent, who sent it, the answer.
+    ///
+    /// Example: amuxd app action show 9b1c…
+    Show {
+        /// The action's id.
+        #[arg(value_name = "ACTION")]
+        action_id: String,
+    },
+    /// Answer an action; the visitor's page shows --say.
+    ///
+    /// Finishes it (done) unless --progress or --failed. An action can be
+    /// answered with --progress any number of times, and finished once.
+    ///
+    /// Example: amuxd app action ack 9b1c… --say "已对完：差额 ¥12.30"
+    Ack {
+        /// The action's id.
+        #[arg(value_name = "ACTION")]
+        action_id: String,
+        /// The line the visitor sees.
+        #[arg(long)]
+        say: Option<String>,
+        /// A JSON value the page can read as result (- = stdin).
+        #[arg(long)]
+        result: Option<String>,
+        /// Not finished yet: show --say as progress.
+        #[arg(long, conflicts_with = "failed")]
+        progress: bool,
+        /// It could not be done.
+        #[arg(long)]
+        failed: bool,
+    },
 }
 
 /// A resource group: which app (before or after the verb), then the verb.
@@ -868,6 +946,22 @@ fn read_text(path: Option<&str>) -> Result<String, Usage> {
 }
 
 /// A JSON object from a file, or from stdin for `-`.
+/// `--result`: a JSON value written inline, or `-` to read it from stdin.
+fn read_json_value(raw: &str) -> Result<Value, Usage> {
+    let text = if raw == "-" {
+        read_text(Some("-"))?
+    } else {
+        raw.to_string()
+    };
+    serde_json::from_str(&text).map_err(|e| {
+        usage(
+            "invalid_json",
+            format!("--result is not valid JSON: {e}"),
+            None,
+        )
+    })
+}
+
 fn read_json_object(path: &str) -> Result<Value, Usage> {
     let text = read_text(Some(path))?;
     let value: Value = serde_json::from_str(&text).map_err(|e| {
@@ -1105,6 +1199,40 @@ fn group_body(action: &AppAction) -> Result<Option<(&'static str, Value)>, Usage
             DomainCmd::Verify => ("domain_verify", json!({})),
             DomainCmd::Rm => ("domain_remove", json!({})),
         },
+        AppAction::Agent(g) => match &g.cmd {
+            AgentCmd::Show => ("agent_show", json!({})),
+            AgentCmd::Enable { session, worktree } => (
+                "agent_enable",
+                json!({ "session": session, "worktree": worktree.as_deref().map(|w| absolute(std::path::Path::new(w))).transpose()? }),
+            ),
+            AgentCmd::Disable => ("agent_disable", json!({})),
+        },
+        AppAction::Action(g) => match &g.cmd {
+            ActionCmd::Ls { status, limit } => {
+                ("action_ls", json!({ "status": status, "limit": limit }))
+            }
+            ActionCmd::Show { action_id } => ("action_show", json!({ "id": action_id })),
+            ActionCmd::Ack {
+                action_id,
+                say,
+                result,
+                progress,
+                failed,
+            } => {
+                let status = if *failed {
+                    "failed"
+                } else if *progress {
+                    "delivered"
+                } else {
+                    "done"
+                };
+                let mut args = json!({ "id": action_id, "status": status, "reply": say });
+                if let Some(r) = result {
+                    args["result"] = read_json_value(r)?;
+                }
+                ("action_ack", args)
+            }
+        },
         AppAction::Data(g) => match &g.cmd {
             DataCmd::Tables => ("data_tables", json!({})),
             DataCmd::Rows {
@@ -1156,6 +1284,8 @@ fn request_body(action: &AppAction, cwd: Option<String>) -> Result<Value, Usage>
             AppAction::Cron(g) => (&g.id, &g.app),
             AppAction::Domain(g) => (&g.id, &g.app),
             AppAction::Data(g) => (&g.id, &g.app),
+            AppAction::Agent(g) => (&g.id, &g.app),
+            AppAction::Action(g) => (&g.id, &g.app),
             _ => unreachable!("group_body answered for a group"),
         };
         return Ok(json!({
@@ -1182,7 +1312,9 @@ fn request_body(action: &AppAction, cwd: Option<String>) -> Result<Value, Usage>
         | AppAction::Env(_)
         | AppAction::Cron(_)
         | AppAction::Domain(_)
-        | AppAction::Data(_) => {
+        | AppAction::Data(_)
+        | AppAction::Agent(_)
+        | AppAction::Action(_) => {
             unreachable!("handled by group_body above")
         }
         AppAction::Status(t) | AppAction::Sessions(t) => target(t),
@@ -1369,7 +1501,9 @@ fn action_name(action: &AppAction) -> &'static str {
         | AppAction::Env(_)
         | AppAction::Cron(_)
         | AppAction::Domain(_)
-        | AppAction::Data(_) => {
+        | AppAction::Data(_)
+        | AppAction::Agent(_)
+        | AppAction::Action(_) => {
             unreachable!("a resource group's action comes from group_body")
         }
     }
@@ -2026,22 +2160,14 @@ async fn wait_op(daemon: &mut LocalDaemonClient, snap: Value) -> Value {
             snap["elapsed_s"].as_i64().unwrap_or(0)
         );
         let ask = json!({ "action": "op_wait", "args": { "op": op, "timeoutS": OP_WAIT_SECS } });
-        let mut reply = to_envelope(
-            daemon
-                .send(reqwest::Method::POST, "/v1/app-ops", Some(ask.clone()))
-                .await,
-        );
+        let mut reply = to_envelope(daemon.app_ops(ask.clone()).await);
         // The session token is short-lived and a build is not: when it
         // expires mid-wait, trade the root token for a fresh one and ask
         // again, rather than reading the 401 as a daemon that went away.
         if reply["error"]["code"] == "daemon_unauthorized" {
             if let Ok(fresh) = LocalDaemonClient::connect("app-cli").await {
                 *daemon = fresh;
-                reply = to_envelope(
-                    daemon
-                        .send(reqwest::Method::POST, "/v1/app-ops", Some(ask))
-                        .await,
-                );
+                reply = to_envelope(daemon.app_ops(ask).await);
             }
         }
         match op_snapshot(&reply) {
@@ -2070,11 +2196,7 @@ async fn wait_op(daemon: &mut LocalDaemonClient, snap: Value) -> Value {
 /// `files get --to`: sign on the daemon, fetch here.
 async fn files_get_to(daemon: &LocalDaemonClient, body: Value, dest: std::path::PathBuf) -> Value {
     let run = async {
-        let signed = ok_data(to_envelope(
-            daemon
-                .send(reqwest::Method::POST, "/v1/app-ops", Some(body))
-                .await,
-        ))?;
+        let signed = ok_data(to_envelope(daemon.app_ops(body).await))?;
         let url = signed["url"].as_str().ok_or_else(|| {
             error_envelope(
                 "unexpected_response",
@@ -2100,11 +2222,7 @@ async fn files_get_to(daemon: &LocalDaemonClient, body: Value, dest: std::path::
 /// landed.
 async fn files_put(daemon: &LocalDaemonClient, body: Value, upload: Upload) -> Value {
     let run = async {
-        let signed = ok_data(to_envelope(
-            daemon
-                .send(reqwest::Method::POST, "/v1/app-ops", Some(body.clone()))
-                .await,
-        ))?;
+        let signed = ok_data(to_envelope(daemon.app_ops(body.clone()).await))?;
         let url = signed["url"].as_str().ok_or_else(|| {
             error_envelope(
                 "unexpected_response",
@@ -2118,9 +2236,7 @@ async fn files_put(daemon: &LocalDaemonClient, body: Value, upload: Upload) -> V
         let mut done = body;
         done["action"] = json!("files_uploaded");
         // Only a notification: the file is already stored.
-        let _ = daemon
-            .send(reqwest::Method::POST, "/v1/app-ops", Some(done))
-            .await;
+        let _ = daemon.app_ops(done).await;
         Ok::<_, Value>(success(json!({
             "action": "files_put",
             "app_id": signed["app_id"],
@@ -2186,11 +2302,7 @@ pub fn run(args: AppArgs) -> anyhow::Result<i32> {
         if let Some(upload) = upload {
             return files_put(&daemon, body, upload).await;
         }
-        let reply = to_envelope(
-            daemon
-                .send(reqwest::Method::POST, "/v1/app-ops", Some(body))
-                .await,
-        );
+        let reply = to_envelope(daemon.app_ops(body).await);
         let detach = matches!(
             args.action,
             AppAction::Deploy { detach: true, .. } | AppAction::Undeploy { detach: true, .. }

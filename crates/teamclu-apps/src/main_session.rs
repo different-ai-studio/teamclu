@@ -1,0 +1,311 @@
+//! An app's main session and the actions visitors send it
+//! (docs/specs/2026-11-29-app-agent-session-design.md §4.1, §4.4).
+//!
+//! `amuxd app agent show|enable|disable` and `amuxd app action
+//! ls|show|ack`. The agent that answers in the main session is this daemon's
+//! own agent; `ack` is how it writes its answer back to the page.
+
+use serde_json::{json, Value};
+
+use crate::error::ErrorKind;
+use crate::row::{app_path, items_of, row_id};
+use crate::{AppOps, OpError};
+
+/// What `ack --status` takes.
+pub const ACK_STATUSES: [&str; 3] = ["delivered", "done", "failed"];
+/// What `action ls --status` takes.
+pub const ACTION_STATUSES: [&str; 5] = ["queued", "delivered", "done", "failed", "expired"];
+
+fn action_out(a: &Value) -> Value {
+    json!({
+        "id": a.get("id"),
+        "name": a.get("name"),
+        "status": a.get("status"),
+        "user_id": a.get("userId"),
+        "user_email": a.get("userEmail"),
+        "data": a.get("data"),
+        "page": a.get("page"),
+        "page_revision": a.get("pageRevision"),
+        "deploy_revision": a.get("deployRevision"),
+        "gesture_age_ms": a.get("gestureAgeMs"),
+        "reply": a.get("reply"),
+        "result": a.get("result"),
+        "message_id": a.get("messageId"),
+        "created_at": a.get("createdAt"),
+        "finished_at": a.get("finishedAt"),
+    })
+}
+
+fn main_session_out(m: &Value) -> Value {
+    json!({
+        "session_id": m.get("sessionId"),
+        "agent_actor_id": m.get("agentActorId"),
+        "enabled": m.get("enabled"),
+        "daily_action_cap": m.get("dailyActionCap"),
+        "worktree_path": m.get("worktreePath"),
+    })
+}
+
+impl AppOps<'_> {
+    /// `agent show` — the app's main session, or that it has none.
+    pub async fn agent_show(&self, row: &Value) -> Result<Value, OpError> {
+        let app_id = row_id(row)?;
+        match self
+            .get(
+                &app_path(&app_id, "/agent"),
+                "Reading the app's main session",
+            )
+            .await
+        {
+            Ok(m) => Ok(json!({
+                "action": "agent_show",
+                "app_id": app_id,
+                "main_session": main_session_out(&m),
+            })),
+            Err(e) if e.kind == ErrorKind::NotFound => Ok(json!({
+                "action": "agent_show",
+                "app_id": app_id,
+                "main_session": null,
+                "next": "amuxd app agent enable --session <id>",
+            })),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `agent enable` — make `session_id` the app's main session, answered by
+    /// this daemon's agent. `worktree` is the main session's own worktree on
+    /// this machine, when there is one.
+    pub async fn agent_enable(
+        &self,
+        row: &Value,
+        session_id: &str,
+        worktree: Option<&str>,
+    ) -> Result<Value, OpError> {
+        let app_id = row_id(row)?;
+        let agent = self.daemon.actor_id().await.ok_or_else(|| {
+            OpError::upstream(
+                "no_agent_actor",
+                "this daemon has no agent in the team yet, so nothing could answer the app's actions",
+            )
+            .with_next("amuxd status")
+        })?;
+        let m = self
+            .put(
+                &app_path(&app_id, "/agent"),
+                &json!({ "sessionId": session_id, "agentActorId": agent, "worktreePath": worktree }),
+                "Turning on the app's main session",
+            )
+            .await?;
+        Ok(json!({
+            "action": "agent_enable",
+            "app_id": app_id,
+            "main_session": main_session_out(&m),
+            "notes": [
+                "pages call teamclu.action(name, data) from <script src=\"/__teamclu/sdk.js\">; each action arrives in the main session",
+                "answer an action with `amuxd app action ack <id> --say \"…\"`",
+            ],
+        }))
+    }
+
+    /// `agent disable` — stop taking actions. The session stays.
+    pub async fn agent_disable(&self, row: &Value) -> Result<Value, OpError> {
+        let app_id = row_id(row)?;
+        let m = self
+            .del(
+                &app_path(&app_id, "/agent"),
+                "Turning off the app's main session",
+            )
+            .await?;
+        Ok(json!({
+            "action": "agent_disable",
+            "app_id": app_id,
+            "main_session": main_session_out(&m),
+        }))
+    }
+
+    /// `action ls` — the app's actions, newest first.
+    pub async fn action_ls(
+        &self,
+        row: &Value,
+        status: Option<&str>,
+        limit: Option<u32>,
+    ) -> Result<Value, OpError> {
+        let app_id = row_id(row)?;
+        if let Some(s) = status {
+            if !ACTION_STATUSES.contains(&s) {
+                return Err(OpError::invalid(
+                    "invalid_status",
+                    format!("--status must be one of: {}", ACTION_STATUSES.join(", ")),
+                ));
+            }
+        }
+        let mut query = Vec::new();
+        if let Some(s) = status {
+            query.push(format!("status={s}"));
+        }
+        if let Some(n) = limit {
+            query.push(format!("limit={}", n.clamp(1, 100)));
+        }
+        let path = if query.is_empty() {
+            app_path(&app_id, "/actions")
+        } else {
+            app_path(&app_id, &format!("/actions?{}", query.join("&")))
+        };
+        let page = self.get(&path, "Listing the app's actions").await?;
+        let actions: Vec<Value> = items_of(&page).iter().map(action_out).collect();
+        Ok(json!({ "action": "action_ls", "app_id": app_id, "actions": actions }))
+    }
+
+    /// `action show` — one action in full.
+    pub async fn action_show(&self, row: &Value, action_id: &str) -> Result<Value, OpError> {
+        let app_id = row_id(row)?;
+        let a = self
+            .get(
+                &app_path(
+                    &app_id,
+                    &format!("/actions/{}", urlencoding::encode(action_id)),
+                ),
+                "Reading the action",
+            )
+            .await?;
+        Ok(json!({ "action": "action_show", "app_id": app_id, "app_action": action_out(&a) }))
+    }
+
+    /// `action ack` — answer an action. `delivered` with a reply is a
+    /// progress line; `done` and `failed` finish it.
+    pub async fn action_ack(
+        &self,
+        row: &Value,
+        action_id: &str,
+        status: &str,
+        reply: Option<&str>,
+        result: Option<&Value>,
+    ) -> Result<Value, OpError> {
+        let app_id = row_id(row)?;
+        if !ACK_STATUSES.contains(&status) {
+            return Err(OpError::invalid(
+                "invalid_status",
+                format!("the status must be one of: {}", ACK_STATUSES.join(", ")),
+            ));
+        }
+        let mut body = json!({ "status": status, "reply": reply });
+        if let Some(r) = result {
+            body["result"] = r.clone();
+        }
+        let a = self
+            .post(
+                &app_path(
+                    &app_id,
+                    &format!("/actions/{}/ack", urlencoding::encode(action_id)),
+                ),
+                &body,
+                "Answering the action",
+            )
+            .await?;
+        Ok(json!({ "action": "action_ack", "app_id": app_id, "app_action": action_out(&a) }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{FakeCloud, FakeDaemon, TestHost};
+    use crate::Method;
+
+    fn row() -> Value {
+        json!({ "id": "a1", "name": "账本" })
+    }
+
+    #[tokio::test]
+    async fn show_says_when_an_app_has_no_main_session() {
+        let cloud = FakeCloud::default();
+        let (daemon, host) = (FakeDaemon::default(), TestHost);
+        let ops = AppOps::new(&cloud, &daemon, &host);
+        let out = ops.agent_show(&row()).await.unwrap();
+        assert!(out["main_session"].is_null());
+        assert_eq!(out["next"], "amuxd app agent enable --session <id>");
+    }
+
+    #[tokio::test]
+    async fn enable_names_this_daemons_agent() {
+        let cloud = FakeCloud::default();
+        cloud.reply(
+            Method::Put,
+            "/v1/apps/a1/agent",
+            json!({ "sessionId": "s1", "agentActorId": "agent-1", "enabled": true }),
+        );
+        let (daemon, host) = (FakeDaemon::default(), TestHost);
+        let ops = AppOps::new(&cloud, &daemon, &host);
+        let out = ops
+            .agent_enable(&row(), "s1", Some("/w/main"))
+            .await
+            .unwrap();
+        assert_eq!(out["main_session"]["enabled"], true);
+        assert_eq!(
+            cloud.calls_to(Method::Put, "/v1/apps/a1/agent"),
+            vec![Some(
+                json!({ "sessionId": "s1", "agentActorId": "agent-1", "worktreePath": "/w/main" })
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn ack_checks_the_status_before_asking() {
+        let cloud = FakeCloud::default();
+        let (daemon, host) = (FakeDaemon::default(), TestHost);
+        let ops = AppOps::new(&cloud, &daemon, &host);
+        let err = ops
+            .action_ack(&row(), "x", "finished", None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "invalid_status");
+        assert!(cloud.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn ack_sends_the_reply_and_result() {
+        let cloud = FakeCloud::default();
+        cloud.reply(
+            Method::Post,
+            "/v1/apps/a1/actions/x/ack",
+            json!({ "id": "x", "status": "done", "reply": "好了" }),
+        );
+        let (daemon, host) = (FakeDaemon::default(), TestHost);
+        let ops = AppOps::new(&cloud, &daemon, &host);
+        let out = ops
+            .action_ack(&row(), "x", "done", Some("好了"), Some(&json!({ "n": 1 })))
+            .await
+            .unwrap();
+        assert_eq!(out["app_action"]["status"], "done");
+        assert_eq!(
+            cloud.calls_to(Method::Post, "/v1/apps/a1/actions/x/ack"),
+            vec![Some(
+                json!({ "status": "done", "reply": "好了", "result": { "n": 1 } })
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn ls_passes_the_filter_and_refuses_an_unknown_one() {
+        let cloud = FakeCloud::default();
+        cloud.reply(
+            Method::Get,
+            "/v1/apps/a1/actions?status=queued&limit=5",
+            json!({ "items": [{ "id": "x", "status": "queued" }] }),
+        );
+        let (daemon, host) = (FakeDaemon::default(), TestHost);
+        let ops = AppOps::new(&cloud, &daemon, &host);
+        let out = ops
+            .action_ls(&row(), Some("queued"), Some(5))
+            .await
+            .unwrap();
+        assert_eq!(out["actions"][0]["id"], "x");
+        assert_eq!(
+            ops.action_ls(&row(), Some("waiting"), None)
+                .await
+                .unwrap_err()
+                .code,
+            "invalid_status"
+        );
+    }
+}
