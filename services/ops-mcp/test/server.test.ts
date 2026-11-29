@@ -1,4 +1,5 @@
 import { createToolRouter } from '../src/tools.js';
+import { codexMetadataProxy } from '../src/cimd.js';
 import { prodStudioUrl } from '../src/studio.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -104,9 +105,13 @@ test('configuration pins canonical MCP resource and Codex metadata host', () => 
     OPS_MCP_CORP_ID: 'ww_test'.replace('_', ''),
     OPS_MCP_POLICY_PATH: '/policy.json',
     OPS_MCP_STUDIO_URL: prodStudioUrl,
+    OPS_MCP_CIMD_PROXY: codexMetadataProxy,
   };
   assert.equal(loadConfig(env).issuer, 'https://mcp.example.test');
   assert.equal(loadConfig(env).studioUrl.href, prodStudioUrl);
+  assert.equal(loadConfig(env).cimdProxy, codexMetadataProxy);
+  assert.throws(() => loadConfig({ ...env, OPS_MCP_CIMD_PROXY: undefined }), /missing OPS_MCP_CIMD_PROXY/);
+  assert.throws(() => loadConfig({ ...env, OPS_MCP_CIMD_PROXY: 'http://example.test:7890' }), /private metadata proxy/);
   assert.throws(() => loadConfig({ ...env, OPS_MCP_STUDIO_URL: 'https://example.test/api/mcp' }), /private Studio/);
   assert.throws(() => loadConfig({ ...env, OPS_MCP_STUDIO_URL: undefined }), /missing OPS_MCP_STUDIO_URL/);
   assert.throws(() => loadConfig({ ...env, OPS_MCP_RESOURCE: 'https://mcp.example.test' }));

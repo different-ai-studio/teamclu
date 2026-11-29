@@ -16,6 +16,7 @@ export interface OAuthConfig extends ResourceConfig, WeComConfig {
 interface OAuthDependencies {
   loadPolicy(): Promise<OpsPolicy>;
   wecom?: ReturnType<typeof createWeCom>;
+  fetchMetadata?: typeof fetch;
 }
 
 const scope = 'ops:read';
@@ -25,10 +26,13 @@ export function wecomIdentity(corpId: string, userId: string): Omit<OpsIdentity,
   return { corpId, userId, subject: `wecom:${corpId}:${userId}` };
 }
 
-export function createOAuth(config: OAuthConfig, { loadPolicy, wecom = createWeCom(config) }: OAuthDependencies) {
+export function createOAuth(config: OAuthConfig, {
+  loadPolicy, wecom = createWeCom(config), fetchMetadata,
+}: OAuthDependencies) {
   const states = new Map<string, { uid: string; expires: number }>();
   const clientIds = new Set(config.cimdClientIds);
   const provider = new Provider(config.issuer, {
+    ...(fetchMetadata ? { fetch: fetchMetadata } : {}),
     adapter: createOAuthState(),
     jwks: config.jwks,
     cookies: {
