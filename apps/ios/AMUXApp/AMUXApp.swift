@@ -33,6 +33,11 @@ struct AMUXApp: App {
             #if DEBUG
             options.debug = true
             options.environment = "development"
+            // A debugger pause or breakpoint stops the main thread and was
+            // reported as an "App Hanging" with an idle run-loop stack — all
+            // 46 events of TEAMCLU-IOS-F came from Xcode runs. Hangs are only
+            // worth reporting from real builds.
+            options.enableAppHangTracking = false
             #else
             options.environment = "production"
             #endif
