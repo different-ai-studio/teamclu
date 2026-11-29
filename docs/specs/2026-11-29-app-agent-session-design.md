@@ -377,7 +377,7 @@ P1 的动作必须由登录了平台的访客从浏览器发出（D6）。很多
 
 ### 11.4 开关
 
-`app_agent_sessions` 加 `server_actions_enabled boolean not null default false`，由 App 管理员打开：`amuxd app agent server-actions on|off`（Cloud API `PUT /v1/apps/:appId/agent/server-actions`），桌面控制面板的 Agent 分组里加一个开关，打开时先弹确认。这个命令归入部署类（§4.7），主会话里执行会被拒绝：打开它等于把 agent 暴露给能访问 App 后端的所有人，只能由主人决定。默认关：打开意味着任何能让 App 后端发请求的人（对公开 App 来说就是任何人）都可以间接唤醒主人的 agent，必须是主人明确的决定。
+`app_agent_sessions` 加 `server_actions_enabled boolean not null default false`，由 App 管理员打开：`amuxd app agent server-actions enable|disable`（Cloud API `PUT /v1/apps/:appId/agent/server-actions`），桌面控制面板的 Agent 分组里加一个开关，打开时先弹确认。这个命令归入部署类（§4.7），主会话里执行会被拒绝：打开它等于把 agent 暴露给能访问 App 后端的所有人，只能由主人决定。默认关：打开意味着任何能让 App 后端发请求的人（对公开 App 来说就是任何人）都可以间接唤醒主人的 agent，必须是主人明确的决定。
 
 ### 11.5 数据
 
@@ -426,7 +426,7 @@ create unique index app_actions_server_client
 
 - S1 迁移：`app_actions` 的四处改动、`app_agent_sessions.server_actions_enabled`、两个函数，加 pgTAP。
 - S2 FC：finalize 时生成并注入 `action_token`；两条 `/v1/apps/:appId/server-actions` 路由（OpenAPI、contract、passthrough、测试）；按 App 限流。
-- S3 开关：`amuxd app agent server-actions on|off`，Cloud API `PUT /v1/apps/:appId/agent/server-actions`，桌面控制面板的开关和风险提示。
+- S3 开关：`amuxd app agent server-actions enable|disable`，Cloud API `PUT /v1/apps/:appId/agent/server-actions`，桌面控制面板的开关和风险提示。
 - S4 daemon 和客户端：prompt 的服务端分支；桌面卡片显示「App 后端 · …」。
 - S5 文档：`app-actions` skill 加一节；`tanstack-postgres` 模板加一个从服务端投递的示例函数（读环境变量、带重试）。
 - 退出标准：在 self-host 上用一个数据 App 模拟招聘：匿名访客在页面上传一个文件，App 后端存进自己的存储并投递 `resume.evaluate`；10 秒内主会话出现卡片；agent `files get` 读到文件，`data update` 写回评估，页面刷新后看到结果。同一个 `clientId` 重复投递不会产生第二条消息；开关关掉后投递返回 403。
@@ -446,7 +446,7 @@ create unique index app_actions_server_client
 
 S1–S5 都已实现，和上文不一致或补充的地方以这里为准：
 
-- 迁移是独立的一条 `20261129110000_app_server_actions.sql`，不改 P1 的迁移。
+- 迁移是独立的一条（现名 `20261130010100_app_server_actions.sql`），不改 P1 的迁移（现名 `20261130010000_app_main_session.sql`）。两条在开 PR 前从 `20261129100000` / `20261129110000` 改了名，排到 main 已有的最新迁移之后，避免杭州生产按账本审核时看起来像插进了缺口。两条都可以重复执行，所以 self-host 账本里的旧文件名不用改，夜间部署按新文件名再跑一遍也没有副作用。
 - `clientId` 允许 `[A-Za-z0-9_.:-]`（比页面动作多了 `.` 和 `:`，方便用 `application:123` 这类业务键）。`data` 上限 60 KB JSON。
 - token 封存失败或部署没有 `APP_SECRETS_ENCRYPTION_KEY` / `APPS_CLOUD_API_URL` 时，这次部署不注入服务端动作的环境变量，只打日志，不让部署失败。
 - 路由用 `auth: "app-token"`，和存储凭证路由一样拿到 service role repository，token 校验在 repository 里（`assertActionToken`），读的是 `action_token`，从不读存储 token。

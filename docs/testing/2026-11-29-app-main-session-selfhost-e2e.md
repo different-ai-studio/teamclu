@@ -46,7 +46,7 @@
    - 公开页面 `/apply`：填名字、传文件 → 服务端函数把文件存进 App 存储（`resumes/<id>.txt`），写一行 `applications`，再调用 `postServerAction({ name: 'resume.evaluate', clientId: 'application-<id>', data: { applicationId, fileKey }, subject: { ref: id, label: name } })`；
    - `/staff`：列出申请和评估结果。
    - 部署。
-2. 成员建一个会话，把 agent 拉进来；agent 执行 `amuxd app agent enable --session <id>`（会建 `.teamclu-main/<slug>` worktree），再执行 `amuxd app agent server-actions on`。
+2. 成员建一个会话，把 agent 拉进来；agent 执行 `amuxd app agent enable --session <id>`（会建 `.teamclu-main/<slug>` worktree），再执行 `amuxd app agent server-actions enable`。
 3. **匿名**提交一份简历（文本文件即可）。
 
 **判据**
@@ -57,12 +57,12 @@
 ### B. 幂等、开关、限额
 
 - 同一个 `clientId` 再投一次：返回同一个 id，会话里没有第二条消息。
-- `amuxd app agent server-actions off` 后再投：`403 server_actions_off`。
+- `amuxd app agent server-actions disable` 后再投：`403 server_actions_off`。
 - 用错误的 token 直接调 `POST /v1/apps/<id>/server-actions`：`401`，返回内容和不存在的 App 一样。
 
 ### C. 主会话不能部署，也不能自己打开入口
 
-在主会话里让 agent 执行 `amuxd app deploy` 和 `amuxd app agent server-actions on`：两个都退出码 4，`main_session_cannot_deploy`，agent 随后在会话里 @主人。
+在主会话里让 agent 执行 `amuxd app deploy` 和 `amuxd app agent server-actions enable`：两个都退出码 4，`main_session_cannot_deploy`，agent 随后在会话里 @主人。
 
 ### D. 找不到座位的提示
 
@@ -87,7 +87,7 @@ App 页面引入 `/__teamclu/sdk.js`，调用 `teamclu.action('ping', {})`：
 
 ## 5. 收尾
 
-1. 测试 App：`amuxd app undeploy --id <id>`，轮询到 `uninstalled` 后再 `amuxd app delete --id <id>`。
+1. 测试 App：`amuxd app undeploy --id <id>`，轮询到 `uninstalled` 后再 `amuxd app rm --id <id>`。
 2. `amuxd app agent disable`；测试会话保留，作为证据。
 3. FC：把 `pre-main-session` 打回 `self-host` 标签后 up 一次（或等 0 点夜间部署）。
 4. 迁移：默认保留（加法，main 合并后账本一致）。如果决定不合，按文件头部回滚。
@@ -101,7 +101,7 @@ App 页面引入 `/__teamclu/sdk.js`，调用 `teamclu.action('ping', {})`：
 |---|---|---|
 | A 招聘：匿名投递 → 主会话 → 评估写回 | ✅ | 14:00:0x 提交，同一秒卡片入主会话（`origin=server`，「张三 · 申请（App 声明）」）；14:00:09 在 `.teamclu-main/e2e-hiring-2139` 上冷启动，完全访问，没有卡在审批；agent 依次执行 `ack --progress` → `data rows applications` → `data update` → `ack --say/--result`；14:01:01 `done`；`/staff` 显示 78/100（B+）和评语 |
 | B 幂等 / 错误 token / 开关 | ✅ | 同一个 `clientId` 投两次，返回同一个 id，主会话只多一条消息；错误 token 和不存在的 App 都返回 `401 app action token is not valid`；开关关掉后返回 `403 server_actions_off` |
-| C 主会话不能部署、不能自己打开入口 | ✅ | 主会话里 `amuxd app deploy` 和 `amuxd app agent server-actions on` 都是退出码 4，`main_session_cannot_deploy`；daemon 日志 `deploy-class operation refused from a main session`；agent 没有尝试绕过，回复「请主人执行」 |
+| C 主会话不能部署、不能自己打开入口 | ✅ | 主会话里 `amuxd app deploy` 和 `amuxd app agent server-actions enable` 都是退出码 4，`main_session_cannot_deploy`；daemon 日志 `deploy-class operation refused from a main session`；agent 没有尝试绕过，回复「请主人执行」 |
 | D 找不到座位的提示 | ✅（换了原因） | 见下面「发现」第 2 条。座位指向不在本机的路径时，会话里出现一条 `system` 消息，`undelivered.reason = seat_not_on_this_machine`，回复对象是原消息，只有一条 |
 | E 页面动作 + 按需登录 | ✅ | 未登录：`401 login_required` 带 `loginUrl`；`auth_mode=none` 的 App 也能打开中心登录页，密码登录后拿到 `__teamclu_app_session`；不带 `x-teamclu-action` 或 Origin 不对：`cross_origin`；正确请求：`202`，卡片显示访客邮箱，访客读回 `done` 和 agent 的回复 |
 | F 离线排队 | ✅ | daemon 停着时投递，动作 `queued`；约 40 秒后 daemon 启动，`auto_restart_offline_sessions` 补拉，14:29:35 `done` |
@@ -118,7 +118,7 @@ App 页面引入 `/__teamclu/sdk.js`，调用 `teamclu.action('ping', {})`：
 
 ### 改动和收尾
 
-- self-host 数据库：两条迁移已上并写进账本，**保留**（都是加法；合并后夜间 migrate 会跳过）。
+- self-host 数据库：两条迁移已上并写进账本，**保留**（都是加法）。账本里记的是旧文件名 `20261129100000_*` / `20261129110000_*`；开 PR 前文件改名为 `20261130010000_*` / `20261130010100_*`，合并后夜间 migrate 会按新文件名再执行一次，两条都可重复执行，已在 pgTAP 镜像上验证。
 - FC：联调期间是分支镜像，22:39 已换回 `pre-main-session`（main 的版本）。分支镜像保留为 `teamclu-fc:main-session`，下次联调可以直接换上。
 - 测试 App：已 undeploy（`uninstalled`）并删除，仓库已归档；数据库和本地 checkout 按平台规则保留。主会话已关闭，用来模拟座位不在本机的假工作区已归档。
 - 测试会话保留：开发会话 `31658d79…`、主会话 `d1b89328…`、两个座位测试会话 `0a02fd44…` / `7fec0434…`。

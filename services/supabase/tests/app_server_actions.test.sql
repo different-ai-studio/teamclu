@@ -1,4 +1,4 @@
--- 20261129110000_app_server_actions: an app's backend posts actions into its
+-- 20261130010100_app_server_actions: an app's backend posts actions into its
 -- main session with no platform visitor behind them (spec §11).
 begin;
 

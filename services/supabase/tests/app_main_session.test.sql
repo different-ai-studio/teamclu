@@ -1,4 +1,4 @@
--- 20261129100000_app_main_session: an app's main session, visitor actions
+-- 20261130010000_app_main_session: an app's main session, visitor actions
 -- posted into it by the gateway, and the agent's acknowledgement.
 begin;
 

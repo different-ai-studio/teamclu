@@ -31,7 +31,7 @@ test('the skill documents the codes the gateway actually answers with', () => {
 
 test('the skill names every status a visitor can read', () => {
   const skill = read(SKILL);
-  const migration = read('services/supabase/migrations/20261129100000_app_main_session.sql');
+  const migration = read('services/supabase/migrations/20261130010000_app_main_session.sql');
   const stored = migration.match(/check \(status in \(([^)]+)\)\)/)[1].match(/'([a-z]+)'/g).map(s => s.slice(1, -1));
   for (const status of [...stored, 'expired']) assert.ok(skill.includes('`' + status + '`'), status);
 });
@@ -70,7 +70,7 @@ test('the skill documents server actions as the routes answer them', () => {
   assert.ok(skill.includes(`${perMinute} server actions a minute`), 'rate limit');
   const repo = read('services/fc/src/lib/teamclu-apps/main-session-repo.ts');
   assert.ok(repo.includes('/^[A-Za-z0-9_.:-]{1,128}$/') && skill.includes('^[A-Za-z0-9_.:-]{1,128}$'), 'clientId rule');
-  for (const term of ['TEAMCLU_ACTION_URL', 'TEAMCLU_ACTION_TOKEN', 'amuxd app agent server-actions on', 'server-action.ts', 'retry once after a `401`']) {
+  for (const term of ['TEAMCLU_ACTION_URL', 'TEAMCLU_ACTION_TOKEN', 'amuxd app agent server-actions enable', 'server-action.ts', 'retry once after a `401`']) {
     assert.ok(skill.includes(term), term);
   }
   const helper = read('templates/tanstack-postgres/src/lib/server-action.ts');
