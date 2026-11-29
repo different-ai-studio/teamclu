@@ -970,11 +970,50 @@ impl DaemonServer {
         // before runtimeStart) is dropped unrouted, and a claim would also
         // make the post-spawn catchup skip it.
         let session_id = row.session_id.clone();
+        let is_app_action = row.kind.as_deref() == Some("app_action");
         let message = agent_inbox_row_to_message(row);
         let mentions = resolve_mention_actor_ids(&[], &message.metadata_json);
         self.route_session_message(&session_id, &message, &mentions)
             .await;
+        if is_app_action {
+            self.announce_app_action(&session_id, &message).await;
+        }
         Ok(())
+    }
+
+    /// Announce a visitor's action on `session/{id}/live`.
+    ///
+    /// The gateway writes it with a database function, so no client published
+    /// `message.created` and the owner's desktop would see the card only on
+    /// its next refetch — the same gap `GatewayLiveNotifier` closes for
+    /// channel messages. Routed already, so the id is claimed first and the
+    /// mention is dropped: the loopback copy must not start a second turn.
+    async fn announce_app_action(
+        &self,
+        session_id: &str,
+        message: &crate::proto::teamclu::Message,
+    ) {
+        let Some(tc) = self.teamclu.as_ref() else {
+            return;
+        };
+        let mut metadata: serde_json::Value =
+            serde_json::from_str(&message.metadata_json).unwrap_or_else(|_| serde_json::json!({}));
+        if let Some(obj) = metadata.as_object_mut() {
+            obj.remove("mention_actor_ids");
+        }
+        crate::channels::live_notify::GatewayLiveNotifier::new(
+            tc.live_publisher_handle(),
+            tc.message_dedup(),
+        )
+        .message_created(
+            session_id,
+            &message.message_id,
+            &message.sender_actor_id,
+            crate::proto::teamclu::MessageKind::Text,
+            &message.content,
+            &metadata.to_string(),
+        )
+        .await;
     }
 
     /// Route an inbound `message.created` from `session/{sid}/live` to the
