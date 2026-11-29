@@ -1,10 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import {
-  getAppSecretSupabase,
-  open,
-  putAppSecretSupabase,
-  readAppSecretsEncryptionKey,
-} from "./provisioning/app-secrets.js";
+import { open, readAppSecretsEncryptionKey, seal } from "./provisioning/app-secrets.js";
 
 /**
  * Platform-signed app cron requests (issue #2072).
@@ -33,6 +28,7 @@ export const APP_CRON_SIGNING_KEY_ENV = "TEAMCLU_CRON_SIGNING_KEY";
 
 export const CRON_JOB_HEADER = "x-teamclu-cron-job";
 export const CRON_TIMESTAMP_HEADER = "x-teamclu-cron-timestamp";
+export const CRON_NONCE_HEADER = "x-teamclu-cron-nonce";
 export const CRON_SIGNATURE_HEADER = "x-teamclu-cron-signature";
 
 /** How far the app should let the timestamp drift before refusing a request. */
@@ -42,6 +38,7 @@ export const CRON_SIGNATURE_MAX_SKEW_SECONDS = 300;
 export const CRON_SIGNED_HEADER_NAMES = new Set([
   CRON_JOB_HEADER,
   CRON_TIMESTAMP_HEADER,
+  CRON_NONCE_HEADER,
   CRON_SIGNATURE_HEADER,
 ]);
 
@@ -50,6 +47,11 @@ export interface CronSignatureInput {
   jobId: string;
   /** Unix seconds. */
   timestamp: number;
+  /**
+   * Fresh per request. A valid signature alone can be replayed for the whole
+   * skew window; the nonce is what lets an app refuse the second copy.
+   */
+  nonce: string;
   method: string;
   /** The path the request goes to, query string included, as sent. */
   path: string;
@@ -57,18 +59,20 @@ export interface CronSignatureInput {
 }
 
 /**
- * `v1=hex(HMAC-SHA256(key, "v1\n" + timestamp + "\n" + jobId + "\n" + METHOD + "\n" + path + "\n" + hex(sha256(body))))`.
+ * `v1=hex(HMAC-SHA256(key, "v1\n" + timestamp + "\n" + nonce + "\n" + jobId + "\n" + METHOD + "\n" + path + "\n" + hex(sha256(body))))`.
  *
  * The job id is inside the MAC so a captured request cannot be replayed under a
- * different job's name; the body is hashed so a large one does not have to be
- * buffered twice; the version prefix is inside too, so a future scheme cannot
- * be downgraded to this one.
+ * different job's name; the nonce so an app can refuse the same request twice;
+ * the body is hashed so a large one does not have to be buffered twice; the
+ * version prefix is inside too, so a future scheme cannot be downgraded to this
+ * one.
  */
 export function cronSignature(input: CronSignatureInput): string {
   const bodyHash = createHash("sha256").update(input.body ?? "", "utf8").digest("hex");
   const payload = [
     "v1",
     String(input.timestamp),
+    input.nonce,
     input.jobId,
     input.method.toUpperCase(),
     input.path,
@@ -77,21 +81,30 @@ export function cronSignature(input: CronSignatureInput): string {
   return `v1=${createHmac("sha256", input.key).update(payload, "utf8").digest("hex")}`;
 }
 
+/** A fresh nonce for one request. */
+export function newCronNonce(): string {
+  return randomBytes(16).toString("hex");
+}
+
 export function signedCronHeaders(input: CronSignatureInput): Record<string, string> {
   return {
     [CRON_JOB_HEADER]: input.jobId,
     [CRON_TIMESTAMP_HEADER]: String(input.timestamp),
+    [CRON_NONCE_HEADER]: input.nonce,
     [CRON_SIGNATURE_HEADER]: cronSignature(input),
   };
 }
 
 export type CronVerifyResult =
-  | { ok: true; jobId: string }
+  | { ok: true; jobId: string; nonce: string }
   | { ok: false; reason: "missing" | "stale" | "mismatch" };
 
 /**
  * The app side, as the platform defines it. The templates carry a copy of this
  * for apps to paste; this one is what the tests hold that copy to.
+ *
+ * It cannot see replays on its own: a verified result hands back the nonce, and
+ * the app refuses one it has already seen within the skew window.
  */
 export function verifyCronSignature(input: {
   key: string;
@@ -103,39 +116,67 @@ export function verifyCronSignature(input: {
 }): CronVerifyResult {
   const jobId = input.headers.get(CRON_JOB_HEADER);
   const ts = input.headers.get(CRON_TIMESTAMP_HEADER);
+  const nonce = input.headers.get(CRON_NONCE_HEADER);
   const sig = input.headers.get(CRON_SIGNATURE_HEADER);
-  if (!input.key || !jobId || !ts || !sig) return { ok: false, reason: "missing" };
+  if (!input.key || !jobId || !ts || !nonce || !sig) return { ok: false, reason: "missing" };
   const timestamp = Number(ts);
   const now = input.now ?? Math.floor(Date.now() / 1000);
   if (!Number.isInteger(timestamp) || Math.abs(now - timestamp) > CRON_SIGNATURE_MAX_SKEW_SECONDS) {
     return { ok: false, reason: "stale" };
   }
   const expected = Buffer.from(
-    cronSignature({ key: input.key, jobId, timestamp, method: input.method, path: input.path, body: input.body }),
+    cronSignature({ key: input.key, jobId, timestamp, nonce, method: input.method, path: input.path, body: input.body }),
   );
   const supplied = Buffer.from(sig);
   if (expected.length !== supplied.length || !timingSafeEqual(expected, supplied)) {
     return { ok: false, reason: "mismatch" };
   }
-  return { ok: true, jobId };
+  return { ok: true, jobId, nonce };
 }
 
 /**
  * The app's key, made on first use. Called from finalize so the function gets
  * it in its env; the scheduler only ever reads (see loadAppCronSigningKey).
  *
+ * Race-safe on the first deploy: two overlapping finalizes may each generate a
+ * key, but the insert never overwrites, and both return what the row holds —
+ * so the function and the scheduler cannot end up with different keys.
+ *
  * Returns undefined when the deployment has no APP_SECRETS_ENCRYPTION_KEY:
  * signing is an addition, and a deployment without app secrets must still be
  * able to deploy apps — its cron requests simply go out unsigned, as before.
+ * Other failures throw; finalize catches them for the same reason.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function ensureAppCronSigningKey(admin: any, appId: string, env: NodeJS.ProcessEnv = process.env): Promise<string | undefined> {
   if (!readAppSecretsEncryptionKey(env)) return undefined;
-  const existing = await getAppSecretSupabase(admin, appId, APP_CRON_SIGNING_KEY_KIND);
+  const existing = await readSigningKey(admin, appId, env);
   if (existing) return existing;
-  const key = randomBytes(32).toString("base64url");
-  await putAppSecretSupabase(admin, appId, APP_CRON_SIGNING_KEY_KIND, key);
-  return key;
+  const { error } = await admin.from("app_secrets").upsert(
+    {
+      app_id: appId,
+      kind: APP_CRON_SIGNING_KEY_KIND,
+      ciphertext: seal(APP_CRON_SIGNING_KEY_KIND, randomBytes(32).toString("base64url"), env),
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: "app_id,kind", ignoreDuplicates: true },
+  );
+  if (error) throw error;
+  const stored = await readSigningKey(admin, appId, env);
+  if (!stored) throw new Error("cron signing key was not stored");
+  return stored;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function readSigningKey(db: any, appId: string, env: NodeJS.ProcessEnv): Promise<string | null> {
+  const { data, error } = await db
+    .from("app_secrets")
+    .select("ciphertext")
+    .eq("app_id", appId)
+    .eq("kind", APP_CRON_SIGNING_KEY_KIND)
+    .maybeSingle();
+  if (error) throw error;
+  return data?.ciphertext ? open(APP_CRON_SIGNING_KEY_KIND, data.ciphertext, env) : null;
 }
 
 /**
@@ -150,14 +191,7 @@ export async function ensureAppCronSigningKey(admin: any, appId: string, env: No
 export async function loadAppCronSigningKey(db: any, appId: string, env: NodeJS.ProcessEnv): Promise<string | null> {
   if (!readAppSecretsEncryptionKey(env)) return null;
   try {
-    const { data, error } = await db
-      .from("app_secrets")
-      .select("ciphertext")
-      .eq("app_id", appId)
-      .eq("kind", APP_CRON_SIGNING_KEY_KIND)
-      .maybeSingle();
-    if (error) throw error;
-    return data?.ciphertext ? open(APP_CRON_SIGNING_KEY_KIND, data.ciphertext, env) : null;
+    return await readSigningKey(db, appId, env);
   } catch (e) {
     console.warn(`[app-cron] ${appId}: sending unsigned, signing key unreadable: ${e instanceof Error ? e.message : e}`);
     return null;

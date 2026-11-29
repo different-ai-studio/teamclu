@@ -78,25 +78,43 @@ async function storageCredentials() {
 ## 定时任务
 
 控制面板「定时任务」到点由云端向本应用发请求，**不带登录身份**，所以定时接口一般是公开的
-—— 谁知道网址都能调。平台会给每次定时请求（包括「立即运行」）签名，密钥由部署注入：
+—— 谁知道网址都能调。开启了平台签名的部署会给每次定时请求（包括「立即运行」）签名，
+密钥由部署注入：
 
 | 变量 | 含义 |
 |---|---|
 | `TEAMCLU_CRON_SIGNING_KEY` | 校验定时请求签名的密钥。平台生成、跨部署不变，**不要自己设置，也不要另起一个 `XXX_CRON_SECRET`** |
 
-定时接口一开头先校验，用现成的 `src/lib/teamclu-cron.ts`：
+定时接口一开头先校验，用现成的 `src/lib/teamclu-cron.ts`，再拒绝重放：
 
 ```ts
 import { verifyTeamcluCron } from '../lib/teamclu-cron'
+import { sql } from '../db'
 
 const body = await request.text()            // 只读一次、按文本读，校验后再 JSON.parse
 const check = verifyTeamcluCron(request, body)
-if (!check.ok) return new Response(null, { status: check.status })
+if (!check.ok) return Response.json({ code: check.code, message: check.reason }, { status: check.status })
+// 同一个签名请求 5 分钟内可被截获重放：每个 nonce 只认第一次
+const [fresh] = await sql`insert into _teamclu_cron_nonces (nonce) values (${check.nonce})
+                          on conflict do nothing returning nonce`
+if (!fresh) return Response.json({ code: 'CRON_REPLAYED', message: '重复的定时请求' }, { status: 409 })
 ```
 
-签名覆盖方法、路径（含查询串）、请求体和时间戳，5 分钟以外的请求一律拒绝。不需要在
-定时任务上配 `Authorization` 头。出错时返回 JSON `{"code": "...", "message": "..."}`，
-运行记录里会显示这两项，比只看到状态码好排查。
+对应的表放进 `migrations/`（顺手清理旧记录即可，5 分钟以前的 nonce 已经没用）：
+
+```sql
+create table if not exists _teamclu_cron_nonces (
+  nonce text primary key,
+  seen_at timestamptz not null default now()
+);
+```
+
+接口本身重复执行无害（幂等）时，可以不做 nonce 去重。
+
+签名覆盖方法、路径（含查询串）、请求体、nonce 和时间戳，5 分钟以外的请求一律拒绝。
+不需要在定时任务上配 `Authorization` 头。`TEAMCLU_CRON_SIGNING_KEY` 不存在时校验函数回
+503 并说明原因：要么应用部署于签名上线之前（重新部署一次），要么这个部署没开平台签名。
+出错时返回 JSON `{"code": "...", "message": "..."}`，运行记录里会显示这两项。
 
 ## 不要动的东西
 

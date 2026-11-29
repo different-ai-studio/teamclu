@@ -1432,7 +1432,15 @@ export function makeAppsRepo(host: any) {
         // Unlike the storage token, NOT fresh per finalize: a cron request can
         // arrive while this deploy is swapping the function, and the old
         // function must still verify it (app-cron-signing.ts).
-        const cronSigningKey = await ensureAppCronSigningKey(await serviceRoleClient("app cron signing key"), appId);
+        // Optional, so never fatal: a key store hiccup or a misconfigured
+        // secrets key deploys the app without signatures, as before this
+        // existed, rather than failing a deploy that used to succeed.
+        let cronSigningKey: string | undefined;
+        try {
+          cronSigningKey = await ensureAppCronSigningKey(await serviceRoleClient("app cron signing key"), appId);
+        } catch (e) {
+          console.warn(`[apps] ${appId}: deploying without a cron signing key: ${e instanceof Error ? e.message : e}`);
+        }
         const cronSigningEnv = cronSigningKey ? { [APP_CRON_SIGNING_KEY_ENV]: cronSigningKey } : undefined;
         // Read at finalize, not at deploy start: an env edit made while a build
         // was running belongs to the function that is about to be written, and

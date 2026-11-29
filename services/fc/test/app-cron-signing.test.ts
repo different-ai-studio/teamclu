@@ -23,14 +23,14 @@ function headersOf(map: Record<string, string>) {
 }
 
 function signed(over: Partial<Parameters<typeof cronSignature>[0]> = {}) {
-  const input = { key: KEY, jobId: "job-1", timestamp: NOW, method: "POST", path: "/api/cron/sync", body: "{}", ...over };
+  const input = { key: KEY, jobId: "job-1", timestamp: NOW, nonce: "n-1", method: "POST", path: "/api/cron/sync", body: "{}", ...over };
   return { input, headers: signedCronHeaders(input) };
 }
 
 test("a request the platform signed verifies with the same key", () => {
   const { input, headers } = signed();
   const out = verifyCronSignature({ key: KEY, method: "post", path: input.path, body: input.body, headers: headersOf(headers), now: NOW + 10 });
-  assert.deepEqual(out, { ok: true, jobId: "job-1" });
+  assert.deepEqual(out, { ok: true, jobId: "job-1", nonce: "n-1" });
 });
 
 test("anything the signature covers cannot be changed in flight", () => {
@@ -43,6 +43,8 @@ test("anything the signature covers cannot be changed in flight", () => {
   assert.equal(verifyCronSignature({ ...base, key: "other".repeat(9), headers: h }).ok, false, "key");
   const otherJob = headersOf({ ...headers, "x-teamclu-cron-job": "job-2" });
   assert.equal(verifyCronSignature({ ...base, headers: otherJob }).ok, false, "a capture replayed under another job");
+  const otherNonce = headersOf({ ...headers, "x-teamclu-cron-nonce": "n-2" });
+  assert.equal(verifyCronSignature({ ...base, headers: otherNonce }).ok, false, "a fresh nonce on an old signature");
 });
 
 test("an old or future timestamp is refused even with a valid signature", () => {
@@ -74,8 +76,9 @@ function secretsDb(rows: any[] = []) {
         select: () => q,
         eq: (c: string, v: any) => { filters[c] = v; return q; },
         maybeSingle: async () => ({ data: rows.find(r => Object.entries(filters).every(([c, v]) => r[c] === v)) ?? null, error: null }),
-        upsert: async (row: any) => {
+        upsert: async (row: any, opts: any = {}) => {
           const i = rows.findIndex(r => r.app_id === row.app_id && r.kind === row.kind);
+          if (i >= 0 && opts.ignoreDuplicates) return { error: null };
           if (i >= 0) rows[i] = row; else rows.push(row);
           return { error: null };
         },
@@ -86,21 +89,43 @@ function secretsDb(rows: any[] = []) {
 }
 
 test("the key is made once and kept across deploys", async () => {
-  const saved = process.env.APP_SECRETS_ENCRYPTION_KEY;
-  process.env.APP_SECRETS_ENCRYPTION_KEY = ENV.APP_SECRETS_ENCRYPTION_KEY;
-  try {
-    const db = secretsDb();
-    const first = await ensureAppCronSigningKey(db, "app-1", ENV);
-    const second = await ensureAppCronSigningKey(db, "app-1", ENV);
-    assert.ok(first && first.length >= 43);
-    assert.equal(second, first, "rotating would break requests landing mid-deploy");
-    assert.equal(db.rows.length, 1);
-    assert.equal(db.rows[0].kind, APP_CRON_SIGNING_KEY_KIND);
-    assert.notEqual(db.rows[0].ciphertext, first, "stored sealed, never in the clear");
-    assert.equal(await loadAppCronSigningKey(db, "app-1", ENV), first);
-  } finally {
-    if (saved === undefined) delete process.env.APP_SECRETS_ENCRYPTION_KEY; else process.env.APP_SECRETS_ENCRYPTION_KEY = saved;
-  }
+  const db = secretsDb();
+  const first = await ensureAppCronSigningKey(db, "app-1", ENV);
+  const second = await ensureAppCronSigningKey(db, "app-1", ENV);
+  assert.ok(first && first.length >= 43);
+  assert.equal(second, first, "rotating would break requests landing mid-deploy");
+  assert.equal(db.rows.length, 1);
+  assert.equal(db.rows[0].kind, APP_CRON_SIGNING_KEY_KIND);
+  assert.notEqual(db.rows[0].ciphertext, first, "stored sealed, never in the clear");
+  assert.equal(await loadAppCronSigningKey(db, "app-1", ENV), first);
+});
+
+test("the env it is given is the one it seals and opens with", async () => {
+  // process.env has no secrets key here; the call must not fall back to it.
+  assert.equal(process.env.APP_SECRETS_ENCRYPTION_KEY, undefined);
+  const db = secretsDb();
+  const key = await ensureAppCronSigningKey(db, "app-1", ENV);
+  assert.ok(key);
+  assert.equal(await loadAppCronSigningKey(db, "app-1", ENV), key);
+});
+
+test("two first deploys at once end up with one key, the one that is stored", async () => {
+  const rows: any[] = [];
+  const db = secretsDb(rows);
+  // Both read "no key yet" before either writes.
+  const gate = new Promise<void>(r => setTimeout(r, 0));
+  const slow = {
+    from(t: string) {
+      const q = db.from(t);
+      const maybe = q.maybeSingle;
+      q.maybeSingle = async () => { const out = await maybe(); await gate; return out; };
+      return q;
+    },
+  };
+  const [a, b] = await Promise.all([ensureAppCronSigningKey(slow, "app-1", ENV), ensureAppCronSigningKey(slow, "app-1", ENV)]);
+  assert.equal(rows.length, 1);
+  assert.equal(a, b, "the function and the scheduler must hold the same key");
+  assert.equal(await loadAppCronSigningKey(db, "app-1", ENV), a);
 });
 
 test("a deployment without an app secrets key neither makes nor reads one", async () => {
@@ -124,13 +149,16 @@ test("the template's copy of the verifier accepts what the platform signs", asyn
   try {
     const body = '{"kind":"daily"}';
     const timestamp = Math.floor(Date.now() / 1000);
-    const headers = signedCronHeaders({ key: KEY, jobId: "job-9", timestamp, method: "POST", path: "/api/cron/sync?full=1", body });
+    const headers = signedCronHeaders({ key: KEY, jobId: "job-9", timestamp, nonce: "abc", method: "POST", path: "/api/cron/sync?full=1", body });
     const ok = new Request("https://a-x.apps.example.com/api/cron/sync?full=1", { method: "POST", headers, body });
-    assert.deepEqual(verifyTeamcluCron(ok, body), { ok: true, jobId: "job-9" });
+    assert.deepEqual(verifyTeamcluCron(ok, body), { ok: true, jobId: "job-9", nonce: "abc" });
     const tampered = new Request("https://a-x.apps.example.com/api/cron/sync", { method: "POST", headers, body });
     assert.equal(verifyTeamcluCron(tampered, body).status, 401);
     delete process.env.TEAMCLU_CRON_SIGNING_KEY;
-    assert.equal(verifyTeamcluCron(ok, body).status, 503, "an app deployed before signing is told to redeploy");
+    const missing = verifyTeamcluCron(ok, body);
+    assert.equal(missing.status, 503);
+    assert.equal(missing.code, "CRON_SIGNING_UNAVAILABLE");
+    assert.match(missing.reason, /APP_SECRETS_ENCRYPTION_KEY/, "names the cause a redeploy cannot fix, too");
   } finally {
     if (saved === undefined) delete process.env.TEAMCLU_CRON_SIGNING_KEY; else process.env.TEAMCLU_CRON_SIGNING_KEY = saved;
   }

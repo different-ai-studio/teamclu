@@ -569,7 +569,8 @@ test("a job of an app with a signing key goes out signed, and the app can verify
     body: seen.init.body,
     headers: { get: (n: string) => seen.init.headers[n.toLowerCase()] ?? null },
   });
-  assert.deepEqual(out, { ok: true, jobId: "job-1" }, "signed over the path as the app receives it, percent-encoded");
+  assert.equal(out.ok, true, "signed over the path as the app receives it, percent-encoded");
+  assert.match(seen.init.headers["x-teamclu-cron-nonce"], /^[0-9a-f]{32}$/);
 });
 
 test("a job's own header cannot pose as the platform signature", async () => {

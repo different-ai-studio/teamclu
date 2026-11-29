@@ -1,6 +1,6 @@
 import { computeNextRun } from "./app-cron-schedule.js";
 import { appCurrentPublicUrl } from "./apps-public-host.js";
-import { CRON_SIGNED_HEADER_NAMES, loadAppCronSigningKey, signedCronHeaders } from "./app-cron-signing.js";
+import { CRON_SIGNED_HEADER_NAMES, loadAppCronSigningKey, newCronNonce, signedCronHeaders } from "./app-cron-signing.js";
 
 /**
  * The tick: claim every job that is due, send its request, record what happened.
@@ -294,6 +294,7 @@ async function executeJob(
       key: signingKey,
       jobId: job.id,
       timestamp: Math.floor(Date.now() / 1000),
+      nonce: newCronNonce(),
       method,
       path: sent.pathname + sent.search,
       body,
