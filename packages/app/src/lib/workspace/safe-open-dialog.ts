@@ -22,7 +22,9 @@ export type SafeOpenOptions = {
  * through RUST-18). The Rust command catches that and rejects instead.
  *
  * Same return shape as the plugin's `open()`: `null` on cancel, a string when
- * `multiple` is false, an array of strings when it is true.
+ * `multiple` is false, an array of strings when it is true. The Rust command
+ * also mirrors the plugin's fs-scope grant for the picked paths, so plugin-fs
+ * reads of the selection work under the narrow SEC-2 scope.
  */
 export async function safeOpenDialog(
   options: SafeOpenOptions & { multiple: true },
