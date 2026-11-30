@@ -9,8 +9,12 @@ import { connectToStudio, studioFailureAudit } from '../src/studio.js';
 
 test('Studio transport initializes, traverses all catalog pages and preserves tool results', async (t) => {
   const calls: unknown[] = [];
+  const connections: Array<string | undefined> = [];
+  const sockets = new Set<http.IncomingMessage['socket']>();
   let receivedAuthorization = false;
   const upstream = http.createServer(async (req, res) => {
+    connections.push(req.headers.connection);
+    sockets.add(req.socket);
     receivedAuthorization ||= req.headers.authorization !== undefined;
     const server = new Server({ name: 'studio-fixture', version: '1.0.0' }, { capabilities: { tools: {} } });
     server.setRequestHandler(ListToolsRequestSchema, async ({ params }) => params?.cursor === 'second'
@@ -45,6 +49,9 @@ test('Studio transport initializes, traverses all catalog pages and preserves to
   });
   assert.deepEqual(calls, [{ name: 'list_tables', arguments: { schemas: ['public'] } }]);
   assert.equal(receivedAuthorization, false);
+  assert.ok(connections.length > 1);
+  assert.deepEqual(connections, connections.map(() => 'close'));
+  assert.equal(sockets.size, connections.length);
 });
 
 test('Studio HTTP failures retain a safe stage and status for auditing', async (t) => {
