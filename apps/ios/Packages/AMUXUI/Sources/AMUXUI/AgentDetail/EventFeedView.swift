@@ -1149,11 +1149,29 @@ struct AttachmentImageView: View {
             // longest edge — not at the photo's own size.
             image = try await ChatImageLoader.shared.attachment(
                 bucketPath: path, fileName: attachment.filename,
-                maxPixel: Int(max(maxHeight, 260) * displayScale)
+                maxPixel: Self.decodeMaxPixel(maxHeight: maxHeight, displayScale: displayScale)
             )
         } catch {
             failed = true
         }
+    }
+
+    /// Longest edge, in points, a full-screen image is decoded at — the
+    /// largest iPad's long side, so a fullscreen photo stays sharp anywhere.
+    static let fullScreenEdge: CGFloat = 1400
+    /// Hard ceiling on the decoded edge in pixels.
+    static let maxDecodePixel = 8192
+
+    /// The decode size handed to the loader. The fullscreen viewer passes
+    /// `maxHeight: .infinity`, and `Int(.infinity)` traps — that was
+    /// TEAMCLU-IOS-19, a crash on every fullscreen open since the downsampling
+    /// decode landed. A non-finite height means "as big as the screen".
+    static func decodeMaxPixel(maxHeight: CGFloat, displayScale: CGFloat) -> Int {
+        let edge = maxHeight.isFinite ? max(maxHeight, 260) : fullScreenEdge
+        let scale = displayScale.isFinite && displayScale > 0 ? displayScale : 1
+        let pixels = edge * scale
+        guard pixels.isFinite else { return maxDecodePixel }
+        return min(Int(pixels.rounded(.up)), maxDecodePixel)
     }
 }
 

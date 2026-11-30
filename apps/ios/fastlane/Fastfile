@@ -2,6 +2,10 @@ default_platform(:ios)
 
 require "base64"
 
+# Pinned like any other build input: an unpinned `npx @sentry/cli` would run
+# whatever was published that morning on the release path.
+SENTRY_CLI_VERSION = "2.39.1"
+
 platform :ios do
   desc "Sync certificates and profiles via match"
   lane :sync_certs do
@@ -121,6 +125,10 @@ platform :ios do
       },
     )
 
+    # Before the TestFlight upload, so the symbols reach Sentry even when ASC
+    # processing later times out — the build may still ship.
+    upload_dsyms_to_sentry
+
     # Wait until ASC finishes processing. With skip_waiting, CI stayed green
     # while rejected/invalid builds (e.g. build number behind an older train)
     # never appeared in TestFlight — see the 1.2 (9) upload that never showed.
@@ -130,5 +138,42 @@ platform :ios do
       # Default 30m is tight on cold runners; give ASC more room before failing.
       wait_processing_timeout_duration: 60 * 60,
     )
+  end
+
+  # Send the build's dSYMs to Sentry so its crashes symbolicate. Without them
+  # every in-app frame shows as `<redacted>`: build 1.2 (52)'s dSYMs were
+  # zipped by gym and then thrown away with the runner, leaving its crashes
+  # (TEAMCLU-IOS-19) unreadable for good.
+  #
+  # Never fails the release: a missing token or a Sentry outage costs
+  # symbolication, not a TestFlight build. The workflow also keeps the zip as
+  # an artifact, so a skipped upload can be redone by hand.
+  private_lane :upload_dsyms_to_sentry do
+    token = ENV["SENTRY_AUTH_TOKEN"].to_s
+    dsym_zip = lane_context[SharedValues::DSYM_OUTPUT_PATH].to_s
+    if token.empty?
+      UI.important("SENTRY_AUTH_TOKEN not set — skipping dSYM upload to Sentry")
+      next
+    end
+    if dsym_zip.empty? || !File.exist?(dsym_zip)
+      UI.important("No dSYM zip from build_app (#{dsym_zip.inspect}) — skipping Sentry upload")
+      next
+    end
+
+    begin
+      # The token travels in the environment sentry-cli already reads, never
+      # on the command line where `sh` would echo it into the CI log.
+      sh(
+        "npx", "--yes", "@sentry/cli@#{SENTRY_CLI_VERSION}",
+        "debug-files", "upload",
+        "--org", ENV.fetch("SENTRY_ORG", "ucar-inc"),
+        "--project", ENV.fetch("SENTRY_PROJECT", "teamclu-ios"),
+        "--include-sources",
+        dsym_zip,
+      )
+      UI.success("Uploaded dSYMs to Sentry")
+    rescue => e
+      UI.important("Sentry dSYM upload failed, release continues: #{e.message}")
+    end
   end
 end
