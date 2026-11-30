@@ -23,6 +23,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
+import { MarketplaceEmptyState } from './MarketplaceEmptyState'
 
 const CACHE_KEY = 'teamclu.marketplace.catalog.v1'
 
@@ -291,10 +292,40 @@ export function MarketplacePane({ slug }: { slug?: string }) {
           <div className="flex justify-center py-10 text-muted-foreground">
             <Loader2 className="h-5 w-5 animate-spin" />
           </div>
-        ) : items.length === 0 ? (
-          <div className="px-3 py-10 text-center text-[13px] text-muted-foreground">
-            {t('teamShare.marketplaceEmpty', '目录为空')}
+        ) : items.length === 0 && (q.trim() || category !== 'all') ? (
+          // A filter that matched nothing says nothing about the catalog: the
+          // pitch below would claim the market is bare when it is not.
+          <div className="flex flex-col items-center gap-3 px-3 py-10 text-[13px] text-muted-foreground">
+            {t('teamShare.marketplaceNoMatch', '没有匹配的 skill')}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7 text-[12px]"
+              onClick={() => {
+                setQ('')
+                setCategory('all')
+              }}
+            >
+              {t('teamShare.marketplaceClearFilter', '清除筛选')}
+            </Button>
           </div>
+        ) : items.length === 0 && offline ? (
+          // Nor does a catalog we could not fetch (and had no cache of).
+          <div className="flex flex-col items-center gap-3 px-3 py-10 text-[13px] text-muted-foreground">
+            {t('teamShare.marketplaceOffline', '连不上 Skills 市场')}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7 text-[12px]"
+              onClick={() => void reload(q, category)}
+            >
+              {t('common.retry', '重试')}
+            </Button>
+          </div>
+        ) : items.length === 0 ? (
+          <MarketplaceEmptyState />
         ) : (
           <ul className="space-y-1">
             {items.map((item) => (

@@ -656,22 +656,35 @@ public final class SessionDetailViewModel {
         }
     }
 
-    /// Prepend `@<displayName> ` for every lit chip whose token isn't
-    /// already in the body. Lets the auto-light single-agent default
-    /// produce a self-describing message (e.g. "@mini Top 10 news") even
-    /// when the user typed only the prompt body. Manual @-picks are
-    /// already inserted by the composer, so the contains() check skips
-    /// them to avoid double-prepend.
+    /// Session agents named inline as `@Name` in `text` — the desktop's
+    /// send-time resolution. An `@Name` typed without the picker (a CJK IME
+    /// often never surfaces it) used to leave the chip unlit and
+    /// `mention_actor_ids` empty, so the daemon silent-queued the message.
+    func inlineMentionedAgentIDs(in text: String) -> [String] {
+        OutgoingMentionContent.resolveAgentIDs(in: text, candidates: sessionAgentCandidates)
+    }
+
+    /// The body as the desktop writes it: a `[Mentioned agents: A, B]` line
+    /// for every addressed agent, then the text. Names follow roster order so
+    /// the line is stable across sends.
     func composeBodyWithMentions(_ text: String, agentIDs: Set<String>? = nil) -> String {
-        var body = text
-        for agentID in agentIDs ?? agentChipSelection {
-            guard let agent = memberSheetAgents.first(where: { $0.id == agentID }) else { continue }
-            let token = "@\(agent.displayName)"
-            if !body.localizedCaseInsensitiveContains(token) {
-                body = body.isEmpty ? token : "\(token) \(body)"
-            }
+        let ids = agentIDs ?? agentChipSelection
+        let names = sessionAgentCandidates.filter { ids.contains($0.actorID) }.map(\.displayName)
+        return OutgoingMentionContent.compose(body: text, agentNames: names)
+    }
+
+    /// Every agent of this session with a name: the member sheet first (live
+    /// display names), then chip-bar participants it has not loaded yet —
+    /// the two rosters fill at different moments after the view opens.
+    private var sessionAgentCandidates: [OutgoingMentionContent.Candidate] {
+        var seen = Set<String>()
+        var out: [OutgoingMentionContent.Candidate] = []
+        let pairs = memberSheetAgents.map { ($0.id, $0.displayName) }
+            + agentChipParticipants.map { ($0.id, $0.displayName) }
+        for (id, name) in pairs where !name.isEmpty && seen.insert(id).inserted {
+            out.append(.init(actorID: id, displayName: name))
         }
-        return body
+        return out
     }
 
     /// Replace the entire chip selection. Used by Task 16 view integration.
@@ -2935,21 +2948,28 @@ public final class SessionDetailViewModel {
             // user's prompt too. The daemon subscribes to session/{sid}/live
             // and forwards each message to its bound ACP runtime.
             //
-            // Body composition: prepend `@<displayName> ` for any lit chip
-            // that the user hasn't already typed inline. The auto-light
-            // single-agent default would otherwise produce a body without
-            // any visible mention even though the chip is engaging an
-            // agent — confusing in chat history, especially for other
-            // collaborators reading along.
-            let body = composeBodyWithMentions(text, agentIDs: agentIDs)
+            // An `@Name` typed inline addresses that agent just like a
+            // picker pick: light its chip (the desktop keeps its pill in
+            // sync the same way) so it routes. `agentIDs` addresses a
+            // specific agent (regenerate) without touching the composer's
+            // chip selection, so it skips this.
+            if agentIDs == nil {
+                for id in inlineMentionedAgentIDs(in: text) where !agentChipSelection.contains(id) {
+                    lightAgentChip(id)
+                }
+            }
+            let targetIDs = agentIDs ?? agentChipSelection
+            // Body composition: the desktop's `[Mentioned agents: …]` line,
+            // so every client renders the addressees as mention chips and
+            // the chat history shows who the message was for — including the
+            // auto-lit single-agent default the user never typed.
+            let body = composeBodyWithMentions(text, agentIDs: targetIDs)
             // Lowercase: the server stores this id in a `uuid` column, which
             // hands it back lowercase, and the daemon dedupes on the exact
             // string — an uppercase id reached it twice, once per spelling,
             // and the agent answered both (#1696).
             let messageID = UUID().uuidString.lowercased()
-            // `agentIDs` addresses a specific agent (regenerate) without
-            // touching the composer's chip selection.
-            let mentionIDs = Array(agentIDs ?? agentChipSelection)
+            let mentionIDs = Array(targetIDs)
             ChatMetrics.shared.begin(.send, key: messageID)
             ChatMetrics.shared.set(.send, key: messageID, "attachments", Double(attachmentURLs.count))
 

@@ -82,6 +82,9 @@ jobs:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
       ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
       ASC_KEY_CONTENT: ${{ secrets.ASC_KEY_CONTENT }}
+      # dSYM upload (Fastfile `upload_dsyms_to_sentry`). Optional: when unset
+      # the lane skips the upload and the release goes on.
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
       FASTLANE_XCODEBUILD_SETTINGS_TIMEOUT: 60
       FASTLANE_XCODEBUILD_SETTINGS_RETRIES: 6
 
@@ -172,3 +175,16 @@ jobs:
 
       - name: Build and upload to TestFlight
         run: bundle exec fastlane beta
+
+      # The dSYMs of every build that got as far as an archive. Sentry gets a
+      # copy from the lane; this one is for re-uploading by hand when that was
+      # skipped or failed — build 1.2 (52)'s crashes stayed unreadable because
+      # its dSYMs existed only on the discarded runner.
+      - name: Keep dSYMs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: dsyms-${{ github.run_id }}
+          path: apps/ios/AMUX.app.dSYM.zip
+          if-no-files-found: ignore
+          retention-days: 90

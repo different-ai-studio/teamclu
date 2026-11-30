@@ -55,14 +55,37 @@ final class SessionAutoMentionTests: XCTestCase {
         )
     }
 
-    func test_firstMessageContent_prependsMentionedAgent() {
+    func test_firstMessageContent_usesDesktopMentionLine() {
         XCTAssertEqual(input(summary: "top 10 news", mentions: ["a1"]).firstMessageContent,
-                       "@mini top 10 news")
+                       "[Mentioned agents: mini]\n\ntop 10 news")
     }
 
-    func test_firstMessageContent_skipsAlreadyTypedMention() {
+    func test_firstMessageContent_keepsInlineMentionInBody() {
         XCTAssertEqual(input(summary: "hey @mini top 10", mentions: ["a1"]).firstMessageContent,
-                       "hey @mini top 10")
+                       "[Mentioned agents: mini]\n\nhey @mini top 10")
+    }
+
+    func test_inlineMentionAgentIDs_resolvesTypedSpawnedAgent() {
+        XCTAssertEqual(
+            SessionCreationInput.inlineMentionAgentIDs(
+                summary: "@mini top 10",
+                agentSpawns: [spawn("a1"), spawn("a2")],
+                participantInfos: [participant("me", "Me"), participant("a1", "mini"),
+                                   participant("a2", "maxi")]
+            ),
+            ["a1"]
+        )
+    }
+
+    func test_inlineMentionAgentIDs_ignoresHumans() {
+        XCTAssertEqual(
+            SessionCreationInput.inlineMentionAgentIDs(
+                summary: "@Me hi",
+                agentSpawns: [spawn("a1")],
+                participantInfos: [participant("me", "Me"), participant("a1", "mini")]
+            ),
+            []
+        )
     }
 
     func test_firstMessageContent_unchangedWithoutMention() {

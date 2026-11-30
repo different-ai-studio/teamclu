@@ -89,22 +89,31 @@ public struct SessionCreationInput: Sendable {
         return [only.actorID]
     }
 
-    /// First-message body: `@<displayName> ` prepended for each mentioned
-    /// agent not already named inline — the same shape the in-session
+    /// Spawned agents named inline as `@Name` in the first message — the
+    /// desktop's send-time resolution (`OutgoingMentionContent`). Without it
+    /// a multi-agent session started with "@mini …" mentioned nobody and the
+    /// daemon silent-queued the message.
+    public static func inlineMentionAgentIDs(summary: String,
+                                             agentSpawns: [AgentSpawn],
+                                             participantInfos: [Teamclu_Participant]) -> [String] {
+        let spawnIDs = Set(agentSpawns.map(\.actorID))
+        return OutgoingMentionContent.resolveAgentIDs(
+            in: summary,
+            candidates: participantInfos
+                .filter { spawnIDs.contains($0.actorID) }
+                .map { .init(actorID: $0.actorID, displayName: $0.displayName) }
+        )
+    }
+
+    /// First-message body: the desktop's `[Mentioned agents: …]` line for the
+    /// mentioned agents, then the summary — the same shape the in-session
     /// composer sends (`SessionDetailViewModel.composeBodyWithMentions`), so
-    /// the chat history shows who the message was addressed to.
+    /// every client shows who the message was addressed to.
     public var firstMessageContent: String {
-        var body = summary
-        for agentID in mentionAgentActorIDs {
-            guard let name = participantInfos.first(where: { $0.actorID == agentID })?.displayName,
-                  !name.isEmpty
-            else { continue }
-            let token = "@\(name)"
-            if !body.localizedCaseInsensitiveContains(token) {
-                body = body.isEmpty ? token : "\(token) \(body)"
-            }
+        let names = mentionAgentActorIDs.compactMap { agentID in
+            participantInfos.first(where: { $0.actorID == agentID })?.displayName
         }
-        return body
+        return OutgoingMentionContent.compose(body: summary, agentNames: names)
     }
 
     /// Seat bindings sent with the create. Only app sessions bind seats
