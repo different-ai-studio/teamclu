@@ -1,6 +1,6 @@
 # TeamClu shared read-only operations MCP
 
-> Historical Casdoor proposal. See the [approved direct WeCom and Codex OAuth design](../superpowers/specs/2026-11-29-ops-mcp-wecom-oauth-design.md) for the current authentication and trial design.
+> Historical Casdoor proposal. For the deployed gateway, see the [Hangzhou Prod connection guide](../../services/ops-mcp/README.md#use-hangzhou-prod-from-codex).
 
 ## Purpose and boundaries
 
