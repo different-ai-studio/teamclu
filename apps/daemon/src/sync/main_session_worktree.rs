@@ -36,8 +36,14 @@ fn git(cwd: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 /// Where the main session's worktree goes for this checkout.
-pub fn worktree_path(checkout: &Path, app_label: &str) -> Option<PathBuf> {
-    let label: String = app_label
+///
+/// Named by the app's id, like the checkout itself: an app's name or slug
+/// may be all CJK (nothing left once made path-safe) and two names may
+/// reduce to the same ASCII (`test-联动` and `test-招聘` are both `test`),
+/// and since [`ensure`] reuses a folder that is already there, the second
+/// app's main session would work in the first app's code.
+pub fn worktree_path(checkout: &Path, app_id: &str) -> Option<PathBuf> {
+    let label: String = app_id
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
@@ -64,8 +70,8 @@ pub fn worktree_path(checkout: &Path, app_label: &str) -> Option<PathBuf> {
 /// An existing folder is used as it is. An existing branch is checked out as
 /// it is, never reset: it may hold the main session's unmerged work from
 /// before the worktree folder was removed.
-pub fn ensure(checkout: &Path, app_label: &str) -> Result<PathBuf, String> {
-    let path = worktree_path(checkout, app_label)
+pub fn ensure(checkout: &Path, app_id: &str) -> Result<PathBuf, String> {
+    let path = worktree_path(checkout, app_id)
         .ok_or_else(|| format!("no place for a worktree next to {}", checkout.display()))?;
     if path.is_dir() {
         return Ok(path);
@@ -116,12 +122,39 @@ mod tests {
     #[test]
     fn the_worktree_sits_beside_the_checkout_under_the_main_folder() {
         let _brand = crate::test_brand_env::BrandEnvGuard::set("teamclu");
-        let p = worktree_path(Path::new("/u/apps/ledger"), "账本 ledger").unwrap();
-        assert_eq!(p, PathBuf::from("/u/apps/.teamclu-main/ledger"));
+        let id = "8d7aa3c6-55c5-462f-b047-2d11a8b3c098";
+        let p = worktree_path(Path::new(&format!("/u/apps/{id}")), id).unwrap();
+        assert_eq!(p, PathBuf::from(format!("/u/apps/.teamclu-main/{id}")));
         assert!(crate::http::app_ops::is_main_session_worktree(
             &p.to_string_lossy()
         ));
-        assert_eq!(worktree_path(Path::new("/u/apps/ledger"), "账本"), None);
+        assert_eq!(worktree_path(Path::new("/u/apps/x"), "账本"), None);
+    }
+
+    /// Two apps whose names differ only in CJK used to share one folder,
+    /// and `ensure` reuses a folder that exists: the second app's main
+    /// session worked in the first app's code.
+    #[test]
+    fn two_apps_never_share_a_worktree() {
+        let root = tempfile::tempdir().unwrap();
+        let mut made = Vec::new();
+        for id in [
+            "11111111-1111-4111-8111-111111111111",
+            "22222222-2222-4222-8222-222222222222",
+        ] {
+            let checkout = root.path().join(id);
+            std::fs::create_dir_all(&checkout).unwrap();
+            git_ok(&checkout, &["init", "-q"]);
+            git_ok(&checkout, &["config", "user.email", "t@example.com"]);
+            git_ok(&checkout, &["config", "user.name", "t"]);
+            std::fs::write(checkout.join("app.txt"), id).unwrap();
+            git_ok(&checkout, &["add", "."]);
+            git_ok(&checkout, &["commit", "-q", "-m", "one"]);
+            let wt = ensure(&checkout, id).unwrap();
+            assert_eq!(std::fs::read_to_string(wt.join("app.txt")).unwrap(), id);
+            made.push(wt);
+        }
+        assert_ne!(made[0], made[1]);
     }
 
     #[test]

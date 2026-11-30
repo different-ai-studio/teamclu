@@ -125,7 +125,7 @@ create table amux.app_agent_sessions (
 ```
 
 - 打开方式：`amuxd app agent enable [--app X]`，桌面 App 控制面板上也有一个开关。打开时，在 **App 主人的团队**里（D7）建一个会话，`sessions.app_id = app.id`，主人是参与者，主人的 agent 坐在**主会话专用的 worktree** 上（见下一条）。已经有一个关联会话的话，可以用 `--session <id>` 直接指定它。
-- **专用 worktree**：enable 时从 App 的 checkout 建一个 git worktree，放在 `<checkout 的上级>/.teamclu-main/<app>`，分支 `teamclu/main-session`。这样做有两个目的：
+- **专用 worktree**：enable 时从 App 的 checkout 建一个 git worktree，放在 `<checkout 的上级>/.teamclu-main/<App id>`（按 id 命名：名字可能全是中文，两个名字也可能化成同一个 ASCII，而已存在的目录会被直接复用），分支 `teamclu/main-session`。这样做有两个目的：
   1. 主会话改的代码和主人自己在 checkout 里改的互不干扰。主人要上线时，在自己的会话里看 diff、合并这个分支，然后部署。
   2. pi 按（隔离域，env 版本，工作目录）开 host 进程，专用 worktree 让主会话有一个独占的 pi host。§4.7 的部署限制就靠这一点。
 - 表里加一列 `worktree_path text`（只在主人那台 daemon 本地有意义），daemon 也在本地记一份。
@@ -328,7 +328,7 @@ const final = await h.wait({ timeoutMs: 120000 })  // 轮询 GET /__teamclu/acti
   - Expo：历史里的 `app_action` 和实时推送的 text 都画成左侧气泡，显示 `content` 摘要，不会被当成自己发的，不用改。
   - iOS：历史接口本来就跳过不认识的 kind，所以 `app_action` 不显示。但实时推送到的是发送者为空的 text，原来会被画成「You」的气泡，重新加载后又消失。现在实时路径看到 `metadata.app_action` 也跳过，和历史保持一致。这和上面「不丢弃、显示摘要」的目标不一样：iOS 目前看不到动作本身，只看得到 agent 的回复，要等 iOS 做了卡片才能补上。
 - **权限模式（11/29 已定：完全访问）**：主会话和渠道会话一样按无人值守处理。runtime 的 worktree 在 `.teamclu-main/` 下时，默认完全访问；主人明确选过的模式（客户端传入或该会话已记住的）仍然优先，所以主人可以主动收紧。部署始终被拒绝，和权限模式无关。
-- **enable 流程**：`amuxd app agent enable --session <id>` 不带 `--worktree` 时，在本机 checkout 旁边建 `.teamclu-main/<slug>`（分支 `teamclu/main-session`，已有分支只检出、不重置），登记为 workspace，再把 agent 在该会话里的座位移过去。checkout 不是 git 仓库时报错，提示用 `--worktree` 指定。
+- **enable 流程**：`amuxd app agent enable --session <id>` 不带 `--worktree` 时，在本机 checkout 旁边建 `.teamclu-main/<App id>`（分支 `teamclu/main-session`，已有分支只检出、不重置），登记为 workspace，再把 agent 在该会话里的座位移过去。checkout 不是 git 仓库时报错，提示用 `--worktree` 指定。
 
 ### 9 补充
 

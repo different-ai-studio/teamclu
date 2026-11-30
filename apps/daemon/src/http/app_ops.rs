@@ -968,15 +968,17 @@ async fn resource(
                         )
                         .with_next("amuxd app checkout clone")
                     })?;
-                    let label = row
-                        .get("slug")
+                    // By id, never by name: see `main_session_worktree::worktree_path`.
+                    let app_id = row
+                        .get("id")
                         .and_then(Value::as_str)
-                        .or_else(|| row.get("id").and_then(Value::as_str))
-                        .unwrap_or("app")
+                        .ok_or_else(|| {
+                            OpError::upstream("worktree_failed", "the app row has no id")
+                        })?
                         .to_string();
                     let checkout = std::path::PathBuf::from(checkout);
                     tokio::task::spawn_blocking(move || {
-                        crate::sync::main_session_worktree::ensure(&checkout, &label)
+                        crate::sync::main_session_worktree::ensure(&checkout, &app_id)
                     })
                     .await
                     .map_err(|e| OpError::upstream("worktree_failed", e.to_string()))?
