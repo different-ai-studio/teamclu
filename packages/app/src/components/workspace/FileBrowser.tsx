@@ -55,6 +55,11 @@ interface FileBrowserProps {
   rootCreating?: 'file' | 'folder' | null
   onRootCreateConfirm?: (name: string) => void
   onRootCreateCancel?: () => void
+  /**
+   * Empty 知识库 / 资料库 has no row whose menu can create something. The
+   * column starts the inline naming row when the empty pane asks.
+   */
+  onRootCreateRequest?: (kind: 'file' | 'folder') => void
   /** Hide the built-in toolbar/header row, for callers rendering external controls. */
   hideToolbar?: boolean
   filterText?: string
@@ -69,7 +74,7 @@ interface FileBrowserProps {
   defaultFileExtension?: string
 }
 
-export function FileBrowser({ className, variant = 'default', rootPath, rootPaths, rootLabels, hideFileActions = false, actionIcons, rootCreating, onRootCreateConfirm, onRootCreateCancel, hideToolbar = false, filterText: controlledFilterText, onFilterTextChange, searchExpanded: controlledSearchExpanded, onSearchExpandedChange, defaultFileExtension }: FileBrowserProps) {
+export function FileBrowser({ className, variant = 'default', rootPath, rootPaths, rootLabels, hideFileActions = false, actionIcons, rootCreating, onRootCreateConfirm, onRootCreateCancel, onRootCreateRequest, hideToolbar = false, filterText: controlledFilterText, onFilterTextChange, searchExpanded: controlledSearchExpanded, onSearchExpandedChange, defaultFileExtension }: FileBrowserProps) {
   const { t } = useTranslation()
   const workspacePath = useWorkspaceStore(s => s.workspacePath)
   const isPanelOpen = useWorkspaceStore(s => s.isPanelOpen)
@@ -409,8 +414,8 @@ export function FileBrowser({ className, variant = 'default', rootPath, rootPath
       {/* File tree - supports horizontal and vertical scroll */}
       <ScrollAreaPrimitive.Root className="flex-1 relative overflow-hidden">
         <ScrollAreaPrimitive.Viewport className="h-full w-full">
-          <div className="py-1 min-w-max">
-            <FileTree filterText={deferredFilterText} nodes={effectiveTree} rootPath={singleRootPath} rootCreating={rootCreating} onRootCreateConfirm={onRootCreateConfirm} onRootCreateCancel={onRootCreateCancel} defaultFileExtension={defaultFileExtension} />
+          <div className="h-full min-h-full min-w-max py-1">
+            <FileTree filterText={deferredFilterText} nodes={effectiveTree} rootPath={singleRootPath} rootCreating={rootCreating} onRootCreateConfirm={onRootCreateConfirm} onRootCreateCancel={onRootCreateCancel} onRootCreateRequest={onRootCreateRequest} defaultFileExtension={defaultFileExtension} />
           </div>
         </ScrollAreaPrimitive.Viewport>
         <ScrollBar orientation="vertical" />
