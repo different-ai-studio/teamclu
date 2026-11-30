@@ -50,6 +50,26 @@ test('Studio name collisions remain accessible without shadowing local tools', a
   assert.deepEqual(forwarded.result.content, [{ type: 'text', text: 'get_service_health' }]);
 });
 
+test('production operators cannot discover or call Studio apply_migration', async () => {
+  let connections = 0;
+  const forwarded: string[] = [];
+  const router = createToolRouter(async (use) => {
+    connections++;
+    return use({
+      listTools: async () => [studioTool, { ...studioTool, name: 'apply_migration' }],
+      callTool: async (name) => {
+        forwarded.push(name);
+        return { content: [] };
+      },
+    });
+  });
+  assert.deepEqual((await router.list(operator, policy)).map((tool) => tool.name), ['get_service_health', 'execute_sql']);
+  await assert.rejects(router.call(operator, 'apply_migration', {}, async () => policy), /forbidden/);
+  assert.equal(connections, 1);
+  await router.call(operator, 'execute_sql', { query: 'select 1' }, async () => policy);
+  assert.deepEqual(forwarded, ['execute_sql']);
+});
+
 test('Studio downtime leaves local tools available and marks discovery partial', async () => {
   const router = createToolRouter(async () => { throw new Error('Studio offline'); });
   let partial = false;
