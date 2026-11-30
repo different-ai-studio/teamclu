@@ -46,6 +46,8 @@ Use it for work that needs the agent: judgment, editing the app's data or conten
 - Statuses: `queued` (stored, agent not reached yet), `delivered` (agent acknowledged), `done`, `failed`, `expired` (not finished within 24 hours). An unfinished action is not an error: tell the visitor it is still being handled.
 - Retrying: pass the same `opts.clientId` to send the same action again without creating a second one (a repeat answers with the first action). Without it each call is a new action.
 
+In the data template (`tanstack-postgres`), call `requestAgent` / `readAction` from `src/lib/teamclu-action.ts` instead of writing your own wrapper: it loads the SDK, turns every error below into one outcome with a message a visitor can read, and reports `unavailable` in local preview instead of throwing.
+
 ### Errors
 
 A rejected call throws an `Error` with `status` and `code`:

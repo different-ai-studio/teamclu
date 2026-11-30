@@ -78,3 +78,28 @@ test('the skill documents server actions as the routes answer them', () => {
   assert.match(helper, /res\.status === 401/);
   assert.match(read('templates/tanstack-postgres/AGENTS.md'), /postServerAction/);
 });
+
+test('the data template ships the page-side helper and it handles what the gateway answers', () => {
+  const helper = read('templates/tanstack-postgres/src/lib/teamclu-action.ts');
+  assert.match(helper, /export async function requestAgent/);
+  assert.match(helper, /export async function readAction/);
+  assert.match(helper, /\/__teamclu\/sdk\.js/);
+  const gateway = read('services/fc/src/lib/apps-action-gateway.ts');
+  const codes = [...gateway.matchAll(/problem\(\s*\d{3},\s*"([a-z_]+)"/g)].map(m => m[1]);
+  // Page bugs and routing noise fall through to `error`; everything a visitor can hit has its own case.
+  const bugs = new Set(['method_not_allowed', 'not_found', 'cross_origin']);
+  for (const code of codes) {
+    if (bugs.has(code) || code.startsWith('invalid_')) continue;
+    assert.ok(helper.includes(`case '${code}'`), code);
+  }
+  assert.match(read('templates/tanstack-postgres/AGENTS.md'), /teamclu-action\.ts/);
+  assert.match(read(SKILL), /teamclu-action\.ts/);
+});
+
+test('the templates ask for a fallback and tell the owner to turn the main session on', () => {
+  for (const name of ['static-web', 'slides', 'tanstack-postgres']) {
+    const agents = read(`templates/${name}/AGENTS.md`);
+    assert.match(agents, /退路/, name);
+    assert.match(agents, /开启主会话/, name);
+  }
+});
