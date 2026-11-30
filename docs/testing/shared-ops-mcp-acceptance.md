@@ -1,31 +1,28 @@
 # Shared operations MCP acceptance
 
-## Local replacement of the Casdoor draft
+## Hangzhou Prod acceptance
 
-The direct WeCom and Codex OAuth implementation runs in `services/ops-mcp`.
-The approved production origin is `https://ops-mcp.teamclu.cn`. The requested release connects directly to the Hangzhou platform migration ledger. Deployment and live account acceptance are separate from this local verification.
+Connect Codex to `https://ops-mcp.teamclu.cn/mcp` and sign in with WeCom
+using the [connection guide](../../services/ops-mcp/README.md#use-hangzhou-prod-from-codex).
+Use authorized test accounts for each role.
 
-- The TypeScript build and strict type checks passed on Node 24.22.3.
-  The service suite passed 12 tests using synthetic WeCom responses
-  and a fixture matching the public Codex CIMD document. It covers discovery, signed cookies, S256, callback binding and
-  replay, concurrent code exchange, exact resource checks, short opaque
-  tokens, token revocation, expiration, restart, and epoch-based account
-  removal and re-enrollment. It checks that product-like tokens are rejected
-  and that each role sees only the environments it can call.
-- A disposable PostgreSQL cluster verifies the two fixture ledger targets
-  `teamclu_test` and `teamclu_mcp_restricted_test`. Each returns a different
-  synthetic migration filename when queried through the compiled JavaScript. The reader is read-only and cannot retrieve
-  the fixture's private column or unrelated table. A separate synthetic
-  Studio reader retains its prior read privilege.
-- The previous branch's Casdoor tests are historical. The local tests do not
-  establish WeCom production connectivity, actual desktop CIMD registration,
-  live IP/domain verification, or a published container digest.
+| Check | Expected result |
+| --- | --- |
+| Codex OAuth with an authorized WeCom account | Sign-in succeeds. Token response reports `expires_in: 604800` with no refresh token. |
+| `get_service_health` | Both roles receive `{"status":"ok"}`. |
+| `tools/list` | `maintainer` sees only `get_service_health`. `prod_ops` also sees the Studio catalog, with `apply_migration` excluded. |
+| Studio read smoke test as `prod_ops` | `list_tables` for `public` returns table metadata. `execute_sql` with `SELECT 1 AS ok` returns `1`. |
+| Direct call to a Studio read tool as `maintainer` | Access denied. |
+| Direct call to `apply_migration` as `prod_ops` | Access denied. The gateway rejects it before forwarding to Studio. |
+| Authorization after an approved test-account revocation | After the policy update reaches the Pod, the account's previously issued token is denied. |
 
-## Trial evidence to collect
+Capture the Codex version, deployment revision or image digest, tool name,
+timestamp and time zone, outcome, and any request ID. Keep tokens and OAuth
+callback URLs out of the record.
 
-Use the [Hangzhou production release and rollback plan](../superpowers/plans/2026-11-29-ops-mcp-wecom-oauth.md#杭州-prod-发布与验收) with the approved production host and two real WeCom accounts. In this deployment only `prod_ops` can read the platform ledger. An ordinary maintainer must see no tools and a direct call must be denied.
-Record the Codex desktop version, approved client registration identifier,
-issuer, observed callback format, permitted tool environments, denied direct
-call, revocation result, and workload digest. Redact tokens, signatures, codes
-and credentials. The user will test `prod_ops`. The ordinary maintainer and
-both UserIDs must be confirmed before live acceptance.
+## Local checks
+
+Run `npm ci`, `npm run build`, `npm run typecheck`, and `npm test` in
+`services/ops-mcp`. The tests exercise OAuth with synthetic WeCom responses,
+role enforcement, and Studio transport with a local MCP fixture. Production
+sign-in and Studio reads are covered by the acceptance checks above.
