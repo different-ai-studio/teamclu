@@ -315,6 +315,16 @@ input,
     user-select: text;
 }
 
+/* Content-column drag. Those selectable regions sit on both sides of the
+   grip, and an inherited user-select:none on body loses to the rules above,
+   so the drag paints a selection across the chat and the preview. */
+html[data-content-column-resizing],
+html[data-content-column-resizing] * {
+    -webkit-user-select: none !important;
+    user-select: none !important;
+    cursor: col-resize !important;
+}
+
 /* Focus styling is owned per-component (Input/Textarea via Tailwind
    `focus-visible:ring-*`, cmdk via `outline-hidden`, etc.) rather than
    imposed globally. The previous global outline+halo here felt heavy
