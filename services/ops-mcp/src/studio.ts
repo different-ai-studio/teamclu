@@ -7,9 +7,22 @@ export const prodStudioUrl = 'http://supabase-studio.teamclu-prod.svc.cluster.lo
 
 type StudioStage = 'initialize' | 'tools/list' | 'tools/call';
 
+const transportCodes = new Set([
+  'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EPIPE', 'ENETUNREACH', 'EHOSTUNREACH',
+  'EAI_AGAIN', 'ENOTFOUND', 'ERR_STREAM_PREMATURE_CLOSE', 'UND_ERR_SOCKET',
+  'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'UND_ERR_ABORTED',
+]);
+
+function allowedTransportCode(cause: unknown): string | undefined {
+  if (typeof cause !== 'object' || cause === null || !('code' in cause)) return;
+  const { code } = cause;
+  return typeof code === 'string' && transportCodes.has(code) ? code : undefined;
+}
+
 class StudioRequestError extends Error {
   readonly kind: string;
   readonly code?: number;
+  readonly transportCode?: string;
 
   constructor(readonly stage: StudioStage, error: unknown) {
     super('studio_request_failed');
@@ -18,15 +31,26 @@ class StudioRequestError extends Error {
       this.code = error.code;
     } else if (error instanceof DOMException && error.name === 'TimeoutError') {
       this.kind = 'timeout';
+    } else if (error instanceof TypeError) {
+      this.kind = 'transport';
+      const cause: unknown = error.cause;
+      this.transportCode = allowedTransportCode(cause) ?? (cause instanceof AggregateError
+        ? cause.errors.map(allowedTransportCode).find(Boolean)
+        : undefined);
     } else {
-      this.kind = error instanceof TypeError ? 'transport' : 'unexpected';
+      this.kind = 'unexpected';
     }
   }
 }
 
 export function studioFailureAudit(error: unknown) {
   if (!(error instanceof StudioRequestError)) return {};
-  return { studioStage: error.stage, studioErrorKind: error.kind, studioErrorCode: error.code };
+  return {
+    studioStage: error.stage,
+    studioErrorKind: error.kind,
+    studioErrorCode: error.code,
+    studioTransportCode: error.transportCode,
+  };
 }
 
 async function studioRequest<T>(stage: StudioStage, send: () => Promise<T>): Promise<T> {
