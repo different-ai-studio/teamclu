@@ -6,6 +6,10 @@ import { useCurrentTeamStore } from '@/stores/current-team'
 import { useTabsStore } from '@/stores/tabs'
 import { useUIStore } from '@/stores/ui'
 import type { AppRow } from '@/lib/backend/types'
+import { useCreateAppPresetStore } from '@/lib/apps/create-app-preset'
+
+const startAppIdeaChat = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/apps/start-app-idea-chat', () => ({ startAppIdeaChat }))
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -60,6 +64,7 @@ describe('AppLibraryView', () => {
     download.mockResolvedValue(undefined)
     useCurrentTeamStore.setState({ team: { id: 'team-1' } as never })
     useTabsStore.setState({ tabs: [], activeTabId: null })
+    useCreateAppPresetStore.setState({ preset: null, requestId: 0 })
     useUIStore.setState({ sidebarFilter: { kind: 'all' } })
     useAppsStore.setState({
       items: [
@@ -330,13 +335,39 @@ describe('AppLibraryView', () => {
     render(<AppLibraryView />)
     fireEvent.change(screen.getByLabelText('搜索应用'), { target: { value: 'zzzz' } })
     expect(screen.getByText('没有匹配的应用')).toBeInTheDocument()
-    expect(screen.queryByText('还没有内容')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('app-library-empty')).not.toBeInTheDocument()
   })
 
-  it('says so when there is nothing to show', () => {
+  it('pitches the first app when there is nothing to show', () => {
     useAppsStore.setState({ items: [], loading: false })
     render(<AppLibraryView />)
-    expect(screen.getByText('还没有内容')).toBeInTheDocument()
+    expect(screen.getByTestId('app-library-empty')).toBeInTheDocument()
+    expect(screen.getByText('说一句话，做一个团队用得上的应用')).toBeInTheDocument()
+  })
+
+  it('a type card opens the create form with that type preselected', () => {
+    useAppsStore.setState({ items: [], loading: false })
+    render(<AppLibraryView />)
+    fireEvent.click(screen.getByTestId('app-empty-type-slides'))
+    expect(useTabsStore.getState().tabs.some((tab) => tab.target === 'app-create')).toBe(true)
+    expect(useCreateAppPresetStore.getState().preset).toEqual({ source: 'new', type: 'slides' })
+  })
+
+  it('the import link opens the create form on an import source', () => {
+    useAppsStore.setState({ items: [], loading: false })
+    render(<AppLibraryView />)
+    fireEvent.click(screen.getByTestId('app-empty-import'))
+    expect(useCreateAppPresetStore.getState().preset).toEqual({ source: 'import' })
+  })
+
+  it('an example opens a new chat with the request filled in, not sent', async () => {
+    startAppIdeaChat.mockResolvedValue({ ok: true })
+    useAppsStore.setState({ items: [], loading: false })
+    render(<AppLibraryView />)
+    fireEvent.click(screen.getAllByTestId('app-empty-idea')[0])
+    await waitFor(() =>
+      expect(startAppIdeaChat).toHaveBeenCalledWith('帮我新建一个团队应用：做一个客户拜访登记表，按销售和月份汇总'),
+    )
   })
 
   it('shows the loader only before the first list arrives', () => {

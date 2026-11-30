@@ -1514,6 +1514,27 @@
     "viewHistory": "查看历史"
   },
   "apps": {
+    "emptyHero": {
+      "title": "说一句话，做一个团队用得上的应用",
+      "subtitle": "告诉 agent 你想要什么，它会写代码、建数据库、部署上线。做好后发个链接，同事用企业账号登录就能用。",
+      "capDeploy": "一键部署",
+      "capLogin": "企业账号登录",
+      "capDatabase": "自带数据库",
+      "capCron": "定时任务",
+      "capCollab": "可多人协作改",
+      "byType": "从一种类型开始",
+      "typeStaticWebHint": "活动页、介绍页、值班表。HTML、样式、图片。",
+      "typeSlidesHint": "一套幻灯片，可以直接放映、发链接分享。",
+      "typeDataAppHint": "登记表、审批、台账。能存能查能改，自带数据库。",
+      "byIdea": "或者，照着这些说",
+      "ideaVisits": "做一个客户拜访登记表，按销售和月份汇总",
+      "ideaSlides": "把这份周报整理成 8 页的汇报幻灯片",
+      "ideaInventory": "做个仓库盘点工具，扫码录入、导出 Excel",
+      "ideaRota": "团队值班表页面，每周一自动轮换",
+      "ideaPrompt": "帮我新建一个团队应用：{{idea}}",
+      "importLead": "已经有代码了？",
+      "importLink": "从本地目录或 git 仓库导入"
+    },
     "empty": "还没有内容",
     "newSession": "新建会话",
     "backToList": "返回应用列表",

@@ -1,5 +1,6 @@
 import { useTabsStore } from '@/stores/tabs'
 import type { AppRow } from '@/lib/backend/types'
+import { useCreateAppPresetStore, type CreateAppPreset } from '@/lib/apps/create-app-preset'
 
 const APP_DATA_PREFIX = 'app-data:'
 
@@ -156,7 +157,9 @@ export function isAppCreateTarget(target: string): boolean {
  * opens a native file dialog on top of it, and the thing being described — an
  * app that will appear in column two — is exactly what the modal covered up.
  */
-export function openCreateApp(label: string): void {
+export function openCreateApp(label: string, preset?: CreateAppPreset): void {
+  // Before the tab opens, so a fresh mount reads it on its first render.
+  if (preset) useCreateAppPresetStore.getState().request(preset)
   useTabsStore.getState().openTab({
     type: 'native',
     target: APP_CREATE_TARGET,
