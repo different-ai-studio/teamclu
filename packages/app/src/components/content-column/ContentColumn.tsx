@@ -151,26 +151,51 @@ function LayoutSwitcher() {
 function ResizeEdge({ containerRef }: { containerRef: React.RefObject<HTMLElement | null> }) {
   const { t } = useTranslation();
   const setRatio = useUIStore((s) => s.setContentColumnRatio);
+  const stopDrag = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => stopDrag.current?.(), []);
+
   const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    // The chat and the preview both opt into text selection. Without this,
+    // the drag is a selection that paints both sides blue.
+    event.preventDefault();
     const row = containerRef.current?.parentElement;
     if (!row) return;
     const grip = event.currentTarget;
-    grip.setPointerCapture(event.pointerId);
+    try {
+      grip.setPointerCapture(event.pointerId);
+    } catch {
+      /* jsdom has no pointer capture */
+    }
     const rect = row.getBoundingClientRect();
+    const root = document.documentElement;
+    root.setAttribute("data-content-column-resizing", "");
+    window.getSelection()?.removeAllRanges();
+    const blockSelect = (e: Event) => e.preventDefault();
+    document.addEventListener("selectstart", blockSelect);
     const move = (e: PointerEvent) => {
       if (rect.width <= 0) return;
       setRatio((rect.right - e.clientX) / rect.width);
+      window.getSelection()?.removeAllRanges();
     };
-    const up = () => {
+    const end = () => {
       grip.removeEventListener("pointermove", move);
-      grip.removeEventListener("pointerup", up);
+      grip.removeEventListener("pointerup", end);
+      grip.removeEventListener("pointercancel", end);
+      document.removeEventListener("selectstart", blockSelect);
+      root.removeAttribute("data-content-column-resizing");
+      window.getSelection()?.removeAllRanges();
+      if (stopDrag.current === end) stopDrag.current = null;
     };
+    stopDrag.current = end;
     grip.addEventListener("pointermove", move);
-    grip.addEventListener("pointerup", up);
+    grip.addEventListener("pointerup", end);
+    grip.addEventListener("pointercancel", end);
   };
   return (
     <div
-      className="absolute inset-y-0 left-0 z-20 w-1.5 -translate-x-1/2 cursor-col-resize hover:bg-border"
+      className="absolute inset-y-0 left-0 z-20 w-1.5 -translate-x-1/2 cursor-col-resize touch-none hover:bg-border"
       onPointerDown={onPointerDown}
       title={t("contentColumn.resize", "Drag to resize")}
       data-testid="content-column-resize"
