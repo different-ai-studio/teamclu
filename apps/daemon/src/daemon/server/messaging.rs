@@ -1120,6 +1120,42 @@ impl DaemonServer {
     ///
     /// Self-authored messages (i.e. sent by this daemon's own actor_id) are
     /// silently dropped to prevent feedback loops.
+    /// The model to put a runtime on for a message that names none.
+    ///
+    /// A client stamps every message with its model; an app action (written
+    /// by the Cloud API), a server action and other daemon-side turns do
+    /// not. On a runtime that already settled on a model that is fine, so
+    /// this returns `None`. On a fresh runtime (a cold start for an action)
+    /// pi would otherwise take whatever the machine's own pi default is — on
+    /// the 2026-11-30 acceptance run an expired Anthropic login, so the first
+    /// action failed. The session's remembered model goes back on instead;
+    /// with nothing remembered, pi's default stays as before.
+    pub(crate) async fn remembered_session_model(
+        &self,
+        runtime_id: &str,
+        session_id: &str,
+    ) -> Option<String> {
+        if self.agents.lock().await.current_model(runtime_id).is_some() {
+            return None;
+        }
+        match self
+            .backend
+            .fetch_session_model(session_id, &self.actor_id)
+            .await
+        {
+            Ok(model) => model,
+            Err(e) => {
+                warn!(
+                    session_id = %session_id,
+                    runtime_id = %runtime_id,
+                    error = %e,
+                    "session model lookup failed; runtime keeps its default"
+                );
+                None
+            }
+        }
+    }
+
     pub(crate) async fn route_session_message(
         &mut self,
         session_id: &str,
@@ -1302,7 +1338,11 @@ impl DaemonServer {
                     session_id = %session_id,
                     "route_session_message: delivering mentioned prompt to runtime"
                 );
-                if let Some(desired_model) = session_message_model_override(message) {
+                let desired_model = match session_message_model_override(message) {
+                    Some(model) => Some(model),
+                    None => self.remembered_session_model(&runtime_id, session_id).await,
+                };
+                if let Some(desired_model) = desired_model {
                     // Apply unconditionally: the manager's current_model cache
                     // can go stale across daemon restarts/re-attaches (route
                     // seeded from the opencode config default), silently
@@ -2455,5 +2495,61 @@ mod undelivered_notice_tests {
             .await;
 
         assert!(mock.state().messages_inserted.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod remembered_model_tests {
+    use std::sync::Arc;
+
+    use crate::backend::mock::MockBackend;
+    use crate::daemon::server::tests::test_server_with_cloud_api;
+
+    /// The 2026-11-30 acceptance run: an app action cold-started the main
+    /// session's runtime, the action message named no model, and pi took the
+    /// machine's own default (an expired login). The session's remembered
+    /// model goes back on; nothing remembered leaves pi's default alone; a
+    /// runtime that already settled is not touched.
+    #[tokio::test]
+    async fn an_unpinned_message_puts_a_fresh_runtime_on_the_sessions_model() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
+        let mock = MockBackend::with_identity("team-test", "agent-actor");
+        let fixture = test_server_with_cloud_api(Arc::new(mock.clone()));
+        let server = &fixture.server;
+
+        assert_eq!(
+            server.remembered_session_model("sess-1", "sess-1").await,
+            None
+        );
+
+        mock.state().session_models.insert(
+            ("sess-1".to_string(), "agent-actor".to_string()),
+            "team/default".to_string(),
+        );
+        assert_eq!(
+            server.remembered_session_model("sess-1", "sess-1").await,
+            Some("team/default".to_string())
+        );
+        // Another actor's choice in the same session is not this agent's.
+        mock.state().session_models.insert(
+            ("sess-2".to_string(), "someone-else".to_string()),
+            "team/max".to_string(),
+        );
+        assert_eq!(
+            server.remembered_session_model("sess-2", "sess-2").await,
+            None
+        );
+
+        server
+            .agents
+            .lock()
+            .await
+            .set_current_model("sess-1", "team/pro");
+        assert_eq!(
+            server.remembered_session_model("sess-1", "sess-1").await,
+            None,
+            "a runtime that settled keeps its model"
+        );
     }
 }

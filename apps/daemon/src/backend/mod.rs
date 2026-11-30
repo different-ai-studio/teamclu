@@ -549,6 +549,17 @@ pub trait Backend: Send + Sync {
         actor_id: &str,
     ) -> BackendResult<Option<String>>;
 
+    /// The model `actor_id` last ran on in `session_id`, from its participant
+    /// row (`session_participants.model`, ADR-0005). The daemon writes it
+    /// only for a model a client or job actually chose, never for a
+    /// runtime's own fallback, so it is safe to put a runtime back on.
+    /// `None` when unset.
+    async fn fetch_session_model(
+        &self,
+        session_id: &str,
+        actor_id: &str,
+    ) -> BackendResult<Option<String>>;
+
     /// Move `actor_id`'s seat in `session_id` to `workspace_id` — the value
     /// [`Backend::fetch_session_workspace`] reads back and the desktop opens
     /// the session's files pane and runtime in.
