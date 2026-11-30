@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { connectToStudio } from '../src/studio.js';
+import { connectToStudio, studioFailureAudit } from '../src/studio.js';
 
 test('Studio transport initializes, traverses all catalog pages and preserves tool results', async (t) => {
   const calls: unknown[] = [];
@@ -60,4 +60,31 @@ test('Studio HTTP failures retain a safe stage and status for auditing', async (
   await assert.rejects(withStudio((studio) => studio.listTools()), {
     message: 'studio_request_failed', stage: 'initialize', kind: 'http', code: 502,
   });
+});
+
+test('Studio transport audits keep only recognized connection cause codes', async (t) => {
+  const destination = new URL('http://127.0.0.1:3000/api/mcp');
+  const withStudio = connectToStudio(destination);
+  const cause = Object.assign(new Error('private host and socket detail'), { code: 'UND_ERR_SOCKET' });
+  let failure: unknown = cause;
+  t.mock.method(globalThis, 'fetch', async () => {
+    throw new TypeError('private fetch detail', { cause: failure });
+  });
+
+  async function assertAudit(transportCode?: string) {
+    await assert.rejects(withStudio((studio) => studio.listTools()), (error) => {
+      assert.deepEqual(JSON.parse(JSON.stringify(studioFailureAudit(error))), {
+        studioStage: 'initialize',
+        studioErrorKind: 'transport',
+        ...(transportCode ? { studioTransportCode: transportCode } : {}),
+      });
+      return true;
+    });
+  }
+
+  await assertAudit('UND_ERR_SOCKET');
+  failure = new AggregateError([Object.assign(new Error('private DNS detail'), { code: 'EAI_AGAIN' })]);
+  await assertAudit('EAI_AGAIN');
+  failure = Object.assign(new Error('private error detail'), { code: 'UNRECOGNIZED_PRIVATE_DATA' });
+  await assertAudit();
 });
