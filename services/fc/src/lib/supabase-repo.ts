@@ -2319,7 +2319,13 @@ export function createSupabaseBusinessRepository(options) {
           .maybeSingle();
         if (existingErr) throw existingErr;
         if (existing?.agent_id) agentIdForRow = existing.agent_id;
-        if (createdByMemberId === null && existing?.created_by_member_id) {
+        // An existing row keeps its creator. The UPDATE policy on workspaces
+        // forbids changing created_by_member_id, so writing the caller's id
+        // over another member's row (the same folder picked by a second
+        // account on a shared computer) failed with "new row violates
+        // row-level security policy". Only a row with no creator yet takes
+        // the caller's id.
+        if (existing?.created_by_member_id) {
           createdByMemberIdForRow = existing.created_by_member_id;
         }
         if (existing?.archived === true && typeof existing.updated_at === "string") {
