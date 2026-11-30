@@ -1122,6 +1122,30 @@ impl crate::driver::ChannelDriver for SeaTalkDriver {
         }
     }
 
+    fn conversation_context(&self, conversation: &crate::driver::Conversation) -> Option<String> {
+        // Message deep links are documented for group chats only. The full
+        // thread ID already routes replies; the short session title is UI only.
+        if conversation.kind != crate::driver::ConversationKind::Group {
+            return None;
+        }
+        let (group_id, thread_id) = decode_conv_id(&conversation.id);
+        let group_id = optional_id(Some(group_id))?;
+        let thread_id = optional_id(thread_id)?;
+        Some(
+            json!({
+                "channel": "seatalk",
+                "group_id": group_id,
+                "thread_id": thread_id,
+                // A thread's ID is its root message's ID, not the current reply.
+                "seatalk_thread_url": format!(
+                    "https://link.seatalk.io/message/open?message_id={}",
+                    urlencoding::encode(thread_id)
+                )
+            })
+            .to_string(),
+        )
+    }
+
     fn append_during_turn(&self) -> bool {
         true
     }
@@ -2114,6 +2138,94 @@ mod tests {
         );
         let msg = normalize_event(&event).unwrap();
         assert_eq!(msg.conversation.id, "g1#t=t1");
+    }
+
+    #[test]
+    fn group_conversation_context_preserves_full_root_id_and_link() {
+        let root = "synthetic-complete-thread-root-message-id";
+        let event = group_event(
+            "new_mentioned_message_received_from_group_chat",
+            "callback-event-not-a-message",
+            "g1",
+            "@Bot thread link?",
+            json!({ "message.message_id": "current-reply", "message.thread_id": root }),
+        );
+        let msg = normalize_event(&event).unwrap();
+        // Metadata is present even without history enrichment or cursor access,
+        // and independent of whether threads get their own agent sessions.
+        for split_threads in [false, true] {
+            let driver = SeaTalkDriver::new("app001".into(), "secret".into())
+                .with_thread_sessions(false, split_threads);
+            let context: serde_json::Value =
+                serde_json::from_str(&driver.conversation_context(&msg.conversation).unwrap())
+                    .unwrap();
+            assert_eq!(context["group_id"], "g1");
+            assert_eq!(context["thread_id"], root);
+            assert_eq!(
+                context["seatalk_thread_url"],
+                format!("https://link.seatalk.io/message/open?message_id={root}")
+            );
+            assert!(!context.to_string().contains("callback-event-not-a-message"));
+            assert!(!context.to_string().contains("current-reply"));
+        }
+    }
+
+    #[test]
+    fn first_group_mention_context_links_to_its_new_root() {
+        let msg = normalize_event(&group_event(
+            "new_mentioned_message_received_from_group_chat",
+            "ev-root",
+            "g1",
+            "@Bot hello",
+            json!({ "message.message_id": "complete-root-message" }),
+        ))
+        .unwrap();
+        let driver = SeaTalkDriver::new("app001".into(), "secret".into());
+        let context: serde_json::Value =
+            serde_json::from_str(&driver.conversation_context(&msg.conversation).unwrap()).unwrap();
+        assert_eq!(context["thread_id"], "complete-root-message");
+        assert!(context["seatalk_thread_url"]
+            .as_str()
+            .unwrap()
+            .ends_with("message_id=complete-root-message"));
+    }
+
+    #[test]
+    fn group_conversation_context_encodes_urls_and_escapes_json() {
+        let driver = SeaTalkDriver::new("app001".into(), "secret".into());
+        let conversation = crate::driver::Conversation {
+            channel: "seatalk",
+            bot_id: None,
+            kind: crate::driver::ConversationKind::Group,
+            id: encode_conv_id("group\"id", Some("root+/=?&injected=1\"")),
+        };
+        let raw = driver.conversation_context(&conversation).unwrap();
+        let context: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(context["group_id"], "group\"id");
+        assert_eq!(context["thread_id"], "root+/=?&injected=1\"");
+        assert_eq!(
+            context["seatalk_thread_url"],
+            "https://link.seatalk.io/message/open?message_id=root%2B%2F%3D%3F%26injected%3D1%22"
+        );
+    }
+
+    #[test]
+    fn conversation_context_does_not_invent_dm_or_missing_thread_links() {
+        let driver = SeaTalkDriver::new("app001".into(), "secret".into());
+        for (kind, id) in [
+            (crate::driver::ConversationKind::Direct, "e1#t=dm-thread"),
+            (crate::driver::ConversationKind::Group, "g1"),
+            (crate::driver::ConversationKind::Group, "g1#t=  "),
+            (crate::driver::ConversationKind::Group, "#t=root"),
+        ] {
+            let conversation = crate::driver::Conversation {
+                channel: "seatalk",
+                bot_id: None,
+                kind,
+                id: id.into(),
+            };
+            assert!(driver.conversation_context(&conversation).is_none());
+        }
     }
 
     #[test]

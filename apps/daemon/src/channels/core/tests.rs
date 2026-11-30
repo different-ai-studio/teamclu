@@ -250,6 +250,7 @@ struct FakeDriver {
     caps: Option<ChannelCaps>,
     /// `ChannelDriver::records_unaddressed`.
     records_unaddressed: bool,
+    include_conversation_context: bool,
     delivered: Mutex<Vec<(String, Option<String>)>>, // (text, reply_context)
     /// Choice cards that came with a delivery.
     cards: Mutex<Vec<teamclu_gateway::driver::InteractiveQuestion>>,
@@ -312,6 +313,10 @@ impl ChannelDriver for FakeDriver {
     }
     fn session_title(&self, c: &Conversation, _s: &ExternalSender) -> String {
         format!("WeCom: {}", c.id)
+    }
+    fn conversation_context(&self, c: &Conversation) -> Option<String> {
+        self.include_conversation_context
+            .then(|| serde_json::json!({ "conversation_id": c.id }).to_string())
     }
     async fn deliver(
         &self,
@@ -600,6 +605,21 @@ async fn a_bare_mention_says_nothing_and_starts_nothing() {
 }
 
 #[tokio::test]
+async fn conversation_metadata_alone_does_not_start_a_turn() {
+    let f = plain("done");
+    let d = FakeDriver {
+        include_conversation_context: true,
+        ..driver(IM)
+    };
+    assert_eq!(
+        f.core.handle(&d, inbound("")).await.unwrap(),
+        Outcome::Empty
+    );
+    assert!(f.writer.inbound.lock().unwrap().is_empty());
+    assert!(f.turn_inputs.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn a_bare_mention_with_thread_history_starts_a_turn() {
     let f = plain("done");
     let d = driver(IM);
@@ -781,6 +801,58 @@ async fn quoted_context_is_prepended_once_for_every_channel() {
     let written = f.writer.inbound.lock().unwrap();
     assert!(written[0].0.contains("[Quoted message]"));
     assert!(written[0].0.ends_with("yes"));
+}
+
+#[tokio::test]
+async fn conversation_metadata_reaches_storage_and_the_agent_before_history_and_quote() {
+    let f = plain("done");
+    let d = FakeDriver {
+        include_conversation_context: true,
+        ..driver(IM)
+    };
+    let mut msg = inbound("thread link?");
+    msg.context_prefix = Some("[Thread history]\nearlier\n[End thread history]".into());
+    msg.quoted_text = Some(QuotedText::Ready("quoted".into()));
+    f.core.handle(&d, msg).await.unwrap();
+
+    let written = f.writer.inbound.lock().unwrap()[0].0.clone();
+    let prompt = f.turn_inputs.lock().unwrap()[0].0.clone();
+    // The turn may add its outbox instruction before the persisted content.
+    assert!(prompt.ends_with(&written));
+    assert_eq!(prompt.matches("[Channel conversation metadata]").count(), 1);
+    assert!(
+        prompt.find("[End channel conversation metadata]").unwrap()
+            < prompt.find("[Thread history]").unwrap()
+    );
+    assert!(prompt.find("[Thread history]").unwrap() < prompt.find("[Quoted message]").unwrap());
+    assert!(prompt.ends_with("thread link?"));
+}
+
+#[test]
+fn seatalk_prompt_uses_the_current_thread_even_when_threads_share_a_session() {
+    let driver = teamclu_gateway::seatalk::SeaTalkDriver::new("app".into(), "secret".into())
+        .with_thread_sessions(false, false);
+    let mut msg = inbound("current thread link?");
+    msg.conversation.channel = "seatalk";
+    msg.conversation.kind = ConversationKind::Group;
+    let mut shared_binding = None;
+    for (root, other) in [
+        ("full-root-one", "full-root-two"),
+        ("full-root-two", "full-root-one"),
+    ] {
+        msg.conversation.id = format!("group-1#t={root}");
+        let binding = driver.binding(&msg.conversation);
+        if let Some(previous) = &shared_binding {
+            assert_eq!(previous, &binding);
+        }
+        shared_binding = Some(binding);
+        let prompt = compose_prompt(&driver, &msg, None);
+        assert!(prompt.contains(&format!("\"thread_id\":\"{root}\"")));
+        assert!(prompt.contains(&format!(
+            "https://link.seatalk.io/message/open?message_id={root}"
+        )));
+        assert!(!prompt.contains(other));
+    }
 }
 
 struct MarkPersisted(Arc<AtomicBool>);
