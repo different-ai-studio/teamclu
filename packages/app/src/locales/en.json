@@ -324,7 +324,6 @@
     "skillScanPathsHint": "Skills are loaded from these directories, highest precedence first",
     "browseMarketplace": "Browse marketplace",
     "marketplaceTitle": "Skills Marketplace",
-    "marketplaceEmpty": "The catalog is empty",
     "marketplaceNoMatch": "No matching skills",
     "marketplaceClearFilter": "Clear filters",
     "marketplaceOffline": "Can't reach the Skills marketplace",

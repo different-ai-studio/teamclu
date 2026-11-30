@@ -324,7 +324,6 @@
     "skillScanPathsHint": "Skills 从这些目录加载，优先级从高到低",
     "browseMarketplace": "浏览市场",
     "marketplaceTitle": "Skills 市场",
-    "marketplaceEmpty": "目录为空",
     "marketplaceNoMatch": "没有匹配的 skill",
     "marketplaceClearFilter": "清除筛选",
     "marketplaceOffline": "连不上 Skills 市场",
