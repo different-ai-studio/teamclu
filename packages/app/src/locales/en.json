@@ -1859,6 +1859,7 @@
       "empty": "No scheduled tasks yet.",
       "new": "New scheduled task",
       "editTitle": "Edit scheduled task",
+      "editJob": "Edit scheduled task: {{name}}",
       "readOnly": "Only the creator or an admin can add, change or remove scheduled tasks.",
       "notAllowed": "You cannot change this app's scheduled tasks.",
       "error": "Scheduled task failed",
