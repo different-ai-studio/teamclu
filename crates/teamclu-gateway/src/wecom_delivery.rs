@@ -594,7 +594,10 @@ mod tests {
         let gap = Duration::from_secs(10);
         assert!(progress_rewrite_due(None, gap));
         assert!(progress_rewrite_due(Some(Duration::from_secs(10)), gap));
-        assert!(!progress_rewrite_due(Some(Duration::from_millis(9999)), gap));
+        assert!(!progress_rewrite_due(
+            Some(Duration::from_millis(9999)),
+            gap
+        ));
     }
 
     #[test]

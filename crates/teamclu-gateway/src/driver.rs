@@ -387,6 +387,6 @@ mod tests {
     fn the_minimal_caps_still_carry_a_timeout() {
         // A zero here would mean "give up immediately"; the floor has to be a
         // usable value because every driver that omits caps inherits it.
-        assert!(ChannelCaps::MINIMAL.turn_timeout_secs > 0);
+        const { assert!(ChannelCaps::MINIMAL.turn_timeout_secs > 0) };
     }
 }
