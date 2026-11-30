@@ -8,8 +8,10 @@ import { useUIStore } from '@/stores/ui'
 import type { AppRow } from '@/lib/backend/types'
 import { useCreateAppPresetStore } from '@/lib/apps/create-app-preset'
 
-const startAppIdeaChat = vi.hoisted(() => vi.fn())
-vi.mock('@/lib/apps/start-app-idea-chat', () => ({ startAppIdeaChat }))
+const startPrefilled = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/session/start-prefilled-chat', () => ({
+  usePrefilledChatStarter: () => ({ starting: false, start: startPrefilled }),
+}))
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -361,12 +363,12 @@ describe('AppLibraryView', () => {
   })
 
   it('an example opens a new chat with the request filled in, not sent', async () => {
-    startAppIdeaChat.mockResolvedValue({ ok: true })
+    startPrefilled.mockResolvedValue(undefined)
     useAppsStore.setState({ items: [], loading: false })
     render(<AppLibraryView />)
-    fireEvent.click(screen.getAllByTestId('app-empty-idea')[0])
+    fireEvent.click(screen.getAllByTestId('empty-hero-idea')[0])
     await waitFor(() =>
-      expect(startAppIdeaChat).toHaveBeenCalledWith('帮我新建一个团队应用：做一个客户拜访登记表，按销售和月份汇总'),
+      expect(startPrefilled).toHaveBeenCalledWith('帮我新建一个团队应用：做一个客户拜访登记表，按销售和月份汇总'),
     )
   })
 
