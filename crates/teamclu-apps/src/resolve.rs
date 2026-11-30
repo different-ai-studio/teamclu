@@ -151,12 +151,19 @@ impl AppOps<'_> {
         let matches: Vec<&Value> = apps
             .iter()
             .filter(|a| {
-                ["name", "slug"].iter().any(|k| {
-                    a.get(*k)
-                        .and_then(Value::as_str)
-                        .map(|n| n.trim().to_lowercase() == wanted)
-                        .unwrap_or(false)
-                })
+                // An id handed to `--app` is still that app: the candidate
+                // list this returns on a miss shows ids, so a caller copying
+                // one from it must not be told it does not exist.
+                let by_id = row_str(a, "id")
+                    .map(|id| id == name.trim())
+                    .unwrap_or(false);
+                by_id
+                    || ["name", "slug"].iter().any(|k| {
+                        a.get(*k)
+                            .and_then(Value::as_str)
+                            .map(|n| n.trim().to_lowercase() == wanted)
+                            .unwrap_or(false)
+                    })
             })
             .collect();
         match matches.len() {
@@ -324,6 +331,12 @@ mod tests {
         };
         let err = ops.resolve_app("t1", &two).await.unwrap_err();
         assert!(err.contains("matches 2 apps"), "{err}");
+
+        let by_id = AppSelector {
+            app_name: Some("a3".into()),
+            ..Default::default()
+        };
+        assert_eq!(ops.resolve_app("t1", &by_id).await.unwrap()["id"], "a3");
 
         let none = AppSelector {
             app_name: Some("blog".into()),

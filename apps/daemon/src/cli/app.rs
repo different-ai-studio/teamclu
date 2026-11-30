@@ -48,7 +48,7 @@ pub struct AppTarget {
     /// The app's id.
     #[arg(long, conflicts_with = "app")]
     pub id: Option<String>,
-    /// The app's name or slug.
+    /// The app's name, slug, or id.
     #[arg(long)]
     pub app: Option<String>,
 }
@@ -350,7 +350,7 @@ pub struct Group<C: Subcommand> {
     /// The app's id.
     #[arg(long, global = true, conflicts_with = "app")]
     pub id: Option<String>,
-    /// The app's name or slug.
+    /// The app's name, slug, or id.
     #[arg(long, global = true)]
     pub app: Option<String>,
     #[command(subcommand)]
