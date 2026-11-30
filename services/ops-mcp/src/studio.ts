@@ -1,9 +1,13 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { CallToolResultSchema, McpError, type Tool } from '@modelcontextprotocol/sdk/types.js';
+import { Agent } from 'undici';
 import type { WithStudio } from './tools.js';
 
 export const prodStudioUrl = 'http://supabase-studio.teamclu-prod.svc.cluster.local:3000/api/mcp';
+
+// Studio can close MCP sockets while the next request is pending on a reused connection.
+const studioDispatcher = new Agent({ pipelining: 0 });
 
 type StudioStage = 'initialize' | 'tools/list' | 'tools/call';
 
@@ -66,8 +70,15 @@ export function connectToStudio(url: URL): WithStudio {
     const signal = AbortSignal.timeout(60_000);
     const transport = new StreamableHTTPClientTransport(url, {
       requestInit: { redirect: 'error' },
-      fetch: (request, init) => fetch(request, { ...init, redirect: 'error',
-        signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal }),
+      fetch: (request, init) => {
+        const options = {
+          ...init,
+          dispatcher: studioDispatcher,
+          redirect: 'error' as const,
+          signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
+        };
+        return fetch(request, options);
+      },
     });
     const client = new Client({ name: 'teamclu-ops-mcp', version: '0.1.0' });
     try {
