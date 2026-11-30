@@ -993,9 +993,8 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
     [skills.items],
   )
 
-  // Creating at the root of the shared tree. FileTree's own create flow hangs
-  // off a node's context menu, which an empty tree has none of — this is the
-  // only way in when the team has no documents yet.
+  // Naming a new note or folder at the root of the tree. The empty pane's
+  // right-click dialog is what starts this; a populated tree uses the row menu.
   async function handleRootCreate(name: string) {
     // A document with no extension is not a note to Obsidian — it cannot open
     // it, and hides it by default. Folders are named exactly as typed.
@@ -1120,8 +1119,9 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
             No "new document / new folder" here any more. This header acts on
             the tree root, and the root now holds exactly two fixed directories
             — a third would never sync, since the scanner only descends into
-            the fixed prefixes. Creating happens inside 资料库 or 知识库, from
-            the folder's own context menu.
+            the fixed prefixes. Creating happens inside 资料库 or 知识库: a
+            folder's context menu when the tree has rows, and a right-click on
+            the empty pane when it does not.
           */}
           {(section === 'mcp' || section === 'env') && (
             <Button
@@ -1397,6 +1397,7 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
               rootCreating={rootCreating}
               defaultFileExtension={KNOWLEDGE_DEFAULT_EXTENSION}
               onRootCreateCancel={() => setRootCreating(null)}
+              onRootCreateRequest={(kind) => setRootCreating(kind)}
               onRootCreateConfirm={(name) => {
                 void handleRootCreate(name)
               }}
