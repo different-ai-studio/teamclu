@@ -22,6 +22,8 @@ Environment, access, login wall, domain, data, files, and cron changes use `amux
 
 For TeamClu platform sign-in, organization roles, or protected pages and data endpoints, read the inherent `app-auth` skill before implementation. At release, verify its saved policies and report any auth acceptance limits.
 
+For pages that ask the app's agent to do something (`teamclu.action`), read the inherent `app-actions` skill. If you are working in an app's main session (a worktree under `.teamclu-main/`), you cannot deploy from it: the deploy class of commands is refused with `main_session_cannot_deploy`. Commit the change and ask the app owner in the session to publish it.
+
 ## Database changes (`migrations/`)
 
 Nobody can open a data app's database directly: not you, not the user, not another agent. Its credentials exist only inside the deployed function. So never hand the user a script to "run against production", and never block a deploy waiting for someone to create a table. Put every schema change in the checkout's `migrations/` folder and deploy:

@@ -16,3 +16,11 @@ teamclu.json
 .claude/
 .opencode/
 opencode.json
+
+# What an agent leaves behind when it checks its work in a browser
+# (screenshots, Playwright runs). Not part of the app; a deploy would commit it.
+output/
+screenshots/
+test-results/
+playwright-report/
+.playwright-mcp/

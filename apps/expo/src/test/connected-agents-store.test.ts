@@ -81,6 +81,7 @@ describe("ConnectedAgentsStore", () => {
       liveSessions: [{
         sessionId: "s1", lifecycle: 2, status: 2, stage: "", errorCode: "",
         errorMessage: "", failedStage: "", workspaceId: "w1", currentModel: "m1", worktree: "/x",
+        pendingPermissions: [],
       }],
     });
     expect(store.getState().presenceByAgentId.get("a1")?.liveSessions[0].currentModel).toBe("m1");

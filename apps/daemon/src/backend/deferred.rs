@@ -282,6 +282,16 @@ impl Backend for DeferredBackend {
             .await
     }
 
+    async fn fetch_session_model(
+        &self,
+        session_id: &str,
+        actor_id: &str,
+    ) -> BackendResult<Option<String>> {
+        self.inner()?
+            .fetch_session_model(session_id, actor_id)
+            .await
+    }
+
     async fn set_session_participant_workspace(
         &self,
         session_id: &str,

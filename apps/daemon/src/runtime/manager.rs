@@ -1641,6 +1641,8 @@ impl RuntimeManager {
                 workspace_id: h.workspace_id.clone(),
                 current_model: self.agent_state.model_or_default(&h.agent_id),
                 worktree: h.worktree.clone(),
+                // Filled by the daemon, which owns the permission ledger.
+                pending_permissions: Vec::new(),
             })
             .collect()
     }

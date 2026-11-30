@@ -17,6 +17,7 @@ import { parseStreamingUITree } from "@/lib/dynamic-ui/streaming";
 import { lazyNamed } from "@/lib/lazy-component";
 import { ToolCallCard } from "./ToolCallCard";
 import { AppLinkPrompt } from "./AppLinkPrompt";
+import { AppActionCard } from "./AppActionCard";
 import { CompactionRow } from "./CompactionRow";
 import { StreamMarkdown } from "./StreamMarkdown";
 import { ThinkingBlock } from "./ThinkingBlock";
@@ -87,8 +88,23 @@ function renderAgentProcessPart(part: MessagePart, basePath?: string) {
   return null;
 }
 
-/** Renders a single message with all its parts. Memoized to avoid re-renders when siblings change. */
-export const ChatMessage = React.memo(function ChatMessage({
+type ChatMessageProps = React.ComponentProps<typeof ChatMessageBody>;
+
+/**
+ * Renders a single message with all its parts. Memoized to avoid re-renders
+ * when siblings change. A visitor's action on an app page is a card, not a
+ * bubble (spec 2026-11-29 §4.3).
+ */
+export const ChatMessage = React.memo(function ChatMessage(props: ChatMessageProps) {
+  if (props.message.appAction) {
+    return (
+      <AppActionCard action={props.message.appAction} timestamp={props.message.timestamp} />
+    );
+  }
+  return <ChatMessageBody {...props} />;
+});
+
+const ChatMessageBody = React.memo(function ChatMessageBody({
   message,
   activeSessionId,
   basePath,

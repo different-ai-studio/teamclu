@@ -743,7 +743,7 @@ test("quota accepts a number or null, and nothing else", async () => {
   );
 });
 
-test("only the two machine routes are registered outside the user JWT", async () => {
+test("only the machine routes are registered outside the user JWT", async () => {
   const { router, routes } = makeRouter();
   registerApps(router);
   const nonBearer = routes
@@ -758,6 +758,9 @@ test("only the two machine routes are registered outside the user JWT", async ()
     ["/v1/internal/app-cron/tick", "cron-tick"],
     // The deployed app fetching its own storage credentials.
     ["/v1/apps/:appId/storage/sts", "app-token"],
+    // The deployed app posting and reading its server actions (spec 2026-11-29 §11).
+    ["/v1/apps/:appId/server-actions", "app-token"],
+    ["/v1/apps/:appId/server-actions/:actionId", "app-token"],
   ].sort());
 });
 
@@ -1103,4 +1106,157 @@ test('authenticated heartbeat runs persistent cleanup with raw service client an
  const result=await tick[2]({repository:undefined});
  assert.equal(result.body.cleanup.processed,0);assert.ok(tables.includes('app_lifecycle_operations'));assert.ok(tables.includes('app_cron_jobs'));
  assert.deepEqual(result.body.deployKeys, deployKeys);
+});
+
+// ── An app's main session and visitor actions (spec 2026-11-29) ────────────
+
+test("GET /agent answers 404 for an app without a main session", async () => {
+  const { router, routes } = makeRouter();
+  registerApps(router);
+  await assert.rejects(
+    findRoute(routes, "GET", "/v1/apps/:appId/agent")[2]({
+      params: { appId: "app-1" },
+      repository: { getAppMainSession: async () => null },
+    }),
+    (err: any) => err.statusCode === 404,
+  );
+});
+
+test("PUT /agent requires a session and an agent, and passes the worktree", async () => {
+  const { router, routes } = makeRouter();
+  registerApps(router);
+  const handler = findRoute(routes, "PUT", "/v1/apps/:appId/agent")[2];
+  let seen: any;
+  const repository = { enableAppMainSession: async (id: string, input: any) => { seen = { id, input }; return { appId: id }; } };
+  await assert.rejects(handler({ params: { appId: "app-1" }, json: { agentActorId: "a" }, repository }),
+    (err: any) => err.statusCode === 400);
+  await handler({ params: { appId: "app-1" }, json: { sessionId: "s", agentActorId: "a", worktreePath: "/w" }, repository });
+  assert.deepEqual(seen, { id: "app-1", input: { sessionId: "s", agentActorId: "a", worktreePath: "/w" } });
+});
+
+test("GET /actions forwards status and limit", async () => {
+  const { router, routes } = makeRouter();
+  registerApps(router);
+  let seen: any;
+  const out = await findRoute(routes, "GET", "/v1/apps/:appId/actions")[2]({
+    params: { appId: "app-1" },
+    query: new URLSearchParams("status=queued&limit=5"),
+    repository: { listAppActions: async (id: string, opts: any) => { seen = { id, opts }; return { items: [] }; } },
+  });
+  assert.deepEqual(seen, { id: "app-1", opts: { status: "queued", limit: 5 } });
+  assert.deepEqual(out.body, { items: [] });
+});
+
+test("POST /actions/:id/ack forwards the answer", async () => {
+  const { router, routes } = makeRouter();
+  registerApps(router);
+  let seen: any;
+  await findRoute(routes, "POST", "/v1/apps/:appId/actions/:actionId/ack")[2]({
+    params: { appId: "app-1", actionId: "act-1" },
+    json: { status: "done", reply: "好了", result: { n: 1 } },
+    repository: { ackAppAction: async (id: string, actionId: string, input: any) => { seen = { id, actionId, input }; return {}; } },
+  });
+  assert.deepEqual(seen, { id: "app-1", actionId: "act-1", input: { status: "done", reply: "好了", result: { n: 1 } } });
+});
+
+// --- server actions (spec 2026-11-29 §11) ---------------------------------
+
+test("server actions need the app's token, trimmed, and hand the body to the repository", async () => {
+  const { router, routes } = makeRouter();
+  registerApps(router);
+  const post = findRoute(routes, "POST", "/v1/apps/:appId/server-actions")[2];
+  let seen: any;
+  const repository = {
+    postAppServerAction: async (id: string, token: string, body: any) => {
+      seen = { id, token, body };
+      return { outcome: "created", action: { id: "x1", status: "queued" } };
+    },
+  };
+  await assert.rejects(
+    post({ params: { appId: "sa-1" }, getHeader: () => undefined, json: {}, repository }),
+    (err: any) => err.statusCode === 401,
+  );
+  const res = await post({
+    params: { appId: "sa-1" },
+    getHeader: (h: string) => (h === "authorization" ? "Bearer  t0k " : undefined),
+    json: { name: "resume.evaluate", clientId: "application-1", data: { id: 1 } },
+    repository,
+  });
+  assert.equal(res.statusCode, 202);
+  assert.deepEqual(res.body, { id: "x1", status: "queued" });
+  assert.equal(seen.token, "t0k");
+  assert.equal(seen.body.name, "resume.evaluate");
+});
+
+test("server action outcomes map to their answers", async () => {
+  const { router, routes } = makeRouter();
+  registerApps(router);
+  const post = findRoute(routes, "POST", "/v1/apps/:appId/server-actions")[2];
+  const cases: Array<[string, number, string]> = [
+    ["server_actions_off", 403, "server_actions_off"],
+    ["no_main_session", 409, "no_main_session"],
+    ["agent_disabled", 409, "agent_disabled"],
+    ["daily_cap", 429, "daily_cap"],
+  ];
+  for (const [outcome, status, code] of cases) {
+    const repository = { postAppServerAction: async () => ({ outcome, action: null }) };
+    await assert.rejects(
+      post({ params: { appId: `sa-${outcome}` }, getHeader: () => "Bearer t", json: { name: "a" }, repository }),
+      (err: any) => err.statusCode === status && err.code === code,
+      outcome,
+    );
+  }
+  const dup = await post({
+    params: { appId: "sa-dup" },
+    getHeader: () => "Bearer t",
+    json: { name: "a" },
+    repository: { postAppServerAction: async () => ({ outcome: "duplicate", action: { id: "x1", status: "done" } }) },
+  });
+  assert.equal(dup.statusCode, 202, "a repeat answers with the first action");
+});
+
+test("server actions are rate-limited per app", async () => {
+  const { router, routes } = makeRouter();
+  registerApps(router);
+  const post = findRoute(routes, "POST", "/v1/apps/:appId/server-actions")[2];
+  const repository = { postAppServerAction: async () => ({ outcome: "created", action: { id: "x", status: "queued" } }) };
+  const call = () => post({ params: { appId: "sa-burst" }, getHeader: () => "Bearer t", json: { name: "a" }, repository });
+  for (let i = 0; i < 60; i++) await call();
+  await assert.rejects(call(), (err: any) => err.statusCode === 429 && err.code === "rate_limited");
+});
+
+test("reading a server action needs the token and a uuid", async () => {
+  const { router, routes } = makeRouter();
+  registerApps(router);
+  const get = findRoute(routes, "GET", "/v1/apps/:appId/server-actions/:actionId")[2];
+  const repository = { getAppServerAction: async () => ({ id: "x", status: "done", reply: "ok" }) };
+  await assert.rejects(
+    get({ params: { appId: "a", actionId: "not-a-uuid" }, getHeader: () => "Bearer t", repository }),
+    (err: any) => err.statusCode === 404,
+  );
+  const res = await get({
+    params: { appId: "a", actionId: "00000000-0000-0000-0000-000000000001" },
+    getHeader: () => "Bearer t",
+    repository,
+  });
+  assert.equal(res.body.reply, "ok");
+  await assert.rejects(
+    get({
+      params: { appId: "a", actionId: "00000000-0000-0000-0000-000000000001" },
+      getHeader: () => "Bearer t",
+      repository: { getAppServerAction: async () => null },
+    }),
+    (err: any) => err.statusCode === 404,
+  );
+});
+
+test("PUT /agent/server-actions needs a boolean", async () => {
+  const { router, routes } = makeRouter();
+  registerApps(router);
+  const put = findRoute(routes, "PUT", "/v1/apps/:appId/agent/server-actions")[2];
+  let seen: any;
+  const repository = { setAppServerActions: async (id: string, on: boolean) => { seen = { id, on }; return { appId: id }; } };
+  await assert.rejects(put({ params: { appId: "a" }, json: { enabled: "yes" }, repository }), (err: any) => err.statusCode === 400);
+  await put({ params: { appId: "a" }, json: { enabled: true }, repository });
+  assert.deepEqual(seen, { id: "a", on: true });
 });

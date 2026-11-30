@@ -672,6 +672,24 @@ export function buildAppStorageEnv(input: {
 }
 
 /**
+ * The env an app needs to post server actions into its main session
+ * (docs/specs/2026-11-29-app-agent-session-design.md §11). Injected on every
+ * finalize whether or not server actions are on: the switch decides, so
+ * turning it on needs no redeploy.
+ */
+export function buildAppActionEnv(input: {
+  appId: string;
+  token: string;
+  cloudApiUrl: string;
+}): Record<string, string> {
+  return {
+    TEAMCLU_APP_ID: input.appId,
+    TEAMCLU_ACTION_TOKEN: input.token,
+    TEAMCLU_ACTION_URL: `${input.cloudApiUrl}/v1/apps/${input.appId}/server-actions`,
+  };
+}
+
+/**
  * Hold the deploy until FC can serve what `ensureFunction` wrote, so `live`
  * means the page answers rather than `412 function is pending state` (a new
  * container app spends ~20 s pulling its image). A function FC failed to start

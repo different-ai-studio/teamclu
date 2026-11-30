@@ -24,6 +24,8 @@ import { makeSupabaseTraefikDomainLookup } from "./lib/apps-traefik-provider.js"
 import { createServiceRoleClient } from "./lib/supabase.js";
 import { appRoleBindings } from "./lib/app-role-bindings.js";
 import { findAppOrgRoleIdentities } from "./lib/apps-org-role-identity.js";
+import { makeActionLoginReader, makeAppActionsHook, withActionLogin } from "./lib/app-main-session/index.js";
+import { publishAgentInbox } from "./lib/push-dispatch.js";
 
 // ---------------------------------------------------------------------------
 // Environment (used only for /v1 business API). Read lazily inside the deps
@@ -58,7 +60,29 @@ export { makeForgeDeps };
  * Exported for the container entry (server.ts), the only `createApp()` call.
  */
 export function vanityLookup() {
-  return makeVanityLookup({ getServiceRoleClient: createServiceRoleClient });
+  return withActionLogin(
+    makeVanityLookup({ getServiceRoleClient: createServiceRoleClient }),
+    actionLoginReader(),
+  );
+}
+
+/** Shared by both lookups so one app costs one cached read. */
+let sharedActionLoginReader: ((appId: string) => Promise<boolean>) | null = null;
+function actionLoginReader() {
+  sharedActionLoginReader ??= makeActionLoginReader(createServiceRoleClient);
+  return sharedActionLoginReader;
+}
+
+/**
+ * Where a visitor's action on an app page goes: TeamClu's main session for
+ * the app (spec 2026-11-29). Service role, for the same tokenless reason as
+ * {@link vanityLookup}.
+ */
+export function appActionsHook() {
+  return makeAppActionsHook({
+    getClient: createServiceRoleClient,
+    publishInbox: (message) => publishAgentInbox(message, pushDeps()),
+  });
 }
 
 /** uuid columns: a non-uuid `.eq()` is a query ERROR, not an empty result. */
@@ -78,7 +102,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  * that `apps-vanity.ts` documents.
  */
 export function loginAppLookup() {
-  return makeSupabaseLoginAppLookup(createServiceRoleClient);
+  return withActionLogin(makeSupabaseLoginAppLookup(createServiceRoleClient), actionLoginReader());
 }
 
 /**
@@ -314,6 +338,8 @@ export function makeSystemRepoFactory() {
       // catalog writes. Admin endpoints never call getUser().
       publishableKey: serviceKey,
       accessToken: serviceKey,
+      // An app's server action wakes its agent through the inbox (spec 2026-11-29 §11).
+      publishAgentInbox: (message: Record<string, unknown>) => publishAgentInbox(message, pushDeps()),
       ...makeDeployDeps(),
       ...makeAppStorageDeps(),
       ...makeForgeDeps(),

@@ -1410,6 +1410,13 @@ public nonisolated struct Amux_LiveSession: Sendable {
   /// local directory this attachment runs in
   public var worktree: String = String()
 
+  /// Tool approvals this session's agent is waiting on. The live
+  /// `permission_request` event reaches only the clients that had the session
+  /// open when it fired; this retained copy lets a client that opens it later
+  /// still show the approval. Cleared once the request is granted, denied,
+  /// cancelled or timed out.
+  public var pendingPermissions: [Amux_AcpPermissionRequest] = []
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -3876,7 +3883,7 @@ nonisolated extension Amux_WorktreeCatalog: SwiftProtobuf.Message, SwiftProtobuf
 
 nonisolated extension Amux_LiveSession: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".LiveSession"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}session_id\0\u{1}lifecycle\0\u{1}status\0\u{1}stage\0\u{3}error_code\0\u{3}error_message\0\u{3}failed_stage\0\u{3}workspace_id\0\u{3}current_model\0\u{1}worktree\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}session_id\0\u{1}lifecycle\0\u{1}status\0\u{1}stage\0\u{3}error_code\0\u{3}error_message\0\u{3}failed_stage\0\u{3}workspace_id\0\u{3}current_model\0\u{1}worktree\0\u{3}pending_permissions\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -3894,6 +3901,7 @@ nonisolated extension Amux_LiveSession: SwiftProtobuf.Message, SwiftProtobuf._Me
       case 8: try { try decoder.decodeSingularStringField(value: &self.workspaceID) }()
       case 9: try { try decoder.decodeSingularStringField(value: &self.currentModel) }()
       case 10: try { try decoder.decodeSingularStringField(value: &self.worktree) }()
+      case 11: try { try decoder.decodeRepeatedMessageField(value: &self.pendingPermissions) }()
       default: break
       }
     }
@@ -3930,6 +3938,9 @@ nonisolated extension Amux_LiveSession: SwiftProtobuf.Message, SwiftProtobuf._Me
     if !self.worktree.isEmpty {
       try visitor.visitSingularStringField(value: self.worktree, fieldNumber: 10)
     }
+    if !self.pendingPermissions.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.pendingPermissions, fieldNumber: 11)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -3944,6 +3955,7 @@ nonisolated extension Amux_LiveSession: SwiftProtobuf.Message, SwiftProtobuf._Me
     if lhs.workspaceID != rhs.workspaceID {return false}
     if lhs.currentModel != rhs.currentModel {return false}
     if lhs.worktree != rhs.worktree {return false}
+    if lhs.pendingPermissions != rhs.pendingPermissions {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

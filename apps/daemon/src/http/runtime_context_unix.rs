@@ -64,6 +64,9 @@ pub(crate) fn router(state: HttpState) -> Router {
             post(super::runtime_context::cloud_token_unix)
                 .get(super::runtime_context::cloud_token_unix),
         )
+        // `amuxd app` over the socket, so the deploy class knows its caller
+        // (docs/specs/2026-11-29-app-agent-session-design.md §4.7).
+        .route("/v1/app-ops", post(super::app_ops::app_ops_unix))
         .with_state(state)
 }
 
@@ -185,6 +188,73 @@ mod tests {
             .map(|(_, b)| b.to_string())
             .unwrap_or_default();
         (status, body)
+    }
+
+    async fn app_ops(path: &Path, body: &str) -> (u16, serde_json::Value) {
+        let mut stream = UnixStream::connect(path).await.expect("connect");
+        let req = format!(
+            "POST /v1/app-ops HTTP/1.1\r\nHost: amuxd\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).await.unwrap();
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        let status: u16 = text
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .expect("status line");
+        let body = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+        (
+            status,
+            serde_json::from_str(body).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    /// Spec 2026-11-29 §4.7: a caller descended from the host of an app's
+    /// main-session worktree may not deploy; one from any other host may
+    /// get as far as the flow itself.
+    #[tokio::test]
+    async fn the_socket_refuses_deploying_from_a_main_session_worktree() {
+        // The main folder's name follows the brand (`.teamclu-main` here).
+        let _brand = crate::test_brand_env::BrandEnvGuard::set("teamclu");
+        let service = Arc::new(RuntimeContextService::new());
+        let dir = tempfile::tempdir().unwrap();
+        let state = state_with(Arc::clone(&service), dir.path());
+        let path = short_socket_path("appops");
+        let listener = bind(&path).expect("bind");
+        let (join, shutdown) = spawn(listener, path.clone(), state);
+
+        let me = std::process::id();
+        let start_time = process_info(me).expect("own start time").start_time;
+        service.register_host_process(
+            crate::proto::amux::AgentType::Pi,
+            "pi-main",
+            HostProcess {
+                pid: me,
+                start_time,
+            },
+        );
+        service.register_host_worktree("pi-main", "/home/u/apps/.teamclu-main/ledger");
+
+        let (status, out) = app_ops(&path, r#"{"action":"deploy","appId":"a1"}"#).await;
+        assert_eq!(status, 200);
+        assert_eq!(out["ok"], false);
+        assert_eq!(out["error"]["code"], "main_session_cannot_deploy");
+        assert_eq!(out["error"]["exit"], 4);
+
+        // Reading from the main session is fine: it goes on to the flow.
+        let (_, out) = app_ops(&path, r#"{"action":"agent_show","appId":"a1"}"#).await;
+        assert_ne!(out["error"]["code"], "main_session_cannot_deploy");
+
+        // The same caller from an ordinary worktree is not refused here.
+        service.register_host_worktree("pi-main", "/home/u/apps/ledger");
+        let (_, out) = app_ops(&path, r#"{"action":"deploy","appId":"a1"}"#).await;
+        assert_ne!(out["error"]["code"], "main_session_cannot_deploy");
+
+        let _ = shutdown.send(());
+        let _ = join.await;
     }
 
     #[tokio::test]

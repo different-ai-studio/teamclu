@@ -695,6 +695,8 @@ struct CloudParticipantState {
     last_processed_message_id: Option<String>,
     #[serde(rename = "workspaceId", default)]
     workspace_id: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
 }
 
 impl CloudApiBackend {
@@ -1031,6 +1033,19 @@ impl Backend for CloudApiBackend {
             .await?
             .and_then(|p| p.workspace_id)
             .filter(|w| !w.is_empty()))
+    }
+
+    async fn fetch_session_model(
+        &self,
+        session_id: &str,
+        actor_id: &str,
+    ) -> BackendResult<Option<String>> {
+        Ok(self
+            .fetch_participant(session_id, actor_id)
+            .await?
+            .and_then(|p| p.model)
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty()))
     }
 
     async fn set_session_participant_workspace(
@@ -2950,6 +2965,45 @@ mod tests {
             .upsert_session_participant("session-1", "actor-2")
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn fetch_session_model_reads_this_actors_participant_row() {
+        let server = MockServer::start().await;
+        mount_refresh(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/v1/sessions/session-1/participants"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "items": [
+                    { "actorId": "member-1", "model": "team/max" },
+                    { "actorId": "agent-1", "model": "team/default", "workspaceId": "ws-a" },
+                    { "actorId": "agent-2", "model": "  " }
+                ]
+            })))
+            .mount(&server)
+            .await;
+        let backend = CloudApiBackend::new(config(&server));
+        assert_eq!(
+            backend
+                .fetch_session_model("session-1", "agent-1")
+                .await
+                .unwrap(),
+            Some("team/default".to_string())
+        );
+        assert_eq!(
+            backend
+                .fetch_session_model("session-1", "agent-2")
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            backend
+                .fetch_session_model("session-1", "agent-3")
+                .await
+                .unwrap(),
+            None
+        );
     }
 
     #[tokio::test]

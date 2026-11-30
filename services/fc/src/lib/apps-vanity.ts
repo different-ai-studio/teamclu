@@ -50,6 +50,11 @@ export interface VanityApp {
   customDomain: string | null;
   /** `apps.custom_domain_verified_at` — null means stored but NOT served. */
   customDomainVerifiedAt: string | null;
+  /**
+   * The app takes visitor actions at `/__teamclu/action` (see
+   * `apps-action-gateway.ts`). Set by `withActionLogin`, not read off the row.
+   */
+  actionLogin?: boolean;
 }
 
 /**

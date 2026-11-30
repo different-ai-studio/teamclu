@@ -395,6 +395,15 @@ const runtimeStateLeaseManager = createSharedModuleLeaseManager<string>({
       defaultCatalogModelCount: presence.defaultWorkspaceModels.length,
     })
     enqueueActorPresenceSync(actor.actorId, updates, defaultCatalog)
+    // Approvals the daemon is still waiting on, for sessions this client did
+    // not have open when the live permission_request fired. Loaded lazily: the
+    // handler pulls in the session stores, and most snapshots carry none.
+    if (presence.liveSessions.some((live) => live.pendingPermissions.length > 0)) {
+      const daemonActorId = actor.actorId
+      void import('@/lib/teamclu/restore-pending-permissions')
+        .then((m) => m.restorePendingPermissionsFromPresence(daemonActorId, presence))
+        .catch((e) => console.warn('[runtime-state] restoring pending approvals failed', e))
+    }
     })
     controls.setCleanup(unlisten)
     if (!controls.isCurrent()) return

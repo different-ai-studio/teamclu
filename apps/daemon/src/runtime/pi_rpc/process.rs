@@ -777,6 +777,7 @@ impl PiProcessPool {
         #[cfg(unix)]
         if let Some(pid) = child.id() {
             if let Some(service) = self.context_service.read().as_ref() {
+                service.register_host_worktree(&generation_id, worktree);
                 match crate::runtime::proc_tree::process_info(pid) {
                     Some(info) => service.register_host_process(
                         crate::proto::amux::AgentType::Pi,

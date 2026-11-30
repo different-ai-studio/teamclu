@@ -95,6 +95,7 @@ import {
 import {
   appOssObjectName,
   assertDeployAllowed,
+  buildAppActionEnv,
   buildAppStorageEnv,
   checkDeployInProgress,
   deployUnavailable,
@@ -133,11 +134,14 @@ import {
   readRuntimeObservations,
 } from "../../provisioning/app-runtime-observations.js";
 import {
+  APP_ACTION_TOKEN_KIND,
   APP_STORAGE_TOKEN_KIND,
+  constantTimeEquals,
   deleteAppSecretSupabase,
   getAppSecretSupabase,
   open as openAppSecret,
   putAppSecretSupabase,
+  readAppSecretsEncryptionKey,
   seal as sealAppSecret,
 } from "../../provisioning/app-secrets.js";
 import {
@@ -163,7 +167,6 @@ import {
 import {
   randomBytes,
   randomUUID,
-  timingSafeEqual,
 } from "node:crypto";
 
 /** Allocated code rows must not enter a historical worker's UUID fallback. */
@@ -328,22 +331,6 @@ function parseAppDataFilter(query: any): { column: string; op: FilterOp; value?:
   return { column, op, value: query?.filterValue };
 }
 
-/**
- * Constant-time string compare for secrets that arrive over the wire.
- *
- * `timingSafeEqual` throws on a length mismatch, which would itself leak the
- * expected length, so lengths are folded in as a boolean instead of short
- * -circuiting: both branches do the same work and the comparison always runs
- * over equal-length buffers.
- */
-function constantTimeEquals(expected: string, actual: string): boolean {
-  const a = Buffer.from(String(expected), "utf8");
-  const b = Buffer.from(String(actual ?? ""), "utf8");
-  const padded = Buffer.alloc(a.length);
-  b.copy(padded, 0, 0, Math.min(a.length, b.length));
-  return timingSafeEqual(a, padded) && a.length === b.length;
-}
-
 function assertNoUnexpectedOriginEntries(summary: { driftFields: string[] }): void {
   const fields = summary.driftFields.filter(field => field === "extraHttpTriggers" || field === "customDomainAliases");
   if (fields.length) throw new ApiError(409, "origin_security_drift", `origin security drift: ${fields.join(", ")}`);
@@ -447,6 +434,30 @@ export function makeAppsRepo(host: any) {
       endpoint: appStorage.endpoint,
       cloudApiUrl,
     });
+  }
+
+  /**
+   * Mint + seal + return the server-action env for one finalize (spec
+   * 2026-11-29 §11). Optional like storage: no public Cloud API URL or no
+   * app-secrets key means no env, and a failure to seal is logged rather than
+   * failing the deploy — the app simply cannot post server actions until the
+   * next one.
+   */
+  async function buildActionEnvForFinalize(app) {
+    const cloudApiUrl = readAppsCloudApiUrl();
+    if (!cloudApiUrl || !readAppSecretsEncryptionKey()) return undefined;
+    try {
+      const token = randomBytes(32).toString("base64url");
+      const admin = await serviceRoleClient("seal app action token");
+      await putAppSecretSupabase(admin, app.id, APP_ACTION_TOKEN_KIND, token);
+      return buildAppActionEnv({ appId: app.id, token, cloudApiUrl });
+    } catch (err) {
+      console.warn("[apps] could not seal the app action token; this deploy gets no server-action env", {
+        appId: app.id,
+        error: String(err instanceof Error ? err.message : err),
+      });
+      return undefined;
+    }
   }
 
   /** Move the app into "env changed since the last deploy". */
@@ -1429,6 +1440,9 @@ export function makeAppsRepo(host: any) {
         // credential that is stored but never handed to the function is one the
         // app cannot use, and the failure only shows up on the second deploy.
         const storageEnv = await buildStorageEnvForFinalize(existing);
+        // Fresh every finalize with no grace (spec 2026-11-29 §11, Q8): an
+        // app retries once on 401 while the new function takes over.
+        const actionEnv = await buildActionEnvForFinalize(existing);
         // Unlike the storage token, NOT fresh per finalize: a cron request can
         // arrive while this deploy is swapping the function, and the old
         // function must still verify it (app-cron-signing.ts).
@@ -1457,7 +1471,9 @@ export function makeAppsRepo(host: any) {
           fcFunctionName: existing.fc_function_name,
           ossObjectName: appOssObjectName(appId),
           platformAuthEnv,
-          storageEnv,
+          // Both are platform-injected env; finalizeDeploy merges this map
+          // whole, so the action env rides it whether or not storage is on.
+          storageEnv: storageEnv || actionEnv ? { ...storageEnv, ...actionEnv } : undefined,
           cronSigningEnv,
           userEnv,
           // What the daemon read out of the app's own declaration.

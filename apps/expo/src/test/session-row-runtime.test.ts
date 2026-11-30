@@ -89,6 +89,7 @@ function presence(sessions: Array<{ sessionId: string; status: number; worktree?
     liveSessions: sessions.map((s) => ({
       sessionId: s.sessionId, lifecycle: 2, status: s.status, stage: "", errorCode: "",
       errorMessage: "", failedStage: "", workspaceId: "", currentModel: "", worktree: s.worktree ?? "",
+      pendingPermissions: [],
     })),
   };
 }

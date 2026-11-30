@@ -149,6 +149,8 @@ pub struct MockState {
     pub session_cursors: HashMap<(String, String), String>,
     /// (session_id, actor_id) → workspace, same source.
     pub session_workspaces: HashMap<(String, String), String>,
+    /// (session_id, actor_id) → model, same source.
+    pub session_models: HashMap<(String, String), String>,
     pub ensured_agent_types: Vec<(Vec<String>, String)>,
     pub default_workspace_ids: Vec<String>,
     pub set_default_workspace_error: Option<String>,
@@ -414,6 +416,20 @@ impl Backend for MockBackend {
             .lock()
             .unwrap()
             .session_workspaces
+            .get(&(session_id.to_string(), actor_id.to_string()))
+            .cloned())
+    }
+
+    async fn fetch_session_model(
+        &self,
+        session_id: &str,
+        actor_id: &str,
+    ) -> BackendResult<Option<String>> {
+        Ok(self
+            .state
+            .lock()
+            .unwrap()
+            .session_models
             .get(&(session_id.to_string(), actor_id.to_string()))
             .cloned())
     }

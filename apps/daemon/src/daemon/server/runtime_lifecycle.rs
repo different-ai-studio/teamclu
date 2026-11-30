@@ -690,7 +690,12 @@ impl DaemonServer {
         // (`is_gateway` ⇒ `PermissionPolicy::Full`). A session's own choice is
         // remembered. A device default is not copied onto the session; a
         // restart with no client mode reads that one default.
-        let is_gateway = self.session_has_gateway_binding(session_id).await;
+        //
+        // An app's main session is unattended the same way: visitors' actions
+        // start its turns with nobody at the desk (spec 2026-11-29 §9 Q7,
+        // decided full access). Deploying from it stays refused regardless.
+        let is_gateway = self.session_has_gateway_binding(session_id).await
+            || crate::http::app_ops::is_main_session_worktree(&resolved_worktree);
         let permission =
             self.permission_for_session_start(session_id, is_gateway, client_permission_mode);
         let context = self

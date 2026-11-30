@@ -432,6 +432,12 @@ message LiveSession {
   string workspace_id = 8;
   string current_model = 9;
   string worktree = 10;       // local directory this attachment runs in
+  // Tool approvals this session's agent is waiting on. The live
+  // `permission_request` event reaches only the clients that had the session
+  // open when it fired; this retained copy lets a client that opens it later
+  // still show the approval. Cleared once the request is granted, denied,
+  // cancelled or timed out.
+  repeated AcpPermissionRequest pending_permissions = 11;
 }
 
 // ═══════════════════════════════════════════

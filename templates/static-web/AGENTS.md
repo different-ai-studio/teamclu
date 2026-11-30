@@ -76,6 +76,35 @@ async function storageCredentials() {
 
 涉及平台登录、角色权限或受保护接口时，使用内置 `app-auth` skill。
 
+## 让页面请 agent 做事（`teamclu.action`）
+
+app 可以开启**主会话**：主人的 agent 在一个专用 worktree 里照看这个 app。页面引入
+`/__teamclu/sdk.js` 后调用 `teamclu.action(name, data)`，平台确认访客身份后把动作写进
+主会话、唤醒 agent，agent 处理完把一句话结果回给页面：
+
+```html
+<script src="/__teamclu/sdk.js"></script>
+<script type="module">
+  const h = await teamclu.action('feedback.submit', { text })
+  const done = await h.wait()          // { status, reply, result }
+</script>
+```
+
+- 主会话要由 app 管理员在 TeamClu 的 app 面板（Agent 分组）开启；没开时动作会收到
+  `409 no_main_session`，页面要把它显示成「暂不可用」。
+- 只在部署后的 app 域名上可用，本地 `pnpm dev` 没有 `/__teamclu/`；这个前缀被平台
+  保留，不要在 `public/` 下建同名目录。
+- 访客必须登录；没登录时 SDK 会自动跳转平台登录，页面本身照旧公开。
+- 页面、数据格式、错误处理和 agent 怎么回复，都以内置 `app-actions` skill 为准。
+
+**什么时候用**：访客交上来的东西需要有人判断再处理（反馈分类后回复、报名申请初审、按访客的请求更新页面内容），就做成动作；
+页面上能直接算出来的不要交给 agent。用户没提 AI 时，拿不准就在回复里提一句让用户决定，
+不要自作主张加按钮。每个动作都要有退路：没开主会话、agent 离线时，页面照样能看能用，
+按钮显示「暂不可用」即可。
+
+**做完要告诉用户**：部署后在回复里说一句「这个功能要在 TeamClu 的 app 面板 → Agent 分组
+→ **开启主会话**后才会工作」，否则访客点了只会看到「暂不可用」。
+
 ## 登录（`auth_mode`）
 
 **模板不实现登录。** app 没有登录页、没有回调路由、没有自己的会话 cookie，也没有任何
@@ -117,4 +146,5 @@ app 自己的查询层才是真正的边界。
 ## 没有数据库
 
 这是纯静态应用，没有后端、没有数据库。如果用户要的功能需要存数据，
-告诉他们应该建一个「数据操作」类型的应用。
+告诉他们应该建一个「数据操作」类型的应用。只是想让访客提交点东西、请 agent 处理
+（反馈、申请、让 agent 更新页面内容），可以用上面的 `teamclu.action`，不需要数据库。
