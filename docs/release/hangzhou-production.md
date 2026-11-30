@@ -7,11 +7,11 @@ Atlas stays dormant. The Belayo Dokploy and legacy dev Compose workflows continu
 to run independently. Coordinate shared changes so each environment's Cloud API
 remains compatible with its database at deployment time.
 
-## Inspect production from Codex
+## Inspect production with ops-mcp
 
-Use [TeamClu ops-mcp](../../services/ops-mcp/README.md#use-hangzhou-prod-from-codex)
-for read-only checks through Studio. Sign in with WeCom and use the `prod_ops`
-role for Studio tools. Read the platform migration ledger through
+[TeamClu ops-mcp](../../services/ops-mcp/README.md) gives authorized AI agents
+read-only access to Hangzhou Prod through Studio. Sign in with WeCom and use
+the `prod_ops` role for Studio tools. Read the platform migration ledger through
 `execute_sql` against `_selfhost.schema_migrations`. Follow the database
 release steps below to apply migrations and verify the release with the DBA.
 

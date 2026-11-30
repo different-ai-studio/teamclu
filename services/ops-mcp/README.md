@@ -1,8 +1,9 @@
 # TeamClu Ops MCP
 
-## Use Hangzhou Prod from Codex
-
+TeamClu Ops MCP gives authorized AI agents read-only access to Hangzhou Prod through MCP.
 Ask a TeamClu operator to enable access for your WeCom account.
+
+## Use Hangzhou Prod from Codex
 
 **Codex desktop**
 
@@ -18,3 +19,7 @@ codex mcp login ops-mcp
 ```
 
 After signing in, ask Codex to use `ops-mcp` to inspect Hangzhou Prod. If Codex asks you to sign in again, repeat the WeCom login.
+
+## Claude Code
+
+WeCom sign-in is pending verification.

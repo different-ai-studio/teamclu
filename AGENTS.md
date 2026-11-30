@@ -387,8 +387,8 @@ everything else lives in its domain's own `__tests__/`.
 
 ### Database schema changes
 
-- For Hangzhou Prod read-only inspection from Codex, use the
-  [TeamClu ops-mcp connection guide](services/ops-mcp/README.md#use-hangzhou-prod-from-codex).
+- For Hangzhou Prod read-only inspection by AI agents, use the
+  [TeamClu ops-mcp connection guide](services/ops-mcp/README.md).
   Studio tools require the `prod_ops` role.
 - For routine Hangzhou production platform RDS schema, RLS and RPC changes,
   use the approved ACK `db-migrations` Job with `teamclu_platform_admin`.
