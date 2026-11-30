@@ -9,6 +9,7 @@ import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { basenameOf, dirnameOf, isPathUnder, isSamePath, joinPathLike } from "@/lib/fs-path";
+import { allowFsScopeDirs } from "@/lib/fs-scope";
 import { isChatInputDropTarget, isPointOverElement } from "@/lib/ui/chat-file-drop";
 import { isTauri } from "@/lib/utils";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -130,6 +131,13 @@ export function useOsFileDrop({
 
           const targetDir = dragOverPathRef.current || treeRoot;
           if (!targetDir) return;
+
+          // Tauri's drop handler grants dropped paths only to the asset-protocol
+          // scope, NOT to tauri-plugin-fs — so reading the source via plugin-fs
+          // is "forbidden path" for anything outside the granted roots (SEC-2).
+          // Widen the plugin scope ourselves before copying; recursive so folder
+          // drops can read their children too.
+          await allowFsScopeDirs(paths);
 
           const { copyExternalFiles } = await import('../file-tree-operations');
           const success = await copyExternalFiles(paths, targetDir);

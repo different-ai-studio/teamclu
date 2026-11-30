@@ -17,11 +17,12 @@
 //! 2. This module — the brand's amuxd home at startup, then each workspace as
 //!    it is opened and any extra skill-scan directory the user has configured.
 //! 3. Tauri itself — the dialog plugin calls `allow_file` / `allow_directory`
-//!    for whatever the user picks in an open/save dialog, and the drag-drop
-//!    handler does the same for dropped paths *before* emitting the event
-//!    (`tauri::manager::window`). Neither needs anything from us, which is why
-//!    "save an attachment anywhere" and "drag a file in from Finder" keep
-//!    working under a narrow scope.
+//!    for whatever the user picks in an open/save dialog, which is why
+//!    "save an attachment anywhere" keeps working under a narrow scope.
+//!    OS drag-drop is NOT covered by this: Tauri's drop handler grants dropped
+//!    paths only to the asset-protocol scope (`tauri::Scopes`), never to
+//!    tauri-plugin-fs. Frontend drop handlers must call `allow_fs_scope_dirs`
+//!    for the dropped paths before reading them (see `use-os-file-drop.ts`).
 //!
 //! Runtime grants live in memory and do **not** survive a restart. Anything
 //! that must work on a cold start has to come from source 1 or 2, not from a
