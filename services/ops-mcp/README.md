@@ -35,7 +35,7 @@ The local `get_service_health` tool is available to both roles. Studio tools req
 
 ## Tool routing
 
-Register a local tool with its schema, required role and handler in `src/tools.ts`. The Studio adapter discovers the entire catalog from `tools/list`, including pages, and forwards the advertised name and arguments to `tools/call`. A Studio entry whose name collides with a local tool gets a `studio.` prefix. Studio and WeCom requests use direct connections. The gateway keeps the caller's OAuth token and policy local. It connects only to the configured private Studio service.
+Register a local tool with its schema, required role and handler in `src/tools.ts`. The Studio adapter discovers the catalog from `tools/list`, including pages, and forwards authorized tool calls to Studio. The gateway omits `apply_migration` from discovery and rejects direct calls to it. A Studio entry whose name collides with a local tool gets a `studio.` prefix. Studio and WeCom requests use direct connections. The gateway keeps the caller's OAuth token and policy local. It connects only to the configured private Studio service.
 
 Studio tool capabilities follow the privileges of the deployed Studio instance. In particular, forwarding `execute_sql` exposes the effective table read access of Studio's database role to `prod_ops`. Check the deployed tool catalog, runtime DB role and effective grants before enrolling the gateway and when upgrading Studio. A Studio upgrade can change the advertised tool list. Studio's `list_migrations` reads the Studio migration history.
 

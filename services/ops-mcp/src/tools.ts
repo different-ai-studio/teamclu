@@ -9,6 +9,8 @@ export interface StudioSession {
 
 export type WithStudio = <T>(use: (studio: StudioSession) => Promise<T>) => Promise<T>;
 
+const blockedMigrationTool = 'apply_migration';
+
 type LocalTool = {
   definition: Tool;
   role: ToolRole;
@@ -37,6 +39,7 @@ async function studioCatalog(studio: StudioSession) {
   const reserved = new Set([...localTools.keys(), ...source.map((tool) => tool.name)]);
   const upstreamNames = new Set<string>();
   for (const tool of source) {
+    if (tool.name === blockedMigrationTool) continue;
     let name = tool.name;
     if (upstreamNames.has(name)) throw new Error('invalid_studio_catalog');
     upstreamNames.add(name);
@@ -67,6 +70,7 @@ export function createToolRouter(withStudio?: WithStudio) {
     },
     async call(identity: OpsIdentity, name: string, args: Record<string, unknown>, loadPolicy: () => Promise<OpsPolicy>,
       onRoute: (route: { tool: string; backend: 'local' | 'studio' }) => void = () => {}) {
+      if (name === blockedMigrationTool) throw new Error('forbidden');
       const policy = await loadPolicy();
       const local = localTools.get(name);
       if (local) {
