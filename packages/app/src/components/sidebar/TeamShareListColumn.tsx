@@ -23,7 +23,6 @@ import {
   ChevronDown,
   Trash2,
   Download,
-  FolderOpen,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -53,10 +52,8 @@ import { getBackend } from '@/lib/backend/provider'
 import {
   createNewFile,
   createNewFolder,
-  openWithDefaultApp,
   revealInFinder,
 } from '@/components/workspace/file-tree-operations'
-import { openFolderInFileManagerLabel } from '@/lib/platform-labels'
 import { SkillFileTree, SkillRootMenuItems } from '@/components/teamshare/SkillFileTree'
 import { cn } from '@/lib/utils'
 import { SidebarCollapseToggle } from '@/components/app-sidebar'
@@ -97,7 +94,7 @@ import { KnowledgeSyncFooter } from '@/components/teamshare/KnowledgeSyncFooter'
 import { KnowledgeInboxStrip } from '@/components/teamshare/KnowledgeInboxStrip'
 import { WikiMaintainerCard } from '@/components/teamshare/WikiMaintainerCard'
 import { useTeamConflictsStore } from '@/stores/team-conflicts'
-import { ObsidianIcon } from '@/components/workspace/ObsidianIcon'
+import { KnowledgeOpenButton } from './KnowledgeOpenButton'
 import { useObsidianStatus } from '@/hooks/use-obsidian'
 import { openVaultInObsidian } from '@/lib/knowledge/obsidian'
 import {
@@ -1071,53 +1068,14 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
               <Store className="h-4 w-4" />
             </Button>
           ) : null}
-          {section === 'knowledge' && knowledgeTab === 'documents' ? (
-            // 资料库 is not a vault — it is plain files of every kind, so the
-            // quick way out is the OS file manager, opened *into* the folder
-            // (the default-app open of a directory) rather than revealing it
-            // selected in its parent.
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="h-7 w-7 text-muted-foreground hover:text-foreground"
-              disabled={!knowledgeTabRoot}
-              onClick={() => {
-                if (knowledgeTabRoot) void openWithDefaultApp(knowledgeTabRoot)
-              }}
-              title={openFolderInFileManagerLabel(t)}
-              data-testid="teamshare-open-documents-folder"
-            >
-              <FolderOpen className="h-4 w-4" />
-            </Button>
-          ) : section === 'knowledge' ? (
-            // The sync button that used to live here was a duplicate: the
-            // column's bottom bar both reports sync state and runs a sync. On
-            // the 知识库 tab this slot opens the same directory in Obsidian
-            // instead — it IS a vault, `.obsidian/` just never syncs (see
-            // docs/architecture/obsidian-compatible-knowledge.md).
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="h-7 w-7 text-muted-foreground hover:text-foreground"
-              disabled={!obsidian.installed || !syncRoot}
-              onClick={() => void handleOpenInObsidian()}
-              title={
-                obsidian.installed
-                  ? t('teamShare.openInObsidian', 'Open in Obsidian')
-                  : t('teamShare.obsidianNotInstalled', 'Obsidian is not installed on this machine')
-              }
-              data-testid="teamshare-open-obsidian"
-            >
-              <ObsidianIcon
-                className="h-4 w-4"
-                // Obsidian's own purple when it is there to be opened; the
-                // inherited muted grey when it is not, so "installed" reads at
-                // a glance and not only from the tooltip.
-                style={obsidian.installed ? { color: '#7C3AED' } : undefined}
-              />
-            </Button>
+          {section === 'knowledge' ? (
+            <KnowledgeOpenButton
+              tab={knowledgeTab}
+              documentsRoot={knowledgeTabRoot}
+              obsidianInstalled={obsidian.installed}
+              canOpenObsidian={!!syncRoot}
+              onOpenObsidian={() => void handleOpenInObsidian()}
+            />
           ) : (
             <Button
               type="button"
