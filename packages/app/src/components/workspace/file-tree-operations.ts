@@ -116,9 +116,23 @@ export async function moveItem(fromPath: string, toDir: string): Promise<boolean
   }
 }
 
-/** Recursively copy a file or directory to a target directory */
-export async function copyItem(sourcePath: string, targetDir: string): Promise<boolean> {
-  if (!isTauri()) return false;
+export type CopyItemResult = { ok: true } | { ok: false; reason: string }
+
+function copyErrorReason(error: unknown): string {
+  if (error instanceof Error && error.message.trim()) return error.message.trim()
+  const text = String(error).trim()
+  return text || 'unknown error'
+}
+
+/**
+ * Recursively copy a file or directory into `targetDir`.
+ *
+ * The `reason` is the filesystem error the caller can show. It is not a new
+ * format restriction — a path the copy cannot read (missing, not permitted)
+ * says so, and everything else is copied.
+ */
+export async function copyItemWithReason(sourcePath: string, targetDir: string): Promise<CopyItemResult> {
+  if (!isTauri()) return { ok: false, reason: 'not-desktop' }
   try {
     const { exists, readDir, readFile, writeFile, mkdir } = await import("@tauri-apps/plugin-fs");
     // The name comes from the last segment under either separator: the file
@@ -139,27 +153,33 @@ export async function copyItem(sourcePath: string, targetDir: string): Promise<b
       }
     }
 
-    // Check if source is a directory
+    // Check if source is a directory. A rejection here is what a file looks
+    // like to readDir, so the byte copy is the fallback — the same split the
+    // picker import uses. A directory that fails later (a child, a mkdir)
+    // returns that failure instead of being rewritten as an empty file.
     try {
       const entries = await readDir(sourcePath);
-      // It's a directory — create it and copy contents recursively
       await mkdir(destPath);
       for (const entry of entries) {
         const childPath = joinPathLike(sourcePath, entry.name);
-        const success = await copyItem(childPath, destPath);
-        if (!success) return false;
+        const child = await copyItemWithReason(childPath, destPath);
+        if (!child.ok) return child;
       }
-      return true;
+      return { ok: true };
     } catch {
-      // Not a directory — it's a file, copy bytes
       const bytes = await readFile(sourcePath);
       await writeFile(destPath, bytes);
-      return true;
+      return { ok: true };
     }
   } catch (error) {
     console.error("[FileTree] Failed to copy item:", error);
-    return false;
+    return { ok: false, reason: copyErrorReason(error) };
   }
+}
+
+/** Recursively copy a file or directory to a target directory */
+export async function copyItem(sourcePath: string, targetDir: string): Promise<boolean> {
+  return (await copyItemWithReason(sourcePath, targetDir)).ok
 }
 
 /** Copy files from external paths (e.g. Finder drag-drop) into a target directory */

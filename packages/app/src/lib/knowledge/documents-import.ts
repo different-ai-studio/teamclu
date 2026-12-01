@@ -21,6 +21,41 @@ export function isDocumentsImportTarget(
 }
 
 /**
+ * Whether `path` is 知识库 itself or a folder inside it.
+ *
+ * The wiki is written in the app. An OS drop on this tree must not copy
+ * files into it, even though the tree shares the file-browser drop listener
+ * with 资料库.
+ */
+export function isKnowledgeLibraryRoot(
+  path: string,
+  opts: { syncRoot?: string | null; workspacePath?: string | null } = {},
+): boolean {
+  const key = teamSyncKeyForPath(path, opts)
+  if (key === 'knowledge' || (key?.startsWith('knowledge/') ?? false)) return true
+  if (!opts.workspacePath) return false
+  return isSamePath(path, joinPathLike(opts.workspacePath, 'team-knowledge'))
+}
+
+export type LibraryDropKind = 'documents' | 'knowledge' | 'workspace'
+
+/**
+ * Which tree an OS file drop belongs to.
+ *
+ * 资料库 imports the dropped files and folders. 知识库 refuses them. The
+ * workspace file tree keeps its own copy-into-the-tree behavior.
+ */
+export function libraryDropKind(
+  root: string | null | undefined,
+  opts: { syncRoot?: string | null; workspacePath?: string | null } = {},
+): LibraryDropKind {
+  if (!root) return 'workspace'
+  if (isDocumentsImportTarget(root, opts)) return 'documents'
+  if (isKnowledgeLibraryRoot(root, opts)) return 'knowledge'
+  return 'workspace'
+}
+
+/**
  * Directories to grant before reading a path the user just picked.
  *
  * `safe_open_dialog` does not go through Tauri's dialog plugin, so a pick is
