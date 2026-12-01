@@ -79,6 +79,57 @@ describe("workspace selectFile", () => {
     expect(useWorkspaceStore.getState().expandedPaths.has("/workspace/teamclu-team")).toBe(true);
   });
 
+  // 资料库 browses the team sync root, which is outside the workspace. A PDF
+  // there is granted to the asset protocol against that root, and the viewer
+  // opens the resulting asset URL.
+  it("hands a documents-library PDF to the viewer as an asset URL from its own root", async () => {
+    const syncRoot = "/Users/x/.amuxd/teams/team-1/shared/team-sync";
+    const file = `${syncRoot}/documents/合同.pdf`;
+    useWorkspaceStore.setState({
+      workspacePath: "/workspace",
+      externalTrees: { [syncRoot]: [] },
+    });
+    mockInvoke.mockResolvedValue("/real/合同.pdf");
+
+    await useWorkspaceStore.getState().selectFile(file);
+
+    expect(mockInvoke).toHaveBeenCalledWith("allow_workspace_preview_file", {
+      workspacePath: syncRoot,
+      path: file,
+    });
+    expect(mockInvoke).not.toHaveBeenCalledWith(
+      "read_workspace_text_file",
+      expect.anything(),
+    );
+    expect(mockInvoke).not.toHaveBeenCalledWith(
+      "read_workspace_binary_file",
+      expect.anything(),
+    );
+    expect(useWorkspaceStore.getState().fileContent).toMatch(
+      /^asset:\/\/localhost\//,
+    );
+    expect(useWorkspaceStore.getState().isLoadingFile).toBe(false);
+  });
+
+  it("keeps a failed PDF grant as a reader error instead of opening it as text", async () => {
+    mockInvoke.mockRejectedValue(
+      new Error("File '/workspace/big.pdf' is too large to open (300 bytes; limit is 10 bytes)"),
+    );
+
+    await useWorkspaceStore.getState().selectFile("/workspace/big.pdf");
+
+    expect(mockInvoke).toHaveBeenCalledWith("allow_workspace_preview_file", {
+      workspacePath: "/workspace",
+      path: "/workspace/big.pdf",
+    });
+    expect(mockInvoke).not.toHaveBeenCalledWith(
+      "read_workspace_text_file",
+      expect.anything(),
+    );
+    expect(useWorkspaceStore.getState().fileContent).toContain("too large to open");
+    expect(useWorkspaceStore.getState().isLoadingFile).toBe(false);
+  });
+
   it("hands a PDF to the viewer as an asset URL for that one granted file", async () => {
     mockInvoke.mockResolvedValue("/real/docs/report.pdf");
 
