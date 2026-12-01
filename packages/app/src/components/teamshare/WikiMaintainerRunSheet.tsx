@@ -1,15 +1,21 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlertTriangle, Check, Loader2 } from 'lucide-react'
+import { AlertTriangle, Check, ChevronRight, Loader2 } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { ModalShell } from '@/components/teamshare/skill-detail/ModalShell'
 import { groupModelsByProvider } from '@/lib/agent/selectable-models'
 import type { TranslateWithFallback } from '@/lib/translate-fn'
+import {
+  toggleWikiSourceSelection,
+  wikiSelectionCovers,
+} from '@/lib/knowledge/wiki-maintainer-client'
 
 export interface WikiSourceDirectory {
   path: string
   label: string
+  kind?: 'folder' | 'file'
+  children?: WikiSourceDirectory[]
 }
 
 export interface WikiCompilerModel {
@@ -149,6 +155,131 @@ function stageLabel(
   }
 }
 
+function sourceIsFolder(node: WikiSourceDirectory): boolean {
+  return node.kind === 'folder' || (node.kind !== 'file' && node.path.endsWith('/'))
+}
+
+function sourceCovered(selected: string[], path: string): boolean {
+  return selected.some((item) => wikiSelectionCovers(item, path))
+}
+
+function folderPartiallySelected(node: WikiSourceDirectory, selected: string[]): boolean {
+  if (!sourceIsFolder(node) || sourceCovered(selected, node.path)) return false
+  const touches = (child: WikiSourceDirectory): boolean =>
+    sourceCovered(selected, child.path) || (child.children ?? []).some(touches)
+  return (node.children ?? []).some(touches)
+}
+
+function defaultExpanded(nodes: WikiSourceDirectory[], selected: string[]): string[] {
+  const open = new Set<string>()
+  const walk = (list: WikiSourceDirectory[], depth: number) => {
+    for (const node of list) {
+      if (!sourceIsFolder(node) || !node.children?.length) continue
+      if (depth === 0 || selected.some((path) => path.startsWith(node.path))) open.add(node.path)
+      walk(node.children, depth + 1)
+    }
+  }
+  walk(nodes, 0)
+  return [...open]
+}
+
+function SourceCheckbox({
+  checked,
+  indeterminate,
+  label,
+  onChange,
+}: {
+  checked: boolean
+  indeterminate: boolean
+  label: string
+  onChange: () => void
+}) {
+  const ref = React.useRef<HTMLInputElement>(null)
+  React.useEffect(() => {
+    if (ref.current) ref.current.indeterminate = indeterminate
+  }, [indeterminate])
+  return (
+    <input
+      ref={ref}
+      type="checkbox"
+      checked={checked}
+      onChange={onChange}
+      aria-label={label}
+    />
+  )
+}
+
+function SourceTree({
+  nodes,
+  depth,
+  selected,
+  expanded,
+  onToggle,
+  onExpand,
+  expandLabel,
+}: {
+  nodes: WikiSourceDirectory[]
+  depth: number
+  selected: string[]
+  expanded: string[]
+  onToggle: (path: string) => void
+  onExpand: (path: string) => void
+  expandLabel: (label: string) => string
+}) {
+  return (
+    <>
+      {nodes.map((node) => {
+        const folder = sourceIsFolder(node)
+        const hasChildren = folder && (node.children?.length ?? 0) > 0
+        const isOpen = expanded.includes(node.path)
+        const checked = sourceCovered(selected, node.path)
+        const partial = folderPartiallySelected(node, selected)
+        return (
+          <div key={node.path}>
+            <div
+              className="flex items-center gap-1 rounded-[8px] py-1.5 pr-2 text-[13px] hover:bg-selected"
+              style={{ paddingLeft: 8 + depth * 16 }}
+            >
+              {hasChildren ? (
+                <button
+                  type="button"
+                  className="flex h-5 w-5 shrink-0 items-center justify-center text-faint"
+                  aria-expanded={isOpen}
+                  aria-label={expandLabel(node.label)}
+                  onClick={() => onExpand(node.path)}
+                >
+                  <ChevronRight className={`h-3.5 w-3.5 transition-transform ${isOpen ? 'rotate-90' : ''}`} />
+                </button>
+              ) : (
+                <span className="h-5 w-5 shrink-0" />
+              )}
+              <SourceCheckbox
+                checked={checked && !partial}
+                indeterminate={partial}
+                label={node.label}
+                onChange={() => onToggle(node.path)}
+              />
+              <span className="min-w-0 flex-1 truncate">{node.label}</span>
+              <span className="shrink-0 font-mono text-[10.5px] text-faint">{node.path}</span>
+            </div>
+            {hasChildren && isOpen && (
+              <SourceTree
+                nodes={node.children ?? []}
+                depth={depth + 1}
+                selected={selected}
+                expanded={expanded}
+                onToggle={onToggle}
+                onExpand={onExpand}
+                expandLabel={expandLabel}
+              />
+            )}
+          </div>
+        )
+      })}
+    </>
+  )
+}
+
 export function WikiMaintainerRunSheet({
   open,
   teamId,
@@ -200,6 +331,9 @@ export function WikiMaintainerRunSheet({
 }) {
   const { t } = useTranslation()
   const [selected, setSelected] = React.useState<string[]>(initialSelected)
+  const [expanded, setExpanded] = React.useState<string[]>(() =>
+    defaultExpanded(sourceDirectories, initialSelected),
+  )
   const [compilerModel, setCompilerModel] = React.useState(initialCompilerModel)
   const modelMissing =
     checkpointModel !== '' &&
@@ -219,6 +353,7 @@ export function WikiMaintainerRunSheet({
   React.useEffect(() => {
     if (!open) return
     setSelected(initialSelected)
+    setExpanded(defaultExpanded(sourceDirectories, initialSelected))
     setCompilerModel(initialCompilerModel)
     setPhase(initialSummary ? 'summary' : modelMissing ? 'waiting_for_model' : 'select')
     setSummary(initialSummary)
@@ -254,7 +389,10 @@ export function WikiMaintainerRunSheet({
 
   const busy = phase === 'preparing' || phase === 'publishing'
   const togglePath = (path: string) => {
-    setSelected((current) =>
+    setSelected((current) => toggleWikiSourceSelection(current, path, sourceDirectories))
+  }
+  const toggleExpanded = (path: string) => {
+    setExpanded((current) =>
       current.includes(path) ? current.filter((item) => item !== path) : [...current, path],
     )
   }
@@ -363,7 +501,7 @@ export function WikiMaintainerRunSheet({
             )
           : t(
               'teamShare.wikiMaintainHint',
-              'Choose source folders, then check and compile. Nothing is published until you confirm.',
+              'Choose folders or files, then check and compile. A folder includes everything inside it. Nothing is published until you confirm.',
             )
       }
       onClose={close}
@@ -422,25 +560,25 @@ export function WikiMaintainerRunSheet({
     >
       {(phase === 'select' || phase === 'waiting_for_model') && (
         <div>
-          <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-faint">
-            {t('teamShare.wikiSourceFolders', 'Source folders')}
+          <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-faint">
+            {t('teamShare.wikiSourceFolders', 'Sources')}
           </div>
-          <div className="space-y-1">
-            {sourceDirectories.map((directory) => (
-              <label
-                key={directory.path}
-                className="flex items-center gap-2 rounded-[8px] px-2 py-2 text-[13px] hover:bg-selected"
-              >
-                <input
-                  type="checkbox"
-                  checked={selected.includes(directory.path)}
-                  onChange={() => togglePath(directory.path)}
-                  aria-label={directory.label}
-                />
-                <span className="min-w-0 flex-1 truncate">{directory.label}</span>
-                <span className="font-mono text-[10.5px] text-faint">{directory.path}</span>
-              </label>
-            ))}
+          <p className="mb-2 text-[11.5px] leading-relaxed text-muted-foreground">
+            {t(
+              'teamShare.wikiSourcePickHint',
+              'Check a folder to include everything in it, or check individual files.',
+            )}
+          </p>
+          <div className="space-y-0.5">
+            <SourceTree
+              nodes={sourceDirectories}
+              depth={0}
+              selected={selected}
+              expanded={expanded}
+              onToggle={togglePath}
+              onExpand={toggleExpanded}
+              expandLabel={(label) => t('teamShare.wikiExpandSource', 'Expand {{label}}', { label })}
+            />
           </div>
           <div className="mt-4">
             <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-faint">
@@ -612,7 +750,7 @@ export function WikiMaintainerRunSheet({
               className="h-7 px-2 text-[11.5px]"
               onClick={() => void changeSources()}
             >
-              {t('teamShare.wikiChangeSources', 'Change source folders')}
+              {t('teamShare.wikiChangeSources', 'Change sources')}
             </Button>
           )}
           <div className="grid grid-cols-2 gap-2 text-[12.5px]">
@@ -770,6 +908,12 @@ function displayBlocker(blocker: string, t: Translate): string {
   }
   const visionSentences: Array<[string, string]> = [
     ['This run did not look at images.', 'teamShare.wikiVisionDeclined'],
+    [
+      'This PDF has no selectable text, so it was skipped. It may be a scan, and this run did not read images.',
+      'teamShare.wikiPdfNoText',
+    ],
+    ['This PDF is password-protected, so it was skipped.', 'teamShare.wikiPdfEncrypted'],
+    ['This PDF is damaged or could not be parsed, so it was skipped.', 'teamShare.wikiPdfUnreadable'],
     ['This model cannot read images.', 'teamShare.wikiVisionUnsupported'],
     ['The model refused to read this file.', 'teamShare.wikiVisionRefused'],
     ['No text was recognized in this file.', 'teamShare.wikiVisionEmpty'],
