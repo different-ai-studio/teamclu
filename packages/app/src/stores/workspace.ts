@@ -393,6 +393,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       );
       if (!source) return false;
 
+      // Clipboard sources are arbitrary disk paths (a Copy in Explorer);
+      // plugin-fs cannot read them without a scope grant (SEC-2).
+      await allowFsScopeDirs(source.paths);
+
       const { copyItem, moveItem } = await import(
         "@/components/workspace/file-tree-operations"
       );
