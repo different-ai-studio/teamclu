@@ -6,6 +6,13 @@
 //! unwrap (TEAMCLU-RUST-11 / TEAMCLU-RUST-10). `NSOpenPanel::openPanel` fails
 //! the same way (TEAMCLU-RUST-16 / RUST-17). These commands activate the app,
 //! run the dialog on the main thread, and turn panics into `Err` for JS.
+//!
+//! Because they bypass `tauri-plugin-dialog`, they must also replicate its
+//! fs-scope side effect: the plugin grants every picked path to
+//! `tauri-plugin-fs` (`allow_file` / `allow_directory`) before returning, and
+//! under the narrow SEC-2 scope nothing outside the granted roots is readable
+//! without that grant. Omitting it made chat attachments picked from Desktop
+//! fail with 「读不到」 and saves outside the granted roots fail the same way.
 
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
@@ -13,6 +20,30 @@ use std::sync::{Arc, Mutex};
 
 use serde::Deserialize;
 use tauri::{AppHandle, Runtime};
+use tauri_plugin_fs::FsExt;
+
+/// Grant picked paths to the plugin-fs scope, mirroring `tauri-plugin-dialog`.
+///
+/// Failures are logged, not fatal (same policy as `fs_scope::grant_fixed_roots`):
+/// the fs call that needed the grant reports its own error, which says more
+/// about what actually broke. Folders are granted recursively — a picked folder
+/// is meant to be worked in, and every frontend caller that adopts one
+/// (workspace, scan root) grants it recursively anyway.
+fn grant_picked_paths<R: Runtime>(app: &AppHandle<R>, paths: &[PathBuf], directory: bool) {
+    for path in paths {
+        let result = if directory {
+            app.fs_scope().allow_directory(path, true)
+        } else {
+            app.fs_scope().allow_file(path)
+        };
+        if let Err(e) = result {
+            log::warn!(
+                "[safe-dialog] failed to widen fs scope to {}: {e}",
+                path.display()
+            );
+        }
+    }
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -115,13 +146,17 @@ fn path_string(p: PathBuf) -> String {
 }
 
 /// Native save dialog. Returns `Ok(None)` on cancel, `Err` if AppKit/rfd panics.
+/// Grants the picked path to the plugin-fs scope, like the dialog plugin does.
 #[tauri::command]
 pub fn safe_save_dialog<R: Runtime>(
     app: AppHandle<R>,
     args: SafeSaveArgs,
 ) -> Result<Option<String>, String> {
-    run_guarded(&app, "safe_save_dialog", move || run_save_dialog(&args))
-        .map(|path| path.map(path_string))
+    let picked = run_guarded(&app, "safe_save_dialog", move || run_save_dialog(&args))?;
+    if let Some(path) = &picked {
+        grant_picked_paths(&app, std::slice::from_ref(path), false);
+    }
+    Ok(picked.map(path_string))
 }
 
 #[derive(Debug, Deserialize)]
@@ -163,12 +198,17 @@ fn run_open_dialog(args: &SafeOpenArgs) -> Option<Vec<PathBuf>> {
 /// Native open dialog (files or folders). Returns `Ok(None)` on cancel and
 /// `Err` if AppKit/rfd panics — `+[NSOpenPanel openPanel]` returning NULL is
 /// the same failure as the save panel (TEAMCLU-RUST-16 / RUST-17, with the
-/// plugin's waiter then dying on `RecvError`, RUST-15 / RUST-18).
+/// plugin's waiter then dying on `RecvError`, RUST-15 / RUST-18). Grants every
+/// picked path to the plugin-fs scope, like the dialog plugin does.
 #[tauri::command]
 pub fn safe_open_dialog<R: Runtime>(
     app: AppHandle<R>,
     args: SafeOpenArgs,
 ) -> Result<Option<Vec<String>>, String> {
-    run_guarded(&app, "safe_open_dialog", move || run_open_dialog(&args))
-        .map(|paths| paths.map(|v| v.into_iter().map(path_string).collect()))
+    let directory = args.directory;
+    let picked = run_guarded(&app, "safe_open_dialog", move || run_open_dialog(&args))?;
+    if let Some(paths) = &picked {
+        grant_picked_paths(&app, paths, directory);
+    }
+    Ok(picked.map(|v| v.into_iter().map(path_string).collect()))
 }

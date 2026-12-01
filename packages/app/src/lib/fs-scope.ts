@@ -6,11 +6,13 @@
  * is granted by Rust at startup, and everything the user opens has to be
  * granted as it is opened.
  *
- * Most of that needs nothing from us — Tauri's dialog plugin grants whatever
- * the user picks in an open/save dialog, and its drag-drop handler grants
- * dropped paths before the event even reaches the frontend. This module is for
- * the paths the *frontend* knows first: the workspace (from `localStorage`) and
- * the extra role/skill scan directories (from a config file we parse).
+ * Most of that needs nothing from us — the app's safe dialog commands grant
+ * whatever the user picks in an open/save dialog (mirroring tauri-plugin-dialog). OS drag-drop is NOT covered: Tauri's
+ * drop handler grants dropped paths only to the asset-protocol scope, not to
+ * tauri-plugin-fs, so drop handlers must call `allowFsScopeDirs` themselves
+ * before reading the dropped paths. This module also serves the paths the
+ * *frontend* knows first: the workspace (from `localStorage`) and the extra
+ * role/skill scan directories (from a config file we parse).
  *
  * Grants live in memory and do not survive a restart, so they must be re-made
  * on each launch, before the first read — not lazily on failure.
