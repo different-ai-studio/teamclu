@@ -4889,6 +4889,39 @@ test("upsertWorkspace agent re-register preserves member created_by on existing 
   assert.equal(upsert?.row.created_by_member_id, "member-1");
 });
 
+test("upsertWorkspace by another member keeps the existing row's created_by", async () => {
+  // Two accounts on one computer pick the same folder. The workspaces UPDATE
+  // policy forbids changing created_by_member_id, so overwriting it with the
+  // second member's id was rejected by RLS.
+  const calls: any[] = [];
+  const repo = appsRepo(
+    appsSupabase({
+      calls,
+      actorRow: { id: "member-2" },
+      seed: {
+        workspaces: [{
+          id: "ws-existing",
+          team_id: "team-b",
+          name: "Alpha",
+          path: "/tmp/alpha",
+          agent_id: "agent-1",
+          created_by_member_id: "member-1",
+          archived: false,
+        }],
+      },
+    }),
+  );
+  await repo.upsertWorkspace({
+    teamId: "team-b",
+    name: "Alpha",
+    path: "/tmp/alpha",
+    agentId: "agent-1",
+  });
+  const upsert = calls.find((c) => c.table === "workspaces" && c.op === "upsert");
+  assert.equal(upsert?.row.id, "ws-existing");
+  assert.equal(upsert?.row.created_by_member_id, "member-1");
+});
+
 test("upsertWorkspace without id reuses existing row by (teamId, path)", async () => {
   // Regression: re-adding an already-synced workspace used to hit
   // workspaces_team_id_agent_id_name_key because upsert only deduped on id.
