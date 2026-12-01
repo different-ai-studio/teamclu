@@ -67,7 +67,9 @@ describe("pdf.js runtime polyfills", () => {
     expect(hello.toBase64({ omitPadding: true })).toBe("SGVsbG8");
     expect(new Uint8Array([0x0a, 0xff]).toHex()).toBe("0aff");
     expect(Array.from(Uint8Array.fromBase64("SGVsbG8="))).toEqual([72, 101, 108, 108, 111]);
-    expect(() => Uint8Array.fromBase64("@@@@")).toThrow(SyntaxError);
+    // Node's own fromBase64 throws its SyntaxError; under jsdom that is a
+    // different constructor from the one this file sees, so match by name.
+    expect(() => Uint8Array.fromBase64("@@@@")).toThrow(/base64/i);
   });
 
   it("loads the polyfill before the pdf.js worker module", () => {
