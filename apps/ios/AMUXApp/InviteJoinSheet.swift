@@ -27,6 +27,11 @@ struct InviteJoinSheet: View {
     /// existing account instead of joining anonymously.
     var onUseExistingAccount: ((String) -> Void)? = nil
 
+    /// Signed-out only: a join link (`https://host/join/<token>`) can't be
+    /// redeemed without an account, so it is handed back — with the server
+    /// the link names — for the caller to route through sign-in.
+    var onJoinLinkNeedsSignIn: ((_ token: String, _ cloudAPIURL: URL?) -> Void)? = nil
+
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 20) {
@@ -123,6 +128,7 @@ struct InviteJoinSheet: View {
 
     private func submit() {
         if let join = parseJoinToken(raw) {
+            if routeJoinLinkToSignIn(join) { return }
             localError = nil
             coordinator.errorMessage = nil
             Task {
@@ -159,6 +165,7 @@ struct InviteJoinSheet: View {
     }
 
     private func useExistingAccount() {
+        if let join = parseJoinToken(raw), routeJoinLinkToSignIn(join) { return }
         guard let token = parseToken(raw) else {
             localError = String(localized: "Couldn't read a token from that link.")
             return
@@ -167,6 +174,17 @@ struct InviteJoinSheet: View {
         coordinator.errorMessage = nil
         dismiss()
         onUseExistingAccount?(token)
+    }
+
+    /// Signed out, a join link goes through sign-in first (redeeming needs an
+    /// account). Returns false when signed in — then it is redeemed in place.
+    private func routeJoinLinkToSignIn(_ join: (token: String, cloudAPIURL: URL?)) -> Bool {
+        guard onJoinSignedIn == nil, let onJoinLinkNeedsSignIn else { return false }
+        localError = nil
+        coordinator.errorMessage = nil
+        dismiss()
+        onJoinLinkNeedsSignIn(join.token, join.cloudAPIURL)
+        return true
     }
 
     /// Named invites only. A join link must not go through the claim callback.

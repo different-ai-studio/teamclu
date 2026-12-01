@@ -114,12 +114,28 @@ struct OnboardingChoiceView: View {
             ServerSettingsSheet(onSaved: onServerChanged)
         }
         .sheet(isPresented: $showInviteSheet) {
-            InviteJoinSheet(coordinator: coordinator) { token in
-                // Sign in first; bootstrap claims the token as that account.
-                choose(.join)
-                coordinator.pendingInviteToken = token
-                showLogin = true
-            }
+            // Labels are explicit: a trailing closure here would bind to
+            // `onJoinSignedIn` (the first closure parameter) and put the sheet
+            // in signed-in mode, which redeems join links without a session
+            // and fails with AuthRequired.
+            InviteJoinSheet(
+                coordinator: coordinator,
+                onUseExistingAccount: { token in
+                    // Sign in first; bootstrap claims the token as that account.
+                    choose(.join)
+                    coordinator.pendingInviteToken = token
+                    showLogin = true
+                },
+                onJoinLinkNeedsSignIn: { token, cloudAPIURL in
+                    // Stashed in UserDefaults, so it survives the Cloud API
+                    // rebuild below; WelcomeView then shows sign-in, and the
+                    // bootstrap after it redeems the link.
+                    coordinator.stashJoinLinkForSignIn(token: token)
+                    if let cloudAPIURL, CloudAPIConfigurationStore.adoptServer(cloudAPIURL) {
+                        onServerChanged()
+                    }
+                }
+            )
             .presentationDetents([.medium])
             .presentationDragIndicator(.visible)
         }

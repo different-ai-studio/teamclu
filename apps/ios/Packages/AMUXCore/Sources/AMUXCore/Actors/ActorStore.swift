@@ -16,6 +16,13 @@ public enum InviteDeepLink {
     /// claim the invite BEFORE its auto-create-team branch, instead of stranding
     /// the user in a freshly auto-created throwaway team.
     public static let pendingTokenDefaultsKey = "teamclu.pendingInviteToken"
+
+    /// UserDefaults key for a join link (`https://host/join/<token>`) pasted
+    /// while signed out. Redeeming one needs an account, so it waits here
+    /// through sign-in — and through the Cloud API rebuild when the link
+    /// names another server — until `AppOnboardingCoordinator.bootstrap`
+    /// redeems it.
+    public static let pendingJoinLinkTokenDefaultsKey = "teamclu.pendingJoinLinkToken"
 }
 
 @Observable
