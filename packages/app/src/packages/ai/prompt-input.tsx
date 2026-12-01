@@ -303,6 +303,12 @@ export function PromptInput({
             if (!paths?.length) return
             if (!isPointOverElement(position, dropHitTarget())) return
 
+            // Tauri's drop grants only the asset-protocol scope, not
+            // tauri-plugin-fs — reading the dropped sources needs our own
+            // grant first (same fix as use-os-file-drop.ts).
+            const { allowFsScopeDirs } = await import('@/lib/fs-scope')
+            await allowFsScopeDirs(paths)
+
             const { readDesktopPathsAsFiles } = await import('@/lib/workspace/read-desktop-files')
             const { files, local, failed } = await readDesktopPathsAsFiles(paths)
             if (local.length > 0) onLocalPathsChangeRef.current?.(local)
