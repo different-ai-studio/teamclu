@@ -13,7 +13,7 @@ struct CloudAPIConfigurationTests {
 
         let config = CloudAPIConfigurationStore.configuration(in: defaults)
         #expect(config != nil)
-        #expect(config?.baseURL.absoluteString == "https://api.teamclu-dev.ucar.cc")
+        #expect(config?.baseURL.absoluteString == "https://api.teamclu.cn")
     }
 
     @Test
@@ -25,5 +25,24 @@ struct CloudAPIConfigurationTests {
 
         let config = try #require(CloudAPIConfigurationStore.configuration(in: defaults))
         #expect(config.baseURL.absoluteString == "https://fc.example.com")
+    }
+
+    @Test
+    func adoptServerSwitchesToJoinLinkServerAndBackToBundled() throws {
+        let suite = "CloudAPIConfigurationTests.adopt"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+
+        // Already on the bundled server: nothing to change.
+        #expect(!CloudAPIConfigurationStore.adoptServer(URL(string: "https://api.teamclu.cn")!, in: defaults))
+        #expect(!CloudAPIConfigurationStore.hasCloudAPIURLOverride(in: defaults))
+
+        // A link from another deployment pins that server.
+        #expect(CloudAPIConfigurationStore.adoptServer(URL(string: "https://fc.example.com/")!, in: defaults))
+        #expect(CloudAPIConfigurationStore.configuration(in: defaults)?.baseURL.absoluteString == "https://fc.example.com")
+
+        // Pointing back at the bundled server clears the override.
+        #expect(CloudAPIConfigurationStore.adoptServer(URL(string: "https://api.teamclu.cn")!, in: defaults))
+        #expect(!CloudAPIConfigurationStore.hasCloudAPIURLOverride(in: defaults))
     }
 }
