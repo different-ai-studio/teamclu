@@ -3,9 +3,11 @@ import { useTranslation } from 'react-i18next'
 import {
   Loader2,
   MessageSquare,
+  Pencil,
   Plus,
   X,
 } from 'lucide-react'
+import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { SidebarCollapseToggle } from '@/components/app-sidebar'
 import { TrafficLights } from '@/components/ui/traffic-lights'
@@ -13,6 +15,7 @@ import { useSidebar } from '@/components/ui/sidebar'
 import { useUIStore } from '@/stores/ui'
 import { useAppsStore } from '@/stores/apps-store'
 import { useSessionSelectionStore } from '@/stores/session-selection-store'
+import { useSessionListStore } from '@/stores/session-list-store'
 import { useCurrentTeamStore } from '@/stores/current-team'
 import { getBackend } from '@/lib/backend'
 import { createAppSessionShell, openAppSession } from '@/lib/apps/app-session'
@@ -21,35 +24,143 @@ import { appTypeIcon } from '@/lib/apps/app-type-icon'
 import { formatRelativeTime } from '@/lib/ui/date-format'
 import type { AppRow, AppSessionRow } from '@/lib/backend/types'
 
+function SessionTitleInput({
+  defaultValue,
+  label,
+  onConfirm,
+  onCancel,
+}: {
+  defaultValue: string
+  label: string
+  onConfirm: (value: string) => void
+  onCancel: () => void
+}) {
+  const ref = React.useRef<HTMLInputElement>(null)
+  const settled = React.useRef(false)
+  const settle = (next: string | null) => {
+    if (settled.current) return
+    settled.current = true
+    const trimmed = next?.trim() ?? ''
+    if (next != null && trimmed && trimmed !== defaultValue) onConfirm(trimmed)
+    else onCancel()
+  }
+  React.useEffect(() => {
+    ref.current?.focus()
+    ref.current?.select()
+  }, [])
+  return (
+    <input
+      ref={ref}
+      aria-label={label}
+      defaultValue={defaultValue}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault()
+          settle(ref.current?.value ?? '')
+        } else if (e.key === 'Escape') {
+          e.preventDefault()
+          e.stopPropagation()
+          settle(null)
+        }
+      }}
+      onBlur={() => settle(ref.current?.value ?? '')}
+      onClick={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+      className="min-w-0 flex-1 rounded border border-foreground/20 bg-transparent px-1.5 py-0.5 text-[13px] font-semibold text-foreground outline-none focus:border-foreground/40"
+    />
+  )
+}
+
 function SessionRow({
   session,
   active,
-  onClick,
+  renaming,
+  renameLabel,
+  onOpen,
+  onStartRename,
+  onConfirmRename,
+  onCancelRename,
 }: {
   session: AppSessionRow
   active: boolean
-  onClick: () => void
+  renaming: boolean
+  renameLabel: string
+  onOpen: () => void
+  onStartRename: () => void
+  onConfirmRename: (title: string) => void
+  onCancelRename: () => void
 }) {
   const when = session.lastMessageAt ?? session.createdAt
   const rel = when ? formatRelativeTime(new Date(when)) : ''
-
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={cn(
-        'flex w-full items-start gap-3 border-l-2 border-transparent py-2.5 pl-4 pr-4 text-left transition-colors hover:bg-selected/40',
-        active && 'border-coral bg-paper',
-      )}
-    >
+  const body = (
+    <>
       <MessageSquare className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="truncate text-[13px] font-semibold text-foreground">{session.title}</span>
+        {renaming ? (
+          <SessionTitleInput
+            defaultValue={session.title}
+            label={renameLabel}
+            onConfirm={onConfirmRename}
+            onCancel={onCancelRename}
+          />
+        ) : (
+          <span className="truncate text-[13px] font-semibold text-foreground">{session.title}</span>
+        )}
         {rel && (
           <span className="font-mono text-[11px] text-faint">{rel}</span>
         )}
       </span>
-    </button>
+    </>
+  )
+
+  return (
+    <div
+      className={cn(
+        'group flex w-full items-start border-l-2 border-transparent transition-colors hover:bg-selected/40',
+        active && 'border-coral bg-paper',
+      )}
+    >
+      {renaming ? (
+        <div className="flex min-w-0 flex-1 items-start gap-3 py-2.5 pl-4 pr-4 text-left">
+          {body}
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={onOpen}
+          onDoubleClick={(e) => {
+            e.preventDefault()
+            onStartRename()
+          }}
+          className="flex min-w-0 flex-1 items-start gap-3 py-2.5 pl-4 pr-1 text-left"
+        >
+          {body}
+        </button>
+      )}
+      {!renaming && (
+        <button
+          type="button"
+          title={renameLabel}
+          aria-label={renameLabel}
+          data-testid="app-session-rename"
+          onClick={(e) => {
+            e.stopPropagation()
+            onStartRename()
+          }}
+          onDoubleClick={(e) => e.stopPropagation()}
+          className={cn(
+            'mt-2.5 inline-grid h-[22px] w-0 shrink-0 place-items-center overflow-hidden rounded-md text-muted-foreground opacity-0',
+            'transition-[width,opacity,margin] duration-150',
+            'hover:bg-black/[0.08] hover:text-foreground',
+            'group-hover:mr-2 group-hover:w-[22px] group-hover:opacity-100',
+            'focus-visible:mr-2 focus-visible:w-[22px] focus-visible:opacity-100',
+            '[@media(hover:none)]:mr-2 [@media(hover:none)]:w-[22px] [@media(hover:none)]:opacity-100',
+          )}
+        >
+          <Pencil className="h-3.5 w-3.5" />
+        </button>
+      )}
+    </div>
   )
 }
 
@@ -72,6 +183,8 @@ export function AppSessionsColumn({ app }: { app: AppRow }) {
   const [sessions, setSessions] = React.useState<AppSessionRow[]>([])
   const [loading, setLoading] = React.useState(false)
   const [creating, setCreating] = React.useState(false)
+  const [renamingSessionId, setRenamingSessionId] = React.useState<string | null>(null)
+  const renameLabel = t('sidebar.rename', '重命名')
   // Set once the user opens or creates a session here, so the first load
   // landing late never pulls them off the one they picked.
   const userPickedRef = React.useRef(false)
@@ -83,6 +196,7 @@ export function AppSessionsColumn({ app }: { app: AppRow }) {
   React.useEffect(() => {
     let cancelled = false
     userPickedRef.current = false
+    setRenamingSessionId(null)
     setLoading(true)
     void getBackend()
       .apps.listAppSessions(app.id)
@@ -112,6 +226,26 @@ export function AppSessionsColumn({ app }: { app: AppRow }) {
       cancelled = true
     }
   }, [app.id])
+
+  // This column keeps its own copy of the list. A rename from the main session
+  // list, or from another window, lands on the session-list store; mirror it
+  // so the two titles do not drift.
+  React.useEffect(() => {
+    return useSessionListStore.subscribe((state, prev) => {
+      if (state.rows === prev.rows) return
+      const titles = new Map(state.rows.map((row) => [row.id, row.title]))
+      setSessions((current) => {
+        let changed = false
+        const next = current.map((session) => {
+          const title = titles.get(session.id)
+          if (title == null || title === session.title) return session
+          changed = true
+          return { ...session, title }
+        })
+        return changed ? next : current
+      })
+    })
+  }, [])
 
   const openSession = React.useCallback(
     async (targetApp: AppRow, sessionId: string) => {
@@ -184,6 +318,21 @@ export function AppSessionsColumn({ app }: { app: AppRow }) {
     }
   }, [app, creating])
 
+  const handleRenameConfirm = React.useCallback(async (sessionId: string, title: string) => {
+    setRenamingSessionId(null)
+    const trimmed = title.trim()
+    const current = sessions.find((session) => session.id === sessionId)?.title
+    if (!trimmed || trimmed === current) return
+    const applied = await useSessionListStore.getState().updateSessionTitle(sessionId, trimmed, { lock: true })
+    if (!applied) {
+      toast.error(t('apps.renameSessionFailed', '会话改名失败'))
+      return
+    }
+    setSessions((prev) => prev.map((session) => (
+      session.id === sessionId ? { ...session, title: trimmed } : session
+    )))
+  }, [sessions, t])
+
   return (
     <div className="flex h-full min-w-0 flex-col border-r border-border bg-background">
       <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3" data-tauri-drag-region="deep">
@@ -253,7 +402,12 @@ export function AppSessionsColumn({ app }: { app: AppRow }) {
               key={session.id}
               session={session}
               active={session.id === activeSessionId}
-              onClick={() => void openSession(app, session.id)}
+              renaming={renamingSessionId === session.id}
+              renameLabel={renameLabel}
+              onOpen={() => void openSession(app, session.id)}
+              onStartRename={() => setRenamingSessionId(session.id)}
+              onConfirmRename={(title) => void handleRenameConfirm(session.id, title)}
+              onCancelRename={() => setRenamingSessionId(null)}
             />
           ))
         )}

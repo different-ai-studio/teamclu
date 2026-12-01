@@ -347,11 +347,17 @@ interface State {
   initPinnedSessionIds: (teamId?: string | null) => void;
   toggleSessionPinned: (sessionId: string, teamId?: string | null) => void;
   addHighlightedSession: (sessionId: string, ttlMs?: number) => void;
+  /**
+   * Rename a session. Returns false when the title is empty, the server
+   * refuses it (a locked row, for a generated title), or the request fails.
+   * A manual rename passes `{ lock: true }` so a later auto-title cannot
+   * overwrite it.
+   */
   updateSessionTitle: (
     sessionId: string,
     title: string,
     options?: { lock?: boolean },
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   archiveSession: (sessionId: string) => Promise<boolean>;
   /** Like archiveSession but does not surface failures on the store error field. */
   archiveSessionQuiet: (sessionId: string) => Promise<boolean>;
@@ -1151,7 +1157,7 @@ export const useSessionListStore = create<State>((set, get) => ({
   },
   updateSessionTitle: async (sessionId, title, options) => {
     const trimmed = title.trim();
-    if (!trimmed) return;
+    if (!trimmed) return false;
     const lock = options?.lock === true;
     if (lock) {
       const { clearSessionAutoTitlePending } = await import("@/lib/session/session-auto-title");
@@ -1164,10 +1170,11 @@ export const useSessionListStore = create<State>((set, get) => ({
         : await getBackend().sessions.updateSessionTitle(sessionId, trimmed);
     } catch (error) {
       set({ error: error instanceof Error ? error.message : String(error) });
-      return;
+      return false;
     }
-    if (applied === false) return;
+    if (applied === false) return false;
     get().patchRow(sessionId, { title: trimmed });
+    return true;
   },
   archiveSession: async (sessionId) => {
     const archivedAt = new Date().toISOString();

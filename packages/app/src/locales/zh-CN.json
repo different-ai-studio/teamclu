@@ -1600,6 +1600,7 @@
     "newSession": "新建会话",
     "backToList": "返回应用列表",
     "noSessions": "此应用还没有会话",
+    "renameSessionFailed": "会话改名失败",
     "ready": "就绪",
     "error": "创建失败",
     "provisioning": "创建中…",
