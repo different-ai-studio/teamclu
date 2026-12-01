@@ -66,6 +66,13 @@ export default function DocxViewer({ src, filePath }: { src: string; filePath: s
         });
         if (cancelled) return;
         sanitizeRenderedDocx(bodyRef.current);
+        // docx-preview paints its wrapper solid gray with 30px padding; let
+        // the pane's own background show and keep the pages closer together.
+        const wrapper = bodyRef.current.querySelector<HTMLElement>(".docx-wrapper");
+        if (wrapper) {
+          wrapper.style.background = "transparent";
+          wrapper.style.padding = "16px";
+        }
         setState("ready");
       } catch (err) {
         if (cancelled) return;
@@ -132,7 +139,6 @@ export default function DocxViewer({ src, filePath }: { src: string; filePath: s
         <div
           ref={bodyRef}
           onClick={handleClick}
-          className="[&_.docx-wrapper]:bg-transparent [&_.docx-wrapper]:p-4"
           style={{
             zoom: scale,
             display: state === "error" ? "none" : undefined,

@@ -29,6 +29,14 @@ function columnLabel(index: number): string {
   return label;
 }
 
+// Cells arrive formatted as text ("3,560.50", "12%"), so alignment goes by look.
+const NUMERIC_TEXT = /^[-+]?[\d,]*\.?\d+(?:[eE][-+]?\d+)?%?$/;
+
+function isNumericCell(value: Cell): boolean {
+  if (typeof value === "number") return true;
+  return typeof value === "string" && NUMERIC_TEXT.test(value.trim());
+}
+
 async function sheetsFromWorkbook(workbook: WorkBook): Promise<SheetData[]> {
   const XLSX = await import("xlsx");
   return workbook.SheetNames.map((name) => {
@@ -122,7 +130,7 @@ export function SheetTable({ sheet }: { sheet: SheetData }) {
                     key={c}
                     className={cn(
                       "border border-border px-2 py-1 whitespace-pre max-w-[32rem] overflow-hidden text-ellipsis bg-background",
-                      typeof value === "number" && "text-right",
+                      isNumericCell(value) && "text-right tabular-nums",
                     )}
                     title={value == null ? undefined : String(value)}
                   >
