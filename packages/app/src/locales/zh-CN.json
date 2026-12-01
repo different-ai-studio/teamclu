@@ -1351,7 +1351,10 @@
     "invalidFileNameTrailing": "名称不能以空格或句点结尾",
     "undo": "撤销：{{desc}}",
     "revealInExplorer": "在资源管理器中显示",
-    "revealInFileManager": "在文件管理器中显示"
+    "revealInFileManager": "在文件管理器中显示",
+    "openFolderInFinder": "在 Finder 中打开",
+    "openFolderInExplorer": "在资源管理器中打开",
+    "openFolderInFileManager": "在文件管理器中打开"
   },
   "sessions": {
     "list": {

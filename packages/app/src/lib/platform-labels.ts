@@ -16,6 +16,17 @@ export function revealInFileManagerLabel(t: LabelT): string {
   return t('fileExplorer.revealInFileManager', 'Show in file manager')
 }
 
+/** Open a folder itself (not its parent) in Finder / Explorer / generic. */
+export function openFolderInFileManagerLabel(t: LabelT): string {
+  if (isMacPlatform()) {
+    return t('fileExplorer.openFolderInFinder', 'Open in Finder')
+  }
+  if (isWindowsPlatform()) {
+    return t('fileExplorer.openFolderInExplorer', 'Open in Explorer')
+  }
+  return t('fileExplorer.openFolderInFileManager', 'Open in file manager')
+}
+
 export function openLogInFileManagerLabel(t: LabelT): string {
   if (isMacPlatform()) {
     return t('chat.acpDebug.openLogInFinder', 'Open log in Finder')

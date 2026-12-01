@@ -1351,7 +1351,10 @@
     "invalidFileNameTrailing": "A name can't end with a space or a period",
     "undo": "Undo: {{desc}}",
     "revealInExplorer": "Show in Explorer",
-    "revealInFileManager": "Show in file manager"
+    "revealInFileManager": "Show in file manager",
+    "openFolderInFinder": "Open in Finder",
+    "openFolderInExplorer": "Open in Explorer",
+    "openFolderInFileManager": "Open in file manager"
   },
   "sessions": {
     "list": {
