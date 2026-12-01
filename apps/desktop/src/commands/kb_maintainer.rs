@@ -340,16 +340,13 @@ fn insert_known_source(entries: &mut BTreeSet<String>, known: &str) {
     {
         return;
     }
-    let file_name = *parts.last().unwrap_or(&"");
+    let file_name = parts.last().copied().unwrap_or("");
     let is_file = allowed_extension(file_name);
     let folder_end = if is_file {
         parts.len() - 1
     } else {
         parts.len()
     };
-    if folder_end < 2 && !is_file {
-        return;
-    }
     for end in 2..=folder_end {
         entries.insert(format!("{}/", parts[..end].join("/")));
     }
@@ -364,11 +361,12 @@ fn build_source_tree(entries: &BTreeSet<String>) -> Vec<SourceNode> {
             return;
         }
         let last = parts.len() == 1;
+        let part = parts[0];
         let make_folder = !last || is_folder;
         let path = if make_folder {
-            format!("{prefix}/{}/", parts[0])
+            format!("{prefix}/{part}/")
         } else {
-            format!("{prefix}/{}", parts[0])
+            format!("{prefix}/{part}")
         };
         if make_folder {
             let index = nodes
@@ -377,7 +375,7 @@ fn build_source_tree(entries: &BTreeSet<String>) -> Vec<SourceNode> {
                 .unwrap_or_else(|| {
                     nodes.push(SourceNode {
                         path: path.clone(),
-                        label: parts[0].to_string(),
+                        label: part.to_string(),
                         kind: "folder".to_string(),
                         children: Vec::new(),
                     });
@@ -395,7 +393,7 @@ fn build_source_tree(entries: &BTreeSet<String>) -> Vec<SourceNode> {
         } else if !nodes.iter().any(|node| node.path == path) {
             nodes.push(SourceNode {
                 path,
-                label: parts[0].to_string(),
+                label: part.to_string(),
                 kind: "file".to_string(),
                 children: Vec::new(),
             });
@@ -415,7 +413,7 @@ fn build_source_tree(entries: &BTreeSet<String>) -> Vec<SourceNode> {
             .collect();
         insert_entry(&mut roots, "documents", &parts, is_folder);
     }
-    fn finish(nodes: &mut Vec<SourceNode>) {
+    fn finish(nodes: &mut [SourceNode]) {
         for node in nodes.iter_mut() {
             finish(&mut node.children);
         }
@@ -429,18 +427,6 @@ fn build_source_tree(entries: &BTreeSet<String>) -> Vec<SourceNode> {
     }
     finish(&mut roots);
     roots
-}
-
-fn first_directory(path: &str) -> Option<String> {
-    let normalized = path.replace('\\', "/");
-    let relative = normalized.strip_prefix("documents/")?;
-    let mut parts = relative.split('/');
-    let first = parts.next()?;
-    let nested = parts.next().is_some();
-    if !nested || first.is_empty() || first == "." || first == ".." {
-        return None;
-    }
-    Some(format!("documents/{first}/"))
 }
 
 #[tauri::command]
@@ -1624,12 +1610,6 @@ mod tests {
         assert!(normalize_source_directory("knowledge/wiki").is_err());
         assert!(normalize_source_directory("documents/_secrets/").is_err());
         assert!(normalize_source_directory("documents/").is_err());
-        assert_eq!(
-            first_directory("documents/features/leave.md").as_deref(),
-            Some("documents/features/")
-        );
-        assert_eq!(first_directory("documents/readme.md"), None);
-        assert_eq!(first_directory("documents/"), None);
     }
 
     #[test]
