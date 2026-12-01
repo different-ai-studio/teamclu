@@ -275,7 +275,7 @@ describe('PromptInput tauri drag-drop fs scope', () => {
     await settleNextListen() // drag-leave
     await settleNextListen() // drag-drop
 
-    const paths = ['C:\Users\me\Desktop\a.png']
+    const paths = ['C:\\Users\\me\\Desktop\\a.png']
     // jsdom rects are all zero, so {x:0,y:0} hits the form (dropHitTarget).
     await handlers.get('tauri://drag-drop')!({ payload: { paths, position: { x: 0, y: 0 } } })
     await flush()
