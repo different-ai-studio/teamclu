@@ -1,5 +1,5 @@
 {
-  "cloudApiUrl": "https://api.teamclu-dev.ucar.cc",
+  "cloudApiUrl": "https://api.teamclu.cn",
   "mqttPort": 1883,
   "mqttUseTls": false
 }
