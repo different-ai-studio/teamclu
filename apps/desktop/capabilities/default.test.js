@@ -104,10 +104,12 @@ test("style-src keeps unsafe-inline effective", () => {
 // fetch any file on the machine through `asset:`. It was then switched off.
 //
 // File previews (PDF, Office, audio/video) brought it back, but with no static
-// root at all: the scope is empty, and `allow_workspace_preview_file` admits one
-// file at a time, at runtime, after the same workspace-view check
-// `read_workspace_binary_file` applies. So `asset:` reaches nothing that
-// command could not already read. Any static root here would widen that.
+// root at all: the scope is empty and only grows at runtime, from two sources.
+// `allow_workspace_preview_file` admits one file at a time after the same
+// workspace-view check `read_workspace_binary_file` applies; and Tauri's own
+// drag-drop handler adds every dropped file / folder (recursively) — paths the
+// user handed to the app, like a dialog pick. Any static root here would widen
+// that to paths nobody chose.
 test("the asset protocol has no static scope", () => {
   const assetProtocol = tauriConf.app?.security?.assetProtocol ?? {};
   assert.deepEqual(

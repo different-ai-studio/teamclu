@@ -90,10 +90,15 @@ CSP 里的 `asset:` / `asset.localhost` 一并删掉。**没有取舍要做。**
 `tauri-plugin-dialog` 的 `save` 命令自己会 `allow_file`（`commands.rs:222` 起）。静态授权
 下载目录是白给。
 
-**3. 拖拽进来的文件也不需要授权** —— 这条本文完全没提，但它本来会是最大的破坏面。
-Tauri 的 `DragDropEvent::Drop` 处理里，**在把事件发给前端之前**就对每个路径调了
-`allow_file` / `allow_directory`（`tauri::manager::window`）。所以「从 Finder 拖一个文件
-进聊天框」在收窄之后照常工作。
+**3. ~~拖拽进来的文件也不需要授权~~（2026-12-01 更正，见 #2105）** —— 当时以为 Tauri 的
+`DragDropEvent::Drop` 处理会在发事件前对每个路径 `allow_file` / `allow_directory`
+（`tauri::manager::window`），所以拖拽不受收窄影响。读 tauri 2.11.5 源码才看清：它调的是
+`tauri::Scopes`，而 `Scopes` **只放行 asset 协议的 scope**（且只在开了 `protocol-asset`
+feature 时），从来不碰 `tauri-plugin-fs`。所以收窄之后，拖进文件树、拖进聊天框、从资源管理器
+复制后粘贴，读源文件都是 "forbidden path"——客户侧必现的「读不到 / 复制失败」。现在由前端在
+读之前自己调 `allow_fs_scope_dirs`（`use-os-file-drop.ts`、`prompt-input.tsx`、
+`workspace.ts` 的粘贴）。同理，绕开 dialog 插件的 `safe_open_dialog` / `safe_save_dialog`
+也要自己补上插件原本会做的 fs 授权（`commands/safe_dialog.rs`）。
 
 **4. 时序问题的真身不是「第一次读文件时才放行」，是 `register_window_workspace` 根本
 没被 await。** 它挂在 `setWorkspace` 末尾一个 fire-and-forget 的 `.then()` 里，而
@@ -118,8 +123,13 @@ Tauri 的 `DragDropEvent::Drop` 处理里，**在把事件发给前端之前**�
 PDF、Word、Excel、音视频预览重新打开了 asset 协议，但**静态 scope 仍然为空**：
 `allow_workspace_preview_file`（`commands/workspace_files.rs`）在用户打开某个文件的那一刻，
 先做和 `read_workspace_binary_file` 完全相同的 workspace 视图校验，再对这**一个文件**的
-规范化路径调用 `asset_protocol_scope().allow_file`。所以 `asset:` 能读到的，从来不会超出
-那条读命令本来就能读的范围；授权只在内存里，重启即失效，查看器每次打开都会重新申请。
+规范化路径调用 `asset_protocol_scope().allow_file`。授权只在内存里，重启即失效，查看器每次
+打开都会重新申请。
+
+asset scope 的运行时来源因此有两个，不是一个：一是上面这条命令；二是 Tauri 自己——打开
+`protocol-asset` 之后，OS 拖拽会把拖进来的每个文件、每个文件夹（递归）加进 asset scope（见上文
+第 3 条更正）。后者都是用户亲手拖进来的路径，和对话框选中的性质相同，所以没有另做限制；但
+「`asset:` 能读到的不超出读命令的范围」这句话只对第一类成立，第二类以「用户主动交给 app」为界。
 
 上文「`assetProtocol.scope` 是编译期静态的」这一判断不准确：静态的只是配置里的那组根，
 Tauri 2 的 `Manager::asset_protocol_scope()` 可以在运行时逐个追加。
