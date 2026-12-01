@@ -84,6 +84,12 @@ vi.mock('@/components/viewers/UnsupportedFileViewer', () => ({
   UNSUPPORTED_BINARY_EXTENSIONS: new Set(['exe', 'dll']),
 }))
 
+vi.mock('@/components/viewers/PDFViewer', () => ({
+  default: ({ filePath }: { filePath: string }) => (
+    <div data-testid="pdf-viewer">{filePath}</div>
+  ),
+}))
+
 import { getFileType, FileContentViewer, FileEditor } from '@/components/FileEditor'
 
 describe('FileEditor', () => {
@@ -100,6 +106,20 @@ describe('FileEditor', () => {
 
   it('getFileType classifies pdf files', () => {
     expect(getFileType('doc.pdf')).toBe('pdf')
+    expect(getFileType('合同.PDF')).toBe('pdf')
+  })
+
+  it('FileContentViewer opens a pdf in the in-app viewer', async () => {
+    render(
+      <FileContentViewer
+        selectedFile="/vault/team-sync/documents/合同.pdf"
+        fileContent="data:application/pdf;base64,JVBERi0x"
+        isLoadingFile={false}
+        onClose={vi.fn()}
+      />,
+    )
+
+    expect((await screen.findByTestId('pdf-viewer')).textContent).toContain('合同.pdf')
   })
 
   it('FileContentViewer shows empty state when no file selected', () => {

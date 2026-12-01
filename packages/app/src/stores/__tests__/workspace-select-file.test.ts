@@ -80,4 +80,50 @@ describe("workspace selectFile", () => {
     expect(useWorkspaceStore.getState().isLoadingFile).toBe(false);
     expect(useWorkspaceStore.getState().expandedPaths.has("/workspace/teamclu-team")).toBe(true);
   });
+
+  // 资料库 browses the team sync root, which is outside the workspace. A PDF
+  // there has to come back as a data URL from the binary reader — the text
+  // reader rejects the bytes, and the in-app viewer is what opens that URL.
+  it("loads a documents-library PDF as a data URL from its own root", async () => {
+    const syncRoot = "/Users/x/.amuxd/teams/team-1/shared/team-sync";
+    useWorkspaceStore.setState({
+      workspacePath: "/workspace",
+      externalTrees: { [syncRoot]: [] },
+    });
+    mockInvoke.mockResolvedValue("JVBERi0x");
+
+    await useWorkspaceStore.getState().selectFile(`${syncRoot}/documents/合同.pdf`);
+
+    expect(mockInvoke).toHaveBeenCalledWith("read_workspace_binary_file", {
+      workspacePath: syncRoot,
+      path: `${syncRoot}/documents/合同.pdf`,
+    });
+    expect(mockInvoke).not.toHaveBeenCalledWith(
+      "read_workspace_text_file",
+      expect.anything(),
+    );
+    expect(useWorkspaceStore.getState().fileContent).toBe(
+      "data:application/pdf;base64,JVBERi0x",
+    );
+    expect(useWorkspaceStore.getState().isLoadingFile).toBe(false);
+  });
+
+  it("keeps a too-large PDF as a reader error instead of opening it as text", async () => {
+    mockInvoke.mockRejectedValue(
+      new Error("File '/workspace/big.pdf' is too large to open (300 bytes; limit is 10 bytes)"),
+    );
+
+    await useWorkspaceStore.getState().selectFile("/workspace/big.pdf");
+
+    expect(mockInvoke).toHaveBeenCalledWith("read_workspace_binary_file", {
+      workspacePath: "/workspace",
+      path: "/workspace/big.pdf",
+    });
+    expect(mockInvoke).not.toHaveBeenCalledWith(
+      "read_workspace_text_file",
+      expect.anything(),
+    );
+    expect(useWorkspaceStore.getState().fileContent).toContain("too large to open");
+    expect(useWorkspaceStore.getState().isLoadingFile).toBe(false);
+  });
 });
