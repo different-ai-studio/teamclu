@@ -16,9 +16,21 @@ type PromiseWithResolvers<T> = {
   reject: (reason?: unknown) => void;
 };
 
-type PromiseCtor = typeof Promise & {
+// Our own shapes, not `typeof Promise` / `typeof Uint8Array`. Those pick up the
+// lib's native signatures when the type checker is newer than the webview, and
+// a polyfill that only covers what pdf.js calls does not match them.
+type PromiseCtor = {
+  new <T>(
+    executor: (
+      resolve: (value: T | PromiseLike<T>) => void,
+      reject: (reason?: unknown) => void,
+    ) => void,
+  ): Promise<T>;
   withResolvers?: <T>() => PromiseWithResolvers<T>;
-  try?: <T>(callback: (...args: never[]) => T | PromiseLike<T>, ...args: never[]) => Promise<T>;
+  try?: <T>(
+    callback: (...args: never[]) => T | PromiseLike<T>,
+    ...args: never[]
+  ) => Promise<T>;
 };
 
 type UrlCtor = typeof URL & {
@@ -34,13 +46,16 @@ export interface PdfjsRuntime {
   Uint8Array?: TypedArrayCtor;
 }
 
-type TypedArrayCtor = typeof Uint8Array & {
-  fromBase64?: (string: string, options?: Base64Options) => Uint8Array;
+type TypedArrayCtor = {
+  new (length: number): Uint8Array;
+  new (values: ArrayLike<number>): Uint8Array;
+  prototype: TypedArrayProto;
+  fromBase64?: (input: string, options?: Base64Options) => Uint8Array;
 };
 
-type TypedArrayProto = Uint8Array & {
-  toHex?: () => string;
-  toBase64?: (options?: Base64Options) => string;
+type TypedArrayProto = {
+  toHex?: (this: ArrayLike<number>) => string;
+  toBase64?: (this: ArrayLike<number>, options?: Base64Options) => string;
 };
 
 interface Base64Options {
@@ -65,7 +80,7 @@ function installTypedArrayBase64(Ctor: TypedArrayCtor): void {
   const proto = Ctor.prototype as TypedArrayProto;
 
   if (typeof proto.toHex !== "function") {
-    proto.toHex = function toHex(this: Uint8Array): string {
+    proto.toHex = function toHex(this: ArrayLike<number>): string {
       let out = "";
       for (let i = 0; i < this.length; i++) {
         const byte = this[i] ?? 0;
@@ -76,7 +91,7 @@ function installTypedArrayBase64(Ctor: TypedArrayCtor): void {
   }
 
   if (typeof proto.toBase64 !== "function") {
-    proto.toBase64 = function toBase64(this: Uint8Array, options?: Base64Options): string {
+    proto.toBase64 = function toBase64(this: ArrayLike<number>, options?: Base64Options): string {
       const alphabet = alphabetFor(options);
       let out = "";
       for (let i = 0; i < this.length; i += 3) {

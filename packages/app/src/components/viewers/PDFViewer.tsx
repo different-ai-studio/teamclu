@@ -1,4 +1,6 @@
-import { useState, useMemo, useCallback, useRef } from "react";
+// Must run before pdf.js iterates a ReadableStream (text layer) — see the file.
+import "@/lib/polyfills/readable-stream-async-iterator";
+import { useState, useMemo, useCallback, useRef, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import "./pdfjs-runtime-polyfill";
 import { Document, Page, pdfjs } from "react-pdf";
@@ -78,6 +80,9 @@ export default function PDFViewer({ content, filePath }: PDFViewerProps) {
   // mounting and unmounting pages does not jump the scroll position. Most
   // library PDFs share one page size; the first paint sets it, zoom updates it.
   const [pageSize, setPageSize] = useState<{ width: number; height: number } | null>(null);
+  // 100% means "fit the pane's width": the viewer often sits in a narrow side
+  // column, where an A4 page at its natural size runs off the right edge.
+  const [fitWidth, setFitWidth] = useState<number | null>(null);
   // Reset when the open file changes. Doing it during render (rather than in an
   // effect) keeps the previous document's pages from flashing under the new one.
   const [openedContent, setOpenedContent] = useState(content);
@@ -90,15 +95,34 @@ export default function PDFViewer({ content, filePath }: PDFViewerProps) {
     setPageSize(null);
   }
 
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const measure = () => {
+      const width = el.clientWidth - 32; // py-4 gutter on both sides
+      setFitWidth(width > 0 ? width : null);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  // Normally an `asset:` URL (see `loadPreviewContent` in stores/workspace):
+  // pdf.js fetches it itself, with Range requests, off the UI thread. A data
+  // URL is still accepted and decoded here. A reader error never reaches pdf.js.
   const prepared = useMemo(() => preparePdfContent(content), [content]);
-  const contentFailure = "bytes" in prepared ? null : prepared;
+  const contentFailure = "reason" in prepared ? prepared : null;
   const failure = contentFailure ?? loadFailure;
 
   const fileData = useMemo(() => {
-    if (!("bytes" in prepared)) return null;
-    // react-pdf copies this buffer before handing it to the worker, so the
-    // transfer that detaches an ArrayBuffer does not ruin a later open.
-    return { data: prepared.bytes };
+    if ("bytes" in prepared) {
+      // react-pdf copies this buffer before handing it to the worker, so the
+      // transfer that detaches an ArrayBuffer does not ruin a later open.
+      return { data: prepared.bytes };
+    }
+    if ("url" in prepared) return prepared.url;
+    return null;
   }, [prepared]);
 
   const measurePage = useCallback((pageNumber: number) => {
@@ -278,7 +302,7 @@ export default function PDFViewer({ content, filePath }: PDFViewerProps) {
                           data-page-error={pageNumber}
                           className="flex items-center justify-center px-6 text-center text-xs text-muted-foreground"
                           style={{
-                            width: pageSize?.width ?? DEFAULT_PAGE_WIDTH,
+                            width: pageSize?.width ?? fitWidth ?? DEFAULT_PAGE_WIDTH,
                             height: pageSize?.height ?? DEFAULT_PAGE_HEIGHT,
                           }}
                         >
@@ -287,6 +311,7 @@ export default function PDFViewer({ content, filePath }: PDFViewerProps) {
                       ) : mounted ? (
                         <Page
                           pageNumber={pageNumber}
+                          width={fitWidth ?? undefined}
                           scale={scale}
                           canvasBackground="#ffffff"
                           onRenderSuccess={() => measurePage(pageNumber)}
@@ -298,7 +323,7 @@ export default function PDFViewer({ content, filePath }: PDFViewerProps) {
                             <div
                               className="flex items-center justify-center"
                               style={{
-                                width: pageSize?.width ?? DEFAULT_PAGE_WIDTH,
+                                width: pageSize?.width ?? fitWidth ?? DEFAULT_PAGE_WIDTH,
                                 height: pageSize?.height ?? DEFAULT_PAGE_HEIGHT,
                               }}
                             >
@@ -311,7 +336,7 @@ export default function PDFViewer({ content, filePath }: PDFViewerProps) {
                           data-placeholder-page={pageNumber}
                           className="flex items-center justify-center bg-white text-xs text-faint"
                           style={{
-                            width: pageSize?.width ?? DEFAULT_PAGE_WIDTH,
+                            width: pageSize?.width ?? fitWidth ?? DEFAULT_PAGE_WIDTH,
                             height: pageSize?.height ?? DEFAULT_PAGE_HEIGHT,
                           }}
                         >

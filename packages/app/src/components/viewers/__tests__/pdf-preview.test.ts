@@ -40,7 +40,7 @@ describe("pdf page window", () => {
 describe("inspectPdfContent", () => {
   it("accepts a PDF data URL from the workspace reader", () => {
     const url = dataUrl(PDF_HEADER);
-    expect(inspectPdfContent(url)).toEqual({ ok: true });
+    expect(inspectPdfContent(url)).toEqual({ ok: true, source: "data-url" });
     expect(Array.from(pdfBytesFromDataUrl(url)!)).toEqual(PDF_HEADER);
     expect(preparePdfContent(url)).toEqual({ bytes: new Uint8Array(PDF_HEADER) });
   });
@@ -63,6 +63,12 @@ describe("inspectPdfContent", () => {
     expect(inspectPdfContent("data:text/plain;base64,JVBERi0=")).toEqual({ reason: "invalid" });
     expect(inspectPdfContent("data:application/pdf,not-base64")).toEqual({ reason: "invalid" });
     expect(preparePdfContent("data:application/pdf;base64,@@@")).toEqual({ reason: "invalid" });
+  });
+
+  it("passes an asset URL through for pdf.js to fetch", () => {
+    const url = "asset://localhost/%2Fdocs%2F%E5%90%88%E5%90%8C.pdf?v=3";
+    expect(inspectPdfContent(url)).toEqual({ ok: true, source: "url" });
+    expect(preparePdfContent(url)).toEqual({ url });
   });
 });
 

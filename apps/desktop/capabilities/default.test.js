@@ -99,38 +99,39 @@ test("style-src keeps unsafe-inline effective", () => {
   );
 });
 
-// SEC-2 / ADR-0009. The asset protocol was enabled with a whole-disk scope
-// (`$HOME/**` + `/**`), which let anything rendered in the app origin fetch any
-// file on the machine through `asset:`. Nothing used it: there is not one
-// `convertFileSrc` call or `asset:` URL in the client. Binary reads go through
-// the `read_workspace_binary_file` command instead, which validates the path in
-// Rust and returns base64.
+// SEC-2 / ADR-0009. The asset protocol was once enabled with a whole-disk
+// scope (`$HOME/**` + `/**`), which let anything rendered in the app origin
+// fetch any file on the machine through `asset:`. It was then switched off.
 //
-// Unlike the fs scope, `assetProtocol.scope` is compile-time static — it cannot
-// be extended at runtime — so re-enabling it for one feature means granting a
-// fixed set of roots to every surface in the origin. Keep it off; route new
-// binary reads through a command.
-test("the asset protocol stays disabled", () => {
+// File previews (PDF, Office, audio/video) brought it back, but with no static
+// root at all: the scope is empty, and `allow_workspace_preview_file` admits one
+// file at a time, at runtime, after the same workspace-view check
+// `read_workspace_binary_file` applies. So `asset:` reaches nothing that
+// command could not already read. Any static root here would widen that.
+test("the asset protocol has no static scope", () => {
   const assetProtocol = tauriConf.app?.security?.assetProtocol ?? {};
-  assert.equal(
-    assetProtocol.enable,
-    false,
-    "assetProtocol.enable must stay false — see ADR-0009",
-  );
   assert.deepEqual(
     assetProtocol.scope ?? [],
     [],
-    "assetProtocol.scope must stay empty while the protocol is disabled",
+    "assetProtocol.scope must stay empty — files are granted one by one at runtime (ADR-0009)",
   );
 });
 
-test("no CSP directive still admits asset:", () => {
+// Previews load `asset:` URLs as media (<video>/<audio>) and fetch them
+// (pdf.js, docx/xlsx bytes). Nothing else needs it: images still come through
+// the read command as data: URLs, and frames must never load local files.
+test("only media-src and connect-src admit asset:", () => {
+  const allowed = new Set(["media-src", "connect-src"]);
   for (const key of ["csp", "devCsp"]) {
     const csp = tauriConf.app?.security?.[key] ?? "";
-    assert.ok(
-      !csp.includes("asset:") && !csp.includes("asset.localhost"),
-      `${key} must not mention asset: or asset.localhost — the protocol is disabled`,
-    );
+    for (const directive of csp.split(";").map((d) => d.trim()).filter(Boolean)) {
+      const name = directive.split(/\s+/)[0];
+      if (allowed.has(name)) continue;
+      assert.ok(
+        !directive.includes("asset:") && !directive.includes("asset.localhost"),
+        `${key} ${name} must not admit asset: — only media-src and connect-src do`,
+      );
+    }
   }
 });
 

@@ -21,6 +21,7 @@ import {
   Files,
   Eye,
   History,
+  AlertCircle,
 } from "lucide-react";
 import { cn, isTauri } from "@/lib/utils";
 import { formatShortcut } from "@/lib/platform-shortcuts";
@@ -31,7 +32,7 @@ import {
 } from "@/lib/team/team-skill-paths";
 import { isLlmWikiSyncKey } from "@/lib/knowledge/wiki-vault";
 import { getEditorType } from "@/components/editors/utils";
-import { UNSUPPORTED_BINARY_EXTENSIONS } from "@/components/viewers/UnsupportedFileViewer";
+import { getPreviewKind, LOAD_ERROR_PREFIX, type PreviewKind } from "@/lib/file-preview-kind";
 import { supportsPreview } from "@/components/editors/utils";
 import { useAutoSave } from "@/components/editors/useAutoSave";
 import { ConflictBanner } from "@/components/editors/ConflictBanner";
@@ -68,25 +69,23 @@ const LazyUnsupportedFileViewer = lazy(
   () => import("@/components/viewers/UnsupportedFileViewer"),
 );
 
-// Helper to detect file type
-export function getFileType(
-  filename: string,
-): "image" | "pdf" | "binary" | "text" {
-  const ext = filename.split(".").pop()?.toLowerCase() || "";
-  const imageExtensions = [
-    "png",
-    "jpg",
-    "jpeg",
-    "gif",
-    "webp",
-    "bmp",
-    "ico",
-    "svg",
-  ];
-  if (imageExtensions.includes(ext)) return "image";
-  if (ext === "pdf") return "pdf";
-  if (UNSUPPORTED_BINARY_EXTENSIONS.has(ext)) return "binary";
-  return "text";
+const LazyMediaViewer = lazy(() => import("@/components/viewers/MediaViewer"));
+const LazyDocxViewer = lazy(() => import("@/components/viewers/DocxViewer"));
+const LazySheetViewer = lazy(() => import("@/components/viewers/SheetViewer"));
+const LazyQuickLookViewer = lazy(() => import("@/components/viewers/QuickLookViewer"));
+const LazyCsvPreview = lazy(() => import("@/components/viewers/CsvPreview"));
+
+// Helper to detect file type — see lib/file-preview-kind.ts for the table.
+export function getFileType(filename: string): PreviewKind {
+  return getPreviewKind(filename);
+}
+
+function ViewerFallback() {
+  return (
+    <div className="flex items-center justify-center h-full">
+      <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+    </div>
+  );
 }
 
 // Image Viewer component
@@ -102,6 +101,9 @@ function ImageViewer({
   const { t } = useTranslation();
   const [zoom, setZoom] = useState(100);
   const [rotation, setRotation] = useState(0);
+  // heic/tiff decode on macOS WebKit but not in WebView2; a format the
+  // webview cannot decode gets the "cannot preview" page, not a broken image.
+  const [decodeFailed, setDecodeFailed] = useState(false);
   const isSvg = filename.toLowerCase().endsWith(".svg");
   const workspacePath = useWorkspaceStore((s) => s.workspacePath);
 
@@ -115,6 +117,14 @@ function ImageViewer({
 
   const displayPath =
     (workspacePath && relativePathUnder(filePath, workspacePath)) || filePath;
+
+  if (decodeFailed) {
+    return (
+      <Suspense fallback={<ViewerFallback />}>
+        <LazyUnsupportedFileViewer filename={filename} filePath={filePath} />
+      </Suspense>
+    );
+  }
 
   return (
     <div className="flex flex-col h-full" data-testid="file-editor">
@@ -184,6 +194,7 @@ function ImageViewer({
             <img
               src={content}
               alt={filename}
+              onError={() => setDecodeFailed(true)}
               className="max-w-full max-h-full object-contain transition-transform duration-200"
               style={{
                 transform: `scale(${zoom / 100}) rotate(${rotation}deg)`,
@@ -209,9 +220,11 @@ export function FileContentViewer({
   onClose: () => void;
 }) {
   const reloadSelectedFile = useWorkspaceStore((s) => s.reloadSelectedFile);
+  // Read as text, turned out not to be text (an extension nobody listed).
+  const fileIsBinary = useWorkspaceStore((s) => s.fileIsBinary);
   const { t } = useTranslation();
-  const filename = selectedFile?.split("/").pop() || "";
-  const fileType = getFileType(filename);
+  const filename = selectedFile?.split(/[\\/]/).pop() || "";
+  const fileType: PreviewKind = fileIsBinary ? "binary" : getFileType(filename);
   const isFileOpen = !!selectedFile;
 
   // Listen for file changes and reload when the current file is modified
@@ -301,6 +314,22 @@ export function FileContentViewer({
     );
   }
 
+  // A failed read of a binary file leaves the error message as the content;
+  // a viewer would take it for a URL or base64. Show it as what it is.
+  if (fileType !== "text" && fileContent.startsWith(LOAD_ERROR_PREFIX)) {
+    return (
+      <div className="flex flex-col items-center justify-center h-full text-muted-foreground gap-3 px-6">
+        <AlertCircle className="h-12 w-12 opacity-50 text-destructive" />
+        <p className="text-sm font-medium">
+          {t("app.previewLoadError", "Failed to load preview")}
+        </p>
+        <p className="text-xs text-muted-foreground/70 max-w-md text-center break-all">
+          {fileContent.slice(LOAD_ERROR_PREFIX.length).trim()}
+        </p>
+      </div>
+    );
+  }
+
   // Render appropriate viewer based on file type
   if (fileType === "image") {
     return (
@@ -314,13 +343,7 @@ export function FileContentViewer({
 
   if (fileType === "pdf") {
     return (
-      <Suspense
-        fallback={
-          <div className="flex items-center justify-center h-full">
-            <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
-          </div>
-        }
-      >
+      <Suspense fallback={<ViewerFallback />}>
         <LazyPDFViewer
           content={fileContent}
           filename={filename}
@@ -330,15 +353,46 @@ export function FileContentViewer({
     );
   }
 
+  if (fileType === "video" || fileType === "audio") {
+    return (
+      <Suspense fallback={<ViewerFallback />}>
+        <LazyMediaViewer
+          kind={fileType}
+          src={fileContent}
+          filename={filename}
+          filePath={selectedFile!}
+        />
+      </Suspense>
+    );
+  }
+
+  if (fileType === "docx") {
+    return (
+      <Suspense fallback={<ViewerFallback />}>
+        <LazyDocxViewer src={fileContent} filePath={selectedFile!} />
+      </Suspense>
+    );
+  }
+
+  if (fileType === "sheet") {
+    return (
+      <Suspense fallback={<ViewerFallback />}>
+        <LazySheetViewer src={fileContent} filePath={selectedFile!} />
+      </Suspense>
+    );
+  }
+
+  if (fileType === "quicklook") {
+    return (
+      <Suspense fallback={<ViewerFallback />}>
+        <LazyQuickLookViewer filename={filename} filePath={selectedFile!} />
+      </Suspense>
+    );
+  }
+
   if (fileType === "binary") {
     return (
-      <Suspense
-        fallback={
-          <div className="flex items-center justify-center h-full">
-            <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
-          </div>
-        }
-      >
+      <Suspense fallback={<ViewerFallback />}>
         <LazyUnsupportedFileViewer
           filename={filename}
           filePath={selectedFile!}
@@ -378,7 +432,11 @@ export function FileEditor({
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [showDiff, setShowDiff] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
-  const [showPreview, setShowPreview] = useState(supportsPreview(filename) === "html");
+  // HTML and CSV open on their rendered view; the toggle switches to the source.
+  const [showPreview, setShowPreview] = useState(() => {
+    const type = supportsPreview(filename);
+    return type === "html" || type === "table";
+  });
   const [showCloseConfirm, setShowCloseConfirm] = useState(false);
   const [externalUpdateType, setExternalUpdateType] = useState<
     "updated" | "changed_externally" | null
@@ -765,8 +823,8 @@ export function FileEditor({
             </button>
           )}
 
-          {/* Code toggle - only for HTML files (switch between preview and code) */}
-          {previewType === "html" && (
+          {/* Code toggle - HTML and CSV/TSV (switch between preview and code) */}
+          {(previewType === "html" || previewType === "table") && (
             <button
               onClick={() => setShowPreview(!showPreview)}
               className={`p-1.5 rounded transition-colors ${
@@ -990,7 +1048,13 @@ export function FileEditor({
             // For HTML files: toggle between full preview and full code editor
             return (
               <div className="flex h-full overflow-hidden">
-                {showPreview && previewType === "html" ? (
+                {showPreview && previewType === "table" ? (
+                  <div className="w-full">
+                    <Suspense fallback={<ViewerFallback />}>
+                      <LazyCsvPreview content={currentContent} filename={filename} />
+                    </Suspense>
+                  </div>
+                ) : showPreview && previewType === "html" ? (
                   // Full screen HTML preview
                   <div className="w-full bg-white">
                     {/* No `allow-same-origin`: for a srcdoc frame it means the

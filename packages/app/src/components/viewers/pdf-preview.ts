@@ -10,10 +10,14 @@
  * annotation layers for every page of a long file exhausted the WebView2
  * renderer and quit the app.
  *
+ * A library PDF is normally an `asset:` URL: pdf.js fetches it, with range
+ * requests, instead of decoding the whole file on the UI thread. A
+ * `data:application/pdf;base64,…` URL is still accepted.
+ *
  * Refused, with a message in the viewer:
  * - password-protected files — we do not prompt; a password would have to be
  *   typed into the webview
- * - files the workspace reader rejected as too large (25 MiB)
+ * - a reader error, including one that says the file is too large to open
  * - bytes that are not a PDF, or that pdf.js cannot parse (damaged files, and
  *   a few unusual encodings)
  *
@@ -59,14 +63,19 @@ export function pdfPageIsMounted(
   return page >= start && page <= end;
 }
 
+/** `asset:` (and the http form Tauri uses on some platforms) or a remote URL. */
+export function isPdfFetchUrl(content: string): boolean {
+  return /^(asset:|https?:|tauri:)/i.test(content.trim());
+}
+
 /**
  * What the workspace reader handed the viewer, before pdf.js sees it.
- * A successful read is `data:application/pdf;base64,…`. Anything else is a
- * failure the reader already reported, or not a PDF payload at all.
+ * A successful open is an `asset:` URL or `data:application/pdf;base64,…`.
+ * Anything else is a failure the reader already reported, or not a PDF payload.
  */
 export function inspectPdfContent(
   content: string,
-): { ok: true } | PdfFailure {
+): { ok: true; source: "data-url" | "url" } | PdfFailure {
   const text = content ?? "";
   if (!text.trim()) return { reason: "empty" };
   if (text.startsWith("Error loading file:")) {
@@ -74,24 +83,25 @@ export function inspectPdfContent(
     if (/too large to open/i.test(detail)) return { reason: "too-large", detail };
     return { reason: "unreadable", detail: detail || undefined };
   }
+  if (isPdfFetchUrl(text)) return { ok: true, source: "url" };
   const comma = text.indexOf(",");
   const meta = (comma === -1 ? text : text.slice(0, comma)).toLowerCase();
   if (!meta.startsWith("data:application/pdf") || !meta.includes(";base64") || comma === -1) {
     return { reason: "invalid" };
   }
-  return { ok: true };
+  return { ok: true, source: "data-url" };
 }
 
 /**
- * One pass over what the reader returned: either bytes pdf.js can open, or a
- * reason to show instead. Decoding happens once; a 25 MiB file is already the
- * ceiling the reader will hand us.
+ * One pass over what the reader returned: a URL pdf.js can fetch, bytes it
+ * can open, or a reason to show instead.
  */
 export function preparePdfContent(
   content: string,
-): { bytes: Uint8Array } | PdfFailure {
+): { bytes: Uint8Array } | { url: string } | PdfFailure {
   const inspected = inspectPdfContent(content);
   if (!("ok" in inspected)) return inspected;
+  if (inspected.source === "url") return { url: content };
   const bytes = pdfBytesFromDataUrl(content);
   if (!bytes || bytes.length === 0) return { reason: "invalid" };
   return { bytes };

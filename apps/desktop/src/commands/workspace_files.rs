@@ -167,11 +167,190 @@ pub async fn read_workspace_text_file(
     let target = resolve_workspace_view_path(&workspace_path, &path)?;
     tokio::task::spawn_blocking(move || -> Result<String, String> {
         guard_file_size(&target)?;
-        std::fs::read_to_string(&target)
-            .map_err(|e| format!("Failed to read text file '{}': {}", target.display(), e))
+        let bytes = std::fs::read(&target)
+            .map_err(|e| format!("Failed to read text file '{}': {}", target.display(), e))?;
+        decode_text_or_binary(bytes, &target)
     })
     .await
     .map_err(|e| format!("read task failed: {}", e))?
+}
+
+/// Prefix of the error `read_workspace_text_file` returns for a file that is
+/// not text. The frontend matches on it to show the "cannot preview" page
+/// instead of putting the error message into an editable code editor, which is
+/// what every unknown binary extension (heic, key, epub, xmind, …) used to get.
+pub const BINARY_FILE_ERROR_PREFIX: &str = "BINARY_FILE:";
+
+/// How far into a file to look for a NUL byte. Git uses the same 8000-byte
+/// window; text in any encoding we would display never contains NUL.
+const BINARY_SNIFF_BYTES: usize = 8000;
+
+fn decode_text_or_binary(bytes: Vec<u8>, target: &Path) -> Result<String, String> {
+    let head = &bytes[..bytes.len().min(BINARY_SNIFF_BYTES)];
+    if head.contains(&0) {
+        return Err(format!(
+            "{BINARY_FILE_ERROR_PREFIX} '{}' is a binary file",
+            target.display()
+        ));
+    }
+    String::from_utf8(bytes).map_err(|_| {
+        format!(
+            "{BINARY_FILE_ERROR_PREFIX} '{}' is not UTF-8 text",
+            target.display()
+        )
+    })
+}
+
+/// Grant the asset protocol access to exactly one file and return the path to
+/// hand to `convertFileSrc`.
+///
+/// SEC-2 / ADR-0009 keep `assetProtocol.scope` empty. Instead of a static set
+/// of roots, each file is admitted here at the moment the user opens it, after
+/// the same workspace-view check `read_workspace_binary_file` applies — so the
+/// asset protocol reaches nothing that command could not already read. The
+/// grant is in memory and gone on restart; the viewer asks again every time.
+///
+/// Used for what base64 handles badly: PDF and Office files (no 1.33× copy and
+/// byte-by-byte decode on the UI thread) and audio/video (streamed with Range
+/// requests, so no size cap).
+#[tauri::command]
+pub async fn allow_workspace_preview_file(
+    app: tauri::AppHandle,
+    workspace_path: String,
+    path: String,
+) -> Result<String, String> {
+    use tauri::Manager as _;
+
+    let target = resolve_workspace_view_path(&workspace_path, &path)?;
+    let canonical = tokio::task::spawn_blocking(move || -> Result<PathBuf, String> {
+        let meta = std::fs::metadata(&target)
+            .map_err(|e| format!("Failed to stat file '{}': {}", target.display(), e))?;
+        if !meta.is_file() {
+            return Err(format!("Not a file: {}", target.display()));
+        }
+        // The protocol canonicalizes each request path before matching, so the
+        // grant has to be on the canonical path too (a team-documents symlink
+        // resolves into ~/.amuxd).
+        std::fs::canonicalize(&target)
+            .map_err(|e| format!("Failed to resolve '{}': {}", target.display(), e))
+    })
+    .await
+    .map_err(|e| format!("preview task failed: {}", e))??;
+
+    app.asset_protocol_scope()
+        .allow_file(&canonical)
+        .map_err(|e| format!("Failed to allow preview: {}", e))?;
+    Ok(canonical.to_string_lossy().to_string())
+}
+
+/// Render a Quick Look thumbnail (first page / slide) of a file as PNG base64.
+///
+/// For formats no JavaScript library renders faithfully — pptx, legacy
+/// doc/xls/ppt, Keynote/Numbers/Pages. macOS only; elsewhere it errors and the
+/// viewer falls back to "open with default app".
+#[tauri::command]
+pub async fn quicklook_thumbnail(
+    workspace_path: String,
+    path: String,
+    size: Option<u32>,
+) -> Result<String, String> {
+    let target = resolve_workspace_view_path(&workspace_path, &path)?;
+    let size = size.unwrap_or(1600).clamp(256, 4096);
+    tokio::task::spawn_blocking(move || quicklook_thumbnail_blocking(&target, size))
+        .await
+        .map_err(|e| format!("thumbnail task failed: {}", e))?
+}
+
+#[cfg(target_os = "macos")]
+fn quicklook_thumbnail_blocking(target: &Path, size: u32) -> Result<String, String> {
+    use base64::Engine as _;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    if !target.is_file() {
+        return Err(format!("Not a file: {}", target.display()));
+    }
+    let out_dir = tempfile::tempdir().map_err(|e| format!("tempdir failed: {}", e))?;
+    let mut child = Command::new("/usr/bin/qlmanage")
+        .arg("-t")
+        .arg("-s")
+        .arg(size.to_string())
+        .arg("-o")
+        .arg(out_dir.path())
+        .arg(target)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Failed to run qlmanage: {}", e))?;
+
+    // qlmanage can hang on a generator that never answers; do not let it hold
+    // a blocking thread forever.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Quick Look timed out".to_string());
+            }
+            Err(e) => return Err(format!("qlmanage failed: {}", e)),
+        }
+    }
+
+    // qlmanage names the output `<file name>.png`; read whatever it wrote
+    // rather than rebuild that name (and its Unicode normalization).
+    let png = std::fs::read_dir(out_dir.path())
+        .map_err(|e| format!("Failed to read thumbnail dir: {}", e))?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|p| p.extension().is_some_and(|ext| ext == "png"))
+        .ok_or_else(|| "Quick Look produced no thumbnail".to_string())?;
+    let bytes = std::fs::read(&png).map_err(|e| format!("Failed to read thumbnail: {}", e))?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn quicklook_thumbnail_blocking(_target: &Path, _size: u32) -> Result<String, String> {
+    Err("Quick Look is only available on macOS".to_string())
+}
+
+/// Open the system Quick Look panel for a file (full document, every page).
+/// macOS only.
+#[tauri::command]
+pub async fn quicklook_open(workspace_path: String, path: String) -> Result<(), String> {
+    let target = resolve_workspace_view_path(&workspace_path, &path)?;
+    quicklook_open_impl(&target)
+}
+
+#[cfg(target_os = "macos")]
+fn quicklook_open_impl(target: &Path) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+
+    if !target.is_file() {
+        return Err(format!("Not a file: {}", target.display()));
+    }
+    let mut child = Command::new("/usr/bin/qlmanage")
+        .arg("-p")
+        .arg(target)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Failed to run qlmanage: {}", e))?;
+    // It runs until the user closes the panel; reap it off-thread so it does
+    // not linger as a zombie.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn quicklook_open_impl(_target: &Path) -> Result<(), String> {
+    Err("Quick Look is only available on macOS".to_string())
 }
 
 /// Returns the file base64-encoded, not as `Vec<u8>`.
@@ -202,6 +381,26 @@ pub async fn read_workspace_binary_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_read_flags_nul_bytes_as_binary() {
+        let err = decode_text_or_binary(vec![b'P', b'K', 0, 3], Path::new("/w/a.key")).unwrap_err();
+        assert!(err.starts_with(BINARY_FILE_ERROR_PREFIX), "{err}");
+    }
+
+    #[test]
+    fn text_read_flags_invalid_utf8_as_binary() {
+        let err =
+            decode_text_or_binary(vec![0xff, 0xfe, b'a'], Path::new("/w/a.heic")).unwrap_err();
+        assert!(err.starts_with(BINARY_FILE_ERROR_PREFIX), "{err}");
+    }
+
+    #[test]
+    fn text_read_passes_utf8_through() {
+        let text =
+            decode_text_or_binary("你好, a".as_bytes().to_vec(), Path::new("/w/a.txt")).unwrap();
+        assert_eq!(text, "你好, a");
+    }
 
     #[test]
     fn rejects_paths_outside_workspace_view() {

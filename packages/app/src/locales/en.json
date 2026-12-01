@@ -1546,6 +1546,11 @@
     "pdfNextPage": "Next page",
     "pdfZoomOut": "Zoom out",
     "pdfZoomIn": "Zoom in",
+    "previewLoadError": "Failed to load preview",
+    "sheetEmpty": "This sheet is empty",
+    "sheetTruncated": "Showing the first {{count}} rows. Open the file to see the rest.",
+    "quickLookFull": "View all pages",
+    "quickLookFirstPageHint": "First page only — click to view the whole document in Quick Look.",
     "unsupportedFileFormat": "This file format cannot be previewed. You can open it with an external application.",
     "openWithExternalApp": "Open with default app",
     "fileCategory": {

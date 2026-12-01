@@ -1546,6 +1546,11 @@
     "pdfNextPage": "下一页",
     "pdfZoomOut": "缩小",
     "pdfZoomIn": "放大",
+    "previewLoadError": "预览加载失败",
+    "sheetEmpty": "此工作表为空",
+    "sheetTruncated": "仅显示前 {{count}} 行，完整内容请用默认应用打开。",
+    "quickLookFull": "查看全部页面",
+    "quickLookFirstPageHint": "仅显示第一页，点击可在快速查看中浏览完整文档。",
     "unsupportedFileFormat": "该文件格式暂不支持预览，你可以使用外部应用打开。",
     "openWithExternalApp": "使用默认应用打开",
     "fileCategory": {

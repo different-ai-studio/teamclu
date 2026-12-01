@@ -10,93 +10,13 @@ import {
   File,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { openWithDefaultApp } from "./ViewerHeader";
 
 /**
- * Known binary file extensions that cannot be previewed as text.
- * Used both in the store (to skip reading) and in the viewer (to detect type).
+ * Known binary file extensions that cannot be previewed. The table lives with
+ * the rest of the preview routing in `lib/file-preview-kind.ts`.
  */
-export const UNSUPPORTED_BINARY_EXTENSIONS = new Set([
-  // Archives
-  "zip",
-  "rar",
-  "7z",
-  "tar",
-  "gz",
-  "bz2",
-  "xz",
-  "zst",
-  "tgz",
-  "lz",
-  "lzma",
-  // Executables & installers
-  "exe",
-  "dmg",
-  "app",
-  "msi",
-  "deb",
-  "rpm",
-  "appimage",
-  // Office documents
-  "docx",
-  "xlsx",
-  "pptx",
-  "doc",
-  "xls",
-  "ppt",
-  "odt",
-  "ods",
-  "odp",
-  "rtf",
-  // Video
-  "mp4",
-  "avi",
-  "mov",
-  "wmv",
-  "flv",
-  "mkv",
-  "webm",
-  "m4v",
-  "3gp",
-  // Audio
-  "mp3",
-  "wav",
-  "ogg",
-  "flac",
-  "aac",
-  "m4a",
-  "wma",
-  "opus",
-  // Fonts
-  "woff",
-  "woff2",
-  "ttf",
-  "otf",
-  "eot",
-  // Database
-  "sqlite",
-  "db",
-  "mdb",
-  // Compiled / object
-  "o",
-  "so",
-  "dylib",
-  "dll",
-  "class",
-  "pyc",
-  "pyo",
-  "wasm",
-  // Disk images & misc binary
-  "bin",
-  "dat",
-  "iso",
-  "img",
-  // Design / media
-  "psd",
-  "ai",
-  "sketch",
-  "fig",
-  "xd",
-]);
+export { UNSUPPORTED_BINARY_EXTENSIONS } from "@/lib/file-preview-kind";
 
 type FileCategory =
   | "archive"
@@ -210,14 +130,7 @@ export default function UnsupportedFileViewer({
     other: t("app.fileCategory.other", "Binary file"),
   };
 
-  const handleOpenExternal = async () => {
-    try {
-      const { open } = await import("@tauri-apps/plugin-shell");
-      await open(filePath);
-    } catch (err) {
-      console.error("[UnsupportedFileViewer] Failed to open externally:", err);
-    }
-  };
+  const handleOpenExternal = () => openWithDefaultApp(filePath);
 
   return (
     <div className="flex flex-col h-full">

@@ -9,10 +9,6 @@ vi.mock("@/lib/utils", () => ({
   isTauri: () => true,
 }));
 
-vi.mock("@/components/viewers/UnsupportedFileViewer", () => ({
-  UNSUPPORTED_BINARY_EXTENSIONS: new Set<string>(),
-}));
-
 vi.mock("@tauri-apps/plugin-fs", () => ({
   readTextFile: (...args: unknown[]) => mockReadTextFile(...args),
   readFile: vi.fn(),
@@ -20,6 +16,7 @@ vi.mock("@tauri-apps/plugin-fs", () => ({
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (...args: unknown[]) => mockInvoke(...args),
+  convertFileSrc: (path: string) => `asset://localhost/${encodeURIComponent(path)}`,
 }));
 
 import { useWorkspaceStore } from "../workspace";
@@ -34,6 +31,7 @@ describe("workspace selectFile", () => {
       lastSelectedFile: null,
       isLoadingFile: false,
       fileContent: null,
+      fileIsBinary: false,
       targetLine: null,
       targetHeading: null,
     });
@@ -82,40 +80,45 @@ describe("workspace selectFile", () => {
   });
 
   // 资料库 browses the team sync root, which is outside the workspace. A PDF
-  // there has to come back as a data URL from the binary reader — the text
-  // reader rejects the bytes, and the in-app viewer is what opens that URL.
-  it("loads a documents-library PDF as a data URL from its own root", async () => {
+  // there is granted to the asset protocol against that root, and the viewer
+  // opens the resulting asset URL.
+  it("hands a documents-library PDF to the viewer as an asset URL from its own root", async () => {
     const syncRoot = "/Users/x/.amuxd/teams/team-1/shared/team-sync";
+    const file = `${syncRoot}/documents/合同.pdf`;
     useWorkspaceStore.setState({
       workspacePath: "/workspace",
       externalTrees: { [syncRoot]: [] },
     });
-    mockInvoke.mockResolvedValue("JVBERi0x");
+    mockInvoke.mockResolvedValue("/real/合同.pdf");
 
-    await useWorkspaceStore.getState().selectFile(`${syncRoot}/documents/合同.pdf`);
+    await useWorkspaceStore.getState().selectFile(file);
 
-    expect(mockInvoke).toHaveBeenCalledWith("read_workspace_binary_file", {
+    expect(mockInvoke).toHaveBeenCalledWith("allow_workspace_preview_file", {
       workspacePath: syncRoot,
-      path: `${syncRoot}/documents/合同.pdf`,
+      path: file,
     });
     expect(mockInvoke).not.toHaveBeenCalledWith(
       "read_workspace_text_file",
       expect.anything(),
     );
-    expect(useWorkspaceStore.getState().fileContent).toBe(
-      "data:application/pdf;base64,JVBERi0x",
+    expect(mockInvoke).not.toHaveBeenCalledWith(
+      "read_workspace_binary_file",
+      expect.anything(),
+    );
+    expect(useWorkspaceStore.getState().fileContent).toMatch(
+      /^asset:\/\/localhost\//,
     );
     expect(useWorkspaceStore.getState().isLoadingFile).toBe(false);
   });
 
-  it("keeps a too-large PDF as a reader error instead of opening it as text", async () => {
+  it("keeps a failed PDF grant as a reader error instead of opening it as text", async () => {
     mockInvoke.mockRejectedValue(
       new Error("File '/workspace/big.pdf' is too large to open (300 bytes; limit is 10 bytes)"),
     );
 
     await useWorkspaceStore.getState().selectFile("/workspace/big.pdf");
 
-    expect(mockInvoke).toHaveBeenCalledWith("read_workspace_binary_file", {
+    expect(mockInvoke).toHaveBeenCalledWith("allow_workspace_preview_file", {
       workspacePath: "/workspace",
       path: "/workspace/big.pdf",
     });
@@ -125,5 +128,59 @@ describe("workspace selectFile", () => {
     );
     expect(useWorkspaceStore.getState().fileContent).toContain("too large to open");
     expect(useWorkspaceStore.getState().isLoadingFile).toBe(false);
+  });
+
+  it("hands a PDF to the viewer as an asset URL for that one granted file", async () => {
+    mockInvoke.mockResolvedValue("/real/docs/report.pdf");
+
+    await useWorkspaceStore.getState().selectFile("/workspace/docs/report.pdf");
+
+    expect(mockInvoke).toHaveBeenCalledWith("allow_workspace_preview_file", {
+      workspacePath: "/workspace",
+      path: "/workspace/docs/report.pdf",
+    });
+    expect(mockInvoke).not.toHaveBeenCalledWith("read_workspace_binary_file", expect.anything());
+    expect(useWorkspaceStore.getState().fileContent).toMatch(
+      /^asset:\/\/localhost\/%2Freal%2Fdocs%2Freport\.pdf\?v=\d+$/,
+    );
+  });
+
+  it("reads nothing for a Quick Look format", async () => {
+    await useWorkspaceStore.getState().selectFile("/workspace/deck.pptx");
+
+    expect(mockInvoke).not.toHaveBeenCalled();
+    expect(useWorkspaceStore.getState().fileContent).toBe("");
+    expect(useWorkspaceStore.getState().isLoadingFile).toBe(false);
+  });
+
+  it("flags a file that is not text instead of showing the read error as content", async () => {
+    mockInvoke.mockRejectedValue("BINARY_FILE: '/workspace/photo.raw' is a binary file");
+
+    await useWorkspaceStore.getState().selectFile("/workspace/photo.raw");
+
+    const state = useWorkspaceStore.getState();
+    expect(state.fileIsBinary).toBe(true);
+    expect(state.fileContent).toBe("");
+    expect(state.isLoadingFile).toBe(false);
+  });
+
+  it("a slower earlier load does not overwrite the file opened after it", async () => {
+    let releaseFirst: (value: string) => void = () => {};
+    mockInvoke.mockImplementation((_command: string, args: { path: string }) =>
+      args.path.endsWith("a.md")
+        ? new Promise<string>((resolve) => {
+            releaseFirst = resolve;
+          })
+        : Promise.resolve("content of b"),
+    );
+
+    const first = useWorkspaceStore.getState().selectFile("/workspace/a.md");
+    await useWorkspaceStore.getState().selectFile("/workspace/b.md");
+    releaseFirst("content of a");
+    await first;
+
+    const state = useWorkspaceStore.getState();
+    expect(state.selectedFile).toBe("/workspace/b.md");
+    expect(state.fileContent).toBe("content of b");
   });
 });

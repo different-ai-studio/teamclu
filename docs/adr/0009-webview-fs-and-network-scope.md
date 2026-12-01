@@ -112,3 +112,27 @@ Tauri 的 `DragDropEvent::Drop` 处理里，**在把事件发给前端之前**�
   直接 `window.__TAURI__.core.invoke(...)` 驱动应用。产品代码只把它当探测标志用（3 处，
   都能换成 `isTauri()`）。要关这个开关，得先把 E2E 换成别的驱动方式，这是一件独立的事。
 - 前端 27 个 `@tauri-apps/plugin-fs` 导入点一个没减。c 仍是长期方向。
+
+## 2026-12-01：文件预览重新打开 asset 协议（逐文件放行）
+
+PDF、Word、Excel、音视频预览重新打开了 asset 协议，但**静态 scope 仍然为空**：
+`allow_workspace_preview_file`（`commands/workspace_files.rs`）在用户打开某个文件的那一刻，
+先做和 `read_workspace_binary_file` 完全相同的 workspace 视图校验，再对这**一个文件**的
+规范化路径调用 `asset_protocol_scope().allow_file`。所以 `asset:` 能读到的，从来不会超出
+那条读命令本来就能读的范围；授权只在内存里，重启即失效，查看器每次打开都会重新申请。
+
+上文「`assetProtocol.scope` 是编译期静态的」这一判断不准确：静态的只是配置里的那组根，
+Tauri 2 的 `Manager::asset_protocol_scope()` 可以在运行时逐个追加。
+
+为什么不继续走 base64：PDF 和 Office 文件在 25 MiB 上限内也要多复制 1.33 倍、再在 UI 线程
+逐字节解码，大一点的 PDF 会卡住界面；音视频则必须流式（asset 协议支持 Range），没法整个
+读进内存。图片仍然走 base64 的 `data:` URL。
+
+CSP 只在 `media-src` 和 `connect-src` 加了 `asset: http://asset.localhost`（`<video>`/`<audio>`
+以及 pdf.js、docx/xlsx 的 `fetch`）。`img-src`、`frame-src` 等不放行，`capabilities/default.test.js`
+对「scope 为空」和「只有这两个指令允许 asset:」各有一条断言。
+
+docx-preview 默认会把文档里的 altChunk（内嵌 HTML）放进**无 sandbox 的同源 iframe**，在
+`withGlobalTauri` 下等于把全部 IPC 交给文档作者。`DocxViewer` 关掉了 `renderAltChunks`，
+渲染后还会再清一遍（`sanitizeRenderedDocx`：去掉 script/iframe/on*、非 http(s)/mailto/# 链接、
+非 blob/data 图片的 src）。
