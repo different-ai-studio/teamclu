@@ -33,6 +33,18 @@ interface PDFViewerProps {
   onClose?: () => void;
 }
 
+// Only mount the pages near the viewport. Rendering every page of a large PDF
+// at once (each a canvas + text layer + annotation layer) exhausted the
+// WebView2 renderer and crashed the whole app — the "stayed on the reader a
+// while and TeamClu exited" report. A bounded window keeps memory flat no
+// matter how many pages the document has; off-window pages are sized
+// placeholders so the scrollbar and page navigation still behave.
+const PAGE_WINDOW_BEFORE = 1;
+const PAGE_WINDOW_AFTER = 3;
+// US-Letter-ish fallback until the first page reports its real size.
+const DEFAULT_PAGE_WIDTH = 816;
+const DEFAULT_PAGE_HEIGHT = 1056;
+
 export default function PDFViewer({
   content,
   filePath,
@@ -44,6 +56,18 @@ export default function PDFViewer({
   const containerRef = useRef<HTMLDivElement>(null);
   const [currentPage, setCurrentPage] = useState(1);
   const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  // Measured size of a rendered page, used to size off-window placeholders so
+  // mounting/unmounting pages does not jump the scroll position. Most PDFs have
+  // uniform pages; the first render sets it and zoom updates it.
+  const [pageSize, setPageSize] = useState<{ width: number; height: number } | null>(null);
+
+  const capturePageSize = useCallback((page: { width: number; height: number }) => {
+    setPageSize((prev) =>
+      prev && prev.width === page.width && prev.height === page.height
+        ? prev
+        : { width: page.width, height: page.height },
+    );
+  }, []);
 
   // Convert data URL to Uint8Array for react-pdf
   const fileData = useMemo(() => {
@@ -195,25 +219,44 @@ export default function PDFViewer({
             <div className="flex flex-col items-center py-4 gap-4">
               {numPages &&
                 Array.from({ length: numPages }, (_, i) => i + 1).map(
-                  (pageNumber) => (
-                    <div
-                      key={pageNumber}
-                      ref={(el) => {
-                        if (el) pageRefs.current.set(pageNumber, el);
-                      }}
-                      className="shadow-md"
-                    >
-                      <Page
-                        pageNumber={pageNumber}
-                        scale={scale}
-                        loading={
-                          <div className="flex items-center justify-center p-8">
-                            <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+                  (pageNumber) => {
+                    const inWindow =
+                      pageNumber >= currentPage - PAGE_WINDOW_BEFORE &&
+                      pageNumber <= currentPage + PAGE_WINDOW_AFTER;
+                    return (
+                      <div
+                        key={pageNumber}
+                        ref={(el) => {
+                          if (el) pageRefs.current.set(pageNumber, el);
+                        }}
+                        className="shadow-md"
+                      >
+                        {inWindow ? (
+                          <Page
+                            pageNumber={pageNumber}
+                            scale={scale}
+                            onRenderSuccess={capturePageSize}
+                            loading={
+                              <div className="flex items-center justify-center p-8">
+                                <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+                              </div>
+                            }
+                          />
+                        ) : (
+                          <div
+                            data-placeholder-page={pageNumber}
+                            className="flex items-center justify-center bg-muted/40 text-xs text-faint"
+                            style={{
+                              width: pageSize?.width ?? DEFAULT_PAGE_WIDTH,
+                              height: pageSize?.height ?? DEFAULT_PAGE_HEIGHT,
+                            }}
+                          >
+                            {pageNumber}
                           </div>
-                        }
-                      />
-                    </div>
-                  ),
+                        )}
+                      </div>
+                    );
+                  },
                 )}
             </div>
           </Document>
