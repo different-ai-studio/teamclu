@@ -27,6 +27,7 @@ vi.mock('@/stores/workspace', () => ({
   useWorkspaceStore: (sel: (s: Record<string, unknown>) => unknown) =>
     sel({
       reloadSelectedFile: vi.fn(),
+      fileIsBinary: false,
       targetLine: null,
       targetHeading: null,
       workspacePath: '/workspace',
@@ -81,7 +82,6 @@ vi.mock('@/components/editors/ConflictBanner', () => ({
 
 vi.mock('@/components/viewers/UnsupportedFileViewer', () => ({
   default: () => <div>Unsupported</div>,
-  UNSUPPORTED_BINARY_EXTENSIONS: new Set(['exe', 'dll']),
 }))
 
 import { getFileType, FileContentViewer, FileEditor } from '@/components/FileEditor'
@@ -96,6 +96,16 @@ describe('FileEditor', () => {
   it('getFileType classifies text files as text', () => {
     expect(getFileType('main.ts')).toBe('text')
     expect(getFileType('readme.md')).toBe('text')
+  })
+
+  it('getFileType routes office, media and unknown-binary formats', () => {
+    expect(getFileType('合同.docx')).toBe('docx')
+    expect(getFileType('budget.XLSX')).toBe('sheet')
+    expect(getFileType('deck.pptx')).toBe('quicklook')
+    expect(getFileType('clip.mov')).toBe('video')
+    expect(getFileType('memo.m4a')).toBe('audio')
+    expect(getFileType('IMG_0001.HEIC')).toBe('image')
+    expect(getFileType('movie.mkv')).toBe('binary')
   })
 
   it('getFileType classifies pdf files', () => {

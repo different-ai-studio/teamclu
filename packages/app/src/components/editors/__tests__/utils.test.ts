@@ -122,5 +122,7 @@ describe('supportsPreview', () => {
     expect(supportsPreview('app.ts')).toBeNull();
     expect(supportsPreview('style.css')).toBeNull();
     expect(supportsPreview('config.json')).toBeNull();
+    expect(supportsPreview('data.csv')).toBe('table');
+    expect(supportsPreview('data.tsv')).toBe('table');
   });
 });

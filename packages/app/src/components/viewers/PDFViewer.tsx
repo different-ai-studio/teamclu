@@ -45,8 +45,11 @@ export default function PDFViewer({
   const [currentPage, setCurrentPage] = useState(1);
   const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
 
-  // Convert data URL to Uint8Array for react-pdf
+  // Normally an `asset:` URL (see `loadPreviewContent` in stores/workspace):
+  // pdf.js fetches it itself, with Range requests, off the UI thread. A data
+  // URL is still accepted and decoded here.
   const fileData = useMemo(() => {
+    if (!content.startsWith("data:")) return content;
     try {
       const base64 = content.split(",")[1];
       if (!base64) return content;

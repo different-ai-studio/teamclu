@@ -61,10 +61,11 @@ export function getLanguageFromFilename(filename: string): string {
 /**
  * Check if file supports preview (HTML or Markdown).
  */
-export function supportsPreview(filename: string): 'html' | 'markdown' | null {
+export function supportsPreview(filename: string): 'html' | 'markdown' | 'table' | null {
   const ext = filename.split('.').pop()?.toLowerCase();
   if (ext === 'html' || ext === 'htm') return 'html';
   if (ext === 'md' || ext === 'markdown') return 'markdown';
+  if (ext === 'csv' || ext === 'tsv') return 'table';
   return null;
 }
 
