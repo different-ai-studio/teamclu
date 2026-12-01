@@ -71,7 +71,7 @@
     "docx-preview": "^0.4.1",
     "i18next": "^27.2.2",
     "lucide-react": "^1.77.0",
-    "mermaid": "^12.3.0",
+    "mermaid": "^12.4.0",
     "mqtt": "5.16.1",
     "nanoid": "^6.0.2",
     "pdfjs-dist": "6.5.438",
