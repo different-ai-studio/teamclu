@@ -1,11 +1,11 @@
-# 资料库三个问题 — PDF 读不到 / 阅读页崩溃退出 / 右键添加文件失败
+# 资料库问题排查 — PDF 读不到 / 阅读页崩溃退出 / 右键添加失败 / 原生进程 0xe0000008 崩溃
 
 **报告人:** fsle00（实测）+ 楚轩AI（排查）
 **版本:** TeamClu 桌面端 v0.4.1-beta.131（Windows，WebView2）
 **调查日期:** 2026-12-01
 **关联分支:** `fix/documents-external-drop-fs-scope`
 
-三个问题都发生在「文档 → 资料库」。排查后：**问题 2、3 根因明确并已修复；问题 1 读取链路本身健全，需补充现场信息进一步定位。**
+三个问题都发生在「文档 → 资料库」。排查后：**问题 2、3 根因明确并已修复；问题 1 读取链路本身健全，需补充现场信息进一步定位。** 另新增**问题 4**：原生 Rust 进程 panic（0xe0000008）崩溃弹框，与资料库渲染崩溃不同源，待 Sentry 堆栈定位。
 
 ---
 
@@ -82,3 +82,26 @@ safeOpenDialog(选文件) → copyItem(源, 目标)
 1. 大 PDF（≥50 页或含大量图）在资料库打开并停留/滚动 10 分钟，App 不退出。
 2. 桌面/下载目录的 PDF：会话「+」上传、资料库右键添加，均成功。
 3. 队友上传、本机未下载的 PDF：点击能按需下载并打开（若仍失败，按问题 1 收集报错文案）。
+
+---
+
+## 问题 4（新增）：原生进程崩溃弹框「未知的软件异常 (0xe0000008)」
+
+**现象:** 使用中弹出 Windows 弹框 `teamclu.exe - 应用程序错误：应用程序发生异常 未知的软件异常 (0xe0000008)，位置为 0x00007FF87280A839`，点确定后 App 关闭。截图来自客户会话（陆钰文Sky / weigan / 邓美玲）。
+
+**异常码含义:** `0xE0000008` 是 **Rust panic 在 Windows 上的 SEH 异常码**（`EXCEPTION_RUST_PANIC`）。即 **teamclu.exe 原生 Rust 进程里有一个未被捕获的 panic**，冒泡成 Windows 未处理异常弹框。
+
+**与问题 2 的区别（重要）:**
+- 问题 2 是 **WebView2 渲染进程** OOM 崩溃（转储在 `EBWebView/Crashpad/reports/`，无此弹框，App 静默退出）。
+- 问题 4 是 **Rust 宿主进程** panic（有此 Windows 弹框，异常码 0xe0000008）。两者根因不同，不能混为一谈。
+
+**已有上报通道:** `main.rs` 用 `sentry::init` 初始化（production 启用默认 panic 集成），Rust panic 会带堆栈上报 Sentry（release=beta.131，已按 SEC-4 脱敏）。**定位 exact panic 位置需要这条 Sentry 事件的堆栈**，本机日志在崩溃处直接中断（未 flush），无 WER 报告、无原生转储。
+
+**当前证据缺口:** 截图是客户机，本机无对应堆栈/转储。无法仅凭异常码确定是哪一行 panic。
+
+**下一步（需技术/客户配合）:**
+1. 从 Sentry 按 release `0.4.1-beta.131` + 异常码 `0xE0000008` 拉该事件的堆栈（最快）。
+2. 或请客户复现时保留 `%LOCALAPPDATA%/com.teamclu.app/logs/TeamClu.log` 与 Windows WER 报告（`%LOCALAPPDATA%/Microsoft/Windows/WER`）。
+3. 拿到堆栈后再定位具体 panic 点并修复。
+
+**状态:** ⚠️ 已记录；确认为原生 Rust panic（非 PDF 渲染崩溃），待 Sentry 堆栈定位。
