@@ -91,3 +91,21 @@ test('revocation during Studio catalog discovery prevents forwarding', async () 
   }));
   await assert.rejects(router.call(operator, studioTool.name, {}, async () => active), /forbidden/);
 });
+
+test('the SLS tool uses current prod_ops policy even when Studio is unavailable', async () => {
+  let calls = 0;
+  const router = createToolRouter(async () => { throw new Error('Studio offline'); }, {
+    definition: { name: 'query_sls_logs', inputSchema: { type: 'object' } },
+    role: 'prod_ops', backend: 'sls',
+    call: async () => { calls++; return { content: [] }; },
+  });
+  assert.deepEqual((await router.list(maintainer, policy)).map(({ name }) => name), ['get_service_health']);
+  assert.deepEqual((await router.list(operator, policy)).map(({ name }) => name), ['get_service_health', 'query_sls_logs']);
+  await assert.rejects(router.call(maintainer, 'query_sls_logs', {}, async () => policy), /forbidden/);
+  await assert.rejects(router.call(operator, 'query_sls_logs', {}, async () => ({ members: [] })), /forbidden/);
+  const routes: unknown[] = [];
+  await router.call(operator, 'query_sls_logs', {}, async () => policy, (route) => routes.push(route));
+  assert.equal(calls, 1);
+  assert.deepEqual(routes, [{ tool: 'query_sls_logs', backend: 'sls' }]);
+  assert.deepEqual((await createToolRouter().list(operator, policy)).map(({ name }) => name), ['get_service_health']);
+});
