@@ -13,6 +13,10 @@
     "typecheck": "tsc -p tsconfig.test.json"
   },
   "dependencies": {
+    "@alicloud/credentials": "2.4.7",
+    "@alicloud/openapi-core": "1.0.8",
+    "@alicloud/sls20201230": "5.12.0",
+    "@darabonba/typescript": "1.0.7",
     "@modelcontextprotocol/sdk": "1.32.2",
     "oidc-provider": "9.15.1",
     "undici": "7.30.2"

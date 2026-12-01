@@ -1,4 +1,5 @@
 import { createToolRouter } from '../src/tools.js';
+import { createSlsTool } from '../src/sls.js';
 import { codexMetadataProxy } from '../src/cimd.js';
 import { prodStudioUrl } from '../src/studio.js';
 import test from 'node:test';
@@ -27,7 +28,10 @@ test('HTTP MCP challenges unauthenticated requests and denies hidden direct call
       return identity;
     },
     loadPolicy: async () => policy,
-    tools: createToolRouter(),
+    tools: createToolRouter(undefined, createSlsTool(async () => ({ complete: false, rows: [{
+      __time__: Math.floor(Date.now() / 1000) - 60, '__tag__:_namespace_': 'teamclu-prod', '__tag__:_container_name_': 'cloud-api',
+      '__tag__:_pod_name_': 'cloud-api-abc-12345', _source_: 'stdout', content: 'raw fixture message',
+    }] }))),
     audit: (record) => audits.push(record),
   }));
   server.listen(0, '127.0.0.1');
@@ -78,6 +82,25 @@ test('HTTP MCP challenges unauthenticated requests and denies hidden direct call
       name: 'get_service_health', arguments: {},
     });
     assert.equal(ok.result.isError, undefined);
+    const slsDenied = await request(9, 'tools/call', {
+      name: 'query_sls_logs', arguments: { service: 'cloud-api', search: 'unlogged search text' },
+    });
+    assert.equal(slsDenied.result.isError, true);
+    assert.equal(slsDenied.result.content[0].text, 'forbidden');
+    const deniedAudit = audits.find((record) => record.tool === 'query_sls_logs' && record.result === 'denied');
+    assert.equal(deniedAudit?.service, 'cloud-api');
+    assert.doesNotMatch(JSON.stringify(deniedAudit), /unlogged search text/);
+    policy = { members: [{ ...identity, roles: ['prod_ops'] }] };
+    const queried = await request(8, 'tools/call', {
+      name: 'query_sls_logs', arguments: { service: 'cloud-api', search: 'unlogged search text' },
+    });
+    assert.match(queried.result.content[0].text, /raw fixture message/);
+    const slsAudit = audits.find((record) => record.tool === 'query_sls_logs' && record.result === 'partial');
+    assert.equal(slsAudit?.backend, 'sls');
+    assert.equal(slsAudit?.service, 'cloud-api');
+    assert.equal(slsAudit?.count, 1);
+    assert.equal(slsAudit?.result, 'partial');
+    assert.doesNotMatch(JSON.stringify(slsAudit), /unlogged search text|raw fixture message/);
     policy = { members: [] };
     const revokedList = await request<ListToolsResult>(5, 'tools/list', {});
     assert.equal(revokedList.result.tools.length, 0);
@@ -110,6 +133,9 @@ test('configuration pins canonical MCP resource and Codex metadata host', () => 
   assert.equal(loadConfig(env).issuer, 'https://mcp.example.test');
   assert.equal(loadConfig(env).studioUrl.href, prodStudioUrl);
   assert.equal(loadConfig(env).cimdProxy, codexMetadataProxy);
+  assert.equal(loadConfig(env).slsEnabled, false);
+  assert.equal(loadConfig({ ...env, OPS_MCP_SLS_ENABLED: 'true' }).slsEnabled, true);
+  assert.throws(() => loadConfig({ ...env, OPS_MCP_SLS_ENABLED: 'typo' }), /OPS_MCP_SLS_ENABLED/);
   assert.throws(() => loadConfig({ ...env, OPS_MCP_CIMD_PROXY: undefined }), /missing OPS_MCP_CIMD_PROXY/);
   assert.throws(() => loadConfig({ ...env, OPS_MCP_CIMD_PROXY: 'http://example.test:7890' }), /private metadata proxy/);
   assert.throws(() => loadConfig({ ...env, OPS_MCP_STUDIO_URL: 'https://example.test/api/mcp' }), /private Studio/);
