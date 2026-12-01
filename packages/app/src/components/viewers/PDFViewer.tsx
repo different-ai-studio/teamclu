@@ -1,4 +1,6 @@
-import { useState, useMemo, useCallback, useRef } from "react";
+// Must run before pdf.js iterates a ReadableStream (text layer) — see the file.
+import "@/lib/polyfills/readable-stream-async-iterator";
+import { useState, useMemo, useCallback, useRef, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { Document, Page, pdfjs } from "react-pdf";
 import "react-pdf/dist/Page/AnnotationLayer.css";
@@ -44,9 +46,28 @@ export default function PDFViewer({
   const containerRef = useRef<HTMLDivElement>(null);
   const [currentPage, setCurrentPage] = useState(1);
   const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  // 100% means "fit the pane's width": the viewer often sits in a narrow side
+  // column, where an A4 page at its natural size runs off the right edge.
+  const [fitWidth, setFitWidth] = useState<number | null>(null);
 
-  // Convert data URL to Uint8Array for react-pdf
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const measure = () => {
+      const width = el.clientWidth - 32; // py-4 gutter on both sides
+      setFitWidth(width > 0 ? width : null);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  // Normally an `asset:` URL (see `loadPreviewContent` in stores/workspace):
+  // pdf.js fetches it itself, with Range requests, off the UI thread. A data
+  // URL is still accepted and decoded here.
   const fileData = useMemo(() => {
+    if (!content.startsWith("data:")) return content;
     try {
       const base64 = content.split(",")[1];
       if (!base64) return content;
@@ -205,6 +226,7 @@ export default function PDFViewer({
                     >
                       <Page
                         pageNumber={pageNumber}
+                        width={fitWidth ?? undefined}
                         scale={scale}
                         loading={
                           <div className="flex items-center justify-center p-8">
