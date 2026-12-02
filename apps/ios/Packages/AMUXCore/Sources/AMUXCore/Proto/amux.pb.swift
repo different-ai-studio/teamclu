@@ -1417,6 +1417,30 @@ public nonisolated struct Amux_LiveSession: Sendable {
   /// cancelled or timed out.
   public var pendingPermissions: [Amux_AcpPermissionRequest] = []
 
+  /// Questions (the agent's `question` tool) this session's agent is waiting
+  /// on, for the same reason as `pending_permissions`: the live
+  /// `question_asked` event reaches only the clients that had the session open
+  /// when it fired. Cleared once the question is answered or dismissed, or the
+  /// turn that asked it ends.
+  public var pendingQuestions: [Amux_PendingQuestion] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// A question waiting on a person. `payload_json` is the body of the live
+/// `question_asked` raw event (`{id, questions, tool: {callID}}`), so a client
+/// decodes both with the same code.
+public nonisolated struct Amux_PendingQuestion: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var requestID: String = String()
+
+  public var payloadJson: String = String()
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -3883,7 +3907,7 @@ nonisolated extension Amux_WorktreeCatalog: SwiftProtobuf.Message, SwiftProtobuf
 
 nonisolated extension Amux_LiveSession: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".LiveSession"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}session_id\0\u{1}lifecycle\0\u{1}status\0\u{1}stage\0\u{3}error_code\0\u{3}error_message\0\u{3}failed_stage\0\u{3}workspace_id\0\u{3}current_model\0\u{1}worktree\0\u{3}pending_permissions\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}session_id\0\u{1}lifecycle\0\u{1}status\0\u{1}stage\0\u{3}error_code\0\u{3}error_message\0\u{3}failed_stage\0\u{3}workspace_id\0\u{3}current_model\0\u{1}worktree\0\u{3}pending_permissions\0\u{3}pending_questions\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -3902,6 +3926,7 @@ nonisolated extension Amux_LiveSession: SwiftProtobuf.Message, SwiftProtobuf._Me
       case 9: try { try decoder.decodeSingularStringField(value: &self.currentModel) }()
       case 10: try { try decoder.decodeSingularStringField(value: &self.worktree) }()
       case 11: try { try decoder.decodeRepeatedMessageField(value: &self.pendingPermissions) }()
+      case 12: try { try decoder.decodeRepeatedMessageField(value: &self.pendingQuestions) }()
       default: break
       }
     }
@@ -3941,6 +3966,9 @@ nonisolated extension Amux_LiveSession: SwiftProtobuf.Message, SwiftProtobuf._Me
     if !self.pendingPermissions.isEmpty {
       try visitor.visitRepeatedMessageField(value: self.pendingPermissions, fieldNumber: 11)
     }
+    if !self.pendingQuestions.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.pendingQuestions, fieldNumber: 12)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -3956,6 +3984,42 @@ nonisolated extension Amux_LiveSession: SwiftProtobuf.Message, SwiftProtobuf._Me
     if lhs.currentModel != rhs.currentModel {return false}
     if lhs.worktree != rhs.worktree {return false}
     if lhs.pendingPermissions != rhs.pendingPermissions {return false}
+    if lhs.pendingQuestions != rhs.pendingQuestions {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Amux_PendingQuestion: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".PendingQuestion"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}request_id\0\u{3}payload_json\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.requestID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.payloadJson) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.requestID.isEmpty {
+      try visitor.visitSingularStringField(value: self.requestID, fieldNumber: 1)
+    }
+    if !self.payloadJson.isEmpty {
+      try visitor.visitSingularStringField(value: self.payloadJson, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Amux_PendingQuestion, rhs: Amux_PendingQuestion) -> Bool {
+    if lhs.requestID != rhs.requestID {return false}
+    if lhs.payloadJson != rhs.payloadJson {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

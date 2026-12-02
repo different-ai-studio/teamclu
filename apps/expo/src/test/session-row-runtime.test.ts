@@ -90,6 +90,7 @@ function presence(sessions: Array<{ sessionId: string; status: number; worktree?
       sessionId: s.sessionId, lifecycle: 2, status: s.status, stage: "", errorCode: "",
       errorMessage: "", failedStage: "", workspaceId: "", currentModel: "", worktree: s.worktree ?? "",
       pendingPermissions: [],
+      pendingQuestions: [],
     })),
   };
 }

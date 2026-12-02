@@ -135,3 +135,44 @@ export function buildQuestionAnswers(
 export function areAnswersComplete(answers: ReadonlyArray<ReadonlyArray<string>>): boolean {
   return answers.length > 0 && answers.every((entry) => entry.length > 0);
 }
+
+/**
+ * The questions to show: the ones that arrived live, then the ones the agents'
+ * retained presence still lists for this session that the live feed never
+ * delivered here (this phone opened the session after `question_asked`, or
+ * reopened it — the live list lives only as long as the screen).
+ *
+ * `settledIds` are questions this screen saw answered or dismissed, by this
+ * phone or anyone else. The presence that drops them can land a moment after
+ * the settlement, and without this the card would flash back in between.
+ */
+export function mergeRestoredQuestions(input: {
+  live: ReadonlyArray<PendingAcpQuestion>;
+  presenceByAgentId: ReadonlyMap<string, { liveSessions: ReadonlyArray<{ sessionId: string; pendingQuestions?: ReadonlyArray<{ requestId: string; payloadJson: string }> }> }>;
+  sessionId: string;
+  settledIds: ReadonlySet<string>;
+}): PendingAcpQuestion[] {
+  const { live, presenceByAgentId, sessionId, settledIds } = input;
+  if (!sessionId) return [...live];
+  const out = [...live];
+  const shown = new Set(live.map((q) => q.id));
+  for (const [agentId, presence] of presenceByAgentId) {
+    const attachment = presence.liveSessions.find((s) => s.sessionId === sessionId);
+    for (const pending of attachment?.pendingQuestions ?? []) {
+      if (!pending.requestId || shown.has(pending.requestId) || settledIds.has(pending.requestId)) {
+        continue;
+      }
+      let json: unknown;
+      try {
+        json = JSON.parse(pending.payloadJson);
+      } catch {
+        continue;
+      }
+      const question = decodePendingQuestion(json, agentId);
+      if (!question) continue;
+      shown.add(question.id);
+      out.push(question);
+    }
+  }
+  return out;
+}

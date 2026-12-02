@@ -31,6 +31,17 @@ export type LiveSessionInfo = {
    * the session after it fired.
    */
   pendingPermissions: PendingPermissionInfo[];
+  /**
+   * Questions (the agent's `question` tool) this session's agent is still
+   * waiting on: the daemon's retained copy of the live `question_asked`, whose
+   * body `payloadJson` is, for a client that opened the session after it fired.
+   */
+  pendingQuestions: PendingQuestionInfo[];
+};
+
+export type PendingQuestionInfo = {
+  requestId: string;
+  payloadJson: string;
 };
 
 export type PendingPermissionInfo = {
@@ -101,6 +112,10 @@ export function decodeActorPresence(payload: Uint8Array): ActorPresenceSnapshot 
           description: pr.description,
           params: { ...(pr.params ?? {}) },
           options: (pr.options ?? []).map((o) => ({ optionId: o.optionId, kind: o.kind, name: o.name })),
+        })),
+        pendingQuestions: (s.pendingQuestions ?? []).map((q) => ({
+          requestId: q.requestId,
+          payloadJson: q.payloadJson,
         })),
       })),
     };
