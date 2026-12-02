@@ -15,11 +15,36 @@ import { useSessionListStore, type SessionListEntry } from '@/stores/session-lis
  * unread and mention flags kept live by MQTT); the app's list supplies the
  * fields it is the authority for.
  */
+/**
+ * Archived app sessions stay out of the chat list. A timestamp from the
+ * server wins. `null` means a restore (including one from another device).
+ * A server that does not send the field yet is not evidence either way, so
+ * a hide this client already recorded stays in force — otherwise opening
+ * the app would put an archived chat back on the list.
+ */
+export function appSessionIsArchived(row: AppSessionRow): boolean {
+  if (typeof row.archivedAt === 'string' && row.archivedAt.length > 0) return true
+  if (row.archivedAt === null) return false
+  return useSessionListStore.getState().isSessionLocallyArchived(row.id)
+}
+
 export function upsertAppSessionsIntoList(appId: string, rows: AppSessionRow[]): void {
   if (rows.length === 0) return
   const store = useSessionListStore.getState()
-  const existing = new Map(store.rows.map((row) => [row.id, row] as const))
-  store.upsertRows(rows.map((row) => appSessionListEntry(appId, row, existing.get(row.id))))
+  const live: AppSessionRow[] = []
+  for (const row of rows) {
+    if (appSessionIsArchived(row)) {
+      store.concealArchivedSession(row.id, row.archivedAt || new Date().toISOString())
+      continue
+    }
+    store.releaseArchivedSession(row.id)
+    live.push(row)
+  }
+  if (live.length === 0) return
+  // Re-read: conceal/release replace `rows`, and the snapshot above is stale.
+  const current = useSessionListStore.getState()
+  const existing = new Map(current.rows.map((row) => [row.id, row] as const))
+  current.upsertRows(live.map((row) => appSessionListEntry(appId, row, existing.get(row.id))))
 }
 
 export function appSessionListEntry(

@@ -102,7 +102,8 @@ export interface SessionState {
   loadSessions: (workspacePath?: string) => Promise<void>;
   resetSessions: () => void;
   reloadActiveSessionMessages: () => Promise<void>;
-  archiveSession: (sid: string) => Promise<void>;
+  /** Returns false when the server rejects the archive. Local cleanup runs only after it accepts. */
+  archiveSession: (sid: string) => Promise<boolean>;
   toggleSessionPinned: (sid: string) => void;
   /** Briefly mark a session as freshly created in the sidebar. Auto-clears after ttlMs. */
   addHighlightedSession: (sid: string, ttlMs?: number) => void;
@@ -222,8 +223,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
   archiveSession: async (id) => {
     const wasActiveSession = useSessionSelectionStore.getState().activeSessionId === id;
+    const archived = await useSessionListStore.getState().archiveSession(id);
+    if (!archived) return false;
     try {
-      await useSessionListStore.getState().archiveSession(id);
       if (wasActiveSession) {
         await useSessionSelectionStore.getState().setActiveSession(null);
       }
@@ -243,6 +245,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         error: error instanceof Error ? error.message : "Failed to archive session",
       });
     }
+    return true;
   },
   toggleSessionPinned: (sid) => {
     const teamId = useCurrentTeamStore.getState().team?.id ?? null;
