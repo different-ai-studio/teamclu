@@ -286,7 +286,9 @@ function kickRemoteRuntimeEnsure(
 
 /**
  * Local-only agent path: loopback runtimeStart → local live ingest → Cloud
- * insert (best-effort; FC fans the row out). Cloud failure does not fail delivery.
+ * insert (FC fans the row out). Once the local daemon has the message the row
+ * is stamped `localDeliveredAt`; a failed Cloud insert then fails the attempt,
+ * and the retries that follow only re-try the insert (`attemptCloudPersistOnly`).
  */
 async function attemptLocalFastPath(
   entry: OutboxEntry,
@@ -316,28 +318,29 @@ async function attemptLocalFastPath(
     sessionId: entry.sessionId,
   });
 
-  // History sync — and with it the fan-out to OTHER members, which FC
-  // publishes on session/live once the row lands — is best-effort from here:
-  // the agent this message was addressed to already has it (local ingest
-  // above), so failing the send on a Cloud problem would report a delivery
-  // that did happen as one that did not — and leave the user staring at a
-  // failed bubble while the agent replies to it.
+  // Stamp before the insert: whatever happens to the Cloud call (or the app)
+  // from here on, no later attempt may hand the agent this prompt again.
+  await store.updateState(entry.messageId, {
+    localDeliveredAt: new Date().toISOString(),
+  });
+
+  // The Cloud row is the message for everyone but this agent: history, the
+  // other members (FC publishes it on session/live once it lands), this
+  // account's other devices. A failure here used to be swallowed and the row
+  // marked delivered, so the message was simply gone everywhere else. Now it
+  // fails the attempt, and the retry loop re-tries only the insert. The bubble
+  // still shows a check once the agent is visibly answering (MessageStatusDot),
+  // and turns into the retry dot only if the insert keeps failing.
   try {
     await insertOutgoingCloud(entry, metadata);
-    afterCloudPersist(entry);
   } catch (err) {
-    // Local agent already has the message; Cloud is history sync only.
-    sessionFlowError("outbox_sender.message_insert.best_effort_failed", err, {
-      messageId: entry.messageId,
-      sessionId: entry.sessionId,
-      teamId: entry.teamId,
-    });
-    console.warn("[outbox] Cloud insert failed after local deliver (best-effort):", err);
     bumpSessionListLastMessage(entry.sessionId, entry.content, {
       at: entry.createdAt,
       markUnread: false,
     });
+    throw err;
   }
+  afterCloudPersist(entry);
 
   await store.updateState(entry.messageId, {
     state: "delivered",
@@ -348,6 +351,29 @@ async function attemptLocalFastPath(
     sessionId: entry.sessionId,
     teamId: entry.teamId,
     path: "local_fast",
+  });
+}
+
+/**
+ * Retry of a fast-path send whose Cloud insert failed after the local daemon
+ * already took it: insert only. Conflict on the id counts as success
+ * (`insertOutgoingCloud`), so a retry after a lost ACK is harmless.
+ */
+async function attemptCloudPersistOnly(
+  entry: OutboxEntry,
+  metadata: Record<string, unknown>,
+): Promise<void> {
+  await insertOutgoingCloud(entry, metadata);
+  afterCloudPersist(entry);
+  await useOutboxStore.getState().updateState(entry.messageId, {
+    state: "delivered",
+    lastError: null,
+  });
+  sessionFlowLog("outbox_sender.attempt.delivered", {
+    messageId: entry.messageId,
+    sessionId: entry.sessionId,
+    teamId: entry.teamId,
+    path: "cloud_persist_retry",
   });
 }
 
@@ -420,6 +446,10 @@ async function attempt(entry: OutboxEntry): Promise<void> {
 
   try {
     const metadata = buildOutgoingMetadata(entry);
+    if (entry.localDeliveredAt) {
+      await attemptCloudPersistOnly(entry, metadata);
+      return;
+    }
     const live = buildLiveEnvelope(entry, metadata);
     const liveBytes = toBinary(LiveEventEnvelopeSchema, live);
     const localDaemonActorId = await resolveLocalDaemonActorIdIfTauri();

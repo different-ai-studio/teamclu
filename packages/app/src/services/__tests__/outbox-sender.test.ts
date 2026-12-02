@@ -606,7 +606,7 @@ describe('outbox sender', () => {
     )
   })
 
-  it('local-only mentions: runtimeStart → ingest → Cloud; Cloud failure still delivers', async () => {
+  it('local-only mentions: runtimeStart → ingest → Cloud; a Cloud failure keeps the row for retry', async () => {
     const order: string[] = []
     mocks.isTauri.mockReturnValue(true)
     mocks.getLocalDaemonActorId.mockResolvedValue('agent-local')
@@ -645,10 +645,12 @@ describe('outbox sender', () => {
 
     await vi.waitFor(() => {
       const entry = useOutboxStore.getState().byId['msg-local-fast']
-      expect(entry?.state).toBe('delivered')
+      expect(entry?.localDeliveredAt).toBeTruthy()
+      expect(entry?.attemptCount).toBe(1)
+      expect(entry?.state).toBe('pending')
     })
 
-    expect(order).toEqual(['runtimeStart', 'ingest', 'cloud'])
+    expect(order.slice(0, 3)).toEqual(['runtimeStart', 'ingest', 'cloud'])
     expect(mocks.mqttPublish).not.toHaveBeenCalled()
     expect(mocks.runtimeStart).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -716,16 +718,14 @@ describe('outbox sender', () => {
     clearThreadForkMetadataForTests()
   })
 
-  it('local delivery survives Cloud being down', async () => {
+  it('a fast-path send whose Cloud insert failed retries the insert only', async () => {
     mocks.isTauri.mockReturnValue(true)
     mocks.getLocalDaemonActorId.mockResolvedValue('agent-local')
     mocks.cachedSessionWorkspaceForLocalDaemon.mockResolvedValue({
       workspaceId: 'ws-session-cache',
       workspacePath: '/Users/me/copilot',
     })
-    mocks.runtimeStart.mockResolvedValue({})
-    mocks.ingestSessionLiveLocally.mockResolvedValue(undefined)
-    mocks.insertOutgoingMessage.mockRejectedValue(new Error('cloud down'))
+    mocks.insertOutgoingMessage.mockRejectedValueOnce(new Error('cloud down'))
 
     const { useOutboxStore } = await import('@/stores/outbox-store')
     const { startOutboxSender } = await import('../outbox-sender')
@@ -743,11 +743,65 @@ describe('outbox sender', () => {
 
     startOutboxSender()
 
-    await vi.waitFor(() => {
-      const entry = useOutboxStore.getState().byId['msg-local-offline']
-      expect(entry?.state).toBe('delivered')
+    await vi.waitFor(
+      () => {
+        expect(useOutboxStore.getState().byId['msg-local-offline']?.state).toBe('delivered')
+      },
+      { timeout: 5000 },
+    )
+    // The agent got the prompt once; only the Cloud insert was repeated.
+    expect(mocks.ingestSessionLiveLocally).toHaveBeenCalledTimes(1)
+    expect(mocks.runtimeStart).toHaveBeenCalledTimes(1)
+    expect(mocks.insertOutgoingMessage).toHaveBeenCalledTimes(2)
+    expect(mocks.insertOutgoingMessage.mock.calls[1][0]).toMatchObject({
+      id: 'msg-local-offline',
+      content: '@Local hi',
+      metadata: { mention_actor_ids: ['agent-local'] },
     })
-    expect(mocks.ingestSessionLiveLocally).toHaveBeenCalled()
+    // The stamp reached libsql, so a restart in between would not re-deliver.
+    expect(mocks.upsertOutbox).toHaveBeenCalledWith(
+      expect.objectContaining({
+        messageId: 'msg-local-offline',
+        localDeliveredAt: expect.any(String),
+      }),
+    )
+  })
+
+  it('a row hydrated with localDeliveredAt is not handed to the daemon again', async () => {
+    mocks.isTauri.mockReturnValue(true)
+    mocks.getLocalDaemonActorId.mockResolvedValue('agent-local')
+    mocks.cachedSessionWorkspaceForLocalDaemon.mockResolvedValue({
+      workspaceId: 'ws-session-cache',
+      workspacePath: '/Users/me/copilot',
+    })
+    mocks.listAllOutbox.mockResolvedValue([
+      {
+        messageId: 'msg-after-restart',
+        teamId: 'team-1',
+        sessionId: 'session-1',
+        senderActorId: 'member-1',
+        content: '@Local hi',
+        mentionActorIdsJson: JSON.stringify(['agent-local']),
+        state: 'pending',
+        attemptCount: 3,
+        nextAttemptAt: null,
+        localDeliveredAt: '2026-12-02T09:00:00.000Z',
+        createdAt: '2026-12-02T09:00:00.000Z',
+        updatedAt: '2026-12-02T09:00:05.000Z',
+      },
+    ])
+
+    const { useOutboxStore } = await import('@/stores/outbox-store')
+    const { startOutboxSender } = await import('../outbox-sender')
+    await useOutboxStore.getState().hydrate()
+    startOutboxSender()
+
+    await vi.waitFor(() => {
+      expect(useOutboxStore.getState().byId['msg-after-restart']?.state).toBe('delivered')
+    })
+    expect(mocks.insertOutgoingMessage).toHaveBeenCalledTimes(1)
+    expect(mocks.ingestSessionLiveLocally).not.toHaveBeenCalled()
+    expect(mocks.runtimeStart).not.toHaveBeenCalled()
   })
 
   it('isLocalOnlyAgentMention requires every mention to be the local daemon', async () => {
