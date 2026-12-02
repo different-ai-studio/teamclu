@@ -15,6 +15,7 @@ import { useSessionSelectionStore } from "./session-selection-store";
 import { useComposerDraftStore } from "./composer-draft-store";
 import { useCurrentTeamStore } from "./current-team";
 import { answersRecordFromOrdered } from "@/lib/teamclu/question-settlement";
+import { isColdSessionError, QuestionNoLongerPendingError } from "@/lib/teamclu/runtime-command";
 
 // ────────────────────────────────────────────────────────────────────
 // Session store.
@@ -118,6 +119,8 @@ export interface SessionState {
   ) => Promise<import("@/lib/teamclu/reply-acp-permission").PermissionReplyResult>;
   addPendingQuestion: (question: PendingQuestionState) => void;
   resolveQuestion: (questionId: string) => void;
+  /** Drop every open question one agent asked in a session (its attachment is gone). */
+  dropQuestionsForAgent: (sessionId: string, agentActorId: string) => void;
   /**
    * Apply a `question_replied` / `question_rejected` event. The daemon
    * broadcasts it after the first answer wins, so every client drops the
@@ -173,6 +176,42 @@ function orderAnswers(
     }
     return answer ? [answer] : [];
   });
+}
+
+/** The answer as a chat message, one `question：answer` line per answered question. */
+function answerDraftText(questions: Question[], ordered: string[][]): string {
+  const lines: string[] = [];
+  questions.forEach((q, idx) => {
+    const picks = ordered[idx] ?? [];
+    if (picks.length === 0) return;
+    const label = q.header?.trim() || q.question?.trim() || `#${idx + 1}`;
+    lines.push(`${label}：${picks.join("、")}`);
+  });
+  return lines.join("\n");
+}
+
+/**
+ * The daemon holds no attachment for the question's session, so the agent is
+ * not waiting on it any more and never will be: its pending dialog went with
+ * the attachment. Drop the card, close the turn when the retain agrees the
+ * attachment is gone, and keep the answer in the composer so it can be sent
+ * as a normal message, which resumes the session.
+ */
+async function abandonColdQuestion(pending: PendingQuestionState, draftText: string) {
+  useSessionStore.getState().resolveQuestion(pending.questionId);
+  const sessionId = pending.sessionId ?? "";
+  const agentActorId = pending.agentActorId ?? "";
+  const { isSessionAttached, releaseDetachedTurn } = await import(
+    "@/lib/teamclu/detached-attachment"
+  );
+  if (agentActorId && !isSessionAttached(agentActorId, sessionId)) {
+    releaseDetachedTurn(sessionId, agentActorId, "question.cold");
+  }
+  if (sessionId && draftText) {
+    const drafts = useComposerDraftStore.getState();
+    const existing = drafts.text(sessionId).trim();
+    drafts.setText(sessionId, existing ? `${existing}\n${draftText}` : draftText);
+  }
 }
 
 export const useSessionStore = create<SessionState>((set, get) => ({
@@ -308,6 +347,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     }
     get().resolveQuestion(settlement.questionId);
   },
+  dropQuestionsForAgent: (sessionId, agentActorId) =>
+    set((s) => {
+      const pendingQuestions = s.pendingQuestions.filter(
+        (q) => q.sessionId !== sessionId || q.agentActorId !== agentActorId,
+      );
+      return pendingQuestions.length === s.pendingQuestions.length ? s : { pendingQuestions };
+    }),
   answerQuestion: async (answers, questionId) => {
     const pending = get().pendingQuestions.find(
       (q) => !questionId || q.questionId === questionId,
@@ -317,13 +363,21 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       return;
     }
     const list: Question[] = Array.isArray(pending.questions) ? pending.questions : [];
+    const ordered = orderAnswers(list, answers);
     const { answerAcpQuestion } = await import("@/lib/teamclu/answer-question");
-    await answerAcpQuestion({
-      sessionId: pending.sessionId ?? "",
-      agentActorId: pending.agentActorId ?? "",
-      requestId: pending.questionId,
-      answers: orderAnswers(list, answers),
-    });
+    try {
+      await answerAcpQuestion({
+        sessionId: pending.sessionId ?? "",
+        agentActorId: pending.agentActorId ?? "",
+        requestId: pending.questionId,
+        answers: ordered,
+      });
+    } catch (error) {
+      if (!isColdSessionError(error)) throw error;
+      const draftText = answerDraftText(list, ordered);
+      await abandonColdQuestion(pending, draftText);
+      throw new QuestionNoLongerPendingError(pending.sessionId ?? "", draftText);
+    }
     // A peer (or our own echo) may have settled this while the command was
     // in flight. Their snapshot is the one the daemon accepted.
     if (!get().pendingQuestions.some((q) => q.questionId === pending.questionId)) return;
@@ -342,13 +396,20 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     if (!pending) return;
     const list: Question[] = Array.isArray(pending.questions) ? pending.questions : [];
     const { answerAcpQuestion } = await import("@/lib/teamclu/answer-question");
-    await answerAcpQuestion({
-      sessionId: pending.sessionId ?? "",
-      agentActorId: pending.agentActorId ?? "",
-      requestId: pending.questionId,
-      answers: [],
-      reject: true,
-    });
+    try {
+      await answerAcpQuestion({
+        sessionId: pending.sessionId ?? "",
+        agentActorId: pending.agentActorId ?? "",
+        requestId: pending.questionId,
+        answers: [],
+        reject: true,
+      });
+    } catch (error) {
+      if (!isColdSessionError(error)) throw error;
+      // Skipping a question nobody is waiting on any more is already done.
+      await abandonColdQuestion(pending, "");
+      return;
+    }
     if (!get().pendingQuestions.some((q) => q.questionId === pending.questionId)) return;
     set((s) => ({
       answeredQuestionsByToolCallId: {
