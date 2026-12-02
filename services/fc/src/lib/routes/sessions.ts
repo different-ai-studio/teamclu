@@ -140,6 +140,20 @@ export function registerSessions(router) {
     return { statusCode: 204, body: null };
   });
 
+  // Per-person pin (#1701). The actor is resolved server-side; only the
+  // caller's own participant row changes.
+  router.put("/v1/sessions/:sessionId/pin", async (ctx) => {
+    const sessionId = decodeURIComponent(ctx.params.sessionId);
+    const out = await ctx.repository.setSessionPinned(sessionId, true);
+    return { body: out };
+  });
+
+  router.delete("/v1/sessions/:sessionId/pin", async (ctx) => {
+    const sessionId = decodeURIComponent(ctx.params.sessionId);
+    await ctx.repository.setSessionPinned(sessionId, false);
+    return { statusCode: 204, body: null };
+  });
+
   router.post("/v1/sessions/:sessionId/join", async (ctx) => {
     const sessionId = decodeURIComponent(ctx.params.sessionId);
     // The actor is resolved server-side from the authenticated user inside the

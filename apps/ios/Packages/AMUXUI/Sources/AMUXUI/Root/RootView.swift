@@ -522,7 +522,14 @@ public struct RootView: View {
             // Each record carries the server-side has_unread (the source of
             // truth is session_read_markers.last_read_at vs
             // sessions.last_message_at), so the sync sets it on every page.
-            viewModel.syncSessionRecords(records, modelContext: modelContext)
+            let localPins = viewModel.syncSessionRecords(records, modelContext: modelContext)
+            // Once per team, after the server starts serving per-caller pins:
+            // push up what this device pinned while pins were local-only.
+            // Called even with nothing to send, so the team gets marked done.
+            if records.contains(where: { $0.callerState != nil }),
+               !UserDefaults.standard.bool(forKey: SessionListViewModel.localPinsUploadedKey(teamID: teamID)) {
+                await viewModel.uploadLocalPins(localPins, teamID: teamID, sessionsRepo: repo)
+            }
             await refreshSessionContextNames(records: records, runtime: runtime, teamID: teamID)
         } else if let repo = sessionIDsRepoLocal,
                   let ids = try? await repo.listSessionIDs(teamID: teamID) {

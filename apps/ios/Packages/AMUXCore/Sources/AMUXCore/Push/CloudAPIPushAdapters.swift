@@ -119,3 +119,60 @@ public actor CloudAPIPresenceWriter: PresenceWriter {
         let foregroundUntil: String
     }
 }
+
+// MARK: - Live Activity tokens
+
+/// Where the app reports the ActivityKit push token of an agent-turn Live
+/// Activity, so the server can end it after the app has been swiped away.
+public protocol LiveActivityTokenReporter: Sendable {
+    func register(sessionID: String, token: String) async throws
+    /// Forgets `token` — only while it is still the one stored, so a late
+    /// call cannot remove the next activity's token.
+    func unregister(sessionID: String, token: String) async throws
+}
+
+/// `PUT/DELETE /v1/sessions/:id/live-activity`. FC ends the activity with an
+/// `apns-push-type: liveactivity` push when the turn's agent_reply is stored,
+/// then forgets the token itself; `unregister` covers an activity this device
+/// ended first.
+public actor CloudAPILiveActivityTokenReporter: LiveActivityTokenReporter {
+    private let client: CloudAPIClient
+    private let deviceID: String
+
+    public init(client: CloudAPIClient, deviceID: String) {
+        self.client = client
+        self.deviceID = deviceID
+    }
+
+    public func register(sessionID: String, token: String) async throws {
+        try await client.putVoid(
+            "/v1/sessions/\(Self.encoded(sessionID))/live-activity",
+            body: TokenRequest(deviceId: deviceID, token: token)
+        )
+    }
+
+    public func unregister(sessionID: String, token: String) async throws {
+        var query = URLComponents()
+        query.queryItems = [
+            URLQueryItem(name: "deviceId", value: deviceID),
+            URLQueryItem(name: "token", value: token),
+        ]
+        try await client.deleteVoid(
+            "/v1/sessions/\(Self.encoded(sessionID))/live-activity?\(query.percentEncodedQuery ?? "")"
+        )
+    }
+
+    private static func encoded(_ id: String) -> String {
+        id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+    }
+
+    private struct TokenRequest: Encodable, Sendable {
+        let deviceId: String
+        let token: String
+    }
+}
+
+/// Hex encoding APNs expects for a push token.
+public func apnsTokenHex(_ data: Data) -> String {
+    data.map { String(format: "%02x", $0) }.joined()
+}

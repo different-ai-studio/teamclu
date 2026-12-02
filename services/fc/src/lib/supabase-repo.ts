@@ -113,6 +113,22 @@ function mapTeamJoinLinkRow(row: any) {
   };
 }
 
+/**
+ * SQLSTATEs of the per-caller session-row RPCs (pin, live-activity token):
+ * P0002 is "no such session in a team you are on", 42501 "on the team but not
+ * in this session", 22023 a bad argument.
+ */
+function sessionCallerRowRpcError(error: { code?: string; message?: string }): unknown {
+  if (error.code === "P0002") return new ApiError(404, "not_found", "session not found");
+  if (error.code === "42501") {
+    return new ApiError(403, "forbidden", error.message || "not a session participant");
+  }
+  if (error.code === "22023") {
+    return new ApiError(400, "validation_failed", error.message || "invalid request");
+  }
+  return error;
+}
+
 /** Map the turn-trace RPCs' SQLSTATEs onto HTTP errors. */
 function turnTraceRpcError(error: { code?: string; message?: string }): unknown {
   if (error.code === "P0002") return new ApiError(404, "not_found", "message not found");
@@ -3706,6 +3722,48 @@ export function createSupabaseBusinessRepository(options) {
         .eq("session_id", sessionId)
         .eq("actor_id", callerActorId);
       if (error) throw error;
+    },
+
+    /**
+     * Pin or unpin the session in the caller's own list (#1701). The RPC
+     * resolves the caller's actor in the session's team and writes only that
+     * participant row; re-pinning keeps the original time.
+     *
+     * No inbox ping to the caller's other devices: released desktop and iOS
+     * builds read any inbox `type` they do not know as a new message, so a
+     * `pin` ping would light a false unread badge there. Other devices pick
+     * the pin up from their next list refresh.
+     */
+    async setSessionPinned(sessionId, pinned) {
+      const { data, error } = await supabase.rpc("set_current_actor_session_pinned", {
+        p_session_id: sessionId,
+        p_pinned: pinned === true,
+      });
+      if (error) throw sessionCallerRowRpcError(error);
+      return { sessionId, pinnedAt: typeof data === "string" ? data : null };
+    },
+
+    /**
+     * Store this device's ActivityKit push token for the session's agent-turn
+     * Live Activity (#1706). FC ends the activity with it when the turn's
+     * agent_reply lands (push-dispatch `endLiveActivities`).
+     */
+    async registerLiveActivityToken(sessionId, { deviceId, token }) {
+      const { error } = await supabase.rpc("upsert_current_user_live_activity_token", {
+        p_session_id: sessionId,
+        p_device_id: deviceId,
+        p_token: token,
+      });
+      if (error) throw sessionCallerRowRpcError(error);
+    },
+
+    async deleteLiveActivityToken(sessionId, { deviceId, token = null }) {
+      const { error } = await supabase.rpc("delete_current_user_live_activity_token", {
+        p_session_id: sessionId,
+        p_device_id: deviceId,
+        p_token: token,
+      });
+      if (error) throw sessionCallerRowRpcError(error);
     },
 
     async getSessionByAcp(acpSessionId) {

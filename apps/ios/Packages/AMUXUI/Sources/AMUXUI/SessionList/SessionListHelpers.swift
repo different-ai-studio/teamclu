@@ -380,8 +380,15 @@ struct SessionListContent: View {
             .tint(Color.amux.cinnabarDeep)
 
             Button {
-                session.isPinned.toggle()
-                try? modelContext.save()
+                let pinned = !session.isPinned
+                Task {
+                    await viewModel.setSessionPinned(
+                        sessionId: session.sessionId,
+                        pinned: pinned,
+                        sessionsRepo: sessionsListRepository,
+                        modelContext: modelContext
+                    )
+                }
             } label: {
                 Label(session.isPinned ? "Unpin" : "Pin",
                       systemImage: session.isPinned ? "pin.slash.fill" : "pin.fill")

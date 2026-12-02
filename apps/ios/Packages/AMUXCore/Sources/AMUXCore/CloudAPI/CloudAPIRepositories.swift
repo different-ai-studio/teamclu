@@ -44,8 +44,27 @@ public actor CloudAPISessionsRepository: SessionsRepository {
                 createdAt: parseCloudDate(row.createdAt) ?? .distantPast,
                 source: row.source,
                 appID: row.appId,
-                hasUnread: row.hasUnread
+                hasUnread: row.hasUnread,
+                // unreadCount is the marker of a server that serves the
+                // per-caller columns at all; without it the other two would
+                // read as "never read, not pinned" and wipe local state.
+                callerState: row.unreadCount.map {
+                    SessionCallerState(
+                        unreadCount: $0,
+                        lastReadAt: parseCloudDate(row.lastReadAt),
+                        pinnedAt: parseCloudDate(row.pinnedAt)
+                    )
+                }
             )
+        }
+    }
+
+    public func setSessionPinned(sessionId: String, pinned: Bool) async throws {
+        let path = "/v1/sessions/\(urlEncoded(sessionId))/pin"
+        if pinned {
+            try await client.putVoid(path, body: CloudEmptyBody())
+        } else {
+            try await client.deleteVoid(path)
         }
     }
 
@@ -1083,6 +1102,10 @@ private struct CloudSessionFull: Decodable, Sendable {
     let lastMessagePreview: String?
     let participantCount: Int
     let hasUnread: Bool
+    /// Per-caller list state (20261202000000); absent or null on older servers.
+    let unreadCount: Int?
+    let lastReadAt: String?
+    let pinnedAt: String?
     let createdAt: String?
     let updatedAt: String?
     /// `user` | `cron` | `gateway`; absent on older servers.

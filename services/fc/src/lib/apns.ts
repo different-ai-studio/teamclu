@@ -27,28 +27,49 @@ export function createHttp2Transport(host) {
   };
 }
 
+/**
+ * `send` posts an ordinary alert push. `sendLiveActivity` posts to an
+ * ActivityKit push token: Apple requires `apns-push-type: liveactivity` and the
+ * app's bundle id suffixed with `.push-type.liveactivity` as the topic, and
+ * rejects the push (400 TopicDisallowed / InvalidPushType) otherwise.
+ */
 export function createApnsClient({ jwt, topic, transport }) {
+  async function post(deviceToken, payload, headers) {
+    const body = JSON.stringify(payload);
+    const token = await jwt.get();
+    const res = await transport({
+      method: 'POST',
+      path: `/3/device/${deviceToken}`,
+      headers: {
+        authorization: `bearer ${token}`,
+        ...headers,
+        'content-type': 'application/json',
+        'content-length': String(Buffer.byteLength(body)),
+      },
+      body,
+    });
+    let reason = null;
+    if (res.status >= 400 && res.body) {
+      try { reason = JSON.parse(res.body).reason ?? null; } catch {}
+    }
+    return { status: res.status, reason };
+  }
+
   return {
     async send(deviceToken, payload) {
-      const body = JSON.stringify(payload);
-      const token = await jwt.get();
-      const res = await transport({
-        method: 'POST',
-        path: `/3/device/${deviceToken}`,
-        headers: {
-          authorization: `bearer ${token}`,
-          'apns-topic': topic,
-          'apns-push-type': 'alert',
-          'content-type': 'application/json',
-          'content-length': String(Buffer.byteLength(body)),
-        },
-        body,
+      return post(deviceToken, payload, {
+        'apns-topic': topic,
+        'apns-push-type': 'alert',
       });
-      let reason = null;
-      if (res.status >= 400 && res.body) {
-        try { reason = JSON.parse(res.body).reason ?? null; } catch {}
-      }
-      return { status: res.status, reason };
+    },
+    async sendLiveActivity(activityToken, payload) {
+      return post(activityToken, payload, {
+        'apns-topic': `${topic}.push-type.liveactivity`,
+        'apns-push-type': 'liveactivity',
+        // An `end` is user-visible (the lock screen shows the result), so it
+        // goes out immediately rather than being coalesced for power.
+        'apns-priority': '10',
+      });
     },
   };
 }

@@ -93,12 +93,143 @@ export async function publishAgentInbox(msg, deps) {
 export async function fanoutMessage(msg, deps) {
   // In parallel: the live publish needs no lookup, so the people looking at
   // the session should not wait on the agent participant query.
-  const [agentInbox, sessionLive] = await Promise.all([
+  const [agentInbox, sessionLive, liveActivity] = await Promise.all([
     publishAgentInbox(msg, deps),
     publishSessionLive(msg, deps),
+    endLiveActivities(msg, deps),
   ]);
   const push = await dispatchPush(msg, deps);
-  return { ...push, agentInbox, sessionLive };
+  return { ...push, agentInbox, sessionLive, liveActivity };
+}
+
+/** Seconds between the Unix epoch and Foundation's reference date (2001-01-01). */
+const FOUNDATION_EPOCH_OFFSET_S = 978_307_200;
+/** How long an ended activity stays on the lock screen; the app uses the same. */
+const LIVE_ACTIVITY_DISMISS_AFTER_S = 10 * 60;
+
+/**
+ * End every agent-turn Live Activity registered for the session once the
+ * turn's `agent_reply` is stored (#1706).
+ *
+ * The daemon writes exactly one cloud `agent_reply` per turn, at the end
+ * (`TurnAggregator::cloud_persistent`), so the row landing IS the turn ending.
+ * Without this, an activity started while the app was in front stayed at
+ * "running" once the user swiped the app away: iOS stops waking a killed app
+ * for ordinary pushes, so nothing on the device could end it.
+ *
+ * Not gated by mute, DND or foreground presence: ending is cleanup of
+ * something the user is already looking at, not a new notification. Sent
+ * before `push_idempotency_claim` for the same reason the agent inbox is — a
+ * duplicate `end` is harmless, a skipped one leaves the activity stuck.
+ *
+ * Rows are dropped once their `end` is sent (an ended activity's token is
+ * dead) and on APNs' "token is gone" answers. Deletion matches on the token
+ * value, so a token a new turn registered meanwhile is left alone.
+ */
+export async function endLiveActivities(msg, deps) {
+  const { sb, apns, now = () => new Date() } = deps;
+  if (msg.kind !== 'agent_reply') return { skipped: 'kind' };
+  if (!msg.session_id) return { skipped: 'incomplete_row' };
+  if (typeof sb?.listLiveActivityTokens !== 'function'
+      || typeof apns?.sendLiveActivity !== 'function') {
+    return { skipped: 'unsupported' };
+  }
+
+  let rows;
+  try {
+    rows = await sb.listLiveActivityTokens(msg.session_id);
+  } catch (err) {
+    console.error('[live-activity] token lookup failed', {
+      messageId: msg.id, sessionId: msg.session_id, error: String(err),
+    });
+    return { failed: 'lookup', targets: 0, sent: 0 };
+  }
+  if (!rows || rows.length === 0) return { targets: 0, sent: 0 };
+
+  const payload = buildLiveActivityEndPayload({
+    line: liveActivityLine(msg.content),
+    now: now(),
+  });
+  const results = await Promise.allSettled(
+    rows.map((row) => apns.sendLiveActivity(row.token, payload)),
+  );
+
+  let sent = 0, gone = 0, failed = 0;
+  const drop = [];
+  for (let i = 0; i < results.length; i++) {
+    const r = results[i];
+    if (r.status === 'fulfilled' && r.value.status === 200) {
+      sent++;
+      drop.push(rows[i].token);
+      continue;
+    }
+    if (r.status === 'fulfilled'
+        && (r.value.status === 410 || r.value.reason === 'BadDeviceToken' || r.value.reason === 'Unregistered')) {
+      gone++;
+      drop.push(rows[i].token);
+      continue;
+    }
+    failed++;
+    console.error('[live-activity] end push failed', {
+      messageId: msg.id,
+      sessionId: msg.session_id,
+      status: r.status === 'fulfilled' ? r.value.status : null,
+      reason: r.status === 'fulfilled' ? r.value.reason : String(r.reason),
+    });
+  }
+
+  if (drop.length > 0 && typeof sb.deleteLiveActivityTokens === 'function') {
+    try {
+      await sb.deleteLiveActivityTokens(msg.session_id, drop);
+    } catch (err) {
+      console.error('[live-activity] token cleanup failed', {
+        sessionId: msg.session_id, error: String(err),
+      });
+    }
+  }
+
+  return { targets: rows.length, sent, gone, failed };
+}
+
+/**
+ * The ActivityKit `end` payload. `content-state` must decode into the app's
+ * `AgentTurnAttributes.ContentState` (apps/ios/Shared/AgentTurnAttributes.swift)
+ * with a default JSONDecoder, so `updatedAt` — a Swift `Date` — is seconds
+ * since 2001-01-01, not a Unix timestamp. `timestamp` and `dismissal-date` are
+ * APNs fields and are Unix seconds.
+ */
+export function buildLiveActivityEndPayload({ line, now = new Date() }) {
+  const unixS = Math.floor(now.getTime() / 1000);
+  return {
+    aps: {
+      timestamp: unixS,
+      event: 'end',
+      'content-state': {
+        phase: 'done',
+        line,
+        updatedAt: now.getTime() / 1000 - FOUNDATION_EPOCH_OFFSET_S,
+      },
+      'dismissal-date': unixS + LIVE_ACTIVITY_DISMISS_AFTER_S,
+    },
+  };
+}
+
+/**
+ * The answer's opening on one line, as the app's `TurnActivityCenter.summary`
+ * draws it when it ends the activity itself: Markdown markers out, whitespace
+ * collapsed, capped at 160 characters.
+ */
+export function liveActivityLine(content, limit = 160) {
+  const plain = String(content ?? '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, '')
+    // `_` is left alone: it is far more often snake_case than emphasis.
+    .replace(/(\*\*|\*|~~|`)/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return plain.length > limit ? `${plain.slice(0, limit)}…` : plain;
 }
 
 /**

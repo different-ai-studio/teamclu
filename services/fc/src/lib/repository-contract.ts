@@ -45,6 +45,11 @@ export function runBusinessRepositoryContract({ test, assert, createRepository }
       "primaryAgentId",
       "createdByActorId",
       "participantCount",
+      // Per-caller list state (20261202000000): iOS draws the unread number,
+      // jumps to the first unread from lastReadAt, and sorts pins first.
+      "unreadCount",
+      "lastReadAt",
+      "pinnedAt",
     ].sort());
 
     for (let i = 1; i < rows.length; i++) {
@@ -206,6 +211,26 @@ export function runBusinessRepositoryContract({ test, assert, createRepository }
     assert.equal(s.id, "session-new");
     assert.equal(s.title, "New Session");
     assert.ok(Array.isArray(s.participants), "participants should be an array");
+  });
+
+  test("repository contract: setSessionPinned pins and unpins for the caller", async () => {
+    const repo = createRepository();
+    const pinned = await repo.setSessionPinned("session-1", true);
+    assert.equal(pinned.sessionId, "session-1");
+    assert.equal(typeof pinned.pinnedAt, "string");
+    const unpinned = await repo.setSessionPinned("session-1", false);
+    assert.equal(unpinned.pinnedAt, null);
+    await assert.rejects(repo.setSessionPinned("missing", true), (error: any) => error.statusCode === 404);
+  });
+
+  test("repository contract: live activity tokens register and delete", async () => {
+    const repo = createRepository();
+    await repo.registerLiveActivityToken("session-1", { deviceId: "device-1", token: "00ff00ff00ff00ff" });
+    await repo.deleteLiveActivityToken("session-1", { deviceId: "device-1" });
+    await assert.rejects(
+      repo.registerLiveActivityToken("missing", { deviceId: "device-1", token: "00ff00ff00ff00ff" }),
+      (error: any) => error.statusCode === 404,
+    );
   });
 
   test("repository contract: markSessionViewed succeeds", async () => {
