@@ -10,3 +10,10 @@
 export function syncTopic(teamId: string, resource: string): string {
   return `amux/${teamId}/sync/${resource}`;
 }
+
+/**
+ * Session live topic: `amux/<teamId>/session/<sessionId>/live`.
+ */
+export function sessionLiveTopic(teamId: string, sessionId: string): string {
+  return `amux/${teamId}/session/${sessionId}/live`;
+}

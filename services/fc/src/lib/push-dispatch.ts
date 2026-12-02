@@ -1,5 +1,7 @@
 // services/fc/src/lib/push-dispatch.ts
 import { inDnd, isForegroundDevice, truncate } from './push-filters.js';
+import { encodeMessageCreatedLiveEvent } from './live-message-envelope.js';
+import { sessionLiveTopic } from './mqtt-topics.js';
 
 /** Payload version on `<agent>/inbox`. Bump when the shape changes. */
 const AGENT_INBOX_PAYLOAD_VERSION = 1;
@@ -90,8 +92,44 @@ export async function publishAgentInbox(msg, deps) {
  */
 export async function fanoutMessage(msg, deps) {
   const agentInbox = await publishAgentInbox(msg, deps);
+  const sessionLive = await publishSessionLive(msg, deps);
   const push = await dispatchPush(msg, deps);
-  return { ...push, agentInbox };
+  return { ...push, agentInbox, sessionLive };
+}
+
+/**
+ * Publish a human message to `amux/<team>/session/<sid>/live` once it is in
+ * the database, so every open client sees it without reloading.
+ *
+ * Clients used to publish this themselves, but the member MQTT ACL grants
+ * humans SUB on `session/+/live`, not PUB. EMQX acknowledges a denied publish
+ * and drops it, so a message sent from iOS reached the agent (through the
+ * agent inbox above) and never reached the sender's own desktop: the user
+ * inbox ping below excludes the sender, and a local agent's reply streams over
+ * the daemon's SSE, which hid that the live topic was silent.
+ *
+ * Only `text` rows: agents publish their own rows on this topic already, and
+ * every subscriber dedups on `message_id` (the desktop's message store, the
+ * daemon's routing gate), so the copy a client also published is harmless.
+ */
+export async function publishSessionLive(msg, deps) {
+  const { mqtt } = deps;
+  if (!mqtt) return { skipped: 'no_mqtt' };
+  if ((msg.kind ?? 'text') !== 'text') return { skipped: 'kind' };
+  if (!msg.team_id || !msg.session_id || !msg.id) return { skipped: 'incomplete_row' };
+
+  try {
+    await mqtt.publish(
+      sessionLiveTopic(msg.team_id, msg.session_id),
+      encodeMessageCreatedLiveEvent(msg, { now: deps.now }),
+    );
+    return { sent: 1 };
+  } catch (err) {
+    console.error('[fanout] session live publish failed', {
+      messageId: msg.id, sessionId: msg.session_id, error: String(err),
+    });
+    return { failed: 1 };
+  }
 }
 
 export async function dispatchPush(msg, deps) {
