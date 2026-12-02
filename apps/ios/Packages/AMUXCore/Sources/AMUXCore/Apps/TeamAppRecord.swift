@@ -83,8 +83,9 @@ public struct TeamAppRecord: Codable, Equatable, Hashable, Identifiable, Sendabl
     ///
     /// Creating one from this client only inserts the row: writing the starter
     /// template (or cloning an import) is the local daemon's job, and iOS has
-    /// no daemon. Such an app sits at `repo_created` until someone opens it on
-    /// a desktop, and the server refuses to deploy it before then —
+    /// no daemon. Such an app sits at `pending` until its creator clicks it (or
+    /// 下载) in a desktop's app list, which seeds it on that machine; the server
+    /// refuses to deploy it before then, and nobody else can download it —
     /// `provision_status != 'ready'` answers 409 `app_not_ready`.
     public var needsDesktopSetup: Bool {
         provisionStatus != .ready && provisionStatus != .error
@@ -111,7 +112,7 @@ public struct TeamAppRecord: Codable, Equatable, Hashable, Identifiable, Sendabl
         case .error:
             return "初始化失败"
         case .pending, .repoCreated, .seeding:
-            return "待初始化"
+            return "等电脑初始化"
         }
     }
 

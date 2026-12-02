@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   listApps: vi.fn(),
+  getApp: vi.fn(),
   createApp: vi.fn(),
   deleteApp: vi.fn(),
   undeployApp: vi.fn(),
@@ -42,6 +43,7 @@ vi.mock("@/lib/backend", () => ({
   getBackend: () => ({
     apps: {
       listApps: mocks.listApps,
+      getApp: mocks.getApp,
       updateAppAuth: mocks.updateAppAuth,
       createApp: mocks.createApp,
       deleteApp: mocks.deleteApp,
@@ -1158,7 +1160,73 @@ describe("apps-store: private repo credentials", () => {
     );
     expect(workdir).toBeNull();
     expect(mocks.cloneDaemonApp).not.toHaveBeenCalled();
-    expect(JSON.stringify(mocks.toastError.mock.calls)).toContain("尚未就绪");
+    expect(JSON.stringify(mocks.toastError.mock.calls)).toContain("还没初始化");
+  });
+});
+
+describe("download: an app whose code was never written (made on iOS)", () => {
+  const hostedPending = (over = {}) =>
+    appRow({
+      provisionStatus: "pending",
+      gitRemoteUrl: "git@gitea:team/app-1.git",
+      gitAuthKind: "gitea_deploy_key",
+      relationship: "owner",
+      ...over,
+    });
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    mocks.getGitCredential.mockResolvedValue(gitCred);
+    mocks.daemonLocalAppIds.mockResolvedValue([]);
+    mocks.seedDaemonApp.mockResolvedValue(seedResult("seeded", { workdir: "/w/app-1" }));
+    mocks.updateAppProvisionStatus.mockImplementation(async (id: string, status: string) =>
+      hostedPending({ id, provisionStatus: status }),
+    );
+    const { useAppsStore } = await import("./apps-store");
+    useAppsStore.setState({ items: [hostedPending()], teamId: "team-1" });
+  });
+
+  it("the owner's download seeds it here and marks it ready", async () => {
+    const { useAppsStore } = await import("./apps-store");
+    await useAppsStore.getState().download(hostedPending());
+    expect(mocks.seedDaemonApp).toHaveBeenCalledTimes(1);
+    expect(mocks.seedDaemonApp.mock.calls[0][5]).toBe(gitCred.privateKeyPem);
+    expect(mocks.cloneDaemonApp).not.toHaveBeenCalled();
+    expect(mocks.updateAppProvisionStatus).toHaveBeenCalledWith("app-1", "ready", undefined);
+    expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+
+  it("someone else's download is refused with whom to ask, and seeds nothing", async () => {
+    const { useAppsStore } = await import("./apps-store");
+    await useAppsStore.getState().download(hostedPending({ relationship: "team" }));
+    expect(mocks.seedDaemonApp).not.toHaveBeenCalled();
+    expect(JSON.stringify(mocks.toastError.mock.calls)).toContain("创建者");
+  });
+
+  it("a daemon that is down says so instead of failing silently", async () => {
+    mocks.seedDaemonApp.mockResolvedValueOnce(seedResult("unreachable"));
+    const { useAppsStore } = await import("./apps-store");
+    await useAppsStore.getState().download(hostedPending());
+    expect(mocks.toastError).toHaveBeenCalled();
+    expect(mocks.updateAppProvisionStatus).not.toHaveBeenCalled();
+  });
+
+  it("two downloads at once run one seed", async () => {
+    const { useAppsStore } = await import("./apps-store");
+    await Promise.all([
+      useAppsStore.getState().download(hostedPending()),
+      useAppsStore.getState().download(hostedPending()),
+    ]);
+    expect(mocks.seedDaemonApp).toHaveBeenCalledTimes(1);
+  });
+
+  it("a push rejected because another machine seeded first does not write error", async () => {
+    mocks.seedDaemonApp.mockResolvedValueOnce(seedResult("failed", { error: "git push rejected" }));
+    mocks.getApp.mockResolvedValueOnce(hostedPending({ provisionStatus: "ready" }));
+    const { useAppsStore } = await import("./apps-store");
+    await useAppsStore.getState().download(hostedPending());
+    expect(mocks.updateAppProvisionStatus).not.toHaveBeenCalledWith("app-1", "error", expect.anything());
+    expect(useAppsStore.getState().items[0].provisionStatus).toBe("ready");
   });
 });
 

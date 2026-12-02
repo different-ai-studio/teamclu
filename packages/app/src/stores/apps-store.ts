@@ -430,7 +430,31 @@ async function discardCreatedApp(set: SetState, appId: string): Promise<void> {
  * already holds it — the create form, which stored it a moment ago. Without
  * it, an app with a stored token has the token read back here.
  */
-async function runSeed(
+/**
+ * Seeds already running on this machine, by app. A row stays `pending` until
+ * its seed lands, so the sidebar still offers 下载 for an app this desktop is
+ * creating right now; a second seed would fight the first over the same
+ * workdir and the same first push. Joining the running one is the same answer.
+ */
+const seedsInFlight = new Map<string, Promise<SeedAppResult>>();
+
+function runSeed(
+  set: SetState,
+  app: AppRow,
+  adoptExisting = false,
+  cloneUrl?: string | null,
+  httpsCredential?: DaemonGitHttpsCredential | null,
+): Promise<SeedAppResult> {
+  const running = seedsInFlight.get(app.id);
+  if (running) return running;
+  const seed = runSeedOnce(set, app, adoptExisting, cloneUrl, httpsCredential).finally(() => {
+    seedsInFlight.delete(app.id);
+  });
+  seedsInFlight.set(app.id, seed);
+  return seed;
+}
+
+async function runSeedOnce(
   set: SetState,
   app: AppRow,
   adoptExisting = false,
@@ -518,10 +542,41 @@ async function runSeed(
     }
     await patchStatus(set, app.id, "ready");
   } else if (result.outcome === "failed") {
+    // Another of the owner's machines may have seeded it first — its push is
+    // then why ours was rejected. Writing `error` over that would break an app
+    // that is fine.
+    if (await seededElsewhere(set, app.id)) return result;
     await failProvision(set, app, "seed", result.error);
   }
   // unreachable → no status change; reseed remains available.
   return result;
+}
+
+/** True when the server already has the app `ready`; merges that row if so. */
+async function seededElsewhere(set: SetState, appId: string): Promise<boolean> {
+  try {
+    const fresh = await getBackend().apps.getApp(appId);
+    if (fresh?.provisionStatus !== "ready") return false;
+    mergeRow(set, fresh);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A hosted (or repo-less) app whose code was never written: the row exists,
+ * the repository is empty. iOS makes every app this way — it has no daemon to
+ * seed with — and so does a desktop whose daemon was down at create time.
+ * Cloning such an app fetches nothing; it has to be seeded.
+ */
+export function needsFirstSeed(
+  app: Pick<AppRow, "provisionStatus" | "gitAuthKind" | "gitRemoteUrl">,
+): boolean {
+  if (app.provisionStatus === "ready") return false;
+  // An imported repo is there to fetch whatever the status says (see
+  // `ensureAppCheckout`).
+  return isGiteaManaged(app) || !app.gitRemoteUrl?.trim();
 }
 
 /** The deploy-key half of a credential reply, or null for any other kind. */
@@ -613,7 +668,12 @@ export async function ensureAppCheckout(
   // worked, and the repository is there to fetch either way.
   const importedWithRemote = !isGiteaManaged(app) && !!app.gitRemoteUrl?.trim();
   if (app.provisionStatus !== "ready" && !importedWithRemote) {
-    await bail("应用尚未就绪");
+    await bail(
+      i18n.t(
+        "apps.notSeededYet",
+        "这个应用还没初始化，需要创建者在电脑上打开它一次，写入代码后才能下载。",
+      ),
+    );
     return null;
   }
 
@@ -850,7 +910,23 @@ export const useAppsStore = create<AppsState>((set, get) => ({
     set({ localAppIds: ids });
   },
   download: async (app) => {
-    await ensureAppCheckout(app, { surfaceErrors: true });
+    // An app made on iOS (or whose seed never ran) has nothing to download yet.
+    // For its owner, downloading it IS the first seed: this machine writes the
+    // template, pushes it, and the app becomes `ready` everywhere. Anyone else
+    // gets told whom to ask — `ensureAppCheckout` says so.
+    if (needsFirstSeed(app) && app.relationship === "owner") {
+      const result = await runSeed(set, app);
+      if (result.outcome === "unreachable") {
+        await toastError("下载失败", mapDeployErrorReason("amuxd daemon is not connected"));
+      } else if (result.outcome === "failed") {
+        await toastError(
+          i18n.t("apps.seedFailed", "初始化失败"),
+          mapSeedErrorReason(result.error) ?? result.error ?? undefined,
+        );
+      }
+    } else {
+      await ensureAppCheckout(app, { surfaceErrors: true });
+    }
     await get().refreshLocalApps(app.teamId);
     // Just downloaded is just used — it lands at the top of 本机, not wherever
     // its last session happened to fall.

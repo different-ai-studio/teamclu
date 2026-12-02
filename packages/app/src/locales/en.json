@@ -2156,6 +2156,8 @@
     "deleteDenied": "App not found, or you cannot delete it",
     "deleted": "App deleted",
     "cloneFailed": "Repository clone failed",
+    "seedFailed": "Setup failed",
+    "notSeededYet": "This app has not been set up yet. Its creator needs to open it once on a computer to write its code before it can be downloaded.",
     "seedErrorReason": {
       "cloneTimeout": "The clone timed out. Most often this machine's git credential helper is waiting on a sign-in window that has nowhere to appear — clone the repo once in a terminal, then try again.",
       "authRequired": "This repository needs a login. Add a username and access token (personal access token), then try again.",

@@ -130,7 +130,7 @@ struct TeamAppDetailView: View {
             Text("还没初始化")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(Color.amux.onyx)
-            Text("这个应用还只有一条记录，代码要在电脑上写入。在电脑上打开 TeamClu，进入应用库选中它，就能完成初始化并部署。")
+            Text("这个应用还只有一条记录，代码还没写入。请创建者在电脑上打开 TeamClu，在左侧应用列表里点它一下（或点「下载」），电脑会写入代码。之后就能部署，其他人也能下载。")
                 .font(.system(size: 13.5))
                 .foregroundStyle(Color.amux.basalt)
                 .lineSpacing(3)
