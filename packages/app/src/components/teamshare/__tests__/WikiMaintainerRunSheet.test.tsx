@@ -86,6 +86,42 @@ describe('WikiMaintainerRunSheet', () => {
     expect(prepare).not.toHaveBeenCalled()
   })
 
+  it('says unsupported formats will be left out before compile, and only for the selected folder', () => {
+    render(
+      <WikiMaintainerRunSheet
+        open
+        teamId="team-1"
+        sourceDirectories={[
+          { path: 'documents/01-公司与制度/', label: '01-公司与制度' },
+          { path: 'documents/handbook/', label: 'handbook' },
+        ]}
+        unsupportedFiles={[
+          'documents/01-公司与制度/规则.rtf',
+          'documents/01-公司与制度/简介.odt',
+          'documents/handbook/leave.md',
+        ]}
+        initialSelected={['documents/01-公司与制度/']}
+        compilerModels={MODELS}
+        initialCompilerModel="glm-4.6"
+        onSaveSelection={vi.fn()}
+        onSaveCompilerModel={vi.fn()}
+        onPrepare={vi.fn()}
+        onPublish={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    )
+
+    expect(
+      screen.getByText(
+        'These files use a format that is not supported, so they will not be compiled.',
+      ),
+    ).toBeTruthy()
+    expect(screen.getByText('documents/01-公司与制度/规则.rtf')).toBeTruthy()
+    expect(screen.getByText('documents/01-公司与制度/简介.odt')).toBeTruthy()
+    expect(screen.queryByText('documents/handbook/leave.md')).toBeNull()
+    expect(screen.queryByText(/could not be read/)).toBeNull()
+  })
+
   it('shows live compile steps while preparing', async () => {
     let resolvePrepare!: (value: unknown) => void
     const prepare = vi.fn(

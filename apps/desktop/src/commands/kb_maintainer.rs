@@ -160,6 +160,8 @@ pub struct SourceNode {
 pub struct DiscoverResponse {
     directories: Vec<SourceDirectory>,
     nodes: Vec<SourceNode>,
+    /// Files inside a Documents folder whose extension the compiler will not read.
+    unsupported: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -315,6 +317,42 @@ fn team_paths(team_id: &str) -> Result<(PathBuf, PathBuf), String> {
     Ok((shared.join("documents"), shared.join("knowledge")))
 }
 
+fn source_extension(path: &str) -> &str {
+    let base = path.rsplit('/').next().unwrap_or(path);
+    match base.rfind('.') {
+        Some(dot) if dot > 0 && dot + 1 < base.len() => &base[dot + 1..],
+        _ => "",
+    }
+}
+
+/// A file sitting directly in Documents is not a source, so it is not listed.
+fn is_nested_document_file(path: &str) -> bool {
+    let Some(relative) = path.strip_prefix("documents/") else {
+        return false;
+    };
+    !relative.is_empty() && !relative.ends_with('/') && relative.contains('/')
+}
+
+/// Files inside a Documents folder whose extension the compiler will not read.
+fn unsupported_document_paths<I, S>(paths: I) -> Vec<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut out = BTreeSet::new();
+    for path in paths {
+        let normalized = path.as_ref().replace('\\', "/");
+        if !is_nested_document_file(&normalized) {
+            continue;
+        }
+        let ext = source_extension(&normalized);
+        if ext.is_empty() || !allowed_extension(&format!("file.{ext}")) {
+            out.insert(normalized);
+        }
+    }
+    out.into_iter().collect()
+}
+
 fn selection_covers(selection: &str, path: &str) -> bool {
     if selection.ends_with('/') {
         path.starts_with(selection)
@@ -435,7 +473,10 @@ pub async fn kb_maintainer_discover(
     known_paths: Vec<String>,
 ) -> Result<DiscoverResponse, String> {
     let (documents_root, _) = team_paths(&team_id)?;
-    let mut entries = collect_document_entries(&documents_root)?;
+    let (mut entries, mut unsupported) = collect_document_entries(&documents_root)?;
+    for path in unsupported_document_paths(&known_paths) {
+        unsupported.insert(path);
+    }
     for known in known_paths {
         insert_known_source(&mut entries, &known);
     }
@@ -448,13 +489,18 @@ pub async fn kb_maintainer_discover(
             label: node.label.clone(),
         })
         .collect();
-    Ok(DiscoverResponse { directories, nodes })
+    Ok(DiscoverResponse {
+        directories,
+        nodes,
+        unsupported: unsupported.into_iter().collect(),
+    })
 }
 
-fn collect_document_entries(root: &Path) -> Result<BTreeSet<String>, String> {
+fn collect_document_entries(root: &Path) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
     let mut entries = BTreeSet::new();
+    let mut unsupported = BTreeSet::new();
     if !root.is_dir() {
-        return Ok(entries);
+        return Ok((entries, unsupported));
     }
     let mut stack = vec![root.to_path_buf()];
     while let Some(current) = stack.pop() {
@@ -481,10 +527,12 @@ fn collect_document_entries(root: &Path) -> Result<BTreeSet<String>, String> {
                 stack.push(path);
             } else if file_type.is_file() && allowed_extension(&name) {
                 entries.insert(documents_path);
+            } else if file_type.is_file() && is_nested_document_file(&documents_path) {
+                unsupported.insert(documents_path);
             }
         }
     }
-    Ok(entries)
+    Ok((entries, unsupported))
 }
 
 fn walk_document_files(root: &Path) -> Result<Vec<PathBuf>, String> {
@@ -1647,6 +1695,25 @@ mod tests {
             "documents/handbook/2024/制度.pdf",
             "documents/handbook/2024/其它.pdf"
         ));
+    }
+
+    #[test]
+    fn unsupported_formats_are_listed_before_compile() {
+        assert_eq!(
+            unsupported_document_paths([
+                "documents/handbook/leave.md",
+                "documents/handbook/old.rtf",
+                "documents/handbook/notes.ODT",
+                "documents/handbook/book.epub",
+                "documents/readme.md",
+                "documents/handbook/",
+            ]),
+            vec![
+                "documents/handbook/book.epub".to_string(),
+                "documents/handbook/notes.ODT".to_string(),
+                "documents/handbook/old.rtf".to_string(),
+            ]
+        );
     }
 
     #[test]

@@ -39,6 +39,7 @@
     "wikiSourceFolders": "资料",
     "wikiSourcePickHint": "勾选文件夹即包含其中全部内容，也可以只勾选单个文件。",
     "wikiExpandSource": "展开 {{label}}",
+    "wikiUnsupportedFormats": "这些文件的格式暂不支持，不会编译。",
     "wikiCompilerModel": "编译模型",
     "wikiCompilerModelEmpty": "还没有可用模型",
     "wikiCompilerModelHint": "先在本机登录模型，或配置团队 AI，再编译 Wiki。",

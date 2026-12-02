@@ -274,6 +274,7 @@ export default function PDFViewer({ content, filePath }: PDFViewerProps) {
         ) : (
           <Document
             file={fileData}
+            suspense={false}
             onLoadSuccess={onDocumentLoadSuccess}
             onLoadError={onDocumentLoadError}
             onPassword={onPassword}

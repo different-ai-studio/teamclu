@@ -27,7 +27,10 @@ vi.mock('../WikiMaintainerRunSheet', () => ({
 
 vi.mock('@/lib/knowledge/wiki-maintainer-client', () => ({
   discoverWikiSourceDirectories: () =>
-    Promise.resolve([{ path: 'documents/handbook/', label: 'handbook' }]),
+    Promise.resolve({
+      directories: [{ path: 'documents/handbook/', label: 'handbook' }],
+      unsupported: [],
+    }),
   loadWikiCompilerModels: () =>
     Promise.resolve([{ id: 'glm-4.6', name: '标准' }]),
   adoptExistingWiki: vi.fn(),

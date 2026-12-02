@@ -39,6 +39,7 @@
     "wikiSourceFolders": "Sources",
     "wikiSourcePickHint": "Check a folder to include everything in it, or check individual files.",
     "wikiExpandSource": "Expand {{label}}",
+    "wikiUnsupportedFormats": "These files use a format that is not supported, so they will not be compiled.",
     "wikiCompilerModel": "Compiler model",
     "wikiCompilerModelEmpty": "No models available",
     "wikiCompilerModelHint": "Sign in a model provider, or configure team AI, then compile Wiki.",

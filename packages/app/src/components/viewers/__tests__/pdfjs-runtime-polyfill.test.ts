@@ -72,6 +72,54 @@ describe("pdf.js runtime polyfills", () => {
     expect(() => Uint8Array.fromBase64("@@@@")).toThrow(/base64/i);
   });
 
+  it("adds Map.getOrInsertComputed, which pdf.js calls while opening a page", () => {
+    class Store {
+      #values = new Map<unknown, unknown>();
+      has(key: unknown) {
+        return this.#values.has(key);
+      }
+      get(key: unknown) {
+        return this.#values.get(key);
+      }
+      set(key: unknown, value: unknown) {
+        this.#values.set(key, value);
+      }
+      getOrInsert?(key: unknown, value: unknown): unknown;
+      getOrInsertComputed?(key: unknown, callbackfn: (key: unknown) => unknown): unknown;
+    }
+    const runtime = bareRuntime() as ReturnType<typeof bareRuntime> & {
+      Map: typeof Store;
+      WeakMap: typeof Store;
+    };
+    runtime.Map = Store;
+    runtime.WeakMap = Store;
+    installPdfjsRuntimePolyfills(runtime as never);
+
+    const store = new Store();
+    expect(store.getOrInsert!("a", 1)).toBe(1);
+    expect(store.getOrInsert!("a", 2)).toBe(1);
+    let calls = 0;
+    expect(
+      store.getOrInsertComputed!("b", () => {
+        calls += 1;
+        return 3;
+      }),
+    ).toBe(3);
+    expect(
+      store.getOrInsertComputed!("b", () => {
+        calls += 1;
+        return 4;
+      }),
+    ).toBe(3);
+    expect(calls).toBe(1);
+    expect(() =>
+      store.getOrInsertComputed!("c", () => {
+        throw new Error("boom");
+      }),
+    ).toThrow("boom");
+    expect(store.has("c")).toBe(false);
+  });
+
   it("loads the polyfill before the pdf.js worker module", () => {
     const entry = fs.readFileSync(
       path.resolve("src/components/viewers/pdf.worker-entry.ts"),

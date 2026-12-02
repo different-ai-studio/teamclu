@@ -20,6 +20,12 @@ import type { WikiMaintainerStatus } from '@/lib/backend/cloud-api/wiki-maintain
 interface DiscoverResponse {
   directories: WikiSourceDirectory[]
   nodes?: WikiSourceDirectory[]
+  unsupported?: string[]
+}
+
+export interface WikiSourceDiscovery {
+  directories: WikiSourceDirectory[]
+  unsupported: string[]
 }
 
 const WIKI_SOURCE_EXTENSIONS = new Set([
@@ -439,13 +445,17 @@ export async function loadWikiMaintenanceBootstrap(teamId: string): Promise<{
 
 export async function discoverWikiSourceDirectories(
   teamId: string,
-): Promise<WikiSourceDirectory[]> {
+): Promise<WikiSourceDiscovery> {
   const known = await listKnownDocuments(teamId)
   const response = await invoke<DiscoverResponse>('kb_maintainer_discover', {
     teamId,
     knownPaths: known.map((item) => item.path),
   })
-  return response.nodes && response.nodes.length > 0 ? response.nodes : response.directories
+  return {
+    directories:
+      response.nodes && response.nodes.length > 0 ? response.nodes : response.directories,
+    unsupported: Array.isArray(response.unsupported) ? response.unsupported : [],
+  }
 }
 
 /** Keep a previously saved compiler id when it is still in the list.

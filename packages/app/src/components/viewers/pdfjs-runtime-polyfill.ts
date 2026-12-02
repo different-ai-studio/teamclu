@@ -3,7 +3,9 @@
  * build target (`safari13` on macOS and Linux, `chrome105` on Windows) only
  * downlevels syntax, and a WebKit that can run the rest of the app can still
  * lack these. Without them, opening any PDF throws inside the worker and the
- * viewer can only say the file failed.
+ * viewer can only say the file failed. `Map.prototype.getOrInsertComputed` is
+ * the one that leaves the desktop viewer on its spinner: pdf.js 6 calls it
+ * while opening a page, and WKWebView throws.
  *
  * `installPdfjsRuntimePolyfills` runs on the page, before react-pdf is
  * imported. The worker is a separate realm, so `pdf.worker-entry.ts` imports
@@ -37,6 +39,16 @@ type UrlCtor = typeof URL & {
   parse?: (url: string | URL, base?: string | URL) => URL | null;
 };
 
+type MapLikeCtor = {
+  prototype: {
+    has: (key: unknown) => boolean;
+    get: (key: unknown) => unknown;
+    set: (key: unknown, value: unknown) => unknown;
+    getOrInsert?: (key: unknown, value: unknown) => unknown;
+    getOrInsertComputed?: (key: unknown, callbackfn: (key: unknown) => unknown) => unknown;
+  };
+};
+
 export interface PdfjsRuntime {
   Promise: PromiseCtor;
   URL: UrlCtor;
@@ -44,6 +56,8 @@ export interface PdfjsRuntime {
     hasOwn?: (object: object, property: PropertyKey) => boolean;
   };
   Uint8Array?: TypedArrayCtor;
+  Map?: MapLikeCtor;
+  WeakMap?: MapLikeCtor;
 }
 
 type TypedArrayCtor = {
@@ -66,6 +80,38 @@ interface Base64Options {
 const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const BASE64URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 const HEX = "0123456789abcdef";
+
+/**
+ * pdf.js 6 calls these while opening a page. Insert only when the key is
+ * absent, and only after `callbackfn` returns — a throw must not insert.
+ */
+function installMapMethods(Ctor: MapLikeCtor | undefined): void {
+  if (!Ctor?.prototype) return;
+  const proto = Ctor.prototype;
+  if (typeof proto.getOrInsert !== "function") {
+    proto.getOrInsert = function getOrInsert(
+      this: MapLikeCtor["prototype"],
+      key: unknown,
+      value: unknown,
+    ): unknown {
+      if (!this.has(key)) this.set(key, value);
+      return this.get(key);
+    };
+  }
+  if (typeof proto.getOrInsertComputed !== "function") {
+    proto.getOrInsertComputed = function getOrInsertComputed(
+      this: MapLikeCtor["prototype"],
+      key: unknown,
+      callbackfn: (key: unknown) => unknown,
+    ): unknown {
+      if (!this.has(key)) {
+        const value = callbackfn(key);
+        this.set(key, value);
+      }
+      return this.get(key);
+    };
+  }
+}
 
 function alphabetFor(options?: Base64Options): string {
   return options?.alphabet === "base64url" ? BASE64URL : BASE64;
@@ -182,6 +228,8 @@ export function installPdfjsRuntimePolyfills(
   }
 
   if (runtime.Uint8Array) installTypedArrayBase64(runtime.Uint8Array);
+  installMapMethods(runtime.Map);
+  installMapMethods(runtime.WeakMap);
 }
 
 installPdfjsRuntimePolyfills();

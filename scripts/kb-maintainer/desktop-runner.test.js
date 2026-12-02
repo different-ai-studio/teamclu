@@ -209,12 +209,55 @@ test("summarizePreparedRun blocks denied and unclassified selected sources", () 
     publishPlan: { create: ["index.md"], update: [], delete: [] },
   });
 
-  assert.equal(summary.sourceCount, 2);
+  assert.equal(summary.sourceCount, 1);
   assert.equal(summary.canPublish, false);
   assert.deepEqual(summary.blockers, [
     "documents/hr/personnel/a.md: This file is excluded from Wiki. Choose a different folder.",
-    "documents/misc/a.bin: This source could not be read. Replace it with a text file, then try again.",
   ]);
+});
+
+test("summarizePreparedRun leaves unsupported formats out of the error list", () => {
+  const summary = summarizePreparedRun({
+    runId: "run-unsupported",
+    plan: {
+      add: [{ path: "documents/handbook/a.md" }],
+      update: [],
+      delete: [],
+      unchanged: [],
+      blocked: [
+        { path: "documents/handbook/old.rtf", reason: "extension rtf" },
+        { path: "documents/handbook/book.epub", reason: "extension epub" },
+      ],
+    },
+    ingest: { failures: [] },
+    lint: { ok: true, errors: [], warnings: [] },
+    estimate: { visionPages: 0, estimatedCost: 0, currency: "CNY" },
+    publishPlan: { create: ["pages/a.md"], update: [], delete: [] },
+  });
+
+  assert.equal(summary.sourceCount, 1);
+  assert.equal(summary.canPublish, true);
+  assert.deepEqual(summary.blockers, []);
+});
+
+test("unsupported files alone are not reported as a missing selection", () => {
+  const summary = summarizePreparedRun({
+    runId: "run-only-unsupported",
+    plan: {
+      add: [],
+      update: [],
+      delete: [],
+      unchanged: [],
+      blocked: [{ path: "documents/handbook/old.rtf", reason: "extension rtf" }],
+    },
+    ingest: { failures: [] },
+    lint: { ok: true, errors: [], warnings: [] },
+    estimate: { visionPages: 0, estimatedCost: 0, currency: "CNY" },
+    publishPlan: { create: [], update: [], delete: [] },
+  });
+
+  assert.equal(summary.canPublish, false);
+  assert.deepEqual(summary.blockers, []);
 });
 
 test("summarizePreparedRun turns compiler-owned failures into one skip sentence", () => {
