@@ -43,7 +43,7 @@ import {
 } from "@/stores/composer-draft-store";
 import { ChatInputArea } from "./ChatInputArea";
 import type { ActiveStreamingAgent } from "./ComposerStack";
-import { useSessionStreams } from "@/lib/stream/session-streams";
+import { interruptibleStreamsInDockOrder, useSessionStreams } from "@/lib/stream/session-streams";
 import { useEngagedAgentRuntimeMap } from "@/hooks/use-engaged-agent-runtime-map";
 import { useEngagedAgentUiStates } from "@/hooks/use-engaged-agent-ui-states";
 import { useEnsureEngagedRuntimesOnSessionFocus } from "@/hooks/use-ensure-engaged-runtimes-on-session-focus";
@@ -715,11 +715,8 @@ export function ChatPanel({ compact = false }: ChatPanelProps) {
   const displayMessages = sessionsInSync ? activeMessages : displayOnlyMessages;
 
   const activeStreamingAgents = React.useMemo(() => {
-    const seen = new Set<string>();
     const agents: ActiveStreamingAgent[] = [];
-    for (const entry of v2Streams) {
-      if (!isStreamInterruptible(entry) || seen.has(entry.actorId)) continue;
-      seen.add(entry.actorId);
+    for (const entry of interruptibleStreamsInDockOrder(v2Streams)) {
       const engaged = engagedAgents.find((agent) => agent.id === entry.actorId);
       agents.push({
         actorId: entry.actorId,

@@ -142,6 +142,51 @@ describe("ComposerStack", () => {
     );
   });
 
+  it("keeps the open live panel when another agent streams a later token", () => {
+    render(
+      <ComposerStack
+        agents={[
+          live("A1", makeEntry("a1", 1)),
+          live("A2", makeEntry("a2", 2)),
+        ]}
+        onInterrupt={vi.fn()}
+      >
+        <div>input</div>
+      </ComposerStack>,
+    );
+
+    act(() => {
+      seed({ ...makeEntry("a1", 3), outputText: "later" });
+    });
+
+    const rows = screen.getAllByTestId("streaming-agent-row");
+    expect(rows[0]?.getAttribute("data-expanded")).toBe("false");
+    expect(rows[1]?.getAttribute("data-expanded")).toBe("true");
+  });
+
+  it("moves the open live panel when the expanded agent leaves", () => {
+    const { rerender } = render(
+      <ComposerStack
+        agents={[
+          live("A1", makeEntry("a1", 1)),
+          live("A2", makeEntry("a2", 2)),
+        ]}
+        onInterrupt={vi.fn()}
+      >
+        <div>input</div>
+      </ComposerStack>,
+    );
+
+    rerender(
+      <ComposerStack agents={[live("A1", makeEntry("a1", 4))]} onInterrupt={vi.fn()}>
+        <div>input</div>
+      </ComposerStack>,
+    );
+
+    expect(screen.getByTestId("streaming-agent-row").getAttribute("data-actor-id")).toBe("a1");
+    expect(screen.getByTestId("streaming-agent-row").getAttribute("data-expanded")).toBe("true");
+  });
+
   it("scrolls the live panel to bottom as stream content grows", async () => {
     render(
       <ComposerStack agents={[live("A1", makeEntry("a1", 1))]} onInterrupt={vi.fn()}>

@@ -619,10 +619,16 @@ export function ComposerStack({
     if (enlargedActorId && !ids.has(enlargedActorId)) {
       setEnlargedActorId(null);
     }
-    if (!userPinnedExpand && !hasPendingQuestion) {
+    // Open the newest panel once. After that, stay on it until that agent
+    // leaves. Chasing lastUpdate jumps the open panel while several agents
+    // stream. A user who collapsed every panel (userPinnedExpand) stays closed.
+    if (
+      !userPinnedExpand &&
+      !hasPendingQuestion &&
+      expandedActorId === null &&
+      newestActorId
+    ) {
       setExpandedActorId(newestActorId);
-    } else if (expandedActorId === null && newestActorId && !hasPendingQuestion) {
-      // User closed all panels — stay closed until they open one.
     }
   }, [agents, newestActorId, expandedActorId, enlargedActorId, userPinnedExpand, hasPendingQuestion]);
 

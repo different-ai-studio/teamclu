@@ -1,6 +1,7 @@
 import * as React from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
+  isStreamInterruptible,
   selectStreamsForSession,
   streamEntryKey,
   useV2StreamingStore,
@@ -11,19 +12,62 @@ const EMPTY_STREAMS: AgentStreamEntry[] = [];
 const EMPTY_OUTLINE: unknown[] = [];
 
 /**
+ * Turn counter baked into `streamId` (`…::stream-N`). Token deltas do not
+ * change it, so it is a stable "who started first" key. `lastUpdate` is not:
+ * `selectStreamsForSession` sorts by it for transcript chronology, and that
+ * order flips whenever two agents stream at once.
+ */
+function streamOrdinal(streamId: string): number {
+  const match = /stream-(\d+)$/.exec(streamId);
+  return match ? Number(match[1]) : Number.MAX_SAFE_INTEGER;
+}
+
+function compareStreamStart(a: AgentStreamEntry, b: AgentStreamEntry): number {
+  const byStart = streamOrdinal(a.streamId) - streamOrdinal(b.streamId);
+  if (byStart !== 0) return byStart;
+  if (a.actorId !== b.actorId) return a.actorId < b.actorId ? -1 : 1;
+  const aArchive = "archiveId" in a ? String(a.archiveId) : "";
+  const bArchive = "archiveId" in b ? String(b.archiveId) : "";
+  if (aArchive === bArchive) return 0;
+  return aArchive < bArchive ? -1 : 1;
+}
+
+/**
+ * Live dock rows, one per actor, in the order their current turns started.
+ * A later token must not move a row. Transcript order stays on
+ * `selectStreamsForSession`.
+ */
+export function interruptibleStreamsInDockOrder(
+  entries: readonly AgentStreamEntry[],
+): AgentStreamEntry[] {
+  const byActor = new Map<string, AgentStreamEntry>();
+  for (const entry of entries) {
+    if (!isStreamInterruptible(entry)) continue;
+    const prev = byActor.get(entry.actorId);
+    if (!prev || streamOrdinal(entry.streamId) >= streamOrdinal(prev.streamId)) {
+      byActor.set(entry.actorId, entry);
+    }
+  }
+  return [...byActor.values()].sort(compareStreamStart);
+}
+
+/**
  * The parts of a session's streams that the chat column derives from: which
  * entries exist and in what order, whether each is live, its phase, its plan
  * and its pending permissions. Text deltas only touch `outputText`/
  * `thinkingText`/`parts`/`lastUpdate` and keep these references, so they
- * leave the outline shallow-equal. `turnPhase` is included because the dock
- * hides on phase alone — `active` may already be false.
+ * leave the outline shallow-equal. Walk in stream-start order: `lastUpdate`
+ * order would reshuffle the outline every time a second agent streams.
+ * `turnPhase` is included because the dock hides on phase alone — `active`
+ * may already be false.
  */
 export function selectSessionStreamOutline(
   state: ReturnType<typeof useV2StreamingStore.getState>,
   sessionId: string,
 ): unknown[] {
   const out: unknown[] = [];
-  for (const e of selectStreamsForSession(state, sessionId)) {
+  const entries = selectStreamsForSession(state, sessionId).slice().sort(compareStreamStart);
+  for (const e of entries) {
     out.push(
       "archiveId" in e ? e.archiveId : null,
       e.streamId,
