@@ -78,7 +78,9 @@ Three fonts, no more. Loaded once in the host HTML from Google Fonts.
 
 - **Status dot**: 8px circle in semantic color. The `active` green breathes via
   `@keyframes amuxBreathe` (1.4s ease-in-out infinite, opacity 1 → 0.45).
-- **Unread**: 7px `cinnabar` dot at the row's trailing edge, never a count badge.
+- **Unread**: at the row's trailing edge, the unread count (1–99) in a 16px
+  `cinnabar` capsule with white semibold monospaced caption2 digits; past 99,
+  or unread with no count, a 7px `cinnabar` dot. Never "99+".
 - **Agent badge**: 22px tall, 7px horizontal padding, 6px radius, agent's own
   fg/bg pair, contains a 5px status dot + monospace glyph (e.g. `CLAUDE`).
 - **Participant stack**: 22px avatar circles, `-6px` overlap, `0 0 0 1.5px #fff`
