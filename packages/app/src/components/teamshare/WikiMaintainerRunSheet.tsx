@@ -153,6 +153,7 @@ export function WikiMaintainerRunSheet({
   open,
   teamId,
   sourceDirectories,
+  unsupportedFiles = [],
   compilerModels = [],
   initialSelected,
   initialCompilerModel = '',
@@ -171,6 +172,8 @@ export function WikiMaintainerRunSheet({
   open: boolean
   teamId: string
   sourceDirectories: WikiSourceDirectory[]
+  /** Files inside Documents whose format the compiler will not read. */
+  unsupportedFiles?: string[]
   compilerModels?: WikiCompilerModel[]
   initialSelected: string[]
   initialCompilerModel?: string
@@ -253,6 +256,9 @@ export function WikiMaintainerRunSheet({
   }, [phase, subscribeProgress])
 
   const busy = phase === 'preparing' || phase === 'publishing'
+  const unsupportedSelected = unsupportedFiles.filter((path) =>
+    selected.some((prefix) => path.startsWith(prefix)),
+  )
   const togglePath = (path: string) => {
     setSelected((current) =>
       current.includes(path) ? current.filter((item) => item !== path) : [...current, path],
@@ -442,6 +448,17 @@ export function WikiMaintainerRunSheet({
               </label>
             ))}
           </div>
+          {unsupportedSelected.length > 0 && (
+            <div className="mt-3">
+              <SkippedNotice
+                message={t(
+                  'teamShare.wikiUnsupportedFormats',
+                  'These files use a format that is not supported, so they will not be compiled.',
+                )}
+                paths={unsupportedSelected}
+              />
+            </div>
+          )}
           <div className="mt-4">
             <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-faint">
               {t('teamShare.wikiCompilerModel', 'Compiler model')}

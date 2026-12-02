@@ -48,6 +48,7 @@ export function WikiMaintainerCard({ published }: Props = {}) {
   const [open, setOpen] = React.useState(false)
   const [loading, setLoading] = React.useState(false)
   const [directories, setDirectories] = React.useState<WikiSourceDirectory[]>([])
+  const [unsupportedFiles, setUnsupportedFiles] = React.useState<string[]>([])
   const [compilerModels, setCompilerModels] = React.useState<WikiCompilerModel[]>([])
   const [compilerModel, setCompilerModel] = React.useState(savedModel)
   const [recoveredSummary, setRecoveredSummary] =
@@ -61,7 +62,7 @@ export function WikiMaintainerCard({ published }: Props = {}) {
     setLoading(true)
     setLoadError(null)
     try {
-      const [nextDirectories, nextModels, bootstrap] = await Promise.all([
+      const [discovered, nextModels, bootstrap] = await Promise.all([
         discoverWikiSourceDirectories(teamId),
         loadWikiCompilerModels(teamId),
         loadWikiMaintenanceBootstrap(teamId),
@@ -72,7 +73,8 @@ export function WikiMaintainerCard({ published }: Props = {}) {
           ? requiredModel
           : ''
         : pickSavedCompilerModel(bootstrap.compilerModel || savedModel, nextModels)
-      setDirectories(nextDirectories)
+      setDirectories(discovered.directories)
+      setUnsupportedFiles(discovered.unsupported)
       setCompilerModels(nextModels)
       setCompilerModel(nextModel)
       setCheckpointModel(requiredModel)
@@ -146,6 +148,7 @@ export function WikiMaintainerCard({ published }: Props = {}) {
           open={open}
           teamId={teamId}
           sourceDirectories={directories}
+          unsupportedFiles={unsupportedFiles}
           compilerModels={compilerModels}
           initialSelected={selected}
           initialCompilerModel={compilerModel}

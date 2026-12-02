@@ -149,6 +149,18 @@ function pageChanges(items) {
   return (items || []).filter((item) => String(item).startsWith("pages/")).length;
 }
 
+function isUnsupportedExtension(reason) {
+  return /^extension(?:\s|$)/.test(String(reason || ""));
+}
+
+/** Denied and other real blocks. An unsupported extension is told up front and is not an error. */
+function reportableBlocks(plan) {
+  return [
+    ...(plan.denied || []),
+    ...(plan.blocked || []).filter((item) => !isUnsupportedExtension(item.reason)),
+  ];
+}
+
 function summarizePreparedRun({
   runId,
   plan,
@@ -176,9 +188,10 @@ function summarizePreparedRun({
     lintBlockers.push(explained);
   }
   if (skippedLint) lintBlockers.unshift(SKIPPED);
-  const policyBlocks = [...(plan.denied || []), ...(plan.blocked || [])].map(
+  const policyBlocks = reportableBlocks(plan).map(
     (item) => `${item.path}: ${explainFailure(item.reason)}`,
   );
+  const hasUnsupported = (plan.blocked || []).some((item) => isUnsupportedExtension(item.reason));
   // Present sources only — deleted-from-disk retracts are counted separately so
   // the UI does not look like "3 files" when the vault only has 1 left.
   const sourceCount =
@@ -190,7 +203,10 @@ function summarizePreparedRun({
   const updated = pageChanges(publishPlan.update);
   const deleted = pageChanges(publishPlan.delete);
   const emptySelection =
-    sourceCount === 0 && plan.delete.length === 0 && (plan.restrict || []).length === 0;
+    sourceCount === 0 &&
+    plan.delete.length === 0 &&
+    (plan.restrict || []).length === 0 &&
+    !hasUnsupported;
   const lintErrors = lint.errors || [];
   // A failed add or update rolls back on its own, and the pages that passed can
   // still be published. A failed retract leaves the old page in place, so the
@@ -325,8 +341,7 @@ async function prepare(input, hooks = {}) {
         dry.plan.add.length +
         dry.plan.update.length +
         dry.plan.unchanged.length +
-        (dry.plan.denied || []).length +
-        (dry.plan.blocked || []).length,
+        reportableBlocks(dry.plan).length,
       retractCount: dry.plan.delete.length,
       restrictedPrefixes: dry.restrictedPrefixes,
       restrictedFolderCount: restrictedSourceFolders(sourcePrefixes, dry.restrictedPrefixes).length,

@@ -37,6 +37,7 @@
     "wikiMaintainHint": "先选资料目录，再点「检查并编译」。确认发布前不会写入知识库。",
     "wikiMaintainSummaryHint": "先看这次的结果，再确认发布。确认前不会写入知识库。",
     "wikiSourceFolders": "资料目录",
+    "wikiUnsupportedFormats": "这些文件的格式暂不支持，不会编译。",
     "wikiCompilerModel": "编译模型",
     "wikiCompilerModelEmpty": "还没有可用模型",
     "wikiCompilerModelHint": "先在本机登录模型，或配置团队 AI，再编译 Wiki。",

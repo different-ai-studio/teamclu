@@ -37,6 +37,7 @@
     "wikiMaintainHint": "Choose source folders, then check and compile. Nothing is published until you confirm.",
     "wikiMaintainSummaryHint": "Review the result, then confirm publish. Nothing is written to the knowledge base until you confirm.",
     "wikiSourceFolders": "Source folders",
+    "wikiUnsupportedFormats": "These files use a format that is not supported, so they will not be compiled.",
     "wikiCompilerModel": "Compiler model",
     "wikiCompilerModelEmpty": "No models available",
     "wikiCompilerModelHint": "Sign in a model provider, or configure team AI, then compile Wiki.",
