@@ -27,6 +27,7 @@
 //! - [`limit`] — rate limiting + body limits (PR8)
 
 pub mod ai;
+pub mod app_op_jobs;
 pub mod app_ops;
 pub mod apps;
 pub mod auth;
@@ -51,6 +52,7 @@ pub mod sessions;
 pub mod setup;
 pub mod state;
 pub mod team;
+pub mod team_cloud;
 pub mod team_sync;
 pub mod tokens;
 pub mod workspaces;

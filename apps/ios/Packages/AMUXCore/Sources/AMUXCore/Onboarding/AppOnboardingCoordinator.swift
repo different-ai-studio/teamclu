@@ -477,6 +477,17 @@ public final class AppOnboardingCoordinator {
         await bootstrap()
     }
 
+    /// Signed-out join link: redeeming needs an account, so keep the token
+    /// until sign-in. The bootstrap that follows sign-in redeems it and lands
+    /// on the joined team.
+    public func stashJoinLinkForSignIn(token: String) {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        errorMessage = nil
+        onboardingIntent = .join
+        defaults.set(trimmed, forKey: InviteDeepLink.pendingJoinLinkTokenDefaultsKey)
+    }
+
     /// Redeem a join link, then switch to the returned team. Does not claim
     /// a named invite and does not start daemon onboarding.
     public func joinByLink(token: String, cloudAPIURL: URL?) async {
@@ -908,6 +919,29 @@ public final class AppOnboardingCoordinator {
                 }
             }
 
+            // A join link pasted before sign-in (see `stashJoinLinkForSignIn`).
+            // Redeemed here, before the team pick, so the user lands on the
+            // team the link is for. Read-and-remove: consumed exactly once.
+            // A failure never signs the user out — they signed in for real.
+            if let joinToken = defaults.string(forKey: InviteDeepLink.pendingJoinLinkTokenDefaultsKey) {
+                defaults.removeObject(forKey: InviteDeepLink.pendingJoinLinkTokenDefaultsKey)
+                if !joinToken.isEmpty {
+                    do {
+                        let result = try await measureOnboarding("joinByLink") {
+                            try await store.joinByLink(token: joinToken, cloudAPIURL: nil)
+                        }
+                        preferred = preferred ?? result.teamID
+                        bootstrap = try await measureOnboarding("loadBootstrap.afterJoinLink") {
+                            try await store.loadBootstrap()
+                        }
+                    } catch {
+                        if !AuthErrorClassifier.isAlreadyTeamMember(error) {
+                            errorMessage = error.localizedDescription
+                        }
+                    }
+                }
+            }
+
             // Pick the active team: prefer (1) an explicit request, (2) the team
             // just claimed via invite, then (3) the last team this user viewed —
             // so a multi-team user lands where they expect instead of an
@@ -1034,6 +1068,7 @@ public final class AppOnboardingCoordinator {
         guard preferredTeamID == nil,
               (pendingInviteToken ?? "").isEmpty,
               (defaults.string(forKey: InviteDeepLink.pendingTokenDefaultsKey) ?? "").isEmpty,
+              (defaults.string(forKey: InviteDeepLink.pendingJoinLinkTokenDefaultsKey) ?? "").isEmpty,
               let cached = lastContext,
               cached.team.id == persistedActiveTeamID
         else { return false }

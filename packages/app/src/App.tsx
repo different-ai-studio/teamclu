@@ -3,6 +3,7 @@ import { useEffect, useState, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Toaster, toast } from "sonner";
 import { PageAccessConsentDialog } from "@/components/extension/PageAccessConsentDialog";
+import { SsoNamePrompt } from "@/components/auth/SsoNamePrompt";
 import { cn, isTauri, removeStartupSkeleton } from "@/lib/utils";
 import { capabilities } from "@/lib/config/platform";
 import { isSoloBuild } from "@/lib/config/solo-build";
@@ -538,7 +539,7 @@ function AppContent() {
         <SidebarInset className="flex h-svh flex-col overflow-hidden">
           <header
             className="sticky top-0 z-10 flex h-12 shrink-0 items-center gap-2 bg-background px-4"
-            data-tauri-drag-region
+            data-tauri-drag-region="deep"
           >
             {collapsedInsetLeading}
             <span className="font-medium">{appDisplayName}</span>
@@ -581,7 +582,7 @@ function AppContent() {
           {showChatSessionHeader ? (
           <header
             className="sticky top-0 z-10 flex h-12 shrink-0 items-center gap-2 bg-background px-4"
-            data-tauri-drag-region
+            data-tauri-drag-region="deep"
           >
             {collapsedInsetLeading}
 
@@ -881,6 +882,7 @@ function App() {
         }}
       />
       <NewSessionDialog />
+      <SsoNamePrompt />
       {capabilities.pageCapture ? <PageAccessConsentDialog /> : null}
     </>
   )

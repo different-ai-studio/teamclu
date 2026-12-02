@@ -25,6 +25,7 @@ pub mod sentry_utils;
 pub mod soft_log;
 #[cfg(test)]
 pub mod test_home;
+mod ui_watchdog;
 mod webview_recovery;
 
 /// Every startup file of `shell` that can change PATH.
@@ -189,6 +190,12 @@ fn spawn_shell_path_probe(shell: &str, interactive: bool) -> std::io::Result<std
         }
     }
 }
+
+/// Size at which the desktop log rotates to a dated archive.
+const LOG_FILE_MAX_BYTES: u128 = 5 * 1024 * 1024;
+/// Dated archives kept beside the active log. `KeepSome(n)` keeps n archives
+/// plus the file being written, so 4 means five files, about 25 MB at most.
+const LOG_FILES_KEPT: usize = 4;
 
 // STR-9: everything from here to `tauri::Builder::default()` runs before
 // `tauri_plugin_log` has installed a global logger, so `log::` here would go
@@ -368,8 +375,17 @@ pub fn run() {
     // ("Error performing stderr logging after error occurred during regular
     // logging") — Sentry TEAMCLU-RUST-3, seen while spawning amuxd. Keep LogDir
     // as the only release target; Stdout/Webview stay for debug builds.
+    //
+    // Size and rotation are set explicitly because the plugin's defaults are a
+    // 40 KB file with `KeepOne`, and `KeepOne` rotates by deleting the file.
+    // A busy session filled 40 KB in minutes, so a Windows hang report found
+    // only the log of the run started after the hang — everything before the
+    // freeze was already gone. The active file plus four 5 MB archives keep days
+    // of history and cap the directory at about 25 MB.
     let mut log_builder = tauri_plugin_log::Builder::new()
         .level(log::LevelFilter::Info)
+        .max_file_size(LOG_FILE_MAX_BYTES)
+        .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(LOG_FILES_KEPT))
         .filter(|metadata| {
             // Suppress noisy third-party crate logs
             let target = metadata.target();
@@ -473,6 +489,8 @@ pub fn run() {
             commands::introspect_auth::clear_introspect_auth,
             commands::show_in_folder,
             commands::safe_dialog::safe_save_dialog,
+            commands::safe_dialog::safe_open_dialog,
+            ui_watchdog::ui_heartbeat,
             commands::acp_debug_log::acp_debug_append_log,
             commands::acp_debug_log::acp_debug_log_directory,
             commands::acp_debug_log::acp_debug_reveal_log,
@@ -651,6 +669,9 @@ pub fn run() {
             commands::workspace_files::read_workspace_directory,
             commands::workspace_files::read_workspace_text_file,
             commands::workspace_files::read_workspace_binary_file,
+            commands::workspace_files::allow_workspace_preview_file,
+            commands::workspace_files::quicklook_thumbnail,
+            commands::workspace_files::quicklook_open,
             commands::window_chrome::show_main_window,
             commands::window_chrome::hide_main_to_tray,
             commands::window_chrome::quit_app,
@@ -671,6 +692,7 @@ pub fn run() {
         ])
         .setup(move |app| {
             let setup_t0 = std::time::Instant::now();
+            ui_watchdog::spawn(app.handle().clone());
 
             // Collect the login-shell PATH before anything below spawns a child
             // process (the amuxd supervisor, further down, is the first). The
@@ -1032,6 +1054,8 @@ pub fn run() {
                     });
                 }
                 tauri::RunEvent::Exit => {
+                    // Leave no port/token behind for a sidecar to chase.
+                    commands::introspect_api::withdraw_publication();
                     // Primary quit path on macOS (Cmd+Q often skips ExitRequested).
                     if let Some(sup) =
                         app.try_state::<commands::amuxd_supervisor::AmuxdSupervisor>()

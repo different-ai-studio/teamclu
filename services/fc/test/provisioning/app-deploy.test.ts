@@ -1,6 +1,7 @@
-import { installOriginEnv } from "../fixtures/apps-origin-auth/config.js";
+import { installOriginEnv, ORIGIN_CONFIG } from "../fixtures/apps-origin-auth/config.js";
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { makeFcOps } from "../../src/lib/app-platform/aliyun/fc.js";
 import {
   startDeploy,
   finalizeDeploy,
@@ -13,10 +14,116 @@ import {
   assertDeployAllowed,
   STALE_DEPLOY_MS,
 } from "../../src/lib/provisioning/app-deploy.js";
+import { FunctionNotReadyError } from "../../src/lib/app-platform/provider.js";
 
 let restoreOriginEnv: () => void;
 before(() => { restoreOriginEnv = installOriginEnv(); });
 after(() => restoreOriginEnv());
+
+test("finalize verifies a native private origin after reconciling a timed-out FC create", async (t) => {
+  const previousMode = process.env.APPS_FC_ORIGIN_MODE;
+  t.after(() => {
+    if (previousMode === undefined) delete process.env.APPS_FC_ORIGIN_MODE;
+    else process.env.APPS_FC_ORIGIN_MODE = previousMode;
+  });
+  process.env.APPS_FC_ORIGIN_MODE = "private-trigger-jwt";
+  const events: string[] = [];
+  const image = "registry.example/apps/a@sha256:" + "a".repeat(64);
+  const endpoint = "https://app-hash.cn-hangzhou-vpc.fcapp.run";
+  let submitted: any;
+  let triggerConfig: string;
+  const client = {
+    getFunction: async () => {
+      events.push("getFunction");
+      if (!submitted) throw { code: "FunctionNotFound", statusCode: 404 };
+      return { body: { ...submitted, state: "Active", lastUpdateStatus: "Successful",
+        customContainerConfig: { ...submitted.customContainerConfig, resolvedImageUri: image } } };
+    },
+    createFunctionWithOptions: async (request: any) => {
+      events.push("createFunction");
+      submitted = request.body;
+      throw Object.assign(new Error("connection timed out"), { code: "ConnectTimeout" });
+    },
+    createTrigger: async (_name: string, request: any) => {
+      events.push("createTrigger");
+      triggerConfig = request.body.triggerConfig;
+    },
+    getTrigger: async () => {
+      events.push("getTrigger");
+      return { body: { triggerConfig, httpTrigger: { urlIntranet: endpoint } } };
+    },
+    listTriggers: async () => {
+      events.push("listTriggers");
+      return { body: { triggers: [{ triggerType: "http", triggerName: "http" }] } };
+    },
+    listCustomDomains: async () => {
+      events.push("listCustomDomains");
+      return { body: { customDomains: [] } };
+    },
+    getScalingConfig: async () => ({ body: { minInstances: 0 } }),
+  };
+  const fcOps = makeFcOps(client, { bucket: "b", role: undefined, region: "cn-hangzhou", originAuth: ORIGIN_CONFIG });
+  const result = await finalizeDeploy({ fcOps }, {
+    appId: "3f1c9a2e-0000-4000-8000-000000000abc", slug: "demo", appType: "static_web",
+    fcFunctionName: "tc-app-3f1c9a2e-0000-4000-8000-000000000abc", ossObjectName: "",
+    image, declaration: { build: { kind: "container", output: "." }, start: { port: 8080 } },
+  });
+  assert.equal(result.fcEndpoint, endpoint);
+  assert.equal(JSON.parse(triggerConfig!).authType, "jwt");
+  assert.equal(JSON.parse(triggerConfig!).disableURLInternet, true);
+  assert.deepEqual(events, ["getFunction", "createFunction", "getFunction", "getFunction", "createTrigger", "getTrigger", "listTriggers", "listCustomDomains"]);
+});
+
+test("finalize never creates an entrypoint when timed-out FC update remains ambiguous", async () => {
+  let entrypoints = 0;
+  const client = {
+    getFunction: async () => ({ body: { functionName: "tc-app-3f1c9a2e-0000-4000-8000-000000000abc", state: "Active", lastUpdateStatus: "Successful" } }),
+    updateFunctionWithOptions: async () => { throw Object.assign(new Error("read timed out"), { code: "SDK.TimeoutError" }); },
+  };
+  const fc = makeFcOps(client, { bucket: "b", role: undefined, region: "cn-hangzhou" });
+  await assert.rejects(() => finalizeDeploy({ fcOps: {
+    ...fc,
+    ensureHttpTrigger: async () => { entrypoints++; return { internetUrlDisabled: true }; },
+    ensureCustomDomain: async () => { entrypoints++; return "http://unused"; },
+  } }, {
+    appId: "3f1c9a2e-0000-4000-8000-000000000abc", slug: "demo", appType: "static_web",
+    fcFunctionName: "tc-app-3f1c9a2e-0000-4000-8000-000000000abc", ossObjectName: "apps/a/code.zip",
+    declaration: { build: { kind: "node", output: ".output" }, start: { fcRuntime: "custom.debian10", command: ["node"], port: 8080, layers: [] } },
+  }), /timed out/);
+  assert.equal(entrypoints, 0);
+});
+
+test("finalize continues to the protected entrypoint after a timed-out FC update is reconciled", async () => {
+  const events: string[] = [];
+  let submitted: any;
+  const client = {
+    getFunction: async () => {
+      events.push("getFunction");
+      return { body: submitted
+        ? { ...submitted, functionName: "tc-app-3f1c9a2e-0000-4000-8000-000000000abc", state: "Active", lastUpdateStatus: "Successful",
+          layers: submitted.layers.map((arn: string) => ({ arn })) }
+        : { functionName: "tc-app-3f1c9a2e-0000-4000-8000-000000000abc", state: "Active", lastUpdateStatus: "Successful" } };
+    },
+    updateFunctionWithOptions: async (_name: string, request: any) => {
+      events.push("updateFunction");
+      submitted = request.body;
+      throw Object.assign(new Error("read timed out"), { code: "SDK.TimeoutError" });
+    },
+  };
+  const fc = makeFcOps(client, { bucket: "b", role: undefined, region: "cn-hangzhou" });
+  const result = await finalizeDeploy({ fcOps: {
+    ...fc,
+    setMinInstances: async () => ({ changed: false }),
+    ensureHttpTrigger: async () => { events.push("trigger"); return { internetUrlDisabled: true }; },
+    ensureCustomDomain: async (_name, host) => { events.push("origin"); return `http://${host}`; },
+  } }, {
+    appId: "3f1c9a2e-0000-4000-8000-000000000abc", slug: "demo", appType: "static_web",
+    fcFunctionName: "tc-app-3f1c9a2e-0000-4000-8000-000000000abc", ossObjectName: "apps/a/code.zip",
+    declaration: { build: { kind: "node", output: ".output" }, start: { fcRuntime: "custom.debian10", command: ["node"], port: 8080, layers: [] } },
+  });
+  assert.equal(result.fcEndpoint, "http://demo-3f1c9a2e.origins.test");
+  assert.deepEqual(events, ["getFunction", "updateFunction", "getFunction", "getFunction", "trigger", "origin"]);
+});
 
 test("startDeploy mints the upload handle and names the function + object", async () => {
   const out = await startDeploy(
@@ -123,102 +230,68 @@ test("a data app without orgId fails before provisioning", async () => {
 test("data_app finalize rewrites DATABASE_URL host via APPS_DB_APP_URL", async () => {
   const calls: any[] = [];
   const orgId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
-  const prev = {
-    vpc: process.env.APPS_FC_VPC_ID,
-    vsw: process.env.APPS_FC_VSWITCH_ID,
-    sg: process.env.APPS_FC_SECURITY_GROUP_ID,
-  };
-  process.env.APPS_FC_VPC_ID = "vpc-apps";
-  process.env.APPS_FC_VSWITCH_ID = "vsw-apps";
-  process.env.APPS_FC_SECURITY_GROUP_ID = "sg-apps";
-  try {
-    await finalizeDeploy(
+  await finalizeDeploy(
+    {
+      appsAdminUrl: "postgres://postgres:pw@db:5432/postgres",
+      appsAppUrl: "postgres://postgres:pw@192.168.0.23:5432/postgres",
+      provisionDb: async () => ({
+        schema: "app_demo",
+        role: "app_role",
+        database: "tc_org_aaaaaaaabbbb4ccc8dddeeeeeeeeeeee",
+        connectionString:
+          "postgres://app_role:pw-fixed@db:5432/tc_org_aaaaaaaabbbb4ccc8dddeeeeeeeeeeee?options=-c%20search_path%3Dapp_demo",
+      }),
+      fcOps: {
+        ensureFunction: async (_n: string, a: any) => { calls.push(a); },
+        ensureHttpTrigger: async () => ({ internetUrlDisabled: true }),
+        ensureCustomDomain: async (_fn, domain) => `http://${domain}`,
+      },
+      genPassword: () => "pw-fixed",
+      joinsPrivateNetwork: () => true,
+    },
+    {
+      appId: "76af539e-5341-4e96-bda7-6c8dacf2b092",
+      slug: "demo",
+      orgId,
+      appType: "data_app",
+      fcFunctionName: "tc-app-1",
+      ossObjectName: "apps/app-1/code.zip",
+    },
+  );
+  assert.match(calls[0].env.DATABASE_URL, /@192\.168\.0\.23:5432\/tc_org_/);
+  assert.doesNotMatch(calls[0].env.DATABASE_URL, /@db/);
+});
+
+test("data_app finalize fails when APPS_DB_APP_URL is set but the function joins no private network", async () => {
+  await assert.rejects(
+    () => finalizeDeploy(
       {
-        appsAdminUrl: "postgres://postgres:pw@db:5432/postgres",
-        appsAppUrl: "postgres://postgres:pw@192.168.0.23:5432/postgres",
+        appsAdminUrl: "postgres://postgres:pw@public.example:5432/postgres",
+        appsAppUrl: "postgres://postgres:pw@internal.example:5432/postgres",
         provisionDb: async () => ({
           schema: "app_demo",
           role: "app_role",
-          database: "tc_org_aaaaaaaabbbb4ccc8dddeeeeeeeeeeee",
-          connectionString:
-            "postgres://app_role:pw-fixed@db:5432/tc_org_aaaaaaaabbbb4ccc8dddeeeeeeeeeeee?options=-c%20search_path%3Dapp_demo",
+          database: "tc_org_x",
+          connectionString: "postgres://app_role:pw@public.example:5432/tc_org_x",
         }),
         fcOps: {
-          ensureFunction: async (_n: string, a: any) => { calls.push(a); },
+          ensureFunction: async () => { throw new Error("must not be called"); },
           ensureHttpTrigger: async () => ({ internetUrlDisabled: true }),
           ensureCustomDomain: async (_fn, domain) => `http://${domain}`,
         },
-        genPassword: () => "pw-fixed",
+        joinsPrivateNetwork: () => false,
       },
       {
         appId: "76af539e-5341-4e96-bda7-6c8dacf2b092",
         slug: "demo",
-        orgId,
+        orgId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
         appType: "data_app",
         fcFunctionName: "tc-app-1",
-        ossObjectName: "apps/app-1/code.zip",
+        ossObjectName: "k",
       },
-    );
-    assert.match(calls[0].env.DATABASE_URL, /@192\.168\.0\.23:5432\/tc_org_/);
-    assert.doesNotMatch(calls[0].env.DATABASE_URL, /@db/);
-  } finally {
-    for (const [k, v] of [
-      ["APPS_FC_VPC_ID", prev.vpc],
-      ["APPS_FC_VSWITCH_ID", prev.vsw],
-      ["APPS_FC_SECURITY_GROUP_ID", prev.sg],
-    ] as const) {
-      if (v === undefined) delete process.env[k]; else process.env[k] = v;
-    }
-  }
-});
-
-test("data_app finalize fails when APPS_DB_APP_URL is set but VPC env is missing", async () => {
-  const prev = {
-    vpc: process.env.APPS_FC_VPC_ID,
-    vsw: process.env.APPS_FC_VSWITCH_ID,
-    sg: process.env.APPS_FC_SECURITY_GROUP_ID,
-  };
-  delete process.env.APPS_FC_VPC_ID;
-  delete process.env.APPS_FC_VSWITCH_ID;
-  delete process.env.APPS_FC_SECURITY_GROUP_ID;
-  try {
-    await assert.rejects(
-      () => finalizeDeploy(
-        {
-          appsAdminUrl: "postgres://postgres:pw@public.example:5432/postgres",
-          appsAppUrl: "postgres://postgres:pw@internal.example:5432/postgres",
-          provisionDb: async () => ({
-            schema: "app_demo",
-            role: "app_role",
-            database: "tc_org_x",
-            connectionString: "postgres://app_role:pw@public.example:5432/tc_org_x",
-          }),
-          fcOps: {
-            ensureFunction: async () => { throw new Error("must not be called"); },
-            ensureHttpTrigger: async () => ({ internetUrlDisabled: true }),
-            ensureCustomDomain: async (_fn, domain) => `http://${domain}`,
-          },
-        },
-        {
-          appId: "76af539e-5341-4e96-bda7-6c8dacf2b092",
-          slug: "demo",
-          orgId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
-          appType: "data_app",
-          fcFunctionName: "tc-app-1",
-          ossObjectName: "k",
-        },
-      ),
-      /APPS_FC_VPC_ID/,
-    );
-  } finally {
-    for (const [k, v] of [
-      ["APPS_FC_VPC_ID", prev.vpc],
-      ["APPS_FC_VSWITCH_ID", prev.vsw],
-      ["APPS_FC_SECURITY_GROUP_ID", prev.sg],
-    ] as const) {
-      if (v === undefined) delete process.env[k]; else process.env[k] = v;
-    }
-  }
+    ),
+    /APPS_FC_VPC_ID/,
+  );
 });
 
 test("data_app finalize fails when admin URL is compose-internal and APPS_DB_APP_URL is missing", async () => {
@@ -780,4 +853,157 @@ test("a failure to set the minimum instance count does not fail a deploy that is
     assert.equal(out.fcEndpoint, "http://demo-76af539e.origins.test");
     assert.ok(warned.some((m) => /minimum instances to 1.*AccessDenied/.test(m)), warned.join("\n"));
   } finally { console.warn = warn; }
+});
+
+test("finalizeDeploy runs migrations before rotating the password or touching the function", async () => {
+  const calls: string[] = [];
+  const migrations = [{ name: "0001_tasks.sql", sql: "create table t (id int);" }];
+  await finalizeDeploy(
+    {
+      appsAdminUrl: "postgres://host:5432/postgres",
+      runMigrations: async (adminUrl, params) => {
+        calls.push("runMigrations");
+        assert.equal(adminUrl, "postgres://host:5432/postgres");
+        assert.deepEqual(params.migrations, migrations);
+        assert.equal(params.gitCommitSha, "a".repeat(40));
+        assert.equal(params.orgId, "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+        return { applied: ["0001_tasks.sql"] };
+      },
+      provisionDb: async () => {
+        calls.push("provisionDb");
+        return { schema: "app_demo", role: "app_role", database: "tc_org_x", connectionString: "postgres://app_role:pw@host:5432/tc_org_x" };
+      },
+      fcOps: {
+        ensureFunction: async () => { calls.push("ensureFunction"); },
+        ensureHttpTrigger: async () => ({ internetUrlDisabled: true as const }),
+        ensureCustomDomain: async (_fn, domain) => `http://${domain}`,
+      },
+    },
+    {
+      appId: "3f1c9a2e-0000-4000-8000-000000000abc", slug: "demo", orgId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      appType: "data_app", fcFunctionName: "tc-app-1", ossObjectName: "k",
+      declaration: { build: { kind: "python" as const, output: "." }, start: { fcRuntime: "custom.debian12", command: ["python3"], args: ["app.py"], port: 8088 } },
+      migrations, gitCommitSha: "a".repeat(40),
+    },
+  );
+  assert.deepEqual(calls, ["runMigrations", "provisionDb", "ensureFunction"]);
+});
+
+test("a failed migration stops finalize before the live function's password or code changes", async () => {
+  await assert.rejects(
+    () => finalizeDeploy(
+      {
+        appsAdminUrl: "postgres://host:5432/postgres",
+        runMigrations: async () => { throw Object.assign(new Error("migration 0001_x.sql failed"), { code: "migration_failed" }); },
+        provisionDb: async () => { throw new Error("must not rotate the password"); },
+        fcOps: {
+          ensureFunction: async () => { throw new Error("must not touch the function"); },
+          ensureHttpTrigger: async () => ({ internetUrlDisabled: true as const }),
+          ensureCustomDomain: async (_fn, domain) => `http://${domain}`,
+        },
+      },
+      {
+        appId: "3f1c9a2e-0000-4000-8000-000000000abc", slug: "demo", orgId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        appType: "data_app", fcFunctionName: "tc-app-1", ossObjectName: "k",
+        migrations: [{ name: "0001_x.sql", sql: "nonsense" }],
+      },
+    ),
+    /migration 0001_x\.sql failed/,
+  );
+});
+
+test("no migrations leaves finalize exactly as before", async () => {
+  const calls: string[] = [];
+  await finalizeDeploy(
+    {
+      appsAdminUrl: "postgres://host:5432/postgres",
+      runMigrations: async () => { throw new Error("must not be called"); },
+      provisionDb: async () => { calls.push("provisionDb"); return { schema: "s", role: "r", database: "d", connectionString: "postgres://r:pw@host:5432/d" }; },
+      fcOps: {
+        ensureFunction: async () => { calls.push("ensureFunction"); },
+        ensureHttpTrigger: async () => ({ internetUrlDisabled: true as const }),
+        ensureCustomDomain: async (_fn, domain) => `http://${domain}`,
+      },
+    },
+    {
+      appId: "3f1c9a2e-0000-4000-8000-000000000abc", slug: "demo", orgId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      appType: "data_app", fcFunctionName: "tc-app-1", ossObjectName: "k", migrations: [],
+    },
+  );
+  assert.deepEqual(calls, ["provisionDb", "ensureFunction"]);
+});
+
+test("an app with no database refuses a migrations/ folder instead of ignoring it", async () => {
+  await assert.rejects(
+    () => finalizeDeploy(
+      {
+        runMigrations: async () => { throw new Error("must not be called"); },
+        fcOps: {
+          ensureFunction: async () => { throw new Error("must not be called"); },
+          ensureHttpTrigger: async () => ({ internetUrlDisabled: true as const }),
+          ensureCustomDomain: async (_fn, domain) => `http://${domain}`,
+        },
+      },
+      {
+        appId: "3f1c9a2e-0000-4000-8000-000000000abc", slug: "demo", appType: "static_web",
+        fcFunctionName: "tc-app-1", ossObjectName: "k", migrations: [{ name: "0001_x.sql", sql: "select 1" }],
+      },
+    ),
+    (e: any) => e.code === "app_has_no_database" && e.statusCode === 409,
+  );
+});
+
+const STATIC_INPUT = {
+  appId: "3f1c9a2e-0000-4000-8000-000000000abc",
+  slug: "demo",
+  appType: "static_web",
+  fcFunctionName: "tc-app-3f1c9a2e-0000-4000-8000-000000000abc",
+  ossObjectName: "apps/x/code.zip",
+};
+
+test("finalize waits for the function to be ready before publishing its endpoint", async () => {
+  const order: string[] = [];
+  const out = await finalizeDeploy({
+    fcOps: {
+      ensureFunction: async () => { order.push("ensureFunction"); },
+      waitUntilReady: async () => { order.push("waitUntilReady"); return { status: "ready" }; },
+      ensureHttpTrigger: async () => { order.push("trigger"); return { internetUrlDisabled: true as const }; },
+      ensureCustomDomain: async (_fn, domain) => { order.push("domain"); return `http://${domain}`; },
+    },
+  }, STATIC_INPUT);
+  assert.deepEqual(order, ["ensureFunction", "waitUntilReady", "trigger", "domain"]);
+  assert.deepEqual(out, { fcEndpoint: "http://demo-3f1c9a2e.origins.test" });
+});
+
+test("finalize fails with FC's reason when the function cannot start, and publishes nothing", async () => {
+  let published = false;
+  await assert.rejects(
+    () => finalizeDeploy({
+      fcOps: {
+        ensureFunction: async () => {},
+        waitUntilReady: async (name) => { throw new FunctionNotReadyError(name, "ImagePullFailed: manifest unknown"); },
+        ensureHttpTrigger: async () => { published = true; return { internetUrlDisabled: true as const }; },
+        ensureCustomDomain: async (_fn, domain) => { published = true; return `http://${domain}`; },
+      },
+    }, STATIC_INPUT),
+    (e: any) => e.statusCode === 502 && e.code === "function_start_failed" && /ImagePullFailed/.test(e.message),
+  );
+  assert.equal(published, false);
+});
+
+test("finalize still goes live when the wait times out or the state cannot be read", async () => {
+  for (const waitUntilReady of [
+    async () => ({ status: "timeout", reason: "slow pull" }),
+    async () => { throw new Error("getFunction 500"); },
+  ]) {
+    const out = await finalizeDeploy({
+      fcOps: {
+        ensureFunction: async () => {},
+        waitUntilReady,
+        ensureHttpTrigger: async () => ({ internetUrlDisabled: true as const }),
+        ensureCustomDomain: async (_fn, domain) => `http://${domain}`,
+      },
+    }, STATIC_INPUT);
+    assert.deepEqual(out, { fcEndpoint: "http://demo-3f1c9a2e.origins.test" });
+  }
 });

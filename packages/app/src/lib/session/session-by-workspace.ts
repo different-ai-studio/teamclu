@@ -1,17 +1,6 @@
-import { loadSessionWorkspacesForTeam, type SessionWorkspaceRow } from "@/lib/cache/local-cache";
-import {
-  loadViewerWorkspaceContext,
-  resolveSessionWorkspaceForViewer,
-} from "@/lib/session/session-viewer-workspace";
+import { resolveSessionWorkspaceForViewer } from "@/lib/session/session-viewer-workspace";
 import { workspacePathsMatch } from "@/stores/session-utils";
-
-async function loadViewerSessionWorkspaceRows(
-  teamId: string,
-): Promise<SessionWorkspaceRow[]> {
-  const viewer = await loadViewerWorkspaceContext(teamId);
-  if (!viewer.memberId) return [];
-  return loadSessionWorkspacesForTeam(teamId, viewer.memberId);
-}
+import { workspacePathAvailableHere } from "@/lib/workspace/path-available-here";
 
 /**
  * Viewer-scoped local path for a session. Only adopts workspaces tied to the
@@ -71,49 +60,4 @@ export async function switchToSessionWorkspaceIfNeeded(
   }
 
   await useWorkspaceStore.getState().setWorkspace(targetPath);
-}
-
-/**
- * Whether `path` is a folder this machine has.
- *
- * Asked of Rust (`path_is_directory`), not the fs plugin's `exists`: that one
- * is scope-gated, and the webview scope only holds folders this run has opened.
- * A window started on an app checkout had never opened the session's own
- * folder, so the check was refused, read as "not here", and the switch skipped.
- *
- * Errors count as unavailable: the only caller uses this to decide whether to
- * adopt and persist a path, and adopting one we could not check is the failure
- * this guard exists to prevent.
- */
-async function workspacePathAvailableHere(path: string): Promise<boolean> {
-  const trimmed = path.trim();
-  if (!trimmed) return false;
-  try {
-    const { invoke } = await import("@tauri-apps/api/core");
-    return (await invoke<boolean>("path_is_directory", { path: trimmed })) === true;
-  } catch (error) {
-    console.warn("[session] could not check session workspace path:", error);
-    return false;
-  }
-}
-
-/**
- * Resolve the set of session ids that belong to a workspace for the current
- * viewer, reading ONLY the local libsql `session_viewer_workspace` table.
- */
-export async function loadSessionIdsForWorkspace(
-  teamId: string,
-  target: { workspaceId: string | null; path: string },
-): Promise<Set<string>> {
-  const rows = await loadViewerSessionWorkspaceRows(teamId);
-  const ids = new Set<string>();
-  for (const r of rows) {
-    const byId = !!target.workspaceId && r.workspaceId === target.workspaceId;
-    const byPath =
-      !!r.workspacePath &&
-      !!target.path &&
-      workspacePathsMatch(r.workspacePath, target.path);
-    if (byId || byPath) ids.add(r.sessionId);
-  }
-  return ids;
 }

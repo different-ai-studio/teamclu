@@ -22,7 +22,7 @@ const SECTION_DEFS: Record<TeamShareSection, SectionDef> = {
   skills: { section: 'skills', icon: Sparkles, labelKey: 'teamShare.skills', fallback: 'Skills' },
   mcp: { section: 'mcp', icon: Plug, labelKey: 'teamShare.mcp', fallback: 'MCP' },
   env: { section: 'env', icon: Box, labelKey: 'teamShare.env', fallback: 'Team Env' },
-  knowledge: { section: 'knowledge', icon: Bookmark, labelKey: 'teamShare.knowledge', fallback: 'Knowledge' },
+  knowledge: { section: 'knowledge', icon: Bookmark, labelKey: 'teamShare.knowledge', fallback: 'Docs' },
 }
 
 const ALL_SECTIONS: TeamShareSection[] = ['skills', 'mcp', 'env', 'knowledge']
@@ -152,7 +152,9 @@ export function TeamShareNavSection({ sections = ALL_SECTIONS }: { sections?: Te
   const handleSelect = React.useCallback(
     (section: TeamShareSection) => {
       setFilter({ kind: 'teamShare', section })
-      void loadSection(section, { force: true, withTools: section === 'mcp' })
+      // `coalesce`: the list column's `[section]` effect starts this same load
+      // in the same tick when it is mounted; one of the two is enough.
+      void loadSection(section, { force: true, withTools: section === 'mcp', coalesce: true })
       // Skills with nothing selected used to leave the main column blank. Default
       // to the marketplace browse view — same entry as the store button, so the
       // list header stays consistent with what's on the right.

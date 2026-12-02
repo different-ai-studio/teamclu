@@ -750,8 +750,8 @@ const VALID_CODE_FC_RUNTIMES: &[&str] = &[
 ];
 const CONTAINER_FC_RUNTIME: &str = "custom-container";
 
-pub const ERR_LEGACY_MANIFEST: &str = r#"teamclu.app.json uses legacy runtime/entry; replace it with build+start, e.g. {"build":{"kind":"node","output":".output"},"start":{"fcRuntime":"custom.debian10","command":["node"],"args":["server/index.mjs"],"port":9000}} (see docs/specs/2026-09-11-fc-runtime-passthrough-design.md)"#;
-pub const ERR_MISSING_MANIFEST: &str = r#"teamclu.app.json is required; add e.g. {"build":{"kind":"node","output":".output"},"start":{"fcRuntime":"custom.debian10","command":["node"],"args":["server/index.mjs"],"port":9000}} (see docs/specs/2026-09-11-fc-runtime-passthrough-design.md)"#;
+pub const ERR_LEGACY_MANIFEST: &str = r#"teamclu.app.json uses legacy runtime/entry; replace it with build+start, e.g. {"build":{"kind":"node","output":".output"},"start":{"fcRuntime":"custom.debian10","command":["node"],"args":["server/index.mjs"],"port":9000}}"#;
+pub const ERR_MISSING_MANIFEST: &str = r#"teamclu.app.json is required; add e.g. {"build":{"kind":"node","output":".output"},"start":{"fcRuntime":"custom.debian10","command":["node"],"args":["server/index.mjs"],"port":9000}}"#;
 
 fn default_output() -> String {
     DEFAULT_OUTPUT.to_string()
@@ -845,7 +845,7 @@ pub fn read_app_declaration(workdir: &Path) -> anyhow::Result<AppDeclaration> {
         .and_then(|start| start.get("entry"))
         .is_some()
     {
-        anyhow::bail!("{MANIFEST_FILE} start.entry is no longer supported; declare start.fcRuntime, start.command, start.args and start.layers explicitly. Call manage_app runtime_info for available choices");
+        anyhow::bail!("{MANIFEST_FILE} start.entry is no longer supported; declare start.fcRuntime, start.command, start.args and start.layers explicitly. Run `amuxd app runtime` for available choices");
     }
 
     let output_was_omitted = value
@@ -927,7 +927,7 @@ pub fn read_app_declaration(workdir: &Path) -> anyhow::Result<AppDeclaration> {
             );
         }
         if declaration.start.args.is_none() || declaration.start.layers.is_none() {
-            anyhow::bail!("{MANIFEST_FILE} code apps require explicit start.args and start.layers; use [] for none and call manage_app runtime_info for available choices");
+            anyhow::bail!("{MANIFEST_FILE} code apps require explicit start.args and start.layers; use [] for none and run `amuxd app runtime` for available choices");
         }
     }
     if declaration
@@ -1062,6 +1062,10 @@ pub struct BuildOutput {
     /// recording the sha it started with would name a commit that is not what
     /// is now running.
     pub git_commit_sha: Option<String>,
+    /// The checkout's `migrations/*.sql` at the revision built, in run order.
+    /// Finalize hands them to the Cloud API, which runs them against the app's
+    /// database before the new code goes live.
+    pub migrations: Vec<super::app_migrations::AppMigration>,
 }
 
 /// Build the app, however this app is built.
@@ -1115,7 +1119,7 @@ fn build_artifact_with_push(
     workdir: &Path,
     git: Option<&BuildGitContext<'_>>,
     push: Option<&ImagePushTarget<'_>>,
-    publish: &dyn Fn(&Path, &ImagePushTarget<'_>) -> anyhow::Result<()>,
+    publish: &dyn Fn(&Path, &ImagePushTarget<'_>) -> anyhow::Result<String>,
     verify_source: &dyn Fn(&Path) -> anyhow::Result<()>,
     verify_image: &dyn Fn(&Path, &str) -> anyhow::Result<ArtifactVerification>,
 ) -> anyhow::Result<BuildOutput> {
@@ -1124,6 +1128,9 @@ fn build_artifact_with_push(
         git_commit_sha = prepare_git_build(workdir, ctx)?;
     }
     let declaration = read_app_declaration(workdir)?;
+    // Read now, off the revision just checked out, so a bad migrations/ folder
+    // fails before minutes of build rather than after.
+    let migrations = super::app_migrations::read_app_migrations(workdir)?;
     let build_override = declaration
         .build
         .command
@@ -1155,12 +1162,13 @@ fn build_artifact_with_push(
         }
         verify_source(workdir)?;
         let artifact_verification = verify_image(workdir, target.image)?;
-        publish(workdir, &target)?;
+        let pushed_image = publish(workdir, &target)?;
         return Ok(BuildOutput {
-            product: BuildProduct::Image(target.image.to_string()),
+            product: BuildProduct::Image(pushed_image),
             artifact_verification: Some(artifact_verification),
             git_commit_sha,
             declaration,
+            migrations,
         });
     }
 
@@ -1220,6 +1228,7 @@ fn build_artifact_with_push(
         artifact_verification: Some(artifact_verification),
         git_commit_sha,
         declaration,
+        migrations,
     })
 }
 
@@ -1284,25 +1293,31 @@ fn build_image(
         anyhow::bail!("{ERR_NO_DOCKERFILE}: {}", build.dockerfile);
     }
     run_docker(
-        &[
-            "buildx",
-            "build",
-            "--platform",
-            FC_PLATFORM,
-            "--file",
-            &build.dockerfile,
-            "--tag",
-            target.image,
-            // Into the local image store, which is what `docker push` reads.
-            "--load",
-            &build.context,
-        ],
+        &build_image_args(build, target),
         workdir,
         None,
         IMAGE_BUILD_TIMEOUT,
         ERR_IMAGE_BUILD_TIMEOUT,
     )?;
     Ok(())
+}
+
+fn build_image_args<'a>(build: &'a AppBuildSpec, target: &'a ImagePushTarget<'_>) -> [&'a str; 11] {
+    [
+        "buildx",
+        "build",
+        "--platform",
+        FC_PLATFORM,
+        // FC rejects the unknown/unknown OCI index entry created by Buildx provenance.
+        "--provenance=false",
+        "--file",
+        &build.dockerfile,
+        "--tag",
+        target.image,
+        // Into the local image store, which is what `docker push` reads.
+        "--load",
+        &build.context,
+    ]
 }
 
 /// Push the built image with credentials that touch nothing of the user's.
@@ -1318,7 +1333,7 @@ fn build_image(
 /// builder state in the config dir, and an empty one makes it create a fresh
 /// builder with no layer cache — turning a two-minute rebuild into the full
 /// emulated build every time.
-fn push_image(workdir: &Path, target: &ImagePushTarget<'_>) -> anyhow::Result<()> {
+fn push_image(workdir: &Path, target: &ImagePushTarget<'_>) -> anyhow::Result<String> {
     let config_dir = tempfile::Builder::new()
         .prefix("teamclu-registry-")
         .tempdir()
@@ -1334,7 +1349,35 @@ fn push_image(workdir: &Path, target: &ImagePushTarget<'_>) -> anyhow::Result<()
     // Explicit, so the credentials are gone before the error is propagated
     // rather than whenever the guard happens to drop.
     drop(config_dir);
-    out.map(|_| ())
+    let out = out?;
+    image_reference_from_push(
+        target.image,
+        &format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    )
+}
+
+/// Docker reports the registry's manifest digest after push. Finalize with
+/// that immutable reference so FC can prove it pulled this exact build.
+fn image_reference_from_push(image: &str, output: &str) -> anyhow::Result<String> {
+    let digest = output
+        .lines()
+        .find_map(|line| {
+            let (_, digest) = line.split_once("digest: ")?;
+            let token = digest.split_whitespace().next()?;
+            let hash = token.strip_prefix("sha256:")?;
+            (hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(token)
+        })
+        .ok_or_else(|| anyhow::anyhow!("docker push returned no manifest digest"))?;
+    let repository = image
+        .rfind('/')
+        .and_then(|slash| image[slash + 1..].find(':').map(|colon| slash + 1 + colon))
+        .or_else(|| image.find('@'))
+        .map_or(image, |end| &image[..end]);
+    Ok(format!("{repository}@{digest}"))
 }
 
 fn write_registry_config(dir: &Path, target: &ImagePushTarget<'_>) -> anyhow::Result<()> {
@@ -1797,7 +1840,7 @@ mod tests {
             Some(&target),
             &|_, _| {
                 pushes.set(pushes.get() + 1);
-                Ok(())
+                Ok("example.test/app@sha256:".to_string() + &"a".repeat(64))
             },
             &|_| Ok(()),
             &|_, _| image_platform_result(Some("linux/arm64")),
@@ -2005,7 +2048,9 @@ mod tests {
             err.contains(r#""build""#) && err.contains(r#""start""#),
             "{err}"
         );
-        assert!(err.contains("fc-runtime-passthrough-design.md"), "{err}");
+        // The reader is an agent in an app checkout: a repo-internal spec path
+        // is nothing it can open.
+        assert!(!err.contains("docs/specs"), "{err}");
     }
 
     #[test]
@@ -2340,7 +2385,7 @@ mod tests {
             Some(&target),
             &|_, _| {
                 pushes.set(pushes.get() + 1);
-                Ok(())
+                Ok("example.test/app@sha256:".to_string() + &"a".repeat(64))
             },
             &|path| {
                 if std::fs::read(path.join("tracked.txt"))? != b"original" {
@@ -2371,6 +2416,50 @@ mod tests {
             std::fs::read_to_string(tmp.path().join("image.txt")).unwrap(),
             "registry.example.com/apps/a:sha"
         );
+    }
+
+    #[test]
+    fn pushed_image_reference_uses_the_registry_manifest_digest() {
+        let digest = "a".repeat(64);
+        let output = format!("latest: digest: sha256:{digest} size: 1234\n");
+        assert_eq!(
+            image_reference_from_push("registry.example/apps/a:latest", &output).unwrap(),
+            format!("registry.example/apps/a@sha256:{digest}")
+        );
+        assert!(
+            image_reference_from_push("registry.example/apps/a:latest", "push complete").is_err()
+        );
+    }
+
+    #[test]
+    fn container_build_returns_the_digest_reference_for_finalize() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join(MANIFEST_FILE),
+            serde_json::json!({
+                "build": {"kind": "container", "command": "true"},
+                "start": {"port": 9000}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let target = ImagePushTarget {
+            image: "registry.example/apps/a:latest",
+            registry: "registry.example",
+            username: "u",
+            password: "p",
+        };
+        let digest_reference = format!("registry.example/apps/a@sha256:{}", "a".repeat(64));
+        let built = build_artifact_with_push(
+            tmp.path(),
+            None,
+            Some(&target),
+            &|_, _| Ok(digest_reference.clone()),
+            &|_| Ok(()),
+            &|_, _| image_platform_result(Some(FC_PLATFORM)),
+        )
+        .unwrap();
+        assert_eq!(built.product.image(), Some(digest_reference.as_str()));
     }
 
     #[test]
@@ -2495,6 +2584,39 @@ mod tests {
             .to_string();
         assert!(err.starts_with(ERR_NO_DOCKERFILE), "{err}");
         assert!(err.contains("deploy/Dockerfile"), "{err}");
+    }
+
+    #[test]
+    fn fc_container_build_disables_provenance_and_keeps_amd64_local_load() {
+        let build = AppBuildSpec {
+            kind: "container".into(),
+            output: ".output".into(),
+            command: None,
+            dockerfile: "deploy/Dockerfile".into(),
+            context: "app".into(),
+        };
+        let target = ImagePushTarget {
+            image: "registry.example.com/ns/app:sha",
+            registry: "registry.example.com",
+            username: "u",
+            password: "p",
+        };
+        assert_eq!(
+            build_image_args(&build, &target),
+            [
+                "buildx",
+                "build",
+                "--platform",
+                "linux/amd64",
+                "--provenance=false",
+                "--file",
+                "deploy/Dockerfile",
+                "--tag",
+                "registry.example.com/ns/app:sha",
+                "--load",
+                "app",
+            ]
+        );
     }
 
     #[test]
@@ -2705,7 +2827,7 @@ mod tests {
         .unwrap();
         let err = read_app_declaration(tmp.path()).unwrap_err().to_string();
         assert!(
-            err.contains("start.entry") && err.contains("runtime_info"),
+            err.contains("start.entry") && err.contains("amuxd app runtime"),
             "{err}"
         );
     }

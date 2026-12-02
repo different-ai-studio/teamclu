@@ -9,9 +9,8 @@ import {
   readAppsAppUrl,
   resolveAppConnectionString,
 } from "./app-postgres.js";
-import {
-  readAppsFcVpcConfig,
-} from "./fc-client.js";
+import { runAppMigrations, type AppMigration } from "./app-migrations.js";
+import { FunctionNotReadyError } from "../app-platform/provider.js";
 import {
   BUILD_KINDS,
   isContainerKind,
@@ -354,6 +353,8 @@ export interface FinalizeDeps {
   appsAppUrl?: string;
   /** Optional override of {@link provisionAppPostgres} for tests. */
   provisionDb?: typeof provisionAppPostgres;
+  /** Optional override of {@link runAppMigrations} for tests. */
+  runMigrations?: typeof runAppMigrations;
   /**
    * Whether a finalized image is one this app's own build could have pushed —
    * `imageBelongsToApp`, bound to this deployment's registry.
@@ -363,6 +364,14 @@ export interface FinalizeDeps {
    * either: `startDeploy` refuses one before a build ever runs.
    */
   ownsImage?: (appId: string, image: string) => boolean;
+  /**
+   * Whether the app function joins the private network the apps database is
+   * on (`ComputeDriver.joinsPrivateNetwork`). Checked only when APPS_DB_APP_URL
+   * is set, i.e. when DATABASE_URL points at an internal host. Absent counts as
+   * not joined, so a data_app deploy that could not reach its database is
+   * refused here rather than timing out in the function.
+   */
+  joinsPrivateNetwork?: () => boolean;
   fcOps: {
     ensureFunction: (
       name: string,
@@ -373,6 +382,12 @@ export interface FinalizeDeps {
         image?: string;
       },
     ) => Promise<void>;
+    /**
+     * Resolve once FC can serve the function `ensureFunction` just wrote, or
+     * report `timeout`; throw when FC says it failed. Absent on a target that
+     * serves a function the moment it is written.
+     */
+    waitUntilReady?: (name: string) => Promise<{ status: string; reason?: string }>;
     ensurePrivateOrigin?: (name: string, target: OriginTarget) => Promise<string>;
     ensureHttpTrigger: (name: string) => Promise<{ internetUrlDisabled: true }>;
     /** Absent on a deployment that has no route domain configured. */
@@ -419,6 +434,12 @@ export interface FinalizeInput {
    */
   storageEnv?: Record<string, string>;
   /**
+   * `TEAMCLU_CRON_SIGNING_KEY`, the key the scheduler signs this app's cron
+   * requests with (app-cron-signing.ts). Absent when the deployment has no app
+   * secrets key; the app then gets no signatures to verify.
+   */
+  cronSigningEnv?: Record<string, string>;
+  /**
    * The operator's own variables (amux.app_env_vars), secrets already opened.
    * Applied UNDER everything the platform sets, never over it — see the merge
    * in finalizeDeploy.
@@ -435,6 +456,14 @@ export interface FinalizeInput {
    * point the function at whatever the previous deploy left in OSS.
    */
   image?: string;
+  /**
+   * The repo's `migrations/*.sql` at the built revision, already validated and
+   * sorted ({@link parseAppMigrations}). Run before anything that could cut
+   * off the version still serving — see app-migrations.ts.
+   */
+  migrations?: AppMigration[];
+  /** Recorded in the migration ledger next to each file it applied. */
+  gitCommitSha?: string | null;
 }
 
 // Lives with the rest of what a type means; re-exported for the callers that
@@ -487,20 +516,38 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
     env.PORT = String(input.declaration.start.port);
   }
 
+  const migrations = input.migrations ?? [];
+  if (migrations.length > 0 && !needsDatabase(input.appType)) {
+    throw new ApiError(409, "app_has_no_database",
+      `this app has no database (type ${input.appType}), so its migrations/ folder cannot run. Set the app type to data_app, or remove migrations/.`);
+  }
+
   if (needsDatabase(input.appType)) {
     const appsAdminUrl = deps.appsAdminUrl ?? readAppsAdminUrl();
     if (!appsAdminUrl) {
       throw new Error("apps database is not configured (APPS_DB_ADMIN_URL)");
     }
     const appsAppUrl = deps.appsAppUrl ?? readAppsAppUrl();
-    if (appsAppUrl && !readAppsFcVpcConfig()) {
+    if (appsAppUrl && !deps.joinsPrivateNetwork?.()) {
       throw new Error(
         "APPS_FC_VPC_ID, APPS_FC_VSWITCH_ID, and APPS_FC_SECURITY_GROUP_ID are required when APPS_DB_APP_URL is set — deployed app functions must join the App Postgres VPC",
       );
     }
     const orgId = input.orgId?.trim();
     if (!orgId) {
-      throw new Error("data_app deploy requires the team's org (public.orgs.id)");
+      throw new Error("data_app deploy requires the app's org (apps.org_id)");
+    }
+    // Migrations first, while the live function's password still works: a
+    // file that fails here leaves the previous version serving untouched.
+    // Provisioning below rotates that password, so it must come after.
+    if (migrations.length > 0) {
+      await (deps.runMigrations ?? runAppMigrations)(appsAdminUrl, {
+        orgId,
+        appId: input.appId,
+        slug: input.slug,
+        migrations,
+        gitCommitSha: input.gitCommitSha ?? null,
+      });
     }
     // provisionAppPostgres creates tc_org_<orgId> if needed, then a schema +
     // login role inside it. The password is only valid if we write it into the
@@ -527,6 +574,7 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
   const platform: Record<string, string> = {};
   if (input.platformAuthEnv) Object.assign(platform, input.platformAuthEnv);
   if (input.storageEnv) Object.assign(platform, input.storageEnv);
+  if (input.cronSigningEnv) Object.assign(platform, input.cronSigningEnv);
   if (deps.extraEnv) Object.assign(platform, deps.extraEnv(input));
 
   if (input.userEnv) {
@@ -556,6 +604,7 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
     declaration: input.declaration,
     image: input.image,
   });
+  await waitForFunction(deps, input.fcFunctionName);
   try {
     if (privateOrigin) {
       const endpoint = await deps.fcOps.ensurePrivateOrigin!(input.fcFunctionName, target);
@@ -620,6 +669,50 @@ export function buildAppStorageEnv(input: {
     TEAMCLU_STORAGE_REGION: input.region,
     TEAMCLU_STORAGE_ENDPOINT: input.endpoint,
   };
+}
+
+/**
+ * The env an app needs to post server actions into its main session
+ * (docs/specs/2026-11-29-app-agent-session-design.md §11). Injected on every
+ * finalize whether or not server actions are on: the switch decides, so
+ * turning it on needs no redeploy.
+ */
+export function buildAppActionEnv(input: {
+  appId: string;
+  token: string;
+  cloudApiUrl: string;
+}): Record<string, string> {
+  return {
+    TEAMCLU_APP_ID: input.appId,
+    TEAMCLU_ACTION_TOKEN: input.token,
+    TEAMCLU_ACTION_URL: `${input.cloudApiUrl}/v1/apps/${input.appId}/server-actions`,
+  };
+}
+
+/**
+ * Hold the deploy until FC can serve what `ensureFunction` wrote, so `live`
+ * means the page answers rather than `412 function is pending state` (a new
+ * container app spends ~20 s pulling its image). A function FC failed to start
+ * fails the deploy with FC's reason — the old version, if any, keeps serving
+ * and the row is not marked live. Running out of time only logs: FC is still
+ * working, and that is how every deploy behaved before this wait.
+ */
+async function waitForFunction(deps: FinalizeDeps, functionName: string): Promise<void> {
+  if (!deps.fcOps.waitUntilReady) return;
+  let result: { status: string; reason?: string };
+  try {
+    result = await deps.fcOps.waitUntilReady(functionName);
+  } catch (e) {
+    if (e instanceof FunctionNotReadyError) {
+      throw new ApiError(502, "function_start_failed", e.message);
+    }
+    // Could not read the state at all: no worse than not having asked.
+    console.warn(`[apps] ${functionName}: could not read the function's state: ${e}`);
+    return;
+  }
+  if (result.status === "timeout") {
+    console.warn(`[apps] ${functionName}: still not ready when the wait ran out${result.reason ? ` (${result.reason})` : ""}; marking live anyway`);
+  }
 }
 
 /**

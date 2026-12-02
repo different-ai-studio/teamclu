@@ -26,6 +26,7 @@ export const INHERENT_SKILL_NAMES = new Set([
   'create-role',
   'deploy-app',
   'app-auth',
+  'app-actions',
   'open-computer-use',
 ])
 

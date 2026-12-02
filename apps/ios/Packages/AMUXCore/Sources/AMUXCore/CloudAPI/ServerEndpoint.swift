@@ -81,4 +81,20 @@ public extension CloudAPIConfigurationStore {
             defaults.removeObject(forKey: cloudAPIURLKey)
         }
     }
+
+    /// Points the app at `url` when it is not already the server in use —
+    /// e.g. a join link minted by another deployment. Pointing back at the
+    /// bundled server clears the override instead of pinning it. Returns
+    /// true when the server changed, so the caller rebuilds the Cloud API
+    /// stack.
+    @discardableResult
+    static func adoptServer(_ url: URL, in defaults: UserDefaults = .standard) -> Bool {
+        guard let target = ServerEndpoint.normalize(url.absoluteString) else { return false }
+        let current = configuration(in: defaults)
+            .flatMap { ServerEndpoint.normalize($0.baseURL.absoluteString) }
+        if current == target { return false }
+        let bundled = bundledCloudAPIURL.flatMap(ServerEndpoint.normalize)
+        setCloudAPIURLOverride(bundled == target ? nil : target, in: defaults)
+        return true
+    }
 }

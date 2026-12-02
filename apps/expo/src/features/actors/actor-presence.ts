@@ -25,6 +25,20 @@ export type LiveSessionInfo = {
   workspaceId: string;
   currentModel: string;
   worktree: string;
+  /**
+   * Tool approvals this session's agent is still waiting on. The daemon's
+   * retained copy of the live `permission_request`, for a client that opened
+   * the session after it fired.
+   */
+  pendingPermissions: PendingPermissionInfo[];
+};
+
+export type PendingPermissionInfo = {
+  requestId: string;
+  toolName: string;
+  description: string;
+  params: Record<string, string>;
+  options: { optionId: string; kind: string; name: string }[];
 };
 
 export type ActorPresenceSnapshot = {
@@ -81,6 +95,13 @@ export function decodeActorPresence(payload: Uint8Array): ActorPresenceSnapshot 
         workspaceId: s.workspaceId,
         currentModel: s.currentModel,
         worktree: s.worktree,
+        pendingPermissions: (s.pendingPermissions ?? []).map((pr) => ({
+          requestId: pr.requestId,
+          toolName: pr.toolName,
+          description: pr.description,
+          params: { ...(pr.params ?? {}) },
+          options: (pr.options ?? []).map((o) => ({ optionId: o.optionId, kind: o.kind, name: o.name })),
+        })),
       })),
     };
   } catch {

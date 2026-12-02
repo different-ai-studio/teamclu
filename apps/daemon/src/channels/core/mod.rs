@@ -331,7 +331,7 @@ impl Core {
             _ => None,
         };
         let uploads = resolve_uploads(&msg).await?;
-        let content = compose_prompt(&msg, quoted_text.as_deref());
+        let content = compose_prompt(driver, &msg, quoted_text.as_deref());
         let written = self
             .writer
             .write_inbound(
@@ -558,7 +558,7 @@ impl Core {
         // 6. Write BEFORE the turn, always. Writing after is what made a
         //    three-minute turn look like a frozen client everywhere else, then
         //    dropped both rows in 39ms apart.
-        let prompt = compose_prompt(&msg, quoted_text.as_deref());
+        let prompt = compose_prompt(driver, &msg, quoted_text.as_deref());
         let written = self
             .writer
             .write_inbound(
@@ -1129,16 +1129,32 @@ impl Core {
 /// expose a device path without helping a gateway user resolve the failure.
 fn gateway_turn_failure_notice(error: &CoreError) -> String {
     let rendered = error.to_string();
+    // An empty team wallet or a used-up member quota arrives as the gateway's
+    // raw 402 JSON. Say what happened and who can fix it instead: a retry
+    // cannot help, and the JSON means nothing to a WeCom user.
+    let locale = teamclu_gateway::i18n::locale();
+    match crate::runtime::credit_error::detect(&rendered) {
+        Some(crate::runtime::credit_error::CreditErrorKind::InsufficientCredits) => {
+            return teamclu_gateway::i18n::t(
+                teamclu_gateway::i18n::MsgKey::TeamCreditsExhausted,
+                locale,
+            );
+        }
+        Some(crate::runtime::credit_error::CreditErrorKind::QuotaExceeded) => {
+            return teamclu_gateway::i18n::t(
+                teamclu_gateway::i18n::MsgKey::MemberQuotaExceeded,
+                locale,
+            );
+        }
+        None => {}
+    }
     let detail = rendered
         .strip_prefix("turn: ")
         .unwrap_or(&rendered)
         .split_once("\n\n")
         .map(|(head, _)| head)
         .unwrap_or_else(|| rendered.strip_prefix("turn: ").unwrap_or(&rendered));
-    teamclu_gateway::i18n::t(
-        teamclu_gateway::i18n::MsgKey::TurnFailed(detail),
-        teamclu_gateway::i18n::locale(),
-    )
+    teamclu_gateway::i18n::t(teamclu_gateway::i18n::MsgKey::TurnFailed(detail), locale)
 }
 
 /// Shape the turn's result for one channel.
@@ -1253,10 +1269,23 @@ fn display_name(sender: &ExternalSender) -> String {
 
 /// The text the agent actually sees.
 ///
-/// Quoted context is prepended here — one rule for every channel, instead of
-/// each gateway inventing its own marker format.
-fn compose_prompt(msg: &InboundMessage, quoted_text: Option<&str>) -> String {
+/// Conversation metadata and quoted context are prepended here — one rule for
+/// every channel. Metadata is composed after admission, so it cannot turn a bare
+/// mention into a request. History remains separate and can still start a turn.
+fn compose_prompt(
+    driver: &dyn ChannelDriver,
+    msg: &InboundMessage,
+    quoted_text: Option<&str>,
+) -> String {
     let mut parts = Vec::new();
+    if let Some(context) = driver
+        .conversation_context(&msg.conversation)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(format!(
+            "[Channel conversation metadata]\n{context}\n[End channel conversation metadata]"
+        ));
+    }
     if let Some(prefix) = msg.context_prefix.as_deref().filter(|s| !s.is_empty()) {
         parts.push(prefix.to_string());
     }

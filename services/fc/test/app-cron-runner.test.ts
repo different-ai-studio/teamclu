@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { randomBytes } from "node:crypto";
+import { APP_CRON_SIGNING_KEY_KIND, verifyCronSignature } from "../src/lib/app-cron-signing.js";
+import { seal } from "../src/lib/provisioning/app-secrets.js";
 import {
   executeAppCronJob,
   runDueAppCronJobs,
@@ -529,4 +532,103 @@ for (const fc_status of ['uninstalling','uninstall_failed','uninstalled']) test(
  let called=false;
  const result=await runDueAppCronJobs({client:db,env:ENV as any,now:new Date('2026-09-10T09:00:30.000Z'),fetchImpl:(async()=>{called=true;return new Response('data')}) as any});
  assert.equal(called,false);assert.equal(result.outcomes[0].status,'failed');
+});
+
+// --- platform signature (#2072) -----------------------------------------------
+
+const SECRETS_KEY = randomBytes(32).toString("base64");
+const SIGNING_KEY = "s".repeat(43);
+
+function signingDb(jobRow: Record<string, any>) {
+  const env = { ...ENV, APP_SECRETS_ENCRYPTION_KEY: SECRETS_KEY } as any;
+  const db = makeDb({
+    app_cron_jobs: [jobRow],
+    apps: apps(),
+    app_cron_runs: [],
+    app_secrets: [{ app_id: APP_ID, kind: APP_CRON_SIGNING_KEY_KIND, ciphertext: seal(APP_CRON_SIGNING_KEY_KIND, SIGNING_KEY, env) }],
+  });
+  return { db, env };
+}
+
+test("a job of an app with a signing key goes out signed, and the app can verify it", async () => {
+  const row = job({ method: "POST", path: "/api/cron/同步?full=1", body: '{"a":1}' });
+  const { db, env } = signingDb(row);
+  let seen: any = null;
+  await executeAppCronJob(db, row as any, {
+    env,
+    doFetch: (async (url: any, init: any) => {
+      seen = { url, init };
+      return new Response(null, { status: 204 });
+    }) as any,
+  });
+  const sent = new URL(seen.url);
+  const out = verifyCronSignature({
+    key: SIGNING_KEY,
+    method: seen.init.method,
+    path: sent.pathname + sent.search,
+    body: seen.init.body,
+    headers: { get: (n: string) => seen.init.headers[n.toLowerCase()] ?? null },
+  });
+  assert.equal(out.ok, true, "signed over the path as the app receives it, percent-encoded");
+  assert.match(seen.init.headers["x-teamclu-cron-nonce"], /^[0-9a-f]{32}$/);
+});
+
+test("a job's own header cannot pose as the platform signature", async () => {
+  const row = job({ headers: { "X-TeamClu-Cron-Signature": "v1=forged", "X-Own": "kept" } });
+  const { db, env } = signingDb(row);
+  let headers: any = null;
+  await executeAppCronJob(db, row as any, {
+    env,
+    doFetch: (async (_u: any, init: any) => {
+      headers = init.headers;
+      return new Response(null, { status: 204 });
+    }) as any,
+  });
+  assert.notEqual(headers["x-teamclu-cron-signature"], "v1=forged");
+  assert.match(headers["x-teamclu-cron-signature"], /^v1=[0-9a-f]{64}$/);
+  assert.equal(headers["x-own"], "kept");
+});
+
+test("without app secrets the job goes out exactly as before, unsigned", async () => {
+  const row = job({ headers: { Authorization: "Bearer own" } });
+  const db = makeDb({ app_cron_jobs: [row], apps: apps(), app_cron_runs: [] });
+  let headers: any = null;
+  await executeAppCronJob(db, row as any, {
+    env: ENV as any,
+    doFetch: (async (_u: any, init: any) => {
+      headers = init.headers;
+      return new Response(null, { status: 204 });
+    }) as any,
+  });
+  assert.deepEqual(headers, { authorization: "Bearer own" });
+});
+
+// --- what the app said ----------------------------------------------------------
+
+async function failWith(res: Response) {
+  const row = job();
+  const db = makeDb({ app_cron_jobs: [row], apps: apps(), app_cron_runs: [] });
+  const out = await executeAppCronJob(db, row as any, { env: ENV as any, doFetch: (async () => res) as any });
+  return out.error;
+}
+
+test("a JSON error body's code and message reach the run history", async () => {
+  const res = Response.json({ code: "SCHEDULE_CONFIG_MISSING", message: "定时任务凭据尚未配置" }, { status: 503 });
+  assert.equal(await failWith(res), "应用返回 503：SCHEDULE_CONFIG_MISSING 定时任务凭据尚未配置");
+});
+
+test("a nested error object is read too", async () => {
+  const res = Response.json({ error: { code: "E1", message: "bad" } }, { status: 500 });
+  assert.equal(await failWith(res), "应用返回 500：E1 bad");
+});
+
+test("an HTML or unparseable error body adds nothing", async () => {
+  assert.equal(await failWith(new Response("<h1>oops</h1>", { status: 502, headers: { "content-type": "text/html" } })), "应用返回 502");
+  assert.equal(await failWith(new Response("{not json", { status: 500, headers: { "content-type": "application/json" } })), "应用返回 500");
+  assert.equal(await failWith(new Response("x".repeat(10_000), { status: 500, headers: { "content-type": "application/json" } })), "应用返回 500");
+});
+
+test("a long message is cut to a history-sized summary", async () => {
+  const out = await failWith(Response.json({ message: "很长".repeat(500) }, { status: 500 }));
+  assert.ok(out && out.length <= "应用返回 500：".length + 200);
 });

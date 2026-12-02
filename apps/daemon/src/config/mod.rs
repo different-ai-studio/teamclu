@@ -23,8 +23,8 @@ mod workspace_resolver;
 
 pub use daemon_config::{
     daemon_host_label, daemon_machine_hostname, ChannelsConfig, DaemonConfig, DiscordChannel,
-    EmailChannel, FeishuChannel, HttpConfig, KookChannel, SeaTalkBot, SeaTalkChannel,
-    TeamShareConfig, WeChatChannel, WeChatPadChannel, WeComChannel, BOOTSTRAP_ACTOR_NAME,
+    EmailChannel, FeishuChannel, HttpConfig, KookChannel, SeaTalkChannel, TeamShareConfig,
+    WeChatChannel, WeChatPadChannel, WeComChannel, BOOTSTRAP_ACTOR_NAME,
 };
 // Only test fixtures build a `DaemonConfig` field by field.
 #[cfg(test)]
@@ -48,7 +48,7 @@ pub use team_skill_draft::{
     TeamSkillDraftUpdateResult, TeamSkillDraftView,
 };
 pub use workspace_control::{
-    decode_workspace_path, encode_workspace_path, ApplyOutcome, OpenCodeCompatStore,
+    decode_workspace_path, encode_workspace_path, ApplyOutcome, LocalControlStore,
     ProviderAuthRequest, ProviderModelConfig, WorkspaceControlStore,
 };
 pub use workspace_instructions::{

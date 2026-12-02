@@ -32,16 +32,34 @@ mod sync;
 mod team_link;
 mod team_shared_env;
 mod teamclu;
+mod telemetry;
 #[cfg(test)]
 mod test_brand_env;
 #[cfg(test)]
 mod workspace_meta_gate;
 
-use clap::Parser;
 use cli::{Cli, Commands, TestClientAction};
 
 fn main() -> anyhow::Result<()> {
-    let cli = Cli::parse();
+    let args = cli::app::normalize_app_args(std::env::args().collect());
+    let parsed = <Cli as clap::CommandFactory>::command()
+        .mut_subcommand("app", cli::app::compact_help)
+        .mut_subcommand("cron", cli::app::compact_help)
+        .mut_subcommand("skill", cli::app::compact_help)
+        .mut_subcommand("role", cli::app::compact_help)
+        .mut_subcommand("session", cli::app::compact_help)
+        .mut_subcommand("member", cli::app::compact_help)
+        .mut_subcommand("workspace", cli::app::compact_help)
+        .mut_subcommand("knowledge", cli::app::compact_help)
+        .mut_subcommand("channel", cli::app::compact_help)
+        .mut_subcommand("config", cli::app::compact_help)
+        .mut_subcommand("team", cli::app::compact_help)
+        .try_get_matches_from(&args)
+        .and_then(|m| <Cli as clap::FromArgMatches>::from_arg_matches(&m));
+    let cli = match parsed {
+        Ok(cli) => cli,
+        Err(e) => cli::app::exit_on_parse_error(e, &args),
+    };
 
     match cli.command {
         Commands::Setup { print_only } => {
@@ -83,7 +101,10 @@ fn main() -> anyhow::Result<()> {
             cli::clear::run(force)?;
         }
         Commands::Team(args) => {
-            cli::team_secrets::run(args)?;
+            let code = cli::team_secrets::run(args)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
         }
         Commands::Start {
             daemonize: _,
@@ -103,6 +124,10 @@ fn main() -> anyhow::Result<()> {
                 log_max_bytes,
                 log_keep,
             );
+            // Before the subscriber, so the panic hook and the `error!` layer
+            // below report from the first line on. Held for the whole run:
+            // dropping it flushes what is still queued.
+            let _sentry_guard = telemetry::init();
             {
                 use std::io::IsTerminal;
                 use tracing_subscriber::layer::SubscriberExt;
@@ -129,7 +154,9 @@ fn main() -> anyhow::Result<()> {
                         tracing_subscriber::fmt::layer()
                             .with_ansi(false)
                             .with_writer(file_log),
-                    );
+                    )
+                    // No-op when telemetry is off (no client bound).
+                    .with(telemetry::tracing_layer());
                 if std::io::stdout().is_terminal() {
                     registry.with(tracing_subscriber::fmt::layer()).init();
                 } else {
@@ -228,8 +255,51 @@ fn main() -> anyhow::Result<()> {
             cli::process::run_status()?;
         }
         Commands::App(args) => {
-            if !cli::app::run(args)? {
-                std::process::exit(1);
+            let code = cli::app::run(args)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Commands::Cron(args) => {
+            let code = cli::cron::run(args)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Commands::Role(args) => {
+            let code = cli::role::run(args)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Commands::Skill(args) => {
+            let code = cli::skill::run(args)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Commands::Session(args) => {
+            let code = cli::session::run(args)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Commands::Member(args) => {
+            let code = cli::member::run(args)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Commands::Workspace(args) => {
+            let code = cli::workspace::run(args)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Commands::Knowledge(args) => {
+            let code = cli::knowledge::run(args)?;
+            if code != 0 {
+                std::process::exit(code);
             }
         }
         Commands::Doctor => {
@@ -239,12 +309,17 @@ fn main() -> anyhow::Result<()> {
             pi_install::run_install(force)?;
         }
         Commands::Channel(args) => {
-            let path = config::DaemonConfig::default_path();
-            cli::channel::run(args, &path)?;
+            let code = cli::channel::run(args)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
         }
         Commands::Config(args) => {
             let path = config::DaemonConfig::default_path();
-            cli::config_cmd::run(args, &path)?;
+            let code = cli::config_cmd::run(args, &path)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
         }
         Commands::GitSsh(args) => {
             let sock = args

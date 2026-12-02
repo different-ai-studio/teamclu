@@ -1,0 +1,232 @@
+import { createToolRouter } from '../src/tools.js';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { once } from 'node:events';
+import { createHash, generateKeyPairSync } from 'node:crypto';
+import { createHandler } from '../src/server.js';
+import { createOAuth, wecomIdentity } from '../src/oauth.js';
+import { createWeCom } from '../src/wecom.js';
+import type { OpsPolicy } from '../src/policy.js';
+
+interface AccessTokenResponse {
+  access_token: string;
+  expires_in: number;
+  scope: string;
+  refresh_token?: string;
+}
+
+interface ListedTools {
+  result: { tools: Array<{ name: string }> };
+}
+
+const issuer = 'https://mcp.example.test';
+const config = {
+  issuer, policyPath: '/unused', resource: `${issuer}/mcp`, corpId: 'wwcorp', wecomAgentId: '1000006',
+  cookieKey: 'x'.repeat(64), cimdClientIds: [], wecomSecret: 'fixture-secret',
+  jwks: { keys: [{ ...generateKeyPairSync('rsa', { modulusLength: 2048 })
+    .privateKey.export({ format: 'jwk' }), kid: 'test' }] },
+};
+const identity = wecomIdentity(config.corpId, 'alice');
+
+test('WeCom uses the internal app and only accepts a corporate member ID', async () => {
+  let accessCalls = 0;
+  const wecom = createWeCom(config, async (url, options) => {
+    assert.ok(url instanceof URL);
+    assert.equal(url.hostname, 'qyapi.weixin.qq.com');
+    assert.equal(options?.redirect, 'error');
+    let body;
+    if (url.pathname === '/cgi-bin/gettoken') {
+      accessCalls++;
+      assert.equal(url.searchParams.get('corpid'), 'wwcorp');
+      body = { errcode: 0, access_token: 'app-token', expires_in: 7200 };
+    } else {
+      assert.equal(url.pathname, '/cgi-bin/auth/getuserinfo');
+      assert.equal(url.searchParams.get('access_token'), 'app-token');
+      body = url.searchParams.get('code') === 'member'
+        ? { errcode: 0, userid: 'alice' } : { errcode: 0, openid: 'visitor' };
+    }
+    return Response.json(body);
+  });
+  const login = new URL(wecom.loginUrl('state'));
+  assert.equal(login.searchParams.get('redirect_uri'), `${issuer}/oauth/wecom`);
+  assert.equal(login.searchParams.get('agentid'), '1000006');
+  assert.equal(await wecom.identify('member'), 'alice');
+  await assert.rejects(wecom.identify('visitor'), /member_required/);
+  assert.equal(accessCalls, 1);
+});
+
+test('authorization code and PKCE flow reaches MCP and revokes the original token', async (t) => {
+  let members: OpsPolicy['members'] = [{ ...identity, authEpoch: 1, roles: ['maintainer'] }];
+  const loadPolicy = async () => ({ members });
+  const redirectUri = 'http://127.0.0.1:54321/callback';
+  const clientId = 'https://chatgpt.com/oauth/codex/client.json';
+  const oauthConfig = { ...config, cimdClientIds: [clientId] };
+  const localFetch = fetch;
+  let metadataFetches = 0;
+  t.mock.method(globalThis, 'fetch', (url: Parameters<typeof fetch>[0], opts?: RequestInit) => {
+    if (String(url) !== clientId) return localFetch(url, opts);
+    metadataFetches++;
+    assert.equal(opts?.redirect, 'manual');
+    return Promise.resolve(Response.json({
+      client_id: clientId, application_type: 'native', token_endpoint_auth_method: 'none',
+      redirect_uris: ['http://127.0.0.1/callback', 'http://localhost/callback'],
+      grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'],
+    }));
+  });
+  const wecomCode = 'a'.repeat(512);
+  const dependencies = {
+    loadPolicy,
+    wecom: {
+      loginUrl: (state: string) => `https://wecom.example.test/login?state=${state}`,
+      identify: async (code: string) => {
+        assert.equal(code, wecomCode);
+        return 'alice';
+      },
+    },
+  };
+  const oauth = createOAuth(oauthConfig, dependencies);
+  const server = http.createServer(createHandler(config, {
+    oauth, loadPolicy, tools: createToolRouter(async (use) => use({
+      listTools: async () => [{ name: 'list_tables', inputSchema: { type: 'object' } }],
+      callTool: async () => ({ content: [] }),
+    })), audit: () => {},
+  }));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const port = address.port;
+  const cookieJar = new Map<string, string>();
+  async function request(target: string, opts: RequestInit & { headers?: Record<string, string> } = {}) {
+    const url = new URL(target, issuer);
+    const response = await fetch(`http://127.0.0.1:${port}${url.pathname}${url.search}`, {
+      ...opts, redirect: 'manual',
+      headers: {
+        'x-forwarded-proto': 'https', 'x-forwarded-host': new URL(issuer).host,
+        cookie: [...cookieJar].map(([name, value]) => `${name}=${value}`).join('; '),
+        ...opts.headers,
+      },
+    });
+    for (const cookie of response.headers.getSetCookie()) {
+      const [pair] = cookie.split(';');
+      const at = pair.indexOf('=');
+      cookieJar.set(pair.slice(0, at), pair.slice(at + 1));
+    }
+    return response;
+  }
+
+  const metadata = await (await request('/.well-known/oauth-authorization-server')).json() as {
+    issuer: string; client_id_metadata_document_supported: boolean; code_challenge_methods_supported: string[];
+  };
+  assert.equal(metadata.issuer, issuer);
+  assert.equal(metadata.client_id_metadata_document_supported, true);
+  assert.deepEqual(metadata.code_challenge_methods_supported, ['S256']);
+  const resource = await (await request('/.well-known/oauth-protected-resource/mcp')).json() as { resource: string };
+  assert.equal(resource.resource, config.resource);
+
+  const verifier = 'a'.repeat(43);
+  const params = new URLSearchParams({
+    response_type: 'code', client_id: clientId, redirect_uri: redirectUri,
+    scope: 'ops:read', state: 'codex-state', resource: config.resource,
+    code_challenge: createHash('sha256').update(verifier).digest('base64url'),
+    code_challenge_method: 'S256',
+  });
+  const follow = (response: Response) => {
+    const location = response.headers.get('location');
+    assert.ok(location, `no redirect, HTTP ${response.status}`);
+    return request(location);
+  };
+  function redirectUrl(response: Response) {
+    const location = response.headers.get('location');
+    assert.ok(location, `expected redirect, HTTP ${response.status}`);
+    return new URL(location, issuer);
+  }
+  async function authorize() {
+    cookieJar.clear();
+    const start = await request(`/auth?${params}`);
+    assert.ok(start.headers.getSetCookie().some((cookie) => /\.sig=.*;.*Secure/i.test(cookie)));
+    const wecom = await follow(start);
+    const state = redirectUrl(wecom).searchParams.get('state');
+    const callback = `/oauth/wecom?code=${wecomCode}&state=${state}`;
+    assert.equal((await request(`/oauth/wecom?code=${wecomCode}a&state=${state}`)).status, 400);
+    assert.equal((await request('/oauth/wecom?code=wecom-fixture-code&state=wrong')).status, 400);
+    assert.equal((await request(callback, { headers: { cookie: '' } })).status, 400);
+    const authenticated = await request(callback);
+    assert.equal((await request(callback)).status, 400);
+    const consent = await follow(authenticated);
+    const granted = await follow(consent);
+    const finish = await follow(granted);
+    const clientReturn = redirectUrl(finish);
+    assert.equal(clientReturn.origin, new URL(redirectUri).origin);
+    assert.equal(clientReturn.searchParams.get('state'), 'codex-state');
+    assert.equal(clientReturn.searchParams.get('iss'), issuer);
+    const code = clientReturn.searchParams.get('code');
+    assert.ok(code);
+    return {
+      grant_type: 'authorization_code', client_id: clientId, redirect_uri: redirectUri,
+      code, code_verifier: verifier,
+      resource: config.resource,
+    };
+  }
+  const wrongResource = await request(`/auth?${new URLSearchParams({
+    ...Object.fromEntries(params), resource: `${issuer}/other`,
+  })}`);
+  assert.equal(redirectUrl(wrongResource).searchParams.get('error'), 'invalid_target');
+  const tokenParams = await authorize();
+  assert.equal(metadataFetches, 1);
+  const form = (path: string, body: Record<string, string>) => request(path, {
+    method: 'POST', body: new URLSearchParams(body),
+  });
+  assert.equal((await form('/token', { ...tokenParams, code_verifier: 'b'.repeat(43) })).status, 400);
+  const tokenResult = await form('/token', tokenParams);
+  const tokens = await tokenResult.json() as AccessTokenResponse;
+  assert.equal(tokenResult.status, 200, JSON.stringify(tokens));
+  assert.equal(tokens.scope, 'ops:read');
+  assert.equal(tokens.expires_in, 7 * 24 * 60 * 60);
+  assert.equal(tokens.refresh_token, undefined);
+  const token = tokens.access_token;
+  assert.ok(token);
+  const list = (bearer: string) => request('/mcp', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json',
+      accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+  });
+  const listed = await list(token);
+  assert.equal(listed.status, 200);
+  const tools = (await listed.json() as ListedTools).result.tools;
+  assert.deepEqual(tools.map((tool) => tool.name), ['get_service_health']);
+  members = [{ ...identity, authEpoch: 1, roles: ['prod_ops'] }];
+  const operators = (await (await list(token)).json() as ListedTools).result.tools;
+  assert.deepEqual(operators.map((tool) => tool.name), ['get_service_health', 'list_tables']);
+  assert.equal((await list('product-token-that-is-not-minted-here')).status, 401);
+  members = [{ ...identity, authEpoch: 2, disabled: true, roles: [] }];
+  assert.equal((await list(token)).status, 401);
+  members = [{ ...identity, authEpoch: 2, roles: ['maintainer'] }];
+  assert.equal((await list(token)).status, 401);
+  const stale = await request(`/auth?${params}`);
+  assert.notEqual(new URL(stale.headers.get('location') ?? '/', issuer).searchParams.has('code'), true);
+
+  const revocable = await (await form('/token', await authorize())).json() as AccessTokenResponse;
+  assert.equal((await list(revocable.access_token)).status, 200);
+  assert.equal((await form('/token/revocation', { client_id: clientId, token: revocable.access_token })).status, 200);
+  assert.equal((await list(revocable.access_token)).status, 401);
+
+  const pending = await authorize();
+  members = [{ ...identity, authEpoch: 3, roles: ['maintainer'] }];
+  assert.equal((await form('/token', pending)).status, 400);
+
+  const duplicate = await authorize();
+  const exchanges = await Promise.all([form('/token', duplicate), form('/token', duplicate)]);
+  assert.deepEqual(exchanges.map((response) => response.status).sort(), [200, 400]);
+  const expiring = await (await form('/token', await authorize())).json() as AccessTokenResponse;
+  assert.equal((await list(expiring.access_token)).status, 200);
+  await assert.rejects(createOAuth(oauthConfig, dependencies).verify(`Bearer ${expiring.access_token}`), /invalid_bearer/);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 6 * 24 * 60 * 60 * 1000 });
+  assert.equal((await list(expiring.access_token)).status, 200);
+  t.mock.timers.tick((24 * 60 * 60 + 1) * 1000);
+  assert.equal((await list(expiring.access_token)).status, 401);
+});

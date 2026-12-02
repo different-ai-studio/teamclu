@@ -502,11 +502,15 @@ public enum ChatTimelineReducer {
 
     @discardableResult
     static func applyHistory(_ input: HistoryInput, to state: inout TimelineState) -> TimelineReducerEffect {
-        let effect = applyHistoryRow(input, to: &state)
+        var effect = applyHistoryRow(input, to: &state)
         guard input.kind == .output,
               let bucket = input.senderActorID,
               !bucket.isEmpty
         else { return effect }
+
+        if dropStrandedPartials(for: input, bucket: bucket, in: &state) {
+            effect = .entriesChanged
+        }
 
         // A row carrying a trace pointer is the turn's final reply, so the
         // turn is over no matter what the saved partial holds. The partial
@@ -544,6 +548,42 @@ public enum ChatTimelineReducer {
             clearStreaming(bucket, in: &state)
         }
         return effect
+    }
+
+    /// Drop `stop()`-saved partials (incomplete `output` rows) that a
+    /// persisted reply shows were already finished.
+    ///
+    /// The live path absorbs a partial on the next delta, and
+    /// `restoreStreamingAgentSetFromIncompleteOutput` absorbs it on reopen —
+    /// but only while an attachment is still running. When the turn ended
+    /// while the view was away (often because MQTT dropped the complete
+    /// event, so the buffer was still open at `stop()`), the restore is
+    /// skipped, the reply arrives by history, and the partial was left in
+    /// place. Its local timestamp sorts after the reply, so `buildFeedItems`
+    /// kept it as an open turn: a "working" card that never went away under
+    /// a reply the desktop showed as done.
+    ///
+    /// A partial is superseded when it is a prefix of this reply (the text
+    /// it was streaming), or when this row closes the partial's own turn.
+    /// A partial of another turn, or a non-prefix one without a closing
+    /// pointer, may still be live and stays.
+    private static func dropStrandedPartials(for input: HistoryInput,
+                                             bucket: String,
+                                             in state: inout TimelineState) -> Bool {
+        let closedTurn = input.closesTurn ? (input.turnID ?? "") : ""
+        let before = state.entries.count
+        state.entries.removeAll { e in
+            // A row with a server id is a persisted reply, never a
+            // stop()-saved partial — whatever its isComplete says.
+            guard e.eventType == "output", !e.isComplete,
+                  e.supabaseMessageID == nil,
+                  (e.senderActorID ?? "") == bucket
+            else { return false }
+            if !closedTurn.isEmpty, e.turnID == closedTurn { return true }
+            let partial = e.text ?? ""
+            return !partial.isEmpty && input.content.hasPrefix(partial)
+        }
+        return state.entries.count != before
     }
 
     private static func clearStreaming(_ bucket: String, in state: inout TimelineState) {
@@ -644,6 +684,10 @@ public enum ChatTimelineReducer {
                return true
            }) {
             state.entries[idx].text = input.content
+            // The fragment may be a stop()-saved partial; holding the full
+            // persisted reply now, it is finished — left incomplete it would
+            // keep its turn open in the feed.
+            state.entries[idx].isComplete = true
             state.entries[idx].timestamp = input.createdAt
             state.entries[idx].supabaseMessageID = input.supabaseMessageID
             if state.entries[idx].model == nil { state.entries[idx].model = input.model }

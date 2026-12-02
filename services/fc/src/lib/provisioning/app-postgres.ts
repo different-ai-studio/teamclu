@@ -1,5 +1,6 @@
 import postgres from "postgres";
 import { appSchemaName, appRoleName, orgDatabaseName } from "./pg-name.js";
+import { logPgNotice, withoutStatementContext } from "./pg-notice.js";
 
 const SAFE_IDENT = /^[a-z0-9_]+$/;
 
@@ -13,13 +14,20 @@ export interface ProvisionParams {
   schema: string; // already-sanitized schema name (see pg-name.ts)
   role: string; // already-sanitized role name
   password: string; // generated secret for the scoped login role
+  /**
+   * Leave an existing role's password alone; `password` is used only when the
+   * role has to be created. For work that runs BEFORE a deploy commits — the
+   * migrations — and must not cut off the function still serving on the old
+   * password if it fails.
+   */
+  preserveExistingPassword?: boolean;
 }
 
 // Returns the ordered, idempotent DDL statements that create the per-app schema
 // + a login role scoped to ONLY that schema. CREATE SCHEMA/ROLE cannot be
 // parameterized, so identifiers are interpolated AFTER assertSafe(); the
 // password is the only value-position datum and is single-quote-escaped.
-export function buildProvisionStatements({ schema, role, password }: ProvisionParams): string[] {
+export function buildProvisionStatements({ schema, role, password, preserveExistingPassword }: ProvisionParams): string[] {
   assertSafe(schema);
   assertSafe(role);
   const pw = password.replace(/'/g, "''");
@@ -32,7 +40,7 @@ export function buildProvisionStatements({ schema, role, password }: ProvisionPa
     // could no longer connect.
     `do $$ begin
        if exists (select 1 from pg_roles where rolname = '${role}') then
-         alter role ${role} with login password '${pw}';
+         ${preserveExistingPassword ? "null;" : `alter role ${role} with login password '${pw}';`}
        else
          create role ${role} login password '${pw}';
        end if;
@@ -55,6 +63,8 @@ export interface EnsureAppSchemaParams {
   // Base URL of the org database (or legacy shared apps DB), used to compose
   // the app's own connection string (role + password + pinned search_path).
   baseUrl: string;
+  /** See {@link ProvisionParams.preserveExistingPassword}. */
+  preserveExistingPassword?: boolean;
 }
 
 export interface AppConnection {
@@ -86,11 +96,11 @@ export function percentEncodeOptions(connectionString: string): string {
 
 export async function ensureAppSchema(
   exec: SqlExecutor,
-  { appId, slug, password, baseUrl }: EnsureAppSchemaParams,
+  { appId, slug, password, baseUrl, preserveExistingPassword }: EnsureAppSchemaParams,
 ): Promise<AppConnection> {
   const schema = appSchemaName(slug, appId);
   const role = appRoleName(appId);
-  for (const stmt of buildProvisionStatements({ schema, role, password })) {
+  for (const stmt of buildProvisionStatements({ schema, role, password, preserveExistingPassword })) {
     await exec(stmt);
   }
   const u = new URL(baseUrl);
@@ -110,6 +120,14 @@ export function withDatabaseName(adminUrl: string, database: string): string {
 }
 
 /**
+ * The provisioning connection. `onnotice` keeps postgres.js from printing a
+ * notice whole: the role statements carry the app's password (pg-notice.ts).
+ */
+export function connectForProvisioning(url: string): ReturnType<typeof postgres> {
+  return postgres(url, { max: 1, prepare: false, idle_timeout: 5, connect_timeout: 10, onnotice: logPgNotice });
+}
+
+/**
  * Idempotent CREATE DATABASE for an org.
  *
  * Postgres has no `CREATE DATABASE IF NOT EXISTS` on the versions we run, so
@@ -119,8 +137,7 @@ export function withDatabaseName(adminUrl: string, database: string): string {
 export async function ensureOrgDatabaseExists(
   adminUrl: string,
   orgId: string,
-  connect: (url: string) => ReturnType<typeof postgres> = (url) =>
-    postgres(url, { max: 1, prepare: false, idle_timeout: 5, connect_timeout: 10 }),
+  connect: (url: string) => ReturnType<typeof postgres> = connectForProvisioning,
 ): Promise<string> {
   const database = orgDatabaseName(orgId);
   assertSafe(database);
@@ -144,6 +161,8 @@ export interface ProvisionAppPostgresParams {
   appId: string;
   slug: string;
   password: string;
+  /** See {@link ProvisionParams.preserveExistingPassword}. */
+  preserveExistingPassword?: boolean;
 }
 
 /**
@@ -156,21 +175,21 @@ export interface ProvisionAppPostgresParams {
 export async function provisionAppPostgres(
   adminUrl: string,
   params: ProvisionAppPostgresParams,
-  connect: (url: string) => ReturnType<typeof postgres> = (url) =>
-    postgres(url, { max: 1, prepare: false, idle_timeout: 5, connect_timeout: 10 }),
+  connect: (url: string) => ReturnType<typeof postgres> = connectForProvisioning,
 ): Promise<AppConnection> {
   const database = await ensureOrgDatabaseExists(adminUrl, params.orgId, connect);
   const orgDbUrl = withDatabaseName(adminUrl, database);
   const sql = connect(orgDbUrl);
   try {
     const exec: SqlExecutor = async (statement) => {
-      await sql.unsafe(statement);
+      await sql.unsafe(statement).catch((err) => { throw withoutStatementContext(err); });
     };
     return await ensureAppSchema(exec, {
       appId: params.appId,
       slug: params.slug,
       password: params.password,
       baseUrl: orgDbUrl,
+      preserveExistingPassword: params.preserveExistingPassword,
     });
   } finally {
     await sql.end({ timeout: 5 }).catch(() => {});
@@ -195,11 +214,12 @@ export function getAppsAdminExecutor(): SqlExecutor {
       idle_timeout: Number(process.env.PG_IDLE_TIMEOUT ?? "20"),
       connect_timeout: Number(process.env.PG_CONNECT_TIMEOUT ?? "10"),
       prepare: false,
+      onnotice: logPgNotice,
     });
   }
   const sql = _adminSql;
   return async (statement: string) => {
-    await sql.unsafe(statement);
+    await sql.unsafe(statement).catch((err) => { throw withoutStatementContext(err); });
   };
 }
 

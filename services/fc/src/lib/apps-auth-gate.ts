@@ -36,8 +36,6 @@ export type GateApp = {
   slug: string;
   appCode?: string | null;
   usesAppCodeDomain?: boolean;
-  /** `apps.team_id` — identity of the owning team. Not the org source. */
-  teamId: string | null;
   /** `apps.org_id` — the app's tenant org. Null is a misconfigured app. */
   orgId: string | null;
   /** `apps.auth_mode`; only `platform` has a wall. */
@@ -48,6 +46,12 @@ export type GateApp = {
   authScope: string | null;
   /** `apps.auth_rules` — raw, validated on write and read leniently here. */
   authRules: unknown;
+  /**
+   * The app takes visitor actions (`apps-action-gateway.ts`), so its login
+   * callback mints a session even when `authMode` is not `platform`. Its
+   * pages stay as open as before; only the action path asks who is there.
+   */
+  actionLogin?: boolean;
 };
 
 export type GateDeps = {
@@ -261,7 +265,7 @@ export async function applyAuthGate(
     if (path === APP_AUTH_LOGOUT_PATH) {
       return answered(handleLogout(app, origin, env, secure));
     }
-    if (!needsLogin) return answered(redirect(`${origin}/`));
+    if (!needsLogin && !app.actionLogin) return answered(redirect(`${origin}/`));
     if (!loginDomain(env)) return answered(misconfigured("未配置登录域名"));
     return answered(await handleCallback(url, req, app, origin, env, secure));
   }
@@ -414,4 +418,65 @@ async function renewalCookie(
   if (!shouldRenew(session.expiresAt)) return null;
   const fresh = await mintAppSession({ sub: session.sub, email: session.email, appId: app.id });
   return serializeSessionCookie(APP_COOKIE, fresh.token, APP_TTL_SECONDS, secure);
+}
+
+/**
+ * Who is acting, for the action path (`apps-action-gateway.ts`).
+ *
+ * Unlike {@link applyAuthGate} this always asks, whatever the app's
+ * `authMode`: an action is attributed to a person, so even a public app's
+ * action needs one (spec 2026-11-29 D6). What it answers:
+ *
+ *  - `identity`  the visitor, admitted as the app would admit them;
+ *  - `loginUrl`  no session yet — where to send them, returning to `next`;
+ *  - `denied`    signed in but not admitted, or the deployment cannot run
+ *                the login at all.
+ *
+ * An app with a wall admits by the policy of the page the action came from,
+ * so an action from a staff-only path needs a staff visitor. An app without
+ * one admits anyone signed in.
+ */
+export type ActionVisitor = {
+  identity: ProxyIdentity | null;
+  loginUrl: string | null;
+  denied: "wrong_org" | "missing_role" | "no_app_org" | "misconfigured" | null;
+};
+
+export async function resolveActionVisitor(
+  req: Request,
+  app: GateApp,
+  deps: GateDeps,
+  pagePath: string,
+): Promise<ActionVisitor> {
+  const env = deps.env ?? process.env;
+  const url = new URL(req.url);
+  const host = req.headers.get("x-forwarded-host")?.split(",")[0]?.trim() || url.host;
+  const origin = currentOrigin(app, env, host);
+  if (!origin || !loginDomain(env)) {
+    return { identity: null, loginUrl: null, denied: "misconfigured" };
+  }
+
+  const session = await verifyAppSession(
+    readCookie(req.headers.get("cookie"), APP_COOKIE) ?? "",
+    app.id,
+  );
+  if (!session) {
+    return { identity: null, loginUrl: loginUrl(app, origin, safeNext(pagePath), env), denied: null };
+  }
+
+  if (app.authMode !== "platform") {
+    return { identity: { userId: session.sub, email: session.email, orgId: null }, loginUrl: null, denied: null };
+  }
+
+  const policy = resolvePathPolicy(safeNext(pagePath).split("?")[0], app.authScope, app.authRules);
+  const admission = await admit(session, app, deps, policy.audience, policy.roles, policy.unreadable);
+  if (!admission.ok) {
+    const denied = admission.denial === "anonymous" || admission.denial === "none" ? "wrong_org" : admission.denial;
+    return { identity: null, loginUrl: null, denied };
+  }
+  return {
+    identity: { userId: session.sub, email: session.email, orgId: admission.orgId },
+    loginUrl: null,
+    denied: null,
+  };
 }

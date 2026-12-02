@@ -1,6 +1,6 @@
 {
-  "cloudApiUrl": "https://api.teamclu-dev.ucar.cc",
-  "mqttWsUrl": "wss://mqtt.teamclu-dev.ucar.cc/mqtt",
+  "cloudApiUrl": "https://api.teamclu.cn",
+  "mqttWsUrl": "wss://mqtt.teamclu.cn/mqtt",
   "app": {
     "name": "TeamClu",
     "displayName": "TeamClu",

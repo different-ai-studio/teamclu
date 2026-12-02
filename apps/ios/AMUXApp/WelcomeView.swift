@@ -5,7 +5,8 @@ import AMUXSharedUI
 /// Signed-out root (`route == .needsAuth`):
 ///   - first install → the intro cards, then the join/create choice
 ///   - later (after sign-out, a revoked session) → straight to the choice
-///   - holding an invite deep link → straight to sign-in; bootstrap claims it
+///   - holding an invite deep link or a pasted join link → straight to
+///     sign-in; bootstrap claims / redeems it
 struct WelcomeView: View {
     @Bindable var coordinator: AppOnboardingCoordinator
     /// Called after the user saves a different server address so the app
@@ -16,11 +17,13 @@ struct WelcomeView: View {
     /// Written by `AMUXApp.handle(url:)` for `teamclu://invite?token=`, and by
     /// `claimInviteSmart` when a member invite needs sign-in first.
     @AppStorage(InviteDeepLink.pendingTokenDefaultsKey) private var pendingInviteLinkToken = ""
+    /// Written by `stashJoinLinkForSignIn` for a join link pasted signed out.
+    @AppStorage(InviteDeepLink.pendingJoinLinkTokenDefaultsKey) private var pendingJoinLinkToken = ""
 
     var body: some View {
         NavigationStack {
             Group {
-                if !pendingInviteLinkToken.isEmpty {
+                if !pendingInviteLinkToken.isEmpty || !pendingJoinLinkToken.isEmpty {
                     InvitedLoginView(coordinator: coordinator)
                 } else if hasSeenIntro {
                     OnboardingChoiceView(coordinator: coordinator, onServerChanged: onServerChanged)

@@ -300,6 +300,16 @@ pub trait ChannelDriver: Send + Sync {
     /// Human-readable session title on first contact ("WeCom group: …").
     fn session_title(&self, conversation: &Conversation, sender: &ExternalSender) -> String;
 
+    /// Transport-owned conversation metadata included in each agent prompt.
+    ///
+    /// Unlike `InboundMessage::context_prefix` (history/content), metadata alone
+    /// must not make an otherwise empty message start a turn. Derive it from
+    /// this inbound conversation, not a cached session title or global state:
+    /// several external threads may share one agent session.
+    fn conversation_context(&self, _conversation: &Conversation) -> Option<String> {
+        None
+    }
+
     /// Accept additional user context during a running turn. Opt-in keeps
     /// the existing session queue policy for every other transport.
     fn append_during_turn(&self) -> bool {
@@ -387,6 +397,6 @@ mod tests {
     fn the_minimal_caps_still_carry_a_timeout() {
         // A zero here would mean "give up immediately"; the floor has to be a
         // usable value because every driver that omits caps inherits it.
-        assert!(ChannelCaps::MINIMAL.turn_timeout_secs > 0);
+        const { assert!(ChannelCaps::MINIMAL.turn_timeout_secs > 0) };
     }
 }

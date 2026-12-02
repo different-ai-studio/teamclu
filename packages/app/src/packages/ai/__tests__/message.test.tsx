@@ -478,3 +478,27 @@ describe('MessageResponse', () => {
     expect(container.querySelector('code')?.className).not.toContain('[overflow-wrap:anywhere]')
   })
 })
+
+describe('MarkdownDocument', () => {
+  it('keeps file body verbatim — no chat scrub or bare-diagram fencing', async () => {
+    const { MarkdownDocument } = await import('@/packages/ai/message')
+
+    const source = [
+      'See data:image/png;base64,AAAA',
+      '┌────┐',
+      '│ UI │',
+      '└────┘',
+      'Mention logo.png in prose.',
+    ].join('\n')
+
+    render(React.createElement(MarkdownDocument, { content: source, basePath: '/tmp/docs' }))
+
+    const markdown = screen.getByTestId('markdown')
+    expect(markdown.textContent).toContain('data:image/png;base64,AAAA')
+    expect(markdown.textContent).toContain('┌────┐')
+    expect(markdown.textContent).not.toContain('```text')
+    expect(markdown.textContent).toContain('logo.png')
+    // Chat heuristic would mount InlineImageCard loaders; document mode must not.
+    expect(screen.queryByText(/Loading|加载/)).toBeNull()
+  })
+})

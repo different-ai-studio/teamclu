@@ -15,14 +15,18 @@
  *   every other tool it is the tool name. A pattern ending in " *" is a
  *   prefix match on the first word(s); otherwise exact string equality.
  *
- * - `TEAMCLU_MCP_SERVERS` — JSON object of the workspace's other MCP servers,
- *   normalized by `pi_server_spec` (`pi_rpc/mod.rs`) into the two shapes
- *   opencode understands:
+ * - `TEAMCLU_MCP_SERVERS` — JSON object of every MCP server this workspace
+ *   gets (device, team and workspace layers, merged by amuxd), normalized by
+ *   `pi_server_spec` (`pi_rpc/mod.rs`) into two shapes:
  *       { "<name>": { "type": "local",  "command": [...], "environment": {…} } }
  *       { "<name>": { "type": "remote", "url": "…",       "headers": {…} } }
  *
- * - `TEAMCLU_MCP_CONFIG_PATH` — the `opencode.json` that payload came from,
- *   watched so an edit re-bridges without restarting pi.
+ * - `TEAMCLU_MCP_CONFIG_PATH` — `mcp.effective.json`: the same merged map as a
+ *   file (`{ "mcp": { … } }`), rewritten by amuxd whenever any layer changes and
+ *   watched so a change re-bridges without restarting pi. It is the whole set,
+ *   never one layer of it: the workspace's old `opencode.json`, which this used
+ *   to watch, held only the workspace layer, so every write to it disposed the
+ *   device and team servers (teamclu-introspect among them).
  *
  * - `TEAMCLU_MCP_TOOL_CACHE_DIR` — where each server's `tools/list` result is
  *   cached, so session startup does not wait on a cold connection.
@@ -39,8 +43,7 @@
  * extension is the MCP client, built on the
  * official `@modelcontextprotocol/sdk`, which `amuxd pi install` installs into
  * this file's directory (`pi_install::mcp_sdk`). Local (stdio) and remote
- * (streamable HTTP, falling back to SSE) servers are both supported, matching
- * what opencode loads natively.
+ * (streamable HTTP, falling back to SSE) servers are both supported.
  *
  * ## Permission flow
  *
@@ -647,7 +650,8 @@ function registerTeamProvider(pi: ExtensionAPI): void {
       id: m.id as string,
       name: m.name || (m.id as string),
       reasoning: false,
-      input: ["text"] as string[],
+      // Every team tier shares this entry. pi omits images unless "image" is listed.
+      input: ["text", "image"] as string[],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: 256000,
       maxTokens: 16000,
@@ -899,6 +903,18 @@ class McpBridge {
     });
   }
 
+  /** Run `handler` once the connection closes: the server exited, the remote
+   *  dropped us, or `close()` was called. The SDK clears its transport at that
+   *  point and every later request fails with "Not connected", so the caller
+   *  has to replace this bridge rather than keep using it. */
+  onClose(handler: () => void): void {
+    const previous = this.client.onclose;
+    this.client.onclose = () => {
+      previous?.();
+      handler();
+    };
+  }
+
   async close(): Promise<void> {
     try {
       await this.client.close();
@@ -1049,10 +1065,26 @@ type BridgeEntry = {
   /** `tools` came from the on-disk cache and no live `tools/list` has
    *  confirmed it yet. */
   provisional: boolean;
+  /** The live connection closed after it was made (the server process exited,
+   *  or a remote dropped us). The next tool call reconnects; until then `ready`
+   *  still holds the dead bridge. Without this a server that died once left
+   *  every later call in this host failing with "Not connected" — the entry
+   *  stays in the registry and its signature still matches — until pi restarted. */
+  stale?: boolean;
+  /** Torn down because the server's config changed or it was removed. Never
+   *  reconnects: the replacement entry (if any) owns the server now. */
+  disposed?: boolean;
+  /** A fresh handshake that replaces `ready`; concurrent callers share one. */
+  reconnect?: () => Promise<McpBridge>;
 };
 
 const BRIDGE_REGISTRY: Map<string, BridgeEntry> = ((globalThis as any).__teamcluMcpBridges ??=
   new Map());
+
+/** Each entry's current connection, so a close from a bridge that has since
+ *  been replaced is ignored. Module-local is enough: an entry and the closures
+ *  that read this are created by the same module instance. */
+const live = new WeakMap<BridgeEntry, McpBridge>();
 
 function bridgeSignature(spec: McpServerSpec): string {
   return isRemote(spec)
@@ -1211,6 +1243,46 @@ async function ensureBridge(label: string, spec: McpServerSpec, sdk: Sdk): Promi
     });
   };
 
+  // `bridge` is now the entry's live connection: follow its tool list, and
+  // mark the entry stale if the connection closes underneath it.
+  const adopt = (entry: BridgeEntry, bridge: McpBridge) => {
+    live.set(entry, bridge);
+    watchToolList(entry, bridge);
+    bridge.onClose(() => {
+      // A close we asked for (dispose), or one from a bridge already replaced.
+      if (entry.disposed || live.get(entry) !== bridge) return;
+      entry.stale = true;
+      mcpTiming(label, "connection closed; the next tool call reconnects");
+    });
+  };
+
+  const armReconnect = (entry: BridgeEntry) => {
+    let inFlight: Promise<McpBridge> | undefined;
+    entry.reconnect = () =>
+      (inFlight ??= (async () => {
+        try {
+          const { bridge, tools } = await handshake(label, spec, sdk);
+          if (entry.disposed) {
+            void bridge.close();
+            throw new Error(`MCP server ${label} is no longer configured`);
+          }
+          entry.tools = tools;
+          entry.provisional = false;
+          entry.ready = Promise.resolve(bridge);
+          entry.stale = false;
+          writeToolCache(label, signature, tools);
+          adopt(entry, bridge);
+          // The restarted server may offer tools the old one did not.
+          const target = WATCH_STATE.target;
+          if (target) registerBridgeTools(target.pi, target.ownTools, label, entry);
+          mcpTiming(label, `reconnected; ${tools.length} tool(s)`);
+          return bridge;
+        } finally {
+          inFlight = undefined;
+        }
+      })());
+  };
+
   const cached = readToolCache(label, signature);
   mcpTiming(label, cached ? "tool cache hit; connecting in the background" : "no tool cache; waiting for the handshake");
   if (cached) {
@@ -1222,6 +1294,7 @@ async function ensureBridge(label: string, spec: McpServerSpec, sdk: Sdk): Promi
       provisional: true,
     };
     BRIDGE_REGISTRY.set(label, entry);
+    armReconnect(entry);
     // Derived chain, so `entry.ready` keeps its own rejection for awaiting
     // tool calls instead of being swallowed here.
     void pending.then(
@@ -1229,7 +1302,7 @@ async function ensureBridge(label: string, spec: McpServerSpec, sdk: Sdk): Promi
         entry.tools = tools;
         entry.provisional = false;
         writeToolCache(label, signature, tools);
-        watchToolList(entry, bridge);
+        adopt(entry, bridge);
       },
       (e) => {
         // Drop the entry so the next session retries rather than inheriting a
@@ -1266,7 +1339,8 @@ async function ensureBridge(label: string, spec: McpServerSpec, sdk: Sdk): Promi
       provisional: false,
     };
     BRIDGE_REGISTRY.set(label, entry);
-    watchToolList(entry, bridge);
+    armReconnect(entry);
+    adopt(entry, bridge);
     return entry;
   }
 
@@ -1280,6 +1354,7 @@ async function ensureBridge(label: string, spec: McpServerSpec, sdk: Sdk): Promi
   // so keep a failed background handshake from surfacing as unhandled.
   entry.ready.catch(() => {});
   BRIDGE_REGISTRY.set(label, entry);
+    armReconnect(entry);
   mcpTiming(
     label,
     `handshake still running after ${MCP_COLD_START_GRACE_MS}ms; starting the session without its tools`,
@@ -1291,7 +1366,7 @@ async function ensureBridge(label: string, spec: McpServerSpec, sdk: Sdk): Promi
       entry.tools = tools;
       entry.provisional = false;
       writeToolCache(label, signature, tools);
-      watchToolList(entry, bridge);
+      adopt(entry, bridge);
       // Register on the instance that is live now, as the list_changed path
       // does: the one that started this bridge may belong to an ended session.
       const target = WATCH_STATE.target;
@@ -1308,6 +1383,7 @@ async function ensureBridge(label: string, spec: McpServerSpec, sdk: Sdk): Promi
 }
 
 function disposeEntry(entry: BridgeEntry): void {
+  entry.disposed = true;
   // The connection may still be opening; close it when it lands either way.
   void entry.ready.then(
     (b) => {
@@ -1328,14 +1404,12 @@ function disposeRemovedBridges(configured: Set<string>): void {
 }
 
 /**
- * Read the workspace MCP config the same way amuxd does when it builds
- * `TEAMCLU_MCP_SERVERS` (`pi_server_spec` in `pi_rpc/mod.rs`): skip the
- * stale `amuxd-remote-tools` entry and `enabled: false`; a `type: "remote"`
- * entry needs a URL, anything else needs a non-empty string `command` array.
- *
- * Kept deliberately in sync with the Rust side — the env payload is a snapshot
- * of this file at spawn, so a watcher re-reading it must apply the same rules
- * or a reload would bridge servers the initial pass rejected.
+ * Read the effective MCP file amuxd writes next to `TEAMCLU_MCP_SERVERS`. Its
+ * entries were already normalized by `pi_server_spec` (`pi_rpc/mod.rs`); the
+ * same rules are applied again — skip the stale `amuxd-remote-tools` entry and
+ * `enabled: false`; a `type: "remote"` entry needs a URL, anything else needs a
+ * non-empty string `command` array — so a hand-edited or older file cannot
+ * bridge a server the initial pass would have rejected.
  *
  * Returns `null` when the file cannot be read or parsed, which the caller must
  * treat as "no information" rather than "no servers". Editors save atomically
@@ -1427,7 +1501,8 @@ function ensureMcpConfigWatcher(): void {
   const base = path.basename(configPath);
   let timer: ReturnType<typeof setTimeout> | null = null;
   try {
-    fs.watch(dir, (_event, filename) => {
+    // Not persistent: the watch alone must not keep a host process alive.
+    fs.watch(dir, { persistent: false }, (_event, filename) => {
       // A rename fires for the temp file too; only the real name matters.
       if (filename && filename !== base) return;
       if (timer) clearTimeout(timer);
@@ -1450,6 +1525,41 @@ function ensureMcpConfigWatcher(): void {
   } catch (e) {
     // No watch ⇒ config changes need a pi restart, as before. Not fatal.
     console.error(`[teamclu] MCP config watch unavailable (${configPath}): ${e}`);
+  }
+}
+
+/** The SDK's "no transport" rejection. It is raised before anything is sent,
+ *  so a call that failed this way never reached the server. */
+function isNotConnected(e: unknown): boolean {
+  return e instanceof Error && e.message === "Not connected";
+}
+
+/**
+ * Call `name` on the entry's server, reconnecting first when the last
+ * connection is known to have closed.
+ *
+ * A call that fails with "Not connected" is retried once on a fresh connection:
+ * that error means the request was never sent, so the retry cannot run a tool
+ * twice. Any other failure, including a connection that drops mid-call, is
+ * returned as is. That call may already have done its work on the server,
+ * so only the next call reconnects.
+ */
+async function callBridgeTool(
+  entry: BridgeEntry,
+  name: string,
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<any> {
+  const canReconnect = () => !entry.disposed && entry.reconnect !== undefined;
+  // On a cached start the connection may still be opening; this is the only
+  // place that waits for it, and only when a tool is actually used.
+  const bridge = entry.stale && canReconnect() ? await entry.reconnect!() : await entry.ready;
+  try {
+    return await bridge.callTool(name, args, signal);
+  } catch (e) {
+    if (!isNotConnected(e) || !canReconnect()) throw e;
+    entry.stale = true;
+    return (await entry.reconnect!()).callTool(name, args, signal);
   }
 }
 
@@ -1491,10 +1601,7 @@ function registerBridgeTools(
         } catch {
           return sessionContextUnavailableResult();
         }
-        // On a cached start the connection may still be opening; this is the
-        // only place that waits for it, and only when a tool is actually used.
-        const bridge = await entry.ready;
-        const result = await bridge.callTool(tool.name, callParams, signal);
+        const result = await callBridgeTool(entry, tool.name, callParams, signal);
         return { content: toPiContent(result), isError: result?.isError === true };
       },
     });
@@ -2236,9 +2343,8 @@ export default async function (pi: ExtensionAPI) {
   });
 
   // -- MCP bridges (pi has no native MCP) -----------------------------------
-  // The workspace's MCP servers (from opencode.json `mcp`), bridged so
-  //    pi gets the same tools opencode loads natively — local and remote alike,
-  //    normalized by amuxd into:
+  // Every MCP server this workspace gets (device, team, workspace — merged
+  //    by amuxd), local and remote alike, normalized into:
   //    { "<name>": { "type": "local",  "command": [...], "environment": {…} } }
   //    { "<name>": { "type": "remote", "url": "…",       "headers": {…} } }
   // Point the config watcher at this session's instance BEFORE bridging, and
@@ -2249,6 +2355,18 @@ export default async function (pi: ExtensionAPI) {
   WATCH_STATE.target = { pi, ownTools };
   ensureMcpConfigWatcher();
 
+  // The effective file first. A host outlives the MCP list it was spawned
+  // with: amuxd rewrites the file before every attach and no longer replaces a
+  // host just because the list changed (#2059). Bridging a new session from
+  // the spawn snapshot would drop what was added since (and bring back what
+  // was removed). The env payload is the fallback for a file that is missing
+  // or unreadable — `null`, never "no servers".
+  const configPath = process.env.TEAMCLU_MCP_CONFIG_PATH;
+  const fromFile = configPath ? readMcpServers(configPath) : null;
+  if (fromFile) {
+    await reconcileBridges(pi, ownTools, fromFile);
+    return;
+  }
   const serversRaw = process.env.TEAMCLU_MCP_SERVERS;
   if (serversRaw) {
     let servers: Record<string, unknown>;

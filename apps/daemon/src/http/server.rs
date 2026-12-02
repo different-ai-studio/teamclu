@@ -41,7 +41,16 @@ pub struct HttpHandle {
     /// Windows and when the socket could not be bound.
     cloud_token_socket_join: Option<JoinHandle<()>>,
     cloud_token_socket_shutdown: Option<oneshot::Sender<()>>,
+    /// Ends the long-lived responses (SSE) when shutdown begins.
+    streams_shutdown: super::state::ShutdownSignal,
 }
+
+/// How long [`HttpHandle::shutdown`] lets in-flight requests finish before it
+/// drops the listener task. The SSE streams end on their own at shutdown, so
+/// this only bounds a request that is genuinely slow; the desktop supervisor
+/// SIGKILLs amuxd after 8 s, and every second here is a second the account
+/// switch shows a blank window.
+const HTTP_GRACEFUL_SHUTDOWN: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl HttpHandle {
     #[allow(dead_code)]
@@ -58,10 +67,20 @@ impl HttpHandle {
         if let Some(join) = self.cloud_token_socket_join.take() {
             let _ = join.await;
         }
+        self.streams_shutdown.trigger();
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
-        let _ = (&mut self.join).await;
+        if tokio::time::timeout(HTTP_GRACEFUL_SHUTDOWN, &mut self.join)
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                timeout_ms = HTTP_GRACEFUL_SHUTDOWN.as_millis() as u64,
+                "http listener: connections still open after graceful shutdown timeout; dropping them"
+            );
+            self.join.abort();
+        }
     }
 }
 
@@ -402,6 +421,7 @@ pub async fn spawn_with_refresh_watch_registry(
     }
 
     spawn_reapers(state.clone());
+    let streams_shutdown = state.shutdown.clone();
     let mut app: Router = routes::build(state);
     if let Some(layer) = cors_layer {
         app = app.layer(layer);
@@ -433,6 +453,7 @@ pub async fn spawn_with_refresh_watch_registry(
         runtime_context_shutdown,
         cloud_token_socket_join,
         cloud_token_socket_shutdown,
+        streams_shutdown,
     })
 }
 
@@ -821,6 +842,51 @@ mod tests {
         assert!(saw_finished, "SSE stream must publish turn_finished");
         drop(stream_resp);
         handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn shutdown_ends_open_sse_streams_instead_of_waiting_for_them() {
+        // An SSE subscriber never hangs up on its own (the desktop keeps
+        // `/v1/live/events` open for the app's lifetime). Graceful shutdown
+        // used to wait on it until the supervisor SIGKILLed amuxd, which made
+        // every account switch sit on a blank window for ~8 s.
+        let (handle, client, base, session_token) = boot().await;
+        let resp: serde_json::Value = client
+            .post(format!("{base}/v1/sessions"))
+            .bearer_auth(&session_token)
+            .json(&serde_json::json!({"agent_type":"stub"}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let session_id = resp["session_id"].as_str().unwrap().to_string();
+        let mut stream_resp = client
+            .get(format!(
+                "{base}/v1/sessions/{session_id}/stream?access_token={session_token}"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert!(stream_resp.status().is_success());
+
+        let started = std::time::Instant::now();
+        handle.shutdown().await;
+        let took = started.elapsed();
+        // Well under HTTP_GRACEFUL_SHUTDOWN: the stream ended by itself rather
+        // than being cut off by the timeout.
+        assert!(
+            took < HTTP_GRACEFUL_SHUTDOWN / 2,
+            "shutdown waited {took:?} on an open SSE stream"
+        );
+
+        // The client sees the stream end, so it can reconnect to the next daemon.
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while let Ok(Some(_)) = stream_resp.chunk().await {}
+        })
+        .await;
+        assert!(ended.is_ok(), "SSE stream still open after shutdown");
     }
 
     #[tokio::test]
@@ -1323,6 +1389,139 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn team_session_and_member_routes_pass_through_as_this_agent() {
+        let home = tempfile::tempdir().unwrap();
+        let team_id = "team-cloud-route-test";
+        let backend = Arc::new(crate::backend::mock::MockBackend::with_identity(
+            team_id, "agent-me",
+        ));
+        backend.state().cloud_replies.insert(
+            "GET /v1/sessions/s-locked?teamId=team-cloud-route-test".to_string(),
+            crate::backend::CloudReply {
+                status: 403,
+                body: serde_json::json!({ "error": { "message": "not a participant" } }),
+            },
+        );
+        let backend_dyn: Arc<dyn Backend> = backend.clone();
+        let token_path = home.path().join("http-token");
+        let cfg = HttpConfig {
+            bind: "127.0.0.1:0".into(),
+            token_file: Some(token_path.clone()),
+            port_file: Some(home.path().join("http-port")),
+            cloud_token_socket: Some(home.path().join("rtctx.sock")),
+            ..HttpConfig::default()
+        };
+        let runtime = crate::http::runtime_adapter::StubRuntimeAdapter::new(32);
+        let handle = spawn(
+            cfg,
+            metadata("agent-me".into(), "test"),
+            runtime,
+            None,
+            None,
+            test_dispatcher(),
+            None,
+            Some(backend_dyn),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let base = format!("http://{}", handle.local_addr);
+        let root = std::fs::read_to_string(&token_path).unwrap();
+        let client = reqwest::Client::new();
+        let exchanged: serde_json::Value = client
+            .post(format!("{base}/v1/auth/exchange"))
+            .bearer_auth(root.trim())
+            .json(&serde_json::json!({ "scopes": ["workspace:read", "workspace:write"] }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let token = exchanged["token"].as_str().unwrap();
+
+        // Create: this agent is seated and primary unless told otherwise.
+        let created = client
+            .post(format!("{base}/v1/team/sessions"))
+            .bearer_auth(token)
+            .json(
+                &serde_json::json!({ "title": "周报", "participantActorIds": ["m-1", "agent-me"] }),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(created.status(), 201);
+        // Post: as this agent, into the named session.
+        client
+            .post(format!("{base}/v1/team/sessions/s-1/messages"))
+            .bearer_auth(token)
+            .json(&serde_json::json!({ "content": "hi" }))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        // Archive.
+        client
+            .patch(format!("{base}/v1/team/sessions/s-1"))
+            .bearer_auth(token)
+            .json(&serde_json::json!({ "archived": true }))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        // `me` is this daemon's own actor.
+        client
+            .get(format!("{base}/v1/team/members/me"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        // A Cloud API refusal keeps its status.
+        let refused = client
+            .get(format!("{base}/v1/team/sessions/s-locked"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), 403);
+
+        let sent = backend.state().cloud_requests.clone();
+        let (method, path, body) = &sent[0];
+        assert_eq!((method.as_str(), path.as_str()), ("POST", "/v1/sessions"));
+        let body = body.as_ref().unwrap();
+        assert_eq!(body["teamId"], team_id);
+        assert_eq!(body["primaryAgentActorId"], "agent-me");
+        assert_eq!(
+            body["participantActorIds"],
+            serde_json::json!(["agent-me", "m-1"])
+        );
+        let (_, path, body) = &sent[1];
+        assert_eq!(path, "/v1/sessions/s-1/messages");
+        let body = body.as_ref().unwrap();
+        assert_eq!(body["senderActorId"], "agent-me");
+        assert_eq!(body["content"], "hi");
+        let (method, _, body) = &sent[2];
+        assert_eq!(method, "PATCH");
+        assert!(body.as_ref().unwrap()["archivedAt"].is_string());
+        assert_eq!(sent[3].1, "/v1/actors/agent-me");
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn team_management_routes_use_the_daemon_backend() {
         let home = tempfile::tempdir().unwrap();
         let team_id = "team-manage-http-route-test";
@@ -1425,6 +1624,43 @@ mod tests {
         assert_eq!(
             backend.state().team_skill_installs,
             vec![(team_id.to_string(), "managed-skill".to_string(), 2)]
+        );
+
+        // Marketplace adopt without install: the adopted skill, nothing installed.
+        let adopted: serde_json::Value = client
+            .post(format!("{base}/v1/team/marketplace/adopt"))
+            .bearer_auth(token)
+            .json(&serde_json::json!({ "marketplaceSlug": "review-checklist" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(adopted["slug"], "review-checklist");
+        assert_eq!(backend.state().team_skill_installs.len(), 1);
+
+        // With install: the adopted latest version is installed for this agent
+        // in the same call, and the reply carries both.
+        let installed: serde_json::Value = client
+            .post(format!("{base}/v1/team/marketplace/adopt"))
+            .bearer_auth(token)
+            .json(&serde_json::json!({
+                "marketplaceSlug": "review-checklist",
+                "slug": "team-review",
+                "install": true
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(installed["skill"]["slug"], "team-review");
+        assert!(installed["install"].is_object(), "got {installed}");
+        assert_eq!(
+            backend.state().team_skill_installs.last().unwrap(),
+            &(team_id.to_string(), "team-review".to_string(), 4)
         );
 
         handle.shutdown().await;

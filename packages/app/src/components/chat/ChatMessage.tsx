@@ -16,6 +16,8 @@ import { extractUITreeFromResponse } from "@/lib/dynamic-ui/generator";
 import { parseStreamingUITree } from "@/lib/dynamic-ui/streaming";
 import { lazyNamed } from "@/lib/lazy-component";
 import { ToolCallCard } from "./ToolCallCard";
+import { AppLinkPrompt } from "./AppLinkPrompt";
+import { AppActionCard } from "./AppActionCard";
 import { CompactionRow } from "./CompactionRow";
 import { StreamMarkdown } from "./StreamMarkdown";
 import { ThinkingBlock } from "./ThinkingBlock";
@@ -86,8 +88,23 @@ function renderAgentProcessPart(part: MessagePart, basePath?: string) {
   return null;
 }
 
-/** Renders a single message with all its parts. Memoized to avoid re-renders when siblings change. */
-export const ChatMessage = React.memo(function ChatMessage({
+type ChatMessageProps = React.ComponentProps<typeof ChatMessageBody>;
+
+/**
+ * Renders a single message with all its parts. Memoized to avoid re-renders
+ * when siblings change. A visitor's action on an app page is a card, not a
+ * bubble (spec 2026-11-29 §4.3).
+ */
+export const ChatMessage = React.memo(function ChatMessage(props: ChatMessageProps) {
+  if (props.message.appAction) {
+    return (
+      <AppActionCard action={props.message.appAction} timestamp={props.message.timestamp} />
+    );
+  }
+  return <ChatMessageBody {...props} />;
+});
+
+const ChatMessageBody = React.memo(function ChatMessageBody({
   message,
   activeSessionId,
   basePath,
@@ -746,16 +763,33 @@ export const ChatMessage = React.memo(function ChatMessage({
             aria-hidden
           />
           <span className="font-semibold">
-            {t("chat.turnFailed.failedTitle", "Turn failed")}
+            {message.turnFailureReason
+              ? t("chat.turnFailed.notRunTitle", "Turn not run")
+              : t("chat.turnFailed.failedTitle", "Turn failed")}
           </span>
           <span className="font-mono text-[11px] text-faint">
-            · {t("chat.turnFailed.statusLabel", "provider error")}
+            ·{" "}
+            {message.turnFailureReason === "insufficient_credits"
+              ? t("chat.turnFailed.insufficientCreditsLabel", "team balance used up")
+              : message.turnFailureReason === "quota_exceeded"
+                ? t("chat.turnFailed.quotaExceededLabel", "quota used up")
+                : t("chat.turnFailed.statusLabel", "provider error")}
           </span>
           <p className="mt-0.5 w-full text-[12.5px] leading-[1.55] text-muted-foreground">
-            {t(
-              "chat.turnFailed.description",
-              "The model provider errored out before a reply was produced. The work was not completed.",
-            )}
+            {message.turnFailureReason === "insufficient_credits"
+              ? t(
+                  "chat.turnFailed.insufficientCreditsDescription",
+                  "The team's AI balance was used up, so this turn did not run. It works again as soon as credits are added.",
+                )
+              : message.turnFailureReason === "quota_exceeded"
+                ? t(
+                    "chat.turnFailed.quotaExceededDescription",
+                    "Your personal AI quota for this period was used up, so this turn did not run.",
+                  )
+                : t(
+                    "chat.turnFailed.description",
+                    "The model provider errored out before a reply was produced. The work was not completed.",
+                  )}
           </p>
         </div>
       ) : null}
@@ -783,7 +817,7 @@ export const ChatMessage = React.memo(function ChatMessage({
           <p className="mt-0.5 w-full text-[12.5px] leading-[1.55] text-muted-foreground">
             {t(
               "chat.unsupportedNativeSkill.description",
-              "A skill was written under a native agent directory instead of through manage_skills. Remove the native copy and recreate with manage_skills action=create.",
+              "A skill was written under a native agent directory instead of through `amuxd skill`. Remove the native copy and recreate with `amuxd skill create`.",
             )}
           </p>
           {(message.nativeSkillViolations ?? []).map((v) => (
@@ -834,6 +868,9 @@ export const ChatMessage = React.memo(function ChatMessage({
           ))}
         </div>
       )}
+
+      {/* An agent created an app in this turn: offer to link the session (#1885) */}
+      {!isUser && !latestMessage.isStreaming && <AppLinkPrompt message={latestMessage} />}
 
       {/* Token usage summary for assistant messages */}
       {!isUser && !latestMessage.isStreaming && latestMessage.tokens && !tokenGroupInfo?.hideTokenUsage && (

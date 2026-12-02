@@ -1380,6 +1380,54 @@ paths:
           $ref: "#/components/responses/Error"
         "404":
           $ref: "#/components/responses/Error"
+  /v1/sessions/{sessionId}/app:
+    post:
+      operationId: linkSessionApp
+      summary: Link an existing session to an app
+      description: |
+        Sets `sessions.app_id` on a session that has none, so it appears in
+        the app's session list (`GET /v1/apps/{appId}/sessions`). The desktop
+        offers it when an agent creates an app in a session (#1885). It links
+        only: putting the session's agent on the app's checkout is
+        `PUT /v1/sessions/{sessionId}/participants/{actorId}/workspace`.
+
+        The caller must be a member seated in the session, must be able to see
+        the app, and the app must be in the session's team. Only a regular
+        session (`source = 'user'`) can be linked. Linking a session to the app
+        it already has changes nothing; a session that has another app is
+        refused with 409 — the link is not moved.
+
+        Errors: 403 when the caller is not a member seated in the session; 404
+        when the session or the app is not visible to the caller; 409
+        `session_already_linked`, `session_not_linkable` or
+        `app_in_other_team`.
+      tags: [Sessions]
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [appId]
+              properties:
+                appId:
+                  type: string
+                  format: uuid
+      responses:
+        "204":
+          description: Linked (or already linked to this app).
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
   /v1/sessions/{sessionId}/participants/{actorId}/model:
     patch:
       operationId: updateParticipantModel
@@ -7921,6 +7969,310 @@ paths:
           $ref: "#/components/responses/Error"
         "401":
           $ref: "#/components/responses/Error"
+  /v1/auth/sso/{provider}/authorize:
+    get:
+      operationId: ssoAuthorize
+      summary: Start enterprise IM sign-in (WeCom QR)
+      description: |
+        Stores a short-lived login flow and redirects the browser to the
+        provider's QR login page (WeCom `wwlogin/sso/login`,
+        `login_type=ServiceApp`). `redirect` must be a loopback http URL or an
+        app custom scheme: the one-time code is delivered there, so a remote
+        redirect would let anyone collect a code for someone else's scan.
+        501 when the provider is not configured on this deployment.
+      tags: [Auth]
+      security: []
+      parameters:
+        - { name: provider, in: path, required: true, schema: { type: string, enum: [wecom] } }
+        - { name: redirect, in: query, required: true, schema: { type: string } }
+        - name: code_challenge
+          in: query
+          required: true
+          description: S256 PKCE challenge (base64url, 43 chars).
+          schema: { type: string }
+        - { name: code_challenge_method, in: query, required: false, schema: { type: string, enum: [S256, s256] } }
+        - { name: lang, in: query, required: false, schema: { type: string, enum: [zh, en] } }
+      responses:
+        "302": { description: Redirect to the provider's QR login page }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+  /v1/auth/sso/{provider}/callback:
+    get:
+      operationId: ssoCallback
+      summary: Provider redirect after a scan
+      description: |
+        Resolves the scanning user (WeCom `getuserinfo3rd`), signs them in as
+        their member identity in the org their company is bound to (created on
+        first sign-in, admin_type 2), and redirects to the client's `redirect`
+        with `code` and `state`. Failures redirect there with `error` and
+        `error_description` (`org_not_connected` when the company is not bound,
+        `access_denied` for a non-member or a cancelled scan). An unknown or
+        expired `state` gets an HTML page instead, since there is no redirect to
+        trust.
+      tags: [Auth]
+      security: []
+      parameters:
+        - { name: provider, in: path, required: true, schema: { type: string, enum: [wecom] } }
+        - { name: code, in: query, required: false, schema: { type: string } }
+        - { name: state, in: query, required: true, schema: { type: string } }
+      responses:
+        "302": { description: Redirect to the client with `code` or `error` }
+        "400":
+          description: Unknown or expired flow
+          content:
+            text/html: { schema: { type: string } }
+  /v1/auth/sso/exchange:
+    post:
+      operationId: ssoExchange
+      summary: Exchange an enterprise sign-in code for session tokens
+      description: |
+        One-time: the code is burned on first use, including a use with a
+        wrong verifier. Returns the GoTrue session payload, the same shape as
+        `POST /v1/auth/oauth/exchange`.
+      tags: [Auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, codeVerifier]
+              properties:
+                code: { type: string }
+                codeVerifier: { type: string }
+      responses:
+        "200":
+          description: GoTrue session payload
+          content:
+            application/json:
+              schema: { type: object }
+        "400": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+  /v1/auth/sso/wecom/install-callback:
+    get:
+      operationId: ssoWecomInstallCallback
+      summary: WeCom redirect after a company admin installed the TeamClu app
+      description: |
+        Exchanges `auth_code` for the company's permanent authorization and
+        binds the company (corpid) to the org that started the install
+        (`POST /v1/teams/{teamId}/sso/{provider}/install`). One company binds
+        to one org. Returns an HTML result page.
+      tags: [Auth]
+      security: []
+      parameters:
+        - { name: auth_code, in: query, required: false, schema: { type: string } }
+        - { name: state, in: query, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Bound, content: { text/html: { schema: { type: string } } } }
+        "400": { description: Unknown or expired install link, content: { text/html: { schema: { type: string } } } }
+        "409": { description: The company is bound to another org, content: { text/html: { schema: { type: string } } } }
+  /v1/auth/sso/wecom/suite-callback:
+    get:
+      operationId: ssoWecomSuiteCallbackVerify
+      summary: WeCom callback URL verification
+      description: Answers the decrypted `echostr` as text/plain. Signature-checked.
+      tags: [Auth]
+      security: []
+      parameters:
+        - { name: msg_signature, in: query, required: true, schema: { type: string } }
+        - { name: timestamp, in: query, required: true, schema: { type: string } }
+        - { name: nonce, in: query, required: true, schema: { type: string } }
+        - { name: echostr, in: query, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Decrypted echostr, content: { text/plain: { schema: { type: string } } } }
+        "403": { description: Bad signature or ciphertext, content: { text/plain: { schema: { type: string } } } }
+    post:
+      operationId: ssoWecomSuiteCallback
+      summary: WeCom 指令回调 (suite_ticket, cancel_auth, ...)
+      description: |
+        Encrypted XML from WeCom. Stores `suite_ticket`; `cancel_auth` removes
+        the company's org binding. Answers `success`.
+      tags: [Auth]
+      security: []
+      parameters:
+        - { name: msg_signature, in: query, required: true, schema: { type: string } }
+        - { name: timestamp, in: query, required: true, schema: { type: string } }
+        - { name: nonce, in: query, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          text/xml: { schema: { type: string } }
+      responses:
+        "200": { description: "`success`", content: { text/plain: { schema: { type: string } } } }
+        "403": { description: Bad signature or ciphertext, content: { text/plain: { schema: { type: string } } } }
+  /v1/auth/sso/wecom/data-callback:
+    get:
+      operationId: ssoWecomDataCallbackVerify
+      summary: WeCom data callback (数据回调) URL verification
+      description: |
+        Answers the decrypted `echostr` as text/plain. Signature-checked; the
+        receiveId may be any customer company's corpid.
+      tags: [Auth]
+      security: []
+      parameters:
+        - { name: msg_signature, in: query, required: true, schema: { type: string } }
+        - { name: timestamp, in: query, required: true, schema: { type: string } }
+        - { name: nonce, in: query, required: true, schema: { type: string } }
+        - { name: echostr, in: query, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Decrypted echostr, content: { text/plain: { schema: { type: string } } } }
+        "403": { description: Bad signature or ciphertext, content: { text/plain: { schema: { type: string } } } }
+    post:
+      operationId: ssoWecomDataCallback
+      summary: WeCom data callback events
+      description: Contact and user events from customer companies. Signature-checked and acknowledged; sign-in uses none of them.
+      tags: [Auth]
+      security: []
+      parameters:
+        - { name: msg_signature, in: query, required: true, schema: { type: string } }
+        - { name: timestamp, in: query, required: true, schema: { type: string } }
+        - { name: nonce, in: query, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          text/xml: { schema: { type: string } }
+      responses:
+        "200": { description: "`success`", content: { text/plain: { schema: { type: string } } } }
+        "403": { description: Bad signature or ciphertext, content: { text/plain: { schema: { type: string } } } }
+  /v1/teams/{teamId}/sso/{provider}:
+    get:
+      operationId: getTeamOrgSsoBinding
+      summary: Enterprise sign-in binding of the team's org
+      description: Org owner/admin only.
+      tags: [Auth]
+      parameters:
+        - { name: teamId, in: path, required: true, schema: { type: string } }
+        - { name: provider, in: path, required: true, schema: { type: string, enum: [wecom] } }
+      responses:
+        "200":
+          description: Binding status
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [configured, binding]
+                properties:
+                  configured:
+                    type: boolean
+                    description: Whether this deployment has the provider configured.
+                  binding:
+                    type: [object, "null"]
+                    properties:
+                      tenantId: { type: string }
+                      tenantName: { type: [string, "null"] }
+                      createdAt: { type: string, format: date-time }
+                  directoryConfigured:
+                    type: boolean
+                    description: Whether member names (WeCom 代开发 template) are configured on this deployment.
+                  directory:
+                    $ref: "#/components/schemas/OrgSsoDirectory"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteTeamOrgSsoBinding
+      summary: Disconnect the org's company
+      description: Org owner/admin only. Existing identities stay; the company's members can no longer sign in by scan.
+      tags: [Auth]
+      parameters:
+        - { name: teamId, in: path, required: true, schema: { type: string } }
+        - { name: provider, in: path, required: true, schema: { type: string, enum: [wecom] } }
+      responses:
+        "200":
+          description: Result
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [removed]
+                properties:
+                  removed: { type: boolean }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/sso/{provider}/install:
+    post:
+      operationId: startTeamOrgSsoInstall
+      summary: URL for a company admin to install the TeamClu WeCom app
+      description: |
+        Org owner/admin only. Open the returned URL in a browser; a WeCom admin
+        of the company completes the install there, which binds the company to
+        this org (see `GET /v1/auth/sso/wecom/install-callback`). 409 when the
+        org is already bound.
+      tags: [Auth]
+      parameters:
+        - { name: teamId, in: path, required: true, schema: { type: string } }
+        - { name: provider, in: path, required: true, schema: { type: string, enum: [wecom] } }
+      responses:
+        "200":
+          description: Install URL
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url]
+                properties:
+                  url: { type: string }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/sso/wecom/directory:
+    post:
+      operationId: startTeamOrgSsoDirectoryAuth
+      summary: QR link for a WeCom admin to authorize member names
+      description: |
+        Org owner/admin only; the org must already be bound to its company.
+        Returns the link of WeCom's 代开发 authorization QR code (render it as a
+        QR code). A WeCom admin of the bound company scans it; WeCom then calls
+        the suite callback with `create_auth`, and once the company grants
+        「姓名」, placeholder names of its members are replaced with their
+        directory names. Names someone chose are kept.
+        docs/specs/2026-11-26-wecom-customized-app-names.md
+      tags: [Auth]
+      parameters:
+        - { name: teamId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Authorization link
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [qrcodeUrl, expiresAt]
+                properties:
+                  qrcodeUrl: { type: string }
+                  expiresAt: { type: string, format: date-time }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/sso/wecom/directory/sync:
+    post:
+      operationId: syncTeamOrgSsoDirectory
+      summary: Re-check the names grant and fill placeholder names
+      description: Org owner/admin only. 409 when the bound company has not authorized member names.
+      tags: [Auth]
+      parameters:
+        - { name: teamId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Result
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [directory, updated]
+                properties:
+                  directory:
+                    $ref: "#/components/schemas/OrgSsoDirectory"
+                  updated:
+                    type: integer
+                    description: Accounts whose placeholder name was replaced.
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
   /v1/apps:
     get:
       operationId: listApps
@@ -7934,10 +8286,15 @@ paths:
         - name: limit
           in: query
           required: false
-          schema: { type: integer, default: 100 }
+          schema: { type: integer, default: 100, minimum: 1, maximum: 100 }
+        - name: cursor
+          in: query
+          required: false
+          description: The previous page's `nextCursor`.
+          schema: { type: string }
       responses:
         "200":
-          description: Visible apps, newest first.
+          description: Visible apps, newest first (ties broken by id).
           content:
             application/json:
               schema:
@@ -7947,6 +8304,9 @@ paths:
                   items:
                     type: array
                     items: { $ref: "#/components/schemas/App" }
+                  nextCursor:
+                    type: [string, "null"]
+                    description: Pass as `cursor` for the next page; null on the last page.
         "400":
           $ref: "#/components/responses/Error"
     post:
@@ -8037,6 +8397,9 @@ paths:
                 name: { type: string }
                 visibility: { type: string, enum: [personal, team] }
                 provisionStatus: { type: string, enum: [pending, repo_created, seeding, ready, error] }
+                provisionError:
+                  type: string
+                  description: "Reason stored in the app's `provisionError` alongside `provisionStatus: error` (capped at 2000 characters; a fixed sentence when omitted). Ignored for any other status. Moving `error` to `ready` clears it."
                 fcStatus: { $ref: "#/components/schemas/AppFcStatus" }
                 deployError:
                   type: string
@@ -8135,7 +8498,8 @@ paths:
         cleanup of deployment resources. Retains code, sessions, files, database,
         login policy and scheduled-job definitions. A 202 is acceptance, not completion.
         Repeat requests return the same operation; failed cleanup may be retried.
-        An active deployment or deletion returns 409.
+        An active deployment or deletion returns 409 `lifecycle_conflict`; an app
+        that was never deployed returns 409 `app_not_deployed`.
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
@@ -8152,7 +8516,7 @@ paths:
               schema: { $ref: "#/components/schemas/AppUndeployResult" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409":
-          description: Conflicting lifecycle operation or unresolved provider outcome
+          description: Conflicting lifecycle operation (`lifecycle_conflict`), never deployed (`app_not_deployed`) or unresolved provider outcome (`provider_outcome_unknown`)
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorEnvelope" }
@@ -8343,6 +8707,15 @@ paths:
         before storing the HTTP `fcEndpoint` with `fcStatus: live`.
         Missing origin configuration returns 503 `origin_security_unavailable`;
         provider entrypoint drift returns 409 `origin_security_drift`.
+        A data app's `migrations` run first, each file in its own
+        transaction under the app's own database role, before the app's
+        password is rotated or the function touched: a failing file returns
+        422 `migration_failed` and the previous version keeps serving. Applied
+        files are recorded in `_teamclu_migrations` in the app's schema; an
+        applied file whose content changed returns 409 `migration_modified`, a
+        new file numbered before the latest applied one 409
+        `migration_out_of_order`, and migrations on an app without a database
+        409 `app_has_no_database`.
         Failures land on `deploy_error` with the reason in `provisionError`;
         retry by calling `/deploy` again.
       tags: [Apps]
@@ -8381,6 +8754,22 @@ paths:
                       $ref: "#/components/schemas/AppStartSpec"
                 artifactVerification:
                   $ref: "#/components/schemas/AppArtifactVerification"
+                migrations:
+                  type: array
+                  maxItems: 500
+                  description: >-
+                    The checkout's `migrations/*.sql` at the built revision, as
+                    the daemon's build reported them. Run in name order; files
+                    already in the app's ledger are skipped. At most 512 KiB a
+                    file and 4 MiB in all.
+                  items:
+                    type: object
+                    required: [name, sql]
+                    properties:
+                      name:
+                        type: string
+                        pattern: "^[0-9]{1,16}_[A-Za-z0-9][A-Za-z0-9_.-]{0,100}\\.sql$"
+                      sql: { type: string }
       responses:
         "200":
           description: The app, now live.
@@ -8391,9 +8780,275 @@ paths:
           $ref: "#/components/responses/Error"
         "409":
           $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
         "502":
           $ref: "#/components/responses/Error"
         "503":
+          $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/agent:
+    get:
+      operationId: getAppMainSession
+      summary: "The app's main session, where visitor actions arrive"
+      description: "docs/specs/2026-11-29-app-agent-session-design.md section 4.1. 404 when the app has none."
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+      responses:
+        "200":
+          description: The main session.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppMainSession" }
+        "404":
+          $ref: "#/components/responses/Error"
+    put:
+      operationId: enableAppMainSession
+      summary: "Make a session the app's main session and turn actions on"
+      description: "Needs admin on the app. The caller and the agent must both be participants of the session."
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sessionId, agentActorId]
+              properties:
+                sessionId: { type: string }
+                agentActorId: { type: string }
+                worktreePath: { type: [string, "null"] }
+      responses:
+        "200":
+          description: The main session, enabled.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppMainSession" }
+        "400":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+    delete:
+      operationId: disableAppMainSession
+      summary: "Turn the app's actions off"
+      description: Needs admin on the app. The session and its history stay.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+      responses:
+        "200":
+          description: The main session, disabled.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppMainSession" }
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/agent/server-actions:
+    put:
+      operationId: setAppServerActions
+      summary: "Turn the app's server actions on or off"
+      description: "docs/specs/2026-11-29-app-agent-session-design.md section 11.4. Needs admin on the app. Takes effect at once: the action token is already in the app's env."
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+      responses:
+        "200":
+          description: The main session.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppMainSession" }
+        "400":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/server-actions:
+    post:
+      operationId: postAppServerAction
+      summary: The app's backend posts an action into its main session
+      description: |
+        docs/specs/2026-11-29-app-agent-session-design.md section 11. The
+        caller is the deployed app, presenting `TEAMCLU_ACTION_TOKEN` from its
+        function env; there is no platform visitor. `subject` is what the app
+        declares and nothing verifies it. A wrong token and an unknown app are
+        the same 401. The same `clientId` again answers with the first action.
+        Rate-limited per app (60 a minute); the daily cap is shared with page
+        actions.
+      tags: [Apps]
+      security:
+        - appActionToken: []
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, clientId]
+              properties:
+                name: { type: string, pattern: "^[a-z][a-z0-9_.-]{0,63}$" }
+                data: {}
+                clientId: { type: string, pattern: "^[A-Za-z0-9_.:-]{1,128}$" }
+                subject:
+                  type: object
+                  properties:
+                    ref: { type: [string, "null"], maxLength: 200 }
+                    label: { type: [string, "null"], maxLength: 200 }
+      responses:
+        "202":
+          description: Stored (or the earlier action with this clientId).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, status]
+                properties:
+                  id: { type: string }
+                  status: { type: string }
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "429":
+          $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/server-actions/{actionId}:
+    get:
+      operationId: getAppServerAction
+      summary: One of the app's server actions, as its backend reads it
+      tags: [Apps]
+      security:
+        - appActionToken: []
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - name: actionId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The action.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, name, status]
+                properties:
+                  id: { type: string }
+                  name: { type: string }
+                  status: { type: string, enum: [queued, delivered, done, failed, expired] }
+                  reply: { type: [string, "null"] }
+                  result: {}
+                  subjectRef: { type: [string, "null"] }
+                  createdAt: { type: string, format: date-time }
+                  finishedAt: { type: [string, "null"], format: date-time }
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/actions:
+    get:
+      operationId: listAppActions
+      summary: "Visitor actions on the app, newest first"
+      description: "Who works on the app (write or admin) reads all of them; a visitor reads their own."
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - name: status
+          in: query
+          schema: { type: string, enum: [queued, delivered, done, failed, expired] }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100 }
+      responses:
+        "200":
+          description: Actions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/AppAction" }
+        "400":
+          $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/actions/{actionId}:
+    get:
+      operationId: getAppAction
+      summary: One visitor action
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - name: actionId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The action.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppAction" }
+        "404":
+          $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/actions/{actionId}/ack:
+    post:
+      operationId: ackAppAction
+      summary: "Answer a visitor action"
+      description: "Needs write on the app. delivered with a reply is a progress line; done and failed finish the action, after which it cannot be acknowledged again (409 action_finished). An action unfinished for 24 hours is expired."
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - name: actionId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [delivered, done, failed] }
+                reply: { type: [string, "null"], maxLength: 4000 }
+                result: {}
+      responses:
+        "200":
+          description: The action as it now stands.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppAction" }
+        "400":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
           $ref: "#/components/responses/Error"
   /v1/apps/{appId}/sessions:
     get:
@@ -10194,7 +10849,8 @@ paths:
       operationId: mintAppStorageCredentials
       summary: Temporary OSS credentials for the app itself
       description: |
-        THE ONLY ROUTE IN THIS API WHOSE CALLER IS NOT A PERSON. The deployed
+        A ROUTE WHOSE CALLER IS NOT A PERSON (with the two server-action
+        routes, which use their own token). The deployed
         app presents the per-app token that finalize sealed and injected into
         its function env (`TEAMCLU_STORAGE_TOKEN`), and receives STS credentials
         whose session policy confines them to `app-files/<appId>/`.
@@ -10237,6 +10893,13 @@ components:
         separate scheme: this is the one credential in the API that identifies
         a deployed app rather than a person, and collapsing it into bearerAuth
         would hide that from anyone reading the contract.
+    appActionToken:
+      type: http
+      scheme: bearer
+      description: |
+        The per-app action token (`TEAMCLU_ACTION_TOKEN`), NOT a user access
+        token and not the storage token: each identifies a deployed app for one
+        purpose only. Regenerated on every deploy with no grace for the old one.
   headers:
     RequestId:
       schema:
@@ -10394,6 +11057,56 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorEnvelope"
   schemas:
+    AppMainSession:
+      type: object
+      required: [appId, sessionId, agentActorId, enabled, dailyActionCap, createdAt, updatedAt]
+      properties:
+        appId: { type: string }
+        sessionId: { type: string }
+        agentActorId: { type: string }
+        enabled: { type: boolean }
+        dailyActionCap: { type: integer }
+        serverActionsEnabled: { type: boolean }
+        worktreePath: { type: [string, "null"] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    AppAction:
+      type: object
+      required: [id, appId, sessionId, origin, name, data, status, createdAt]
+      properties:
+        id: { type: string }
+        appId: { type: string }
+        sessionId: { type: string }
+        messageId: { type: [string, "null"] }
+        origin:
+          type: string
+          enum: [page, server]
+          description: "page: a verified visitor on an app page. server: the app's backend; userId is null and subject is declared by the app."
+        userId: { type: [string, "null"] }
+        subjectRef: { type: [string, "null"] }
+        subjectLabel: { type: [string, "null"] }
+        userEmail: { type: [string, "null"] }
+        name: { type: string }
+        data: {}
+        page: { type: [string, "null"] }
+        pageRevision: { type: [string, "null"] }
+        deployRevision: { type: [string, "null"] }
+        gestureAgeMs: { type: [integer, "null"] }
+        status: { type: string, enum: [queued, delivered, done, failed, expired] }
+        reply: { type: [string, "null"] }
+        result: {}
+        createdAt: { type: string, format: date-time }
+        finishedAt: { type: [string, "null"], format: date-time }
+    OrgSsoDirectory:
+      type: [object, "null"]
+      description: The bound company's authorization of the WeCom 代开发 app that reads member names; null when not authorized.
+      properties:
+        namesGranted:
+          type: boolean
+          description: Whether WeCom currently lets TeamClu read member names (「姓名」 granted and the app live).
+        lastCheckedAt: { type: [string, "null"], format: date-time }
+        lastError: { type: [string, "null"] }
+        createdAt: { type: string, format: date-time }
     DiagnosticReceipt:
       type: object
       required: [receiptId, expiresAt]
@@ -12804,10 +13517,11 @@ components:
             - "null"
           format: uuid
           description: >-
-            The app this session belongs to (`sessions.app_id`). Only settable
-            at create. It links the session to the app and does not seat any
-            agent on the app's checkout: pass that workspace in
-            `workspaceByActorId`.
+            The app this session belongs to (`sessions.app_id`). Settable at
+            create; an existing session without one is linked through
+            `POST /v1/sessions/{sessionId}/app`. It links the session to the
+            app and does not seat any agent on the app's checkout: pass that
+            workspace in `workspaceByActorId`.
         primaryAgentActorId:
           type:
             - string

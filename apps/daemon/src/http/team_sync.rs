@@ -160,9 +160,6 @@ async fn reconcile_team_cloud_after_write(
     state: &HttpState,
     team_id: &str,
 ) -> Result<crate::runtime::team_cloud_config::TeamCloudReconcileOutcome, HttpError> {
-    let workspace_paths = team_mcp_workspace_paths_for_state(state, team_id).await;
-    let previous_team_mcp = snapshot_team_mcp(&workspace_paths);
-
     let Some(resolver) = state.team_cloud.as_ref() else {
         return Err(HttpError::runtime_unavailable(
             "team cloud config resolver is not available",
@@ -176,68 +173,7 @@ async fn reconcile_team_cloud_after_write(
         state.runtime_refresh.as_ref(),
     )
     .await;
-    prune_team_mcp_snapshots(team_id, &previous_team_mcp);
     Ok(outcome)
-}
-
-type TeamMcpSnapshot = (
-    std::path::PathBuf,
-    std::collections::HashMap<String, crate::config::workspace_control::McpServerConfig>,
-);
-
-async fn team_mcp_workspace_paths_for_state(
-    state: &HttpState,
-    team_id: &str,
-) -> Vec<std::path::PathBuf> {
-    let rows = match state.backend.as_ref() {
-        Some(backend) => backend
-            .get_workspaces_by_agent(team_id, backend.actor_id())
-            .await
-            .unwrap_or_default(),
-        None => Vec::new(),
-    };
-    team_mcp_workspace_paths(team_id, &rows)
-}
-
-fn snapshot_team_mcp(workspace_paths: &[std::path::PathBuf]) -> Vec<TeamMcpSnapshot> {
-    workspace_paths
-        .iter()
-        .map(|path| (path.clone(), crate::config::team_mcp::scan_team_mcp(path)))
-        .collect()
-}
-
-fn prune_team_mcp_snapshots(team_id: &str, snapshots: &[TeamMcpSnapshot]) {
-    for (workspace_path, previous_team) in snapshots {
-        let path = workspace_path.to_string_lossy().into_owned();
-        if let Err(e) = crate::config::team_mcp::prune_materialised_team_mcp_entries(
-            workspace_path,
-            previous_team,
-        ) {
-            tracing::warn!(
-                team_id,
-                path,
-                error = %e,
-                "failed to prune leftover team MCP copies from opencode.json"
-            );
-        }
-    }
-}
-
-fn team_mcp_workspace_paths(
-    team_id: &str,
-    rows: &[crate::backend::WorkspaceRow],
-) -> Vec<std::path::PathBuf> {
-    let mut paths = std::collections::BTreeSet::new();
-    let default = crate::config::global_team_store::default_workspace_dir(team_id);
-    if default.is_dir() {
-        paths.insert(default);
-    }
-    for row in rows {
-        if let Some((path, _)) = crate::config::workspace_path::listable_local_workspace(row) {
-            paths.insert(std::path::PathBuf::from(path));
-        }
-    }
-    paths.into_iter().collect()
 }
 
 #[derive(Debug, Serialize)]
@@ -329,6 +265,90 @@ pub async fn list_team_skills(
 #[serde(rename_all = "camelCase")]
 pub struct InstallTeamSkillRequest {
     pub version: i64,
+}
+
+/// `GET /v1/team/marketplace/skills?q=&category=&cursor=&limit=` — search the
+/// marketplace catalog for this daemon's team.
+pub async fn search_marketplace_skills(
+    principal: Principal,
+    State(state): State<HttpState>,
+    Query(q): Query<crate::backend::MarketplaceSearch>,
+) -> Result<Json<serde_json::Value>, HttpError> {
+    require_scope(&principal, "workspace:read")?;
+    let (backend, team_id) = daemon_backend_and_team(&state)?;
+    let page = backend
+        .marketplace_skills(&team_id, &q)
+        .await
+        .map_err(|e| HttpError::internal(e.to_string()))?;
+    Ok(Json(page))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdoptMarketplaceSkillRequest {
+    pub marketplace_slug: String,
+    #[serde(default)]
+    pub slug: Option<String>,
+    #[serde(default)]
+    pub version: Option<i64>,
+    /// Also install the adopted version for this agent.
+    #[serde(default)]
+    pub install: bool,
+}
+
+/// `POST /v1/team/marketplace/adopt` — adopt a marketplace skill into this
+/// daemon's team registry. With `install`, the adopted version is then
+/// installed for this agent and materialised, and the reply is
+/// `{ skill, install }`; without it the reply is the adopted team skill.
+pub async fn adopt_marketplace_skill(
+    principal: Principal,
+    State(state): State<HttpState>,
+    Json(body): Json<AdoptMarketplaceSkillRequest>,
+) -> Result<Json<serde_json::Value>, HttpError> {
+    require_scope(&principal, "workspace:write")?;
+    let marketplace_slug = body.marketplace_slug.trim();
+    if marketplace_slug.is_empty() {
+        return Err(HttpError::validation("marketplace slug must not be empty"));
+    }
+    let mut payload = serde_json::json!({ "marketplaceSlug": marketplace_slug });
+    if let Some(slug) = body
+        .slug
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        payload["slug"] = serde_json::json!(slug);
+    }
+    if let Some(version) = body.version {
+        if version < 1 {
+            return Err(HttpError::validation("skill version must be at least 1"));
+        }
+        payload["version"] = serde_json::json!(version);
+    }
+    let (backend, team_id) = daemon_backend_and_team(&state)?;
+    let skill = backend
+        .adopt_marketplace_skill(&team_id, &payload)
+        .await
+        .map_err(|e| HttpError::internal(e.to_string()))?;
+    if !body.install {
+        return Ok(Json(skill));
+    }
+    let slug = skill["slug"]
+        .as_str()
+        .ok_or_else(|| HttpError::internal("adopted skill has no slug"))?
+        .to_string();
+    let version = body
+        .version
+        .or_else(|| skill["latestVersion"].as_i64())
+        .ok_or_else(|| HttpError::internal("adopted skill has no version"))?;
+    backend
+        .record_team_skill_install(&team_id, &slug, version)
+        .await
+        .map_err(|e| HttpError::internal(e.to_string()))?;
+    let Json(install) = reconcile_team_skills_for_state(&state, team_id).await?;
+    Ok(Json(
+        serde_json::json!({ "skill": skill, "install": install }),
+    ))
 }
 
 #[derive(Debug, Serialize)]
@@ -2261,60 +2281,5 @@ mod tests {
             serde_json::from_str(r#"{"workspacePath":"/tmp/ws","forceSync":false}"#).unwrap();
         assert_eq!(with_ws.workspace_path.as_deref(), Some("/tmp/ws"));
         assert!(!with_ws.force_sync);
-    }
-
-    #[test]
-    fn mcp_workspace_paths_include_the_daemon_default_workspace() {
-        let home = tempfile::tempdir().unwrap();
-        let _guard = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
-        let default = crate::config::global_team_store::default_workspace_dir("team-a");
-        std::fs::create_dir_all(&default).unwrap();
-        let regular_home = tempfile::tempdir().unwrap();
-        let regular = regular_home.path().join("regular-workspace");
-        std::fs::create_dir(&regular).unwrap();
-        let rows = vec![crate::backend::WorkspaceRow {
-            id: "ws-1".into(),
-            team_id: "team-a".into(),
-            path: Some(regular.to_string_lossy().into_owned()),
-            archived: false,
-            agent_id: None,
-        }];
-
-        let paths = team_mcp_workspace_paths("team-a", &rows);
-
-        assert!(paths.contains(&default));
-        assert!(paths.contains(&regular));
-    }
-
-    #[test]
-    fn mcp_pruning_uses_the_pre_replacement_team_snapshot() {
-        let daemon_home = tempfile::tempdir().unwrap();
-        let _guard = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(daemon_home.path());
-        let workspace = tempfile::tempdir().unwrap();
-        let legacy_dir = workspace
-            .path()
-            .join(crate::config::global_team_store::TEAM_LINK_NAME)
-            .join(".mcp");
-        std::fs::create_dir_all(&legacy_dir).unwrap();
-        std::fs::write(
-            legacy_dir.join("memory.json"),
-            r#"{"mcpServers":{"memory":{"command":"npx","args":["old-memory"]}}}"#,
-        )
-        .unwrap();
-        std::fs::write(
-            workspace.path().join("opencode.json"),
-            r#"{"mcp":{"memory":{"type":"local","enabled":true,"command":["npx","old-memory"]}}}"#,
-        )
-        .unwrap();
-
-        let snapshots = snapshot_team_mcp(&[workspace.path().to_path_buf()]);
-        std::fs::remove_file(legacy_dir.join("memory.json")).unwrap();
-        prune_team_mcp_snapshots("team-a", &snapshots);
-
-        let persisted = crate::config::team_mcp::read_persisted_mcp(workspace.path()).unwrap();
-        assert!(
-            !persisted.contains_key("memory"),
-            "the old materialised copy is removed even after the team entry disappeared"
-        );
     }
 }

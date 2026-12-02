@@ -159,6 +159,29 @@ export interface MessagePart {
   toolCall?: ToolCall;
 }
 
+/**
+ * A visitor's action on an app page, posted into the app's main session
+ * (docs/specs/2026-11-29-app-agent-session-design.md §4.3). Read from the
+ * message's `metadata.app_action`; the sender is null, so the card names the
+ * app and the visitor instead of an actor.
+ */
+export interface AppActionView {
+  id: string;
+  appId: string;
+  appName?: string;
+  name: string;
+  data: unknown;
+  userId?: string;
+  userEmail?: string;
+  page?: string;
+  gestureAgeMs?: number;
+  /** `server`: posted by the app's backend, with no verified visitor. */
+  origin?: "page" | "server";
+  /** What the app declared the action is about. Not verified. */
+  subjectRef?: string;
+  subjectLabel?: string;
+}
+
 export interface Message {
   id: string;
   sessionId: string;
@@ -168,6 +191,8 @@ export interface Message {
   senderActorId?: string;
   role: "user" | "assistant" | "system";
   content: string;
+  /** Set when this message is a visitor's action on an app page. */
+  appAction?: AppActionView;
   /** Actor mentions rendered as UI-only chips before user-authored content.
    * Routing still uses the v2 envelope/metadata; these labels are not part of
    * the prompt delivered to an agent. */
@@ -224,6 +249,9 @@ export interface Message {
     | null;
   /** Structured native skill violations when turnStatus is unsupported-directory. */
   nativeSkillViolations?: { slug: string; root: string; path?: string }[];
+  /** Daemon `metadata.failure_reason` when turnStatus is failed: the AI gateway
+   *  refused the turn for credits (empty team wallet / member quota). */
+  turnFailureReason?: "insufficient_credits" | "quota_exceeded" | null;
   /** Historical turn: process parts omitted until user expands collapsible. */
   processDeferred?: boolean;
   /** Lightweight process summary while {@link processDeferred} is true. */

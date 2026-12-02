@@ -12,6 +12,7 @@ import { splitAssistantProcessAndFinalParts } from "@/lib/agent/agent-reply-tran
 import type { Message as TeamcluMessage } from "@/lib/proto/teamclu_pb";
 import { MessageKind } from "@/lib/proto/teamclu_pb";
 import type {
+  AppActionView,
   Message as SdkMessage,
   MessagePart,
   ToolCall,
@@ -22,6 +23,7 @@ import {
   agentReplyAttachmentsFromTurnReplies,
 } from "@/lib/attachments/agent-reply-attachments";
 import { agentReplyTextsEquivalent } from "@/lib/agent/agent-reply-text";
+import { parseCreditErrorReason, type CreditErrorReason } from "@/lib/agent/credit-error";
 
 function kindToRole(kind: MessageKind): SdkMessage["role"] {
   switch (kind) {
@@ -53,6 +55,41 @@ function parseMentionDeliverySnapshot(
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+/**
+ * `metadata.app_action` — a visitor's action on an app page. It arrives as a
+ * TEXT message on both paths: the live copy the daemon announces, and history,
+ * whose `app_action` kind string maps to TEXT like every kind this client
+ * does not know.
+ */
+export function parseAppAction(m: TeamcluMessage): AppActionView | undefined {
+  const raw = parseMetadata(m).app_action;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const a = raw as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === "string" && v.length > 0 ? v : undefined);
+  const id = str(a.id);
+  const appId = str(a.appId);
+  const name = str(a.name);
+  if (!id || !appId || !name) return undefined;
+  const subject =
+    a.subject && typeof a.subject === "object" && !Array.isArray(a.subject)
+      ? (a.subject as Record<string, unknown>)
+      : {};
+  return {
+    origin: a.origin === "server" ? "server" : "page",
+    subjectRef: str(subject.ref),
+    subjectLabel: str(subject.label),
+    id,
+    appId,
+    appName: str(a.appName),
+    name,
+    data: a.data ?? {},
+    userId: str(a.userId),
+    userEmail: str(a.userEmail),
+    page: str(a.page),
+    gestureAgeMs: typeof a.gestureAgeMs === "number" ? a.gestureAgeMs : undefined,
+  };
+}
+
 function adaptTeamcluMessageToSdk(m: TeamcluMessage): SdkMessage {
   const mentionActorIds = parseDisplayMentionActorIds(m);
   const mentionDeliverySnapshot = parseMentionDeliverySnapshot(m);
@@ -79,6 +116,7 @@ function adaptTeamcluMessageToSdk(m: TeamcluMessage): SdkMessage {
     role: kindToRole(m.kind),
     // Keep generated prose; only hide English agent-facing status notices.
     content: displayContent,
+    appAction: parseAppAction(m),
     mentionActorIds,
     mentionDeliverySnapshot,
     modelID: m.model || undefined,
@@ -98,6 +136,7 @@ function adaptTeamcluMessageToSdk(m: TeamcluMessage): SdkMessage {
                 ? "no_final_reply"
                 : undefined,
     nativeSkillViolations,
+    turnFailureReason: failed ? turnFailureReasonFromReplies([m]) : undefined,
     parts: displayContent
       ? [
           {
@@ -157,6 +196,16 @@ function isUnsupportedNativeSkillReply(m: TeamcluMessage): boolean {
 function isFailedReply(m: TeamcluMessage): boolean {
   if (parseMetadata(m).turn_status === "failed") return true;
   return isAgentFacingFailedNotice(m.content ?? "");
+}
+
+/** Daemon `metadata.failure_reason` on a failed AGENT_REPLY (gateway credit refusal). */
+function turnFailureReasonFromReplies(replies: TeamcluMessage[]): CreditErrorReason | undefined {
+  for (const reply of replies) {
+    if (!isFailedReply(reply)) continue;
+    const reason = parseCreditErrorReason(parseMetadata(reply).failure_reason);
+    if (reason) return reason;
+  }
+  return undefined;
 }
 
 function parseNativeSkillViolations(
@@ -548,6 +597,8 @@ export function buildFullTurnSdkMessageFromGroup(group: TeamcluMessage[]): SdkMe
   }
   const turnStatus = turnStatusFromReplies(uniqueReplies);
   const nativeSkillViolations = nativeSkillViolationsFromReplies(uniqueReplies);
+  const turnFailureReason =
+    turnStatus === "failed" ? turnFailureReasonFromReplies(uniqueReplies) : undefined;
   const replyText = uniqueReplies
     .map((r) => displayContentForReply(r))
     .filter((text) => text.trim().length > 0)
@@ -595,6 +646,7 @@ export function buildFullTurnSdkMessageFromGroup(group: TeamcluMessage[]): SdkMe
         turnId: group[0]?.turnId?.trim() || undefined,
         turnStatus,
         nativeSkillViolations,
+        turnFailureReason,
         timestamp: new Date(Number(group[0].createdAt) * 1000),
       },
       uniqueReplies,
@@ -634,6 +686,7 @@ export function buildFullTurnSdkMessageFromGroup(group: TeamcluMessage[]): SdkMe
           turnId: group[0]?.turnId?.trim() || undefined,
           turnStatus,
           nativeSkillViolations,
+          turnFailureReason,
           timestamp: new Date(Number(group[0].createdAt) * 1000),
         },
         uniqueReplies,
@@ -703,6 +756,7 @@ export function buildFullTurnSdkMessageFromGroup(group: TeamcluMessage[]): SdkMe
       turnId: group[0]?.turnId?.trim() || undefined,
       turnStatus,
       nativeSkillViolations,
+      turnFailureReason,
       timestamp: new Date(Number(group[0].createdAt) * 1000),
     },
     uniqueReplies,
@@ -834,6 +888,8 @@ function buildDeferredProcessTurnSdkMessage(group: TeamcluMessage[]): SdkMessage
 
   const turnStatus = turnStatusFromReplies(uniqueReplies);
   const nativeSkillViolations = nativeSkillViolationsFromReplies(uniqueReplies);
+  const turnFailureReason =
+    turnStatus === "failed" ? turnFailureReasonFromReplies(uniqueReplies) : undefined;
   const finalParts = extractFinalTextPartsForDeferredTurn(group);
   const finalText = finalParts
     .map((p) => p.text || p.content || "")
@@ -864,6 +920,7 @@ function buildDeferredProcessTurnSdkMessage(group: TeamcluMessage[]): SdkMessage
       turnId,
       turnStatus,
       nativeSkillViolations,
+      turnFailureReason,
       timestamp: new Date(Number(group[0].createdAt) * 1000),
       processDeferred: true,
       processMeta,

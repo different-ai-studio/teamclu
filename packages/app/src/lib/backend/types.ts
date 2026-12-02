@@ -6,6 +6,7 @@ import type { DocumentLibrariesBackend } from "@/lib/backend/cloud-api/document-
 import type { WikiMaintainerBackend } from "@/lib/backend/cloud-api/wiki-maintainer";
 import type { TeamEnvSecretsBackend } from "@/lib/backend/cloud-api/team-env-secrets";
 import type { MemberRoleRef, OrgRolesBackend } from "@/lib/backend/cloud-api/org-roles";
+import type { OrgSsoBackend } from "@/lib/backend/cloud-api/org-sso";
 import type { AdminBackend } from "@/lib/backend/cloud-api/admin";
 import type { OAuthProvider } from "@/lib/auth";
 import type { AppTypeId } from "@/lib/apps/app-types";
@@ -111,6 +112,11 @@ export interface AuthBackend {
   loginWithPhoneUser(phone: string, code: string, userId: string): Promise<AuthSession | null>;
   signInWithOAuth(provider: OAuthProvider): Promise<AuthSession | null>;
   signOut(): Promise<void>;
+  /**
+   * Set or replace the signed-in account's password. The current session is
+   * the proof; the previous password is not sent.
+   */
+  updatePassword(password: string): Promise<void>;
   claimInvite(token: string): Promise<AuthClaimResult>;
   /** Invites matched to the signed-in user's verified email/phone. */
   listPendingInvites(): Promise<PendingInvite[]>;
@@ -273,6 +279,12 @@ export interface SessionsBackend {
     options?: { lock?: boolean },
   ): Promise<boolean>;
   archiveSession(sessionId: string, archivedAt: string): Promise<void>;
+  /**
+   * Link an existing session to an app (`POST /v1/sessions/:id/app`). Linking
+   * to the app it already has is a no-op; another app is a 409. It only links:
+   * seating the agent on the checkout is `openAppSession` (#1885).
+   */
+  linkApp(sessionId: string, appId: string): Promise<void>;
   getSessionParticipants(sessionId: string): Promise<SessionParticipant[]>;
   getSession(sessionId: string, teamId?: string | null): Promise<SessionDetailRow | null>;
   joinSession(sessionId: string): Promise<SessionDetailRow>;
@@ -1485,6 +1497,20 @@ export interface AppAccessCandidate {
   connected: boolean;
 }
 
+/** `GET /v1/apps/:id/agent` — the app's main session (spec 2026-11-29 §4.1). */
+export interface AppMainSessionRow {
+  appId: string;
+  sessionId: string;
+  agentActorId: string;
+  enabled: boolean;
+  dailyActionCap: number;
+  /** Whether the app's own backend may post actions (spec 2026-11-29 §11). */
+  serverActionsEnabled?: boolean;
+  worktreePath: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface AppSessionRow {
   id: string;
   teamId: string;
@@ -1622,7 +1648,21 @@ export interface AppsBackend {
   }): Promise<AppRow>;
   getApp(appId: string): Promise<AppRow | null>;
   listAppSessions(appId: string): Promise<AppSessionRow[]>;
-  updateAppProvisionStatus(appId: string, provisionStatus: string): Promise<AppRow | null>;
+  /** The app's main session, or null when it has none. */
+  getAppMainSession(appId: string): Promise<AppMainSessionRow | null>;
+  /** Stop taking visitor actions. Needs admin; the session stays. */
+  disableAppMainSession(appId: string): Promise<AppMainSessionRow>;
+  /** Let the app's backend post actions, or stop it. Needs admin. */
+  setAppServerActions(appId: string, enabled: boolean): Promise<AppMainSessionRow>;
+  /**
+   * Report the seed lifecycle the desktop drives. `provisionError` is why an
+   * `error` happened; the server stores it so the row says what went wrong.
+   */
+  updateAppProvisionStatus(
+    appId: string,
+    provisionStatus: string,
+    provisionError?: string | null,
+  ): Promise<AppRow | null>;
   /** Rename an app (PATCH name). Returns null on 404. */
   renameApp(appId: string, name: string): Promise<AppRow | null>;
   /**
@@ -1955,6 +1995,8 @@ export interface TeamCluBackend {
   wikiMaintainer: WikiMaintainerBackend;
   teamEnvSecrets: TeamEnvSecretsBackend;
   orgRoles: OrgRolesBackend;
+  /** Enterprise IM sign-in binding of the team's org (WeCom). */
+  orgSso: OrgSsoBackend;
   /** Platform operators of this deployment — not a team role. */
   admin: AdminBackend;
 }

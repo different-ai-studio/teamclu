@@ -62,6 +62,13 @@ export type LoginApp = {
   /** `apps.auth_mode`. Only `platform` has a login wall at all. */
   authMode: string;
   /**
+   * The app takes visitor actions at `/__teamclu/action`, which need a
+   * signed-in visitor even when the app itself has no wall. Such an app may
+   * run this login although `authMode` is not `platform`; who may sign in is
+   * then anyone, as the app is public. Set by the lookup (`withActionLogin`).
+   */
+  actionLogin?: boolean;
+  /**
    * `apps.org_id` — the tenant this login page belongs to.
    *
    * Every identity decision on this page is narrowed to it. Without it the
@@ -96,7 +103,7 @@ export type LookupLoginApp = (appId: string) => Promise<LoginApp | null>;
  * custom domain was refused as "返回地址与该应用不符".
  */
 const LOGIN_APP_COLUMNS =
-  "id, slug, app_code, uses_app_code_domain, name, team_id, org_id, auth_mode, auth_audience, auth_scope, auth_rules, custom_domain, custom_domain_verified_at";
+  "id, slug, app_code, uses_app_code_domain, name, org_id, auth_mode, auth_audience, auth_scope, auth_rules, custom_domain, custom_domain_verified_at";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -128,7 +135,7 @@ export function makeSupabaseLoginAppLookup(
       appCode: data.app_code ?? null,
       usesAppCodeDomain: data.uses_app_code_domain,
       name: data.name ?? null,
-      teamName: await readTeamName(client, data.team_id ?? null),
+      teamName: await readTeamName(client, data.id),
       authMode: data.auth_mode ?? "none",
       orgId: data.org_id ?? null,
       authAudience: data.auth_audience ?? null,
@@ -145,10 +152,12 @@ export function makeSupabaseLoginAppLookup(
  * and a failed read must not become a login page that refuses to render.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function readTeamName(client: any, teamId: string | null): Promise<string | null> {
-  if (!teamId) return null;
+async function readTeamName(client: any, appId: string): Promise<string | null> {
   try {
-    const { data } = await client.from("teams").select("name").eq("id", teamId).maybeSingle();
+    // The app's team is TeamClu's link (app_links), not a column of the app (P3.1).
+    const { data: link } = await client.from("app_links").select("team_id").eq("app_id", appId).maybeSingle();
+    if (!link?.team_id) return null;
+    const { data } = await client.from("teams").select("name").eq("id", link.team_id).maybeSingle();
     return typeof data?.name === "string" && data.name.trim() ? data.name.trim() : null;
   } catch {
     return null;
@@ -249,6 +258,18 @@ function looksLikeEmail(value: string): boolean {
   return at > 0 && at === value.lastIndexOf("@") && at < value.length - 1;
 }
 
+/**
+ * Whether anyone may sign in to this app, not only its org's people.
+ *
+ * An app without a wall that runs this login only for its actions
+ * (`actionLogin`) is public: the visitor is signing in to be named, not to be
+ * let in.
+ */
+function loginAdmitsAnyone(app: LoginApp): boolean {
+  if (app.authMode !== "platform") return true;
+  return appAdmitsAnyAudience(app.authScope, app.authRules, app.authAudience);
+}
+
 async function loadContext(
   params: URLSearchParams,
   deps: LoginServiceDeps,
@@ -261,7 +282,7 @@ async function loadContext(
   // Same answer for "no such app" and "this app has no login": the login
   // service is unauthenticated, and telling them apart would turn it into an
   // app-existence oracle for anyone who can guess ids.
-  if (!app || app.authMode !== "platform") {
+  if (!app || (app.authMode !== "platform" && !app.actionLogin)) {
     return { error: "找不到这个应用，或它没有开启登录。", status: 404 };
   }
 
@@ -839,11 +860,7 @@ async function phoneLoginResult(
       userId,
       tenantOrgId: ctx.app.orgId,
       // App-level, never derived from `next` — see appAdmitsAnyAudience.
-      allowSignup: appAdmitsAnyAudience(
-        ctx.app.authScope,
-        ctx.app.authRules,
-        ctx.app.authAudience,
-      ),
+      allowSignup: loginAdmitsAnyone(ctx.app),
     })) as any;
     if (result?.multiUser && Array.isArray(result.users)) {
       return phoneAccountPage(ctx, phone, code, result.users as PhoneLoginUser[]);
@@ -1029,7 +1046,7 @@ async function handleRoot(
     // none and this app requires one, let them sign in as someone who does
     // instead of bouncing them into the gateway's refusal.
     const tenant = await asTenant(ctx, session, deps);
-    if (tenant.inOrg || appAdmitsAnyAudience(ctx.app.authScope, ctx.app.authRules, ctx.app.authAudience)) {
+    if (tenant.inOrg || loginAdmitsAnyone(ctx.app)) {
       return bounceWithCode(ctx, tenant.user);
     }
   }

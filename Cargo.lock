@@ -287,7 +287,7 @@ dependencies = [
 
 [[package]]
 name = "amuxd"
-version = "0.4.1-beta.127"
+version = "0.4.1-beta.131"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -326,6 +326,7 @@ dependencies = [
  "rumqttc",
  "rustls",
  "semver",
+ "sentry",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1684,9 +1685,9 @@ dependencies = [
 
 [[package]]
 name = "cookie"
-version = "0.18.1"
+version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ddef33a339a91ea89fb53151bd0a4689cfce27055c291dfa69945475d22c747"
+checksum = "d55f2d6c30eeec7d5c6f98bd4395d4abb1895629eab97ee6522d340623615f8a"
 dependencies = [
  "time",
  "version_check",
@@ -2815,9 +2816,9 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
 name = "form_urlencoded"
-version = "1.2.2"
+version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
+checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
 ]
@@ -3612,6 +3613,12 @@ dependencies = [
  "http-body 1.0.1",
  "pin-project-lite",
 ]
+
+[[package]]
+name = "http-range"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "21dec9db110f5f872ed9699c3ecf50cf16f423502706ba5c72462e28d3157573"
 
 [[package]]
 name = "http-types"
@@ -8314,6 +8321,7 @@ dependencies = [
  "gtk",
  "heck 0.5.0",
  "http 1.4.0",
+ "http-range",
  "jni 0.21.1",
  "libc",
  "log",
@@ -8723,7 +8731,7 @@ dependencies = [
 
 [[package]]
 name = "teamclu"
-version = "0.4.1-beta.127"
+version = "0.4.1-beta.131"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -8740,7 +8748,6 @@ dependencies = [
  "flate2",
  "futures-util",
  "gethostname",
- "gtk",
  "hound",
  "ignore",
  "libc",
@@ -8781,7 +8788,6 @@ dependencies = [
  "tauri-plugin-notification",
  "tauri-plugin-shell",
  "tauri-plugin-window-state",
- "teamclu-apps",
  "teamclu-binpath",
  "teamclu-gateway",
  "teamclu-runtime-env",
@@ -8812,7 +8818,9 @@ name = "teamclu-apps"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "serde_json",
+ "tempfile",
  "tokio",
  "urlencoding",
 ]
@@ -9714,9 +9722,9 @@ dependencies = [
 
 [[package]]
 name = "url"
-version = "2.5.8"
+version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed"
+checksum = "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"
 dependencies = [
  "form_urlencoded",
  "idna",

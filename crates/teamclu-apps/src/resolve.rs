@@ -1,6 +1,7 @@
 //! Which app: listing a team's apps, and turning an id, a name or a directory
 //! into exactly one app row.
 
+use crate::OpError;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
@@ -14,8 +15,7 @@ use crate::AppOps;
 pub struct AppSelector {
     pub app_id: Option<String>,
     pub app_name: Option<String>,
-    /// The directory the caller is working in: an MCP sidecar's
-    /// `--workspace`, a CLI's current directory.
+    /// The directory the caller is working in: the CLI's current directory.
     pub workspace_path: Option<String>,
 }
 
@@ -52,14 +52,34 @@ pub fn app_owning_path(workspace: &Path, apps: &[(String, PathBuf)]) -> Option<S
 }
 
 impl AppOps<'_> {
-    pub async fn list_team_apps(&self, team_id: &str) -> Result<Vec<Value>, String> {
-        let listing = self
-            .get(
-                &format!("/v1/apps?teamId={}&limit=100", urlencoding::encode(team_id)),
-                "Listing this team's apps",
-            )
-            .await?;
-        Ok(items_of(&listing))
+    /// Every app in the team, following `nextCursor` to the last page.
+    ///
+    /// Not the first page: resolving a name or a directory to an app needs the
+    /// whole team, and 100 is the server's page cap, not a bound on a team. A
+    /// server from before paging sends no `nextCursor`, which ends it at one.
+    pub async fn list_team_apps(&self, team_id: &str) -> Result<Vec<Value>, OpError> {
+        /// A guard against a cursor that never ends, not a size anyone reaches.
+        const MAX_PAGES: usize = 50;
+        let base = format!("/v1/apps?teamId={}&limit=100", urlencoding::encode(team_id));
+        let mut apps = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..MAX_PAGES {
+            let path = match &cursor {
+                Some(c) => format!("{base}&cursor={}", urlencoding::encode(c)),
+                None => base.clone(),
+            };
+            let listing = self.get(&path, "Listing this team's apps").await?;
+            apps.extend(items_of(&listing));
+            cursor = listing
+                .get("nextCursor")
+                .and_then(Value::as_str)
+                .filter(|c| !c.is_empty())
+                .map(str::to_string);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Ok(apps)
     }
 
     /// Every app this machine holds a checkout for, as `(app_id, workdir)`.
@@ -74,7 +94,7 @@ impl AppOps<'_> {
     /// `list` — the team's apps, each with this machine's checkout when it
     /// has one. One daemon call for every app, not one per app: the path is
     /// how an agent tells the app it is working in from the rest.
-    pub async fn list(&self, team_id: &str) -> Result<Value, String> {
+    pub async fn list(&self, team_id: &str) -> Result<Value, OpError> {
         let apps = self.list_team_apps(team_id).await?;
         let local = self.local_app_workdirs(team_id).await;
         let briefs: Vec<Value> = apps
@@ -112,14 +132,15 @@ impl AppOps<'_> {
         &self,
         team_id: &str,
         selector: &AppSelector,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, OpError> {
         if let Some(id) = &selector.app_id {
             return self.get(&app_path(id, ""), "Reading the app").await;
         }
         if team_id.is_empty() {
-            return Err(
-                "No current team to look the app up in — pass an app id instead".to_string(),
-            );
+            return Err(OpError::invalid(
+                "no_team",
+                "No current team to look the app up in — pass an app id instead",
+            ));
         }
         let Some(name) = &selector.app_name else {
             let id = self.app_id_from_workspace(team_id, selector).await?;
@@ -130,26 +151,39 @@ impl AppOps<'_> {
         let matches: Vec<&Value> = apps
             .iter()
             .filter(|a| {
-                ["name", "slug"].iter().any(|k| {
-                    a.get(*k)
-                        .and_then(Value::as_str)
-                        .map(|n| n.trim().to_lowercase() == wanted)
-                        .unwrap_or(false)
-                })
+                // An id handed to `--app` is still that app: the candidate
+                // list this returns on a miss shows ids, so a caller copying
+                // one from it must not be told it does not exist.
+                let by_id = row_str(a, "id")
+                    .map(|id| id == name.trim())
+                    .unwrap_or(false);
+                by_id
+                    || ["name", "slug"].iter().any(|k| {
+                        a.get(*k)
+                            .and_then(Value::as_str)
+                            .map(|n| n.trim().to_lowercase() == wanted)
+                            .unwrap_or(false)
+                    })
             })
             .collect();
         match matches.len() {
             1 => Ok(matches[0].clone()),
-            0 => Err(format!(
-                "No app named {:?} in this team. Apps: {}",
-                name,
-                Value::Array(apps.iter().map(app_brief).collect())
+            0 => Err(OpError::not_found(
+                "app_not_found",
+                format!(
+                    "No app named {:?} in this team. Apps: {}",
+                    name,
+                    Value::Array(apps.iter().map(app_brief).collect())
+                ),
             )),
-            n => Err(format!(
-                "{:?} matches {} apps — pass the app id instead. Matches: {}",
-                name,
-                n,
-                Value::Array(matches.iter().map(|a| app_brief(a)).collect())
+            n => Err(OpError::not_found(
+                "app_ambiguous",
+                format!(
+                    "{:?} matches {} apps — pass the app id instead. Matches: {}",
+                    name,
+                    n,
+                    Value::Array(matches.iter().map(|a| app_brief(a)).collect())
+                ),
             )),
         }
     }
@@ -163,13 +197,16 @@ impl AppOps<'_> {
         &self,
         team_id: &str,
         selector: &AppSelector,
-    ) -> Result<String, String> {
+    ) -> Result<String, OpError> {
         let ask = format!(
             "name the app by id or name, or run {} to see this team's apps",
-            self.surface().step("manage_app", "list")
+            crate::step("ls")
         );
         let workspace = selector.workspace_path.as_deref().ok_or_else(|| {
-            format!("No app named, and no working directory to resolve one from — {ask}")
+            OpError::invalid(
+                "no_app_named",
+                format!("No app named, and no working directory to resolve one from — {ask}"),
+            )
         })?;
         let apps: Vec<(String, PathBuf)> = self
             .local_app_workdirs(team_id)
@@ -178,7 +215,11 @@ impl AppOps<'_> {
             .map(|(id, dir)| (id, canonical_path(&dir)))
             .collect();
         app_owning_path(&canonical_path(workspace), &apps).ok_or_else(|| {
-            format!("{workspace} is not the checkout of any app in this team — {ask}")
+            OpError::not_found(
+                "not_a_checkout",
+                format!("{workspace} is not the checkout of any app in this team — {ask}"),
+            )
+            .with_next(crate::next_cmd("ls"))
         })
     }
 
@@ -203,7 +244,7 @@ impl AppOps<'_> {
 mod tests {
     use super::*;
     use crate::test_support::{FakeCloud, FakeDaemon, TestHost};
-    use crate::{Method, Surface};
+    use crate::Method;
 
     fn checkouts(pairs: &[(&str, &str)]) -> Vec<(String, PathBuf)> {
         pairs
@@ -242,6 +283,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn listing_reads_every_page() {
+        let cloud = FakeCloud::default();
+        cloud.reply(
+            Method::Get,
+            "/v1/apps?teamId=t1&limit=100",
+            json!({ "items": [{ "id": "a1", "name": "One" }], "nextCursor": "c/1" }),
+        );
+        cloud.reply(
+            Method::Get,
+            "/v1/apps?teamId=t1&limit=100&cursor=c%2F1",
+            json!({ "items": [{ "id": "a2", "name": "Two" }], "nextCursor": null }),
+        );
+        let daemon = FakeDaemon::default();
+        let host = TestHost;
+        let ops = AppOps::new(&cloud, &daemon, &host);
+        let apps = ops.list_team_apps("t1").await.unwrap();
+        let ids: Vec<_> = apps.iter().map(|a| a["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["a1", "a2"]);
+    }
+
+    #[tokio::test]
     async fn a_name_must_match_exactly_one_app() {
         let cloud = FakeCloud::default();
         cloud.reply(
@@ -254,7 +316,7 @@ mod tests {
             ]}),
         );
         let daemon = FakeDaemon::default();
-        let host = TestHost(Surface::Cli);
+        let host = TestHost;
         let ops = AppOps::new(&cloud, &daemon, &host);
 
         let one = AppSelector {
@@ -269,6 +331,12 @@ mod tests {
         };
         let err = ops.resolve_app("t1", &two).await.unwrap_err();
         assert!(err.contains("matches 2 apps"), "{err}");
+
+        let by_id = AppSelector {
+            app_name: Some("a3".into()),
+            ..Default::default()
+        };
+        assert_eq!(ops.resolve_app("t1", &by_id).await.unwrap()["id"], "a3");
 
         let none = AppSelector {
             app_name: Some("blog".into()),
@@ -291,7 +359,7 @@ mod tests {
             r#"{"error":{"code":"not_found","message":"app not found"}}"#,
         );
         let daemon = FakeDaemon::default();
-        let host = TestHost(Surface::Cli);
+        let host = TestHost;
         let ops = AppOps::new(&cloud, &daemon, &host);
         let err = ops
             .resolve_app(
@@ -312,10 +380,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn no_name_and_no_checkout_says_how_to_name_one_on_this_surface() {
+    async fn no_name_and_no_checkout_says_how_to_name_one() {
         let cloud = FakeCloud::default();
         let daemon = FakeDaemon::default();
-        let host = TestHost(Surface::Cli);
+        let host = TestHost;
         let ops = AppOps::new(&cloud, &daemon, &host);
         let err = ops
             .resolve_app(
@@ -327,6 +395,6 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert!(err.contains("`amuxd app list`"), "{err}");
+        assert!(err.contains("`amuxd app ls`"), "{err}");
     }
 }

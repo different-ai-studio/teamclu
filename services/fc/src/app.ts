@@ -1,3 +1,4 @@
+import { wecomDomainVerifyBody } from "./lib/sso/domain-verify.js";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { parseCorsOrigins, resolveCorsAllowOrigin } from "./lib/cors-origin.js";
@@ -11,8 +12,14 @@ import { appsFcRouteDomain, parseAppPublicHost } from "./lib/apps-public-host.js
 import { handleLoginRequest, isLoginHost, type LookupLoginApp, type LoginServiceDeps } from "./lib/apps-login-service.js";
 import { privateFcTriggerUrl, usesPrivateFcOrigin, classifyOriginEndpoint, readAppsOriginAuthConfig, type OriginAuthConfig } from "./lib/apps-origin-auth.js";
 import { verifyAppPrivateOrigin } from "./lib/provisioning/app-runtime-info.js";
-import { appsRegion } from "./lib/provisioning/apps-oss.js";
+import { appsRegion } from "./lib/app-platform/region.js";
 import { applyAuthGate, type GateDeps } from "./lib/apps-auth-gate.js";
+import {
+  handleActionGateway,
+  isActionGatewayPath,
+  logReservedPrefixForward,
+  type AppActionsHook,
+} from "./lib/apps-action-gateway.js";
 import { makeTraefikDynamicEndpoint, type ListTraefikCustomDomains } from "./lib/apps-traefik-provider.js";
 import { renderJoinLinkPage } from "./lib/join-link-page.js";
 
@@ -45,6 +52,11 @@ export type AppDeps = {
    * endpoint is not registered at all.
    */
   listTraefikCustomDomains?: ListTraefikCustomDomains;
+  /**
+   * Where visitor actions (`/__teamclu/action` on an app host) go. Absent,
+   * the action path answers 404 and the SDK still loads.
+   */
+  appActions?: AppActionsHook;
 };
 
 /**
@@ -200,6 +212,19 @@ export function createApp(deps: AppDeps): Hono {
       const toHttps = httpsRedirect(c.req.raw, host!);
       if (toHttps) return toHttps;
 
+      // The action path (spec 2026-11-29 §4.2). Ahead of the wall because it
+      // names the visitor itself, whatever the app's auth mode: an action is
+      // attributed to a person even on a public app.
+      const path = new URL(c.req.url).pathname;
+      if (isActionGatewayPath(path)) {
+        return handleActionGateway(c.req.raw, target, {
+          resolveRoleIdentities: deps.resolveRoleIdentities ?? (async () => []),
+          resolveVisitorRoles: deps.resolveVisitorRoles ?? (async () => []),
+          secureCookies: forwardedProto(c) === "https",
+          actions: deps.appActions,
+        });
+      }
+
       // The login wall. It runs before the proxy so an app that requires a
       // login cannot be reached by any request the gate has not seen — which is
       // the whole reason the wall lives here and not in the app's own code.
@@ -232,6 +257,7 @@ export function createApp(deps: AppDeps): Hono {
         return c.text("app origin is unavailable", 503);
       }
       const res = await proxyToApp(c.req.raw, target.fcEndpoint, fetch, gate.identity, origin);
+      logReservedPrefixForward(target.id, path, res.status);
       // Sliding renewal rides along on whatever the app answered.
       if (gate.setCookie) res.headers.append("Set-Cookie", gate.setCookie);
       return res;
@@ -254,6 +280,13 @@ export function createApp(deps: AppDeps): Hono {
 
   // Container liveness/readiness probe — no DB access.
   app.get("/healthz", (c) => c.json({ ok: true }));
+
+  // WeCom's domain-ownership file (lib/sso/domain-verify.ts). Root path, since
+  // that is where the provider console looks; allowlisted codes only.
+  app.get("/:file{WW_verify_[A-Za-z0-9]+\\.txt}", (c) => {
+    const body = wecomDomainVerifyBody(c.req.param("file"), process.env);
+    return body === null ? c.notFound() : c.text(body);
+  });
 
   // /v1 business routes — registered through the adapter so routes/*.ts are unchanged.
   const v1Router = createHonoRouterAdapter(app, deps);

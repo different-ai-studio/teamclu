@@ -17,6 +17,8 @@ import {
   MessageSquarePlus,
   Lock,
   FolderInput,
+  FolderOpen,
+  Mail,
   CloudDownload,
   CloudOff,
   CloudAlert,
@@ -278,13 +280,20 @@ export interface FileTreeItemProps {
    */
   isPermissionRestricted?: boolean;
   /**
-   * Import local files or folders into this directory, by copy.
+   * Import local files into this directory, by copy.
    *
    * Supplied only for directories inside 资料库 — that root is for files that
    * come from somewhere else and have an owner. 知识库 is written in the app or
    * in Obsidian, so pulling arbitrary files into it is not an action it wants.
    */
   onImportLocal?: (path: string) => void;
+  /** Copy a chosen folder in, as a folder. Same gate as {@link onImportLocal}. */
+  onImportFolder?: (path: string) => void;
+  /**
+   * Read a mailbox folder (Mail.app, Thunderbird, an Outlook .msg folder) and
+   * add it as one folder of messages. Same gate as {@link onImportLocal}.
+   */
+  onImportEmailFolder?: (path: string) => void;
   /**
    * This documents row is listed but not on this device — a file not fetched,
    * or a folder with nothing fetched beneath it.
@@ -358,6 +367,8 @@ export const FileTreeItem = React.memo(function FileTreeItem({
   agentOwned = false,
   isPermissionRestricted,
   onImportLocal,
+  onImportFolder,
+  onImportEmailFolder,
   isNotDownloaded,
   downloadFailed,
   onDownload,
@@ -654,6 +665,18 @@ export const FileTreeItem = React.memo(function FileTreeItem({
           <ContextMenuItem onSelect={guardedMenuAction(() => onImportLocal(node.path))}>
             <FolderInput className="h-4 w-4" />
             {t("fileExplorer.importLocal", "Add files…")}
+          </ContextMenuItem>
+        )}
+        {isDirectory && onDisk && onImportFolder && (
+          <ContextMenuItem onSelect={guardedMenuAction(() => onImportFolder(node.path))}>
+            <FolderOpen className="h-4 w-4" />
+            {t("fileExplorer.importFolder", "Add folder…")}
+          </ContextMenuItem>
+        )}
+        {isDirectory && onDisk && onImportEmailFolder && (
+          <ContextMenuItem onSelect={guardedMenuAction(() => onImportEmailFolder(node.path))}>
+            <Mail className="h-4 w-4" />
+            {t("fileExplorer.importEmailFolder", "Add email folder…")}
           </ContextMenuItem>
         )}
         {isDirectory && onManagePermissions && (

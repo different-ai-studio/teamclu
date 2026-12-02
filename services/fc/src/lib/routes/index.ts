@@ -1,9 +1,11 @@
 import { registerDiagnostics } from "./diagnostics.js";
 import { registerAuth } from "./auth.js";
+import { registerSso } from "./sso.js";
 import { registerTeams } from "./teams.js";
 import { registerSessions } from "./sessions.js";
-import { registerApps } from "./apps.js";
-import { registerGit } from "./git.js";
+import { appTickDeps, registerApps } from "./apps.js";
+import { registerAppGitRoutes, registerGit } from "../forge/git-routes.js";
+import { forgeHeartbeatFromEnv } from "../forge/index.js";
 import { registerMessages } from "./messages.js";
 import { registerSessionAttachments } from "./session-attachments.js";
 import { registerInvites } from "./invites.js";
@@ -35,11 +37,15 @@ import { registerWikiMaintainer } from "./wiki-maintainer.js";
 
 export function registerAllRoutes(router) {
   registerAuth(router);
+  // Owns /v1/auth/sso/* and /v1/teams/:teamId/sso/*; the team-scoped half must
+  // precede workspaces' broader team match, like every team module below.
+  registerSso(router);
   registerDiagnostics(router);
   registerAccount(router);
   registerTeams(router);
   registerSessions(router);
-  registerApps(router);
+  registerApps(router, appTickDeps({ forgeHeartbeat: forgeHeartbeatFromEnv() }));
+  registerAppGitRoutes(router);
   registerGit(router);
   registerMessages(router);
   registerSessionAttachments(router);

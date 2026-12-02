@@ -4,7 +4,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { ChevronRight, File } from "lucide-react";
 
 import { toast } from 'sonner';
-import { copyToClipboard, isTauri } from '@/lib/utils';
+import { cn, copyToClipboard, isTauri } from '@/lib/utils';
 import { useWorkspaceStore, type FileNode } from "@/stores/workspace";
 import { useTeamConflictsStore } from "@/stores/team-conflicts";
 import { withDefaultExtension } from "@/lib/knowledge/knowledge-file-names";
@@ -36,6 +36,11 @@ import { isLlmWikiSyncKey } from "@/lib/knowledge/wiki-vault";
 import { basenameOf, dirnameOf, isPathAtOrUnder, isPathUnder, isSamePath, joinPathLike } from "@/lib/fs-path";
 import { fileNameError } from "@/lib/file-name";
 import { proposeDocumentToKnowledge } from "@/lib/knowledge/propose-from-document";
+import { fsScopeDirsForPicked, isDocumentsImportTarget, libraryDropKind } from "@/lib/knowledge/documents-import";
+import { importPathsIntoDirectory } from "@/lib/knowledge/documents-drop";
+import { currentDesktopOs, emailMailboxDefaultDir, importEmailFolderFromDisk } from "@/lib/knowledge/email-folder";
+import { allowFsScopeDirs } from "@/lib/fs-scope";
+import { LibraryAddDialog } from "./LibraryAddDialog";
 import {
   hasSystemClipboardFiles,
   writeSystemClipboardFiles,
@@ -61,6 +66,7 @@ import {
   openInTerminal,
   moveItem,
   copyItem,
+  copyItemWithReason,
   duplicateItem,
   readFileContent,
 } from "./file-tree-operations";
@@ -101,6 +107,16 @@ interface FileTreeProps {
    * new file is as likely to be `.ts` as anything else.
    */
   defaultFileExtension?: string;
+  /**
+   * Empty 知识库 has no row to hang "New file" on. The column owns the inline
+   * naming row, so the empty pane asks it to start one.
+   */
+  onRootCreateRequest?: (kind: 'file' | 'folder') => void;
+  /**
+   * The file-browser pane this tree is painted in. OS drops are attributed to
+   * its rectangle, which is taller than the rows when the library is empty.
+   */
+  dropPaneRef?: React.RefObject<HTMLElement | null>;
 }
 
 export function FileTree({
@@ -111,6 +127,8 @@ export function FileTree({
   onRootCreateConfirm,
   onRootCreateCancel,
   defaultFileExtension,
+  onRootCreateRequest,
+  dropPaneRef,
 }: FileTreeProps) {
   const { t } = useTranslation();
   const storeFileTree = useWorkspaceStore(s => s.fileTree);
@@ -264,14 +282,17 @@ export function FileTree({
   }, [refreshKnown]);
 
   const { fileTree, placeholderPaths } = useMemo(() => {
-    const merged = mergeKnownDocuments(rawFileTree, knownDocs.keys(), (p) =>
-      teamSyncKeyForPath(p, { syncRoot, workspacePath }),
+    const merged = mergeKnownDocuments(
+      rawFileTree,
+      knownDocs.keys(),
+      (p) => teamSyncKeyForPath(p, { syncRoot, workspacePath }),
+      rootPath,
     );
     return {
       fileTree: pruneKnowledgeNoise(merged.nodes, { syncRoot, workspacePath }),
       placeholderPaths: merged.placeholderPaths,
     };
-  }, [rawFileTree, knownDocs, syncRoot, workspacePath]);
+  }, [rawFileTree, knownDocs, syncRoot, workspacePath, rootPath]);
   // One badge per document, folded from the three things that can be true of
   // it: a conflict sidecar on disk, a local change not yet pushed, a cloud
   // version not yet pulled.
@@ -290,6 +311,10 @@ export function FileTree({
 
   /** Where drops and pastes land when they miss a specific row. */
   const treeRoot = rootPath ?? workspacePath;
+  // 资料库, including the root itself. 知识库 and the workspace tree are not.
+  const documentsTarget =
+    treeRoot && isDocumentsImportTarget(treeRoot, { syncRoot, workspacePath }) ? treeRoot : null;
+  const dropKind = libraryDropKind(treeRoot, { syncRoot, workspacePath });
 
   // Whether the OS pasteboard currently holds files. Refreshed when the window
   // regains focus, which is exactly the Finder-copy-then-switch-back flow, and
@@ -823,33 +848,45 @@ export function FileTree({
    * `copyItem` already handles recursion and name collisions (it appends
    * " copy"), so nothing here needs to know about either.
    */
-  const handleImportLocal = useCallback(async (targetDir: string) => {
+  // Right-click on an empty library. There is no row to attach a menu to.
+  const [libraryAdd, setLibraryAdd] = useState<null | { mode: 'documents' | 'knowledge'; target: string }>(null);
+
+  /**
+   * Copy a pick into a documents directory.
+   *
+   * Files and folders share this. The source stays where it is — a Downloads
+   * folder, a mailbox export — and the copy is what syncs.
+   */
+  const importPicked = useCallback(async (
+    targetDir: string,
+    kind: 'files' | 'folder',
+  ) => {
     if (!isTauri()) return;
     try {
-      const { open } = await import('@tauri-apps/plugin-dialog');
-      const picked = await open({ multiple: true, directory: false });
+      const { safeOpenDialog } = await import('@/lib/workspace/safe-open-dialog');
+      const title = kind === 'folder'
+        ? t('fileExplorer.importFolderTitle', 'Choose a folder')
+        : t('fileExplorer.importFilesTitle', 'Choose files');
+      const picked = kind === 'folder'
+        ? await safeOpenDialog({ multiple: false, directory: true, title })
+        : await safeOpenDialog({ multiple: true, directory: false, title });
       const paths = Array.isArray(picked) ? picked : picked ? [picked] : [];
       if (paths.length === 0) return;
 
-      const { copyItem } = await import('@/components/workspace/file-tree-operations');
-      let failed = 0;
-      for (const source of paths) {
-        // Copying a directory into itself or its own subtree would recurse
-        // until the disk fills. The same guard the paste path applies.
-        if (isPathAtOrUnder(targetDir, source)) {
-          failed++;
-          continue;
-        }
-        if (!(await copyItem(source, targetDir))) failed++;
-      }
+      // The same copy the OS drop uses: scope grant, then one file or folder
+      // at a time, refusing to copy a directory into itself.
+      const outcome = await importPathsIntoDirectory(paths, targetDir, {
+        allowScope: allowFsScopeDirs,
+        copy: copyItemWithReason,
+      });
 
       await expandDirectory(targetDir);
       await refreshFileTree();
-      if (failed > 0) {
+      if (outcome.failures.length > 0) {
         toast.error(
           t('fileExplorer.importFailed', {
             defaultValue: '{{count}} item(s) could not be added',
-            count: failed,
+            count: outcome.failures.length,
           }),
         );
       }
@@ -858,6 +895,68 @@ export function FileTree({
         t('fileExplorer.importFailedGeneric', 'Could not add the selected files'),
       );
       console.error('[FileTree] import failed', e);
+    }
+  }, [expandDirectory, refreshFileTree, t]);
+
+  const handleImportLocal = useCallback(
+    (targetDir: string) => importPicked(targetDir, 'files'),
+    [importPicked],
+  );
+  const handleImportFolder = useCallback(
+    (targetDir: string) => importPicked(targetDir, 'folder'),
+    [importPicked],
+  );
+
+  const handleImportEmailFolder = useCallback(async (targetDir: string) => {
+    if (!isTauri()) return;
+    try {
+      const { safeOpenDialog } = await import('@/lib/workspace/safe-open-dialog');
+      const { homeDir } = await import('@tauri-apps/api/path');
+      let home = '';
+      try {
+        home = await homeDir();
+      } catch {
+        home = '';
+      }
+      const picked = await safeOpenDialog({
+        multiple: false,
+        directory: true,
+        title: t('fileExplorer.importEmailFolderTitle', 'Choose an email folder'),
+        defaultPath: home ? emailMailboxDefaultDir(currentDesktopOs(), home) : undefined,
+      });
+      const source = typeof picked === 'string' ? picked : null;
+      if (!source || isPathAtOrUnder(targetDir, source)) return;
+
+      await allowFsScopeDirs(fsScopeDirsForPicked([source]));
+      const result = await importEmailFolderFromDisk(source, targetDir);
+      if (!result.ok) {
+        toast.error(
+          result.reason === 'pst-only'
+            ? t(
+                'fileExplorer.emailFolderPst',
+                "Outlook data files (.pst / .ost) can't be read directly. Export that mailbox folder as .msg files, then add the folder.",
+              )
+            : result.reason === 'empty'
+              ? t('fileExplorer.emailFolderEmpty', 'That folder has no email messages')
+              : t(
+                  'fileExplorer.emailFolderNotMail',
+                  "That folder doesn't look like email. Use Add folder for other files.",
+                ),
+        );
+        return;
+      }
+      await expandDirectory(targetDir);
+      await refreshFileTree();
+      toast.success(
+        t('fileExplorer.emailFolderImported', {
+          defaultValue: 'Added {{count}} message(s) to "{{folder}}"',
+          count: result.messageCount,
+          folder: result.folderName,
+        }),
+      );
+    } catch (e) {
+      toast.error(t('fileExplorer.importEmailFailed', 'Could not add the email folder'));
+      console.error('[FileTree] email folder import failed', e);
     }
   }, [expandDirectory, refreshFileTree, t]);
 
@@ -1072,6 +1171,11 @@ export function FileTree({
   const flatNodesRef = useRef(flatNodes);
   useEffect(() => { flatNodesRef.current = flatNodes; }, [flatNodes]);
 
+  const getDropPane = useCallback(
+    () => dropPaneRef?.current ?? treeContainerRef.current,
+    [dropPaneRef],
+  );
+
   useOsFileDrop({
     workspacePath,
     treeRoot,
@@ -1083,7 +1187,43 @@ export function FileTree({
     pushUndoRef,
     setDragSourcePath,
     setDragOverPath,
+    libraryKind: dropKind,
+    getDropPane,
   });
+
+  const closeLibraryAdd = () => setLibraryAdd(null);
+  const libraryAddDialog = (
+    <LibraryAddDialog
+      open={libraryAdd !== null}
+      mode={libraryAdd?.mode ?? 'documents'}
+      onOpenChange={(open) => {
+        if (!open) closeLibraryAdd();
+      }}
+      onAddFiles={() => {
+        const dir = libraryAdd?.target;
+        closeLibraryAdd();
+        if (dir) setTimeout(() => { void handleImportLocal(dir); }, 0);
+      }}
+      onAddFolder={() => {
+        const dir = libraryAdd?.target;
+        closeLibraryAdd();
+        if (dir) setTimeout(() => { void handleImportFolder(dir); }, 0);
+      }}
+      onAddEmailFolder={() => {
+        const dir = libraryAdd?.target;
+        closeLibraryAdd();
+        if (dir) setTimeout(() => { void handleImportEmailFolder(dir); }, 0);
+      }}
+      onNewFile={onRootCreateRequest ? () => { closeLibraryAdd(); onRootCreateRequest('file'); } : undefined}
+      onNewFolder={onRootCreateRequest ? () => { closeLibraryAdd(); onRootCreateRequest('folder'); } : undefined}
+    />
+  );
+
+  // Over the library but not on a folder: the import lands in the root, and
+  // the pane itself is the highlight (there is no row for the root).
+  const rootDropActive = Boolean(
+    documentsTarget && dragOverPath && isSamePath(dragOverPath, documentsTarget),
+  );
 
   // An empty tree still has to render the root create row when one is pending:
   // the per-node create flow hangs off a node's context menu, so an empty tree
@@ -1111,6 +1251,50 @@ export function FileTree({
             }
           />
         </div>
+      );
+    }
+    // No row means no context menu. The empty pane is the hit target, and the
+    // dialog is the menu: 资料库 can take files, a folder, or a mailbox folder;
+    // 知识库 can only start a note or a folder.
+    if (documentsTarget || (onRootCreateRequest && treeRoot)) {
+      const knowledgeOnly = !documentsTarget;
+      return (
+        <>
+          <div
+            ref={treeContainerRef}
+            data-testid="library-empty"
+            data-library-drop={dropKind}
+            className={cn(
+              "flex h-full min-h-[240px] w-full cursor-context-menu flex-col items-center justify-center gap-1 px-6 py-8 text-center",
+              rootDropActive && "bg-foreground/[0.04] ring-1 ring-inset ring-foreground/20",
+            )}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setLibraryAdd(
+                documentsTarget
+                  ? { mode: 'documents', target: documentsTarget }
+                  : { mode: 'knowledge', target: treeRoot as string },
+              );
+            }}
+          >
+            <p className="text-sm text-muted-foreground">
+              {knowledgeOnly
+                ? t('fileExplorer.libraryEmptyKnowledge', 'Nothing here yet')
+                : t('fileExplorer.libraryEmpty', 'Nothing here yet')}
+            </p>
+            <p className="max-w-[260px] text-[12px] text-faint">
+              {knowledgeOnly
+                ? t('fileExplorer.libraryEmptyKnowledgeHint', 'Right-click to create a note or a folder.')
+                : t('fileExplorer.libraryEmptyHint', 'Drop files or folders here, or right-click to add them.')}
+            </p>
+            {rootDropActive && (
+              <p className="text-[12px] text-ink-2">
+                {t('fileExplorer.libraryDropRootHint', 'Release to add to Documents')}
+              </p>
+            )}
+          </div>
+          {libraryAddDialog}
+        </>
       );
     }
     return (
@@ -1247,12 +1431,15 @@ export function FileTree({
       };
     })(),
     // 资料库 only — see the prop's own note for why 知识库 does not get this.
-    onImportLocal:
-      node.type === 'directory' &&
-      (teamSyncKeyForPath(node.path, { syncRoot, workspacePath })?.startsWith('documents/') ??
-        false)
-        ? handleImportLocal
-        : undefined,
+    // A directory inside documents, not the root: the root is not a row here.
+    ...(node.type === 'directory' &&
+    (teamSyncKeyForPath(node.path, { syncRoot, workspacePath })?.startsWith('documents/') ?? false)
+      ? {
+          onImportLocal: handleImportLocal,
+          onImportFolder: handleImportFolder,
+          onImportEmailFolder: handleImportEmailFolder,
+        }
+      : {}),
     onManagePermissions: (() => {
       if (!canManageTeam || node.type !== 'directory') return undefined
       const syncKey = teamSyncKeyForPath(node.path, { syncRoot, workspacePath })
@@ -1387,7 +1574,11 @@ export function FileTree({
               }
             : undefined
         }
-        className="outline-none"
+        data-library-drop={dropKind}
+        className={cn(
+          "outline-none min-h-full",
+          rootDropActive && "bg-foreground/[0.04] ring-1 ring-inset ring-foreground/15",
+        )}
       >
         {treeContent}
       </div>

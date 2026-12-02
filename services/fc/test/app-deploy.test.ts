@@ -1,4 +1,4 @@
-import { makeFcOps } from "../src/lib/provisioning/fc-client.js";
+import { makeFcOps } from "../src/lib/app-platform/aliyun/fc.js";
 import { ORIGIN_CONFIG } from "./fixtures/apps-origin-auth/config.js";
 import { finalizeDeploy } from "../src/lib/provisioning/app-deploy.js";
 import { test } from "node:test";
@@ -101,8 +101,8 @@ for (const [operation, failingMethod, providerCode] of [
 ] as const) {
   test(`publish preserves sanitized ${operation} failure stage (${providerCode})`, async () => {
     const client = {
-      getFunction: async () => ({ body: {} }),
-      updateFunction: async () => ({}),
+      getFunction: async () => ({ body: { state: "Active", lastUpdateStatus: "Successful" } }),
+      updateFunctionWithOptions: async () => ({}),
       createTrigger: async () => ({}),
       getTrigger: async () => ({ body: { triggerConfig: JSON.stringify({ disableURLInternet: true }) } }),
       [failingMethod]: async () => { throw Object.assign(new Error("SECRET request JWKS PEM"), {

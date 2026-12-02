@@ -7,6 +7,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
 
+// The handshake callback's error type is tungstenite's `ErrorResponse`, fixed
+// by its signature, so the closure cannot box it.
+#[allow(clippy::result_large_err)]
 #[tokio::test]
 async fn serenity_connects_and_sends_identify_and_heartbeat_over_websocket() {
     tokio::time::timeout(Duration::from_secs(5), async {

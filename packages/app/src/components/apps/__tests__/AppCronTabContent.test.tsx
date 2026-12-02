@@ -102,12 +102,34 @@ describe('AppCronTabContent', () => {
     await waitFor(() => expect(screen.getByText('已停用')).toBeTruthy())
   })
 
+  it('edits an existing task schedule from its visible edit action', async () => {
+    backendMocks.updateAppCronJob.mockResolvedValue(job({ schedule: '0 10 * * *' }))
+    renderTab()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: '编辑定时任务：Daily report' }))
+
+    const schedule = screen.getByTestId('app-cron-schedule')
+    expect(schedule).toHaveProperty('value', '0 9 * * *')
+    await user.clear(schedule)
+    await user.type(schedule, '0 10 * * *')
+    await user.click(screen.getByTestId('app-cron-save'))
+
+    await waitFor(() => expect(backendMocks.updateAppCronJob).toHaveBeenCalledWith(
+      'app-1',
+      'job-1',
+      expect.objectContaining({ schedule: '0 10 * * *' }),
+    ))
+    expect(backendMocks.createAppCronJob).not.toHaveBeenCalled()
+    await waitFor(() => expect(screen.getByText(/0 10 \* \* \* · UTC/)).toBeTruthy())
+  })
+
   it('hides every write control from a member who cannot manage', async () => {
     backendMocks.listAppAccess.mockResolvedValue(null)
     renderTab()
     await waitFor(() => expect(screen.getByTestId('app-cron-readonly')).toBeTruthy())
     expect(screen.queryByTestId('app-cron-new')).toBeNull()
     expect(screen.queryByTestId('app-cron-run-now')).toBeNull()
+    expect(screen.queryByRole('button', { name: '编辑定时任务：Daily report' })).toBeNull()
   })
 
   it('surfaces the failure reason from a manual run', async () => {

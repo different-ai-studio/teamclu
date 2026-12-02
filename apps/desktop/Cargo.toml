@@ -1,6 +1,6 @@
 [package]
 name = "teamclu"
-version = "0.4.1-beta.127"
+version = "0.4.1-beta.131"
 description = "TeamClu - AI Agent Desktop Platform"
 authors = ["TeamClu Team"]
 edition = "2021"
@@ -33,14 +33,17 @@ serde_json = "1"
 teamclu-runtime-env = { path = "../../crates/teamclu-runtime-env" }
 
 [dependencies]
-# `protocol-asset` is deliberately absent: the asset protocol is disabled in
-# tauri.conf.json (SEC-2 / ADR-0009). tauri-build cross-checks the two, so the
-# feature and the config have to be removed together.
-tauri = { version = "2", features = ["macos-private-api", "unstable", "tray-icon"] }
+# `protocol-asset` serves file previews (PDF, Office, audio/video). Its static
+# scope stays empty (SEC-2 / ADR-0009): each file is granted at runtime by
+# `allow_workspace_preview_file`, after the workspace-view check. tauri-build
+# cross-checks this feature against `assetProtocol.enable` in tauri.conf.json,
+# so the two change together.
+tauri = { version = "2", features = ["macos-private-api", "unstable", "tray-icon", "protocol-asset"] }
 tauri-plugin-shell = "2"
 tauri-plugin-fs = "2"
 tauri-plugin-dialog = "2"
-# Direct rfd for safe_save_dialog (catch_unwind around NSSavePanel).
+# Direct rfd for safe_save_dialog / safe_open_dialog (catch_unwind around
+# NSSavePanel / NSOpenPanel).
 # default-features = false: rfd 0.16 defaults to xdg-portal, while
 # tauri-plugin-dialog defaults to gtk3 — enabling both panics the build script
 # on Linux CI. Stay featureless here so dialog's gtk3 wins via unification.
@@ -57,7 +60,6 @@ sys-locale = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 teamclu-types = { path = "../../crates/teamclu-types" }
-teamclu-apps = { path = "../../crates/teamclu-apps" }
 async-trait = "0.1"
 teamclu-skillpack = { path = "../../crates/teamclu-skillpack" }
 teamclu-runtime-env = { path = "../../crates/teamclu-runtime-env" }
@@ -189,12 +191,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_JobObjects",
     "Win32_System_Threading",
     "Win32_UI_Shell",
-    "Win32_UI_Controls",
     "Win32_UI_WindowsAndMessaging",
 ] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-gtk = "0.18"
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }

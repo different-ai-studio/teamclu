@@ -50,6 +50,56 @@ test("parseConfig rejects prefixes that escape documents/", () => {
   );
 });
 
+test("parseConfig accepts an exact file next to a nested folder", () => {
+  const cfg = parseConfig(
+    valid({
+      sources: [
+        {
+          prefix: "documents/handbook/2024/leave.pdf",
+          class: "policy",
+          priority: 10,
+          allowExtensions: ["pdf"],
+        },
+        {
+          prefix: "documents/training/onboarding/",
+          class: "training",
+          priority: 20,
+          allowExtensions: ["md"],
+        },
+      ],
+    }),
+  );
+  assert.deepEqual(
+    cfg.sources.map((source) => source.prefix),
+    ["documents/handbook/2024/leave.pdf", "documents/training/onboarding/"],
+  );
+});
+
+test("parseConfig rejects a file that sits inside a selected folder", () => {
+  assert.throws(
+    () =>
+      parseConfig(
+        valid({
+          sources: [
+            {
+              prefix: "documents/handbook/",
+              class: "policy",
+              priority: 10,
+              allowExtensions: ["pdf"],
+            },
+            {
+              prefix: "documents/handbook/leave.pdf",
+              class: "policy",
+              priority: 11,
+              allowExtensions: ["pdf"],
+            },
+          ],
+        }),
+      ),
+    /overlapping source prefixes/,
+  );
+});
+
 test("parseConfig requires a trailing slash on source prefixes", () => {
   assert.throws(
     () =>

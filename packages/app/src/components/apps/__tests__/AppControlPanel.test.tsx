@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import React from 'react'
 import { AppControlPanel, describeCodeVersion } from '../AppControlPanel'
@@ -28,6 +28,7 @@ const tabMocks = vi.hoisted(() => ({
 
 const storeMocks = vi.hoisted(() => ({
   deployingIds: [] as string[],
+  summaryRevision: 0,
   rename: vi.fn(),
 }))
 
@@ -102,6 +103,7 @@ describe('AppControlPanel', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     storeMocks.deployingIds = []
+    storeMocks.summaryRevision = 0
     backendMocks.listAppAccess.mockResolvedValue([
       {
         memberId: 'member-1',
@@ -155,10 +157,11 @@ describe('AppControlPanel', () => {
     expect(writeText).toHaveBeenCalledWith(url)
   })
 
-  it('shows no git address for an app still on SSH deploy keys', () => {
+  it('shows no git address for an app still on SSH deploy keys', async () => {
     // Its checkout's origin is SSH; there is no address a terminal could use.
     render(<AppControlPanel app={{ ...baseApp, gitAccountAuth: false, gitHttpUrl: null }} />)
     expect(screen.queryByTestId('app-git-url')).toBeNull()
+    await waitFor(() => expect(screen.getByTestId('app-control-open-env').textContent).toContain('2 个变量'))
   })
 
   it('shows a count on every management row', async () => {
@@ -224,6 +227,82 @@ describe('AppControlPanel', () => {
       expect(screen.getByTestId('app-control-open-cron').textContent).toContain('3 个任务')
       expect(screen.getByTestId('app-control-open-env').textContent).toContain('2 个变量')
     })
+  })
+
+  it('shows and opens completed rows while Git and attachment requests remain pending', async () => {
+    backendMocks.getGitHead.mockReturnValue(new Promise(() => {}))
+    backendMocks.listAppFiles.mockReturnValue(new Promise(() => {}))
+    render(<AppControlPanel app={baseApp} />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('app-control-open-data').textContent).toContain('2 张表')
+      expect(screen.getByTestId('app-control-open-access').textContent).toContain('2 位成员')
+      expect(screen.getByTestId('app-control-open-cron').textContent).toContain('3 个任务')
+      expect(screen.getByTestId('app-control-open-env').textContent).toContain('2 个变量')
+    })
+    expect(screen.getByTestId('app-control-open-files').querySelector('svg.animate-spin')).not.toBeNull()
+    await userEvent.setup().click(screen.getByTestId('app-control-open-data'))
+    expect(tabMocks.openAppDataTable).toHaveBeenCalledWith(baseApp, 'orders')
+  })
+
+  it('keeps a failed row independent of a pending sibling', async () => {
+    backendMocks.getGitHead.mockReturnValue(new Promise(() => {}))
+    backendMocks.listAppFiles.mockRejectedValue(new Error('unavailable'))
+    render(<AppControlPanel app={baseApp} />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('app-control-open-files').textContent).toContain('暂时读不到')
+      expect(screen.getByTestId('app-control-open-data').textContent).toContain('2 张表')
+    })
+    await userEvent.setup().click(screen.getByTestId('app-control-open-files'))
+    expect(tabMocks.openAppFiles).toHaveBeenCalledWith(baseApp, '应用附件')
+  })
+
+  it('shows the attachment count before usage finishes', async () => {
+    backendMocks.getAppStorageUsage.mockReturnValue(new Promise(() => {}))
+    render(<AppControlPanel app={baseApp} />)
+
+    await waitFor(() =>
+      expect(screen.getByTestId('app-control-open-files').textContent).toContain('1 个文件'),
+    )
+    await userEvent.setup().click(screen.getByTestId('app-control-open-files'))
+    expect(tabMocks.openAppFiles).toHaveBeenCalledWith(baseApp, '应用附件')
+  })
+
+  it('ignores an old app response after switching apps', async () => {
+    let releaseOld!: (value: unknown) => void
+    backendMocks.listAppDataTables.mockImplementation((id: string) =>
+      id === 'app-1'
+        ? new Promise((resolve) => { releaseOld = resolve })
+        : Promise.resolve({ status: 'ok', tables: [{ name: 'new_table' }] }),
+    )
+    const nextApp = { ...baseApp, id: 'app-2', name: 'Next App' }
+    const { rerender } = render(<AppControlPanel app={baseApp} />)
+    rerender(<AppControlPanel app={nextApp} />)
+    await waitFor(() =>
+      expect(screen.getByTestId('app-control-open-data').textContent).toContain('1 张表'),
+    )
+    await act(async () => { releaseOld({ status: 'ok', tables: [{ name: 'old_a' }, { name: 'old_b' }] }) })
+    expect(screen.getByTestId('app-control-open-data').textContent).toContain('1 张表')
+    await userEvent.setup().click(screen.getByTestId('app-control-open-data'))
+    expect(tabMocks.openAppDataTable).toHaveBeenCalledWith(nextApp, 'new_table')
+  })
+
+  it('ignores a response from before a summary refresh', async () => {
+    let releaseOld!: (value: unknown) => void
+    backendMocks.listAppDataTables
+      .mockImplementationOnce(() => new Promise((resolve) => { releaseOld = resolve }))
+      .mockResolvedValue({ status: 'ok', tables: [{ name: 'fresh' }] })
+    const { rerender } = render(<AppControlPanel app={baseApp} />)
+    storeMocks.summaryRevision += 1
+    rerender(<AppControlPanel app={baseApp} />)
+    await waitFor(() =>
+      expect(screen.getByTestId('app-control-open-data').textContent).toContain('1 张表'),
+    )
+    await act(async () => { releaseOld({ status: 'ok', tables: [{ name: 'old_a' }, { name: 'old_b' }] }) })
+    expect(screen.getByTestId('app-control-open-data').textContent).toContain('1 张表')
+    await userEvent.setup().click(screen.getByTestId('app-control-open-data'))
+    expect(tabMocks.openAppDataTable).toHaveBeenCalledWith(baseApp, 'fresh')
   })
 
   it('opens the data browser without asking the server twice', async () => {
@@ -342,6 +421,7 @@ describe('AppControlPanel', () => {
     )
     expect(screen.getByTestId('app-control-open-auth').textContent).toContain('需要登录 · 任意用户')
     expect(screen.getByTestId('app-control-open-auth').textContent).toContain('1 条页面规则')
+    await waitFor(() => expect(screen.getByTestId('app-control-open-env').textContent).toContain('2 个变量'))
   })
 
   it('says how far behind the deployed commit is', async () => {

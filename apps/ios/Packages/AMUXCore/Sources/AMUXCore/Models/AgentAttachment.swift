@@ -60,6 +60,12 @@ public final class AgentAttachment {
     public var availableCommandsJSON: String
 
     public var lastEventTime: Date?
+    /// JSON `[PendingPermissionRecord]`: tool approvals this session's agent
+    /// is still waiting on, from `LiveSession.pending_permissions`. The live
+    /// `permissionRequest` reaches only a device that had the session open
+    /// when it fired; this lets one that opens it later show the approval.
+    /// Defaulted so the store migrates lightly.
+    public var pendingPermissionsJSON: String = ""
 
     public init(
         actorID: String,
@@ -76,7 +82,8 @@ public final class AgentAttachment {
         currentModel: String? = nil,
         availableModelsJSON: String = "",
         availableCommandsJSON: String = "",
-        lastEventTime: Date? = nil
+        lastEventTime: Date? = nil,
+        pendingPermissionsJSON: String = ""
     ) {
         self.id = AgentAttachment.makeID(actorID: actorID, sessionID: sessionID)
         self.actorID = actorID
@@ -94,6 +101,11 @@ public final class AgentAttachment {
         self.availableModelsJSON = availableModelsJSON
         self.availableCommandsJSON = availableCommandsJSON
         self.lastEventTime = lastEventTime
+        self.pendingPermissionsJSON = pendingPermissionsJSON
+    }
+
+    public var pendingPermissions: [PendingPermissionRecord] {
+        PendingPermissionRecord.decode(pendingPermissionsJSON)
     }
 
     /// The composite key, and the address commands are sent to.

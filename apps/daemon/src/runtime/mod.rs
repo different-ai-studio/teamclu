@@ -1,6 +1,7 @@
 pub mod acp_envelope;
 pub mod acp_event_frame;
 pub mod acp_live_transport;
+pub mod agent_bin;
 mod agent_runtime_state;
 mod agent_trace;
 pub mod attachment_filename;
@@ -8,6 +9,7 @@ pub mod backend;
 pub mod backend_session_metadata;
 pub mod context_registry;
 pub mod context_service;
+pub mod credit_error;
 pub mod env_assembly;
 pub mod execution_context;
 pub mod gateway_token;

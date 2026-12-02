@@ -12,6 +12,7 @@ import {
 } from "../src/lib/supabase-repo.js";
 import { DEFAULT_MESSAGE_LIST_LIMIT } from "../src/lib/routing-utils.js";
 import { preflightAppDeploy } from "../src/lib/provisioning/app-deploy-preflight.js";
+import { CLIENT_PROVISION_ERROR_FALLBACK } from "../src/lib/validation/app-status.js";
 
 test("createSupabaseBusinessRepository creates caller-scoped Supabase client", async () => {
   const calls = [];
@@ -1419,6 +1420,10 @@ function createSelectableQuery(table, calls, data, error) {
       calls.push({ table, op: "in", column, values });
       return query;
     },
+    not(column, operator, value) {
+      calls.push({ table, op: "not", column, operator, value });
+      return query;
+    },
     or(expr) {
       calls.push({ table, op: "or", expr });
       return query;
@@ -1495,6 +1500,90 @@ test("patchWorkspace without archived:true never touches sessions", async () => 
     tableCalls.every((c) => c.table !== "sessions" && c.table !== "session_participants"),
     "a rename must not cascade into session archival",
   );
+});
+
+test("patchWorkspace stamps archived sessions with the workspace row's own updated_at", async () => {
+  const tableCalls = [];
+  const repo = createRepo(fakeSupabase({
+    tableCalls,
+    tableData: {
+      workspaces: [{ id: "ws-1", team_id: "team-1", name: "Repo", path: "/repo", archived: true, updated_at: "2026-11-26T10:32:45.034123+00:00" }],
+      session_participants: [{ session_id: "session-1" }],
+    },
+  }));
+
+  await repo.patchWorkspace("ws-1", { archived: true });
+
+  const update = tableCalls.find((c) => c.table === "sessions" && c.op === "update");
+  assert.equal(update?.row.archived_at, "2026-11-26T10:32:45.034123+00:00");
+});
+
+test("patchWorkspace restoring a workspace brings back the sessions its archive took", async () => {
+  const tableCalls = [];
+  const repo = createRepo(fakeSupabase({
+    tableCalls,
+    tableData: {
+      // What the pre-UPDATE read sees: still archived, stamped at the archive.
+      workspaces: [{ id: "ws-1", team_id: "team-1", name: "Repo", path: "/repo", archived: true, updated_at: "2026-11-26T10:32:45.034123+00:00" }],
+      session_participants: [{ session_id: "session-1" }, { session_id: "session-2" }],
+    },
+  }));
+
+  await repo.patchWorkspace("ws-1", { archived: false });
+
+  const update = tableCalls.find((c) => c.table === "sessions" && c.op === "update");
+  assert.equal(update?.row.archived_at, null);
+  assert.deepEqual(
+    tableCalls.find((c) => c.table === "sessions" && c.op === "update.in")?.values,
+    ["session-1", "session-2"],
+  );
+  assert.deepEqual(
+    tableCalls.find((c) => c.table === "sessions" && c.op === "update.eq"),
+    { table: "sessions", op: "update.eq", column: "archived_at", value: "2026-11-26T10:32:45.034123+00:00" },
+    "only sessions archived at the workspace's archive instant come back",
+  );
+});
+
+test("patchWorkspace archived:false on a live workspace never touches sessions", async () => {
+  const tableCalls = [];
+  const repo = createRepo(fakeSupabase({
+    tableCalls,
+    tableData: {
+      workspaces: [{ id: "ws-1", team_id: "team-1", name: "Repo", path: "/repo", archived: false, updated_at: "2026-11-26T10:00:00+00:00" }],
+      session_participants: [{ session_id: "session-1" }],
+    },
+  }));
+
+  await repo.patchWorkspace("ws-1", { archived: false });
+
+  assert.ok(tableCalls.every((c) => c.table !== "sessions" && c.table !== "session_participants"));
+});
+
+test("patchWorkspace moves path_key with path so the unique index sees the new folder", async () => {
+  const tableCalls = [];
+  const repo = createRepo(fakeSupabase({
+    tableCalls,
+    tableData: { workspaces: [{ id: "ws-1", team_id: "team-1", name: "Repo", path: "C:/Users/a/TeamClu" }] },
+  }));
+
+  await repo.patchWorkspace("ws-1", { path: "C:\\Users\\a\\TeamClu\\" });
+
+  const update = tableCalls.find((c) => c.table === "workspaces" && c.op === "update");
+  assert.equal(update?.row.path, "C:/Users/a/TeamClu");
+  assert.equal(update?.row.path_key, "C:/Users/a/TeamClu");
+});
+
+test("patchWorkspace without a path leaves path and path_key alone", async () => {
+  const tableCalls = [];
+  const repo = createRepo(fakeSupabase({
+    tableCalls,
+    tableData: { workspaces: [{ id: "ws-1", team_id: "team-1", name: "Renamed", path: "/repo" }] },
+  }));
+
+  await repo.patchWorkspace("ws-1", { name: "Renamed" });
+
+  const update = tableCalls.find((c) => c.table === "workspaces" && c.op === "update");
+  assert.ok(!("path" in update.row) && !("path_key" in update.row));
 });
 
 // --- Actor directory ---
@@ -2498,12 +2587,16 @@ test("apps: typePendingRedeploy is derived from the deployed type", async () => 
   );
 });
 
-test("apps: listApps filters by team_id, orders created_at desc, limits", async () => {
+test("apps: listApps filters by team through app_links, not apps.team_id (P3.1)", async () => {
   const calls: any[] = [];
   const repo = appsRepo(appsSupabase({ seed: { apps: [APP_ROW] }, calls }));
   await repo.listApps({ teamId: "team-7", limit: 25 });
-  const teamEq = calls.find((c) => c.table === "apps" && c.column === "team_id");
+  const select = calls.find((c) => c.table === "apps" && c.op === "select");
+  assert.match(select?.columns ?? "", /app_links!inner\(team_id\)/);
+  assert.doesNotMatch(select?.columns ?? "", /\bteam_id\b(?!\))/, "apps.team_id is not selected");
+  const teamEq = calls.find((c) => c.table === "apps" && c.column === "app_links.team_id");
   assert.equal(teamEq?.value, "team-7");
+  assert.equal(calls.some((c) => c.table === "apps" && c.column === "team_id"), false);
 });
 
 test("apps: listApps says how the caller is related to each app, owner before invited before team", async () => {
@@ -2516,12 +2609,13 @@ test("apps: listApps says how the caller is related to each app, owner before in
     { ...APP_ROW, id: "team-only", created_by_actor_id: "actor-lin", visibility: "team" },
   ];
   const calls: any[] = [];
-  // The grants are read with the service role, filtered to the caller's actor
-  // in THIS team: the caller-token policy keys on current_member_id(), which is
-  // the user's oldest actor and so hides their grants in any later team.
-  const admin = appsSupabase({
+  // The caller's grants are read by account (app_grants, P3.1), with their own
+  // token; the grantor's account is named as their actor in the app's team.
+  const repo = appsRepo(appsSupabase({
     calls,
     seed: {
+      apps,
+      actors: [{ id: "actor-lin", team_id: "team-1", user_id: "user-lin" }, { id: "actor-x", team_id: "team-1", user_id: "user-x" }],
       app_member_access: [
         { app_id: "mine-granted", member_id: me, permission_level: "admin", granted_by_member_id: "actor-x" },
         { app_id: "team-granted", member_id: me, permission_level: "prompt", granted_by_member_id: "actor-lin" },
@@ -2529,8 +2623,7 @@ test("apps: listApps says how the caller is related to each app, owner before in
         { app_id: "team-only", member_id: "actor-someone-else", permission_level: "admin", granted_by_member_id: "actor-lin" },
       ],
     },
-  });
-  const repo = appsRepo(appsSupabase({ seed: { apps } }), { createServiceRoleClient: () => admin });
+  }));
 
   const items = await repo.listApps({ teamId: "team-1", limit: 100 });
   const byId = Object.fromEntries(items.map((a: any) => [a.id, [a.relationship, a.invitedByActorId]]));
@@ -2542,11 +2635,12 @@ test("apps: listApps says how the caller is related to each app, owner before in
     "personal-granted": ["invited", null],
     "team-only": ["team", null],
   });
-  const memberEq = calls.find((c) => c.table === "app_member_access" && c.column === "member_id");
-  assert.equal(memberEq?.value, me);
+  const mine = calls.find((c) => c.table === "app_grants" && c.column === "principal_user_id");
+  assert.equal(mine?.value, "user-app-1");
+  assert.equal(calls.some((c) => c.table === "app_member_access"), false, "the legacy grant table is not read");
 });
 
-test("apps: listApps still labels every app when the grants cannot be read", async () => {
+test("apps: listApps needs no service role — every TeamClu field is read with the caller's token", async () => {
   const apps = [
     { ...APP_ROW, id: "mine", created_by_actor_id: "actor-app-1", visibility: "personal" },
     { ...APP_ROW, id: "team", created_by_actor_id: "actor-lin", visibility: "team" },
@@ -2568,17 +2662,15 @@ test("apps: listApps still labels every app when the grants cannot be read", asy
 });
 
 test("apps: getApp carries the caller's relationship too", async () => {
-  const admin = appsSupabase({
+  const repo = appsRepo(appsSupabase({
     seed: {
+      apps: [{ ...APP_ROW, created_by_actor_id: "actor-lin" }],
+      actors: [{ id: "actor-lin", team_id: APP_ROW.team_id, user_id: "user-lin" }],
       app_member_access: [
         { app_id: "app-1", member_id: "actor-app-1", permission_level: "prompt", granted_by_member_id: "actor-lin" },
       ],
     },
-  });
-  const repo = appsRepo(
-    appsSupabase({ seed: { apps: [{ ...APP_ROW, created_by_actor_id: "actor-lin" }] } }),
-    { createServiceRoleClient: () => admin },
-  );
+  }));
 
   const app = await repo.getApp("app-1");
 
@@ -2686,6 +2778,9 @@ test("apps: listAppAccess returns rows for creator", async () => {
     granted_by_member_id: "actor-app-1",
     created_at: "2026-08-27T00:00:00.000Z",
   }];
+  // A legacy grant to an agent that never got an account: a grant is to an
+  // account (app_grants, P2.1/P3.1), so it was never projected and is not
+  // listed. New ones are refused (agent_not_connected); it could never act.
   const unclaimedAgent = { id: "agent-3", team_id: "team-1", actor_type: "agent", user_id: null };
   accessRows.push({
     app_id: "app-1",
@@ -2694,15 +2789,15 @@ test("apps: listAppAccess returns rows for creator", async () => {
     granted_by_member_id: "actor-app-1",
     created_at: "2026-08-28T00:00:00.000Z",
   });
+  const creator = { id: "actor-app-1", team_id: "team-1", actor_type: "member", user_id: "user-app-1" };
   const admin = appsSupabase({
-    seed: { apps: [APP_ROW], app_member_access: accessRows, actors: [MEMBER_2_ACTOR, unclaimedAgent] },
+    seed: { apps: [APP_ROW], app_member_access: accessRows, actors: [creator, MEMBER_2_ACTOR, unclaimedAgent] },
   });
   const repo = appsRepo(appsSupabase({ seed: { apps: [APP_ROW] } }), {
     createServiceRoleClient: () => admin,
   });
   const items = await repo.listAppAccess("app-1");
-  // A row written before the rename still reads back under the new name; an
-  // agent with no account yet is marked not connected.
+  // A row written before the rename still reads back under the new name.
   assert.deepEqual(items, [{
     memberId: "member-2",
     permissionLevel: "write",
@@ -2710,16 +2805,6 @@ test("apps: listAppAccess returns rows for creator", async () => {
     createdAt: "2026-08-27T00:00:00.000Z",
     actorType: "member",
     connected: true,
-    displayName: null,
-    inherited: false,
-    inheritedFrom: null,
-  }, {
-    memberId: "agent-3",
-    permissionLevel: "read",
-    grantedByMemberId: "actor-app-1",
-    createdAt: "2026-08-28T00:00:00.000Z",
-    actorType: "agent",
-    connected: false,
     displayName: null,
     inherited: false,
     inheritedFrom: null,
@@ -3018,12 +3103,10 @@ test("apps: an agent administers the apps it created, and no others", async () =
   const repo = appsRepo(appsSupabase({ seed: { apps: [own] }, actorRow: agent }));
   assert.deepEqual(await repo.resolveAppCallerPermissionForApp(own), {
     level: "admin",
-    callerActorId: "agent-actor-1",
-    // Written to `*_member_id` columns, which reference `amux.members`.
-    callerMemberId: null,
     inherited: false,
+    callerUserId: "user-app-1",
   });
-  assert.equal(await repo.isAppCreator("team-1", "agent-actor-1"), true);
+  assert.equal(await repo.isAppCreator(own), true);
 
   // On an app it did not make, an agent has exactly what it was granted
   // (grants are keyed on actors since 20261117000000) ...
@@ -3038,9 +3121,8 @@ test("apps: an agent administers the apps it created, and no others", async () =
   );
   assert.deepEqual(await granted.resolveAppCallerPermissionForApp(GITEA_MANAGED_APP), {
     level: "write",
-    callerActorId: "agent-actor-1",
-    callerMemberId: null,
     inherited: false,
+    callerUserId: "user-app-1",
   });
   // ... and with no grant, nothing.
   const ungranted = appsRepo(appsSupabase({ seed: { apps: [GITEA_MANAGED_APP] }, actorRow: agent }));
@@ -3247,6 +3329,7 @@ test("apps: git head compares against the deployed commit only when asked", asyn
   const managed = {
     ...APP_ROW,
     created_by_actor_id: "actor-app-1",
+    git_remote_url: "git@gitea.example:teamclaw-apps/tc-app-app-1.git",
     git_auth_kind: "gitea_deploy_key",
     git_commit_sha: "deadbee",
   };
@@ -3276,6 +3359,7 @@ test("apps: a deployed commit that IS the head needs no forge round trip", async
   const managed = {
     ...APP_ROW,
     created_by_actor_id: "actor-app-1",
+    git_remote_url: "git@gitea.example:teamclaw-apps/tc-app-app-1.git",
     git_auth_kind: "gitea_deploy_key",
     git_commit_sha: "abc123",
   };
@@ -3295,6 +3379,7 @@ test("apps: an app that never deployed reports an unknown distance, not zero", a
   const managed = {
     ...APP_ROW,
     created_by_actor_id: "actor-app-1",
+    git_remote_url: "git@gitea.example:teamclaw-apps/tc-app-app-1.git",
     git_auth_kind: "gitea_deploy_key",
     git_commit_sha: null,
   };
@@ -3648,6 +3733,47 @@ test("apps: createApp grants write to the agents the caller picked", async () =>
   assert.deepEqual(upserts.map((c) => [c.row.member_id, c.row.permission_level]), [["agent-7", "write"]]);
 });
 
+test("apps: an app an agent creates is granted admin to the agent's owner", async () => {
+  // `amuxd app create` runs as the daemon's agent account; delegation only
+  // runs owner → agent, so without this grant the owner could not see it (#1885).
+  const calls: any[] = [];
+  const agentActor = { id: "agent-7", team_id: "team-1", actor_type: "agent", user_id: "daemon-7" };
+  const owner = { id: "member-1", team_id: "team-1", actor_type: "member", user_id: "owner-1" };
+  const supabase = appsSupabase({
+    calls,
+    actorRow: agentActor,
+    seed: {
+      actors: [agentActor, owner],
+      agents: [{ id: "agent-7", owner_member_id: "member-1", status: "active" }],
+    },
+  });
+  const repo = appsRepo(supabase, { createServiceRoleClient: () => supabase.serviceRole() });
+  await repo.createApp({
+    teamId: "team-1",
+    name: "Agent App",
+    type: "slides",
+    gitRemoteUrl: "https://github.com/owner/repo.git",
+  });
+  const upserts = calls.filter((c) => c.table === "app_member_access" && c.op === "upsert");
+  assert.deepEqual(upserts.map((c) => [c.row.member_id, c.row.permission_level]), [["member-1", "admin"]]);
+});
+
+test("apps: an app a member creates grants nobody else", async () => {
+  const calls: any[] = [];
+  const supabase = appsSupabase({
+    calls,
+    seed: { agents: [{ id: "agent-7", owner_member_id: "actor-app-1", status: "active" }] },
+  });
+  const repo = appsRepo(supabase, { createServiceRoleClient: () => supabase.serviceRole() });
+  await repo.createApp({
+    teamId: "team-1",
+    name: "Member App",
+    type: "slides",
+    gitRemoteUrl: "https://github.com/owner/repo.git",
+  });
+  assert.deepEqual(calls.filter((c) => c.table === "app_member_access" && c.op === "upsert"), []);
+});
+
 test("apps: updateApp returns null when no row updated (RLS non-creator)", async () => {
   const repo = appsRepo(appsSupabase({ seed: { apps: [] } }));
   const result = await repo.updateApp("app-1", { name: "New" });
@@ -3667,6 +3793,51 @@ test("apps: updateApp advances provisionStatus through a legal transition", asyn
   }));
   const result = await repo.updateApp("app-1", { provisionStatus: "seeding" });
   assert.equal(result?.provisionStatus, "seeding");
+});
+
+test("apps: updateApp stores the client's reason with provisionStatus error", async () => {
+  const calls: any[] = [];
+  const repo = appsRepo(appsSupabase({
+    seed: { apps: [{ ...APP_ROW, provision_status: "repo_created" }] },
+    calls,
+  }));
+  await repo.updateApp("app-1", { provisionStatus: "error", provisionError: "  git: command not found  " });
+  const upd = calls.filter((c) => c.table === "apps" && c.op === "update");
+  assert.equal(upd.at(-1).row.provision_status, "error");
+  assert.equal(upd.at(-1).row.provision_error, "git: command not found");
+});
+
+test("apps: a client error with no reason still says something", async () => {
+  const calls: any[] = [];
+  const repo = appsRepo(appsSupabase({
+    seed: { apps: [{ ...APP_ROW, provision_status: "pending" }] },
+    calls,
+  }));
+  await repo.updateApp("app-1", { provisionStatus: "error" });
+  const upd = calls.filter((c) => c.table === "apps" && c.op === "update");
+  assert.equal(upd.at(-1).row.provision_error, CLIENT_PROVISION_ERROR_FALLBACK);
+});
+
+test("apps: a reseed that reaches ready clears the old seed failure", async () => {
+  const calls: any[] = [];
+  const repo = appsRepo(appsSupabase({
+    seed: { apps: [{ ...APP_ROW, provision_status: "error", provision_error: "git: command not found" }] },
+    calls,
+  }));
+  await repo.updateApp("app-1", { provisionStatus: "ready" });
+  const upd = calls.filter((c) => c.table === "apps" && c.op === "update");
+  assert.equal(upd.at(-1).row.provision_error, null);
+});
+
+test("apps: provisionError is ignored unless the status is error", async () => {
+  const calls: any[] = [];
+  const repo = appsRepo(appsSupabase({
+    seed: { apps: [{ ...APP_ROW, provision_status: "pending" }] },
+    calls,
+  }));
+  await repo.updateApp("app-1", { provisionStatus: "ready", provisionError: "stale" });
+  const upd = calls.filter((c) => c.table === "apps" && c.op === "update");
+  assert.equal("provision_error" in upd.at(-1).row, false);
 });
 
 test("apps: updateApp rejects an illegal provisionStatus jump", async () => {
@@ -3901,10 +4072,40 @@ test("a late build failure cannot overwrite a concurrent finalize or newer token
   }
 });
 
-test("a stale provider deployment cannot be reclaimed by a new preflight", async () => {
+// Reversed from #1726 ("stale age alone cannot release them") after Belayo
+// 2026-11-25, where a finalize hung for hours and only hand-written SQL could
+// free the app. A deploy's unknown outcome is resolved by deploying again;
+// undeploy keeps its fence. See app-deploy-reclaim.ts.
+test("a provider deployment abandoned in deploying is reclaimed by a new preflight", async () => {
+  const app = { ...APP_ROW, provision_status: "ready", fc_status: "deploying", deploy_token: APP_PREFLIGHT_TOKEN, deploy_started_at: "2020-01-01T00:00:00Z" };
+  const db = appsSupabase({ seed: { apps: [app] } });
+  const { data: operation } = await db.rpc("begin_app_lifecycle", { p_app_id: "app-1", p_kind: "deploy", p_token: APP_PREFLIGHT_TOKEN });
+  operation.in_flight = true;
+  operation.updated_at = "2020-01-01T00:05:00Z";
+  // Past the reclaim, preflight goes on to runtime checks this fixture does
+  // not model; what matters is that it is no longer refused as in progress.
+  await appsRepo(db).preflightAppDeploy("app-1", { revision: APP_REVISION, declaration: APP_DECLARATION })
+    .catch((e: any) => assert.ok(!["lifecycle_conflict", "deploy_in_progress"].includes(e.code), e.code));
+  // The fixture replaces rows on update, so read them back.
+  const op = (await db.from("app_lifecycle_operations").select("*").eq("id", operation.id).maybeSingle()).data;
+  assert.equal(op.status, "succeeded");
+  assert.equal(op.in_flight, false);
+  assert.match(op.error, /^reclaimed:/);
+  const row = (await db.from("apps").select("*").eq("id", "app-1").maybeSingle()).data;
+  assert.equal(row.fc_status, "deploy_error");
+  assert.match(row.provision_error, /stopped responding while finalizing/);
+});
+
+test("a finalize that took over recently is not reclaimed, however old the deploy", async () => {
   const calls: any[] = [];
-  const db = appsSupabase({ calls, seed: { apps: [{ ...APP_ROW, provision_status: "ready", fc_status: "deploying", deploy_token: APP_PREFLIGHT_TOKEN, deploy_started_at: "2020-01-01T00:00:00Z" }] } });
-  await assert.rejects(() => appsRepo(db).preflightAppDeploy("app-1", { revision: APP_REVISION, declaration: APP_DECLARATION }), (e: any) => e.code === "lifecycle_conflict");
+  const app = { ...APP_ROW, provision_status: "ready", fc_status: "deploying", deploy_token: APP_PREFLIGHT_TOKEN, deploy_started_at: "2020-01-01T00:00:00Z" };
+  const db = appsSupabase({ calls, seed: { apps: [app] } });
+  const { data: operation } = await db.rpc("begin_app_lifecycle", { p_app_id: "app-1", p_kind: "deploy", p_token: APP_PREFLIGHT_TOKEN });
+  operation.in_flight = true;
+  operation.updated_at = new Date().toISOString();
+  await assert.rejects(() => appsRepo(db).preflightAppDeploy("app-1", { revision: APP_REVISION, declaration: APP_DECLARATION }), (e: any) => e.code === "deploy_in_progress");
+  assert.equal(operation.status, "pending");
+  assert.equal(app.fc_status, "deploying");
   assert.equal(calls.some(c => c.table === "apps" && c.op === "update"), false);
 });
 
@@ -3919,7 +4120,12 @@ test("deploy_error preserves a provider timeout lifecycle fence", async () => {
 test("preflight cancellation delegates the matching token to the atomic database operation", async () => {
   const db = appsSupabase({ seed: { apps: [APP_ROW] } });
   let seen: unknown;
-  db.rpc = async (name, args) => { seen = { name, args }; return { data: true, error: null }; };
+  const realRpc = db.rpc.bind(db);
+  db.rpc = async (name, args) => {
+    if (name === "caller_app_access") return realRpc(name, args);
+    seen = { name, args };
+    return { data: true, error: null };
+  };
   assert.deepEqual(await appsRepo(db).cancelAppDeployPreflight("app-1", { deployToken: APP_PREFLIGHT_TOKEN }), { cancelled: true });
   assert.deepEqual(seen, { name: "cancel_app_deploy_preflight", args: { p_app_id: "app-1", p_token: APP_PREFLIGHT_TOKEN } });
 });
@@ -4117,6 +4323,22 @@ test("redeploy retains the legacy function name from preflight through finalize"
   assert.equal(finalizedName, "legacy-fn");
 });
 
+test("finalize records the deployed revision in deployed_revision and, until P3.4, git_commit_sha", async () => {
+  // P3.3: the platform's own column, written alongside the one an older FC reads.
+  const calls: any[] = [];
+  const repo = appsRepo(appsSupabase({ calls, seed: { apps: [{ ...APP_ROW, provision_status: "ready" }] } }), {
+    startDeploy: async (input: any) => ({ fcFunctionName: "fn", fcRegion: input.region,
+      ossObjectName: "apps/app-1/code.zip", presignedPut: "https://oss/put" }),
+    finalizeDeploy: async () => ({ fcEndpoint: "https://new.fcapp.run" }),
+  });
+  const started = await repo.deployApp("app-1", APP_DEPLOY);
+  const app: any = await repo.finalizeDeploy("app-1", appFinalize(started.deployToken));
+  const live = calls.find((c) => c.table === "apps" && c.op === "update" && c.row.fc_status === "live");
+  assert.equal(live?.row.deployed_revision, APP_SHA);
+  assert.equal(live?.row.git_commit_sha, APP_SHA);
+  assert.equal(app.gitCommitSha, APP_SHA, "the response field reads deployed_revision");
+});
+
 test("apps: deployApp wraps startDeploy failure as 502", async () => {
   const repo = appsRepo(
     appsSupabase({ seed: { apps: [{ ...APP_ROW, provision_status: "ready" }] } }),
@@ -4241,12 +4463,14 @@ test("duplicate finalize claims the token and awaiting_build state only once", a
   assert.ok(calls.some(c => c.table === "apps" && c.op === "update.eq" && c.column === "deploy_token" && c.value === started.deployToken));
 });
 
-test("apps: finalizeDeploy pins apps.org_id on the first success", async () => {
+test("apps: finalizeDeploy deploys to the app's own org and keeps it on the row", async () => {
+  // P2.4b: the org is the app's (`apps.org_id`, NOT NULL since
+  // 20260924100000), never derived from a team at finalize.
   const calls: any[] = [];
   const seen: any[] = [];
   const repo = appsRepo(
     appsSupabase({
-      seed: { apps: [{ ...APP_ROW, provision_status: "ready" }], teams: [{ id: "team-1", oid: "org-old" }] },
+      seed: { apps: [{ ...APP_ROW, org_id: "org-old", provision_status: "ready" }], teams: [{ id: "team-1", oid: "org-team" }] },
       calls,
     }),
     {
@@ -4263,10 +4487,10 @@ test("apps: finalizeDeploy pins apps.org_id on the first success", async () => {
   const started = await repo.deployApp("app-1", APP_DEPLOY);
   await repo.finalizeDeploy("app-1", appFinalize(started.deployToken));
 
-  assert.equal(seen[0].orgId, "org-old", "first finalize derives the org from the team");
+  assert.equal(seen[0].orgId, "org-old", "the app's org, not the team's");
   const upd = calls.filter((c) => c.table === "apps" && c.op === "update" && c.row?.fc_status === "live");
   assert.equal(upd.length, 1);
-  assert.equal(upd[0].row.org_id, "org-old", "the derived org is written back to the row");
+  assert.equal(upd[0].row.org_id, "org-old", "the org stays stamped on the row");
 });
 
 test("apps: finalizeDeploy deploys to the stored org even after teams.oid changes", async () => {
@@ -4316,8 +4540,8 @@ test("apps: finalizeDeploy stamps org_id on a static app too", async () => {
   const repo = appsRepo(
     appsSupabase({
       seed: {
-        apps: [{ ...APP_ROW, type: "static_web", provision_status: "ready" }],
-        teams: [{ id: "team-1", oid: "org-old" }],
+        apps: [{ ...APP_ROW, org_id: "org-old", type: "static_web", provision_status: "ready" }],
+        teams: [{ id: "team-1", oid: "org-team" }],
       },
       calls,
     }),
@@ -4444,6 +4668,23 @@ test("apps: finalizeDeploy wraps finalize failure as 502", async () => {
     () => repo.finalizeDeploy("app-1", appFinalize(started.deployToken)),
     (err: any) => err?.code === "finalize_failed" && err?.statusCode === 502,
   );
+});
+
+test("apps: an unresolved FC write timeout keeps the lifecycle fence", async () => {
+  const db = appsSupabase({ seed: { apps: [{ ...APP_ROW, provision_status: "ready" }] } });
+  const repo = appsRepo(db, {
+    readRuntimeCatalog: async () => ({ candidates: [{ arn: "acs:fc:cn-hangzhou:official:layers/Nodejs20/versions/3", region: "cn-hangzhou", compatibleRuntime: ["custom.debian10"], teamcluDeployable: "teamcluDeployable" }], sourceStatus: { officialLayers: { complete: true } } }),
+    startDeploy: async () => ({ fcFunctionName: "tc-app-1", fcRegion: "cn-hangzhou",
+      ossObjectName: "apps/app-1/code.zip", presignedPut: "https://oss/put?sig=x" }),
+    finalizeDeploy: async () => { throw Object.assign(new Error("FC write timed out"), { code: "ConnectTimeout" }); },
+  });
+  const started = await repo.deployApp("app-1", APP_DEPLOY);
+  await assert.rejects(() => repo.finalizeDeploy("app-1", appFinalize(started.deployToken)),
+    (error: any) => error.code === "finalize_failed" && error.statusCode === 502);
+  assert.equal((await repo.getApp("app-1"))?.fcStatus, "deploy_error");
+  const next = await repo.preflightAppDeploy("app-1", { revision: APP_REVISION, declaration: APP_DECLARATION });
+  await assert.rejects(() => repo.deployApp("app-1", { ...APP_DEPLOY, preflightToken: next.token }),
+    (error: any) => error.code === "lifecycle_conflict");
 });
 
 test("apps: listAppSessions returns the session-summary shape", async () => {
@@ -4648,6 +4889,39 @@ test("upsertWorkspace agent re-register preserves member created_by on existing 
   assert.equal(upsert?.row.created_by_member_id, "member-1");
 });
 
+test("upsertWorkspace by another member keeps the existing row's created_by", async () => {
+  // Two accounts on one computer pick the same folder. The workspaces UPDATE
+  // policy forbids changing created_by_member_id, so overwriting it with the
+  // second member's id was rejected by RLS.
+  const calls: any[] = [];
+  const repo = appsRepo(
+    appsSupabase({
+      calls,
+      actorRow: { id: "member-2" },
+      seed: {
+        workspaces: [{
+          id: "ws-existing",
+          team_id: "team-b",
+          name: "Alpha",
+          path: "/tmp/alpha",
+          agent_id: "agent-1",
+          created_by_member_id: "member-1",
+          archived: false,
+        }],
+      },
+    }),
+  );
+  await repo.upsertWorkspace({
+    teamId: "team-b",
+    name: "Alpha",
+    path: "/tmp/alpha",
+    agentId: "agent-1",
+  });
+  const upsert = calls.find((c) => c.table === "workspaces" && c.op === "upsert");
+  assert.equal(upsert?.row.id, "ws-existing");
+  assert.equal(upsert?.row.created_by_member_id, "member-1");
+});
+
 test("upsertWorkspace without id reuses existing row by (teamId, path)", async () => {
   // Regression: re-adding an already-synced workspace used to hit
   // workspaces_team_id_agent_id_name_key because upsert only deduped on id.
@@ -4711,6 +4985,42 @@ test("upsertWorkspace reuses archived row with the same name instead of insertin
   assert.equal(out.id, "ws-archived");
 });
 
+// Re-adding a folder (or a daemon registering its default) revives the
+// archived row. That brought the folder back but left the chats archived — on a
+// customer's PC it read as lost history (2026-11-27).
+test("upsertWorkspace reviving an archived row brings back the sessions its archive took", async () => {
+  const archivedAt = "2026-11-26T10:32:45.034123+00:00";
+  const state: any = {
+    apps: [], actors: [], app_member_access: [], app_env_vars: [], app_secrets: [], app_cron_jobs: [],
+    teams: [{ id: "team-1", oid: "org-1" }], agents: [], agent_member_access: [], session_read_markers: [],
+    workspaces: [{
+      id: "ws-archived", team_id: "team-b", name: "TeamClu", path: "C:/Users/a/TeamClu",
+      path_key: "C:/Users/a/TeamClu", agent_id: "agent-1", archived: true, updated_at: archivedAt,
+    }],
+    session_participants: [
+      { session_id: "s-took", workspace_id: "ws-archived" },
+      { session_id: "s-by-hand", workspace_id: "ws-archived" },
+    ],
+    sessions: [
+      { id: "s-took", archived_at: archivedAt },
+      { id: "s-by-hand", archived_at: "2026-11-26T08:20:44.957+00:00" },
+    ],
+  };
+  const repo = appsRepo(appsSupabase({ sharedState: state }));
+
+  await repo.upsertWorkspace({
+    teamId: "team-b",
+    name: "TeamClu",
+    path: "C:/Users/a/TeamClu",
+    agentId: "agent-1",
+    archived: false,
+  });
+
+  const byId = Object.fromEntries(state.sessions.map((r: any) => [r.id, r.archived_at]));
+  assert.equal(byId["s-took"], null, "the session archived with the workspace comes back");
+  assert.equal(byId["s-by-hand"], "2026-11-26T08:20:44.957+00:00", "one archived by hand stays archived");
+});
+
 test("upsertWorkspace disambiguates name when same agent already has that name at another path", async () => {
   const calls: any[] = [];
   const repo = appsRepo(appsSupabase({
@@ -4758,6 +5068,18 @@ test("createSession is server-authoritative for created_by (ignores client creat
     "actor-app-1",
     "created_by must be the server-resolved team actor, not the client value",
   );
+});
+
+test("createSession lets an agent account open a session as its agent actor", async () => {
+  // A daemon (`amuxd session create`) is a bot user with only an agent actor in
+  // the team. The INSERT policy checks current_actor_id_for_team, which is that
+  // actor, so the session is created by it rather than refused as non-member.
+  const calls: any[] = [];
+  const supabase = appsSupabase({ actorRow: { id: "agent-actor-1", actor_type: "agent" }, calls });
+  const repo = appsRepo(supabase);
+  await repo.createSession({ id: "sess-agent-1", teamId: "team-1", title: "Delegated" });
+  const insert = calls.find((c) => c.table === "sessions" && c.op === "insert");
+  assert.equal(insert?.row.created_by_actor_id, "agent-actor-1");
 });
 
 test("createSession returns 403 when the caller is not a member of the team", async () => {
@@ -4887,6 +5209,93 @@ function seatMoveFixture({
     adminCalls.filter((c) => c.table === "session_participants" && c.op === "update");
   return { repo, seatWrites };
 }
+
+// A session could only be given an app at create; one in which an agent then
+// built an app stayed apart from it (#1885). The link is authorized in the
+// repository and written through the service role.
+function sessionLinkFixture({
+  session = {},
+  seated = true,
+  apps = [{ id: "app-1", team_id: "team-1", created_by_actor_id: "agent-1" }],
+  appVisible = true,
+}: any = {}) {
+  const sessionRow = { id: "sess-1", team_id: "team-1", app_id: null, source: "user", ...session };
+  const participants = seated ? [{ session_id: "sess-1", actor_id: "member-1" }] : [];
+  const actorRow = { id: "member-1" };
+  const caller = appsSupabase({
+    actorRow,
+    seed: { sessions: [sessionRow], apps: appVisible ? apps : [] },
+  });
+  const adminCalls: any[] = [];
+  const admin = appsSupabase({
+    actorRow,
+    calls: adminCalls,
+    seed: { sessions: [sessionRow], session_participants: participants, apps },
+  });
+  const repo = appsRepo(caller, { createServiceRoleClient: () => admin });
+  const sessionWrites = () => adminCalls.filter((c) => c.table === "sessions" && c.op === "update");
+  return { repo, sessionWrites };
+}
+
+test("linkSessionApp sets app_id when a seated member links an app they can see", async () => {
+  const { repo, sessionWrites } = sessionLinkFixture();
+  await repo.linkSessionApp("sess-1", { appId: "app-1" });
+  assert.equal(sessionWrites().length, 1);
+  assert.equal(sessionWrites()[0].row.app_id, "app-1");
+});
+
+test("linkSessionApp to the app the session already has changes nothing", async () => {
+  const { repo, sessionWrites } = sessionLinkFixture({ session: { app_id: "app-1" } });
+  await repo.linkSessionApp("sess-1", { appId: "app-1" });
+  assert.equal(sessionWrites().length, 0);
+});
+
+test("linkSessionApp refuses a session that already has another app", async () => {
+  const { repo, sessionWrites } = sessionLinkFixture({ session: { app_id: "app-other" } });
+  await assert.rejects(
+    () => repo.linkSessionApp("sess-1", { appId: "app-1" }),
+    (e: any) => e.statusCode === 409 && e.code === "session_already_linked",
+  );
+  assert.equal(sessionWrites().length, 0);
+});
+
+test("linkSessionApp refuses a channel session", async () => {
+  const { repo, sessionWrites } = sessionLinkFixture({ session: { source: "gateway" } });
+  await assert.rejects(
+    () => repo.linkSessionApp("sess-1", { appId: "app-1" }),
+    (e: any) => e.statusCode === 409 && e.code === "session_not_linkable",
+  );
+  assert.equal(sessionWrites().length, 0);
+});
+
+test("linkSessionApp refuses a caller who is not seated in the session", async () => {
+  const { repo, sessionWrites } = sessionLinkFixture({ seated: false });
+  await assert.rejects(
+    () => repo.linkSessionApp("sess-1", { appId: "app-1" }),
+    (e: any) => e.statusCode === 403,
+  );
+  assert.equal(sessionWrites().length, 0);
+});
+
+test("linkSessionApp treats an app the caller cannot see as absent", async () => {
+  const { repo, sessionWrites } = sessionLinkFixture({ appVisible: false });
+  await assert.rejects(
+    () => repo.linkSessionApp("sess-1", { appId: "app-1" }),
+    (e: any) => e.statusCode === 404,
+  );
+  assert.equal(sessionWrites().length, 0);
+});
+
+test("linkSessionApp refuses an app from another team", async () => {
+  const { repo, sessionWrites } = sessionLinkFixture({
+    apps: [{ id: "app-1", team_id: "team-2", created_by_actor_id: "agent-1" }],
+  });
+  await assert.rejects(
+    () => repo.linkSessionApp("sess-1", { appId: "app-1" }),
+    (e: any) => e.statusCode === 409 && e.code === "app_in_other_team",
+  );
+  assert.equal(sessionWrites().length, 0);
+});
 
 test("setParticipantWorkspace moves the seat when the agent's owner asks", async () => {
   const { repo, seatWrites } = seatMoveFixture();
@@ -5655,13 +6064,15 @@ test("app data: targets apps.org_id, not the team's current org", async () => {
   assert.deepEqual(seen, { orgId: "org-1", appId: "app-1", slug: "my-app" });
 });
 
-test("app data: a row from before apps.org_id falls back to deriving it", async () => {
+test("app data: the database is the app's own org, never derived from its team", async () => {
   let seen: any;
-  const repo = dataRepo({ ...DEPLOYED_DATA_APP, org_id: null }, {
+  const repo = dataRepo({ ...DEPLOYED_DATA_APP, org_id: "org-app" }, {
     appData: fakeAppData({ listTables: async (t: any) => { seen = t; return []; } }),
   });
   await repo.listAppDataTables("app-1");
-  assert.equal(seen.orgId, "org-derived");
+  assert.equal(seen.orgId, "org-app");
+  const orphan = dataRepo({ ...DEPLOYED_DATA_APP, org_id: null }, { appData: fakeAppData() });
+  await assert.rejects(() => orphan.listAppDataTables("app-1"), (e: any) => e?.code === "app_org_unknown");
 });
 
 test("app data: an app with no org at all is a 409, not a wrong database", async () => {
@@ -6382,13 +6793,15 @@ test("getHomeOrgId is null when there is no users row", async () => {
 
 function authInfoRepo({appOrg="org-1", teamOrg="org-1", member=true, rolesError=null, appVisible=true, authRules: authRules = [{path:"/staff",auth:"required",audience:"org"}]}={}) {
  const calls=[];
- const repo=createRepo(fakeSupabase({tableCalls:calls, auth:{getUser:async()=>({data:{user:{id:"user"}},error:null})}, tableData:{apps:appVisible?[{app_code:"a-k7m2q9vx4n8p",id:"app",team_id:"team",org_id:appOrg,auth_mode:"platform",auth_scope:"paths",auth_audience:"org",auth_rules:authRules}]:[], teams:[{id:"team",oid:teamOrg}],actors:member?[{id:"actor",user_id:"user",team_id:"team"}]:[],orgs:[{id:"org-1",name:"Organization"}],roles:[{id:"review",org_id:"org-1",code:"reviewer",name:"Reviewer",status:"active"},{id:"old",code:"old",status:"inactive"}]}, tableErrors:{roles:rolesError}}));
+ const repo=createRepo(fakeSupabase({tableCalls:calls, auth:{getUser:async()=>({data:{user:{id:"user"}},error:null})}, tableData:{apps:appVisible?[{app_code:"a-k7m2q9vx4n8p",id:"app",team_id:"team",org_id:appOrg,auth_mode:"platform",auth_scope:"paths",auth_audience:"org",auth_rules:authRules}]:[], teams:[{id:"team",oid:teamOrg}],app_links:[{app_id:"app",team_id:"team",workspace_id:null,created_by_actor_id:null}],actors:member?[{id:"actor",user_id:"user",team_id:"team"}]:[],orgs:[{id:"org-1",name:"Organization"}],roles:[{id:"review",org_id:"org-1",code:"reviewer",name:"Reviewer",status:"active"},{id:"old",code:"old",status:"inactive"}]}, tableErrors:{roles:rolesError}}));
  return {repo,calls};
 }
 test("auth_info_checks_app_and_catalog_visibility",async()=>{
- const {repo,calls}=authInfoRepo({member:false});
- await assert.rejects(repo.getAppAuthInfo("app"),(e: any)=>e.statusCode===403);
- assert.equal(calls.some(c=>c.table==="roles"),false);
+ // Seeing the app is the gate (RLS: amux.caller_apps(), which requires
+ // membership of the app's org); a member of another team of that org who
+ // sees it gets the org's catalog (P2.3).
+ const {repo}=authInfoRepo({member:false});
+ assert.deepEqual((await repo.getAppAuthInfo("app")).organization,{id:"org-1",name:"Organization"});
  const hidden=authInfoRepo({appVisible:false});
  await assert.rejects(hidden.repo.getAppAuthInfo("app"),(e: any)=>e.statusCode===404);
  assert.equal(hidden.calls.some(c=>c.table==="roles"),false);
@@ -6402,16 +6815,15 @@ test("auth info aggregates only the active application organization catalog",asy
  assert.equal(calls.some(c=>c.table==="org_roles_users"),false);
  assert.ok(calls.some(c=>c.table==="roles" && c.op==="eq" && c.column==="org_id" && c.value==="org-1"));
 });
-test("auth info rejects organization mismatch and propagates directory failures",async()=>{
- const mismatch=authInfoRepo({appOrg:"other"});
- await assert.rejects(mismatch.repo.getAppAuthInfo("app"),(e: any)=>e.statusCode===403);
- assert.equal(mismatch.calls.some(c=>c.table==="roles"),false);
+test("auth info reads the app's org, not its team's, and propagates directory failures",async()=>{
+ const moved=authInfoRepo({appOrg:"org-1",teamOrg:"other"});
+ assert.equal((await moved.repo.getAppAuthInfo("app")).organization.id,"org-1");
+ assert.equal(moved.calls.some(c=>c.table==="roles" && c.op==="eq" && c.column==="org_id" && c.value==="other"),false);
  const error=Object.assign(new Error("catalog unavailable"),{code:"upstream"});
  await assert.rejects(authInfoRepo({rolesError:error}).repo.getAppAuthInfo("app"),e=>e===error);
 });
-test("auth info supports legacy team organization fallback and unconfigured teams",async()=>{
- assert.equal((await authInfoRepo({appOrg:null}).repo.getAppAuthInfo("app")).organization.id,"org-1");
- const {repo,calls}=authInfoRepo({appOrg:null,teamOrg:null});
+test("auth info with no org on the app is unconfigured (never derived from the team)",async()=>{
+ const {repo,calls}=authInfoRepo({appOrg:null,teamOrg:"org-1"});
  const info=await repo.getAppAuthInfo("app");
  assert.equal(info.organization,null);
  assert.equal(info.organizationStatus,"unconfigured");
@@ -6563,6 +6975,24 @@ test('undeploy only queues lifecycle cleanup and preserves app data and workspac
  assert.equal(result.operation.status,'pending');assert.equal(result.app.gitCommitSha,'last-live');
  assert.equal(result.app.workspaceId,'ws-1');
  assert.equal(calls.filter(c=>['update','delete','insert'].includes(c.op)).length,0);
+});
+
+test('undeploy first reclaims a deploy abandoned in deploying, then queues cleanup', async () => {
+ const db=appsSupabase({seed:{apps:[{...APP_ROW,fc_status:'deploying',deploy_token:APP_PREFLIGHT_TOKEN,deploy_started_at:'2020-01-01T00:00:00Z'}]}});
+ const {data:operation}=await db.rpc('begin_app_lifecycle',{p_app_id:'app-1',p_kind:'deploy',p_token:APP_PREFLIGHT_TOKEN});
+ operation.in_flight=true; operation.updated_at='2020-01-01T00:05:00Z';
+ const result=await appsRepo(db).undeployApp('app-1');
+ assert.equal(result.operation.status,'pending');
+ const deploy=(await db.from('app_lifecycle_operations').select('*').eq('id',operation.id).maybeSingle()).data;
+ assert.equal(deploy.status,'succeeded'); assert.equal(deploy.in_flight,false);
+});
+
+test('undeploy leaves a recently claimed finalize alone and stays refused', async () => {
+ const db=appsSupabase({seed:{apps:[{...APP_ROW,fc_status:'deploying',deploy_token:APP_PREFLIGHT_TOKEN,deploy_started_at:'2020-01-01T00:00:00Z'}]}});
+ const {data:operation}=await db.rpc('begin_app_lifecycle',{p_app_id:'app-1',p_kind:'deploy',p_token:APP_PREFLIGHT_TOKEN});
+ operation.in_flight=true; operation.updated_at=new Date().toISOString();
+ await assert.rejects(()=>appsRepo(db).undeployApp('app-1'),(e:any)=>e.code==='lifecycle_conflict');
+ assert.equal(operation.status,'pending');
 });
 
 for (const fcStatus of ["live", "deploy_error", "uninstalling", "uninstall_failed"]) {
@@ -6751,7 +7181,7 @@ test("apps: stale corrupt identity rejects before recovery, lifecycle or provide
       let providerCalls = 0;
       const db = appsSupabase({ projectSelects: true, calls, seed: { apps: [{ ...APP_ROW, id: "76af539e-5341-4e96-bda7-6c8dacf2b092", provision_status: "ready", fc_status: "building", deploy_started_at: "2000-01-01T00:00:00Z", function_naming_mode: "app_code", app_code: "a-p35cg2kk6bh3", fc_function_name: "a-p35cg2kk6bh3", ...corrupt }] } });
       const originalRpc = db.rpc;
-      db.rpc = async (name, args) => { lifecycleCalls++; return originalRpc(name, args); };
+      db.rpc = async (name, args) => { if (name !== "caller_app_access") lifecycleCalls++; return originalRpc(name, args); };
       const repo = appsRepo(db, {
         startDeploy: async () => { providerCalls++; throw Error("unexpected provider mutation"); },
         finalizeDeploy: async () => { providerCalls++; throw Error("unexpected provider mutation"); },
@@ -6785,7 +7215,7 @@ test("code uninstall captures exact validated code host before queuing cleanup",
  try {
   for(const fc_endpoint of [CODE_RESOURCE_ROW.fc_endpoint,null]) {
    const db=appsSupabase({seed:{apps:[{...CODE_RESOURCE_ROW,fc_endpoint}]}});const rpc=db.rpc.bind(db);const queued:any[]=[];
-   db.rpc=async(name,args)=>{queued.push([name,args]);return rpc(name,args);};
+   db.rpc=async(name,args)=>{if(name!=="caller_app_access")queued.push([name,args]);return rpc(name,args);};
    const result=await appsRepo(db).undeployApp(CODE_RESOURCE_ROW.id);
    assert.equal(result.operation.status,"pending");
    assert.equal(queued[0][1].p_origin_domain,"a-p35cg2kk6bh3.origins.test");

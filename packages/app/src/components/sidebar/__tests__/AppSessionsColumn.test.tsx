@@ -1,9 +1,11 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { toast } from 'sonner'
 import { AppSessionsColumn, sortAppSessionsForDisplay } from '../AppSessionsColumn'
 import { useAppsStore } from '@/stores/apps-store'
 import { useCurrentTeamStore } from '@/stores/current-team'
 import { useSessionSelectionStore } from '@/stores/session-selection-store'
+import { useSessionListStore } from '@/stores/session-list-store'
 import type { AppRow, AppSessionRow } from '@/lib/backend/types'
 
 vi.mock('react-i18next', () => ({
@@ -20,8 +22,16 @@ vi.mock('@/components/app-sidebar', () => ({ SidebarCollapseToggle: () => null }
 vi.mock('@/components/ui/traffic-lights', () => ({ TrafficLights: () => null }))
 
 const listAppSessions = vi.fn()
+const updateSessionTitle = vi.fn()
 vi.mock('@/lib/backend', () => ({
-  getBackend: () => ({ apps: { listAppSessions: (...a: unknown[]) => listAppSessions(...a) } }),
+  getBackend: () => ({
+    apps: { listAppSessions: (...a: unknown[]) => listAppSessions(...a) },
+    sessions: { updateSessionTitle: (...a: unknown[]) => updateSessionTitle(...a) },
+  }),
+}))
+
+vi.mock('sonner', () => ({
+  toast: { error: vi.fn() },
 }))
 
 const mocks = vi.hoisted(() => ({
@@ -99,6 +109,8 @@ describe('sortAppSessionsForDisplay', () => {
 describe('AppSessionsColumn', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    updateSessionTitle.mockResolvedValue(true)
+    useSessionListStore.setState({ rows: [], error: null })
     listAppSessions.mockResolvedValue([row({ id: 's1', title: 'First' })])
     useAppsStore.setState({ items: [app], selectedAppId: 'app-1' })
     useCurrentTeamStore.setState({ team: { id: 'team-1' } as never })
@@ -152,6 +164,79 @@ describe('AppSessionsColumn', () => {
     )
   })
 
+  it('renames from the pencil and locks the title', async () => {
+    // The list cache drops a row whose team is not the current one, so this
+    // fixture has to match or the rename has nothing to patch.
+    listAppSessions.mockResolvedValue([row({ id: 's1', title: 'First', teamId: 'team-1' })])
+    render(<AppSessionsColumn app={app} />)
+    await screen.findByText('First')
+
+    fireEvent.click(screen.getByRole('button', { name: '重命名' }))
+    const input = screen.getByRole('textbox', { name: '重命名' })
+    fireEvent.change(input, { target: { value: '报价讨论' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await waitFor(() =>
+      expect(updateSessionTitle).toHaveBeenCalledWith('s1', '报价讨论', { lock: true }),
+    )
+    expect(await screen.findByText('报价讨论')).toBeInTheDocument()
+    expect(useSessionListStore.getState().rows.find((r) => r.id === 's1')?.title).toBe('报价讨论')
+  })
+
+  it('renames on double-click', async () => {
+    render(<AppSessionsColumn app={app} />)
+    fireEvent.doubleClick(await screen.findByText('First'))
+    const input = screen.getByRole('textbox', { name: '重命名' })
+    fireEvent.change(input, { target: { value: '第二稿' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await waitFor(() => expect(screen.getByText('第二稿')).toBeInTheDocument())
+  })
+
+  it('drops an unchanged name without calling the server', async () => {
+    render(<AppSessionsColumn app={app} />)
+    fireEvent.doubleClick(await screen.findByText('First'))
+    fireEvent.keyDown(screen.getByRole('textbox', { name: '重命名' }), { key: 'Enter' })
+    expect(updateSessionTitle).not.toHaveBeenCalled()
+    expect(screen.getByText('First')).toBeInTheDocument()
+  })
+
+  it('keeps the old name and reports it when the server refuses', async () => {
+    updateSessionTitle.mockResolvedValueOnce(false)
+    render(<AppSessionsColumn app={app} />)
+    fireEvent.click(await screen.findByRole('button', { name: '重命名' }))
+    const input = screen.getByRole('textbox', { name: '重命名' })
+    fireEvent.change(input, { target: { value: '报价讨论' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('会话改名失败'))
+    expect(screen.getByText('First')).toBeInTheDocument()
+    expect(screen.queryByText('报价讨论')).not.toBeInTheDocument()
+  })
+
+  it('shows a title changed from the session list', async () => {
+    render(<AppSessionsColumn app={app} />)
+    await screen.findByText('First')
+
+    useSessionListStore.setState({
+      rows: [{
+        id: 's1',
+        title: '别处改的',
+        team_id: 'team-1',
+        mode: 'collab',
+        idea_id: null,
+        last_message_at: null,
+        last_message_preview: null,
+        has_unread: false,
+        has_mention: false,
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-01T00:00:00.000Z',
+      }],
+    })
+
+    expect(await screen.findByText('别处改的')).toBeInTheDocument()
+  })
+
   it('leaves the workspace alone when the user has already moved on', async () => {
     const setup = deferred()
     mocks.openAppSession.mockReturnValue(setup.promise)
@@ -177,5 +262,55 @@ describe('AppSessionsColumn', () => {
     await waitFor(() => expect(error).toHaveBeenCalled())
     expect(mocks.switchToSessionWorkspaceIfNeeded).not.toHaveBeenCalled()
     error.mockRestore()
+  })
+
+  describe('opening the app', () => {
+    beforeEach(() => {
+      listAppSessions.mockResolvedValue([
+        row({ id: 'old', title: 'Older', lastMessageAt: '2026-11-01T00:00:00.000Z' }),
+        row({ id: 'new', title: 'Newer', lastMessageAt: '2026-11-20T00:00:00.000Z' }),
+      ])
+    })
+
+    it('opens the top session once the list loads', async () => {
+      useSessionSelectionStore.setState({ activeSessionId: 'some-chat' })
+      render(<AppSessionsColumn app={app} />)
+      await waitFor(() =>
+        expect(mocks.switchToSession).toHaveBeenCalledWith('new', { keepSidebarFilter: true }),
+      )
+      expect(mocks.openAppSession).toHaveBeenCalledWith(app, 'new')
+      expect(mocks.switchToSession).toHaveBeenCalledTimes(1)
+    })
+
+    it('does nothing when the app has no sessions', async () => {
+      listAppSessions.mockResolvedValue([])
+      useSessionSelectionStore.setState({ activeSessionId: 'some-chat' })
+      render(<AppSessionsColumn app={app} />)
+      await waitFor(() => expect(listAppSessions).toHaveBeenCalled())
+      await new Promise((r) => setTimeout(r, 0))
+      expect(mocks.switchToSession).not.toHaveBeenCalled()
+      expect(useSessionSelectionStore.getState().activeSessionId).toBe('some-chat')
+    })
+
+    it('stays on a session of this app that is already open', async () => {
+      useSessionSelectionStore.setState({ activeSessionId: 'old' })
+      render(<AppSessionsColumn app={app} />)
+      await screen.findByText('Older')
+      await new Promise((r) => setTimeout(r, 0))
+      expect(mocks.switchToSession).not.toHaveBeenCalled()
+    })
+
+    it('does not override a session the user picked while the list loaded', async () => {
+      let release!: (rows: AppSessionRow[]) => void
+      listAppSessions.mockReturnValue(new Promise((res) => { release = res }))
+      mocks.createAppSessionShell.mockResolvedValue('fresh')
+      render(<AppSessionsColumn app={app} />)
+      fireEvent.click(screen.getByRole('button', { name: /新建/ }))
+      await waitFor(() => expect(mocks.switchToSession).toHaveBeenCalledWith('fresh', { keepSidebarFilter: true }))
+      release([row({ id: 'new', title: 'Newer' })])
+      await screen.findByText('Newer')
+      await new Promise((r) => setTimeout(r, 0))
+      expect(mocks.switchToSession).toHaveBeenCalledTimes(1)
+    })
   })
 })

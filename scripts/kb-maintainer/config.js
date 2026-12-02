@@ -1,6 +1,6 @@
 "use strict";
 
-const { normalizeDocumentsPrefix, prefixesOverlap } = require("./paths");
+const { normalizeSourcePrefix, sourcesOverlap } = require("./paths");
 
 const DEFAULT_LIMITS = {
   maxPagesChangedPerSource: 15,
@@ -36,7 +36,7 @@ function parseConfig(raw) {
     if (!source || typeof source !== "object") {
       throw new Error(`config.sources[${index}] is invalid`);
     }
-    const prefix = normalizeDocumentsPrefix(source.prefix);
+    const prefix = normalizeSourcePrefix(source.prefix);
     if (typeof source.class !== "string" || source.class.trim() === "") {
       throw new Error(`config.sources[${index}].class is required`);
     }
@@ -57,7 +57,7 @@ function parseConfig(raw) {
 
   for (let i = 0; i < sources.length; i += 1) {
     for (let j = i + 1; j < sources.length; j += 1) {
-      if (prefixesOverlap(sources[i].prefix, sources[j].prefix)) {
+      if (sourcesOverlap(sources[i].prefix, sources[j].prefix)) {
         throw new Error(`overlapping source prefixes: ${sources[i].prefix} and ${sources[j].prefix}`);
       }
     }

@@ -49,6 +49,7 @@ mod cron;
 mod messaging;
 mod offline_restart;
 mod peers_workspaces;
+mod permission_sweep;
 mod rpc;
 mod runtime_lifecycle;
 mod skills_manage;
@@ -314,6 +315,13 @@ pub(crate) enum SockCommand {
     ChannelSave {
         platform: String,
         config_json: String,
+    },
+    /// `channel-set` from `amuxd channel set`: the same save as
+    /// `ChannelSave`, answered with `{ok}` or `{ok:false,error}` so an agent
+    /// knows whether it took.
+    ChannelSet {
+        payload: serde_json::Value,
+        reply_tx: oneshot::Sender<String>,
     },
     /// Replace `daemon_config.channels.model` — the model every gateway session
     /// starts on when the chat has not set its own with `/model` — persist to
@@ -755,17 +763,6 @@ impl DaemonServer {
         }
     }
 
-    pub(crate) fn suppress_internal_opencode_writes(&self, worktree: &str) {
-        if let Some(ref refresh) = self.refresh_coordinator {
-            crate::runtime::refresh::refresh_watch::suppress_for_workspace_path(
-                refresh,
-                Path::new(worktree),
-                &crate::runtime::refresh::INTERNAL_OPENCODE_KINDS,
-                crate::runtime::refresh::INTERNAL_WRITE_SUPPRESS,
-            );
-        }
-    }
-
     /// Team-link sweep: reads the cloud `workspaces` table (all of this
     /// team's workspaces, across every device — the sole source of truth),
     /// then filters to paths that exist on *this* machine before symlinking
@@ -1102,9 +1099,7 @@ impl DaemonServer {
             self.refresh_watch_registry = Some(refresh_watch_registry);
             let workspace_control: Option<
                 std::sync::Arc<dyn crate::config::WorkspaceControlStore>,
-            > = Some(std::sync::Arc::new(
-                crate::config::OpenCodeCompatStore::new(),
-            ));
+            > = Some(std::sync::Arc::new(crate::config::LocalControlStore::new()));
             let session_prompt = Some(Arc::new(
                 crate::runtime::session_prompt::SessionPromptService::new(
                     self.agents.clone(),
@@ -1906,6 +1901,9 @@ impl DaemonServer {
             // turn between commands.
             let mut housekeeping = tokio::time::interval(Duration::from_millis(50));
             housekeeping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // Unanswered tool approvals are checked every couple of seconds,
+            // not every tick (permission_sweep.rs).
+            let mut last_permission_sweep = std::time::Instant::now();
             // From here `sock_rx` is drained; cron may send turns. This loop
             // never falls back to 'outer (the supervisor owns reconnects).
             control_loop_ready.store(true, std::sync::atomic::Ordering::Release);
@@ -1951,6 +1949,15 @@ impl DaemonServer {
                             }
                             Some(SockCommand::ChannelSave { platform, config_json }) => {
                                 self.save_channel_config(&platform, &config_json).await;
+                            }
+                            Some(SockCommand::ChannelSet { payload, reply_tx }) => {
+                                let platform = payload["platform"].as_str().unwrap_or("").to_string();
+                                let config_json = payload["config"].to_string();
+                                let resp = match self.try_save_channel_config(&platform, &config_json).await {
+                                    Ok(()) => serde_json::json!({ "ok": true, "platform": platform }),
+                                    Err(e) => serde_json::json!({ "ok": false, "error": e }),
+                                };
+                                let _ = reply_tx.send(resp.to_string());
                             }
                             Some(SockCommand::GatewayModelSave { model }) => {
                                 self.save_gateway_model(&model).await;
@@ -2202,6 +2209,10 @@ impl DaemonServer {
                             if actor_state_dirty {
                                 let _ = self.publish_actor_state().await;
                             }
+                            if last_permission_sweep.elapsed() >= Duration::from_secs(2) {
+                                last_permission_sweep = std::time::Instant::now();
+                                self.sweep_pending_permissions().await;
+                            }
                             for (agent_id, acp_event) in coalesce_text_events(agent_events) {
                                 self.forward_agent_event(&agent_id, acp_event).await;
                             }
@@ -2402,6 +2413,32 @@ where
                                 }
                                 Err(_) => {
                                     warn!("amuxd.sock: mcp-send reply dropped");
+                                }
+                            }
+                        } else if cmd == "channel-set" {
+                            let (reply_tx, reply_rx) = oneshot::channel();
+                            if tx
+                                .send(SockCommand::ChannelSet {
+                                    payload: v,
+                                    reply_tx,
+                                })
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                            match reply_rx.await {
+                                Ok(body) => {
+                                    let mut stream = reader.into_inner();
+                                    if let Err(e) = stream.write_all(body.as_bytes()).await {
+                                        warn!("amuxd.sock: channel-set write failed: {e}");
+                                        return;
+                                    }
+                                    let _ = stream.write_all(b"\n").await;
+                                    let _ = stream.shutdown().await;
+                                }
+                                Err(_) => {
+                                    warn!("amuxd.sock: channel-set reply dropped");
                                 }
                             }
                         } else if cmd == "skills-manage" {
