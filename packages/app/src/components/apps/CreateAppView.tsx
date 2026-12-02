@@ -10,6 +10,7 @@ import { APP_TYPES, DEFAULT_APP_TYPE, IMPORTED_APP_TYPE, type AppTypeId } from '
 import { appTypeIcon } from '@/lib/apps/app-type-icon'
 import { isHttpGitUrl, splitGitUrlCredentials } from '@/lib/apps/git-url-credentials'
 import { closeCreateApp } from '@/lib/tabs/app-tabs'
+import { useCreateAppPresetStore } from '@/lib/apps/create-app-preset'
 import { bindDaemonAppWorkdir, inspectDaemonDir } from '@/lib/daemon/daemon-local-client'
 import { isTauri } from '@/lib/utils'
 import { getBackend } from '@/lib/backend'
@@ -89,6 +90,20 @@ export function CreateAppView() {
   const [name, setName] = React.useState('')
   const [source, setSource] = React.useState<AppSource>('new')
   const [appType, setAppType] = React.useState<AppTypeId>(DEFAULT_APP_TYPE)
+  // A preset from outside (the library's empty state): applied on mount and
+  // again whenever a new one is asked for while this tab is already open.
+  const presetRequestId = useCreateAppPresetStore((s) => s.requestId)
+  const appliedPresetRef = React.useRef(0)
+  React.useEffect(() => {
+    if (presetRequestId === appliedPresetRef.current) return
+    appliedPresetRef.current = presetRequestId
+    const preset = useCreateAppPresetStore.getState().preset
+    if (!preset) return
+    // Consumed once: a later plain 新建 must open the form at its defaults.
+    useCreateAppPresetStore.setState({ preset: null })
+    if (preset.source) setSource(preset.source === 'import' ? 'local' : 'new')
+    if (preset.type) setAppType(preset.type)
+  }, [presetRequestId])
   const [visibility, setVisibility] = React.useState<Visibility>('personal')
   const [gitRemoteUrl, setGitRemoteUrl] = React.useState('')
   const [repoUsername, setRepoUsername] = React.useState('')

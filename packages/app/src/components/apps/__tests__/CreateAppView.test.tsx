@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { CreateAppView, isValidGitRemoteUrl } from '../CreateAppView'
 import { useCurrentTeamStore } from '@/stores/current-team'
+import { useCreateAppPresetStore } from '@/lib/apps/create-app-preset'
 
 const t = (_k: string, fallback?: string) => fallback ?? _k
 
@@ -63,6 +64,7 @@ beforeEach(() => {
   listActorsMock.mockReset()
   listActorsMock.mockResolvedValue([])
   useCurrentTeamStore.setState({ team: { id: 'team-1' } as never })
+  useCreateAppPresetStore.setState({ preset: null, requestId: 0 })
 })
 
 /** The name input — the source-specific fields appear once a source is chosen. */
@@ -78,6 +80,24 @@ const chooseLocalSource = () =>
   fireEvent.click(screen.getByRole('radio', { name: /用本机已有的目录/ }))
 
 describe('CreateAppView', () => {
+  it('applies a preset type from the library empty state, once', async () => {
+    useCreateAppPresetStore.getState().request({ source: 'new', type: 'data_app' })
+    const { unmount } = render(<CreateAppView />)
+    fireEvent.change(nameField(), { target: { value: 'Ledger' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+    await waitFor(() => expect(createMock).toHaveBeenCalledTimes(1))
+    expect(createMock.mock.calls[0][0]).toMatchObject({ type: 'data_app' })
+    // Consumed: the next plain open starts from the defaults again.
+    expect(useCreateAppPresetStore.getState().preset).toBeNull()
+    unmount()
+  })
+
+  it('an import preset lands on the local-directory source', () => {
+    useCreateAppPresetStore.getState().request({ source: 'import' })
+    render(<CreateAppView />)
+    expect(screen.getByRole('radio', { name: /用本机已有的目录/ })).toHaveAttribute('aria-checked', 'true')
+  })
+
   it('submits trimmed name + literal type + default visibility, then closes', async () => {
     render(<CreateAppView />)
 

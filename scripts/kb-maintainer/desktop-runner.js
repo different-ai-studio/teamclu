@@ -74,11 +74,11 @@ function redactLocalPaths(text) {
     .replace(/[A-Za-z]:\\Users\\\S+/g, "<local-path>");
 }
 
-function explainFailure(error) {
+function explainFailure(error, sourcePath = "") {
   const text = String(error || "");
   const part = /^segment (\d+)\/(\d+) kept=(\d+): ([\s\S]*)$/.exec(text);
   if (part) {
-    return `Part ${part[1]} of ${part[2]} failed: ${explainFailure(part[4])} The ${part[3]} parts before it were kept, and the whole source compiles again next time.`;
+    return `Part ${part[1]} of ${part[2]} failed: ${explainFailure(part[4], sourcePath)} The ${part[3]} parts before it were kept, and the whole source compiles again next time.`;
   }
   if (text === "large_skipped") return SKIPPED;
   const tooLong = /^too_large chars=(\d+) limit=(\d+)$/.exec(text);
@@ -109,7 +109,18 @@ function explainFailure(error) {
   if (text === "too_large" || /\btoo_large\b/.test(text)) {
     return "This source is too long. Split it into shorter files, then compile again.";
   }
-  if (/vision_declined/.test(text)) return "This run did not look at images.";
+  if (/pdf_encrypted/.test(text)) {
+    return "This PDF is password-protected, so it was skipped.";
+  }
+  if (/pdf_unreadable/.test(text)) {
+    return "This PDF is damaged or could not be parsed, so it was skipped.";
+  }
+  if (/vision_declined/.test(text)) {
+    if (String(sourcePath).toLowerCase().endsWith(".pdf")) {
+      return "This PDF has no selectable text, so it was skipped. It may be a scan, and this run did not read images.";
+    }
+    return "This run did not look at images.";
+  }
   if (/vision_unsupported/.test(text)) return "This model cannot read images.";
   if (/vision_refused/.test(text)) return "The model refused to read this file.";
   if (/vision_empty/.test(text)) return "No text was recognized in this file.";
@@ -163,7 +174,9 @@ function summarizePreparedRun({
   // not be allowed to see that folder.
   const failedRestricts = (ingest.failures || []).filter((failure) => failure.action === "restrict");
   const sourceFailures = (ingest.failures || []).filter((failure) => failure.action !== "restrict");
-  const failures = sourceFailures.map((failure) => `${failure.path}: ${explainFailure(failure.error)}`);
+  const failures = sourceFailures.map(
+    (failure) => `${failure.path}: ${explainFailure(failure.error, failure.path)}`,
+  );
   const chosenSkips = sourceFailures.filter((failure) => failure.error === "large_skipped").length;
   const lintBlockers = [];
   let skippedLint = false;

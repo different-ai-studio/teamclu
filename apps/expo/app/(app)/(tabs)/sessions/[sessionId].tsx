@@ -16,6 +16,7 @@ import { routeToHref, useConnectedAgentsStore, useOnboarding, useTeamMqtt } from
 import { resolveSlashCommands } from "../../../../src/features/sessions/components/runtime-commands";
 import { BUILT_IN_SLASH_COMMANDS } from "../../../../src/features/sessions/components/slash-commands";
 import { runtimeInfoByAgentForSession, type ActorPresenceSnapshot } from "../../../../src/features/actors/actor-presence";
+import { restoredPermissionMessages } from "../../../../src/features/sessions/restored-permissions";
 import type { RuntimeInfo } from "../../../../src/features/actors/connected-agent-types";
 import { createActorsApi } from "../../../../src/features/actors/actor-api";
 import type { Actor } from "../../../../src/features/actors/actor-types";
@@ -364,6 +365,20 @@ export default function SessionDetailRoute() {
     () => runtimeInfoByAgentForSession(agentsState.presenceByAgentId, sessionId ?? ""),
     [agentsState.presenceByAgentId, sessionId],
   );
+  // Approvals an agent is still waiting on that the live feed never showed
+  // here (this phone opened the session after the request fired). Same shape
+  // as the live path, so the banner and the answer treat them alike.
+  const shownState = useMemo<SessionDetailControllerState>(() => {
+    if (detailState.status !== "ready" && detailState.status !== "empty") return detailState;
+    const restored = restoredPermissionMessages({
+      presenceByAgentId: agentsState.presenceByAgentId,
+      sessionId: sessionId ?? "",
+      teamId: detailState.session?.teamId ?? "",
+      messages: detailState.messages,
+    });
+    if (restored.length === 0) return detailState;
+    return { ...detailState, status: "ready", messages: [...detailState.messages, ...restored] };
+  }, [agentsState.presenceByAgentId, detailState, sessionId]);
 
   const dynamicSlashCommands = useMemo(() => {
     const session = detailState.session;
@@ -839,7 +854,7 @@ export default function SessionDetailRoute() {
   const autoAnswered = useRef(new Set<string>());
   useEffect(() => {
     if (!autoApprove || !permissionCommandSender) return;
-    for (const message of detailState.messages) {
+    for (const message of shownState.messages) {
       if (message.kind !== "permission_request") continue;
       const metadata = (message.metadata ?? {}) as Record<string, unknown>;
       const requestId = typeof metadata.request_id === "string" ? metadata.request_id : "";
@@ -853,7 +868,7 @@ export default function SessionDetailRoute() {
     }
     // handlePermissionResponse is recreated each render; the ref guards repeats.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoApprove, detailState.messages, permissionCommandSender, resolvedPermissions]);
+  }, [autoApprove, shownState.messages, permissionCommandSender, resolvedPermissions]);
 
   const pendingQuestion = detailState.pendingQuestions[0] ?? null;
 
@@ -1008,7 +1023,7 @@ export default function SessionDetailRoute() {
         </View>
       ) : null}
 
-      {canRenderSessionDetail(detailState) ? (
+      {canRenderSessionDetail(shownState) ? (
         <SessionDetailScreen
           focusMessageId={focusMessageId}
           onAskAgain={({ content, replyToMessageId, agentId }) => {
@@ -1242,7 +1257,7 @@ export default function SessionDetailRoute() {
           senderNames={senderNames}
           sendErrorMessage={detailState.sendErrorMessage}
           slashCommands={dynamicSlashCommands}
-          state={detailState}
+          state={shownState}
           streamingAgentIds={streamingAgentIds}
         />
       ) : null}

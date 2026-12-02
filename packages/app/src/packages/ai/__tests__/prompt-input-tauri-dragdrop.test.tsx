@@ -67,10 +67,26 @@ type PendingListen = {
 }
 
 const pending: PendingListen[] = []
+/** Registered handlers by event name, for firing synthetic drop events. */
+const handlers = new Map<string, (event: unknown) => unknown>()
+
+const h = vi.hoisted(() => ({
+  allowFsScopeDirs: vi.fn(async () => {}),
+  readDesktopPathsAsFiles: vi.fn(async () => ({ files: [], local: [], failed: [] })),
+}))
+
+vi.mock('@/lib/fs-scope', () => ({ allowFsScopeDirs: h.allowFsScopeDirs }))
+vi.mock('@/lib/workspace/read-desktop-files', () => ({
+  readDesktopPathsAsFiles: h.readDesktopPathsAsFiles,
+}))
+vi.mock('sonner', () => ({
+  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
+}))
 
 vi.mock('@tauri-apps/api/event', () => ({
-  listen: (event: string) =>
+  listen: (event: string, handler: (event: unknown) => unknown) =>
     new Promise<() => void>((resolve) => {
+      handlers.set(event, handler)
       pending.push({ event, resolve })
     }),
 }))
@@ -123,6 +139,10 @@ function recordUnhandled(event: PromiseRejectionEvent) {
 
 beforeEach(() => {
   pending.length = 0
+  handlers.clear()
+  h.allowFsScopeDirs.mockClear()
+  h.readDesktopPathsAsFiles.mockClear()
+  h.readDesktopPathsAsFiles.mockResolvedValue({ files: [], local: [], failed: [] })
   unlistenCalls.clear()
   unhandled = []
   window.addEventListener('unhandledrejection', recordUnhandled)
@@ -234,5 +254,37 @@ describe('PromptInput tauri drag-drop teardown', () => {
     await flush()
 
     expect(unhandled).toEqual([])
+  })
+})
+
+/**
+ * Regression: an OS drop on the composer must widen the tauri-plugin-fs scope
+ * before reading the dropped paths. Tauri's own drop handler grants only the
+ * asset-protocol scope, so under SEC-2 a file dropped from Desktop/Downloads
+ * was "forbidden path" and the composer toasted 「xxx」读不到.
+ */
+describe('PromptInput tauri drag-drop fs scope', () => {
+  it('grants the plugin-fs scope for dropped paths before reading them', async () => {
+    const file = new File(['x'], 'a.png', { type: 'image/png' })
+    h.readDesktopPathsAsFiles.mockResolvedValue({ files: [file], local: [], failed: [] })
+    const onFilesChange = vi.fn()
+    const { PromptInput } = await import('@/packages/ai/prompt-input')
+    render(React.createElement(PromptInput, { onFilesChange }, null))
+    await flush()
+    await settleNextListen() // drag-over
+    await settleNextListen() // drag-leave
+    await settleNextListen() // drag-drop
+
+    const paths = ['C:\\Users\\me\\Desktop\\a.png']
+    // jsdom rects are all zero, so {x:0,y:0} hits the form (dropHitTarget).
+    await handlers.get('tauri://drag-drop')!({ payload: { paths, position: { x: 0, y: 0 } } })
+    await flush()
+
+    expect(h.allowFsScopeDirs).toHaveBeenCalledWith(paths)
+    expect(h.readDesktopPathsAsFiles).toHaveBeenCalledWith(paths)
+    expect(h.allowFsScopeDirs.mock.invocationCallOrder[0]).toBeLessThan(
+      h.readDesktopPathsAsFiles.mock.invocationCallOrder[0],
+    )
+    expect(onFilesChange).toHaveBeenCalled()
   })
 })

@@ -4889,6 +4889,39 @@ test("upsertWorkspace agent re-register preserves member created_by on existing 
   assert.equal(upsert?.row.created_by_member_id, "member-1");
 });
 
+test("upsertWorkspace by another member keeps the existing row's created_by", async () => {
+  // Two accounts on one computer pick the same folder. The workspaces UPDATE
+  // policy forbids changing created_by_member_id, so overwriting it with the
+  // second member's id was rejected by RLS.
+  const calls: any[] = [];
+  const repo = appsRepo(
+    appsSupabase({
+      calls,
+      actorRow: { id: "member-2" },
+      seed: {
+        workspaces: [{
+          id: "ws-existing",
+          team_id: "team-b",
+          name: "Alpha",
+          path: "/tmp/alpha",
+          agent_id: "agent-1",
+          created_by_member_id: "member-1",
+          archived: false,
+        }],
+      },
+    }),
+  );
+  await repo.upsertWorkspace({
+    teamId: "team-b",
+    name: "Alpha",
+    path: "/tmp/alpha",
+    agentId: "agent-1",
+  });
+  const upsert = calls.find((c) => c.table === "workspaces" && c.op === "upsert");
+  assert.equal(upsert?.row.id, "ws-existing");
+  assert.equal(upsert?.row.created_by_member_id, "member-1");
+});
+
 test("upsertWorkspace without id reuses existing row by (teamId, path)", async () => {
   // Regression: re-adding an already-synced workspace used to hit
   // workspaces_team_id_agent_id_name_key because upsert only deduped on id.
@@ -5035,6 +5068,18 @@ test("createSession is server-authoritative for created_by (ignores client creat
     "actor-app-1",
     "created_by must be the server-resolved team actor, not the client value",
   );
+});
+
+test("createSession lets an agent account open a session as its agent actor", async () => {
+  // A daemon (`amuxd session create`) is a bot user with only an agent actor in
+  // the team. The INSERT policy checks current_actor_id_for_team, which is that
+  // actor, so the session is created by it rather than refused as non-member.
+  const calls: any[] = [];
+  const supabase = appsSupabase({ actorRow: { id: "agent-actor-1", actor_type: "agent" }, calls });
+  const repo = appsRepo(supabase);
+  await repo.createSession({ id: "sess-agent-1", teamId: "team-1", title: "Delegated" });
+  const insert = calls.find((c) => c.table === "sessions" && c.op === "insert");
+  assert.equal(insert?.row.created_by_actor_id, "agent-actor-1");
 });
 
 test("createSession returns 403 when the caller is not a member of the team", async () => {

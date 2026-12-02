@@ -4,9 +4,10 @@ mod messages;
 
 use super::{
     AgentDefaults, AppGitCredential, Backend, BackendError, BackendResult,
-    BackendSessionAndParticipants, BootstrapMqttOverride, CloudAuthSnapshot, GatewaySessionRow,
-    ManagedLlmConfig, ManagedLlmModelInfo, StoredMessage, TeamEnvSecretRow, TeamSkillDownload,
-    TeamSkillRow, TurnTraceStatus, TurnTraceUpload, WorkspaceRow, WorkspaceUpsert,
+    BackendSessionAndParticipants, BootstrapMqttOverride, CloudAuthSnapshot, CloudReply,
+    GatewaySessionRow, ManagedLlmConfig, ManagedLlmModelInfo, StoredMessage, TeamEnvSecretRow,
+    TeamSkillDownload, TeamSkillRow, TurnTraceStatus, TurnTraceUpload, WorkspaceRow,
+    WorkspaceUpsert,
 };
 use crate::provider_config::CloudApiConfig;
 use async_trait::async_trait;
@@ -694,6 +695,8 @@ struct CloudParticipantState {
     last_processed_message_id: Option<String>,
     #[serde(rename = "workspaceId", default)]
     workspace_id: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
 }
 
 impl CloudApiBackend {
@@ -729,6 +732,51 @@ impl Backend for CloudApiBackend {
 
     async fn auth_token(&self) -> BackendResult<String> {
         self.access_token().await
+    }
+
+    async fn cloud_request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> BackendResult<CloudReply> {
+        for is_retry in [false, true] {
+            let token = self.access_token().await?;
+            let url = self.cloud_url(path);
+            let resp = self
+                .send_with_doh_fallback(&url, |http| {
+                    let mut req = http
+                        .request(method.clone(), &url)
+                        .bearer_auth(&token)
+                        .header("x-request-id", request_id());
+                    if let Some(body) = &body {
+                        req = req.json(body);
+                    }
+                    req
+                })
+                .await
+                .map_err(network_error)?;
+            let status = resp.status();
+            // Same as `get`: a stale cached token is retried once with a
+            // fresh one; a second 401 is the caller's answer.
+            if status == reqwest::StatusCode::UNAUTHORIZED && !is_retry {
+                self.invalidate_access_token_cache();
+                continue;
+            }
+            let bytes = resp.bytes().await.map_err(network_error)?;
+            let body = if bytes.is_empty() {
+                serde_json::Value::Null
+            } else {
+                serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+                    serde_json::Value::String(String::from_utf8_lossy(&bytes).into_owned())
+                })
+            };
+            return Ok(CloudReply {
+                status: status.as_u16(),
+                body,
+            });
+        }
+        unreachable!("cloud_api cloud_request retry loop exhausted")
     }
 
     fn cloud_auth_health(&self) -> Option<CloudAuthSnapshot> {
@@ -898,6 +946,37 @@ impl Backend for CloudApiBackend {
         self.put_no_content(&path, &Body { version }).await
     }
 
+    async fn marketplace_skills(
+        &self,
+        team_id: &str,
+        search: &super::MarketplaceSearch,
+    ) -> BackendResult<serde_json::Value> {
+        let mut pairs = vec![format!("teamId={}", urlencoding::encode(team_id))];
+        for (key, value) in [
+            ("q", search.q.as_deref()),
+            ("category", search.category.as_deref()),
+            ("cursor", search.cursor.as_deref()),
+        ] {
+            if let Some(value) = value.filter(|v| !v.is_empty()) {
+                pairs.push(format!("{key}={}", urlencoding::encode(value)));
+            }
+        }
+        if let Some(limit) = search.limit {
+            pairs.push(format!("limit={limit}"));
+        }
+        self.get(&format!("/v1/marketplace/skills?{}", pairs.join("&")))
+            .await
+    }
+
+    async fn adopt_marketplace_skill(
+        &self,
+        team_id: &str,
+        body: &serde_json::Value,
+    ) -> BackendResult<serde_json::Value> {
+        let path = format!("/v1/teams/{}/skills/adopt", urlencoding::encode(team_id));
+        self.post(&path, body, None).await
+    }
+
     async fn remove_team_skill_install(&self, team_id: &str, slug: &str) -> BackendResult<()> {
         self.delete_no_content(&format!(
             "/v1/teams/{team_id}/skills/{}/install",
@@ -954,6 +1033,19 @@ impl Backend for CloudApiBackend {
             .await?
             .and_then(|p| p.workspace_id)
             .filter(|w| !w.is_empty()))
+    }
+
+    async fn fetch_session_model(
+        &self,
+        session_id: &str,
+        actor_id: &str,
+    ) -> BackendResult<Option<String>> {
+        Ok(self
+            .fetch_participant(session_id, actor_id)
+            .await?
+            .and_then(|p| p.model)
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty()))
     }
 
     async fn set_session_participant_workspace(
@@ -1982,7 +2074,7 @@ mod tests {
             "mqtts://broker.example.com:8883"
         );
     }
-    use wiremock::matchers::{method, path};
+    use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn config(server: &MockServer) -> CloudApiConfig {
@@ -2876,6 +2968,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fetch_session_model_reads_this_actors_participant_row() {
+        let server = MockServer::start().await;
+        mount_refresh(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/v1/sessions/session-1/participants"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "items": [
+                    { "actorId": "member-1", "model": "team/max" },
+                    { "actorId": "agent-1", "model": "team/default", "workspaceId": "ws-a" },
+                    { "actorId": "agent-2", "model": "  " }
+                ]
+            })))
+            .mount(&server)
+            .await;
+        let backend = CloudApiBackend::new(config(&server));
+        assert_eq!(
+            backend
+                .fetch_session_model("session-1", "agent-1")
+                .await
+                .unwrap(),
+            Some("team/default".to_string())
+        );
+        assert_eq!(
+            backend
+                .fetch_session_model("session-1", "agent-2")
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            backend
+                .fetch_session_model("session-1", "agent-3")
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test]
     async fn set_session_participant_workspace_puts_the_seat() {
         let server = MockServer::start().await;
         mount_refresh(&server).await;
@@ -3296,6 +3427,58 @@ mod tests {
         let backend = CloudApiBackend::new(config(&server));
         let err = backend.team_skills("team-1").await.unwrap_err();
         assert!(matches!(err, BackendError::NotFound(_)), "got {err:?}");
+    }
+
+    #[tokio::test]
+    async fn marketplace_search_sends_team_and_only_the_set_filters() {
+        let server = MockServer::start().await;
+        mount_refresh(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/v1/marketplace/skills"))
+            .and(query_param("teamId", "team-1"))
+            .and(query_param("q", "代码 审查"))
+            .and(query_param("category", "coding"))
+            .and(query_param("limit", "5"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "items": [{ "slug": "review" }] })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let backend = CloudApiBackend::new(config(&server));
+        let search = super::super::MarketplaceSearch {
+            q: Some("代码 审查".into()),
+            category: Some("coding".into()),
+            cursor: None,
+            limit: Some(5),
+        };
+        let page = backend.marketplace_skills("team-1", &search).await.unwrap();
+        assert_eq!(page["items"][0]["slug"], "review");
+    }
+
+    #[tokio::test]
+    async fn adopt_posts_the_marketplace_slug_to_the_team() {
+        let server = MockServer::start().await;
+        mount_refresh(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/v1/teams/team-1/skills/adopt"))
+            .and(wiremock::matchers::body_json(serde_json::json!({
+                "marketplaceSlug": "review"
+            })))
+            .respond_with(
+                ResponseTemplate::new(201).set_body_json(serde_json::json!({ "slug": "review" })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let backend = CloudApiBackend::new(config(&server));
+        let body = serde_json::json!({ "marketplaceSlug": "review" });
+        let skill = backend
+            .adopt_marketplace_skill("team-1", &body)
+            .await
+            .unwrap();
+        assert_eq!(skill["slug"], "review");
     }
 
     #[tokio::test]

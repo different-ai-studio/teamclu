@@ -13,6 +13,7 @@ import type {
   AppLogsQuery,
   AppLogsResult,
   AppSessionRow,
+  AppMainSessionRow,
   AppGitCredential,
   AppGitHead,
   AppMembership,
@@ -74,6 +75,23 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
     async listAppSessions(appId) {
       const page = await client.get<Page<AppSessionRow>>(`/v1/apps/${encodeURIComponent(appId)}/sessions`);
       return page.items;
+    },
+    async getAppMainSession(appId) {
+      try {
+        return await client.get<AppMainSessionRow>(`/v1/apps/${encodeURIComponent(appId)}/agent`);
+      } catch (e) {
+        if (e instanceof CloudApiError && e.status === 404) return null;
+        throw e;
+      }
+    },
+    async disableAppMainSession(appId) {
+      return client.delete<AppMainSessionRow>(`/v1/apps/${encodeURIComponent(appId)}/agent`);
+    },
+    async setAppServerActions(appId, enabled) {
+      return client.put<AppMainSessionRow>(
+        `/v1/apps/${encodeURIComponent(appId)}/agent/server-actions`,
+        { enabled },
+      );
     },
     async updateAppProvisionStatus(appId, provisionStatus, provisionError) {
       try {

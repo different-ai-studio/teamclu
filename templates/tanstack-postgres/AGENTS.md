@@ -7,6 +7,7 @@
 
 - `src/routes/` — 页面与路由（TanStack Router 的文件式路由）
 - `src/lib/platform-auth.ts` — 读平台转发过来的访客身份（登录本身由代理完成）
+- `src/lib/teamclu-action.ts` / `src/lib/server-action.ts` — 页面 / 后端请 agent 做事（见「让 agent 参与这个应用」）
 - `src/db.ts` — 数据库连接
 - `db/schema.sql` — 建表语句；首次部署冷启动时对本 app 自己的 schema 执行
 - `migrations/` — 之后的表结构改动，部署时由平台执行（见下）
@@ -75,6 +76,47 @@ async function storageCredentials() {
 用量是**周期统计**的，不是实时计数：超配额时平台会停发新的写凭证，但那之前你可能
 已经写超了一点。不要在应用里依赖它做精确计费。
 
+## 定时任务
+
+控制面板「定时任务」到点由云端向本应用发请求，**不带登录身份**，所以定时接口一般是公开的
+—— 谁知道网址都能调。开启了平台签名的部署会给每次定时请求（包括「立即运行」）签名，
+密钥由部署注入：
+
+| 变量 | 含义 |
+|---|---|
+| `TEAMCLU_CRON_SIGNING_KEY` | 校验定时请求签名的密钥。平台生成、跨部署不变，**不要自己设置，也不要另起一个 `XXX_CRON_SECRET`** |
+
+定时接口一开头先校验，用现成的 `src/lib/teamclu-cron.ts`，再拒绝重放：
+
+```ts
+import { verifyTeamcluCron } from '../lib/teamclu-cron'
+import { sql } from '../db'
+
+const body = await request.text()            // 只读一次、按文本读，校验后再 JSON.parse
+const check = verifyTeamcluCron(request, body)
+if (!check.ok) return Response.json({ code: check.code, message: check.reason }, { status: check.status })
+// 同一个签名请求 5 分钟内可被截获重放：每个 nonce 只认第一次
+const [fresh] = await sql`insert into _teamclu_cron_nonces (nonce) values (${check.nonce})
+                          on conflict do nothing returning nonce`
+if (!fresh) return Response.json({ code: 'CRON_REPLAYED', message: '重复的定时请求' }, { status: 409 })
+```
+
+对应的表放进 `migrations/`（顺手清理旧记录即可，5 分钟以前的 nonce 已经没用）：
+
+```sql
+create table if not exists _teamclu_cron_nonces (
+  nonce text primary key,
+  seen_at timestamptz not null default now()
+);
+```
+
+接口本身重复执行无害（幂等）时，可以不做 nonce 去重。
+
+签名覆盖方法、路径（含查询串）、请求体、nonce 和时间戳，5 分钟以外的请求一律拒绝。
+不需要在定时任务上配 `Authorization` 头。`TEAMCLU_CRON_SIGNING_KEY` 不存在时校验函数回
+503 并说明原因：要么应用部署于签名上线之前（重新部署一次），要么这个部署没开平台签名。
+出错时返回 JSON `{"code": "...", "message": "..."}`，运行记录里会显示这两项。
+
 ## 不要动的东西
 
 - **构建产物契约** —— `pnpm build` 必须产出 `.output/server/index.mjs` 且监听
@@ -91,6 +133,70 @@ async function storageCredentials() {
 本地预览：`pnpm dev`，打开 `http://localhost:9000`。
 
 涉及平台登录、角色权限或受保护接口时，使用内置 `app-auth` skill。
+
+## 让 agent 参与这个应用（主会话）
+
+app 可以开启**主会话**：主人的 agent 在一个专用 worktree 里照看这个 app。页面或
+后端发一个「动作」，平台把它写进主会话、唤醒 agent；agent 读库、做事、把结果写回表，
+再回一句话给页面。
+
+### 设计时先想清楚哪些交给 agent
+
+搭页面之前，过一遍用户描述的流程，把每一步分成两类：
+
+- **规则能算清的**（校验、计数、排序、状态流转、按条件筛选）写在代码里，不要交给 agent。
+- **要判断的**（评估、打分、分类、摘要、从自由文本里提取、起草回复、核对是否合理）
+  做成动作，比如 `resume.screen`、`ticket.triage`、`report.summarize`。
+
+用户没提 AI 也值得想一下：一个审批表里「帮我看看这条报销是否合规」、一个线索表里
+「给这条线索写跟进建议」，往往就是用户最想要、却没想到能要的那一步。拿不准就在回复里
+提一句，让用户决定，不要自作主张加一堆按钮。
+
+做成动作时：
+
+1. **每个动作都要有不靠 agent 的退路**：主会话没开、agent 离线、今天额度用完时，页面
+   照样能用（规则打分、人工填写、稍后再试）。
+2. **只传 id 和少量字段**：agent 自己用 `amuxd app data rows` 读整行，处理完用
+   `amuxd app data update` 写回；页面在动作 `done` 后重新读库，不要只靠 `reply` 显示结果。
+3. **表里留好放结果的列**（如 `ai_score`、`ai_summary`、`ai_status`），写进 `migrations/`。
+4. `clientId` 用业务主键（`resume-<id>`），同一条记录重复点击是同一个动作。
+
+### 页面发动作：用 `src/lib/teamclu-action.ts`
+
+**直接用这个文件，不要自己再包一层 `/__teamclu/sdk.js`。** 它负责加载 SDK、把平台的
+各种拒绝翻译成访客看得懂的状态、等待结果，本地预览和 SSR 时返回 `unavailable` 而不是崩溃：
+
+```ts
+import { requestAgent } from '../lib/teamclu-action'
+
+const out = await requestAgent('resume.screen', { resumeId }, {
+  clientId: `resume-${resumeId}`,
+  onUpdate: (a) => a.reply && setProgress(a.reply),
+})
+if (out.kind === 'done') await refetch()            // 结果在表里，重新读
+else if (out.kind === 'pending') setNote('还在处理，稍后刷新查看')
+else if (out.kind !== 'signing_in') setNote(out.message)
+```
+
+- 主会话没开时平台回 `409 no_main_session`，这个文件把它变成 `unavailable`，页面显示
+  「暂不可用」并走退路。
+- 只在部署后的 app 域名上可用，本地 `pnpm dev` 没有 `/__teamclu/`；这个前缀被平台
+  保留，不要建这个前缀下的路由。
+- 访客必须登录；没登录时 SDK 会自动跳转平台登录，页面本身照旧公开。
+
+### 后端发动作：用 `src/lib/server-action.ts`
+
+访客**不是平台用户**时（求职者用 App 自己的短信登录、webhook、定时任务），由服务端
+在自己的校验之后调用 `postServerAction`。文件先存进本 app 的存储再传 key。
+
+### 做完要告诉用户
+
+部署后在回复里说清楚，否则功能看起来是坏的：
+
+- 「AI 功能要在 TeamClu 的 app 面板 → Agent 分组 → **开启主会话**后才会工作。」
+- 用了后端动作时再加一句：「还要勾选**允许 App 后端投递动作**。」
+
+页面、数据格式、错误处理和 agent 怎么回复，都以内置 `app-actions` skill 为准。
 
 ## 登录（`auth_mode`）
 

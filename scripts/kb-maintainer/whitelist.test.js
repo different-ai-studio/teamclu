@@ -108,3 +108,30 @@ test("classifySource marks unknown class prefixes as blocked_needs_classificatio
   );
   assert.equal(result.status, "blocked_needs_classification");
 });
+
+test("classifySource allows one selected file and ignores its siblings", () => {
+  const selected = config({
+    sources: [
+      {
+        prefix: "documents/handbook/2024/制度.pdf",
+        class: "policy",
+        priority: 10,
+        allowExtensions: ["pdf", "md"],
+      },
+      {
+        prefix: "documents/training/onboarding/",
+        class: "training",
+        priority: 20,
+        allowExtensions: ["md"],
+      },
+    ],
+  });
+  const pdf = classifySource({ path: "documents/handbook/2024/制度.pdf", size: 20 }, selected);
+  assert.equal(pdf.status, "allowed");
+  const sibling = classifySource({ path: "documents/handbook/2024/其它.md", size: 20 }, selected);
+  assert.equal(sibling.status, "ignored");
+  const lookalike = classifySource({ path: "documents/handbook/2024/制度.pdf.bak", size: 20 }, selected);
+  assert.equal(lookalike.status, "ignored");
+  const nested = classifySource({ path: "documents/training/onboarding/day1.md", size: 20 }, selected);
+  assert.equal(nested.status, "allowed");
+});

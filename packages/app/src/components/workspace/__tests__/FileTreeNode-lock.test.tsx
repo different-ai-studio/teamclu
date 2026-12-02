@@ -107,12 +107,21 @@ describe('FileTreeItem documents actions', () => {
     expect(await screen.findByText('Add files…')).toBeTruthy()
   })
 
+  it('offers a folder and an email folder on the same documents directory', async () => {
+    render(<FileTreeItem {...props({ onImportFolder: vi.fn(), onImportEmailFolder: vi.fn() })} />)
+    openMenu()
+    expect(await screen.findByText('Add folder…')).toBeTruthy()
+    expect(screen.getByText('Add email folder…')).toBeTruthy()
+  })
+
   it('does not offer it otherwise — 知识库 is written in the app, not imported into', async () => {
     render(<FileTreeItem {...props()} />)
     openMenu()
     // The menu is open (another item proves it), and this action is absent.
     expect(await screen.findByText('Add to Agent')).toBeTruthy()
     expect(screen.queryByText('Add files…')).toBeNull()
+    expect(screen.queryByText('Add folder…')).toBeNull()
+    expect(screen.queryByText('Add email folder…')).toBeNull()
   })
 
   it('offers "Save to knowledge" on a 资料库 file when the caller supplies the handler', async () => {

@@ -51,6 +51,10 @@ fn inherent_skills() -> Vec<InherentSkill> {
             content: include_str!("../../../../packages/app/src/lib/skills/app-auth/SKILL.md"),
         },
         InherentSkill {
+            dirname: "app-actions",
+            content: include_str!("../../../../packages/app/src/lib/skills/app-actions/SKILL.md"),
+        },
+        InherentSkill {
             dirname: "deploy-app",
             content: include_str!("../../../../packages/app/src/lib/skills/deploy-app/SKILL.md"),
         },
@@ -1866,7 +1870,7 @@ mod tests {
         let _guard = crate::test_brand_env::BrandEnvGuard::set_with_home("teamclu", home.path());
         let workspace = tempfile::tempdir().unwrap();
         prepare_workspace(workspace.path()).unwrap();
-        for name in ["deploy-app", "app-auth"] {
+        for name in ["deploy-app", "app-auth", "app-actions"] {
             let installed = home.path().join(format!(".agents/skills/{name}/SKILL.md"));
             assert!(installed.is_file());
             let body = std::fs::read_to_string(installed).unwrap();

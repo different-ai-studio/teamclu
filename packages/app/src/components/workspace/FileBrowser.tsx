@@ -21,6 +21,8 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { libraryDropKind } from '@/lib/knowledge/documents-import'
+import { useTeamConflictsStore } from '@/stores/team-conflicts'
 import { FileTree } from './FileTree'
 
 
@@ -55,6 +57,11 @@ interface FileBrowserProps {
   rootCreating?: 'file' | 'folder' | null
   onRootCreateConfirm?: (name: string) => void
   onRootCreateCancel?: () => void
+  /**
+   * Empty 知识库 / 资料库 has no row whose menu can create something. The
+   * column starts the inline naming row when the empty pane asks.
+   */
+  onRootCreateRequest?: (kind: 'file' | 'folder') => void
   /** Hide the built-in toolbar/header row, for callers rendering external controls. */
   hideToolbar?: boolean
   filterText?: string
@@ -69,9 +76,11 @@ interface FileBrowserProps {
   defaultFileExtension?: string
 }
 
-export function FileBrowser({ className, variant = 'default', rootPath, rootPaths, rootLabels, hideFileActions = false, actionIcons, rootCreating, onRootCreateConfirm, onRootCreateCancel, hideToolbar = false, filterText: controlledFilterText, onFilterTextChange, searchExpanded: controlledSearchExpanded, onSearchExpandedChange, defaultFileExtension }: FileBrowserProps) {
+export function FileBrowser({ className, variant = 'default', rootPath, rootPaths, rootLabels, hideFileActions = false, actionIcons, rootCreating, onRootCreateConfirm, onRootCreateCancel, onRootCreateRequest, hideToolbar = false, filterText: controlledFilterText, onFilterTextChange, searchExpanded: controlledSearchExpanded, onSearchExpandedChange, defaultFileExtension }: FileBrowserProps) {
   const { t } = useTranslation()
   const workspacePath = useWorkspaceStore(s => s.workspacePath)
+  const syncRoot = useTeamConflictsStore(s => s.syncRoot)
+  const dropPaneRef = React.useRef<HTMLDivElement>(null)
   const isPanelOpen = useWorkspaceStore(s => s.isPanelOpen)
   const fileTree = useWorkspaceStore(s => s.fileTree)
   const externalTrees = useWorkspaceStore(s => s.externalTrees)
@@ -92,6 +101,10 @@ export function FileBrowser({ className, variant = 'default', rootPath, rootPath
   // Multi-root trees have no single directory to fall back to, so only the
   // single-root form tells FileTree where untargeted drops and pastes belong.
   const singleRootPath = rootPaths && rootPaths.length > 0 ? undefined : rootPath
+  // The files panel has no root of its own (it is the workspace). 资料库 and
+  // 知识库 each pass the directory they browse, which is what decides whether
+  // an OS drop is imported, refused, or left to the workspace tree.
+  const dropKind = libraryDropKind(singleRootPath ?? null, { syncRoot, workspacePath })
   // A root outside the workspace — the team Knowledge tree, which browses the
   // daemon's real `~/.amuxd/teams/<id>/shared/knowledge` directory rather than
   // the workspace `team-knowledge` symlink. It carries its own tree in the
@@ -256,7 +269,13 @@ export function FileBrowser({ className, variant = 'default', rootPath, rootPath
   const iconButtonClass = 'flex items-center justify-center h-7 w-7 rounded-md transition-colors shrink-0 text-muted-foreground hover:bg-muted hover:text-foreground'
 
   return (
-    <div className={cn('flex flex-col h-full', className)} data-file-browser data-testid="file-browser">
+    <div
+      ref={dropPaneRef}
+      className={cn('flex flex-col h-full', className)}
+      data-file-browser
+      data-testid="file-browser"
+      data-library-drop={dropKind}
+    >
 
       {!hideToolbar && variant === 'panel' ? (
         /* Panel variant: single merged toolbar row with collapsible search */
@@ -409,8 +428,8 @@ export function FileBrowser({ className, variant = 'default', rootPath, rootPath
       {/* File tree - supports horizontal and vertical scroll */}
       <ScrollAreaPrimitive.Root className="flex-1 relative overflow-hidden">
         <ScrollAreaPrimitive.Viewport className="h-full w-full">
-          <div className="py-1 min-w-max">
-            <FileTree filterText={deferredFilterText} nodes={effectiveTree} rootPath={singleRootPath} rootCreating={rootCreating} onRootCreateConfirm={onRootCreateConfirm} onRootCreateCancel={onRootCreateCancel} defaultFileExtension={defaultFileExtension} />
+          <div className="h-full min-h-full min-w-max py-1">
+            <FileTree filterText={deferredFilterText} nodes={effectiveTree} rootPath={singleRootPath} rootCreating={rootCreating} onRootCreateConfirm={onRootCreateConfirm} onRootCreateCancel={onRootCreateCancel} onRootCreateRequest={onRootCreateRequest} defaultFileExtension={defaultFileExtension} dropPaneRef={dropPaneRef} />
           </div>
         </ScrollAreaPrimitive.Viewport>
         <ScrollBar orientation="vertical" />

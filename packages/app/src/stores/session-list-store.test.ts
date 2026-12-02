@@ -683,7 +683,9 @@ describe("session-list-store", () => {
     const { useSessionListStore } = await import("./session-list-store");
     useSessionListStore.setState({ rows: [sessionRow()] });
 
-    await useSessionListStore.getState().updateSessionTitle("session-1", "Renamed");
+    await expect(
+      useSessionListStore.getState().updateSessionTitle("session-1", "Renamed"),
+    ).resolves.toBe(true);
 
     expect(mocks.updateSessionTitle).toHaveBeenCalledWith("session-1", "Renamed");
     expect(useSessionListStore.getState().rows[0].title).toBe("Renamed");
@@ -695,9 +697,11 @@ describe("session-list-store", () => {
     const { useSessionListStore } = await import("./session-list-store");
     useSessionListStore.setState({ rows: [sessionRow()] });
 
-    await useSessionListStore.getState().updateSessionTitle("session-1", "Standup (09:30)", {
-      lock: true,
-    });
+    await expect(
+      useSessionListStore.getState().updateSessionTitle("session-1", "Standup (09:30)", {
+        lock: true,
+      }),
+    ).resolves.toBe(false);
 
     expect(mocks.updateSessionTitle).toHaveBeenCalledWith("session-1", "Standup (09:30)", {
       lock: true,
@@ -728,7 +732,9 @@ describe("session-list-store", () => {
     const { useSessionListStore } = await import("./session-list-store");
     useSessionListStore.setState({ rows: [sessionRow()] });
 
-    await useSessionListStore.getState().updateSessionTitle("session-1", "   ");
+    await expect(
+      useSessionListStore.getState().updateSessionTitle("session-1", "   "),
+    ).resolves.toBe(false);
 
     expect(mocks.updateSessionTitle).not.toHaveBeenCalled();
   });

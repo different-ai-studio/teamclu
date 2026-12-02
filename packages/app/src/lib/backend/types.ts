@@ -112,6 +112,11 @@ export interface AuthBackend {
   loginWithPhoneUser(phone: string, code: string, userId: string): Promise<AuthSession | null>;
   signInWithOAuth(provider: OAuthProvider): Promise<AuthSession | null>;
   signOut(): Promise<void>;
+  /**
+   * Set or replace the signed-in account's password. The current session is
+   * the proof; the previous password is not sent.
+   */
+  updatePassword(password: string): Promise<void>;
   claimInvite(token: string): Promise<AuthClaimResult>;
   /** Invites matched to the signed-in user's verified email/phone. */
   listPendingInvites(): Promise<PendingInvite[]>;
@@ -1492,6 +1497,20 @@ export interface AppAccessCandidate {
   connected: boolean;
 }
 
+/** `GET /v1/apps/:id/agent` — the app's main session (spec 2026-11-29 §4.1). */
+export interface AppMainSessionRow {
+  appId: string;
+  sessionId: string;
+  agentActorId: string;
+  enabled: boolean;
+  dailyActionCap: number;
+  /** Whether the app's own backend may post actions (spec 2026-11-29 §11). */
+  serverActionsEnabled?: boolean;
+  worktreePath: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface AppSessionRow {
   id: string;
   teamId: string;
@@ -1629,6 +1648,12 @@ export interface AppsBackend {
   }): Promise<AppRow>;
   getApp(appId: string): Promise<AppRow | null>;
   listAppSessions(appId: string): Promise<AppSessionRow[]>;
+  /** The app's main session, or null when it has none. */
+  getAppMainSession(appId: string): Promise<AppMainSessionRow | null>;
+  /** Stop taking visitor actions. Needs admin; the session stays. */
+  disableAppMainSession(appId: string): Promise<AppMainSessionRow>;
+  /** Let the app's backend post actions, or stop it. Needs admin. */
+  setAppServerActions(appId: string, enabled: boolean): Promise<AppMainSessionRow>;
   /**
    * Report the seed lifecycle the desktop drives. `provisionError` is why an
    * `error` happened; the server stores it so the row says what went wrong.

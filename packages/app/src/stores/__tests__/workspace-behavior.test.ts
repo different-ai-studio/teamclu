@@ -7,10 +7,6 @@ vi.mock('@/lib/utils', () => ({
   cn: (...args: string[]) => args.filter(Boolean).join(' '),
 }));
 
-vi.mock('@/components/viewers/UnsupportedFileViewer', () => ({
-  UNSUPPORTED_BINARY_EXTENSIONS: ['.exe', '.bin'],
-}));
-
 // Import after mocks
 import { useWorkspaceStore } from '../workspace';
 

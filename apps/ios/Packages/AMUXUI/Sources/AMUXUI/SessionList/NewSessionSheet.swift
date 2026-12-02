@@ -783,10 +783,15 @@ public struct NewSessionSheet: View {
             )
         }
 
-        let mentionIDs = SessionCreationInput.autoMentionAgentIDs(
+        var mentionIDs = SessionCreationInput.autoMentionAgentIDs(
             agentSpawns: agentSpawns,
             accessibleAgentIDs: Set(connectedAgentsStore?.agents.map(\.id) ?? [])
         )
+        for id in SessionCreationInput.inlineMentionAgentIDs(
+            summary: text, agentSpawns: agentSpawns, participantInfos: participantInfos
+        ) where !mentionIDs.contains(id) {
+            mentionIDs.append(id)
+        }
 
         let input = SessionCreationInput(
             sessionID: sessionID,

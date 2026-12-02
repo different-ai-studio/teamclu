@@ -191,6 +191,16 @@ jobs:
       - name: Run Clippy (introspect sidecar)
         run: cargo clippy -p teamclu-introspect --all-targets -- -D warnings
 
+      # The gateway crate is a dependency of `teamclu`, which is not the same as
+      # being linted: `--manifest-path apps/desktop/Cargo.toml` formats and lints
+      # only that package, and a dependency's own tests are never compiled. Its
+      # formatting drift and two test-only clippy errors sat on main unnoticed.
+      - name: Check Rust formatting (channel gateway)
+        run: cargo fmt --check -p teamclu-gateway
+
+      - name: Run Clippy (channel gateway)
+        run: cargo clippy -p teamclu-gateway --all-targets -- -D warnings
+
       # `--lib` below compiles and runs only the unit tests. The crate also has
       # integration tests under apps/desktop/tests/ that nothing in CI ever
       # compiled, so a signature change could break them silently until someone

@@ -17,6 +17,7 @@ import { isSharedByMe } from '@/lib/apps/app-relationship'
 import { useAppRelationshipLabel, type AppRelationshipLabel } from '@/lib/apps/use-app-relationship-label'
 import { useMyMemberActorId } from '@/stores/app-relationship-filter'
 import type { AppRow } from '@/lib/backend/types'
+import { AppLibraryEmptyState } from './AppLibraryEmptyState'
 
 /** Both marks beside the name wear the same pill. */
 const MARK = 'shrink-0 rounded border border-border px-1 py-px text-[10.5px] font-normal text-muted-foreground'
@@ -196,9 +197,7 @@ export function AppLibraryView() {
             <Loader2 className="h-5 w-5 animate-spin" />
           </div>
         ) : items.length === 0 ? (
-          <div className="px-3 py-10 text-center text-[13px] text-muted-foreground">
-            {t('apps.empty', '还没有内容')}
-          </div>
+          <AppLibraryEmptyState disabled={!teamId} />
         ) : visible.length === 0 ? (
           // Distinct from the empty state: "you have no apps" and "none of
           // your apps match this" call for different next moves.

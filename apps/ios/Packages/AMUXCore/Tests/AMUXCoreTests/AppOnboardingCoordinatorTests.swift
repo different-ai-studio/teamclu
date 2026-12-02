@@ -558,6 +558,75 @@ struct AppOnboardingCoordinatorTests {
         #expect(await store.recordedSignOutCallCount() == 1)
     }
 
+    // MARK: - Join link pasted while signed out
+
+    @MainActor
+    @Test("join link stashed before sign-in is redeemed by the next bootstrap and lands on its team")
+    func stashedJoinLinkRedeemedAfterSignIn() async throws {
+        let teamZ = TeamSummary(id: "team-z", name: "Z", slug: "z", role: "member")
+        let teamY = TeamSummary(id: "team-y", name: "Y", slug: "y", role: "member")
+        let store = InMemoryOnboardingStore(
+            bootstrap: AppBootstrap(memberActorID: "m", teams: [teamZ]),
+            isAnonymous: false,
+            bootstrapAfterClaim: AppBootstrap(memberActorID: "m", teams: [teamZ, teamY])
+        )
+        await store.setJoinResult(JoinByLinkResult(teamID: "team-y"))
+        let defaults = ephemeralDefaults()
+        let coordinator = AppOnboardingCoordinator(store: store, defaults: defaults)
+
+        coordinator.stashJoinLinkForSignIn(token: "j2_tok")
+        #expect(coordinator.onboardingIntent == .join)
+
+        await coordinator.bootstrap()
+
+        #expect(await store.recordedJoinTokens() == ["j2_tok"])
+        #expect(coordinator.route == .ready)
+        #expect(coordinator.currentContext?.team.id == "team-y")
+        #expect(defaults.string(forKey: InviteDeepLink.pendingJoinLinkTokenDefaultsKey) == nil)
+        #expect(await store.recordedSignOutCallCount() == 0)
+    }
+
+    @MainActor
+    @Test("signed-out bootstrap keeps the stashed join link for after sign-in")
+    func stashedJoinLinkSurvivesSignedOutBootstrap() async throws {
+        let store = InMemoryOnboardingStore(
+            bootstrap: AppBootstrap(memberActorID: nil, teams: []),
+            isAnonymous: false
+        )
+        await store.setEnsureSessionError(AuthRequired.notAuthenticated)
+        let defaults = ephemeralDefaults()
+        let coordinator = AppOnboardingCoordinator(store: store, defaults: defaults)
+
+        coordinator.stashJoinLinkForSignIn(token: "j2_tok")
+        await coordinator.bootstrap()
+
+        #expect(coordinator.route == .needsAuth)
+        #expect(await store.recordedJoinTokens().isEmpty)
+        #expect(defaults.string(forKey: InviteDeepLink.pendingJoinLinkTokenDefaultsKey) == "j2_tok")
+    }
+
+    @MainActor
+    @Test("failed join-link redeem keeps the session, consumes the token, and shows the error")
+    func failedJoinLinkKeepsSession() async throws {
+        let teamZ = TeamSummary(id: "team-z", name: "Z", slug: "z", role: "member")
+        let store = InMemoryOnboardingStore(
+            bootstrap: AppBootstrap(memberActorID: "m", teams: [teamZ]),
+            isAnonymous: false
+        )
+        await store.setJoinError(CloudAPIError.requestFailed(status: 410, code: nil, message: "link expired"))
+        let defaults = ephemeralDefaults()
+        let coordinator = AppOnboardingCoordinator(store: store, defaults: defaults)
+
+        coordinator.stashJoinLinkForSignIn(token: "j2_tok")
+        await coordinator.bootstrap()
+
+        #expect(coordinator.route == .ready)
+        #expect(coordinator.currentContext?.team.id == "team-z")
+        #expect(coordinator.errorMessage != nil)
+        #expect(defaults.string(forKey: InviteDeepLink.pendingJoinLinkTokenDefaultsKey) == nil)
+        #expect(await store.recordedSignOutCallCount() == 0)
+    }
+
     @MainActor
     @Test("cold-launch invite deeplink token claims instead of auto-creating a team")
     func coldLaunchDeeplinkTokenClaimsBeforeAutoCreate() async throws {
@@ -941,6 +1010,26 @@ private actor InMemoryOnboardingStore: AppOnboardingStore {
 
     func ensureSession() async throws {
         ensureSessionCallCount += 1
+        if let ensureSessionError { throw ensureSessionError }
+    }
+
+    var ensureSessionError: Error?
+    func setEnsureSessionError(_ error: Error?) { ensureSessionError = error }
+
+    var joinResult: JoinByLinkResult?
+    var joinError: Error?
+    var joinTokens: [String] = []
+    func setJoinResult(_ result: JoinByLinkResult?) { joinResult = result }
+    func setJoinError(_ error: Error?) { joinError = error }
+    func recordedJoinTokens() -> [String] { joinTokens }
+
+    func joinByLink(token: String, cloudAPIURL: URL?) async throws -> JoinByLinkResult {
+        joinTokens.append(token)
+        if let joinError { throw joinError }
+        guard let joinResult else { throw InMemoryError.claimNotConfigured }
+        // The joined team shows up in memberships from here on.
+        didClaim = true
+        return joinResult
     }
 
     func loadBootstrap() async throws -> AppBootstrap {

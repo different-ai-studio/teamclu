@@ -48,7 +48,7 @@ pub struct AppTarget {
     /// The app's id.
     #[arg(long, conflicts_with = "app")]
     pub id: Option<String>,
-    /// The app's name or slug.
+    /// The app's name, slug, or id.
     #[arg(long)]
     pub app: Option<String>,
 }
@@ -64,14 +64,16 @@ pub enum AppAction {
     Whoami,
     /// The team's apps this agent can see, with local checkouts.
     ///
-    /// Example: amuxd app list -o table
+    /// Example: amuxd app ls -o table
+    #[command(name = "ls", alias = "list")]
     List,
     /// One app: settings, checkout, declaration, ahead of live.
     ///
     /// Without --id/--app: the app whose checkout this directory is in. Also
     /// lists the app's running operations. Needs read.
     ///
-    /// Example: amuxd app status --app 记账
+    /// Example: amuxd app show --app 记账
+    #[command(name = "show", alias = "status")]
     Status(AppTarget),
     /// Create an app and put its code on this machine.
     ///
@@ -217,7 +219,8 @@ pub enum AppAction {
     ///
     /// Undeploy it first. Needs --id or --app, --yes, and admin held directly.
     ///
-    /// Example: amuxd app delete --app 记账 --yes
+    /// Example: amuxd app rm --app 记账 --yes
+    #[command(name = "rm", alias = "delete")]
     Delete {
         #[command(flatten)]
         target: AppTarget,
@@ -239,6 +242,106 @@ pub enum AppAction {
     Domain(Group<DomainCmd>),
     /// The deployed data_app's database, one row at a time.
     Data(Group<DataCmd>),
+    /// The app's main session: where visitors' actions arrive.
+    ///
+    /// A page calls teamclu.action(name, data) (<script src="/__teamclu/sdk.js">);
+    /// each action arrives in the main session for this daemon's agent.
+    Agent(Group<AgentCmd>),
+    /// Visitors' actions on the app's pages, and answering them.
+    Action(Group<ActionCmd>),
+}
+
+#[derive(Subcommand, Debug)]
+pub enum AgentCmd {
+    /// Whether the app has a main session, and which.
+    ///
+    /// Example: amuxd app agent show
+    Show,
+    /// Make a session the app's main session, answered by this daemon's agent.
+    ///
+    /// Needs admin on the app; you and the agent must be in the session.
+    ///
+    /// Example: amuxd app agent enable --session 3f2a…
+    Enable {
+        /// The session's id.
+        #[arg(long)]
+        session: String,
+        /// The main session's own worktree on this machine.
+        #[arg(long)]
+        worktree: Option<String>,
+    },
+    /// Stop taking actions. The session and its history stay.
+    ///
+    /// Example: amuxd app agent disable
+    Disable,
+    /// Let the app's own backend post actions (off by default).
+    ///
+    /// Anyone who can make the backend send a request can then wake the
+    /// agent, so it is the app admin's decision. Cannot be run from the
+    /// app's main session.
+    ///
+    /// Example: amuxd app agent server-actions enable
+    ServerActions {
+        /// enable or disable (on / off still accepted).
+        #[arg(value_enum)]
+        state: Switch,
+    },
+}
+
+/// `enable` / `disable`, the verbs for turning something on or off
+/// (docs/specs/2026-11-28-amuxd-cli-conventions.md).
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Switch {
+    #[value(alias = "on")]
+    Enable,
+    #[value(alias = "off")]
+    Disable,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ActionCmd {
+    /// The app's actions, newest first.
+    ///
+    /// Example: amuxd app action ls --status queued
+    Ls {
+        /// queued, delivered, done, failed or expired.
+        #[arg(long)]
+        status: Option<String>,
+        /// Default 50, at most 100.
+        #[arg(long)]
+        limit: Option<u32>,
+    },
+    /// One action in full: what the page sent, who sent it, the answer.
+    ///
+    /// Example: amuxd app action show 9b1c…
+    Show {
+        /// The action's id.
+        #[arg(value_name = "ACTION")]
+        action_id: String,
+    },
+    /// Answer an action; the visitor's page shows --say.
+    ///
+    /// Finishes it (done) unless --progress or --failed. An action can be
+    /// answered with --progress any number of times, and finished once.
+    ///
+    /// Example: amuxd app action ack 9b1c… --say "已对完：差额 ¥12.30"
+    Ack {
+        /// The action's id.
+        #[arg(value_name = "ACTION")]
+        action_id: String,
+        /// The line the visitor sees.
+        #[arg(long)]
+        say: Option<String>,
+        /// A JSON value the page can read as result (- = stdin).
+        #[arg(long)]
+        result: Option<String>,
+        /// Not finished yet: show --say as progress.
+        #[arg(long, conflicts_with = "failed")]
+        progress: bool,
+        /// It could not be done.
+        #[arg(long)]
+        failed: bool,
+    },
 }
 
 /// A resource group: which app (before or after the verb), then the verb.
@@ -247,7 +350,7 @@ pub struct Group<C: Subcommand> {
     /// The app's id.
     #[arg(long, global = true, conflicts_with = "app")]
     pub id: Option<String>,
-    /// The app's name or slug.
+    /// The app's name, slug, or id.
     #[arg(long, global = true)]
     pub app: Option<String>,
     #[command(subcommand)]
@@ -333,7 +436,8 @@ pub enum GateRuleCmd {
     ///
     /// Needs admin.
     ///
-    /// Example: amuxd app gate rule add /admin --auth required --audience org
+    /// Example: amuxd app gate rule set /admin --auth required --audience org
+    #[command(name = "set", alias = "add")]
     Add {
         /// A path prefix starting with /.
         path: String,
@@ -543,7 +647,7 @@ pub enum EnvCmd {
     },
 }
 
-/// The schedule fields of `cron add` / `cron edit`.
+/// The schedule fields of `cron create` / `cron update`.
 #[derive(Args, Debug, Default)]
 pub struct CronSpec {
     /// The task's name.
@@ -577,11 +681,13 @@ pub enum CronCmd {
     Ls,
     /// Add a task. Needs admin.
     ///
-    /// Example: amuxd app cron add --name 对账 --schedule "0 9 * * 1-5" --path /api/reconcile
+    /// Example: amuxd app cron create --name 对账 --schedule "0 9 * * 1-5" --path /api/reconcile
+    #[command(name = "create", alias = "add")]
     Add(CronSpec),
     /// Change only the fields given. <JOB>: id or name.
     ///
-    /// Example: amuxd app cron edit 对账 --schedule "0 10 * * *"
+    /// Example: amuxd app cron update 对账 --schedule "0 10 * * *"
+    #[command(name = "update", alias = "edit")]
     Edit {
         /// Job id or name.
         job: String,
@@ -868,6 +974,22 @@ fn read_text(path: Option<&str>) -> Result<String, Usage> {
 }
 
 /// A JSON object from a file, or from stdin for `-`.
+/// `--result`: a JSON value written inline, or `-` to read it from stdin.
+fn read_json_value(raw: &str) -> Result<Value, Usage> {
+    let text = if raw == "-" {
+        read_text(Some("-"))?
+    } else {
+        raw.to_string()
+    };
+    serde_json::from_str(&text).map_err(|e| {
+        usage(
+            "invalid_json",
+            format!("--result is not valid JSON: {e}"),
+            None,
+        )
+    })
+}
+
 fn read_json_object(path: &str) -> Result<Value, Usage> {
     let text = read_text(Some(path))?;
     let value: Value = serde_json::from_str(&text).map_err(|e| {
@@ -1105,6 +1227,44 @@ fn group_body(action: &AppAction) -> Result<Option<(&'static str, Value)>, Usage
             DomainCmd::Verify => ("domain_verify", json!({})),
             DomainCmd::Rm => ("domain_remove", json!({})),
         },
+        AppAction::Agent(g) => match &g.cmd {
+            AgentCmd::Show => ("agent_show", json!({})),
+            AgentCmd::Enable { session, worktree } => (
+                "agent_enable",
+                json!({ "session": session, "worktree": worktree.as_deref().map(|w| absolute(std::path::Path::new(w))).transpose()? }),
+            ),
+            AgentCmd::Disable => ("agent_disable", json!({})),
+            AgentCmd::ServerActions { state } => (
+                "agent_server_actions",
+                json!({ "enabled": *state == Switch::Enable }),
+            ),
+        },
+        AppAction::Action(g) => match &g.cmd {
+            ActionCmd::Ls { status, limit } => {
+                ("action_ls", json!({ "status": status, "limit": limit }))
+            }
+            ActionCmd::Show { action_id } => ("action_show", json!({ "id": action_id })),
+            ActionCmd::Ack {
+                action_id,
+                say,
+                result,
+                progress,
+                failed,
+            } => {
+                let status = if *failed {
+                    "failed"
+                } else if *progress {
+                    "delivered"
+                } else {
+                    "done"
+                };
+                let mut args = json!({ "id": action_id, "status": status, "reply": say });
+                if let Some(r) = result {
+                    args["result"] = read_json_value(r)?;
+                }
+                ("action_ack", args)
+            }
+        },
         AppAction::Data(g) => match &g.cmd {
             DataCmd::Tables => ("data_tables", json!({})),
             DataCmd::Rows {
@@ -1156,6 +1316,8 @@ fn request_body(action: &AppAction, cwd: Option<String>) -> Result<Value, Usage>
             AppAction::Cron(g) => (&g.id, &g.app),
             AppAction::Domain(g) => (&g.id, &g.app),
             AppAction::Data(g) => (&g.id, &g.app),
+            AppAction::Agent(g) => (&g.id, &g.app),
+            AppAction::Action(g) => (&g.id, &g.app),
             _ => unreachable!("group_body answered for a group"),
         };
         return Ok(json!({
@@ -1182,7 +1344,9 @@ fn request_body(action: &AppAction, cwd: Option<String>) -> Result<Value, Usage>
         | AppAction::Env(_)
         | AppAction::Cron(_)
         | AppAction::Domain(_)
-        | AppAction::Data(_) => {
+        | AppAction::Data(_)
+        | AppAction::Agent(_)
+        | AppAction::Action(_) => {
             unreachable!("handled by group_body above")
         }
         AppAction::Status(t) | AppAction::Sessions(t) => target(t),
@@ -1230,7 +1394,7 @@ fn request_body(action: &AppAction, cwd: Option<String>) -> Result<Value, Usage>
                 (
                     "--auth-rules",
                     old_auth_rules.is_some(),
-                    "amuxd app gate rule add|rm, or gate set --rules-file",
+                    "amuxd app gate rule set|rm, or gate set --rules-file",
                 ),
             ] {
                 if set {
@@ -1369,7 +1533,9 @@ fn action_name(action: &AppAction) -> &'static str {
         | AppAction::Env(_)
         | AppAction::Cron(_)
         | AppAction::Domain(_)
-        | AppAction::Data(_) => {
+        | AppAction::Data(_)
+        | AppAction::Agent(_)
+        | AppAction::Action(_) => {
             unreachable!("a resource group's action comes from group_body")
         }
     }
@@ -1686,7 +1852,7 @@ pub fn normalize_app_args(args: Vec<String>) -> Vec<String> {
     out
 }
 
-/// `amuxd app status 记账`: a stray word where an app's name was meant. When
+/// `amuxd app show 记账`: a stray word where an app's name was meant. When
 /// the same line with `--app <word>` parses, that line is the next step.
 fn name_as_app_flag(e: &clap::Error, args: &[String]) -> Option<String> {
     use clap::error::{ContextKind, ContextValue, ErrorKind};
@@ -1731,10 +1897,22 @@ fn shell_word(a: &str) -> String {
 pub fn exit_on_parse_error(e: clap::Error, args: &[String]) -> ! {
     use clap::error::ErrorKind;
     // Every agent-facing command tree keeps the JSON contract on a bad line.
-    let tree = args
-        .get(1)
-        .map(String::as_str)
-        .filter(|t| matches!(*t, "app" | "cron" | "skill" | "role"));
+    let tree = args.get(1).map(String::as_str).filter(|t| {
+        matches!(
+            *t,
+            "app"
+                | "cron"
+                | "skill"
+                | "role"
+                | "session"
+                | "member"
+                | "workspace"
+                | "knowledge"
+                | "channel"
+                | "config"
+                | "team"
+        )
+    });
     let Some(tree) = tree else { e.exit() };
     if matches!(
         e.kind(),
@@ -1763,8 +1941,11 @@ pub fn exit_on_parse_error(e: clap::Error, args: &[String]) -> ! {
     } else {
         None
     };
+    // An unknown subcommand has no help of its own: point at the tree's.
     let next = suggested.unwrap_or_else(|| match args.get(2) {
-        Some(sub) if !sub.starts_with('-') => format!("amuxd {tree} {sub} --help"),
+        Some(sub) if !sub.starts_with('-') && e.kind() != ErrorKind::InvalidSubcommand => {
+            format!("amuxd {tree} {sub} --help")
+        }
         _ => format!("amuxd {tree} --help"),
     });
     println!(
@@ -2026,22 +2207,14 @@ async fn wait_op(daemon: &mut LocalDaemonClient, snap: Value) -> Value {
             snap["elapsed_s"].as_i64().unwrap_or(0)
         );
         let ask = json!({ "action": "op_wait", "args": { "op": op, "timeoutS": OP_WAIT_SECS } });
-        let mut reply = to_envelope(
-            daemon
-                .send(reqwest::Method::POST, "/v1/app-ops", Some(ask.clone()))
-                .await,
-        );
+        let mut reply = to_envelope(daemon.app_ops(ask.clone()).await);
         // The session token is short-lived and a build is not: when it
         // expires mid-wait, trade the root token for a fresh one and ask
         // again, rather than reading the 401 as a daemon that went away.
         if reply["error"]["code"] == "daemon_unauthorized" {
             if let Ok(fresh) = LocalDaemonClient::connect("app-cli").await {
                 *daemon = fresh;
-                reply = to_envelope(
-                    daemon
-                        .send(reqwest::Method::POST, "/v1/app-ops", Some(ask))
-                        .await,
-                );
+                reply = to_envelope(daemon.app_ops(ask).await);
             }
         }
         match op_snapshot(&reply) {
@@ -2070,11 +2243,7 @@ async fn wait_op(daemon: &mut LocalDaemonClient, snap: Value) -> Value {
 /// `files get --to`: sign on the daemon, fetch here.
 async fn files_get_to(daemon: &LocalDaemonClient, body: Value, dest: std::path::PathBuf) -> Value {
     let run = async {
-        let signed = ok_data(to_envelope(
-            daemon
-                .send(reqwest::Method::POST, "/v1/app-ops", Some(body))
-                .await,
-        ))?;
+        let signed = ok_data(to_envelope(daemon.app_ops(body).await))?;
         let url = signed["url"].as_str().ok_or_else(|| {
             error_envelope(
                 "unexpected_response",
@@ -2100,11 +2269,7 @@ async fn files_get_to(daemon: &LocalDaemonClient, body: Value, dest: std::path::
 /// landed.
 async fn files_put(daemon: &LocalDaemonClient, body: Value, upload: Upload) -> Value {
     let run = async {
-        let signed = ok_data(to_envelope(
-            daemon
-                .send(reqwest::Method::POST, "/v1/app-ops", Some(body.clone()))
-                .await,
-        ))?;
+        let signed = ok_data(to_envelope(daemon.app_ops(body.clone()).await))?;
         let url = signed["url"].as_str().ok_or_else(|| {
             error_envelope(
                 "unexpected_response",
@@ -2118,9 +2283,7 @@ async fn files_put(daemon: &LocalDaemonClient, body: Value, upload: Upload) -> V
         let mut done = body;
         done["action"] = json!("files_uploaded");
         // Only a notification: the file is already stored.
-        let _ = daemon
-            .send(reqwest::Method::POST, "/v1/app-ops", Some(done))
-            .await;
+        let _ = daemon.app_ops(done).await;
         Ok::<_, Value>(success(json!({
             "action": "files_put",
             "app_id": signed["app_id"],
@@ -2186,11 +2349,7 @@ pub fn run(args: AppArgs) -> anyhow::Result<i32> {
         if let Some(upload) = upload {
             return files_put(&daemon, body, upload).await;
         }
-        let reply = to_envelope(
-            daemon
-                .send(reqwest::Method::POST, "/v1/app-ops", Some(body))
-                .await,
-        );
+        let reply = to_envelope(daemon.app_ops(body).await);
         let detach = matches!(
             args.action,
             AppAction::Deploy { detach: true, .. } | AppAction::Undeploy { detach: true, .. }
@@ -2258,8 +2417,8 @@ mod tests {
             name_as_app_flag(&e, &args)
         };
         assert_eq!(
-            suggest(&["amuxd", "app", "status", "记账"]).as_deref(),
-            Some("amuxd app status --app 记账")
+            suggest(&["amuxd", "app", "show", "记账"]).as_deref(),
+            Some("amuxd app show --app 记账")
         );
         assert_eq!(
             suggest(&["amuxd", "app", "logs", "my app"]).as_deref(),
@@ -2793,9 +2952,9 @@ mod tests {
         assert_eq!(t.lines().count(), 3);
         assert!(t.starts_with("name\tid"));
         let e = table(
-            &json!({"v":1,"ok":false,"error":{"code":"x","message":"m","next":"amuxd app list"}}),
+            &json!({"v":1,"ok":false,"error":{"code":"x","message":"m","next":"amuxd app ls"}}),
         );
-        assert!(e.contains("next: amuxd app list"));
+        assert!(e.contains("next: amuxd app ls"));
     }
 }
 

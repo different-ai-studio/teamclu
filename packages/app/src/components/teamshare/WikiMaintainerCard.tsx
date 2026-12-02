@@ -118,7 +118,7 @@ export function WikiMaintainerCard({ published }: Props = {}) {
                 : canManageTeam
                   ? t(
                       'teamShare.wikiCardAdminHint',
-                      'Choose source folders, review the result, then publish. Wiki pages stay read-only.',
+                      'Choose folders or files, review the result, then publish. Wiki pages stay read-only.',
                     )
                   : t(
                       'teamShare.wikiCardHintOff',

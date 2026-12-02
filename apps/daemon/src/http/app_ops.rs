@@ -385,8 +385,11 @@ pub struct AppOpsBody {
     pub args: Value,
 }
 
-const READ_ACTIONS: [&str; 21] = [
+const READ_ACTIONS: [&str; 24] = [
     "whoami",
+    "agent_show",
+    "action_ls",
+    "action_show",
     "runtime",
     "sessions",
     "checkout_where",
@@ -408,7 +411,11 @@ const READ_ACTIONS: [&str; 21] = [
     "data_tables",
     "data_rows",
 ];
-const WRITE_ACTIONS: [&str; 34] = [
+const WRITE_ACTIONS: [&str; 38] = [
+    "agent_enable",
+    "agent_disable",
+    "agent_server_actions",
+    "action_ack",
     "checkout_bind",
     "checkout_move",
     "files_sign_upload",
@@ -533,10 +540,131 @@ pub fn envelope(out: Result<Value, OpError>) -> Value {
     }
 }
 
+/// What changes the app as visitors see it: deploying, taking it down, its
+/// environment (the next deploy reads it), its domain, its wall, who may
+/// work on it, deleting it. Refused from an app's main session (spec
+/// 2026-11-29 §4.7), and on unix accepted only over the socket, where the
+/// kernel says who is calling.
+const DEPLOY_CLASS: [&str; 14] = [
+    // Opens the app's agent to anyone who can reach the app's backend
+    // (spec 2026-11-29 §11.4): the owner's call, never the main session's.
+    "agent_server_actions",
+    "deploy",
+    "undeploy",
+    "delete",
+    "env_set",
+    "env_delete",
+    "domain_set",
+    "domain_verify",
+    "domain_remove",
+    "gate_set",
+    "gate_rule_add",
+    "gate_rule_rm",
+    "access_grant",
+    "access_revoke",
+];
+
+/// The folder a main session's own worktree sits in
+/// (`<checkout's parent>/<meta>-main/<app>`, spec §4.1): the brand's
+/// workspace meta dir name plus `-main`, so `.teamclu-main` for the official
+/// build and `.<brand>-main` for a white-label one. Resolved through
+/// `teamclu_runtime_env` rather than spelled, like every brand-owned name
+/// (docs/architecture/amuxd-home-layout-v2.md §6).
+pub fn main_session_worktree_dir_name() -> String {
+    let brand = teamclu_runtime_env::brand_short_name_from_env();
+    format!(
+        "{}-main",
+        teamclu_runtime_env::workspace_meta_dir_name(&brand)
+    )
+}
+
+/// Whether `worktree` is an app's main-session worktree.
+pub fn is_main_session_worktree(worktree: &str) -> bool {
+    let dir = main_session_worktree_dir_name();
+    std::path::Path::new(worktree)
+        .components()
+        .any(|c| c.as_os_str() == dir.as_str())
+}
+
+fn main_session_refusal(action: &str) -> Json<Value> {
+    Json(envelope(Err(OpError::forbidden(
+        "main_session_cannot_deploy",
+        format!(
+            "{action} is not allowed from an app's main session: it can change data and code, but going live is the app owner's call"
+        ),
+    )
+    .with_next("@ the app's owner in this session, with what changed and the command to run"))))
+}
+
+/// `POST /v1/app-ops` over loopback TCP, with a bearer.
+///
+/// On unix, while the socket is live, the deploy class is refused here: TCP
+/// cannot say which process is calling, and the root token it trusts is
+/// readable by every process of this user, an agent in a main session
+/// included. The CLI sends those over the socket ([`app_ops_unix`]). Windows
+/// has no peer-pid socket and keeps TCP.
 pub async fn app_ops(
     principal: Principal,
     State(state): State<HttpState>,
     Json(body): Json<AppOpsBody>,
+) -> Result<Json<Value>, HttpError> {
+    // Only while the socket is live: a daemon that could not bind it must
+    // still be able to deploy over TCP, as it did before.
+    #[cfg(unix)]
+    if DEPLOY_CLASS.contains(&body.action.trim())
+        && state
+            .runtime_context
+            .as_ref()
+            .is_some_and(|s| s.has_socket())
+    {
+        return Ok(Json(envelope(Err(OpError::forbidden(
+            "use_the_socket",
+            "this daemon takes deploy-class app operations only over its socket",
+        )
+        .with_next("run it with `amuxd app`, which uses the socket")))));
+    }
+    app_ops_checked(principal, state, body).await
+}
+
+/// `POST /v1/app-ops` on the runtime-context socket: the same operations,
+/// with the caller known by the kernel. A caller descended from the agent
+/// host of an app's main-session worktree may not run the deploy class.
+#[cfg(unix)]
+pub async fn app_ops_unix(
+    State(state): State<HttpState>,
+    axum::Extension(peer): axum::Extension<super::runtime_context_unix::UnixPeer>,
+    Json(body): Json<AppOpsBody>,
+) -> Result<Json<Value>, HttpError> {
+    if !peer.is_same_user() {
+        return Err(HttpError::forbidden("not this daemon's user"));
+    }
+    let action = body.action.trim().to_string();
+    if DEPLOY_CLASS.contains(&action.as_str()) {
+        let worktree = peer.pid.and_then(|pid| {
+            let service = state.runtime_context.clone()?;
+            let caller = service.host_for_peer_pid(pid).ok()?;
+            service.worktree_of_generation(&caller.host_generation_id)
+        });
+        if worktree.as_deref().is_some_and(is_main_session_worktree) {
+            tracing::info!(
+                action = %action,
+                worktree = ?worktree,
+                "app-ops: deploy-class operation refused from a main session"
+            );
+            return Ok(main_session_refusal(&action));
+        }
+    }
+    let principal = Principal {
+        token_id: uuid::Uuid::nil(),
+        scopes: vec!["workspace:read".into(), "workspace:write".into()],
+    };
+    app_ops_checked(principal, state, body).await
+}
+
+async fn app_ops_checked(
+    principal: Principal,
+    state: HttpState,
+    body: AppOpsBody,
 ) -> Result<Json<Value>, HttpError> {
     let action = body.action.trim().to_string();
     if is_write(&action) {
@@ -820,6 +948,74 @@ async fn resource(
     args: &Value,
 ) -> Result<Value, OpError> {
     match action {
+        // An app's main session and its visitor actions (spec 2026-11-29).
+        "agent_show" => ops.agent_show(row).await,
+        "agent_enable" => {
+            let session = need_str(
+                args,
+                "session",
+                "the session to make the app's main session",
+            )?;
+            // The main session's own worktree: as given, or made beside this
+            // machine's checkout of the app (spec 2026-11-29 §4.1).
+            let worktree = match arg_str(args, "worktree") {
+                Some(dir) => dir,
+                None => {
+                    let (checkout, _) = ops.app_workdir_on_this_machine(row).await.ok_or_else(|| {
+                        OpError::not_found(
+                            "no_checkout",
+                            "this machine has no checkout of the app to make the main session's worktree from",
+                        )
+                        .with_next("amuxd app checkout clone")
+                    })?;
+                    // By id, never by name: see `main_session_worktree::worktree_path`.
+                    let app_id = row
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| {
+                            OpError::upstream("worktree_failed", "the app row has no id")
+                        })?
+                        .to_string();
+                    let checkout = std::path::PathBuf::from(checkout);
+                    tokio::task::spawn_blocking(move || {
+                        crate::sync::main_session_worktree::ensure(&checkout, &app_id)
+                    })
+                    .await
+                    .map_err(|e| OpError::upstream("worktree_failed", e.to_string()))?
+                    .map_err(|e| OpError::conflict("worktree_failed", e))?
+                    .to_string_lossy()
+                    .into_owned()
+                }
+            };
+            ops.agent_enable(row, &session, Some(&worktree)).await
+        }
+        "agent_disable" => ops.agent_disable(row).await,
+        "agent_server_actions" => {
+            let enabled = args
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| OpError::invalid("missing_enabled", "say on or off"))?;
+            ops.agent_server_actions(row, enabled).await
+        }
+        "action_ls" => {
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|n| n.min(100) as u32);
+            ops.action_ls(row, arg_str(args, "status").as_deref(), limit)
+                .await
+        }
+        "action_show" => {
+            ops.action_show(row, &need_str(args, "id", "the action's id")?)
+                .await
+        }
+        "action_ack" => {
+            let id = need_str(args, "id", "the action's id")?;
+            let status = arg_str(args, "status").unwrap_or_else(|| "done".to_string());
+            let reply = args.get("reply").and_then(Value::as_str);
+            ops.action_ack(row, &id, &status, reply, args.get("result"))
+                .await
+        }
         "files_ls" => {
             let q = FilesQuery {
                 prefix: arg_str(args, "prefix"),
@@ -1011,5 +1207,56 @@ async fn resource(
             ops.data_delete(row, &table, &row_ref(args)?).await
         }
         other => unreachable!("action {other} passed the allow-list"),
+    }
+}
+
+#[cfg(test)]
+mod main_session_tests {
+    use super::*;
+
+    #[test]
+    fn a_main_session_worktree_is_one_under_the_main_folder() {
+        let _brand = crate::test_brand_env::BrandEnvGuard::set("teamclu");
+        assert!(is_main_session_worktree("/u/apps/.teamclu-main/ledger"));
+        assert!(is_main_session_worktree("/u/apps/.teamclu-main/ledger/src"));
+        assert!(!is_main_session_worktree("/u/apps/ledger"));
+        assert!(!is_main_session_worktree("/u/apps/x.teamclu-main/ledger"));
+    }
+
+    /// A white-label build names the folder after its own brand, never the
+    /// official one (docs/architecture/amuxd-home-layout-v2.md §6).
+    #[test]
+    fn a_white_label_build_uses_its_own_main_folder() {
+        let _brand = crate::test_brand_env::BrandEnvGuard::set("betly");
+        assert_eq!(main_session_worktree_dir_name(), ".betly-main");
+        assert!(is_main_session_worktree("/u/apps/.betly-main/ledger"));
+        assert!(!is_main_session_worktree("/u/apps/.teamclu-main/ledger"));
+    }
+
+    #[test]
+    fn the_deploy_class_is_what_changes_the_live_app() {
+        for action in [
+            "deploy",
+            "undeploy",
+            "delete",
+            "env_set",
+            "domain_set",
+            "gate_set",
+            "access_grant",
+            // Opening the agent to the app's backend is the owner's call.
+            "agent_server_actions",
+        ] {
+            assert!(DEPLOY_CLASS.contains(&action), "{action}");
+        }
+        for action in [
+            "data_insert",
+            "files_rm",
+            "action_ack",
+            "agent_show",
+            "status",
+            "cron_create",
+        ] {
+            assert!(!DEPLOY_CLASS.contains(&action), "{action}");
+        }
     }
 }

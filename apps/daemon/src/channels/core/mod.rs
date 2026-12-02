@@ -331,7 +331,7 @@ impl Core {
             _ => None,
         };
         let uploads = resolve_uploads(&msg).await?;
-        let content = compose_prompt(&msg, quoted_text.as_deref());
+        let content = compose_prompt(driver, &msg, quoted_text.as_deref());
         let written = self
             .writer
             .write_inbound(
@@ -558,7 +558,7 @@ impl Core {
         // 6. Write BEFORE the turn, always. Writing after is what made a
         //    three-minute turn look like a frozen client everywhere else, then
         //    dropped both rows in 39ms apart.
-        let prompt = compose_prompt(&msg, quoted_text.as_deref());
+        let prompt = compose_prompt(driver, &msg, quoted_text.as_deref());
         let written = self
             .writer
             .write_inbound(
@@ -1269,10 +1269,23 @@ fn display_name(sender: &ExternalSender) -> String {
 
 /// The text the agent actually sees.
 ///
-/// Quoted context is prepended here — one rule for every channel, instead of
-/// each gateway inventing its own marker format.
-fn compose_prompt(msg: &InboundMessage, quoted_text: Option<&str>) -> String {
+/// Conversation metadata and quoted context are prepended here — one rule for
+/// every channel. Metadata is composed after admission, so it cannot turn a bare
+/// mention into a request. History remains separate and can still start a turn.
+fn compose_prompt(
+    driver: &dyn ChannelDriver,
+    msg: &InboundMessage,
+    quoted_text: Option<&str>,
+) -> String {
     let mut parts = Vec::new();
+    if let Some(context) = driver
+        .conversation_context(&msg.conversation)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(format!(
+            "[Channel conversation metadata]\n{context}\n[End channel conversation metadata]"
+        ));
+    }
     if let Some(prefix) = msg.context_prefix.as_deref().filter(|s| !s.is_empty()) {
         parts.push(prefix.to_string());
     }

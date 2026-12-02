@@ -78,6 +78,21 @@ updates:
     groups:
       fc-minor-and-patch:
         update-types: ["minor", "patch"]
+    ignore:
+      # The container runs node:20-slim; the types follow the runtime and move
+      # only when the Dockerfile's Node major does.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+      # A stripe major pins a newer Stripe API version, which reshapes webhook
+      # payloads. src/lib/stripe.ts pins apiVersion on purpose; upgrading is a
+      # deliberate API migration, not a dep bump.
+      - dependency-name: "stripe"
+        update-types: ["version-update:semver-major"]
+      # postgres v4 rewrote the driver (server-side param typing changes Date
+      # handling, UNSAFE_TRANSACTION, sql.array removed). Our app provisioning
+      # and migrations need testing against a real Postgres before moving.
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: "npm"
     directory: "/services/ai-gateway"

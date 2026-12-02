@@ -22,6 +22,10 @@ struct RuntimeContextServiceInner {
     registry: RuntimeContextRegistry,
     tokens: GenerationTokenStore,
     hosts: HostProcessRegistry,
+    /// Each host generation's worktree, from the spawn path. Read by
+    /// `/v1/app-ops` on the socket to refuse deploying from an app's main
+    /// session (docs/specs/2026-11-29-app-agent-session-design.md §4.7).
+    host_worktrees: HashMap<String, String>,
     base_url: Option<String>,
     /// The cloud-token socket (`TEAMCLU_RUNTIME_CONTEXT_SOCK`), once bound.
     socket_path: Option<String>,
@@ -40,6 +44,7 @@ impl RuntimeContextService {
                 registry: RuntimeContextRegistry::default(),
                 tokens: GenerationTokenStore::default(),
                 hosts: HostProcessRegistry::default(),
+                host_worktrees: HashMap::new(),
                 base_url: None,
                 socket_path: None,
             })),
@@ -81,6 +86,34 @@ impl RuntimeContextService {
             .write()
             .hosts
             .register(backend_kind, host_generation_id, process);
+    }
+
+    /// Whether the runtime-context socket is bound (see [`Self::set_socket_path`]).
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub fn has_socket(&self) -> bool {
+        self.inner.read().socket_path.is_some()
+    }
+
+    /// Record which worktree a host generation runs in.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub fn register_host_worktree(&self, host_generation_id: &str, worktree: &str) {
+        if host_generation_id.trim().is_empty() || worktree.trim().is_empty() {
+            return;
+        }
+        self.inner
+            .write()
+            .host_worktrees
+            .insert(host_generation_id.to_string(), worktree.to_string());
+    }
+
+    /// The worktree a host generation runs in, when its spawn recorded one.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub fn worktree_of_generation(&self, host_generation_id: &str) -> Option<String> {
+        self.inner
+            .read()
+            .host_worktrees
+            .get(host_generation_id)
+            .cloned()
     }
 
     /// The host generation whose process tree `chain` (a pid and its
@@ -190,6 +223,7 @@ impl RuntimeContextService {
         inner
             .hosts
             .revoke_generation(backend_kind, host_generation_id);
+        inner.host_worktrees.remove(host_generation_id);
     }
 
     pub fn resolve_with_token(

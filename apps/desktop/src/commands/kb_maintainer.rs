@@ -146,10 +146,20 @@ pub struct SourceDirectory {
     label: String,
 }
 
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceNode {
+    path: String,
+    label: String,
+    kind: String,
+    children: Vec<SourceNode>,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiscoverResponse {
     directories: Vec<SourceDirectory>,
+    nodes: Vec<SourceNode>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -230,6 +240,22 @@ fn safe_team_id(team_id: &str) -> Result<&str, String> {
         .ok_or_else(|| "Invalid team id.".to_string())
 }
 
+fn is_protected_segment(part: &str) -> bool {
+    matches!(
+        part,
+        "_secrets" | ".git" | "personnel" | "discipline" | "insurance"
+    )
+}
+
+fn allowed_extension(name: &str) -> bool {
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    !ext.is_empty() && name.len() > ext.len() + 1 && ALLOWED_EXTENSIONS.contains(&ext.as_str())
+}
+
 fn normalize_source_directory(input: &str) -> Result<String, String> {
     let normalized = input.replace('\\', "/");
     if !normalized.starts_with("documents/") {
@@ -248,17 +274,35 @@ fn normalize_source_directory(input: &str) -> Result<String, String> {
                 .to_string(),
         );
     }
-    if relative.split('/').any(|part| {
-        matches!(
-            part,
-            "_secrets" | ".git" | "personnel" | "discipline" | "insurance"
-        )
-    }) {
+    if relative.split('/').any(is_protected_segment) {
         return Err("This folder is protected and cannot be used as a Wiki source.".to_string());
     }
     let mut out = normalized.trim_end_matches('/').to_string();
     out.push('/');
     Ok(out)
+}
+
+/// A maintain source is a folder inside Documents (`documents/a/b/`) or one
+/// file (`documents/a/b/note.pdf`). The Documents root itself is neither.
+fn normalize_source_selection(input: &str) -> Result<String, String> {
+    let normalized = input.replace('\\', "/");
+    if normalized.ends_with('/') || !normalized.contains('.') {
+        return normalize_source_directory(&normalized);
+    }
+    if !normalized.starts_with("documents/") {
+        return Err("Source files must be inside team documents.".to_string());
+    }
+    if normalized
+        .split('/')
+        .any(|part| part.is_empty() || part == "." || part == ".." || is_protected_segment(part))
+    {
+        return Err("Source file contains an unsafe path.".to_string());
+    }
+    let name = normalized.rsplit('/').next().unwrap_or("");
+    if name.starts_with('.') || !allowed_extension(name) {
+        return Err("This file type is not a Wiki source.".to_string());
+    }
+    Ok(normalized)
 }
 
 fn team_paths(team_id: &str) -> Result<(PathBuf, PathBuf), String> {
@@ -271,16 +315,118 @@ fn team_paths(team_id: &str) -> Result<(PathBuf, PathBuf), String> {
     Ok((shared.join("documents"), shared.join("knowledge")))
 }
 
-fn first_directory(path: &str) -> Option<String> {
-    let normalized = path.replace('\\', "/");
-    let relative = normalized.strip_prefix("documents/")?;
-    let mut parts = relative.split('/');
-    let first = parts.next()?;
-    let nested = parts.next().is_some();
-    if !nested || first.is_empty() || first == "." || first == ".." {
-        return None;
+fn selection_covers(selection: &str, path: &str) -> bool {
+    if selection.ends_with('/') {
+        path.starts_with(selection)
+    } else {
+        path == selection
     }
-    Some(format!("documents/{first}/"))
+}
+
+fn insert_known_source(entries: &mut BTreeSet<String>, known: &str) {
+    let normalized = known.replace('\\', "/");
+    if !normalized.starts_with("documents/") || normalized.contains('\0') {
+        return;
+    }
+    let parts: Vec<&str> = normalized
+        .trim_matches('/')
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.len() < 2
+        || parts.iter().any(|part| {
+            *part == "." || *part == ".." || is_protected_segment(part) || part.starts_with('.')
+        })
+    {
+        return;
+    }
+    let file_name = parts.last().copied().unwrap_or("");
+    let is_file = allowed_extension(file_name);
+    let folder_end = if is_file {
+        parts.len() - 1
+    } else {
+        parts.len()
+    };
+    for end in 2..=folder_end {
+        entries.insert(format!("{}/", parts[..end].join("/")));
+    }
+    if is_file {
+        entries.insert(parts.join("/"));
+    }
+}
+
+fn build_source_tree(entries: &BTreeSet<String>) -> Vec<SourceNode> {
+    fn insert_entry(nodes: &mut Vec<SourceNode>, prefix: &str, parts: &[&str], is_folder: bool) {
+        if parts.is_empty() {
+            return;
+        }
+        let last = parts.len() == 1;
+        let part = parts[0];
+        let make_folder = !last || is_folder;
+        let path = if make_folder {
+            format!("{prefix}/{part}/")
+        } else {
+            format!("{prefix}/{part}")
+        };
+        if make_folder {
+            let index = nodes
+                .iter()
+                .position(|node| node.path == path)
+                .unwrap_or_else(|| {
+                    nodes.push(SourceNode {
+                        path: path.clone(),
+                        label: part.to_string(),
+                        kind: "folder".to_string(),
+                        children: Vec::new(),
+                    });
+                    nodes.len() - 1
+                });
+            if !last {
+                let next_prefix = path.trim_end_matches('/').to_string();
+                insert_entry(
+                    &mut nodes[index].children,
+                    &next_prefix,
+                    &parts[1..],
+                    is_folder,
+                );
+            }
+        } else if !nodes.iter().any(|node| node.path == path) {
+            nodes.push(SourceNode {
+                path,
+                label: part.to_string(),
+                kind: "file".to_string(),
+                children: Vec::new(),
+            });
+        }
+    }
+
+    let mut roots = Vec::new();
+    for entry in entries {
+        let is_folder = entry.ends_with('/');
+        let trimmed = entry.trim_end_matches('/');
+        let Some(relative) = trimmed.strip_prefix("documents/") else {
+            continue;
+        };
+        let parts: Vec<&str> = relative
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .collect();
+        insert_entry(&mut roots, "documents", &parts, is_folder);
+    }
+    fn finish(nodes: &mut [SourceNode]) {
+        for node in nodes.iter_mut() {
+            finish(&mut node.children);
+        }
+        nodes.sort_by(|left, right| {
+            let rank = |kind: &str| if kind == "folder" { 0 } else { 1 };
+            rank(&left.kind)
+                .cmp(&rank(&right.kind))
+                .then_with(|| left.label.cmp(&right.label))
+                .then_with(|| left.path.cmp(&right.path))
+        });
+    }
+    finish(&mut roots);
+    roots
 }
 
 #[tauri::command]
@@ -289,44 +435,56 @@ pub async fn kb_maintainer_discover(
     known_paths: Vec<String>,
 ) -> Result<DiscoverResponse, String> {
     let (documents_root, _) = team_paths(&team_id)?;
-    let mut paths = BTreeSet::new();
-    if documents_root.is_dir() {
-        for entry in fs::read_dir(&documents_root)
-            .map_err(|e| format!("Cannot inspect team documents: {e}"))?
-        {
+    let mut entries = collect_document_entries(&documents_root)?;
+    for known in known_paths {
+        insert_known_source(&mut entries, &known);
+    }
+    let nodes = build_source_tree(&entries);
+    let directories = nodes
+        .iter()
+        .filter(|node| node.kind == "folder")
+        .map(|node| SourceDirectory {
+            path: node.path.clone(),
+            label: node.label.clone(),
+        })
+        .collect();
+    Ok(DiscoverResponse { directories, nodes })
+}
+
+fn collect_document_entries(root: &Path) -> Result<BTreeSet<String>, String> {
+    let mut entries = BTreeSet::new();
+    if !root.is_dir() {
+        return Ok(entries);
+    }
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        let read =
+            fs::read_dir(&current).map_err(|e| format!("Cannot inspect team documents: {e}"))?;
+        for entry in read {
             let entry = entry.map_err(|e| format!("Cannot inspect team documents: {e}"))?;
-            if entry
-                .file_type()
-                .map_err(|e| format!("Cannot inspect team documents: {e}"))?
-                .is_dir()
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.is_empty()
+                || name == "."
+                || name == ".."
+                || name.starts_with('.')
+                || is_protected_segment(&name)
             {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if !name.is_empty() && name != "." && name != ".." {
-                    paths.insert(format!("documents/{name}/"));
-                }
+                continue;
+            }
+            let path = entry.path();
+            let file_type = entry
+                .file_type()
+                .map_err(|e| format!("Cannot inspect team documents: {e}"))?;
+            let documents_path = to_documents_path(root, &path)?;
+            if file_type.is_dir() {
+                entries.insert(format!("{}/", documents_path.trim_end_matches('/')));
+                stack.push(path);
+            } else if file_type.is_file() && allowed_extension(&name) {
+                entries.insert(documents_path);
             }
         }
     }
-    for known in known_paths {
-        if let Some(directory) = first_directory(&known) {
-            paths.insert(directory);
-        }
-    }
-    let directories = paths
-        .into_iter()
-        .filter_map(|path| {
-            normalize_source_directory(&path).ok().map(|path| {
-                let label = path
-                    .trim_end_matches('/')
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or("documents")
-                    .to_string();
-                SourceDirectory { path, label }
-            })
-        })
-        .collect();
-    Ok(DiscoverResponse { directories })
+    Ok(entries)
 }
 
 fn walk_document_files(root: &Path) -> Result<Vec<PathBuf>, String> {
@@ -373,19 +531,19 @@ pub async fn kb_maintainer_list_local_documents(
     source_directories: Vec<String>,
 ) -> Result<Vec<String>, String> {
     if source_directories.is_empty() {
-        return Err("Choose at least one source folder.".to_string());
+        return Err("Choose at least one folder or file.".to_string());
     }
-    let prefixes: Vec<String> = source_directories
+    let selections: Vec<String> = source_directories
         .iter()
-        .map(|path| normalize_source_directory(path))
+        .map(|path| normalize_source_selection(path))
         .collect::<Result<_, _>>()?;
     let (documents_root, _) = team_paths(&team_id)?;
     let mut paths = BTreeSet::new();
     for abs in walk_document_files(&documents_root)? {
         let documents_path = to_documents_path(&documents_root, &abs)?;
-        if prefixes
+        if selections
             .iter()
-            .any(|prefix| documents_path.starts_with(prefix.as_str()))
+            .any(|selection| selection_covers(selection, &documents_path))
         {
             paths.insert(documents_path);
         }
@@ -1042,12 +1200,12 @@ pub async fn kb_maintainer_prepare(
     request: PrepareRequest,
 ) -> Result<PrepareSummary, String> {
     if request.source_directories.is_empty() {
-        return Err("Choose at least one source folder.".to_string());
+        return Err("Choose at least one folder or file.".to_string());
     }
     let sources: Vec<String> = request
         .source_directories
         .iter()
-        .map(|path| normalize_source_directory(path))
+        .map(|path| normalize_source_selection(path))
         .collect::<Result<_, _>>()?;
     let compiler_model = request
         .compiler_model
@@ -1411,6 +1569,8 @@ pub async fn kb_maintainer_adopt_wiki(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     #[test]
@@ -1437,16 +1597,56 @@ mod tests {
             normalize_source_directory("documents/handbook/").unwrap(),
             "documents/handbook/"
         );
+        assert_eq!(
+            normalize_source_selection("documents/handbook/2024/").unwrap(),
+            "documents/handbook/2024/"
+        );
+        assert_eq!(
+            normalize_source_selection(r"documents\handbook\制度.PDF").unwrap(),
+            "documents/handbook/制度.PDF"
+        );
+        assert!(normalize_source_selection("documents/handbook/notes.bin").is_err());
         assert!(normalize_source_directory("../secrets").is_err());
         assert!(normalize_source_directory("knowledge/wiki").is_err());
         assert!(normalize_source_directory("documents/_secrets/").is_err());
         assert!(normalize_source_directory("documents/").is_err());
-        assert_eq!(
-            first_directory("documents/features/leave.md").as_deref(),
-            Some("documents/features/")
+    }
+
+    #[test]
+    fn source_tree_includes_nested_folders_and_files() {
+        let mut entries = BTreeSet::new();
+        insert_known_source(&mut entries, "documents/handbook/2024/制度.pdf");
+        insert_known_source(&mut entries, r"documents\handbook\leave.md");
+        insert_known_source(&mut entries, "documents/training/");
+        insert_known_source(
+            &mut entries,
+            "documents/handbook/secret/_secrets/hidden.pdf",
         );
-        assert_eq!(first_directory("documents/readme.md"), None);
-        assert_eq!(first_directory("documents/"), None);
+        let tree = build_source_tree(&entries);
+        assert_eq!(tree.len(), 2);
+        assert_eq!(tree[0].path, "documents/handbook/");
+        assert_eq!(tree[0].kind, "folder");
+        let nested = tree[0]
+            .children
+            .iter()
+            .find(|node| node.path == "documents/handbook/2024/")
+            .expect("nested folder");
+        assert_eq!(nested.children.len(), 1);
+        assert_eq!(nested.children[0].path, "documents/handbook/2024/制度.pdf");
+        assert_eq!(nested.children[0].kind, "file");
+        assert!(tree[0]
+            .children
+            .iter()
+            .any(|node| node.path == "documents/handbook/leave.md"));
+        assert_eq!(tree[1].path, "documents/training/");
+        assert!(selection_covers(
+            "documents/handbook/2024/",
+            "documents/handbook/2024/制度.pdf"
+        ));
+        assert!(!selection_covers(
+            "documents/handbook/2024/制度.pdf",
+            "documents/handbook/2024/其它.pdf"
+        ));
     }
 
     #[test]

@@ -538,7 +538,7 @@ struct SessionComposer: View {
         case .agent:
             // Drop the `@<query>` trigger from the visible input. The chip
             // card above the composer is the in-flight routing indicator;
-            // the body text is auto-prepended with `@<displayName> ` at
+            // the body gets the desktop's `[Mentioned agents: …]` line at
             // send time (composeBodyWithMentions in the viewmodel) so the
             // sent bubble preserves the mention without cluttering the
             // typing surface.

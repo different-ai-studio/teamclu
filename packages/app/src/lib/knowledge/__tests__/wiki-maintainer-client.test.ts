@@ -84,6 +84,8 @@ import {
   loadWikiCompilerModels,
   loadWikiMaintenanceBootstrap,
   pickSavedCompilerModel,
+  collapseWikiSources,
+  toggleWikiSourceSelection,
   wikiSourceFolders,
   prepareWikiMaintenance,
   publishWikiMaintenance,
@@ -591,6 +593,66 @@ describe('wiki-maintainer-client', () => {
         'knowledge/wiki/',
       ]),
     ).toEqual(['documents/features/'])
+  })
+
+  it('keeps a nested folder and individual files, and drops a file already inside a selected folder', () => {
+    expect(
+      wikiSourceFolders([
+        'documents/handbook/2024/',
+        'documents/handbook/2024/制度.PDF',
+        'documents/training/onboarding/day1.md',
+        'documents\\handbook\\leave.pdf',
+        'documents/readme.bin',
+        'documents/personnel/secret.pdf',
+      ]),
+    ).toEqual([
+      'documents/handbook/2024/',
+      'documents/handbook/leave.pdf',
+      'documents/training/onboarding/day1.md',
+    ])
+  })
+
+  it('checks a subfolder and a file together, and a parent folder replaces the picks inside it', () => {
+    const nodes = [
+      {
+        path: 'documents/handbook/',
+        label: 'handbook',
+        kind: 'folder' as const,
+        children: [
+          {
+            path: 'documents/handbook/2024/',
+            label: '2024',
+            kind: 'folder' as const,
+            children: [
+              {
+                path: 'documents/handbook/2024/制度.pdf',
+                label: '制度.pdf',
+                kind: 'file' as const,
+              },
+            ],
+          },
+          { path: 'documents/handbook/leave.md', label: 'leave.md', kind: 'file' as const },
+        ],
+      },
+    ]
+    const fileAndFolder = toggleWikiSourceSelection(
+      ['documents/handbook/2024/'],
+      'documents/training/notes.md',
+      nodes,
+    )
+    expect(fileAndFolder).toEqual([
+      'documents/handbook/2024/',
+      'documents/training/notes.md',
+    ])
+    expect(
+      toggleWikiSourceSelection(['documents/handbook/2024/', 'documents/handbook/leave.md'], 'documents/handbook/', nodes),
+    ).toEqual(['documents/handbook/'])
+    expect(
+      collapseWikiSources(['documents/handbook/', 'documents/handbook/leave.md']),
+    ).toEqual(['documents/handbook/'])
+    expect(
+      toggleWikiSourceSelection(['documents/handbook/'], 'documents/handbook/leave.md', nodes),
+    ).toEqual(['documents/handbook/2024/'])
   })
 
   it('loads shared source and model preferences from the team config', async () => {

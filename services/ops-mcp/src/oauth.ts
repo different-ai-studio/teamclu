@@ -1,0 +1,186 @@
+import { randomBytes } from 'node:crypto';
+import { Provider, errors, type Configuration } from 'oidc-provider';
+import { createWeCom, type WeComConfig } from './wecom.js';
+import { createOAuthState } from './oauth-state.js';
+
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { OpsIdentity, OpsPolicy } from './policy.js';
+import type { ResourceConfig } from './auth.js';
+
+export interface OAuthConfig extends ResourceConfig, WeComConfig {
+  cookieKey: string;
+  cimdClientIds: string[];
+  jwks: NonNullable<Configuration['jwks']>;
+}
+
+interface OAuthDependencies {
+  loadPolicy(): Promise<OpsPolicy>;
+  wecom?: ReturnType<typeof createWeCom>;
+  fetchMetadata?: typeof fetch;
+}
+
+const scope = 'ops:read';
+const interactionPath = '/oauth/wecom';
+
+export function wecomIdentity(corpId: string, userId: string): Omit<OpsIdentity, 'authEpoch'> {
+  return { corpId, userId, subject: `wecom:${corpId}:${userId}` };
+}
+
+export function createOAuth(config: OAuthConfig, {
+  loadPolicy, wecom = createWeCom(config), fetchMetadata,
+}: OAuthDependencies) {
+  const states = new Map<string, { uid: string; expires: number }>();
+  const clientIds = new Set(config.cimdClientIds);
+  const provider = new Provider(config.issuer, {
+    ...(fetchMetadata ? { fetch: fetchMetadata } : {}),
+    adapter: createOAuthState(),
+    jwks: config.jwks,
+    cookies: {
+      keys: [config.cookieKey],
+      short: { secure: true, httpOnly: true, sameSite: 'lax' },
+      long: { secure: true, httpOnly: true, sameSite: 'lax' },
+    },
+    renderError(ctx) {
+      ctx.set('Cache-Control', 'no-store');
+      ctx.set('Referrer-Policy', 'no-referrer');
+      ctx.body = 'OAuth authorization could not be completed';
+    },
+    pkce: { required: () => true },
+    scopes: ['openid', scope],
+    responseTypes: ['code'],
+    clientAuthMethods: ['none'],
+    ttl: { AccessToken: 7 * 24 * 60 * 60, AuthorizationCode: 60, Interaction: 300, Session: 600, Grant: 600 },
+    // MCP calls outlive the interactive login session and recheck membership on every request.
+    expiresWithSession: () => false,
+    issueRefreshToken: () => false,
+    interactions: { url: () => interactionPath },
+    features: {
+      devInteractions: { enabled: false },
+      revocation: { enabled: true, allowedPolicy: (_ctx, client, token) => client.clientId === token.clientId },
+      clientIdMetadataDocument: {
+        enabled: clientIds.size > 0,
+        ack: 'draft-03',
+        allowFetch: (_ctx, clientId) => clientIds.has(clientId),
+        allowClient: (_ctx, client) => clientIds.has(client.clientId),
+      },
+      resourceIndicators: {
+        defaultResource: () => config.resource,
+        useGrantedResource: () => true,
+        getResourceServerInfo(_ctx, resource) {
+          if (resource !== config.resource) throw new errors.InvalidTarget();
+          return { scope, audience: config.resource, accessTokenFormat: 'opaque' };
+        },
+      },
+    },
+    async findAccount(_ctx, accountId) {
+      const identity = await enrolledAccount(accountId);
+      if (!identity) return undefined;
+      return { accountId, claims: async () => ({ sub: accountId }) };
+    },
+  });
+  // The trial listener sits behind the trusted HTTPS ingress.
+  provider.proxy = true;
+  const providerHandler = provider.callback();
+
+  async function enrollment(userId: string) {
+    const identity = wecomIdentity(config.corpId, userId);
+    const policy = await loadPolicy();
+    const member = policy.members.find((entry) => entry.corpId === identity.corpId &&
+      entry.userId === identity.userId && entry.subject === identity.subject);
+    if (!member || member.disabled || !Number.isSafeInteger(member.authEpoch) || member.authEpoch < 1 ||
+        !Array.isArray(member.roles) ||
+        !member.roles.some((role) => role === 'maintainer' || role === 'prod_ops')) return undefined;
+    return { ...identity, authEpoch: member.authEpoch };
+  }
+
+  async function enrolledAccount(accountId: unknown) {
+    const prefix = `wecom:${config.corpId}:`;
+    if (typeof accountId !== 'string' || !accountId.startsWith(prefix)) return undefined;
+    const parts = /^([a-zA-Z0-9_.@-]{1,128}):([1-9][0-9]*)$/.exec(accountId.slice(prefix.length));
+    if (!parts) return undefined;
+    const identity = await enrollment(parts[1]);
+    return identity && String(identity.authEpoch) === parts[2] ? identity : undefined;
+  }
+
+  async function interact(req: IncomingMessage, res: ServerResponse, url: URL) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    const details = await provider.interactionDetails(req, res);
+    if (details.prompt.name === 'consent') {
+      const accountId = details.session?.accountId;
+      const clientId = details.params.client_id;
+      if (typeof accountId !== 'string' || typeof clientId !== 'string' || !await enrolledAccount(accountId)) {
+        return provider.interactionFinished(req, res, { error: 'access_denied' });
+      }
+      const grant = details.grantId ? await provider.Grant.find(details.grantId) : new provider.Grant({
+        accountId, clientId,
+      });
+      if (!grant) return provider.interactionFinished(req, res, { error: 'access_denied' });
+      const { missingOIDCScope, missingResourceScopes } = details.prompt.details;
+      if (Array.isArray(missingOIDCScope) && missingOIDCScope.length) {
+        grant.addOIDCScope(missingOIDCScope.join(' '));
+      }
+      for (const [resource, resourceScopes] of Object.entries(missingResourceScopes ?? {})) {
+        if (resource !== config.resource || !Array.isArray(resourceScopes) ||
+            resourceScopes.some((value) => value !== scope)) {
+          return provider.interactionFinished(req, res, { error: 'invalid_scope' });
+        }
+        grant.addResourceScope(resource, resourceScopes.join(' '));
+      }
+      return provider.interactionFinished(req, res, { consent: { grantId: await grant.save() } });
+    }
+    if (details.prompt.name !== 'login') {
+      return provider.interactionFinished(req, res, { error: 'access_denied' });
+    }
+    if (url.searchParams.size === 0) {
+      const now = Date.now();
+      for (const [key, value] of states) if (value.expires <= now) states.delete(key);
+      if (states.size >= 256) { res.writeHead(503).end(); return; }
+      const state = randomBytes(32).toString('base64url');
+      states.set(state, { uid: details.uid, expires: now + 300_000 });
+      res.writeHead(303, { Location: wecom.loginUrl(state) }).end();
+      return;
+    }
+    const state = url.searchParams.get('state');
+    const code = url.searchParams.get('code');
+    const entry = state ? states.get(state) : undefined;
+    if (!state || !entry || entry.expires <= Date.now() || entry.uid !== details.uid ||
+        url.searchParams.getAll('state').length !== 1 ||
+        url.searchParams.getAll('code').length !== 1 ||
+        !code || Buffer.byteLength(code) > 512) {
+      res.writeHead(400).end('Invalid WeCom callback');
+      return;
+    }
+    states.delete(state);
+    const userId = await wecom.identify(code);
+    const identity = await enrollment(userId);
+    if (!identity) {
+      return provider.interactionFinished(req, res, { error: 'access_denied' });
+    }
+    return provider.interactionFinished(req, res, { login: { accountId: `${identity.subject}:${identity.authEpoch}`, remember: false } });
+  }
+
+  return {
+    async handler(req: IncomingMessage, res: ServerResponse, url: URL) {
+      if (url.pathname !== interactionPath) return providerHandler(req, res);
+      if (req.method !== 'GET') { res.writeHead(405, { Allow: 'GET' }).end(); return; }
+      try {
+        await interact(req, res, url);
+      } catch {
+        if (!res.headersSent) res.writeHead(400).end('WeCom sign-in could not be completed');
+      }
+    },
+    async verify(header?: string) {
+      const match = /^Bearer ([A-Za-z0-9_-]{20,256})$/i.exec(header ?? '');
+      if (!match) throw new Error('invalid_bearer');
+      const token = await provider.AccessToken.find(match[1]);
+      if (!token || token.isExpired || token.isSenderConstrained() ||
+          token.aud !== config.resource || !token.scopes.has(scope)) {
+        throw new Error('invalid_bearer');
+      }
+      const identity = await enrolledAccount(token.accountId);
+      if (!identity) throw new Error('inactive_member');
+      return identity;
+    },
+  };
+}

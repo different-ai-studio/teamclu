@@ -148,6 +148,16 @@ test("a user row that reached the table anyway cannot shadow the platform", asyn
   assert.equal(h.env().MINE, "kept", "an ordinary key is still delivered");
 });
 
+test("the cron signing key reaches the function and a user row cannot replace it", async () => {
+  const h = finalizeHarness();
+  await finalizeDeploy(h.deps, {
+    ...staticInput,
+    userEnv: { TEAMCLU_CRON_SIGNING_KEY: "chosen-by-user" },
+    cronSigningEnv: { TEAMCLU_CRON_SIGNING_KEY: "platform-key" },
+  } as any);
+  assert.equal(h.env().TEAMCLU_CRON_SIGNING_KEY, "platform-key");
+});
+
 test("no user env leaves the function's environment exactly as before", async () => {
   const h = finalizeHarness();
   await finalizeDeploy(h.deps, staticInput as any);

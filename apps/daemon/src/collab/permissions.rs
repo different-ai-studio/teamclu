@@ -1,10 +1,36 @@
 use crate::proto::amux;
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+/// How long a tool approval may wait before the session is told about it.
+/// The live `permission_request` reaches only clients that had the session
+/// open; after this the daemon writes a system message every client sees.
+pub const PERMISSION_NOTICE_AFTER: Duration = Duration::from_secs(60);
+/// How long a tool approval may wait before the daemon denies it, so a turn
+/// nobody is watching does not hang forever.
+pub const PERMISSION_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// A tool approval the agent is waiting on, as a client needs it to show the
+/// approval again and the sweep needs it to tell the session or time it out.
+#[derive(Debug, Clone)]
+pub struct PendingRequest {
+    pub agent_id: String,
+    pub session_id: String,
+    pub request: amux::AcpPermissionRequest,
+    pub registered_at: Instant,
+    pub noticed: bool,
+}
 
 pub struct PermissionManager {
     pending: HashSet<String>,
     resolved: HashSet<String>,
     pending_by_session: HashMap<String, HashSet<String>>,
+    /// Details of the pending tool approvals, by request id. Only requests
+    /// registered through [`Self::register_pending_request`] have one.
+    details: HashMap<String, PendingRequest>,
+    /// Set whenever the set of pending approvals changes, so the retained
+    /// actor snapshot (`LiveSession.pending_permissions`) is republished.
+    dirty: bool,
 }
 
 impl PermissionManager {
@@ -13,6 +39,8 @@ impl PermissionManager {
             pending: HashSet::new(),
             resolved: HashSet::new(),
             pending_by_session: HashMap::new(),
+            details: HashMap::new(),
+            dirty: false,
         }
     }
 
@@ -58,10 +86,93 @@ impl PermissionManager {
             .insert(request_id.to_string());
     }
 
+    /// [`Self::register_pending`] plus what a late client and the sweep need:
+    /// the request itself, which runtime and session it belongs to, and when.
+    pub fn register_pending_request(
+        &mut self,
+        request: &amux::AcpPermissionRequest,
+        agent_id: &str,
+        session_id: &str,
+        now: Instant,
+    ) {
+        let request_id = request.request_id.trim();
+        let session_id = session_id.trim();
+        if request_id.is_empty() || session_id.is_empty() {
+            return;
+        }
+        self.register_pending(request_id, session_id);
+        self.details.insert(
+            request_id.to_string(),
+            PendingRequest {
+                agent_id: agent_id.to_string(),
+                session_id: session_id.to_string(),
+                request: request.clone(),
+                registered_at: now,
+                noticed: false,
+            },
+        );
+        self.dirty = true;
+    }
+
+    /// The approvals a session's agent is waiting on, oldest first.
+    pub fn pending_requests_for_session(
+        &self,
+        session_id: &str,
+    ) -> Vec<amux::AcpPermissionRequest> {
+        let mut rows: Vec<&PendingRequest> = self
+            .details
+            .values()
+            .filter(|d| d.session_id == session_id && self.pending.contains(&d.request.request_id))
+            .collect();
+        rows.sort_by_key(|d| d.registered_at);
+        rows.into_iter().map(|d| d.request.clone()).collect()
+    }
+
+    /// Whether the pending set changed since the last call.
+    pub fn take_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.dirty)
+    }
+
+    /// Approvals that have waited `after` and have not been announced yet.
+    /// Each is returned once: it is marked as announced here.
+    pub fn take_due_notices(&mut self, now: Instant, after: Duration) -> Vec<PendingRequest> {
+        let mut out = Vec::new();
+        for d in self.details.values_mut() {
+            if !d.noticed
+                && self.pending.contains(&d.request.request_id)
+                && now.saturating_duration_since(d.registered_at) >= after
+            {
+                d.noticed = true;
+                out.push(d.clone());
+            }
+        }
+        out.sort_by_key(|d| d.registered_at);
+        out
+    }
+
+    /// Approvals that have waited `after`. The caller denies them through the
+    /// same first-come gate a person would, so they are not removed here.
+    pub fn due_timeouts(&self, now: Instant, after: Duration) -> Vec<PendingRequest> {
+        let mut out: Vec<PendingRequest> = self
+            .details
+            .values()
+            .filter(|d| {
+                self.pending.contains(&d.request.request_id)
+                    && now.saturating_duration_since(d.registered_at) >= after
+            })
+            .cloned()
+            .collect();
+        out.sort_by_key(|d| d.registered_at);
+        out
+    }
+
     pub fn try_resolve_permission(&mut self, request_id: &str) -> bool {
         let request_id = request_id.trim();
         if request_id.is_empty() {
             return false;
+        }
+        if self.details.remove(request_id).is_some() {
+            self.dirty = true;
         }
         self.pending.remove(request_id);
         for ids in self.pending_by_session.values_mut() {
@@ -92,6 +203,9 @@ impl PermissionManager {
         };
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
+            if self.details.remove(&id).is_some() {
+                self.dirty = true;
+            }
             if self.pending.remove(&id) {
                 out.push(id);
             }
@@ -203,6 +317,75 @@ mod tests {
             pm.take_pending_for_session("sess-2"),
             vec!["req-2".to_string()]
         );
+    }
+
+    fn request(id: &str) -> amux::AcpPermissionRequest {
+        amux::AcpPermissionRequest {
+            request_id: id.into(),
+            tool_name: "bash".into(),
+            description: "git push".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_pending_request_is_listed_until_it_is_settled() {
+        let mut pm = PermissionManager::new();
+        let t0 = Instant::now();
+        pm.register_pending_request(&request("r1"), "agent-1", "s1", t0);
+        pm.register_pending_request(&request("r2"), "agent-1", "s1", t0 + Duration::from_secs(1));
+        pm.register_pending_request(&request("r3"), "agent-2", "s2", t0);
+        assert!(pm.take_dirty());
+        assert!(!pm.take_dirty(), "dirty is taken once");
+        let ids: Vec<_> = pm
+            .pending_requests_for_session("s1")
+            .into_iter()
+            .map(|r| r.request_id)
+            .collect();
+        assert_eq!(ids, ["r1", "r2"], "oldest first, this session only");
+
+        assert!(pm.try_resolve_permission("r1"));
+        assert!(pm.take_dirty(), "settling one changes the snapshot");
+        assert_eq!(pm.pending_requests_for_session("s1").len(), 1);
+
+        assert_eq!(pm.take_pending_for_session("s2"), vec!["r3".to_string()]);
+        assert!(pm.take_dirty());
+        assert!(pm.pending_requests_for_session("s2").is_empty());
+    }
+
+    #[test]
+    fn a_request_is_announced_once_after_the_notice_delay() {
+        let mut pm = PermissionManager::new();
+        let t0 = Instant::now();
+        pm.register_pending_request(&request("r1"), "agent-1", "s1", t0);
+        assert!(pm
+            .take_due_notices(t0 + Duration::from_secs(59), PERMISSION_NOTICE_AFTER)
+            .is_empty());
+        let due = pm.take_due_notices(t0 + Duration::from_secs(60), PERMISSION_NOTICE_AFTER);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].agent_id, "agent-1");
+        assert!(pm
+            .take_due_notices(t0 + Duration::from_secs(120), PERMISSION_NOTICE_AFTER)
+            .is_empty());
+    }
+
+    #[test]
+    fn only_requests_still_pending_time_out() {
+        let mut pm = PermissionManager::new();
+        let t0 = Instant::now();
+        pm.register_pending_request(&request("r1"), "agent-1", "s1", t0);
+        pm.register_pending_request(&request("r2"), "agent-1", "s1", t0);
+        pm.try_resolve_permission("r2");
+        let late = t0 + PERMISSION_TIMEOUT;
+        let due: Vec<_> = pm
+            .due_timeouts(late, PERMISSION_TIMEOUT)
+            .into_iter()
+            .map(|d| d.request.request_id)
+            .collect();
+        assert_eq!(due, ["r1"]);
+        assert!(pm
+            .due_timeouts(late - Duration::from_secs(1), PERMISSION_TIMEOUT)
+            .is_empty());
     }
 
     #[test]

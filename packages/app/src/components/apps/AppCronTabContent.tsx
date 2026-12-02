@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { History, Loader2, Play, Plus, Trash2 } from 'lucide-react'
+import { History, Loader2, Pencil, Play, Plus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -291,6 +291,20 @@ function CronBody({ app }: { app: AppRow }) {
                 </Button>
                 {canManage && (
                   <>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="h-8 w-8 text-muted-foreground"
+                      disabled={busyId === job.id}
+                      onClick={() => setEditing(job)}
+                      aria-label={t('apps.cron.editJob', '编辑定时任务：{{name}}', {
+                        name: job.name,
+                      })}
+                      title={t('apps.cron.editTitle', '编辑定时任务')}
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </Button>
                     <Button
                       type="button"
                       variant="ghost"

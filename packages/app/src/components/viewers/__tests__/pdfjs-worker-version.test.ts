@@ -5,8 +5,9 @@ import path from 'node:path';
 
 /**
  * PDFViewer takes the pdf.js *API* from `react-pdf` (which vendors its own
- * exact `pdfjs-dist`) but points `GlobalWorkerOptions.workerSrc` at our
- * top-level `pdfjs-dist`. pdf.js compares the two with `!==` and throws
+ * exact `pdfjs-dist`) but the worker entry imports our top-level
+ * `pdfjs-dist/build/pdf.worker.min.mjs`. pdf.js compares the two with `!==`
+ * and throws
  *
  *   The API version "x" does not match the Worker version "y".
  *

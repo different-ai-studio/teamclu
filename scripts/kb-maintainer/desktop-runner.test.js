@@ -323,6 +323,18 @@ test("explainFailure tells an oversized file apart from an over-long extraction"
 test("explainFailure names each vision outcome separately", () => {
   const { explainFailure } = require("./desktop-runner");
   assert.equal(explainFailure("extraction vision_declined"), "This run did not look at images.");
+  assert.equal(
+    explainFailure("extraction vision_declined", "documents/handbook/scan.pdf"),
+    "This PDF has no selectable text, so it was skipped. It may be a scan, and this run did not read images.",
+  );
+  assert.equal(
+    explainFailure("extraction pdf_encrypted", "documents/handbook/locked.pdf"),
+    "This PDF is password-protected, so it was skipped.",
+  );
+  assert.equal(
+    explainFailure("extraction pdf_unreadable"),
+    "This PDF is damaged or could not be parsed, so it was skipped.",
+  );
   assert.equal(explainFailure("vision_unsupported"), "This model cannot read images.");
   assert.equal(explainFailure("vision_refused"), "The model refused to read this file.");
   assert.equal(explainFailure("extraction vision_empty"), "No text was recognized in this file.");
@@ -760,4 +772,164 @@ test("prepare retracts a restricted source and reports only counts", async () =>
   assert.equal(JSON.stringify(second).includes("pay.md"), false);
   const page = fs.readFileSync(path.join(workRoot, "wiki", "pages", "请假.md"), "utf8");
   assert.equal(page.includes("工资按八折"), false);
+});
+
+function pdfFolder(rootName) {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), rootName));
+  const documentsRoot = path.join(root, "documents");
+  const knowledgeRoot = path.join(root, "knowledge");
+  const workRoot = path.join(root, "work");
+  fs.mkdirSync(path.join(documentsRoot, "手册"), { recursive: true });
+  fs.mkdirSync(knowledgeRoot, { recursive: true });
+  fs.mkdirSync(path.join(workRoot, "state"), { recursive: true });
+  fs.writeFileSync(path.join(knowledgeRoot, "_schema.md"), "# rules\n");
+  fs.writeFileSync(
+    path.join(workRoot, "state", "state.json"),
+    JSON.stringify({ schemaVersion: 1, sources: {} }),
+  );
+  return { fs, path, root, documentsRoot, knowledgeRoot, workRoot };
+}
+
+function writePdfConfig(fx, limits) {
+  fx.fs.writeFileSync(
+    fx.path.join(fx.root, "config.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      teamId: "11111111-1111-4111-8111-111111111111",
+      sources: [
+        {
+          prefix: "documents/手册/",
+          class: "policy",
+          priority: 1,
+          allowExtensions: ["md", "pdf"],
+        },
+      ],
+      deny: { pathPatterns: [] },
+      limits: limits || {},
+      models: { visionPagePrice: 0.12, currency: "CNY" },
+    }),
+  );
+}
+
+test("prepare ingests a text PDF in a mixed folder and skips scans and locked PDFs", async () => {
+  const { buildSimplePdf, buildUnicodePdf, buildEncryptedPdf } = require("./extract-pdf");
+  const { prepare } = require("./desktop-runner");
+  const fx = pdfFolder("kb-pdf-folder-");
+  writePdfConfig(fx);
+  const text = "员工手册：年假十五天。病假需要主管审批。";
+  fx.fs.writeFileSync(
+    fx.path.join(fx.documentsRoot, "手册", "请假.md"),
+    "# 请假\n\n请假需提前申请。\n",
+  );
+  fx.fs.writeFileSync(
+    fx.path.join(fx.documentsRoot, "手册", "员工手册.PDF"),
+    buildUnicodePdf([{ text }]),
+  );
+  fx.fs.writeFileSync(
+    fx.path.join(fx.documentsRoot, "手册", "扫描件.pdf"),
+    buildSimplePdf([{ text: "", imageOnly: true }]),
+  );
+  fx.fs.writeFileSync(
+    fx.path.join(fx.documentsRoot, "手册", "加密.pdf"),
+    buildEncryptedPdf(),
+  );
+  const input = {
+    runId: "run-pdf-folder",
+    expectedGeneration: 0,
+    configVersion: 1,
+    configPath: fx.path.join(fx.root, "config.json"),
+    statePath: fx.path.join(fx.workRoot, "state", "state.json"),
+    documentsRoot: fx.documentsRoot,
+    knowledgeRoot: fx.knowledgeRoot,
+    workRoot: fx.workRoot,
+    nodeId: "node-a",
+    known: [],
+    aclPrefixes: [],
+    runner: "fake",
+    visionChoice: "decline",
+  };
+  const summary = await prepare(input);
+  assert.equal(summary.needsVisionAcceptance, undefined);
+  assert.equal(summary.canPublish, true, JSON.stringify(summary.blockers));
+  const joined = fx.fs.readdirSync(fx.path.join(fx.workRoot, "wiki", "pages")).map((name) =>
+    fx.fs.readFileSync(fx.path.join(fx.workRoot, "wiki", "pages", name), "utf8"),
+  ).join("\n");
+  assert.match(joined, /年假十五天/);
+  assert.match(joined, /请假需提前申请/);
+  assert.ok(
+    summary.blockers.some((line) => line.includes("documents/手册/扫描件.pdf") && line.includes("no selectable text")),
+    JSON.stringify(summary.blockers),
+  );
+  assert.ok(
+    summary.blockers.some((line) => line.includes("documents/手册/加密.pdf") && line.includes("password-protected")),
+    JSON.stringify(summary.blockers),
+  );
+});
+
+test("prepare does not stop a Chinese text PDF on the vision prompt", async () => {
+  const { buildUnicodePdf } = require("./extract-pdf");
+  const { prepare } = require("./desktop-runner");
+  const fx = pdfFolder("kb-pdf-text-");
+  writePdfConfig(fx);
+  fx.fs.writeFileSync(
+    fx.path.join(fx.documentsRoot, "手册", "员工手册.PDF"),
+    buildUnicodePdf([{ text: "员工手册：年假十五天。病假需要主管审批。" }]),
+  );
+  const summary = await prepare({
+    runId: "run-pdf-text",
+    expectedGeneration: 0,
+    configVersion: 1,
+    configPath: fx.path.join(fx.root, "config.json"),
+    statePath: fx.path.join(fx.workRoot, "state", "state.json"),
+    documentsRoot: fx.documentsRoot,
+    knowledgeRoot: fx.knowledgeRoot,
+    workRoot: fx.workRoot,
+    nodeId: "node-a",
+    known: [],
+    aclPrefixes: [],
+    runner: "fake",
+  });
+  assert.notEqual(summary.needsVisionAcceptance, true);
+  assert.equal(summary.canPublish, true, JSON.stringify(summary.blockers));
+  assert.equal(summary.visionPages, 0);
+});
+
+test("prepare asks to split an over-long PDF instead of failing the folder", async () => {
+  const { buildUnicodePdf } = require("./extract-pdf");
+  const { prepare } = require("./desktop-runner");
+  const fx = pdfFolder("kb-pdf-long-");
+  writePdfConfig(fx, { maxExtractedChars: 400 });
+  const source = "documents/手册/长文.pdf";
+  fx.fs.writeFileSync(
+    fx.path.join(fx.documentsRoot, "手册", "长文.pdf"),
+    buildUnicodePdf([{ text: "年假需要主管审批。".repeat(80) }]),
+  );
+  const baseInput = {
+    expectedGeneration: 0,
+    configVersion: 1,
+    configPath: fx.path.join(fx.root, "config.json"),
+    statePath: fx.path.join(fx.workRoot, "state", "state.json"),
+    documentsRoot: fx.documentsRoot,
+    knowledgeRoot: fx.knowledgeRoot,
+    workRoot: fx.workRoot,
+    nodeId: "node-a",
+    known: [],
+    aclPrefixes: [],
+    runner: "fake",
+  };
+  const asked = await prepare({ ...baseInput, runId: "run-pdf-long" });
+  assert.equal(asked.needsLargeSourceDecision, true);
+  assert.equal(asked.canPublish, false);
+  assert.equal(asked.largeSources[0].path, source);
+  assert.ok(asked.largeSources[0].options.includes("segment"));
+  const compiled = await prepare({
+    ...baseInput,
+    runId: "run-pdf-long-2",
+    largeSourceChoices: { [source]: "segment" },
+  });
+  assert.equal(compiled.needsLargeSourceDecision, undefined);
+  assert.equal(compiled.canPublish, true, JSON.stringify(compiled.blockers));
 });

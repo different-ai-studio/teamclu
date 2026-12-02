@@ -19,7 +19,35 @@ import type { WikiMaintainerStatus } from '@/lib/backend/cloud-api/wiki-maintain
 
 interface DiscoverResponse {
   directories: WikiSourceDirectory[]
+  nodes?: WikiSourceDirectory[]
 }
+
+const WIKI_SOURCE_EXTENSIONS = new Set([
+  'md',
+  'txt',
+  'html',
+  'htm',
+  'csv',
+  'json',
+  'yaml',
+  'yml',
+  'pdf',
+  'docx',
+  'pptx',
+  'xlsx',
+  'png',
+  'jpg',
+  'jpeg',
+  'webp',
+])
+
+const PROTECTED_SOURCE_SEGMENTS = new Set([
+  '_secrets',
+  '.git',
+  'personnel',
+  'discipline',
+  'insurance',
+])
 
 interface WikiCheckpointProgress {
   stage: 'checkpoint'
@@ -31,8 +59,13 @@ interface WikiCheckpointProgress {
   manifest: Record<string, unknown> & { teamId?: string; generation?: number }
 }
 
+export function wikiSelectionCovers(selection: string, path: string): boolean {
+  if (selection.endsWith('/')) return path.startsWith(selection)
+  return path === selection
+}
+
 function isUnderSelected(path: string, selected: string[]): boolean {
-  return selected.some((prefix) => path.startsWith(prefix))
+  return selected.some((selection) => wikiSelectionCovers(selection, path))
 }
 
 function restrictedDocumentPrefixes(acl: Array<{ pathPrefix: string }>): string[] {
@@ -109,12 +142,114 @@ async function assertNoNewRestrictedSources(
   }
 }
 
-/** A Wiki source is one folder inside Documents. The Documents root is not a source. */
+function normalizeWikiSource(raw: string): string | null {
+  if (typeof raw !== 'string') return null
+  const path = raw.replace(/\\/g, '/').trim()
+  if (!path.startsWith('documents/') || path.includes('\0')) return null
+  const isFolder = path.endsWith('/')
+  const body = path.slice('documents/'.length, isFolder ? -1 : undefined)
+  if (!body) return null
+  const parts = body.split('/')
+  if (
+    parts.some(
+      (part) =>
+        part === '' ||
+        part === '.' ||
+        part === '..' ||
+        part.startsWith('.') ||
+        PROTECTED_SOURCE_SEGMENTS.has(part),
+    )
+  ) {
+    return null
+  }
+  if (isFolder) return path
+  const base = parts[parts.length - 1] ?? ''
+  const dot = base.lastIndexOf('.')
+  if (dot <= 0 || dot === base.length - 1) return null
+  const ext = base.slice(dot + 1).toLowerCase()
+  return WIKI_SOURCE_EXTENSIONS.has(ext) ? path : null
+}
+
+/** Drop a path that is already covered by a selected folder. */
+export function collapseWikiSources(paths: string[]): string[] {
+  const unique = [...new Set(paths)]
+  return unique
+    .filter(
+      (path) =>
+        !unique.some(
+          (other) => other !== path && other.endsWith('/') && path.startsWith(other),
+        ),
+    )
+    .sort()
+}
+
+/**
+ * Folders (`documents/a/b/`) and individual files (`documents/a/b/note.pdf`).
+ * The Documents root is not a source. A file inside a selected folder is
+ * redundant and dropped.
+ */
 export function wikiSourceFolders(paths: string[]): string[] {
-  return paths.filter((path) => {
-    const match = /^documents\/([^/]+)\/$/.exec(path)
-    return match !== null && match[1] !== '.' && match[1] !== '..'
-  })
+  const cleaned = paths
+    .map((path) => normalizeWikiSource(path))
+    .filter((path): path is string => path !== null)
+  return collapseWikiSources(cleaned)
+}
+
+function findSourceNode(
+  nodes: WikiSourceDirectory[],
+  path: string,
+): WikiSourceDirectory | null {
+  for (const node of nodes) {
+    if (node.path === path) return node
+    const child = node.children ? findSourceNode(node.children, path) : null
+    if (child) return child
+  }
+  return null
+}
+
+/** Everything under `folder` except `excluded`, keeping subfolders whole. */
+function pathsBesides(node: WikiSourceDirectory, excluded: string): string[] {
+  const out: string[] = []
+  for (const child of node.children ?? []) {
+    const contains =
+      child.path === excluded || (child.path.endsWith('/') && excluded.startsWith(child.path))
+    if (!contains) {
+      out.push(child.path)
+      continue
+    }
+    if (child.path !== excluded) out.push(...pathsBesides(child, excluded))
+  }
+  return out
+}
+
+/**
+ * Check or uncheck one folder or file. Checking a folder replaces the
+ * individual picks inside it. Unchecking one file inside a checked folder
+ * keeps the other children.
+ */
+export function toggleWikiSourceSelection(
+  selected: string[],
+  path: string,
+  nodes: WikiSourceDirectory[],
+): string[] {
+  const ancestor = selected.find(
+    (item) => item !== path && item.endsWith('/') && path.startsWith(item),
+  )
+  if (selected.includes(path)) {
+    return collapseWikiSources(selected.filter((item) => item !== path))
+  }
+  if (ancestor) {
+    const folder = findSourceNode(nodes, ancestor)
+    const rest = folder ? pathsBesides(folder, path) : []
+    return collapseWikiSources([
+      ...selected.filter((item) => item !== ancestor),
+      ...rest,
+    ])
+  }
+  const withoutDescendants = selected.filter(
+    (item) => !(path.endsWith('/') && item.startsWith(path)),
+  )
+  return collapseWikiSources([...withoutDescendants, path])
 }
 
 async function restoreCheckpointGeneration(
@@ -310,7 +445,7 @@ export async function discoverWikiSourceDirectories(
     teamId,
     knownPaths: known.map((item) => item.path),
   })
-  return response.directories
+  return response.nodes && response.nodes.length > 0 ? response.nodes : response.directories
 }
 
 /** Keep a previously saved compiler id when it is still in the list.
@@ -349,7 +484,7 @@ export async function prepareWikiMaintenance(
   const folders = wikiSourceFolders(sourceDirectories)
   if (folders.length === 0) {
     throw new Error(
-      'Choose a folder inside Documents. Files placed directly in Documents are not compiled.',
+      'Choose a folder or a file inside Documents.',
     )
   }
   const maintainer = getBackend().wikiMaintainer

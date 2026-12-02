@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, randomBytes, timingSafeEqual } from "node:crypto";
 import { ApiError } from "../http-utils.js";
 
 type Env = NodeJS.ProcessEnv;
@@ -17,6 +17,27 @@ export const OAUTH_CLIENT_SECRET_KIND = "oauth_client_secret";
  * sealed here but never injected is a credential the app has no way to use.
  */
 export const APP_STORAGE_TOKEN_KIND = "storage_token";
+
+/**
+ * Kind for the token a deployed app presents to post a server action into its
+ * main session (docs/specs/2026-11-29-app-agent-session-design.md §11). Its
+ * own kind, not the storage token: a leak of one must not carry the other's
+ * power. Regenerated on every finalize, with no grace for the previous one.
+ */
+export const APP_ACTION_TOKEN_KIND = "action_token";
+
+/**
+ * Compare a presented app token with the sealed one in constant time. No
+ * short-circuiting: both branches do the same work and the comparison always
+ * runs over equal-length buffers.
+ */
+export function constantTimeEquals(expected: string, actual: string): boolean {
+  const a = Buffer.from(String(expected), "utf8");
+  const b = Buffer.from(String(actual ?? ""), "utf8");
+  const padded = Buffer.alloc(a.length);
+  b.copy(padded, 0, 0, Math.min(a.length, b.length));
+  return timingSafeEqual(a, padded) && a.length === b.length;
+}
 
 /**
  * 32-byte base64 AES-GCM key from env. Blank means app_secrets encrypt/decrypt

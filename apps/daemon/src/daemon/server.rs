@@ -49,6 +49,7 @@ mod cron;
 mod messaging;
 mod offline_restart;
 mod peers_workspaces;
+mod permission_sweep;
 mod rpc;
 mod runtime_lifecycle;
 mod skills_manage;
@@ -1900,6 +1901,9 @@ impl DaemonServer {
             // turn between commands.
             let mut housekeeping = tokio::time::interval(Duration::from_millis(50));
             housekeeping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // Unanswered tool approvals are checked every couple of seconds,
+            // not every tick (permission_sweep.rs).
+            let mut last_permission_sweep = std::time::Instant::now();
             // From here `sock_rx` is drained; cron may send turns. This loop
             // never falls back to 'outer (the supervisor owns reconnects).
             control_loop_ready.store(true, std::sync::atomic::Ordering::Release);
@@ -2204,6 +2208,10 @@ impl DaemonServer {
                             // retain until an unrelated reconnect.
                             if actor_state_dirty {
                                 let _ = self.publish_actor_state().await;
+                            }
+                            if last_permission_sweep.elapsed() >= Duration::from_secs(2) {
+                                last_permission_sweep = std::time::Instant::now();
+                                self.sweep_pending_permissions().await;
                             }
                             for (agent_id, acp_event) in coalesce_text_events(agent_events) {
                                 self.forward_agent_event(&agent_id, acp_event).await;

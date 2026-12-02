@@ -434,6 +434,12 @@ export interface FinalizeInput {
    */
   storageEnv?: Record<string, string>;
   /**
+   * `TEAMCLU_CRON_SIGNING_KEY`, the key the scheduler signs this app's cron
+   * requests with (app-cron-signing.ts). Absent when the deployment has no app
+   * secrets key; the app then gets no signatures to verify.
+   */
+  cronSigningEnv?: Record<string, string>;
+  /**
    * The operator's own variables (amux.app_env_vars), secrets already opened.
    * Applied UNDER everything the platform sets, never over it — see the merge
    * in finalizeDeploy.
@@ -568,6 +574,7 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
   const platform: Record<string, string> = {};
   if (input.platformAuthEnv) Object.assign(platform, input.platformAuthEnv);
   if (input.storageEnv) Object.assign(platform, input.storageEnv);
+  if (input.cronSigningEnv) Object.assign(platform, input.cronSigningEnv);
   if (deps.extraEnv) Object.assign(platform, deps.extraEnv(input));
 
   if (input.userEnv) {
@@ -661,6 +668,24 @@ export function buildAppStorageEnv(input: {
     TEAMCLU_STORAGE_PREFIX: input.prefix,
     TEAMCLU_STORAGE_REGION: input.region,
     TEAMCLU_STORAGE_ENDPOINT: input.endpoint,
+  };
+}
+
+/**
+ * The env an app needs to post server actions into its main session
+ * (docs/specs/2026-11-29-app-agent-session-design.md §11). Injected on every
+ * finalize whether or not server actions are on: the switch decides, so
+ * turning it on needs no redeploy.
+ */
+export function buildAppActionEnv(input: {
+  appId: string;
+  token: string;
+  cloudApiUrl: string;
+}): Record<string, string> {
+  return {
+    TEAMCLU_APP_ID: input.appId,
+    TEAMCLU_ACTION_TOKEN: input.token,
+    TEAMCLU_ACTION_URL: `${input.cloudApiUrl}/v1/apps/${input.appId}/server-actions`,
   };
 }
 

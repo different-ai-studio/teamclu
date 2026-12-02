@@ -104,6 +104,28 @@ impl LocalDaemonClient {
             .map_err(|e| anyhow::anyhow!("decode daemon response {path}: {e}"))
     }
 
+    /// `POST /v1/app-ops`. On unix over the runtime-context socket, where the
+    /// daemon knows which process is calling and the deploy class is
+    /// accepted (spec 2026-11-29 §4.7); over TCP where there is no socket.
+    pub(crate) async fn app_ops(
+        &self,
+        body: serde_json::Value,
+    ) -> anyhow::Result<Result<serde_json::Value, (u16, String)>> {
+        #[cfg(unix)]
+        {
+            let socket = std::env::var(teamclu_runtime_env::TEAMCLU_RUNTIME_CONTEXT_SOCK_ENV)
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(DaemonConfig::runtime_context_sock_path);
+            if socket.exists() {
+                return post_over_socket(&socket, "/v1/app-ops", &body).await;
+            }
+        }
+        self.send(reqwest::Method::POST, "/v1/app-ops", Some(body))
+            .await
+    }
+
     pub(crate) async fn json<T: DeserializeOwned>(
         &self,
         method: reqwest::Method,
@@ -117,5 +139,94 @@ impl LocalDaemonClient {
                 anyhow::bail!("daemon request {path} returned {status}: {detail}")
             }
         }
+    }
+}
+
+/// One `POST` over a unix socket, HTTP/1.1 with `Connection: close`: the
+/// daemon's socket server is plain hyper http1, and an app operation is one
+/// request and one JSON answer.
+#[cfg(unix)]
+async fn post_over_socket(
+    socket: &std::path::Path,
+    path: &str,
+    body: &serde_json::Value,
+) -> anyhow::Result<Result<serde_json::Value, (u16, String)>> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let payload = serde_json::to_vec(body)?;
+    let mut stream = tokio::net::UnixStream::connect(socket)
+        .await
+        .map_err(|e| anyhow::anyhow!("connect to running daemon at {}: {e}", socket.display()))?;
+    let head = format!(
+        "POST {path} HTTP/1.1\r\nHost: amuxd\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        payload.len()
+    );
+    stream.write_all(head.as_bytes()).await?;
+    stream.write_all(&payload).await?;
+    stream.flush().await?;
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await?;
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| anyhow::anyhow!("daemon request {path}: malformed answer"))?;
+    let head = String::from_utf8_lossy(&raw[..split]).into_owned();
+    let mut bytes = raw[split + 4..].to_vec();
+    let status: u16 = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    if head.lines().any(|l| {
+        l.to_ascii_lowercase().starts_with("transfer-encoding:")
+            && l.to_ascii_lowercase().contains("chunked")
+    }) {
+        bytes = dechunk(&bytes);
+    }
+    if !(200..300).contains(&status) {
+        let detail = serde_json::from_slice::<serde_json::Value>(&bytes)
+            .ok()
+            .and_then(|b| b["detail"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| String::from_utf8_lossy(&bytes).into_owned());
+        return Ok(Err((status, detail)));
+    }
+    if bytes.is_empty() {
+        return Ok(Ok(serde_json::Value::Null));
+    }
+    serde_json::from_slice(&bytes)
+        .map(Ok)
+        .map_err(|e| anyhow::anyhow!("decode daemon response {path}: {e}"))
+}
+
+/// A chunked body, joined.
+#[cfg(unix)]
+fn dechunk(mut rest: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    loop {
+        let Some(eol) = rest.windows(2).position(|w| w == b"\r\n") else {
+            break;
+        };
+        let size_line = String::from_utf8_lossy(&rest[..eol]);
+        let size = usize::from_str_radix(size_line.split(';').next().unwrap_or("").trim(), 16)
+            .unwrap_or(0);
+        rest = &rest[eol + 2..];
+        if size == 0 || rest.len() < size {
+            break;
+        }
+        out.extend_from_slice(&rest[..size]);
+        rest = rest.get(size + 2..).unwrap_or(&[]);
+    }
+    out
+}
+
+#[cfg(all(test, unix))]
+mod socket_tests {
+    use super::dechunk;
+
+    #[test]
+    fn a_chunked_body_is_joined() {
+        assert_eq!(
+            dechunk(b"4\r\n{\"a\"\r\n3\r\n:1}\r\n0\r\n\r\n"),
+            b"{\"a\":1}"
+        );
     }
 }

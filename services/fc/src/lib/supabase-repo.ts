@@ -131,6 +131,7 @@ import { makeKnowledgeAclRepo } from "./supabase-repo/knowledge-acl.js";
 import { makeWikiMaintainerRepo } from "./supabase-repo/wiki-maintainer.js";
 import { makeAppsRepo } from "./app-platform/service/apps.js";
 import { makeTeamCluAppsRepo } from "./teamclu-apps/repo.js";
+import { makeAppMainSessionRepo } from "./teamclu-apps/main-session-repo.js";
 import { teamCluAppTenant } from "./teamclu-apps/tenant.js";
 import { noTeamCluForge } from "./teamclu-apps/forge.js";
 import {
@@ -566,6 +567,11 @@ export function createSupabaseBusinessRepository(options) {
     // change the HTTP result of the seat write. Despite the name it is a plain
     // `inbox/<user_id>` publisher, and app access hints ride it too.
     publishSessionParticipantInbox,
+    // Optional agent-inbox publish for a message written by a database
+    // function rather than insertMessage: an app's server action
+    // (teamclu-apps/main-session-repo.ts). Inbox only, like the page-action
+    // gateway — no push for an app action.
+    publishAgentInbox,
   } = options;
 
   if (!supabaseUrl) throw new Error("SUPABASE_URL is required");
@@ -2319,7 +2325,13 @@ export function createSupabaseBusinessRepository(options) {
           .maybeSingle();
         if (existingErr) throw existingErr;
         if (existing?.agent_id) agentIdForRow = existing.agent_id;
-        if (createdByMemberId === null && existing?.created_by_member_id) {
+        // An existing row keeps its creator. The UPDATE policy on workspaces
+        // forbids changing created_by_member_id, so writing the caller's id
+        // over another member's row (the same folder picked by a second
+        // account on a shared computer) failed with "new row violates
+        // row-level security policy". Only a row with no creator yet takes
+        // the caller's id.
+        if (existing?.created_by_member_id) {
           createdByMemberIdForRow = existing.created_by_member_id;
         }
         if (existing?.archived === true && typeof existing.updated_at === "string") {
@@ -3493,7 +3505,13 @@ export function createSupabaseBusinessRepository(options) {
       if (userErr) throw userErr;
       const userId = userData?.user?.id;
       if (!userId) throw new ApiError(401, "unauthorized", "no authenticated user");
-      const resolved = await this.resolveCurrentMemberActor(input.teamId, userId);
+      // A person opens it as their member actor. An agent account (a daemon
+      // opening a session with `amuxd session create`) has no member actor in
+      // the team, only its agent one, which the INSERT policy accepts the same
+      // way: it checks `current_actor_id_for_team`, whatever the actor type.
+      const resolved =
+        (await this.resolveCurrentMemberActor(input.teamId, userId)) ??
+        (await this.resolveCurrentActor(input.teamId, userId));
       if (!resolved?.id) throw new ApiError(403, "forbidden", "not a member of this team");
       const createdByActorId = resolved.id;
       const additionalIds = Array.isArray(input.additionalActorIds) ? input.additionalActorIds : [];
@@ -4084,7 +4102,7 @@ export function createSupabaseBusinessRepository(options) {
           }
         } catch (error) {
           // App context is useful but must never take the session identity
-          // prompt down with it. The agent can still run `amuxd app status`.
+          // prompt down with it. The agent can still run `amuxd app show`.
           console.warn(`[session-roster] app context unavailable for ${sessionId}: ${String(error)}`);
         }
       }
@@ -4739,6 +4757,9 @@ export function createSupabaseBusinessRepository(options) {
       forge,
       publishSessionParticipantInbox,
     }),
+
+    // --- An app's main session and its actions (spec 2026-11-29) ---
+    ...makeAppMainSessionRepo({ supabase, publishAgentInbox }),
 
     // ─── Team skills registry ────────────────────────────────────────────────
     // docs/architecture/team-skills-registry.md
