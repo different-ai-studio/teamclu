@@ -1,5 +1,7 @@
 import { useState, useMemo, useCallback, useRef } from "react";
 import { useTranslation } from "react-i18next";
+import "./pdfjs-map-polyfill.js";
+import polyfillSource from "./pdfjs-map-polyfill.js?raw";
 import { Document, Page, pdfjs } from "react-pdf";
 import "react-pdf/dist/Page/AnnotationLayer.css";
 import "react-pdf/dist/Page/TextLayer.css";
@@ -13,18 +15,33 @@ import {
   AlertCircle,
 } from "lucide-react";
 
-// Configure PDF.js worker - use local file via Vite ?url import.
-//
 // The API above comes from react-pdf's own vendored pdfjs-dist; this worker
 // comes from our top-level one. pdf.js compares the two with `!==` and throws
 // `The API version "x" does not match the Worker version "y"` on ANY
 // difference, so our `pdfjs-dist` pin must stay equal to whatever react-pdf
 // depends on — bump the two together, never alone. `viewers/__tests__/
 // pdfjs-worker-version.test.ts` fails when they drift.
-pdfjs.GlobalWorkerOptions.workerSrc = new URL(
+//
+// The worker runs in its own realm, so the page polyfill above does not reach
+// it. Load the worker through a blob that installs the same methods first,
+// then imports the real worker file — that keeps `import.meta.url` inside
+// pdf.js pointed at the real file, which is where its wasm fallbacks live.
+const pdfWorkerSrc = new URL(
   "pdfjs-dist/build/pdf.worker.min.mjs",
   import.meta.url,
 ).toString();
+pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerSrc;
+if (typeof Worker !== "undefined" && !pdfjs.GlobalWorkerOptions.workerPort) {
+  try {
+    const bootstrap = `${polyfillSource}\nawait import(${JSON.stringify(pdfWorkerSrc)});\n`;
+    const blobUrl = URL.createObjectURL(
+      new Blob([bootstrap], { type: "text/javascript" }),
+    );
+    pdfjs.GlobalWorkerOptions.workerPort = new Worker(blobUrl, { type: "module" });
+  } catch (error) {
+    console.error("[PDFViewer] Failed to start PDF worker:", error);
+  }
+}
 
 interface PDFViewerProps {
   content: string;
@@ -184,6 +201,7 @@ export default function PDFViewer({
         ) : (
           <Document
             file={fileData}
+            suspense={false}
             onLoadSuccess={onDocumentLoadSuccess}
             onLoadError={onDocumentLoadError}
             loading={
