@@ -563,10 +563,22 @@ struct AgentRowView: View {
                         .foregroundStyle(Color.amux.slate)
                         .accessibilityLabel("Muted")
                 }
-                if isUnread {
+                switch UnreadMarker(hasUnread: isUnread, count: session.unreadCount) {
+                case .none:
+                    EmptyView()
+                case .dot:
                     Circle()
                         .fill(Color.amux.cinnabar)
                         .frame(width: 7, height: 7)
+                        .accessibilityLabel("Unread")
+                case .count(let n):
+                    Text("\(n)")
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5)
+                        .frame(minWidth: 16, minHeight: 16)
+                        .background(Capsule().fill(Color.amux.cinnabar))
+                        .accessibilityLabel("\(n) unread")
                 }
                 Text(formatTime(rowTimestamp))
                     .font(.caption)
@@ -662,6 +674,28 @@ struct AgentRowView: View {
 }
 
 // MARK: - Transition Modifiers
+
+/// What the row's trailing edge says about unread messages (DESIGN.md
+/// "Unread"): the count while it is 1–99, a dot past that — the server caps
+/// the count at 100, so 100 means "at least 100" — and a dot when the session
+/// is unread with no count (an older server, or marked unread by hand).
+enum UnreadMarker: Equatable {
+    case none
+    case dot
+    case count(Int)
+
+    static let maxShownCount = 99
+
+    init(hasUnread: Bool, count: Int) {
+        if count > Self.maxShownCount {
+            self = .dot
+        } else if count > 0 {
+            self = .count(count)
+        } else {
+            self = hasUnread ? .dot : .none
+        }
+    }
+}
 
 struct ZoomTransitionModifier: ViewModifier {
     let sourceID: String
