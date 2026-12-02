@@ -163,3 +163,25 @@ public struct TimelineState: Equatable, Sendable {
         self.availableCommands = availableCommands
     }
 }
+
+extension TimelineState {
+    /// Whether `messageID` is already on screen as a message this device sent
+    /// or has seen: the optimistic prompt row keys it as `clientID` /
+    /// `outboxMessageID` until a seed or live echo adopts it as `id` /
+    /// `supabaseMessageID`.
+    ///
+    /// The live path uses this to tell a loopback of this device's own send
+    /// from a message the same account sent on another device (the desktop),
+    /// which must still be drawn. Case-insensitive: the server stores ids in a
+    /// `uuid` column and hands them back lowercase (#1696).
+    public func containsMessage(id messageID: String) -> Bool {
+        let key = messageID.lowercased()
+        guard !key.isEmpty else { return false }
+        return entries.contains { entry in
+            entry.id.lowercased() == key
+                || entry.clientID?.lowercased() == key
+                || entry.outboxMessageID?.lowercased() == key
+                || entry.supabaseMessageID?.lowercased() == key
+        }
+    }
+}

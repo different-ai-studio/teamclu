@@ -1964,10 +1964,11 @@ public final class SessionDetailViewModel {
     /// so EventFeedView renders it the same way as the local user's typed
     /// prompts.
     ///
-    /// Loopback dedupe is two-layer: senderActorID match against the local
-    /// human actor catches the common case; a content+type fallback covers
-    /// older actors that haven't resolved currentHumanActorId yet, and
-    /// re-arrivals during reconnect.
+    /// Loopback dedupe is two-layer: our own actor plus a message id already
+    /// on the timeline catches this device's sends (a message the same
+    /// account sent from the desktop has no such row and is drawn); a
+    /// content+type fallback covers older actors that haven't resolved
+    /// currentHumanActorId yet, and re-arrivals during reconnect.
     private func handleIncomingChatMessage(_ message: Teamclu_Message, modelContext: ModelContext) {
         // Pre-filters: only render text messages, and drop our own
         // loopbacks + content-equal duplicates before feeding the
@@ -1995,8 +1996,15 @@ public final class SessionDetailViewModel {
         // bubble. History skips the kind, so live does too until it has a
         // view of its own (docs/specs/2026-11-29-app-agent-session-design.md).
         if Self.isAppActionMetadata(message.metadataJson) { return }
+        // Our own actor is not enough to drop it: the same account also sends
+        // from the desktop, and FC publishes every persisted human message
+        // here. Only a loopback of this device's send is already on screen —
+        // its optimistic row carries the message id as clientID/outboxMessageID.
         let myActorID = teamcluService?.currentHumanActorId ?? ""
-        if !myActorID.isEmpty, message.senderActorID == myActorID { return }
+        if !myActorID.isEmpty, message.senderActorID == myActorID,
+           timelineState.containsMessage(id: message.messageID) {
+            return
+        }
         let content = message.content
         if events.contains(where: {
             $0.eventType == "user_prompt" && ($0.text ?? "") == content
