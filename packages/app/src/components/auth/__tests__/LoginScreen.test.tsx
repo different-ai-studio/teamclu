@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { authState, backendConfig, serverConfig, extensionPolicy } = vi.hoisted(() => ({
@@ -9,6 +9,7 @@ const { authState, backendConfig, serverConfig, extensionPolicy } = vi.hoisted((
     sendOtp: vi.fn(),
     verifyOtp: vi.fn(),
     resetOtp: vi.fn(),
+    signInWithPassword: vi.fn(),
     signInAnonymously: vi.fn(),
   },
   backendConfig: {
@@ -59,6 +60,7 @@ vi.mock("@/lib/config/platform", () => ({
   capabilities: { oauthSignIn: false },
 }));
 
+import { applyRemoteFeatures } from "@/lib/config/remote-features";
 import { LoginScreen } from "../LoginScreen";
 
 beforeEach(() => {
@@ -68,7 +70,9 @@ beforeEach(() => {
   authState.sendOtp.mockReset();
   authState.verifyOtp.mockReset();
   authState.resetOtp.mockReset();
+  authState.signInWithPassword.mockReset();
   authState.signInAnonymously.mockReset();
+  applyRemoteFeatures("public", {});
   backendConfig.hasConfig = true;
   serverConfig.cloudApiUrl = "https://api.example.com";
   extensionPolicy.isExtension = false;
@@ -131,6 +135,37 @@ describe("LoginScreen", () => {
     expect(screen.queryByRole("button", { name: /try anonymously/i })).not.toBeInTheDocument();
   });
 
+
+  it("hides password sign-in until the deployment enables it", () => {
+    render(<LoginScreen />);
+    expect(screen.queryByRole("button", { name: /sign in with password/i })).not.toBeInTheDocument();
+  });
+
+  it("submits the email and password from the password form", () => {
+    applyRemoteFeatures("public", { auth: { password: true } });
+    render(<LoginScreen />);
+
+    fireEvent.change(screen.getByLabelText(/^email$/i), { target: { value: " Person@Example.com " } });
+    fireEvent.click(screen.getByRole("button", { name: /sign in with password/i }));
+    fireEvent.change(screen.getByLabelText(/^password$/i), { target: { value: "hunter2" } });
+    fireEvent.click(screen.getByRole("button", { name: /^sign in$/i }));
+
+    expect(authState.signInWithPassword).toHaveBeenCalledWith("person@example.com", "hunter2");
+  });
+
+  it("returns to the code form and keeps the typed email", () => {
+    applyRemoteFeatures("public", { auth: { password: true } });
+    render(<LoginScreen />);
+
+    fireEvent.change(screen.getByLabelText(/^email$/i), { target: { value: "a@b.com" } });
+    fireEvent.click(screen.getByRole("button", { name: /sign in with password/i }));
+    fireEvent.click(screen.getByRole("button", { name: /use a code instead/i }));
+
+    expect(authState.resetOtp).toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: /send code/i })).toBeInTheDocument();
+    expect(screen.getByLabelText(/^email$/i)).toHaveValue("a@b.com");
+    expect(screen.queryByLabelText(/^password$/i)).not.toBeInTheDocument();
+  });
 
   it("shows error message when signInAnonymously fails", () => {
     authState.errorMessage = "Anonymous sign in failed";

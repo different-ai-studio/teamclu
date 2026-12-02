@@ -31,7 +31,7 @@ describe("resolution without any remote data", () => {
     expect(features.apps).toBe(false);
     expect(features.lockLlmConfig).toBe(false);
     expect(features.auth).toEqual({
-      google: false, wechat: false, wecom: false, phone: false, webSSO: false,
+      google: false, wechat: false, wecom: false, phone: false, password: false, webSSO: false,
     });
     expect(Object.values(features.channels).every((v) => v === false)).toBe(true);
   });
@@ -96,6 +96,15 @@ describe("merging", () => {
 
     applyRemoteFeatures("public", { auth: { webSSO: false } });
     expect(getFeatures().auth.webSSO).toBe(false);
+  });
+
+  it("keeps a boolean password flag and ignores a non-boolean", async () => {
+    const { applyRemoteFeatures, getFeatures } = await loadModule();
+    applyRemoteFeatures("public", { auth: { password: true } });
+    expect(getFeatures().auth.password).toBe(true);
+
+    applyRemoteFeatures("public", { auth: { password: "yes" } });
+    expect(getFeatures().auth.password).toBe(false);
   });
 
   it("takes auth.wecom from the server, like google", async () => {

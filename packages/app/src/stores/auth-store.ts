@@ -77,6 +77,8 @@ interface AuthState {
   verifyPhoneOtp: (code: string) => Promise<void>;
   resetOtp: () => void;
   signInWithOAuth: (provider: OAuthProvider) => Promise<boolean>;
+  /** Email + password. Trims and lowercases the email before the request. */
+  signInWithPassword: (email: string, password: string) => Promise<void>;
   cancelOAuth: () => void;
   claimInvite: (token: string) => Promise<AuthClaimResult | null>;
   /** Stash an invite token to claim after the user signs in (real account). */
@@ -400,6 +402,32 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
   },
   resetOtp: () => set({ otpEmail: null, otpPhone: null, phoneMultiUsers: [], pendingPhoneOTPToken: "", errorMessage: null }),
+  signInWithPassword: async (email, password) => {
+    if (!hasBackendConfig()) {
+      set({ loading: false, errorMessage: BACKEND_CONFIG_MISSING_MESSAGE });
+      return;
+    }
+    const normalized = email.trim().toLowerCase();
+    if (!normalized || password.length === 0) {
+      set({ loading: false, errorMessage: i18n.t("auth.errors.invalidCredentials", "Incorrect email or password.") });
+      return;
+    }
+    set({ loading: true, authFlow: "idle", errorMessage: null });
+    try {
+      const signedIn = await getBackend().auth.signInWithPassword(normalized, password);
+      if (!signedIn) {
+        set({
+          loading: false,
+          errorMessage: i18n.t("auth.errors.invalidCredentials", "Incorrect email or password."),
+        });
+        return;
+      }
+      const { session, choices } = await resolveIdentityChoice(signedIn);
+      set({ session: storeSession(session), identityChoices: choices, loading: false, otpEmail: null });
+    } catch (error) {
+      set({ loading: false, errorMessage: errorMessageFor(error) });
+    }
+  },
   signInWithOAuth: async (provider) => {
     if (!hasBackendConfig()) {
       set({ loading: false, errorMessage: BACKEND_CONFIG_MISSING_MESSAGE });

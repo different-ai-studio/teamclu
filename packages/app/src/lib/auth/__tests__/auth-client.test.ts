@@ -141,6 +141,40 @@ describe("auth-client", () => {
     });
   });
 
+  it("signInWithPassword POSTs the credentials and stores the session", async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse(200, makeSession({ access_token: "pw" })));
+    const client = createAuthClient({ baseUrl: BASE, fetchImpl: fetchImpl as unknown as typeof fetch });
+    await client.signInWithPassword("a@example.com", "hunter2");
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe(`${BASE}/v1/auth/signin-password`);
+    expect(JSON.parse((init as RequestInit).body as string)).toEqual({
+      email: "a@example.com",
+      password: "hunter2",
+    });
+    expect(getSession()?.access_token).toBe("pw");
+  });
+
+  it("signInWithPassword leaves no session when the body has no token", async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse(200, {}));
+    const client = createAuthClient({ baseUrl: BASE, fetchImpl: fetchImpl as unknown as typeof fetch });
+    await expect(client.signInWithPassword("a@example.com", "hunter2")).rejects.toMatchObject({
+      name: "AuthError",
+      code: "no_session",
+    });
+    expect(getSession()).toBeNull();
+  });
+
+  it("signInWithPassword surfaces invalid credentials and stores nothing", async () => {
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse(400, { error: { code: "invalid_credentials", message: "Invalid login credentials" } }),
+    );
+    const client = createAuthClient({ baseUrl: BASE, fetchImpl: fetchImpl as unknown as typeof fetch });
+    await expect(client.signInWithPassword("a@example.com", "wrong")).rejects.toMatchObject({
+      code: "invalid_credentials",
+    });
+    expect(getSession()).toBeNull();
+  });
+
   it("signOut clears local session even if the request fails", async () => {
     const fetchImpl = vi.fn(async () => jsonResponse(401, { error: { message: "expired" } }));
     const client = createAuthClient({ baseUrl: BASE, fetchImpl: fetchImpl as unknown as typeof fetch });
