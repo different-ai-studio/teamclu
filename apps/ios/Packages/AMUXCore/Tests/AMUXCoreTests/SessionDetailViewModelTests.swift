@@ -113,7 +113,10 @@ final class SessionDetailViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.events.first?.supabaseMessageId, "sb-full")
     }
 
-    func testSessionPromptUsesSessionLiveTransportEvenWithPlaceholderRuntime() async throws {
+    func testSessionPromptIsPersistedNotPublishedEvenWithPlaceholderRuntime() async throws {
+        // The member MQTT ACL denies clients PUB on session/live; a prompt
+        // goes out as a Cloud insert, which FC publishes there.
+        let repo = RecordingMessagesRepository()
         let published = PublishedMessages()
         let mqtt = MQTTService(
             subscribeHook: { _ in },
@@ -131,7 +134,8 @@ final class SessionDetailViewModelTests: XCTestCase {
             mqtt: mqtt,
             teamId: "team-1",
             peerId: "peer-1",
-            modelContainer: container
+            modelContainer: container,
+            messagesRepository: repo
         )
         teamcluService.setLocalMemberIdForTesting("human-1")
 
@@ -150,13 +154,13 @@ final class SessionDetailViewModelTests: XCTestCase {
         try await viewModel.sendPrompt("second turn")
         try await Task.sleep(for: .milliseconds(50))
 
+        let inserted = await repo.inserted
+        XCTAssertEqual(inserted.map(\.sessionID), ["session-1"])
         let snapshot = await published.value
-        XCTAssertEqual(snapshot.count, 1)
-        XCTAssertEqual(
-            snapshot.first?.0,
-            MQTTTopics.sessionLive(teamID: "team-1", sessionID: "session-1")
+        XCTAssertFalse(
+            snapshot.contains { $0.0 == MQTTTopics.sessionLive(teamID: "team-1", sessionID: "session-1") },
+            "no client publish on session/live"
         )
-        XCTAssertFalse(snapshot.first?.2 ?? true)
     }
 
     func testGrantPermissionRoutesToPermissionSourceRuntime() async throws {
@@ -319,7 +323,8 @@ final class SessionDetailViewModelTests: XCTestCase {
             mqtt: mqtt,
             teamId: "team-1",
             peerId: "peer-1",
-            modelContainer: container
+            modelContainer: container,
+            messagesRepository: RecordingMessagesRepository()
         )
         teamcluService.setLocalMemberIdForTesting("human-1")
 
@@ -390,7 +395,8 @@ final class SessionDetailViewModelTests: XCTestCase {
             mqtt: mqtt,
             teamId: "team-1",
             peerId: "peer-1",
-            modelContainer: container
+            modelContainer: container,
+            messagesRepository: RecordingMessagesRepository()
         )
         teamcluService.setLocalMemberIdForTesting("human-1")
 
@@ -442,7 +448,8 @@ final class SessionDetailViewModelTests: XCTestCase {
             mqtt: mqtt,
             teamId: "team-1",
             peerId: "peer-1",
-            modelContainer: container
+            modelContainer: container,
+            messagesRepository: RecordingMessagesRepository()
         )
         teamcluService.setLocalMemberIdForTesting("human-1")
 

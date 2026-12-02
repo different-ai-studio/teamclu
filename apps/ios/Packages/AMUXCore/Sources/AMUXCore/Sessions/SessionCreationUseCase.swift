@@ -226,8 +226,8 @@ public enum SessionCreationFailure: Sendable {
 /// 1. Create the Supabase `sessions` + `session_participants` rows.
 /// 2. Subscribe to `session/{id}/live` so live events aren't missed.
 /// 3. Persist the local SwiftData `Session` row.
-/// 4. Persist + publish the first message (`persistFirst: true` so the
-///    daemon's post-spawn catchup finds the row even if MQTT raced).
+/// 4. Persist the first message (FC fans it out; the daemon's post-spawn
+///    catchup finds the row).
 /// 5. Spawn each agent runtime via `runtimeStart` RPC (best-effort).
 /// 6. Return the outcome so the caller can navigate.
 ///
@@ -283,23 +283,15 @@ public final class SessionCreationUseCase {
             return .failed(.localCachePersist(error.localizedDescription))
         }
 
-        // Step 4: First message. `persistFirst: true` writes to Supabase
-        // BEFORE publishing so the daemon's post-spawn catchup query finds
-        // it even if MQTT raced ahead of the daemon's subscribe.
-        //
-        // Split failure semantics, target shape: persist+publish both fail
-        // → hard failure; persist succeeded but publish failed → partial
-        // with `firstMessagePersisted = false`. Today the underlying
-        // TeamcluService.sendMessage only throws on Supabase write fail,
-        // so the "publish failed only" path falls through to a successful
-        // return and the outbox picks it up invisibly here. The partial
-        // type stays in the API for when the split is plumbed through.
+        // Step 4: First message. The Cloud insert is the delivery — FC
+        // publishes the row on session/live and to the mentioned agents'
+        // inboxes — and the daemon's post-spawn catchup query finds it.
+        // A failed insert is a hard failure.
         do {
             _ = try await teamcluService.sendMessage(
                 sessionId: input.sessionID,
                 content: input.firstMessageContent,
-                mentionActorIDs: input.mentionAgentActorIDs,
-                persistFirst: true
+                mentionActorIDs: input.mentionAgentActorIDs
             )
         } catch {
             return .failed(.firstMessageRejected(sessionID: input.sessionID,

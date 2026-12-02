@@ -350,6 +350,7 @@ public actor CloudAPIMessagesRepository: MessagesRepository {
     public func insert(_ input: MessageInsertInput) async throws {
         let candidate = CloudInsertMessageMetadata(
             mentionActorIds: input.mentionActorIDs.isEmpty ? nil : input.mentionActorIDs,
+            attachmentUrls: input.attachmentURLs.isEmpty ? nil : input.attachmentURLs,
             attachments: input.attachments.isEmpty ? nil : input.attachments
         )
         // Sending `{}` would overwrite nothing but still costs a write of an
@@ -364,7 +365,7 @@ public actor CloudAPIMessagesRepository: MessagesRepository {
             metadata: metadata,
             turnId: nil,
             replyToMessageId: input.replyToMessageID,
-            model: nil,
+            model: input.model.flatMap { $0.isEmpty ? nil : $0 },
             createdAt: nil
         )
         let _: CloudMessage = try await client.post(
@@ -1504,14 +1505,22 @@ private struct CloudInsertMessageRequest<Metadata: Encodable & Sendable>: Encoda
 /// `messages.attachments` column — see `MessageAttachment` for why.
 private struct CloudInsertMessageMetadata: Encodable, Sendable {
     let mentionActorIds: [String]?
+    /// Read by the daemon (`parse_attachment_urls`) to put the files in the
+    /// agent's prompt; the desktop writes the same key.
+    let attachmentUrls: [String]?
     let attachments: [MessageAttachment]?
 
     private enum CodingKeys: String, CodingKey {
         case mentionActorIds = "mention_actor_ids"
+        case attachmentUrls = "attachment_urls"
         case attachments
     }
 
-    var isEmpty: Bool { (mentionActorIds?.isEmpty ?? true) && (attachments?.isEmpty ?? true) }
+    var isEmpty: Bool {
+        (mentionActorIds?.isEmpty ?? true)
+            && (attachmentUrls?.isEmpty ?? true)
+            && (attachments?.isEmpty ?? true)
+    }
 }
 
 // The notifications endpoints are the one Cloud API surface that speaks raw

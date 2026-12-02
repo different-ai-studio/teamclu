@@ -310,7 +310,7 @@ public actor OutboxSender {
         }
 
         // 1. Mark inFlight so a UI bound to state shows the spinner
-        //    while the publish round-trip is in flight. We re-fetch
+        //    while the Cloud insert is in flight. We re-fetch
         //    via the persistent id so the row is bound to this ctx.
         row.state = .inFlight
         row.lastAttemptAt = .now
@@ -333,12 +333,10 @@ public actor OutboxSender {
             }
         }
 
-        // 2. Attempt the durable send. `persistFirst: true` keeps
-        //    Supabase's record in lockstep with the live publish so
-        //    the daemon's catchup path can find the message even if
-        //    the live publish was racy. Pass through `messageID` so
-        //    every retry lands on the same broker-side id (slice B
-        //    will dedup on this).
+        // 2. Attempt the durable send: the Cloud insert, which FC fans out on
+        //    session/live and to the mentioned agents' inboxes. Pass through
+        //    `messageID` so every retry lands on the same row (a repeat is a
+        //    409, handled below as delivered).
         do {
             _ = try await teamclu.sendMessage(
                 sessionId: row.sessionID,
@@ -347,7 +345,6 @@ public actor OutboxSender {
                 mentionActorIDs: row.mentionActorIDs,
                 attachmentURLs: row.attachmentURLs,
                 attachments: attachmentRefs(for: row, in: ctx),
-                persistFirst: true,
                 messageID: row.messageID,
                 replyToMessageID: row.replyToMessageID
             )
@@ -359,7 +356,7 @@ public actor OutboxSender {
             await onDelivered?(row.messageID)
         } catch {
             // 409 Conflict: the server already persisted this message (idempotent
-            // duplicate from a retry or MQTT re-delivery). Treat as delivered.
+            // duplicate from a retry). Treat as delivered.
             if Self.isConflictError(error) {
                 row.state = .delivered
                 row.lastError = nil
