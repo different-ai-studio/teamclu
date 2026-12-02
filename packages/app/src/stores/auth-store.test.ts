@@ -19,6 +19,7 @@ const authMock = {
   sendPhoneOtp: vi.fn(),
   verifyPhoneOtpResult: vi.fn(),
   loginWithPhoneUser: vi.fn(),
+  signInWithPassword: vi.fn(),
   signOut: vi.fn(),
   claimInvite: vi.fn(),
   listPendingInvites: vi.fn(),
@@ -266,6 +267,37 @@ describe("auth-store", () => {
   it("verifyOtp errors when no pending email", async () => {
     await useAuthStore.getState().verifyOtp("123456");
     expect(useAuthStore.getState().errorMessage).toMatch(/No pending sign-in/);
+  });
+
+  it("signInWithPassword stores the session and offers the org picker", async () => {
+    authMock.signInWithPassword.mockResolvedValueOnce({ user: { id: "u-own" } });
+    const identities = [
+      { userId: "u-own", orgId: "o1", orgName: "Own", orgLogo: null, adminType: 3, isCurrent: true },
+      { userId: "u-co", orgId: "o2", orgName: "Co", orgLogo: null, adminType: 2, isCurrent: false },
+    ];
+    authMock.listMyIdentities.mockResolvedValueOnce(identities);
+    await useAuthStore.getState().signInWithPassword("  A@B.com  ", "hunter2");
+    expect(authMock.signInWithPassword).toHaveBeenCalledWith("a@b.com", "hunter2");
+    expect(useAuthStore.getState().session?.user.id).toBe("u-own");
+    expect(useAuthStore.getState().identityChoices).toEqual(identities);
+    expect(useAuthStore.getState().loading).toBe(false);
+  });
+
+  it("signInWithPassword surfaces a rejected password", async () => {
+    const rejected = new Error("Invalid login credentials");
+    (rejected as { code?: string }).code = "invalid_credentials";
+    authMock.signInWithPassword.mockRejectedValueOnce(rejected);
+    await useAuthStore.getState().signInWithPassword("a@b.com", "nope");
+    expect(useAuthStore.getState().session).toBeNull();
+    expect(useAuthStore.getState().loading).toBe(false);
+    expect(useAuthStore.getState().errorMessage).toMatch(/password|密码/);
+  });
+
+  it("signInWithPassword does not call the backend when no server is configured", async () => {
+    backendConfig.hasConfig = false;
+    await useAuthStore.getState().signInWithPassword("a@b.com", "hunter2");
+    expect(authMock.signInWithPassword).not.toHaveBeenCalled();
+    expect(useAuthStore.getState().errorMessage).toMatch(/config missing/i);
   });
 
   it("sendPhoneOtp stashes phone and returns true on success", async () => {

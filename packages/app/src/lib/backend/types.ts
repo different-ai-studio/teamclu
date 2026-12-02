@@ -111,6 +111,8 @@ export interface AuthBackend {
   /** Log in as a specific user when the phone is linked to multiple accounts. */
   loginWithPhoneUser(phone: string, code: string, userId: string): Promise<AuthSession | null>;
   signInWithOAuth(provider: OAuthProvider): Promise<AuthSession | null>;
+  /** Email + password. Returns null when the response carries no session. */
+  signInWithPassword(email: string, password: string): Promise<AuthSession | null>;
   signOut(): Promise<void>;
   /**
    * Set or replace the signed-in account's password. The current session is

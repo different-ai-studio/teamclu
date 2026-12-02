@@ -138,6 +138,8 @@ interface LoginScreenProps {
 export function LoginScreen({ embedded = false, onBack }: LoginScreenProps) {
   const { t } = useTranslation();
   const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [passwordMode, setPasswordMode] = useState(false);
   const [code, setCode] = useState("");
   const {
     sendOtp,
@@ -146,18 +148,21 @@ export function LoginScreen({ embedded = false, onBack }: LoginScreenProps) {
     sendPhoneOtp,
     verifyPhoneOtp,
     selectPhoneUser,
+    signInWithPassword,
     otpEmail,
     otpPhone,
     phoneMultiUsers,
     loading,
     errorMessage,
   } = useAuthStore(
-    useShallow((s) => ({ sendOtp: s.sendOtp, verifyOtp: s.verifyOtp, resetOtp: s.resetOtp, sendPhoneOtp: s.sendPhoneOtp, verifyPhoneOtp: s.verifyPhoneOtp, selectPhoneUser: s.selectPhoneUser, otpEmail: s.otpEmail, otpPhone: s.otpPhone, phoneMultiUsers: s.phoneMultiUsers, loading: s.loading, errorMessage: s.errorMessage })),
+    useShallow((s) => ({ sendOtp: s.sendOtp, verifyOtp: s.verifyOtp, resetOtp: s.resetOtp, sendPhoneOtp: s.sendPhoneOtp, verifyPhoneOtp: s.verifyPhoneOtp, selectPhoneUser: s.selectPhoneUser, signInWithPassword: s.signInWithPassword, otpEmail: s.otpEmail, otpPhone: s.otpPhone, phoneMultiUsers: s.phoneMultiUsers, loading: s.loading, errorMessage: s.errorMessage })),
   );
   const [phone, setPhone] = useState("+86");
   const [method, setMethod] = useState<"email" | "phone">("email");
   const auth = useFeatures().auth;
   const phoneEnabled = isTauri() && auth.phone;
+  const passwordEnabled = auth.password;
+  const showPasswordForm = passwordEnabled && passwordMode;
   const appVersion = useAppVersion();
   const cloudApiUrl = getEffectiveServerConfigSync().cloudApiUrl;
   const onSendEmail = async (e: React.FormEvent) => {
@@ -178,6 +183,17 @@ export function LoginScreen({ embedded = false, onBack }: LoginScreenProps) {
   const onVerifyPhone = async (e: React.FormEvent) => {
     e.preventDefault();
     await verifyPhoneOtp(code);
+  };
+
+  const onPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await signInWithPassword(email.trim().toLowerCase(), password);
+  };
+
+  const leavePasswordMode = () => {
+    setPassword("");
+    setPasswordMode(false);
+    resetOtp();
   };
 
   const onUseDifferentContact = () => {
@@ -322,6 +338,65 @@ export function LoginScreen({ embedded = false, onBack }: LoginScreenProps) {
           </button>
         </form>
         )
+      ) : showPasswordForm ? (
+        <form onSubmit={onPassword} className={cardClassName}>
+          <div className="space-y-1.5">
+            <h2 className="text-[17px] font-semibold text-foreground">
+              {t("auth.signIn", "Sign in")}
+            </h2>
+            <p className="text-[13px] text-muted-foreground">
+              {t("auth.passwordHint", "Use your email and password to sign in.")}
+            </p>
+          </div>
+          <label className="block space-y-2">
+            <span className="block text-[12px] font-medium text-ink-2">
+              {t("auth.email", "Email")}
+            </span>
+            <Input
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+              autoFocus
+              autoComplete="username"
+              placeholder={t("auth.emailPlaceholder", "you@example.com")}
+              className="h-10"
+            />
+          </label>
+          <label className="block space-y-2">
+            <span className="block text-[12px] font-medium text-ink-2">
+              {t("auth.password", "Password")}
+            </span>
+            <Input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+              autoComplete="current-password"
+              className="h-10"
+            />
+          </label>
+          {(serverConfigRequired || errorMessage) && (
+            <p className="text-[12px] text-destructive">
+              {serverConfigRequired ? serverConfigMessage : errorMessage}
+            </p>
+          )}
+          <Button
+            type="submit"
+            disabled={serverConfigRequired || loading || email.trim().length === 0 || password.length === 0}
+            className="h-10 w-full bg-coral text-paper hover:bg-coral/90 disabled:bg-coral/40 disabled:text-paper"
+          >
+            {loading ? t("auth.signingIn", "Signing in…") : t("auth.signIn", "Sign in")}
+          </Button>
+          <button
+            type="button"
+            onClick={leavePasswordMode}
+            className="block w-full text-center text-[12px] text-muted-foreground hover:text-foreground transition-colors"
+          >
+            {t("auth.useCodeInstead", "Use a code instead")}
+          </button>
+          <OAuthButtons />
+        </form>
       ) : (
         <form onSubmit={method === "phone" ? onSendPhone : onSendEmail} className={cardClassName}>
           {phoneEnabled && (
@@ -398,6 +473,18 @@ export function LoginScreen({ embedded = false, onBack }: LoginScreenProps) {
           >
             {loading ? t("auth.sending", "Sending…") : t("auth.sendCode", "Send code")}
           </Button>
+          {passwordEnabled && (
+            <button
+              type="button"
+              onClick={() => {
+                setPasswordMode(true);
+                resetOtp();
+              }}
+              className="block w-full text-center text-[12px] text-muted-foreground hover:text-foreground transition-colors"
+            >
+              {t("auth.signInWithPassword", "Sign in with password")}
+            </button>
+          )}
           <OAuthButtons />
         </form>
       )}

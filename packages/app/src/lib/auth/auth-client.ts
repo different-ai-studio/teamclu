@@ -36,6 +36,8 @@ export type AuthClient = {
   verifyPhoneOtpResult(phone: string, token: string): Promise<PhoneLoginResult>;
   /** Log in as a specific user when the phone is linked to multiple accounts. */
   loginWithPhoneUser(phone: string, token: string, userId: string): Promise<Session>;
+  /** Email + password. One call either stores a GoTrue session or throws. */
+  signInWithPassword(email: string, password: string): Promise<Session>;
   /** Bind a phone to the CURRENT account (partner-aligned identity upgrade). */
   signOut(): Promise<void>;
   updateUser(attrs: Record<string, unknown>): Promise<{ user?: unknown } | null>;
@@ -258,6 +260,18 @@ export function createAuthClient(opts: AuthClientOptions): AuthClient {
         throw new Error("该手机号关联了多个账号，请联系管理员或使用其它登录方式。");
       }
       return result.session;
+    },
+    async signInWithPassword(email, password): Promise<Session> {
+      const data = (await post("/v1/auth/signin-password", { email, password })) as Session;
+      if (
+        typeof data?.access_token !== "string" ||
+        !data.access_token ||
+        typeof data.user?.id !== "string"
+      ) {
+        throw new AuthError("Sign-in did not return a session.", 200, "no_session");
+      }
+      setSession(data, "SIGNED_IN");
+      return data;
     },
     async loginWithPhoneUser(phone, token, userId): Promise<Session> {
       const res = (await post("/v1/auth/phone/login", { phone, code: token, userId })) as

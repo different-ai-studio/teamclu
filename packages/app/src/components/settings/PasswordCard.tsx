@@ -62,7 +62,7 @@ export function PasswordCard() {
         <p className="text-xs text-muted-foreground">
           {t(
             "settings.general.passwordDesc",
-            "Set or change the password for this account. After saving, you can sign in on the phone app with your email and this password.",
+            "Set or change the password for this account. After saving, you can sign in with your email and this password.",
           )}
         </p>
         <div className="space-y-2">
