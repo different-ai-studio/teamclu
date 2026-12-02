@@ -15,15 +15,16 @@ impl LocalCacheStore {
                 (message_id, team_id, session_id, sender_actor_id, content,
                  mention_actor_ids_json, display_mention_actor_ids_json, attachment_urls_json,
                  state, attempt_count, last_attempt_at, next_attempt_at, last_error,
-                 created_at, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
+                 created_at, updated_at, local_delivered_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
              ON CONFLICT(message_id) DO UPDATE SET
                 state            = excluded.state,
                 attempt_count    = excluded.attempt_count,
                 last_attempt_at  = excluded.last_attempt_at,
                 next_attempt_at  = excluded.next_attempt_at,
                 last_error       = excluded.last_error,
-                updated_at       = excluded.updated_at",
+                updated_at       = excluded.updated_at,
+                local_delivered_at = COALESCE(outbox.local_delivered_at, excluded.local_delivered_at)",
             params![
                 row.message_id.clone(),
                 row.team_id.clone(),
@@ -39,7 +40,8 @@ impl LocalCacheStore {
                 opt_val(&row.next_attempt_at),
                 opt_val(&row.last_error),
                 row.created_at.clone(),
-                row.updated_at.clone()
+                row.updated_at.clone(),
+                opt_val(&row.local_delivered_at)
             ],
         )
         .await
@@ -69,7 +71,7 @@ impl LocalCacheStore {
                 "SELECT message_id, team_id, session_id, sender_actor_id, content,
                         mention_actor_ids_json, display_mention_actor_ids_json, attachment_urls_json,
                         state, attempt_count, last_attempt_at, next_attempt_at, last_error,
-                        created_at, updated_at
+                        created_at, updated_at, local_delivered_at
                  FROM outbox ORDER BY created_at ASC",
                 (),
             )
@@ -97,6 +99,7 @@ impl LocalCacheStore {
                 last_error: row.get::<String>(12).ok().filter(|s| !s.is_empty()),
                 created_at: row.get::<String>(13).unwrap_or_default(),
                 updated_at: row.get::<String>(14).unwrap_or_default(),
+                local_delivered_at: row.get::<String>(15).ok().filter(|s| !s.is_empty()),
             });
         }
         Ok(result)
@@ -110,7 +113,7 @@ impl LocalCacheStore {
                 "SELECT message_id, team_id, session_id, sender_actor_id, content,
                         mention_actor_ids_json, display_mention_actor_ids_json, attachment_urls_json,
                         state, attempt_count, last_attempt_at, next_attempt_at, last_error,
-                        created_at, updated_at
+                        created_at, updated_at, local_delivered_at
                  FROM outbox WHERE team_id = ?1 ORDER BY created_at ASC",
                 params![team_id.to_string()],
             )
@@ -138,6 +141,7 @@ impl LocalCacheStore {
                 last_error: row.get::<String>(12).ok().filter(|s| !s.is_empty()),
                 created_at: row.get::<String>(13).unwrap_or_default(),
                 updated_at: row.get::<String>(14).unwrap_or_default(),
+                local_delivered_at: row.get::<String>(15).ok().filter(|s| !s.is_empty()),
             });
         }
         Ok(result)
@@ -170,5 +174,38 @@ mod tests {
 
         let all = store.outbox_list_all().await.unwrap();
         assert_eq!(all.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn outbox_local_delivered_at_round_trips_and_is_never_cleared() {
+        let (store, _dir) = new_store().await;
+        store
+            .session_upsert_batch(&[session("s1", "teamA")])
+            .await
+            .unwrap();
+
+        let mut row = outbox("m1", "teamA", "s1");
+        store.outbox_upsert(&row).await.unwrap();
+        assert_eq!(
+            store.outbox_list_all().await.unwrap()[0].local_delivered_at,
+            None
+        );
+
+        row.local_delivered_at = Some("2026-12-02T09:00:00Z".to_string());
+        store.outbox_upsert(&row).await.unwrap();
+
+        // A later state update that does not carry the stamp must not drop it,
+        // or a retry would hand the agent the same prompt again.
+        row.local_delivered_at = None;
+        row.state = "pending".to_string();
+        row.attempt_count = 2;
+        store.outbox_upsert(&row).await.unwrap();
+
+        let got = &store.outbox_list_all().await.unwrap()[0];
+        assert_eq!(
+            got.local_delivered_at.as_deref(),
+            Some("2026-12-02T09:00:00Z")
+        );
+        assert_eq!(got.attempt_count, 2);
     }
 }

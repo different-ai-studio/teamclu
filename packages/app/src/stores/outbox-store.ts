@@ -30,6 +30,12 @@ export interface OutboxEntry {
   lastAttemptAt: string | null;
   nextAttemptAt: string | null;
   lastError: string | null;
+  /**
+   * When the local daemon took this message (desktop fast path). From then on
+   * an attempt only re-tries the Cloud insert: the agent already has the
+   * prompt, and handing it over again would run the turn twice.
+   */
+  localDeliveredAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -63,7 +69,12 @@ interface OutboxStore {
     patch: Partial<
       Pick<
         OutboxEntry,
-        "state" | "attemptCount" | "lastAttemptAt" | "nextAttemptAt" | "lastError"
+        | "state"
+        | "attemptCount"
+        | "lastAttemptAt"
+        | "nextAttemptAt"
+        | "lastError"
+        | "localDeliveredAt"
       >
     >,
   ) => Promise<void>;
@@ -95,6 +106,7 @@ const rowToEntry = (r: OutboxRow): OutboxEntry => ({
   lastAttemptAt: r.lastAttemptAt ?? null,
   nextAttemptAt: r.nextAttemptAt ?? null,
   lastError: r.lastError ?? null,
+  localDeliveredAt: r.localDeliveredAt ?? null,
   createdAt: r.createdAt,
   updatedAt: r.updatedAt,
 });
@@ -119,6 +131,7 @@ const entryToRow = (e: OutboxEntry): OutboxRow => ({
   lastAttemptAt: e.lastAttemptAt,
   nextAttemptAt: e.nextAttemptAt,
   lastError: e.lastError,
+  localDeliveredAt: e.localDeliveredAt ?? null,
   createdAt: e.createdAt,
   updatedAt: e.updatedAt,
 });
