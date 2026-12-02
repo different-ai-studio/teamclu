@@ -55,6 +55,17 @@ function rememberArchivedSessionId(sessionId: string): void {
   }
 }
 
+function forgetArchivedSessionId(sessionId: string): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    const archived = readArchivedSessionIds();
+    if (!archived.delete(sessionId)) return;
+    localStorage.setItem(ARCHIVED_SESSION_IDS_KEY, JSON.stringify([...archived]));
+  } catch {
+    // localStorage unavailable — non-fatal.
+  }
+}
+
 /**
  * Drop ids the server no longer considers archived.
  *
@@ -361,6 +372,22 @@ interface State {
   archiveSession: (sessionId: string) => Promise<boolean>;
   /** Like archiveSession but does not surface failures on the store error field. */
   archiveSessionQuiet: (sessionId: string) => Promise<boolean>;
+  /**
+   * Clear `archived_at`. The chat list only returns live rows, so a restore
+   * also drops the local hide — otherwise the next paint keeps the session
+   * out until a server page happens to include it.
+   */
+  unarchiveSession: (sessionId: string) => Promise<boolean>;
+  /** True when this client has archived the session and the server has not since said otherwise. */
+  isSessionLocallyArchived: (sessionId: string) => boolean;
+  /** The server says this session is live. Drop a stale local hide. */
+  releaseArchivedSession: (sessionId: string) => void;
+  /**
+   * Hide a session some other surface already archived. No request: the
+   * app session list reads `archivedAt` and must not put that row back
+   * into the chat list.
+   */
+  concealArchivedSession: (sessionId: string, archivedAt: string) => void;
 }
 
 function isKind(row: SessionListEntry, kind: SessionListKind): boolean {
@@ -1209,6 +1236,23 @@ export const useSessionListStore = create<State>((set, get) => ({
       await refillAfterArchive(get, set, teamId, kind, generation);
     }
     return true;
+  },
+  unarchiveSession: async (sessionId) => {
+    try {
+      await getBackend().sessions.archiveSession(sessionId, null);
+    } catch (error) {
+      set({ error: error instanceof Error ? error.message : String(error) });
+      return false;
+    }
+    forgetArchivedSessionId(sessionId);
+    return true;
+  },
+  isSessionLocallyArchived: (sessionId) => readArchivedSessionIds().has(sessionId),
+  releaseArchivedSession: (sessionId) => {
+    forgetArchivedSessionId(sessionId);
+  },
+  concealArchivedSession: (sessionId, archivedAt) => {
+    applyArchivedSessionLocalState(get, sessionId, archivedAt);
   },
 }));
 

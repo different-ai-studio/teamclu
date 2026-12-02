@@ -9201,6 +9201,14 @@ paths:
                         lastMessageAt: { type: [string, "null"], format: date-time }
                         createdAt: { type: string, format: date-time }
                         updatedAt: { type: string, format: date-time }
+                        archivedAt:
+                          type: [string, "null"]
+                          format: date-time
+                          description: |
+                            Set when the session is archived. The chat session
+                            list omits archived rows. This list still returns
+                            them, with the timestamp, so the app can restore
+                            one. Null is a live session.
         "400":
           $ref: "#/components/responses/Error"
   /v1/git/token:

@@ -23,10 +23,14 @@ vi.mock('@/components/ui/traffic-lights', () => ({ TrafficLights: () => null }))
 
 const listAppSessions = vi.fn()
 const updateSessionTitle = vi.fn()
+const archiveSession = vi.fn()
 vi.mock('@/lib/backend', () => ({
   getBackend: () => ({
     apps: { listAppSessions: (...a: unknown[]) => listAppSessions(...a) },
-    sessions: { updateSessionTitle: (...a: unknown[]) => updateSessionTitle(...a) },
+    sessions: {
+      updateSessionTitle: (...a: unknown[]) => updateSessionTitle(...a),
+      archiveSession: (...a: unknown[]) => archiveSession(...a),
+    },
   }),
 }))
 
@@ -109,7 +113,9 @@ describe('sortAppSessionsForDisplay', () => {
 describe('AppSessionsColumn', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    localStorage.removeItem('teamclu.sessionList.archivedIds')
     updateSessionTitle.mockResolvedValue(true)
+    archiveSession.mockResolvedValue(undefined)
     useSessionListStore.setState({ rows: [], error: null })
     listAppSessions.mockResolvedValue([row({ id: 's1', title: 'First' })])
     useAppsStore.setState({ items: [app], selectedAppId: 'app-1' })
@@ -214,6 +220,62 @@ describe('AppSessionsColumn', () => {
     expect(screen.queryByText('报价讨论')).not.toBeInTheDocument()
   })
 
+  it('archives a session the same way chat does, and lists it under Archived', async () => {
+    useSessionListStore.setState({
+      rows: [{
+        id: 's1',
+        title: 'First',
+        team_id: 'team-1',
+        mode: 'collab',
+        idea_id: null,
+        last_message_at: null,
+        last_message_preview: null,
+        has_unread: false,
+        has_mention: false,
+        app_id: 'app-1',
+        source: 'user',
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-01T00:00:00.000Z',
+      }],
+    })
+    render(<AppSessionsColumn app={app} />)
+    await screen.findByText('First')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+
+    await waitFor(() => expect(archiveSession).toHaveBeenCalledWith('s1', expect.any(String)))
+    expect(screen.getByTestId('app-session-archived')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Restore' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Archive' })).not.toBeInTheDocument()
+    expect(useSessionListStore.getState().rows.find((r) => r.id === 's1')).toBeUndefined()
+  })
+
+  it('keeps the session in the live list when archive fails', async () => {
+    archiveSession.mockRejectedValueOnce(new Error('denied'))
+    render(<AppSessionsColumn app={app} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Archive' }))
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Could not archive this session'))
+    expect(screen.queryByTestId('app-session-archived')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Archive' })).toBeInTheDocument()
+  })
+
+  it('restores an archived session into the live list and the chat cache', async () => {
+    listAppSessions.mockResolvedValue([
+      row({ id: 's1', title: 'First', teamId: 'team-1', archivedAt: '2026-11-01T00:00:00.000Z' }),
+    ])
+    render(<AppSessionsColumn app={app} />)
+    await screen.findByRole('button', { name: 'Restore' })
+    expect(useSessionListStore.getState().rows.find((r) => r.id === 's1')).toBeUndefined()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Restore' }))
+
+    await waitFor(() => expect(archiveSession).toHaveBeenCalledWith('s1', null))
+    expect(screen.queryByTestId('app-session-archived')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Archive' })).toBeInTheDocument()
+    expect(useSessionListStore.getState().rows.find((r) => r.id === 's1')?.title).toBe('First')
+  })
+
   it('shows a title changed from the session list', async () => {
     render(<AppSessionsColumn app={app} />)
     await screen.findByText('First')
@@ -270,6 +332,25 @@ describe('AppSessionsColumn', () => {
         row({ id: 'old', title: 'Older', lastMessageAt: '2026-11-01T00:00:00.000Z' }),
         row({ id: 'new', title: 'Newer', lastMessageAt: '2026-11-20T00:00:00.000Z' }),
       ])
+    })
+
+    it('opens the top live session and leaves an archived one closed', async () => {
+      listAppSessions.mockResolvedValue([
+        row({ id: 'old', title: 'Older', lastMessageAt: '2026-11-01T00:00:00.000Z' }),
+        row({
+          id: 'new',
+          title: 'Newer',
+          lastMessageAt: '2026-11-20T00:00:00.000Z',
+          archivedAt: '2026-11-21T00:00:00.000Z',
+        }),
+      ])
+      useSessionSelectionStore.setState({ activeSessionId: 'some-chat' })
+      render(<AppSessionsColumn app={app} />)
+      await waitFor(() =>
+        expect(mocks.switchToSession).toHaveBeenCalledWith('old', { keepSidebarFilter: true }),
+      )
+      expect(useSessionListStore.getState().rows.find((r) => r.id === 'new')).toBeUndefined()
+      expect(screen.getByTestId('app-session-archived')).toBeInTheDocument()
     })
 
     it('opens the top session once the list loads', async () => {

@@ -145,9 +145,15 @@ export function makeTeamCluAppsRepo(host: TeamCluAppsHost) {
     async listAppSessions(appId: string) {
       // RLS on sessions governs visibility; a caller who cannot see the app's
       // sessions gets an empty list.
+      //
+      // Archived rows stay in the payload. The chat list RPC drops them
+      // (`archived_at is null`), and this list used to drop the column, so an
+      // app session archived from chat was still shown here and written back
+      // into the chat cache. `archivedAt` is how the app splits live from
+      // archived and offers the same restore.
       const { data, error } = await supabase
         .from("sessions")
-        .select("id, team_id, title, mode, last_message_at, created_at, updated_at")
+        .select("id, team_id, title, mode, last_message_at, created_at, updated_at, archived_at")
         .eq("app_id", appId);
       if (error) throw error;
       return (data ?? []).map((r: any) => ({
@@ -158,6 +164,7 @@ export function makeTeamCluAppsRepo(host: TeamCluAppsHost) {
         lastMessageAt: appIso(r.last_message_at),
         createdAt: appIso(r.created_at)!,
         updatedAt: appIso(r.updated_at)!,
+        archivedAt: appIso(r.archived_at),
       }));
     },
 
