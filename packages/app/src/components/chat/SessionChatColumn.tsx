@@ -10,7 +10,7 @@ import {
 } from "@/stores/composer-draft-store";
 import { ChatInputArea } from "./ChatInputArea";
 import type { ActiveStreamingAgent } from "./ComposerStack";
-import { useSessionStreams } from "@/lib/stream/session-streams";
+import { interruptibleStreamsInDockOrder, useSessionStreams } from "@/lib/stream/session-streams";
 import { SessionErrorAlert } from "./SessionErrorAlert";
 import { useChatSend } from "./use-chat-send";
 import type { VoiceSendIntent } from "@/lib/messages/voice-send-intent";
@@ -467,11 +467,8 @@ export function SessionChatColumn({
   );
 
   const activeStreamingAgents = React.useMemo(() => {
-    const seen = new Set<string>();
     const agents: ActiveStreamingAgent[] = [];
-    for (const entry of v2Streams) {
-      if (!isStreamInterruptible(entry) || seen.has(entry.actorId)) continue;
-      seen.add(entry.actorId);
+    for (const entry of interruptibleStreamsInDockOrder(v2Streams)) {
       agents.push({
         actorId: entry.actorId,
         displayName: engagedAgents.find((agent) => agent.id === entry.actorId)?.displayName,

@@ -4,7 +4,12 @@ import {
   flushPendingSessionRevisionsForTests,
   useV2StreamingStore,
 } from "@/stores/v2-streaming-store";
-import { useLiveStreamEntry, useSessionStreams } from "../session-streams";
+import {
+  interruptibleStreamsInDockOrder,
+  useLiveStreamEntry,
+  useSessionStreams,
+} from "../session-streams";
+import type { AgentStreamEntry } from "@/stores/v2-streaming-store";
 
 const SID = "sess-1";
 const ACTOR = "agent-1";
@@ -44,6 +49,27 @@ describe("useSessionStreams", () => {
     expect(result.current.map((e) => e.actorId)).toEqual([ACTOR]);
   });
 
+  it("does not re-render when a second agent's token overtakes lastUpdate", () => {
+    act(() => {
+      store().appendOutput(SID, ACTOR, "first");
+      store().appendOutput(SID, "agent-2", "second");
+      flushPendingSessionRevisionsForTests();
+    });
+    let renders = 0;
+    const { result } = renderHook(() => {
+      renders += 1;
+      return useSessionStreams(SID);
+    });
+    const before = renders;
+    const order = result.current.map((entry) => entry.actorId);
+    act(() => {
+      store().appendOutput(SID, ACTOR, " later");
+      flushPendingSessionRevisionsForTests();
+    });
+    expect(renders).toBe(before);
+    expect(result.current.map((entry) => entry.actorId)).toEqual(order);
+  });
+
   it("re-renders when the plan, a permission or liveness changes", () => {
     delta("first");
     const { result } = renderHook(() => useSessionStreams(SID));
@@ -70,6 +96,35 @@ describe("useSessionStreams", () => {
       flushPendingSessionRevisionsForTests();
     });
     expect(result.current.some((e) => e.actorId === ACTOR && e.active)).toBe(false);
+  });
+
+  it("orders the live dock by stream start, not lastUpdate", () => {
+    const row = (
+      actorId: string,
+      streamId: string,
+      lastUpdate: number,
+    ): AgentStreamEntry => ({
+      sessionId: SID,
+      actorId,
+      outputText: "",
+      thinkingText: "",
+      parts: [],
+      toolCalls: [],
+      planEntries: [],
+      pendingPermissionsByRequestId: {},
+      errorMessage: null,
+      errorDetails: null,
+      lastUpdate,
+      active: true,
+      turnPhase: "streaming",
+      streamId,
+    });
+    const ordered = interruptibleStreamsInDockOrder([
+      row("b", `${SID}::b::stream-2`, 1),
+      row("a", `${SID}::a::stream-1`, 50),
+      { ...row("a-closed", `${SID}::a-closed::stream-0`, 99), turnPhase: "closed", active: false },
+    ]);
+    expect(ordered.map((entry) => entry.actorId)).toEqual(["a", "b"]);
   });
 
   it("returns nothing without a session", () => {
