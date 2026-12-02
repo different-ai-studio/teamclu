@@ -118,7 +118,8 @@ describe('AppAccessTabContent member picker', () => {
     expect(within(tab).queryByText('hidden-agent')).not.toBeInTheDocument()
   })
 
-  it('lists inherited agents read-only, with their owner, and keeps them out of the picker', async () => {
+  it('starts with inherited agents collapsed and shows their read-only rows on demand', async () => {
+    const user = userEvent.setup()
     backend.listAppAccess.mockResolvedValue([
       {
         memberId: 'agent-1', permissionLevel: 'admin', grantedByMemberId: null, createdAt: null,
@@ -128,6 +129,12 @@ describe('AppAccessTabContent member picker', () => {
     ])
     render(<AppAccessTabContent appId="app-1" />)
     const section = await screen.findByTestId('app-access-inherited')
+    const summary = within(section).getByText('经主人继承的 agent')
+    expect(section).toHaveProperty('open', false)
+    expect(screen.getByTestId('app-access-grant')).toBeVisible()
+
+    await user.click(summary)
+    expect(section).toHaveProperty('open', true)
     const row = within(section).getByTestId('app-access-inherited-agent-1')
     expect(within(row).getByText('小助手')).toBeInTheDocument()
     // Read-only: no level picker and no revoke button on an inherited row.
@@ -136,5 +143,8 @@ describe('AppAccessTabContent member picker', () => {
     // Not listed among the grants, and not offered again.
     expect(screen.getByTestId('app-access-empty')).toBeInTheDocument()
     expect(screen.getByTestId('app-access-kind-agent')).toHaveTextContent('1')
+
+    await user.click(summary)
+    expect(section).toHaveProperty('open', false)
   })
 })
