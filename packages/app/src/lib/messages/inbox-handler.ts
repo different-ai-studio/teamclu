@@ -7,6 +7,10 @@
 // Two hints carry no message: `session.participants` (a roster changed) and
 // `app.access` (`{ team_id, app_id }`, no session_id — this user was granted or
 // lost access to an app, so re-read the app list).
+// Any other `type` is ignored: only "message" (or no type) is a new message.
+// Older builds read every type they did not know as a message and lit a false
+// unread badge, which is why FC has held back new ping types (e.g. a pin
+// sync ping, #1701); with this guard in the field it no longer has to.
 // Attention badges need `kind`; without it (pre-attention FC) fall back to the
 // legacy unread patch + current-list refresh so a client-only ship stays silent.
 
@@ -35,6 +39,13 @@ interface InboxEnvelope {
   // The handler always wraps via `new Uint8Array(env.bytes)`, which takes both.
   bytes: Uint8Array | number[];
 }
+
+const KNOWN_INBOX_TYPES: ReadonlySet<unknown> = new Set<InboxPing["type"]>([
+  "message",
+  "read",
+  "session.participants",
+  "app.access",
+]);
 
 /** Debounce window for coalescing burst list-refresh triggers into one fetch. */
 export const SESSION_LIST_REFRESH_MS = 300;
@@ -244,6 +255,10 @@ export function handleInboxEnvelope(
     logger.warn("[inbox] failed to parse payload", e);
     return;
   }
+  if (payload && payload.type !== undefined && !KNOWN_INBOX_TYPES.has(payload.type)) {
+    return;
+  }
+
   if (payload && payload.type === "app.access") {
     if (typeof payload.team_id === "string" && payload.team_id.length > 0) {
       const appId = typeof payload.app_id === "string" && payload.app_id ? payload.app_id : null;
