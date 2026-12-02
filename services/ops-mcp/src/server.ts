@@ -4,12 +4,13 @@ import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { challenge, resourceMetadata, type ResourceConfig } from './auth.js';
 import { createOAuth, type OAuthConfig } from './oauth.js';
 import { codexMetadataProxy, createCimdFetch } from './cimd.js';
 import { loadPolicy, type OpsIdentity, type OpsPolicy } from './policy.js';
 import { createToolRouter } from './tools.js';
+import { createSlsTool, isSlsService } from './sls.js';
 import { connectToStudio, prodStudioUrl, studioFailureAudit } from './studio.js';
 
 type OAuthHandler = ReturnType<typeof createOAuth>;
@@ -50,6 +51,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   if (cimdProxy !== codexMetadataProxy) throw new Error('OPS_MCP_CIMD_PROXY must be the private metadata proxy');
   const studio = required('OPS_MCP_STUDIO_URL');
   if (studio !== prodStudioUrl) throw new Error('OPS_MCP_STUDIO_URL must be the private Studio MCP endpoint');
+  const slsEnabled = env.OPS_MCP_SLS_ENABLED ?? 'false';
+  if (slsEnabled !== 'true' && slsEnabled !== 'false') throw new Error('invalid OPS_MCP_SLS_ENABLED');
   return {
     resource: resource.href,
     issuer: resource.origin,
@@ -63,6 +66,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     policyPath: required('OPS_MCP_POLICY_PATH'),
     port: Number(env.PORT ?? 3000),
     studioUrl: new URL(studio),
+    slsEnabled: slsEnabled === 'true',
   };
 }
 
@@ -141,20 +145,28 @@ export function createHandler(config: ResourceConfig & { policyPath: string }, d
     server.setRequestHandler(CallToolRequestSchema, async (request) => {
       const name = request.params.name;
       const args = request.params.arguments ?? {};
-      let route: { tool: string; backend: 'local' | 'studio' | 'unknown' } = {
+      let route: { tool: string; backend: 'local' | 'studio' | 'sls' | 'unknown' } = {
         tool: 'unknown_tool', backend: 'unknown',
       };
-      const log = (result: string, error?: unknown) => audit({ requestId, corpId: identity.corpId, userId: identity.userId,
-        ...route, environment: 'prod', result, durationMs: Date.now() - started, ...studioFailureAudit(error) });
+      const log = (result: string, error?: unknown, data?: CallToolResult['structuredContent']) => {
+        const sls = route.backend === 'sls';
+        audit({ requestId, corpId: identity.corpId, userId: identity.userId,
+          ...route, environment: 'prod', result, durationMs: Date.now() - started, ...studioFailureAudit(error),
+          ...(sls && isSlsService(args.service) ? { service: args.service } : {}),
+          ...(sls && Array.isArray(data?.logs) ? { count: data.logs.length } : {}),
+        });
+      };
       try {
         const { result } = await tools.call(identity, name, args, load, (matched) => { route = matched; });
-        log(result.isError ? 'error' : 'allowed');
+        const status = result.isError ? 'error' : route.backend === 'sls' && result.structuredContent?.complete === false ? 'partial' : 'allowed';
+        log(status, undefined, result.structuredContent);
         return result;
       } catch (error) {
         const message = error instanceof Error ? error.message : 'internal_error';
         log(message === 'forbidden' ? 'denied' : 'error', error);
         return { isError: true, content: [{ type: 'text',
-          text: ['forbidden', 'invalid_arguments'].includes(message) ? message : 'internal_error' }] };
+          text: ['forbidden', 'invalid_arguments'].includes(message) || (route.backend === 'sls' && message === 'sls_busy')
+            ? message : 'internal_error' }] };
       }
     });
     const transport = new StreamableHTTPServerTransport({
@@ -174,7 +186,8 @@ export function createHandler(config: ResourceConfig & { policyPath: string }, d
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = loadConfig();
-  const tools = createToolRouter(connectToStudio(config.studioUrl));
+  const sls = config.slsEnabled ? createSlsTool((await import('./sls-client.js')).createSlsQuery()) : undefined;
+  const tools = createToolRouter(connectToStudio(config.studioUrl), sls);
   const jwks: OAuthConfig['jwks'] = JSON.parse(await readFile(config.jwksPath, 'utf8'));
   const load = () => loadPolicy(config.policyPath);
   await load();

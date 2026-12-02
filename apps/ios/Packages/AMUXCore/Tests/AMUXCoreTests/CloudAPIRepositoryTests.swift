@@ -95,6 +95,8 @@ struct CloudAPIRepositoryTests {
         #expect(sessions.first?.summary == "topic")
         #expect(sessions.first?.participantCount == 3)
         #expect(sessions.first?.hasUnread == true)
+        // No unreadCount on the row: a server predating per-caller state.
+        #expect(sessions.first?.callerState == nil)
         #expect(messages.map(\.id) == ["message-1", "message-2"])
         #expect(messages.first?.turnID == "turn-1")
         // Full contract round-trip: every field of the OpenAPI Message
@@ -419,6 +421,70 @@ struct CloudAPIRepositoryTests {
         let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
         #expect(json["title"] as? String == "Standup (09:30)")
         #expect(json["titleLocked"] as? Bool == true)
+    }
+
+    @Test
+    func sessionListCarriesCallerUnreadCountReadPositionAndPin() async throws {
+        let client = CloudAPIClient(
+            configuration: configuration(),
+            accessToken: { "access-token" },
+            send: { request in
+                try response("""
+                {
+                  "items": [
+                    { "id": "s-1", "teamId": "team-1", "title": "A", "mode": "collab",
+                      "participantCount": 2, "hasUnread": true,
+                      "unreadCount": 12, "lastReadAt": "2026-12-01T10:00:00Z",
+                      "pinnedAt": "2026-12-01T09:00:00Z" },
+                    { "id": "s-2", "teamId": "team-1", "title": "B", "mode": "collab",
+                      "participantCount": 2, "hasUnread": false,
+                      "unreadCount": 0, "lastReadAt": null, "pinnedAt": null }
+                  ],
+                  "nextCursor": null
+                }
+                """)
+            }
+        )
+        let rows = try await CloudAPISessionsRepository(client: client).listSessions(teamID: "team-1")
+        let iso = ISO8601DateFormatter()
+        #expect(rows[0].callerState == SessionCallerState(
+            unreadCount: 12,
+            lastReadAt: iso.date(from: "2026-12-01T10:00:00Z"),
+            pinnedAt: iso.date(from: "2026-12-01T09:00:00Z")
+        ))
+        #expect(rows[1].callerState == SessionCallerState(unreadCount: 0))
+    }
+
+    @Test
+    func pinAndLiveActivityTokenUseTheirRoutes() async throws {
+        let recorder = RequestRecorder()
+        let client = CloudAPIClient(
+            configuration: configuration(),
+            accessToken: { "access-token" },
+            send: { request in
+                await recorder.append(request)
+                return try response("", status: request.httpMethod == "PUT" && request.url?.path.hasSuffix("/pin") == true ? 200 : 204)
+            }
+        )
+        let sessions = CloudAPISessionsRepository(client: client)
+        try await sessions.setSessionPinned(sessionId: "s-1", pinned: true)
+        try await sessions.setSessionPinned(sessionId: "s-1", pinned: false)
+        let reporter = CloudAPILiveActivityTokenReporter(client: client, deviceID: "device 1")
+        try await reporter.register(sessionID: "s-1", token: "00ff00ff00ff00ff")
+        try await reporter.unregister(sessionID: "s-1", token: "00ff00ff00ff00ff")
+
+        let requests = await recorder.requests
+        #expect(requests.map { "\($0.httpMethod ?? "") \($0.url?.path ?? "")" } == [
+            "PUT /v1/sessions/s-1/pin",
+            "DELETE /v1/sessions/s-1/pin",
+            "PUT /v1/sessions/s-1/live-activity",
+            "DELETE /v1/sessions/s-1/live-activity",
+        ])
+        let body = try #require(requests[2].httpBody)
+        let json = try #require(try JSONSerialization.jsonObject(with: body) as? [String: Any])
+        #expect(json["deviceId"] as? String == "device 1")
+        #expect(json["token"] as? String == "00ff00ff00ff00ff")
+        #expect(requests[3].url?.query == "deviceId=device%201&token=00ff00ff00ff00ff")
     }
 
     private func configuration() -> CloudAPIConfiguration {

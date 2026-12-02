@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { extractText } = require("./extract-text");
+const { extractPdf, buildUnicodePdf } = require("./extract-pdf");
 const {
   extractedBodyLength,
   inspectLargeSource,
@@ -87,6 +88,26 @@ test("profile replaces the rows with a column summary small enough to compile", 
   assert.deepEqual(plan.units[0].locators, ["profile", "columns", "sample"]);
   for (const locator of plan.units[0].locators) {
     assert.ok(plan.rawMarkdown.includes(`<!-- source-locator: ${locator} -->`));
+  }
+});
+
+test("a PDF page longer than the part budget is split instead of rejected", async () => {
+  const sourcePath = "documents/手册/长文.pdf";
+  const bytes = buildUnicodePdf([{ text: "年假需要主管审批。".repeat(80) }]);
+  const extracted = await extractPdf({ sourcePath, bytes, sourceSha256: SHA });
+  assert.equal(extracted.quality, "accepted");
+  const info = inspectLargeSource({ sourcePath, bytes, extracted, limit: 400 });
+  assert.ok(info);
+  assert.ok(info.options.includes("segment"), JSON.stringify(info));
+  assert.equal(info.defaultChoice, "segment");
+  const plan = planLargeSource({ sourcePath, bytes, extracted, choice: "segment", limit: 400 });
+  assert.ok(plan.units.length > 1);
+  for (const unit of plan.units) {
+    assert.ok(extractedBodyLength(unit.rawMarkdown) <= 400);
+    for (const locator of unit.locators) {
+      assert.match(locator, /^page=1(#\d+)?$/);
+      assert.ok(plan.rawMarkdown.includes(`<!-- source-locator: ${locator} -->`));
+    }
   }
 });
 

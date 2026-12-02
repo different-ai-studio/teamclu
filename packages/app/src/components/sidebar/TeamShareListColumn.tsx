@@ -2,6 +2,7 @@ import * as React from 'react'
 import { resolveAgentDevicePresenceSync } from '@/lib/agent/agent-device-reachability'
 import { QuickFilterChips } from '@/components/ui/quick-filter-chips'
 import { useTranslation } from 'react-i18next'
+import { useTeamSkillCategoryLabel } from '@/lib/skills/team-skill-category'
 import { toast } from 'sonner'
 import {
   Search,
@@ -94,7 +95,7 @@ import { KnowledgeSyncFooter } from '@/components/teamshare/KnowledgeSyncFooter'
 import { KnowledgeInboxStrip } from '@/components/teamshare/KnowledgeInboxStrip'
 import { WikiMaintainerCard } from '@/components/teamshare/WikiMaintainerCard'
 import { useTeamConflictsStore } from '@/stores/team-conflicts'
-import { ObsidianIcon } from '@/components/workspace/ObsidianIcon'
+import { KnowledgeOpenButton } from './KnowledgeOpenButton'
 import { useObsidianStatus } from '@/hooks/use-obsidian'
 import { openVaultInObsidian } from '@/lib/knowledge/obsidian'
 import {
@@ -371,6 +372,7 @@ type SkillRow = {
 
 export function TeamShareListColumn({ section }: { section: TeamShareSection }) {
   const { t } = useTranslation()
+  const categoryLabel = useTeamSkillCategoryLabel()
   const { state: sidebarState } = useSidebar()
   const sidebarCollapsed = sidebarState === 'collapsed'
   const meta = SECTION_META[section]
@@ -686,9 +688,9 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
         const metaParts: string[] = []
         if (s.kind === 'personal') {
           if (s.personalSourceLabel) metaParts.push(s.personalSourceLabel)
-          if (s.category) metaParts.push(s.category)
+          if (s.category) metaParts.push(categoryLabel(s.category))
         } else {
-          if (s.category) metaParts.push(s.category)
+          if (s.category) metaParts.push(categoryLabel(s.category))
           if (s.hasUpdate && s.installedVersion != null && s.latestVersion != null) {
             metaParts.push(`v${s.installedVersion} → v${s.latestVersion}`)
           } else if (s.latestVersion) metaParts.push(`v${s.latestVersion}`)
@@ -793,7 +795,7 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
             ) : undefined,
         }
       })
-  }, [section, q, skills.items, localState, t, installingSkill, installFromRow, subjectAgentOffline])
+  }, [section, q, skills.items, localState, t, categoryLabel, installingSkill, installFromRow, subjectAgentOffline])
 
   /** Team and personal are different trust boundaries, so they get their own tabs. */
   const skillGroups = React.useMemo(() => {
@@ -1068,33 +1070,13 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
             </Button>
           ) : null}
           {section === 'knowledge' ? (
-            // The sync button that used to live here was a duplicate: the
-            // column's bottom bar both reports sync state and runs a sync. This
-            // slot opens the same directory in Obsidian instead — it IS a
-            // vault, `.obsidian/` just never syncs (see
-            // docs/architecture/obsidian-compatible-knowledge.md).
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="h-7 w-7 text-muted-foreground hover:text-foreground"
-              disabled={!obsidian.installed || !syncRoot}
-              onClick={() => void handleOpenInObsidian()}
-              title={
-                obsidian.installed
-                  ? t('teamShare.openInObsidian', 'Open in Obsidian')
-                  : t('teamShare.obsidianNotInstalled', 'Obsidian is not installed on this machine')
-              }
-              data-testid="teamshare-open-obsidian"
-            >
-              <ObsidianIcon
-                className="h-4 w-4"
-                // Obsidian's own purple when it is there to be opened; the
-                // inherited muted grey when it is not, so "installed" reads at
-                // a glance and not only from the tooltip.
-                style={obsidian.installed ? { color: '#7C3AED' } : undefined}
-              />
-            </Button>
+            <KnowledgeOpenButton
+              tab={knowledgeTab}
+              documentsRoot={knowledgeTabRoot}
+              obsidianInstalled={obsidian.installed}
+              canOpenObsidian={!!syncRoot}
+              onOpenObsidian={() => void handleOpenInObsidian()}
+            />
           ) : (
             <Button
               type="button"

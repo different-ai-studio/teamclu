@@ -44,8 +44,27 @@ public actor CloudAPISessionsRepository: SessionsRepository {
                 createdAt: parseCloudDate(row.createdAt) ?? .distantPast,
                 source: row.source,
                 appID: row.appId,
-                hasUnread: row.hasUnread
+                hasUnread: row.hasUnread,
+                // unreadCount is the marker of a server that serves the
+                // per-caller columns at all; without it the other two would
+                // read as "never read, not pinned" and wipe local state.
+                callerState: row.unreadCount.map {
+                    SessionCallerState(
+                        unreadCount: $0,
+                        lastReadAt: parseCloudDate(row.lastReadAt),
+                        pinnedAt: parseCloudDate(row.pinnedAt)
+                    )
+                }
             )
+        }
+    }
+
+    public func setSessionPinned(sessionId: String, pinned: Bool) async throws {
+        let path = "/v1/sessions/\(urlEncoded(sessionId))/pin"
+        if pinned {
+            try await client.putVoid(path, body: CloudEmptyBody())
+        } else {
+            try await client.deleteVoid(path)
         }
     }
 
@@ -350,6 +369,7 @@ public actor CloudAPIMessagesRepository: MessagesRepository {
     public func insert(_ input: MessageInsertInput) async throws {
         let candidate = CloudInsertMessageMetadata(
             mentionActorIds: input.mentionActorIDs.isEmpty ? nil : input.mentionActorIDs,
+            attachmentUrls: input.attachmentURLs.isEmpty ? nil : input.attachmentURLs,
             attachments: input.attachments.isEmpty ? nil : input.attachments
         )
         // Sending `{}` would overwrite nothing but still costs a write of an
@@ -364,7 +384,7 @@ public actor CloudAPIMessagesRepository: MessagesRepository {
             metadata: metadata,
             turnId: nil,
             replyToMessageId: input.replyToMessageID,
-            model: nil,
+            model: input.model.flatMap { $0.isEmpty ? nil : $0 },
             createdAt: nil
         )
         let _: CloudMessage = try await client.post(
@@ -1082,6 +1102,10 @@ private struct CloudSessionFull: Decodable, Sendable {
     let lastMessagePreview: String?
     let participantCount: Int
     let hasUnread: Bool
+    /// Per-caller list state (20261202000000); absent or null on older servers.
+    let unreadCount: Int?
+    let lastReadAt: String?
+    let pinnedAt: String?
     let createdAt: String?
     let updatedAt: String?
     /// `user` | `cron` | `gateway`; absent on older servers.
@@ -1504,14 +1528,22 @@ private struct CloudInsertMessageRequest<Metadata: Encodable & Sendable>: Encoda
 /// `messages.attachments` column — see `MessageAttachment` for why.
 private struct CloudInsertMessageMetadata: Encodable, Sendable {
     let mentionActorIds: [String]?
+    /// Read by the daemon (`parse_attachment_urls`) to put the files in the
+    /// agent's prompt; the desktop writes the same key.
+    let attachmentUrls: [String]?
     let attachments: [MessageAttachment]?
 
     private enum CodingKeys: String, CodingKey {
         case mentionActorIds = "mention_actor_ids"
+        case attachmentUrls = "attachment_urls"
         case attachments
     }
 
-    var isEmpty: Bool { (mentionActorIds?.isEmpty ?? true) && (attachments?.isEmpty ?? true) }
+    var isEmpty: Bool {
+        (mentionActorIds?.isEmpty ?? true)
+            && (attachmentUrls?.isEmpty ?? true)
+            && (attachments?.isEmpty ?? true)
+    }
 }
 
 // The notifications endpoints are the one Cloud API surface that speaks raw

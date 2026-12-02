@@ -468,6 +468,22 @@ function contractRepo() {
     },
     async muteSession(sessionId, input) {},
     async unmuteSession(sessionId) {},
+    async setSessionPinned(sessionId, pinned) {
+      if (!sessionStore.some(s => s.id === sessionId)) {
+        throw new ApiError(404, "not_found", "session not found");
+      }
+      return { sessionId, pinnedAt: pinned ? "2026-05-27T04:00:00Z" : null };
+    },
+    async registerLiveActivityToken(sessionId, input) {
+      if (!sessionStore.some(s => s.id === sessionId)) {
+        throw new ApiError(404, "not_found", "session not found");
+      }
+      assert.ok(typeof input.deviceId === "string");
+      assert.ok(typeof input.token === "string");
+    },
+    async deleteLiveActivityToken(sessionId, input) {
+      assert.ok(typeof input.deviceId === "string");
+    },
     async listMutedSessions() {
       return { items: [] };
     },

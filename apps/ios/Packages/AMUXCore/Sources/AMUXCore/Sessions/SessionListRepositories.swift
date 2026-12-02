@@ -30,6 +30,24 @@ public struct SessionRecord: Equatable, Sendable {
     /// on every list page. nil when the source did not report it, in which case
     /// the local flag is left alone.
     public var hasUnread: Bool? = nil
+    /// The caller's own list state (20261202000000). nil when the server
+    /// predates it — then the local unread count, read position and pin are
+    /// left alone rather than reset.
+    public var callerState: SessionCallerState? = nil
+}
+
+/// Per-caller fields of a list row: what only this user sees.
+public struct SessionCallerState: Equatable, Sendable {
+    /// Others' messages after `lastReadAt`, capped at 100 by the server.
+    public var unreadCount: Int
+    public var lastReadAt: Date?
+    public var pinnedAt: Date?
+
+    public init(unreadCount: Int, lastReadAt: Date? = nil, pinnedAt: Date? = nil) {
+        self.unreadCount = unreadCount
+        self.lastReadAt = lastReadAt
+        self.pinnedAt = pinnedAt
+    }
 }
 
 public protocol SessionsRepository: Sendable {
@@ -56,6 +74,10 @@ public protocol SessionsRepository: Sendable {
     /// removes the session from every device's list on its next refresh —
     /// not just from this one.
     func setSessionArchived(sessionId: String, archivedAt: Date?) async throws
+    /// Pins or unpins the session in the caller's own list
+    /// (`PUT`/`DELETE /v1/sessions/:id/pin`). Other participants are unaffected;
+    /// the caller's other devices pick it up from their next list refresh.
+    func setSessionPinned(sessionId: String, pinned: Bool) async throws
 }
 
 
@@ -125,14 +147,19 @@ public struct MessageInsertInput: Equatable, Sendable {
     public let senderActorID: String
     public let kind: String
     public let content: String
+    /// The model the user picked in the composer (`messages.model`).
+    public let model: String?
     /// Actor ids of chip-bar mentions. Stored in `messages.metadata` as
     /// `{"mention_actor_ids": [...]}` so the daemon can query historical
     /// routing context and the seed path can reconstruct directed vs
     /// broadcast turn groupings.
     public let mentionActorIDs: [String]
-    /// Files this message carries, written to `messages.attachments`. The
-    /// same URLs also ride on `Teamclu_Message.attachment_urls` for the
-    /// daemon to feed the agent; this is the copy that survives on the row.
+    /// Storage URLs of the attached files, written to
+    /// `messages.metadata.attachment_urls`; the daemon reads that key to put
+    /// the files in the agent's prompt.
+    public let attachmentURLs: [String]
+    /// Files this message carries, written into `messages.metadata` (see
+    /// `CloudInsertMessageMetadata`).
     public let attachments: [MessageAttachment]
     /// The persisted message this one quotes (`messages.reply_to_message_id`).
     public let replyToMessageID: String?
@@ -144,7 +171,9 @@ public struct MessageInsertInput: Equatable, Sendable {
         senderActorID: String,
         kind: String = "text",
         content: String,
+        model: String? = nil,
         mentionActorIDs: [String] = [],
+        attachmentURLs: [String] = [],
         attachments: [MessageAttachment] = [],
         replyToMessageID: String? = nil
     ) {
@@ -154,7 +183,9 @@ public struct MessageInsertInput: Equatable, Sendable {
         self.senderActorID = senderActorID
         self.kind = kind
         self.content = content
+        self.model = model
         self.mentionActorIDs = mentionActorIDs
+        self.attachmentURLs = attachmentURLs
         self.attachments = attachments
         self.replyToMessageID = replyToMessageID
     }

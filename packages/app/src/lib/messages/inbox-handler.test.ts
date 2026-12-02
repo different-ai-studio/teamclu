@@ -282,6 +282,28 @@ describe("handleInboxEnvelope", () => {
     expect(store.clearSessionAttention).toHaveBeenCalledWith("s1");
   });
 
+  it("ignores ping types it does not know instead of reading them as messages", () => {
+    const store = makeStore(["s1"]);
+    const onMessagePing = vi.fn();
+    const warn = vi.fn();
+    for (const payload of [
+      { session_id: "s1", type: "pin", pinned_at: "2026-12-02T00:00:00Z" },
+      { session_id: "s1", type: "something.new", kind: "regular" },
+      { type: "no.session" },
+      { session_id: "s1", type: null },
+    ]) {
+      handleInboxEnvelope(makeEnv("inbox/u1", payload), "u1", store, { warn }, { onMessagePing });
+    }
+    vi.runAllTimers();
+    expect(onMessagePing).not.toHaveBeenCalled();
+    expect(store.patchRow).not.toHaveBeenCalled();
+    expect(store.noteInboxMessage).not.toHaveBeenCalled();
+    expect(store.refreshAfterInbox).not.toHaveBeenCalled();
+    expect(store.clearSessionAttention).not.toHaveBeenCalled();
+    expect(scheduleMarkActiveSessionReadMock).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   it("hands an app access hint over without a session id or any message side effect", () => {
     const store = makeStore(["s1"]);
     const onMessagePing = vi.fn();

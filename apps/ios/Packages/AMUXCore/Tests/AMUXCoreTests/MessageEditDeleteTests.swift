@@ -61,6 +61,9 @@ private actor FakeSessionsRepository: SessionsRepository {
     func setSessionArchived(sessionId: String, archivedAt: Date?) async throws {
         if shouldFail { throw CloudAPIError.invalidResponse }
     }
+    func setSessionPinned(sessionId: String, pinned: Bool) async throws {
+        if shouldFail { throw CloudAPIError.invalidResponse }
+    }
 }
 
 // MARK: - Detail VM edit/delete

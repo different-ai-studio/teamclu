@@ -439,6 +439,79 @@ test("POST /v1/sessions/:sessionId/mark-unread clears the caller's read marker",
   });
 });
 
+test("PUT /v1/sessions/:sessionId/pin pins for the caller and returns pinnedAt", async () => {
+  const repo = fakeRepo();
+  const response = await handleBusinessApiRequest({
+    httpMethod: "PUT",
+    path: "/v1/sessions/session-1/pin",
+    headers: { Authorization: "Bearer token" },
+  }, { createRepository: () => repo });
+
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(JSON.parse(response.body), { sessionId: "session-1", pinnedAt: "2026-12-02T08:00:00Z" });
+  assert.deepEqual(repo.calls[0], { method: "setSessionPinned", sessionId: "session-1", pinned: true });
+});
+
+test("DELETE /v1/sessions/:sessionId/pin unpins for the caller", async () => {
+  const repo = fakeRepo();
+  const response = await handleBusinessApiRequest({
+    httpMethod: "DELETE",
+    path: "/v1/sessions/session-1/pin",
+    headers: { Authorization: "Bearer token" },
+  }, { createRepository: () => repo });
+
+  assert.equal(response.statusCode, 204);
+  assert.deepEqual(repo.calls[0], { method: "setSessionPinned", sessionId: "session-1", pinned: false });
+});
+
+test("PUT /v1/sessions/:sessionId/live-activity stores the device's activity token", async () => {
+  const repo = fakeRepo();
+  const response = await handleBusinessApiRequest({
+    httpMethod: "PUT",
+    path: "/v1/sessions/session-1/live-activity",
+    headers: { Authorization: "Bearer token" },
+    body: JSON.stringify({ deviceId: "device-1", token: "00ff00ff00ff00ff" }),
+  }, { createRepository: () => repo });
+
+  assert.equal(response.statusCode, 204);
+  assert.deepEqual(repo.calls[0], {
+    method: "registerLiveActivityToken",
+    sessionId: "session-1",
+    input: { deviceId: "device-1", token: "00ff00ff00ff00ff" },
+  });
+});
+
+test("PUT /v1/sessions/:sessionId/live-activity rejects a missing device or non-hex token", async () => {
+  for (const body of [{ token: "00ff00ff00ff00ff" }, { deviceId: "d", token: "zz" }, { deviceId: "d", token: "00ff" }]) {
+    const repo = fakeRepo();
+    const response = await handleBusinessApiRequest({
+      httpMethod: "PUT",
+      path: "/v1/sessions/session-1/live-activity",
+      headers: { Authorization: "Bearer token" },
+      body: JSON.stringify(body),
+    }, { createRepository: () => repo });
+    assert.equal(response.statusCode, 400, JSON.stringify(body));
+    assert.equal(repo.calls.length, 0);
+  }
+});
+
+test("DELETE /v1/sessions/:sessionId/live-activity forgets this device's token", async () => {
+  const repo = fakeRepo();
+  const response = await handleBusinessApiRequest({
+    httpMethod: "DELETE",
+    path: "/v1/sessions/session-1/live-activity",
+    headers: { Authorization: "Bearer token" },
+    queryParameters: { deviceId: "device-1", token: "00ff00ff00ff00ff" },
+  }, { createRepository: () => repo });
+
+  assert.equal(response.statusCode, 204);
+  assert.deepEqual(repo.calls[0], {
+    method: "deleteLiveActivityToken",
+    sessionId: "session-1",
+    input: { deviceId: "device-1", token: "00ff00ff00ff00ff" },
+  });
+});
+
 test("claim invite is anonymous and routes to auth repository", async () => {
   // No Authorization header — daemon's bootstrap `amuxd init` has no token
   // yet. The route must dispatch to createAuthRepository(), not require auth.
@@ -2250,6 +2323,9 @@ function fakeRepo({ sessions = [], error = null, workspaces = [], ideas = null, 
     async createSession(input) { calls.push({ method: "createSession", input }); if (error) throw error; const id = input.id ?? "session-new"; const newS = { id, teamId: input.teamId, title: input.title, mode: input.mode, ideaId: null, lastMessageAt: null, lastMessagePreview: null, hasUnread: false, createdAt: "2026-05-27T03:00:00Z", updatedAt: "2026-05-27T03:00:00Z", participants: (input.participantActorIds ?? []).map(a => ({ sessionId: id, actorId: a, role: "member", joinedAt: null })) }; sessionStore.push(newS); return newS; },
     async markSessionViewed(sessionId, lastReadMessageId) { calls.push({ method: "markSessionViewed", sessionId, lastReadMessageId }); if (error) throw error; },
     async markSessionUnread(sessionId) { calls.push({ method: "markSessionUnread", sessionId }); if (error) throw error; },
+    async setSessionPinned(sessionId, pinned) { calls.push({ method: "setSessionPinned", sessionId, pinned }); if (error) throw error; return { sessionId, pinnedAt: pinned ? "2026-12-02T08:00:00Z" : null }; },
+    async registerLiveActivityToken(sessionId, input) { calls.push({ method: "registerLiveActivityToken", sessionId, input }); if (error) throw error; },
+    async deleteLiveActivityToken(sessionId, input) { calls.push({ method: "deleteLiveActivityToken", sessionId, input }); if (error) throw error; },
     async listAgentRuntimesForTeam(teamId) { calls.push({ method: "listAgentRuntimesForTeam", teamId }); if (error) throw error; return [{ id: "rt-1", teamId, agentId: "agent-1", sessionId: "session-1", workspaceId: null, backendType: "claude_code", status: "ready", backendSessionId: "bs-1", runtimeId: "rt12abcd", currentModel: "claude-opus-4-7", lastSeenAt: "2026-05-27T01:00:00Z", createdAt: "2026-05-27T00:00:00Z", updatedAt: "2026-05-27T01:00:00Z" }]; },
     async listSessionParticipants(sessionId) { calls.push({ method: "listSessionParticipants", sessionId }); if (error) throw error; const store = sessions.length > 0 ? sessions : sessionStore; const s = store.find(s => s.id === sessionId); return { items: s?.participants ?? [] }; },
     async listSessionRoster(sessionId) { calls.push({ method: "listSessionRoster", sessionId }); if (error) throw error; const store = sessions.length > 0 ? sessions : sessionStore; const s = store.find(s => s.id === sessionId); const participants = s?.participants ?? []; return { sessionId, callerActorId: participants[0]?.actorId ?? "actor-1", title: s?.title ?? null, selfAgent: null, items: participants.map(p => ({ actorId: p.actorId, displayName: "Alice", kind: "member", isSelf: p.actorId === (participants[0]?.actorId ?? "actor-1") })) }; },

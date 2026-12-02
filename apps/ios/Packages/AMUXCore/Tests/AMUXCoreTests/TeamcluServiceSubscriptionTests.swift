@@ -257,7 +257,10 @@ final class TeamcluServiceSubscriptionTests: XCTestCase {
         XCTAssertEqual(service.fetchRecentMessagesCalls, ["sess-1"])
     }
 
-    func testSendMessagePublishesLiveEventTopic() async throws {
+    /// Sending is a Cloud insert; FC publishes the row on session/live. The
+    /// member MQTT ACL denies clients PUB there, so a client publish was
+    /// acknowledged by EMQX and dropped.
+    func testSendMessagePersistsAndDoesNotPublish() async throws {
         let published = PublishLog()
         let mqtt = MQTTService(
             subscribeHook: { _ in },
@@ -266,6 +269,7 @@ final class TeamcluServiceSubscriptionTests: XCTestCase {
                 published.append((topic, payload, retain))
             }
         )
+        let repo = RecordingMessagesRepository()
         let service = TeamcluService()
         let container = try makeModelContainer()
         let store = await makeStore(actorID: "actor1")
@@ -275,34 +279,40 @@ final class TeamcluServiceSubscriptionTests: XCTestCase {
             teamId: "team1",
             peerId: "peer1",
             modelContainer: container,
-            connectedAgentsStore: store
+            connectedAgentsStore: store,
+            messagesRepository: repo
         )
-
-        // Phase 2b: localMemberId is now resolved via FetchPeers RPC on connect.
-        // Set it directly so sendMessage's actor-id guard passes in this unit test.
         service.setLocalMemberIdForTesting("member1")
 
-        try await service.sendMessage(sessionId: "sess-1", content: "hello")
-        try await Task.sleep(for: .milliseconds(50))
+        let id = try await service.sendMessage(
+            sessionId: "sess-1",
+            content: "hello",
+            modelId: "team/max",
+            mentionActorIDs: ["agent-1"],
+            attachmentURLs: [URL(string: "https://storage.example/a.png")!]
+        )
 
-        XCTAssertEqual(published.count, 1)
-        XCTAssertEqual(published[0].0, MQTTTopics.sessionLive(teamID: "team1", sessionID: "sess-1"))
-        XCTAssertFalse(published[0].2)
+        let inserted = await repo.inserted
+        XCTAssertEqual(inserted.count, 1)
+        let row = try XCTUnwrap(inserted.first)
+        XCTAssertEqual(row.id, id)
+        XCTAssertEqual(row.id, row.id.lowercased())
+        XCTAssertEqual(row.teamID, "team1")
+        XCTAssertEqual(row.sessionID, "sess-1")
+        XCTAssertEqual(row.senderActorID, "member1")
+        XCTAssertEqual(row.content, "hello")
+        XCTAssertEqual(row.model, "team/max")
+        XCTAssertEqual(row.mentionActorIDs, ["agent-1"])
+        XCTAssertEqual(row.attachmentURLs, ["https://storage.example/a.png"])
+        XCTAssertEqual(published.count, 0, "no client publish on session/live")
     }
 
     /// Reproduces a reported regression where the second user message on a
-    /// session never reaches the daemon. We call `sendMessage` twice on the
-    /// same session and verify both publishes hit MQTT with the expected
-    /// topic — no localMemberId reset, no stale state, no swallowed errors.
-    func testSendMessageTwiceInSameSessionPublishesTwice() async throws {
-        let published = PublishLog()
-        let mqtt = MQTTService(
-            subscribeHook: { _ in },
-            unsubscribeHook: { _ in },
-            publishHook: { topic, payload, retain in
-                published.append((topic, payload, retain))
-            }
-        )
+    /// session never reached the daemon: two sends on one session both land,
+    /// under distinct ids, with no stale state in between.
+    func testSendMessageTwiceInSameSessionPersistsTwice() async throws {
+        let mqtt = MQTTService(subscribeHook: { _ in }, unsubscribeHook: { _ in })
+        let repo = RecordingMessagesRepository()
         let service = TeamcluService()
         let container = try makeModelContainer()
         let store = await makeStore(actorID: "actor1")
@@ -312,34 +322,37 @@ final class TeamcluServiceSubscriptionTests: XCTestCase {
             teamId: "team1",
             peerId: "peer1",
             modelContainer: container,
-            connectedAgentsStore: store
+            connectedAgentsStore: store,
+            messagesRepository: repo
         )
         service.setLocalMemberIdForTesting("member1")
 
         try await service.sendMessage(sessionId: "sess-1", content: "first")
         try await service.sendMessage(sessionId: "sess-1", content: "second")
-        try await Task.sleep(for: .milliseconds(100))
 
-        XCTAssertEqual(published.count, 2,
-                       "Both messages should publish — second message regression check")
-        let expectedTopic = MQTTTopics.sessionLive(teamID: "team1", sessionID: "sess-1")
-        XCTAssertEqual(published[0].0, expectedTopic)
-        XCTAssertEqual(published[1].0, expectedTopic)
+        let inserted = await repo.inserted
+        XCTAssertEqual(inserted.map(\.content), ["first", "second"])
+        XCTAssertEqual(Set(inserted.map(\.senderActorID)), ["member1"])
+        XCTAssertNotEqual(inserted[0].id, inserted[1].id)
+    }
 
-        let firstEnv = try Teamclu_LiveEventEnvelope(serializedBytes: published[0].1)
-        let secondEnv = try Teamclu_LiveEventEnvelope(serializedBytes: published[1].1)
-        XCTAssertEqual(firstEnv.eventType, "message.created")
-        XCTAssertEqual(secondEnv.eventType, "message.created")
-        XCTAssertNotEqual(firstEnv.eventID, secondEnv.eventID,
-                          "Each publish should carry a fresh event_id")
+    /// A send needs no MQTT connection at all any more.
+    func testSendMessageWorksWithoutAConnectedBroker() async throws {
+        let repo = RecordingMessagesRepository()
+        let service = TeamcluService()
+        let container = try makeModelContainer()
+        service.configureRuntimeForTesting(
+            mqtt: MQTTService(),
+            teamId: "team1",
+            peerId: "peer1",
+            modelContainer: container,
+            messagesRepository: repo
+        )
+        service.setLocalMemberIdForTesting("member1")
 
-        let firstMsg = try Teamclu_SessionMessageEnvelope(serializedBytes: firstEnv.body).message
-        let secondMsg = try Teamclu_SessionMessageEnvelope(serializedBytes: secondEnv.body).message
-        XCTAssertEqual(firstMsg.content, "first")
-        XCTAssertEqual(secondMsg.content, "second")
-        XCTAssertEqual(firstMsg.senderActorID, "member1")
-        XCTAssertEqual(secondMsg.senderActorID, "member1")
-        XCTAssertNotEqual(firstMsg.messageID, secondMsg.messageID)
+        try await service.sendMessage(sessionId: "sess-1", content: "offline broker")
+        let inserted = await repo.inserted
+        XCTAssertEqual(inserted.map(\.content), ["offline broker"])
     }
 
     func testEndForegroundSessionUnsubscribesLiveTopic() async throws {

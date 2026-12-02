@@ -112,13 +112,55 @@ function csvParts(table, budget) {
   return parts;
 }
 
+/**
+ * A PDF page longer than one part is cut into `page=N#1`, `page=N#2`, …
+ * locators. The page number stays in the locator, so the compiler can still
+ * cite it, and a single dense page no longer makes the whole file unsplittable.
+ */
+function splitLongPdfPages(blocks, budget) {
+  const out = [];
+  for (const block of blocks) {
+    const locator = block.locators[0] || "";
+    if (block.text.length <= budget || !/^page=\d+$/.test(locator)) {
+      out.push(block);
+      continue;
+    }
+    const marker = `<!-- source-locator: ${locator} -->`;
+    const at = block.text.indexOf(marker);
+    const body = at >= 0 ? block.text.slice(at + marker.length).replace(/^\n/, "") : block.text;
+    let offset = 0;
+    let index = 1;
+    while (offset < body.length) {
+      const pieceLocator = `${locator}#${index}`;
+      const pieceMarker = `<!-- source-locator: ${pieceLocator} -->\n`;
+      const room = budget - pieceMarker.length;
+      if (room < 1) return blocks;
+      let end = Math.min(body.length, offset + room);
+      if (end < body.length) {
+        const code = body.charCodeAt(end - 1);
+        if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+        if (end <= offset) end = Math.min(body.length, offset + room);
+      }
+      out.push({
+        locators: [pieceLocator],
+        text: `${pieceMarker}${body.slice(offset, end).replace(/\s+$/, "")}`,
+      });
+      offset = end;
+      index += 1;
+      if (index > 1000) return blocks;
+    }
+  }
+  return out;
+}
+
 function sourceParts({ sourcePath, bytes, extracted, budget }) {
   if (extensionOf(sourcePath) === "csv") {
     const table = csvTable(bytes);
     return { parts: csvParts(table, budget), encoding: table.encoding };
   }
   const { body } = splitRaw(extracted.markdown);
-  const blocks = locatorBlocks(body);
+  let blocks = locatorBlocks(body);
+  if (extensionOf(sourcePath) === "pdf") blocks = splitLongPdfPages(blocks, budget);
   return { parts: blocks.length > 0 ? packBlocks(blocks, budget) : null };
 }
 

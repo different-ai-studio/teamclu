@@ -22,7 +22,6 @@ import {
   SessionMessageEnvelopeSchema,
   type LiveEventEnvelope,
 } from "@/lib/proto/teamclu_pb";
-import { mqttPublish } from "@/lib/mqtt/mqtt-bridge";
 import {
   OUTBOX_MAX_ATTEMPTS,
   outboxBackoffMs,
@@ -235,47 +234,6 @@ function afterCloudPersist(entry: OutboxEntry): void {
   useOutboxStore.getState().markCloudPersisted(entry.messageId);
 }
 
-async function publishSessionLive(
-  entry: OutboxEntry,
-  liveBytes: Uint8Array,
-): Promise<void> {
-  const topic = `amux/${entry.teamId}/session/${entry.sessionId}/live`;
-  sessionFlowLog("outbox_sender.mqtt_publish.begin", {
-    messageId: entry.messageId,
-    sessionId: entry.sessionId,
-    teamId: entry.teamId,
-    topic,
-    mentionActorIds: entry.mentionActorIds,
-    ...summarizeText(entry.content),
-  });
-  try {
-    await mqttPublish(topic, liveBytes, false);
-    sessionFlowLog("outbox_sender.mqtt_publish.done", {
-      messageId: entry.messageId,
-      sessionId: entry.sessionId,
-      teamId: entry.teamId,
-    });
-  } catch (err) {
-    sessionFlowError("outbox_sender.mqtt_publish.failed", err, {
-      messageId: entry.messageId,
-      sessionId: entry.sessionId,
-      teamId: entry.teamId,
-    });
-    if (entry.mentionActorIds.length > 0) {
-      console.warn("[outbox] agent-mentioned MQTT publish failed; will retry", {
-        messageId: entry.messageId,
-        sessionId: entry.sessionId,
-        topic,
-        error: err,
-      });
-      throw err;
-    }
-    // Unmentioned messages are passive session history; Supabase is enough
-    // for other clients to hydrate them later.
-    console.warn("[outbox] MQTT publish failed (best-effort):", err);
-  }
-}
-
 function kickRemoteRuntimeEnsure(
   entry: OutboxEntry,
   localDaemonActorId: string | null,
@@ -327,8 +285,10 @@ function kickRemoteRuntimeEnsure(
 }
 
 /**
- * Local-only agent path: loopback runtimeStart → local live ingest → MQTT →
- * Cloud insert (best-effort). Cloud failure does not fail delivery.
+ * Local-only agent path: loopback runtimeStart → local live ingest → Cloud
+ * insert (FC fans the row out). Once the local daemon has the message the row
+ * is stamped `localDeliveredAt`; a failed Cloud insert then fails the attempt,
+ * and the retries that follow only re-try the insert (`attemptCloudPersistOnly`).
  */
 async function attemptLocalFastPath(
   entry: OutboxEntry,
@@ -358,41 +318,29 @@ async function attemptLocalFastPath(
     sessionId: entry.sessionId,
   });
 
-  // Fan-out to OTHER members and history sync are both best-effort from here:
-  // the agent this message was addressed to already has it (local ingest
-  // above), so failing the send on a broker or Cloud problem would report a
-  // delivery that did happen as one that did not — and leave the user staring
-  // at a failed bubble while the agent replies to it.
-  //
-  // Re-delivery when the broker returns is safe: the live event carries the
-  // same `message_id`, which every consumer dedups on.
-  try {
-    await publishSessionLive(entry, liveBytes);
-  } catch (err) {
-    sessionFlowError("outbox_sender.mqtt_publish.best_effort_failed", err, {
-      messageId: entry.messageId,
-      sessionId: entry.sessionId,
-      teamId: entry.teamId,
-    });
-    console.warn("[outbox] MQTT fan-out failed after local deliver (best-effort):", err);
-  }
+  // Stamp before the insert: whatever happens to the Cloud call (or the app)
+  // from here on, no later attempt may hand the agent this prompt again.
+  await store.updateState(entry.messageId, {
+    localDeliveredAt: new Date().toISOString(),
+  });
 
+  // The Cloud row is the message for everyone but this agent: history, the
+  // other members (FC publishes it on session/live once it lands), this
+  // account's other devices. A failure here used to be swallowed and the row
+  // marked delivered, so the message was simply gone everywhere else. Now it
+  // fails the attempt, and the retry loop re-tries only the insert. The bubble
+  // still shows a check once the agent is visibly answering (MessageStatusDot),
+  // and turns into the retry dot only if the insert keeps failing.
   try {
     await insertOutgoingCloud(entry, metadata);
-    afterCloudPersist(entry);
   } catch (err) {
-    // Local agent already has the message; Cloud is history sync only.
-    sessionFlowError("outbox_sender.message_insert.best_effort_failed", err, {
-      messageId: entry.messageId,
-      sessionId: entry.sessionId,
-      teamId: entry.teamId,
-    });
-    console.warn("[outbox] Cloud insert failed after local deliver (best-effort):", err);
     bumpSessionListLastMessage(entry.sessionId, entry.content, {
       at: entry.createdAt,
       markUnread: false,
     });
+    throw err;
   }
+  afterCloudPersist(entry);
 
   await store.updateState(entry.messageId, {
     state: "delivered",
@@ -406,11 +354,33 @@ async function attemptLocalFastPath(
   });
 }
 
-/** Remote / multi-agent path: Cloud → MQTT → best-effort runtime ensure. */
+/**
+ * Retry of a fast-path send whose Cloud insert failed after the local daemon
+ * already took it: insert only. Conflict on the id counts as success
+ * (`insertOutgoingCloud`), so a retry after a lost ACK is harmless.
+ */
+async function attemptCloudPersistOnly(
+  entry: OutboxEntry,
+  metadata: Record<string, unknown>,
+): Promise<void> {
+  await insertOutgoingCloud(entry, metadata);
+  afterCloudPersist(entry);
+  await useOutboxStore.getState().updateState(entry.messageId, {
+    state: "delivered",
+    lastError: null,
+  });
+  sessionFlowLog("outbox_sender.attempt.delivered", {
+    messageId: entry.messageId,
+    sessionId: entry.sessionId,
+    teamId: entry.teamId,
+    path: "cloud_persist_retry",
+  });
+}
+
+/** Remote / multi-agent path: Cloud (FC fans out) → best-effort runtime ensure. */
 async function attemptRemotePath(
   entry: OutboxEntry,
   metadata: Record<string, unknown>,
-  liveBytes: Uint8Array,
   localDaemonActorId: string | null,
 ): Promise<void> {
   const store = useOutboxStore.getState();
@@ -421,11 +391,10 @@ async function attemptRemotePath(
   await insertOutgoingCloud(entry, metadata);
   afterCloudPersist(entry);
 
-  // Fan out to OTHER members FIRST. Publishing the live event both delivers
-  // the message to everyone in real time AND is what wakes an online daemon
-  // (the daemon subscribes to this topic). This MUST happen before — and
-  // independently of — ensuring the mentioned agent's runtime below.
-  await publishSessionLive(entry, liveBytes);
+  // No client publish on session/live: the member MQTT ACL does not allow it
+  // (EMQX acknowledges and drops a denied publish). The insert above is the
+  // delivery — FC publishes the row on session/live for the other members and
+  // on each mentioned agent's inbox, which is what wakes an online daemon.
 
   // Belt-and-suspenders cold-start: ensure the mentioned agent's runtime is up.
   // Best-effort and NON-BLOCKING on purpose.
@@ -477,6 +446,10 @@ async function attempt(entry: OutboxEntry): Promise<void> {
 
   try {
     const metadata = buildOutgoingMetadata(entry);
+    if (entry.localDeliveredAt) {
+      await attemptCloudPersistOnly(entry, metadata);
+      return;
+    }
     const live = buildLiveEnvelope(entry, metadata);
     const liveBytes = toBinary(LiveEventEnvelopeSchema, live);
     const localDaemonActorId = await resolveLocalDaemonActorIdIfTauri();
@@ -498,7 +471,7 @@ async function attempt(entry: OutboxEntry): Promise<void> {
       }
     }
 
-    await attemptRemotePath(entry, metadata, liveBytes, localDaemonActorId);
+    await attemptRemotePath(entry, metadata, localDaemonActorId);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     const nextAttempt = entry.attemptCount + 1;

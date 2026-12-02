@@ -105,6 +105,27 @@ function buildPushDeps() {
       if (actorsError) throw actorsError;
       return (actors ?? []).map((row: { id: string }) => row.id);
     },
+    // ActivityKit tokens registered for a session's agent-turn Live Activity
+    // (20261202000100). Clients cannot read the table; this is the only reader.
+    listLiveActivityTokens: async (sessionId: string) => {
+      const { data, error } = await sbClient.schema("amux")
+        .from('live_activity_tokens')
+        .select('user_id, device_id, token')
+        .eq('session_id', sessionId);
+      if (error) throw error;
+      return (data ?? []) as Array<{ user_id: string; device_id: string; token: string }>;
+    },
+    // By token value, not by (user, device): a device that started a new
+    // activity meanwhile has already replaced its row with a fresh token.
+    deleteLiveActivityTokens: async (sessionId: string, tokens: string[]) => {
+      if (tokens.length === 0) return;
+      const { error } = await sbClient.schema("amux")
+        .from('live_activity_tokens')
+        .delete()
+        .eq('session_id', sessionId)
+        .in('token', tokens);
+      if (error) throw error;
+    },
     // Sender's kind and avatar, for the notification service extension's
     // avatar thumbnail. Best-effort: a miss just means a lettered avatar.
     actorProfile: async (actorId: string) => {

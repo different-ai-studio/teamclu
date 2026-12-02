@@ -58,3 +58,17 @@ Before repeating the checks, record the dedicated organization, team, App, crede
 - The writer and forged-header branches were deleted. The admin branch remains the fixture's default branch and seed. All four Git tokens were revoked and subsequently returned 401. All four Cloud API sign-outs returned 200, and local temporary credentials were removed. The four synthetic users, their isolated organizations and teams, and the dedicated App remain available for audit and repeat testing.
 
 Cross-team org-visible access and grant-removal reconciliation are outside the four-role matrix above. Retire the historical Kong host and remove the management token rollback copy separately after the release rollback window.
+
+## Follow-up: org-wide read projection (PR #2065)
+
+The 2026-11-29 release kept image `89c1c48`, which projects an org-visible grant only to actors of the App's linked team. PR #2065 ships the source fix: members and connected agents of any team in the App's org receive read access through the App's Gitea read team, `/v1/git/access` reports the same org-wide result, a membership change in any team resyncs the org's Apps, and the Supabase reads behind the projection are paged past PostgREST's row cap. It takes effect only once a Cloud API image containing it is released and pinned through GitOps.
+
+After that release, extend the matrix with these rows on the dedicated fixture:
+
+| Principal and action | Expected |
+| --- | --- |
+| Same-org account in another team: clone, fetch | Allowed; push rejected |
+| Account outside org, or without a grant on a personal App: clone, fetch, push | Rejected without leaking private repo metadata |
+| Removed last org membership or revoked App grant | Read/write withdrawn after sync; reconciler restores any missed projection |
+
+`services/fc/scripts/accept-prod-git-account-auth.sh` runs the scripted part of the matrix. Record and review the dedicated fixture first as a JSON file containing `purpose: "hangzhou-git-account-auth-acceptance"`, its `orgId`, `appId`, exact credential-free `repoUrl`, and an `accounts` mapping of `admin`, `write`, `read`, `outsider` to their `u<32-hex>` Gitea usernames. Set `TEAMCLU_GIT_FIXTURE_RECORD` to that file, `TEAMCLU_GIT_TEST_REPO_URL` to the same URL, and the dedicated `TEAMCLU_GIT_{ADMIN,WRITE,READ,OUTSIDER}_TOKEN` variables in a private shell. The script refuses any write target or role identity outside the recorded fixture, and its forged-header probes use the fixture's real admin identity. Optionally set `TEAMCLU_GIT_PERSONAL_REPO_URL` to check an ungranted personal App. It creates two acceptance branches and prints their hashes for a separate Gitea pusher-audit readback; remove those branches after recording evidence. It does not exercise an existing App's SSH publish, which needs its desktop/daemon workflow.

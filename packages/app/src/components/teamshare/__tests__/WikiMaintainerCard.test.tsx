@@ -95,7 +95,7 @@ describe('WikiMaintainerCard', () => {
 
     render(<WikiMaintainerCard published />)
     expect(screen.getByTestId('wiki-maintainer-hint')).toHaveTextContent(
-      'Choose source folders, review the result, then publish. Wiki pages stay read-only.',
+      'Choose folders or files, review the result, then publish. Wiki pages stay read-only.',
     )
   })
 

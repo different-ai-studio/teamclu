@@ -234,6 +234,79 @@ describe('WikiMaintainerRunSheet', () => {
     expect(await screen.findByText('Published and synced')).toBeTruthy()
   })
 
+  it('selects a nested folder and an individual file together', async () => {
+    const prepare = vi.fn().mockResolvedValue({
+      runId: 'run-nested',
+      sourceCount: 2,
+      added: 2,
+      updated: 0,
+      deleted: 0,
+      failed: 0,
+      visionPages: 0,
+      estimatedCost: 0,
+      currency: 'CNY',
+      canPublish: true,
+      blockers: [],
+    })
+    render(
+      <WikiMaintainerRunSheet
+        open
+        teamId="team-1"
+        sourceDirectories={[
+          {
+            path: 'documents/handbook/',
+            label: 'handbook',
+            kind: 'folder',
+            children: [
+              {
+                path: 'documents/handbook/2024/',
+                label: '2024',
+                kind: 'folder',
+                children: [
+                  {
+                    path: 'documents/handbook/2024/制度.pdf',
+                    label: '制度.pdf',
+                    kind: 'file',
+                  },
+                ],
+              },
+              { path: 'documents/handbook/leave.md', label: 'leave.md', kind: 'file' },
+            ],
+          },
+        ]}
+        initialSelected={[]}
+        compilerModels={MODELS}
+        initialCompilerModel="glm-4.6"
+        onSaveSelection={vi.fn()}
+        onSaveCompilerModel={vi.fn()}
+        onPrepare={prepare}
+        onPublish={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    )
+
+    expect(screen.queryByRole('checkbox', { name: '制度.pdf' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Expand 2024' }))
+    expect(screen.getByRole('checkbox', { name: '制度.pdf' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('checkbox', { name: '2024' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'leave.md' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Check and compile' }))
+    await waitFor(() =>
+      expect(prepare).toHaveBeenCalledWith(
+        'team-1',
+        ['documents/handbook/2024/', 'documents/handbook/leave.md'],
+        'glm-4.6',
+      ),
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Change sources' }))
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'handbook' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Check and compile' }))
+    await waitFor(() =>
+      expect(prepare).toHaveBeenLastCalledWith('team-1', ['documents/handbook/'], 'glm-4.6'),
+    )
+  })
+
   it('publishes pages that passed while failed sources stay listed', async () => {
     const publish = vi.fn().mockResolvedValue({ syncStatus: 'synced' })
     render(
@@ -485,7 +558,7 @@ describe('WikiMaintainerRunSheet', () => {
     expect(await screen.findByText('Source ACL is not team-public')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Confirm publish' })).toBeDisabled()
     expect(publish).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'Change source folders' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Change sources' }))
     expect(screen.getByRole('checkbox', { name: 'handbook' })).toBeTruthy()
     expect(cancel).not.toHaveBeenCalled()
   })
@@ -733,6 +806,8 @@ describe('WikiMaintainerRunSheet', () => {
           blockers: [
             'documents/a.txt: This source is too long after extraction (64000 characters, limit 50000). Split it into shorter files, then compile again.',
             'documents/b.csv: Part 3 of 12 failed: Compiler model failed: 429 Too Many Requests The 2 parts before it were kept, and the whole source compiles again next time.',
+            'documents/手册/扫描件.pdf: This PDF has no selectable text, so it was skipped. It may be a scan, and this run did not read images.',
+            'documents/手册/加密.pdf: This PDF is password-protected, so it was skipped.',
           ],
         }}
         onSaveSelection={vi.fn()}
@@ -751,6 +826,14 @@ describe('WikiMaintainerRunSheet', () => {
       screen.getByText(
         'documents/b.csv: Part 3 of 12 failed: Compiler model failed: 429 Too Many Requests The 2 parts before it were kept, and the whole source compiles again next time.',
       ),
+    ).toBeTruthy()
+    expect(
+      screen.getByText(
+        'documents/手册/扫描件.pdf: This PDF has no selectable text, so it was skipped. It may be a scan, and this run did not read images.',
+      ),
+    ).toBeTruthy()
+    expect(
+      screen.getByText('documents/手册/加密.pdf: This PDF is password-protected, so it was skipped.'),
     ).toBeTruthy()
   })
 

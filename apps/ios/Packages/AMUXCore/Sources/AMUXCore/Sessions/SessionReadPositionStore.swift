@@ -4,8 +4,9 @@ import Foundation
 /// and — if they left scrolled up into history — which row was at the top,
 /// so reopening puts them back there instead of at the bottom.
 ///
-/// Device-local: the server keeps a read marker but does not return it, so
-/// "first unread" is as of this device until the Cloud API exposes it.
+/// Device-local. The server's read marker (`Session.lastReadAt`, from the
+/// list) covers reading done on other devices; the detail view takes the
+/// later of the two.
 public struct SessionReadPosition: Codable, Equatable, Sendable {
     /// Newest row the reader had on screen.
     public var lastSeenAt: Date

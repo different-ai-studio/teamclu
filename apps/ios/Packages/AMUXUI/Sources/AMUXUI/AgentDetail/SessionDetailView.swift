@@ -659,13 +659,20 @@ public struct SessionDetailView: View {
     /// Where to open: the row the reader had at the top when they left
     /// mid-history (nil = the bottom), and the first unread row if there are
     /// enough of them to need a jump.
+    ///
+    /// "Read up to" is the later of this device's own position and the
+    /// server's read marker as of the last list refresh, so a session read
+    /// on another device does not reopen here with its whole history unread.
+    /// The anchor stays device-local: only this device knows where it was
+    /// scrolled.
     private func initialScrollTarget() -> (anchorID: String?, unread: (id: String, count: Int)?) {
-        guard let sessionID = viewModel.session?.sessionId,
-              let saved = SessionReadPositionStore.shared.position(for: sessionID)
+        guard let session = viewModel.session else { return (nil, nil) }
+        let saved = SessionReadPositionStore.shared.position(for: session.sessionId)
+        guard let readUpTo = [saved?.lastSeenAt, session.lastReadAt].compactMap({ $0 }).max()
         else { return (nil, nil) }
         let items = viewModel.feedItems
-        let anchor = saved.anchorItemID.flatMap { id in items.contains { $0.id == id } ? id : nil }
-        let unread = firstUnread(in: items, after: saved.lastSeenAt, excludingSender: viewModel.currentHumanActorIDRef)
+        let anchor = saved?.anchorItemID.flatMap { id in items.contains { $0.id == id } ? id : nil }
+        let unread = firstUnread(in: items, after: readUpTo, excludingSender: viewModel.currentHumanActorIDRef)
         return (anchor, (unread?.count ?? 0) >= Self.unreadJumpThreshold ? unread : nil)
     }
 

@@ -15,13 +15,15 @@ public final class Session {
     public var ideaId: String
     public var primaryAgentId: String?
     /// User-pinned: floats to the top "Pinned" group in the session list.
-    /// Local-only (not synced to Supabase yet).
+    /// Per person and synced: the list RPC returns the caller's `pinnedAt`
+    /// (20261202000000) and `PUT/DELETE /v1/sessions/:id/pin` writes it, so a
+    /// pin follows the user to every device and never moves anyone else's list.
     public var isPinned: Bool = false
     /// User-archived: hidden from the main session list. Soft-delete only;
     /// no unarchive UI yet. Local-only.
     public var isArchived: Bool = false
     /// Set by NewSessionSheet to the first user message, cleared once the
-    /// session/live publish succeeds. The detail view treats this as a
+    /// first message is persisted. The detail view treats this as a
     /// "loading" gate: composer disabled while non-nil so the user can't
     /// race in a second message before the first one has been delivered.
     public var pendingFirstMessage: String?
@@ -32,6 +34,15 @@ public final class Session {
     /// The only unread signal. A local client-side flag used to be OR'd in,
     /// but it rode on fields the actor retain does not carry (ADR-0004).
     public var hasUnread: Bool = false
+    /// Messages from others since the caller's server read marker, capped at
+    /// 100 by the server. 0 with `hasUnread` true is a valid state (marked
+    /// unread by hand, or a server that predates the count): draw the dot.
+    public var unreadCount: Int = 0
+    /// The caller's server read marker (`session_read_markers.last_read_at`),
+    /// as of the last list refresh — the same on every device, so opening a
+    /// session can jump to the first unread row even when it was read
+    /// elsewhere. nil when never read, or when the server predates it.
+    public var lastReadAt: Date?
     /// Agent actorIDs the user has selected via the composer's `[@]` button or
     /// inline `@` mention. Persisted so reopening the session restores
     /// selection. Empty array preserves broadcast semantics on send (mention

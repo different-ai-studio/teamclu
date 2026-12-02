@@ -4,7 +4,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { ChevronRight, File } from "lucide-react";
 
 import { toast } from 'sonner';
-import { copyToClipboard, isTauri } from '@/lib/utils';
+import { cn, copyToClipboard, isTauri } from '@/lib/utils';
 import { useWorkspaceStore, type FileNode } from "@/stores/workspace";
 import { useTeamConflictsStore } from "@/stores/team-conflicts";
 import { withDefaultExtension } from "@/lib/knowledge/knowledge-file-names";
@@ -36,7 +36,8 @@ import { isLlmWikiSyncKey } from "@/lib/knowledge/wiki-vault";
 import { basenameOf, dirnameOf, isPathAtOrUnder, isPathUnder, isSamePath, joinPathLike } from "@/lib/fs-path";
 import { fileNameError } from "@/lib/file-name";
 import { proposeDocumentToKnowledge } from "@/lib/knowledge/propose-from-document";
-import { fsScopeDirsForPicked, isDocumentsImportTarget } from "@/lib/knowledge/documents-import";
+import { fsScopeDirsForPicked, isDocumentsImportTarget, libraryDropKind } from "@/lib/knowledge/documents-import";
+import { importPathsIntoDirectory } from "@/lib/knowledge/documents-drop";
 import { currentDesktopOs, emailMailboxDefaultDir, importEmailFolderFromDisk } from "@/lib/knowledge/email-folder";
 import { allowFsScopeDirs } from "@/lib/fs-scope";
 import { LibraryAddDialog } from "./LibraryAddDialog";
@@ -65,6 +66,7 @@ import {
   openInTerminal,
   moveItem,
   copyItem,
+  copyItemWithReason,
   duplicateItem,
   readFileContent,
 } from "./file-tree-operations";
@@ -110,6 +112,11 @@ interface FileTreeProps {
    * naming row, so the empty pane asks it to start one.
    */
   onRootCreateRequest?: (kind: 'file' | 'folder') => void;
+  /**
+   * The file-browser pane this tree is painted in. OS drops are attributed to
+   * its rectangle, which is taller than the rows when the library is empty.
+   */
+  dropPaneRef?: React.RefObject<HTMLElement | null>;
 }
 
 export function FileTree({
@@ -121,6 +128,7 @@ export function FileTree({
   onRootCreateCancel,
   defaultFileExtension,
   onRootCreateRequest,
+  dropPaneRef,
 }: FileTreeProps) {
   const { t } = useTranslation();
   const storeFileTree = useWorkspaceStore(s => s.fileTree);
@@ -306,6 +314,7 @@ export function FileTree({
   // 资料库, including the root itself. 知识库 and the workspace tree are not.
   const documentsTarget =
     treeRoot && isDocumentsImportTarget(treeRoot, { syncRoot, workspacePath }) ? treeRoot : null;
+  const dropKind = libraryDropKind(treeRoot, { syncRoot, workspacePath });
 
   // Whether the OS pasteboard currently holds files. Refreshed when the window
   // regains focus, which is exactly the Finder-copy-then-switch-back flow, and
@@ -864,27 +873,20 @@ export function FileTree({
       const paths = Array.isArray(picked) ? picked : picked ? [picked] : [];
       if (paths.length === 0) return;
 
-      // The safe dialog does not grant filesystem scope the way the plugin does.
-      await allowFsScopeDirs(fsScopeDirsForPicked(paths));
-
-      let failed = 0;
-      for (const source of paths) {
-        // Copying a directory into itself or its own subtree would recurse
-        // until the disk fills. The same guard the paste path applies.
-        if (isPathAtOrUnder(targetDir, source)) {
-          failed++;
-          continue;
-        }
-        if (!(await copyItem(source, targetDir))) failed++;
-      }
+      // The same copy the OS drop uses: scope grant, then one file or folder
+      // at a time, refusing to copy a directory into itself.
+      const outcome = await importPathsIntoDirectory(paths, targetDir, {
+        allowScope: allowFsScopeDirs,
+        copy: copyItemWithReason,
+      });
 
       await expandDirectory(targetDir);
       await refreshFileTree();
-      if (failed > 0) {
+      if (outcome.failures.length > 0) {
         toast.error(
           t('fileExplorer.importFailed', {
             defaultValue: '{{count}} item(s) could not be added',
-            count: failed,
+            count: outcome.failures.length,
           }),
         );
       }
@@ -1169,6 +1171,11 @@ export function FileTree({
   const flatNodesRef = useRef(flatNodes);
   useEffect(() => { flatNodesRef.current = flatNodes; }, [flatNodes]);
 
+  const getDropPane = useCallback(
+    () => dropPaneRef?.current ?? treeContainerRef.current,
+    [dropPaneRef],
+  );
+
   useOsFileDrop({
     workspacePath,
     treeRoot,
@@ -1180,6 +1187,8 @@ export function FileTree({
     pushUndoRef,
     setDragSourcePath,
     setDragOverPath,
+    libraryKind: dropKind,
+    getDropPane,
   });
 
   const closeLibraryAdd = () => setLibraryAdd(null);
@@ -1208,6 +1217,12 @@ export function FileTree({
       onNewFile={onRootCreateRequest ? () => { closeLibraryAdd(); onRootCreateRequest('file'); } : undefined}
       onNewFolder={onRootCreateRequest ? () => { closeLibraryAdd(); onRootCreateRequest('folder'); } : undefined}
     />
+  );
+
+  // Over the library but not on a folder: the import lands in the root, and
+  // the pane itself is the highlight (there is no row for the root).
+  const rootDropActive = Boolean(
+    documentsTarget && dragOverPath && isSamePath(dragOverPath, documentsTarget),
   );
 
   // An empty tree still has to render the root create row when one is pending:
@@ -1246,8 +1261,13 @@ export function FileTree({
       return (
         <>
           <div
+            ref={treeContainerRef}
             data-testid="library-empty"
-            className="flex h-full min-h-[240px] w-full cursor-context-menu flex-col items-center justify-center gap-1 px-6 py-8 text-center"
+            data-library-drop={dropKind}
+            className={cn(
+              "flex h-full min-h-[240px] w-full cursor-context-menu flex-col items-center justify-center gap-1 px-6 py-8 text-center",
+              rootDropActive && "bg-foreground/[0.04] ring-1 ring-inset ring-foreground/20",
+            )}
             onContextMenu={(e) => {
               e.preventDefault();
               setLibraryAdd(
@@ -1265,8 +1285,13 @@ export function FileTree({
             <p className="max-w-[260px] text-[12px] text-faint">
               {knowledgeOnly
                 ? t('fileExplorer.libraryEmptyKnowledgeHint', 'Right-click to create a note or a folder.')
-                : t('fileExplorer.libraryEmptyHint', 'Right-click to add files, a folder, or an email folder.')}
+                : t('fileExplorer.libraryEmptyHint', 'Drop files or folders here, or right-click to add them.')}
             </p>
+            {rootDropActive && (
+              <p className="text-[12px] text-ink-2">
+                {t('fileExplorer.libraryDropRootHint', 'Release to add to Documents')}
+              </p>
+            )}
           </div>
           {libraryAddDialog}
         </>
@@ -1549,7 +1574,11 @@ export function FileTree({
               }
             : undefined
         }
-        className="outline-none"
+        data-library-drop={dropKind}
+        className={cn(
+          "outline-none min-h-full",
+          rootDropActive && "bg-foreground/[0.04] ring-1 ring-inset ring-foreground/15",
+        )}
       >
         {treeContent}
       </div>

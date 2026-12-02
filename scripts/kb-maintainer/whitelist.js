@@ -15,9 +15,14 @@ function extensionOf(filePath) {
   return base.slice(dot + 1).toLowerCase();
 }
 
+function sourceCovers(prefix, filePath) {
+  if (prefix.endsWith("/")) return filePath.startsWith(prefix);
+  return filePath === prefix;
+}
+
 function matchingSource(filePath, config) {
   return config.sources
-    .filter((source) => filePath.startsWith(source.prefix))
+    .filter((source) => sourceCovers(source.prefix, filePath))
     .sort((a, b) => b.prefix.length - a.prefix.length)[0];
 }
 

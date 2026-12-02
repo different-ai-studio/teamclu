@@ -31,3 +31,16 @@ test('returns status + reason on failure', async () => {
   assert.equal(r.status, 410);
   assert.equal(r.reason, 'Unregistered');
 });
+
+test('sendLiveActivity uses the liveactivity push type, topic suffix and priority 10', async () => {
+  const calls = [];
+  const transport = async (req) => { calls.push(req); return { status: 200, body: '' }; };
+  const apns = createApnsClient({ jwt: fakeJwt(), topic: 'com.teamclu.mobile', transport });
+  const r = await apns.sendLiveActivity('ACTIVITYTOKEN', { aps: { event: 'end' } });
+  assert.equal(r.status, 200);
+  assert.equal(calls[0].path, '/3/device/ACTIVITYTOKEN');
+  assert.equal(calls[0].headers['apns-topic'], 'com.teamclu.mobile.push-type.liveactivity');
+  assert.equal(calls[0].headers['apns-push-type'], 'liveactivity');
+  assert.equal(calls[0].headers['apns-priority'], '10');
+  assert.equal(calls[0].headers['authorization'], 'bearer jwt-token');
+});

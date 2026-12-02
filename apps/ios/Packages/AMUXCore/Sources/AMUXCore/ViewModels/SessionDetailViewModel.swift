@@ -1964,10 +1964,11 @@ public final class SessionDetailViewModel {
     /// so EventFeedView renders it the same way as the local user's typed
     /// prompts.
     ///
-    /// Loopback dedupe is two-layer: senderActorID match against the local
-    /// human actor catches the common case; a content+type fallback covers
-    /// older actors that haven't resolved currentHumanActorId yet, and
-    /// re-arrivals during reconnect.
+    /// Dedupe is by message id against the timeline, which catches this
+    /// device's own sends and re-arrivals while letting a message the same
+    /// account sent from the desktop through. A content+type fallback is
+    /// used only when the id cannot decide (no id, or currentHumanActorId not
+    /// resolved yet).
     private func handleIncomingChatMessage(_ message: Teamclu_Message, modelContext: ModelContext) {
         // Pre-filters: only render text messages, and drop our own
         // loopbacks + content-equal duplicates before feeding the
@@ -1995,12 +1996,21 @@ public final class SessionDetailViewModel {
         // bubble. History skips the kind, so live does too until it has a
         // view of its own (docs/specs/2026-11-29-app-agent-session-design.md).
         if Self.isAppActionMetadata(message.metadataJson) { return }
+        // Dedupe by id: a loopback of this device's send (its optimistic row
+        // carries the id as clientID/outboxMessageID), a re-arrival, or a row
+        // the history seed already drew. Our own actor alone is not a reason
+        // to drop it — the same account also sends from the desktop, and FC
+        // publishes every persisted human message here.
         let myActorID = teamcluService?.currentHumanActorId ?? ""
-        if !myActorID.isEmpty, message.senderActorID == myActorID { return }
+        if timelineState.containsMessage(id: message.messageID) { return }
+        // Text match only when the id cannot settle it (no id, or our actor
+        // not resolved yet). Matching text otherwise would drop a repeated
+        // "ok" / "continue" sent from another device.
         let content = message.content
-        if events.contains(where: {
-            $0.eventType == "user_prompt" && ($0.text ?? "") == content
-        }) {
+        if message.messageID.isEmpty || myActorID.isEmpty,
+           events.contains(where: {
+               $0.eventType == "user_prompt" && ($0.text ?? "") == content
+           }) {
             return
         }
 
@@ -2943,10 +2953,10 @@ public final class SessionDetailViewModel {
                            replyTo: String? = nil, agentIDs: Set<String>? = nil,
                            modelContext: ModelContext? = nil) async throws {
         if let session, let teamcluService {
-            // Session-backed chats use the session live stream as the
-            // canonical messaging channel so other collaborators see the
-            // user's prompt too. The daemon subscribes to session/{sid}/live
-            // and forwards each message to its bound ACP runtime.
+            // Session-backed chats persist the prompt through the Cloud API;
+            // FC publishes the row on session/{sid}/live for the other
+            // collaborators and on each mentioned agent's inbox, which is
+            // how the daemon hears it.
             //
             // An `@Name` typed inline addresses that agent just like a
             // picker pick: light its chip (the desktop keeps its pill in
@@ -2993,8 +3003,8 @@ public final class SessionDetailViewModel {
                 if dirty { recomputeGroups() }
             }
 
-            // 2. Hand the body off to the outbox. The sender loop will
-            //    drive MQTT publish + Supabase persist with retries.
+            // 2. Hand the body off to the outbox. The sender loop drives
+            //    the Cloud insert with retries.
             //    Falls back to the legacy synchronous path when the
             //    outbox sender hasn't been wired in (e.g. tests).
             //
@@ -3658,11 +3668,11 @@ public final class SessionDetailViewModel {
 
     /// Posts `text` into another session as an ordinary message from the
     /// signed-in user. It mentions no one, so agents there take it in as
-    /// context without answering. Persisted before publishing: the target
-    /// session is not open here and nothing would retry a lost publish.
+    /// context without answering. A Cloud insert like any send; FC delivers
+    /// it to whoever has the target session open.
     public func forward(_ text: String, toSessionID sessionID: String) async throws {
-        guard let teamcluService else { throw TeamcluService.SendMessageError.mqttUnavailable }
-        try await teamcluService.sendMessage(sessionId: sessionID, content: text, persistFirst: true)
+        guard let teamcluService else { throw TeamcluService.SendMessageError.serviceUnavailable }
+        try await teamcluService.sendMessage(sessionId: sessionID, content: text)
     }
 
     /// The prompt that started the turn shown as feed item `turnItemID`:

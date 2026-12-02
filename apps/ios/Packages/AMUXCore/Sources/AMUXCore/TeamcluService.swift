@@ -539,206 +539,99 @@ public final class TeamcluService {
 
     // MARK: - Outbound
 
-    /// Send a text message to a shared session.
-    ///
-    /// - Parameter modelId: Optional model identifier the user picked in the composer.
-    ///   Forwarded via ``Teamclu_Message/model`` and proxied to the agent's session by
-    ///   the daemon's collab→agent dispatch path, which calls `send_set_model` before
-    ///   `send_prompt` when the model differs from the agent's current model.
+    /// Why ``sendMessage(sessionId:content:modelId:mentionActorIDs:attachments:messageID:replyToMessageID:)`` failed.
     public enum SendMessageError: LocalizedError, Sendable {
-        case mqttUnavailable
+        case serviceUnavailable
         case actorNotResolved
-        case encodingFailed
-        case publishFailed(String)
-        case mqttNotConnected(String)
         case persistFailed(String)
 
         public var errorDescription: String? {
             switch self {
-            case .mqttUnavailable:
-                return "MQTT client not initialised."
+            case .serviceUnavailable:
+                return "Session service not initialised."
             case .actorNotResolved:
                 return "Local member id not resolved yet — sign-in may still be in flight."
-            case .encodingFailed:
-                return "Failed to serialise message envelope."
-            case .publishFailed(let detail):
-                return "MQTT publish failed: \(detail)"
-            case .mqttNotConnected(let state):
-                return "MQTT not connected (state=\(state))."
             case .persistFailed(let detail):
                 return "Supabase persist failed: \(detail)"
             }
         }
     }
 
-    /// Publishes a `message.created` LiveEventEnvelope to
-    /// `amux/{team}/session/{sid}/live`. Throws on guard failures and
-    /// publish errors so the caller can surface them in the UI — silent
-    /// drops were the source of the recurring "second message no
-    /// response" mystery.
+    /// Persists a text message through the Cloud API. That insert is the
+    /// whole delivery: FC publishes the row as `message.created` on
+    /// `amux/{team}/session/{sid}/live` for the other members and on each
+    /// mentioned agent's inbox.
+    ///
+    /// This used to publish on session/live itself, but the member MQTT ACL
+    /// grants humans SUB there, not PUB; EMQX acknowledged each publish and
+    /// dropped it. Throws on guard and persist failures so the outbox retries
+    /// instead of marking an unsaved message delivered.
     @discardableResult
     public func sendMessage(
         sessionId: String,
         content: String,
+        /// The model the user picked in the composer, written to
+        /// `messages.model`. The daemon calls `send_set_model` before
+        /// `send_prompt` when it differs from the agent's current model.
         modelId: String? = nil,
         mentionActorIDs: [String] = [],
+        /// Storage URLs of the attached files, written to
+        /// `messages.metadata.attachment_urls` — where the daemon reads them to
+        /// build the agent's prompt (the desktop writes the same key).
         attachmentURLs: [URL] = [],
-        /// Structured records for the same files `attachmentURLs` names.
-        /// These are what lands on `messages.attachments`; the bare URLs
-        /// stay on the proto for the daemon's prompt builder.
+        /// Structured records for the same files, written to
+        /// `messages.metadata.attachments` for rendering.
         attachments: [MessageAttachment] = [],
-        persistFirst: Bool = false,
         messageID: String? = nil,
         /// The persisted message this one quotes, if it is a reply.
         replyToMessageID: String? = nil
     ) async throws -> String {
         let sidPrefix = String(sessionId.prefix(8))
-        guard let mqtt else {
-            teamcluLogger.warning("sendMessage[\(sidPrefix, privacy: .public)] aborted: mqtt nil")
-            throw SendMessageError.mqttUnavailable
-        }
         guard let actorId = currentHumanActorId else {
             teamcluLogger.warning("sendMessage[\(sidPrefix, privacy: .public)] refusing: localMemberId not resolved")
             throw SendMessageError.actorNotResolved
         }
-        var message = Teamclu_Message()
-        // Honor caller-provided id (outbox flow) so retries and the
-        // daemon's slice-B dedup land on a stable key. Falls back to a
-        // fresh UUID when the caller doesn't care (legacy callers).
-        // Lowercase, matching how the server stores it (see sendPrompt, #1696).
-        message.messageID = messageID ?? UUID().uuidString.lowercased()
-        if let replyToMessageID { message.replyToMessageID = replyToMessageID }
-        message.sessionID = sessionId
-        message.senderActorID = actorId
-        message.kind = .text
-        message.content = content
-        message.createdAt = Int64(Date().timeIntervalSince1970)
-        if let modelId, !modelId.isEmpty {
-            message.model = modelId
-        }
-        if !attachmentURLs.isEmpty {
-            message.attachmentUrls = attachmentURLs.map(\.absoluteString)
-        }
-
-        var messageEnvelope = Teamclu_SessionMessageEnvelope()
-        messageEnvelope.message = message
-        // Attach the chip-bar mention set so the daemon can route selectively.
-        if !mentionActorIDs.isEmpty {
-            messageEnvelope.mentionActorIds = mentionActorIDs
-        }
-
-        let body: Data
-        do {
-            body = try messageEnvelope.serializedData()
-        } catch {
-            teamcluLogger.error("sendMessage[\(sidPrefix, privacy: .public)] failed to serialize SessionMessageEnvelope")
-            throw SendMessageError.encodingFailed
-        }
-
-        var live = Teamclu_LiveEventEnvelope()
-        live.eventID = UUID().uuidString
-        live.eventType = "message.created"
-        live.sessionID = sessionId
-        live.actorID = actorId
-        live.sentAt = Int64(Date().timeIntervalSince1970)
-        live.body = body
-
-        let data: Data
-        do {
-            data = try live.serializedData()
-        } catch {
-            teamcluLogger.error("sendMessage[\(sidPrefix, privacy: .public)] failed to serialize LiveEventEnvelope")
-            throw SendMessageError.encodingFailed
-        }
-
-        let connState = mqtt.connectionState
-        if connState != .connected {
-            teamcluLogger.warning("sendMessage[\(sidPrefix, privacy: .public)] mqtt not connected (state=\(connState.rawValue, privacy: .public))")
-            throw SendMessageError.mqttNotConnected(connState.rawValue)
-        }
-
-        let topic = MQTTTopics.sessionLive(teamID: teamId, sessionID: sessionId)
-        // Before the publish, not after: the persist-first path below can take
-        // a round-trip, and the dot should be green the moment the user hits
-        // send. A send that then fails is swept back to grey by the watchdog.
-        liveActivityStore?.noteLocalPrompt(sessionID: sessionId)
-        let msgIdPrefix = String(message.messageID.prefix(8))
+        // Honor caller-provided id (outbox flow) so retries land on the same
+        // row (FC answers a repeat with 409, which the outbox treats as
+        // delivered). Lowercase, matching how the server stores it (#1696).
+        let resolvedMessageID = messageID ?? UUID().uuidString.lowercased()
+        let msgIdPrefix = String(resolvedMessageID.prefix(8))
         let actorPrefix = String(actorId.prefix(8))
-        let bytes = data.count
-        teamcluLogger.notice("sendMessage[\(sidPrefix, privacy: .public)] msgId=\(msgIdPrefix, privacy: .public) actor=\(actorPrefix, privacy: .public) bytes=\(bytes, privacy: .public) topic=\(topic, privacy: .public) mqtt=\(connState.rawValue, privacy: .public)")
+        // Before the insert, not after: it is a round-trip, and the dot should
+        // be green the moment the user hits send. A send that then fails is
+        // swept back to grey by the watchdog.
+        liveActivityStore?.noteLocalPrompt(sessionID: sessionId)
+        teamcluLogger.notice("sendMessage[\(sidPrefix, privacy: .public)] msgId=\(msgIdPrefix, privacy: .public) actor=\(actorPrefix, privacy: .public)")
 
-        // Optionally persist BEFORE publish. Used by NewSession path so the
-        // daemon's post-spawn catchup is guaranteed to find this message
-        // even if iOS's live publish raced ahead of the daemon's
-        // session/{sid}/live subscription. Off by default — established
-        // sessions already have a subscribed daemon, so the standard
-        // publish-first-persist-after pattern keeps perceived latency
-        // minimal.
-        if persistFirst {
-            // persistFirst is the durable path used by the outbox: callers
-            // depend on a real success signal so the outbox can mark a row
-            // delivered with confidence. Propagate Supabase failure as a
-            // throw so the sender retries instead of falsely transitioning
-            // to .delivered when auth has expired and the row isn't in the
-            // messages table.
-            try await persistMessageToSupabaseThrowing(
-                messageID: message.messageID,
-                teamID: teamId,
-                sessionID: sessionId,
-                senderActorID: actorId,
-                content: content,
-                mentionActorIDs: mentionActorIDs,
-                attachments: attachments,
-                replyToMessageID: replyToMessageID,
-                sidPrefix: sidPrefix,
-                msgIdPrefix: msgIdPrefix
-            )
-            ChatMetrics.shared.mark(.send, key: message.messageID, "persisted")
-        }
-
-        do {
-            try await mqtt.publish(topic: topic, payload: data, retain: false)
-        } catch {
-            teamcluLogger.error("sendMessage[\(sidPrefix, privacy: .public)] msgId=\(msgIdPrefix, privacy: .public) publish FAILED: \(String(describing: error), privacy: .public)")
-            throw SendMessageError.publishFailed(String(describing: error))
-        }
-        teamcluLogger.notice("sendMessage[\(sidPrefix, privacy: .public)] msgId=\(msgIdPrefix, privacy: .public) publish OK")
-        ChatMetrics.shared.mark(.send, key: message.messageID, "published")
-
-        // Standard flow: persist after the MQTT publish has succeeded so
-        // perceived latency stays minimal. Fire-and-forget; failures are
-        // logged but don't bubble up because the live publish has already
-        // reached every currently-subscribed collaborator.
-        if !persistFirst {
-            Task { [teamId] in
-                await persistMessageToSupabase(
-                    messageID: message.messageID,
-                    teamID: teamId,
-                    sessionID: sessionId,
-                    senderActorID: actorId,
-                    content: content,
-                    mentionActorIDs: mentionActorIDs,
-                    attachments: attachments,
-                    replyToMessageID: replyToMessageID,
-                    sidPrefix: sidPrefix,
-                    msgIdPrefix: msgIdPrefix
-                )
-            }
-        }
-
-        return message.messageID
+        try await persistMessageToSupabaseThrowing(
+            messageID: resolvedMessageID,
+            teamID: teamId,
+            sessionID: sessionId,
+            senderActorID: actorId,
+            content: content,
+            model: modelId,
+            mentionActorIDs: mentionActorIDs,
+            attachmentURLs: attachmentURLs.map(\.absoluteString),
+            attachments: attachments,
+            replyToMessageID: replyToMessageID,
+            sidPrefix: sidPrefix,
+            msgIdPrefix: msgIdPrefix
+        )
+        ChatMetrics.shared.mark(.send, key: resolvedMessageID, "persisted")
+        return resolvedMessageID
     }
 
-    /// Throwing version used by the outbox / persistFirst path. Same
-    /// behavior as `persistMessageToSupabase` except errors propagate
-    /// instead of being logged-and-swallowed.
+    /// Inserts the message row. A duplicate id counts as success (a retry of
+    /// a send that already landed); any other failure throws.
     private func persistMessageToSupabaseThrowing(
         messageID: String,
         teamID: String,
         sessionID: String,
         senderActorID: String,
         content: String,
+        model: String? = nil,
         mentionActorIDs: [String] = [],
+        attachmentURLs: [String] = [],
         attachments: [MessageAttachment] = [],
         replyToMessageID: String? = nil,
         sidPrefix: String,
@@ -761,7 +654,9 @@ public final class TeamcluService {
                 senderActorID: senderActorID,
                 kind: "text",
                 content: content,
+                model: model,
                 mentionActorIDs: mentionActorIDs,
+                attachmentURLs: attachmentURLs,
                 attachments: attachments,
                 replyToMessageID: replyToMessageID
             ))
@@ -773,48 +668,6 @@ public final class TeamcluService {
             }
             teamcluLogger.error("sendMessage[\(sidPrefix, privacy: .public)] msgId=\(msgIdPrefix, privacy: .public) supabase persist FAILED: \(String(describing: error), privacy: .public)")
             throw SendMessageError.persistFailed(String(describing: error))
-        }
-    }
-
-    private func persistMessageToSupabase(
-        messageID: String,
-        teamID: String,
-        sessionID: String,
-        senderActorID: String,
-        content: String,
-        mentionActorIDs: [String] = [],
-        attachments: [MessageAttachment] = [],
-        replyToMessageID: String? = nil,
-        sidPrefix: String,
-        msgIdPrefix: String
-    ) async {
-        guard let repo = resolveMessagesRepository() else {
-            teamcluLogger.warning("sendMessage[\(sidPrefix, privacy: .public)] msgId=\(msgIdPrefix, privacy: .public) supabase persist skipped: repo init failed")
-            return
-        }
-        do {
-            // `kind: "text"` is what messages_kind_check accepts
-            // (text/system/idea_event/agent_reply). seedFromSupabaseMessages
-            // maps "text" → user_prompt and also accepts the legacy
-            // "user_message" / "user_prompt" spellings for older rows.
-            try await repo.insert(MessageInsertInput(
-                id: messageID,
-                teamID: teamID,
-                sessionID: sessionID,
-                senderActorID: senderActorID,
-                kind: "text",
-                content: content,
-                mentionActorIDs: mentionActorIDs,
-                attachments: attachments,
-                replyToMessageID: replyToMessageID
-            ))
-            teamcluLogger.notice("sendMessage[\(sidPrefix, privacy: .public)] msgId=\(msgIdPrefix, privacy: .public) supabase persist OK")
-        } catch {
-            if isDuplicateMessageKeyError(error) {
-                teamcluLogger.notice("sendMessage[\(sidPrefix, privacy: .public)] msgId=\(msgIdPrefix, privacy: .public) supabase persist duplicate; treating as OK")
-                return
-            }
-            teamcluLogger.warning("sendMessage[\(sidPrefix, privacy: .public)] msgId=\(msgIdPrefix, privacy: .public) supabase persist FAILED: \(String(describing: error), privacy: .public)")
         }
     }
 

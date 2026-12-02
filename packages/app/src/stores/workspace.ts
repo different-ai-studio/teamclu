@@ -1,5 +1,11 @@
 import { create } from "zustand";
-import { UNSUPPORTED_BINARY_EXTENSIONS } from "@/components/viewers/UnsupportedFileViewer";
+import {
+  getPreviewKind,
+  imageMimeType,
+  isBinaryFileError,
+  LOAD_ERROR_PREFIX,
+  previewReadFor,
+} from "@/lib/file-preview-kind";
 import { isTauri } from '@/lib/utils'
 import { allowFsScopeDirs } from '@/lib/fs-scope'
 import { ensureGitignoreEntries } from '@/lib/workspace/gitignore-manager'
@@ -141,6 +147,8 @@ interface WorkspaceState {
   selectedFiles: string[]; // Multi-select support
   lastSelectedFile: string | null; // Track last selected file for range selection
   fileContent: string | null;
+  /** The selected file was read as text and turned out not to be text. */
+  fileIsBinary: boolean;
   isLoadingFile: boolean;
   targetLine: number | null; // Line number to scroll to after file loads
   targetHeading: string | null; // Heading text to scroll to (for Markdown files)
@@ -250,6 +258,45 @@ async function readWorkspaceBinaryFileBase64(
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<string>("read_workspace_binary_file", { workspacePath, path });
 }
+
+/**
+ * Grant the asset protocol this one file (after the same workspace-view check
+ * as the read commands) and return its `asset:` URL. The query string busts
+ * the webview cache on reload; the protocol ignores it.
+ */
+async function workspacePreviewAssetUrl(
+  workspacePath: string,
+  path: string,
+): Promise<string> {
+  const { invoke, convertFileSrc } = await import("@tauri-apps/api/core");
+  const resolved = await invoke<string>("allow_workspace_preview_file", {
+    workspacePath,
+    path,
+  });
+  return `${convertFileSrc(resolved)}?v=${Date.now()}`;
+}
+
+/** What the viewer for `path` is handed as `fileContent`. */
+async function loadPreviewContent(readRoot: string | null, path: string): Promise<string> {
+  const read = previewReadFor(getPreviewKind(path));
+  // Nothing to read: the viewer works from the path (Quick Look, or the
+  // "open with default app" page).
+  if (read === "none") return "";
+  if (!readRoot) throw new Error("No workspace path set");
+  switch (read) {
+    case "dataUrl": {
+      const base64 = await readWorkspaceBinaryFileBase64(readRoot, path);
+      return `data:${imageMimeType(path)};base64,${base64}`;
+    }
+    case "asset":
+      return workspacePreviewAssetUrl(readRoot, path);
+    case "text":
+      return readWorkspaceTextFile(readRoot, path);
+  }
+}
+
+/** Sequence for selectFile, so a superseded load cannot overwrite a newer one. */
+let selectFileRequestSeq = 0;
 
 async function readWorkspaceDirectory(
   workspacePath: string,
@@ -364,6 +411,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   selectedFiles: [], // Multi-select support
   lastSelectedFile: null, // Track last selected file for range selection
   fileContent: null,
+  fileIsBinary: false,
   isLoadingFile: false,
   targetLine: null,
   targetHeading: null,
@@ -392,6 +440,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         clipboardMode,
       );
       if (!source) return false;
+
+      // Clipboard sources are arbitrary disk paths (a Copy in Explorer);
+      // plugin-fs cannot read them without a scope grant (SEC-2).
+      await allowFsScopeDirs(source.paths);
 
       const { copyItem, moveItem } = await import(
         "@/components/workspace/file-tree-operations"
@@ -1046,6 +1098,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       return;
     }
 
+    // Two loads can overlap — a tree click and the tab-activation listener in
+    // FileTree both call selectFile — and whichever finished last used to win,
+    // so a slow PDF could land on top of the file the user switched to.
+    const requestId = ++selectFileRequestSeq;
+    const isCurrent = () => requestId === selectFileRequestSeq;
+
     // Update both single and multi-select state for backward compatibility
     set({
       selectedFile: path,
@@ -1054,6 +1112,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       focusedPath: null, // Clear keyboard focus when selecting a file
       isLoadingFile: true,
       fileContent: null,
+      fileIsBinary: false,
       targetLine: line ?? null,
       targetHeading: heading ?? null,
     });
@@ -1067,63 +1126,19 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       return;
     }
 
-    // Check file type for appropriate reading strategy
-    const ext = path.split(".").pop()?.toLowerCase() || "";
-    const previewableBinaryExtensions = [
-      "png",
-      "jpg",
-      "jpeg",
-      "gif",
-      "webp",
-      "bmp",
-      "ico",
-      "svg",
-      "pdf",
-    ];
-    const isPreviewableBinary = previewableBinaryExtensions.includes(ext);
-    const isUnsupportedBinary = UNSUPPORTED_BINARY_EXTENSIONS.has(ext);
-
     try {
-      if (isUnsupportedBinary) {
-        // For unsupported binary files, don't read content - just mark as loaded
-        // The viewer will detect the file type from filename and show an appropriate message
-        set({ fileContent: "", isLoadingFile: false });
-      } else if (isPreviewableBinary) {
-        if (!readRoot) {
-          throw new Error("No workspace path set");
-        }
-        const base64 = await readWorkspaceBinaryFileBase64(readRoot, path);
-
-        // Determine MIME type
-        const mimeTypes: Record<string, string> = {
-          png: "image/png",
-          jpg: "image/jpeg",
-          jpeg: "image/jpeg",
-          gif: "image/gif",
-          webp: "image/webp",
-          bmp: "image/bmp",
-          ico: "image/x-icon",
-          svg: "image/svg+xml",
-          pdf: "application/pdf",
-        };
-        const mimeType = mimeTypes[ext] || "application/octet-stream";
-
-        // Store as data URL
-        set({
-          fileContent: `data:${mimeType};base64,${base64}`,
-          isLoadingFile: false,
-        });
-      } else {
-        if (!readRoot) {
-          throw new Error("No workspace path set");
-        }
-        const content = await readWorkspaceTextFile(readRoot, path);
-        set({ fileContent: content, isLoadingFile: false });
-      }
+      const content = await loadPreviewContent(readRoot, path);
+      if (!isCurrent()) return;
+      set({ fileContent: content, isLoadingFile: false });
     } catch (error) {
+      if (!isCurrent()) return;
+      if (isBinaryFileError(error)) {
+        set({ fileContent: "", fileIsBinary: true, isLoadingFile: false });
+        return;
+      }
       console.error("Failed to load file:", error);
       set({
-        fileContent: `Error loading file: ${error}`,
+        fileContent: `${LOAD_ERROR_PREFIX} ${error}`,
         isLoadingFile: false,
       });
     }
@@ -1143,20 +1158,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (!isTauri()) return;
 
     try {
-      const ext = selectedFile.split(".").pop()?.toLowerCase() || "";
-      const previewableBinaryExtensions = [
-        "png",
-        "jpg",
-        "jpeg",
-        "gif",
-        "webp",
-        "bmp",
-        "ico",
-        "svg",
-        "pdf",
-      ];
-
-      if (previewableBinaryExtensions.includes(ext)) {
+      if (previewReadFor(getPreviewKind(selectedFile)) !== "text") {
         // Binary files: fall back to full selectFile (rare case for agent writes)
         const { selectFile } = get();
         await selectFile(selectedFile);
@@ -1242,3 +1244,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       targetHeading: null,
     }),
 }));
+
+/**
+ * The root the Rust read commands check `path` against: the external tree
+ * that owns it (e.g. team knowledge under ~/.amuxd), else the workspace. For
+ * viewers that call a path-taking command themselves (Quick Look).
+ */
+export function readRootForPath(path: string): string | null {
+  const { externalTrees, workspacePath } = useWorkspaceStore.getState();
+  return externalRootFor(Object.keys(externalTrees), path) ?? workspacePath;
+}

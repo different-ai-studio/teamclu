@@ -136,7 +136,7 @@ describe('outbox sender', () => {
     stopOutboxSender()
   })
 
-  it('publishes and persists the selected message model', async () => {
+  it('persists the selected message model and does not publish on session/live', async () => {
     const { ensureAgentRuntimesForSession } = await import('@/lib/teamclu/ensure-agent-runtime')
     const { useOutboxStore } = await import('@/stores/outbox-store')
     const { startOutboxSender } = await import('../outbox-sender')
@@ -168,7 +168,7 @@ describe('outbox sender', () => {
     startOutboxSender()
 
     await vi.waitFor(() => {
-      expect(mocks.mqttPublish).toHaveBeenCalled()
+      expect(mocks.insertOutgoingMessage).toHaveBeenCalled()
     })
 
     expect(mocks.insertOutgoingMessage).toHaveBeenCalledWith(
@@ -196,17 +196,10 @@ describe('outbox sender', () => {
     )
     expect(mocks.markSessionViewed).toHaveBeenCalledWith('sess-1', 'msg-1')
 
-    const publishBytes = mocks.mqttPublish.mock.calls[0][1] as Uint8Array
-    const live = fromBinary(LiveEventEnvelopeSchema, publishBytes)
-    const sessionMessage = fromBinary(SessionMessageEnvelopeSchema, live.body)
-    expect(sessionMessage.message?.model).toBe('opencode/qwen3.6-plus-free')
-    expect(sessionMessage.message?.content).toBe('hello daemon')
-    expect(JSON.parse(sessionMessage.message?.metadataJson ?? '{}')).toMatchObject({
-      mention_actor_ids: ['agent-1'],
-      display_mention_actor_ids: ['agent-1'],
-    })
-    // Runtime ensure now runs after the live publish as a best-effort,
-    // non-blocking cold-start, so wait for it rather than asserting synchronously.
+    // The member ACL denies clients PUB on session/live; FC publishes the row.
+    expect(mocks.mqttPublish).not.toHaveBeenCalled()
+    // Runtime ensure runs after the insert as a best-effort, non-blocking
+    // cold-start, so wait for it rather than asserting synchronously.
     await vi.waitFor(() => {
       expect(ensureAgentRuntimesForSession).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -253,10 +246,10 @@ describe('outbox sender', () => {
     expect(mocks.listParticipants).toHaveBeenCalledWith('sess-new', { fresh: true })
   })
 
-  it('fans out to members even when the mentioned daemon runtime cannot be ensured', async () => {
-    // Daemon offline / errored: ensuring its runtime rejects. Broadcasting the
-    // human's message to OTHER members must NOT depend on that — otherwise an
-    // offline daemon silently swallows real-time delivery to everyone else.
+  it('delivers even when the mentioned daemon runtime cannot be ensured', async () => {
+    // Daemon offline / errored: ensuring its runtime rejects. Delivering the
+    // human's message (the Cloud insert, which FC fans out to other members)
+    // must NOT depend on that.
     const { ensureAgentRuntimesForSession } = await import('@/lib/teamclu/ensure-agent-runtime')
     vi.mocked(ensureAgentRuntimesForSession).mockRejectedValueOnce(
       new Error('daemon offline'),
@@ -278,9 +271,8 @@ describe('outbox sender', () => {
 
     startOutboxSender()
 
-    // The live event must reach the session topic so other members see it.
     await vi.waitFor(() => {
-      expect(mocks.mqttPublish).toHaveBeenCalled()
+      expect(mocks.insertOutgoingMessage).toHaveBeenCalled()
     })
 
     // And the message is considered delivered — an unreachable daemon does not
@@ -292,10 +284,11 @@ describe('outbox sender', () => {
     })
   })
 
-  it('publishes the live event before ensuring the agent runtime', async () => {
+  it('persists the message before ensuring the agent runtime', async () => {
+    // Daemon catch-up after runtimeStart reads the persisted rows.
     const order: string[] = []
-    mocks.mqttPublish.mockImplementation(async () => {
-      order.push('publish')
+    mocks.insertOutgoingMessage.mockImplementation(async () => {
+      order.push('insert')
     })
     const { ensureAgentRuntimesForSession } = await import('@/lib/teamclu/ensure-agent-runtime')
     vi.mocked(ensureAgentRuntimesForSession).mockImplementation(async () => {
@@ -319,14 +312,14 @@ describe('outbox sender', () => {
     startOutboxSender()
 
     await vi.waitFor(() => {
-      expect(order).toContain('publish')
+      expect(order).toContain('insert')
       expect(order).toContain('ensure')
     })
-    expect(order.indexOf('publish')).toBeLessThan(order.indexOf('ensure'))
+    expect(order.indexOf('insert')).toBeLessThan(order.indexOf('ensure'))
   })
 
-  it('retries agent-mentioned messages when MQTT publish fails', async () => {
-    mocks.mqttPublish.mockRejectedValue(new Error('mqtt not connected'))
+  it('retries agent-mentioned messages when the Cloud insert fails', async () => {
+    mocks.insertOutgoingMessage.mockRejectedValue(new Error('network down'))
 
     const { useOutboxStore } = await import('@/stores/outbox-store')
     const { startOutboxSender } = await import('../outbox-sender')
@@ -348,7 +341,7 @@ describe('outbox sender', () => {
       const entry = useOutboxStore.getState().byId['msg-1']
       expect(entry.state).toBe('pending')
       expect(entry.attemptCount).toBe(1)
-      expect(entry.lastError).toMatch(/mqtt not connected/)
+      expect(entry.lastError).toMatch(/network down/)
     })
   })
 
@@ -381,7 +374,6 @@ describe('outbox sender', () => {
       expect(entry.state).toBe('delivered')
       expect(entry.lastError).toBeNull()
     })
-    expect(mocks.mqttPublish).toHaveBeenCalled()
   })
 
   it('stops at once when the server refuses the message, instead of retrying a no', async () => {
@@ -614,7 +606,7 @@ describe('outbox sender', () => {
     )
   })
 
-  it('local-only mentions: runtimeStart → ingest → MQTT → Cloud; Cloud failure still delivers', async () => {
+  it('local-only mentions: runtimeStart → ingest → Cloud; a Cloud failure keeps the row for retry', async () => {
     const order: string[] = []
     mocks.isTauri.mockReturnValue(true)
     mocks.getLocalDaemonActorId.mockResolvedValue('agent-local')
@@ -628,9 +620,6 @@ describe('outbox sender', () => {
     })
     mocks.ingestSessionLiveLocally.mockImplementation(async () => {
       order.push('ingest')
-    })
-    mocks.mqttPublish.mockImplementation(async () => {
-      order.push('mqtt')
     })
     mocks.insertOutgoingMessage.mockImplementation(async () => {
       order.push('cloud')
@@ -656,10 +645,13 @@ describe('outbox sender', () => {
 
     await vi.waitFor(() => {
       const entry = useOutboxStore.getState().byId['msg-local-fast']
-      expect(entry?.state).toBe('delivered')
+      expect(entry?.localDeliveredAt).toBeTruthy()
+      expect(entry?.attemptCount).toBe(1)
+      expect(entry?.state).toBe('pending')
     })
 
-    expect(order).toEqual(['runtimeStart', 'ingest', 'mqtt', 'cloud'])
+    expect(order.slice(0, 3)).toEqual(['runtimeStart', 'ingest', 'cloud'])
+    expect(mocks.mqttPublish).not.toHaveBeenCalled()
     expect(mocks.runtimeStart).toHaveBeenCalledWith(
       expect.objectContaining({
         targetActorId: 'agent-local',
@@ -673,6 +665,11 @@ describe('outbox sender', () => {
       'session-1',
       expect.any(Uint8Array),
     )
+    const ingestBytes = mocks.ingestSessionLiveLocally.mock.calls[0][1] as Uint8Array
+    const live = fromBinary(LiveEventEnvelopeSchema, ingestBytes)
+    const sessionMessage = fromBinary(SessionMessageEnvelopeSchema, live.body)
+    expect(sessionMessage.message?.content).toBe('@Local hi')
+    expect(sessionMessage.message?.model).toBe('opencode/qwen')
     expect(ensureAgentRuntimesForSession).not.toHaveBeenCalled()
   })
 
@@ -721,61 +718,14 @@ describe('outbox sender', () => {
     clearThreadForkMetadataForTests()
   })
 
-  it('local-only mentions still deliver when the broker is down', async () => {
-    // The whole point of the local fast path: the agent this message is
-    // addressed to already has it (loopback ingest), so a dead broker must not
-    // report a delivery that happened as one that did not — which left the
-    // user staring at a failed bubble while the agent replied to it.
-    // Contrast with the remote path, which legitimately retries on publish
-    // failure ("retries agent-mentioned messages when MQTT publish fails").
+  it('a fast-path send whose Cloud insert failed retries the insert only', async () => {
     mocks.isTauri.mockReturnValue(true)
     mocks.getLocalDaemonActorId.mockResolvedValue('agent-local')
     mocks.cachedSessionWorkspaceForLocalDaemon.mockResolvedValue({
       workspaceId: 'ws-session-cache',
       workspacePath: '/Users/me/copilot',
     })
-    mocks.runtimeStart.mockResolvedValue({})
-    mocks.ingestSessionLiveLocally.mockResolvedValue(undefined)
-    mocks.mqttPublish.mockRejectedValue(new Error('mqtt not connected'))
-    mocks.insertOutgoingMessage.mockResolvedValue(undefined)
-
-    const { useOutboxStore } = await import('@/stores/outbox-store')
-    const { startOutboxSender } = await import('../outbox-sender')
-
-    await useOutboxStore.getState().enqueue({
-      messageId: 'msg-local-no-broker',
-      teamId: 'team-1',
-      sessionId: 'session-1',
-      senderActorId: 'member-1',
-      content: '@Local hi',
-      model: 'opencode/qwen',
-      mentionActorIds: ['agent-local'],
-      attachmentUrls: [],
-    })
-
-    startOutboxSender()
-
-    await vi.waitFor(() => {
-      const entry = useOutboxStore.getState().byId['msg-local-no-broker']
-      expect(entry?.state).toBe('delivered')
-    })
-
-    // Delivery still reached the agent, and Cloud history still got written.
-    expect(mocks.ingestSessionLiveLocally).toHaveBeenCalled()
-    expect(mocks.insertOutgoingMessage).toHaveBeenCalled()
-  })
-
-  it('local delivery survives both the broker and Cloud being down', async () => {
-    mocks.isTauri.mockReturnValue(true)
-    mocks.getLocalDaemonActorId.mockResolvedValue('agent-local')
-    mocks.cachedSessionWorkspaceForLocalDaemon.mockResolvedValue({
-      workspaceId: 'ws-session-cache',
-      workspacePath: '/Users/me/copilot',
-    })
-    mocks.runtimeStart.mockResolvedValue({})
-    mocks.ingestSessionLiveLocally.mockResolvedValue(undefined)
-    mocks.mqttPublish.mockRejectedValue(new Error('mqtt not connected'))
-    mocks.insertOutgoingMessage.mockRejectedValue(new Error('cloud down'))
+    mocks.insertOutgoingMessage.mockRejectedValueOnce(new Error('cloud down'))
 
     const { useOutboxStore } = await import('@/stores/outbox-store')
     const { startOutboxSender } = await import('../outbox-sender')
@@ -793,11 +743,65 @@ describe('outbox sender', () => {
 
     startOutboxSender()
 
-    await vi.waitFor(() => {
-      const entry = useOutboxStore.getState().byId['msg-local-offline']
-      expect(entry?.state).toBe('delivered')
+    await vi.waitFor(
+      () => {
+        expect(useOutboxStore.getState().byId['msg-local-offline']?.state).toBe('delivered')
+      },
+      { timeout: 5000 },
+    )
+    // The agent got the prompt once; only the Cloud insert was repeated.
+    expect(mocks.ingestSessionLiveLocally).toHaveBeenCalledTimes(1)
+    expect(mocks.runtimeStart).toHaveBeenCalledTimes(1)
+    expect(mocks.insertOutgoingMessage).toHaveBeenCalledTimes(2)
+    expect(mocks.insertOutgoingMessage.mock.calls[1][0]).toMatchObject({
+      id: 'msg-local-offline',
+      content: '@Local hi',
+      metadata: { mention_actor_ids: ['agent-local'] },
     })
-    expect(mocks.ingestSessionLiveLocally).toHaveBeenCalled()
+    // The stamp reached libsql, so a restart in between would not re-deliver.
+    expect(mocks.upsertOutbox).toHaveBeenCalledWith(
+      expect.objectContaining({
+        messageId: 'msg-local-offline',
+        localDeliveredAt: expect.any(String),
+      }),
+    )
+  })
+
+  it('a row hydrated with localDeliveredAt is not handed to the daemon again', async () => {
+    mocks.isTauri.mockReturnValue(true)
+    mocks.getLocalDaemonActorId.mockResolvedValue('agent-local')
+    mocks.cachedSessionWorkspaceForLocalDaemon.mockResolvedValue({
+      workspaceId: 'ws-session-cache',
+      workspacePath: '/Users/me/copilot',
+    })
+    mocks.listAllOutbox.mockResolvedValue([
+      {
+        messageId: 'msg-after-restart',
+        teamId: 'team-1',
+        sessionId: 'session-1',
+        senderActorId: 'member-1',
+        content: '@Local hi',
+        mentionActorIdsJson: JSON.stringify(['agent-local']),
+        state: 'pending',
+        attemptCount: 3,
+        nextAttemptAt: null,
+        localDeliveredAt: '2026-12-02T09:00:00.000Z',
+        createdAt: '2026-12-02T09:00:00.000Z',
+        updatedAt: '2026-12-02T09:00:05.000Z',
+      },
+    ])
+
+    const { useOutboxStore } = await import('@/stores/outbox-store')
+    const { startOutboxSender } = await import('../outbox-sender')
+    await useOutboxStore.getState().hydrate()
+    startOutboxSender()
+
+    await vi.waitFor(() => {
+      expect(useOutboxStore.getState().byId['msg-after-restart']?.state).toBe('delivered')
+    })
+    expect(mocks.insertOutgoingMessage).toHaveBeenCalledTimes(1)
+    expect(mocks.ingestSessionLiveLocally).not.toHaveBeenCalled()
+    expect(mocks.runtimeStart).not.toHaveBeenCalled()
   })
 
   it('isLocalOnlyAgentMention requires every mention to be the local daemon', async () => {

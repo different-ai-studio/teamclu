@@ -46,7 +46,10 @@ async function estimateVision(opts) {
     let pages = [];
     try {
       pages = parsePages(fs.readFileSync(abs));
-    } catch {
+    } catch (error) {
+      // A password stops this file only. It is not a vision page, and it must
+      // not hold the rest of the folder on the cost prompt.
+      if (String(error && error.message) === "pdf_encrypted") continue;
       unreadable.push({ path: item.path, reason: "unreadable" });
       continue;
     }
