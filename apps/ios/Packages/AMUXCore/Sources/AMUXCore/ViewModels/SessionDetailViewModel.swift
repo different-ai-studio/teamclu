@@ -2951,10 +2951,10 @@ public final class SessionDetailViewModel {
                            replyTo: String? = nil, agentIDs: Set<String>? = nil,
                            modelContext: ModelContext? = nil) async throws {
         if let session, let teamcluService {
-            // Session-backed chats use the session live stream as the
-            // canonical messaging channel so other collaborators see the
-            // user's prompt too. The daemon subscribes to session/{sid}/live
-            // and forwards each message to its bound ACP runtime.
+            // Session-backed chats persist the prompt through the Cloud API;
+            // FC publishes the row on session/{sid}/live for the other
+            // collaborators and on each mentioned agent's inbox, which is
+            // how the daemon hears it.
             //
             // An `@Name` typed inline addresses that agent just like a
             // picker pick: light its chip (the desktop keeps its pill in
@@ -3001,8 +3001,8 @@ public final class SessionDetailViewModel {
                 if dirty { recomputeGroups() }
             }
 
-            // 2. Hand the body off to the outbox. The sender loop will
-            //    drive MQTT publish + Supabase persist with retries.
+            // 2. Hand the body off to the outbox. The sender loop drives
+            //    the Cloud insert with retries.
             //    Falls back to the legacy synchronous path when the
             //    outbox sender hasn't been wired in (e.g. tests).
             //
@@ -3669,8 +3669,8 @@ public final class SessionDetailViewModel {
     /// context without answering. Persisted before publishing: the target
     /// session is not open here and nothing would retry a lost publish.
     public func forward(_ text: String, toSessionID sessionID: String) async throws {
-        guard let teamcluService else { throw TeamcluService.SendMessageError.mqttUnavailable }
-        try await teamcluService.sendMessage(sessionId: sessionID, content: text, persistFirst: true)
+        guard let teamcluService else { throw TeamcluService.SendMessageError.serviceUnavailable }
+        try await teamcluService.sendMessage(sessionId: sessionID, content: text)
     }
 
     /// The prompt that started the turn shown as feed item `turnItemID`:

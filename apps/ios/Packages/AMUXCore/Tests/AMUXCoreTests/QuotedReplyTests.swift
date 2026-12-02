@@ -2,13 +2,9 @@ import XCTest
 import SwiftData
 @testable import AMUXCore
 
-private actor PublishLog {
-    private(set) var payloads: [Data] = []
-    func append(_ data: Data) { payloads.append(data) }
-}
-
 /// A reply composed on iOS carries the quoted message's id the whole way:
-/// the local bubble, the MQTT message the daemon reads, and the history row.
+/// the local bubble, the row it is persisted as (which FC hands to the daemon
+/// and the other clients), and the history row.
 @MainActor
 final class QuotedReplyTests: XCTestCase {
 
@@ -35,17 +31,18 @@ final class QuotedReplyTests: XCTestCase {
     }
 
     func testSendingAReplyCarriesTheTargetOnTheBubbleAndOnTheWire() async throws {
-        let log = PublishLog()
+        let repo = RecordingMessagesRepository()
         let mqtt = MQTTService(
             subscribeHook: { _ in }, unsubscribeHook: { _ in },
-            publishHook: { _, payload, _ in await log.append(payload) }
+            publishHook: { _, _, _ in }
         )
         let container = try ModelContainer(
             for: Session.self, AgentAttachment.self, AgentEvent.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true)
         )
         let service = TeamcluService()
-        service.configureRuntimeForTesting(mqtt: mqtt, teamId: "team-1", peerId: "p", modelContainer: container)
+        service.configureRuntimeForTesting(mqtt: mqtt, teamId: "team-1", peerId: "p",
+                                           modelContainer: container, messagesRepository: repo)
         service.setLocalMemberIdForTesting("human-1")
         let context = container.mainContext
         let session = Session(sessionId: "session-1", teamId: "team-1")
@@ -60,11 +57,8 @@ final class QuotedReplyTests: XCTestCase {
         let bubble = try XCTUnwrap(vm.events.last { $0.eventType == "user_prompt" })
         XCTAssertEqual(bubble.replyToMessageID, "m-1")
 
-        let payloads = await log.payloads
-        let payload = try XCTUnwrap(payloads.first)
-        let live = try Teamclu_LiveEventEnvelope(serializedBytes: payload)
-        let message = try Teamclu_SessionMessageEnvelope(serializedBytes: live.body).message
-        XCTAssertEqual(message.replyToMessageID, "m-1")
+        let inserted = await repo.inserted
+        XCTAssertEqual(try XCTUnwrap(inserted.first).replyToMessageID, "m-1")
         withExtendedLifetime(container) {}
     }
 

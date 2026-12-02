@@ -70,16 +70,13 @@ final class MessageTranscriptTests: XCTestCase {
         try await vm.forward("Ann: hi", toSessionID: "session-2")
 
         let inserted = await repo.inserted
-        XCTAssertEqual(inserted.map(\.sessionID), ["session-2"], "persisted before publishing")
+        XCTAssertEqual(inserted.map(\.sessionID), ["session-2"])
+        XCTAssertEqual(inserted.first?.content, "Ann: hi")
+        XCTAssertEqual(inserted.first?.mentionActorIDs, [])
 
+        // The insert is the delivery; FC publishes the row on session/live.
         let sent = await log.payloads
-        let (topic, payload) = try XCTUnwrap(sent.last)
-        XCTAssertEqual(topic, MQTTTopics.sessionLive(teamID: "team-1", sessionID: "session-2"))
-        let envelope = try Teamclu_SessionMessageEnvelope(
-            serializedBytes: try Teamclu_LiveEventEnvelope(serializedBytes: payload).body
-        )
-        XCTAssertEqual(envelope.message.content, "Ann: hi")
-        XCTAssertTrue(envelope.mentionActorIds.isEmpty)
+        XCTAssertTrue(sent.isEmpty, "no client publish on session/live")
         withExtendedLifetime(container) {}
     }
 }

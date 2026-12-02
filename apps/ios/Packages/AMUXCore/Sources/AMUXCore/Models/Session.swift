@@ -21,7 +21,7 @@ public final class Session {
     /// no unarchive UI yet. Local-only.
     public var isArchived: Bool = false
     /// Set by NewSessionSheet to the first user message, cleared once the
-    /// session/live publish succeeds. The detail view treats this as a
+    /// first message is persisted. The detail view treats this as a
     /// "loading" gate: composer disabled while non-nil so the user can't
     /// race in a second message before the first one has been delivered.
     public var pendingFirstMessage: String?
