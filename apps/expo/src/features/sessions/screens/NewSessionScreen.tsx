@@ -74,6 +74,14 @@ export type NewSessionScreenProps = {
   }) => Promise<void> | void;
   /** Set when opened from an idea: the session is linked to it and its text prefaces the first message. */
   selectedIdeaId?: string | null;
+  /**
+   * Set when opened from an actor's page: an agent becomes the session's
+   * agent, a member is added as a collaborator. Applied once, when the actor
+   * list has it.
+   */
+  initialActorId?: string | null;
+  /** Set when opened from an app's page: the app starts picked. */
+  initialAppId?: string | null;
   workspaces?: ReadonlyArray<AgentWorkspaceChoice>;
 };
 
@@ -110,13 +118,15 @@ export function NewSessionScreen({
   onClose,
   onCreate,
   selectedIdeaId = null,
+  initialActorId = null,
+  initialAppId = null,
   workspaces = [],
 }: NewSessionScreenProps) {
   const { t } = useTranslation();
   const [firstMessage, setFirstMessage] = useState("");
   const [collaboratorIds, setCollaboratorIds] = useState<string[]>([]);
   const [primaryAgentId, setPrimaryAgentId] = useState<string | null>(null);
-  const [pickedAppId, setPickedAppId] = useState<string | null>(null);
+  const [pickedAppId, setPickedAppId] = useState<string | null>(initialAppId);
   const [agentWorkspacesForApp, setAgentWorkspacesForApp] = useState<AgentWorkspaceChoice[]>([]);
   const [isCheckingAppCheckout, setIsCheckingAppCheckout] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -156,15 +166,35 @@ export function NewSessionScreen({
 
   const effectivePrimaryAgentId = primaryAgent?.actorId ?? pickedAgentIds[0] ?? null;
 
+  // Opened from an actor's page: seat that actor before the default applies.
+  const appliedInitialActor = useRef(false);
+  useEffect(() => {
+    if (appliedInitialActor.current || !initialActorId) return;
+    if (initialActorId === currentMemberActorId) return;
+    const actor = actorById.get(initialActorId);
+    if (!actor) return;
+    appliedInitialActor.current = true;
+    if (isAgentActor(actor)) {
+      didChooseAgent.current = true;
+      setPrimaryAgentId(actor.actorId);
+    } else {
+      setCollaboratorIds((prev) => (prev.includes(actor.actorId) ? prev : [...prev, actor.actorId]));
+    }
+  }, [actorById, currentMemberActorId, initialActorId]);
+
   // Start with the viewer's default agent (iOS `selectDefaultAgent`), unless
   // they already picked one or brought agents in some other way.
   useEffect(() => {
     if (didChooseAgent.current || primaryAgentId) return;
     if (!defaultAgentId) return;
+    // An agent preselected from its page wins once the actors load (the
+    // effect above runs first and marks the choice made); hold the default
+    // back until then so it does not flash in first.
+    if (initialActorId && actorById.size === 0) return;
     const agent = actorById.get(defaultAgentId);
     if (!agent || !isAgentActor(agent)) return;
     setPrimaryAgentId(defaultAgentId);
-  }, [actorById, defaultAgentId, primaryAgentId]);
+  }, [actorById, defaultAgentId, initialActorId, primaryAgentId]);
 
   const pickedApp = useMemo(
     () => (pickedAppId ? apps?.find((app) => app.id === pickedAppId) ?? null : null),

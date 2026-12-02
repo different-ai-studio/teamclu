@@ -1,10 +1,10 @@
 import { Ionicons } from "@expo/vector-icons";
-import * as WebBrowser from "expo-web-browser";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ActivityIndicator,
+  Linking,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -33,7 +33,9 @@ import {
   createConfiguredTeamAppsApi,
 } from "../../src/features/apps/team-apps-api";
 import { recallTeamApp, rememberTeamApps } from "../../src/features/apps/team-apps-memory";
+import { HomeComposerBar } from "../../src/features/sessions/components/HomeComposerBar";
 import { cloudAuth } from "../../src/lib/auth/cloud-auth";
+import { showActionSheet } from "../../src/ui/action-sheet";
 import { Hairline } from "../../src/ui/atoms/Hairline";
 import { SectionEyebrow } from "../../src/ui/atoms/SectionEyebrow";
 import { GlassHeader, GLASS_HEADER_HEIGHT } from "../../src/ui/GlassHeader";
@@ -117,6 +119,29 @@ export default function TeamAppDetailRoute() {
 
   const url = app ? teamAppOpenableUrl(app) : null;
 
+  // Inside TeamClu (the shortcuts web view) or handed to the system browser.
+  const chooseOpen = (target: string) => {
+    showActionSheet(
+      [
+        {
+          label: t("Open in TeamClu"),
+          run: () =>
+            router.push({
+              pathname: "/(app)/shortcut-web",
+              params: { url: target, title: app?.name ?? "" },
+            }),
+        },
+        { label: t("Open in browser"), run: () => void Linking.openURL(target) },
+      ],
+      { cancelLabel: t("Cancel"), title: t("Open with") },
+    );
+  };
+
+  // The same way into a new session as the home screen's, with this app
+  // already picked. Not for an app without code yet — no agent can have a
+  // checkout of it.
+  const canStartSession = app !== null && !teamAppNeedsDesktopSetup(app);
+
   return (
     <View style={styles.screen}>
       <GlassHeader>
@@ -179,7 +204,8 @@ export default function TeamAppDetailRoute() {
           {url ? (
             <Pressable
               accessibilityRole="link"
-              onPress={() => void WebBrowser.openBrowserAsync(url)}
+              onPress={() => chooseOpen(url)}
+              testID="apps.openAppButton"
               style={({ pressed }) => [styles.openCard, pressed ? styles.pressed : null]}
             >
               <Ionicons color={colors.cinnabar} name="open-outline" size={18} />
@@ -250,6 +276,13 @@ export default function TeamAppDetailRoute() {
           </View>
         </ScrollView>
       )}
+      {canStartSession && app ? (
+        <HomeComposerBar
+          agentName={null}
+          onCompose={() => router.push(`/(app)/new-session?appId=${encodeURIComponent(app.id)}`)}
+          placeholder={t("Start a session about {{name}}…", { name: app.name || app.slug })}
+        />
+      ) : null}
     </View>
   );
 }

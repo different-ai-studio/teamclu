@@ -39,8 +39,10 @@ import { t } from "../../src/lib/i18n";
 export default function NewSessionRoute() {
   const { t: tHook } = useTranslation();
   const router = useRouter();
-  const params = useLocalSearchParams<{ ideaId?: string }>();
+  const params = useLocalSearchParams<{ ideaId?: string; actorId?: string; appId?: string }>();
   const ideaId = typeof params.ideaId === "string" ? params.ideaId : null;
+  const initialActorId = typeof params.actorId === "string" ? params.actorId : null;
+  const initialAppId = typeof params.appId === "string" ? params.appId : null;
   const { state } = useOnboarding();
   const teamMqtt = useTeamMqtt();
   const connectedAgentsStore = useConnectedAgentsStore();
@@ -171,6 +173,8 @@ export default function NewSessionRoute() {
       lastContactByActorId={lastContact}
       loadAgentWorkspaces={loadAgentWorkspaces}
       selectedIdeaId={ideaId}
+      initialActorId={initialActorId}
+      initialAppId={initialAppId}
       workspaces={workspaces}
       onClose={() => router.back()}
       onCreate={async ({

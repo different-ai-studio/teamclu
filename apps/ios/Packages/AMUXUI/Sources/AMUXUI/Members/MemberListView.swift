@@ -341,10 +341,10 @@ private struct ActorRow: View {
         // is communicated through copy ("Human"/"Agent") and the avatar
         // shape elsewhere; per "spare the vermillion", no extra color here.
         if actor.isMember {
-            return ("Human", Color.amux.basalt)
+            return (ActorKindLabel.member, Color.amux.basalt)
         }
         if actor.isAgent {
-            return ("Agent", Color.amux.basalt)
+            return (ActorKindLabel.agent, Color.amux.basalt)
         }
         return ("External", Color.amux.basalt)
     }

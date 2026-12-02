@@ -1116,5 +1116,16 @@
   "Image on clipboard": "Image on clipboard",
   "Paste image": "Paste image",
   "Double-tap to zoom": "Double-tap to zoom",
-  "More": "More"
+  "More": "More",
+  "kind.member": "Member",
+  "kind.agent": "Agent",
+  "status.active": "Active",
+  "status.invited": "Invited",
+  "status.disabled": "Disabled",
+  "status.archived": "Archived",
+  "Start a chat": "Start a chat",
+  "Open with": "Open with",
+  "Open in TeamClu": "Open in TeamClu",
+  "Open in browser": "Open in browser",
+  "Start a session about {{name}}…": "Start a session about {{name}}…"
 }

@@ -19,6 +19,8 @@ import { formatRelativeTime } from "../../../lib/relative-time";
 import { t } from "../../../lib/i18n";
 import { GlassHeader, GLASS_HEADER_HEIGHT } from "../../../ui/GlassHeader";
 import { colors, hai, radii, spacing, typography } from "../../../ui/theme";
+import { PrimaryButton } from "../../../ui/button";
+import { actorKindLabelFor, actorStatusIcon } from "../actor-kind";
 import { isActorOnline, type Actor } from "../actor-types";
 import type { AgentAuthorizedHuman } from "../connected-agent-types";
 import type { MemberActivityStats } from "../member-activity-stats";
@@ -61,6 +63,11 @@ export type ActorDetailScreenProps = {
   onRemoveAgentWorkspace?: (workspaceId: string) => void;
   onRevokeAuthorizedHuman?: (memberActorId: string) => void;
   onSelectSession?: (sessionId: string) => void;
+  /**
+   * Opens the new-session screen with this actor preselected. Omitted (the
+   * viewer's own page, an agent they cannot reach) hides the button.
+   */
+  onStartSession?: () => void;
   /** Drill into this actor's installed skills / MCP servers, or the team's env keys. */
   onSelectResource?: (kind: TeamResourceKind) => void;
   onShareAgentToTeam?: () => void;
@@ -124,9 +131,7 @@ function deriveHeroStyle(actor: Actor, isMe: boolean) {
 }
 
 function deriveKindLabel(actor: Actor): string {
-  if (actor.actorType === "member") return t("Human");
-  if (actor.actorType === "agent") return t("Agent");
-  return t("External");
+  return actorKindLabelFor(actor, t);
 }
 
 function deriveSubtitle(actor: Actor, isMe: boolean): string {
@@ -166,6 +171,7 @@ export function ActorDetailScreen({
   onRevokeAuthorizedHuman,
   onSelectResource,
   onSelectSession,
+  onStartSession,
   onShareAgentToTeam,
   onUpdateAgentDefaults,
   recentSessions,
@@ -211,6 +217,14 @@ export function ActorDetailScreen({
         ) : (
           <>
             <HeroCard actor={actor} isMe={isMe} />
+
+            {onStartSession ? (
+              <PrimaryButton
+                label={tHook("Start a chat")}
+                onPress={onStartSession}
+                testID="actorDetail.startSessionButton"
+              />
+            ) : null}
 
             {/* Agents count what is installed on them; people count what they
                 did. Skills / MCP are an agent's installs — a person has
@@ -311,7 +325,7 @@ export function ActorDetailScreen({
                     <Hairline />
                     <DetailRow label={tHook("Role")} value={actor.role ?? tHook("member")} />
                     <Hairline />
-                    <DetailRow label={tHook("Status")} value={capitalize(actor.memberStatus)} />
+                    <StatusRow label={tHook("Status")} status={actor.memberStatus} />
                     {actor.email ? (
                       <>
                         <Hairline />
@@ -333,7 +347,7 @@ export function ActorDetailScreen({
                       value={actor.defaultAgentType ?? actor.agentTypes[0] ?? "—"}
                     />
                     <Hairline />
-                    <DetailRow label={tHook("Status")} value={capitalize(actor.agentStatus)} />
+                    <StatusRow label={tHook("Status")} status={actor.agentStatus} />
                     <Hairline />
                     <DetailRow
                       label={tHook("Visibility")}
@@ -636,9 +650,27 @@ function DetailRow({
   );
 }
 
-function capitalize(value: string | null | undefined): string {
-  if (!value) return "—";
-  return value.charAt(0).toUpperCase() + value.slice(1);
+/** The account status as an icon; the word is left to screen readers. */
+function StatusRow({ label, status }: { label: string; status: string | null | undefined }) {
+  const { t: tHook } = useTranslation();
+  const icon = actorStatusIcon(status, tHook);
+  return (
+    <View style={styles.detailRow}>
+      <Text style={styles.detailLabel}>{label}</Text>
+      {icon ? (
+        <Ionicons
+          accessibilityLabel={icon.label}
+          accessible
+          color={icon.color}
+          name={icon.name}
+          size={20}
+          testID="actorDetail.statusIcon"
+        />
+      ) : (
+        <Text style={styles.detailValue}>—</Text>
+      )}
+    </View>
+  );
 }
 
 function formatJoined(value: string | null | undefined): string {

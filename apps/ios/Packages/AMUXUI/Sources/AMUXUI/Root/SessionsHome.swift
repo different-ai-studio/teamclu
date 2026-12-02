@@ -158,6 +158,11 @@ public struct SessionsHome: View {
                                 onOpenApps: { showApps = true })
             }
         }
+        // Actor and app pages present their own "new session" sheet from
+        // this, so it stacks on whatever they sit in (the apps sheet).
+        .environment(\.newSessionSheet, NewSessionSheetFactory { intent in
+            AnyView(newSessionSheet(intent))
+        })
         .onChange(of: navigationPath) { old, new in
             // M1 starts at the push itself — list tap, push notification
             // and new session all land here — so it includes building the
@@ -231,6 +236,16 @@ public struct SessionsHome: View {
                 .disabled(shortcutsStore == nil)
             }
             ToolbarItem(placement: .navigationBarTrailing) {
+                Button { showNewSession = true } label: {
+                    Image(systemName: "square.and.pencil")
+                        .font(.title3)
+                        .foregroundStyle(.primary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("New Session")
+                .accessibilityIdentifier("sessions.newSessionButton")
+            }
+            ToolbarItem(placement: .navigationBarTrailing) {
                 menu
             }
         }
@@ -257,29 +272,8 @@ public struct SessionsHome: View {
             }
         }
         .sheet(isPresented: $showNewSession) {
-            NewSessionSheet(mqtt: mqtt,
-                            peerId: "ios-\(pairing.authToken.prefix(6))",
-                            teamcluService: teamcluService,
-                            teamID: activeTeam?.id ?? "",
-                            currentActorID: currentActorID,
-                            isAgentAvailable: pairing.isPaired,
-                            connectedAgentsStore: connectedAgentsStore,
-                            actorStore: actorStore,
-                            agentPresenceStore: agentPresenceStore,
-                            workspacesRepository: workspacesRepository,
-                            sessionsRepository: sessionsRepository,
-                            teamAppsStore: teamAppsStore,
-                            viewModel: viewModel,
-                            defaultAgentID: defaultAgentID,
-                            ideaStore: ideaStore) { agentId in
-                navigationPath = [agentId]
-                // Pull the freshly-created Supabase rows (sessions +
-                // workspaces) into the local cache so
-                // the row's agent type / workspace populate without
-                // waiting for the user to pull-to-refresh.
-                Task { await refreshSessionsFromBackend() }
-            }
-            .modifier(ZoomTransitionModifier(sourceID: "newSession", namespace: sheetTransition))
+            newSessionSheet(NewSessionIntent())
+                .modifier(ZoomTransitionModifier(sourceID: "newSession", namespace: sheetTransition))
         }
         .sheet(isPresented: $showInvite) {
             if let actorStore {
@@ -426,6 +420,43 @@ public struct SessionsHome: View {
                 actorStore: actorStore,
                 agentPresenceStore: agentPresenceStore
             )
+        }
+    }
+
+    /// The new-session sheet, wired to this screen's stores. Creating a
+    /// session closes the apps sheet if it was opened from there, then lands
+    /// on the new session.
+    private func newSessionSheet(_ intent: NewSessionIntent) -> some View {
+        NewSessionSheet(mqtt: mqtt,
+                        peerId: "ios-\(pairing.authToken.prefix(6))",
+                        teamcluService: teamcluService,
+                        teamID: activeTeam?.id ?? "",
+                        currentActorID: currentActorID,
+                        isAgentAvailable: pairing.isPaired,
+                        connectedAgentsStore: connectedAgentsStore,
+                        actorStore: actorStore,
+                        agentPresenceStore: agentPresenceStore,
+                        workspacesRepository: workspacesRepository,
+                        sessionsRepository: sessionsRepository,
+                        teamAppsStore: teamAppsStore,
+                        viewModel: viewModel,
+                        preselectedCollaborators: intent.collaborators,
+                        preselectedAppID: intent.appID,
+                        defaultAgentID: defaultAgentID,
+                        ideaStore: ideaStore) { sessionKey in
+            if showApps {
+                // Close the sheet first, then push: presenting and pushing
+                // in the same transaction leaves the stack animating behind
+                // a sheet that is still up.
+                showApps = false
+                DispatchQueue.main.async { navigationPath = [sessionKey] }
+            } else {
+                navigationPath = [sessionKey]
+            }
+            // Pull the freshly-created rows (sessions + workspaces) into the
+            // local cache so the row's agent type / workspace populate
+            // without waiting for the user to pull-to-refresh.
+            Task { await refreshSessionsFromBackend() }
         }
     }
 

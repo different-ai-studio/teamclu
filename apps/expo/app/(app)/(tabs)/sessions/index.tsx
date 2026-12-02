@@ -456,6 +456,7 @@ export default function SessionsIndexRoute() {
         }
         await controller.refresh();
       }}
+      onNewSession={() => router.push("/(app)/new-session")}
       onOpenActors={() => router.push("/(app)/(tabs)/actors")}
       onOpenIdeas={() => router.push("/(app)/(tabs)/ideas")}
       onOpenSearch={() => router.push("/(app)/(tabs)/search")}

@@ -12,6 +12,7 @@ import {
 } from "react-native";
 
 import { ActorRow } from "../../actors/components/ActorRow";
+import { actorKindLabel } from "../../actors/actor-kind";
 import { isAgentActor, isMemberActor, type Actor } from "../../actors/actor-types";
 import { Hairline } from "../../../ui/atoms/Hairline";
 import { SectionEyebrow } from "../../../ui/atoms/SectionEyebrow";
@@ -157,7 +158,7 @@ export function MemberPickerSheet({
             {humans.length > 0 ? (
               <View style={styles.section}>
                 <SectionEyebrow
-                  label={`${t("MEMBERS")} · ${humans.length}`}
+                  label={`${actorKindLabel("member", t)} · ${humans.length}`}
                   style={styles.sectionLabel}
                 />
                 <View>
@@ -177,7 +178,7 @@ export function MemberPickerSheet({
             {agents.length > 0 ? (
               <View style={styles.section}>
                 <SectionEyebrow
-                  label={`${t("AGENTS")} · ${agents.length}`}
+                  label={`${actorKindLabel("agent", t)} · ${agents.length}`}
                   style={styles.sectionLabel}
                 />
                 <View>

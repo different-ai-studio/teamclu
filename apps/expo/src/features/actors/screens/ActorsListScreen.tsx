@@ -18,6 +18,7 @@ import { PrimaryButton } from "../../../ui/button";
 import { HeaderBackButton } from "../../../ui/HeaderBackButton";
 import { PageHeader } from "../../../ui/PageHeader";
 import { colors, radii, spacing, typography } from "../../../ui/theme";
+import { actorKindLabel } from "../actor-kind";
 import { ActorRow } from "../components/ActorRow";
 import {
   SegmentedFilter,
@@ -162,8 +163,8 @@ export function ActorsListScreen({
 
   const segments: SegmentedFilterSegment<Filter>[] = [
     { tag: "all", title: t("All"), count: humans.length + agents.length },
-    { tag: "humans", title: t("Humans"), count: humans.length },
-    { tag: "agents", title: t("Agents"), count: agents.length },
+    { tag: "humans", title: actorKindLabel("member", t), count: humans.length },
+    { tag: "agents", title: actorKindLabel("agent", t), count: agents.length },
   ];
 
   const visibleHumans = filter === "agents" ? [] : humans;
@@ -289,7 +290,7 @@ export function ActorsListScreen({
                 actors={visibleHumans}
                 currentActorId={currentActorId}
                 onSelectActor={onSelectActor}
-                title={t("Humans · {{count}}", { count: visibleHumans.length })}
+                title={`${actorKindLabel("member", t)} · ${visibleHumans.length}`}
               />
             ) : null}
             {visibleAgents.length > 0 ? (
@@ -297,7 +298,7 @@ export function ActorsListScreen({
                 actors={visibleAgents}
                 currentActorId={currentActorId}
                 onSelectActor={onSelectActor}
-                title={t("Agent Actors · {{count}}", { count: visibleAgents.length })}
+                title={`${actorKindLabel("agent", t)} · ${visibleAgents.length}`}
               />
             ) : null}
           </View>
