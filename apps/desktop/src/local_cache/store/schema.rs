@@ -251,6 +251,7 @@ impl LocalCacheStore {
                 next_attempt_at         TEXT,
                 last_error              TEXT,
                 local_delivered_at      TEXT,
+                model                   TEXT,
                 created_at              TEXT NOT NULL,
                 updated_at              TEXT NOT NULL
             )",
@@ -270,6 +271,12 @@ impl LocalCacheStore {
         // retry only re-attempts the Cloud insert and never hands the agent
         // the same prompt twice — including after an app restart.
         conn.execute("ALTER TABLE outbox ADD COLUMN local_delivered_at TEXT", ())
+            .await
+            .ok();
+
+        // The model picked for this send. Without it a row reloaded after a
+        // restart went out on the default model.
+        conn.execute("ALTER TABLE outbox ADD COLUMN model TEXT", ())
             .await
             .ok();
 

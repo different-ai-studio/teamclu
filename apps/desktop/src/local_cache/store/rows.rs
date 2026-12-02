@@ -123,6 +123,9 @@ pub struct OutboxRow {
     /// after this only re-attempt the Cloud insert.
     #[serde(default)]
     pub local_delivered_at: Option<String>,
+    /// The model picked for this send; fixed at enqueue.
+    #[serde(default)]
+    pub model: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }

@@ -15,8 +15,8 @@ impl LocalCacheStore {
                 (message_id, team_id, session_id, sender_actor_id, content,
                  mention_actor_ids_json, display_mention_actor_ids_json, attachment_urls_json,
                  state, attempt_count, last_attempt_at, next_attempt_at, last_error,
-                 created_at, updated_at, local_delivered_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
+                 created_at, updated_at, local_delivered_at, model)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
              ON CONFLICT(message_id) DO UPDATE SET
                 state            = excluded.state,
                 attempt_count    = excluded.attempt_count,
@@ -41,7 +41,8 @@ impl LocalCacheStore {
                 opt_val(&row.last_error),
                 row.created_at.clone(),
                 row.updated_at.clone(),
-                opt_val(&row.local_delivered_at)
+                opt_val(&row.local_delivered_at),
+                opt_val(&row.model)
             ],
         )
         .await
@@ -71,7 +72,7 @@ impl LocalCacheStore {
                 "SELECT message_id, team_id, session_id, sender_actor_id, content,
                         mention_actor_ids_json, display_mention_actor_ids_json, attachment_urls_json,
                         state, attempt_count, last_attempt_at, next_attempt_at, last_error,
-                        created_at, updated_at, local_delivered_at
+                        created_at, updated_at, local_delivered_at, model
                  FROM outbox ORDER BY created_at ASC",
                 (),
             )
@@ -100,6 +101,7 @@ impl LocalCacheStore {
                 created_at: row.get::<String>(13).unwrap_or_default(),
                 updated_at: row.get::<String>(14).unwrap_or_default(),
                 local_delivered_at: row.get::<String>(15).ok().filter(|s| !s.is_empty()),
+                model: row.get::<String>(16).ok().filter(|s| !s.is_empty()),
             });
         }
         Ok(result)
@@ -113,7 +115,7 @@ impl LocalCacheStore {
                 "SELECT message_id, team_id, session_id, sender_actor_id, content,
                         mention_actor_ids_json, display_mention_actor_ids_json, attachment_urls_json,
                         state, attempt_count, last_attempt_at, next_attempt_at, last_error,
-                        created_at, updated_at, local_delivered_at
+                        created_at, updated_at, local_delivered_at, model
                  FROM outbox WHERE team_id = ?1 ORDER BY created_at ASC",
                 params![team_id.to_string()],
             )
@@ -142,6 +144,7 @@ impl LocalCacheStore {
                 created_at: row.get::<String>(13).unwrap_or_default(),
                 updated_at: row.get::<String>(14).unwrap_or_default(),
                 local_delivered_at: row.get::<String>(15).ok().filter(|s| !s.is_empty()),
+                model: row.get::<String>(16).ok().filter(|s| !s.is_empty()),
             });
         }
         Ok(result)
@@ -207,5 +210,21 @@ mod tests {
             Some("2026-12-02T09:00:00Z")
         );
         assert_eq!(got.attempt_count, 2);
+    }
+
+    #[tokio::test]
+    async fn outbox_model_round_trips() {
+        let (store, _dir) = new_store().await;
+        store
+            .session_upsert_batch(&[session("s1", "teamA")])
+            .await
+            .unwrap();
+        let mut row = outbox("m1", "teamA", "s1");
+        row.model = Some("deepseek/deepseek-v3".to_string());
+        store.outbox_upsert(&row).await.unwrap();
+        assert_eq!(
+            store.outbox_list_all().await.unwrap()[0].model.as_deref(),
+            Some("deepseek/deepseek-v3")
+        );
     }
 }
