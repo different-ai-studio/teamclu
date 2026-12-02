@@ -256,10 +256,15 @@ export function ChatPanel({ compact = false }: ChatPanelProps) {
       if (!activeSessionId) return;
       void (async () => {
         try {
-          await interruptAgentActor({
+          const outcome = await interruptAgentActor({
             sessionId: activeSessionId,
             agentActorId,
           });
+          if (outcome === "already-stopped") {
+            toast.info(
+              t("chat.interruptAlreadyStopped", "agent 已经不在运行，这次回复已结束"),
+            );
+          }
         } catch (error) {
           toast.error(
             t("chat.interruptFailed", "无法打断 agent 回复"),

@@ -166,4 +166,22 @@ describe("interruptAgentActor", () => {
       useV2StreamingStore.getState().isInterruptedFlushPending("session-1", "agent-a"),
     ).toBe(false);
   });
+
+  it("closes the turn when the daemon and the retain both say it is detached", async () => {
+    // The question-dialog case: the daemon's idle sweep dropped the attachment,
+    // so no Active→Idle is coming and the dock would otherwise hold forever.
+    runtimeCommand.mockResolvedValue(false);
+    delete mockByRuntimeId["agent-a::session-1"];
+
+    await expect(
+      interruptAgentActor({ sessionId: "session-1", agentActorId: "agent-a" }),
+    ).resolves.toBe("already-stopped");
+
+    const entry = useV2StreamingStore.getState().byKey["session-1::agent-a"];
+    expect(entry?.active).toBe(false);
+    expect(entry?.turnPhase).toBe("closed");
+    expect(
+      useV2StreamingStore.getState().isInterruptedFlushPending("session-1", "agent-a"),
+    ).toBe(false);
+  });
 });

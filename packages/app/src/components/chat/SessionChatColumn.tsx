@@ -483,11 +483,20 @@ export function SessionChatColumn({
   const handleInterruptAgent = React.useCallback(
     (agentActorId: string) => {
       if (!sessionId) return;
-      void interruptAgentActor({ sessionId, agentActorId }).catch((err) => {
-        toast.error(t("chat.interruptFailed", "无法打断 agent 回复"), {
-          description: err instanceof Error ? err.message : String(err),
-        });
-      });
+      void interruptAgentActor({ sessionId, agentActorId }).then(
+        (outcome) => {
+          if (outcome === "already-stopped") {
+            toast.info(
+              t("chat.interruptAlreadyStopped", "agent 已经不在运行，这次回复已结束"),
+            );
+          }
+        },
+        (err) => {
+          toast.error(t("chat.interruptFailed", "无法打断 agent 回复"), {
+            description: err instanceof Error ? err.message : String(err),
+          });
+        },
+      );
     },
     [sessionId, t],
   );
