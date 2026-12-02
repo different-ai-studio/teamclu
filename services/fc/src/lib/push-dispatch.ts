@@ -91,8 +91,12 @@ export async function publishAgentInbox(msg, deps) {
  * otherwise re-trigger the agent's turn.
  */
 export async function fanoutMessage(msg, deps) {
-  const agentInbox = await publishAgentInbox(msg, deps);
-  const sessionLive = await publishSessionLive(msg, deps);
+  // In parallel: the live publish needs no lookup, so the people looking at
+  // the session should not wait on the agent participant query.
+  const [agentInbox, sessionLive] = await Promise.all([
+    publishAgentInbox(msg, deps),
+    publishSessionLive(msg, deps),
+  ]);
   const push = await dispatchPush(msg, deps);
   return { ...push, agentInbox, sessionLive };
 }

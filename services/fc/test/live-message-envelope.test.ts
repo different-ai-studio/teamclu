@@ -58,7 +58,10 @@ const ROW = {
   reply_to_message_id: 'parent-1',
   kind: 'text',
   content: '[Mentioned agents: Bot]\n\n你好 bing',
-  metadata: { mention_actor_ids: ['agent-1', 'agent-2'] },
+  metadata: {
+    mention_actor_ids: ['agent-1', 'agent-2'],
+    attachment_urls: ['https://storage.example/a.png', 'https://storage.example/b.pdf'],
+  },
   model: null,
   created_at: '2026-12-02T06:29:40.123+00:00',
 };
@@ -93,6 +96,11 @@ test('encodes LiveEventEnvelope → SessionMessageEnvelope → Message', () => {
   assert.deepEqual(JSON.parse(str(msg, 10)!), ROW.metadata);
   assert.equal(one(msg, 9), undefined, 'null model omitted');
   assert.equal(one(msg, 11), undefined, 'null turn_id omitted');
+  assert.deepEqual(
+    msg.filter((f) => f.field === 12).map((f) => (f.value as Buffer).toString()),
+    ROW.metadata.attachment_urls,
+    'attachment_urls lifted onto the proto',
+  );
 });
 
 test('accepts metadata stored as a JSON string', () => {

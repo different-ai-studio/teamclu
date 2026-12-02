@@ -450,7 +450,8 @@ interface CreateSessionWithFirstMessageResult {
 
 /**
  * One-shot helper that backs the "新会话" dialog: creates the session shell,
- * publishes the opening message via MQTT + Supabase, kicks off runtime spawn
+ * persists the opening message through the Cloud API (FC fans it out on
+ * session/live and to mentioned agents' inboxes), kicks off runtime spawn
  * for any agents added. The first message intentionally carries no @-mentions
  * (see desktop UX spec — per-agent engagement happens after the user replies
  * inside the session).

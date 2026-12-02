@@ -80,13 +80,15 @@ function metadataJson(metadata: unknown): string {
   }
 }
 
-function mentionActorIds(metadata: unknown): string[] {
+function metadataStrings(metadata: unknown, key: string): string[] {
   let m = metadata;
   if (typeof m === 'string') {
     try { m = JSON.parse(m); } catch { return []; }
   }
-  const ids = (m as { mention_actor_ids?: unknown } | null)?.mention_actor_ids;
-  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string' && id.length > 0) : [];
+  const values = (m as Record<string, unknown> | null)?.[key];
+  return Array.isArray(values)
+    ? values.filter((v): v is string => typeof v === 'string' && v.length > 0)
+    : [];
 }
 
 /** The subset of an `amux.messages` row this encoder reads. */
@@ -124,10 +126,13 @@ export function encodeMessageCreatedLiveEvent(
   message.string(9, row.model);
   message.string(10, metadataJson(row.metadata));
   message.string(11, row.turn_id);
+  // Senders used to set this on the proto themselves; clients render
+  // attachments from it, and the daemon prefers it over the metadata copy.
+  for (const url of metadataStrings(row.metadata, 'attachment_urls')) message.string(12, url);
 
   const sessionMessage = new ProtoWriter();
   sessionMessage.bytes(1, message.finish());
-  for (const id of mentionActorIds(row.metadata)) sessionMessage.string(2, id);
+  for (const id of metadataStrings(row.metadata, 'mention_actor_ids')) sessionMessage.string(2, id);
 
   const now = opts.now ? opts.now() : new Date();
   const envelope = new ProtoWriter();

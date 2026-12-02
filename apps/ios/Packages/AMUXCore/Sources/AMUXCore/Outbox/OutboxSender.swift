@@ -310,7 +310,7 @@ public actor OutboxSender {
         }
 
         // 1. Mark inFlight so a UI bound to state shows the spinner
-        //    while the publish round-trip is in flight. We re-fetch
+        //    while the Cloud insert is in flight. We re-fetch
         //    via the persistent id so the row is bound to this ctx.
         row.state = .inFlight
         row.lastAttemptAt = .now

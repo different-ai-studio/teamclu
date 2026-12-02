@@ -1964,11 +1964,11 @@ public final class SessionDetailViewModel {
     /// so EventFeedView renders it the same way as the local user's typed
     /// prompts.
     ///
-    /// Loopback dedupe is two-layer: our own actor plus a message id already
-    /// on the timeline catches this device's sends (a message the same
-    /// account sent from the desktop has no such row and is drawn); a
-    /// content+type fallback covers older actors that haven't resolved
-    /// currentHumanActorId yet, and re-arrivals during reconnect.
+    /// Dedupe is by message id against the timeline, which catches this
+    /// device's own sends and re-arrivals while letting a message the same
+    /// account sent from the desktop through. A content+type fallback is
+    /// used only when the id cannot decide (no id, or currentHumanActorId not
+    /// resolved yet).
     private func handleIncomingChatMessage(_ message: Teamclu_Message, modelContext: ModelContext) {
         // Pre-filters: only render text messages, and drop our own
         // loopbacks + content-equal duplicates before feeding the
@@ -1996,19 +1996,21 @@ public final class SessionDetailViewModel {
         // bubble. History skips the kind, so live does too until it has a
         // view of its own (docs/specs/2026-11-29-app-agent-session-design.md).
         if Self.isAppActionMetadata(message.metadataJson) { return }
-        // Our own actor is not enough to drop it: the same account also sends
-        // from the desktop, and FC publishes every persisted human message
-        // here. Only a loopback of this device's send is already on screen —
-        // its optimistic row carries the message id as clientID/outboxMessageID.
+        // Dedupe by id: a loopback of this device's send (its optimistic row
+        // carries the id as clientID/outboxMessageID), a re-arrival, or a row
+        // the history seed already drew. Our own actor alone is not a reason
+        // to drop it — the same account also sends from the desktop, and FC
+        // publishes every persisted human message here.
         let myActorID = teamcluService?.currentHumanActorId ?? ""
-        if !myActorID.isEmpty, message.senderActorID == myActorID,
-           timelineState.containsMessage(id: message.messageID) {
-            return
-        }
+        if timelineState.containsMessage(id: message.messageID) { return }
+        // Text match only when the id cannot settle it (no id, or our actor
+        // not resolved yet). Matching text otherwise would drop a repeated
+        // "ok" / "continue" sent from another device.
         let content = message.content
-        if events.contains(where: {
-            $0.eventType == "user_prompt" && ($0.text ?? "") == content
-        }) {
+        if message.messageID.isEmpty || myActorID.isEmpty,
+           events.contains(where: {
+               $0.eventType == "user_prompt" && ($0.text ?? "") == content
+           }) {
             return
         }
 
@@ -3666,8 +3668,8 @@ public final class SessionDetailViewModel {
 
     /// Posts `text` into another session as an ordinary message from the
     /// signed-in user. It mentions no one, so agents there take it in as
-    /// context without answering. Persisted before publishing: the target
-    /// session is not open here and nothing would retry a lost publish.
+    /// context without answering. A Cloud insert like any send; FC delivers
+    /// it to whoever has the target session open.
     public func forward(_ text: String, toSessionID sessionID: String) async throws {
         guard let teamcluService else { throw TeamcluService.SendMessageError.serviceUnavailable }
         try await teamcluService.sendMessage(sessionId: sessionID, content: text)
