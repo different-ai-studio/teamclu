@@ -1,4 +1,3 @@
-import { create as createProtoMessage, toBinary } from '@bufbuild/protobuf'
 import { runtimeHintsForAgents } from '@/lib/agent/runtime-state-resolve'
 import { getBackend } from '@/lib/backend'
 import { runtimeStart, setModel } from '@/lib/daemon/teamclu-rpc'
@@ -13,13 +12,6 @@ import { resolveAgentSessionModel } from '@/lib/agent/resolve-agent-session-mode
 import { useAgentModelPickStore } from '@/stores/agent-model-pick-store'
 import { useRuntimeStateStore } from '@/stores/runtime-state-store'
 import { useWorkspaceStore } from '@/stores/workspace'
-import { mqttPublish } from '@/lib/mqtt/mqtt-bridge'
-import {
-  LiveEventEnvelopeSchema,
-  MessageKind,
-  MessageSchema,
-  SessionMessageEnvelopeSchema,
-} from '@/lib/proto/teamclu_pb'
 import {
   upsertSessionsBatch,
   upsertSessionParticipantsBatch,
@@ -494,29 +486,6 @@ export async function createSessionWithFirstMessage(
   })
 
   const messageId = crypto.randomUUID()
-  const createdAt = BigInt(Math.floor(Date.now() / 1000))
-
-  const protoMessage = createProtoMessage(MessageSchema, {
-    messageId,
-    sessionId,
-    senderActorId: args.creatorActorId,
-    kind: MessageKind.TEXT,
-    content: trimmed,
-    createdAt,
-    model: args.modelId ?? '',
-  })
-  const sessionEnvelope = createProtoMessage(SessionMessageEnvelopeSchema, {
-    message: protoMessage,
-    mentionActorIds,
-  })
-  const liveEnvelope = createProtoMessage(LiveEventEnvelopeSchema, {
-    eventId: crypto.randomUUID(),
-    eventType: 'message.created',
-    sessionId,
-    actorId: args.creatorActorId,
-    sentAt: createdAt,
-    body: toBinary(SessionMessageEnvelopeSchema, sessionEnvelope),
-  })
 
   try {
     await getBackend().messages.insertOutgoingMessage({
@@ -543,34 +512,9 @@ export async function createSessionWithFirstMessage(
     messageId,
   })
 
-  // Publish the opening message to the live topic BEFORE spawning runtimes.
-  // The message is already persisted (insertOutgoingMessage above), so the
-  // daemon's post-attach catchup query will find it regardless of MQTT
-  // ordering; publishing first lets any already-subscribed runtime/client see
-  // it without waiting on the (slower) runtimeStart round-trip.
-  sessionFlowLog('session_with_first_message.mqtt_publish.begin', {
-    sessionId,
-    teamId: args.teamId,
-    messageId,
-    topic: `amux/${args.teamId}/session/${sessionId}/live`,
-  })
-  await mqttPublish(
-    `amux/${args.teamId}/session/${sessionId}/live`,
-    toBinary(LiveEventEnvelopeSchema, liveEnvelope),
-    false,
-  ).catch((publishErr) => {
-    sessionFlowError('session_with_first_message.mqtt_publish.failed', publishErr, {
-      sessionId,
-      teamId: args.teamId,
-      messageId,
-    })
-    console.warn('[session-create] MQTT publish failed (non-fatal):', publishErr)
-  })
-  sessionFlowLog('session_with_first_message.mqtt_publish.done', {
-    sessionId,
-    teamId: args.teamId,
-    messageId,
-  })
+  // No client publish on session/live: the member MQTT ACL does not allow it
+  // (EMQX acknowledges and drops a denied publish). FC publishes the persisted
+  // row there and on each mentioned agent's inbox.
 
   // Fire-and-forget runtime spawn is handled by ChatPanel session_create (and
   // outbox ensure on send). Seeding engaged agents before navigation avoids
