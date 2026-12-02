@@ -315,11 +315,13 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: python3 scripts/finalize-oss-release-conf.py
 
-      # finalize rewrites build.config.json (updater endpoints) which invalidates
-      # teamclu's build.rs — compile the desktop binary here so tauri-action is
-      # mostly bundle + notarize instead of another full rustc pass.
-      - name: Prebuild teamclu desktop binary
-        run: cargo build --release --locked -p teamclu --target ${{ matrix.target }}
+      # No separate `cargo build -p teamclu` before tauri-action: it can never be
+      # reused. `tauri build` runs cargo from apps/desktop (so it picks up
+      # apps/desktop/.cargo/config.toml target rustflags), exports
+      # MACOSX_DEPLOYMENT_TARGET=10.13 (tauri's default minimumSystemVersion) and
+      # adds the tauri/custom-protocol feature. Any one of those changes every
+      # crate's fingerprint, so a prebuild here only compiled the whole graph a
+      # second time (~15 min per macOS job). See scripts/lib/release-oss-speed.test.js.
 
       # Build only — no tagName, so tauri-action does not create a GitHub Release.
       # publish-github-release attaches these artifacts once both desktop builds
@@ -676,11 +678,9 @@ jobs:
           PYTHONUTF8: "1"
         run: python3 scripts/finalize-oss-release-conf.py
 
-      # Must follow finalize (build.config.json updater rewrite invalidates build.rs).
-      # Match tauri-action's `--no-default-features` so this artifact is reused.
-      - name: Prebuild teamclu desktop binary
-        shell: bash
-        run: cargo build --release --locked -p teamclu --no-default-features
+      # No teamclu prebuild here either (see build-macos): tauri's cargo reads
+      # apps/desktop/.cargo/config.toml rustflags and adds tauri/custom-protocol,
+      # so a root-level prebuild was recompiled in full by tauri-action (~12 min).
 
       # Build only — no tagName. publish-github-release attaches these
       # artifacts once both desktop builds have succeeded.

@@ -31,10 +31,11 @@ test("release-oss Windows prep is parallel (not three serial cargo/frontend step
   );
 });
 
-test("release-oss prebuilds teamclu after finalize so tauri-action can reuse it", () => {
-  const finalizeIdx = workflow.indexOf("Finalize tauri.conf.json");
-  const prebuildIdx = workflow.indexOf("Prebuild teamclu desktop binary");
-  const tauriIdx = workflow.indexOf("uses: tauri-apps/tauri-action@v1");
-  assert.ok(finalizeIdx > 0 && prebuildIdx > finalizeIdx && tauriIdx > prebuildIdx);
-  assert.match(workflow, /cargo build --release --locked -p teamclu --no-default-features/);
+// A root-level `cargo build -p teamclu` before tauri-action is never reused:
+// tauri runs cargo from apps/desktop (its .cargo/config.toml rustflags apply),
+// sets MACOSX_DEPLOYMENT_TARGET and adds tauri/custom-protocol. Every crate's
+// fingerprint differs, so the "prebuild" just compiled the graph twice.
+test("release-oss does not prebuild teamclu ahead of tauri-action", () => {
+  assert.doesNotMatch(workflow, /Prebuild teamclu desktop binary/);
+  assert.doesNotMatch(workflow, /cargo build --release --locked -p teamclu(?![-\w])/);
 });
