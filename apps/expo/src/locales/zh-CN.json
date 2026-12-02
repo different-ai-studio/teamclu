@@ -1116,5 +1116,16 @@
   "Image on clipboard": "剪贴板里有图片",
   "Paste image": "粘贴图片",
   "Double-tap to zoom": "双击缩放",
-  "More": "更多"
+  "More": "更多",
+  "kind.member": "员工",
+  "kind.agent": "智能体",
+  "status.active": "正常",
+  "status.invited": "已邀请",
+  "status.disabled": "已停用",
+  "status.archived": "已归档",
+  "Start a chat": "发起对话",
+  "Open with": "打开方式",
+  "Open in TeamClu": "在当前应用中打开",
+  "Open in browser": "在系统浏览器中打开",
+  "Start a session about {{name}}…": "围绕 {{name}} 发起会话…"
 }

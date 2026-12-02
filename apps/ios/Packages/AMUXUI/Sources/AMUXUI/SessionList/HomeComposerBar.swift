@@ -12,9 +12,13 @@ struct HomeComposerBar: View {
     /// The default agent's name for the placeholder, nil when there is none
     /// yet (no agents, or a default that is no longer reachable).
     let agentName: String?
-    let transitionNamespace: Namespace.ID
+    /// Nil where there is no zoom source to match (an app's page).
+    var transitionNamespace: Namespace.ID? = nil
+    /// Replaces the "Message <agent>…" placeholder.
+    var placeholderOverride: String? = nil
     let onCompose: () -> Void
-    let onVoice: () -> Void
+    /// Nil hides the mic.
+    var onVoice: (() -> Void)? = nil
 
     var body: some View {
         LiquidGlassContainer(spacing: 8) {
@@ -33,27 +37,29 @@ struct HomeComposerBar: View {
                 }
                 .buttonStyle(.plain)
                 .liquidGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                .matchedTransitionSource(id: "newSession", in: transitionNamespace)
+                .modifier(OptionalTransitionSource(namespace: transitionNamespace))
                 .accessibilityLabel("New Session")
                 .accessibilityIdentifier("sessions.composerField")
 
-                Button {
-                    Haptics.tap()
-                    onVoice()
-                } label: {
-                    // The seal on the home screen's primary verb: a filled
-                    // cinnabar disc, so the voice entry doesn't read as just
-                    // another glass control.
-                    Image(systemName: "mic.fill")
-                        .font(.title3)
-                        .foregroundStyle(.white)
-                        .frame(width: 44, height: 44)
-                        .background(Color.amux.cinnabar, in: Circle())
-                        .contentShape(Circle())
+                if let onVoice {
+                    Button {
+                        Haptics.tap()
+                        onVoice()
+                    } label: {
+                        // The seal on the home screen's primary verb: a filled
+                        // cinnabar disc, so the voice entry doesn't read as just
+                        // another glass control.
+                        Image(systemName: "mic.fill")
+                            .font(.title3)
+                            .foregroundStyle(.white)
+                            .frame(width: 44, height: 44)
+                            .background(Color.amux.cinnabar, in: Circle())
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Voice")
+                    .accessibilityIdentifier("sessions.voiceButton")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Voice")
-                .accessibilityIdentifier("sessions.voiceButton")
             }
         }
         .padding(.horizontal, 16)
@@ -67,7 +73,20 @@ struct HomeComposerBar: View {
     }
 
     private var placeholder: String {
+        if let placeholderOverride { return placeholderOverride }
         guard let agentName, !agentName.isEmpty else { return String(localized: "Message") }
         return String(localized: "Message \(agentName)…")
+    }
+}
+
+private struct OptionalTransitionSource: ViewModifier {
+    let namespace: Namespace.ID?
+
+    func body(content: Content) -> some View {
+        if let namespace {
+            content.matchedTransitionSource(id: "newSession", in: namespace)
+        } else {
+            content
+        }
     }
 }

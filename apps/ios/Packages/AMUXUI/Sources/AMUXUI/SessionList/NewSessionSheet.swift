@@ -31,6 +31,8 @@ public struct NewSessionSheet: View {
     let viewModel: SessionListViewModel
     let preselectedIdeaId: String?
     let preselectedCollaborators: [CachedActor]
+    /// Starts the sheet with this app picked (opened from an app's page).
+    let preselectedAppID: String?
     /// The viewer's effective default agent, when the caller already knows
     /// it. Nil makes the sheet ask the store itself.
     let defaultAgentID: String?
@@ -95,6 +97,7 @@ public struct NewSessionSheet: View {
                 viewModel: SessionListViewModel,
                 preselectedIdeaId: String? = nil,
                 preselectedCollaborators: [CachedActor] = [],
+                preselectedAppID: String? = nil,
                 defaultAgentID: String? = nil,
                 ideaStore: IdeaStore? = nil,
                 onSessionCreated: ((String) -> Void)? = nil) {
@@ -113,6 +116,7 @@ public struct NewSessionSheet: View {
         self.viewModel = viewModel
         self.preselectedIdeaId = preselectedIdeaId
         self.preselectedCollaborators = preselectedCollaborators
+        self.preselectedAppID = preselectedAppID
         self.defaultAgentID = defaultAgentID
         self.ideaStore = ideaStore
         self.onSessionCreated = onSessionCreated
@@ -241,7 +245,9 @@ public struct NewSessionSheet: View {
             if connectedAgentsStore?.agents.isEmpty != false {
                 await connectedAgentsStore?.reload()
             }
-            await selectDefaultAgent()
+            if !selectPreselectedAgent() {
+                await selectDefaultAgent()
+            }
         }
         .task { await ideaStore?.reload() }
         .task {
@@ -254,7 +260,15 @@ public struct NewSessionSheet: View {
                 selectedIdeaId = preselectedIdeaId
             }
             if collaborators.isEmpty, !preselectedCollaborators.isEmpty {
-                collaborators = preselectedCollaborators
+                // A preselected agent is seated as the session's agent once
+                // the reachable agents are known (`selectPreselectedAgent`),
+                // so it gets a workspace like any picked agent. Dropping it
+                // here keeps it from sitting unconfigured in the list, which
+                // would leave Send disabled.
+                collaborators = preselectedCollaborators.filter { !$0.isAgent }
+            }
+            if selectedAppID == nil, let preselectedAppID {
+                selectedAppID = preselectedAppID
             }
         }
         .task {
@@ -616,6 +630,18 @@ public struct NewSessionSheet: View {
     private func removeCollaborator(_ member: CachedActor) {
         collaborators.removeAll { $0.actorId == member.actorId }
         agentConfigs.removeValue(forKey: member.actorId)
+    }
+
+    /// Seats the caller's preselected agent as the session's agent, when the
+    /// viewer can reach it. Returns false when there is none to seat, so the
+    /// caller falls back to the default agent.
+    private func selectPreselectedAgent() -> Bool {
+        guard !didChooseAgent, primaryAgentID == nil,
+              let agent = preselectedCollaborators.first(where: \.isAgent),
+              agents.contains(where: { $0.id == agent.actorId }) else { return false }
+        didChooseAgent = true
+        selectPrimaryAgent(agent.actorId)
+        return true
     }
 
     /// Starts the sheet on the viewer's default agent. Skipped when the

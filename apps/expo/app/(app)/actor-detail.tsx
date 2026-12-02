@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Alert, Share } from "react-native";
 
-import { useOnboarding, useTeamMqtt } from "../_layout";
+import { useConnectedAgentsStore, useOnboarding, useTeamMqtt } from "../_layout";
 import { createActorsApi } from "../../src/features/actors/actor-api";
 import { createAgentAccessApi } from "../../src/features/actors/agent-access-api";
 import {
@@ -51,6 +51,19 @@ export default function ActorDetailRoute() {
   const actorId = typeof params.actorId === "string" ? params.actorId : null;
   const teamId = state.currentTeam?.id ?? "";
   const isMe = actorId !== null && actorId === state.currentMemberActorId;
+  const connectedAgentsStore = useConnectedAgentsStore();
+  // Agents the viewer can reach — the new-session screen can only seat one of
+  // those, so the "start a chat" button hides for the rest.
+  const [reachableAgentIds, setReachableAgentIds] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    if (!connectedAgentsStore) return;
+    const read = () =>
+      setReachableAgentIds(
+        new Set(connectedAgentsStore.getState().agents.map((agent) => agent.agentId)),
+      );
+    read();
+    return connectedAgentsStore.subscribe(read);
+  }, [connectedAgentsStore]);
 
   const actorsApi = useMemo(
     () => createActorsApi({ getAccessToken: cloudAccessToken(cloudAuth) }),
@@ -644,6 +657,15 @@ export default function ActorDetailRoute() {
       onSelectSession={(sessionId) => {
         router.replace(`/(app)/sessions/${sessionId}`);
       }}
+      onStartSession={
+        actorId &&
+        actor &&
+        !isMe &&
+        (actor.actorType === "member" ||
+          (actor.actorType === "agent" && reachableAgentIds.has(actorId)))
+          ? () => router.push(`/(app)/new-session?actorId=${encodeURIComponent(actorId)}`)
+          : undefined
+      }
       onShareAgentToTeam={
         canManageAccess && actor?.visibility === "personal"
           ? () => void updateAgentVisibility("team")

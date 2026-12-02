@@ -63,6 +63,8 @@ type SessionsListScreenProps = {
   /** "Agent working" / "waiting for you" per session (iOS #1567). */
   activityBySessionId?: ReadonlyMap<string, SessionLiveActivity>;
   onShortcuts?: () => void;
+  /** Opens the new-session screen from the header (beside the menu). */
+  onNewSession?: () => void;
   /**
    * The team's other places, from the header menu (iOS #1752 dropped the tab
    * bar for one session home). A missing handler leaves its entry out.
@@ -226,15 +228,17 @@ function renderSessionListRow(
 
 function HeaderBar({
   menuActions,
+  onNewSession,
   onShortcuts,
 }: {
   menuActions: SheetAction[];
+  onNewSession?: () => void;
   onShortcuts: () => void;
 }) {
   const { t } = useTranslation();
-  // New sessions start from the composer bar under the list now, so the
-  // right slot is the menu to the places the tab bar used to hold (iOS
-  // `SessionsHome.menu`): none is somewhere you stay.
+  // The right slot: a compose button (the same screen the composer bar under
+  // the list opens), then the menu to the places the tab bar used to hold
+  // (iOS `SessionsHome.menu`): none is somewhere you stay.
   return (
     <PageHeader
       left={
@@ -249,17 +253,33 @@ function HeaderBar({
         </Pressable>
       }
       right={
-        menuActions.length > 0 ? (
-          <Pressable
-            accessibilityLabel={t("Menu")}
-            accessibilityRole="button"
-            hitSlop={8}
-            onPress={() => showActionSheet(menuActions, { cancelLabel: t("Cancel") })}
-            style={styles.toolbarButton}
-            testID="sessions.menuButton"
-          >
-            <Ionicons name="ellipsis-horizontal" size={22} color={colors.onyx} />
-          </Pressable>
+        onNewSession || menuActions.length > 0 ? (
+          <View style={styles.toolbarGroup}>
+            {onNewSession ? (
+              <Pressable
+                accessibilityLabel={t("New Session")}
+                accessibilityRole="button"
+                hitSlop={8}
+                onPress={onNewSession}
+                style={styles.toolbarButton}
+                testID="sessions.newSessionButton"
+              >
+                <Ionicons name="create-outline" size={22} color={colors.onyx} />
+              </Pressable>
+            ) : null}
+            {menuActions.length > 0 ? (
+              <Pressable
+                accessibilityLabel={t("Menu")}
+                accessibilityRole="button"
+                hitSlop={8}
+                onPress={() => showActionSheet(menuActions, { cancelLabel: t("Cancel") })}
+                style={styles.toolbarButton}
+                testID="sessions.menuButton"
+              >
+                <Ionicons name="ellipsis-horizontal" size={22} color={colors.onyx} />
+              </Pressable>
+            ) : null}
+          </View>
         ) : null
       }
       title={t("Sessions")}
@@ -279,6 +299,7 @@ export function SessionsListScreen({
   onRefresh,
   onSelectSession,
   onShortcuts,
+  onNewSession,
   onOpenIdeas,
   onOpenActors,
   onOpenSearch,
@@ -553,7 +574,9 @@ export function SessionsListScreen({
     ...(onOpenSearch ? [{ label: t("Search"), run: onOpenSearch }] : []),
   ];
 
-  const headerBar = <HeaderBar menuActions={menuActions} onShortcuts={handleShortcuts} />;
+  const headerBar = (
+    <HeaderBar menuActions={menuActions} onNewSession={onNewSession} onShortcuts={handleShortcuts} />
+  );
 
   if (isWaitingForRows) {
     return (
@@ -939,5 +962,9 @@ const styles = StyleSheet.create({
     height: 40,
     justifyContent: "center",
     width: 40,
+  },
+  toolbarGroup: {
+    alignItems: "center",
+    flexDirection: "row",
   },
 });

@@ -95,8 +95,8 @@ public struct MemberListContent: View {
         // a phantom row the user can never see.
         [
             .init(tag: .all,    title: String(localized: "All"),    count: humans.count + agents.count),
-            .init(tag: .humans, title: String(localized: "Humans"), count: humans.count),
-            .init(tag: .agents, title: String(localized: "Agents"), count: agents.count),
+            .init(tag: .humans, title: ActorKindLabel.member, count: humans.count),
+            .init(tag: .agents, title: ActorKindLabel.agent, count: agents.count),
         ]
     }
 
@@ -131,14 +131,14 @@ public struct MemberListContent: View {
                         Section {
                             ForEach(kindFilteredHumans, id: \.actorId, content: detailLink)
                         } header: {
-                            sectionHeader(title: String(localized: "Humans"), count: kindFilteredHumans.count)
+                            sectionHeader(title: ActorKindLabel.member, count: kindFilteredHumans.count)
                         }
                     }
                     if !kindFilteredAgents.isEmpty {
                         Section {
                             ForEach(kindFilteredAgents, id: \.actorId, content: detailLink)
                         } header: {
-                            sectionHeader(title: String(localized: "Agent actors"), count: kindFilteredAgents.count)
+                            sectionHeader(title: ActorKindLabel.agent, count: kindFilteredAgents.count)
                         }
                     }
                 }
@@ -340,7 +340,7 @@ private struct ActorRow: View {
                        background: Color.amux.pebble)
         }
         if actor.isAgent {
-            return Tag(text: String(localized: "AGENT"),
+            return Tag(text: ActorKindLabel.agent.uppercased(),
                        foreground: Color.amux.basalt,
                        background: Color.amux.pebble)
         }
@@ -472,6 +472,8 @@ struct ActorDetailView: View {
     var currentActorID: String?
     var agentPresenceStore: AgentPresenceStore?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.newSessionSheet) private var newSessionSheet
+    @State private var newSessionIntent: NewSessionIntent?
     @Environment(AppOnboardingCoordinator.self) private var onboarding: AppOnboardingCoordinator?
     /// Nil until the first fetch lands, so the stat row can tell "loading"
     /// from a genuine zero. Agents only — a person installs none of these.
@@ -552,10 +554,10 @@ struct ActorDetailView: View {
             Section("Info") {
                 Group {
                     LabeledContent("Name", value: actor.displayName)
-                    LabeledContent("Kind", value: actor.isMember ? String(localized: "Human") : String(localized: "Agent"))
+                    LabeledContent("Kind", value: ActorKindLabel.text(for: actor))
                     if actor.isMember {
                         LabeledContent("Role",   value: actor.roleLabel)
-                        LabeledContent("Status", value: actor.memberStatus?.capitalized ?? "—")
+                        LabeledContent("Status") { ActorStatusIcon(status: actor.memberStatus) }
                         if let email = actor.email, !email.isEmpty {
                             LabeledContent("Email", value: email)
                                 .textSelection(.enabled)
@@ -566,7 +568,7 @@ struct ActorDetailView: View {
                         }
                     } else {
                         LabeledContent("Agent type", value: actor.defaultAgentType ?? actor.agentTypes.first ?? "—")
-                        LabeledContent("Status",     value: actor.agentStatus?.capitalized ?? "—")
+                        LabeledContent("Status") { ActorStatusIcon(status: actor.agentStatus) }
                     }
                     LabeledContent("Joined",
                                    value: actor.createdAt.formatted(date: .abbreviated, time: .shortened))
@@ -831,6 +833,9 @@ struct ActorDetailView: View {
         .navigationDestination(item: $ideasRoute) { route in
             ActorIdeasListView(route: route, repositories: memberStatsRepositories())
         }
+        .sheet(item: $newSessionIntent) { intent in
+            newSessionSheet?(intent)
+        }
         .sheet(isPresented: $showInviteSheet) {
             if let createdInvite {
                 InviteShareSheet(invite: createdInvite)
@@ -981,11 +986,22 @@ struct ActorDetailView: View {
                     .font(.system(size: 24, weight: .bold))
                     .foregroundStyle(.primary)
                     .multilineTextAlignment(.center)
-                Text(heroIdLine)
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
                 heroTagRow
+                if canStartSession {
+                    Button {
+                        newSessionIntent = NewSessionIntent(collaborators: [actor])
+                    } label: {
+                        Label(String(localized: "actor.detail.startSession", defaultValue: "Start a chat"),
+                              systemImage: "bubble.left.and.bubble.right")
+                            .font(.system(size: 15, weight: .medium))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                    }
+                    .glassProminentButtonStyle()
+                    .tint(Color.amux.cinnabar)
+                    .padding(.top, 6)
+                    .accessibilityIdentifier("actorDetail.startSessionButton")
+                }
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 16)
@@ -1030,8 +1046,12 @@ struct ActorDetailView: View {
         Color.amux.onyx
     }
 
-    private var heroIdLine: String {
-        actor.actorId
+    /// Not on the viewer's own page, nor on an agent they cannot reach (the
+    /// sheet could not seat it), nor where no sheet is wired.
+    private var canStartSession: Bool {
+        guard newSessionSheet != nil, actor.actorId != currentActorID else { return false }
+        if actor.isMember { return true }
+        return actor.isAgent && !routeActorID.isEmpty
     }
 
     @ViewBuilder

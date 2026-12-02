@@ -9,8 +9,11 @@ import { colors, typography } from "../../../ui/theme";
 export type HomeComposerBarProps = {
   /** The default agent's name for the placeholder; null when there is none yet. */
   agentName: string | null;
+  /** Replaces the "Message <agent>…" placeholder (an app's page). */
+  placeholder?: string;
   onCompose: () => void;
-  onVoice: () => void;
+  /** Omitted hides the mic. */
+  onVoice?: () => void;
 };
 
 /**
@@ -18,7 +21,12 @@ export type HomeComposerBarProps = {
  * field that opens New Session and a mic that opens voice capture. It replaced
  * the tab bar, and with it the header's new-session button and the Voice tab.
  */
-export function HomeComposerBar({ agentName, onCompose, onVoice }: HomeComposerBarProps) {
+export function HomeComposerBar({
+  agentName,
+  placeholder,
+  onCompose,
+  onVoice,
+}: HomeComposerBarProps) {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
   return (
@@ -36,21 +44,24 @@ export function HomeComposerBar({ agentName, onCompose, onVoice }: HomeComposerB
         testID="sessions.composerField"
       >
         <Text numberOfLines={1} style={styles.placeholder}>
-          {agentName ? t("Message {{value}}…", { value: agentName }) : t("Message")}
+          {placeholder ??
+            (agentName ? t("Message {{value}}…", { value: agentName }) : t("Message"))}
         </Text>
       </Pressable>
-      <Pressable
-        accessibilityLabel={t("Voice")}
-        accessibilityRole="button"
-        onPress={() => {
-          impactLight();
-          onVoice();
-        }}
-        style={({ pressed }) => [styles.mic, pressed ? styles.pressed : null]}
-        testID="sessions.voiceButton"
-      >
-        <Ionicons color={colors.onyx} name="mic-outline" size={22} />
-      </Pressable>
+      {onVoice ? (
+        <Pressable
+          accessibilityLabel={t("Voice")}
+          accessibilityRole="button"
+          onPress={() => {
+            impactLight();
+            onVoice();
+          }}
+          style={({ pressed }) => [styles.mic, pressed ? styles.pressed : null]}
+          testID="sessions.voiceButton"
+        >
+          <Ionicons color={colors.onyx} name="mic-outline" size={22} />
+        </Pressable>
+      ) : null}
     </View>
   );
 }

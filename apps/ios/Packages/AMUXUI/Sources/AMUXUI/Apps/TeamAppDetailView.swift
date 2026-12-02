@@ -14,6 +14,12 @@ struct TeamAppDetailView: View {
     let onOpenSession: (String) -> Void
 
     @Environment(\.openURL) private var openURL
+    @Environment(\.newSessionSheet) private var newSessionSheet
+    @State private var newSessionIntent: NewSessionIntent?
+    /// The URL the "open with" choice is being asked for.
+    @State private var openChoiceURL: URL?
+    /// Set when the user chose to open the app inside TeamClu.
+    @State private var inAppURL: InAppURL?
     @State private var sessions: [TeamAppSessionRecord] = []
     @State private var loadedSessions = false
     /// The freshest copy, once a re-read lands. Deploy state is exactly the
@@ -34,8 +40,51 @@ struct TeamAppDetailView: View {
             .padding(.vertical, 16)
         }
         .background(Color.amux.mist)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            // The same way into a new session as the home screen's, with this
+            // app already picked. Hidden until the app has code — the sheet
+            // cannot seat an agent in a checkout that does not exist.
+            if newSessionSheet != nil, !current.needsDesktopSetup {
+                HomeComposerBar(
+                    agentName: nil,
+                    placeholderOverride: String(localized: "apps.detail.composerPlaceholder",
+                                                defaultValue: "Start a session about \(current.name)…"),
+                    onCompose: { newSessionIntent = NewSessionIntent(appID: current.id) }
+                )
+                .accessibilityIdentifier("apps.detail.composerBar")
+            }
+        }
         .navigationTitle(current.name)
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $newSessionIntent) { intent in
+            newSessionSheet?(intent)
+        }
+        .confirmationDialog(
+            String(localized: "apps.detail.openWith", defaultValue: "Open with"),
+            isPresented: Binding(
+                get: { openChoiceURL != nil },
+                set: { if !$0 { openChoiceURL = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: openChoiceURL
+        ) { url in
+            Button(String(localized: "apps.detail.openInApp", defaultValue: "Open in TeamClu")) {
+                inAppURL = InAppURL(url: url)
+            }
+            .accessibilityIdentifier("apps.detail.openInApp")
+            Button(String(localized: "apps.detail.openInBrowser", defaultValue: "Open in browser")) {
+                openURL(url)
+            }
+            .accessibilityIdentifier("apps.detail.openInBrowser")
+            Button(String(localized: "Cancel"), role: .cancel) {}
+        } message: { url in
+            Text(url.absoluteString)
+        }
+        .fullScreenCover(item: $inAppURL) { target in
+            ShortcutWebScreen(title: current.name, url: target.url) {
+                inAppURL = nil
+            }
+        }
         .task {
             latest = await store.refresh(appID: app.id)
             await loadSessions()
@@ -98,7 +147,7 @@ struct TeamAppDetailView: View {
     // MARK: - Open
 
     private func openCard(_ url: URL) -> some View {
-        Button { openURL(url) } label: {
+        Button { openChoiceURL = url } label: {
             HStack(spacing: 10) {
                 Image(systemName: "arrow.up.right.square")
                     .font(.system(size: 16))
@@ -194,4 +243,9 @@ struct TeamAppDetailView: View {
         sessions = (try? await store.sessions(forApp: app.id)) ?? []
         loadedSessions = true
     }
+}
+
+private struct InAppURL: Identifiable {
+    let url: URL
+    var id: String { url.absoluteString }
 }
