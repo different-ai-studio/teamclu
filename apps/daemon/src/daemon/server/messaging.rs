@@ -277,12 +277,15 @@ impl DaemonServer {
                 agents.actor_available_commands(),
             )
         };
-        // Approvals each session is waiting on, for a client that opens it
-        // after the live permission_request went by (permission_sweep.rs).
+        // Approvals and questions each session is waiting on, for a client
+        // that opens it after the live event went by (permission_sweep.rs).
         for live in &mut live_sessions {
             live.pending_permissions = self
                 .permissions
                 .pending_requests_for_session(&live.session_id);
+            live.pending_questions = self
+                .permissions
+                .pending_questions_for_session(&live.session_id);
         }
 
         let state = amux::ActorPresence {
@@ -467,6 +470,45 @@ impl DaemonServer {
                 &cloud_session_id,
                 std::time::Instant::now(),
             );
+        }
+
+        // Questions, likewise kept for a client that opens the session after
+        // the live `question_asked` went by. A question lives only as long as
+        // the turn that asked it: pi cancels the dialog with the turn and
+        // sends no settlement, so the turn's end clears what is left.
+        let questions_before = self.permissions.question_count();
+        match acp_event.event {
+            Some(amux::acp_event::Event::Raw(ref raw)) if raw.method == "question_asked" => {
+                let cloud_session_id = {
+                    let agents = self.agents.lock().await;
+                    agents
+                        .get_handle(agent_id)
+                        .map(|h| h.session_id.clone())
+                        .unwrap_or_default()
+                };
+                self.permissions.register_question(
+                    agent_id,
+                    &cloud_session_id,
+                    &raw.json_payload,
+                    std::time::Instant::now(),
+                );
+            }
+            Some(amux::acp_event::Event::Raw(ref raw))
+                if raw.method == "question_replied" || raw.method == "question_rejected" =>
+            {
+                self.permissions.settle_question(&raw.json_payload);
+            }
+            Some(amux::acp_event::Event::StatusChange(ref sc))
+                if !is_child_event
+                    && (sc.new_status == amux::AgentStatus::Idle as i32
+                        || sc.new_status == amux::AgentStatus::Stopped as i32) =>
+            {
+                self.permissions.drop_questions_for_agent(agent_id);
+            }
+            _ => {}
+        }
+        if self.permissions.question_count() != questions_before {
+            let _ = self.publish_actor_state().await;
         }
 
         if let Some(amux::acp_event::Event::Error(ref err)) = acp_event.event {

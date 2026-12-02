@@ -767,7 +767,7 @@ const styles = StyleSheet.create({
   },
   thinkingPreview: {
     color: colors.slate,
-    flex: 1,
+    flexShrink: 1,
     ...typography.caption,
   },
   thinkingSurface: {
@@ -786,10 +786,15 @@ const styles = StyleSheet.create({
     ...typography.monoMeta,
     fontSize: 10,
   },
+  /* flexShrink, not flex: 1. The surface sizes to its content, and a flex: 1
+     child has a zero basis — inside a content-sized parent it collapsed to
+     nothing and the block showed only its timestamp. Shrinking from the
+     natural width keeps the label visible and truncates only the preview once
+     the surface hits its max width. */
   thinkingTitleRow: {
     alignItems: "center",
-    flex: 1,
     flexDirection: "row",
+    flexShrink: 1,
     gap: 5,
     minWidth: 0,
   },

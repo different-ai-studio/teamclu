@@ -1643,6 +1643,7 @@ impl RuntimeManager {
                 worktree: h.worktree.clone(),
                 // Filled by the daemon, which owns the permission ledger.
                 pending_permissions: Vec::new(),
+                pending_questions: Vec::new(),
             })
             .collect()
     }

@@ -71,6 +71,12 @@ export type SessionDetailControllerState = {
    */
   pendingQuestions: ReadonlyArray<PendingAcpQuestion>;
   /**
+   * Questions this screen saw answered or dismissed (here or by anyone else).
+   * The retained presence that drops them can arrive a moment later; the
+   * screen uses this so a restored question does not flash back meanwhile.
+   */
+  settledQuestionIds: ReadonlySet<string>;
+  /**
    * Whether the server reported a page older than the one loaded. False also
    * covers "we are already at the beginning of the session".
    */
@@ -182,6 +188,7 @@ const initialState: SessionDetailControllerState = {
   replyTarget: null,
   streamingByAgent: emptyTimelineState().streamingByAgent,
   pendingQuestions: [],
+  settledQuestionIds: new Set<string>(),
   canLoadOlder: false,
   isLoadingOlder: false,
   historySettled: false,
@@ -400,6 +407,35 @@ function runtimeMessageFromAcpEvent(
     default:
       return null;
   }
+}
+
+/**
+ * pi streams thinking as many small `thinking_delta` events ("I need",
+ * " to inspect", "."). Committing each as its own row filled the turn with
+ * near-empty "Thinking" bubbles. While the newest row is a live thinking row
+ * from the same agent, a further chunk extends it instead — the same single
+ * row the daemon's turn aggregator persists. Anything in between (a tool call,
+ * a reply, another actor) starts a new block.
+ */
+function coalesceThinking(
+  messages: readonly SessionMessage[],
+  message: SessionMessage,
+): SessionMessage {
+  if (message.kind !== "agent_thinking") return message;
+  const last = messages[messages.length - 1];
+  if (
+    !last ||
+    last.kind !== "agent_thinking" ||
+    last.senderActorId !== message.senderActorId ||
+    !last.messageId.startsWith("acp:")
+  ) {
+    return message;
+  }
+  return {
+    ...last,
+    content: last.content + message.content,
+    model: message.model || last.model,
+  };
 }
 
 function nextStatusForMessages(
@@ -670,6 +706,7 @@ export function createSessionDetailController(
       setState({
         ...state,
         pendingQuestions: removePendingQuestion(state.pendingQuestions, requestId),
+        settledQuestionIds: new Set(state.settledQuestionIds).add(requestId),
       });
     }
     return true;
@@ -734,7 +771,10 @@ export function createSessionDetailController(
       if (!message) {
         return false;
       }
-      next = reduceTimeline(timeline, { kind: "messageCommitted", message });
+      next = reduceTimeline(timeline, {
+        kind: "messageCommitted",
+        message: coalesceThinking(timeline.messages, message),
+      });
     }
 
     if (next === timeline) {
@@ -1144,9 +1184,17 @@ export function createSessionDetailController(
       await deps.streamingSnapshots?.clear(deps.sessionId);
     },
     resolvePendingQuestion(requestId) {
+      // Also a restored question (from presence) the live list never held,
+      // so record it as settled either way.
       const pendingQuestions = removePendingQuestion(state.pendingQuestions, requestId);
-      if (pendingQuestions.length === state.pendingQuestions.length) return;
-      setState({ ...state, pendingQuestions });
+      if (state.settledQuestionIds.has(requestId) && pendingQuestions.length === state.pendingQuestions.length) {
+        return;
+      }
+      setState({
+        ...state,
+        pendingQuestions,
+        settledQuestionIds: new Set(state.settledQuestionIds).add(requestId),
+      });
     },
     setReplyTarget(target) {
       setState({

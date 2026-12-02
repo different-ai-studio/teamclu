@@ -21,7 +21,10 @@ import type { RuntimeInfo } from "../../../../src/features/actors/connected-agen
 import { createActorsApi } from "../../../../src/features/actors/actor-api";
 import type { Actor } from "../../../../src/features/actors/actor-types";
 import type { SessionMessage } from "../../../../src/features/sessions/session-types";
-import type { PendingAcpQuestion } from "../../../../src/features/sessions/pending-questions";
+import {
+  mergeRestoredQuestions,
+  type PendingAcpQuestion,
+} from "../../../../src/features/sessions/pending-questions";
 import {
   loadComposerDraft,
   saveComposerDraft,
@@ -103,6 +106,7 @@ const fallbackDetailState: SessionDetailControllerState = {
   replyTarget: null,
   streamingByAgent: emptyTimelineState().streamingByAgent,
   pendingQuestions: [],
+  settledQuestionIds: new Set<string>(),
   canLoadOlder: false,
   isLoadingOlder: false,
   historySettled: false,
@@ -870,7 +874,21 @@ export default function SessionDetailRoute() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoApprove, shownState.messages, permissionCommandSender, resolvedPermissions]);
 
-  const pendingQuestion = detailState.pendingQuestions[0] ?? null;
+  // Questions that arrived live, plus the ones an agent is still waiting on
+  // that this screen never saw fire (opened or reopened after the
+  // `question_asked`): without the second half the agent waits on a card
+  // nobody on this phone can see.
+  const shownQuestions = useMemo(
+    () =>
+      mergeRestoredQuestions({
+        live: detailState.pendingQuestions,
+        presenceByAgentId: agentsState.presenceByAgentId,
+        sessionId: sessionId ?? "",
+        settledIds: detailState.settledQuestionIds,
+      }),
+    [agentsState.presenceByAgentId, detailState.pendingQuestions, detailState.settledQuestionIds, sessionId],
+  );
+  const pendingQuestion = shownQuestions[0] ?? null;
 
   /**
    * Ask the agent's daemon to replay a turn's recorded events. Best-effort: the

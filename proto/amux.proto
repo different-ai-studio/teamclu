@@ -438,6 +438,20 @@ message LiveSession {
   // still show the approval. Cleared once the request is granted, denied,
   // cancelled or timed out.
   repeated AcpPermissionRequest pending_permissions = 11;
+  // Questions (the agent's `question` tool) this session's agent is waiting
+  // on, for the same reason as `pending_permissions`: the live
+  // `question_asked` event reaches only the clients that had the session open
+  // when it fired. Cleared once the question is answered or dismissed, or the
+  // turn that asked it ends.
+  repeated PendingQuestion pending_questions = 12;
+}
+
+// A question waiting on a person. `payload_json` is the body of the live
+// `question_asked` raw event (`{id, questions, tool: {callID}}`), so a client
+// decodes both with the same code.
+message PendingQuestion {
+  string request_id = 1;
+  string payload_json = 2;
 }
 
 // ═══════════════════════════════════════════

@@ -28,9 +28,23 @@ pub struct PermissionManager {
     /// Details of the pending tool approvals, by request id. Only requests
     /// registered through [`Self::register_pending_request`] have one.
     details: HashMap<String, PendingRequest>,
-    /// Set whenever the set of pending approvals changes, so the retained
-    /// actor snapshot (`LiveSession.pending_permissions`) is republished.
+    /// Questions (the agent's `question` tool) waiting on a person, by request
+    /// id. Same gap as the approvals: the live `question_asked` reaches only
+    /// the clients that had the session open, so the retained snapshot
+    /// (`LiveSession.pending_questions`) carries them to the rest.
+    questions: HashMap<String, PendingQuestionEntry>,
+    /// Set whenever the set of pending approvals or questions changes, so the
+    /// retained actor snapshot is republished.
     dirty: bool,
+}
+
+/// A question an agent asked and nobody has answered yet.
+#[derive(Debug, Clone)]
+struct PendingQuestionEntry {
+    agent_id: String,
+    session_id: String,
+    question: amux::PendingQuestion,
+    registered_at: Instant,
 }
 
 impl PermissionManager {
@@ -40,6 +54,7 @@ impl PermissionManager {
             resolved: HashSet::new(),
             pending_by_session: HashMap::new(),
             details: HashMap::new(),
+            questions: HashMap::new(),
             dirty: false,
         }
     }
@@ -192,11 +207,92 @@ impl PermissionManager {
             .is_some_and(|ids| !ids.is_empty())
     }
 
+    /// Record a question the agent asked. `payload` is the body of the live
+    /// `question_asked` event; its `id` is the request id an answer names.
+    pub fn register_question(
+        &mut self,
+        agent_id: &str,
+        session_id: &str,
+        payload: &[u8],
+        now: Instant,
+    ) {
+        let session_id = session_id.trim();
+        let request_id = serde_json::from_slice::<serde_json::Value>(payload)
+            .ok()
+            .and_then(|v| v.get("id").and_then(|id| id.as_str()).map(str::to_string))
+            .unwrap_or_default();
+        if request_id.is_empty() || session_id.is_empty() {
+            return;
+        }
+        self.questions.insert(
+            request_id.clone(),
+            PendingQuestionEntry {
+                agent_id: agent_id.to_string(),
+                session_id: session_id.to_string(),
+                question: amux::PendingQuestion {
+                    request_id,
+                    payload_json: String::from_utf8_lossy(payload).into_owned(),
+                },
+                registered_at: now,
+            },
+        );
+        self.dirty = true;
+    }
+
+    /// A question was answered or dismissed (`question_replied` /
+    /// `question_rejected`, whose body carries the request id as `id`).
+    pub fn settle_question(&mut self, payload: &[u8]) {
+        let request_id = serde_json::from_slice::<serde_json::Value>(payload)
+            .ok()
+            .and_then(|v| {
+                v.get("id")
+                    .or_else(|| v.get("requestID"))
+                    .and_then(|id| id.as_str())
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
+        if self.questions.remove(request_id.trim()).is_some() {
+            self.dirty = true;
+        }
+    }
+
+    /// The agent's turn ended (or its runtime stopped): whatever it asked is
+    /// no longer waited on — pi cancels the dialog with the turn and sends no
+    /// settlement of its own.
+    pub fn drop_questions_for_agent(&mut self, agent_id: &str) {
+        let before = self.questions.len();
+        self.questions.retain(|_, q| q.agent_id != agent_id);
+        if self.questions.len() != before {
+            self.dirty = true;
+        }
+    }
+
+    /// How many questions are waiting, to tell whether an event changed them.
+    pub fn question_count(&self) -> usize {
+        self.questions.len()
+    }
+
+    /// The questions a session's agents are waiting on, oldest first.
+    pub fn pending_questions_for_session(&self, session_id: &str) -> Vec<amux::PendingQuestion> {
+        let mut rows: Vec<&PendingQuestionEntry> = self
+            .questions
+            .values()
+            .filter(|q| q.session_id == session_id)
+            .collect();
+        rows.sort_by_key(|q| q.registered_at);
+        rows.into_iter().map(|q| q.question.clone()).collect()
+    }
+
     /// Pending permission ids for a session when its attachment is torn down.
     pub fn take_pending_for_session(&mut self, session_id: &str) -> Vec<String> {
         let session_id = session_id.trim();
         if session_id.is_empty() {
             return Vec::new();
+        }
+        let before = self.questions.len();
+        self.questions.retain(|_, q| q.session_id != session_id);
+        if self.questions.len() != before {
+            self.dirty = true;
         }
         let Some(ids) = self.pending_by_session.remove(session_id) else {
             return Vec::new();
@@ -392,5 +488,79 @@ mod tests {
     fn resolve_unknown_id_returns_true_first_time() {
         let mut pm = PermissionManager::new();
         assert!(pm.try_resolve_permission("unknown"));
+    }
+
+    fn asked(id: &str) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "id": id,
+            "questions": [{"question": "Which one?", "options": [{"label": "a"}]}],
+            "tool": {"callID": "call-1"},
+        }))
+        .unwrap()
+    }
+
+    /// A phone that opens the session after `question_asked` went by gets the
+    /// question from the snapshot, with the same body the live event carried.
+    #[test]
+    fn a_pending_question_is_carried_for_its_session() {
+        let mut pm = PermissionManager::new();
+        let t0 = Instant::now();
+        pm.register_question("agent-1", "s1", &asked("ui_1"), t0);
+        pm.register_question("agent-1", "s1", &asked("ui_2"), t0 + Duration::from_secs(1));
+        pm.register_question("agent-2", "s2", &asked("ui_3"), t0);
+        let ids: Vec<_> = pm
+            .pending_questions_for_session("s1")
+            .into_iter()
+            .map(|q| q.request_id)
+            .collect();
+        assert_eq!(ids, ["ui_1", "ui_2"]);
+        let q = &pm.pending_questions_for_session("s2")[0];
+        let body: serde_json::Value = serde_json::from_str(&q.payload_json).unwrap();
+        assert_eq!(body["questions"][0]["question"], "Which one?");
+        assert!(pm.take_dirty());
+    }
+
+    #[test]
+    fn an_answer_or_a_dismissal_clears_the_question() {
+        let mut pm = PermissionManager::new();
+        pm.register_question("agent-1", "s1", &asked("ui_1"), Instant::now());
+        pm.register_question("agent-1", "s1", &asked("ui_2"), Instant::now());
+        pm.take_dirty();
+        pm.settle_question(br#"{"id":"ui_1","requestID":"ui_1","answers":[]}"#);
+        pm.settle_question(br#"{"requestID":"ui_2","rejected":true}"#);
+        assert!(pm.pending_questions_for_session("s1").is_empty());
+        assert!(pm.take_dirty());
+    }
+
+    /// pi cancels the dialog with the turn and sends nothing, so the turn's
+    /// end is what clears it — only for the agent whose turn ended.
+    #[test]
+    fn the_end_of_the_turn_drops_that_agents_questions() {
+        let mut pm = PermissionManager::new();
+        pm.register_question("agent-1", "s1", &asked("ui_1"), Instant::now());
+        pm.register_question("agent-2", "s1", &asked("ui_2"), Instant::now());
+        pm.drop_questions_for_agent("agent-1");
+        let ids: Vec<_> = pm
+            .pending_questions_for_session("s1")
+            .into_iter()
+            .map(|q| q.request_id)
+            .collect();
+        assert_eq!(ids, ["ui_2"]);
+    }
+
+    #[test]
+    fn tearing_down_the_session_drops_its_questions() {
+        let mut pm = PermissionManager::new();
+        pm.register_question("agent-1", "s1", &asked("ui_1"), Instant::now());
+        pm.take_pending_for_session("s1");
+        assert!(pm.pending_questions_for_session("s1").is_empty());
+    }
+
+    #[test]
+    fn a_question_without_an_id_or_session_is_ignored() {
+        let mut pm = PermissionManager::new();
+        pm.register_question("agent-1", "s1", br#"{"questions":[]}"#, Instant::now());
+        pm.register_question("agent-1", "", &asked("ui_1"), Instant::now());
+        assert_eq!(pm.question_count(), 0);
     }
 }

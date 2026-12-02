@@ -163,6 +163,56 @@ function createAcpThinkingPayload(input: {
   return toBinary(LiveEventEnvelopeSchema, liveEvent);
 }
 
+function createAcpRawPayload(input: { actorId: string; eventId: string; method: string; body: unknown }) {
+  const acpEvent = create(AcpEventSchema, {
+    event: {
+      case: "raw",
+      value: { method: input.method, jsonPayload: new TextEncoder().encode(JSON.stringify(input.body)) },
+    },
+  });
+  const amuxEnvelope = create(AmuxEnvelopeSchema, {
+    runtimeId: "runtime-1",
+    actorId: "actor-1",
+    sequence: BigInt(1),
+    timestamp: BigInt(1_747_642_000),
+    payload: { case: "acpEvent", value: acpEvent },
+  });
+  const liveEvent = create(LiveEventEnvelopeSchema, {
+    eventId: input.eventId,
+    eventType: "acp.event",
+    sessionId: "session-1",
+    actorId: input.actorId,
+    sentAt: BigInt(1_747_642_000),
+    body: toBinary(AmuxEnvelopeSchema, amuxEnvelope),
+  });
+  return toBinary(LiveEventEnvelopeSchema, liveEvent);
+}
+
+function createAcpToolUsePayload(input: { actorId: string; eventId: string; toolName: string }) {
+  const acpEvent = create(AcpEventSchema, {
+    event: {
+      case: "toolUse",
+      value: { toolId: `tool-${input.eventId}`, toolName: input.toolName },
+    },
+  });
+  const amuxEnvelope = create(AmuxEnvelopeSchema, {
+    runtimeId: "runtime-1",
+    actorId: "actor-1",
+    sequence: BigInt(1),
+    timestamp: BigInt(1_747_642_000),
+    payload: { case: "acpEvent", value: acpEvent },
+  });
+  const liveEvent = create(LiveEventEnvelopeSchema, {
+    eventId: input.eventId,
+    eventType: "acp.event",
+    sessionId: "session-1",
+    actorId: input.actorId,
+    sentAt: BigInt(1_747_642_000),
+    body: toBinary(AmuxEnvelopeSchema, amuxEnvelope),
+  });
+  return toBinary(LiveEventEnvelopeSchema, liveEvent);
+}
+
 function createDeferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
   let reject!: (reason?: unknown) => void;
@@ -800,7 +850,45 @@ describe("createSessionDetailController", () => {
     await controller.dispose();
   });
 
-  it("preserves raw acp thinking chunks including leading spaces and punctuation", async () => {
+  it("remembers settled questions so a restored copy does not flash back", async () => {
+    const { createSessionDetailController } = await import(
+      "../features/sessions/session-detail-controller"
+    );
+    const mqtt = createMockMqtt();
+    const api = {
+      getSession: vi.fn().mockResolvedValue(createSession()),
+      insertOutgoingMessage: vi.fn(),
+      listMessagesPage: vi.fn().mockResolvedValue(page([])),
+      resolveMemberActorId: vi.fn().mockResolvedValue("actor-1"),
+      markSessionRead: vi.fn().mockResolvedValue(undefined),
+    };
+    const controller = createSessionDetailController({
+      api: api as any,
+      currentMemberActorId: "actor-1",
+      getAuth: vi.fn().mockResolvedValue({ accessToken: "jwt-token", userId: "user-1" }),
+      mqtt: mqtt as any,
+      mqttUrl: "wss://broker.example.com/mqtt",
+      sessionId: "session-1",
+      teamId: "team-1",
+    });
+    await controller.load();
+
+    const topic = "amux/team-1/session/session-1/live";
+    const asked = (id: string) => ({ id, questions: [{ question: "Proceed?" }], tool: { callID: "c" } });
+    mqtt.emit(topic, createAcpRawPayload({ actorId: "actor-agent", eventId: "e1", method: "question_asked", body: asked("ui_1") }));
+    mqtt.emit(topic, createAcpRawPayload({ actorId: "actor-agent", eventId: "e2", method: "question_asked", body: asked("ui_2") }));
+    expect(controller.getState().pendingQuestions.map((q) => q.id)).toEqual(["ui_1", "ui_2"]);
+
+    // Someone else answered ui_1.
+    mqtt.emit(topic, createAcpRawPayload({ actorId: "actor-agent", eventId: "e3", method: "question_replied", body: { requestID: "ui_1", id: "ui_1" } }));
+    // This phone answered a question it only knew from presence.
+    controller.resolvePendingQuestion("ui_9");
+
+    expect(controller.getState().pendingQuestions.map((q) => q.id)).toEqual(["ui_2"]);
+    expect([...controller.getState().settledQuestionIds].sort()).toEqual(["ui_1", "ui_9"]);
+  });
+
+  it("joins streamed thinking chunks into one row, keeping leading spaces and punctuation", async () => {
     const { createSessionDetailController } = await import(
       "../features/sessions/session-detail-controller"
     );
@@ -856,9 +944,47 @@ describe("createSessionDetailController", () => {
     );
 
     expect(controller.getState().messages.map((message) => message.content)).toEqual([
-      "I need",
-      " to inspect",
-      ".",
+      "I need to inspect.",
+    ]);
+  });
+
+  it("starts a new thinking block once something else lands between chunks", async () => {
+    const { createSessionDetailController } = await import(
+      "../features/sessions/session-detail-controller"
+    );
+    const mqtt = createMockMqtt();
+    const api = {
+      getSession: vi.fn().mockResolvedValue(createSession()),
+      insertOutgoingMessage: vi.fn(),
+      listMessagesPage: vi.fn().mockResolvedValue(page([])),
+      resolveMemberActorId: vi.fn().mockResolvedValue("actor-1"),
+      markSessionRead: vi.fn().mockResolvedValue(undefined),
+    };
+
+    const controller = createSessionDetailController({
+      api: api as any,
+      currentMemberActorId: "actor-1",
+      getAuth: vi.fn().mockResolvedValue({ accessToken: "jwt-token", userId: "user-1" }),
+      mqtt: mqtt as any,
+      mqttUrl: "wss://broker.example.com/mqtt",
+      sessionId: "session-1",
+      teamId: "team-1",
+    });
+
+    await controller.load();
+    const topic = "amux/team-1/session/session-1/live";
+    mqtt.emit(topic, createAcpThinkingPayload({ actorId: "actor-agent", eventId: "e1", text: "Let me" }));
+    mqtt.emit(topic, createAcpThinkingPayload({ actorId: "actor-agent", eventId: "e2", text: " look." }));
+    mqtt.emit(topic, createAcpToolUsePayload({ actorId: "actor-agent", eventId: "e3", toolName: "read" }));
+    mqtt.emit(topic, createAcpThinkingPayload({ actorId: "actor-agent", eventId: "e4", text: "Found" }));
+    mqtt.emit(topic, createAcpThinkingPayload({ actorId: "actor-agent", eventId: "e5", text: " it." }));
+
+    expect(
+      controller.getState().messages.map((message) => [message.kind, message.content]),
+    ).toEqual([
+      ["agent_thinking", "Let me look."],
+      ["agent_tool_call", "read"],
+      ["agent_thinking", "Found it."],
     ]);
   });
 
@@ -1148,9 +1274,15 @@ describe("timeline persistence", () => {
     await vi.advanceTimersByTimeAsync(1_100);
     expect(cache.saveMessages).toHaveBeenCalledTimes(1);
 
-    // The single write carries every event from the burst.
+    // The single write carries every event from the burst — joined into the
+    // one thinking row they stream into.
     const [, messages] = cache.saveMessages.mock.calls[0];
-    expect(messages).toHaveLength(5);
+    expect(messages).toEqual([
+      expect.objectContaining({
+        kind: "agent_thinking",
+        content: "chunk 0chunk 1chunk 2chunk 3chunk 4",
+      }),
+    ]);
   });
 });
 
