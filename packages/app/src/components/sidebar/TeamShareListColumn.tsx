@@ -2,6 +2,7 @@ import * as React from 'react'
 import { resolveAgentDevicePresenceSync } from '@/lib/agent/agent-device-reachability'
 import { QuickFilterChips } from '@/components/ui/quick-filter-chips'
 import { useTranslation } from 'react-i18next'
+import { useTeamSkillCategoryLabel } from '@/lib/skills/team-skill-category'
 import { toast } from 'sonner'
 import {
   Search,
@@ -371,6 +372,7 @@ type SkillRow = {
 
 export function TeamShareListColumn({ section }: { section: TeamShareSection }) {
   const { t } = useTranslation()
+  const categoryLabel = useTeamSkillCategoryLabel()
   const { state: sidebarState } = useSidebar()
   const sidebarCollapsed = sidebarState === 'collapsed'
   const meta = SECTION_META[section]
@@ -686,9 +688,9 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
         const metaParts: string[] = []
         if (s.kind === 'personal') {
           if (s.personalSourceLabel) metaParts.push(s.personalSourceLabel)
-          if (s.category) metaParts.push(s.category)
+          if (s.category) metaParts.push(categoryLabel(s.category))
         } else {
-          if (s.category) metaParts.push(s.category)
+          if (s.category) metaParts.push(categoryLabel(s.category))
           if (s.hasUpdate && s.installedVersion != null && s.latestVersion != null) {
             metaParts.push(`v${s.installedVersion} → v${s.latestVersion}`)
           } else if (s.latestVersion) metaParts.push(`v${s.latestVersion}`)
@@ -793,7 +795,7 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
             ) : undefined,
         }
       })
-  }, [section, q, skills.items, localState, t, installingSkill, installFromRow, subjectAgentOffline])
+  }, [section, q, skills.items, localState, t, categoryLabel, installingSkill, installFromRow, subjectAgentOffline])
 
   /** Team and personal are different trust boundaries, so they get their own tabs. */
   const skillGroups = React.useMemo(() => {
