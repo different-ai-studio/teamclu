@@ -149,7 +149,7 @@ struct NewTeamAppSheet: View {
     }
 
     private var footnote: some View {
-        Text("创建后会先得到一条记录。代码要在电脑上打开 TeamClu 才能写入并部署——手机上建好，回到电脑继续。")
+        Text("手机上只会先建一条记录，代码还没写入。回到电脑上打开 TeamClu，在左侧应用列表里点它一下，电脑会写入代码，之后才能部署，其他人也才能下载。")
             .font(.system(size: 12.5))
             .foregroundStyle(Color.amux.slate)
             .lineSpacing(3)

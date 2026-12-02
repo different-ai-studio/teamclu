@@ -47,9 +47,9 @@ struct TeamAppStatusTests {
     func neverDeployed() {
         #expect(app(provision: .ready).statusLabel == "待部署")
         #expect(app(provision: .error).statusLabel == "初始化失败")
-        #expect(app(provision: .repoCreated).statusLabel == "待初始化")
-        #expect(app(provision: .pending).statusLabel == "待初始化")
-        #expect(app(provision: .seeding).statusLabel == "待初始化")
+        #expect(app(provision: .repoCreated).statusLabel == "等电脑初始化")
+        #expect(app(provision: .pending).statusLabel == "等电脑初始化")
+        #expect(app(provision: .seeding).statusLabel == "等电脑初始化")
     }
 
     @Test("only a seeded app escapes the desktop hint")
@@ -185,7 +185,7 @@ struct CloudAPITeamAppRepositoryTests {
         """))
         let app = try #require(try await repo.listApps(teamID: "t").first)
         #expect(app.fcStatus == nil)
-        #expect(app.statusLabel == "待初始化")
+        #expect(app.statusLabel == "等电脑初始化")
         #expect(app.needsDesktopSetup)
     }
 
