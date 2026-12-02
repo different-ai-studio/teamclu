@@ -20,7 +20,9 @@
 use tracing::{info, warn};
 
 use super::DaemonServer;
-use crate::collab::{PendingRequest, PERMISSION_NOTICE_AFTER, PERMISSION_TIMEOUT};
+use crate::collab::{
+    DueQuestion, PendingRequest, PERMISSION_NOTICE_AFTER, PERMISSION_TIMEOUT, QUESTION_TIMEOUT,
+};
 use crate::proto::amux;
 
 /// The peer id a timeout resolves as, so clients can tell it from a person.
@@ -53,6 +55,13 @@ pub(crate) fn timeout_notice(request: &amux::AcpPermissionRequest) -> String {
     )
 }
 
+pub(crate) fn question_timeout_notice() -> String {
+    format!(
+        "agent 的提问等了 {} 小时没人回答，已自动跳过。需要的话直接在会话里回复。",
+        QUESTION_TIMEOUT.as_secs() / 3600
+    )
+}
+
 impl DaemonServer {
     /// Called from the housekeeping tick (throttled by the caller).
     pub(crate) async fn sweep_pending_permissions(&mut self) {
@@ -66,6 +75,12 @@ impl DaemonServer {
         }
         for due in self.permissions.due_timeouts(now, PERMISSION_TIMEOUT) {
             self.time_out_permission(&due).await;
+        }
+        for due in self
+            .permissions
+            .due_question_timeouts(now, QUESTION_TIMEOUT)
+        {
+            self.time_out_question(&due).await;
         }
         if self.permissions.take_dirty() {
             let _ = self.publish_actor_state().await;
@@ -119,6 +134,47 @@ impl DaemonServer {
             .await;
     }
 
+    /// Dismiss a question nobody answered, as a person's skip would, so the
+    /// turn moves on and the idle sweep may detach the attachment again.
+    async fn time_out_question(&mut self, due: &DueQuestion) {
+        let request_id = due.request_id.clone();
+        if !self.permissions.try_resolve_permission(&request_id) {
+            // Answered at the same moment; its settlement event clears it.
+            return;
+        }
+        let dismissed = self
+            .agents
+            .lock()
+            .await
+            .answer_question_for_topic(&due.agent_id, &request_id, "[]", true, "")
+            .await
+            .inspect_err(|e| {
+                warn!(
+                    request_id,
+                    agent_id = %due.agent_id,
+                    error = %e,
+                    "question timeout could not reach the runtime"
+                );
+            })
+            .is_ok();
+        // Not left for the `question_rejected` settlement: if that never
+        // comes, the entry would keep the idle sweep off this attachment.
+        self.permissions.remove_question(&request_id);
+        info!(
+            request_id,
+            agent_id = %due.agent_id,
+            session_id = %due.session_id,
+            dismissed,
+            "question timed out; dismissed"
+        );
+        let metadata = serde_json::json!({
+            "source": "daemon",
+            "question": { "requestId": request_id, "state": "timed_out" },
+        });
+        self.post_system_notice(&due.session_id, &question_timeout_notice(), &metadata, "")
+            .await;
+    }
+
     async fn post_permission_notice(&self, due: &PendingRequest, state: &str, content: &str) {
         let metadata = serde_json::json!({
             "source": "daemon",
@@ -163,7 +219,7 @@ mod sweep_tests {
     use std::time::{Duration, Instant};
 
     use crate::backend::mock::MockBackend;
-    use crate::collab::{PERMISSION_NOTICE_AFTER, PERMISSION_TIMEOUT};
+    use crate::collab::{PERMISSION_NOTICE_AFTER, PERMISSION_TIMEOUT, QUESTION_TIMEOUT};
     use crate::daemon::server::tests::test_server_with_cloud_api;
     use crate::proto::amux;
 
@@ -251,5 +307,107 @@ mod sweep_tests {
         );
         // A person answering the timed-out one now finds it already settled.
         assert!(!fixture.server.permissions.try_resolve_permission("r2"));
+    }
+
+    fn asked(id: &str) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "id": id,
+            "questions": [{"question": "Which one?", "options": [{"label": "a"}]}],
+        }))
+        .unwrap()
+    }
+
+    /// Detaching closes the pi session and its dialog with it, so the idle
+    /// sweep keeps an attachment whose agent is waiting on an answer.
+    #[tokio::test]
+    async fn the_idle_sweep_keeps_an_attachment_with_a_pending_question() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
+        let mock = MockBackend::with_identity("team-test", "agent-actor");
+        let mut fixture = test_server_with_cloud_api(Arc::new(mock.clone()));
+        fixture.server.permissions.register_question(
+            "session-1",
+            "session-1",
+            &asked("ui_1"),
+            Instant::now(),
+        );
+
+        fixture
+            .server
+            .graceful_detach_idle_timeout("session-1", false)
+            .await;
+        assert!(
+            fixture
+                .server
+                .agents
+                .lock()
+                .await
+                .get_handle("session-1")
+                .is_some(),
+            "kept while the question waits"
+        );
+
+        fixture.server.permissions.remove_question("ui_1");
+        fixture
+            .server
+            .graceful_detach_idle_timeout("session-1", false)
+            .await;
+        assert!(
+            fixture
+                .server
+                .agents
+                .lock()
+                .await
+                .get_handle("session-1")
+                .is_none(),
+            "detached once nothing waits"
+        );
+    }
+
+    /// A question left past the timeout is dismissed once, announced once,
+    /// and no longer holds the attachment against the idle sweep.
+    #[tokio::test]
+    async fn an_unanswered_question_is_dismissed_after_the_timeout() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
+        let mock = MockBackend::with_identity("team-test", "agent-actor");
+        let mut fixture = test_server_with_cloud_api(Arc::new(mock.clone()));
+        let now = Instant::now();
+        let permissions = &mut fixture.server.permissions;
+        permissions.register_question(
+            "sess-1",
+            "sess-1",
+            &asked("ui_old"),
+            now - QUESTION_TIMEOUT - Duration::from_secs(1),
+        );
+        permissions.register_question("sess-1", "sess-1", &asked("ui_new"), now);
+
+        fixture.server.sweep_pending_permissions().await;
+        fixture.server.sweep_pending_permissions().await;
+
+        let pending: Vec<_> = fixture
+            .server
+            .permissions
+            .pending_questions_for_session("sess-1")
+            .into_iter()
+            .map(|q| q.request_id)
+            .collect();
+        assert_eq!(pending, ["ui_new"], "only the overdue one is dismissed");
+        let st = mock.state();
+        let notices: Vec<_> = st
+            .messages_inserted
+            .iter()
+            .filter(|m| m.metadata_json.contains("\"question\""))
+            .collect();
+        assert_eq!(notices.len(), 1, "announced once");
+        assert_eq!(notices[0].kind, "system");
+        assert!(
+            notices[0].content.contains("已自动跳过"),
+            "{}",
+            notices[0].content
+        );
+        drop(st);
+        // A person answering it now finds it already settled.
+        assert!(!fixture.server.permissions.try_resolve_permission("ui_old"));
     }
 }
