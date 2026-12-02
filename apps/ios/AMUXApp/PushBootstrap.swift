@@ -43,5 +43,10 @@ final class PushBootstrap {
         register(uploader: uploader, presenceWriter: presence,
                  preferencesAPI: prefs,
                  userIDProvider: { isAuthenticated() ? "self" : nil })
+        // Same device id as the push token, so the server's rows line up.
+        AgentTurnActivityController.shared.tokenReporter = CloudAPILiveActivityTokenReporter(
+            client: client,
+            deviceID: UIDevice.current.identifierForVendor?.uuidString ?? "unknown"
+        )
     }
 }

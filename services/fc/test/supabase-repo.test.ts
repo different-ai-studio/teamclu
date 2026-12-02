@@ -102,6 +102,11 @@ test("listSessions maps current actor session rpc rows", async () => {
     lastMessagePreview: "hello",
     hasUnread: true,
     hasMention: false,
+    // 20261202000000 columns, absent from this fixture: null, not 0, so a
+    // client can tell "no count" from "nothing unread".
+    unreadCount: null,
+    lastReadAt: null,
+    pinnedAt: null,
     source: "user",
     cronJobId: null,
     summary: null,
@@ -112,6 +117,93 @@ test("listSessions maps current actor session rpc rows", async () => {
     createdAt: "2026-05-26T01:00:00Z",
     updatedAt: "2026-05-27T01:00:00Z",
   }]);
+});
+
+test("listSessions carries unread count, read position and pin (20261202000000)", async () => {
+  const repo = createRepo(fakeSupabase({
+    rpcData: {
+      list_current_actor_sessions: [{
+        id: "session-1",
+        team_id: "team-1",
+        title: "Plan",
+        mode: "collab",
+        has_unread: true,
+        unread_count: 7,
+        last_read_at: "2026-12-01T10:00:00Z",
+        pinned_at: "2026-12-01T09:00:00Z",
+      }, {
+        id: "session-2",
+        team_id: "team-1",
+        title: "Quiet",
+        mode: "collab",
+        has_unread: false,
+        unread_count: 0,
+        last_read_at: null,
+        pinned_at: null,
+      }],
+    },
+  }));
+
+  const rows = await repo.listSessions({ limit: 10, teamId: "team-1" });
+  assert.deepEqual(
+    rows.map((r: any) => [r.unreadCount, r.lastReadAt, r.pinnedAt]),
+    [[7, "2026-12-01T10:00:00Z", "2026-12-01T09:00:00Z"], [0, null, null]],
+  );
+});
+
+test("setSessionPinned calls the RPC and returns the caller's pin time", async () => {
+  const rpcCalls: any[] = [];
+  const repo = createRepo(fakeSupabase({
+    rpcCalls,
+    rpcData: { set_current_actor_session_pinned: "2026-12-02T08:00:00Z" },
+  }));
+  assert.deepEqual(await repo.setSessionPinned("session-1", true), {
+    sessionId: "session-1",
+    pinnedAt: "2026-12-02T08:00:00Z",
+  });
+  assert.deepEqual(rpcCalls, [{
+    name: "set_current_actor_session_pinned",
+    args: { p_session_id: "session-1", p_pinned: true },
+  }]);
+});
+
+test("setSessionPinned maps the RPC's SQLSTATEs to 404 / 403", async () => {
+  for (const [code, status] of [["P0002", 404], ["42501", 403]] as const) {
+    const repo = createRepo(fakeSupabase({
+      rpcErrors: { set_current_actor_session_pinned: { code, message: "x" } },
+    }));
+    await assert.rejects(
+      () => repo.setSessionPinned("session-1", false),
+      (err: any) => err?.statusCode === status,
+    );
+  }
+});
+
+test("registerLiveActivityToken and deleteLiveActivityToken call their RPCs", async () => {
+  const rpcCalls: any[] = [];
+  const repo = createRepo(fakeSupabase({ rpcCalls, rpcData: {} }));
+  await repo.registerLiveActivityToken("session-1", { deviceId: "d1", token: "00ff00ff00ff00ff" });
+  await repo.deleteLiveActivityToken("session-1", { deviceId: "d1", token: "00ff00ff00ff00ff" });
+  assert.deepEqual(rpcCalls, [
+    {
+      name: "upsert_current_user_live_activity_token",
+      args: { p_session_id: "session-1", p_device_id: "d1", p_token: "00ff00ff00ff00ff" },
+    },
+    {
+      name: "delete_current_user_live_activity_token",
+      args: { p_session_id: "session-1", p_device_id: "d1", p_token: "00ff00ff00ff00ff" },
+    },
+  ]);
+});
+
+test("registerLiveActivityToken answers 404 for a session the caller is not in", async () => {
+  const repo = createRepo(fakeSupabase({
+    rpcErrors: { upsert_current_user_live_activity_token: { code: "P0002", message: "session not found" } },
+  }));
+  await assert.rejects(
+    () => repo.registerLiveActivityToken("session-x", { deviceId: "d1", token: "00ff00ff00ff00ff" }),
+    (err: any) => err?.statusCode === 404,
+  );
 });
 
 test("listSessions carries the app a session belongs to", async () => {

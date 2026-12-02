@@ -28,6 +28,12 @@ final class SessionLifecycleTests: XCTestCase {
             if shouldFail { throw CloudAPIError.invalidResponse }
             archives.append((sessionId, archivedAt))
         }
+
+        private(set) var pins: [(String, Bool)] = []
+        func setSessionPinned(sessionId: String, pinned: Bool) async throws {
+            if shouldFail { throw CloudAPIError.invalidResponse }
+            pins.append((sessionId, pinned))
+        }
     }
 
     /// Held on the instance: `mainContext` is only valid while its

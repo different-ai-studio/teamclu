@@ -1143,6 +1143,55 @@ paths:
           description: OK
         "401":
           $ref: "#/components/responses/Error"
+  /v1/sessions/{sessionId}/pin:
+    put:
+      operationId: pinSession
+      summary: Pin a session in the caller's own list
+      description: |
+        Sets `pinnedAt` on the caller's own participant row. Idempotent:
+        pinning an already pinned session keeps its original `pinnedAt`.
+        Other participants' lists are unaffected. No inbox ping is sent:
+        released clients read unknown inbox types as a new message, so the
+        caller's other devices pick the pin up from their next list refresh.
+      tags: [Sessions]
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      responses:
+        "200":
+          description: Pinned.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sessionId, pinnedAt]
+                properties:
+                  sessionId:
+                    type: string
+                  pinnedAt:
+                    type: string
+                    format: date-time
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+    delete:
+      operationId: unpinSession
+      summary: Unpin a session in the caller's own list
+      description: Clears `pinnedAt` on the caller's own participant row. Idempotent.
+      tags: [Sessions]
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      responses:
+        "204":
+          description: Unpinned (or was not pinned).
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
   /v1/sessions/{sessionId}/participants:
     get:
       operationId: listSessionParticipants
@@ -6059,6 +6108,79 @@ paths:
       responses:
         "204":
           description: Stored.
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+  /v1/sessions/{sessionId}/live-activity:
+    put:
+      operationId: registerLiveActivityToken
+      summary: Register the push token of this device's Live Activity for a session
+      description: |
+        iOS reports the ActivityKit push token (`Activity.pushTokenUpdates`) of
+        the agent-turn Live Activity it started for this session. When the
+        turn's `agent_reply` is stored, FC sends an `apns-push-type:
+        liveactivity` push with `event: end` to every token registered for the
+        session, then drops those rows. One token per (session, user,
+        `deviceId`); registering again replaces it. The user comes from the
+        bearer token. The caller must be a participant of the session.
+      tags: [Notifications]
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [deviceId, token]
+              properties:
+                deviceId:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                token:
+                  type: string
+                  minLength: 16
+                  maxLength: 512
+                  pattern: "^[0-9a-fA-F]+$"
+                  description: Hex-encoded ActivityKit push token.
+      responses:
+        "204":
+          description: Stored.
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+    delete:
+      operationId: deleteLiveActivityToken
+      summary: Forget this device's Live Activity token for a session
+      description: |
+        Called when the activity ends on the device. Only ever deletes the
+        caller's own row; deleting nothing is not an error. With `token`, the
+        row is deleted only while it still holds that token, so a late DELETE
+        for a retired activity cannot remove the next activity's token.
+      tags: [Notifications]
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+        - name: deviceId
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: token
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 16
+            maxLength: 512
+            pattern: "^[0-9a-fA-F]+$"
+      responses:
+        "204":
+          description: Deleted (or nothing to delete).
         "400":
           $ref: "#/components/responses/Error"
         "401":
@@ -12830,6 +12952,39 @@ components:
             this. Served by `list_current_actor_sessions_v2` as of
             20261107000000; absent/false on older list paths.
           type: boolean
+        unreadCount:
+          description: >-
+            Messages after the caller's read marker that the caller did not
+            send, `system` rows excluded, capped at 100 (draw "99+" at the
+            cap). 0 when `hasUnread` is false. Served by both list RPCs as of
+            20261202000000; `null` on a database that predates it, where
+            clients fall back to `hasUnread`.
+          type:
+            - integer
+            - "null"
+          minimum: 0
+          maximum: 100
+        lastReadAt:
+          description: >-
+            The caller's read marker (`session_read_markers.last_read_at`), or
+            `null` when they have never opened the session. Lets a client jump
+            to the first unread message with the same answer on every device.
+            Served by both list RPCs as of 20261202000000.
+          type:
+            - string
+            - "null"
+          format: date-time
+        pinnedAt:
+          description: >-
+            When the caller pinned this session in their own list, or `null`.
+            Per person: pinning never changes anyone else's list. Clients sort
+            pinned sessions first. Set with PUT/DELETE
+            /v1/sessions/{sessionId}/pin. Served by both list RPCs as of
+            20261202000000.
+          type:
+            - string
+            - "null"
+          format: date-time
         appId:
           description: >-
             The app this session belongs to, when it was created from one

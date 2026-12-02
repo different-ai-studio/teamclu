@@ -394,6 +394,12 @@ export function mapSession(row) {
     lastMessagePreview: row?.last_message_preview ?? null,
     hasUnread: row?.has_unread === true,
     hasMention: row?.has_mention === true,
+    // Per-caller list state, served by both list RPCs as of 20261202000000.
+    // `null` (not 0) when the row predates it, so a client can tell "nothing
+    // unread" from "count not available" and fall back to hasUnread.
+    unreadCount: Number.isInteger(row?.unread_count) ? row.unread_count : null,
+    lastReadAt: row?.last_read_at ?? null,
+    pinnedAt: row?.pinned_at ?? null,
     createdAt: row?.created_at ?? null,
     updatedAt: row?.updated_at ?? null,
     // Origin marker. List rows come from the list_current_actor_sessions RPC,

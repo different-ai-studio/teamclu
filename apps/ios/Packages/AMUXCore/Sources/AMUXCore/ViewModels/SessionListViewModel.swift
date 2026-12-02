@@ -261,34 +261,45 @@ public final class SessionListViewModel {
             return
         }
 
-        // Every ping means someone else moved in this session, which is the
-        // trigger for watching its `session/live` feed. A "read" ping is the
-        // exception: it is this user on another device clearing a badge, and
-        // says nothing about an agent.
-        if ping.type != "read" {
+        // Only "message" (or no type: the original payload) is a new message.
+        // Any other type this build does not know is ignored rather than read
+        // as one, so the server can add ping types without lighting false
+        // unread badges here.
+        let isMessage = ping.type == nil || ping.type == "message"
+        if ping.type != "read" && !isMessage {
+            return
+        }
+
+        // A message means someone else moved in this session, which is the
+        // trigger for watching its `session/live` feed. A "read" ping is this
+        // user on another device clearing a badge, and says nothing about an
+        // agent.
+        if isMessage {
             liveActivityStore?.noteActivity(sessionID: sid)
         }
 
         if ping.type == "read" {
             // Another device marked this session read — clear the badge locally.
-            if let session = try? modelContext.fetch(descriptor).first, session.hasUnread {
+            if let session = try? modelContext.fetch(descriptor).first,
+               session.hasUnread || session.unreadCount > 0 {
                 session.hasUnread = false
+                session.unreadCount = 0
                 try? modelContext.save()
                 reloadSessions(modelContext: modelContext)
             }
             return
         }
 
-        // type == "message" or nil (legacy) — a new message arrived.
+        // type == "message" or nil (legacy) — a new message arrived. FC sends
+        // it to everyone but the sender, so each one is one more message from
+        // someone else: what the server's count measures.
         if let session = try? modelContext.fetch(descriptor).first {
-            // Optimistic local update — server already knows the truth, the
-            // next list refresh will confirm it. Skipping the no-op
-            // avoids an unnecessary SwiftData save and UI churn.
-            if !session.hasUnread {
-                session.hasUnread = true
-                try? modelContext.save()
-                reloadSessions(modelContext: modelContext)
-            }
+            // Optimistic local update — the next list refresh replaces the
+            // count with the server's. Capped where the server caps it.
+            session.hasUnread = true
+            session.unreadCount = min(session.unreadCount + 1, Self.unreadCountCap)
+            try? modelContext.save()
+            reloadSessions(modelContext: modelContext)
         }
         // An unknown session id (a brand-new session) gets its row, flag
         // included, from the next `listSessions` refresh. Fetching unread
@@ -308,8 +319,10 @@ public final class SessionListViewModel {
     ) {
         let sid = sessionId
         let descriptor = FetchDescriptor<Session>(predicate: #Predicate { $0.sessionId == sid })
-        if let session = try? modelContext.fetch(descriptor).first, session.hasUnread {
+        if let session = try? modelContext.fetch(descriptor).first,
+           session.hasUnread || session.unreadCount > 0 {
             session.hasUnread = false
+            session.unreadCount = 0
             try? modelContext.save()
             reloadSessions(modelContext: modelContext)
         }
@@ -318,6 +331,63 @@ public final class SessionListViewModel {
                 try? await repo.markSessionViewed(sessionId: sid, lastReadMessageId: lastReadMessageId)
             }
         }
+    }
+
+    /// Server cap on `unreadCount` (20261202000000); a client draws "99+".
+    public static let unreadCountCap = 100
+
+    /// Pins or unpins the session in this user's own list, on every device.
+    /// Optimistic: the row moves at once and moves back if the server
+    /// refuses.
+    public func setSessionPinned(
+        sessionId: String,
+        pinned: Bool,
+        sessionsRepo: SessionsRepository?,
+        modelContext: ModelContext
+    ) async {
+        let sid = sessionId
+        let descriptor = FetchDescriptor<Session>(predicate: #Predicate { $0.sessionId == sid })
+        guard let session = try? modelContext.fetch(descriptor).first, session.isPinned != pinned else { return }
+        session.isPinned = pinned
+        try? modelContext.save()
+        reloadSessions(modelContext: modelContext)
+
+        guard let repo = sessionsRepo else { return }
+        do {
+            try await repo.setSessionPinned(sessionId: sid, pinned: pinned)
+        } catch {
+            session.isPinned = !pinned
+            try? modelContext.save()
+            reloadSessions(modelContext: modelContext)
+        }
+    }
+
+    /// Pins made before they were synced lived only in this device's
+    /// SwiftData. The first refresh from a server that serves `pinnedAt`
+    /// hands them back from `syncSessionRecords`; this sends them up once,
+    /// and records that the team is done only when every one landed — a
+    /// failure leaves the local pins in place for the next refresh to retry.
+    public func uploadLocalPins(
+        _ sessionIDs: [String],
+        teamID: String,
+        sessionsRepo: SessionsRepository,
+        defaults: UserDefaults = .standard
+    ) async {
+        var allLanded = true
+        for id in sessionIDs {
+            do {
+                try await sessionsRepo.setSessionPinned(sessionId: id, pinned: true)
+            } catch {
+                allLanded = false
+            }
+        }
+        if allLanded {
+            defaults.set(true, forKey: Self.localPinsUploadedKey(teamID: teamID))
+        }
+    }
+
+    public static func localPinsUploadedKey(teamID: String) -> String {
+        "sessionPins.uploaded.v1.\(teamID)"
     }
 
     /// Flags the session unread again — optimistic local flip for instant
@@ -410,8 +480,9 @@ public final class SessionListViewModel {
     public func markAsRead(sessionId: String) {
         guard !sessionId.isEmpty,
               let session = sessions.first(where: { $0.sessionId == sessionId }),
-              session.hasUnread else { return }
+              session.hasUnread || session.unreadCount > 0 else { return }
         session.hasUnread = false
+        session.unreadCount = 0
         try? ctx?.save()
     }
 
@@ -704,8 +775,21 @@ public final class SessionListViewModel {
     }
 
 
-    public func syncSessionRecords(_ records: [SessionRecord], modelContext: ModelContext) {
+    /// Writes the server's rows into SwiftData. Returns the sessions this
+    /// device pinned locally before pins were synced and that the server does
+    /// not know yet — pass them to `uploadLocalPins`. Empty once that has
+    /// succeeded for the team, or when the server predates per-caller state.
+    @discardableResult
+    public func syncSessionRecords(
+        _ records: [SessionRecord],
+        modelContext: ModelContext,
+        defaults: UserDefaults = .standard
+    ) -> [String] {
         validSessionIDs = Set(records.map(\.id))
+        let localPinsUploaded = records.first.map {
+            defaults.bool(forKey: Self.localPinsUploadedKey(teamID: $0.teamID))
+        } ?? true
+        var localPinsToUpload: [String] = []
 
         let existing = (try? modelContext.fetch(FetchDescriptor<Session>())) ?? []
         var byID = Dictionary(uniqueKeysWithValues: existing.map { ($0.sessionId, $0) })
@@ -733,6 +817,16 @@ public final class SessionListViewModel {
             session.primaryAgentId = record.primaryAgentID
             if let source = record.source { session.source = source }
             if let hasUnread = record.hasUnread { session.hasUnread = hasUnread }
+            if let state = record.callerState {
+                session.unreadCount = state.unreadCount
+                session.lastReadAt = state.lastReadAt
+                if state.pinnedAt == nil && session.isPinned && !localPinsUploaded {
+                    // A pre-sync local pin: keep it and send it up.
+                    localPinsToUpload.append(record.id)
+                } else {
+                    session.isPinned = state.pinnedAt != nil
+                }
+            }
             let appID = record.appID ?? ""
             if session.appId != appID {
                 session.appId = appID
@@ -747,6 +841,7 @@ public final class SessionListViewModel {
         fillIdeaTitlesFromCache(modelContext: modelContext)
         try? modelContext.save()
         reloadSessions(modelContext: modelContext)
+        return localPinsToUpload
     }
 
     /// Idea ids some session points at with no title cached yet — the caller fetches

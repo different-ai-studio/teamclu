@@ -30,6 +30,24 @@ public struct SessionRecord: Equatable, Sendable {
     /// on every list page. nil when the source did not report it, in which case
     /// the local flag is left alone.
     public var hasUnread: Bool? = nil
+    /// The caller's own list state (20261202000000). nil when the server
+    /// predates it — then the local unread count, read position and pin are
+    /// left alone rather than reset.
+    public var callerState: SessionCallerState? = nil
+}
+
+/// Per-caller fields of a list row: what only this user sees.
+public struct SessionCallerState: Equatable, Sendable {
+    /// Others' messages after `lastReadAt`, capped at 100 by the server.
+    public var unreadCount: Int
+    public var lastReadAt: Date?
+    public var pinnedAt: Date?
+
+    public init(unreadCount: Int, lastReadAt: Date? = nil, pinnedAt: Date? = nil) {
+        self.unreadCount = unreadCount
+        self.lastReadAt = lastReadAt
+        self.pinnedAt = pinnedAt
+    }
 }
 
 public protocol SessionsRepository: Sendable {
@@ -56,6 +74,10 @@ public protocol SessionsRepository: Sendable {
     /// removes the session from every device's list on its next refresh —
     /// not just from this one.
     func setSessionArchived(sessionId: String, archivedAt: Date?) async throws
+    /// Pins or unpins the session in the caller's own list
+    /// (`PUT`/`DELETE /v1/sessions/:id/pin`). Other participants are unaffected;
+    /// the caller's other devices pick it up from their next list refresh.
+    func setSessionPinned(sessionId: String, pinned: Bool) async throws
 }
 
 
