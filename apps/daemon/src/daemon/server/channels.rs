@@ -454,9 +454,6 @@ impl DaemonServer {
                     self.permissions.release_resolved(&request_id);
                     self.permissions.remove_question(&request_id);
                 }
-                // Same as the desktop AnswerQuestion path: the submit itself
-                // ends the idle-sweep hold. Delivery still happened above.
-                self.permissions.remove_question(&request_id);
                 resolved
             }
         };
