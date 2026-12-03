@@ -1662,6 +1662,12 @@ impl DaemonServer {
                         self.permissions.remove_question(&ans.request_id);
                     }
                 }
+                // Submitted, whether or not the runtime accepted it. The row is
+                // what holds the idle sweep off this attachment. A delivered
+                // answer continues the turn (settlement removes the row too);
+                // a failed one must not leave the row behind, or the sweep and
+                // the question timeout both treat it as still waiting.
+                self.permissions.remove_question(&ans.request_id);
             }
 
             amux::acp_command::Command::DenyPermission(deny) => {
