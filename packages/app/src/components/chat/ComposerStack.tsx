@@ -382,6 +382,7 @@ type LiveEnlargeFloatProps = {
   onRestore: () => void;
   onInterrupt?: (agentId: string) => void;
   showInterrupt: boolean;
+  waitingForQuestion?: boolean;
   suppressQuestionToolCallId?: string;
 };
 
@@ -397,6 +398,7 @@ function LiveEnlargeFloatBody({
   onRestore,
   onInterrupt,
   showInterrupt,
+  waitingForQuestion = false,
   suppressQuestionToolCallId,
 }: LiveEnlargeFloatProps & { entry: AgentStreamEntry }) {
   const { t } = useTranslation();
@@ -464,7 +466,9 @@ function LiveEnlargeFloatBody({
               </span>
             ) : (
               <>
-                {t("chat.streamingBar.streamingActive", "正在回复")}
+                {waitingForQuestion
+                  ? t("chat.streamingBar.waitingQuestion", "等待你的回答")
+                  : t("chat.streamingBar.streamingActive", "正在回复")}
                 <span
                   className="ml-1.5 inline-block h-[5px] w-[5px] animate-pulse rounded-full bg-coral align-middle"
                   aria-hidden
@@ -662,6 +666,8 @@ export function ComposerStack({
         : undefined,
     [agents, enlargedActorId],
   );
+  const enlargedIsQuestionAnchor =
+    Boolean(enlargedAgent) && hasPendingQuestion && questionActorId === enlargedAgent?.actorId;
 
   const anchorActorId = React.useMemo(
     () => resolveApprovalAnchorActorId(currentEntry, streamingActorIds),
@@ -709,11 +715,14 @@ export function ComposerStack({
           agent={enlargedAgent}
           onRestore={restoreEnlarge}
           onInterrupt={onInterrupt}
-          showInterrupt={Boolean(onInterrupt) && anchorActorId !== enlargedAgent.actorId}
+          showInterrupt={
+            Boolean(onInterrupt) &&
+            anchorActorId !== enlargedAgent.actorId &&
+            !enlargedIsQuestionAnchor
+          }
+          waitingForQuestion={enlargedIsQuestionAnchor}
           suppressQuestionToolCallId={
-            hasPendingQuestion && questionActorId === enlargedAgent.actorId
-              ? pendingQuestion?.toolCallId
-              : undefined
+            enlargedIsQuestionAnchor ? pendingQuestion?.toolCallId : undefined
           }
         />
       ) : null}

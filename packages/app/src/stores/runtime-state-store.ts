@@ -63,6 +63,12 @@ interface RuntimeStateState {
       daemonActorId: string
       updates: RuntimeStateUpdate[]
       defaultCatalog: ActorDefaultCatalogEntry | null
+      /**
+       * `false` for an offline snapshot (the daemon's MQTT link is down, not
+       * necessarily its turns). Its empty session list is not a detach; the
+       * next online snapshot decides.
+       */
+      online?: boolean
     }[],
   ) => void
   clear: () => void
@@ -168,6 +174,67 @@ function applyDefaultCatalogUpdate(
   return { ...current, [daemonActorId]: entry }
 }
 
+/**
+ * Keys some retain has listed. Only these can detach: a key the client seeded
+ * itself (`seedRuntimeStateAfterStart`) and an older retain then pruned was
+ * never the daemon's attachment yet, and treating its prune as a detach would
+ * close a turn that is still starting.
+ */
+const retainListedKeys = new Set<string>()
+
+/** How long a detach must hold before the local turn is closed. */
+export const DETACH_RECONCILE_DELAY_MS = 5_000
+
+/**
+ * One generation per key. A drop replaces the previous timer; a callback
+ * whose generation is no longer current is a drop that already came back.
+ */
+const detachGeneration = new Map<string, number>()
+
+function takeDetachedKeys(daemonActorId: string, liveKeys: ReadonlySet<string>): string[] {
+  const prefix = `${daemonActorId}::`
+  const detached: string[] = []
+  for (const key of retainListedKeys) {
+    if (key.startsWith(prefix) && !liveKeys.has(key)) detached.push(key)
+  }
+  for (const key of detached) retainListedKeys.delete(key)
+  for (const key of liveKeys) retainListedKeys.add(key)
+  return detached
+}
+
+/**
+ * The daemon dropped these attachments (idle detach, restart, capacity
+ * eviction). Whatever turn they served is gone and no Active→Idle will come
+ * for it, so close it locally — unless a later retain lists the session again
+ * inside the delay, which is a re-attach, not a detach.
+ */
+function scheduleDetachedTurnRelease(keys: string[]): void {
+  if (keys.length === 0) return
+  const scheduled = new Map<string, number>()
+  for (const key of keys) {
+    const generation = (detachGeneration.get(key) ?? 0) + 1
+    detachGeneration.set(key, generation)
+    scheduled.set(key, generation)
+  }
+  setTimeout(() => {
+    const live = useRuntimeStateStore.getState().byRuntimeId
+    const gone = [...scheduled.keys()].filter(
+      (key) => detachGeneration.get(key) === scheduled.get(key) && !(key in live),
+    )
+    for (const key of gone) detachGeneration.delete(key)
+    if (gone.length === 0) return
+    void import('@/lib/teamclu/detached-attachment')
+      .then((m) => {
+        for (const key of gone) {
+          const split = key.indexOf('::')
+          if (split <= 0) continue
+          m.releaseDetachedTurn(key.slice(split + 2), key.slice(0, split), 'retain.detached')
+        }
+      })
+      .catch((e) => console.warn('[runtime-state] releasing detached turns failed', e))
+  }, DETACH_RECONCILE_DELAY_MS)
+}
+
 export const useRuntimeStateStore = createZustand<RuntimeStateState>((set, get) => ({
   byRuntimeId: {},
   defaultCatalogByActorId: {},
@@ -189,8 +256,10 @@ export const useRuntimeStateStore = createZustand<RuntimeStateState>((set, get) 
     let nextDefault = get().defaultCatalogByActorId
     let runtimeChanged = false
     let defaultChanged = false
-    for (const { daemonActorId, updates, defaultCatalog } of syncs) {
+    const detached: string[] = []
+    for (const { daemonActorId, updates, defaultCatalog, online } of syncs) {
       const liveKeys = new Set(updates.map((u) => u.runtimeId))
+      if (online !== false) detached.push(...takeDetachedKeys(daemonActorId, liveKeys))
       const pruned = pruneActorAttachments(nextRuntime, daemonActorId, liveKeys)
       if (pruned !== nextRuntime) {
         nextRuntime = pruned
@@ -213,8 +282,13 @@ export const useRuntimeStateStore = createZustand<RuntimeStateState>((set, get) 
         ...(defaultChanged ? { defaultCatalogByActorId: nextDefault } : {}),
       })
     }
+    scheduleDetachedTurnRelease(detached)
   },
-  clear: () => set({ byRuntimeId: {}, defaultCatalogByActorId: {} }),
+  clear: () => {
+    retainListedKeys.clear()
+    detachGeneration.clear()
+    set({ byRuntimeId: {}, defaultCatalogByActorId: {} })
+  },
 }))
 
 export { parseActorStateTopic }
@@ -223,6 +297,7 @@ type ActorPresenceSync = {
   daemonActorId: string
   updates: RuntimeStateUpdate[]
   defaultCatalog: ActorDefaultCatalogEntry | null
+  online: boolean
 }
 let queuedActorPresenceSyncs: ActorPresenceSync[] = []
 let runtimeStateFlushScheduled = false
@@ -238,8 +313,9 @@ function enqueueActorPresenceSync(
   daemonActorId: string,
   updates: RuntimeStateUpdate[],
   defaultCatalog: ActorDefaultCatalogEntry | null,
+  online: boolean,
 ): void {
-  queuedActorPresenceSyncs.push({ daemonActorId, updates, defaultCatalog })
+  queuedActorPresenceSyncs.push({ daemonActorId, updates, defaultCatalog, online })
   if (runtimeStateFlushScheduled) return
   runtimeStateFlushScheduled = true
   // A retained-message flood (broker replaying every `runtime/state` retain on
@@ -394,7 +470,7 @@ const runtimeStateLeaseManager = createSharedModuleLeaseManager<string>({
       defaultWorktree: presence.defaultWorktree ?? '',
       defaultCatalogModelCount: presence.defaultWorkspaceModels.length,
     })
-    enqueueActorPresenceSync(actor.actorId, updates, defaultCatalog)
+    enqueueActorPresenceSync(actor.actorId, updates, defaultCatalog, presence.online)
     // Approvals the daemon is still waiting on, for sessions this client did
     // not have open when the live permission_request fired. Loaded lazily: the
     // handler pulls in the session stores, and most snapshots carry none.

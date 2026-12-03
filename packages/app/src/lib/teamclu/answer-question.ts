@@ -38,13 +38,16 @@ export async function answerAcpQuestion(args: {
     useRuntimeStateStore.getState().byRuntimeId,
   );
 
+  // Like interrupt: a missing retain is not a reason to stay silent. The
+  // owning daemon resolves the attachment by (actor, session) and says when it
+  // has none, which is the answer the caller needs.
   const target = resolvePermissionCommandTarget({
     agentActorId: args.agentActorId,
     sessionRuntimeRows,
     byRuntimeId: useRuntimeStateStore.getState().byRuntimeId,
-  });
-  if (!target) {
-    throw new Error("Could not resolve agent runtime for question answer");
+  }) ?? { actorId: args.agentActorId.trim(), runtimeId: args.sessionId.trim() };
+  if (!target.actorId || !target.runtimeId) {
+    throw new Error("Session id and agent actor id are required");
   }
 
   const peerId = `teamclu-desktop-${(senderActorId || "anon").slice(0, 8)}`;

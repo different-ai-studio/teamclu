@@ -963,7 +963,9 @@
         "answerLabel": "Answer: ",
         "submitting": "Submitting...",
         "preparing": "Preparing...",
-        "submitAnswer": "Submit Answer"
+        "submitAnswer": "Submit Answer",
+        "noLongerPending": "The agent is no longer waiting for this answer. It has been placed in the composer — send it to continue.",
+        "submitFailed": "Your answer was not sent"
       },
       "argCount": "{{count}} args"
     },
@@ -1166,6 +1168,7 @@
       "createError": "Failed to create session"
     },
     "interruptFailed": "Unable to interrupt agent response",
+    "interruptAlreadyStopped": "The agent is no longer running; this reply has ended",
     "interruptAgent": "Interrupt {{name}}",
     "interrupt": {
       "stopping": "Stopping reply…",

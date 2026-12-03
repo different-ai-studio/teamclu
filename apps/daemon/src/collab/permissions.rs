@@ -9,6 +9,21 @@ pub const PERMISSION_NOTICE_AFTER: Duration = Duration::from_secs(60);
 /// How long a tool approval may wait before the daemon denies it, so a turn
 /// nobody is watching does not hang forever.
 pub const PERMISSION_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// How long a question (the agent's `question` tool) may wait before the
+/// daemon dismisses it. While one is pending the idle sweep leaves the
+/// attachment alone — detaching would destroy the dialog the person is about
+/// to answer — so this is what bounds how long such an attachment lives.
+/// Longer than [`PERMISSION_TIMEOUT`]: a question asks for a decision, not a
+/// yes to a command, and is often left for a while on purpose.
+pub const QUESTION_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
+
+/// A question nobody answered within [`QUESTION_TIMEOUT`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DueQuestion {
+    pub request_id: String,
+    pub agent_id: String,
+    pub session_id: String,
+}
 
 /// A tool approval the agent is waiting on, as a client needs it to show the
 /// approval again and the sweep needs it to tell the session or time it out.
@@ -197,6 +212,14 @@ impl PermissionManager {
         self.resolved.insert(request_id.to_string())
     }
 
+    /// Give the first-come gate back. A runtime call that failed after
+    /// [`Self::try_resolve_permission`] took it must not keep a later answer
+    /// out, and must not leave the timeout sweep thinking the question was
+    /// already settled.
+    pub fn release_resolved(&mut self, request_id: &str) -> bool {
+        self.resolved.remove(request_id.trim())
+    }
+
     pub fn session_has_pending(&self, session_id: &str) -> bool {
         let session_id = session_id.trim();
         if session_id.is_empty() {
@@ -263,6 +286,38 @@ impl PermissionManager {
         let before = self.questions.len();
         self.questions.retain(|_, q| q.agent_id != agent_id);
         if self.questions.len() != before {
+            self.dirty = true;
+        }
+    }
+
+    /// Whether an agent in this session is waiting on a person's answer.
+    pub fn session_has_pending_question(&self, session_id: &str) -> bool {
+        let session_id = session_id.trim();
+        !session_id.is_empty() && self.questions.values().any(|q| q.session_id == session_id)
+    }
+
+    /// Questions that have waited `after`, oldest first. Like
+    /// [`Self::due_timeouts`], the caller dismisses them through the
+    /// first-come gate, so they are not removed here.
+    pub fn due_question_timeouts(&self, now: Instant, after: Duration) -> Vec<DueQuestion> {
+        let mut rows: Vec<&PendingQuestionEntry> = self
+            .questions
+            .values()
+            .filter(|q| now.saturating_duration_since(q.registered_at) >= after)
+            .collect();
+        rows.sort_by_key(|q| q.registered_at);
+        rows.into_iter()
+            .map(|q| DueQuestion {
+                request_id: q.question.request_id.clone(),
+                agent_id: q.agent_id.clone(),
+                session_id: q.session_id.clone(),
+            })
+            .collect()
+    }
+
+    /// Forget one question without waiting for its settlement event.
+    pub fn remove_question(&mut self, request_id: &str) {
+        if self.questions.remove(request_id.trim()).is_some() {
             self.dirty = true;
         }
     }
@@ -399,6 +454,8 @@ mod tests {
         pm.register_pending("req-1", "sess-1");
         assert!(pm.try_resolve_permission("req-1"));
         assert!(!pm.try_resolve_permission("req-1"));
+        assert!(pm.release_resolved("req-1"));
+        assert!(pm.try_resolve_permission("req-1"));
     }
 
     #[test]
@@ -562,5 +619,44 @@ mod tests {
         pm.register_question("agent-1", "s1", br#"{"questions":[]}"#, Instant::now());
         pm.register_question("agent-1", "", &asked("ui_1"), Instant::now());
         assert_eq!(pm.question_count(), 0);
+    }
+
+    #[test]
+    fn a_pending_question_is_visible_per_session_until_removed() {
+        let mut pm = PermissionManager::new();
+        pm.register_question("agent-1", "s1", &asked("ui_1"), Instant::now());
+        assert!(pm.session_has_pending_question("s1"));
+        assert!(!pm.session_has_pending_question("s2"));
+        assert!(!pm.session_has_pending("s1"), "questions are not approvals");
+        pm.take_dirty();
+        pm.remove_question("ui_1");
+        assert!(!pm.session_has_pending_question("s1"));
+        assert!(pm.take_dirty());
+    }
+
+    #[test]
+    fn question_timeouts_are_due_only_after_the_deadline() {
+        let mut pm = PermissionManager::new();
+        let t0 = Instant::now();
+        pm.register_question("agent-1", "s1", &asked("ui_old"), t0);
+        pm.register_question(
+            "agent-1",
+            "s1",
+            &asked("ui_new"),
+            t0 + Duration::from_secs(60),
+        );
+        let late = t0 + QUESTION_TIMEOUT;
+        assert_eq!(
+            pm.due_question_timeouts(late, QUESTION_TIMEOUT),
+            [DueQuestion {
+                request_id: "ui_old".into(),
+                agent_id: "agent-1".into(),
+                session_id: "s1".into(),
+            }]
+        );
+        assert!(pm
+            .due_question_timeouts(late - Duration::from_secs(1), QUESTION_TIMEOUT)
+            .is_empty());
+        assert_eq!(pm.question_count(), 2, "listing does not remove");
     }
 }

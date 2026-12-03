@@ -4,6 +4,8 @@ import { MessageSchema, MessageKind } from "@/lib/proto/teamclu_pb";
 import { useSessionMessageStore } from "./session-message-store";
 import { useSessionSelectionStore } from "./session-selection-store";
 import { useSessionStore } from "./session-store";
+import { useComposerDraftStore } from "./composer-draft-store";
+import { QuestionNoLongerPendingError } from "@/lib/teamclu/runtime-command";
 
 const { mockAnswerAcpQuestion } = vi.hoisted(() => ({
   mockAnswerAcpQuestion: vi.fn(() => Promise.resolve()),
@@ -190,5 +192,68 @@ describe("session-store", () => {
       answeredBy: "member-2",
     });
     expect(useSessionStore.getState().pendingQuestions).toHaveLength(0);
+  });
+
+  describe("when the daemon no longer holds the attachment", () => {
+    const seedQuestion = () =>
+      useSessionStore.setState({
+        pendingQuestions: [
+          {
+            questionId: "q1",
+            toolCallId: "tc1",
+            messageId: "m1",
+            sessionId: "s-cold",
+            agentActorId: "a1",
+            questions: [
+              {
+                id: "q-1",
+                header: "部署环境",
+                question: "Which?",
+                options: [{ label: "staging", value: "staging" }],
+              },
+            ],
+          },
+        ],
+      });
+    const coldError = () =>
+      new Error("daemon a1 reported no live attachment for session s-cold");
+
+    beforeEach(() => {
+      useComposerDraftStore.getState().clear("s-cold");
+    });
+
+    it("drops the question and keeps the answer in the composer", async () => {
+      seedQuestion();
+      mockAnswerAcpQuestion.mockRejectedValueOnce(coldError());
+
+      const result = useSessionStore.getState().answerQuestion({ "q-1": "staging" }, "q1");
+      await expect(result).rejects.toBeInstanceOf(QuestionNoLongerPendingError);
+
+      expect(useSessionStore.getState().pendingQuestions).toHaveLength(0);
+      expect(useSessionStore.getState().answeredQuestionsByToolCallId).toEqual({});
+      expect(useComposerDraftStore.getState().text("s-cold")).toBe("部署环境：staging");
+    });
+
+    it("appends to a draft the user already started", async () => {
+      seedQuestion();
+      useComposerDraftStore.getState().setText("s-cold", "先说一句");
+      mockAnswerAcpQuestion.mockRejectedValueOnce(coldError());
+
+      await expect(
+        useSessionStore.getState().answerQuestion({ "q-1": "staging" }, "q1"),
+      ).rejects.toBeInstanceOf(QuestionNoLongerPendingError);
+
+      expect(useComposerDraftStore.getState().text("s-cold")).toBe("先说一句\n部署环境：staging");
+    });
+
+    it("treats skipping a cold question as done", async () => {
+      seedQuestion();
+      mockAnswerAcpQuestion.mockRejectedValueOnce(coldError());
+
+      await expect(useSessionStore.getState().skipQuestion("q1")).resolves.toBeUndefined();
+
+      expect(useSessionStore.getState().pendingQuestions).toHaveLength(0);
+      expect(useComposerDraftStore.getState().text("s-cold")).toBe("");
+    });
   });
 });

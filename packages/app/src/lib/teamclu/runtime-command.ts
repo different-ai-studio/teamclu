@@ -83,6 +83,26 @@ export type PermissionRuntimeFallback = {
   runtimeId?: string | null;
 } | null;
 
+/** The daemon answered and holds no attachment for the session. */
+export function isColdSessionError(error: unknown): boolean {
+  return error instanceof Error && /no live attachment for session/.test(error.message);
+}
+
+/**
+ * The agent stopped waiting for this question before the answer arrived (its
+ * attachment was detached). The answer can no longer reach it.
+ */
+export class QuestionNoLongerPendingError extends Error {
+  constructor(
+    readonly sessionId: string,
+    /** The answer as plain text, already placed in the session's composer draft. */
+    readonly draftText: string,
+  ) {
+    super(`question no longer pending for session ${sessionId}`);
+    this.name = "QuestionNoLongerPendingError";
+  }
+}
+
 function required(value: string | null | undefined, label: string): string {
   const trimmed = value?.trim() ?? "";
   if (!trimmed) throw new Error(`${label} is required`);
@@ -241,7 +261,7 @@ async function dispatch(
         }
         return;
       } catch (error) {
-        if (error instanceof Error && /no live attachment/.test(error.message)) {
+        if (isColdSessionError(error)) {
           throw error;
         }
         lastTransportError = error;

@@ -4,17 +4,25 @@ import {
   runtimeTargetsForSession,
 } from "@/lib/agent/runtime-state-resolve";
 import { sessionFlowError, sessionFlowLog } from "@/lib/session/session-flow-log";
-import { createRuntimeCommandSender } from "@/lib/teamclu/runtime-command";
+import { createRuntimeCommandSender, isColdSessionError } from "@/lib/teamclu/runtime-command";
+import { isSessionAttached, releaseDetachedTurn } from "@/lib/teamclu/detached-attachment";
 import { runtimeCommand } from "@/lib/daemon/teamclu-rpc";
 import { useCurrentTeamStore } from "@/stores/current-team";
 import { useRuntimeStateStore } from "@/stores/runtime-state-store";
 import { useV2StreamingStore } from "@/stores/v2-streaming-store";
 
 
+/**
+ * `sent`: the daemon took the cancel; the turn ends on its Active→Idle.
+ * `already-stopped`: the daemon has no attachment for the session and the
+ * retain agrees, so there was no turn left to stop and the local one was closed.
+ */
+export type InterruptOutcome = "sent" | "already-stopped";
+
 export async function interruptAgentActor(args: {
   sessionId: string;
   agentActorId: string;
-}): Promise<void> {
+}): Promise<InterruptOutcome> {
   const sessionId = args.sessionId.trim();
   const agentActorId = args.agentActorId.trim();
   if (!sessionId || !agentActorId) {
@@ -89,6 +97,14 @@ export async function interruptAgentActor(args: {
     });
   } catch (error) {
     useV2StreamingStore.getState().clearInterruptedFlushPending(sessionId, agentActorId);
+    // Both sources must agree before the local turn is closed: a cancel that
+    // failed while the retain still lists the attachment may be a turn that
+    // is still running somewhere this client cannot see.
+    if (isColdSessionError(error) && !isSessionAttached(targetActorId, sessionId)) {
+      releaseDetachedTurn(sessionId, agentActorId, "interrupt.cold");
+      sessionFlowLog("interrupt.cold", { sessionId, agentActorId, runtimeId });
+      return "already-stopped";
+    }
     sessionFlowError("interrupt.failed", error, {
       sessionId,
       agentActorId,
@@ -106,5 +122,6 @@ export async function interruptAgentActor(args: {
     agentActorId,
     runtimeId,
   });
+  return "sent";
 }
 

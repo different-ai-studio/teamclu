@@ -3,7 +3,7 @@ import { sessionFlowError, sessionFlowLog } from "@/lib/session/session-flow-log
 import { useCurrentTeamStore } from "@/stores/current-team";
 import { useV2StreamingStore } from "@/stores/v2-streaming-store";
 import { acpOptionIdForDecision } from "@/lib/teamclu/acp-permission-option";
-import { createRuntimeCommandSender } from "@/lib/teamclu/runtime-command";
+import { createRuntimeCommandSender, isColdSessionError } from "@/lib/teamclu/runtime-command";
 import { runtimeCommand } from "@/lib/daemon/teamclu-rpc";
 
 export type AcpPermissionDecision = "allow" | "deny" | "always";
@@ -12,10 +12,6 @@ export type PermissionReplyResult =
   | { status: "sent" }
   | { status: "cold" }
   | { status: "error"; message: string };
-
-export function isPermissionColdSessionError(error: unknown): boolean {
-  return error instanceof Error && /no live attachment for session/.test(error.message);
-}
 
 export function findV2PendingPermission(requestId: string): {
   sessionId: string;
@@ -96,7 +92,7 @@ export async function replyAcpPermission(args: {
       optionId,
     });
   } catch (error) {
-    if (isPermissionColdSessionError(error)) {
+    if (isColdSessionError(error)) {
       sessionFlowLog("permission.reply.cold", {
         sessionId,
         agentActorId,

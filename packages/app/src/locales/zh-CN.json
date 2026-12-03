@@ -963,7 +963,9 @@
         "answerLabel": "回答：",
         "submitting": "提交中...",
         "preparing": "准备中...",
-        "submitAnswer": "提交回答"
+        "submitAnswer": "提交回答",
+        "noLongerPending": "agent 已不再等待这个回答，回答已放进输入框，发送即可继续",
+        "submitFailed": "回答没有发送出去"
       },
       "argCount": "{{count}} 个参数"
     },
@@ -1166,6 +1168,7 @@
       "createError": "创建会话失败"
     },
     "interruptFailed": "无法打断 agent 回复",
+    "interruptAlreadyStopped": "agent 已经不在运行，这次回复已结束",
     "interruptAgent": "打断 {{name}}",
     "interrupt": {
       "stopping": "正在停止回复…",

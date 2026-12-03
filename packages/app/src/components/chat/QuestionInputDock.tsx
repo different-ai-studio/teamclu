@@ -3,9 +3,11 @@ import { useTranslation } from "react-i18next";
 import { Check, CornerDownLeft, ChevronLeft, ChevronRight } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { QuestionNoLongerPendingError } from "@/lib/teamclu/runtime-command";
 import { useSessionStore } from "@/stores/session-store";
 import type { PendingQuestionState } from "@/stores/session-types";
 
@@ -218,6 +220,24 @@ export function QuestionInputDock({
     setCustomInputs((prev) => ({ ...prev, [currentQuestionId]: value }));
   };
 
+  const reportSubmitError = React.useCallback(
+    (error: unknown) => {
+      if (error instanceof QuestionNoLongerPendingError) {
+        toast.info(
+          t(
+            "chat.toolCall.question.noLongerPending",
+            "agent 已不再等待这个回答，回答已放进输入框，发送即可继续",
+          ),
+        );
+        return;
+      }
+      toast.error(t("chat.toolCall.question.submitFailed", "回答没有发送出去"), {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    },
+    [t],
+  );
+
   const handleContinue = async () => {
     if (!canContinue) return;
     if (!isLastQuestion) {
@@ -229,6 +249,8 @@ export function QuestionInputDock({
     try {
       await answerQuestion(buildFinalAnswers(), pendingQuestion.questionId);
       setHasSubmitted(true);
+    } catch (error) {
+      reportSubmitError(error);
     } finally {
       setIsSubmitting(false);
     }
@@ -246,6 +268,8 @@ export function QuestionInputDock({
         await skipQuestion(pendingQuestion.questionId);
       }
       setHasSubmitted(true);
+    } catch (error) {
+      reportSubmitError(error);
     } finally {
       setIsSubmitting(false);
     }
@@ -255,6 +279,7 @@ export function QuestionInputDock({
     canSkip,
     currentQuestionId,
     pendingQuestion.questionId,
+    reportSubmitError,
     shouldSubmitEmptyAnswerOnSkip,
     skipQuestion,
   ]);

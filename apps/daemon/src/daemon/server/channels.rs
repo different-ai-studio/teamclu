@@ -448,6 +448,11 @@ impl DaemonServer {
                         request_id,
                         agent_id, approver, reject, "question answered from chat"
                     );
+                } else {
+                    // Same as a failed desktop answer: a taken gate with the
+                    // question row still present pins the attachment.
+                    self.permissions.release_resolved(&request_id);
+                    self.permissions.remove_question(&request_id);
                 }
                 resolved
             }
@@ -1656,5 +1661,43 @@ mod chat_decision_tests {
             !fixture.server.permissions.try_resolve_permission("r1"),
             "a desktop answer after the chat's must be a no-op"
         );
+    }
+
+    #[tokio::test]
+    async fn a_failed_chat_answer_releases_the_question() {
+        let mut fixture = test_server();
+        fixture
+            .server
+            .agents
+            .lock()
+            .await
+            .add_test_runtime("session-2");
+        fixture.server.permissions.register_question(
+            "ghost",
+            "session-1",
+            br#"{"id":"ui_fail","questions":[]}"#,
+            std::time::Instant::now(),
+        );
+        let (reply, rx) = oneshot::channel();
+        fixture
+            .server
+            .settle_chat_decision(ChatDecision {
+                agent_id: "ghost".into(),
+                request_id: "ui_fail".into(),
+                action: ChatAction::Question {
+                    answers_json: "[]".into(),
+                    reject: true,
+                },
+                approver: "张三".into(),
+                reply,
+            })
+            .await;
+
+        assert_eq!(rx.await.unwrap(), Settled::Failed);
+        assert!(!fixture
+            .server
+            .permissions
+            .session_has_pending_question("session-1"));
+        assert!(fixture.server.permissions.try_resolve_permission("ui_fail"));
     }
 }
