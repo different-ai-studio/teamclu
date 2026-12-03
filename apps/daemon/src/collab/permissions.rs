@@ -212,6 +212,14 @@ impl PermissionManager {
         self.resolved.insert(request_id.to_string())
     }
 
+    /// Give the first-come gate back. A runtime call that failed after
+    /// [`Self::try_resolve_permission`] took it must not keep a later answer
+    /// out, and must not leave the timeout sweep thinking the question was
+    /// already settled.
+    pub fn release_resolved(&mut self, request_id: &str) -> bool {
+        self.resolved.remove(request_id.trim())
+    }
+
     pub fn session_has_pending(&self, session_id: &str) -> bool {
         let session_id = session_id.trim();
         if session_id.is_empty() {
@@ -446,6 +454,8 @@ mod tests {
         pm.register_pending("req-1", "sess-1");
         assert!(pm.try_resolve_permission("req-1"));
         assert!(!pm.try_resolve_permission("req-1"));
+        assert!(pm.release_resolved("req-1"));
+        assert!(pm.try_resolve_permission("req-1"));
     }
 
     #[test]

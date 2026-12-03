@@ -139,7 +139,10 @@ impl DaemonServer {
     async fn time_out_question(&mut self, due: &DueQuestion) {
         let request_id = due.request_id.clone();
         if !self.permissions.try_resolve_permission(&request_id) {
-            // Answered at the same moment; its settlement event clears it.
+            // The gate is already taken. A settlement drops the row; a runtime
+            // call that failed after taking the gate does not, and that row
+            // would keep the idle sweep off this attachment.
+            self.permissions.remove_question(&request_id);
             return;
         }
         let dismissed = self
@@ -160,11 +163,17 @@ impl DaemonServer {
         // Not left for the `question_rejected` settlement: if that never
         // comes, the entry would keep the idle sweep off this attachment.
         self.permissions.remove_question(&request_id);
+        if !dismissed {
+            // The dialog was not reached, so the session must not be told it
+            // was skipped. The gate goes back in case the dialog is still
+            // open for a later answer; the row is already gone.
+            self.permissions.release_resolved(&request_id);
+            return;
+        }
         info!(
             request_id,
             agent_id = %due.agent_id,
             session_id = %due.session_id,
-            dismissed,
             "question timed out; dismissed"
         );
         let metadata = serde_json::json!({
@@ -374,13 +383,14 @@ mod sweep_tests {
         let mut fixture = test_server_with_cloud_api(Arc::new(mock.clone()));
         let now = Instant::now();
         let permissions = &mut fixture.server.permissions;
+        // session-1 is the live test runtime, so the dismiss reaches it.
         permissions.register_question(
-            "sess-1",
-            "sess-1",
+            "session-1",
+            "session-1",
             &asked("ui_old"),
             now - QUESTION_TIMEOUT - Duration::from_secs(1),
         );
-        permissions.register_question("sess-1", "sess-1", &asked("ui_new"), now);
+        permissions.register_question("session-1", "session-1", &asked("ui_new"), now);
 
         fixture.server.sweep_pending_permissions().await;
         fixture.server.sweep_pending_permissions().await;
@@ -388,7 +398,7 @@ mod sweep_tests {
         let pending: Vec<_> = fixture
             .server
             .permissions
-            .pending_questions_for_session("sess-1")
+            .pending_questions_for_session("session-1")
             .into_iter()
             .map(|q| q.request_id)
             .collect();
@@ -409,5 +419,148 @@ mod sweep_tests {
         drop(st);
         // A person answering it now finds it already settled.
         assert!(!fixture.server.permissions.try_resolve_permission("ui_old"));
+    }
+
+    /// The dismiss never reached a runtime, so the row goes and the idle
+    /// sweep can detach, but the session is not told the question was skipped.
+    #[tokio::test]
+    async fn a_question_the_runtime_never_got_is_dropped_without_a_notice() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
+        let mock = MockBackend::with_identity("team-test", "agent-actor");
+        let mut fixture = test_server_with_cloud_api(Arc::new(mock.clone()));
+        // Two live runtimes, so a missing id is not retargeted at the only one.
+        fixture
+            .server
+            .agents
+            .lock()
+            .await
+            .add_test_runtime("session-2");
+        fixture.server.permissions.register_question(
+            "ghost",
+            "sess-ghost",
+            &asked("ui_gone"),
+            Instant::now() - QUESTION_TIMEOUT - Duration::from_secs(1),
+        );
+
+        fixture.server.sweep_pending_permissions().await;
+
+        assert!(fixture
+            .server
+            .permissions
+            .pending_questions_for_session("sess-ghost")
+            .is_empty());
+        assert!(
+            fixture.server.permissions.try_resolve_permission("ui_gone"),
+            "the gate goes back when the runtime was not reached"
+        );
+        let st = mock.state();
+        assert!(
+            st.messages_inserted
+                .iter()
+                .all(|m| !m.metadata_json.contains("\"question\"")),
+            "no skip notice for a dismiss that never landed"
+        );
+    }
+
+    /// A failed answer takes the gate and leaves the row. The timeout must
+    /// drop that row so the next idle pass can detach.
+    #[tokio::test]
+    async fn a_taken_gate_with_the_row_still_present_is_dropped() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
+        let mock = MockBackend::with_identity("team-test", "agent-actor");
+        let mut fixture = test_server_with_cloud_api(Arc::new(mock.clone()));
+        fixture.server.permissions.register_question(
+            "session-1",
+            "session-1",
+            &asked("ui_stuck"),
+            Instant::now() - QUESTION_TIMEOUT - Duration::from_secs(1),
+        );
+        assert!(fixture
+            .server
+            .permissions
+            .try_resolve_permission("ui_stuck"));
+
+        fixture.server.sweep_pending_permissions().await;
+
+        assert!(fixture
+            .server
+            .permissions
+            .pending_questions_for_session("session-1")
+            .is_empty());
+        let st = mock.state();
+        assert!(st
+            .messages_inserted
+            .iter()
+            .all(|m| !m.content.contains("已自动跳过")));
+        drop(st);
+
+        fixture
+            .server
+            .graceful_detach_idle_timeout("session-1", false)
+            .await;
+        assert!(fixture
+            .server
+            .agents
+            .lock()
+            .await
+            .get_handle("session-1")
+            .is_none());
+    }
+
+    /// The desktop answer path: the runtime call fails, so the gate and the
+    /// row must both be released. Otherwise the attachment never detaches.
+    #[tokio::test]
+    async fn a_failed_answer_releases_the_gate_and_the_question() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
+        let mock = MockBackend::with_identity("team-test", "agent-actor");
+        let mut fixture = test_server_with_cloud_api(Arc::new(mock));
+        fixture
+            .server
+            .agents
+            .lock()
+            .await
+            .add_test_runtime("session-2");
+        fixture.server.permissions.register_question(
+            "ghost",
+            "session-1",
+            &asked("ui_fail"),
+            Instant::now(),
+        );
+
+        fixture
+            .server
+            .handle_agent_command(
+                "ghost",
+                amux::RuntimeCommandEnvelope {
+                    peer_id: "peer".into(),
+                    sender_actor_id: "member".into(),
+                    acp_command: Some(amux::AcpCommand {
+                        command: Some(amux::acp_command::Command::AnswerQuestion(
+                            amux::AcpAnswerQuestion {
+                                request_id: "ui_fail".into(),
+                                answers_json: "[]".into(),
+                                reject: true,
+                            },
+                        )),
+                    }),
+                    ..Default::default()
+                },
+            )
+            .await;
+
+        assert!(
+            !fixture
+                .server
+                .permissions
+                .session_has_pending_question("session-1"),
+            "the row is gone, so the idle sweep can detach"
+        );
+        assert!(
+            fixture.server.permissions.try_resolve_permission("ui_fail"),
+            "a later answer is not told this one already landed"
+        );
     }
 }

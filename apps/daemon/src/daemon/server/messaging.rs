@@ -153,7 +153,8 @@ impl DaemonServer {
         // Detaching closes the pi session and the dialog with it, so the
         // answer the person is typing could never land. The question timeout
         // in the permission sweep bounds this; the next idle sweep after it
-        // detaches as usual.
+        // detaches as usual. Capacity eviction still stops a runtime directly
+        // and does not consult this hold.
         if self
             .permissions
             .session_has_pending_question(&snapshot.session_id)

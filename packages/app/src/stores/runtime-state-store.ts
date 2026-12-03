@@ -185,6 +185,12 @@ const retainListedKeys = new Set<string>()
 /** How long a detach must hold before the local turn is closed. */
 export const DETACH_RECONCILE_DELAY_MS = 5_000
 
+/**
+ * One generation per key. A drop replaces the previous timer; a callback
+ * whose generation is no longer current is a drop that already came back.
+ */
+const detachGeneration = new Map<string, number>()
+
 function takeDetachedKeys(daemonActorId: string, liveKeys: ReadonlySet<string>): string[] {
   const prefix = `${daemonActorId}::`
   const detached: string[] = []
@@ -204,9 +210,18 @@ function takeDetachedKeys(daemonActorId: string, liveKeys: ReadonlySet<string>):
  */
 function scheduleDetachedTurnRelease(keys: string[]): void {
   if (keys.length === 0) return
+  const scheduled = new Map<string, number>()
+  for (const key of keys) {
+    const generation = (detachGeneration.get(key) ?? 0) + 1
+    detachGeneration.set(key, generation)
+    scheduled.set(key, generation)
+  }
   setTimeout(() => {
     const live = useRuntimeStateStore.getState().byRuntimeId
-    const gone = keys.filter((key) => !(key in live))
+    const gone = [...scheduled.keys()].filter(
+      (key) => detachGeneration.get(key) === scheduled.get(key) && !(key in live),
+    )
+    for (const key of gone) detachGeneration.delete(key)
     if (gone.length === 0) return
     void import('@/lib/teamclu/detached-attachment')
       .then((m) => {
@@ -271,6 +286,7 @@ export const useRuntimeStateStore = createZustand<RuntimeStateState>((set, get) 
   },
   clear: () => {
     retainListedKeys.clear()
+    detachGeneration.clear()
     set({ byRuntimeId: {}, defaultCatalogByActorId: {} })
   },
 }))

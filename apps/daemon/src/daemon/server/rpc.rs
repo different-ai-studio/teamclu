@@ -1654,6 +1654,12 @@ impl DaemonServer {
                             error = %e,
                             "answer_question failed"
                         );
+                        // The gate was taken above and the question row is
+                        // still here. Left like that, the idle sweep will not
+                        // detach and the timeout bails out on the taken gate,
+                        // so the attachment stays until restart.
+                        self.permissions.release_resolved(&ans.request_id);
+                        self.permissions.remove_question(&ans.request_id);
                     }
                 }
             }

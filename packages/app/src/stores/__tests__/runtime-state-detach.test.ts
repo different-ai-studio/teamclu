@@ -85,6 +85,24 @@ describe('runtime-state-store detach reconcile', () => {
     expect(releaseDetachedTurn).toHaveBeenCalledWith('s1', 'agent-a', 'retain.detached')
   })
 
+  it('waits out a fresh 5s when a session drops again after coming back', async () => {
+    const store = useRuntimeStateStore.getState()
+    store.syncActorPresenceBatch([presence('agent-a', ['s1'])])
+    store.syncActorPresenceBatch([presence('agent-a', [])])
+    await vi.advanceTimersByTimeAsync(DETACH_RECONCILE_DELAY_MS - 1_000)
+
+    store.syncActorPresenceBatch([presence('agent-a', ['s1'])])
+    store.syncActorPresenceBatch([presence('agent-a', [])])
+    await vi.advanceTimersByTimeAsync(1_000)
+    await vi.dynamicImportSettled()
+    expect(releaseDetachedTurn).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(DETACH_RECONCILE_DELAY_MS - 1_000)
+    await vi.dynamicImportSettled()
+    expect(releaseDetachedTurn).toHaveBeenCalledTimes(1)
+    expect(releaseDetachedTurn).toHaveBeenCalledWith('s1', 'agent-a', 'retain.detached')
+  })
+
   it('only looks at the actor whose retain changed', async () => {
     const store = useRuntimeStateStore.getState()
     store.syncActorPresenceBatch([presence('agent-a', ['s1']), presence('agent-b', ['s1'])])
