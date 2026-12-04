@@ -1,4 +1,5 @@
-//! Native application menu bar (macOS TeamClu / File / Edit / …).
+//! Native application menu bar (macOS TeamClu / File / Edit / …). Windows has
+//! none: see the end of `install_app_menu`.
 //!
 //! Replaces Tauri's default menu so we can:
 //! - use the product brand name (not Cargo package `teamclu`) in About/Hide/Quit
@@ -308,6 +309,16 @@ pub fn install_app_menu(app: &AppHandle, labels: &MenuLabels) -> tauri::Result<(
         ],
     )?;
 
+    // Windows gets no menu bar: Tauri attaches the app menu to every window
+    // there, as a strip under the title bar that only duplicates what the
+    // title bar, the tray and the webview already do (minimize/maximize/close,
+    // Quit, clipboard keys). Settings' Ctrl+, moves to the page
+    // (`useAppMenuOpenSettings`), and About's version is on the Settings page.
+    // Nothing else installs a menu on Windows, so skipping `set_menu` here —
+    // and on every relabel — leaves the window with the title bar alone.
+    #[cfg(target_os = "windows")]
+    let _ = menu;
+    #[cfg(not(target_os = "windows"))]
     let _ = app.set_menu(menu)?;
     Ok(())
 }
