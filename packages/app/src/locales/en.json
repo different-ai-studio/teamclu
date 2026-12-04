@@ -697,6 +697,9 @@
     "settings": "Settings"
   },
   "chat": {
+    "stream": {
+      "offlineInterrupted": "Agent went offline — this reply was interrupted. Send again once it is back online."
+    },
     "appAction": {
       "anonymous": "Visitor",
       "app": "App",
