@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { Hono } from "hono";
 import { createHonoRouterAdapter } from "../src/lib/hono-adapter.js";
 import { registerDiagnostics } from "../src/lib/routes/diagnostics.js";
-import { uploadDiagnostic, downloadDiagnostic, MAX_DIAGNOSTIC_BYTES, DIAGNOSTIC_RETENTION_MS, type DiagnosticStorage } from "../src/lib/diagnostic-storage.js";
+import { diagnosticStorage, uploadDiagnostic, downloadDiagnostic, MAX_DIAGNOSTIC_BYTES, DIAGNOSTIC_RETENTION_MS, type DiagnosticStorage } from "../src/lib/diagnostic-storage.js";
 import { ApiError } from "../src/lib/http-utils.js";
 
 const zip = Buffer.concat([Buffer.from([0x50, 0x4b, 3, 4]), Buffer.alloc(26), Buffer.from([0x50, 0x4b, 5, 6]), Buffer.alloc(18)]);
@@ -156,4 +156,22 @@ test("real route registration is authenticated and fails closed without storage 
     if (previous === undefined) delete process.env.DIAGNOSTICS_STORAGE_BUCKET;
     else process.env.DIAGNOSTICS_STORAGE_BUCKET = previous;
   }
+});
+
+test("RRSA deployments reach the diagnostics bucket with the apps identity, not static keys", () => {
+  const rrsa = {
+    DIAGNOSTICS_STORAGE_BUCKET: "private-diagnostics",
+    APPS_ALIYUN_CREDENTIAL_MODE: "rrsa",
+    APPS_OSS_BUCKET: "public-app-artifacts",
+    APPS_REGION: "cn-hangzhou",
+    ALIBABA_CLOUD_ROLE_ARN: "acs:ram::1:role/test",
+    ALIBABA_CLOUD_OIDC_PROVIDER_ARN: "acs:ram::1:oidc-provider/test",
+    ALIBABA_CLOUD_OIDC_TOKEN_FILE: "/nonexistent/token",
+  } as NodeJS.ProcessEnv;
+  assert.doesNotThrow(() => diagnosticStorage(rrsa));
+
+  // An incomplete RRSA identity fails closed exactly like a missing bucket.
+  const { ALIBABA_CLOUD_ROLE_ARN: _role, ...incomplete } = rrsa;
+  assert.throws(() => diagnosticStorage(incomplete as NodeJS.ProcessEnv), (error: unknown) =>
+    error instanceof ApiError && error.statusCode === 503 && error.code === "diagnostics_unavailable");
 });

@@ -1,7 +1,8 @@
 import { randomUUID, createHash } from "node:crypto";
-import { GetObjectCommand, HeadObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
+import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, type S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { getS3Client } from "./oss.js";
+import { getAppsS3Client, resolveAppsOss } from "./app-platform/aliyun/oss.js";
 import { isMissingObject } from "./team-blob-storage.js";
 import { ApiError } from "./http-utils.js";
 
@@ -18,11 +19,28 @@ export type DiagnosticStorage = {
   signDownload(key: string, seconds: number): Promise<string>;
 };
 
+const unavailable = () =>
+  new ApiError(503, "diagnostics_unavailable", "Diagnostic uploads are not configured. Please export the ZIP locally.");
+
+/**
+ * Which credentials reach the diagnostics bucket. A deployment that runs on
+ * RRSA (Hangzhou production) has no static ACCESS_KEY_ID at all, so the
+ * default client would sign with `undefined`; borrow the apps RRSA identity
+ * there instead. Only the credentials, region and endpoint are reused — the
+ * bucket is always DIAGNOSTICS_STORAGE_BUCKET, never the public app artifact one.
+ */
+function diagnosticS3Client(env: NodeJS.ProcessEnv): S3Client {
+  if (env.APPS_ALIYUN_CREDENTIAL_MODE?.trim() !== "rrsa") return getS3Client();
+  const resolved = resolveAppsOss(env);
+  if (!resolved.profile) throw unavailable();
+  return getAppsS3Client(resolved.profile);
+}
+
 /** Explicit opt-in: this MUST be a private bucket, never the public app artifact bucket. */
-export function diagnosticStorage(): DiagnosticStorage {
-  const bucket = process.env.DIAGNOSTICS_STORAGE_BUCKET?.trim();
-  if (!bucket) throw new ApiError(503, "diagnostics_unavailable", "Diagnostic uploads are not configured. Please export the ZIP locally.");
-  const s3 = getS3Client();
+export function diagnosticStorage(env: NodeJS.ProcessEnv = process.env): DiagnosticStorage {
+  const bucket = env.DIAGNOSTICS_STORAGE_BUCKET?.trim();
+  if (!bucket) throw unavailable();
+  const s3 = diagnosticS3Client(env);
   return {
     async put(Key, Body, Metadata) {
       await s3.send(new PutObjectCommand({

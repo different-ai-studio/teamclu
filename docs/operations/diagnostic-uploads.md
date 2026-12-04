@@ -19,7 +19,13 @@ production diagnostics during development/testing.
 - Use a **private** OSS/S3-compatible bucket with all public access blocked.
   Never use a public artifact bucket or a public CDN mapping. The API uses the
   existing server-only `ACCESS_KEY_ID`, `ACCESS_KEY_SECRET`, `REGION`, `ENDPOINT`
-  and `S3_FORCE_PATH_STYLE` configuration (`lib/oss.ts`). Clients receive no
+  and `S3_FORCE_PATH_STYLE` configuration (`lib/oss.ts`). A deployment with
+  `APPS_ALIYUN_CREDENTIAL_MODE=rrsa` (Hangzhou production) has no static key;
+  there the API signs with the apps RRSA role and its region/endpoint
+  (`app-platform/aliyun/oss.ts`), so that role needs the grant below and the
+  bucket must sit in `APPS_REGION`. Signed download URLs then carry an STS
+  token and can stop working before their 15 minutes if the session rotates;
+  ask for a fresh one. Clients receive no
   credentials or object-store upload grants. No bucket CORS changes are needed:
   bytes go through the authenticated Cloud API, not directly from the browser.
 - Grant the API principal PutObject/GetObject (including HEAD) only for
