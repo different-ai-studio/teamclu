@@ -22,6 +22,11 @@ Pull Request:
    "可以提 PR 了" is the trigger; absent that, stop after committing and report
    back.
 3. Do not merge or push to `main` directly, even for small fixes.
+4. **Every PR references an issue.** Put `Fixes #123` (closes it on merge) or
+   `Refs #123` (links only) in the description. The `linked-issue` check
+   (`.github/workflows/pr-linked-issue.yml`) is required by the `main` ruleset,
+   so a PR without one cannot merge. A change that truly needs no issue gets
+   the `no-issue` label instead; ask the user before applying it.
 
 If `SDLC.md` exists at the repo root of this checkout, read it before starting
 any change.

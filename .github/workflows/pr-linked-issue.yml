@@ -1,0 +1,94 @@
+name: PR linked issue
+
+# Every PR into main must point at an issue. The `linked-issue` job is a
+# required status check in the `main` ruleset, so a PR without one cannot merge.
+#
+# A PR counts as linked when any of these holds:
+#   - GitHub sees a closing reference (`Fixes #123` / `Closes #123` in the body,
+#     or an issue linked from the PR's Development sidebar);
+#   - the title or body mentions `#123`, `owner/repo#123` or an issue URL, and
+#     #123 in this repo is an issue (not a PR). `Refs #123` links without
+#     closing the issue on merge.
+# Exempt: dependabot, the nightly beta bump (`chore(release): …`), and PRs
+# labelled `no-issue` (trivial changes; the label is visible in review).
+#
+# Re-runs on `edited` and `labeled`, so fixing the description or adding the
+# label turns the check green without a new push.
+#
+# Untrusted fields (title, body, labels) reach the script only through `env:`.
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize, ready_for_review, labeled, unlabeled]
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+concurrency:
+  group: pr-linked-issue-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  linked-issue:
+    name: linked-issue
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check the PR references an issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: |
+          set -euo pipefail
+
+          case "$AUTHOR" in
+            dependabot\[bot\]|app/dependabot) echo "exempt: dependabot"; exit 0;;
+          esac
+          case "$TITLE" in
+            "chore(release): "*) echo "exempt: release bump"; exit 0;;
+          esac
+          case ",$LABELS," in
+            *,no-issue,*) echo "exempt: labelled no-issue"; exit 0;;
+          esac
+
+          closing=$(gh pr view "$PR" -R "$REPO" --json closingIssuesReferences \
+            -q '.closingIssuesReferences | length')
+          if [ "$closing" -gt 0 ]; then
+            echo "linked: $closing closing reference(s)"; exit 0
+          fi
+
+          text=$(printf '%s\n%s' "$TITLE" "$BODY")
+
+          # Issue URLs and owner/repo#N in any repo count as written.
+          if printf '%s' "$text" | grep -qE 'github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/[0-9]+|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+'; then
+            echo "linked: issue URL or cross-repo reference"; exit 0
+          fi
+
+          # Bare #N must be an issue of this repo, not a PR or a typo.
+          for n in $(printf '%s' "$text" | grep -oE '(^|[^A-Za-z0-9_/&])#[0-9]+' | grep -oE '[0-9]+' | sort -u); do
+            [ "$n" = "$PR" ] && continue
+            if kind=$(gh api "repos/$REPO/issues/$n" -q 'if .pull_request then "pr" else "issue" end' 2>/dev/null) \
+               && [ "$kind" = issue ]; then
+              echo "linked: #$n"; exit 0
+            fi
+          done
+
+          cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
+          ### 这个 PR 没有关联 issue
+
+          在描述里写上 issue 编号再保存，检查会自动重跑：
+
+          - `Fixes #123`：合并后自动关闭 issue
+          - `Refs #123`：只关联，不关闭
+
+          改动确实不需要 issue（错别字、依赖小版本等），给 PR 打 `no-issue` 标签。
+          SUMMARY
+          echo "::error title=PR 没有关联 issue::在描述里写 Fixes #123 或 Refs #123；确实不需要 issue 的打 no-issue 标签"
+          exit 1
