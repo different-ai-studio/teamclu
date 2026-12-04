@@ -1534,11 +1534,14 @@ pub async fn ensure_default_workspace(
         .get_workspaces_by_agent(&team_id, &actor_id)
         .await
         .map_err(|e| HttpError::internal(format!("get_workspaces_by_agent: {e}")))?;
+    // A failed read is not "no default". Treating it as one would create
+    // `~/<product name>` and promote it over the agent's real default on any
+    // Cloud API blip, permanently.
     let default_id = backend
         .get_agent_defaults(&actor_id)
         .await
-        .ok()
-        .and_then(|d| d.default_workspace_id);
+        .map_err(|e| HttpError::runtime_unavailable(format!("get_agent_defaults: {e}")))?
+        .default_workspace_id;
 
     if let Some(default_id) = default_id.as_deref() {
         if let Some((path, display_name)) = rows

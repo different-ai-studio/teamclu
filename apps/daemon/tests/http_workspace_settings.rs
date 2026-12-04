@@ -257,3 +257,28 @@ async fn ensure_default_is_unavailable_before_onboarding() {
         .unwrap();
     assert_eq!(resp.status(), 503);
 }
+
+/// A failed read of the agent's defaults is not "no default": the handler must
+/// not create `~/<product name>` and promote it over the real default.
+#[tokio::test]
+async fn ensure_default_does_not_replace_the_default_when_the_cloud_read_fails() {
+    let mock = MockBackend::with_identity("team-test", "agent-actor");
+    mock.state().agent_defaults_error = Some("503 upstream".to_string());
+    let state = mock.state.clone();
+    let backend: Arc<dyn Backend> = Arc::new(mock);
+    let (app, _dir) = test_app(backend, &["workspace:write"]).await;
+    let resp = app
+        .client
+        .post(format!("{}/v1/workspaces/ensure-default", app.base))
+        .bearer_auth(&app.session_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 503);
+    let st = state.lock().unwrap();
+    assert!(
+        st.default_workspace_ids.is_empty(),
+        "default must not change"
+    );
+    assert!(st.upserted_workspaces.is_empty(), "no workspace registered");
+}
