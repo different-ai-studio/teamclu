@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { Hono } from "hono";
 import { createHonoRouterAdapter } from "../src/lib/hono-adapter.js";
 import { registerDiagnostics } from "../src/lib/routes/diagnostics.js";
-import { uploadDiagnostic, downloadDiagnostic, MAX_DIAGNOSTIC_BYTES, DIAGNOSTIC_RETENTION_MS, type DiagnosticStorage } from "../src/lib/diagnostic-storage.js";
+import { diagnosticStorage, uploadDiagnostic, downloadDiagnostic, MAX_DIAGNOSTIC_BYTES, DIAGNOSTIC_RETENTION_MS, type DiagnosticStorage } from "../src/lib/diagnostic-storage.js";
 import { ApiError } from "../src/lib/http-utils.js";
 
 const zip = Buffer.concat([Buffer.from([0x50, 0x4b, 3, 4]), Buffer.alloc(26), Buffer.from([0x50, 0x4b, 5, 6]), Buffer.alloc(18)]);
@@ -155,5 +155,30 @@ test("real route registration is authenticated and fails closed without storage 
   } finally {
     if (previous === undefined) delete process.env.DIAGNOSTICS_STORAGE_BUCKET;
     else process.env.DIAGNOSTICS_STORAGE_BUCKET = previous;
+  }
+});
+
+test("RRSA deployments reach the diagnostics bucket through the app platform's client", async () => {
+  const { setAppPlatformForTests } = await import("../src/lib/app-platform/index.js");
+  const keys = ["DIAGNOSTICS_STORAGE_BUCKET", "APPS_ALIYUN_CREDENTIAL_MODE"] as const;
+  const previous = keys.map(k => process.env[k]);
+  process.env.DIAGNOSTICS_STORAGE_BUCKET = "private-diagnostics";
+  process.env.APPS_ALIYUN_CREDENTIAL_MODE = "rrsa";
+  const sent: any[] = [];
+  try {
+    setAppPlatformForTests(() => ({
+      platform: { bucket: "public-app-artifacts", objectStore: { client: { async send(c: any) { sent.push(c.input); return {}; } } } } as any,
+    }));
+    await diagnosticStorage().put("diagnostics/x.zip", zip, { "owner-id": "owner" });
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].Bucket, "private-diagnostics");
+
+    // A platform that cannot resolve fails closed exactly like a missing bucket.
+    setAppPlatformForTests(() => ({ error: "App RRSA requires ALIBABA_CLOUD_ROLE_ARN" }));
+    assert.throws(() => diagnosticStorage(), (error: unknown) =>
+      error instanceof ApiError && error.statusCode === 503 && error.code === "diagnostics_unavailable");
+  } finally {
+    setAppPlatformForTests(null);
+    keys.forEach((k, i) => (previous[i] === undefined ? delete process.env[k] : (process.env[k] = previous[i])));
   }
 });
