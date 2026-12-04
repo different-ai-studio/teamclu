@@ -156,6 +156,38 @@ describe('teamclu-rpc', () => {
     await expect(promise).rejects.toThrow(/timeout/i)
   })
 
+  it('records when each target last answered, and not on a timeout (#2151)', async () => {
+    const { fromBinary } = await import('@bufbuild/protobuf')
+    const { RpcRequestSchema } = await import('@/lib/proto/teamclu_pb')
+    const { probeAgentRpcReachability, lastRpcResponseAt, __resetRpcResponseTimesForTest } =
+      await import('@/lib/daemon/teamclu-rpc')
+    __resetRpcResponseTimesForTest()
+    await acquireTeamcluRpcForTest('team-1', 'member-1')
+
+    // Silent daemon: the probe times out and nothing is recorded for it.
+    await expect(
+      probeAgentRpcReachability({ targetActorId: 'dev-silent', timeoutMs: 10 }),
+    ).resolves.toBe('unreachable')
+    expect(lastRpcResponseAt('dev-silent')).toBeUndefined()
+
+    // Live daemon: any answer — even a failed one — proves it is there.
+    const before = Date.now()
+    const promise = probeAgentRpcReachability({ targetActorId: 'dev-live', timeoutMs: 1_000 })
+    const [, bytes] = mockPublish.mock.calls.at(-1) as [string, Uint8Array]
+    const request = fromBinary(RpcRequestSchema, bytes)
+    envelopeHandler!({
+      topic: 'amux/team-1/member-1/rpc/res',
+      bytes: Array.from(toBinary(RpcResponseSchema, create(RpcResponseSchema, {
+        requestId: request.requestId,
+        success: false,
+        error: 'nope',
+      }))),
+    })
+    await expect(promise).resolves.toBe('reachable')
+    expect(lastRpcResponseAt('dev-live')).toBeGreaterThanOrEqual(before)
+    expect(lastRpcResponseAt('dev-silent')).toBeUndefined()
+  })
+
   it('ignores envelopes for unmatched topics', async () => {
     const { runtimeStart } = await import('@/lib/daemon/teamclu-rpc')
     await acquireTeamcluRpcForTest('team-1', 'member-1')
