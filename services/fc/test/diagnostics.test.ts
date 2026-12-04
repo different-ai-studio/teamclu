@@ -158,20 +158,27 @@ test("real route registration is authenticated and fails closed without storage 
   }
 });
 
-test("RRSA deployments reach the diagnostics bucket with the apps identity, not static keys", () => {
-  const rrsa = {
-    DIAGNOSTICS_STORAGE_BUCKET: "private-diagnostics",
-    APPS_ALIYUN_CREDENTIAL_MODE: "rrsa",
-    APPS_OSS_BUCKET: "public-app-artifacts",
-    APPS_REGION: "cn-hangzhou",
-    ALIBABA_CLOUD_ROLE_ARN: "acs:ram::1:role/test",
-    ALIBABA_CLOUD_OIDC_PROVIDER_ARN: "acs:ram::1:oidc-provider/test",
-    ALIBABA_CLOUD_OIDC_TOKEN_FILE: "/nonexistent/token",
-  } as NodeJS.ProcessEnv;
-  assert.doesNotThrow(() => diagnosticStorage(rrsa));
+test("RRSA deployments reach the diagnostics bucket through the app platform's client", async () => {
+  const { setAppPlatformForTests } = await import("../src/lib/app-platform/index.js");
+  const keys = ["DIAGNOSTICS_STORAGE_BUCKET", "APPS_ALIYUN_CREDENTIAL_MODE"] as const;
+  const previous = keys.map(k => process.env[k]);
+  process.env.DIAGNOSTICS_STORAGE_BUCKET = "private-diagnostics";
+  process.env.APPS_ALIYUN_CREDENTIAL_MODE = "rrsa";
+  const sent: any[] = [];
+  try {
+    setAppPlatformForTests(() => ({
+      platform: { bucket: "public-app-artifacts", objectStore: { client: { async send(c: any) { sent.push(c.input); return {}; } } } } as any,
+    }));
+    await diagnosticStorage().put("diagnostics/x.zip", zip, { "owner-id": "owner" });
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].Bucket, "private-diagnostics");
 
-  // An incomplete RRSA identity fails closed exactly like a missing bucket.
-  const { ALIBABA_CLOUD_ROLE_ARN: _role, ...incomplete } = rrsa;
-  assert.throws(() => diagnosticStorage(incomplete as NodeJS.ProcessEnv), (error: unknown) =>
-    error instanceof ApiError && error.statusCode === 503 && error.code === "diagnostics_unavailable");
+    // A platform that cannot resolve fails closed exactly like a missing bucket.
+    setAppPlatformForTests(() => ({ error: "App RRSA requires ALIBABA_CLOUD_ROLE_ARN" }));
+    assert.throws(() => diagnosticStorage(), (error: unknown) =>
+      error instanceof ApiError && error.statusCode === 503 && error.code === "diagnostics_unavailable");
+  } finally {
+    setAppPlatformForTests(null);
+    keys.forEach((k, i) => (previous[i] === undefined ? delete process.env[k] : (process.env[k] = previous[i])));
+  }
 });
