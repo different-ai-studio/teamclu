@@ -4883,6 +4883,18 @@ test("apps: createSession omits app_id when no appId given", async () => {
   assert.ok(!("app_id" in (insert?.row ?? {})), "app_id must be absent for plain sessions");
 });
 
+// The row upsertWorkspace wrote: an upsert for a new row, an UPDATE (by id)
+// for an existing one. For the UPDATE, the targeted id is folded back in so
+// assertions read the same either way.
+function workspaceWrite(calls: any[]): { row: any } | undefined {
+  const upsert = calls.find((c) => c.table === "workspaces" && c.op === "upsert");
+  if (upsert) return upsert;
+  const update = calls.find((c) => c.table === "workspaces" && c.op === "update");
+  if (!update) return undefined;
+  const target = calls.find((c) => c.table === "workspaces" && c.op === "update.eq" && c.column === "id");
+  return { row: { ...update.row, id: target?.value } };
+}
+
 test("upsertWorkspace resolves createdByMemberId server-side (ignores client spoof)", async () => {
   // Same multi-team bug as createSession: client may send another team's member
   // id; workspaces INSERT RLS requires the team-scoped actor.
@@ -4895,7 +4907,7 @@ test("upsertWorkspace resolves createdByMemberId server-side (ignores client spo
     agentId: "agent-1",
     createdByMemberId: "actor-SPOOFED-team-a",
   });
-  const upsert = calls.find((c) => c.table === "workspaces" && c.op === "upsert");
+  const upsert = workspaceWrite(calls);
   assert.equal(
     upsert?.row.created_by_member_id,
     "actor-team-b",
@@ -4928,7 +4940,7 @@ test("upsertWorkspace lets an agent daemon register its own workspace", async ()
     path: "/tmp/headless",
     agentId: "agent-1",
   });
-  const upsert = calls.find((c) => c.table === "workspaces" && c.op === "upsert");
+  const upsert = workspaceWrite(calls);
   assert.equal(upsert?.row.created_by_member_id, null);
   assert.equal(upsert?.row.agent_id, "agent-1");
   assert.equal(upsert?.row.team_id, "team-b");
@@ -4977,7 +4989,7 @@ test("upsertWorkspace agent re-register preserves member created_by on existing 
     path: "/tmp/alpha",
     agentId: "agent-1",
   });
-  const upsert = calls.find((c) => c.table === "workspaces" && c.op === "upsert");
+  const upsert = workspaceWrite(calls);
   assert.equal(upsert?.row.created_by_member_id, "member-1");
 });
 
@@ -5009,9 +5021,18 @@ test("upsertWorkspace by another member keeps the existing row's created_by", as
     path: "/tmp/alpha",
     agentId: "agent-1",
   });
-  const upsert = calls.find((c) => c.table === "workspaces" && c.op === "upsert");
-  assert.equal(upsert?.row.id, "ws-existing");
-  assert.equal(upsert?.row.created_by_member_id, "member-1");
+  // Not an upsert: Postgres applies the INSERT policy's WITH CHECK to the
+  // proposed row of INSERT ... ON CONFLICT DO UPDATE, and that policy only
+  // admits the caller as creator, so the upsert failed RLS even with
+  // member-1 kept. An existing row must be a plain UPDATE.
+  assert.equal(calls.find((c) => c.table === "workspaces" && c.op === "upsert"), undefined);
+  const update = calls.find((c) => c.table === "workspaces" && c.op === "update");
+  assert.equal(update?.row.created_by_member_id, "member-1");
+  assert.ok(!("id" in (update?.row ?? {})), "the update must not rewrite the primary key");
+  assert.ok(
+    calls.some((c) => c.table === "workspaces" && c.op === "update.eq" && c.column === "id" && c.value === "ws-existing"),
+    "the update targets the existing row",
+  );
 });
 
 test("upsertWorkspace without id reuses existing row by (teamId, path)", async () => {
@@ -5039,7 +5060,7 @@ test("upsertWorkspace without id reuses existing row by (teamId, path)", async (
     agentId: "agent-1",
   });
 
-  const upsert = calls.find((c) => c.table === "workspaces" && c.op === "upsert");
+  const upsert = workspaceWrite(calls);
   assert.equal(upsert?.row.id, "ws-existing");
   assert.equal(upsert?.row.path, "/tmp/alpha", "trailing slash is normalized");
   assert.equal(upsert?.row.name, "Alpha Renamed");
@@ -5070,7 +5091,7 @@ test("upsertWorkspace reuses archived row with the same name instead of insertin
     archived: false,
   });
 
-  const upsert = calls.find((c) => c.table === "workspaces" && c.op === "upsert");
+  const upsert = workspaceWrite(calls);
   assert.equal(upsert?.row.id, "ws-archived");
   assert.equal(upsert?.row.archived, false);
   assert.equal(upsert?.row.path, "/tmp/legacy-new");
@@ -5136,7 +5157,7 @@ test("upsertWorkspace disambiguates name when same agent already has that name a
     agentId: "agent-1",
   });
 
-  const upsert = calls.find((c) => c.table === "workspaces" && c.op === "upsert");
+  const upsert = workspaceWrite(calls);
   assert.equal(upsert?.row.name, "teamclu (2)");
   assert.notEqual(upsert?.row.id, "ws-active");
   assert.equal(out.name, "teamclu (2)");
@@ -5611,7 +5632,7 @@ test("upsertWorkspace reuse of the same path_key does not steal agent_id", async
     agentId: "agent-2",
   });
 
-  const upsert = calls.find((c) => c.table === "workspaces" && c.op === "upsert");
+  const upsert = workspaceWrite(calls);
   assert.equal(upsert?.row.id, "ws-existing");
   assert.equal(upsert?.row.agent_id, "agent-1");
 });
@@ -5666,7 +5687,7 @@ test("upsertWorkspace writes path_key and treats trailing slash plus .. as the s
     agentId: "agent-1",
   });
 
-  const upsert = calls.find((c) => c.table === "workspaces" && c.op === "upsert");
+  const upsert = workspaceWrite(calls);
   assert.equal(upsert?.row.id, "ws-existing");
   assert.equal(upsert?.row.path, "/tmp/alpha");
   assert.equal(upsert?.row.path_key, "/tmp/alpha");
@@ -5702,7 +5723,7 @@ test("upsertWorkspace strips a Windows verbatim prefix and reuses the plain row"
     agentId: "agent-1",
   });
 
-  const upsert = calls.find((c) => c.table === "workspaces" && c.op === "upsert");
+  const upsert = workspaceWrite(calls);
   assert.equal(upsert?.row.id, "ws-plain", "must reuse the row the desktop registered");
   assert.equal(upsert?.row.path, "C:/Users/dev/proj");
   assert.equal(upsert?.row.path_key, "C:/Users/dev/proj");
@@ -5724,7 +5745,7 @@ test("upsertWorkspace stores a verbatim Windows path in plain form when it is ne
     const calls: any[] = [];
     const repo = appsRepo(appsSupabase({ calls }));
     await repo.upsertWorkspace({ teamId: "team-b", name: "w", path: input, agentId: "agent-1" });
-    const upsert = calls.find((c) => c.table === "workspaces" && c.op === "upsert");
+    const upsert = workspaceWrite(calls);
     assert.equal(upsert?.row.path, expected, `path for ${JSON.stringify(input)}`);
     assert.equal(upsert?.row.path_key, expected, `path_key for ${JSON.stringify(input)}`);
   }

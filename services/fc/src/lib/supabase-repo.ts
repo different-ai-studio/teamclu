@@ -2333,6 +2333,7 @@ export function createSupabaseBusinessRepository(options) {
       let createdByMemberIdForRow = createdByMemberId;
       let agentIdForRow = agentId;
       let archivedAtBeforeRevive: string | null = null;
+      let rowExists = false;
       if (targetId) {
         const { data: existing, error: existingErr } = await supabase
           .from("workspaces")
@@ -2340,6 +2341,7 @@ export function createSupabaseBusinessRepository(options) {
           .eq("id", targetId)
           .maybeSingle();
         if (existingErr) throw existingErr;
+        rowExists = Boolean(existing);
         if (existing?.agent_id) agentIdForRow = existing.agent_id;
         // An existing row keeps its creator. The UPDATE policy on workspaces
         // forbids changing created_by_member_id, so writing the caller's id
@@ -2366,11 +2368,25 @@ export function createSupabaseBusinessRepository(options) {
       };
       if (targetId) row.id = targetId;
 
-      const { data, error } = await supabase
-        .from("workspaces")
-        .upsert(row, { onConflict: "id" })
-        .select(WORKSPACE_COLUMNS)
-        .single();
+      // An existing row is UPDATEd, never upserted. Postgres checks the INSERT
+      // policy's WITH CHECK on the proposed row of `INSERT ... ON CONFLICT DO
+      // UPDATE` even when it ends up updating, and workspaces_insert_if_team_member
+      // only admits a NULL creator or the caller. Keeping another member's
+      // creator (above) therefore still failed RLS as an upsert; a plain UPDATE
+      // is checked against the UPDATE policy alone, which that row satisfies.
+      const { id: _id, ...updateRow } = row;
+      const { data, error } = rowExists
+        ? await supabase
+          .from("workspaces")
+          .update(updateRow)
+          .eq("id", targetId)
+          .select(WORKSPACE_COLUMNS)
+          .single()
+        : await supabase
+          .from("workspaces")
+          .upsert(row, { onConflict: "id" })
+          .select(WORKSPACE_COLUMNS)
+          .single();
       if (error) throw error;
       // Re-adding a folder (by hand, or a daemon registering its default)
       // revives the archived row for it. That is a restore too: bring back the
