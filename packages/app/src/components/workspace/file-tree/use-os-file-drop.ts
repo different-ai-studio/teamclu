@@ -24,7 +24,7 @@ import {
   nodeFromDropHit,
   resolveLibraryDropTarget,
 } from "@/lib/knowledge/documents-drop";
-import { isChatInputDropTarget, isPointOverElement } from "@/lib/ui/chat-file-drop";
+import { isChatInputDropTarget, isPointOverElement, osDropClientPosition } from "@/lib/ui/chat-file-drop";
 import { isTauri } from "@/lib/utils";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { FlatTreeNode } from "./flatten";
@@ -102,7 +102,7 @@ export function useOsFileDrop({
             // Resolve drop target: prefer dragOverPath (set by HTML5 dragover
             // on directories), fall back to elementFromPoint for file targets
             if (!targetDir) {
-              const { x, y } = event.payload.position;
+              const { x, y } = osDropClientPosition(event.payload.position);
               const el = document.elementFromPoint(x, y);
               const treeItem = el?.closest('[data-path]') as HTMLElement | null;
               if (treeItem) {
@@ -151,7 +151,8 @@ export function useOsFileDrop({
           if (!paths || paths.length === 0) return;
 
           const dropPos = event.payload.position;
-          const hit = document.elementFromPoint(dropPos.x, dropPos.y);
+          const clientPos = osDropClientPosition(dropPos);
+          const hit = document.elementFromPoint(clientPos.x, clientPos.y);
           const kind = libraryKindRef.current;
           const root = treeRootRef.current;
 
@@ -255,7 +256,8 @@ export function useOsFileDrop({
         (event) => {
           if (dragSourcePathRef.current) return; // Internal drag handled by HTML5 handlers
           const position = event.payload.position;
-          const el = document.elementFromPoint(position.x, position.y);
+          const clientPos = osDropClientPosition(position);
+          const el = document.elementFromPoint(clientPos.x, clientPos.y);
           const kind = libraryKindRef.current;
           const root = treeRootRef.current;
 
