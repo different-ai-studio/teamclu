@@ -14,7 +14,7 @@
     "preview": {
       "distribution": "internal",
       "env": {
-        "EXPO_PUBLIC_CLOUD_API_URL": "https://api.teamclu-dev.ucar.cc",
+        "EXPO_PUBLIC_CLOUD_API_URL": "https://api.teamclu.cn",
         "EXPO_PUBLIC_SENTRY_DSN": "https://3d62272a2572c722fbf4da76ef3ea30e@o60909.ingest.us.sentry.io/4511878837960704",
         "SENTRY_DISABLE_AUTO_UPLOAD": "true"
       }
@@ -32,7 +32,7 @@
     "production": {
       "autoIncrement": true,
       "env": {
-        "EXPO_PUBLIC_CLOUD_API_URL": "https://api.teamclu-dev.ucar.cc",
+        "EXPO_PUBLIC_CLOUD_API_URL": "https://api.teamclu.cn",
         "EXPO_PUBLIC_SENTRY_DSN": "https://3d62272a2572c722fbf4da76ef3ea30e@o60909.ingest.us.sentry.io/4511878837960704"
       }
     }
