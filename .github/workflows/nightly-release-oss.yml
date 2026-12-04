@@ -2,9 +2,10 @@ name: Nightly TeamClu Beta / Copilot361 Release
 
 # Beta release for the OSS brands (manually dispatched). Each run:
 #   1. Bumps the desktop beta version by one (0.2.28-beta.1 -> 0.2.28-beta.2;
-#      or, from a stable X.Y.Z, starts X.Y.(Z+1)-beta.1) and commits that bump
-#      to `main`. This workflow does not push a `v*` tag itself; the bump
-#      commit is what advances the beta number.
+#      or, from a stable X.Y.Z, starts X.Y.(Z+1)-beta.1) and lands that bump
+#      on `main` through a pull request it opens and squash-merges at once.
+#      This workflow does not push a `v*` tag itself; the bump commit is what
+#      advances the beta number.
 #   2. Dispatches release-oss.yml for TeamClu Beta and independent Copilot361 with the
 #      new `v<version>` tag input. That workflow re-syncs the five version
 #      places (four manifests + Cargo.lock) on its runner, verifies the bump,
@@ -25,11 +26,20 @@ name: Nightly TeamClu Beta / Copilot361 Release
 # Every dispatch releases — dispatching is the intent to ship. (Until 2026-11
 # this also ran nightly at 00:00 Asia/Shanghai and skipped idle days.)
 #
-# NOTE ON TOKENS: pushing the bump to `main` and dispatching another workflow
-# both need write scopes. The default GITHUB_TOKEN works UNLESS `main` is a
-# protected branch (its pushes can't bypass protection). If so, set a repo
-# secret NIGHTLY_DISPATCH_PAT (a PAT / GitHub App token with `contents:write` +
-# `actions:write` and bypass on main); it takes precedence below.
+# WHY A PULL REQUEST: `main` is protected by the repository ruleset "main"
+# (changes only through a pull request, no bypass for anyone), so the bump
+# cannot be pushed to `main` directly. The workflow pushes it to a
+# `release/nightly-v<version>` branch, opens a pull request, merges it with
+# squash, and checks that `main` now carries the new version before it
+# dispatches the builds, which check out `main`.
+#
+# This needs the default GITHUB_TOKEN to be allowed to open pull requests
+# (Settings → Actions → General → "Allow GitHub Actions to create and approve
+# pull requests"). A pull request opened by GITHUB_TOKEN starts no other
+# workflows, so CI does not run on the bump; that is fine while the ruleset
+# requires no status checks. If a required check is added to the ruleset,
+# this pull request will wait for a check that never runs: open it with a
+# GitHub App token instead, or exempt `chore(release): nightly beta` there.
 
 on:
   workflow_dispatch: {}
@@ -41,7 +51,8 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write # commit + push the version bump to main
+  contents: write # push the bump branch, merge its pull request
+  pull-requests: write # open the bump pull request
   actions: write # dispatch release-oss.yml
 
 jobs:
@@ -51,9 +62,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main
-          # Use the PAT (needed if main is protected) when present, else the
-          # default token. `token` controls the credentials persisted for push.
-          token: ${{ secrets.NIGHTLY_DISPATCH_PAT || secrets.GITHUB_TOKEN }}
           fetch-depth: 0
 
       - uses: actions/setup-node@v7
@@ -81,17 +89,50 @@ jobs:
       - name: Bump the version sources (four manifests + Cargo.lock)
         run: node scripts/bump-desktop-version.mjs "${{ steps.ver.outputs.next }}"
 
-      - name: Commit + push bump to main
+      - name: Land the bump on main through a pull request
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NEXT: ${{ steps.ver.outputs.next }}
         run: |
           set -euo pipefail
+          BRANCH="release/nightly-v${NEXT}"
+          TITLE="chore(release): nightly beta v${NEXT}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -am "chore(release): nightly beta v${{ steps.ver.outputs.next }}"
-          git push origin HEAD:main
+          git switch -c "$BRANCH"
+          git commit -am "$TITLE"
+          git push origin "HEAD:refs/heads/$BRANCH"
+
+          PR_URL="$(gh pr create --base main --head "$BRANCH" --title "$TITLE" \
+            --body "Version bump for beta v${NEXT}, opened and merged by \`nightly-release-oss.yml\` (run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}).")"
+          echo "Opened $PR_URL"
+
+          # GitHub computes mergeability asynchronously right after the PR is
+          # opened, so retry the merge for a short while before giving up.
+          # The squash commit keeps the exact subject the direct push used,
+          # `chore(release): nightly beta v…`, which release.yml recognises.
+          for attempt in 1 2 3 4 5 6; do
+            if gh pr merge "$PR_URL" --squash --delete-branch --subject "$TITLE"; then
+              break
+            fi
+            if [ "$attempt" = 6 ]; then
+              echo "::error::Could not merge $PR_URL; nothing was dispatched."
+              exit 1
+            fi
+            sleep 10
+          done
+
+          # The builds check out `main`, so they must see this version there.
+          git fetch -q origin main
+          ON_MAIN="$(git show origin/main:package.json | node -pe 'JSON.parse(require("fs").readFileSync(0, "utf8")).version')"
+          if [ "$ON_MAIN" != "$NEXT" ]; then
+            echo "::error::main is at $ON_MAIN after the merge, expected $NEXT; nothing was dispatched."
+            exit 1
+          fi
 
       - name: Dispatch TeamClu Beta and Copilot361 releases
         env:
-          GH_TOKEN: ${{ secrets.NIGHTLY_DISPATCH_PAT || secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: v${{ steps.ver.outputs.next }}
         run: |
           set -euo pipefail
