@@ -11,10 +11,13 @@ import {
   type RuntimeStartFailureCode,
 } from "@/lib/session/session-create";
 import {
+  lastRpcResponseAt,
+  probeAgentRpcReachability,
   setModel,
   waitForTeamcluRpcIdentity,
   waitForTeamcluRpcReady,
 } from "@/lib/daemon/teamclu-rpc";
+import { getKnownLocalDaemonActorId } from "@/lib/daemon/local-daemon-identity";
 import {
   isFullyLocal,
   planAgentTransports,
@@ -38,6 +41,8 @@ import {
 } from "@/lib/teamclu/runtime-ensure-scheduler";
 import {
   DEVICE_PRESENCE_GATE_TIMEOUT_MS,
+  REMOTE_DAEMON_PROBE_TIMEOUT_MS,
+  REMOTE_DAEMON_RECENT_RESPONSE_MS,
   RUNTIME_START_RPC_TIMEOUT_MS,
 } from "@/lib/teamclu/runtime-rpc-timeouts";
 import { sessionFlowError, sessionFlowLog } from "@/lib/session/session-flow-log";
@@ -253,6 +258,30 @@ export function notifyRuntimeStartFailures(
   });
 }
 
+/**
+ * Retained presence says `online` for up to ~45s after a remote daemon goes
+ * silent (sleep, network drop, hang): the broker only publishes the LWT once
+ * MQTT keepalive lapses. Measured at 43s on self-host. In that window a
+ * runtimeStart sits out its full 20s timeout. A short probe tells a silent
+ * daemon from a live one first (#2151).
+ *
+ * Only remote agents not heard from in the last few seconds are probed. The
+ * local daemon is judged by its own HTTP signals, and a probe that fails for
+ * any reason other than a timeout does not block — the gate stays fail-open.
+ */
+async function isSilentRemoteDaemon(agentActorId: string): Promise<boolean> {
+  if (getKnownLocalDaemonActorId() === agentActorId) return false;
+  const lastResponse = lastRpcResponseAt(agentActorId);
+  if (lastResponse !== undefined && Date.now() - lastResponse < REMOTE_DAEMON_RECENT_RESPONSE_MS) {
+    return false;
+  }
+  const result = await probeAgentRpcReachability({
+    targetActorId: agentActorId,
+    timeoutMs: REMOTE_DAEMON_PROBE_TIMEOUT_MS,
+  });
+  return result === "unreachable";
+}
+
 async function gateAgentsForRuntimeStart(
   agentActorIds: string[],
 ): Promise<{ eligible: string[]; failures: RuntimeStartFailure[] }> {
@@ -268,6 +297,16 @@ async function gateAgentsForRuntimeStart(
         agentActorId,
         code: "device_offline",
         reason: "device offline",
+      });
+      continue;
+    }
+    if (await isSilentRemoteDaemon(agentActorId)) {
+      // Same outcome as an LWT-offline device: no toast, and the retry tick
+      // tries again once the daemon is back.
+      failures.push({
+        agentActorId,
+        code: "device_offline",
+        reason: `device offline: no answer to liveness probe within ${REMOTE_DAEMON_PROBE_TIMEOUT_MS}ms`,
       });
       continue;
     }
