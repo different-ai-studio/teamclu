@@ -4,7 +4,6 @@ import { Search, SquarePen, PanelLeftIcon, Settings, ChevronUp, Mail, CalendarDa
 
 import { useSessionStore } from "@/stores/session-store"
 import { useUIStore } from "@/stores/ui"
-import { useWorkspaceStore } from "@/stores/workspace"
 import { useCronStore } from "@/stores/cron"
 import { useAuthStore } from "@/stores/auth-store"
 import { isSsoPlaceholderEmail } from "@/lib/auth/sso-identity"
@@ -92,12 +91,10 @@ export function SidebarSecondarySessionActions({
   newChatVariant?: "compact" | "sidebarWide"
 }) {
   const { t } = useTranslation()
-  const workspacePath = useWorkspaceStore(s => s.workspacePath)
   const showCronSessions = useCronStore(s => s.showCronSessions)
   const toggleShowCronSessions = useCronStore(s => s.toggleShowCronSessions)
   const [searchOpen, setSearchOpen] = React.useState(false)
 
-  const hasWorkspace = !!workspacePath
   const showSearchAndCron = !newChatOnly
   const effectiveIncludeSearchDialog = includeSearchDialog && showSearchAndCron
 
@@ -106,17 +103,14 @@ export function SidebarSecondarySessionActions({
     const down = (e: KeyboardEvent) => {
       if (e.key === 'k' && (e.metaKey || e.ctrlKey)) {
         e.preventDefault()
-        if (hasWorkspace) {
-          setSearchOpen((open) => !open)
-        }
+        setSearchOpen((open) => !open)
       }
     }
     document.addEventListener('keydown', down)
     return () => document.removeEventListener('keydown', down)
-  }, [hasWorkspace, effectiveIncludeSearchDialog])
+  }, [effectiveIncludeSearchDialog])
 
   const handleNewSession = () => {
-    if (!hasWorkspace) return
     useUIStore.getState().startNewChat()
   }
 
@@ -133,9 +127,8 @@ export function SidebarSecondarySessionActions({
         variant="ghost"
         size="icon"
         className="h-7 w-7 text-muted-foreground hover:text-foreground disabled:opacity-40"
-        disabled={!hasWorkspace}
         onClick={() => includeSearchDialog && setSearchOpen(true)}
-        title={hasWorkspace ? sidebarSearchWithShortcutLabel(t) : t('sidebar.selectWorkspaceFirst', 'Please select a workspace first')}
+        title={sidebarSearchWithShortcutLabel(t)}
       >
         <Search className="h-4 w-4" />
       </Button>
@@ -148,7 +141,6 @@ export function SidebarSecondarySessionActions({
             ? "text-foreground bg-muted"
             : "text-muted-foreground hover:text-foreground"
         )}
-        disabled={!hasWorkspace}
         onClick={toggleShowCronSessions}
         title={showCronSessions ? t('sidebar.showAllSessions', 'Show all sessions') : t('sidebar.showCronSessions', 'Show scheduled sessions')}
       >
@@ -163,8 +155,7 @@ export function SidebarSecondarySessionActions({
       size="icon"
       className="h-7 w-7 text-muted-foreground hover:text-foreground disabled:opacity-40"
       onClick={handleNewSession}
-      disabled={!hasWorkspace}
-      title={hasWorkspace ? newChatLabel : t('sidebar.selectWorkspaceFirst', 'Please select a workspace first')}
+      title={newChatLabel}
     >
       <SquarePen className="h-4 w-4" />
     </Button>
@@ -181,8 +172,7 @@ export function SidebarSecondarySessionActions({
             variant="secondary"
             className="h-7 min-w-0 flex-1 justify-center gap-1.5 rounded-lg px-2.5 text-xs font-normal shadow-none disabled:opacity-40"
             onClick={handleNewSession}
-            disabled={!hasWorkspace}
-            title={hasWorkspace ? newChatLabel : t('sidebar.selectWorkspaceFirst', 'Please select a workspace first')}
+            title={newChatLabel}
           >
             <SquarePen className="h-3.5 w-3.5 shrink-0" />
             <span className="truncate">{newChatLabel}</span>
@@ -195,9 +185,8 @@ export function SidebarSecondarySessionActions({
                   workspaceToolbarSquareBtn,
                   "text-muted-foreground hover:!bg-muted/30",
                 )}
-                disabled={!hasWorkspace}
                 onClick={() => includeSearchDialog && setSearchOpen(true)}
-                title={hasWorkspace ? sidebarSearchWithShortcutLabel(t) : t('sidebar.selectWorkspaceFirst', 'Please select a workspace first')}
+                title={sidebarSearchWithShortcutLabel(t)}
               >
                 <Search className="h-3.5 w-3.5" />
               </Button>
@@ -210,7 +199,6 @@ export function SidebarSecondarySessionActions({
                     ? "!bg-secondary/35 text-foreground"
                     : "text-muted-foreground",
                 )}
-                disabled={!hasWorkspace}
                 onClick={toggleShowCronSessions}
                 title={showCronSessions ? t('sidebar.showAllSessions', 'Show all sessions') : t('sidebar.showCronSessions', 'Show scheduled sessions')}
               >

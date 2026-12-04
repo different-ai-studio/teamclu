@@ -1,6 +1,6 @@
 /**
- * Restore the last workspace on launch, wait for the daemon's local HTTP to
- * come up, and load the skill set once it has.
+ * Wait for the daemon's local HTTP to come up, show the daemon's default
+ * workspace, and watch the skill set.
  *
  * STR-11: split out of `hooks/useAppInit.ts`, which exported ten unrelated
  * hooks and one event-name constant from one 647-line file.
@@ -9,32 +9,14 @@ import { useEffect, useState } from "react";
 import i18n from "@/lib/i18n";
 import { capabilities } from "@/lib/config/platform";
 import { isTauri } from "@/lib/utils";
-import { useWorkspaceStore, WORKSPACE_STORAGE_KEY } from "@/stores/workspace";
+import { useWorkspaceStore } from "@/stores/workspace";
 import { probeDaemonHttp, invalidateDaemonConnection } from "@/lib/daemon/daemon-local-client";
 import { useDaemonOnboardingStore } from "@/stores/daemon-onboarding";
 import { getSkillDirectories, loadAllSkills } from "@/lib/skills/loader";
-import { DEFAULT_WORKSPACE_PATH } from "@/lib/config/build-config";
-import { workspacePathAvailableHere } from "@/lib/workspace/path-available-here";
+import { ensureDaemonDefaultWorkspace } from "@/lib/daemon/local-daemon-workspaces";
 import { daemonPortFileDisplayPath } from "@/lib/daemon/daemon-paths";
 import { markStartup } from "@/lib/telemetry/startup-perf";
 import { SKILLS_CHANGED_EVENT } from "@/lib/skills/changed-event";
-
-/**
- * Parse `?workspace=&port=` from window.location for secondary windows opened
- * via `create_workspace_window`. Returns null in the main window.
- */
-function readWindowParams(): { workspace: string; port: number } | null {
-  if (typeof window === "undefined" || !window.location?.search) return null;
-  const params = new URLSearchParams(window.location.search);
-  const workspace = params.get("workspace");
-  const portStr = params.get("port");
-  if (!workspace || !portStr) return null;
-  const port = Number.parseInt(portStr, 10);
-  if (!Number.isFinite(port) || port <= 0) return null;
-  return { workspace, port };
-}
-
-const windowParams = readWindowParams();
 
 const DAEMON_HTTP_PROBE_ATTEMPTS = 12;
 const DAEMON_HTTP_PROBE_INTERVAL_MS = 500;
@@ -55,88 +37,27 @@ export function useWorkspaceInit() {
   const workspacePath = useWorkspaceStore((s) => s.workspacePath);
   const setWorkspace = useWorkspaceStore((s) => s.setWorkspace);
   const setDaemonHttpReady = useWorkspaceStore((s) => s.setDaemonHttpReady);
+  const daemonHttpReady = useWorkspaceStore((s) => s.daemonHttpReady);
   const daemonOnboardingStatus = useDaemonOnboardingStore((s) => s.status);
   const [daemonConnectionError, setDaemonConnectionError] = useState<string | null>(null);
   const [initialWorkspaceResolved, setInitialWorkspaceResolved] = useState(false);
 
-  // Auto-restore last workspace on launch (runs once on mount).
-  // Secondary windows opened via create_workspace_window skip the localStorage
-  // path and use the URL-provided workspace so they don't clobber main's saved value.
+  // The desktop has no workspace of its own (ADR-0017). Nothing is restored
+  // from a previous launch and there is no `~/<appName>` fallback: once the
+  // daemon is reachable, this window shows the daemon's default workspace
+  // (which the daemon creates and registers itself if it has none). Opening a
+  // session bound elsewhere switches the view later.
+  //
+  // The shell does not wait for that: nothing outside the file panel needs a
+  // folder, so the skeleton comes down right away.
   useEffect(() => {
-    let cancelled = false;
-
-    void (async () => {
-      // Extension / plain web have no local workspace — skip restore to avoid
-      // Tauri-only knowledge/RAG init (invoke, plugin-fs) in chrome-extension://.
-      if (!capabilities.workspace) {
-        if (!cancelled) {
-          setInitialWorkspaceResolved(true);
-          markStartup("workspace-restored");
-        }
-        return;
-      }
-
-      if (!workspacePath) {
-        if (windowParams) {
-          console.log(
-            "[App] Secondary window detected; using URL workspace:",
-            windowParams.workspace,
-          );
-          await setWorkspace(windowParams.workspace);
-        } else {
-          try {
-            const savedPath = localStorage.getItem(WORKSPACE_STORAGE_KEY);
-            let restored = false;
-            if (savedPath) {
-              let canRestore = true;
-
-              // Not the fs plugin's `exists`: it is scope-gated and its errors
-              // used to fall through to "restore anyway", so a folder from
-              // another machine survived every restart. See #1579.
-              if (isTauri()) {
-                canRestore = await workspacePathAvailableHere(savedPath);
-              }
-
-              if (canRestore) {
-                console.log("[App] Restoring workspace from last session:", savedPath);
-                await setWorkspace(savedPath);
-                restored = true;
-              } else {
-                console.log("[App] Saved workspace no longer exists, clearing restore path:", savedPath);
-                localStorage.removeItem(WORKSPACE_STORAGE_KEY);
-              }
-            }
-
-            if (!restored) {
-              console.log("[App] No saved workspace — using default:", DEFAULT_WORKSPACE_PATH);
-              await setWorkspace(DEFAULT_WORKSPACE_PATH);
-            }
-          } catch (error) {
-            console.warn("[App] Workspace restore failed; using default workspace:", error);
-            await setWorkspace(DEFAULT_WORKSPACE_PATH);
-          }
-        }
-      }
-
-      if (!cancelled) {
-        setInitialWorkspaceResolved(true);
-        markStartup('workspace-restored');
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    setInitialWorkspaceResolved(true);
+    markStartup("workspace-restored");
   }, []);
 
   // Probe daemon HTTP — required on desktop.
   useEffect(() => {
-    if (!workspacePath) {
-      setDaemonHttpReady(false);
-      return;
-    }
-
+    if (!capabilities.workspace) return;
     setDaemonConnectionError(null);
 
     if (!isTauri()) {
@@ -171,12 +92,12 @@ export function useWorkspaceInit() {
     return () => {
       cancelled = true;
     };
-  }, [workspacePath, setDaemonHttpReady]);
+  }, [setDaemonHttpReady]);
 
-  // daemon-onboarding may finish recovering after the first workspace probe;
-  // re-probe once it reports ready so the shell clears the stale error toast.
+  // daemon-onboarding may finish recovering after the first probe; re-probe
+  // once it reports ready so the shell clears the stale error toast.
   useEffect(() => {
-    if (!workspacePath || !isTauri() || daemonOnboardingStatus !== "ready") return;
+    if (!isTauri() || daemonOnboardingStatus !== "ready") return;
 
     let cancelled = false;
     void (async () => {
@@ -189,7 +110,35 @@ export function useWorkspaceInit() {
     return () => {
       cancelled = true;
     };
-  }, [workspacePath, daemonOnboardingStatus, setDaemonHttpReady]);
+  }, [daemonOnboardingStatus, setDaemonHttpReady]);
+
+  // Once the daemon answers, show its default workspace unless something
+  // (a session seat, a settings pick) already chose one for this window.
+  useEffect(() => {
+    if (!isTauri() || !daemonHttpReady || workspacePath) return;
+
+    let cancelled = false;
+    void (async () => {
+      const row = await ensureDaemonDefaultWorkspace();
+      if (cancelled || !row?.path) return;
+      if (useWorkspaceStore.getState().workspacePath) return;
+      await setWorkspace(row.path);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [daemonHttpReady, daemonOnboardingStatus, workspacePath, setWorkspace]);
+
+  // The gateways reply in the app's language; amuxd keeps it device-scoped.
+  // Push it whenever the daemon comes up so a daemon that was down for a
+  // language change still catches up.
+  useEffect(() => {
+    if (!isTauri() || !daemonHttpReady) return;
+    void import("@tauri-apps/api/core")
+      .then((m) => m.invoke("set_config_locale", { locale: i18n.language }))
+      .catch(() => {});
+  }, [daemonHttpReady]);
 
   useEffect(() => {
     if (!workspacePath || !isTauri()) return;

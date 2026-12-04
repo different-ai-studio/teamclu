@@ -5,10 +5,11 @@
 //!
 //! - the `cron_*` Tauri commands, kept under their old names and arguments so
 //!   the settings page did not change, each a call to the daemon;
-//! - a one-shot import of the job files this app used to keep itself
-//!   (`<config_dir>/<brand>/cron-global/<TEAMCLU_DIR>/cron-jobs.json` and
-//!   `<workspace>/<TEAMCLU_DIR>/cron-jobs.json`). Jobs only: run history stays
-//!   behind. A file is renamed `*.migrated` once the daemon has it;
+//! - a one-shot import of the global job file this app used to keep itself
+//!   (`<config_dir>/<brand>/cron-global/<TEAMCLU_DIR>/cron-jobs.json`). Jobs
+//!   only: run history stays behind. The file is renamed `*.migrated` once the
+//!   daemon has it. Per-workspace legacy files are the daemon's to import — it
+//!   owns the workspaces they sit in;
 //! - a poll of `GET /v1/cron/status` that turns the daemon's change counters
 //!   into the `cron:jobs-updated` / `cron:cron-sessions-updated` events the
 //!   page listens for, whoever made the change (the page, an agent, the
@@ -85,21 +86,16 @@ fn scope_query(workspace: Option<&str>) -> String {
 }
 
 /// The workspace a scope names: `None` for global; for workspace scope the
-/// explicit path, else the calling window's workspace.
-fn resolve_scope(
+/// explicit path when the daemon knows it, else the daemon's default.
+async fn resolve_scope(
     scope: Option<CronScope>,
     workspace_path: Option<String>,
-    window: &tauri::Window,
-    registry: &State<'_, crate::commands::window::WindowRegistry>,
 ) -> Result<Option<String>, String> {
     match scope.unwrap_or_default() {
         CronScope::Global => Ok(None),
-        CronScope::Workspace => match workspace_path.filter(|p| !p.is_empty()) {
-            Some(p) => Ok(Some(p)),
-            None => {
-                crate::commands::window::current_workspace_for_window(window, registry).map(Some)
-            }
-        },
+        CronScope::Workspace => crate::commands::team::resolve_workspace_path(workspace_path)
+            .await
+            .map(Some),
     }
 }
 
@@ -117,13 +113,9 @@ fn legacy_jobs_file(root: &std::path::Path) -> PathBuf {
         .join(LEGACY_JOBS_FILE)
 }
 
-/// Hand one legacy jobs file to the daemon, then rename it out of the way.
-/// No-op when the file is absent or this process already imported it.
-async fn import_legacy_file(
-    state: &CronState,
-    file: PathBuf,
-    workspace_path: Option<&str>,
-) -> Result<(), String> {
+/// Hand the legacy global jobs file to the daemon, then rename it out of the
+/// way. No-op when the file is absent or this process already imported it.
+async fn import_legacy_file(state: &CronState, file: PathBuf) -> Result<(), String> {
     if state
         .imported
         .lock()
@@ -142,7 +134,7 @@ async fn import_legacy_file(
     let jobs = parsed.get("jobs").cloned().unwrap_or(Value::Array(vec![]));
     let count = jobs.as_array().map(Vec::len).unwrap_or(0);
     if count > 0 {
-        let body = serde_json::json!({ "jobs": jobs, "workspacePath": workspace_path });
+        let body = serde_json::json!({ "jobs": jobs });
         let resp: Value = call(
             reqwest::Method::POST,
             "/v1/cron/import",
@@ -173,34 +165,21 @@ async fn import_legacy_file(
     Ok(())
 }
 
-async fn import_legacy_for_scope(state: &CronState, workspace: Option<&str>) {
-    let file = match workspace {
-        None => legacy_jobs_file(&legacy_global_root()),
-        Some(ws) => legacy_jobs_file(std::path::Path::new(ws)),
-    };
-    if let Err(e) = import_legacy_file(state, file, workspace).await {
+async fn import_legacy_global(state: &CronState) {
+    let file = legacy_jobs_file(&legacy_global_root());
+    if let Err(e) = import_legacy_file(state, file).await {
         log::warn!("[Cron] Legacy job import failed (will retry): {e}");
     }
 }
 
-/// Import every legacy file this machine has: the global one and each of the
-/// daemon's local workspaces. Retries until the daemon answers, so jobs from
-/// before the upgrade start running without anyone opening the settings page.
+/// Import the legacy global file once the daemon answers, so jobs from before
+/// the upgrade start running without anyone opening the settings page.
 async fn import_all_legacy(app: &AppHandle) {
     use tauri::Manager;
-    for attempt in 0..60u32 {
+    for _ in 0..60u32 {
         if daemon::discover().is_ok() {
-            let state = app.state::<CronState>();
-            import_legacy_for_scope(&state, None).await;
-            match crate::commands::daemon_http::list_local_daemon_workspaces().await {
-                Ok(workspaces) => {
-                    for ws in workspaces {
-                        import_legacy_for_scope(&state, Some(&ws.path)).await;
-                    }
-                    return;
-                }
-                Err(e) => log::debug!("[Cron] Workspace list not ready ({e}), attempt {attempt}"),
-            }
+            import_legacy_global(&app.state::<CronState>()).await;
+            return;
         }
         tokio::time::sleep(Duration::from_secs(10)).await;
     }
@@ -245,34 +224,26 @@ pub fn spawn_background(app: AppHandle) {
 
 // ==================== Tauri commands ====================
 
-/// The settings page calls this before listing. Imports the scope's legacy
-/// file if it has not been yet; the daemon's scheduler is always running.
+/// The settings page calls this before listing. Imports the legacy global
+/// file if it has not been yet, and checks a workspace scope names a workspace
+/// the daemon knows; the daemon's scheduler is always running.
 #[tauri::command]
 pub async fn cron_init(
-    window: tauri::Window,
-    registry: State<'_, crate::commands::window::WindowRegistry>,
     cron_state: State<'_, CronState>,
     scope: Option<CronScope>,
     workspace_path: Option<String>,
 ) -> Result<(), String> {
-    let workspace = resolve_scope(scope, workspace_path, &window, &registry)?;
-    if let Some(ws) = workspace.as_deref() {
-        if !std::path::Path::new(ws).is_dir() {
-            return Err(format!("Workspace not found: {ws}"));
-        }
-    }
-    import_legacy_for_scope(&cron_state, workspace.as_deref()).await;
+    resolve_scope(scope, workspace_path).await?;
+    import_legacy_global(&cron_state).await;
     Ok(())
 }
 
 #[tauri::command]
 pub async fn cron_list_jobs(
-    window: tauri::Window,
-    registry: State<'_, crate::commands::window::WindowRegistry>,
     scope: Option<CronScope>,
     workspace_path: Option<String>,
 ) -> Result<Value, String> {
-    let workspace = resolve_scope(scope, workspace_path, &window, &registry)?;
+    let workspace = resolve_scope(scope, workspace_path).await?;
     call(
         reqwest::Method::GET,
         "/v1/cron/jobs",
@@ -286,12 +257,10 @@ pub async fn cron_list_jobs(
 #[tauri::command]
 pub async fn cron_add_job(
     request: Value,
-    window: tauri::Window,
-    registry: State<'_, crate::commands::window::WindowRegistry>,
     scope: Option<CronScope>,
     workspace_path: Option<String>,
 ) -> Result<Value, String> {
-    let workspace = resolve_scope(scope, workspace_path, &window, &registry)?;
+    let workspace = resolve_scope(scope, workspace_path).await?;
     let body = serde_json::json!({ "request": request, "workspacePath": workspace });
     call(
         reqwest::Method::POST,
@@ -425,7 +394,7 @@ mod tests {
 
     #[test]
     fn legacy_file_sits_under_the_brand_dir() {
-        let f = legacy_jobs_file(std::path::Path::new("/ws"));
+        let f = legacy_jobs_file(std::path::Path::new("/cron-global"));
         assert!(f.ends_with(format!("{}/cron-jobs.json", crate::commands::TEAMCLU_DIR)));
     }
 
@@ -433,7 +402,7 @@ mod tests {
     async fn a_missing_legacy_file_is_a_quiet_no_op() {
         let dir = tempfile::tempdir().unwrap();
         let state = CronState::default();
-        import_legacy_file(&state, dir.path().join("nope.json"), None)
+        import_legacy_file(&state, dir.path().join("nope.json"))
             .await
             .unwrap();
     }

@@ -380,7 +380,7 @@ pub async fn start_introspect_api(app: AppHandle) -> anyhow::Result<()> {
 ///
 /// Still does not produce a session row: `channel-send` carries no reply token
 /// and this caller has no session to attach to. That half of #933 stays open.
-async fn handle_send_wecom(app: &AppHandle, body: &[u8]) -> Result<String, String> {
+async fn handle_send_wecom(_app: &AppHandle, body: &[u8]) -> Result<String, String> {
     use base64::Engine as _;
 
     let v: serde_json::Value =
@@ -392,7 +392,7 @@ async fn handle_send_wecom(app: &AppHandle, body: &[u8]) -> Result<String, Strin
     // If target is empty, fallback to ownerId from config
     let resolved_target: String;
     let target = if target.is_empty() {
-        resolved_target = resolve_wecom_owner_id(app)?;
+        resolved_target = resolve_wecom_owner_id()?;
         &resolved_target
     } else {
         target
@@ -451,35 +451,38 @@ async fn handle_send_wecom(app: &AppHandle, body: &[u8]) -> Result<String, Strin
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-/// Read the WeCom ownerId from the config file.
-/// Returns the ownerId or an error if not configured.
-fn resolve_wecom_owner_id(app: &AppHandle) -> Result<String, String> {
-    let workspace_path = {
-        let registry = app.state::<super::window::WindowRegistry>();
-        registry
-            .current_workspace
-            .lock()
-            .ok()
-            .and_then(|cw| cw.clone())
-            .ok_or_else(|| "No workspace path set. Please select a workspace first.".to_string())?
-    };
+/// Read the WeCom ownerId amuxd recorded (first DM to the bot).
+///
+/// Same roots as the daemon's own lookup (`cron/delivery.rs`
+/// `resolve_wecom_owner_id`): the team's default worktree under the amuxd home,
+/// then the amuxd home itself. It used to read the `teamclu.json` of whatever
+/// workspace this window had open — a folder the gateway never writes to.
+fn resolve_wecom_owner_id() -> Result<String, String> {
+    let mut roots = Vec::new();
+    if let Some(team) = crate::commands::amuxd_active_team() {
+        roots.push(crate::commands::amuxd_team_workspace_dir(&team));
+    }
+    roots.push(crate::commands::amuxd_home_dir());
 
-    let config = teamclu_gateway::read_config(&workspace_path)?;
-    let owner_id = config
-        .channels
-        .as_ref()
-        .and_then(|ch| ch.wecom.as_ref())
-        .and_then(|w| w.owner_id.as_ref())
-        .filter(|s| !s.is_empty())
-        .cloned()
-        .ok_or(
-            "No WeCom target specified and ownerId is not set. \
-             Send a DM to the bot first so ownerId is auto-recorded, \
-             or pass an explicit target."
-                .to_string(),
-        )?;
+    for root in roots {
+        let Ok(config) = teamclu_gateway::read_config(&root.to_string_lossy()) else {
+            continue;
+        };
+        if let Some(owner_id) = config
+            .channels
+            .as_ref()
+            .and_then(|ch| ch.wecom.as_ref())
+            .and_then(|w| w.owner_id.as_ref())
+            .filter(|s| !s.is_empty())
+        {
+            return Ok(owner_id.clone());
+        }
+    }
 
-    Ok(owner_id)
+    Err("No WeCom target specified and ownerId is not set. \
+         Send a DM to the bot first so ownerId is auto-recorded, \
+         or pass an explicit target."
+        .to_string())
 }
 
 // ─── Env Var Handlers ────────────────────────────────────────────────────────
@@ -536,20 +539,10 @@ async fn handle_env_var_set(app: &AppHandle, body: &[u8]) -> Result<String, Stri
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
 
-    let workspace_path = {
-        let registry = app.state::<super::window::WindowRegistry>();
-        registry
-            .current_workspace
-            .lock()
-            .ok()
-            .and_then(|cw| cw.clone())
-            .ok_or_else(|| "No workspace path set. Please select a workspace first.".to_string())?
-    };
     let shared_secrets = app.state::<super::shared_secrets::SharedSecretsState>();
-    super::env_vars::env_catalog_set_for_workspace(
+    super::env_vars::env_catalog_set_scoped(
         app,
         &shared_secrets,
-        &workspace_path,
         &scope,
         key.clone(),
         value,
@@ -606,20 +599,10 @@ async fn handle_env_var_delete(app: &AppHandle, body: &[u8]) -> Result<String, S
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
 
-    let workspace_path = {
-        let registry = app.state::<super::window::WindowRegistry>();
-        registry
-            .current_workspace
-            .lock()
-            .ok()
-            .and_then(|cw| cw.clone())
-            .ok_or_else(|| "No workspace path set. Please select a workspace first.".to_string())?
-    };
     let shared_secrets = app.state::<super::shared_secrets::SharedSecretsState>();
-    super::env_vars::env_catalog_delete_for_workspace(
+    super::env_vars::env_catalog_delete_scoped(
         app,
         &shared_secrets,
-        &workspace_path,
         &scope,
         key.clone(),
         node_id,
@@ -759,7 +742,7 @@ async fn introspect_fc_client(
     let (access_token, cloud_api_url) = match (body_token, body_url) {
         (Some(token), Some(url)) => (token, url),
         (Some(token), None) => {
-            let url = super::oss_sync::get_fc_endpoint("");
+            let url = super::oss_sync::get_fc_endpoint();
             (token, url)
         }
         (None, url_opt) => {

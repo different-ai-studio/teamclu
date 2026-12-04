@@ -286,7 +286,7 @@ function AppContent() {
     const DAEMON_TOAST_ID = "amuxd-daemon-unavailable";
     const suppressDaemonToast =
       localAgentInstallStatus === "absent" || localAgentInstallStatus === "pending";
-    if (isTauri() && workspacePath && !daemonHttpReady && daemonConnectionError && !suppressDaemonToast) {
+    if (isTauri() && !daemonHttpReady && daemonConnectionError && !suppressDaemonToast) {
       toast.error(daemonConnectionError, {
         id: DAEMON_TOAST_ID,
         duration: Infinity,
@@ -303,7 +303,7 @@ function AppContent() {
     } else {
       toast.dismiss(DAEMON_TOAST_ID);
     }
-  }, [workspacePath, daemonHttpReady, daemonConnectionError, localAgentInstallStatus, t]);
+  }, [daemonHttpReady, daemonConnectionError, localAgentInstallStatus, t]);
 
   useChannelGatewayInit();
   useTeamBootstrapInit();

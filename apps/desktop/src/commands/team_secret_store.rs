@@ -18,12 +18,8 @@ fn team_secret_blob_key(team_id: &str) -> String {
 /// a sentence saying what happened. Any *other* read failure still aborts:
 /// those are transient or unknown, and rebuilding the store over one would
 /// discard readable secrets.
-pub fn save_team_secret(
-    workspace_path: &str,
-    team_id: &str,
-    secret: &str,
-) -> Result<Option<String>, String> {
-    let (mut blob, notice) = match super::env_vars::read_env_blob(workspace_path) {
+pub fn save_team_secret(team_id: &str, secret: &str) -> Result<Option<String>, String> {
+    let (mut blob, notice) = match super::env_vars::read_env_blob() {
         Ok(blob) => (blob, None),
         Err(e) if super::local_secret_store::is_undecryptable(&e) => {
             let paths = super::local_secret_store::SecretStorePaths::for_home_dir()?;
@@ -79,12 +75,8 @@ impl From<TeamSecretReadError> for String {
     }
 }
 
-pub fn load_team_secret(
-    workspace_path: &str,
-    team_id: &str,
-) -> Result<String, TeamSecretReadError> {
-    let blob = super::env_vars::read_env_blob(workspace_path)
-        .map_err(TeamSecretReadError::StoreUnreadable)?;
+pub fn load_team_secret(team_id: &str) -> Result<String, TeamSecretReadError> {
+    let blob = super::env_vars::read_env_blob().map_err(TeamSecretReadError::StoreUnreadable)?;
     let key = team_secret_blob_key(team_id);
     if let Some(value) = blob.get(&key).and_then(|v| v.as_str()) {
         return Ok(value.to_string());

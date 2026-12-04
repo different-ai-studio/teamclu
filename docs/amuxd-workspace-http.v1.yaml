@@ -114,6 +114,99 @@ paths:
         '404':
           $ref: '#/components/responses/problemNotFound'
 
+  /v1/workspaces/ensure-default:
+    post:
+      operationId: ensureDefaultWorkspace
+      summary: Ensure this agent has a default workspace on this machine (ADR-0017)
+      description: |
+        Returns the agent's default workspace when it exists on this machine.
+        Otherwise the daemon creates `~/<product name>` (`~/TeamClu` on the
+        official build; from `TEAMCLU_APP_DISPLAY_NAME`), registers it and makes
+        it the agent default. The desktop never picks this folder itself.
+        Scope `workspace:write`.
+      tags: [workspaces]
+      responses:
+        '200':
+          description: The default workspace
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListedWorkspace'
+        '503':
+          description: Daemon not onboarded to a team, or no daemon actor wired
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /v1/workspaces/{workspaceId}/instructions:
+    get:
+      operationId: getWorkspaceInstructions
+      summary: The workspace system prompt (`systemPrompt` in the workspace config)
+      tags: [workspaces]
+      parameters:
+        - $ref: '#/components/parameters/workspaceId'
+      responses:
+        '200':
+          description: Prompt verbatim; empty string when unset
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceInstructions'
+        '404':
+          $ref: '#/components/responses/problemNotFound'
+    put:
+      operationId: putWorkspaceInstructions
+      summary: Save the system prompt and re-sync the managed CLAUDE.md block
+      tags: [workspaces]
+      parameters:
+        - $ref: '#/components/parameters/workspaceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkspaceInstructions'
+      responses:
+        '204':
+          description: Saved
+        '404':
+          $ref: '#/components/responses/problemNotFound'
+
+  /v1/workspaces/{workspaceId}/shortcuts:
+    get:
+      operationId: getWorkspaceShortcuts
+      summary: The workspace's personal shortcuts (`shortcuts` in the workspace config)
+      tags: [workspaces]
+      parameters:
+        - $ref: '#/components/parameters/workspaceId'
+      responses:
+        '200':
+          description: Shortcut nodes, opaque to the daemon; empty when unset
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceShortcuts'
+        '404':
+          $ref: '#/components/responses/problemNotFound'
+    put:
+      operationId: putWorkspaceShortcuts
+      summary: Replace the workspace's shortcuts
+      tags: [workspaces]
+      parameters:
+        - $ref: '#/components/parameters/workspaceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkspaceShortcuts'
+      responses:
+        '204':
+          description: Saved
+        '404':
+          $ref: '#/components/responses/problemNotFound'
+
 components:
   parameters:
     workspaceId:
@@ -131,6 +224,32 @@ components:
         type: string
 
   schemas:
+    ListedWorkspace:
+      type: object
+      required: [workspace_id, path, display_name, is_default]
+      properties:
+        workspace_id:
+          type: string
+          description: Cloud `amux.workspaces` row id
+        path:
+          type: string
+        display_name:
+          type: string
+        is_default:
+          type: boolean
+    WorkspaceInstructions:
+      type: object
+      required: [prompt]
+      properties:
+        prompt:
+          type: string
+    WorkspaceShortcuts:
+      type: object
+      required: [shortcuts]
+      properties:
+        shortcuts:
+          type: array
+          items: {}
     ProviderAuthMethod:
       type: object
       required: [type, label]

@@ -20,6 +20,7 @@ mod workspace_instructions;
 pub mod workspace_link;
 pub mod workspace_path;
 mod workspace_resolver;
+pub mod workspace_settings;
 
 pub use daemon_config::{
     daemon_host_label, daemon_machine_hostname, ChannelsConfig, DaemonConfig, DiscordChannel,

@@ -201,61 +201,6 @@ export async function resolveBoundWorkspaceForExistingSession(args: {
 }
 
 /**
- * Resolve or create the cloud workspace UUID for runtimeStart.workspaceId.
- * Never returns a filesystem path.
- *
- * Deliberately resolves **live only**, unlike
- * `resolveSessionWorkspaceHintForRuntimeStart`. Here a non-empty answer is an
- * existence claim — "this path already has a cloud workspace, don't create one"
- * — and a remembered id from a previous run cannot support that claim. Reading
- * the cache here suppressed `createDaemonWorkspace` for a directory that had no
- * workspace at all, leaving the runtime bound to one whose path is somewhere
- * else entirely. The cache exists to avoid a slow start, not to answer whether
- * a row exists.
- */
-export async function ensureCloudWorkspaceIdForAgentRuntime(args: {
-  teamId: string
-  agentActorId: string
-  localWorkspacePath?: string | null
-  sessionId?: string
-  createdByMemberId?: string | null
-}): Promise<string> {
-  const agentActorId = args.agentActorId.trim()
-  if (!agentActorId || !args.teamId.trim()) return ''
-
-  const path = args.localWorkspacePath?.trim()
-  if (path) {
-    const exact = await resolveCloudWorkspaceIdForLocalPath(args.teamId, path, {
-      agentActorId,
-    })
-    if (exact) {
-      rememberDefaultWorkspaceId([agentActorId], exact)
-      return exact
-    }
-  } else {
-    return ''
-  }
-
-  const name = path.split('/').filter(Boolean).pop() || 'workspace'
-  try {
-    const created = await getBackend().workspaces.createDaemonWorkspace({
-      teamId: args.teamId,
-      agentId: agentActorId,
-      createdByMemberId: args.createdByMemberId ?? null,
-      name,
-      path,
-    })
-    const id = created.id?.trim() || ''
-    // A workspace we just created is as live as it gets — seed the cache with
-    // it so the next send skips the lookup round trip.
-    if (id) rememberDefaultWorkspaceId([agentActorId], id)
-    return id
-  } catch {
-    return ''
-  }
-}
-
-/**
  * Best-effort workspace hint for runtimeStart on the outbox/send path.
  * Prefer the current local workspace binding; fall back to per-session /
  * per-agent backend lookups when path matching fails.

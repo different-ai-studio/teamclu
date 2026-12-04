@@ -8,9 +8,7 @@ import {
 } from "@/lib/file-preview-kind";
 import { isTauri } from '@/lib/utils'
 import { allowFsScopeDirs } from '@/lib/fs-scope'
-import { ensureGitignoreEntries } from '@/lib/workspace/gitignore-manager'
-import { seedDefaultWorkspaceInstructions } from '@/lib/workspace-seed/seed-default-instructions'
-import { appDisplayName, appStoragePrefix } from '@/lib/config/build-config'
+import { appDisplayName } from '@/lib/config/build-config'
 import { TEAM_LINK_DIRS } from '@/lib/team/team-skill-paths'
 import {
   isPathAtOrUnder,
@@ -20,7 +18,6 @@ import {
   normalizePathForCompare,
   relativePathUnder,
 } from '@/lib/fs-path'
-import { useTeamModeStore } from './team-mode'
 
 // Start watching a directory for file changes
 async function startWatching(path: string): Promise<boolean> {
@@ -66,17 +63,6 @@ async function expandPath(path: string): Promise<string> {
     }
   }
   return path;
-}
-
-async function ensureWorkspaceDirectory(path: string): Promise<void> {
-  if (!isTauri()) return
-
-  try {
-    const { mkdir } = await import("@tauri-apps/plugin-fs")
-    await mkdir(path, { recursive: true })
-  } catch (error) {
-    console.warn("[Workspace] Failed to ensure workspace directory:", error)
-  }
 }
 
 export interface FileNode {
@@ -246,8 +232,6 @@ function getFolderName(path: string): string {
   const parts = path.replace(/\/$/, "").split("/");
   return parts[parts.length - 1] || path;
 }
-
-export const WORKSPACE_STORAGE_KEY = `${appStoragePrefix}-workspace-path`;
 
 async function readWorkspaceTextFile(
   workspacePath: string,
@@ -485,36 +469,30 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
   },
 
-  // Set workspace and load file tree
+  // Show one of the daemon's workspaces in this window. The desktop does not
+  // own workspaces (ADR-0017): it never creates, seeds, registers or remembers
+  // one. `path` is a folder the daemon listed — its default, a session seat,
+  // or a row picked in settings — and the Rust file commands refuse any root
+  // the daemon does not know.
   setWorkspace: async (path: string) => {
-    // Expand ~ to home directory
     const expandedPath = await expandPath(path);
-    console.log("[Workspace] Setting workspace:", path, "->", expandedPath);
     // The webview's fs scope no longer covers the whole disk (SEC-2 /
-    // ADR-0009), so ask Rust to widen it to this workspace before anything
-    // below reads or writes inside it. Awaited on purpose: the `mkdir` on the
-    // next line is the first thing that would be denied. `register_window_-
-    // workspace` also grants it, but that call is fire-and-forget and lands
-    // much later.
+    // ADR-0009); widen it to this folder before the tree reads it.
     await allowFsScopeDirs([expandedPath]);
-    await ensureWorkspaceDirectory(expandedPath);
 
-    // If selecting the same workspace, just refresh the file tree — don't reset agent state
+    // Same folder: refresh the tree, keep everything else.
     const currentPath = get().workspacePath;
     if (currentPath === expandedPath) {
-      console.log("[Workspace] Same workspace selected, skipping reset");
       await get().refreshFileTree();
       return;
     }
 
-    // Stop watching previous workspace if any
     if (currentPath) {
       await stopWatching(currentPath);
     }
 
     set({
       isLoadingWorkspace: true,
-      daemonHttpReady: false,
       workspacePath: expandedPath,
       workspaceName: getFolderName(expandedPath),
       fileTree: [],
@@ -533,116 +511,29 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       clipboardMode: null,
     });
 
-    // Update dock right-click menu title to show workspace name
+    // Dock right-click menu label.
     if (isTauri()) {
       const wsName = getFolderName(expandedPath);
       import('@tauri-apps/api/core')
-        .then(async (m) => {
-          await Promise.all([
-            m.invoke('set_window_title', { title: `${appDisplayName} — ${wsName}` }),
-            m.invoke('register_window_workspace', { workspacePath: expandedPath }),
-          ]);
-          const { default: i18n } = await import('@/lib/i18n');
-          await m.invoke('set_config_locale', { locale: i18n.language }).catch(() => {});
-        })
+        .then((m) => m.invoke('set_window_title', { title: `${appDisplayName} — ${wsName}` }))
         .catch(() => {});
     }
 
-    // Reset UI to home state: close settings, switch to task/chat mode, clear tabs
     try {
-      const { useUIStore } = await import("./ui");
-      useUIStore.setState({
-        currentView: 'chat',
-        layoutMode: 'task',
-        settingsInitialSection: null,
-      });
-    } catch { /* ignore */ }
-    try {
-      const { useTabsStore } = await import("./tabs");
-      useTabsStore.getState().closeAll();
-    } catch { /* ignore */ }
-
-    // Reset team mode state — each workspace has its own team config
-    try {
-      const { useDeviceIdentityStore } = await import("./device-identity");
-      useDeviceIdentityStore.getState().reset();
-      useTeamModeStore.setState({
-        teamModelConfig: null,
-        _appliedConfigKey: null,
-      });
-      // Load team config immediately so sidebar shows team tag on startup
-      useTeamModeStore.getState().loadTeamConfig(expandedPath).catch(() => {});
-    } catch { /* ignore */ }
-
-    // Persist workspace path for auto-restore on next launch.
-    // Secondary windows opened via create_workspace_window pass `?workspace=`
-    // in the URL — they must not overwrite the main window's saved value.
-    const isSecondaryWindow =
-      typeof window !== 'undefined' &&
-      typeof window.location?.search === 'string' &&
-      new URLSearchParams(window.location.search).has('workspace');
-    if (!isSecondaryWindow) {
-      try {
-        localStorage.setItem(WORKSPACE_STORAGE_KEY, expandedPath);
-      } catch {
-        /* ignore storage errors */
-      }
-    }
-
-    try {
-      // Seed root AGENTS.md / CLAUDE.md for nearly empty workspaces (never overwrite)
-      // before refreshing the tree so the new files show up immediately.
-      try {
-        const { useCurrentTeamStore } = await import('./current-team')
-        const teamName = useCurrentTeamStore.getState().team?.name ?? null
-        await seedDefaultWorkspaceInstructions(expandedPath, {
-          teamName,
-          workspaceName: getFolderName(expandedPath),
-        })
-      } catch (error) {
-        console.warn('[Workspace] Failed to seed default instructions:', error)
-      }
-
-      // Ensure .gitignore has required entries
-      await ensureGitignoreEntries(expandedPath);
-
-      // Load root directory
       await get().refreshFileTree();
-
-      // Start watching the new workspace for file changes
       await startWatching(expandedPath);
-
-      set({ isLoadingWorkspace: false });
     } catch (error) {
       console.error("Failed to load workspace:", error);
+    } finally {
       set({ isLoadingWorkspace: false });
     }
   },
 
   clearWorkspace: async () => {
-    // Stop watching current workspace
     const currentPath = get().workspacePath;
     if (currentPath) {
       await stopWatching(currentPath);
     }
-
-    // Remove persisted workspace path (frontend localStorage + Rust last-workspace.json)
-    try {
-      localStorage.removeItem(WORKSPACE_STORAGE_KEY);
-    } catch {
-      /* ignore storage errors */
-    }
-
-    // Reset team mode state
-    try {
-      const { useDeviceIdentityStore } = await import("./device-identity");
-      const { useTeamModeStore } = await import("./team-mode");
-      useDeviceIdentityStore.getState().reset();
-      useTeamModeStore.setState({
-        teamModelConfig: null,
-        _appliedConfigKey: null,
-      });
-    } catch { /* ignore */ }
 
     set({
       workspacePath: null,
