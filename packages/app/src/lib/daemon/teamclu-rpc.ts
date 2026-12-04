@@ -37,9 +37,32 @@ type Pending = {
   resolve: (res: RpcResponse) => void
   reject: (err: Error) => void
   timer: ReturnType<typeof setTimeout>
+  targetActorId: string
 }
 
 const pending = new Map<string, Pending>()
+
+/**
+ * When each target daemon last answered an RPC (any method, success or not).
+ * The retained `online` presence cannot vouch for this: after a daemon goes
+ * silent the broker keeps serving it until keepalive lapses (~45s), so a
+ * recent answer is the only cheap proof the daemon is still there (#2151).
+ */
+const lastResponseAtByActor = new Map<string, number>()
+
+function noteRpcResponseFrom(targetActorId: string): void {
+  lastResponseAtByActor.set(targetActorId, Date.now())
+}
+
+/** Epoch ms of the last RPC response from `targetActorId`, if any. */
+export function lastRpcResponseAt(targetActorId: string): number | undefined {
+  return lastResponseAtByActor.get(targetActorId)
+}
+
+/** @internal test hook */
+export function __resetRpcResponseTimesForTest(): void {
+  lastResponseAtByActor.clear()
+}
 let teamId: string | null = null
 let requesterActorId: string | null = null
 let initialized = false
@@ -230,6 +253,7 @@ function handleEnvelope(env: IncomingEnvelope): void {
     resultCase: response.result.case,
     pending: pending.size,
   })
+  noteRpcResponseFrom(p.targetActorId)
   p.resolve(response)
 }
 
@@ -347,6 +371,7 @@ async function sendRequest(
         method: req.method.case,
         success: response.success,
       })
+      noteRpcResponseFrom(targetActorId)
       return response
     } catch (err) {
       noteLocalRpcFailure()
@@ -379,7 +404,7 @@ async function sendRequest(
       reject(new TeamcluRpcTransportError('target-timeout', `rpc timeout after ${timeoutMs}ms`))
     }, timeoutMs)
 
-    pending.set(requestId, { resolve, reject, timer })
+    pending.set(requestId, { resolve, reject, timer, targetActorId })
 
     const topic = `amux/${teamId!}/${targetActorId}/rpc/req`
     recordMqttDiag('teamclu-rpc', 'request:publish-before', {
