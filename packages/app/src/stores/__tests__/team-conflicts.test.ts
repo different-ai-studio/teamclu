@@ -90,4 +90,23 @@ describe('team-conflicts store', () => {
     expect(useTeamConflictsStore.getState().error).toContain('daemon down')
     expect(useTeamConflictsStore.getState().loading).toBe(false)
   })
+
+  it('collapses overlapping loads into one read plus one trailing read', async () => {
+    let release!: (v: unknown) => void
+    invoke.mockImplementationOnce(() => new Promise((r) => { release = r }))
+    invoke.mockResolvedValueOnce([entry(SIDECAR, 1000)])
+
+    const store = useTeamConflictsStore.getState()
+    const first = store.load()
+    // Focus heard by two surfaces + a sync event, all while the first read runs.
+    const others = [store.load(), store.load(), store.load()]
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1))
+
+    release([])
+    await Promise.all([first, ...others])
+
+    // The trailing read reflects whatever changed while the first was in flight.
+    expect(invoke).toHaveBeenCalledTimes(2)
+    expect(useTeamConflictsStore.getState().entries).toHaveLength(1)
+  })
 })

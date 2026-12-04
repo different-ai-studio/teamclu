@@ -32,6 +32,35 @@ async function flushStreamReveal() {
 }
 
 describe("StreamingAgentBubble", () => {
+  it("shows the offline-interrupted notice instead of planning dots", () => {
+    const { getByTestId, queryByTestId } = render(
+      <StreamingAgentBubble
+        entry={{
+          sessionId: "s1",
+          actorId: "agent-a",
+          outputText: "",
+          thinkingText: "",
+          parts: [],
+          toolCalls: [],
+          planEntries: [],
+          pendingPermissionsByRequestId: {},
+          errorMessage: null,
+          errorDetails: null,
+          lastUpdate: Date.now(),
+          active: false,
+          turnPhase: "closed",
+          offlineInterruptedAt: Date.now(),
+          streamId: "s1::agent-a::stream-1",
+        }}
+      />,
+    );
+
+    expect(getByTestId("v2-streaming-offline-interrupted").textContent).toContain(
+      "interrupted",
+    );
+    expect(queryByTestId("v2-streaming-planning")).toBeNull();
+  });
+
   it("renders planning dots immediately for an empty active stream", () => {
     const { getByTestId } = render(
       <StreamingAgentBubble

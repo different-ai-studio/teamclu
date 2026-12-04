@@ -77,20 +77,36 @@ fn tail_file(path: &Path, max_lines: usize) -> Option<String> {
     Some(lines[start..].join("\n"))
 }
 
+/// A JWT header is base64url JSON, so it always starts with `eyJ` (`{"`).
+/// The old "any three dot-joined words" pattern also erased IPs, versions,
+/// hostnames and every dotted trace stage, which made bundles unreadable.
+fn jwt_regex() -> &'static Regex {
+    static RE_JWT: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    RE_JWT.get_or_init(|| {
+        Regex::new(r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*").unwrap()
+    })
+}
+
+fn sk_regex() -> &'static Regex {
+    static RE_SK: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    RE_SK.get_or_init(|| Regex::new(r"\bsk-[A-Za-z0-9_-]{8,}\b").unwrap())
+}
+
 fn redact_log_text(input: &str) -> String {
     static RE_BEARER: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    static RE_JWT: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    static RE_SK: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-
     let bearer = RE_BEARER.get_or_init(|| Regex::new(r"(?i)(Bearer\s+)\S+").unwrap());
-    let jwt = RE_JWT
-        .get_or_init(|| Regex::new(r"\b[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b").unwrap());
-    let sk = RE_SK.get_or_init(|| Regex::new(r"\bsk-[A-Za-z0-9_-]{8,}\b").unwrap());
 
-    let mut out = bearer.replace_all(input, "${1}[redacted]").into_owned();
-    out = jwt.replace_all(&out, "[redacted-jwt]").into_owned();
-    out = sk.replace_all(&out, "[redacted-key]").into_owned();
-    out
+    let out = bearer.replace_all(input, "${1}[redacted]").into_owned();
+    redact_tokens_in_json_text(&out)
+}
+
+/// Last line of defence for the report JSON the frontend hands us: strip any
+/// JWT or API key left in a field the frontend redactor did not recognise.
+/// Both patterns stay inside `[A-Za-z0-9_-]`, so JSON quoting is untouched
+/// (the greedy bearer pattern is deliberately not applied here).
+fn redact_tokens_in_json_text(input: &str) -> String {
+    let out = jwt_regex().replace_all(input, "[redacted-jwt]");
+    sk_regex().replace_all(&out, "[redacted-key]").into_owned()
 }
 
 fn tail_app_logs<R: Runtime>(app: &AppHandle<R>, max_lines: usize) -> Option<String> {
@@ -199,58 +215,6 @@ fn collect_log_tails<R: Runtime>(app: &AppHandle<R>) -> LogTails {
     }
 }
 
-fn gather_team_env_diagnostics(workspace_path: &str, team_id: Option<&str>) -> TeamEnvDiagnostics {
-    let team_id_trimmed = team_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let ws = Path::new(workspace_path);
-
-    let link = teamclu_runtime_env::env_catalog::resolve_team_dir_for_workspace(ws);
-    let symlink_meta = std::fs::symlink_metadata(&link).ok();
-    let link_is_symlink = symlink_meta
-        .as_ref()
-        .map(|m| m.file_type().is_symlink())
-        .unwrap_or(false);
-    let link_target = if link_is_symlink {
-        std::fs::read_link(&link)
-            .ok()
-            .map(|p| p.display().to_string())
-    } else {
-        None
-    };
-    let target_accessible = std::fs::metadata(&link).is_ok();
-
-    let (cloud_secrets_dir, secrets_dir_exists, secret_file_count) =
-        super::env_vars::team_cloud_secrets_diag(team_id_trimmed.as_deref());
-
-    let legacy_secrets_dir = link.join(super::shared_secrets::SECRETS_DIR);
-    let legacy_secrets_dir_exists = legacy_secrets_dir.exists();
-    let legacy_secret_file_count = super::env_vars::count_enc_json_files(&legacy_secrets_dir);
-
-    let secret_configured = teamclu_runtime_env::env_catalog::resolve_team_env_secret(
-        ws,
-        team_id_trimmed.as_deref(),
-        None,
-    )
-    .is_some();
-
-    TeamEnvDiagnostics {
-        team_id_present: team_id_trimmed.is_some(),
-        team_link_path: link.display().to_string(),
-        link_exists: symlink_meta.is_some(),
-        link_is_symlink,
-        link_target,
-        target_accessible,
-        secrets_dir_exists,
-        secret_file_count,
-        cloud_secrets_dir,
-        legacy_secrets_dir_exists,
-        legacy_secret_file_count,
-        secret_configured,
-    }
-}
-
 #[tauri::command]
 pub async fn collect_diagnostic_bundle<R: Runtime>(
     app: AppHandle<R>,
@@ -264,7 +228,9 @@ pub async fn collect_diagnostic_bundle<R: Runtime>(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|wp| gather_team_env_diagnostics(wp, team_id.as_deref()));
+        .map(|wp| {
+            super::env_vars::collect_team_env_diagnostics(Path::new(wp), team_id.as_deref(), None)
+        });
 
     let log_tails = collect_log_tails(&app);
 
@@ -370,6 +336,9 @@ fn build_diagnostic_zip_blocking<R: Runtime>(
         chrono::Utc::now().to_rfc3339(),
     );
 
+    let redacted_report = redact_tokens_in_json_text(report_json);
+    let report_json = redacted_report.as_str();
+
     let buf = Cursor::new(Vec::new());
     let mut writer = ZipWriter::new(buf);
 
@@ -422,6 +391,34 @@ mod tests {
         assert!(out.contains("Bearer [redacted]"));
         assert!(!out.contains("eyJhbGci"));
         assert!(out.contains("[redacted-key]"));
+    }
+
+    #[test]
+    fn redact_log_keeps_dotted_non_secret_text() {
+        let input = "outbox_sender.attempt.delivered bind=127.0.0.1:43857 amuxd 0.4.1-beta.134 wss://mqtt.teamclu.cn/mqtt";
+        assert_eq!(redact_log_text(input), input);
+    }
+
+    #[test]
+    fn redact_report_json_strips_embedded_jwt_and_stays_valid_json() {
+        let jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl";
+        let report = serde_json::json!({
+            "details": { "events": [{ "data": { "mqttAuthKey": format!("u:t:{jwt}"), "host": "mqtt.teamclu.cn" } }] }
+        })
+        .to_string();
+        let out = redact_tokens_in_json_text(&report);
+        assert!(!out.contains("eyJhbGci"));
+        let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            parsed
+                .pointer("/details/events/0/data/mqttAuthKey")
+                .unwrap(),
+            "u:t:[redacted-jwt]"
+        );
+        assert_eq!(
+            parsed.pointer("/details/events/0/data/host").unwrap(),
+            "mqtt.teamclu.cn"
+        );
     }
 
     #[test]

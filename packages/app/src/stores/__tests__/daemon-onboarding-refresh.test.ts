@@ -15,6 +15,7 @@ const h = vi.hoisted(() => ({
   probeQueue: [] as Array<{ ok: boolean; reason?: string; baseUrl?: string }>,
   invokeCalls: [] as string[],
   registerArgs: null as { workspacePath?: string } | null,
+  workspacePath: '/home/u/projects/app',
   installServiceShouldThrow: false,
   currentUserId: 'user-1' as string | null,
   localActorId: 'actor-1' as string | null,
@@ -132,7 +133,7 @@ vi.mock('@/stores/auth-store', () => ({
 }))
 vi.mock('@/stores/workspace', () => ({
   useWorkspaceStore: {
-    getState: () => ({ workspacePath: '/home/u/projects/app' }),
+    getState: () => ({ workspacePath: h.workspacePath }),
   },
 }))
 vi.mock('@/lib/daemon/daemon-local-client', () => ({
@@ -228,6 +229,7 @@ beforeEach(() => {
   h.probeQueue = []
   h.invokeCalls = []
   h.registerArgs = null
+  h.workspacePath = '/home/u/projects/app'
   h.installServiceShouldThrow = false
   h.currentUserId = 'user-1'
   h.localActorId = 'actor-1'
@@ -836,6 +838,74 @@ describe('daemon-onboarding refresh() orchestration', () => {
     // new-session dialog can list it.
     expect(createDaemonWorkspace).toHaveBeenCalled()
     // Local amuxd mirror needs daemon cloud auth — skipped while expired.
+    expect(h.invokeCalls).not.toContain('register_daemon_workspace')
+  })
+
+  it('registers the default workspace once across repeated ready refreshes', async () => {
+    const { fetchDaemonCloudAuthStatus } = await import('@/lib/daemon/daemon-local-client')
+    const { createDaemonWorkspace } = await import('@/lib/daemon/daemon-workspaces')
+    vi.mocked(fetchDaemonCloudAuthStatus).mockResolvedValue('ok')
+    h.currentTeam = { id: 't1' }
+    h.daemonTeam = 't1'
+    h.probeQueue = [{ ok: true, baseUrl: 'http://127.0.0.1:1' }]
+
+    // Each refresh that completes on its own (auth events at cold start, the
+    // hourly token refresh) used to re-register. Overlapping refreshes are
+    // already cancelled by the post-ready lease; these do not overlap.
+    for (let i = 0; i < 3; i++) {
+      await useDaemonOnboardingStore.getState().refresh()
+      await waitForDaemonOnboardingPostReady()
+    }
+
+    expect(createDaemonWorkspace).toHaveBeenCalledTimes(1)
+    expect(h.invokeCalls.filter((c) => c === 'register_daemon_workspace')).toHaveLength(1)
+  })
+
+  it('retries the local mirror on a later refresh when it was skipped for daemon auth', async () => {
+    const { fetchDaemonCloudAuthStatus } = await import('@/lib/daemon/daemon-local-client')
+    const { createDaemonWorkspace } = await import('@/lib/daemon/daemon-workspaces')
+    vi.mocked(fetchDaemonCloudAuthStatus).mockResolvedValue('expired')
+    h.currentTeam = { id: 't1' }
+    h.daemonTeam = 't1'
+    h.probeQueue = [{ ok: true, baseUrl: 'http://127.0.0.1:1' }]
+    await useDaemonOnboardingStore.getState().refresh()
+    await waitForDaemonOnboardingPostReady()
+    expect(h.invokeCalls).not.toContain('register_daemon_workspace')
+
+    vi.mocked(fetchDaemonCloudAuthStatus).mockResolvedValue('ok')
+    await useDaemonOnboardingStore.getState().refresh()
+    await waitForDaemonOnboardingPostReady()
+    expect(createDaemonWorkspace).toHaveBeenCalledTimes(2)
+    expect(h.invokeCalls).toContain('register_daemon_workspace')
+  })
+
+  it('registers again when the workspace path changes', async () => {
+    const { fetchDaemonCloudAuthStatus } = await import('@/lib/daemon/daemon-local-client')
+    const { createDaemonWorkspace } = await import('@/lib/daemon/daemon-workspaces')
+    vi.mocked(fetchDaemonCloudAuthStatus).mockResolvedValue('ok')
+    h.currentTeam = { id: 't1' }
+    h.daemonTeam = 't1'
+    h.probeQueue = [{ ok: true, baseUrl: 'http://127.0.0.1:1' }]
+    await useDaemonOnboardingStore.getState().refresh()
+    await waitForDaemonOnboardingPostReady()
+    h.workspacePath = '/home/u/projects/other'
+    await useDaemonOnboardingStore.getState().refresh()
+    await waitForDaemonOnboardingPostReady()
+    expect(createDaemonWorkspace).toHaveBeenCalledTimes(2)
+    expect(h.registerArgs?.workspacePath).toBe('/home/u/projects/other')
+  })
+
+  it('never registers a Windows amuxd state dir as a workspace', async () => {
+    const { fetchDaemonCloudAuthStatus } = await import('@/lib/daemon/daemon-local-client')
+    const { createDaemonWorkspace } = await import('@/lib/daemon/daemon-workspaces')
+    vi.mocked(fetchDaemonCloudAuthStatus).mockResolvedValue('ok')
+    h.currentTeam = { id: 't1' }
+    h.daemonTeam = 't1'
+    h.probeQueue = [{ ok: true, baseUrl: 'http://127.0.0.1:1' }]
+    h.workspacePath = 'C:\\Users\\u\\.amuxd\\teams\\t1\\workspace'
+    await useDaemonOnboardingStore.getState().refresh()
+    await waitForDaemonOnboardingPostReady()
+    expect(createDaemonWorkspace).not.toHaveBeenCalled()
     expect(h.invokeCalls).not.toContain('register_daemon_workspace')
   })
 

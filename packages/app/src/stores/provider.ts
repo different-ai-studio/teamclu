@@ -239,13 +239,25 @@ function mergeProviderEntries(
 
 const daemonProvidersInflight = new Map<string, Promise<DaemonProviderInfo[] | null>>()
 
+/**
+ * Last successful daemon answer per scope. Not a TTL cache — every explicit
+ * refresh still goes to the daemon. It exists so a change in what live runtimes
+ * advertise can be re-merged locally (`syncRuntimeModels`) instead of costing a
+ * `GET …/providers` round-trip each time an agent's retained state lands.
+ */
+const lastDaemonProviders = new Map<string, DaemonProviderInfo[]>()
+
 /** Cache key for the workspace-less read; a path can never collide with it. */
 const DEVICE_SCOPE = '\0device'
+
+function providersScopeKey(workspacePath: string | null): string {
+  return workspacePath ?? DEVICE_SCOPE
+}
 
 async function loadDaemonProvidersForWorkspace(
   workspacePath: string | null,
 ): Promise<DaemonProviderInfo[] | null> {
-  const key = workspacePath ?? DEVICE_SCOPE
+  const key = providersScopeKey(workspacePath)
   const existing = daemonProvidersInflight.get(key)
   if (existing) return existing
 
@@ -254,11 +266,57 @@ async function loadDaemonProvidersForWorkspace(
   // its answer — minus the workspace overrides there is no workspace for.
   const request = (
     workspacePath ? getDaemonProviders(encodeWorkspaceId(workspacePath)) : getDeviceProviders()
-  ).finally(() => {
-    daemonProvidersInflight.delete(key)
-  })
+  )
+    .then((providers) => {
+      if (providers) lastDaemonProviders.set(key, providers)
+      return providers
+    })
+    .finally(() => {
+      daemonProvidersInflight.delete(key)
+    })
   daemonProvidersInflight.set(key, request)
   return request
+}
+
+/**
+ * Minimum gap between daemon re-reads triggered by runtime model changes.
+ * Runtime state arrives on retained MQTT topics for every agent in the team, so
+ * on a busy team the observed model set can flap as agents come and go; the
+ * local re-merge is immediate, the daemon read is coalesced to this cadence.
+ */
+export const RUNTIME_MODELS_REFETCH_MIN_MS = 60_000
+
+let lastRuntimeTriggeredFetchAt = 0
+let runtimeRefetchTimer: ReturnType<typeof setTimeout> | null = null
+
+/**
+ * Signature of the model set live runtimes advertise — the only runtime input
+ * `runtimeModelsToConfigured` reads. Runtime ids, current-model picks and agent
+ * presence are deliberately left out: none of them changes the merged catalog,
+ * and keying on them re-read `/providers` every time any agent's state landed
+ * (93 reads in 43 minutes on one busy desktop).
+ */
+export function runtimeModelSetSignature(
+  byRuntimeId: Record<string, { info: { availableModels: Array<{ id?: string; displayName?: string }> } }>,
+): string {
+  const pairs = new Set<string>()
+  for (const entry of Object.values(byRuntimeId)) {
+    for (const model of entry.info.availableModels) {
+      const id = model.id?.trim()
+      if (!id) continue
+      pairs.add(`${id}\u0000${model.displayName?.trim() ?? ''}`)
+    }
+  }
+  return Array.from(pairs).sort().join('\u0001')
+}
+
+/** Test seam — forget cached daemon answers and pending runtime refetches. */
+export function resetProviderStoreCachesForTests(): void {
+  daemonProvidersInflight.clear()
+  lastDaemonProviders.clear()
+  lastRuntimeTriggeredFetchAt = 0
+  if (runtimeRefetchTimer) clearTimeout(runtimeRefetchTimer)
+  runtimeRefetchTimer = null
 }
 
 async function loadDaemonProviderSnapshot(
@@ -347,6 +405,12 @@ interface ProviderState {
   refreshProviders: () => Promise<void>
   refreshConfiguredProviders: () => Promise<void>
   refreshCustomProviderIds: (workspacePath: string) => Promise<void>
+  /**
+   * React to a change in the models live runtimes advertise: re-merge locally
+   * right away from the last daemon answer, and re-read the daemon at most once
+   * per `RUNTIME_MODELS_REFETCH_MIN_MS` (the team list may have changed too).
+   */
+  syncRuntimeModels: () => Promise<void>
   connectProvider: (providerId: string, apiKey: string) => Promise<boolean>
   disconnectProvider: (providerId: string) => Promise<boolean>
   addCustomProvider: (workspacePath: string, config: CustomProviderConfig, apiKey: string) => Promise<string | null>
@@ -513,6 +577,38 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
       console.error('Failed to load custom provider IDs:', err)
       set({ customProviderIds: [] })
     }
+  },
+
+  syncRuntimeModels: async () => {
+    const workspacePath = useWorkspaceStore.getState().workspacePath ?? null
+    const cached = lastDaemonProviders.get(providersScopeKey(workspacePath))
+    if (!cached) {
+      // Nothing to re-merge against yet: this is the first read.
+      lastRuntimeTriggeredFetchAt = Date.now()
+      await get().initAll()
+      return
+    }
+
+    const disconnectedIds = get()._disconnectedIds
+    const baseSnapshot = daemonProvidersToConfigured(cached, disconnectedIds)
+    const configuredProviders = mergeConfiguredProviders(
+      baseSnapshot.configuredProviders,
+      runtimeModelsToConfigured(disconnectedIds),
+      { teamListAuthoritative: true },
+    )
+    set({
+      providers: mergeProviderEntries(baseSnapshot.providers, configuredProviders),
+      configuredProviders,
+      models: flattenConfiguredProviders(configuredProviders),
+    })
+
+    if (runtimeRefetchTimer) return
+    const wait = Math.max(0, lastRuntimeTriggeredFetchAt + RUNTIME_MODELS_REFETCH_MIN_MS - Date.now())
+    runtimeRefetchTimer = setTimeout(() => {
+      runtimeRefetchTimer = null
+      lastRuntimeTriggeredFetchAt = Date.now()
+      void get().initAll()
+    }, wait)
   },
 
   // Add a custom OpenAI-compatible provider via daemon workspace-control API.

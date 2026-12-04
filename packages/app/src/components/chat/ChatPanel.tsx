@@ -9,7 +9,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { useSessionMessageStore } from "@/stores/session-message-store";
 import { useSessionSelectionStore } from "@/stores/session-selection-store";
 import { useWorkspaceStore } from "@/stores/workspace";
-import { useProviderStore } from "@/stores/provider";
+import { runtimeModelSetSignature, useProviderStore } from "@/stores/provider";
 import { useRuntimeStateStore } from "@/stores/runtime-state-store";
 import { useTeamModeStore } from "@/stores/team-mode";
 import { useCurrentTeamStore } from "@/stores/current-team";
@@ -599,17 +599,13 @@ export function ChatPanel({ compact = false }: ChatPanelProps) {
   // ── Provider store ────────────────────────────────────────────────────
   const initProviderStore = useProviderStore(s => s.initAll);
   const runtimeStates = useRuntimeStateStore((s) => s.byRuntimeId);
+  // Only the advertised model set feeds the provider catalog. Keying on runtime
+  // ids / current models re-read the daemon's provider list every time any
+  // agent's retained state landed.
   const runtimeModelSignature = useRuntimeStateStore((s) =>
-    Object.entries(s.byRuntimeId)
-      .map(([runtimeId, entry]) => {
-        const models = entry.info.availableModels
-          .map((model) => `${model.id}:${model.displayName}`)
-          .join("|");
-        return `${runtimeId}:${entry.info.agentType}:${entry.info.currentModel}:${models}`;
-      })
-      .sort()
-      .join(";"),
+    runtimeModelSetSignature(s.byRuntimeId),
   );
+  const syncRuntimeModels = useProviderStore(s => s.syncRuntimeModels);
 
   // ── Active session model ──────────────────────────────────────────────
   // "Which model is this session on" has exactly one answer, produced by
@@ -788,8 +784,8 @@ export function ChatPanel({ compact = false }: ChatPanelProps) {
 
   React.useEffect(() => {
     if (!workspaceReady || !runtimeModelSignature) return;
-    void initProviderStore();
-  }, [workspaceReady, runtimeModelSignature, initProviderStore]);
+    void syncRuntimeModels();
+  }, [workspaceReady, runtimeModelSignature, syncRuntimeModels]);
 
   // NOTE: there used to be an effect here that resolved the session's model
   // from its `agent_runtimes` rows and wrote the answer back into the provider

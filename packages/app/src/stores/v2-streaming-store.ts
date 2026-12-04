@@ -82,6 +82,14 @@ export interface AgentStreamEntry {
   turnPhase?: StreamTurnPhase;
   /** Per-turn id; archived rows copy it for precise skipArchive cleanup. */
   streamId: string;
+  /**
+   * Set when the agent's device went offline mid-turn and stayed offline past
+   * the grace period (see `lib/stream/agent-offline-interrupt.ts`). The turn
+   * is closed so the spinner and live dock stop; content stays. If the daemon
+   * comes back and resumes, its next event opens a fresh entry and this one
+   * is archived as-is.
+   */
+  offlineInterruptedAt?: number;
 }
 
 export interface ArchivedEntry extends AgentStreamEntry {
@@ -196,6 +204,12 @@ interface State {
   noteTurnSettled: (sessionId: string, actorId: string) => void;
   /** 撤掉直播条。只用于已 Idle 后终稿超时，或空回复。 */
   closeLiveDock: (sessionId: string, actorId: string, opts?: { reason?: string }) => void;
+  /**
+   * The agent's device went offline mid-turn: close every open stream entry
+   * of this actor (live and archived), mark it interrupted, abort unresolved
+   * tool calls. Returns how many entries changed. No-op for closed entries.
+   */
+  markActorOfflineInterrupted: (actorId: string, sessionId?: string) => number;
   /** Empty active stream for statusChange ACTIVE — shows planning placeholder in UI. */
   beginPlanningPlaceholder: (sessionId: string, actorId: string) => void;
   /** Drop live byKey; archive tools/thinking only when parts_json did not persist them. */
@@ -1504,6 +1518,55 @@ export const useV2StreamingStore = create<State>((set, get) => ({
       archived,
       revisionBySession: bumpRevision(state.revisionBySession, sessionId),
     });
+  },
+
+  markActorOfflineInterrupted: (actorId, sessionId) => {
+    const state = get();
+    const now = Date.now();
+    const touched = new Set<string>();
+    const interrupt = <T extends AgentStreamEntry>(entry: T): T => {
+      const toolCalls = finishUnresolvedTools(entry.toolCalls, { interrupted: true });
+      touched.add(entry.sessionId);
+      return {
+        ...entry,
+        toolCalls,
+        parts: syncToolParts(entryParts(entry), toolCalls),
+        active: false,
+        turnPhase: "closed",
+        offlineInterruptedAt: now,
+        lastUpdate: now,
+      };
+    };
+    const matches = (entry: AgentStreamEntry) =>
+      entry.actorId === actorId &&
+      (!sessionId || entry.sessionId === sessionId) &&
+      isStreamInterruptible(entry);
+
+    let changed = 0;
+    let byKey = state.byKey;
+    for (const [key, entry] of Object.entries(state.byKey)) {
+      if (!matches(entry)) continue;
+      if (byKey === state.byKey) byKey = { ...state.byKey };
+      byKey[key] = interrupt(entry);
+      changed += 1;
+    }
+    let archivedChanged = false;
+    const archived = state.archived.map((entry) => {
+      if (!matches(entry)) return entry;
+      archivedChanged = true;
+      changed += 1;
+      return interrupt(entry);
+    });
+    if (changed === 0) return 0;
+    let revisionBySession = state.revisionBySession;
+    for (const sid of touched) revisionBySession = bumpRevision(revisionBySession, sid);
+    set({
+      byKey,
+      archived: archivedChanged ? archived : state.archived,
+      revisionBySession,
+    });
+    for (const sid of touched) get().archiveSubagentsForParent(sid, actorId);
+    return changed;
   },
 
   markActorStreamActive: (sessionId, actorId) => {

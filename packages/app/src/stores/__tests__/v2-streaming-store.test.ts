@@ -1033,3 +1033,67 @@ describe("revisionBySession", () => {
     expect(store.getCompactionPartsForMessage("reply-1")).toHaveLength(1);
   });
 });
+
+describe("markActorOfflineInterrupted", () => {
+  it("closes the open turn, aborts in-flight tools and keeps the content", () => {
+    const store = useV2StreamingStore.getState();
+    store.appendOutput("s1", "a1", "partial answer");
+    store.pushToolUse("s1", "a1", {
+      toolId: "t1",
+      toolName: "bash",
+      description: "ls",
+      params: {},
+    });
+
+    const changed = useV2StreamingStore.getState().markActorOfflineInterrupted("a1", "s1");
+    expect(changed).toBe(1);
+
+    const entry = useV2StreamingStore.getState().byKey["s1::a1"];
+    expect(entry.active).toBe(false);
+    expect(entry.turnPhase).toBe("closed");
+    expect(entry.offlineInterruptedAt).toEqual(expect.any(Number));
+    expect(entry.outputText).toBe("partial answer");
+    expect(entry.toolCalls[0].status).not.toBe("calling");
+    expect(isStreamInterruptible(entry)).toBe(false);
+  });
+
+  it("is a no-op for closed turns, other actors and other sessions", () => {
+    const store = useV2StreamingStore.getState();
+    store.appendOutput("s1", "a1", "x");
+    store.appendOutput("s2", "a1", "y");
+    store.appendOutput("s1", "a2", "z");
+    store.finishSessionActor("s1", "a1");
+
+    expect(useV2StreamingStore.getState().markActorOfflineInterrupted("a1", "s1")).toBe(0);
+    expect(useV2StreamingStore.getState().byKey["s1::a1"].offlineInterruptedAt).toBeUndefined();
+    expect(useV2StreamingStore.getState().byKey["s2::a1"].turnPhase).toBe("streaming");
+    expect(useV2StreamingStore.getState().byKey["s1::a2"].turnPhase).toBe("streaming");
+  });
+
+  it("lets a resumed turn render: the next delta opens a fresh entry and archives the interrupted one", () => {
+    const store = useV2StreamingStore.getState();
+    store.appendOutput("s1", "a1", "before the drop");
+    useV2StreamingStore.getState().markActorOfflineInterrupted("a1", "s1");
+
+    useV2StreamingStore.getState().appendOutput("s1", "a1", "after reconnect");
+
+    const state = useV2StreamingStore.getState();
+    const live = state.byKey["s1::a1"];
+    expect(live.outputText).toBe("after reconnect");
+    expect(live.active).toBe(true);
+    expect(live.offlineInterruptedAt).toBeUndefined();
+    const archived = state.archived.filter((e) => e.sessionId === "s1" && e.actorId === "a1");
+    expect(archived).toHaveLength(1);
+    expect(archived[0].outputText).toBe("before the drop");
+    expect(archived[0].offlineInterruptedAt).toEqual(expect.any(Number));
+  });
+
+  it("bumps the session revision so the chat column re-renders", () => {
+    useV2StreamingStore.getState().appendOutput("s1", "a1", "x");
+    flushPendingSessionRevisionsForTests();
+    const before = useV2StreamingStore.getState().revisionBySession["s1"] ?? 0;
+    useV2StreamingStore.getState().markActorOfflineInterrupted("a1");
+    flushPendingSessionRevisionsForTests();
+    expect(useV2StreamingStore.getState().revisionBySession["s1"] ?? 0).toBeGreaterThan(before);
+  });
+});

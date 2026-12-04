@@ -571,13 +571,49 @@ export interface DaemonModelCatalog {
  * `GET /v1/workspaces/:id/model-catalog` — models grouped by the agent backend
  * that would run them (pi). Source of truth for the cron dialog.
  */
+/**
+ * How long a successful catalog answer is reused. The handler can spawn and
+ * probe a backend (seconds on a cold Windows box), and several independent
+ * callers — the session pill's catalog store, the post-create seed, device
+ * defaults, cron — ask within moments of each other. Short enough that a
+ * provider change shows up on the next look; mutations call
+ * `invalidateDaemonModelCatalogCache` anyway.
+ */
+export const MODEL_CATALOG_REUSE_MS = 10_000
+
+const modelCatalogInflight = new Map<string, Promise<DaemonModelCatalog | null>>()
+const modelCatalogRecent = new Map<string, { at: number; data: DaemonModelCatalog }>()
+
+/** Drop reused catalog answers, e.g. after a provider or team model change. */
+export function invalidateDaemonModelCatalogCache(): void {
+  modelCatalogRecent.clear()
+}
+
+/** Test seam — forget reused and in-flight catalog reads. */
+export function resetDaemonModelCatalogCacheForTests(): void {
+  modelCatalogRecent.clear()
+  modelCatalogInflight.clear()
+}
+
 export async function getDaemonModelCatalog(
   workspaceId: string,
 ): Promise<DaemonModelCatalog | null> {
-  const result = await daemonFetch<DaemonModelCatalog>(
-    `/v1/workspaces/${workspaceId}/model-catalog`,
-  )
-  return result.ok ? result.data : null
+  const recent = modelCatalogRecent.get(workspaceId)
+  if (recent && Date.now() - recent.at < MODEL_CATALOG_REUSE_MS) return recent.data
+  const pending = modelCatalogInflight.get(workspaceId)
+  if (pending) return pending
+
+  const request = daemonFetch<DaemonModelCatalog>(`/v1/workspaces/${workspaceId}/model-catalog`)
+    .then((result) => {
+      if (!result.ok) return null
+      modelCatalogRecent.set(workspaceId, { at: Date.now(), data: result.data })
+      return result.data
+    })
+    .finally(() => {
+      modelCatalogInflight.delete(workspaceId)
+    })
+  modelCatalogInflight.set(workspaceId, request)
+  return request
 }
 
 /**
@@ -589,6 +625,8 @@ export async function putDaemonDeviceProviderAuth(
   providerId: string,
   req: DaemonProviderAuthRequest,
 ): Promise<DaemonApplyOutcome> {
+  // The catalog is derived from providers; a reused answer would hide the change.
+  invalidateDaemonModelCatalogCache()
   const result = await daemonFetch<{ outcome: DaemonApplyOutcome }>(
     `/v1/providers/${encodeURIComponent(providerId)}/auth`,
     { method: 'POST', body: JSON.stringify(req) },
@@ -603,6 +641,8 @@ export async function putDaemonDeviceProviderAuth(
 export async function deleteDaemonDeviceProviderAuth(
   providerId: string,
 ): Promise<DaemonApplyOutcome | null> {
+  // The catalog is derived from providers; a reused answer would hide the change.
+  invalidateDaemonModelCatalogCache()
   const result = await daemonFetch<{ outcome: DaemonApplyOutcome }>(
     `/v1/providers/${encodeURIComponent(providerId)}/auth`,
     { method: 'DELETE' },
@@ -615,6 +655,8 @@ export async function putDaemonProviderAuth(
   providerId: string,
   req: DaemonProviderAuthRequest,
 ): Promise<DaemonApplyOutcome> {
+  // The catalog is derived from providers; a reused answer would hide the change.
+  invalidateDaemonModelCatalogCache()
   const result = await daemonFetch<{ outcome: DaemonApplyOutcome }>(
     `/v1/workspaces/${workspaceId}/providers/${encodeURIComponent(providerId)}/auth`,
     { method: 'POST', body: JSON.stringify(req) },
@@ -630,6 +672,8 @@ export async function deleteDaemonProviderAuth(
   workspaceId: string,
   providerId: string,
 ): Promise<DaemonApplyOutcome | null> {
+  // The catalog is derived from providers; a reused answer would hide the change.
+  invalidateDaemonModelCatalogCache()
   const result = await daemonFetch<{ outcome: DaemonApplyOutcome }>(
     `/v1/workspaces/${workspaceId}/providers/${encodeURIComponent(providerId)}/auth`,
     { method: 'DELETE' },
@@ -1303,6 +1347,8 @@ export async function getDaemonRuntime(
 export async function reloadDaemonRuntime(
   workspaceId: string,
 ): Promise<DaemonApplyOutcome | null> {
+  // The catalog is derived from providers; a reused answer would hide the change.
+  invalidateDaemonModelCatalogCache()
   const result = await daemonFetch<{ outcome: DaemonApplyOutcome }>(
     `/v1/workspaces/${workspaceId}/runtime/reload`,
     { method: 'POST' },

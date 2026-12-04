@@ -3,6 +3,34 @@
 
 use super::*;
 
+/// How long a completed workspace add suppresses re-running its side effects
+/// for the same (path, team, cloud row). The desktop registers the same
+/// workspace several times while it starts (onboarding check, workspace
+/// switch, file-tree mount), and on a Windows box each round re-linked the
+/// team dir, re-prepared skills, re-prewarmed pi and kicked another full team
+/// sync — four times in 13 seconds. Long enough to absorb a startup burst,
+/// short enough that a user re-adding a workspace minutes later still gets a
+/// full refresh.
+pub(super) const RECENT_WORKSPACE_ADD_TTL: Duration = Duration::from_secs(120);
+
+/// One completed workspace add; see [`RECENT_WORKSPACE_ADD_TTL`].
+#[derive(Debug, Clone)]
+pub(crate) struct RecentWorkspaceAdd {
+    workspace_id: String,
+    team_id: String,
+    at: Instant,
+}
+
+impl RecentWorkspaceAdd {
+    /// True when an add of the same path that just resolved to
+    /// `workspace_id` under `team_id` can skip the side effects.
+    fn covers(&self, workspace_id: &str, team_id: &str, now: Instant) -> bool {
+        self.workspace_id == workspace_id
+            && self.team_id == team_id
+            && now.saturating_duration_since(self.at) < RECENT_WORKSPACE_ADD_TTL
+    }
+}
+
 impl DaemonServer {
     pub(crate) async fn handle_fetch_peers(
         &self,
@@ -148,6 +176,33 @@ impl DaemonServer {
         };
         self.workspace_resolver.invalidate_all().await;
 
+        // The upsert above always runs: it is the source of truth, it
+        // un-archives a row archived elsewhere, and it yields the id. What
+        // follows is local, idempotent but costly — skip it when this exact
+        // add (same path, team and cloud row) completed moments ago. The
+        // daemon's message pump runs adds one at a time, so a burst of
+        // concurrent registrations collapses into one full pass here.
+        let now = Instant::now();
+        self.recent_workspace_adds
+            .retain(|_, add| now.saturating_duration_since(add.at) < RECENT_WORKSPACE_ADD_TTL);
+        if self
+            .recent_workspace_adds
+            .get(&canonical_str)
+            .is_some_and(|recent| recent.covers(&remote.id, team_id, now))
+        {
+            debug!(
+                workspace_id = %remote.id,
+                path = %canonical_str,
+                "workspace add repeated within TTL; skipping link/sync/prepare/prewarm"
+            );
+            let info = amux::WorkspaceInfo {
+                workspace_id: remote.id,
+                path: canonical_str,
+                display_name,
+            };
+            return (true, String::new(), Some(info));
+        }
+
         // Promote to the agent's cloud default when none is set yet — mirrors
         // the old "first workspace ever added / no local default" heuristic
         // now that the cloud `agents.default_workspace_id` is the only copy.
@@ -239,6 +294,14 @@ impl DaemonServer {
         // just-created workspace. Fire-and-forget inside.
         self.kick_prewarm_for_workspace(&canonical_str, &remote.id)
             .await;
+        self.recent_workspace_adds.insert(
+            canonical_str.clone(),
+            RecentWorkspaceAdd {
+                workspace_id: remote.id.clone(),
+                team_id: team_id.to_string(),
+                at: Instant::now(),
+            },
+        );
         let info = amux::WorkspaceInfo {
             workspace_id: remote.id,
             path: canonical_str,
@@ -356,5 +419,77 @@ impl DaemonServer {
                 RemoveWorkspaceResult { accepted, error },
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::daemon::server::tests::{seed_startup_workspace_sync, test_server_with_cloud_api};
+
+    #[test]
+    fn recent_add_covers_only_same_row_team_and_ttl() {
+        let now = Instant::now();
+        let recent = RecentWorkspaceAdd {
+            workspace_id: "ws-1".into(),
+            team_id: "team-a".into(),
+            at: now,
+        };
+        assert!(recent.covers("ws-1", "team-a", now));
+        // Re-claimed into another team, or the path now maps to another row.
+        assert!(!recent.covers("ws-1", "team-b", now));
+        assert!(!recent.covers("ws-2", "team-a", now));
+        // Past the TTL a re-add does the full pass again.
+        assert!(!recent.covers("ws-1", "team-a", now + RECENT_WORKSPACE_ADD_TTL));
+    }
+
+    /// A startup burst of registrations for one workspace must run the
+    /// side effects once: the second add still upserts the cloud row but
+    /// does not re-register the refresh watch (stand-in for link / sync /
+    /// prepare / prewarm, which sit in the same skipped block).
+    #[tokio::test]
+    async fn repeated_add_within_ttl_skips_side_effects_but_still_upserts() {
+        let mock = Arc::new(crate::backend::mock::MockBackend::with_identity(
+            "team-test",
+            "agent-actor",
+        ));
+        let mut ts = test_server_with_cloud_api(mock.clone());
+        let registry =
+            crate::runtime::refresh::refresh_watch::RefreshWatchRegistry::new(Vec::new());
+        ts.server.refresh_watch_registry = Some(registry.clone());
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace_dir = tmp.path().join("burst");
+        std::fs::create_dir_all(&workspace_dir).unwrap();
+        seed_startup_workspace_sync(&mock, "burst", "remote-burst");
+        let canonical = dunce::canonicalize(&workspace_dir).unwrap();
+        let add = amux::AddWorkspace {
+            path: workspace_dir.to_string_lossy().to_string(),
+        };
+
+        let (ok, err, first) = ts.server.apply_add_workspace(&add).await;
+        assert!(ok, "first add failed: {err}");
+        assert_eq!(registry.workspace_paths().await, vec![canonical.clone()]);
+
+        registry.remove_workspace_path(&canonical).await;
+        let (ok, err, second) = ts.server.apply_add_workspace(&add).await;
+        assert!(ok, "second add failed: {err}");
+        assert_eq!(
+            first.unwrap().workspace_id,
+            second.unwrap().workspace_id,
+            "repeat add must still answer with the cloud row"
+        );
+        assert_eq!(mock.state().upserted_workspaces.len(), 2);
+        assert!(
+            registry.workspace_paths().await.is_empty(),
+            "side effects re-ran for a repeat add inside the TTL"
+        );
+
+        // Once the entry ages out, the next add does the full pass again.
+        for recent in ts.server.recent_workspace_adds.values_mut() {
+            recent.at = Instant::now() - RECENT_WORKSPACE_ADD_TTL;
+        }
+        let (ok, err, _) = ts.server.apply_add_workspace(&add).await;
+        assert!(ok, "third add failed: {err}");
+        assert_eq!(registry.workspace_paths().await, vec![canonical]);
     }
 }

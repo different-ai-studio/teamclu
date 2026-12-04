@@ -103,4 +103,27 @@ describe('diagnose auth_sync flow', () => {
     expect(findings.some((f) => f.code === 'auth.session_invalid')).toBe(true)
     expect(findings.some((f) => f.code === 'sync.team_link_broken')).toBe(true)
   })
+
+  it('accepts the daemon fallback (no link, global team dir readable) as healthy', () => {
+    const findings = diagnose(
+      emptyCtx({
+        teamEnv: {
+          teamIdPresent: true,
+          linkExists: false,
+          targetAccessible: false,
+          linkFallback: true,
+        },
+      }),
+    )
+    expect(findings.some((f) => f.code === 'sync.team_link_broken')).toBe(false)
+  })
+
+  it('accepts a live team-knowledge link as healthy', () => {
+    const findings = diagnose(
+      emptyCtx({
+        teamEnv: { teamIdPresent: true, linkExists: true, targetAccessible: true },
+      }),
+    )
+    expect(findings.some((f) => f.code === 'sync.team_link_broken')).toBe(false)
+  })
 })

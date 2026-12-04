@@ -41,6 +41,27 @@ function StreamRevealedResponse({
 // in ChatPanel.tsx. Removed from the bubble to keep the message stream
 // focused on conversation content rather than ephemeral planner state.
 
+/** The agent's device went offline mid-turn; the reply will not finish on
+ * its own. The composer's offline banner carries the retry action. */
+function OfflineInterruptedNotice() {
+  const { t } = useTranslation();
+  return (
+    <div
+      className="mt-1.5 flex items-start gap-1.5 text-xs text-amber-700 dark:text-amber-300"
+      data-testid="v2-streaming-offline-interrupted"
+      role="status"
+    >
+      <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+      <span>
+        {t(
+          "chat.stream.offlineInterrupted",
+          "Agent went offline — this reply was interrupted. Send again once it is back online.",
+        )}
+      </span>
+    </div>
+  );
+}
+
 function AgentStreamLoadingDots() {
   const { t } = useTranslation();
 
@@ -205,6 +226,7 @@ export const StreamingAgentBubble = React.memo(function StreamingAgentBubble({
   const hasCompactionParts = entry.parts.some((part) => part.type === "compaction");
   const hasThinking = !hasOrderedThinking && entry.thinkingText.length > 0;
   const hasError = !!entry.errorMessage;
+  const offlineInterrupted = entry.offlineInterruptedAt != null && !isNested;
 
   const transcriptRevision = streamTranscriptRevision(entry);
   const awaitingNextEvent = useStreamAwaitingNextEvent(
@@ -248,7 +270,8 @@ export const StreamingAgentBubble = React.memo(function StreamingAgentBubble({
     !hasFallbackToolCalls &&
     !hasCompactionParts &&
     !hasThinking &&
-    !hasError
+    !hasError &&
+    !offlineInterrupted
   ) {
     return null;
   }
@@ -341,6 +364,8 @@ export const StreamingAgentBubble = React.memo(function StreamingAgentBubble({
           {hasError && (
             <ErrorCard message={entry.errorMessage!} details={entry.errorDetails ?? ""} />
           )}
+
+          {offlineInterrupted ? <OfflineInterruptedNotice /> : null}
         </div>
       </Message>
     </div>

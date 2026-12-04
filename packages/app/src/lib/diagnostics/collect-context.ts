@@ -7,6 +7,7 @@ import type { RuntimeStateSnapshot } from '@/lib/agent/runtime-state-snapshot'
 import { AgentStatus, RuntimeLifecycle } from '@/lib/proto/amux_pb'
 import { useOutboxStore } from '@/stores/outbox-store'
 import { useRuntimeStateStore } from '@/stores/runtime-state-store'
+import { useActorPresenceStore } from '@/stores/actor-presence-store'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { useCurrentTeamStore } from '@/stores/current-team'
 import { listTraces } from './trace-buffer'
@@ -54,6 +55,18 @@ function collectRuntimeActivity(): DiagnosticContext['runtimeActivity'] {
     active,
     lastTurnError: failed?.info.errorMessage?.trim() || failed?.info.errorCode?.trim() || null,
   }
+}
+
+function collectAgentPresence(): DiagnosticContext['agentPresence'] {
+  const out: NonNullable<DiagnosticContext['agentPresence']> = {}
+  for (const [actorId, entry] of Object.entries(useActorPresenceStore.getState().byActorId)) {
+    out[actorId] = {
+      online: entry.online,
+      displayName: entry.displayName,
+      lastUpdated: entry.lastUpdated,
+    }
+  }
+  return out
 }
 
 export async function collectDiagnosticContext(input: {
@@ -111,6 +124,7 @@ export async function collectDiagnosticContext(input: {
     teamEnv: input.teamEnv,
     runtimeState: input.runtimeState,
     runtimeActivity: collectRuntimeActivity(),
+    agentPresence: collectAgentPresence(),
   }
   return input.sessionId ? scopeDiagnosticContext(ctx, input.sessionId) : ctx
 }

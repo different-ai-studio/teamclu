@@ -50,6 +50,11 @@ tauri-plugin-dialog = "2"
 rfd = { version = "0.16", default-features = false }
 tauri-plugin-notification = "2"
 tauri-plugin-deep-link = "2"
+# One app process per brand: a second launch (shortcut double-click while the
+# window is hidden in the tray) hands its argv to the running instance and
+# exits, instead of starting a second supervisor that fights over ~/.amuxd.
+# `deep-link` forwards teamclu:// URLs from that argv to the deep-link plugin.
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 tauri-plugin-window-state = "2"
 # System pasteboard file lists (Finder copy/paste). The official
 # clipboard-manager plugin is text/image only, so it cannot carry file paths.
