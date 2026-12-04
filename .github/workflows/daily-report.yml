@@ -1,0 +1,58 @@
+name: Daily R&D report
+
+# Posts the R&D progress card (scripts/daily-report/) to the WeCom group every
+# morning at 09:00 Asia/Shanghai. Scheduled runs only fire from the default
+# branch; use workflow_dispatch to send one by hand.
+on:
+  schedule:
+    - cron: "0 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+concurrency:
+  group: daily-report
+  cancel-in-progress: false
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Tags (and their dates) feed the release stats; blobs are not needed.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Install CJK fonts and Pillow
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-noto-cjk >/dev/null
+          pip install --quiet pillow
+
+      - name: Render card
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          python3 scripts/daily-report/render.py "$RUNNER_TEMP/card.html"
+          google-chrome --headless=new --no-sandbox --disable-gpu --hide-scrollbars \
+            --force-device-scale-factor=2 --window-size=390,2400 \
+            --screenshot="$RUNNER_TEMP/card.png" "file://$RUNNER_TEMP/card.html"
+
+      - name: Send to WeCom
+        env:
+          WECOM_DAILY_REPORT_KEY: ${{ secrets.WECOM_DAILY_REPORT_KEY }}
+        run: python3 scripts/daily-report/send.py "$RUNNER_TEMP/card.png"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: daily-report-card
+          path: ${{ runner.temp }}/card-trimmed.png
+          if-no-files-found: ignore
+          retention-days: 14
