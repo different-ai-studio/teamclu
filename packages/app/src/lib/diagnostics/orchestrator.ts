@@ -3,9 +3,16 @@ import type {
   DiagnosticCauseCode,
   DiagnosticContext,
   DiagnosticFinding,
+  DiagnosticTeamEnv,
   FindingStatus,
   TraceEvent,
 } from './types'
+
+/** The workspace surfaces team knowledge: via a live `team-knowledge` link,
+ * or via the daemon's documented fallback of reading the global dir. */
+export function isTeamLinkHealthy(teamEnv: DiagnosticTeamEnv): boolean {
+  return (teamEnv.linkExists && teamEnv.targetAccessible) || teamEnv.linkFallback === true
+}
 
 const STATUS_RANK: Record<FindingStatus, number> = { ok: 0, warn: 1, fail: 2 }
 
@@ -39,6 +46,28 @@ function mergeByCode(findings: DiagnosticFinding[]): DiagnosticFinding[] {
 
 function lastErrorOf(traces: TraceEvent[], stage: TraceEvent['stage']): TraceEvent | undefined {
   return [...traces].reverse().find((event) => event.stage === stage && event.status === 'error')
+}
+
+/** Agents the latest send targeted: the mention list, else the runtime batch. */
+function targetAgents(traces: TraceEvent[]): { ids: string[]; sessionId?: string } {
+  for (const event of [...traces].reverse()) {
+    const ids = event.detail?.mentionActorIds ?? event.detail?.agentActorIds
+    if (Array.isArray(ids) && ids.length > 0) {
+      return {
+        ids: ids.filter((id): id is string => typeof id === 'string' && id.length > 0),
+        sessionId: event.sessionId,
+      }
+    }
+  }
+  return { ids: [] }
+}
+
+function lastDeliveredAt(traces: TraceEvent[]): number | null {
+  const hit = [...traces]
+    .reverse()
+    .find((event) => event.rawStage === 'outbox_sender.attempt.delivered')
+  const at = hit ? Date.parse(hit.startedAt) : Number.NaN
+  return Number.isFinite(at) ? at : null
 }
 
 function hasTerminalOk(traces: TraceEvent[], stage: TraceEvent['stage']): boolean {
@@ -329,7 +358,46 @@ function diagnoseSend(ctx: DiagnosticContext): DiagnosticFinding[] {
   const turnTraceError = lastErrorOf(sendTraces, 'agent.turn')
   const combinedTurnError = turnError ?? turnTraceError?.errorCode ?? null
 
-  if (delivered && ctx.runtimeActivity.active === false) {
+  // A delivered message whose target agent's device is offline can never get a
+  // turn. Check it before the runtime-state branches: those read retained
+  // runtime state, which lingers after the daemon dies, and used to report
+  // this case as "waiting for reply" (send.delivered_no_turn, low confidence).
+  const targets = targetAgents(ctx.traces)
+  const offlineTargets = delivered
+    ? targets.ids.flatMap((id) => {
+        const presence = ctx.agentPresence?.[id]
+        return presence && presence.online === false ? [{ id, ...presence }] : []
+      })
+    : []
+  const deliveredAt = lastDeliveredAt(ctx.traces)
+
+  if (offlineTargets.length > 0) {
+    const names = offlineTargets.map((t) => t.displayName || t.id.slice(0, 8)).join('、')
+    const droppedMidTurn = offlineTargets.some(
+      (t) => deliveredAt !== null && t.lastUpdated > deliveredAt,
+    )
+    out.push(
+      finding({
+        code: 'agent.offline',
+        symptom: 'send',
+        status: 'fail',
+        confidence: 'high',
+        title: 'Agent 离线',
+        message: droppedMidTurn
+          ? `${names} 在回复过程中离线，本轮回复已中断`
+          : `${names} 当前离线，消息已送达但无法开始回复`,
+        nextAction: '确认该 agent 所在设备的 TeamClu / amuxd 正在运行且联网，恢复在线后重新发送',
+        evidence: offlineTargets.map((t) => ({
+          source: 'mqtt.snapshot' as const,
+          summary: `${t.displayName || t.id} online=false`,
+          at: new Date(t.lastUpdated).toISOString(),
+          data: targets.sessionId
+            ? { actorId: t.id, sessionId: targets.sessionId }
+            : { actorId: t.id },
+        })),
+      }),
+    )
+  } else if (delivered && ctx.runtimeActivity.active === false) {
     out.push(
       finding({
         code: 'agent.runtime_inactive',
@@ -559,7 +627,7 @@ function diagnoseAuthSync(ctx: DiagnosticContext): DiagnosticFinding[] {
     )
   }
   const team = ctx.teamEnv
-  if (team && team.teamIdPresent && !(team.linkExists && team.targetAccessible)) {
+  if (team && team.teamIdPresent && !isTeamLinkHealthy(team)) {
     out.push(
       finding({
         code: 'sync.team_link_broken',

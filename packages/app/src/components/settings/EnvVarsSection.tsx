@@ -2,6 +2,7 @@ import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { KeyRound, Plus, Eye, EyeOff, Pencil, Trash2, ShieldCheck, AlertCircle, Users, User, Lock, Copy, Check, TriangleAlert } from 'lucide-react'
 import { invoke } from '@tauri-apps/api/core'
+import { isTeamLinkHealthy } from '@/lib/diagnostics/orchestrator'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -530,6 +531,8 @@ interface TeamEnvDiagnostics {
   linkIsSymlink: boolean
   linkTarget: string | null
   targetAccessible: boolean
+  /** No `team-knowledge` link, but the daemon reads the global team dir. */
+  linkFallback?: boolean
   /** Daemon cloud cache `~/.amuxd/teams/<id>/cloud/_secrets`. */
   secretsDirExists: boolean
   secretFileCount: number
@@ -585,8 +588,8 @@ function TeamEnvDiagnosticsCard({
     return () => { cancelled = true }
   }, [teamId, workspacePath, refreshKey])
 
-  const linkOk = !!diag && diag.linkExists && diag.targetAccessible
-  const linkHint = diag
+  const linkOk = !!diag && isTeamLinkHealthy(diag)
+  const linkHint = diag && !linkOk
     ? !diag.linkExists
       ? t('settings.envVars.diag.linkMissing', '工作区未链接团队目录（软链不存在）。请在 Team Shared 设置中开通/加入团队共享。')
       : !diag.targetAccessible

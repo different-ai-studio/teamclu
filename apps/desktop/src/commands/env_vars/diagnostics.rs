@@ -14,7 +14,10 @@ use tauri::State;
 pub struct TeamEnvDiagnostics {
     /// A non-empty team id was supplied by the caller.
     pub team_id_present: bool,
-    /// The workspace's team directory (usually the `teamclu-team` symlink).
+    /// The workspace's `team-knowledge` link — the one the daemon maintains
+    /// (`apps/daemon/src/config/workspace_link.rs`). The old `teamclu-team`
+    /// link is deliberately removed by the daemon now, so checking it reported
+    /// every up-to-date workspace as "not linked".
     pub team_link_path: String,
     /// The team dir / link exists on disk.
     pub link_exists: bool,
@@ -24,6 +27,10 @@ pub struct TeamEnvDiagnostics {
     pub link_target: Option<String>,
     /// The path is accessible following the link (a dangling symlink is false).
     pub target_accessible: bool,
+    /// No link, but the team's synced knowledge dir exists in the global store.
+    /// The daemon falls back to reading it directly when it cannot create a
+    /// link (e.g. Windows without symlink/junction rights), so this is healthy.
+    pub link_fallback: bool,
     /// Daemon cloud cache dir exists:
     /// `~/.amuxd/teams/<teamId>/cloud/_secrets`.
     pub secrets_dir_exists: bool,
@@ -50,15 +57,31 @@ pub async fn team_env_diagnostics(
     workspace_path: Option<String>,
 ) -> Result<TeamEnvDiagnostics, String> {
     let workspace_path = resolve_workspace_path(workspace_path, &window, &registry)?;
+    Ok(collect_team_env_diagnostics(
+        Path::new(&workspace_path),
+        team_id.as_deref(),
+        Some(crate::commands::APP_SHORT_NAME),
+    ))
+}
+
+/// Name of the workspace link to the team's synced knowledge
+/// (`workspace_link::TEAM_KNOWLEDGE_LINK_NAME` in the daemon).
+pub(crate) const TEAM_KNOWLEDGE_LINK_NAME: &str = "team-knowledge";
+
+/// Shared by the settings card and the diagnostic bundle so the two can't drift.
+pub(crate) fn collect_team_env_diagnostics(
+    ws: &Path,
+    team_id: Option<&str>,
+    app_short_name: Option<&str>,
+) -> TeamEnvDiagnostics {
     let team_id_trimmed = team_id
-        .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    let ws = Path::new(&workspace_path);
 
-    let link = teamclu_runtime_env::env_catalog::resolve_team_dir_for_workspace(ws);
+    let link = ws.join(TEAM_KNOWLEDGE_LINK_NAME);
     let symlink_meta = std::fs::symlink_metadata(&link).ok();
+    // Rust reports Windows junctions as symlinks too.
     let link_is_symlink = symlink_meta
         .as_ref()
         .map(|m| m.file_type().is_symlink())
@@ -72,35 +95,51 @@ pub async fn team_env_diagnostics(
     };
     // `metadata` follows symlinks: a dangling link yields Err → not accessible.
     let target_accessible = std::fs::metadata(&link).is_ok();
+    let link_fallback = symlink_meta.is_none()
+        && team_id_trimmed
+            .as_deref()
+            .map(|id| team_synced_knowledge_dir(id).is_dir())
+            .unwrap_or(false);
 
     let (cloud_secrets_dir, secrets_dir_exists, secret_file_count) =
         team_cloud_secrets_diag(team_id_trimmed.as_deref());
 
-    let legacy_secrets_dir = link.join(crate::commands::shared_secrets::SECRETS_DIR);
+    // Legacy git/OSS-era secrets lived under the old `teamclu-team` dir.
+    let legacy_team_dir = teamclu_runtime_env::env_catalog::resolve_team_dir_for_workspace(ws);
+    let legacy_secrets_dir = legacy_team_dir.join(crate::commands::shared_secrets::SECRETS_DIR);
     let legacy_secrets_dir_exists = legacy_secrets_dir.exists();
     let legacy_secret_file_count = count_enc_json_files(&legacy_secrets_dir);
 
     let secret_configured = teamclu_runtime_env::env_catalog::resolve_team_env_secret(
         ws,
         team_id_trimmed.as_deref(),
-        Some(crate::commands::APP_SHORT_NAME),
+        app_short_name,
     )
     .is_some();
 
-    Ok(TeamEnvDiagnostics {
+    TeamEnvDiagnostics {
         team_id_present: team_id_trimmed.is_some(),
         team_link_path: link.display().to_string(),
         link_exists: symlink_meta.is_some(),
         link_is_symlink,
         link_target,
         target_accessible,
+        link_fallback,
         secrets_dir_exists,
         secret_file_count,
         cloud_secrets_dir,
         legacy_secrets_dir_exists,
         legacy_secret_file_count,
         secret_configured,
-    })
+    }
+}
+
+/// `<amuxd home>/teams/<teamId>/shared/team-sync/knowledge`.
+fn team_synced_knowledge_dir(team_id: &str) -> std::path::PathBuf {
+    crate::commands::amuxd_team_dir(team_id)
+        .join("shared")
+        .join("team-sync")
+        .join("knowledge")
 }
 
 /// `~/.amuxd/teams/<teamId>/state/cloud/_secrets` presence + `*.enc.json` count.
@@ -146,4 +185,32 @@ pub struct PersonalEnvDiagnostics {
     pub blob_keys_missing_from_index: Vec<String>,
     /// Personal keys that exist in the host OS env and would override opencode serve spawn.
     pub host_shadowed_keys: Vec<String>,
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checks_team_knowledge_link_not_legacy_teamclu_team() {
+        let ws = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(target.path(), ws.path().join(TEAM_KNOWLEDGE_LINK_NAME))
+            .unwrap();
+
+        let diag = collect_team_env_diagnostics(ws.path(), None, None);
+        assert!(diag.team_link_path.ends_with(TEAM_KNOWLEDGE_LINK_NAME));
+        assert!(diag.link_exists);
+        assert!(diag.link_is_symlink);
+        assert!(diag.target_accessible);
+        assert!(!diag.link_fallback);
+    }
+
+    #[test]
+    fn missing_link_without_team_is_not_a_fallback() {
+        let ws = tempfile::tempdir().unwrap();
+        let diag = collect_team_env_diagnostics(ws.path(), None, None);
+        assert!(!diag.link_exists);
+        assert!(!diag.link_fallback);
+    }
 }
