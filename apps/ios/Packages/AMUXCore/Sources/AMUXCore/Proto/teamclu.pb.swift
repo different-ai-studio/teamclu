@@ -793,6 +793,16 @@ public nonisolated struct Teamclu_RpcRequest: Sendable {
     set {method = .sessionPermissionMode(newValue)}
   }
 
+  /// Liveness only. Answered with `success = true` and no result. See
+  /// `ActorPresence.fast_liveness` for when a client may rely on it.
+  public var ping: Teamclu_PingRequest {
+    get {
+      if case .ping(let v)? = method {return v}
+      return Teamclu_PingRequest()
+    }
+    set {method = .ping(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Method: Equatable, Sendable {
@@ -821,8 +831,21 @@ public nonisolated struct Teamclu_RpcRequest: Sendable {
     case runtimeCommand(Teamclu_RuntimeCommandRequest)
     case agentCapabilityManagement(Teamclu_AgentCapabilityManagementRequest)
     case sessionPermissionMode(Teamclu_SessionPermissionModeRequest)
+    /// Liveness only. Answered with `success = true` and no result. See
+    /// `ActorPresence.fast_liveness` for when a client may rely on it.
+    case ping(Teamclu_PingRequest)
 
   }
+
+  public init() {}
+}
+
+public nonisolated struct Teamclu_PingRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 }
@@ -2592,7 +2615,7 @@ nonisolated extension Teamclu_LiveEventEnvelope: SwiftProtobuf.Message, SwiftPro
 
 nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".RpcRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}request_id\0\u{4}\u{2}requester_client_id\0\u{3}requester_actor_id\0\u{4}\u{6}create_session\0\u{3}join_session\0\u{3}fetch_session\0\u{3}add_participant\0\u{3}remove_participant\0\u{3}create_idea\0\u{3}claim_idea\0\u{3}submit_idea\0\u{3}update_idea\0\u{4}\u{2}fetch_session_messages\0\u{4}\u{a}runtime_start\0\u{3}runtime_stop\0\u{3}set_model\0\u{4}\u{8}announce_peer\0\u{3}disconnect_peer\0\u{3}remove_member\0\u{3}add_workspace\0\u{3}remove_workspace\0\u{3}fetch_peers\0\u{3}fetch_workspaces\0\u{3}remote_tool_invoke\0\u{3}runtime_command\0\u{3}agent_capability_management\0\u{3}session_permission_mode\0\u{c}\u{2}\u{1}\u{c}\u{5}\u{1}")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}request_id\0\u{4}\u{2}requester_client_id\0\u{3}requester_actor_id\0\u{4}\u{6}create_session\0\u{3}join_session\0\u{3}fetch_session\0\u{3}add_participant\0\u{3}remove_participant\0\u{3}create_idea\0\u{3}claim_idea\0\u{3}submit_idea\0\u{3}update_idea\0\u{4}\u{2}fetch_session_messages\0\u{4}\u{a}runtime_start\0\u{3}runtime_stop\0\u{3}set_model\0\u{4}\u{8}announce_peer\0\u{3}disconnect_peer\0\u{3}remove_member\0\u{3}add_workspace\0\u{3}remove_workspace\0\u{3}fetch_peers\0\u{3}fetch_workspaces\0\u{3}remote_tool_invoke\0\u{3}runtime_command\0\u{3}agent_capability_management\0\u{3}session_permission_mode\0\u{1}ping\0\u{c}\u{2}\u{1}\u{c}\u{5}\u{1}")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2915,6 +2938,19 @@ nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._
           self.method = .sessionPermissionMode(v)
         }
       }()
+      case 51: try {
+        var v: Teamclu_PingRequest?
+        var hadOneofValue = false
+        if let current = self.method {
+          hadOneofValue = true
+          if case .ping(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.method = .ping(v)
+        }
+      }()
       default: break
       }
     }
@@ -3031,6 +3067,10 @@ nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._
       guard case .sessionPermissionMode(let v)? = self.method else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 50)
     }()
+    case .ping?: try {
+      guard case .ping(let v)? = self.method else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 51)
+    }()
     case nil: break
     }
     try unknownFields.traverse(visitor: &visitor)
@@ -3041,6 +3081,25 @@ nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._
     if lhs.requesterClientID != rhs.requesterClientID {return false}
     if lhs.requesterActorID != rhs.requesterActorID {return false}
     if lhs.method != rhs.method {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Teamclu_PingRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".PingRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    // Load everything into unknown fields
+    while try decoder.nextFieldNumber() != nil {}
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Teamclu_PingRequest, rhs: Teamclu_PingRequest) -> Bool {
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

@@ -20,7 +20,7 @@ vi.mock('@/lib/daemon/teamclu-rpc', () => ({
   waitForTeamcluRpcReady: (...args: unknown[]) => mocks.waitForTeamcluRpcReady(...args),
   // The silent-daemon probe (#2151) answers: these agents are alive.
   lastRpcResponseAt: () => undefined,
-  probeAgentRpcReachability: async () => 'reachable',
+  pingAgentLiveness: async () => 'reachable',
 }))
 
 vi.mock('@/lib/agent/agent-device-reachability', () => ({

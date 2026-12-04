@@ -19,6 +19,11 @@ type ActorPresenceEntry = {
   online: boolean
   displayName: string
   lastUpdated: number // ms epoch
+  /**
+   * The daemon answers `RpcRequest.ping` off its message pump, so a liveness
+   * probe stays fast while it is busy (#2157). Absent on older daemons.
+   */
+  fastLiveness?: boolean
 }
 
 interface ActorPresenceState {
@@ -55,6 +60,7 @@ const presenceLeaseManager = createSharedModuleLeaseManager<string>({
           online: state.online,
           displayName: state.displayName,
           lastUpdated: Date.now(),
+          fastLiveness: state.fastLiveness,
         })
       } catch (e) {
         console.warn('[actor-presence] failed to decode ActorPresence', e)

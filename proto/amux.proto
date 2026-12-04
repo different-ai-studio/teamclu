@@ -394,6 +394,11 @@ message ActorPresence {
   // by the default-workspace fields above before this landed.
   string default_model = 12;
   repeated AcpAvailableCommand available_commands = 13;
+  // The daemon answers `RpcRequest.ping` in its MQTT receive loop, ahead of
+  // the single message pump. Clients only liveness-probe a daemon that sets
+  // this: on an older daemon a probe queues behind whatever runtimeStart is in
+  // flight, and a busy daemon would read as offline (#2157).
+  bool fast_liveness = 14;
 }
 
 // Availability of the actor's single global backend process (AgentHost).

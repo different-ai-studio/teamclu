@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
   reportRuntimeStartFailure: vi.fn(),
   recordRuntimeEnsureAttempt: vi.fn(),
   lastRpcResponseAt: vi.fn(),
-  probeAgentRpcReachability: vi.fn(),
+  pingAgentLiveness: vi.fn(),
   knownLocalDaemonActorId: null as string | null,
 }))
 
@@ -22,7 +22,7 @@ vi.mock('@/lib/daemon/teamclu-rpc', () => ({
   setModel: vi.fn(),
   waitForTeamcluRpcReady: (...a: unknown[]) => mocks.waitForTeamcluRpcReady(...a),
   lastRpcResponseAt: (...a: unknown[]) => mocks.lastRpcResponseAt(...a),
-  probeAgentRpcReachability: (...a: unknown[]) => mocks.probeAgentRpcReachability(...a),
+  pingAgentLiveness: (...a: unknown[]) => mocks.pingAgentLiveness(...a),
 }))
 vi.mock('@/lib/daemon/local-daemon-identity', () => ({
   getKnownLocalDaemonActorId: () => mocks.knownLocalDaemonActorId,
@@ -86,6 +86,16 @@ vi.mock('@/stores/acp-debug-store', () => ({
 
 const flush = () => new Promise((r) => setTimeout(r, 0))
 
+async function setPresence(actorId: string, fastLiveness: boolean | undefined): Promise<void> {
+  const { useActorPresenceStore } = await import('@/stores/actor-presence-store')
+  useActorPresenceStore.getState().upsert(actorId, {
+    online: true,
+    displayName: actorId,
+    lastUpdated: Date.now(),
+    fastLiveness,
+  })
+}
+
 async function ensure(agentActorIds: string[]): Promise<void> {
   const { ensureAgentRuntimesForSession } = await import('@/lib/teamclu/ensure-agent-runtime')
   await ensureAgentRuntimesForSession({ sessionId: 'sess-1', teamId: 'team-1', agentActorIds })
@@ -108,15 +118,23 @@ describe('ensureAgentRuntimesForSession — silent remote daemon', () => {
     mocks.resolveSessionWorkspaceHintForRuntimeStart.mockResolvedValue('ws-1')
     mocks.startAgentRuntimesAsync.mockResolvedValue({ failures: [], runtimeIdsByAgent: {} })
     mocks.lastRpcResponseAt.mockReturnValue(undefined)
-    mocks.probeAgentRpcReachability.mockResolvedValue('reachable')
+    mocks.pingAgentLiveness.mockResolvedValue('reachable')
+  })
+
+  beforeEach(async () => {
+    const { useActorPresenceStore } = await import('@/stores/actor-presence-store')
+    useActorPresenceStore.getState().clear()
+    for (const id of ['agent-1', 'agent-ok', 'agent-silent', 'agent-local']) {
+      await setPresence(id, true)
+    }
   })
 
   it('does not start a remote agent whose daemon fails the probe, and does not toast', async () => {
-    mocks.probeAgentRpcReachability.mockResolvedValue('unreachable')
+    mocks.pingAgentLiveness.mockResolvedValue('unreachable')
 
     await ensure(['agent-1'])
 
-    expect(mocks.probeAgentRpcReachability).toHaveBeenCalledWith({
+    expect(mocks.pingAgentLiveness).toHaveBeenCalledWith({
       targetActorId: 'agent-1',
       timeoutMs: 3_000,
     })
@@ -130,7 +148,7 @@ describe('ensureAgentRuntimesForSession — silent remote daemon', () => {
 
   it('also probes when presence is unknown', async () => {
     mocks.resolveAgentDevicePresence.mockResolvedValue('unknown')
-    mocks.probeAgentRpcReachability.mockResolvedValue('unreachable')
+    mocks.pingAgentLiveness.mockResolvedValue('unreachable')
 
     await ensure(['agent-1'])
 
@@ -140,27 +158,29 @@ describe('ensureAgentRuntimesForSession — silent remote daemon', () => {
   it('starts a remote agent that answers the probe', async () => {
     await ensure(['agent-1'])
 
-    expect(mocks.probeAgentRpcReachability).toHaveBeenCalledTimes(1)
+    expect(mocks.pingAgentLiveness).toHaveBeenCalledTimes(1)
     expect(mocks.startAgentRuntimesAsync).toHaveBeenCalledWith(
       expect.objectContaining({ agentActorIds: ['agent-1'] }),
     )
   })
 
-  it('skips the probe for a daemon that answered recently', async () => {
-    mocks.lastRpcResponseAt.mockReturnValue(Date.now() - 1_000)
+  it('skips the probe for a daemon that answered a moment ago', async () => {
+    mocks.lastRpcResponseAt.mockReturnValue(Date.now() - 500)
 
     await ensure(['agent-1'])
 
-    expect(mocks.probeAgentRpcReachability).not.toHaveBeenCalled()
+    expect(mocks.pingAgentLiveness).not.toHaveBeenCalled()
     expect(mocks.startAgentRuntimesAsync).toHaveBeenCalled()
   })
 
-  it('probes again once the last answer is older than the window', async () => {
-    mocks.lastRpcResponseAt.mockReturnValue(Date.now() - 16_000)
+  // #2157: the window used to be 15s, so a daemon that went silent right after
+  // answering was let through to a 20s runtimeStart timeout.
+  it('probes a daemon whose last answer is a few seconds old', async () => {
+    mocks.lastRpcResponseAt.mockReturnValue(Date.now() - 3_000)
 
     await ensure(['agent-1'])
 
-    expect(mocks.probeAgentRpcReachability).toHaveBeenCalledTimes(1)
+    expect(mocks.pingAgentLiveness).toHaveBeenCalledTimes(1)
   })
 
   it('never probes the local daemon', async () => {
@@ -168,12 +188,34 @@ describe('ensureAgentRuntimesForSession — silent remote daemon', () => {
 
     await ensure(['agent-local'])
 
-    expect(mocks.probeAgentRpcReachability).not.toHaveBeenCalled()
+    expect(mocks.pingAgentLiveness).not.toHaveBeenCalled()
+    expect(mocks.startAgentRuntimesAsync).toHaveBeenCalled()
+  })
+
+  // #2157: an older daemon queues the probe behind its message pump, so a busy
+  // one would read as offline while alive. Such daemons are not probed.
+  it('never probes a daemon that does not advertise fastLiveness', async () => {
+    await setPresence('agent-1', undefined)
+    mocks.pingAgentLiveness.mockResolvedValue('unreachable')
+
+    await ensure(['agent-1'])
+
+    expect(mocks.pingAgentLiveness).not.toHaveBeenCalled()
+    expect(mocks.startAgentRuntimesAsync).toHaveBeenCalled()
+  })
+
+  it('does not probe an agent with no presence entry yet', async () => {
+    const { useActorPresenceStore } = await import('@/stores/actor-presence-store')
+    useActorPresenceStore.getState().clear()
+
+    await ensure(['agent-1'])
+
+    expect(mocks.pingAgentLiveness).not.toHaveBeenCalled()
     expect(mocks.startAgentRuntimesAsync).toHaveBeenCalled()
   })
 
   it('stays fail-open when the probe is indeterminate', async () => {
-    mocks.probeAgentRpcReachability.mockResolvedValue('indeterminate')
+    mocks.pingAgentLiveness.mockResolvedValue('indeterminate')
 
     await ensure(['agent-1'])
 
@@ -181,7 +223,7 @@ describe('ensureAgentRuntimesForSession — silent remote daemon', () => {
   })
 
   it('drops only the silent daemon from a mixed batch', async () => {
-    mocks.probeAgentRpcReachability.mockImplementation(async ({ targetActorId }: { targetActorId: string }) =>
+    mocks.pingAgentLiveness.mockImplementation(async ({ targetActorId }: { targetActorId: string }) =>
       targetActorId === 'agent-silent' ? 'unreachable' : 'reachable',
     )
 

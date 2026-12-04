@@ -12,7 +12,7 @@ import {
 } from "@/lib/session/session-create";
 import {
   lastRpcResponseAt,
-  probeAgentRpcReachability,
+  pingAgentLiveness,
   setModel,
   waitForTeamcluRpcIdentity,
   waitForTeamcluRpcReady,
@@ -58,6 +58,7 @@ import {
   type RuntimeErrorContext,
 } from "@/lib/telemetry/runtime-error-report";
 import { useWorkspaceStore } from "@/stores/workspace";
+import { useActorPresenceStore } from "@/stores/actor-presence-store";
 import { useMqttReconnectStore } from "@/stores/mqtt-reconnect";
 
 export type { AgentDevicePresence };
@@ -265,17 +266,26 @@ export function notifyRuntimeStartFailures(
  * runtimeStart sits out its full 20s timeout. A short probe tells a silent
  * daemon from a live one first (#2151).
  *
- * Only remote agents not heard from in the last few seconds are probed. The
+ * Only a daemon that advertises `fastLiveness` is probed. It answers the ping
+ * off its message pump, so a daemon busy with another runtimeStart still
+ * answers at once. An older daemon would queue the probe behind that work and
+ * read as offline while alive (#2157), so it is not probed at all — it keeps
+ * the pre-#2151 behaviour.
+ *
+ * A daemon that answered any RPC in the last moment is not probed again, the
  * local daemon is judged by its own HTTP signals, and a probe that fails for
  * any reason other than a timeout does not block — the gate stays fail-open.
  */
 async function isSilentRemoteDaemon(agentActorId: string): Promise<boolean> {
   if (getKnownLocalDaemonActorId() === agentActorId) return false;
+  if (useActorPresenceStore.getState().byActorId[agentActorId]?.fastLiveness !== true) {
+    return false;
+  }
   const lastResponse = lastRpcResponseAt(agentActorId);
   if (lastResponse !== undefined && Date.now() - lastResponse < REMOTE_DAEMON_RECENT_RESPONSE_MS) {
     return false;
   }
-  const result = await probeAgentRpcReachability({
+  const result = await pingAgentLiveness({
     targetActorId: agentActorId,
     timeoutMs: REMOTE_DAEMON_PROBE_TIMEOUT_MS,
   });

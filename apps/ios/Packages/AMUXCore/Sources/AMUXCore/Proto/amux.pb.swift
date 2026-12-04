@@ -1349,6 +1349,12 @@ public nonisolated struct Amux_ActorPresence: Sendable {
 
   public var availableCommands: [Amux_AcpAvailableCommand] = []
 
+  /// The daemon answers `RpcRequest.ping` in its MQTT receive loop, ahead of
+  /// the single message pump. Clients only liveness-probe a daemon that sets
+  /// this: on an older daemon a probe queues behind whatever runtimeStart is in
+  /// flight, and a busy daemon would read as offline (#2157).
+  public var fastLiveness: Bool = false
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -3772,7 +3778,7 @@ nonisolated extension Amux_RemoveMember: SwiftProtobuf.Message, SwiftProtobuf._M
 
 nonisolated extension Amux_ActorPresence: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ActorPresence"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}online\0\u{3}display_name\0\u{1}timestamp\0\u{3}active_agent_type\0\u{3}backend_health\0\u{3}catalog_models\0\u{1}worktrees\0\u{3}live_sessions\0\u{3}default_workspace_id\0\u{3}default_worktree\0\u{3}default_workspace_models\0\u{3}default_model\0\u{3}available_commands\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}online\0\u{3}display_name\0\u{1}timestamp\0\u{3}active_agent_type\0\u{3}backend_health\0\u{3}catalog_models\0\u{1}worktrees\0\u{3}live_sessions\0\u{3}default_workspace_id\0\u{3}default_worktree\0\u{3}default_workspace_models\0\u{3}default_model\0\u{3}available_commands\0\u{3}fast_liveness\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -3793,6 +3799,7 @@ nonisolated extension Amux_ActorPresence: SwiftProtobuf.Message, SwiftProtobuf._
       case 11: try { try decoder.decodeRepeatedMessageField(value: &self.defaultWorkspaceModels) }()
       case 12: try { try decoder.decodeSingularStringField(value: &self.defaultModel) }()
       case 13: try { try decoder.decodeRepeatedMessageField(value: &self.availableCommands) }()
+      case 14: try { try decoder.decodeSingularBoolField(value: &self.fastLiveness) }()
       default: break
       }
     }
@@ -3838,6 +3845,9 @@ nonisolated extension Amux_ActorPresence: SwiftProtobuf.Message, SwiftProtobuf._
     if !self.availableCommands.isEmpty {
       try visitor.visitRepeatedMessageField(value: self.availableCommands, fieldNumber: 13)
     }
+    if self.fastLiveness != false {
+      try visitor.visitSingularBoolField(value: self.fastLiveness, fieldNumber: 14)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -3855,6 +3865,7 @@ nonisolated extension Amux_ActorPresence: SwiftProtobuf.Message, SwiftProtobuf._
     if lhs.defaultWorkspaceModels != rhs.defaultWorkspaceModels {return false}
     if lhs.defaultModel != rhs.defaultModel {return false}
     if lhs.availableCommands != rhs.availableCommands {return false}
+    if lhs.fastLiveness != rhs.fastLiveness {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

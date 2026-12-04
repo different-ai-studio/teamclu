@@ -1611,6 +1611,15 @@ impl MqttWorker {
             }
         };
         let mut generation = self.generation_seed;
+        // Same team fallback as `MqttClient::new`, so the ping fast path
+        // matches exactly the rpc/req topic this worker subscribes to.
+        let liveness_topics = crate::mqtt::Topics::new(
+            self.config
+                .team_id
+                .as_deref()
+                .unwrap_or(teamclu_types::mqtt::MQTT_FALLBACK_TEAM_ID),
+            &self.config.actor.id,
+        );
         let mut poll_error_count = 0_u64;
         let mut connected = false;
         let mut generation_ready = false;
@@ -1799,7 +1808,28 @@ impl MqttWorker {
                             }
                             Ok(Event::Incoming(Packet::Publish(publish))) => {
                                 self.heartbeat.end_poll();
-                                if subscriber::parse_incoming(&publish).is_some() {
+                                // A liveness ping is answered here, not queued
+                                // behind whatever the message pump is running
+                                // (#2157). Not persisted: a ping is only worth
+                                // answering while its sender is still waiting.
+                                if let Some((res_topic, reply)) = super::fast_liveness::ping_reply(
+                                    &liveness_topics,
+                                    &publish.topic,
+                                    &publish.payload,
+                                    crate::config::layout::active_support_owner().is_some(),
+                                ) {
+                                    if let Err(error) = active.client.try_publish(
+                                        res_topic,
+                                        QoS::AtLeastOnce,
+                                        false,
+                                        reply,
+                                    ) {
+                                        warn!(%error, "failed to publish liveness ping reply");
+                                    }
+                                    if let Err(error) = active.client.try_ack(&publish) {
+                                        warn!(%error, "failed to ACK liveness ping");
+                                    }
+                                } else if subscriber::parse_incoming(&publish).is_some() {
                                     let frame = IncomingFrame {
                                         topic: publish.topic.clone(),
                                         payload: publish.payload.to_vec(),

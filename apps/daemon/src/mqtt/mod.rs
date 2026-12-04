@@ -1,6 +1,7 @@
 pub(crate) mod bootstrap;
 mod client;
 mod durable_queue;
+mod fast_liveness;
 pub mod publisher;
 pub mod subscriber;
 pub mod supervisor;
