@@ -287,17 +287,21 @@ function AccessBody({ app }: { app: AppRow }) {
       )}
 
       {inheritedRows.length > 0 && (
-        <div className="space-y-2" data-testid="app-access-inherited">
-          <p className="text-[12.5px] font-medium text-foreground">
+        <details className="group" data-testid="app-access-inherited">
+          <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-[7px] text-[12.5px] font-medium text-foreground [&::-webkit-details-marker]:hidden">
+            <ChevronDown
+              aria-hidden="true"
+              className="size-3.5 shrink-0 -rotate-90 text-muted-foreground group-open:rotate-0"
+            />
             {t('apps.controlPanel.inheritedAgents', '经主人继承的 agent')}
-          </p>
-          <p className="text-[12px] text-muted-foreground">
+          </summary>
+          <p className="mt-2 text-[12px] text-muted-foreground">
             {t(
               'apps.controlPanel.inheritedAgentsHint',
               '这些 agent 的主人有本应用的权限，agent 跟随主人的级别；要收回，请调整主人的权限。',
             )}
           </p>
-          <ul className="divide-y divide-border-soft rounded-lg border border-border-soft">
+          <ul className="mt-2 divide-y divide-border-soft rounded-lg border border-border-soft">
             {inheritedRows.map((row) => (
               <li
                 key={row.memberId}
@@ -321,7 +325,7 @@ function AccessBody({ app }: { app: AppRow }) {
               </li>
             ))}
           </ul>
-        </div>
+        </details>
       )}
 
       {candidates.length > 0 && (
