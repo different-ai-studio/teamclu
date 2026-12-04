@@ -19,6 +19,7 @@ const h = vi.hoisted(() => ({
   copyItemWithReason: vi.fn(async () => ({ ok: true as const })),
   toastError: vi.fn(),
   toastSuccess: vi.fn(),
+  windows: false,
 }))
 
 vi.mock('react-i18next', () => ({
@@ -38,6 +39,7 @@ vi.mock('sonner', () => ({
   toast: { success: h.toastSuccess, error: h.toastError, info: vi.fn() },
 }))
 vi.mock('@/lib/utils', () => ({ isTauri: () => true }))
+vi.mock('@/lib/platform', () => ({ isWindowsPlatform: () => h.windows }))
 vi.mock('@/lib/fs-scope', () => ({ allowFsScopeDirs: h.allowFsScopeDirs }))
 vi.mock('../file-tree-operations', () => ({
   copyExternalFiles: h.copyExternalFiles,
@@ -116,9 +118,40 @@ beforeEach(() => {
   h.copyItemWithReason.mockResolvedValue({ ok: true })
   h.toastError.mockClear()
   h.toastSuccess.mockClear()
+  h.windows = false
 })
 
 describe('useOsFileDrop external drops', () => {
+  it('treats a 125% Windows drop on the composer as a chat drop, not a workspace copy', async () => {
+    const input = document.createElement('div')
+    input.setAttribute('data-testid', 'chat-input-area')
+    input.getBoundingClientRect = () => ({
+      x: 400,
+      y: 700,
+      left: 400,
+      top: 700,
+      right: 900,
+      bottom: 780,
+      width: 500,
+      height: 80,
+      toJSON() { return {} },
+    })
+    document.body.appendChild(input)
+    const scale = window.devicePixelRatio
+    h.windows = true
+    Object.defineProperty(window, 'devicePixelRatio', { value: 1.25, configurable: true })
+    try {
+      setup()
+      await waitFor(() => expect(h.handlers.has('tauri://drag-drop')).toBe(true))
+      await drop(['C:\\Users\\me\\Desktop\\note.txt'], { x: 650 * 1.25, y: 740 * 1.25 })
+      expect(document.elementFromPoint).toHaveBeenCalledWith(650, 740)
+      expect(h.copyExternalFiles).not.toHaveBeenCalled()
+    } finally {
+      h.windows = false
+      Object.defineProperty(window, 'devicePixelRatio', { value: scale, configurable: true })
+    }
+  })
+
   it('grants the plugin-fs scope for dropped paths before copying them', async () => {
     const { refreshFileTree } = setup()
     await waitFor(() => expect(h.handlers.has('tauri://drag-drop')).toBe(true))
