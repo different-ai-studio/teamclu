@@ -5,6 +5,7 @@ import { useEffect } from "react";
 import i18n from "@/lib/i18n";
 import { syncTrayMenuLabels } from "@/lib/ui/sync-tray-menu";
 import { isTauri } from "@/lib/utils";
+import { isMacPlatform } from "@/lib/platform";
 import { listenForDaemonLiveStatus } from "@/lib/mqtt/mqtt-bridge";
 import { setDaemonLiveConnected } from "@/lib/diagnostics/live-dedup-stats";
 import { useUIStore } from "@/stores/ui";
@@ -25,10 +26,31 @@ export function useTrayMenuLocaleSync() {
   }, []);
 }
 
-/** Native TeamClu → Settings… (⌘,) opens the in-app Settings dialog. */
+/**
+ * Ctrl+, with no other modifier: Settings on Windows and Linux.
+ *
+ * macOS gets ⌘, from the native menu's accelerator. Windows has no menu bar
+ * (`install_app_menu` skips it there) and Linux never had a File menu, so on
+ * both the page has to catch the key itself.
+ */
+export function isOpenSettingsShortcut(
+  e: Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">,
+): boolean {
+  if (!e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return false;
+  return e.key === "," || e.code === "Comma";
+}
+
+/** Native TeamClu → Settings… (⌘,), or Ctrl+, off macOS, opens Settings. */
 export function useAppMenuOpenSettings() {
   useEffect(() => {
     if (!isTauri()) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!isOpenSettingsShortcut(e)) return;
+      e.preventDefault();
+      useUIStore.getState().openSettings();
+    };
+    const catchesKey = !isMacPlatform();
+    if (catchesKey) window.addEventListener("keydown", onKeyDown);
     let unlisten: (() => void) | undefined;
     let cancelled = false;
     void import("@tauri-apps/api/event")
@@ -43,6 +65,7 @@ export function useAppMenuOpenSettings() {
     return () => {
       cancelled = true;
       unlisten?.();
+      if (catchesKey) window.removeEventListener("keydown", onKeyDown);
     };
   }, []);
 }
