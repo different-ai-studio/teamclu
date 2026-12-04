@@ -75,6 +75,7 @@ export function selectSessionStreamOutline(
       e.active,
       e.turnPhase ?? null,
       e.errorMessage,
+      e.offlineInterruptedAt ?? null,
       e.planEntries,
       e.pendingPermissionsByRequestId,
     );

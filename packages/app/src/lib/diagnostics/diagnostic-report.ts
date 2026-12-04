@@ -24,7 +24,7 @@ import { getRuntimeStateSnapshot } from '@/lib/agent/runtime-state-snapshot'
 import { isTauri } from '@/lib/utils'
 import { fetchAppVersion } from '@/lib/config/version'
 import { collectDiagnosticContext } from '@/lib/diagnostics/collect-context'
-import { diagnose } from '@/lib/diagnostics/orchestrator'
+import { diagnose, isTeamLinkHealthy } from '@/lib/diagnostics/orchestrator'
 import { causeCodesFromFindings } from '@/lib/diagnostics/remediations'
 import type { DiagnosticCauseCode, DiagnosticFinding, TraceEvent } from '@/lib/diagnostics/types'
 import type { RequirementStatus } from '@/stores/setup'
@@ -108,6 +108,9 @@ export interface TeamEnvDiagnostics {
   linkIsSymlink: boolean
   linkTarget: string | null
   targetAccessible: boolean
+  /** No `team-knowledge` link, but the daemon reads the global team dir
+   * directly (its fallback when a link cannot be created). Healthy. */
+  linkFallback?: boolean
   /** Daemon cloud cache `~/.amuxd/teams/<id>/cloud/_secrets`. */
   secretsDirExists: boolean
   secretFileCount: number
@@ -856,8 +859,7 @@ function buildTeamEnvCheck(teamEnv: TeamEnvDiagnostics | null, teamId: string | 
       message: '未选择团队',
     }
   }
-  const linkOk = teamEnv.linkExists && teamEnv.targetAccessible
-  if (!linkOk) {
+  if (!isTeamLinkHealthy(teamEnv)) {
     return {
       id: 'team_env',
       title: '团队环境同步',

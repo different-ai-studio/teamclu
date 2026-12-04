@@ -106,6 +106,71 @@ describe('diagnose send flow', () => {
     expect(findings.some((f) => f.code === 'send.path_ok')).toBe(false)
   })
 
+  it('reports the target agent offline mid-turn instead of "waiting for reply"', () => {
+    const deliveredAt = '2026-12-04T04:03:10.357Z'
+    const findings = diagnose(
+      emptyCtx({
+        outbox: [
+          {
+            messageId: 'm1',
+            sessionId: 's1',
+            state: 'delivered',
+            lastError: null,
+            attemptCount: 1,
+            updatedAt: deliveredAt,
+          },
+        ],
+        traces: [
+          trace({
+            stage: 'session.flow',
+            rawStage: 'send.mentions_resolved',
+            startedAt: '2026-12-04T04:03:10.165Z',
+            detail: { mentionActorIds: ['agent-1'] },
+          }),
+          trace({ stage: 'outbox.attempt', status: 'ok', startedAt: deliveredAt }),
+        ],
+        runtimeActivity: { active: true, lastTurnError: null },
+        agentPresence: {
+          'agent-1': {
+            online: false,
+            displayName: '小驰-AI助理',
+            lastUpdated: Date.parse('2026-12-04T04:03:54.025Z'),
+          },
+        },
+      }),
+    )
+    const offline = findings.find((f) => f.code === 'agent.offline')
+    expect(offline?.status).toBe('fail')
+    expect(offline?.confidence).toBe('high')
+    expect(offline?.message).toContain('小驰-AI助理')
+    expect(offline?.message).toContain('回复过程中离线')
+    expect(findings.some((f) => f.code === 'send.delivered_no_turn')).toBe(false)
+  })
+
+  it('keeps delivered_no_turn when the target agent is online', () => {
+    const findings = diagnose(
+      emptyCtx({
+        outbox: [
+          {
+            messageId: 'm1',
+            sessionId: 's1',
+            state: 'delivered',
+            lastError: null,
+            attemptCount: 1,
+            updatedAt: '2026-09-03T00:01:00.000Z',
+          },
+        ],
+        traces: [
+          trace({ stage: 'outbox.attempt', status: 'ok', detail: { mentionActorIds: ['agent-1'] } }),
+        ],
+        runtimeActivity: { active: true, lastTurnError: null },
+        agentPresence: { 'agent-1': { online: true, displayName: 'A', lastUpdated: 1 } },
+      }),
+    )
+    expect(findings.some((f) => f.code === 'agent.offline')).toBe(false)
+    expect(findings.find((f) => f.code === 'send.delivered_no_turn')?.status).toBe('warn')
+  })
+
   it('ignores another session outbox failure when scoped to this session', () => {
     const findings = diagnose(
       scopeDiagnosticContext(

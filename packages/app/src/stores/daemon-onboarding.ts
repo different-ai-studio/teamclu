@@ -343,6 +343,8 @@ export function resetDaemonOnboardingPostReadyForTests(): void {
   runGeneration += 1
   postReadyTail = Promise.resolve()
   runtimeReadyInflight = null
+  completedDefaultWorkspaceRegistrations.clear()
+  defaultWorkspaceRegistrationInflight.clear()
 }
 
 function schedulePostReadyWork(
@@ -724,7 +726,8 @@ async function ensureDefaultWorkspaceRegistered(teamId: string): Promise<void> {
   const workspacePath = useWorkspaceStore.getState().workspacePath
   // Official `~/.amuxd/...` and white-label `~/.amuxd-<brand>/...` are daemon
   // state dirs, not user project workspaces.
-  if (!workspacePath || /\/\.amuxd(-[^/]+)?\//.test(workspacePath)) return
+  // Both separators: Windows paths are `C:\Users\x\.amuxd\...`.
+  if (!workspacePath || /[\\/]\.amuxd(-[^/\\]+)?[\\/]/.test(workspacePath)) return
 
   const { getLocalDaemonActorId } = await import('@/lib/daemon/daemon-agent-admin')
   let agentId: string | null = null
@@ -736,6 +739,37 @@ async function ensureDefaultWorkspaceRegistered(teamId: string): Promise<void> {
   if (!agentId) {
     throw new Error('local daemon agent id unavailable')
   }
+
+  // Every daemon refresh that reaches ready lands here, and several can
+  // overlap at cold start. Share an in-flight registration of the same
+  // team/agent/path and skip one already completed this app session; a team,
+  // agent or path change is a different key and registers normally.
+  const key = `${teamId}|${agentId}|${workspacePath}`
+  if (completedDefaultWorkspaceRegistrations.has(key)) return
+  const inflight = defaultWorkspaceRegistrationInflight.get(key)
+  if (inflight) return inflight
+  const work = registerDefaultWorkspace(teamId, agentId, workspacePath).then((mirrored) => {
+    // Only a run that also reached the local daemon is final: a mirror skipped
+    // for daemon cloud auth must be retried by a later refresh.
+    if (mirrored) completedDefaultWorkspaceRegistrations.add(key)
+  })
+  defaultWorkspaceRegistrationInflight.set(key, work)
+  try {
+    await work
+  } finally {
+    defaultWorkspaceRegistrationInflight.delete(key)
+  }
+}
+
+const completedDefaultWorkspaceRegistrations = new Set<string>()
+const defaultWorkspaceRegistrationInflight = new Map<string, Promise<void>>()
+
+/** Returns whether the local daemon mirror was written too. */
+async function registerDefaultWorkspace(
+  teamId: string,
+  agentId: string,
+  workspacePath: string,
+): Promise<boolean> {
 
   const name =
     workspacePath.replace(/\/+$/, '').split(/[/\\]/).pop() || workspacePath
@@ -768,11 +802,12 @@ async function ensureDefaultWorkspaceRegistered(teamId: string): Promise<void> {
   // Local daemon registry (cron / model catalog). Needs daemon cloud auth.
   // checkCloudSession already ran before us — if it left cloudAuthExpired,
   // skip without spinning; otherwise one probe is enough.
-  if (useDaemonOnboardingStore.getState().cloudAuthExpired) return
+  if (useDaemonOnboardingStore.getState().cloudAuthExpired) return false
   const auth = await fetchDaemonCloudAuthStatus()
-  if (auth !== 'ok') return
+  if (auth !== 'ok') return false
   const { invoke } = await import('@tauri-apps/api/core')
   await invoke('register_daemon_workspace', { workspacePath })
+  return true
 }
 
 /**

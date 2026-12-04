@@ -697,6 +697,9 @@
     "settings": "设置"
   },
   "chat": {
+    "stream": {
+      "offlineInterrupted": "Agent 已离线，回复中断。等它恢复在线后再发送一次。"
+    },
     "appAction": {
       "anonymous": "访客",
       "app": "应用",

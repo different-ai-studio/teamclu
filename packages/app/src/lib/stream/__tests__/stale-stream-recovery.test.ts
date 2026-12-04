@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { AgentStatus } from "@/lib/proto/amux_pb";
 import {
+  AGENT_OFFLINE_INTERRUPT_GRACE_MS,
   findStaleLiveStreams,
+  isAgentOfflineForTurn,
   STREAM_SILENCE_RECOVERY_MS,
 } from "@/lib/stream/stale-stream-recovery";
 import {
@@ -152,5 +154,83 @@ describe("findStaleLiveStreams — silence fallback", () => {
     expect(
       find({ k: stream({ lastUpdate: NOW - STREAM_SILENCE_RECOVERY_MS + 1 }) }),
     ).toEqual([]);
+  });
+});
+
+describe("findStaleLiveStreams — agent device offline mid-turn", () => {
+  const offlineFor = (ms: number) => () => ({
+    presence: "offline" as const,
+    offlineSince: NOW - ms,
+  });
+  const findWith = (
+    entry: AgentStreamEntry,
+    presenceOf: Parameters<typeof findStaleLiveStreams>[0]["presenceOf"],
+    byRuntimeId: Record<string, RuntimeStateEntry> = {},
+  ) =>
+    findStaleLiveStreams({
+      byKey: { [`s1::${AGENT}`]: entry },
+      byRuntimeId,
+      now: NOW,
+      presenceOf,
+    });
+
+  it("reports a streaming turn whose device is offline past the grace, even with ACTIVE retain and a tool in flight", () => {
+    const entry = stream({
+      lastUpdate: NOW - AGENT_OFFLINE_INTERRUPT_GRACE_MS - 1,
+      turnPhase: "streaming",
+      toolCalls: [{ id: "t1", name: "bash", status: "calling" } as AgentStreamEntry["toolCalls"][number]],
+    });
+    const stale = findWith(
+      entry,
+      offlineFor(AGENT_OFFLINE_INTERRUPT_GRACE_MS + 1),
+      runtime(AgentStatus.ACTIVE, NOW - 60_000),
+    );
+    expect(stale).toEqual([{ sessionId: "s1", actorId: AGENT, reason: "agent-offline" }]);
+  });
+
+  it("waits out the grace window so a brief reconnect does not interrupt", () => {
+    const entry = stream({ lastUpdate: NOW - 60_000, turnPhase: "streaming" });
+    expect(findWith(entry, offlineFor(5_000))).toEqual([]);
+  });
+
+  it("ignores a stale offline retain while deltas keep arriving", () => {
+    const entry = stream({ lastUpdate: NOW - 1_000, turnPhase: "streaming" });
+    expect(findWith(entry, offlineFor(10 * 60_000))).toEqual([]);
+  });
+
+  it("never interrupts on unknown or online presence", () => {
+    const entry = stream({ lastUpdate: NOW - 10 * 60_000, turnPhase: "streaming" });
+    expect(
+      findWith(entry, () => ({ presence: "unknown", offlineSince: null })).map((s) => s.reason),
+    ).not.toContain("agent-offline");
+    expect(
+      findWith(entry, () => ({ presence: "online", offlineSince: null })).map((s) => s.reason),
+    ).not.toContain("agent-offline");
+  });
+
+  it("covers an open dock that statusChange already marked inactive", () => {
+    const entry = stream({
+      active: false,
+      turnPhase: "streaming",
+      lastUpdate: NOW - 60_000,
+    });
+    expect(findWith(entry, offlineFor(60_000))).toEqual([
+      { sessionId: "s1", actorId: AGENT, reason: "agent-offline" },
+    ]);
+  });
+
+  it("skips closed turns", () => {
+    const entry = stream({ active: false, turnPhase: "closed", lastUpdate: NOW - 60_000 });
+    expect(findWith(entry, offlineFor(60_000))).toEqual([]);
+  });
+});
+
+describe("isAgentOfflineForTurn", () => {
+  it("needs both the offline retain and the last event older than the grace", () => {
+    const base = { presence: "offline" as const, now: NOW, graceMs: 20_000 };
+    expect(isAgentOfflineForTurn({ ...base, offlineSince: NOW - 20_000, lastStreamUpdate: NOW - 20_000 })).toBe(true);
+    expect(isAgentOfflineForTurn({ ...base, offlineSince: NOW - 19_999, lastStreamUpdate: NOW - 60_000 })).toBe(false);
+    expect(isAgentOfflineForTurn({ ...base, offlineSince: NOW - 60_000, lastStreamUpdate: NOW - 19_999 })).toBe(false);
+    expect(isAgentOfflineForTurn({ ...base, offlineSince: null, lastStreamUpdate: NOW - 60_000 })).toBe(false);
   });
 });

@@ -13,8 +13,12 @@ export interface DiagnosticDaemonInfo {
 
 export interface DiagnosticTeamEnv {
   teamIdPresent: boolean
+  /** The workspace's `team-knowledge` link (the daemon no longer keeps a
+   * `teamclu-team` link, so that name must not be checked). */
   linkExists: boolean
   targetAccessible: boolean
+  /** No link, but the daemon reads the global team dir directly — healthy. */
+  linkFallback?: boolean
 }
 
 export type TraceStatus = 'ok' | 'error' | 'timeout' | 'skipped'
@@ -67,6 +71,7 @@ export type DiagnosticCauseCode =
   | 'agent.turn_timeout'
   | 'agent.model_provider_error'
   | 'agent.runtime_inactive'
+  | 'agent.offline'
   | 'realtime.mqtt_auth_failed'
   | 'realtime.mqtt_network_failed'
   | 'realtime.mqtt_desktop_only'
@@ -150,4 +155,15 @@ export interface DiagnosticContext {
     active: boolean | null
     lastTurnError: string | null
   }
+  /** LWT-backed presence of agents, keyed by actor id (actor-presence-store).
+   * Lets the send flow tell "agent still thinking" from "agent's device went
+   * offline", which the runtime retains alone cannot (they linger). */
+  agentPresence?: Record<string, DiagnosticAgentPresence>
+}
+
+export interface DiagnosticAgentPresence {
+  online: boolean
+  displayName: string
+  /** ms epoch of the last presence publish seen. */
+  lastUpdated: number
 }

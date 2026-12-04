@@ -122,8 +122,10 @@ fn create_link(link: &Path, target: &Path) -> LinkStatus {
     }
 }
 
+/// Create a directory junction at `link` pointing at `target` (no privilege
+/// needed, unlike a directory symlink). `target` must be absolute.
 #[cfg(windows)]
-fn junction_create(link: &Path, target: &Path) -> std::io::Result<()> {
+pub(crate) fn junction_create(link: &Path, target: &Path) -> std::io::Result<()> {
     use crate::process_util::CommandNoWindow;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
 

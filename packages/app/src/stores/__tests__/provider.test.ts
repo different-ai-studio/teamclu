@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   getDaemonProviders: vi.fn(),
@@ -314,4 +314,75 @@ describe('provider store initAll', () => {
     expect(openaiModels).toEqual(['gpt-4o', 'o3-mini'])
   })
 
+  describe('runtime model changes (polling regression)', () => {
+    const daemonList = [
+      { id: 'openai', display_name: 'OpenAI', authenticated: true, models: ['gpt-4o'] },
+    ]
+
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('signature ignores runtime ids and current-model picks', async () => {
+      const { runtimeModelSetSignature } = await import('../provider')
+      const a = runtimeModelSetSignature({
+        r1: { info: { availableModels: [{ id: 'openai/gpt-4o', displayName: 'GPT-4o' }] } },
+      })
+      const b = runtimeModelSetSignature({
+        r2: { info: { availableModels: [{ id: 'openai/gpt-4o', displayName: 'GPT-4o' }] } },
+        r3: { info: { availableModels: [{ id: 'openai/gpt-4o', displayName: 'GPT-4o' }] } },
+      })
+      const c = runtimeModelSetSignature({
+        r1: { info: { availableModels: [{ id: 'openai/o3', displayName: 'o3' }] } },
+      })
+      expect(a).toBe(b)
+      expect(a).not.toBe(c)
+    })
+
+    it('re-merges locally and coalesces daemon re-reads to one per window', async () => {
+      vi.useFakeTimers()
+      mocks.getDaemonProviders.mockResolvedValue(daemonList)
+      const { useProviderStore, RUNTIME_MODELS_REFETCH_MIN_MS } = await import('../provider')
+
+      await useProviderStore.getState().initAll()
+      expect(mocks.getDaemonProviders).toHaveBeenCalledTimes(1)
+
+      // First runtime change: immediate local merge, one leading re-read.
+      mocks.runtimeById = {
+        r1: { info: { agentType: 4, availableModels: [{ id: 'anthropic/claude', displayName: 'Claude' }] } },
+      }
+      await useProviderStore.getState().syncRuntimeModels()
+      expect(useProviderStore.getState().models).toEqual(
+        expect.arrayContaining([{ provider: 'anthropic', id: 'claude', name: 'Claude' }]),
+      )
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mocks.getDaemonProviders).toHaveBeenCalledTimes(2)
+
+      // A burst of further changes inside the window: merged locally, no read yet.
+      for (let i = 0; i < 5; i++) {
+        mocks.runtimeById = {
+          r1: { info: { agentType: 4, availableModels: [{ id: `anthropic/m${i}`, displayName: `M${i}` }] } },
+        }
+        await useProviderStore.getState().syncRuntimeModels()
+      }
+      expect(useProviderStore.getState().models).toEqual(
+        expect.arrayContaining([{ provider: 'anthropic', id: 'm4', name: 'M4' }]),
+      )
+      expect(mocks.getDaemonProviders).toHaveBeenCalledTimes(2)
+
+      // One trailing read once the window has passed.
+      await vi.advanceTimersByTimeAsync(RUNTIME_MODELS_REFETCH_MIN_MS)
+      expect(mocks.getDaemonProviders).toHaveBeenCalledTimes(3)
+    })
+
+    it('falls back to a daemon read when nothing is cached yet', async () => {
+      mocks.getDaemonProviders.mockResolvedValue(daemonList)
+      const { useProviderStore } = await import('../provider')
+      await useProviderStore.getState().syncRuntimeModels()
+      expect(mocks.getDaemonProviders).toHaveBeenCalledTimes(1)
+      expect(useProviderStore.getState().models).toEqual(
+        expect.arrayContaining([{ provider: 'openai', id: 'gpt-4o', name: 'gpt-4o' }]),
+      )
+    })
+  })
 })

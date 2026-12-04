@@ -43,6 +43,7 @@ const PRIMARY: Partial<Record<DiagnosticCauseCode, RemediationId[]>> = {
   'agent.model_provider_error': ['open_llm'],
   'agent.turn_timeout': ['reselect_model'],
   'send.delivered_no_turn': ['reselect_model', 'retry_diagnose'],
+  'agent.offline': ['retry_diagnose'],
   'model.catalog_unknown': ['retry_diagnose'],
   'send.cloud_insert_failed': ['retry_diagnose'],
   'send.outbox_failed': ['retry_diagnose'],

@@ -196,6 +196,12 @@ pub struct DaemonServer {
     runtime_supervisor: Option<Arc<crate::runtime::RuntimeSupervisor>>,
     /// Applies skills-only refreshes once the workspace becomes idle.
     refresh_auto_apply_task: Option<tokio::task::JoinHandle<()>>,
+    /// Workspace adds whose side effects (team link, initial sync, refresh
+    /// watch, `prepare_workspace`, prewarm) already ran recently, keyed by
+    /// canonical path. A repeat add of the same path for the same team and
+    /// cloud row inside [`peers_workspaces::RECENT_WORKSPACE_ADD_TTL`] only
+    /// re-runs the cloud upsert. See `apply_add_workspace`.
+    recent_workspace_adds: HashMap<String, peers_workspaces::RecentWorkspaceAdd>,
     /// Shared flag written by the MQTT event loop and read by `/v1/info`.
     mqtt_connected_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// Recovery signal receiver is installed into the supervisor exactly once.
@@ -731,6 +737,7 @@ impl DaemonServer {
             refresh_coordinator: None,
             runtime_supervisor: None,
             refresh_auto_apply_task: None,
+            recent_workspace_adds: HashMap::new(),
             mqtt_connected_flag: None,
             // Built without a token source: the HTTP layer owns the TokenStore
             // and has not started yet. HTTP spawn binds tokens + the local
@@ -3462,6 +3469,7 @@ pub(crate) mod tests {
                 refresh_coordinator: None,
                 runtime_supervisor: None,
                 refresh_auto_apply_task: None,
+                recent_workspace_adds: HashMap::new(),
                 mqtt_connected_flag: None,
                 mqtt_recovery_rx: None,
                 mqtt_recovery_handle: crate::mqtt::MqttRecoveryHandle::channel().0,

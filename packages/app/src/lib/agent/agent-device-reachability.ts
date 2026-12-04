@@ -117,6 +117,22 @@ export function resolveAgentDevicePresenceSync(agentActorId: string): AgentDevic
   });
 }
 
+/**
+ * Presence plus "offline since when" for the stale-stream sweep. The time is
+ * when the offline retain (LWT) reached this client, so a reconnect that
+ * republishes `online: true` resets it.
+ */
+export function probeAgentPresenceForStream(agentActorId: string): {
+  presence: AgentDevicePresence;
+  offlineSince: number | null;
+} {
+  const presence = resolveAgentDevicePresenceSync(agentActorId);
+  const entry = useActorPresenceStore.getState().byActorId[agentActorId.trim()];
+  const offlineSince =
+    presence === "offline" && entry && entry.online === false ? entry.lastUpdated : null;
+  return { presence, offlineSince };
+}
+
 async function resolveLocalDaemonSignals(agentActorId: string): Promise<{
   isLocalDaemon: boolean;
   daemonMqttConnected: boolean | null;

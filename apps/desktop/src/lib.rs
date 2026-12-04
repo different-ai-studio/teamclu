@@ -411,7 +411,25 @@ pub fn run() {
             ));
     }
 
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    // Must be the first plugin. Release builds only: debug builds stay
+    // multi-instance so parallel `tauri dev` worktrees and isolated E2E apps
+    // (own AMUXD_HOME / TAURI_MCP_SOCKET) keep working. The lock is keyed by
+    // the bundle identifier, so different brands still run side by side.
+    // TEAMCLU_ALLOW_MULTI_INSTANCE=1 opts a release build out.
+    if single_instance_enabled() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            log::info!(
+                "[single-instance] second launch forwarded to the running app (args={})",
+                argv.len().saturating_sub(1)
+            );
+            if let Some(state) = app.try_state::<commands::window_chrome::MainWindowState>() {
+                commands::window_chrome::show_main_window(app.clone(), state);
+            }
+        }));
+    }
+
+    builder
         .plugin(log_builder.build())
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_shell::init())
@@ -1074,6 +1092,19 @@ pub fn run() {
                 _ => {}
             }
         });
+}
+
+/// Whether this process enforces one running instance per bundle identifier.
+fn single_instance_enabled() -> bool {
+    if cfg!(debug_assertions) {
+        return false;
+    }
+    !matches!(
+        std::env::var("TEAMCLU_ALLOW_MULTI_INSTANCE")
+            .ok()
+            .as_deref(),
+        Some("1") | Some("true")
+    )
 }
 
 // Kept at the end of the file: clippy's `items_after_test_module` fires on a

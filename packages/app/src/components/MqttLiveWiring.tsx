@@ -57,6 +57,7 @@ import { useAcpDebugStore } from "@/stores/acp-debug-store";
 import { isStreamInterruptible, useV2StreamingStore } from "@/stores/v2-streaming-store";
 import { acquireRuntimeStateStore, useRuntimeStateStore } from "@/stores/runtime-state-store";
 import { findStaleLiveStreams, STALE_STREAM_SWEEP_MS } from "@/lib/stream/stale-stream-recovery";
+import { probeAgentPresenceForStream } from "@/lib/agent/agent-device-reachability";
 import { acquireActorPresenceStore } from "@/stores/actor-presence-store";
 import { type Message as TeamcluMessage } from "@/lib/proto/teamclu_pb";
 import { agentStreamKey, mergePendingAgentReplies, registerDiscardPendingStreamReply, rememberLiveEventId, rememberLiveMessageId} from "@/lib/stream/live-agent-stream";
@@ -386,15 +387,35 @@ export function MqttLiveWiring({ userId, teamId, onMyActorId }: MqttLiveWiringPr
     return true;
   }
 
-  /** Log quiet docks. Only an already-Idle turn may flush here. */
+  /** Log quiet docks. Only an already-Idle turn may flush here, except a
+   * turn whose agent device went offline: that one is marked interrupted. */
   function recoverStaleLiveStreams(trigger: string) {
     const stale = findStaleLiveStreams({
       byKey: useV2StreamingStore.getState().byKey,
       byRuntimeId: useRuntimeStateStore.getState().byRuntimeId,
       now: Date.now(),
+      presenceOf: probeAgentPresenceForStream,
     });
     for (const { sessionId, actorId, reason } of stale) {
       const streamKey = agentStreamKey(sessionId, actorId);
+      if (reason === "agent-offline") {
+        // Already Idle: the reply may be complete, so let the normal flush
+        // below try first. Still streaming: the daemon died mid-turn and
+        // nothing will close this dock — stop it and say so, keep content.
+        const offlinePhase = useV2StreamingStore.getState().byKey[streamKey]?.turnPhase;
+        if (offlinePhase !== "awaiting_reply") {
+          const changed = useV2StreamingStore
+            .getState()
+            .markActorOfflineInterrupted(actorId, sessionId);
+          logInterruptMsgDiag(`${trigger}.agentOffline`, {
+            sessionId,
+            actorId,
+            changed,
+            phase: offlinePhase ?? "streaming",
+          });
+          continue;
+        }
+      }
       if (terminalFlushPendingRef.current[streamKey]) {
         // ACP Idle already armed the daemon write_reply wait. Gateway turns
         // persist that row after the channel finish-ack; stealing the dock

@@ -273,17 +273,23 @@ export function AuthGate({ children }: AuthGateProps) {
     markStartup("authgate:mount");
   }, []);
 
+  // Keyed on the signed-in user, not the session object: auth-store replaces
+  // `session` on every auth event (initial events, hourly token refresh), and
+  // each re-run was a full daemon refresh plus a default-workspace
+  // re-registration — 3 back-to-back at cold start in a field diag. Sign-in
+  // and account switches still change the id and re-run this.
+  const sessionUserId = session?.user?.id ?? null;
   useEffect(() => {
     // A join already called enterTeam. Refresh here rebinds the daemon, which
     // is the switchToTeam side effect this path must not repeat.
     if (joinSkipsDaemonRefresh.current) return;
-    if (!(isTauri() && session && bootstrap === "ready")) return;
+    if (!(isTauri() && sessionUserId && bootstrap === "ready")) return;
     const teamId = useCurrentTeamStore.getState().team?.id;
     if (teamId) markLocalAgentInstallPending(teamId);
     void import("@/lib/daemon/local-agent-install").then((m) =>
       m.refreshDaemonUnlessSkipped(),
     );
-  }, [session, bootstrap]);
+  }, [sessionUserId, bootstrap]);
 
   // Claim a stashed invite once the user signs in with a REAL (non-anonymous)
   // account. Member invites can't be claimed anonymously (enforced server-side
