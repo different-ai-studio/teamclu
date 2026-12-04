@@ -141,6 +141,13 @@ interface WorkspaceState {
    * would show up there as a stray top-level folder.
    */
   externalTrees: Record<string, FileNode[]>;
+  /**
+   * Directories whose last listing failed, keyed by
+   * `normalizePathForCompare(path)`, with the error text. `loadDirectory` still
+   * returns `[]` on failure (every caller merges that into a tree), so this is
+   * how the file panel tells "could not list" apart from "empty" (#2154).
+   */
+  directoryLoadErrors: Record<string, string>;
   expandedPaths: Set<string>; // Tracks which directories are expanded (decoupled from tree data)
   loadingPaths: Set<string>; // Tracks which directories are currently loading
   selectedFile: string | null;
@@ -405,6 +412,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   activeTab: "files",
   fileTree: [],
   externalTrees: {},
+  directoryLoadErrors: {},
   expandedPaths: new Set<string>(),
   loadingPaths: new Set<string>(),
   selectedFile: null,
@@ -510,6 +518,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       workspacePath: expandedPath,
       workspaceName: getFolderName(expandedPath),
       fileTree: [],
+      directoryLoadErrors: {},
       expandedPaths: new Set<string>(),
       loadingPaths: new Set<string>(),
       selectedFile: null,
@@ -640,6 +649,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       workspaceName: null,
       daemonHttpReady: false,
       fileTree: [],
+      directoryLoadErrors: {},
       expandedPaths: new Set<string>(),
       loadingPaths: new Set<string>(),
       selectedFile: null,
@@ -691,11 +701,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       return [];
     }
 
+    const fullPath = path === "." ? base : path;
+    const errorKey = normalizePathForCompare(fullPath);
     try {
-      const fullPath = path === "." ? base : path;
       console.log("[Workspace] Loading directory:", fullPath);
       const nodes = await readWorkspaceDirectory(base, fullPath);
       console.log("[Workspace] Found", nodes.length, "entries");
+      if (errorKey in get().directoryLoadErrors) {
+        const { [errorKey]: _cleared, ...rest } = get().directoryLoadErrors;
+        set({ directoryLoadErrors: rest });
+      }
 
       // Root by value, not by the "." shorthand: callers pass either, and a
       // trailing separator must not decide whether the links get pinned.
@@ -703,6 +718,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       return sortWorkspaceEntries(nodes, trim(fullPath) === trim(base));
     } catch (error) {
       console.error("[Workspace] Failed to load directory:", error);
+      set({
+        directoryLoadErrors: {
+          ...get().directoryLoadErrors,
+          [errorKey]: error instanceof Error ? error.message : String(error),
+        },
+      });
       return [];
     }
   },

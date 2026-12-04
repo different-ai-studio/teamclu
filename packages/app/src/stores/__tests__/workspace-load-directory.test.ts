@@ -26,6 +26,7 @@ describe("workspace loadDirectory", () => {
     useWorkspaceStore.setState({
       workspacePath: "/workspace",
       fileTree: [],
+      directoryLoadErrors: {},
       expandedPaths: new Set<string>(),
       loadingPaths: new Set<string>(),
     });
@@ -151,5 +152,37 @@ describe("workspace loadDirectory", () => {
         type: "file",
       },
     ]);
+  });
+
+  // #2154: a failed listing used to come back as `[]` with nothing else, so the
+  // file panel showed "No files found" for a workspace full of files.
+  it("records a failed listing so it can be told apart from an empty directory", async () => {
+    mockInvoke.mockRejectedValueOnce("Failed to read directory '/workspace': denied");
+
+    const result = await useWorkspaceStore.getState().loadDirectory(".");
+
+    expect(result).toEqual([]);
+    expect(useWorkspaceStore.getState().directoryLoadErrors).toEqual({
+      "/workspace": "Failed to read directory '/workspace': denied",
+    });
+  });
+
+  it("clears the recorded error once the directory lists again", async () => {
+    mockInvoke.mockRejectedValueOnce("boom");
+    await useWorkspaceStore.getState().loadDirectory("/workspace/");
+    expect(useWorkspaceStore.getState().directoryLoadErrors).toHaveProperty(["/workspace"]);
+
+    mockInvoke.mockResolvedValueOnce([]);
+    await useWorkspaceStore.getState().loadDirectory(".");
+
+    expect(useWorkspaceStore.getState().directoryLoadErrors).toEqual({});
+  });
+
+  it("does not record an error for a directory that is genuinely empty", async () => {
+    mockInvoke.mockResolvedValueOnce([]);
+
+    await useWorkspaceStore.getState().loadDirectory(".");
+
+    expect(useWorkspaceStore.getState().directoryLoadErrors).toEqual({});
   });
 });

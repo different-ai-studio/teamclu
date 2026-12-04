@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import React from 'react'
 
 // Mock i18n
@@ -12,6 +12,8 @@ vi.mock('react-i18next', () => ({
 // Mutable state that tests can modify
 let mockFileTree: any[] = []
 let mockExpandedPaths = new Set<string>()
+let mockDirectoryLoadErrors: Record<string, string> = {}
+const mockRefreshFileTree = vi.fn().mockResolvedValue(undefined)
 
 const mockSelectFile = vi.fn()
 const mockExpandDirectory = vi.fn().mockResolvedValue(undefined)
@@ -22,6 +24,7 @@ vi.mock('@/stores/workspace', () => ({
     (sel: (s: Record<string, unknown>) => unknown) =>
       sel({
         fileTree: mockFileTree,
+        directoryLoadErrors: mockDirectoryLoadErrors,
         expandedPaths: mockExpandedPaths,
         loadingPaths: new Set<string>(),
         selectedFile: null,
@@ -35,7 +38,7 @@ vi.mock('@/stores/workspace', () => ({
         collapseDirectory: mockCollapseDirectory,
         setFocusedPath: vi.fn(),
         pushUndo: vi.fn(),
-        refreshFileTree: vi.fn().mockResolvedValue(undefined),
+        refreshFileTree: mockRefreshFileTree,
         clearSelection: vi.fn(),
         clipboardPaths: [],
         clipboardMode: null,
@@ -47,6 +50,8 @@ vi.mock('@/stores/workspace', () => ({
       getState: () => ({
         selectedFiles: [],
         fileTree: mockFileTree,
+        externalTrees: {},
+        refreshFileTree: mockRefreshFileTree,
         clearSelection: vi.fn(),
         setClipboard: vi.fn(),
         clipboardPaths: [],
@@ -122,12 +127,27 @@ describe('FileTree', () => {
     vi.clearAllMocks()
     mockFileTree = []
     mockExpandedPaths = new Set()
+    mockDirectoryLoadErrors = {}
   })
 
   it('shows "No files found" when file tree is empty', () => {
     mockFileTree = []
     render(<FileTree />)
     expect(screen.getByText('No files found')).toBeDefined()
+  })
+
+  // #2154: a workspace whose listing failed rendered as "No files found".
+  it('shows the load error with a retry instead of "No files found" when the root failed to list', () => {
+    mockFileTree = []
+    mockDirectoryLoadErrors = { '/workspace': "Failed to read metadata 'D:/Tc-work/nul'" }
+
+    render(<FileTree />)
+
+    expect(screen.queryByText('No files found')).toBeNull()
+    expect(screen.getByText("Couldn't load files")).toBeDefined()
+    expect(screen.getByText("Failed to read metadata 'D:/Tc-work/nul'")).toBeDefined()
+    fireEvent.click(screen.getByText('Retry'))
+    expect(mockRefreshFileTree).toHaveBeenCalledTimes(1)
   })
 
   it('renders file tree items when tree has entries', () => {
