@@ -880,6 +880,9 @@ impl DaemonServer {
                     online: true,
                     display_name: self.config.actor.name.clone(),
                     timestamp: chrono::Utc::now().timestamp(),
+                    // Capability, not state: it must not drop out of the
+                    // retain between this and the full snapshot.
+                    fast_liveness: true,
                     ..Default::default()
                 })
                 .await

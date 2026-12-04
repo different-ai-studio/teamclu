@@ -1,6 +1,7 @@
 import { create, fromBinary, toBinary } from '@bufbuild/protobuf'
 import {
   FetchWorkspacesRequestSchema,
+  PingRequestSchema,
   RpcRequestSchema,
   RpcResponseSchema,
   RuntimeStartRequestSchema,
@@ -474,6 +475,30 @@ export async function probeAgentRpcReachability(args: {
         case: 'fetchWorkspaces',
         value: create(FetchWorkspacesRequestSchema, {}),
       }
+    }, args.targetActorId, args.timeoutMs)
+    return 'reachable'
+  } catch (error) {
+    if (error instanceof TeamcluRpcTransportError && error.kind === 'target-timeout') {
+      return 'unreachable'
+    }
+    return 'indeterminate'
+  }
+}
+
+/**
+ * Liveness via `RpcRequest.ping`, which a daemon advertising
+ * `ActorPresence.fast_liveness` answers in its MQTT receive loop — so the
+ * answer does not wait behind a runtimeStart the daemon is busy with (#2157).
+ * Do not send it to a daemon without that flag: an older one queues it behind
+ * the pump like any other RPC.
+ */
+export async function pingAgentLiveness(args: {
+  targetActorId: string
+  timeoutMs?: number
+}): Promise<'reachable' | 'unreachable' | 'indeterminate'> {
+  try {
+    await sendRequest((req) => {
+      req.method = { case: 'ping', value: create(PingRequestSchema, {}) }
     }, args.targetActorId, args.timeoutMs)
     return 'reachable'
   } catch (error) {

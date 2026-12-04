@@ -186,8 +186,13 @@ message RpcRequest {
     RuntimeCommandRequest runtime_command = 48;
     AgentCapabilityManagementRequest agent_capability_management = 49;
     SessionPermissionModeRequest session_permission_mode = 50;
+    // Liveness only. Answered with `success = true` and no result. See
+    // `ActorPresence.fast_liveness` for when a client may rely on it.
+    PingRequest ping = 51;
   }
 }
+
+message PingRequest {}
 
 // An AcpCommand addressed by (actor, session) instead of by a spawn id.
 //

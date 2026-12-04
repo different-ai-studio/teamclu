@@ -331,6 +331,8 @@ impl DaemonServer {
             default_workspace_models,
             default_model: String::new(),
             available_commands: actor_available_commands,
+            // Pings are answered off the message pump (mqtt/fast_liveness.rs).
+            fast_liveness: true,
         };
 
         let publisher = Publisher::new_from_handle(self.publisher_handle.clone(), &self.topics);

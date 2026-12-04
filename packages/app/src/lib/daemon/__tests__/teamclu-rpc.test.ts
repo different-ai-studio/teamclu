@@ -188,6 +188,29 @@ describe('teamclu-rpc', () => {
     expect(lastRpcResponseAt('dev-silent')).toBeUndefined()
   })
 
+  it('pingAgentLiveness sends a ping and treats any answer as reachable (#2157)', async () => {
+    const { fromBinary } = await import('@bufbuild/protobuf')
+    const { RpcRequestSchema } = await import('@/lib/proto/teamclu_pb')
+    const { pingAgentLiveness } = await import('@/lib/daemon/teamclu-rpc')
+    await acquireTeamcluRpcForTest('team-1', 'member-1')
+
+    const promise = pingAgentLiveness({ targetActorId: 'dev-a', timeoutMs: 1_000 })
+    const [topic, bytes] = mockPublish.mock.calls.at(-1) as [string, Uint8Array]
+    const request = fromBinary(RpcRequestSchema, bytes)
+    expect(topic).toBe('amux/team-1/dev-a/rpc/req')
+    expect(request.method.case).toBe('ping')
+    envelopeHandler!({
+      topic: 'amux/team-1/member-1/rpc/res',
+      bytes: Array.from(toBinary(RpcResponseSchema, create(RpcResponseSchema, {
+        requestId: request.requestId,
+        success: true,
+      }))),
+    })
+    await expect(promise).resolves.toBe('reachable')
+
+    await expect(pingAgentLiveness({ targetActorId: 'dev-b', timeoutMs: 10 })).resolves.toBe('unreachable')
+  })
+
   it('ignores envelopes for unmatched topics', async () => {
     const { runtimeStart } = await import('@/lib/daemon/teamclu-rpc')
     await acquireTeamcluRpcForTest('team-1', 'member-1')

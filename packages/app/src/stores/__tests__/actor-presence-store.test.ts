@@ -96,6 +96,25 @@ describe('actor-presence-store', () => {
     expect(entry.displayName).toBe('Macmini')
   })
 
+  it('carries the fastLiveness capability, and drops it on an older daemon (#2157)', async () => {
+    const { useActorPresenceStore } = await import('../actor-presence-store')
+    await acquireActorPresenceStoreForTest('team-1')
+
+    const publish = (fastLiveness: boolean) => envelopeHandler!({
+      topic: 'amux/team-1/actor-mac/state',
+      bytes: Array.from(toBinary(
+        ActorPresenceSchema,
+        create(ActorPresenceSchema, { online: true, displayName: 'Macmini', fastLiveness }),
+      )),
+    })
+
+    publish(true)
+    expect(useActorPresenceStore.getState().byActorId['actor-mac'].fastLiveness).toBe(true)
+    // An older daemon never sets the field; proto3 reads it as false.
+    publish(false)
+    expect(useActorPresenceStore.getState().byActorId['actor-mac'].fastLiveness).toBe(false)
+  })
+
   it('reflects LWT offline transition', async () => {
     const { useActorPresenceStore } = await import('../actor-presence-store')
     await acquireActorPresenceStoreForTest('team-1')

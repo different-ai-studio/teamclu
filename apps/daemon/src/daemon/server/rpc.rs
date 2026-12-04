@@ -573,6 +573,18 @@ impl DaemonServer {
                 )
                 .await
             }
+            // Normally answered in the MQTT receive loop and never queued
+            // (mqtt/fast_liveness.rs). It lands here over local HTTP, and from
+            // the broker in support mode, where `handle_rpc_request` has
+            // already refused it.
+            Some(Method::Ping(_)) => RpcResponse {
+                request_id: request.request_id.clone(),
+                success: true,
+                error: String::new(),
+                requester_client_id: request.requester_client_id.clone(),
+                requester_actor_id: request.requester_actor_id.clone(),
+                result: None,
+            },
             Some(Method::RemoteToolInvoke(_)) => not_yet_implemented(
                 &request,
                 "RemoteToolInvoke is handled by clients, not daemon",
