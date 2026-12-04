@@ -114,6 +114,63 @@ paths:
         '404':
           $ref: '#/components/responses/problemNotFound'
 
+  /v1/workspaces/ensure-default:
+    post:
+      operationId: ensureDefaultWorkspace
+      summary: Ensure this agent has a default workspace on this machine (ADR-0017)
+      description: |
+        Returns the agent's default workspace when it exists on this machine.
+        Otherwise the daemon creates `~/<product name>` (`~/TeamClu` on the
+        official build; from `TEAMCLU_APP_DISPLAY_NAME`), registers it and makes
+        it the agent default. The desktop never picks this folder itself.
+        Scope `workspace:write`.
+      tags: [workspaces]
+      responses:
+        '200':
+          description: The default workspace
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListedWorkspace'
+        '503':
+          description: Daemon not onboarded to a team, or no daemon actor wired
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /v1/system-prompt:
+    get:
+      operationId: getSystemPrompt
+      summary: The device-wide system prompt (ADR-0017)
+      description: >-
+        One prompt for every workspace this daemon runs agents in, stored at
+        `<amuxd home>/system-prompt.md`. Runtimes receive it (trimmed, with the
+        skill-creation policy appended) when they start. Replaces the
+        per-workspace `systemPrompt` key, adopted once on upgrade.
+      tags: [workspaces]
+      responses:
+        '200':
+          description: Prompt verbatim; empty string when unset
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SystemPrompt'
+    put:
+      operationId: putSystemPrompt
+      summary: Save the device-wide system prompt ("" clears it)
+      description: Requires `workspace:write`. Running runtimes pick it up when they next start.
+      tags: [workspaces]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SystemPrompt'
+      responses:
+        '204':
+          description: Saved
+
 components:
   parameters:
     workspaceId:
@@ -131,6 +188,25 @@ components:
         type: string
 
   schemas:
+    ListedWorkspace:
+      type: object
+      required: [workspace_id, path, display_name, is_default]
+      properties:
+        workspace_id:
+          type: string
+          description: Cloud `amux.workspaces` row id
+        path:
+          type: string
+        display_name:
+          type: string
+        is_default:
+          type: boolean
+    SystemPrompt:
+      type: object
+      required: [prompt]
+      properties:
+        prompt:
+          type: string
     ProviderAuthMethod:
       type: object
       required: [type, label]

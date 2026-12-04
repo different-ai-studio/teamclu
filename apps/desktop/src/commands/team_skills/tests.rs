@@ -32,7 +32,6 @@ use teamclu_types::skill_frontmatter::parse_frontmatter;
 
 fn request(slug: &str) -> TeamSkillInstallRequest {
     TeamSkillInstallRequest {
-        workspace_path: None,
         slug: slug.to_string(),
         team_id: Some("team-a".into()),
         download_url: String::new(),
@@ -52,7 +51,6 @@ fn request(slug: &str) -> TeamSkillInstallRequest {
 
 fn rebaseline_request(slug: &str, version: i64) -> TeamSkillRebaselineRequest {
     TeamSkillRebaselineRequest {
-        workspace_path: None,
         slug: slug.to_string(),
         team_id: Some("team-a".into()),
         version,
@@ -152,22 +150,19 @@ fn uninstall_survives_a_missing_or_unparseable_config() {
     let home = tempfile::tempdir().expect("tempdir");
     let _home = crate::test_home::HomeGuard::set(home.path());
 
-    let bare = tempfile::tempdir().expect("tempdir");
-    team_skill_uninstall_blocking(
-        Some(bare.path().display().to_string()),
-        "deploy-check".into(),
-        Some(true),
-    )
-    .expect("uninstall with no config");
+    team_skill_uninstall_blocking("deploy-check".into(), Some(true))
+        .expect("uninstall with no lockfile");
 
-    let broken = tempfile::tempdir().expect("tempdir");
-    std::fs::write(broken.path().join("opencode.json"), "{not json").unwrap();
-    team_skill_uninstall_blocking(
-        Some(broken.path().display().to_string()),
-        "deploy-check".into(),
-        Some(true),
-    )
-    .expect("uninstall with broken config");
+    // A lockfile that does not parse reads as empty; uninstall still succeeds.
+    let lock = home
+        .path()
+        .join(".agents")
+        .join(".clawhub")
+        .join("lock.json");
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    std::fs::write(&lock, "{not json").unwrap();
+    team_skill_uninstall_blocking("deploy-check".into(), Some(true))
+        .expect("uninstall with broken lockfile");
 }
 
 #[test]

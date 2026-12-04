@@ -18,6 +18,12 @@ import { useWorkspaceStore } from '@/stores/workspace'
 export type SessionLocalWorkspace = {
   /** The agent running on this machine is seated in the active session. */
   hasLocalAgent: boolean
+  /**
+   * The session's roster has loaded, so `hasLocalAgent: false` is an answer
+   * rather than "not known yet". Callers that hide or close the files pane wait
+   * for it; otherwise every switch between two local sessions flickers.
+   */
+  rosterLoaded: boolean
   /** That agent's actor id — the seat a folder picked in the files pane is written to. */
   agentId: string | null
   /** That agent's display name, for the file-tree footer. */
@@ -44,23 +50,17 @@ export type SessionLocalWorkspace = {
    * confirmed — a failed read must not invite overwriting a bound seat.
    */
   needsWorkspace: boolean
-  /**
-   * Display names of the session's agents that run on other machines. Lets the
-   * header explain why the files entry is unavailable instead of dropping it.
-   * Filled whether or not the local agent is seated.
-   */
-  otherAgentNames: string[]
 }
 
 const EMPTY: SessionLocalWorkspace = {
   hasLocalAgent: false,
+  rosterLoaded: false,
   agentId: null,
   agentName: null,
   path: null,
   bindingResolved: false,
   boundPath: null,
   needsWorkspace: false,
-  otherAgentNames: [],
 }
 
 type ResolvedBinding = { path: string | null; needsWorkspace: boolean }
@@ -197,13 +197,10 @@ export function useSessionLocalWorkspace(): SessionLocalWorkspace {
 
   return React.useMemo(() => {
     if (!sessionId) return EMPTY
-    const otherAgentNames = (participants ?? [])
-      .filter((p) => p.isAgent && p.actorId !== localAgentId)
-      .map((p) => p.displayName?.trim())
-      .filter((name): name is string => !!name)
-    if (!localAgentId) return otherAgentNames.length ? { ...EMPTY, otherAgentNames } : EMPTY
+    const rosterLoaded = participants !== undefined
+    if (!localAgentId) return { ...EMPTY, rosterLoaded }
     const participant = (participants ?? []).find((p) => p.actorId === localAgentId)
-    if (!participant) return otherAgentNames.length ? { ...EMPTY, otherAgentNames } : EMPTY
+    if (!participant) return { ...EMPTY, rosterLoaded }
 
     const bindingResolved = bound?.sessionId === sessionId
     const boundPath = bindingResolved ? bound.path : null
@@ -212,13 +209,13 @@ export function useSessionLocalWorkspace(): SessionLocalWorkspace {
 
     return {
       hasLocalAgent: true,
+      rosterLoaded,
       agentId: localAgentId,
       agentName: participant.displayName || null,
       path: settled ? boundPath : null,
       bindingResolved,
       boundPath,
       needsWorkspace: bindingResolved && !boundPath && bound.needsWorkspace,
-      otherAgentNames,
     }
   }, [sessionId, localAgentId, participants, bound, workspacePath])
 }

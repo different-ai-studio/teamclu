@@ -154,6 +154,8 @@ pub struct MockState {
     pub ensured_agent_types: Vec<(Vec<String>, String)>,
     pub default_workspace_ids: Vec<String>,
     pub set_default_workspace_error: Option<String>,
+    /// When set, `get_agent_defaults` fails with this message (a Cloud API blip).
+    pub agent_defaults_error: Option<String>,
     /// Per-team registry rows returned by `team_skills`.
     pub team_skills: HashMap<String, Vec<super::TeamSkillRow>>,
     /// `(team_id, slug, version)` writes made by `record_team_skill_install`.
@@ -551,6 +553,13 @@ impl Backend for MockBackend {
 
     async fn get_agent_defaults(&self, agent_id: &str) -> BackendResult<AgentDefaults> {
         let st = self.state.lock().unwrap();
+        if let Some(message) = &st.agent_defaults_error {
+            return Err(BackendError::Provider {
+                provider: "mock",
+                code: None,
+                message: message.clone(),
+            });
+        }
         Ok(st.agent_defaults.get(agent_id).cloned().unwrap_or_default())
     }
 

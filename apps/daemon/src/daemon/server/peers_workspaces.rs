@@ -203,6 +203,25 @@ impl DaemonServer {
             return (true, String::new(), Some(info));
         }
 
+        // First-time setup the desktop used to do from `setWorkspace` before
+        // the daemon owned workspaces (ADR-0017): starter AGENTS.md/CLAUDE.md
+        // in a nearly empty folder (never overwriting), the meta dir in
+        // `.gitignore`, and any cron jobs the desktop's old scheduler kept in
+        // this folder. All idempotent and best-effort.
+        if let Err(e) =
+            crate::config::workspace_settings::seed_default_instructions(&canonical, None)
+        {
+            warn!(path = %canonical_str, error = %e, "seeding workspace instructions failed");
+        }
+        if let Err(e) = crate::config::workspace_settings::ensure_gitignore_entries(&canonical) {
+            warn!(path = %canonical_str, error = %e, "ensuring workspace .gitignore failed");
+        }
+        {
+            let cron = self.cron_service.clone();
+            let ws = canonical.clone();
+            tokio::spawn(async move { cron.import_legacy_workspace(&ws).await });
+        }
+
         // Promote to the agent's cloud default when none is set yet — mirrors
         // the old "first workspace ever added / no local default" heuristic
         // now that the cloud `agents.default_workspace_id` is the only copy.
