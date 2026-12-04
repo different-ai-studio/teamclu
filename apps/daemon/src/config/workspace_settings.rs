@@ -221,8 +221,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ws = dir.path();
         ensure_gitignore_entries(ws).unwrap();
+        // The entry is the brand's meta dir, resolved like the code under test
+        // does — never a hand-written dir name (storage_lint).
+        let entry = format!("{}/", teamclu_runtime_env::WORKSPACE_META_DIR);
         let first = std::fs::read_to_string(ws.join(".gitignore")).unwrap();
-        assert!(first.contains(".teamclu/"));
+        assert!(first.contains(&entry));
         ensure_gitignore_entries(ws).unwrap();
         assert_eq!(
             std::fs::read_to_string(ws.join(".gitignore")).unwrap(),
@@ -233,6 +236,6 @@ mod tests {
         ensure_gitignore_entries(ws).unwrap();
         let appended = std::fs::read_to_string(ws.join(".gitignore")).unwrap();
         assert!(appended.starts_with("node_modules\n"));
-        assert_eq!(appended.matches(".teamclu/").count(), 1);
+        assert_eq!(appended.matches(entry.as_str()).count(), 1);
     }
 }
