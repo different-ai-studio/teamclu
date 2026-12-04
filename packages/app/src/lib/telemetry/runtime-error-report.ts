@@ -119,6 +119,19 @@ export function isCancelledRuntimeFailure(reason: string | undefined): boolean {
   return classifyRuntimeFailureReason(reason) === 'rpc_disposed'
 }
 
+/**
+ * The target daemon did not answer runtimeStart within the RPC window
+ * (`rpc timeout after 20000ms` on the MQTT path, `local rpc timeout …` on
+ * loopback). That is "slow", not "not started": the daemon usually finishes the
+ * start a few seconds later and publishes an ACTIVE retain, and the
+ * `session_runtime_retry` tick re-ensures meanwhile. Shown as a retrying
+ * warning, never as "未启动" (#2145).
+ */
+export function isRuntimeRpcTimeout(reason: string | undefined): boolean {
+  const kind = classifyRuntimeFailureReason(reason)
+  return kind === 'rpc_timeout' || kind === 'local_rpc_timeout'
+}
+
 /** A daemon → Cloud API transport failure that the runtime retry loop can recover. */
 export function isTransientRuntimeNetworkFailure(reason: string | undefined): boolean {
   return classifyRuntimeFailureReason(reason) === 'cloud_network_error'
@@ -186,6 +199,11 @@ function levelFor(
   // come back as an error either.
   if (reasonKind === 'active_turn') return 'warning'
   if (reasonKind === 'agent_http_error') return 'warning'
+  // Recoverable: the retry tick re-ensures and the daemon usually finishes the
+  // start anyway. Still reported — the rate is the signal for daemons that
+  // never answer (e.g. stale retained presence letting a dormant device
+  // through the gate) — but not as an error (#2145).
+  if (reasonKind === 'rpc_timeout' || reasonKind === 'local_rpc_timeout') return 'warning'
   return 'error'
 }
 

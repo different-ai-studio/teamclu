@@ -1,12 +1,21 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { create } from "@bufbuild/protobuf";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { RuntimeInfoSchema, RuntimeLifecycle } from "@/lib/proto/amux_pb";
+import { attachmentKey, useRuntimeStateStore } from "@/stores/runtime-state-store";
 
 const mocks = vi.hoisted(() => ({
   toastError: vi.fn(),
+  toastWarning: vi.fn(),
+  toastDismiss: vi.fn(),
   reportRuntimeStartFailure: vi.fn(),
 }));
 
 vi.mock("sonner", () => ({
-  toast: { error: (...args: unknown[]) => mocks.toastError(...args) },
+  toast: {
+    error: (...args: unknown[]) => mocks.toastError(...args),
+    warning: (...args: unknown[]) => mocks.toastWarning(...args),
+    dismiss: (...args: unknown[]) => mocks.toastDismiss(...args),
+  },
 }));
 
 vi.mock("@/lib/telemetry/runtime-error-report", async (importOriginal) => {
@@ -31,7 +40,14 @@ async function flush(): Promise<void> {
 describe("notifyRuntimeStartFailures", () => {
   beforeEach(() => {
     mocks.toastError.mockClear();
+    mocks.toastWarning.mockClear();
+    mocks.toastDismiss.mockClear();
     mocks.reportRuntimeStartFailure.mockClear();
+    useRuntimeStateStore.getState().clear();
+  });
+
+  afterEach(() => {
+    useRuntimeStateStore.getState().clear();
   });
 
   it("does not toast a request we cancelled ourselves", async () => {
@@ -127,11 +143,76 @@ describe("notifyRuntimeStartFailures", () => {
     const { notifyRuntimeStartFailures } = await import("@/lib/teamclu/ensure-agent-runtime");
 
     notifyRuntimeStartFailures([
-      { agentActorId: "agent-1", code: "runtime_rpc_failed", reason: "rpc timeout after 20000ms" },
+      { agentActorId: "agent-1", code: "runtime_rpc_failed", reason: "runtimeStart rejected" },
     ]);
     await flush();
 
     expect(mocks.toastError).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows an rpc timeout as a localized retrying warning, not 未启动 (#2145)", async () => {
+    const i18n = (await import("@/lib/i18n")).default;
+    const { notifyRuntimeStartFailures } = await import("@/lib/teamclu/ensure-agent-runtime");
+
+    notifyRuntimeStartFailures(
+      [{ agentActorId: "agent-123456789", code: "runtime_rpc_failed", reason: "rpc timeout after 20000ms" }],
+      { sessionId: "sess-1", trigger: "send" },
+    );
+    await flush();
+
+    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(mocks.toastWarning).toHaveBeenCalledTimes(1);
+    const [title, options] = mocks.toastWarning.mock.calls[0] as [
+      string,
+      { id: string; description: string },
+    ];
+    expect(title).toBe(i18n.t("daemon.agentRuntime.rpcTimeoutTitle"));
+    expect(title).not.toBe(i18n.t("daemon.agentRuntime.notStartedTitle"));
+    expect(options.id).toBe("runtime-start-failed-agent-123456789");
+    expect(options.description).toBe(
+      i18n.t("daemon.agentRuntime.rpcTimeoutDesc", { shortId: "agent-12" }),
+    );
+    expect(options.description).not.toContain("rpc timeout");
+  });
+
+  it("dismisses the timeout toast once the runtime turns ACTIVE", async () => {
+    const { notifyRuntimeStartFailures } = await import("@/lib/teamclu/ensure-agent-runtime");
+
+    notifyRuntimeStartFailures(
+      [{ agentActorId: "agent-1", code: "runtime_rpc_failed", reason: "rpc timeout after 20000ms" }],
+      { sessionId: "sess-1", trigger: "send" },
+    );
+    await flush();
+    expect(mocks.toastWarning).toHaveBeenCalledTimes(1);
+    expect(mocks.toastDismiss).not.toHaveBeenCalled();
+
+    // An unrelated session going ACTIVE must not close it.
+    useRuntimeStateStore.getState().upsert(
+      attachmentKey("agent-1", "sess-other"),
+      "agent-1",
+      create(RuntimeInfoSchema, { state: RuntimeLifecycle.ACTIVE }),
+    );
+    expect(mocks.toastDismiss).not.toHaveBeenCalled();
+
+    useRuntimeStateStore.getState().upsert(
+      attachmentKey("agent-1", "sess-1"),
+      "agent-1",
+      create(RuntimeInfoSchema, { state: RuntimeLifecycle.ACTIVE }),
+    );
+    expect(mocks.toastDismiss).toHaveBeenCalledWith("runtime-start-failed-agent-1");
+  });
+
+  it("localizes transport reasons on a non-timeout code too", async () => {
+    const i18n = (await import("@/lib/i18n")).default;
+    const { notifyRuntimeStartFailures } = await import("@/lib/teamclu/ensure-agent-runtime");
+
+    notifyRuntimeStartFailures([
+      { agentActorId: "agent-1", code: "runtime_rejected", reason: "mqtt disconnected" },
+    ]);
+    await flush();
+
+    const [, options] = mocks.toastError.mock.calls[0] as [string, { description: string }];
+    expect(options.description).toBe(i18n.t("daemon.agentRuntime.transportOfflineDesc"));
   });
 
   it("toasts only the real failures in a mixed batch", async () => {

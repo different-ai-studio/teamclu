@@ -20,7 +20,11 @@ import {
   planAgentTransports,
   resolveAgentTransport,
 } from "@/lib/teamclu/agent-transport";
-import { useRuntimeStateStore } from "@/stores/runtime-state-store";
+import {
+  resolveSessionAttachmentEntry,
+  useRuntimeStateStore,
+} from "@/stores/runtime-state-store";
+import { RuntimeLifecycle } from "@/lib/proto/amux_pb";
 import {
   resolveRuntimeStateEntryForAgent,
   runtimeTargetsForSession,
@@ -38,8 +42,10 @@ import {
 } from "@/lib/teamclu/runtime-rpc-timeouts";
 import { sessionFlowError, sessionFlowLog } from "@/lib/session/session-flow-log";
 import {
+  classifyRuntimeFailureReason,
   isActiveTurnRefusal,
   isCancelledRuntimeFailure,
+  isRuntimeRpcTimeout,
   isTransientRuntimeNetworkFailure,
   reportRuntimeEnsureCrash,
   reportRuntimeRpcNotReady,
@@ -79,9 +85,30 @@ async function ensureAgentIsSessionParticipant(sessionId: string, agentActorId: 
   logDebug("client:participant_added", { sessionId, agentActorId }, { sessionId, actorId: agentActorId });
 }
 
+/**
+ * Transport-layer reasons ("rpc timeout after 20000ms", "mqtt disconnected",
+ * "teamclu-rpc not initialized") are client-side strings, not daemon
+ * diagnostics: they say nothing the localized copy does not, and they reached
+ * zh-CN users as raw English (#2145). Real daemon text still falls through.
+ */
+function localizedTransportDescription(reason: string, shortId: string): string | null {
+  switch (classifyRuntimeFailureReason(reason)) {
+    case "rpc_timeout":
+    case "local_rpc_timeout":
+      return i18n.t("daemon.agentRuntime.rpcTimeoutDesc", { shortId });
+    case "mqtt_disconnected":
+      return i18n.t("daemon.agentRuntime.transportOfflineDesc");
+    case "rpc_not_initialized":
+      return i18n.t("daemon.agentRuntime.rpcNotReadyDesc");
+    default:
+      return null;
+  }
+}
+
 function failureDescription(failure: RuntimeStartFailure): string {
   const shortId = failure.agentActorId.slice(0, 8);
   const trimmed = failure.reason.trim();
+  const transport = localizedTransportDescription(trimmed, shortId);
   // Stable daemon marker (opencode supervisor / pi process spawn): the
   // configured runtime for the daemon's team is not installed on that device.
   // Localize into an actionable message instead of showing the raw ENOENT.
@@ -106,15 +133,64 @@ function failureDescription(failure: RuntimeStartFailure): string {
     case "session_workspace_unbound":
       return i18n.t("daemon.agentRuntime.sessionWorkspaceUnboundDesc", { shortId });
     case "runtime_rejected":
-      return trimmed || i18n.t("daemon.agentRuntime.notStartedDesc", { shortId });
     case "runtime_rpc_failed":
-      return trimmed || i18n.t("daemon.agentRuntime.notStartedDesc", { shortId });
+      return transport ?? (trimmed || i18n.t("daemon.agentRuntime.notStartedDesc", { shortId }));
     case "host_capacity_timeout":
       return i18n.t("daemon.agentRuntime.hostCapacityDesc");
     default:
-      return trimmed || i18n.t("daemon.agentRuntime.notStartedDesc", { shortId });
+      return transport ?? (trimmed || i18n.t("daemon.agentRuntime.notStartedDesc", { shortId }));
   }
 }
+
+function runtimeStartToastId(agentActorId: string): string {
+  return `runtime-start-failed-${agentActorId}`;
+}
+
+/** One pending "dismiss when ACTIVE" watcher per agent toast id. */
+const toastRecoveryWatchers = new Map<string, () => void>();
+
+function isAttachmentActive(agentActorId: string, sessionId: string): boolean {
+  const entry = resolveSessionAttachmentEntry(
+    agentActorId,
+    sessionId,
+    useRuntimeStateStore.getState().byRuntimeId,
+  );
+  return entry?.info.state === RuntimeLifecycle.ACTIVE;
+}
+
+/**
+ * A slow daemon usually finishes the start after the RPC gave up and publishes
+ * an ACTIVE retain. Close the "retrying" toast then, so it does not outlive the
+ * problem it describes (#2145). Bounded by the toast's own lifetime.
+ */
+function dismissToastWhenRuntimeActive(
+  dismiss: (id: string) => void,
+  agentActorId: string,
+  sessionId: string,
+  lifetimeMs: number,
+): void {
+  const toastId = runtimeStartToastId(agentActorId);
+  toastRecoveryWatchers.get(toastId)?.();
+  if (isAttachmentActive(agentActorId, sessionId)) {
+    dismiss(toastId);
+    return;
+  }
+  let unsubscribe: () => void = () => {};
+  const stop = () => {
+    clearTimeout(timer);
+    unsubscribe();
+    if (toastRecoveryWatchers.get(toastId) === stop) toastRecoveryWatchers.delete(toastId);
+  };
+  const timer = setTimeout(stop, lifetimeMs);
+  unsubscribe = useRuntimeStateStore.subscribe(() => {
+    if (!isAttachmentActive(agentActorId, sessionId)) return;
+    dismiss(toastId);
+    stop();
+  });
+  toastRecoveryWatchers.set(toastId, stop);
+}
+
+const RUNTIME_START_TOAST_DURATION_MS = 8000;
 
 /** Exported for tests; every production call site is in this module. */
 export function notifyRuntimeStartFailures(
@@ -147,15 +223,32 @@ export function notifyRuntimeStartFailures(
   if (toastable.length === 0) return;
   void import("sonner").then(({ toast }) => {
     for (const failure of toastable) {
+      const options = {
+        id: runtimeStartToastId(failure.agentActorId),
+        description: failureDescription(failure),
+        duration: RUNTIME_START_TOAST_DURATION_MS,
+      };
+      // A timeout means "slow", not "not started": the retry tick re-ensures
+      // and the daemon usually finishes anyway. Say so, and close the toast
+      // once the runtime is ACTIVE (#2145).
+      if (isRuntimeRpcTimeout(failure.reason)) {
+        toast.warning(i18n.t("daemon.agentRuntime.rpcTimeoutTitle"), options);
+        const sessionId = context.sessionId?.trim();
+        if (sessionId) {
+          dismissToastWhenRuntimeActive(
+            (id) => toast.dismiss(id),
+            failure.agentActorId,
+            sessionId,
+            RUNTIME_START_TOAST_DURATION_MS,
+          );
+        }
+        continue;
+      }
       const titleKey =
         failure.code === "host_capacity_timeout"
           ? "daemon.agentRuntime.hostCapacityTitle"
           : "daemon.agentRuntime.notStartedTitle";
-      toast.error(i18n.t(titleKey), {
-        id: `runtime-start-failed-${failure.agentActorId}`,
-        description: failureDescription(failure),
-        duration: 8000,
-      });
+      toast.error(i18n.t(titleKey), options);
     }
   });
 }
