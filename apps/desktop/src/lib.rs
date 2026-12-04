@@ -487,7 +487,7 @@ pub fn run() {
         .manage(commands::oauth_loopback::OAuthLoopbackState::default())
         .manage(commands::kb_maintainer::KbMaintainerState::default())
         .manage::<crate::mqtt::MqttBus>(std::sync::Arc::new(crate::mqtt::MqttBusInner::new()))
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(ui_watchdog::track_commands(tauri::generate_handler![
             commands::os_full_name,
             commands::get_device_hostname,
             commands::voice_input::voice_input_status,
@@ -707,7 +707,7 @@ pub fn run() {
             commands::team_sync_proxy::oss_sync_list_versions,
             commands::team_sync_proxy::oss_sync_restore_version,
             commands::team_sync_proxy::oss_sync_resolve_conflict,
-        ])
+        ]))
         .setup(move |app| {
             let setup_t0 = std::time::Instant::now();
             ui_watchdog::spawn(app.handle().clone());
