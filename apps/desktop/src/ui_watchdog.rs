@@ -20,7 +20,18 @@
 //! thread and would block on the very freeze being measured. Visibility comes
 //! from the page (`document.visibilityState`), which also covers minimized
 //! windows, where browsers throttle timers and heartbeats legitimately stop.
+//!
+//! Each report also says whether the host's main thread was the stuck one
+//! (TEAMCLU-RUST-1C/1E: heartbeats stopped while the page saw no long task):
+//!
+//! - a probe posted with `run_on_main_thread` every poll, never waited on;
+//!   one still pending past [`MAIN_PROBE_THRESHOLD`] means the event loop is
+//!   blocked (`main_thread_blocked_ms`, tag `ui.main_thread`);
+//! - the IPC commands dispatched last, and the one executing inside the
+//!   dispatch right now. A sync (non-async) Tauri command runs inline there,
+//!   on the main thread, so a long one shows up as `main_thread_command`.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -36,6 +47,14 @@ const POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// could not arrive either, so the gap is not a freeze.
 const SLEEP_GAP: Duration = Duration::from_secs(10);
 const MARKER_FILE: &str = "ui-hang.json";
+/// A main-thread probe still pending after this long means the event loop is
+/// blocked. Probes go out every [`POLL_INTERVAL`] and normally run within
+/// milliseconds, so anything under a poll and a bit is just timing.
+const MAIN_PROBE_THRESHOLD: Duration = Duration::from_secs(3);
+const RECENT_COMMANDS: usize = 8;
+/// Sent every couple of seconds by the page itself: it would push every other
+/// command out of the recent list.
+const UNTRACKED_COMMANDS: &[&str] = &["ui_heartbeat"];
 
 /// The most recent long task the page observed before this heartbeat.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
@@ -155,18 +174,137 @@ struct Snapshot {
     /// Unix seconds when the stall was detected (marker file only).
     #[serde(default)]
     detected_at: u64,
+    #[serde(default)]
+    main_thread_blocked_ms: Option<u64>,
+    #[serde(default)]
+    main_thread_command: Option<String>,
+    #[serde(default)]
+    recent_commands: Vec<String>,
 }
 
 fn snapshot() -> Snapshot {
-    state()
+    let mut snap = state()
         .lock()
         .map(|s| Snapshot {
             route: s.route.clone(),
             last_long_task: s.last_long_task.clone(),
             long_tasks_last_minute: s.long_tasks_last_minute,
-            detected_at: 0,
+            ..Snapshot::default()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if let Ok(diag) = main_thread().lock() {
+        diag.fill(&mut snap, Instant::now());
+    }
+    snap
+}
+
+/// What the host's main thread was doing, for the stall reports.
+#[derive(Debug, Default)]
+struct MainThreadDiag {
+    /// When the probe now pending was posted; `None` once it has run.
+    probe_sent: Option<Instant>,
+    /// The command executing inside the IPC dispatch, and since when.
+    running: Option<(String, Instant)>,
+    /// Most recent first.
+    recent: VecDeque<(String, Instant)>,
+}
+
+impl MainThreadDiag {
+    /// Whether to post a probe now: one at a time, so a blocked thread does
+    /// not pile them up and the pending one keeps its age.
+    fn should_probe(&mut self, now: Instant) -> bool {
+        if self.probe_sent.is_some() {
+            return false;
+        }
+        self.probe_sent = Some(now);
+        true
+    }
+
+    fn probe_ran(&mut self) {
+        self.probe_sent = None;
+    }
+
+    fn command_started(&mut self, name: &str, now: Instant) {
+        if UNTRACKED_COMMANDS.contains(&name) {
+            return;
+        }
+        self.running = Some((name.to_string(), now));
+        self.recent.push_front((name.to_string(), now));
+        self.recent.truncate(RECENT_COMMANDS);
+    }
+
+    fn command_finished(&mut self, name: &str) {
+        if self.running.as_ref().is_some_and(|(n, _)| n == name) {
+            self.running = None;
+        }
+    }
+
+    fn fill(&self, snap: &mut Snapshot, now: Instant) {
+        let ms = |since: Instant| now.saturating_duration_since(since).as_millis() as u64;
+        snap.main_thread_blocked_ms = self
+            .probe_sent
+            .filter(|sent| now.saturating_duration_since(*sent) >= MAIN_PROBE_THRESHOLD)
+            .map(ms);
+        snap.main_thread_command = self
+            .running
+            .as_ref()
+            .map(|(name, since)| format!("{name} ({}ms)", ms(*since)));
+        snap.recent_commands = self
+            .recent
+            .iter()
+            .map(|(name, at)| format!("{name} -{}ms", ms(*at)))
+            .collect();
+    }
+}
+
+fn main_thread() -> &'static Mutex<MainThreadDiag> {
+    static DIAG: OnceLock<Mutex<MainThreadDiag>> = OnceLock::new();
+    DIAG.get_or_init(|| Mutex::new(MainThreadDiag::default()))
+}
+
+/// Wraps the app's invoke handler to note which command is being dispatched.
+/// A sync command runs to completion inside `handler`; an async one is only
+/// spawned there, so it is cleared again at once.
+pub fn track_commands<R, F>(
+    handler: F,
+) -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static
+where
+    R: tauri::Runtime,
+    F: Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static,
+{
+    move |invoke| {
+        let name = invoke.message.command().to_string();
+        if let Ok(mut diag) = main_thread().lock() {
+            diag.command_started(&name, Instant::now());
+        }
+        let handled = handler(invoke);
+        if let Ok(mut diag) = main_thread().lock() {
+            diag.command_finished(&name);
+        }
+        handled
+    }
+}
+
+/// Post a probe unless one is still pending. Never waits for it.
+fn probe_main_thread(app: &tauri::AppHandle, now: Instant) {
+    let post = main_thread()
+        .lock()
+        .map(|mut d| d.should_probe(now))
+        .unwrap_or(false);
+    if !post {
+        return;
+    }
+    let posted = app.run_on_main_thread(|| {
+        if let Ok(mut d) = main_thread().lock() {
+            d.probe_ran();
+        }
+    });
+    if posted.is_err() {
+        // The event loop is gone (quitting): nothing to measure.
+        if let Ok(mut d) = main_thread().lock() {
+            d.probe_ran();
+        }
+    }
 }
 
 fn webview_version() -> String {
@@ -208,6 +346,23 @@ fn report(kind: &str, level: sentry::Level, snap: &Snapshot, duration: Option<Du
                 scope.set_extra("last_long_task_ago_ms", task.ago_ms.into());
             }
             scope.set_extra("long_tasks_last_minute", snap.long_tasks_last_minute.into());
+            scope.set_tag(
+                "ui.main_thread",
+                if snap.main_thread_blocked_ms.is_some() {
+                    "blocked"
+                } else {
+                    "responsive"
+                },
+            );
+            if let Some(ms) = snap.main_thread_blocked_ms {
+                scope.set_extra("main_thread_blocked_ms", ms.into());
+            }
+            if let Some(command) = &snap.main_thread_command {
+                scope.set_extra("main_thread_command", command.clone().into());
+            }
+            if !snap.recent_commands.is_empty() {
+                scope.set_extra("recent_commands", snap.recent_commands.join(", ").into());
+            }
             // One issue per kind and page, not one per duration.
             scope.set_fingerprint(Some(&[kind, route]));
         },
@@ -262,6 +417,9 @@ pub fn spawn(app: tauri::AppHandle) {
 
                 if is_exiting(&app) {
                     return;
+                }
+                if !slept {
+                    probe_main_thread(&app, now);
                 }
                 let action = match state().lock() {
                     Ok(mut guard) => guard.on_poll(now, slept),
@@ -385,5 +543,83 @@ mod tests {
         b.route = None;
         s.on_beat(b, t0 + Duration::from_secs(2));
         assert_eq!(s.route, "skills");
+    }
+
+    #[test]
+    fn pending_probe_past_threshold_reads_as_blocked() {
+        let mut d = MainThreadDiag::default();
+        let t0 = Instant::now();
+        assert!(d.should_probe(t0));
+        // Only one probe at a time: the pending one keeps its age.
+        assert!(!d.should_probe(t0 + Duration::from_secs(2)));
+
+        let mut snap = Snapshot::default();
+        d.fill(&mut snap, t0 + Duration::from_secs(2));
+        assert_eq!(snap.main_thread_blocked_ms, None);
+
+        d.fill(&mut snap, t0 + Duration::from_secs(16));
+        assert_eq!(snap.main_thread_blocked_ms, Some(16_000));
+
+        d.probe_ran();
+        d.fill(&mut snap, t0 + Duration::from_secs(17));
+        assert_eq!(snap.main_thread_blocked_ms, None);
+        assert!(d.should_probe(t0 + Duration::from_secs(18)));
+    }
+
+    #[test]
+    fn sync_command_shows_while_it_runs_and_recent_list_is_bounded() {
+        let mut d = MainThreadDiag::default();
+        let t0 = Instant::now();
+        d.command_started("voice_input_start", t0);
+        let mut snap = Snapshot::default();
+        d.fill(&mut snap, t0 + Duration::from_millis(1500));
+        assert_eq!(
+            snap.main_thread_command.as_deref(),
+            Some("voice_input_start (1500ms)")
+        );
+        d.command_finished("voice_input_start");
+        d.fill(&mut snap, t0 + Duration::from_millis(1600));
+        assert_eq!(snap.main_thread_command, None);
+        assert_eq!(snap.recent_commands, vec!["voice_input_start -1600ms"]);
+
+        // Heartbeats would crowd everything else out.
+        d.command_started("ui_heartbeat", t0);
+        for i in 0..20 {
+            d.command_started(&format!("cmd_{i}"), t0);
+            d.command_finished(&format!("cmd_{i}"));
+        }
+        d.fill(&mut snap, t0);
+        assert_eq!(snap.recent_commands.len(), RECENT_COMMANDS);
+        assert_eq!(snap.recent_commands[0], "cmd_19 -0ms");
+        assert!(snap
+            .recent_commands
+            .iter()
+            .all(|c| !c.starts_with("ui_heartbeat")));
+    }
+
+    #[test]
+    fn marker_keeps_main_thread_fields_and_reads_old_markers() {
+        let snap = Snapshot {
+            route: "chat".into(),
+            main_thread_blocked_ms: Some(20_000),
+            main_thread_command: Some("safe_open_dialog (19000ms)".into()),
+            recent_commands: vec!["safe_open_dialog -19000ms".into()],
+            ..Snapshot::default()
+        };
+        let back: Snapshot = serde_json::from_slice(&serde_json::to_vec(&snap).unwrap()).unwrap();
+        assert_eq!(back.main_thread_blocked_ms, Some(20_000));
+        assert_eq!(
+            back.main_thread_command.as_deref(),
+            Some("safe_open_dialog (19000ms)")
+        );
+        assert_eq!(back.recent_commands, snap.recent_commands);
+
+        // A marker written by the previous release.
+        let old: Snapshot = serde_json::from_str(
+            r#"{"route":"chat","lastLongTask":null,"longTasksLastMinute":0,"detectedAt":1}"#,
+        )
+        .unwrap();
+        assert_eq!(old.main_thread_blocked_ms, None);
+        assert!(old.recent_commands.is_empty());
     }
 }
