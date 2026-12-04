@@ -1,6 +1,6 @@
 //! HTTP integration tests for the workspace routes the daemon took over from
-//! the desktop (ADR-0017): `/v1/workspaces/:id/instructions`,
-//! `/v1/workspaces/:id/shortcuts` and `POST /v1/workspaces/ensure-default`.
+//! the desktop (ADR-0017): the device-wide `/v1/system-prompt` and
+//! `POST /v1/workspaces/ensure-default`.
 //!
 //! Same harness as `http_default_workspace.rs`.
 
@@ -108,15 +108,16 @@ fn ws_id(path: &std::path::Path) -> String {
 }
 
 #[tokio::test]
-async fn instructions_round_trip_and_sync_claude_md() {
-    let ws = tempfile::tempdir().unwrap();
+async fn system_prompt_is_device_wide_and_round_trips() {
+    // The prompt lives in the amuxd home, which is process-global. Pin it to a
+    // scratch dir for the whole test, under the same lock the crate's other
+    // env-moving tests take.
+    let home_dir = tempfile::tempdir().unwrap();
+    let home = home_dir.path();
+    let _home = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home);
     let backend: Arc<dyn Backend> = Arc::new(MockBackend::with_identity("team-test", "agent"));
     let (app, _dir) = test_app(backend, &["workspace:read", "workspace:write"]).await;
-    let url = format!(
-        "{}/v1/workspaces/{}/instructions",
-        app.base,
-        ws_id(ws.path())
-    );
+    let url = format!("{}/v1/system-prompt", app.base);
 
     let empty: Value = app
         .client
@@ -136,7 +137,7 @@ async fn instructions_round_trip_and_sync_claude_md() {
         .client
         .put(&url)
         .bearer_auth(&app.session_token)
-        .json(&serde_json::json!({ "prompt": "用中文回答" }))
+        .json(&serde_json::json!({ "prompt": "  用中文回答\n" }))
         .send()
         .await
         .unwrap();
@@ -152,87 +153,52 @@ async fn instructions_round_trip_and_sync_claude_md() {
         .json()
         .await
         .unwrap();
-    assert_eq!(got["prompt"], "用中文回答");
-    assert!(config::claude_md_block_present_at(ws.path()));
+    assert_eq!(got["prompt"], "  用中文回答\n");
+    assert_eq!(
+        std::fs::read_to_string(home.join("system-prompt.md")).unwrap(),
+        "  用中文回答\n"
+    );
+    // What runtimes receive: trimmed.
+    assert_eq!(
+        config::system_prompt::load_global_system_prompt(),
+        "用中文回答"
+    );
 }
 
 #[tokio::test]
-async fn shortcuts_round_trip() {
-    let ws = tempfile::tempdir().unwrap();
-    let backend: Arc<dyn Backend> = Arc::new(MockBackend::with_identity("team-test", "agent"));
-    let (app, _dir) = test_app(backend, &["workspace:read", "workspace:write"]).await;
-    let url = format!("{}/v1/workspaces/{}/shortcuts", app.base, ws_id(ws.path()));
-
-    let empty: Value = app
-        .client
-        .get(&url)
-        .bearer_auth(&app.session_token)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(empty, serde_json::json!({ "shortcuts": [] }));
-
-    let items = serde_json::json!([{ "id": "a", "label": "Docs", "children": [] }]);
-    let put = app
-        .client
-        .put(&url)
-        .bearer_auth(&app.session_token)
-        .json(&serde_json::json!({ "shortcuts": items }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(put.status(), 204);
-
-    let got: Value = app
-        .client
-        .get(&url)
-        .bearer_auth(&app.session_token)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(got["shortcuts"], items);
-}
-
-#[tokio::test]
-async fn instructions_of_unknown_folder_is_404_and_write_needs_scope() {
+async fn system_prompt_write_needs_scope_and_old_workspace_routes_are_gone() {
     let backend: Arc<dyn Backend> = Arc::new(MockBackend::with_identity("team-test", "agent"));
     let (app, _dir) = test_app(backend, &["workspace:read"]).await;
-    let missing = std::path::Path::new("/definitely/not/here/adr-0017");
-    let resp = app
-        .client
-        .get(format!(
-            "{}/v1/workspaces/{}/instructions",
-            app.base,
-            ws_id(missing)
-        ))
-        .bearer_auth(&app.session_token)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), 404);
 
-    let ws = tempfile::tempdir().unwrap();
     let resp = app
         .client
-        .put(format!(
-            "{}/v1/workspaces/{}/shortcuts",
-            app.base,
-            ws_id(ws.path())
-        ))
+        .put(format!("{}/v1/system-prompt", app.base))
         .bearer_auth(&app.session_token)
-        .json(&serde_json::json!({ "shortcuts": [] }))
+        .json(&serde_json::json!({ "prompt": "x" }))
         .send()
         .await
         .unwrap();
     assert_eq!(resp.status(), 403);
+
+    let ws = tempfile::tempdir().unwrap();
+    for leaf in ["instructions", "shortcuts"] {
+        let resp = app
+            .client
+            .get(format!(
+                "{}/v1/workspaces/{}/{leaf}",
+                app.base,
+                ws_id(ws.path())
+            ))
+            .bearer_auth(&app.session_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            404,
+            "/v1/workspaces/:id/{leaf} should be gone"
+        );
+    }
 }
 
 #[tokio::test]

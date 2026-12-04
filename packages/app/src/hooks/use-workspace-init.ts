@@ -1,6 +1,5 @@
 /**
- * Wait for the daemon's local HTTP to come up, show the daemon's default
- * workspace, and watch the skill set.
+ * Wait for the daemon's local HTTP to come up and watch the skill set.
  *
  * STR-11: split out of `hooks/useAppInit.ts`, which exported ten unrelated
  * hooks and one event-name constant from one 647-line file.
@@ -13,7 +12,6 @@ import { useWorkspaceStore } from "@/stores/workspace";
 import { probeDaemonHttp, invalidateDaemonConnection } from "@/lib/daemon/daemon-local-client";
 import { useDaemonOnboardingStore } from "@/stores/daemon-onboarding";
 import { getSkillDirectories, loadAllSkills } from "@/lib/skills/loader";
-import { ensureDaemonDefaultWorkspace } from "@/lib/daemon/local-daemon-workspaces";
 import { daemonPortFileDisplayPath } from "@/lib/daemon/daemon-paths";
 import { markStartup } from "@/lib/telemetry/startup-perf";
 import { SKILLS_CHANGED_EVENT } from "@/lib/skills/changed-event";
@@ -35,7 +33,6 @@ async function probeDaemonHttpWithRetry(): Promise<Awaited<ReturnType<typeof pro
 
 export function useWorkspaceInit() {
   const workspacePath = useWorkspaceStore((s) => s.workspacePath);
-  const setWorkspace = useWorkspaceStore((s) => s.setWorkspace);
   const setDaemonHttpReady = useWorkspaceStore((s) => s.setDaemonHttpReady);
   const daemonHttpReady = useWorkspaceStore((s) => s.daemonHttpReady);
   const daemonOnboardingStatus = useDaemonOnboardingStore((s) => s.status);
@@ -43,13 +40,9 @@ export function useWorkspaceInit() {
   const [initialWorkspaceResolved, setInitialWorkspaceResolved] = useState(false);
 
   // The desktop has no workspace of its own (ADR-0017). Nothing is restored
-  // from a previous launch and there is no `~/<appName>` fallback: once the
-  // daemon is reachable, this window shows the daemon's default workspace
-  // (which the daemon creates and registers itself if it has none). Opening a
-  // session bound elsewhere switches the view later.
-  //
-  // The shell does not wait for that: nothing outside the file panel needs a
-  // folder, so the skeleton comes down right away.
+  // from a previous launch and there is no default to show: the window has a
+  // folder only while an open session seats this machine's agent in one
+  // (App.tsx). Nothing else needs a folder, so the skeleton comes down at once.
   useEffect(() => {
     setInitialWorkspaceResolved(true);
     markStartup("workspace-restored");
@@ -111,24 +104,6 @@ export function useWorkspaceInit() {
       cancelled = true;
     };
   }, [daemonOnboardingStatus, setDaemonHttpReady]);
-
-  // Once the daemon answers, show its default workspace unless something
-  // (a session seat, a settings pick) already chose one for this window.
-  useEffect(() => {
-    if (!isTauri() || !daemonHttpReady || workspacePath) return;
-
-    let cancelled = false;
-    void (async () => {
-      const row = await ensureDaemonDefaultWorkspace();
-      if (cancelled || !row?.path) return;
-      if (useWorkspaceStore.getState().workspacePath) return;
-      await setWorkspace(row.path);
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [daemonHttpReady, daemonOnboardingStatus, workspacePath, setWorkspace]);
 
   // The gateways reply in the app's language; amuxd keeps it device-scoped.
   // Push it whenever the daemon comes up so a daemon that was down for a

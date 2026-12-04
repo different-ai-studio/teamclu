@@ -32,7 +32,7 @@ import {
 } from '@/lib/daemon/daemon-local-client'
 import { describeEnvReloadOutcome } from '@/lib/agent/env-runtime-reload'
 import { useUIStore } from '@/stores/ui'
-import { useWorkspaceStore } from '@/stores/workspace'
+import { useEffectiveWorkspacePath } from '@/lib/workspace/effective-workspace'
 import { useDaemonMqttConnected } from '@/stores/daemon-mqtt-status'
 import { cn, isTauri } from '@/lib/utils'
 import { isNetworkError } from '@/lib/network-error'
@@ -109,7 +109,8 @@ function DaemonGeneralSectionBody() {
   const autoHealCloudSession = useDaemonOnboardingStore((s) => s.autoHealCloudSession)
   const daemonGeneralPrompt = useUIStore((s) => s.daemonGeneralPrompt)
   const clearDaemonGeneralPrompt = useUIStore((s) => s.clearDaemonGeneralPrompt)
-  const workspacePath = useWorkspaceStore((s) => s.workspacePath)
+  // Settings act on the daemon's default workspace, never the window's folder.
+  const workspacePath = useEffectiveWorkspacePath()
 
   // The local daemon is single-team (its team_id is fixed at `amuxd init`).
   // Read it so we can warn when it diverges from the app's selected team —

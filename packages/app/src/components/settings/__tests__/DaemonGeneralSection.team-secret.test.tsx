@@ -27,6 +27,12 @@ vi.mock('@/stores/current-team', () => ({
     }),
 }))
 
+// Settings act on the daemon's default workspace, not the window's folder.
+vi.mock('@/lib/workspace/effective-workspace', () => ({
+  useEffectiveWorkspacePath: () => '/workspace',
+  effectiveWorkspacePath: async () => '/workspace',
+}))
+
 vi.mock('@/stores/workspace', () => ({
   useWorkspaceStore: (sel: (s: Record<string, unknown>) => unknown) =>
     sel({ workspacePath: '/workspace' }),

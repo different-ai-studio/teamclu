@@ -302,13 +302,19 @@ async fn reconcile_team_provider(state: &HttpState) {
 
 /// `GET /v1/providers`
 ///
-/// Device-level provider list (#742). No workspace, and no daemon-managed
-/// `provider.team` entry — just what this user configured on this machine.
+/// Device-level provider list (#742): the active team's `providers.json`, with
+/// no workspace overlay — what this user configured on this machine plus the
+/// daemon-managed `provider.team` entry.
 pub async fn get_device_providers(
     principal: Principal,
-    State(_state): State<HttpState>,
+    State(state): State<HttpState>,
 ) -> Result<Json<Vec<ProviderInfo>>, HttpError> {
     require_scope(&principal, "workspace:read")?;
+    // Same as the workspace view: refresh the team's `provider.team` from the
+    // cloud LLM config first, best-effort. The desktop lists providers only
+    // through this route now (ADR-0017), so skipping it here would leave an
+    // admin's model-list change invisible until the next runtime spawn.
+    reconcile_team_provider(&state).await;
     crate::config::workspace_control::device_providers()
         .map(Json)
         .map_err(map_control_err)
@@ -1570,20 +1576,16 @@ pub async fn ensure_default_workspace(
     }))
 }
 
-// ── /v1/workspaces/:id/instructions and /shortcuts ───────────────────────────
+// ── /v1/system-prompt ─────────────────────────────────────────────────────────
 //
-// The workspace config's `systemPrompt` and `shortcuts` keys. The desktop's
-// `load_/save_system_prompt` and `load_/save_shortcuts` used to edit
-// `<ws>/.teamclu/teamclu.json` themselves; they proxy here now (ADR-0017).
+// The device-wide system prompt (ADR-0017). It used to be per workspace
+// (`systemPrompt` in `<ws>/.teamclu/teamclu.json`), edited for whatever folder
+// the desktop window showed; it is one prompt for this machine's agent now.
+// Runtimes read it at start (`apply_workspace_system_instructions`).
 
 #[derive(Debug, Serialize, Deserialize)]
-pub struct InstructionsBody {
+pub struct SystemPromptBody {
     pub prompt: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct ShortcutsBody {
-    pub shortcuts: Vec<serde_json::Value>,
 }
 
 async fn blocking<T: Send + 'static>(
@@ -1595,54 +1597,22 @@ async fn blocking<T: Send + 'static>(
         .map_err(HttpError::internal)
 }
 
-/// `GET /v1/workspaces/:id/instructions` → `{ "prompt": string }`.
-pub async fn get_instructions(
-    principal: Principal,
-    Path(workspace_id): Path<String>,
-) -> Result<Json<InstructionsBody>, HttpError> {
+/// `GET /v1/system-prompt` → `{ "prompt": string }` ("" when unset).
+pub async fn get_system_prompt(principal: Principal) -> Result<Json<SystemPromptBody>, HttpError> {
     require_scope(&principal, "workspace:read")?;
-    let wpath = workspace_path_or_404(&workspace_id).await?;
-    let prompt =
-        blocking(move || crate::config::workspace_settings::load_system_prompt_raw(&wpath)).await?;
-    Ok(Json(InstructionsBody { prompt }))
+    let prompt = blocking(crate::config::system_prompt::load_global_system_prompt_raw).await?;
+    Ok(Json(SystemPromptBody { prompt }))
 }
 
-/// `PUT /v1/workspaces/:id/instructions` body `{ "prompt": string }` → 204.
-/// Also re-syncs the managed `CLAUDE.md` block.
-pub async fn put_instructions(
+/// `PUT /v1/system-prompt` body `{ "prompt": string }` → 204. Saving "" is how
+/// the prompt is cleared; running runtimes pick the change up when they next
+/// start.
+pub async fn put_system_prompt(
     principal: Principal,
-    Path(workspace_id): Path<String>,
-    Json(body): Json<InstructionsBody>,
+    Json(body): Json<SystemPromptBody>,
 ) -> Result<StatusCode, HttpError> {
     require_scope(&principal, "workspace:write")?;
-    let wpath = workspace_path_or_404(&workspace_id).await?;
-    blocking(move || crate::config::workspace_settings::save_system_prompt(&wpath, &body.prompt))
-        .await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-/// `GET /v1/workspaces/:id/shortcuts` → `{ "shortcuts": [...] }`.
-pub async fn get_shortcuts(
-    principal: Principal,
-    Path(workspace_id): Path<String>,
-) -> Result<Json<ShortcutsBody>, HttpError> {
-    require_scope(&principal, "workspace:read")?;
-    let wpath = workspace_path_or_404(&workspace_id).await?;
-    let shortcuts =
-        blocking(move || crate::config::workspace_settings::load_shortcuts(&wpath)).await?;
-    Ok(Json(ShortcutsBody { shortcuts }))
-}
-
-/// `PUT /v1/workspaces/:id/shortcuts` body `{ "shortcuts": [...] }` → 204.
-pub async fn put_shortcuts(
-    principal: Principal,
-    Path(workspace_id): Path<String>,
-    Json(body): Json<ShortcutsBody>,
-) -> Result<StatusCode, HttpError> {
-    require_scope(&principal, "workspace:write")?;
-    let wpath = workspace_path_or_404(&workspace_id).await?;
-    blocking(move || crate::config::workspace_settings::save_shortcuts(&wpath, body.shortcuts))
-        .await?;
+    blocking(move || crate::config::system_prompt::save_global_system_prompt(&body.prompt)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

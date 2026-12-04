@@ -230,19 +230,32 @@ function AppContent() {
   const {
     hasLocalAgent: sessionHasLocalAgent,
     rosterLoaded: sessionRosterLoaded,
+    bindingResolved: sessionBindingResolved,
+    boundPath: sessionBoundPath,
     path: sessionWorkspacePath,
   } = useSessionLocalWorkspace();
-  // A session with no agent of this machine in it (a members-only chat, or one
-  // whose agents all run elsewhere) has no folder here at all: no entry in the
-  // header, and a files pane left open from the previous session closes rather
-  // than standing there empty. Only once the roster has loaded — before that
-  // `false` means "not known yet", and closing then flickers the pane on every
-  // switch between two local sessions.
+  // The window shows a folder only while the open session seats this
+  // machine's agent in one (ADR-0017). No session, a members-only chat, a
+  // session whose agents all run elsewhere, or a local seat with no folder:
+  // no folder at all — nothing falls back to a default or to the previous
+  // session's. A members-only or remote-only session also loses the header
+  // entry and closes a files pane left open, but only once the roster has
+  // loaded: before that `false` means "not known yet", and acting on it
+  // flickers the pane on every switch between two local sessions.
   React.useEffect(() => {
-    if (!sessionRosterLoaded || sessionHasLocalAgent) return;
     const ws = useWorkspaceStore.getState();
-    if (ws.isPanelOpen && ws.activeTab === "files") ws.closePanel();
-  }, [sessionRosterLoaded, sessionHasLocalAgent]);
+    if (!activeSessionId) {
+      void ws.clearWorkspaceView();
+      return;
+    }
+    if (!sessionRosterLoaded) return;
+    if (!sessionHasLocalAgent) {
+      if (ws.isPanelOpen && ws.activeTab === "files") ws.closePanel();
+      void ws.clearWorkspaceView();
+      return;
+    }
+    if (sessionBindingResolved && !sessionBoundPath) void ws.clearWorkspaceView();
+  }, [activeSessionId, sessionRosterLoaded, sessionHasLocalAgent, sessionBindingResolved, sessionBoundPath]);
   const showRightWorkspacePanel = isPanelOpen && !showAppControlPanel;
   const showRightSidePanel = showRightWorkspacePanel || showAppControlPanel;
   const sessionDrawerTitle = showAppControlPanel

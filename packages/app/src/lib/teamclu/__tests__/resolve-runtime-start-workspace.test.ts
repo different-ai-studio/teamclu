@@ -157,7 +157,7 @@ describe('resolveSessionWorkspaceHintForRuntimeStart', () => {
     backendMocks.listDaemonWorkspaces.mockResolvedValue([])
   })
 
-  it('prefers the current local workspace path over the first agent-bound workspace', async () => {
+  it('ignores the window folder: a path is not a hint (ADR-0017)', async () => {
     backendMocks.listDaemonWorkspaces.mockResolvedValue([
       {
         id: 'ws-accounting',
@@ -184,11 +184,12 @@ describe('resolveSessionWorkspaceHintForRuntimeStart', () => {
     await expect(
       resolveSessionWorkspaceHintForRuntimeStart({
         teamId: 'team-1',
+        // @ts-expect-error the window folder is no longer an input
         localWorkspacePath: '/Users/me/copilot-ws-v2',
         agentActorIds: ['agent-1'],
         localDaemonActorId: 'agent-1',
       }),
-    ).resolves.toBe('ws-copilot')
+    ).resolves.not.toBe('ws-copilot')
   })
 
   it('does not fall back to the remembered default for an existing session', async () => {

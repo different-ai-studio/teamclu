@@ -1277,7 +1277,8 @@ impl DaemonServer {
             .await;
 
         // Pick up job files the desktop's pre-ADR-0010 scheduler left behind:
-        // the global one and one per local workspace. This used to be the
+        // the global one and one per local workspace — and, from the same
+        // workspace list, the old per-workspace system prompt. This used to be the
         // desktop's startup job; it no longer reads workspace folders
         // (ADR-0017). Newly registered workspaces are covered by
         // `apply_add_workspace`.
@@ -1295,14 +1296,37 @@ impl DaemonServer {
                     .await
                 {
                     Ok(rows) => {
-                        for row in rows {
+                        let default_id = backend
+                            .get_agent_defaults(backend.actor_id())
+                            .await
+                            .ok()
+                            .and_then(|d| d.default_workspace_id);
+                        let mut local: Vec<(bool, std::path::PathBuf)> = Vec::new();
+                        for row in &rows {
                             if let Some((path, _)) =
-                                crate::config::workspace_path::listable_local_workspace(&row)
+                                crate::config::workspace_path::listable_local_workspace(row)
                             {
                                 cron.import_legacy_workspace(std::path::Path::new(&path))
                                     .await;
+                                let is_default = default_id.as_deref() == Some(row.id.as_str());
+                                local.push((is_default, std::path::PathBuf::from(path)));
                             }
                         }
+                        // The system prompt is device-wide now (ADR-0017).
+                        // Adopt the old per-workspace one once, the agent's
+                        // default workspace first.
+                        local.sort_by_key(|(is_default, _)| !*is_default);
+                        let candidates: Vec<_> = local.into_iter().map(|(_, p)| p).collect();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            if let Err(e) =
+                                crate::config::system_prompt::adopt_legacy_system_prompt(
+                                    &candidates,
+                                )
+                            {
+                                tracing::warn!(error = %e, "system prompt: legacy adoption failed");
+                            }
+                        })
+                        .await;
                     }
                     Err(e) => {
                         tracing::debug!(error = %e, "cron: legacy import skipped, workspace list unavailable")

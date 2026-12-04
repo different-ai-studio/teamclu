@@ -304,14 +304,10 @@ pub fn build(state: HttpState) -> Router {
             "/v1/workspaces/:id/roles/:slug",
             put(workspaces::put_role).delete(workspaces::delete_role),
         )
-        // Workspace config keys the desktop used to edit in place (ADR-0017).
+        // The device-wide system prompt (ADR-0017): one for every workspace.
         .route(
-            "/v1/workspaces/:id/instructions",
-            get(workspaces::get_instructions).put(workspaces::put_instructions),
-        )
-        .route(
-            "/v1/workspaces/:id/shortcuts",
-            get(workspaces::get_shortcuts).put(workspaces::put_shortcuts),
+            "/v1/system-prompt",
+            get(workspaces::get_system_prompt).put(workspaces::put_system_prompt),
         )
         .route("/v1/workspaces/:id/runtime", get(workspaces::get_runtime))
         .route(

@@ -146,9 +146,10 @@ const currentTeamState = {
 }
 
 vi.mock('@/stores/current-team', () => ({
-  useCurrentTeamStore: {
-    getState: () => currentTeamState,
-  },
+  useCurrentTeamStore: Object.assign(
+    (selector: (s: typeof currentTeamState) => unknown) => selector(currentTeamState),
+    { getState: () => currentTeamState },
+  ),
 }))
 
 const uiState = {
@@ -229,21 +230,18 @@ describe('useWorkspaceInit', () => {
     expect(mockInvoke).not.toHaveBeenCalledWith('path_is_directory', expect.anything())
   })
 
-  it("shows the daemon's default workspace once the daemon answers", async () => {
+  it('shows no folder of its own once the daemon answers (ADR-0017)', async () => {
     mockIsTauri.mockReturnValue(true)
     workspaceState.daemonHttpReady = true
-    mockInvoke.mockImplementation(async (cmd: string) =>
-      cmd === 'ensure_daemon_default_workspace'
-        ? { workspaceId: 'ws-1', path: '/Users/me/TeamClu', displayName: 'TeamClu', isDefault: true }
-        : null,
-    )
 
     const { useWorkspaceInit } = await import('@/hooks/use-workspace-init')
-    renderHook(() => useWorkspaceInit())
+    const { result } = renderHook(() => useWorkspaceInit())
 
     await waitFor(() => {
-      expect(mockSetWorkspace).toHaveBeenCalledWith('/Users/me/TeamClu')
+      expect(result.current.initialWorkspaceResolved).toBe(true)
     })
+    expect(mockInvoke).not.toHaveBeenCalledWith('ensure_daemon_default_workspace')
+    expect(mockSetWorkspace).not.toHaveBeenCalled()
   })
 
   it('keeps a folder something else already chose for the window', async () => {
@@ -271,10 +269,10 @@ describe('useTauriBodyClass', () => {
 })
 
 describe('useTeamBootstrapInit', () => {
-  it('loads current node id at startup', async () => {
+  it('loads current node id at startup without any folder', async () => {
     mockIsTauri.mockReturnValue(true)
-    workspaceState.workspacePath = '/workspace-team'
-    workspaceState.workspaceReady = true
+    workspaceState.workspacePath = null
+    currentTeamState.team = { id: 'team-1' }
 
     const { useTeamBootstrapInit } = await import('@/hooks/use-team-bootstrap-init')
     renderHook(() => useTeamBootstrapInit())

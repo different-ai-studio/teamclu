@@ -17,14 +17,17 @@ vi.mock('@/lib/daemon/shortcuts-rpc', () => ({
   ShortcutsRpcError: class extends Error {},
 }))
 
-vi.mock('@/stores/workspace', () => ({
-  useWorkspaceStore: { getState: () => ({ workspacePath: '/ws' }) },
+vi.mock('@/stores/current-team', () => ({
+  useCurrentTeamStore: { getState: () => ({ currentMember: { id: 'member-1' } }) },
 }))
+
+const CACHE_KEY = 'teamclu-shortcuts-cache:member-1'
 
 import { useShortcutsStore } from '@/stores/shortcuts'
 
 beforeEach(() => {
   vi.clearAllMocks()
+  localStorage.clear()
   useShortcutsStore.setState({
     personalNodes: [],
     teamNodes: [],
@@ -52,10 +55,11 @@ describe('useShortcutsStore', () => {
     ])
     mockInvoke.mockResolvedValue(undefined)
     await useShortcutsStore.getState().loadPersonal({ persist: true })
-    expect(mockInvoke).toHaveBeenCalledWith('save_shortcuts', expect.objectContaining({
-      workspacePath: '/ws',
-      nodes: expect.any(Array),
-    }))
+    // A per-member cache in localStorage — not a workspace file (ADR-0017).
+    const cached = JSON.parse(localStorage.getItem(CACHE_KEY) ?? '[]')
+    expect(cached).toHaveLength(1)
+    expect(cached[0].id).toBe('a')
+    expect(mockInvoke).not.toHaveBeenCalled()
   })
 
   it('addNode calls rpcShortcutCreate then re-fetches the affected scope', async () => {
@@ -115,12 +119,12 @@ describe('useShortcutsStore', () => {
     expect(useShortcutsStore.getState().getTree()).toHaveLength(2)
   })
 
-  it('on launch cache hydration: loads cache via load_shortcuts before network', async () => {
-    mockInvoke.mockResolvedValueOnce([
+  it('on launch cache hydration: loads the member cache before network', async () => {
+    localStorage.setItem(CACHE_KEY, JSON.stringify([
       { id: 'cache-id', scope: 'personal', label: 'Cached', node_type: 'link', target: 't',
         parent_id: null, order: 0, owner_member_id: 'm', team_id: null, icon: null,
         created_at: '', updated_at: '' },
-    ])
+    ]))
     await useShortcutsStore.getState().hydrateFromCache()
     expect(useShortcutsStore.getState().personalNodes).toHaveLength(1)
     expect(useShortcutsStore.getState().personalNodes[0].label).toBe('Cached')

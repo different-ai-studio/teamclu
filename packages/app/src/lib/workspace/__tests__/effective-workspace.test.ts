@@ -27,11 +27,10 @@ describe('effectiveWorkspacePath', () => {
     ])
   })
 
-  it('uses the open folder without asking the daemon', async () => {
+  it('ignores the folder the window shows (ADR-0017)', async () => {
     workspaceState.path = '/projects/mine'
 
-    await expect(effectiveWorkspacePath()).resolves.toBe('/projects/mine')
-    expect(listLocalDaemonWorkspaces).not.toHaveBeenCalled()
+    await expect(effectiveWorkspacePath()).resolves.toBe(DEFAULT_WS)
   })
 
   /**

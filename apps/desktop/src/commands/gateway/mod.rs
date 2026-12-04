@@ -268,49 +268,23 @@ pub async fn test_seatalk_credentials(
     SeaTalkGateway::test_credentials(&app_id, &app_secret).await
 }
 
-// ─── Per-workspace settings (daemon-owned) ───────────────────────────────────
+// ─── System prompt (daemon-global) ───────────────────────────────────────────
 //
-// Shortcuts and the workspace system prompt live in the workspace's
-// `teamclu.json` (the prompt also in its CLAUDE.md block), and the daemon owns
-// both: these commands only proxy `/v1/workspaces/:id/{shortcuts,instructions}`.
-// The workspace is the explicit one when the daemon knows it, else the daemon's
-// default — never a folder the desktop picked itself.
+// The system prompt is one device-level setting the daemon owns and hands to
+// every runtime, whatever its workspace (ADR-0017). These commands only proxy
+// `/v1/system-prompt`. Shortcuts are not here any more: their source of truth
+// is the cloud and the client caches them itself.
 
-/// Load personal shortcuts of a workspace (daemon `GET …/shortcuts`).
+/// Load the daemon-global system prompt. "" if unset.
 #[tauri::command]
-pub async fn load_shortcuts(
-    workspace_path: Option<String>,
-) -> Result<Vec<serde_json::Value>, String> {
-    let workspace = crate::commands::team::resolve_workspace_path(workspace_path).await?;
-    crate::commands::daemon_workspaces::get_shortcuts(&workspace).await
+pub async fn load_system_prompt() -> Result<String, String> {
+    crate::commands::daemon_workspaces::get_system_prompt().await
 }
 
-/// Save personal shortcuts of a workspace (daemon `PUT …/shortcuts`).
+/// Save the daemon-global system prompt.
 #[tauri::command]
-pub async fn save_shortcuts(
-    nodes: Vec<serde_json::Value>,
-    workspace_path: Option<String>,
-) -> Result<(), String> {
-    let workspace = crate::commands::team::resolve_workspace_path(workspace_path).await?;
-    crate::commands::daemon_workspaces::put_shortcuts(&workspace, nodes).await
-}
-
-/// Load the per-workspace system prompt (daemon `GET …/instructions`). "" if unset.
-#[tauri::command]
-pub async fn load_system_prompt(workspace_path: Option<String>) -> Result<String, String> {
-    let workspace = crate::commands::team::resolve_workspace_path(workspace_path).await?;
-    crate::commands::daemon_workspaces::get_instructions(&workspace).await
-}
-
-/// Save the per-workspace system prompt (daemon `PUT …/instructions`, which
-/// also syncs the workspace CLAUDE.md block).
-#[tauri::command]
-pub async fn save_system_prompt(
-    prompt: String,
-    workspace_path: Option<String>,
-) -> Result<(), String> {
-    let workspace = crate::commands::team::resolve_workspace_path(workspace_path).await?;
-    crate::commands::daemon_workspaces::put_instructions(&workspace, prompt).await
+pub async fn save_system_prompt(prompt: String) -> Result<(), String> {
+    crate::commands::daemon_workspaces::put_system_prompt(prompt).await
 }
 
 /// Report the app's UI language to amuxd, which is what the gateways reply in.

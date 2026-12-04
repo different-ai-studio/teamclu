@@ -1,86 +1,18 @@
-//! Per-workspace settings the daemon now owns on the desktop's behalf
-//! (ADR-0017): the workspace config's top-level `systemPrompt` / `shortcuts`
-//! keys, and the one-time seeding of a freshly registered folder (starter
-//! `AGENTS.md` / `CLAUDE.md`, `.gitignore` entry for the meta dir).
+//! The one-time seeding of a freshly registered workspace folder (ADR-0017):
+//! starter `AGENTS.md` / `CLAUDE.md` and the `.gitignore` entry for the meta
+//! dir.
 //!
-//! The desktop used to write all of this itself — `save_system_prompt`,
-//! `save_shortcuts` straight into `<ws>/.teamclu/teamclu.json`, and the seeding
-//! from `setWorkspace` through the webview's fs plugin. The desktop no longer
-//! knows which folders are workspaces, so the files are written here.
+//! The desktop used to do this from `setWorkspace` through the webview's fs
+//! plugin. It no longer knows which folders are workspaces, so the daemon
+//! writes the files when it registers one. (The system prompt that used to sit
+//! in the workspace config is device-wide now: `config::system_prompt`.)
 //!
 //! Paths go through the brand-aware helpers in `teamclu-runtime-env`: a
-//! white-label build keeps its config in `.{brand}/{brand}.json`.
+//! white-label build keeps its meta dir at `.{brand}/`.
 
 use std::path::Path;
 
-use serde_json::{Map, Value};
-use teamclu_runtime_env::{
-    brand_display_name_from_env, resolve_workspace_config_path_from_env,
-    workspace_config_path_from_env, workspace_meta_dir_from_env,
-};
-
-/// The workspace config as a JSON object; `{}` when the file is absent.
-fn read_config_object(workspace: &Path) -> Result<Map<String, Value>, String> {
-    let path = resolve_workspace_config_path_from_env(workspace);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
-        Err(e) => return Err(format!("read {}: {e}", path.display())),
-    };
-    match serde_json::from_str::<Value>(&text) {
-        Ok(Value::Object(map)) => Ok(map),
-        Ok(_) => Err(format!("{} is not a JSON object", path.display())),
-        Err(e) => Err(format!("parse {}: {e}", path.display())),
-    }
-}
-
-/// One top-level key of the workspace config, if set.
-pub fn read_config_key(workspace: &Path, key: &str) -> Result<Option<Value>, String> {
-    Ok(read_config_object(workspace)?.remove(key))
-}
-
-/// Set one top-level key, preserving every other key. Writes the canonical
-/// brand path, and skips the write when the value is unchanged so an idle
-/// save does not bump mtime (the refresh watcher keys off it).
-pub fn patch_config_key(workspace: &Path, key: &str, value: Value) -> Result<(), String> {
-    let mut root = read_config_object(workspace)?;
-    if root.get(key) == Some(&value) {
-        return Ok(());
-    }
-    root.insert(key.to_string(), value);
-    let path = workspace_config_path_from_env(workspace);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
-    }
-    let body = serde_json::to_string_pretty(&Value::Object(root))
-        .map_err(|e| format!("serialize config: {e}"))?;
-    std::fs::write(&path, body).map_err(|e| format!("write {}: {e}", path.display()))
-}
-
-/// `systemPrompt`, verbatim (not trimmed — the editor round-trips it). "" when unset.
-pub fn load_system_prompt_raw(workspace: &Path) -> Result<String, String> {
-    Ok(read_config_key(workspace, "systemPrompt")?
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_default())
-}
-
-/// Save `systemPrompt` and mirror it into the managed `CLAUDE.md` block.
-pub fn save_system_prompt(workspace: &Path, prompt: &str) -> Result<(), String> {
-    patch_config_key(workspace, "systemPrompt", Value::String(prompt.to_string()))?;
-    super::sync_teamclu_claude_md(workspace, prompt)
-}
-
-/// `shortcuts` as an array; `[]` when unset or not an array.
-pub fn load_shortcuts(workspace: &Path) -> Result<Vec<Value>, String> {
-    Ok(match read_config_key(workspace, "shortcuts")? {
-        Some(Value::Array(items)) => items,
-        _ => Vec::new(),
-    })
-}
-
-pub fn save_shortcuts(workspace: &Path, shortcuts: Vec<Value>) -> Result<(), String> {
-    patch_config_key(workspace, "shortcuts", Value::Array(shortcuts))
-}
+use teamclu_runtime_env::{brand_display_name_from_env, workspace_meta_dir_from_env};
 
 // ── Seeding ──────────────────────────────────────────────────────────────────
 
@@ -245,40 +177,6 @@ pub fn ensure_gitignore_entries(workspace: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn config_keys_round_trip_and_preserve_others() {
-        let _brand = crate::test_brand_env::BrandEnvGuard::set("teamclu");
-        let dir = tempfile::tempdir().unwrap();
-        let ws = dir.path();
-        assert_eq!(load_system_prompt_raw(ws).unwrap(), "");
-        assert!(load_shortcuts(ws).unwrap().is_empty());
-
-        patch_config_key(ws, "mcp", serde_json::json!({"a": 1})).unwrap();
-        save_shortcuts(ws, vec![serde_json::json!({"id": "s1"})]).unwrap();
-        save_system_prompt(ws, "  请用中文  ").unwrap();
-
-        assert_eq!(load_system_prompt_raw(ws).unwrap(), "  请用中文  ");
-        assert_eq!(
-            load_shortcuts(ws).unwrap(),
-            vec![serde_json::json!({"id": "s1"})]
-        );
-        assert_eq!(
-            read_config_key(ws, "mcp").unwrap(),
-            Some(serde_json::json!({"a": 1}))
-        );
-        assert!(crate::config::claude_md_block_present_at(ws));
-    }
-
-    #[test]
-    fn rejects_non_object_config() {
-        let _brand = crate::test_brand_env::BrandEnvGuard::set("teamclu");
-        let dir = tempfile::tempdir().unwrap();
-        let path = workspace_config_path_from_env(dir.path());
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, "[1,2]").unwrap();
-        assert!(load_shortcuts(dir.path()).is_err());
-    }
 
     #[test]
     fn renders_sections_like_the_frontend() {

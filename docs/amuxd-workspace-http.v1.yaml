@@ -139,73 +139,37 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
 
-  /v1/workspaces/{workspaceId}/instructions:
+  /v1/system-prompt:
     get:
-      operationId: getWorkspaceInstructions
-      summary: The workspace system prompt (`systemPrompt` in the workspace config)
+      operationId: getSystemPrompt
+      summary: The device-wide system prompt (ADR-0017)
+      description: >-
+        One prompt for every workspace this daemon runs agents in, stored at
+        `<amuxd home>/system-prompt.md`. Runtimes receive it (trimmed, with the
+        skill-creation policy appended) when they start. Replaces the
+        per-workspace `systemPrompt` key, adopted once on upgrade.
       tags: [workspaces]
-      parameters:
-        - $ref: '#/components/parameters/workspaceId'
       responses:
         '200':
           description: Prompt verbatim; empty string when unset
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/WorkspaceInstructions'
-        '404':
-          $ref: '#/components/responses/problemNotFound'
+                $ref: '#/components/schemas/SystemPrompt'
     put:
-      operationId: putWorkspaceInstructions
-      summary: Save the system prompt and re-sync the managed CLAUDE.md block
+      operationId: putSystemPrompt
+      summary: Save the device-wide system prompt ("" clears it)
+      description: Requires `workspace:write`. Running runtimes pick it up when they next start.
       tags: [workspaces]
-      parameters:
-        - $ref: '#/components/parameters/workspaceId'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/WorkspaceInstructions'
+              $ref: '#/components/schemas/SystemPrompt'
       responses:
         '204':
           description: Saved
-        '404':
-          $ref: '#/components/responses/problemNotFound'
-
-  /v1/workspaces/{workspaceId}/shortcuts:
-    get:
-      operationId: getWorkspaceShortcuts
-      summary: The workspace's personal shortcuts (`shortcuts` in the workspace config)
-      tags: [workspaces]
-      parameters:
-        - $ref: '#/components/parameters/workspaceId'
-      responses:
-        '200':
-          description: Shortcut nodes, opaque to the daemon; empty when unset
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WorkspaceShortcuts'
-        '404':
-          $ref: '#/components/responses/problemNotFound'
-    put:
-      operationId: putWorkspaceShortcuts
-      summary: Replace the workspace's shortcuts
-      tags: [workspaces]
-      parameters:
-        - $ref: '#/components/parameters/workspaceId'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/WorkspaceShortcuts'
-      responses:
-        '204':
-          description: Saved
-        '404':
-          $ref: '#/components/responses/problemNotFound'
 
 components:
   parameters:
@@ -237,19 +201,12 @@ components:
           type: string
         is_default:
           type: boolean
-    WorkspaceInstructions:
+    SystemPrompt:
       type: object
       required: [prompt]
       properties:
         prompt:
           type: string
-    WorkspaceShortcuts:
-      type: object
-      required: [shortcuts]
-      properties:
-        shortcuts:
-          type: array
-          items: {}
     ProviderAuthMethod:
       type: object
       required: [type, label]

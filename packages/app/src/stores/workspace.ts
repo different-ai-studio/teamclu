@@ -159,6 +159,9 @@ interface WorkspaceState {
 
   // Actions
   setWorkspace: (path: string) => Promise<void>;
+  /** Stop showing any folder: the open session has no seat of this machine's agent. */
+  clearWorkspaceView: () => Promise<void>;
+  /** Sign-out: no folder, and the daemon connection is no longer known good. */
   clearWorkspace: () => Promise<void>;
 
   // Panel actions
@@ -469,11 +472,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
   },
 
-  // Show one of the daemon's workspaces in this window. The desktop does not
-  // own workspaces (ADR-0017): it never creates, seeds, registers or remembers
-  // one. `path` is a folder the daemon listed — its default, a session seat,
-  // or a row picked in settings — and the Rust file commands refuse any root
-  // the daemon does not know.
+  // Show the folder this machine's agent works in for the open session — the
+  // only folder the desktop ever shows (ADR-0017). The desktop never creates,
+  // seeds, registers, remembers or defaults one; `path` comes from the
+  // session's seat, resolved through the daemon, and the Rust file commands
+  // refuse any root the daemon does not know.
   setWorkspace: async (path: string) => {
     const expandedPath = await expandPath(path);
     // The webview's fs scope no longer covers the whole disk (SEC-2 /
@@ -529,16 +532,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
   },
 
-  clearWorkspace: async () => {
+  clearWorkspaceView: async () => {
     const currentPath = get().workspacePath;
-    if (currentPath) {
-      await stopWatching(currentPath);
-    }
-
+    if (!currentPath) return;
+    await stopWatching(currentPath);
     set({
       workspacePath: null,
       workspaceName: null,
-      daemonHttpReady: false,
       fileTree: [],
       directoryLoadErrors: {},
       expandedPaths: new Set<string>(),
@@ -554,6 +554,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       clipboardPaths: [],
       clipboardMode: null,
     });
+  },
+
+  clearWorkspace: async () => {
+    await get().clearWorkspaceView();
+    set({ daemonHttpReady: false });
   },
 
   // Panel actions

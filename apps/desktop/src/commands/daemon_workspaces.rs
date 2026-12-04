@@ -245,54 +245,32 @@ pub async fn resolve(explicit: Option<String>) -> Result<String, String> {
         .ok_or_else(|| "No workspace: the local agent has no default workspace yet".to_string())
 }
 
-// ─── per-workspace settings (daemon-owned) ──────────────────────────────────
+// ─── daemon-global system prompt ────────────────────────────────────────────
 
-/// `GET/PUT /v1/workspaces/:id/instructions`.
+/// `GET/PUT /v1/system-prompt` — the system prompt every runtime of this
+/// daemon gets, whatever its workspace (ADR-0017). Device-level, not per
+/// workspace.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct InstructionsBody {
+pub struct SystemPromptBody {
     #[serde(default)]
     pub prompt: String,
 }
 
-/// `GET/PUT /v1/workspaces/:id/shortcuts`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-pub struct ShortcutsBody {
-    #[serde(default)]
-    pub shortcuts: Vec<serde_json::Value>,
-}
+const SYSTEM_PROMPT_ROUTE: &str = "/v1/system-prompt";
 
-pub async fn get_instructions(workspace: &str) -> Result<String, String> {
-    let route = format!("/v1/workspaces/{}/instructions", encode_id(workspace));
-    let body: InstructionsBody =
-        daemon::call_discovered(RequestSpec::get(&route, WORKSPACE_READ), NO_BODY).await?;
+pub async fn get_system_prompt() -> Result<String, String> {
+    let body: SystemPromptBody = daemon::call_discovered(
+        RequestSpec::get(SYSTEM_PROMPT_ROUTE, WORKSPACE_READ),
+        NO_BODY,
+    )
+    .await?;
     Ok(body.prompt)
 }
 
-pub async fn put_instructions(workspace: &str, prompt: String) -> Result<(), String> {
-    let route = format!("/v1/workspaces/{}/instructions", encode_id(workspace));
+pub async fn put_system_prompt(prompt: String) -> Result<(), String> {
     daemon::call_unit_discovered(
-        RequestSpec::put(&route, WORKSPACE_WRITE),
-        Some(&InstructionsBody { prompt }),
-    )
-    .await
-    .map_err(Into::into)
-}
-
-pub async fn get_shortcuts(workspace: &str) -> Result<Vec<serde_json::Value>, String> {
-    let route = format!("/v1/workspaces/{}/shortcuts", encode_id(workspace));
-    let body: ShortcutsBody =
-        daemon::call_discovered(RequestSpec::get(&route, WORKSPACE_READ), NO_BODY).await?;
-    Ok(body.shortcuts)
-}
-
-pub async fn put_shortcuts(
-    workspace: &str,
-    shortcuts: Vec<serde_json::Value>,
-) -> Result<(), String> {
-    let route = format!("/v1/workspaces/{}/shortcuts", encode_id(workspace));
-    daemon::call_unit_discovered(
-        RequestSpec::put(&route, WORKSPACE_WRITE),
-        Some(&ShortcutsBody { shortcuts }),
+        RequestSpec::put(SYSTEM_PROMPT_ROUTE, WORKSPACE_WRITE),
+        Some(&SystemPromptBody { prompt }),
     )
     .await
     .map_err(Into::into)

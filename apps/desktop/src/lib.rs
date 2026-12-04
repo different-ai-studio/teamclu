@@ -563,8 +563,6 @@ pub fn run() {
             commands::gateway::qr::poll_wechat_qr_status,
             commands::gateway::qr::start_wecom_qr_auth,
             commands::gateway::qr::poll_wecom_qr_auth,
-            commands::gateway::load_shortcuts,
-            commands::gateway::save_shortcuts,
             commands::gateway::load_system_prompt,
             commands::gateway::save_system_prompt,
             commands::gateway::set_config_locale,

@@ -50,6 +50,12 @@ vi.mock('@/lib/daemon/daemon-local-client', () => ({
   encodeWorkspaceId: (path: string) => mockEncodeWorkspaceId(path),
 }))
 
+// Settings act on the daemon's default workspace, not the window's folder.
+vi.mock('@/lib/workspace/effective-workspace', () => ({
+  useEffectiveWorkspacePath: () => '/workspace/demo',
+  effectiveWorkspacePath: async () => '/workspace/demo',
+}))
+
 vi.mock('@/stores/workspace', () => ({
   useWorkspaceStore: Object.assign(
     (selector: (s: Record<string, unknown>) => unknown) =>
