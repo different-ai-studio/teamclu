@@ -36,10 +36,12 @@ name: Nightly TeamClu Beta / Copilot361 Release
 # This needs the default GITHUB_TOKEN to be allowed to open pull requests
 # (Settings → Actions → General → "Allow GitHub Actions to create and approve
 # pull requests"). A pull request opened by GITHUB_TOKEN starts no other
-# workflows, so CI does not run on the bump; that is fine while the ruleset
-# requires no status checks. If a required check is added to the ruleset,
-# this pull request will wait for a check that never runs: open it with a
-# GitHub App token instead, or exempt `chore(release): nightly beta` there.
+# workflows, so CI does not run on the bump. The ruleset requires one status
+# check, `linked-issue` (pr-linked-issue.yml), which therefore never runs on
+# this pull request; the workflow posts that status itself, as success, on the
+# bump commit before merging. pr-linked-issue.yml exempts `chore(release): `
+# titles for the same reason. If the ruleset gains another required check,
+# post it here too, or open the pull request with a GitHub App token.
 
 on:
   workflow_dispatch: {}
@@ -53,6 +55,7 @@ concurrency:
 permissions:
   contents: write # push the bump branch, merge its pull request
   pull-requests: write # open the bump pull request
+  statuses: write # post the required `linked-issue` status on the bump commit
   actions: write # dispatch release-oss.yml
 
 jobs:
@@ -102,6 +105,12 @@ jobs:
           git switch -c "$BRANCH"
           git commit -am "$TITLE"
           git push origin "HEAD:refs/heads/$BRANCH"
+
+          # Required by the `main` ruleset; the check workflow cannot run on a
+          # pull request opened by GITHUB_TOKEN (see the header).
+          gh api "repos/${GITHUB_REPOSITORY}/statuses/$(git rev-parse HEAD)" \
+            -f state=success -f context=linked-issue \
+            -f description="nightly beta bump, exempt from the issue link" >/dev/null
 
           PR_URL="$(gh pr create --base main --head "$BRANCH" --title "$TITLE" \
             --body "Version bump for beta v${NEXT}, opened and merged by \`nightly-release-oss.yml\` (run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}).")"

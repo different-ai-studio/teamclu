@@ -4,8 +4,13 @@
 
 ## Related Issue
 
-<!-- Please link to the issue here if applicable -->
-Fixes #(issue)
+<!--
+必填，CI 的 linked-issue 检查会拦下没有关联 issue 的 PR：
+- Fixes #123  合并后自动关闭 issue
+- Refs #123   只关联，不关闭
+确实不需要 issue 的小改动（错别字、依赖小版本），给 PR 打 no-issue 标签。
+-->
+Fixes #
 
 ## Type of Change
 
