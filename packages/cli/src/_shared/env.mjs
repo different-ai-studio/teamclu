@@ -1,6 +1,6 @@
 /** Shared env resolution for all domains. */
 
-const DEFAULT_API_BASE = "https://api.teamclu-dev.ucar.cc";
+const DEFAULT_API_BASE = "https://api.teamclu.cn";
 
 /**
  * Prefer domain-specific vars, then TEAMCLU_* generics.

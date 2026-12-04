@@ -40,7 +40,7 @@ function printHelp(code = 0) {
   lines.push(
     "",
     "Env (marketplace):",
-    "  TEAMCLU_API_BASE or MARKETPLACE_API_BASE   default https://api.teamclu-dev.ucar.cc",
+    "  TEAMCLU_API_BASE or MARKETPLACE_API_BASE   default https://api.teamclu.cn",
     "  TEAMCLU_ADMIN_SECRET or MARKETPLACE_ADMIN_SECRET  required (x-webhook-secret)",
     "",
     "Install:",

@@ -55,13 +55,13 @@ teamclu marketplace publish ./skill --slug my-skill --changelog "…" --no-creat
 | Variable | Role |
 |----------|------|
 | `MARKETPLACE_ADMIN_SECRET` or `TEAMCLU_ADMIN_SECRET` | Required. Sent as `x-webhook-secret`. |
-| `MARKETPLACE_API_BASE` or `TEAMCLU_API_BASE` | Optional. Default `https://api.teamclu-dev.ucar.cc`. |
+| `MARKETPLACE_API_BASE` or `TEAMCLU_API_BASE` | Optional. Default `https://api.teamclu.cn`. |
 
 Examples:
 
 ```bash
 # self-host
-export MARKETPLACE_API_BASE=https://api.teamclu-dev.ucar.cc
+export MARKETPLACE_API_BASE=https://api.teamclu-test.ucar.cc
 export MARKETPLACE_ADMIN_SECRET=…
 
 # belayo / betly (when that deploy has marketplace)
