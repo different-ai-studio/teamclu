@@ -251,10 +251,11 @@ five.
 
 **Beta releases** do not follow these steps. `nightly-release-oss.yml` is
 dispatched by hand (it has no schedule); the workflow itself computes the next
-`-beta.N`, runs the bump script, commits `chore(release): nightly beta v…` to
-`main` as `github-actions[bot]`, and dispatches `release-oss.yml` for each OSS
-brand. That push to `main` is made by the workflow's token, not by a person, so
-it does not contradict the Git Workflow rule above. See `docs/release/desktop.md`.
+`-beta.N`, runs the bump script, and lands `chore(release): nightly beta v…` on
+`main` through a pull request it opens and squash-merges itself (`main` is
+protected by the repository ruleset "main": changes only through a pull
+request, no bypass). Then it dispatches `release-oss.yml` for each OSS brand.
+See `docs/release/desktop.md`.
 
 ## iOS TestFlight Release
 

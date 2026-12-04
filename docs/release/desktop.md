@@ -7,7 +7,7 @@ TeamClu 桌面端有两条独立发布渠道，不要混用：
 | 每日 Beta | 手动 dispatch `nightly-release-oss.yml`（无定时） | `release-oss.yml`（brand=`teamclu`） | CDN `https://teamclaw.ucar.cc/beta/`，并创建同版本 GitHub Release |
 | 官方 GitHub Release | 非 nightly bump 提交上的 `v*` tag push | `release.yml` | GitHub Releases（含 `latest.json`） |
 
-每日 Beta 由 `release-oss.yml` 发布：安装包和 `latest.json` 写到 OSS，teamclu 品牌再把同一套安装包挂到 GitHub Release。nightly 的 bump 提交说明是 `chore(release): nightly beta v…`；`release.yml` 见到这个提交上的 tag 会跳过，避免同一版本再打一遍官方包。Copilot361 只写自己的 OSS 前缀。
+每日 Beta 由 `release-oss.yml` 发布：安装包和 `latest.json` 写到 OSS，teamclu 品牌再把同一套安装包挂到 GitHub Release。nightly 的 bump 提交说明是 `chore(release): nightly beta v…`。`main` 受仓库 ruleset「main」保护，只能经 PR 合入，所以 workflow 先把 bump 推到 `release/nightly-v<版本>` 分支、开 PR 并立即 squash 合并，确认 `main` 上已是新版本后才触发构建；`release.yml` 见到这个提交上的 tag 会跳过，避免同一版本再打一遍官方包。Copilot361 只写自己的 OSS 前缀。
 
 ## 版本号来源
 
