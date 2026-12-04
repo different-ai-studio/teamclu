@@ -206,6 +206,11 @@ export interface FileTreeItemProps {
   isFocused: boolean;
   isExpanded: boolean;
   isLoading: boolean;
+  /**
+   * Why this directory's last listing failed, or null. Without it a folder
+   * that could not be read expands to nothing and looks empty (#2154).
+   */
+  loadError?: string | null;
   isRenaming: boolean;
   isDragOver: boolean;
   /**
@@ -345,6 +350,7 @@ export const FileTreeItem = React.memo(function FileTreeItem({
   isFocused,
   isExpanded,
   isLoading,
+  loadError = null,
   isRenaming,
   isDragOver,
   isTeamKnowledge,
@@ -398,6 +404,7 @@ export const FileTreeItem = React.memo(function FileTreeItem({
 }: FileTreeItemProps) {
   const { t } = useTranslation();
   const isDirectory = node.type === "directory";
+  const showLoadError = isDirectory && !isLoading && !!loadError;
   // Only the manifest knows about this row. Anything that reads, moves or opens
   // the local file would just fail, so none of it is offered.
   const onDisk = !isNotDownloaded;
@@ -507,7 +514,9 @@ export const FileTreeItem = React.memo(function FileTreeItem({
       )}
       style={{ paddingLeft: `${level * 12 + 8}px` }}
       title={
-        syncIgnored
+        showLoadError
+          ? t('fileExplorer.folderLoadFailed', "Couldn't load this folder: {{error}}", { error: loadError })
+          : syncIgnored
           ? t('syncBadge.ignored', 'Not synced — excluded by the ignore rules')
           : syncStatus
             ? syncStatusHint(syncStatus, t)
@@ -533,6 +542,14 @@ export const FileTreeItem = React.memo(function FileTreeItem({
             "h-4 w-4 shrink-0",
             syncStatus ? getSyncStatusTextColor(syncStatus) : fileIconColor,
           )}
+        />
+      )}
+
+      {showLoadError && (
+        <AlertTriangle
+          data-testid="file-tree-folder-load-error"
+          className="h-3 w-3 shrink-0 text-destructive"
+          aria-label={t('fileExplorer.loadFailed', "Couldn't load files")}
         />
       )}
 
@@ -571,6 +588,26 @@ export const FileTreeItem = React.memo(function FileTreeItem({
       >
         {displayName}
       </span>
+      {showLoadError && (
+        // A span, not a button: the row itself is a <button>. The row's own
+        // click would collapse the folder; this re-lists it instead.
+        <span
+          role="button"
+          tabIndex={0}
+          onClick={(e) => {
+            e.stopPropagation();
+            onExpandDirectory(node.path);
+          }}
+          onKeyDown={(e) => {
+            if (e.key !== 'Enter' && e.key !== ' ') return;
+            e.stopPropagation();
+            onExpandDirectory(node.path);
+          }}
+          className="mr-1 shrink-0 text-[11px] text-ink-2 underline-offset-2 hover:underline"
+        >
+          {t('fileExplorer.retryLoad', 'Retry')}
+        </span>
+      )}
       {agentOwned && (
         <span
           className="mr-1 shrink-0 rounded-[3px] border border-coral px-1 font-mono text-[9.5px] font-semibold leading-4 text-coral"

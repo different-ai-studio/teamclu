@@ -143,6 +143,9 @@ export function FileTree({
   const remoteBySyncKey = useTeamSyncStatusStore(s => s.remoteBySyncKey);
   const expandedPaths = useWorkspaceStore(s => s.expandedPaths);
   const loadingPaths = useWorkspaceStore(s => s.loadingPaths);
+  // Directories whose last listing failed (#2154). Optional-chained because
+  // test doubles of the store predate the field.
+  const directoryLoadErrors = useWorkspaceStore(s => s.directoryLoadErrors);
   const selectedFile = useWorkspaceStore(s => s.selectedFile);
   const selectedFiles = useWorkspaceStore(s => s.selectedFiles);
   const workspacePath = useWorkspaceStore(s => s.workspacePath);
@@ -317,9 +320,9 @@ export function FileTree({
   const dropKind = libraryDropKind(treeRoot, { syncRoot, workspacePath });
   // Set when the root's last listing failed. An empty tree is then "could not
   // list", not "no files" — the two used to look identical (#2154).
-  const rootLoadError = useWorkspaceStore(s =>
-    treeRoot ? s.directoryLoadErrors?.[normalizePathForCompare(treeRoot)] ?? null : null,
-  );
+  const rootLoadError = treeRoot
+    ? directoryLoadErrors?.[normalizePathForCompare(treeRoot)] ?? null
+    : null;
   const [retryingRoot, setRetryingRoot] = useState(false);
   const retryRootLoad = useCallback(async () => {
     if (!treeRoot) return;
@@ -1377,6 +1380,10 @@ export function FileTree({
     isFocused: focusedPath === node.path,
     isExpanded: effectiveExpandedPaths.has(node.path),
     isLoading: loadingPaths.has(node.path),
+    loadError:
+      node.type === 'directory'
+        ? directoryLoadErrors?.[normalizePathForCompare(node.path)] ?? null
+        : null,
     isRenaming: renamingPath === node.path,
     isDragOver: dragOverPath === node.path,
     // Team knowledge only, and on every surface the document appears on: the

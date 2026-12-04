@@ -1317,6 +1317,7 @@
     "noFilesFound": "未找到文件",
     "loadFailed": "文件加载失败",
     "retryLoad": "重试",
+    "folderLoadFailed": "文件夹加载失败：{{error}}",
     "noFilesMatchFilter": "没有匹配的文件",
     "filterPlaceholder": "过滤文件...",
     "revealActiveFile": "在文件树中定位",
