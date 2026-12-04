@@ -118,7 +118,10 @@ pub fn ensure_claude_team_skills(workspace_path: &Path) -> Result<(), WorkspaceC
             Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => continue,
             Ok(meta) if meta.file_type().is_symlink() => {
                 if is_team_managed_symlink(&link, &team_roots) {
-                    std::fs::remove_file(&link).map_err(io_err)?;
+                    // `remove_link`, not `remove_file`: on Windows a directory
+                    // symlink or junction is a directory entry and only
+                    // `remove_dir` unlinks it (without touching the target).
+                    crate::config::workspace_link::remove_link(&link).map_err(io_err)?;
                 } else {
                     // User-owned symlink — preserve even when broken; ownership
                     // cannot be inferred from `desired_slugs` alone.
@@ -131,21 +134,19 @@ pub fn ensure_claude_team_skills(workspace_path: &Path) -> Result<(), WorkspaceC
         match create_dir_symlink(target, &link) {
             Ok(()) => {}
             // Windows without Developer Mode / SeCreateSymbolicLinkPrivilege:
-            // CreateSymbolicLink fails with ERROR_PRIVILEGE_NOT_HELD (os error 1314).
-            // Soft-skip so prepare_workspace / runtime refresh still succeed for
-            // OpenCode-only users (do not surface "运行时配置读取失败").
-            //
-            // Consequence: team skills are NOT mirrored under `.claude/skills/`,
-            // so Claude Code will not discover them until the user enables
-            // Developer Mode (or runs elevated). OpenCode continues to resolve
-            // the same packs via teamclu-team / global team skill roots.
+            // CreateSymbolicLink fails with ERROR_PRIVILEGE_NOT_HELD (os error
+            // 1314) and `create_dir_symlink` already fell back to a directory
+            // junction. Reaching here means the junction failed too. Soft-skip
+            // so prepare_workspace / runtime refresh still succeed (do not
+            // surface "运行时配置读取失败"); team skills are then not mirrored
+            // under `.claude/skills/`.
             Err(e) if is_symlink_privilege_denied(&e) => {
                 tracing::warn!(
                     slug,
                     link = %link.display(),
                     target = %target.display(),
                     error = %e,
-                    "skipping Claude skill bridge symlink (Windows privilege missing); OpenCode team skills still resolve via team roots"
+                    "skipping Claude skill bridge link (symlink privilege missing and junction failed)"
                 );
                 break;
             }
@@ -209,7 +210,7 @@ fn prune_stale_team_symlinks(
             continue;
         }
         if is_team_managed_symlink(&path, team_roots) {
-            std::fs::remove_file(&path).map_err(io_err)?;
+            crate::config::workspace_link::remove_link(&path).map_err(io_err)?;
         }
     }
     Ok(())
@@ -261,7 +262,11 @@ fn path_is_under_root(candidate: &Path, root: &Path) -> bool {
 }
 
 fn resolve_symlink_target_raw(link: &Path) -> Option<PathBuf> {
-    let dest = std::fs::read_link(link).ok()?;
+    // `read_link` on a Windows junction answers with a verbatim `\\?\C:\...`
+    // path; team roots are plain, so without `simplified` a junction made by
+    // this bridge would never be recognised as team-managed (never pruned,
+    // never repointed).
+    let dest = dunce::simplified(&std::fs::read_link(link).ok()?).to_path_buf();
     let resolved = if dest.is_absolute() {
         dest
     } else {
@@ -300,6 +305,10 @@ fn is_team_managed_symlink(link: &Path, team_roots: &[PathBuf]) -> bool {
         .any(|root| path_is_under_root(&raw_target, root))
 }
 
+/// Windows `ERROR_PRIVILEGE_NOT_HELD`.
+#[cfg(windows)]
+const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
+
 fn create_dir_symlink(target: &Path, link: &Path) -> Result<(), WorkspaceControlError> {
     #[cfg(unix)]
     {
@@ -307,7 +316,27 @@ fn create_dir_symlink(target: &Path, link: &Path) -> Result<(), WorkspaceControl
     }
     #[cfg(windows)]
     {
-        std::os::windows::fs::symlink_dir(target, link).map_err(io_err)
+        match std::os::windows::fs::symlink_dir(target, link) {
+            Ok(()) => Ok(()),
+            // No Developer Mode / SeCreateSymbolicLinkPrivilege: a directory
+            // junction needs no privilege and resolves the same for readers.
+            // If it fails too, report the original 1314 so the caller's
+            // soft-skip still applies.
+            Err(e) if e.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD) => {
+                match crate::config::workspace_link::junction_create(link, target) {
+                    Ok(()) => Ok(()),
+                    Err(junction_err) => {
+                        tracing::debug!(
+                            link = %link.display(),
+                            error = %junction_err,
+                            "junction fallback for Claude skill bridge failed"
+                        );
+                        Err(io_err(e))
+                    }
+                }
+            }
+            Err(e) => Err(io_err(e)),
+        }
     }
     #[cfg(not(any(unix, windows)))]
     {
