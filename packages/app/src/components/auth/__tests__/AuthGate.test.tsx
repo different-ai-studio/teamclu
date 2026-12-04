@@ -908,6 +908,40 @@ describe("AuthGate", () => {
     }
   });
 
+  it("does not re-run the daemon refresh when only the session object changes", async () => {
+    const install = await import("@/lib/daemon/local-agent-install");
+    const refreshUnlessSkipped = vi
+      .spyOn(install, "refreshDaemonUnlessSkipped")
+      .mockResolvedValue(undefined);
+    currentTeamMock.team = { id: "team-cached" };
+    currentTeamMock.teamUserId = "user-1";
+    authState.session = { user: { id: "user-1" }, accessToken: "token-1" };
+    backendMock.teams.listAllMyTeams.mockResolvedValue([
+      { id: "team-cached", name: "Cached", slug: "cached", orgId: "org-1", orgName: "Org" },
+    ]);
+
+    try {
+      const view = render(
+        <AuthGate>
+          <div>App shell</div>
+        </AuthGate>,
+      );
+      await waitFor(() => expect(refreshUnlessSkipped).toHaveBeenCalledTimes(1));
+
+      // A token refresh: auth-store swaps in a new session object, same user.
+      authState.session = { user: { id: "user-1" }, accessToken: "token-2" };
+      view.rerender(
+        <AuthGate>
+          <div>App shell</div>
+        </AuthGate>,
+      );
+      await new Promise((r) => setTimeout(r, 50));
+      expect(refreshUnlessSkipped).toHaveBeenCalledTimes(1);
+    } finally {
+      refreshUnlessSkipped.mockRestore();
+    }
+  });
+
   it("re-reads the cloud after the login install wizard finishes", async () => {
     const install = await import("@/lib/daemon/local-agent-install");
     const refreshInstall = vi.spyOn(install, "refreshAfterLocalAgentInstall").mockResolvedValue(undefined);
