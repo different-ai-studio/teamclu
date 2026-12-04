@@ -33,7 +33,7 @@ import { useOssSyncStore } from "@/stores/oss-sync";
 import { buildBadgeMap, badgeForDirectory } from "@/lib/team/team-sync-badges";
 import { teamSyncKeyForPath } from "@/lib/team/team-skill-paths";
 import { isLlmWikiSyncKey } from "@/lib/knowledge/wiki-vault";
-import { basenameOf, dirnameOf, isPathAtOrUnder, isPathUnder, isSamePath, joinPathLike } from "@/lib/fs-path";
+import { basenameOf, dirnameOf, isPathAtOrUnder, isPathUnder, isSamePath, joinPathLike, normalizePathForCompare } from "@/lib/fs-path";
 import { fileNameError } from "@/lib/file-name";
 import { proposeDocumentToKnowledge } from "@/lib/knowledge/propose-from-document";
 import { fsScopeDirsForPicked, isDocumentsImportTarget, libraryDropKind } from "@/lib/knowledge/documents-import";
@@ -315,6 +315,24 @@ export function FileTree({
   const documentsTarget =
     treeRoot && isDocumentsImportTarget(treeRoot, { syncRoot, workspacePath }) ? treeRoot : null;
   const dropKind = libraryDropKind(treeRoot, { syncRoot, workspacePath });
+  // Set when the root's last listing failed. An empty tree is then "could not
+  // list", not "no files" — the two used to look identical (#2154).
+  const rootLoadError = useWorkspaceStore(s =>
+    treeRoot ? s.directoryLoadErrors?.[normalizePathForCompare(treeRoot)] ?? null : null,
+  );
+  const [retryingRoot, setRetryingRoot] = useState(false);
+  const retryRootLoad = useCallback(async () => {
+    if (!treeRoot) return;
+    const store = useWorkspaceStore.getState();
+    setRetryingRoot(true);
+    try {
+      if (treeRoot in store.externalTrees) await store.refreshExternalRoot(treeRoot);
+      else if (rootPath && !isSamePath(rootPath, workspacePath ?? "")) await store.expandDirectory(rootPath);
+      else await store.refreshFileTree();
+    } finally {
+      setRetryingRoot(false);
+    }
+  }, [treeRoot, rootPath, workspacePath]);
 
   // Whether the OS pasteboard currently holds files. Refreshed when the window
   // regains focus, which is exactly the Finder-copy-then-switch-back flow, and
@@ -1250,6 +1268,27 @@ export function FileTree({
               )
             }
           />
+        </div>
+      );
+    }
+    if (rootLoadError) {
+      return (
+        <div
+          data-testid="file-tree-load-error"
+          className="flex flex-col items-center justify-center gap-2 px-6 py-8 text-center"
+        >
+          <p className="text-sm text-muted-foreground">
+            {t("fileExplorer.loadFailed", "Couldn't load files")}
+          </p>
+          <p className="max-w-[280px] break-all text-[12px] text-faint">{rootLoadError}</p>
+          <button
+            type="button"
+            className="text-[12px] text-ink-2 underline-offset-2 hover:underline disabled:opacity-50"
+            disabled={retryingRoot}
+            onClick={() => void retryRootLoad()}
+          >
+            {t("fileExplorer.retryLoad", "Retry")}
+          </button>
         </div>
       );
     }

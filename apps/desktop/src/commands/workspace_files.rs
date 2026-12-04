@@ -46,46 +46,68 @@ fn resolve_workspace_view_path(workspace_path: &str, path: &str) -> Result<PathB
 }
 
 /// Classify a directory entry as `"directory"` or `"file"`, **following
-/// symlinks**.
+/// symlinks**. Never fails: one entry the listing cannot classify must not
+/// take the whole directory down with it.
+///
+/// `file_type` is the entry's type as the directory enumeration reported it
+/// (`DirEntry::file_type`). On Windows that comes from the `FindNextFileW`
+/// record and needs no further stat, which matters: a file literally named
+/// `nul` (git bash turns `> nul` into one) enumerates fine, but any stat of
+/// `D:\ws\nul` fails with ERROR_INVALID_NAME. Classifying by a fresh
+/// `symlink_metadata` made that one file fail the whole listing, and the file
+/// panel showed an empty workspace (#2154). Only when the enumeration has no
+/// type do we stat, and a failed stat degrades to `"file"` with a log line.
 ///
 /// A symlink that resolves to a directory must browse as a directory — e.g. the
 /// per-workspace `teamclu-team` link into the daemon's global team dir
-/// (`~/.amuxd/teams/<id>/teamclu-team`). The previous
-/// `metadata().or_else(symlink_metadata)` form silently degraded *any* symlink
-/// whose `metadata()` (follow) call failed into a plain `"file"`, so a
-/// symlinked directory that momentarily failed to stat would render in the file
-/// tree as an unexpandable file — with no chevron and no way to browse into it.
-///
-/// Here we follow explicitly. When the follow fails we still probe `read_dir`
-/// before giving up, and log the underlying error so a genuine
+/// (`~/.amuxd/teams/<id>/teamclu-team`). When following it fails we still
+/// probe `read_dir` before giving up, and log the underlying error so a genuine
 /// permission/resolution failure is *visible* instead of being silently
 /// mislabeled as a file.
-fn classify_entry(entry_path: &Path) -> Result<&'static str, String> {
-    let lmeta = std::fs::symlink_metadata(entry_path)
-        .map_err(|e| format!("Failed to read metadata '{}': {}", entry_path.display(), e))?;
+fn classify_entry(
+    entry_path: &Path,
+    file_type: std::io::Result<std::fs::FileType>,
+) -> &'static str {
+    let file_type =
+        match file_type.or_else(|_| std::fs::symlink_metadata(entry_path).map(|m| m.file_type())) {
+            Ok(file_type) => file_type,
+            Err(err) => {
+                log::warn!(
+                    "[workspace_files] cannot read type of '{}', listing it as a file: {err}",
+                    entry_path.display()
+                );
+                return "file";
+            }
+        };
 
-    if !lmeta.file_type().is_symlink() {
-        return Ok(if lmeta.is_dir() { "directory" } else { "file" });
+    if !file_type.is_symlink() {
+        return if file_type.is_dir() {
+            "directory"
+        } else {
+            "file"
+        };
     }
 
     // Symlink: classify by the target it resolves to.
     match std::fs::metadata(entry_path) {
-        Ok(target_meta) => Ok(if target_meta.is_dir() {
-            "directory"
-        } else {
-            "file"
-        }),
+        Ok(target_meta) => {
+            if target_meta.is_dir() {
+                "directory"
+            } else {
+                "file"
+            }
+        }
         Err(follow_err) => {
             // Follow failed (dangling, permission, transient). Probe
             // directory-ness directly before falling back to "file".
             if std::fs::read_dir(entry_path).is_ok() {
-                Ok("directory")
+                "directory"
             } else {
                 log::error!(
                     "[workspace_files] symlink '{}' did not resolve: {follow_err}",
                     entry_path.display()
                 );
-                Ok("file")
+                "file"
             }
         }
     }
@@ -118,16 +140,21 @@ pub(crate) fn list_workspace_directory(
 
     let mut result = Vec::new();
     for entry in entries {
-        let entry = entry.map_err(|e| {
-            format!(
-                "Failed to read directory entry in '{}': {}",
-                target.display(),
-                e
-            )
-        })?;
+        // One unreadable entry is logged and skipped. Failing the listing
+        // would hide every other entry in the directory along with it.
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                log::warn!(
+                    "[workspace_files] skipping unreadable entry in '{}': {e}",
+                    target.display()
+                );
+                continue;
+            }
+        };
         let name = entry.file_name().to_string_lossy().to_string();
         let entry_path = target.join(&name);
-        let kind = classify_entry(&entry_path)?;
+        let kind = classify_entry(&entry_path, entry.file_type());
 
         result.push(WorkspaceDirectoryEntry {
             name,
@@ -484,5 +511,57 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name, "broken-link");
         assert_eq!(entries[0].kind, "file");
+    }
+
+    #[test]
+    fn entry_whose_type_cannot_be_read_classifies_as_file() {
+        // Neither the enumeration nor a stat can type it (the Windows `nul`
+        // case, #2154): it lists as a file instead of failing the listing.
+        let workspace = tempfile::tempdir().unwrap();
+        let kind = classify_entry(
+            &workspace.path().join("cannot-stat"),
+            Err(std::io::Error::other("enumeration has no type")),
+        );
+        assert_eq!(kind, "file");
+    }
+
+    #[test]
+    fn classifies_by_enumerated_type_without_a_stat() {
+        // The path does not exist, so a stat would fail: the enumerated type
+        // alone has to decide.
+        let workspace = tempfile::tempdir().unwrap();
+        std::fs::create_dir(workspace.path().join("real-dir")).unwrap();
+        let dir_type = std::fs::symlink_metadata(workspace.path().join("real-dir"))
+            .unwrap()
+            .file_type();
+        assert_eq!(
+            classify_entry(&workspace.path().join("gone"), Ok(dir_type)),
+            "directory"
+        );
+    }
+
+    /// The reported case itself: a file literally named `nul`, which Win32
+    /// cannot stat by its plain path, must not empty the listing.
+    #[cfg(windows)]
+    #[test]
+    fn reserved_name_file_does_not_fail_the_listing() {
+        let workspace = tempfile::tempdir().unwrap();
+        std::fs::write(workspace.path().join("AGENTS.md"), "x").unwrap();
+        // Only a verbatim (`\\?\`) path can create a file named `nul`.
+        let verbatim = format!(r"\\?\{}\nul", workspace.path().display());
+        std::fs::write(&verbatim, "found no py").unwrap();
+
+        let mut names: Vec<_> = list_workspace_directory(
+            &workspace.path().to_string_lossy(),
+            &workspace.path().to_string_lossy(),
+        )
+        .unwrap()
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+        names.sort();
+        assert_eq!(names, ["AGENTS.md", "nul"]);
+
+        std::fs::remove_file(&verbatim).unwrap();
     }
 }

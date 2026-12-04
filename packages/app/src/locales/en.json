@@ -1315,6 +1315,8 @@
     "delete": "Delete",
     "revealInFinder": "Reveal in Finder",
     "noFilesFound": "No files found",
+    "loadFailed": "Couldn't load files",
+    "retryLoad": "Retry",
     "noFilesMatchFilter": "No files match filter",
     "filterPlaceholder": "Filter files...",
     "revealActiveFile": "Reveal Active File",
