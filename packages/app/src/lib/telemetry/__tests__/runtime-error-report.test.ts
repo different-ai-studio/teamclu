@@ -120,7 +120,7 @@ describe('reportRuntimeStartFailure', () => {
     expect(message).not.toContain('8e822115')
     expect(message).not.toContain('20000')
     expect(options).toMatchObject({
-      level: 'error',
+      level: 'warning',
       fingerprint: ['runtime', 'runtime_start_failure', 'runtime_rpc_failed', 'rpc_timeout'],
       tags: {
         runtime_error_kind: 'runtime_start_failure',
@@ -235,10 +235,28 @@ describe('reportRuntimeStartFailure', () => {
     reportRuntimeStartFailure({
       agentActorId: 'agent-1',
       code: 'runtime_rpc_failed',
-      reason: 'rpc timeout after 20000ms',
+      reason: 'runtimeStart rejected',
     })
     await flush()
     expect((mocks.captureMessage.mock.calls[0]?.[1] as { level: string }).level).toBe('error')
+  })
+
+  it('reports an rpc timeout as a warning, not an error (#2145)', async () => {
+    reportRuntimeStartFailure({
+      agentActorId: 'agent-1',
+      code: 'runtime_rpc_failed',
+      reason: 'rpc timeout after 20000ms',
+    })
+    reportRuntimeStartFailure({
+      agentActorId: 'agent-2',
+      code: 'runtime_rpc_failed',
+      reason: 'local rpc timeout after 20000ms',
+    })
+    await flush()
+    expect(mocks.captureMessage).toHaveBeenCalledTimes(2)
+    for (const call of mocks.captureMessage.mock.calls) {
+      expect((call[1] as { level: string }).level).toBe('warning')
+    }
   })
 
   // Uses a genuine failure: the expected states this throttle was written for
@@ -305,7 +323,7 @@ describe('reportRuntimeEnsureCrash', () => {
     ]
     expect(captured).toBe(error)
     expect(options).toMatchObject({
-      level: 'error',
+      level: 'warning',
       fingerprint: ['runtime', 'ensure_runtime_crash', 'none', 'rpc_timeout'],
       tags: { runtime_failure_reason_kind: 'rpc_timeout' },
     })
