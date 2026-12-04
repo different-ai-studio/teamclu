@@ -60,6 +60,45 @@ function groupBySyncKey(entries: TeamConflict[]): Record<string, TeamConflict[]>
   return out
 }
 
+let inFlightLoad: Promise<void> | null = null
+let trailingLoad: Promise<void> | null = null
+
+/** Test seam — drop in-flight / trailing load state. */
+export function resetTeamConflictsLoadStateForTests(): void {
+  inFlightLoad = null
+  trailingLoad = null
+}
+
+async function loadOnce(set: (partial: Partial<TeamConflictsState>) => void): Promise<void> {
+  if (!isTauri()) return
+  const teamId = useCurrentTeamStore.getState().team?.id
+  if (!teamId) {
+    set({ entries: [], bySyncKey: {}, error: null })
+    return
+  }
+  set({ loading: true })
+  try {
+    const { invoke } = await import('@tauri-apps/api/core')
+    const [entries, syncRoot] = await Promise.all([
+      invoke<TeamConflict[]>('team_conflicts', { teamId }),
+      // Resolved alongside the list rather than once at startup: switching
+      // teams repoints it, and a stale dir maps every conflict to a file that
+      // is not there.
+      globalTeamSyncShareRoot().catch(() => null),
+    ])
+    const list = entries ?? []
+    set({
+      entries: list,
+      bySyncKey: groupBySyncKey(list),
+      syncRoot,
+      loading: false,
+      error: null,
+    })
+  } catch (e) {
+    set({ loading: false, error: String(e) })
+  }
+}
+
 export const useTeamConflictsStore = create<TeamConflictsState>((set, get) => ({
   entries: [],
   bySyncKey: {},
@@ -67,34 +106,23 @@ export const useTeamConflictsStore = create<TeamConflictsState>((set, get) => ({
   loading: false,
   error: null,
 
-  async load() {
-    if (!isTauri()) return
-    const teamId = useCurrentTeamStore.getState().team?.id
-    if (!teamId) {
-      set({ entries: [], bySyncKey: {}, error: null })
-      return
-    }
-    set({ loading: true })
-    try {
-      const { invoke } = await import('@tauri-apps/api/core')
-      const [entries, syncRoot] = await Promise.all([
-        invoke<TeamConflict[]>('team_conflicts', { teamId }),
-        // Resolved alongside the list rather than once at startup: switching
-        // teams repoints it, and a stale dir maps every conflict to a file that
-        // is not there.
-        globalTeamSyncShareRoot().catch(() => null),
-      ])
-      const list = entries ?? []
-      set({
-        entries: list,
-        bySyncKey: groupBySyncKey(list),
-        syncRoot,
-        loading: false,
-        error: null,
+  load() {
+    // Several surfaces reload on the same trigger (window focus is heard by the
+    // sync footer *and* the nav rail; a sync fires both the event and a file
+    // batch). Collapse overlapping calls into the one in flight plus at most one
+    // trailing read, so the trigger that arrived mid-read still sees its result.
+    if (inFlightLoad) {
+      trailingLoad ??= inFlightLoad.then(() => {
+        trailingLoad = null
+        return get().load()
       })
-    } catch (e) {
-      set({ loading: false, error: String(e) })
+      return trailingLoad
     }
+    const run = loadOnce(set).finally(() => {
+      inFlightLoad = null
+    })
+    inFlightLoad = run
+    return run
   },
 
   async resolve(entry, choice) {
