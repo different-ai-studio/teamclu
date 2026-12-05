@@ -30,9 +30,9 @@ export type SessionAvatarActor = {
 
 export type UnreadMarker = { kind: "none" } | { kind: "dot" } | { kind: "count"; count: number };
 
-export const SESSION_AVATAR_SIZE = 52;
+export const SESSION_AVATAR_SIZE = 46;
 export const SESSION_AVATAR_MAX_TILES = 4;
-const GROUP_CORNER = 12;
+const GROUP_CORNER = 10;
 const TILE_GAP = 1.5;
 const MAX_SHOWN_COUNT = 99;
 
@@ -121,22 +121,22 @@ function Tile({ face, fontSize }: { face: SessionAvatarFace; fontSize: number })
 function Mosaic({ faces }: { faces: SessionAvatarFace[] }) {
   const [a, b, c, d] = faces;
   if (!a) return <View style={[styles.tile, { backgroundColor: hai.pebble }]} />;
-  if (!b) return <Tile face={a} fontSize={18} />;
+  if (!b) return <Tile face={a} fontSize={16} />;
   if (!c) {
     return (
       <View style={styles.mosaicRow}>
-        <Tile face={a} fontSize={13} />
-        <Tile face={b} fontSize={13} />
+        <Tile face={a} fontSize={12} />
+        <Tile face={b} fontSize={12} />
       </View>
     );
   }
   if (!d) {
     return (
       <View style={styles.mosaicRow}>
-        <Tile face={a} fontSize={13} />
+        <Tile face={a} fontSize={12} />
         <View style={styles.mosaicColumn}>
-          <Tile face={b} fontSize={10} />
-          <Tile face={c} fontSize={10} />
+          <Tile face={b} fontSize={9} />
+          <Tile face={c} fontSize={9} />
         </View>
       </View>
     );
@@ -144,12 +144,12 @@ function Mosaic({ faces }: { faces: SessionAvatarFace[] }) {
   return (
     <View style={styles.mosaicColumn}>
       <View style={styles.mosaicRow}>
-        <Tile face={a} fontSize={10} />
-        <Tile face={b} fontSize={10} />
+        <Tile face={a} fontSize={9} />
+        <Tile face={b} fontSize={9} />
       </View>
       <View style={styles.mosaicRow}>
-        <Tile face={c} fontSize={10} />
-        <Tile face={d} fontSize={10} />
+        <Tile face={c} fontSize={9} />
+        <Tile face={d} fontSize={9} />
       </View>
     </View>
   );
@@ -173,7 +173,7 @@ export function SessionAvatar({
         {isGroup ? (
           <Mosaic faces={shown} />
         ) : shown[0] ? (
-          <Tile face={shown[0]} fontSize={18} />
+          <Tile face={shown[0]} fontSize={16} />
         ) : (
           <View style={[styles.tile, { backgroundColor: hai.pebble }]} />
         )}

@@ -567,13 +567,12 @@ struct AgentRowView: View {
     /// is republished on attach/detach only, so it cannot see a turn.
     private var isStopped: Bool { runtime?.status == 5 }
 
-    /// What the session belongs to: its app, else its idea. Workspace and
+    /// The idea the session belongs to. Workspace and
     /// status used to sit here; the leading dot already says the status, and
     /// the workspace is a path detail nobody reads on a list.
+    /// The app's name is not shown: the "Open" button already says the
+    /// session belongs to an app, and the title usually names it anyway.
     private var context: (icon: String, name: String)? {
-        if !session.appName.isEmpty {
-            return ("square.grid.2x2", session.appName)
-        }
         if !session.ideaTitle.isEmpty {
             return (IdeaUIPresentation.systemImage, session.ideaTitle)
         }
@@ -611,10 +610,10 @@ struct AgentRowView: View {
                 activity: activity
             )
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 1) {
                 titleLine
                 HStack(alignment: .center, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 1) {
                         if let context { contextLine(context) }
                         previewText
                     }
@@ -627,7 +626,7 @@ struct AgentRowView: View {
             }
             .frame(maxWidth: .infinity, minHeight: SessionAvatar.size, alignment: .topLeading)
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, 2)
         // Separator starts under the text, as in Telegram, not under the avatar.
         .alignmentGuide(.listRowSeparatorLeading) { _ in Self.textIndent }
     }
@@ -665,7 +664,7 @@ struct AgentRowView: View {
         }
     }
 
-    /// The app or idea the session belongs to, one quiet line above the
+    /// The idea the session belongs to, one quiet line above the
     /// preview — Telegram puts the group sender here.
     private func contextLine(_ context: (icon: String, name: String)) -> some View {
         HStack(spacing: 4) {
@@ -703,8 +702,8 @@ struct AgentRowView: View {
             Text(String(localized: "sessions.row.openApp", defaultValue: "Open"))
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.white)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 6)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
                 .background(Capsule().fill(Color.amux.cinnabar))
         }
         // Plain, so the row's tap gesture does not swallow it and the List

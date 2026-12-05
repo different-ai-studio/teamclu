@@ -48,9 +48,9 @@ struct SessionAvatar: View {
     let unread: UnreadMarker
     let activity: SessionLiveActivity
 
-    static let size: CGFloat = 52
+    static let size: CGFloat = 46
     static let maxTiles = 4
-    private static let groupCorner: CGFloat = 12
+    private static let groupCorner: CGFloat = 10
     private static let tileGap: CGFloat = 1.5
 
     var body: some View {
@@ -69,7 +69,7 @@ struct SessionAvatar: View {
             mosaic(shown)
                 .clipShape(RoundedRectangle(cornerRadius: Self.groupCorner, style: .continuous))
         } else if let one = shown.first {
-            tile(one, fontSize: 18)
+            tile(one, fontSize: 16)
                 .clipShape(Circle())
         } else {
             Circle().fill(Color.amux.pebble)
@@ -85,31 +85,31 @@ struct SessionAvatar: View {
         case 0:
             Color.amux.pebble
         case 1:
-            tile(shown[0], fontSize: 18)
+            tile(shown[0], fontSize: 16)
         case 2:
             HStack(spacing: gap) {
-                tile(shown[0], fontSize: 13)
-                tile(shown[1], fontSize: 13)
+                tile(shown[0], fontSize: 12)
+                tile(shown[1], fontSize: 12)
             }
             .background(Color.amux.mist)
         case 3:
             HStack(spacing: gap) {
-                tile(shown[0], fontSize: 13)
+                tile(shown[0], fontSize: 12)
                 VStack(spacing: gap) {
-                    tile(shown[1], fontSize: 10)
-                    tile(shown[2], fontSize: 10)
+                    tile(shown[1], fontSize: 9)
+                    tile(shown[2], fontSize: 9)
                 }
             }
             .background(Color.amux.mist)
         default:
             VStack(spacing: gap) {
                 HStack(spacing: gap) {
-                    tile(shown[0], fontSize: 10)
-                    tile(shown[1], fontSize: 10)
+                    tile(shown[0], fontSize: 9)
+                    tile(shown[1], fontSize: 9)
                 }
                 HStack(spacing: gap) {
-                    tile(shown[2], fontSize: 10)
-                    tile(shown[3], fontSize: 10)
+                    tile(shown[2], fontSize: 9)
+                    tile(shown[3], fontSize: 9)
                 }
             }
             .background(Color.amux.mist)

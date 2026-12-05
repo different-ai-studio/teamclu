@@ -50,7 +50,7 @@ type SessionRowProps = {
   /** Live runtime attachment for this session's agent, when known. */
   runtime?: SessionRowRuntime | null;
   session: SessionSummary;
-  /** The app or idea this session belongs to (iOS #1597). */
+  /** The idea this session belongs to (iOS #1597); an app's is not drawn. */
   context?: SessionContext | null;
   /** Unsent composer text: shown as "Draft: …" in place of the last message. */
   draft?: string | null;
@@ -76,7 +76,7 @@ export function SessionRow({
   activity = "quiet",
   runtime,
   session,
-  context = null,
+  context: contextProp = null,
   draft = null,
   onLongPress,
   onPress,
@@ -99,6 +99,9 @@ export function SessionRow({
   const isGroup =
     session.participantCount > 2 || faces.filter((face) => !face.isCurrentUser).length > 1;
   const appId = session.appId ?? "";
+  // The app's name is not shown: the "Open" button already says the session
+  // belongs to an app, and the title usually names it anyway.
+  const context = contextProp?.kind === "app" ? null : contextProp;
   // Two preview lines, or one under the context line, so no row grows past
   // three lines of text.
   const previewLines = context ? 1 : 2;
@@ -152,7 +155,7 @@ export function SessionRow({
               <View style={styles.context}>
                 <Ionicons
                   color={CONTEXT_COLOR}
-                  name={context.kind === "app" ? "grid-outline" : "bulb-outline"}
+                  name="bulb-outline"
                   size={11}
                 />
                 <Text numberOfLines={1} style={styles.contextName}>
@@ -200,7 +203,7 @@ const styles = StyleSheet.create({
   },
   bodyText: {
     flex: 1,
-    gap: 2,
+    gap: 1,
   },
   context: {
     alignItems: "center",
@@ -218,8 +221,8 @@ const styles = StyleSheet.create({
   openButton: {
     backgroundColor: hai.cinnabar,
     borderRadius: 999,
-    paddingHorizontal: 14,
-    paddingVertical: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 4,
   },
   openPressed: {
     opacity: 0.75,
@@ -238,7 +241,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     gap: AVATAR_GAP,
     paddingHorizontal: spacing.lg,
-    paddingVertical: 10,
+    paddingVertical: 6,
   },
   summary: {
     color: colors.slate,
@@ -247,7 +250,7 @@ const styles = StyleSheet.create({
   textColumn: {
     alignSelf: "stretch",
     flex: 1,
-    gap: 3,
+    gap: 1,
     minHeight: SESSION_AVATAR_SIZE,
   },
   time: {
