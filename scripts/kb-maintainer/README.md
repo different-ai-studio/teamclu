@@ -5,7 +5,7 @@ Independent compiler for `documents/` → `knowledge/wiki/`.
 - **Slice 1** `dry-run`: print an ingest plan. No download, no LLM, no vault writes.
 - **Slice 2** `ingest`: extract sources, compile with the fake runner, validate, commit or roll back.
 - **Slice 3** `publish`: copy the maintainer `wiki/` tree into the team vault `knowledge/wiki/` with crash replay. Does not set `allow_bulk_add` / `allow_bulk_delete`.
-- **Slice 4** extractors: Markdown / Office / PDF text gate / vision fallback (replace, never concat). Audio/video is `unsupported`.
+- **Slice 4** extractors: Markdown / Office / PDF text gate / vision fallback (replace, never concat). Office includes `.docx` / `.pptx` / `.xlsx` and legacy Word `.doc` (Word 97–2003, read in-process; no converter binary). Audio/video is `unsupported`.
 - **Slice 5** `estimate` / `lint` / `eval`: vision budget preview, batch gate, 20-question structural eval.
 
 See `WALKTHROUGH.md` for a worked example with intermediate files, `FLOW.md` for the diagrams, `docs/specs/2026-09-20-llm-wiki-maintainer-p0-design.md` for the spec, and `RUNBOOK.md` for operations.

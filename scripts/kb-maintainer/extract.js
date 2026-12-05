@@ -2,11 +2,13 @@
 
 const { extractText, extensionOf, withRawFrontmatter } = require("./extract-text");
 const { extractOffice } = require("./extract-office");
+const { extractDoc } = require("./extract-doc");
 const { extractPdf } = require("./extract-pdf");
 const { extractImage } = require("./extract-image");
 
 const TEXT_EXTS = new Set(["md", "txt", "html", "htm", "csv", "json", "yaml", "yml"]);
 const OFFICE_EXTS = new Set(["docx", "pptx", "xlsx"]);
+const DOC_EXTS = new Set(["doc"]);
 const PDF_EXTS = new Set(["pdf"]);
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "webp"]);
 const AV_EXTS = new Set(["mp3", "mp4", "mov", "wav", "m4a"]);
@@ -14,6 +16,7 @@ const AV_EXTS = new Set(["mp3", "mp4", "mov", "wav", "m4a"]);
 async function extractSource(opts) {
   const ext = extensionOf(opts.sourcePath);
   if (TEXT_EXTS.has(ext)) return extractText(opts);
+  if (DOC_EXTS.has(ext)) return extractDoc(opts);
   if (OFFICE_EXTS.has(ext)) return extractOffice(opts);
   if (PDF_EXTS.has(ext)) return extractPdf(opts);
   if (IMAGE_EXTS.has(ext)) return extractImage(opts);

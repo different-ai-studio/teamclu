@@ -12,8 +12,8 @@ use sha2::{Digest, Sha256};
 use tauri::{Emitter, Manager};
 
 const ALLOWED_EXTENSIONS: &[&str] = &[
-    "md", "txt", "html", "htm", "csv", "json", "yaml", "yml", "pdf", "docx", "pptx", "xlsx", "png",
-    "jpg", "jpeg", "webp",
+    "md", "txt", "html", "htm", "csv", "json", "yaml", "yml", "pdf", "doc", "docx", "pptx", "xlsx",
+    "png", "jpg", "jpeg", "webp",
 ];
 
 #[derive(Debug, Clone)]
@@ -1702,6 +1702,8 @@ mod tests {
         assert_eq!(
             unsupported_document_paths([
                 "documents/handbook/leave.md",
+                "documents/handbook/leave.doc",
+                "documents/handbook/leave.docx",
                 "documents/handbook/old.rtf",
                 "documents/handbook/notes.ODT",
                 "documents/handbook/book.epub",

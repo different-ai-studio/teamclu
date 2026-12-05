@@ -115,6 +115,15 @@ function explainFailure(error, sourcePath = "") {
   if (/pdf_unreadable/.test(text)) {
     return "This PDF is damaged or could not be parsed, so it was skipped.";
   }
+  if (/doc_encrypted/.test(text)) {
+    return "This Word document is password-protected, so it was skipped.";
+  }
+  if (/doc_unreadable/.test(text)) {
+    return "This Word document is damaged or could not be parsed, so it was skipped.";
+  }
+  if (/doc_legacy/.test(text)) {
+    return "This Word document is older than Word 97, so it was skipped.";
+  }
   if (/vision_declined/.test(text)) {
     if (String(sourcePath).toLowerCase().endsWith(".pdf")) {
       return "This PDF has no selectable text, so it was skipped. It may be a scan, and this run did not read images.";
