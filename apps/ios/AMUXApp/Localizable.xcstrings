@@ -4306,6 +4306,16 @@
         }
       }
     },
+    "Stop recording": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止录音"
+          }
+        }
+      }
+    },
     "Stopped": {
       "localizations": {
         "zh-Hans": {
@@ -5003,6 +5013,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "查看过程"
+          }
+        }
+      }
+    },
+    "Voice input": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语音输入"
           }
         }
       }

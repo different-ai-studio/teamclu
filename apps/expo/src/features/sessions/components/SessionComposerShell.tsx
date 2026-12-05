@@ -1,6 +1,6 @@
 import { Ionicons } from "@expo/vector-icons";
 import type { ComponentProps } from "react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 
@@ -54,7 +54,9 @@ export function SessionComposerShell({
   sendErrorMessage,
 }: SessionComposerShellProps) {
   const { t } = useTranslation();
+  const agentLabel = agentButtonLabel(selectedAgentNames);
   const presentation = buildComposerPresentation({
+    agentLabel,
     composerText,
     connectionState,
     isSending,
@@ -62,6 +64,7 @@ export function SessionComposerShell({
     sendErrorMessage,
   });
   const recorder = useVoiceRecorder();
+  const inputRef = useRef<TextInput>(null);
   const [inputFocused, setInputFocused] = useState(false);
   const clipboardHasImage = useClipboardHasImage(Boolean(onPasteImage) && inputFocused);
   const [recordError, setRecordError] = useState<string | null>(null);
@@ -71,7 +74,7 @@ export function SessionComposerShell({
     isRecording: recorder.isRecording,
   });
   const inputMode = composerInputMode(recorder.isRecording);
-  const agentLabel = agentButtonLabel(selectedAgentNames);
+  const agentCount = selectedAgentNames.length;
 
   const handleMicToggle = async () => {
     setRecordError(null);
@@ -116,96 +119,98 @@ export function SessionComposerShell({
         </ScrollView>
       ) : null}
 
-      <View style={styles.composerCard}>
-        {/* Row 1 — the input, replaced wholesale by the waveform while
-            recording, exactly as iOS swaps `inputMode`. */}
-        <View style={styles.inputRow}>
-          {inputMode === "waveform" ? (
-            <RecordingWaveform level={recorder.level} />
-          ) : (
-            <TextInput
-              editable={!isSending && connectionState !== "disconnected"}
-              multiline
-              onBlur={() => setInputFocused(false)}
-              onChangeText={onChangeText}
-              onFocus={() => setInputFocused(true)}
-              placeholder={presentation.placeholder}
-              placeholderTextColor={colors.faint}
-              selectionColor={colors.coral}
-              style={styles.input}
-              value={composerText}
-            />
-          )}
-        </View>
+      {/* The IM bar, as iOS `SessionComposer.composerBar`: [+] · a pill
+          holding the field (or the waveform) with @ at its trailing edge ·
+          one round button. One line at rest, growing with the text; who the
+          message goes to is in the placeholder and on the @. */}
+      <View style={styles.bar}>
+        <Pressable
+          accessibilityLabel={t("Attach")}
+          accessibilityRole="button"
+          disabled={!onAttach}
+          onPress={onAttach}
+          style={({ pressed }) => [styles.barButton, styles.barButtonPlain, pressed ? styles.pressed : null]}
+        >
+          <Ionicons color={onAttach ? colors.onyx : colors.slate} name="add" size={22} />
+        </Pressable>
 
-        <View style={styles.rowDivider} />
-
-        {/* Row 2 — [+] · agent button · spacer · one right button. */}
-        <View style={styles.actionRow}>
+        <Pressable
+          accessible={false}
+          onPress={() => inputRef.current?.focus()}
+          style={styles.pill}
+        >
+          <View style={styles.pillField}>
+            {inputMode === "waveform" ? (
+              <RecordingWaveform level={recorder.level} />
+            ) : (
+              <TextInput
+                editable={!isSending && connectionState !== "disconnected"}
+                multiline
+                onBlur={() => setInputFocused(false)}
+                onChangeText={onChangeText}
+                onFocus={() => setInputFocused(true)}
+                placeholder={presentation.placeholder}
+                placeholderTextColor={colors.faint}
+                ref={inputRef}
+                selectionColor={colors.coral}
+                style={styles.input}
+                value={composerText}
+              />
+            )}
+          </View>
           <Pressable
-            accessibilityLabel={t("Attach")}
-            accessibilityRole="button"
-            disabled={!onAttach}
-            onPress={onAttach}
-            style={styles.roundButton}
-          >
-            <Ionicons color={onAttach ? colors.onyx : colors.slate} name="add" size={20} />
-          </Pressable>
-
-          <Pressable
-            accessibilityLabel={t("Agents, {{count}} selected", { count: selectedAgentNames.length })}
+            accessibilityLabel={t("Agents, {{count}} selected", { count: agentCount })}
             accessibilityRole="button"
             disabled={!onOpenAgents}
+            hitSlop={4}
             onPress={onOpenAgents}
             style={styles.agentButton}
           >
-            <Ionicons color={colors.onyx} name="at" size={16} />
-            {agentLabel ? (
-              <Text numberOfLines={1} style={styles.agentButtonLabel}>
-                {agentLabel}
-              </Text>
+            <Ionicons color={agentCount > 0 ? hai.cinnabar : colors.slate} name="at" size={19} />
+            {agentCount > 1 ? (
+              <View style={styles.agentBadge}>
+                <Text style={styles.agentBadgeText}>{agentCount}</Text>
+              </View>
             ) : null}
           </Pressable>
+        </Pressable>
 
-          <View style={styles.actionSpacer} />
-
-          {rightButton === "send" ? (
-            <Pressable
-              accessibilityLabel={t("Send")}
-              accessibilityRole="button"
-              accessibilityState={{ disabled: presentation.isDisabled }}
-              disabled={presentation.isDisabled}
-              onPress={onSend}
-              style={({ pressed }) => [
-                styles.roundButton,
-                styles.sendButton,
-                presentation.isDisabled ? styles.sendButtonDisabled : null,
-                pressed && !presentation.isDisabled ? styles.pressed : null,
-              ]}
-            >
-              <Ionicons color={hai.mist} name="arrow-up" size={18} />
-            </Pressable>
-          ) : (
-            <Pressable
-              accessibilityLabel={
-                rightButton === "stopRecording" ? t("Stop recording") : t("Voice input")
-              }
-              accessibilityRole="button"
-              onPress={handleMicToggle}
-              style={({ pressed }) => [
-                styles.roundButton,
-                rightButton === "stopRecording" ? styles.micButtonRecording : null,
-                pressed ? styles.pressed : null,
-              ]}
-            >
-              <Ionicons
-                color={rightButton === "stopRecording" ? hai.paper : colors.onyx}
-                name={rightButton === "stopRecording" ? "stop" : "mic-outline"}
-                size={18}
-              />
-            </Pressable>
-          )}
-        </View>
+        {rightButton === "send" ? (
+          <Pressable
+            accessibilityLabel={t("Send")}
+            accessibilityRole="button"
+            accessibilityState={{ disabled: presentation.isDisabled }}
+            disabled={presentation.isDisabled}
+            onPress={onSend}
+            style={({ pressed }) => [
+              styles.barButton,
+              styles.sendButton,
+              presentation.isDisabled ? styles.sendButtonDisabled : null,
+              pressed && !presentation.isDisabled ? styles.pressed : null,
+            ]}
+          >
+            <Ionicons color="#FFFFFF" name="arrow-up" size={20} />
+          </Pressable>
+        ) : (
+          <Pressable
+            accessibilityLabel={
+              rightButton === "stopRecording" ? t("Stop recording") : t("Voice input")
+            }
+            accessibilityRole="button"
+            onPress={handleMicToggle}
+            style={({ pressed }) => [
+              styles.barButton,
+              rightButton === "stopRecording" ? styles.micButtonRecording : styles.barButtonPlain,
+              pressed ? styles.pressed : null,
+            ]}
+          >
+            <Ionicons
+              color={rightButton === "stopRecording" ? "#FFFFFF" : colors.onyx}
+              name={rightButton === "stopRecording" ? "stop" : "mic-outline"}
+              size={20}
+            />
+          </Pressable>
+        )}
       </View>
 
       {recordError ?? (recorder.errorMessage ? t(recorder.errorMessage) : null) ? (
@@ -262,55 +267,74 @@ function PendingAttachmentTile({
   );
 }
 
+const BAR_HEIGHT = 40;
+
 const styles = StyleSheet.create({
-  /* Row 2 buttons are 32×32 with a 44pt tap target, matching iOS. */
-  actionRow: {
+  agentBadge: {
     alignItems: "center",
-    flexDirection: "row",
-    gap: 8,
-    paddingBottom: 8,
-    paddingHorizontal: 10,
+    backgroundColor: hai.cinnabar,
+    borderRadius: 999,
+    justifyContent: "center",
+    minHeight: 15,
+    minWidth: 15,
+    paddingHorizontal: 3,
+    position: "absolute",
+    right: 3,
+    top: 4,
   },
-  actionSpacer: {
-    flex: 1,
+  agentBadgeText: {
+    color: "#FFFFFF",
+    fontSize: 10,
+    fontVariant: ["tabular-nums"],
+    fontWeight: "700",
   },
   agentButton: {
     alignItems: "center",
+    height: BAR_HEIGHT,
+    justifyContent: "center",
+    width: BAR_HEIGHT,
+  },
+  bar: {
+    alignItems: "flex-end",
     flexDirection: "row",
-    flexShrink: 1,
-    gap: 4,
-    minHeight: 44,
-    minWidth: 44,
-    paddingHorizontal: 8,
+    gap: 8,
   },
-  agentButtonLabel: {
-    color: colors.onyx,
-    flexShrink: 1,
-    fontSize: 14,
-    fontWeight: "500",
+  barButton: {
+    alignItems: "center",
+    borderRadius: BAR_HEIGHT / 2,
+    height: BAR_HEIGHT,
+    justifyContent: "center",
+    width: BAR_HEIGHT,
   },
-  inputRow: {
-    paddingBottom: 4,
-    paddingHorizontal: 14,
-    paddingTop: 10,
+  barButtonPlain: {
+    backgroundColor: colors.paper,
+    borderColor: colors.hairline,
+    borderWidth: StyleSheet.hairlineWidth,
+    ...shadows.composer,
   },
   micButtonRecording: {
     backgroundColor: hai.cinnabarDeep,
   },
+  pill: {
+    alignItems: "flex-end",
+    backgroundColor: colors.paper,
+    borderColor: colors.hairline,
+    borderRadius: BAR_HEIGHT / 2,
+    borderWidth: StyleSheet.hairlineWidth,
+    flex: 1,
+    flexDirection: "row",
+    minHeight: BAR_HEIGHT,
+    ...shadows.composer,
+  },
+  pillField: {
+    flex: 1,
+    justifyContent: "center",
+    minHeight: BAR_HEIGHT,
+    paddingLeft: 14,
+    paddingVertical: 9,
+  },
   pressed: {
     opacity: 0.8,
-  },
-  roundButton: {
-    alignItems: "center",
-    borderRadius: 16,
-    height: 32,
-    justifyContent: "center",
-    width: 32,
-  },
-  rowDivider: {
-    backgroundColor: colors.hairline,
-    height: StyleSheet.hairlineWidth,
-    marginHorizontal: 10,
   },
   attachmentFileLabel: {
     color: colors.basalt,
@@ -361,22 +385,15 @@ const styles = StyleSheet.create({
     paddingHorizontal: 2,
     paddingTop: 2,
   },
-  composerCard: {
-    backgroundColor: colors.paper,
-    borderColor: colors.hairline,
-    // iOS `composerCornerRadius`.
-    borderRadius: 18,
-    borderWidth: StyleSheet.hairlineWidth,
-    ...shadows.composer,
-  },
+
   helperText: {
     color: colors.ink2,
     ...typography.caption,
   },
   input: {
     color: colors.onyx,
-    // iOS `composerInputFontSize`.
-    fontSize: 15,
+    fontSize: 16,
+    // Six lines, then the field scrolls.
     maxHeight: 132,
     padding: 0,
   },
@@ -384,12 +401,10 @@ const styles = StyleSheet.create({
     color: hai.cinnabarDeep,
     ...typography.caption,
   },
-  placeholder: {
-    color: colors.mutedForeground,
-    ...typography.body,
-  },
+
+  // Filled in the brand red, as IM send buttons are.
   sendButton: {
-    backgroundColor: hai.onyx,
+    backgroundColor: hai.cinnabar,
   },
   sendButtonDisabled: {
     opacity: 0.35,
