@@ -40,6 +40,17 @@ import {
 } from "../provisioning/apps-registry.js";
 import { makeAppLogsReader } from "../provisioning/app-logs.js";
 import { resolveAppPlatform, type LogsOps } from "./index.js";
+import { infraEnv, InfraProfileError, normalizeInfraProfile, type InfraProfile } from "./infra.js";
+
+/** The profile's environment, or the configuration problem as a reason string. */
+function envFor(profile: InfraProfile): { env: NodeJS.ProcessEnv; error?: undefined } | { env?: undefined; error: string } {
+  try {
+    return { env: infraEnv(profile) };
+  } catch (e) {
+    if (e instanceof InfraProfileError) return { error: e.message };
+    throw e;
+  }
+}
 
 const FC_ENDPOINT_MISSING =
   "FC endpoint is not configured: set APPS_FC_ENDPOINT, ALIYUN_ACCOUNT_ID, or a ROLE_ARN to derive it from";
@@ -64,8 +75,8 @@ interface AppLogsProvisioner {
   ensure: () => Promise<void>;
 }
 
-function buildAppLogsProvisioner(): AppLogsProvisioner {
-  const resolved = resolveAppPlatform();
+function buildAppLogsProvisioner(profile: string | null): AppLogsProvisioner {
+  const resolved = resolveAppPlatform(profile);
   const logs = resolved.platform?.logs;
   if (!logs?.ops) {
     return {
@@ -96,28 +107,38 @@ function buildAppLogsProvisioner(): AppLogsProvisioner {
 // Built on first use, not at import: this module is imported by tooling that
 // has no environment at all, and the memo is only worth anything if the object
 // outlives one request.
-let appLogsProvisionerMemo: AppLogsProvisioner | null = null;
-function appLogsProvisioner(): AppLogsProvisioner {
-  appLogsProvisionerMemo ??= buildAppLogsProvisioner();
-  return appLogsProvisionerMemo;
+// One per infra profile: each account has its own log project.
+const appLogsProvisionerMemo = new Map<string, AppLogsProvisioner>();
+function appLogsProvisioner(profile: InfraProfile): AppLogsProvisioner {
+  const name = normalizeInfraProfile(profile);
+  const key = name ?? "";
+  let memo = appLogsProvisionerMemo.get(key);
+  if (!memo) {
+    memo = buildAppLogsProvisioner(name);
+    appLogsProvisionerMemo.set(key, memo);
+  }
+  return memo;
 }
 
 /** Tests only: forget the memoized log destination after swapping the provider. */
 export function resetAppPlatformDepsForTests(): void {
-  appLogsProvisionerMemo = null;
+  appLogsProvisionerMemo.clear();
 }
 
 /** Read side of the same destination — see {@link buildAppLogsProvisioner}. */
-export function makeAppLogsDeps() {
-  const provisioner = appLogsProvisioner();
+export function makeAppLogsDeps(profile?: InfraProfile) {
+  const provisioner = appLogsProvisioner(profile);
   if (!provisioner.ops) {
     return { appLogsUnavailableReason: provisioner.unavailableReason };
   }
   return { appLogs: makeAppLogsReader(provisioner.ops) };
 }
 
-export function makeDeployDeps() {
-  const resolved = resolveAppPlatform();
+export function makeDeployDeps(profile?: InfraProfile) {
+  const profileEnv = envFor(profile);
+  if (profileEnv.error) return { deployUnavailableReason: profileEnv.error };
+  const env = profileEnv.env;
+  const resolved = resolveAppPlatform(profile);
   if (resolved.error) return { deployUnavailableReason: resolved.error };
   const platform = resolved.platform;
   // Same resolution the client uses, so "configured" here and "usable" there
@@ -155,12 +176,12 @@ export function makeDeployDeps() {
           rootCaCertBase64: registry.config.pullCaCertBase64,
         }
       : undefined,
-    logs: () => appLogsProvisioner().config(),
+    logs: () => appLogsProvisioner(profile).config(),
   };
   const secureFcOps = () =>
-    platform.compute.ops({ ...computeOptions, originAuth: readAppsOriginAuthConfig(process.env) });
-  const appsAdminUrl = process.env.APPS_DB_ADMIN_URL?.trim() || undefined;
-  const appsAppUrl = process.env.APPS_DB_APP_URL?.trim() || undefined;
+    platform.compute.ops({ ...computeOptions, originAuth: readAppsOriginAuthConfig(env) });
+  const appsAdminUrl = env.APPS_DB_ADMIN_URL?.trim() || undefined;
+  const appsAppUrl = env.APPS_DB_APP_URL?.trim() || undefined;
   // 30 min: the daemon runs `pnpm install && pnpm build` between minting this
   // URL and using it, and a cold install on a modest laptop outlasts 15.
   const mintUploadUrl = (ossObjectName: string) => platform.objectStore.presignPut(ossObjectName, 1800);
@@ -193,8 +214,12 @@ export function makeDeployDeps() {
     }) =>
       finalizeDeployImpl(
         {
+          // The profile's route domain and keyring view: the origin host this
+          // finalize writes must be under the account the function lives in.
+          readOriginAuth: () => readAppsOriginAuthConfig(env),
           appsAdminUrl,
           appsAppUrl,
+          env,
           fcOps: {
             ensureFunction: (name, args) => secureFcOps().ensureFunction(name, args),
             waitUntilReady: name => secureFcOps().waitUntilReady(name),
@@ -203,7 +228,7 @@ export function makeDeployDeps() {
             ensureCustomDomain: (name, domain, target) => secureFcOps().ensureCustomDomain(name, domain, target),
             setMinInstances: (name, min) => secureFcOps().setMinInstances(name, min),
           },
-          ensureLogStore: () => appLogsProvisioner().ensure(),
+          ensureLogStore: () => appLogsProvisioner(profile).ensure(),
           joinsPrivateNetwork: () => platform.compute.joinsPrivateNetwork(),
           // Bound to this deployment's registry, so finalize can tell an image
           // this app's build pushed from any other the registry holds.
@@ -224,8 +249,10 @@ export function makeDeployDeps() {
  * this into that function would make a missing FC endpoint hide the data
  * browser too.
  */
-export function makeAppDataDeps(): { appData?: AppDataOps; appDataUnavailableReason?: string } {
-  const adminUrl = readAppsAdminUrl();
+export function makeAppDataDeps(profile?: InfraProfile): { appData?: AppDataOps; appDataUnavailableReason?: string } {
+  const profileEnv = envFor(profile);
+  if (profileEnv.error) return { appDataUnavailableReason: profileEnv.error };
+  const adminUrl = readAppsAdminUrl(profileEnv.env);
   if (!adminUrl) return { appDataUnavailableReason: "APPS_DB_ADMIN_URL is not set" };
   return { appData: makeAppDataOps(adminUrl) };
 }
@@ -238,8 +265,8 @@ export function makeAppDataDeps(): { appData?: AppDataOps; appDataUnavailableRea
  * folding this into makeDeployDeps would make a missing FC endpoint hide the
  * file browser - the same mistake makeAppDataDeps exists to avoid.
  */
-export function makeAppStorageDeps(): { appStorage?: AppStorageOps; appStorageUnavailableReason?: string } {
-  const resolved = resolveAppPlatform();
+export function makeAppStorageDeps(profile?: InfraProfile): { appStorage?: AppStorageOps; appStorageUnavailableReason?: string } {
+  const resolved = resolveAppPlatform(profile);
   if (resolved.error) return { appStorageUnavailableReason: resolved.error };
   return { appStorage: resolved.platform.objectStore.storage() };
 }
@@ -255,8 +282,8 @@ export function makeAppStorageDeps(): { appStorage?: AppStorageOps; appStorageUn
  * artifact in place. The site stayed reachable while the dialog said it had
  * been taken down.
  */
-export function makeTeardownDeps(): { teardownDeps?: TeardownAppDeps } {
-  const resolved = resolveAppPlatform();
+export function makeTeardownDeps(profile?: InfraProfile): { teardownDeps?: TeardownAppDeps } {
+  const resolved = resolveAppPlatform(profile);
   if (resolved.error) return {};
   const platform = resolved.platform;
   if (!platform.compute.configured()) return {};
@@ -265,3 +292,20 @@ export function makeTeardownDeps(): { teardownDeps?: TeardownAppDeps } {
     teardownDeps: makeTeardownAppDeps({ bucket: platform.bucket, s3: platform.objectStore.client, fcOps }),
   };
 }
+
+/**
+ * Everything the apps repository needs from the cloud, for one infra profile.
+ *
+ * The repository is handed the default profile's deps flat (as before) plus
+ * this, and calls it for an app whose `infra_profile` names another account.
+ * Memoized per request by the caller.
+ */
+export function makeAppPlatformDeps(profile?: InfraProfile) {
+  return {
+    ...makeDeployDeps(profile),
+    ...makeAppDataDeps(profile),
+    ...makeAppStorageDeps(profile),
+    ...makeAppLogsDeps(profile),
+  };
+}
+export type AppPlatformDeps = ReturnType<typeof makeAppPlatformDeps>;
