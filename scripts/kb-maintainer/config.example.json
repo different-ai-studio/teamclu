@@ -7,7 +7,7 @@
       "prefix": "documents/handbook/",
       "class": "policy",
       "priority": 10,
-      "allowExtensions": ["md", "txt", "pdf", "docx"]
+      "allowExtensions": ["md", "txt", "pdf", "doc", "docx"]
     },
     {
       "prefix": "documents/training/",

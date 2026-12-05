@@ -602,11 +602,15 @@ describe('wiki-maintainer-client', () => {
         'documents/handbook/2024/制度.PDF',
         'documents/training/onboarding/day1.md',
         'documents\\handbook\\leave.pdf',
+        'documents/handbook/leave.doc',
+        'documents/handbook/leave.docx',
         'documents/readme.bin',
         'documents/personnel/secret.pdf',
       ]),
     ).toEqual([
       'documents/handbook/2024/',
+      'documents/handbook/leave.doc',
+      'documents/handbook/leave.docx',
       'documents/handbook/leave.pdf',
       'documents/training/onboarding/day1.md',
     ])

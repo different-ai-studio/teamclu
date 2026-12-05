@@ -83,6 +83,23 @@ test("classifySource blocks files over maxSourceBytes", () => {
   assert.equal(result.status, "blocked_too_large");
 });
 
+test("classifySource allows a legacy Word doc and still denies sensitive names and folders", () => {
+  const cfg = config();
+  cfg.sources[0].allowExtensions = ["md", "doc", "docx"];
+  assert.equal(
+    classifySource({ path: "documents/handbook/leave.doc", size: 100 }, cfg).status,
+    "allowed",
+  );
+  assert.equal(
+    classifySource({ path: "documents/handbook/张三-保单.doc", size: 100 }, cfg).status,
+    "denied",
+  );
+  assert.equal(
+    classifySource({ path: "documents/handbook/personnel/leave.doc", size: 100 }, cfg).status,
+    "denied",
+  );
+});
+
 test("classifySource denies insurance-like filenames as supplementary filename rules", () => {
   const result = classifySource(
     { path: "documents/handbook/张三-保单.pdf", size: 80 },

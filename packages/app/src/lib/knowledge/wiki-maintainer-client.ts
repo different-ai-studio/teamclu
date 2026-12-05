@@ -38,6 +38,7 @@ const WIKI_SOURCE_EXTENSIONS = new Set([
   'yaml',
   'yml',
   'pdf',
+  'doc',
   'docx',
   'pptx',
   'xlsx',

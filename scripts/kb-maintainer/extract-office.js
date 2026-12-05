@@ -91,6 +91,10 @@ function extractXlsx(files) {
   return { body: `${parts.join("\n\n")}\n`, locators };
 }
 
+function convertDocxBytes(bytes) {
+  return extractDocx(unzip(bytes));
+}
+
 function extractOffice({ sourcePath, bytes, sourceSha256 }) {
   const ext = sourcePath.split(".").pop().toLowerCase();
   const files = unzip(bytes);
@@ -114,4 +118,4 @@ function extractOffice({ sourcePath, bytes, sourceSha256 }) {
   });
 }
 
-module.exports = { extractOffice };
+module.exports = { extractOffice, convertDocxBytes };

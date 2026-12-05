@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { ingestBatch } = require("./ingest");
+const { buildWord97Doc } = require("./doc-fixture");
 
 function write(file, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -690,4 +691,39 @@ test("ingestBatch never sends restricted text to the model and drops the page wh
   const page = fs.readFileSync(pagePath, "utf8");
   assert.match(page, /员工请假需提前申请/);
   assert.equal(page.includes("工资按八折"), false);
+});
+
+test("ingestBatch compiles a legacy Word .doc into a wiki page and skips an unreadable one", async () => {
+  const fx = makeHarness();
+  const config = JSON.parse(fs.readFileSync(fx.configPath, "utf8"));
+  config.sources[0].allowExtensions = ["md", "doc", "docx"];
+  fs.writeFileSync(fx.configPath, JSON.stringify(config));
+  write(
+    path.join(fx.documentsRoot, "handbook", "leave.doc"),
+    buildWord97Doc({ paragraphs: ["请假制度", "员工请假需提前申请。"] }),
+  );
+  write(path.join(fx.documentsRoot, "handbook", "broken.doc"), Buffer.from("this is not a word document"));
+  write(path.join(fx.documentsRoot, "handbook", "locked.doc"), buildWord97Doc({ encrypted: true }));
+
+  const result = await ingestBatch({
+    configPath: fx.configPath,
+    statePath: fx.statePath,
+    documentsRoot: fx.documentsRoot,
+    knowledgeRoot: fx.knowledgeRoot,
+    workRoot: fx.workRoot,
+    nodeId: "node-a",
+    known: [],
+    aclPrefixes: [],
+  });
+  assert.equal(result.counts.imported, 1, JSON.stringify(result.failures));
+  const page = fs.readFileSync(path.join(fx.workRoot, "wiki", "pages", "untitled.md"), "utf8");
+  assert.match(page, /managed_by: llm-wiki/);
+  assert.match(page, /请假制度/);
+  assert.match(page, /员工请假需提前申请/);
+  const failures = new Map(result.failures.map((failure) => [failure.path, failure.error]));
+  assert.equal(failures.get("documents/handbook/broken.doc"), "extraction doc_unreadable");
+  assert.equal(failures.get("documents/handbook/locked.doc"), "extraction doc_encrypted");
+  const state = JSON.parse(fs.readFileSync(fx.statePath, "utf8"));
+  assert.equal(state.sources["documents/handbook/leave.doc"].status, "imported");
+  assert.equal(state.sources["documents/handbook/broken.doc"], undefined);
 });
