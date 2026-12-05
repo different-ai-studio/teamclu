@@ -11,7 +11,6 @@ import {
   WEBVIEW2_PROGRESS_EVENT,
   type Webview2DownloadProgress,
   type Webview2RuntimeStatus,
-  webview2ForcePreview,
 } from "@/lib/auth/webview2-runtime";
 import { openExternalUrl } from "@/lib/utils";
 import { RerunSetupButton } from "./RerunSetupButton";

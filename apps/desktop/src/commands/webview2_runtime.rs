@@ -18,8 +18,10 @@ const MIN_WEBVIEW2: (u32, u32, u32, u32) = (120, 0, 0, 0);
 /// Microsoft's permanent link for the Evergreen bootstrapper. Small on
 /// purpose: the bootstrapper itself downloads the runtime. Native HTTP, not
 /// the webview — the webview's `fetch` is what is broken on these machines.
+#[cfg(windows)]
 const BOOTSTRAPPER_URL: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
 
+#[cfg(windows)]
 const PROGRESS_EVENT: &str = "webview2-install-progress";
 
 #[derive(Debug, Clone, Serialize)]
@@ -30,6 +32,7 @@ pub struct Webview2RuntimeStatus {
     pub outdated: bool,
 }
 
+#[cfg(windows)]
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DownloadProgress {
@@ -97,16 +100,20 @@ pub fn webview2_runtime_status() -> Webview2RuntimeStatus {
     installed_status()
 }
 
+#[cfg(windows)]
 static CANCEL_DOWNLOAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(windows)]
 static BOOTSTRAPPER_PATH: std::sync::Mutex<Option<std::path::PathBuf>> =
     std::sync::Mutex::new(None);
 
+#[cfg(windows)]
 fn bootstrapper_path() -> std::path::PathBuf {
     std::env::temp_dir().join("teamclu-webview2-bootstrapper.exe")
 }
 
 #[tauri::command]
 pub fn webview2_cancel_download() {
+    #[cfg(windows)]
     CANCEL_DOWNLOAD.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -115,7 +122,7 @@ pub async fn webview2_download_bootstrapper(app: tauri::AppHandle) -> Result<(),
     #[cfg(not(windows))]
     {
         let _ = app;
-        return Err("unsupported".to_string());
+        Err("unsupported".to_string())
     }
     #[cfg(windows)]
     {
@@ -186,7 +193,7 @@ async fn download_bootstrapper(app: tauri::AppHandle) -> Result<(), String> {
 pub async fn webview2_install_bootstrapper() -> Result<String, String> {
     #[cfg(not(windows))]
     {
-        return Err("unsupported".to_string());
+        Err("unsupported".to_string())
     }
     #[cfg(windows)]
     {
