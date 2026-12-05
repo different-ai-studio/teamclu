@@ -219,6 +219,7 @@ export function makeDeployDeps(profile?: InfraProfile) {
           readOriginAuth: () => readAppsOriginAuthConfig(env),
           appsAdminUrl,
           appsAppUrl,
+          env,
           fcOps: {
             ensureFunction: (name, args) => secureFcOps().ensureFunction(name, args),
             waitUntilReady: name => secureFcOps().waitUntilReady(name),

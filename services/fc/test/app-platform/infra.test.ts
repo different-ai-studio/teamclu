@@ -17,6 +17,7 @@ import { resolveAppPlatform, setAppPlatformForTests } from "../../src/lib/app-pl
 import { makeAppDataDeps, makeDeployDeps, resetAppPlatformDepsForTests } from "../../src/lib/app-platform/deps.js";
 import { makeAppUndeployDeps } from "../../src/lib/provisioning/app-undeploy-config.js";
 import { runAppUndeployTick } from "../../src/lib/app-undeploy-runner.js";
+import { resolveAppConnectionString } from "../../src/lib/provisioning/app-postgres.js";
 import { createFakeAppPlatform } from "../fixtures/app-platform/fake.js";
 import { installOriginEnv } from "../fixtures/apps-origin-auth/config.js";
 
@@ -46,6 +47,7 @@ const DEFAULT_ACCOUNT = {
   APPS_FC_SECURITY_GROUP_ID: "sg-default",
   APPS_DB_ADMIN_URL: "postgres://admin:pw@default-db:5432/postgres",
   APPS_PUBLIC_DOMAIN: "apps.example.test",
+  APPS_DB_APP_URL: "postgres://x@default-db-private:5432/postgres",
 };
 
 const TOUCHED = [
@@ -195,4 +197,12 @@ test("undeploy cleanup reaches the account named in the operation snapshot", asy
   assert.deepEqual(seen, ["banana"]);
   assert.ok(fakes.banana.state.calls.includes("deleteFunction a-banana"));
   assert.equal(fakes.default.state.calls.length, 0);
+});
+
+test("a deployed app's DATABASE_URL never points at the default account's database", () => {
+  const conn = "postgres://app_x:pw@banana-db:5432/tc_org_abc";
+  // The profile sets no APPS_DB_APP_URL: the admin host is the one to use.
+  assert.equal(resolveAppConnectionString(conn, BANANA.APPS_DB_ADMIN_URL, undefined, infraEnv("banana")), conn);
+  // Whereas the default account rewrites to its private host, as before.
+  assert.match(resolveAppConnectionString(conn, DEFAULT_ACCOUNT.APPS_DB_ADMIN_URL, undefined, infraEnv(null)), /@default-db-private:5432\/tc_org_abc$/);
 });
