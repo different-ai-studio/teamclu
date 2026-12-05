@@ -4798,7 +4798,25 @@ test("apps: listAppSessions returns the session-summary shape", async () => {
     lastMessageAt: "2026-06-13T01:00:00.000Z",
     createdAt: "2026-06-13T00:00:00.000Z",
     updatedAt: "2026-06-13T00:30:00.000Z",
+    archivedAt: null,
   }]);
+});
+
+test("apps: listAppSessions keeps an archived session and reports archivedAt", async () => {
+  const repo = appsRepo(appsSupabase({
+    seed: {
+      sessions: [{
+        id: "sess-archived", team_id: "team-1", app_id: "app-1", title: "Old chat", mode: "collab",
+        last_message_at: "2026-06-12T01:00:00Z",
+        created_at: "2026-06-12T00:00:00Z", updated_at: "2026-06-12T02:00:00Z",
+        archived_at: "2026-06-12T03:00:00Z",
+      }],
+    },
+  }));
+  const rows = await repo.listAppSessions("app-1");
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, "sess-archived");
+  assert.equal(rows[0].archivedAt, "2026-06-12T03:00:00.000Z");
 });
 
 test("apps: createSession forwards app_id when input has appId", async () => {
