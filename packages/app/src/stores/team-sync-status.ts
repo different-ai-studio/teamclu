@@ -31,6 +31,12 @@ interface TeamSyncStatusState {
   /** Sync key → why this file keeps failing to sync, in either direction. */
   stuckBySyncKey: Record<string, StuckFile>
   /**
+   * Prefixes this device may read but must not upload, modify, or delete.
+   * The daemon learns them from the manifest and refuses the push before it
+   * is queued. Empty when the team has no writers rule for this actor.
+   */
+  writeDeniedPrefixes: string[]
+  /**
    * Shallowest sync keys the ignore rules exclude — `knowledge/node_modules`,
    * never the files inside it. Expand with `isIgnoredSyncKey`.
    */
@@ -58,6 +64,7 @@ export const useTeamSyncStatusStore = create<TeamSyncStatusState>((set, get) => 
   localBySyncKey: {},
   remoteBySyncKey: {},
   stuckBySyncKey: {},
+  writeDeniedPrefixes: [],
   ignoredRoots: new Set<string>(),
   remoteCheckedAt: 0,
   loading: false,
@@ -67,7 +74,7 @@ export const useTeamSyncStatusStore = create<TeamSyncStatusState>((set, get) => 
     if (!isTauri()) return
     const teamId = useCurrentTeamStore.getState().team?.id
     if (!teamId) {
-      set({ localBySyncKey: {}, stuckBySyncKey: {}, ignoredRoots: new Set() })
+      set({ localBySyncKey: {}, stuckBySyncKey: {}, writeDeniedPrefixes: [], ignoredRoots: new Set() })
       return
     }
     try {
@@ -75,6 +82,7 @@ export const useTeamSyncStatusStore = create<TeamSyncStatusState>((set, get) => 
       const res = await invoke<{
         files: { path: string; status: LocalChangeStatus }[]
         stuck?: { path: string; reason: string; attempts: number }[]
+        writeDeniedPrefixes?: string[]
         ignored?: string[]
       }>('team_changed_files', { teamId })
       const next: Record<string, LocalChangeStatus> = {}
@@ -84,6 +92,7 @@ export const useTeamSyncStatusStore = create<TeamSyncStatusState>((set, get) => 
       set({
         localBySyncKey: next,
         stuckBySyncKey: stuck,
+        writeDeniedPrefixes: res.writeDeniedPrefixes ?? [],
         // One entry per ignored root, not per ignored file — see
         // `scanner::scan_ignored`. `isIgnoredSyncKey` expands it by prefix.
         ignoredRoots: new Set(res.ignored ?? []),
@@ -139,6 +148,7 @@ export const useTeamSyncStatusStore = create<TeamSyncStatusState>((set, get) => 
       localBySyncKey: {},
       remoteBySyncKey: {},
       stuckBySyncKey: {},
+      writeDeniedPrefixes: [],
       ignoredRoots: new Set(),
       remoteCheckedAt: 0,
       error: null,

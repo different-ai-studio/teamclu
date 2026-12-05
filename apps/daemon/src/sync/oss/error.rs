@@ -24,6 +24,17 @@ pub enum SyncError {
     #[error("path forbidden: {0}")]
     PathForbidden(String),
 
+    /// The caller can read this path. The server will not distribute a change.
+    ///
+    /// Not a retry. The manifest also lists the prefix so the next tick does
+    /// not enqueue the change at all. `path_prefix` is the directory to hold;
+    /// when the server omits it, the path itself is held.
+    #[error("write denied: {message}")]
+    WriteDenied {
+        message: String,
+        path_prefix: Option<String>,
+    },
+
     #[error("session expired: {0}")]
     SessionExpired(String),
 

@@ -232,6 +232,49 @@ pub struct LocalSyncState {
     /// older daemon still reads a newer one.
     #[serde(default)]
     pub push_failures: HashMap<String, FailedPush>,
+    /// Prefixes this device may read and must not upload, modify, or delete.
+    ///
+    /// Replaced from the manifest each tick. Unlike [`Self::forbidden`], these
+    /// names are not secret: the caller already has the files. `serde(default)`
+    /// so an older state file still loads.
+    #[serde(default)]
+    pub write_denied_prefixes: Vec<String>,
+}
+
+/// Split paths the server will not accept a write for.
+///
+/// A stored prefix ends in `/`, so `documents/hr/` does not cover
+/// `documents/hr-public/`. An exact path (no trailing slash) matches only itself,
+/// which is how a one-off refusal is remembered until the next manifest.
+pub fn is_write_denied_path(path: &str, prefixes: &[String]) -> bool {
+    prefixes.iter().any(|prefix| write_deny_covers(prefix, path))
+}
+
+pub fn split_write_denied(paths: Vec<String>, prefixes: &[String]) -> (Vec<String>, Vec<String>) {
+    if prefixes.is_empty() {
+        return (paths, Vec::new());
+    }
+    let mut keep = Vec::new();
+    let mut held = Vec::new();
+    for path in paths {
+        if is_write_denied_path(&path, prefixes) {
+            held.push(path);
+        } else {
+            keep.push(path);
+        }
+    }
+    (keep, held)
+}
+
+fn write_deny_covers(prefix: &str, path: &str) -> bool {
+    if prefix.is_empty() {
+        return false;
+    }
+    if prefix.ends_with('/') {
+        path.starts_with(prefix)
+    } else {
+        path == prefix
+    }
 }
 
 impl LocalSyncState {
@@ -300,6 +343,7 @@ impl LocalSyncState {
             last_reconcile_at: 0,
             known: HashMap::new(),
             push_failures: HashMap::new(),
+            write_denied_prefixes: Vec::new(),
         };
         let body = match std::fs::read_to_string(&path) {
             Ok(body) => body,
@@ -358,6 +402,17 @@ impl LocalSyncState {
             last_reconcile_at: 0,
             known: HashMap::new(),
             push_failures: HashMap::new(),
+            write_denied_prefixes: Vec::new(),
+        }
+    }
+
+    /// Remember a prefix whose writes this device must not offer.
+    pub fn note_write_denied_prefix(&mut self, prefix: &str) {
+        if prefix.is_empty() {
+            return;
+        }
+        if !self.write_denied_prefixes.iter().any(|have| have == prefix) {
+            self.write_denied_prefixes.push(prefix.to_string());
         }
     }
 
@@ -848,5 +903,40 @@ mod tests {
             !path.with_extension("json.corrupt").exists(),
             "peeking must not run load_at's recovery"
         );
+    }
+
+    #[test]
+    fn write_deny_holds_the_prefix_and_not_a_sibling() {
+        let prefixes = vec!["documents/handbook/".to_string()];
+        let (keep, held) = split_write_denied(
+            vec![
+                "documents/handbook/a.md".into(),
+                "documents/handbook-public/a.md".into(),
+                "knowledge/note.md".into(),
+            ],
+            &prefixes,
+        );
+        assert_eq!(held, vec!["documents/handbook/a.md".to_string()]);
+        assert_eq!(
+            keep,
+            vec![
+                "documents/handbook-public/a.md".to_string(),
+                "knowledge/note.md".to_string(),
+            ]
+        );
+        assert!(!is_write_denied_path("documents/handbook-public/a.md", &prefixes));
+    }
+
+    #[test]
+    fn an_older_state_file_without_write_deny_prefixes_still_loads() {
+        let raw = r#"{
+            "schemaVersion": 1,
+            "teamId": "t",
+            "lastServerSeq": 0,
+            "lastSyncAt": "",
+            "files": {}
+        }"#;
+        let state: LocalSyncState = serde_json::from_str(raw).unwrap();
+        assert!(state.write_denied_prefixes.is_empty());
     }
 }

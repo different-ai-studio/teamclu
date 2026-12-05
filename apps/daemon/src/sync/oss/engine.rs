@@ -231,6 +231,11 @@ pub async fn tick_with_progress(
             with_batch_retry(|| fc.manifest(team_id, since_seq, cursor.clone(), snapshot_seq))
                 .await?;
         snapshot_seq.get_or_insert(page.snapshot_seq);
+        if let Some(prefixes) = page.write_denied_prefixes {
+            // Every page carries the same list. `Some([])` clears a prefix the
+            // previous tick was holding after the rule was removed.
+            state.write_denied_prefixes = prefixes;
+        }
         all_items.extend(page.items);
         match page.next_cursor {
             Some(c) => cursor = Some(c),
@@ -455,6 +460,18 @@ pub async fn tick_with_progress(
         let now = now_secs();
         let before = all_dirty.len();
         all_dirty.retain(|p| !state.is_forbidden_now(p, now));
+        let (kept, held) = crate::sync::oss::state::split_write_denied(
+            all_dirty,
+            &state.write_denied_prefixes,
+        );
+        all_dirty = kept;
+        if !held.is_empty() {
+            tracing::info!(
+                team_id,
+                count = held.len(),
+                "push: not uploading changes the server will not distribute"
+            );
+        }
         let skipped = before - all_dirty.len();
         if skipped > 0 {
             tracing::debug!(
@@ -509,6 +526,16 @@ pub async fn tick_with_progress(
     // All or nothing, matching the add-side guard: a half-applied mass deletion
     // is the worst outcome, because the files are gone AND the cause is harder
     // to see.
+    let (dels, held_deletes): (Vec<_>, Vec<_>) = dels.into_iter().partition(|(path, _)| {
+        !crate::sync::oss::state::is_write_denied_path(path, &state.write_denied_prefixes)
+    });
+    if !held_deletes.is_empty() {
+        tracing::info!(
+            team_id,
+            count = held_deletes.len(),
+            "delete: not tombstoning paths the server will not distribute"
+        );
+    }
     let (dels, blocked_deletes) = apply_delete_guard(dels, opts.allow_bulk_delete);
     if let Some(count) = blocked_deletes {
         tracing::warn!(
@@ -775,6 +802,20 @@ fn record_forbidden(state: &mut LocalSyncState, label: &str, path: &str, message
     state.mark_forbidden(path, message, now_secs());
 }
 
+/// The server will not distribute a change under this path.
+///
+/// Not a stuck retry: the file stays a local edit, and the prefix is held so
+/// the next tick does not enqueue it. The panel says why, instead of "retried
+/// N times".
+fn record_write_denied(state: &mut LocalSyncState, path: &str, prefix: Option<&str>) {
+    let key = prefix.filter(|p| !p.is_empty()).unwrap_or(path);
+    state.note_write_denied_prefix(key);
+    state.push_failures.remove(path);
+    tracing::info!(
+        "[oss_sync] not uploading {path}: server will not distribute changes under {key}"
+    );
+}
+
 fn record_item_error(stats: &mut PhaseStats, label: &str, path: &str, status: u16, message: &str) {
     let e = item_error(status, message);
     if is_transient(&e) {
@@ -814,6 +855,18 @@ fn record_push_errors(
     paths: &[&str],
     e: SyncError,
 ) {
+    if let SyncError::WriteDenied { path_prefix, .. } = &e {
+        for path in paths {
+            record_write_denied(state, path, path_prefix.as_deref());
+        }
+        return;
+    }
+    if let SyncError::PathForbidden(message) = &e {
+        for path in paths {
+            record_forbidden(state, label, path, message);
+        }
+        return;
+    }
     if is_transient(&e) {
         stats.deferred += paths.len() as u32;
         stats.last_transient = Some(e);
@@ -1095,6 +1148,10 @@ async fn pull_phase(
                 BatchItemOutcome::Forbidden { message } => {
                     record_forbidden(state, "download", &it.path, &message);
                 }
+                BatchItemOutcome::WriteDenied { .. } => {
+                    // Download is a read. A write refusal here is not a reason
+                    // to stop fetching a file the caller is allowed to see.
+                }
                 BatchItemOutcome::Err { status, message } => {
                     tracing::warn!("[oss_sync] download {} HTTP {status}: {message}", it.path);
                     state.quarantine(
@@ -1315,6 +1372,9 @@ async fn push_phase(
                 BatchItemOutcome::Forbidden { message } => {
                     record_forbidden(state, "prepare", &pu.path, &message)
                 }
+                BatchItemOutcome::WriteDenied { path_prefix, .. } => {
+                    record_write_denied(state, &pu.path, path_prefix.as_deref())
+                }
                 BatchItemOutcome::Err { status, message } => record_push_error(
                     &mut stats,
                     state,
@@ -1418,6 +1478,9 @@ async fn push_phase(
                 // a real change in server behaviour.
                 BatchItemOutcome::Forbidden { message } => {
                     record_forbidden(state, "complete", &pu.path, &message)
+                }
+                BatchItemOutcome::WriteDenied { path_prefix, .. } => {
+                    record_write_denied(state, &pu.path, path_prefix.as_deref())
                 }
                 BatchItemOutcome::Err { status, message } => record_push_error(
                     &mut stats,
@@ -1606,6 +1669,12 @@ async fn delete_phase(
                                 stats.pushed += 1;
                             }
                             Err(SyncError::Conflict { .. }) => stats.conflicts += 1,
+                            Err(SyncError::WriteDenied { path_prefix, .. }) => {
+                                record_write_denied(state, p, path_prefix.as_deref());
+                            }
+                            Err(SyncError::PathForbidden(message)) => {
+                                record_forbidden(state, "delete", p, &message);
+                            }
                             Err(e) => {
                                 if is_transient(&e) {
                                     stats.deferred += 1;
@@ -1641,6 +1710,9 @@ async fn delete_phase(
                 BatchItemOutcome::Conflict { .. } => stats.conflicts += 1,
                 BatchItemOutcome::Forbidden { message } => {
                     record_forbidden(state, "delete", p, &message)
+                }
+                BatchItemOutcome::WriteDenied { path_prefix, .. } => {
+                    record_write_denied(state, p, path_prefix.as_deref())
                 }
                 BatchItemOutcome::Err { status, message } => {
                     record_item_error(&mut stats, "delete", p, status, &message)
@@ -2183,6 +2255,7 @@ mod tests {
             forbidden: Default::default(),
             known: Default::default(),
             push_failures: Default::default(),
+            write_denied_prefixes: Vec::new(),
             last_reconcile_at: 0,
             schema_version: 1,
             team_id: "t".into(),

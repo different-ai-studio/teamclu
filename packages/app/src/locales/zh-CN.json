@@ -1381,6 +1381,7 @@
     "emailFolderPst": "Outlook 的数据文件（.pst / .ost）不能直接读取。请先把该邮箱文件夹导出为 .msg，再添加那个文件夹。",
     "importEmailFailed": "无法添加邮件文件夹",
     "restrictedFolder": "仅限指定成员可见",
+    "writeRestricted": "仅指定角色可修改。本机副本没有被锁住。",
     "openWithDefault": "用默认应用打开",
     "duplicate": "创建副本",
     "openInTerminal": "在终端中打开",
@@ -2238,7 +2239,14 @@
     "impactCaveat": "服务端内容不会被删除，已被拷走的副本也无法收回。",
     "scopeNoticeShort": "移除权限只会停止后续同步，无法收回对方设备上已有的副本。",
     "clearRule": "继承上级",
-    "check": "查看影响范围"
+    "check": "查看影响范围",
+    "startWriters": "全员可读，仅指定成员可修改",
+    "dialogTitleWriters": "谁可以修改这个目录",
+    "modeVisibility": "谁可以看",
+    "modeWriters": "谁可以修改",
+    "writersNote": "全体成员仍能阅读这个目录，包括之后加入的人。只有列在这里的人可以上传、修改或删除。新成员不会自动获得修改权限。服务端不会分发其他人的改动，也不会锁住他们设备上的副本。",
+    "impactWriteBody": "{{members}} 名成员将不能再修改 {{files}} 个文件。文件仍会同步到他们的设备。已经拷走的副本收不回来。",
+    "writersScope": "限制谁可以修改不会停止文件同步。服务端以明文存储，也无法收回已经在设备上的副本。"
   },
   "settings": {
     "description": "配置 TeamClu 设置。",
@@ -3835,7 +3843,9 @@
       "addHint": "要限制某个目录，在知识库树里右键它选「权限」。在那里设置意味着目录已经确定，而且弹窗能显示它从上级继承了什么。",
       "documentLibrariesTitle": "资料库文件夹",
       "documentLibrariesEmpty": "没有按角色限制的资料库文件夹。",
-      "documentLibraryActorAudience": "当前仍按成员授权"
+      "documentLibraryActorAudience": "当前仍按成员授权",
+      "documentLibraryWriters": "全员可读。可修改：{{roles}}",
+      "writersCount": "全员可读。{{count}} 人可修改。"
     }
   },
   "knowledgeReview": {
@@ -3872,6 +3882,8 @@
     "groupIncoming": "待拉取",
     "itemConflict": "两边都改过",
     "itemStuck": "已重试 {{count}} 次 · {{reason}}",
+    "groupWriteDenied": "不会上传",
+    "itemWriteDenied": "仅指定角色可修改。服务端不会分发这次改动。本机副本没有被锁住。",
     "itemNew": "新增",
     "itemModified": "已改",
     "itemDeleted": "已删除",
@@ -4350,7 +4362,14 @@
     "confirmCaveat": "已经拷走的文件收不回来。",
     "save": "保存",
     "remove": "改为团队可见",
-    "scopeNotice": "停止同步后不会再下发新文件，已经拷到本机的副本收不回来。"
+    "scopeNotice": "停止同步后不会再下发新文件，已经拷到本机的副本收不回来。",
+    "modeVisibility": "指定角色可见",
+    "modeWriters": "全员可读，仅指定角色可修改",
+    "seeNote": "谁可以看。勾选的角色可以同步，也可以修改。之后加入的人不会自动获得，需要再勾上。",
+    "writersNote": "谁可以修改。团队里的人都能收到这些文件，包括以后加入的人。没有勾选的角色不能上传、修改或删除。新成员不会自动获得修改权限。服务端拒绝分发他们的改动，不会锁住本机上的副本。",
+    "writersScope": "限制修改不会停止下发。服务端以明文存储，撤掉修改权限也不会收回已经在设备上的副本。",
+    "confirmWrite": "确认限制修改",
+    "confirmWriteBody": "{{members}} 名成员将不能再修改这个文件夹里的 {{files}} 个文件。文件仍会同步到他们的设备。已经拷走的副本收不回来。"
   },
   "thread": {
     "agentFallback": "Agent",

@@ -50,6 +50,7 @@ const syncStatusState = vi.hoisted(() => ({
   localBySyncKey: {} as Record<string, string>,
   remoteBySyncKey: {} as Record<string, { version: number; deleted: boolean }>,
   stuckBySyncKey: {} as Record<string, { reason: string; attempts: number }>,
+  writeDeniedPrefixes: [] as string[],
 }))
 const refreshSyncStatus = vi.hoisted(() => vi.fn())
 vi.mock('@/stores/team-sync-status', () => ({
@@ -79,6 +80,7 @@ beforeEach(() => {
   syncStatusState.localBySyncKey = {}
   syncStatusState.remoteBySyncKey = {}
   syncStatusState.stuckBySyncKey = {}
+  syncStatusState.writeDeniedPrefixes = []
   cloud.available = true
 })
 
@@ -194,6 +196,18 @@ describe('KnowledgeSyncFooter', () => {
     fireEvent.click(screen.getByTestId('knowledge-sync-footer'))
     expect(await screen.findByText('gone.md')).toBeTruthy()
     expect(screen.getByText('deleted')).toBeTruthy()
+  })
+
+  it('says a write-denied edit will not upload, without a retry count', async () => {
+    syncStatusState.localBySyncKey = { 'documents/handbook/policy.md': 'modified' }
+    syncStatusState.writeDeniedPrefixes = ['documents/handbook/']
+    render(<KnowledgeSyncFooter />)
+
+    fireEvent.click(screen.getByTestId('knowledge-sync-footer'))
+    expect(await screen.findByText('policy.md')).toBeTruthy()
+    expect(screen.getByText(/will not distribute the change/)).toBeTruthy()
+    expect(screen.queryByText(/retried/)).toBeNull()
+    expect(screen.queryByText('edited')).toBeNull()
   })
 
   it('names the file it cannot sync, and why', async () => {

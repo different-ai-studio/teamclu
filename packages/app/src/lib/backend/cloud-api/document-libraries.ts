@@ -16,36 +16,53 @@ export interface DocumentLibraryRole {
   status: "active" | "inactive";
 }
 
+export type DocumentLibraryEnforcement = "visibility" | "writers";
+export type DocumentLibraryEffect = "stop_sync" | "lose_write";
+
 export interface DocumentLibrary {
   id: string;
   pathPrefix: string;
   audience: "roles" | "actors";
   roles: DocumentLibraryRole[];
   actorIds: string[];
+  /** Omitted by an older server. That means `visibility`. */
+  enforcement?: DocumentLibraryEnforcement;
   affectedFiles?: number;
   affectedMembers?: number;
+  effect?: DocumentLibraryEffect;
 }
 
 export interface DocumentLibraryImpact {
   pathPrefix: string;
   affectedFiles: number;
   affectedMembers: number;
+  /** Absent on an older server. Treat that as `stop_sync`. */
+  effect?: DocumentLibraryEffect;
 }
 
 export interface DocumentLibrariesBackend {
   listDocumentLibraries(teamId: string): Promise<DocumentLibrary[]>;
   previewDocumentLibrary(
     teamId: string,
-    input: { pathPrefix: string; roleIds: string[] },
+    input: { pathPrefix: string; roleIds: string[]; enforcement?: DocumentLibraryEnforcement },
   ): Promise<DocumentLibraryImpact>;
   createDocumentLibrary(
     teamId: string,
-    input: { pathPrefix: string; roleIds: string[]; confirmRevokeExisting?: boolean },
+    input: {
+      pathPrefix: string;
+      roleIds: string[];
+      enforcement?: DocumentLibraryEnforcement;
+      confirmRevokeExisting?: boolean;
+    },
   ): Promise<DocumentLibrary>;
   putDocumentLibrary(
     teamId: string,
     aclId: string,
-    input: { roleIds: string[]; confirmRevokeExisting?: boolean },
+    input: {
+      roleIds: string[];
+      enforcement?: DocumentLibraryEnforcement;
+      confirmRevokeExisting?: boolean;
+    },
   ): Promise<DocumentLibrary>;
   deleteDocumentLibrary(teamId: string, aclId: string): Promise<void>;
 }

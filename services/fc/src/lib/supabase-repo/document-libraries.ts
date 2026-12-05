@@ -12,8 +12,10 @@ import { ApiError } from "../http-utils.js";
 import {
   documentPrefixesOverlap,
   isDocumentLibraryPrefix,
-  libraryGrantWidens,
-  membersLosingLibraryAccess,
+  libraryReadWidens,
+  membersAffectedByLibraryWrite,
+  parseEnforcement,
+  type AclEnforcement,
   type LibraryAudience,
   type MemberAccess,
 } from "../document-library-access.js";
@@ -33,6 +35,12 @@ export type DocumentLibrary = {
   audience: "roles" | "actors";
   roles: DocumentLibraryRole[];
   actorIds: string[];
+  /**
+   * `visibility` (default, including rows from before the column): the role
+   * list is who may see and modify. `writers`: everyone may read; the role
+   * list is who may modify.
+   */
+  enforcement: AclEnforcement;
 };
 
 type StoredRole = {
@@ -212,8 +220,16 @@ async function previousAudience(
   admin: any,
   aclId: string | null,
   orgRoles: StoredRole[],
-): Promise<{ audience: LibraryAudience; grantedRoleIds: string[] }> {
-  if (!aclId) return { audience: { kind: "open" }, grantedRoleIds: [] };
+): Promise<{ audience: LibraryAudience; grantedRoleIds: string[]; enforcement: AclEnforcement }> {
+  if (!aclId) return { audience: { kind: "open" }, grantedRoleIds: [], enforcement: "visibility" };
+
+  const { data: ruleRow, error: ruleErr } = await admin
+    .from("amuxc_path_acl")
+    .select("enforcement")
+    .eq("id", aclId)
+    .maybeSingle();
+  if (ruleErr) throw ruleErr;
+  const enforcement: AclEnforcement = ruleRow?.enforcement === "writers" ? "writers" : "visibility";
 
   const { data: roleRows, error } = await admin
     .from("amuxc_path_acl_role_grants")
@@ -228,7 +244,7 @@ async function previousAudience(
       const code = codeById.get(id);
       if (code && !roleCodes.includes(code)) roleCodes.push(code);
     }
-    return { audience: { kind: "roles", roleCodes }, grantedRoleIds };
+    return { audience: { kind: "roles", roleCodes }, grantedRoleIds, enforcement };
   }
 
   const { data: actorRows, error: actorErr } = await admin
@@ -242,6 +258,7 @@ async function previousAudience(
       actorIds: (actorRows ?? []).map((row: any) => row.actor_id).filter(Boolean),
     },
     grantedRoleIds: [],
+    enforcement,
   };
 }
 
@@ -405,6 +422,10 @@ export function makeDocumentLibrariesRepo(host: DocumentLibrariesHost) {
     }
 
     const previous = await previousAudience(admin, existingId, orgRoles);
+    const enforcement = parseEnforcement(body?.enforcement);
+    if (!enforcement) {
+      throw new ApiError(400, "validation_failed", "enforcement must be visibility or writers");
+    }
     // Owner is resolved before any ACL write. A missing active system owner is 500.
     const { roleIds } = prepareRoleIds(orgRoles, readRoleIds(body), new Set(previous.grantedRoleIds));
 
@@ -418,7 +439,14 @@ export function makeDocumentLibrariesRepo(host: DocumentLibrariesHost) {
     }
     if (!nextRoleCodes.includes("owner")) nextRoleCodes.unshift("owner");
 
-    const affectedMembers = membersLosingLibraryAccess(members, previously, nextRoleCodes).length;
+    const impact = membersAffectedByLibraryWrite({
+      members,
+      previously,
+      previousEnforcement: previous.enforcement,
+      nextRoleCodes,
+      nextEnforcement: enforcement,
+    });
+    const affectedMembers = impact.affectedMembers.length;
     const affectedFiles = await countLiveFiles(admin, teamId, pathPrefix);
     if (
       mode !== "preview" &&
@@ -428,12 +456,13 @@ export function makeDocumentLibrariesRepo(host: DocumentLibrariesHost) {
         confirm: body?.confirmRevokeExisting === true,
       })
     ) {
-      throw new ApiError(
-        409,
-        "confirmation_required",
-        `restricting ${pathPrefix} removes ${affectedFiles} already-synced file(s) from ${affectedMembers} member(s); resend with confirmRevokeExisting: true`,
-        { details: { affectedFiles, affectedMembers } },
-      );
+      const message =
+        impact.effect === "lose_write"
+          ? `restricting ${pathPrefix} stops ${affectedMembers} member(s) from modifying ${affectedFiles} file(s) that still sync to them; resend with confirmRevokeExisting: true`
+          : `restricting ${pathPrefix} removes ${affectedFiles} already-synced file(s) from ${affectedMembers} member(s); resend with confirmRevokeExisting: true`;
+      throw new ApiError(409, "confirmation_required", message, {
+        details: { affectedFiles, affectedMembers, effect: impact.effect },
+      });
     }
 
     return {
@@ -444,13 +473,18 @@ export function makeDocumentLibrariesRepo(host: DocumentLibrariesHost) {
       roles: libraryRoles(orgRoles, roleIds),
       affectedFiles,
       affectedMembers,
+      effect: impact.effect,
+      enforcement,
       existingId,
-      widens: libraryGrantWidens(
-        previously.kind === "roles"
-          ? { kind: "roles", roleIds: previous.grantedRoleIds }
-          : { kind: previously.kind },
-        roleIds,
-      ),
+      widens: libraryReadWidens({
+        previously:
+          previously.kind === "roles"
+            ? { kind: "roles", roleIds: previous.grantedRoleIds }
+            : { kind: previously.kind },
+        previousEnforcement: previous.enforcement,
+        nextEnforcement: enforcement,
+        nextRoleIds: roleIds,
+      }),
     };
   }
 
@@ -460,15 +494,23 @@ export function makeDocumentLibrariesRepo(host: DocumentLibrariesHost) {
     roles: DocumentLibraryRole[];
     affectedFiles: number;
     affectedMembers: number;
-  }, aclId: string): DocumentLibrary & { affectedFiles: number; affectedMembers: number } {
+    effect: "stop_sync" | "lose_write";
+    enforcement: AclEnforcement;
+  }, aclId: string): DocumentLibrary & {
+    affectedFiles: number;
+    affectedMembers: number;
+    effect: "stop_sync" | "lose_write";
+  } {
     return {
       id: aclId,
       pathPrefix: plan.pathPrefix,
       audience: "roles",
       roles: plan.roles,
       actorIds: [],
+      enforcement: plan.enforcement,
       affectedFiles: plan.affectedFiles,
       affectedMembers: plan.affectedMembers,
+      effect: plan.effect,
     };
   }
 
@@ -478,7 +520,7 @@ export function makeDocumentLibrariesRepo(host: DocumentLibrariesHost) {
       const admin = await host.serviceRoleClient("read document libraries");
       const { data, error } = await admin
         .from("amuxc_path_acl")
-        .select("id, path_prefix")
+        .select("id, path_prefix, enforcement")
         .eq("team_id", teamId)
         .order("path_prefix", { ascending: true });
       if (error) throw error;
@@ -519,6 +561,7 @@ export function makeDocumentLibrariesRepo(host: DocumentLibrariesHost) {
               audience: "roles",
               roles,
               actorIds: [],
+              enforcement: row.enforcement === "writers" ? "writers" : "visibility",
             };
             return library;
           }
@@ -528,6 +571,7 @@ export function makeDocumentLibrariesRepo(host: DocumentLibrariesHost) {
             audience: "actors",
             roles: [],
             actorIds: actorGrants.get(row.id) ?? [],
+            enforcement: row.enforcement === "writers" ? "writers" : "visibility",
           };
           return library;
         }),
@@ -540,6 +584,7 @@ export function makeDocumentLibrariesRepo(host: DocumentLibrariesHost) {
         pathPrefix: plan.pathPrefix,
         affectedFiles: plan.affectedFiles,
         affectedMembers: plan.affectedMembers,
+        effect: plan.effect,
       };
     },
 
@@ -563,6 +608,7 @@ export function makeDocumentLibrariesRepo(host: DocumentLibrariesHost) {
             team_id: teamId,
             path_prefix: plan.pathPrefix,
             created_by: plan.callerActorId,
+            enforcement: plan.enforcement,
           })
           .select("id")
           .single();
@@ -573,7 +619,15 @@ export function makeDocumentLibrariesRepo(host: DocumentLibrariesHost) {
       await replaceWithRoleGrants(plan.admin, aclId, plan.roleIds, plan.callerActorId, {
         deleteAclOnRoleInsertFailure: createdAcl,
       });
-      // Only a widened audience needs existing files put back in range.
+      if (!createdAcl) {
+        const { error: modeErr } = await plan.admin
+          .from("amuxc_path_acl")
+          .update({ enforcement: plan.enforcement, updated_at: new Date().toISOString() })
+          .eq("id", aclId);
+        if (modeErr) throw modeErr;
+      }
+      // Only a widened read audience needs existing files put back in range.
+      // Adding a writer to a folder everyone already receives does not.
       if (plan.widens) await resurfaceAclPrefix(plan.admin, teamId, plan.pathPrefix);
       invalidateTeamAcl(teamId);
       return savedLibrary(plan, aclId);
@@ -581,6 +635,11 @@ export function makeDocumentLibrariesRepo(host: DocumentLibrariesHost) {
 
     async putDocumentLibrary(teamId: string, aclId: string, body: any = {}) {
       const plan = await resolveWrite(teamId, body, "put", aclId);
+      const { error: modeErr } = await plan.admin
+        .from("amuxc_path_acl")
+        .update({ enforcement: plan.enforcement, updated_at: new Date().toISOString() })
+        .eq("id", aclId);
+      if (modeErr) throw modeErr;
       await replaceWithRoleGrants(plan.admin, aclId, plan.roleIds, plan.callerActorId);
       // Narrowing is the client noticing files stopped arriving; nothing to resurface.
       if (plan.widens) await resurfaceAclPrefix(plan.admin, teamId, plan.pathPrefix);

@@ -64,6 +64,9 @@ pub struct ManifestPage {
     pub snapshot_seq: i64,
     pub items: Vec<ManifestItem>,
     pub next_cursor: Option<String>,
+    /// Prefixes this caller may read and must not write. `None` when the server
+    /// did not send the field (an older FC). `Some([])` clears a stale list.
+    pub write_denied_prefixes: Option<Vec<String>>,
 }
 
 /// Result of /sync/upload/prepare.
@@ -140,6 +143,11 @@ pub enum BatchItemOutcome<T> {
     Err {
         status: u16,
         message: String,
+    },
+    /// The caller can read the path. The server will not distribute a write.
+    WriteDenied {
+        message: String,
+        path_prefix: Option<String>,
     },
     /// The team has restricted this path and the caller is not granted it.
     ///
@@ -235,6 +243,8 @@ impl FcClient {
             snapshot_seq: i64,
             items: Vec<ManifestItem>,
             next_cursor: Option<String>,
+            #[serde(default)]
+            write_denied_prefixes: Option<Vec<String>>,
         }
 
         let page: RawPage = self.post("/v1/sync/manifest", &body).await?;
@@ -242,6 +252,7 @@ impl FcClient {
             snapshot_seq: page.snapshot_seq,
             items: page.items,
             next_cursor: page.next_cursor,
+            write_denied_prefixes: page.write_denied_prefixes,
         })
     }
 
@@ -639,6 +650,16 @@ async fn map_fc_response<T: serde::de::DeserializeOwned>(
         // A restricted knowledge directory. Checked before the generic 403 so
         // it is not mistaken for an auth failure — the two want opposite
         // retry behaviour.
+        if code == "WriteDenied" {
+            return Err(SyncError::WriteDenied {
+                message: body["error"]
+                    .as_str()
+                    .unwrap_or("write denied")
+                    .to_string(),
+                path_prefix: body["pathPrefix"].as_str().map(|s| s.to_string()),
+            });
+        }
+
         if code == "PathForbidden" {
             return Err(SyncError::PathForbidden(
                 body["error"]
@@ -711,6 +732,18 @@ fn parse_batch_item<T: serde::de::DeserializeOwned>(v: &Value) -> BatchItemOutco
                     .map(|x| x as i32),
                 remote_cipher_hash: v
                     .get("remoteHash")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_string()),
+            }
+        } else if v.get("code").and_then(|c| c.as_str()) == Some("WriteDenied") {
+            BatchItemOutcome::WriteDenied {
+                message: v
+                    .get("error")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("write denied")
+                    .to_string(),
+                path_prefix: v
+                    .get("pathPrefix")
                     .and_then(|x| x.as_str())
                     .map(|s| s.to_string()),
             }
@@ -820,6 +853,24 @@ mod tests {
     }
 
     #[test]
+    fn parse_batch_item_write_denied_is_not_retried_as_an_error() {
+        let v = json!({
+            "ok": false,
+            "status": 403,
+            "code": "WriteDenied",
+            "reason": "write_denied",
+            "pathPrefix": "documents/handbook/",
+            "error": "only specified roles can modify documents/handbook/a.md; the server will not distribute this change",
+        });
+        match parse_batch_item::<CompleteResult>(&v) {
+            BatchItemOutcome::WriteDenied { path_prefix, message } => {
+                assert_eq!(path_prefix.as_deref(), Some("documents/handbook/"));
+                assert!(message.contains("will not distribute"));
+            }
+            other => panic!("expected WriteDenied, got {other:?}"),
+        }
+    }
+
     fn parse_batch_item_path_forbidden_is_its_own_outcome() {
         // Must NOT come back as `Err { status: 403 }`: the engine retries an
         // Err and deliberately does not retry this.

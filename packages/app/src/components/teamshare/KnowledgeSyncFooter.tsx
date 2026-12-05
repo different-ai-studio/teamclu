@@ -12,6 +12,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { useTeamCloudSync } from '@/hooks/use-team-cloud-sync'
 import { openKnowledgeConflict } from '@/lib/tabs/knowledge-tabs'
+import { isUnderAclPrefix } from '@/lib/team/path-acl'
 import { formatRelativeTime, formatDateTime } from '@/lib/ui/date-format'
 import { LocalAgentRequiredCard } from '@/components/daemon/LocalAgentRequiredCard'
 import { useLocalAgentAbsent } from '@/hooks/use-local-agent-install'
@@ -50,6 +51,7 @@ export function KnowledgeSyncFooter() {
   const localBySyncKey = useTeamSyncStatusStore((s) => s.localBySyncKey)
   const remoteBySyncKey = useTeamSyncStatusStore((s) => s.remoteBySyncKey)
   const stuckBySyncKey = useTeamSyncStatusStore((s) => s.stuckBySyncKey)
+  const writeDeniedPrefixes = useTeamSyncStatusStore((s) => s.writeDeniedPrefixes ?? [])
   const selectFile = useWorkspaceStore((s) => s.selectFile)
   const refreshSyncStatus = useTeamSyncStatusStore((s) => s.refresh)
   const loadConflicts = useTeamConflictsStore((s) => s.load)
@@ -163,10 +165,28 @@ export function KnowledgeSyncFooter() {
         })),
       },
       {
+        id: 'writeDenied',
+        label: t('knowledgeSync.groupWriteDenied', 'Will not upload'),
+        tone: 'text-ink-2',
+        items: Object.entries(localBySyncKey)
+          .filter(([key]) => isUnderAclPrefix(key, writeDeniedPrefixes))
+          .map(([key]) => ({
+            key,
+            name: fileName(key),
+            note: t(
+              'knowledgeSync.itemWriteDenied',
+              'Only specified roles can modify this. The server will not distribute the change. The copy on this device is not locked.',
+            ),
+            onClick: open(key),
+          })),
+      },
+      {
         id: 'outgoing',
         label: t('knowledgeSync.groupOutgoing', 'Waiting to upload'),
         tone: '',
-        items: Object.entries(localBySyncKey).map(([key, status]) => ({
+        items: Object.entries(localBySyncKey)
+          .filter(([key]) => !isUnderAclPrefix(key, writeDeniedPrefixes))
+          .map(([key, status]) => ({
           key,
           name: fileName(key),
           note:
@@ -192,7 +212,7 @@ export function KnowledgeSyncFooter() {
         })),
       },
     ].filter((g) => g.items.length > 0)
-  }, [conflicts, stuckBySyncKey, localBySyncKey, remoteBySyncKey, absPathFor, selectFile, t])
+  }, [conflicts, stuckBySyncKey, writeDeniedPrefixes, localBySyncKey, remoteBySyncKey, absPathFor, selectFile, t])
 
   const hasList = groups.length > 0
 

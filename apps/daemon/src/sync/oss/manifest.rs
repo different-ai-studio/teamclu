@@ -64,16 +64,19 @@ mod tests {
                 snapshot_seq: 100,
                 items: vec![make_item("knowledge/a.md", 1, 10)],
                 next_cursor: Some("cursor-A".to_string()),
+                write_denied_prefixes: None,
             },
             ManifestPage {
                 snapshot_seq: 100,
                 items: vec![make_item("knowledge/b.md", 2, 20)],
                 next_cursor: Some("cursor-B".to_string()),
+                write_denied_prefixes: None,
             },
             ManifestPage {
                 snapshot_seq: 100,
                 items: vec![make_item("knowledge/c.md", 3, 30)],
                 next_cursor: None,
+                write_denied_prefixes: None,
             },
         ];
 
@@ -103,6 +106,7 @@ mod tests {
             snapshot_seq: 42,
             items: vec![make_item("knowledge/x.md", 1, 42)],
             next_cursor: None,
+            write_denied_prefixes: None,
         };
 
         let page = std::sync::Arc::new(std::sync::Mutex::new(Some(page)));
@@ -127,11 +131,13 @@ mod tests {
                 snapshot_seq: 50,
                 items: vec![make_item("knowledge/p1.md", 1, 10)],
                 next_cursor: Some("c1".to_string()),
+                write_denied_prefixes: None,
             },
             ManifestPage {
                 snapshot_seq: 99, // server returned different seq on page 2 (shouldn't happen but test robustness)
                 items: vec![make_item("knowledge/p2.md", 2, 20)],
                 next_cursor: None,
+                write_denied_prefixes: None,
             },
         ];
 

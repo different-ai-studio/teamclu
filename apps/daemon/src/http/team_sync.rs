@@ -1474,6 +1474,11 @@ pub struct ChangedResponse {
     /// both to answer one question — "what is not in sync here" — and this one
     /// is already read on every write to the knowledge tree.
     pub stuck: Vec<StuckFile>,
+    /// Prefixes this device may read and must not upload, modify, or delete.
+    /// The panel uses this to say why a local edit will not be queued, instead
+    /// of counting retries.
+    #[serde(default)]
+    pub write_denied_prefixes: Vec<String>,
     /// Paths the ignore rules exclude, as the shallowest path that explains
     /// each exclusion — `knowledge/node_modules`, never the files inside it.
     /// The UI dims these and everything beneath them; see
@@ -1498,6 +1503,7 @@ pub async fn list_changed(
     Ok(Json(ChangedResponse {
         files: local_changes_with(&root, &state, &rules),
         stuck: stuck_files(&state),
+        write_denied_prefixes: state.write_denied_prefixes.clone(),
         ignored: crate::sync::oss::scanner::scan_ignored(&root, &rules),
     }))
 }
