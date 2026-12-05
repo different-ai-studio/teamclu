@@ -188,10 +188,16 @@ export default defineConfig({
         // wrong product before React had rendered anything.
         const app = (buildConfig as any).app || {}
         const displayName = (app.displayName as string) || (app.name as string) || 'TeamClu'
+        // Same rule as `isLocaleLocked` in src/lib/i18n.ts: only a build pinned
+        // to en or zh-CN skips the language step. Anything else still asks.
+        const configuredLocale = (buildConfig as any).defaults?.locale
+        const askLanguage =
+          configuredLocale === 'en' || configuredLocale === 'zh-CN' ? '0' : '1'
         return html
           .replace(/__APP_SHORT_NAME__/g, sn as string)
           .replace(/__APP_NAME__/g, displayName)
           .replace(/__PALETTE__/g, palette)
+          .replace(/__ASK_LANGUAGE__/g, askLanguage)
           .replace(/<!--__BRAND_THEME__-->/g, brandThemeStyle)
           .replace(
             /<!--__WEB_CSP__-->/g,

@@ -189,11 +189,14 @@ webview2-com = "0.38"
 windows = "0.61"
 # Process liveness probe for the running-amuxd restart path (setup.rs), and
 # ShellExecuteW for the updater — CreateProcess cannot raise the UAC prompt an
-# elevated NSIS installer needs (updater.rs).
+# elevated NSIS installer needs (updater.rs). Win32_System_Registry is only
+# here so SHELLEXECUTEINFOW type-checks: the WebView2 bootstrapper waits on
+# the process ShellExecuteExW starts (webview2_runtime.rs).
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_JobObjects",
+    "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
