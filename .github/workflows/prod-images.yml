@@ -8,8 +8,12 @@ on:
       image:
         description: Images to build from the selected main commit
         type: choice
-        options: [all, cloud-api, db-migrate, ai-gateway, amuxd, ops-mcp]
+        options: [all, cloud-api, db-migrate, ai-gateway, amuxd, ops-mcp, dev-cloud-api-app-fc]
         default: all
+      dev_app_fc_patch_commit:
+        description: Merged App FC patch commit for the dev-only image
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -42,6 +46,7 @@ jobs:
 
           images = {
               "cloud-api": ("services/fc", "services/fc/Dockerfile"),
+              "dev-cloud-api-app-fc": ("services/fc", "services/fc/Dockerfile"),
               "db-migrate": (".", "deploy/db-migrate-psql/Dockerfile"),
               "ai-gateway": ("services/ai-gateway", "services/ai-gateway/Dockerfile"),
               "ops-mcp": ("services/ops-mcp", "services/ops-mcp/Dockerfile"),
@@ -73,10 +78,10 @@ jobs:
                       selected.append("db-migrate")
           else:
               requested = os.environ["SELECTED"] or "all"
-              selected = list(images) if requested == "all" else [requested]
+              selected = [service for service in images if service != "dev-cloud-api-app-fc"] if requested == "all" else [requested]
 
           matrix = [
-              {"service": service, "image": "teamclu-prod-" + service,
+              {"service": service, "image": "teamclu-prod-" + ("cloud-api" if service == "dev-cloud-api-app-fc" else service),
                "context": images[service][0], "dockerfile": images[service][1]}
               for service in selected
           ]
@@ -95,7 +100,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     concurrency:
-      group: prod-image-${{ matrix.image }}-${{ github.sha }}
+      group: prod-image-${{ matrix.service == 'dev-cloud-api-app-fc' && matrix.service || matrix.image }}-${{ matrix.service == 'dev-cloud-api-app-fc' && inputs.dev_app_fc_patch_commit || github.sha }}
       cancel-in-progress: false
     env:
       ACR_REGISTRY: registry.cn-hangzhou.aliyuncs.com
@@ -105,6 +110,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
+          fetch-depth: ${{ matrix.service == 'dev-cloud-api-app-fc' && '0' || '1' }}
           persist-credentials: false
 
       - name: Stage psql migration image
@@ -113,6 +119,14 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           sh deploy/db-migrate-psql/stage-image.sh "$RUNNER_TEMP/psql-image"
           (cd "$RUNNER_TEMP/psql-image/migrations" && sha256sum -c migrations.sha256)
+
+      - name: Stage the fixed dev Cloud API source
+        if: matrix.service == 'dev-cloud-api-app-fc'
+        shell: bash
+        env:
+          PATCH_COMMIT: ${{ inputs.dev_app_fc_patch_commit }}
+        run: |
+          bash .github/scripts/stage-dev-app-fc-image.sh "$PATCH_COMMIT" "$RUNNER_TEMP/dev-app-fc"
 
       - uses: docker/setup-buildx-action@v4
 
@@ -127,10 +141,13 @@ jobs:
         id: tag
         env:
           SERVICE: ${{ matrix.service }}
+          PATCH_COMMIT: ${{ inputs.dev_app_fc_patch_commit }}
         run: |
           tag="$GITHUB_SHA"
           if [[ "$SERVICE" == db-migrate ]]; then
             tag="$tag-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          elif [[ "$SERVICE" == dev-cloud-api-app-fc ]]; then
+            tag="dev-app-fc-$PATCH_COMMIT"
           fi
           printf 'reference=%s:%s\n' "$IMAGE" "$tag" >> "$GITHUB_OUTPUT"
 
@@ -153,8 +170,8 @@ jobs:
         id: publish
         uses: docker/build-push-action@v7
         with:
-          context: ${{ matrix.service == 'db-migrate' && format('{0}/psql-image', runner.temp) || matrix.context }}
-          file: ${{ matrix.service == 'db-migrate' && format('{0}/psql-image/Dockerfile', runner.temp) || matrix.dockerfile }}
+          context: ${{ matrix.service == 'dev-cloud-api-app-fc' && format('{0}/dev-app-fc', runner.temp) || matrix.service == 'db-migrate' && format('{0}/psql-image', runner.temp) || matrix.context }}
+          file: ${{ matrix.service == 'dev-cloud-api-app-fc' && format('{0}/dev-app-fc/Dockerfile', runner.temp) || matrix.service == 'db-migrate' && format('{0}/psql-image/Dockerfile', runner.temp) || matrix.dockerfile }}
           platforms: linux/amd64
           push: true
           # Legacy ACR Personal rejects OCI attestation manifests.
@@ -163,7 +180,7 @@ jobs:
           tags: ${{ steps.tag.outputs.reference }}
           labels: |
             org.opencontainers.image.source=https://github.com/different-ai-studio/teamclu
-            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.revision=${{ matrix.service == 'dev-cloud-api-app-fc' && inputs.dev_app_fc_patch_commit || github.sha }}
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,scope=${{ matrix.image }},mode=max
 
@@ -173,6 +190,7 @@ jobs:
           DIGEST: ${{ steps.existing.outputs.digest || steps.publish.outputs.digest }}
           SERVICE: ${{ matrix.service }}
           TAG_REF: ${{ steps.tag.outputs.reference }}
+          PATCH_COMMIT: ${{ inputs.dev_app_fc_patch_commit }}
         run: |
           [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
           published=$(docker buildx imagetools inspect "$TAG_REF" --format '{{.Manifest.Digest}}')
@@ -187,6 +205,12 @@ jobs:
             --arg ref "$ref" --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             '{source_commit: $commit, image: $image, digest: $digest, image_ref: $ref, platform: "linux/amd64", build_run: $run}' \
             > "$RUNNER_TEMP/release/image.json"
+          if [[ "$SERVICE" == dev-cloud-api-app-fc ]]; then
+            jq --arg patch "$PATCH_COMMIT" --slurpfile base "$RUNNER_TEMP/dev-app-fc-release.json" \
+              '. + $base[0] + {source_commit: $patch, workflow_commit: .source_commit}' \
+              "$RUNNER_TEMP/release/image.json" > "$RUNNER_TEMP/release/dev-image.json"
+            mv "$RUNNER_TEMP/release/dev-image.json" "$RUNNER_TEMP/release/image.json"
+          fi
           printf '`%s` from `%s`\n' "$ref" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           if [[ "$SERVICE" == db-migrate ]]; then
             # Pull by digest and read the index from the published image itself.
