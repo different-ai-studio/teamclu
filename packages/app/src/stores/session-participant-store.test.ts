@@ -1,25 +1,43 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useSessionParticipantStore } from "./session-participant-store";
 
-const { mockListParticipants, mockIsTauri, mockForgetParticipants } = vi.hoisted(() => ({
+const {
+  mockListParticipants,
+  mockListRoster,
+  mockIsTauri,
+  mockForgetParticipants,
+  mockPrimeActorDisplayNames,
+} = vi.hoisted(() => ({
   mockListParticipants: vi.fn(async () => [] as Array<{
     id: string;
     actor_type: string | null;
     display_name: string | null;
     avatar_url: string | null;
   }>),
+  mockListRoster: vi.fn(async () => [] as Array<{
+    actorId: string;
+    displayName: string | null;
+    kind: string | null;
+    isSelf: boolean;
+  }>),
   mockIsTauri: vi.fn(() => true),
   mockForgetParticipants: vi.fn(),
+  mockPrimeActorDisplayNames: vi.fn(),
 }));
 
 vi.mock("@/lib/utils", () => ({
   isTauri: mockIsTauri,
 }));
 
+vi.mock("@/hooks/use-actor-display-name", () => ({
+  primeActorDisplayNames: (...args: unknown[]) => mockPrimeActorDisplayNames(...args),
+}));
+
 vi.mock("@/lib/backend", () => ({
   getBackend: () => ({
     sessionMembers: {
       listParticipants: mockListParticipants,
+      listRoster: mockListRoster,
       forgetParticipants: mockForgetParticipants,
     },
   }),
@@ -47,6 +65,7 @@ vi.mock("@/lib/sync/session-participant-sync", () => ({
 beforeEach(() => {
   mockIsTauri.mockReturnValue(true);
   mockListParticipants.mockResolvedValue([]);
+  mockListRoster.mockResolvedValue([]);
   useSessionParticipantStore.setState({
     participantsBySession: {},
     loadingBySession: {},
@@ -54,6 +73,7 @@ beforeEach(() => {
   });
   vi.clearAllMocks();
   mockIsTauri.mockReturnValue(true);
+  mockListRoster.mockResolvedValue([]);
 });
 
 describe("session-participant-store", () => {
@@ -75,6 +95,24 @@ describe("session-participant-store", () => {
         isAgent: true,
         isExternal: false,
       },
+    ]);
+  });
+
+  it("primes display names from the session roster while ensuring participants", async () => {
+    mockListRoster.mockResolvedValue([
+      {
+        actorId: "personal-bot",
+        displayName: "MACMINI",
+        kind: "agent",
+        isSelf: false,
+      },
+    ]);
+
+    await useSessionParticipantStore.getState().ensureParticipants(["s1"]);
+
+    expect(mockListRoster).toHaveBeenCalledWith("s1");
+    expect(mockPrimeActorDisplayNames).toHaveBeenCalledWith([
+      { id: "personal-bot", name: "MACMINI" },
     ]);
   });
 

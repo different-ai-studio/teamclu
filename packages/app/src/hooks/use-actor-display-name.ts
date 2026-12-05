@@ -7,6 +7,46 @@ import { isTauri } from "@/lib/utils";
 const actorDisplayNameCache = new Map<string, string>();
 const inflightLookups = new Map<string, Promise<string | null>>();
 
+/** Bumps when `primeActorDisplayNames` writes, so mounted hooks re-read the Map. */
+let displayNameCacheVersion = 0;
+const displayNameCacheListeners = new Set<() => void>();
+
+function subscribeDisplayNameCache(onStoreChange: () => void): () => void {
+  displayNameCacheListeners.add(onStoreChange);
+  return () => {
+    displayNameCacheListeners.delete(onStoreChange);
+  };
+}
+
+function getDisplayNameCacheVersion(): number {
+  return displayNameCacheVersion;
+}
+
+/**
+ * Seed / overwrite display names from a session-scoped source (e.g. `/roster`).
+ * Needed for personal agents that `actor_directory` hides from non-owners.
+ */
+export function primeActorDisplayNames(
+  entries: ReadonlyArray<{ id: string; name: string }>,
+): void {
+  let changed = false;
+  for (const entry of entries) {
+    const name = entry.name.trim();
+    if (!entry.id || !name) continue;
+    if (actorDisplayNameCache.get(entry.id) === name) continue;
+    actorDisplayNameCache.set(entry.id, name);
+    changed = true;
+  }
+  if (!changed) return;
+  displayNameCacheVersion += 1;
+  for (const listener of displayNameCacheListeners) listener();
+}
+
+function rememberDisplayName(actorId: string, name: string): void {
+  if (actorDisplayNameCache.get(actorId) === name) return;
+  actorDisplayNameCache.set(actorId, name);
+}
+
 async function lookupActorDisplayName(actorId: string): Promise<string | null> {
   // 1. Memory cache hit — instant
   const cached = actorDisplayNameCache.get(actorId);
@@ -20,17 +60,17 @@ async function lookupActorDisplayName(actorId: string): Promise<string | null> {
     if (isTauri()) {
       const local = await loadActorsByIds([actorId]);
       if (local.length > 0 && local[0].displayName) {
-        actorDisplayNameCache.set(actorId, local[0].displayName);
+        rememberDisplayName(actorId, local[0].displayName);
         return local[0].displayName;
       }
     }
 
-    // 3. Supabase fallback — upsert result into local cache
+    // 3. Directory fallback — upsert result into local cache
     const row = await getBackend().actors.getActorDirectoryEntry(actorId);
     if (!row) return null;
     const name = row.display_name ?? null;
     if (name) {
-      actorDisplayNameCache.set(actorId, name);
+      rememberDisplayName(actorId, name);
       // Back-fill the local cache so next lookup hits tier 2
       if (isTauri()) {
         void upsertActorsBatch([{
@@ -60,6 +100,12 @@ async function lookupActorDisplayName(actorId: string): Promise<string | null> {
 }
 
 export function useActorDisplayName(actorId: string | undefined | null): string {
+  // Re-render when session roster (or anything else) primes the shared Map.
+  React.useSyncExternalStore(
+    subscribeDisplayNameCache,
+    getDisplayNameCacheVersion,
+    getDisplayNameCacheVersion,
+  );
   const [name, setName] = React.useState<string | null>(() =>
     actorId ? actorDisplayNameCache.get(actorId) ?? null : null,
   );
@@ -80,7 +126,7 @@ export function useActorDisplayName(actorId: string | undefined | null): string 
     };
   }, [actorId, name]);
   if (!actorId) return "";
-  return name ?? actorId.slice(0, 8);
+  return actorDisplayNameCache.get(actorId) ?? name ?? actorId.slice(0, 8);
 }
 
 /** Find the current model an agent is using by matching daemonActorId
