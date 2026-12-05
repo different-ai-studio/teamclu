@@ -189,11 +189,17 @@ export function useOsFileDrop({
               }));
               return;
             }
+            const copyOptions = prepared && prepared.ok
+              ? { reservedNames: prepared.reservedNames, reservedIn: prepared.reservedIn }
+              : undefined
             const outcome = await importPathsIntoDirectory(paths, targetDir, {
               allowScope: allowFsScopeDirs,
-              copy: (source, dir) => copyItemWithReason(source, dir, prepared && prepared.ok
-                ? { reservedNames: prepared.reservedNames, reservedIn: prepared.reservedIn }
-                : undefined),
+              // Omit the options argument when nothing was reserved. Callers
+              // that copy with two arguments (and the tests of that shape)
+              // stay on the plain copy.
+              copy: copyOptions
+                ? (source, dir) => copyItemWithReason(source, dir, copyOptions)
+                : (source, dir) => copyItemWithReason(source, dir),
             });
             const intoFolder = isSamePath(targetDir, root) ? null : basenameOf(targetDir);
             const notice = documentsDropMessage(outcome, intoFolder, (key, options) => {

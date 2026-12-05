@@ -308,6 +308,61 @@ describe('useOsFileDrop documents library', () => {
     expect(h.toastSuccess).toHaveBeenCalledWith('Added 1 item(s) to "hr"')
   })
 
+  it('creates a listed-only folder before copying, and keeps listed names reserved', async () => {
+    const target = `${DOCS}/hr`
+    const prepare = vi.fn(async () => ({
+      ok: true as const,
+      reservedNames: new Set(['contract.pdf']),
+      reservedIn: () => new Set<string>(),
+    }))
+    const el = pane('documents')
+    const row = document.createElement('div')
+    row.setAttribute('data-path', target)
+    el.appendChild(row)
+    document.elementFromPoint = vi.fn(() => row)
+    setup({
+      workspacePath: '/work',
+      treeRoot: DOCS,
+      libraryKind: 'documents',
+      getDropPane: () => el,
+      flatNodesRef: { current: [{ node: { path: target, type: 'directory', name: 'hr' }, level: 0 }] } as never,
+      prepareDocumentsDirRef: { current: prepare },
+    })
+    await ready()
+
+    await drop(['/Users/me/Desktop/contract.pdf'])
+
+    expect(prepare).toHaveBeenCalledWith(target)
+    expect(prepare.mock.invocationCallOrder[0]).toBeLessThan(
+      h.copyItemWithReason.mock.invocationCallOrder[0],
+    )
+    expect(h.copyItemWithReason).toHaveBeenCalledWith(
+      '/Users/me/Desktop/contract.pdf',
+      target,
+      expect.objectContaining({ reservedNames: new Set(['contract.pdf']) }),
+    )
+  })
+
+  it('does not copy when the listed folder cannot be created locally', async () => {
+    const prepare = vi.fn(async () => ({ ok: false as const, reason: 'permission denied' }))
+    const el = pane('documents')
+    document.elementFromPoint = vi.fn(() => el)
+    setup({
+      workspacePath: '/work',
+      treeRoot: DOCS,
+      libraryKind: 'documents',
+      getDropPane: () => el,
+      prepareDocumentsDirRef: { current: prepare },
+    })
+    await ready()
+
+    await drop(['/Users/me/Desktop/report.pdf'])
+
+    expect(prepare).toHaveBeenCalledWith(DOCS)
+    expect(h.copyItemWithReason).not.toHaveBeenCalled()
+    expect(h.toastError).toHaveBeenCalledWith(expect.stringContaining('permission denied'))
+  })
+
   it('ignores a drop that missed the library', async () => {
     mount()
     await ready()
