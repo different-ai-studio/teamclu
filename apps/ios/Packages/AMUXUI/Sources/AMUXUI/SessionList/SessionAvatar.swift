@@ -49,6 +49,10 @@ struct SessionAvatar: View {
     let activity: SessionLiveActivity
     /// Drawn size; the chat feed uses a smaller face than the session list.
     var diameter: CGFloat = SessionAvatar.size
+    /// The chat feed draws an agent as a rounded square and a person as a
+    /// circle, so who is a machine reads at a glance. Off in the session
+    /// list, where the rounded square already means "group".
+    var squareAgents: Bool = false
 
     static let size: CGFloat = 46
     static let maxTiles = 4
@@ -71,8 +75,13 @@ struct SessionAvatar: View {
             mosaic(shown)
                 .clipShape(RoundedRectangle(cornerRadius: Self.groupCorner, style: .continuous))
         } else if let one = shown.first {
-            tile(one, fontSize: diameter < 40 ? 13 : 16)
-                .clipShape(Circle())
+            if squareAgents && one.isAgent {
+                tile(one, fontSize: diameter < 40 ? 13 : 16)
+                    .clipShape(RoundedRectangle(cornerRadius: diameter * 0.28, style: .continuous))
+            } else {
+                tile(one, fontSize: diameter < 40 ? 13 : 16)
+                    .clipShape(Circle())
+            }
         } else {
             Circle().fill(Color.amux.pebble)
         }
@@ -160,11 +169,33 @@ struct SessionAvatar: View {
         if p.isAgent {
             return Style(background: Color.amux.pebble, foreground: Color.amux.basalt)
         }
-        // Same hash as the Members list, so a person keeps their colour
-        // across screens.
-        let palette: [Color] = [Color.amux.basalt, Color.amux.slate, Color.amux.onyx]
+        // A soft tint with ink of the same hue, picked by a hash of the
+        // actor id so a person keeps their colour between the list and the
+        // chat. Dark grey faces read heavy against the paper bubbles.
         let hash = abs(p.actorID.unicodeScalars.reduce(0) { $0 &+ Int($1.value) })
-        return Style(background: palette[hash % palette.count], foreground: .white)
+        return personPalette[hash % personPalette.count]
+    }
+
+    /// Muted sage, clay, sand, blue-grey and plum: quiet enough for the Hai
+    /// palette, distinct enough to tell people apart.
+    private static let personPalette: [Style] = [
+        Style(background: tint(light: 0xDDE5D6, dark: 0x34402E), foreground: tint(light: 0x4E6A40, dark: 0xB9CDAA)),
+        Style(background: tint(light: 0xEEDCD2, dark: 0x4A332A), foreground: tint(light: 0x9A553F, dark: 0xE3B8A6)),
+        Style(background: tint(light: 0xECE3CC, dark: 0x453D2A), foreground: tint(light: 0x7A6534, dark: 0xDCCB9C)),
+        Style(background: tint(light: 0xDAE1E6, dark: 0x2F3940), foreground: tint(light: 0x4A5E6E, dark: 0xB4C6D3)),
+        Style(background: tint(light: 0xE6DAE1, dark: 0x41323B), foreground: tint(light: 0x74526A, dark: 0xD5B7CA)),
+    ]
+
+    private static func tint(light: UInt32, dark: UInt32) -> Color {
+        func color(_ hex: UInt32) -> UIColor {
+            UIColor(
+                red: CGFloat((hex >> 16) & 0xFF) / 255,
+                green: CGFloat((hex >> 8) & 0xFF) / 255,
+                blue: CGFloat(hex & 0xFF) / 255,
+                alpha: 1
+            )
+        }
+        return Color(UIColor { $0.userInterfaceStyle == .dark ? color(dark) : color(light) })
     }
 
     // MARK: Corner marks

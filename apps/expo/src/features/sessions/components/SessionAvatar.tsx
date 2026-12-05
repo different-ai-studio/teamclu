@@ -92,12 +92,22 @@ export function faceGlyph(face: SessionAvatarFace): string {
 function faceColors(face: SessionAvatarFace): { bg: string; fg: string } {
   if (face.isCurrentUser) return { bg: hai.cinnabar, fg: "#FFFFFF" };
   if (face.isAgent) return { bg: hai.pebble, fg: hai.basalt };
-  // Same hash as iOS, so a person keeps their colour across clients.
-  const palette = [hai.basalt, hai.slate, hai.onyx];
+  // A soft tint with ink of the same hue, by the same hash as iOS, so a person
+  // keeps their colour across screens and clients. Dark grey faces read heavy
+  // against the paper bubbles.
   let hash = 0;
   for (const ch of face.actorId) hash += ch.codePointAt(0) ?? 0;
-  return { bg: palette[Math.abs(hash) % palette.length] ?? hai.basalt, fg: "#FFFFFF" };
+  return PERSON_PALETTE[Math.abs(hash) % PERSON_PALETTE.length] ?? PERSON_PALETTE[0]!;
 }
+
+/** Muted sage, clay, sand, blue-grey and plum, as iOS `personPalette`. */
+const PERSON_PALETTE = [
+  { bg: "#DDE5D6", fg: "#4E6A40" },
+  { bg: "#EEDCD2", fg: "#9A553F" },
+  { bg: "#ECE3CC", fg: "#7A6534" },
+  { bg: "#DAE1E6", fg: "#4A5E6E" },
+  { bg: "#E6DAE1", fg: "#74526A" },
+] as const;
 
 function Tile({ face, fontSize }: { face: SessionAvatarFace; fontSize: number }) {
   const { bg, fg } = faceColors(face);
@@ -161,6 +171,7 @@ export function SessionAvatar({
   unread,
   activity,
   size = SESSION_AVATAR_SIZE,
+  squareAgents = false,
 }: {
   faces: SessionAvatarFace[];
   isGroup: boolean;
@@ -168,7 +179,13 @@ export function SessionAvatar({
   activity: SessionLiveActivity;
   /** Drawn size; the chat feed uses a smaller face than the session list. */
   size?: number;
+  /**
+   * The chat feed draws an agent as a rounded square and a person as a
+   * circle. Off in the session list, where the rounded square means "group".
+   */
+  squareAgents?: boolean;
 }) {
+  const squareFace = squareAgents && !isGroup && faces[0]?.isAgent === true;
   const shown = faces.slice(0, SESSION_AVATAR_MAX_TILES);
   const sized = size === SESSION_AVATAR_SIZE ? null : { height: size, width: size };
   return (
@@ -179,6 +196,7 @@ export function SessionAvatar({
           isGroup ? styles.faceGroup : styles.faceCircle,
           sized,
           sized && !isGroup ? { borderRadius: size / 2 } : null,
+          squareFace ? { borderRadius: Math.round(size * 0.28) } : null,
         ]}
       >
         {isGroup ? (

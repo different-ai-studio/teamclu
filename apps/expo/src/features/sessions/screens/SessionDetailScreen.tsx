@@ -607,6 +607,7 @@ function AgentTurnCard({
             ]}
             isGroup={false}
             size={FEED_AVATAR_SIZE}
+            squareAgents
             unread={{ kind: "none" }}
           />
         ) : null}

@@ -59,7 +59,8 @@ struct FeedSenderGutter: ViewModifier {
                                 isGroup: false,
                                 unread: .none,
                                 activity: .quiet,
-                                diameter: Self.avatarSize
+                                diameter: Self.avatarSize,
+                                squareAgents: true
                             )
                             // Rows carry 16pt sides and 4pt top of their own.
                             .padding(.leading, 16)

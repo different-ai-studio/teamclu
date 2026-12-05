@@ -582,13 +582,14 @@ export function SessionMessageRow({
               {
                 actorId: avatarColumn.actorId,
                 displayName: senderName || avatarColumn.glyph || "",
-                isAgent: false,
+                isAgent: isAgentReply,
                 isCurrentUser: false,
                 avatarUrl: avatarColumn.url ?? null,
               },
             ]}
             isGroup={false}
             size={FEED_AVATAR_SIZE}
+            squareAgents
             unread={{ kind: "none" }}
           />
         ) : null}
