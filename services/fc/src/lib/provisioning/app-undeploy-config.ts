@@ -2,9 +2,15 @@ import { makeTeardownAppDeps } from './app-delete.js';
 import { makeGotrueOAuthClient, readGotrueOAuthConfig } from './gotrue-oauth.js';
 import { resolveAppPlatform } from '../app-platform/index.js';
 import type { AppUndeployDeps } from './app-undeploy.js';
-/** Called by the authenticated heartbeat, which intentionally has no business repository. */
-export function makeAppUndeployDeps(): AppUndeployDeps {
-    const resolved = resolveAppPlatform();
+import type { InfraProfile } from '../app-platform/infra.js';
+/**
+ * Called by the authenticated heartbeat, which intentionally has no business
+ * repository. `profile` is the infra profile the deployment being removed was
+ * made under (the lifecycle snapshot's `infraProfile`), so the delete calls go
+ * to the account that holds it.
+ */
+export function makeAppUndeployDeps(profile?: InfraProfile): AppUndeployDeps {
+    const resolved = resolveAppPlatform(profile);
     if (resolved.error)
         return {};
     const platform = resolved.platform;

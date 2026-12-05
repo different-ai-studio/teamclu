@@ -13,6 +13,7 @@ import { handleLoginRequest, isLoginHost, type LookupLoginApp, type LoginService
 import { privateFcTriggerUrl, usesPrivateFcOrigin, classifyOriginEndpoint, readAppsOriginAuthConfig, type OriginAuthConfig } from "./lib/apps-origin-auth.js";
 import { verifyAppPrivateOrigin } from "./lib/provisioning/app-runtime-info.js";
 import { appsRegion } from "./lib/app-platform/region.js";
+import { infraEnv } from "./lib/app-platform/infra.js";
 import { applyAuthGate, type GateDeps } from "./lib/apps-auth-gate.js";
 import {
   handleActionGateway,
@@ -242,16 +243,19 @@ export function createApp(deps: AppDeps): Hono {
       const originTarget = { appId: target.id, slug: target.slug, appCode: target.appCode, functionNamingMode: target.functionNamingMode };
       let origin: { target: typeof originTarget; config: OriginAuthConfig; verifiedPrivateRegion?: string } | undefined;
       try {
-        const region = appsRegion();
+        // The account the app lives in decides its route domain and region;
+        // an app stored under a profile this deployment lost fails closed here.
+        const infra = infraEnv(target.infraProfile);
+        const region = appsRegion(infra);
         const privateEndpoint = usesPrivateFcOrigin() && privateFcTriggerUrl(target.fcEndpoint, region);
         if (privateEndpoint) {
-          const config = readAppsOriginAuthConfig(process.env);
-          await verifyAppPrivateOrigin(privateEndpoint, { ...originTarget, fcFunctionName: target.fcFunctionName }, config, region);
+          const config = readAppsOriginAuthConfig(infra);
+          await verifyAppPrivateOrigin(privateEndpoint, { ...originTarget, fcFunctionName: target.fcFunctionName }, config, region, target.infraProfile);
           origin = { target: originTarget, config, verifiedPrivateRegion: region };
-        } else if (classifyOriginEndpoint(target.fcEndpoint, originTarget, appsFcRouteDomain()) === "protected") {
+        } else if (classifyOriginEndpoint(target.fcEndpoint, originTarget, appsFcRouteDomain(infra)) === "protected") {
           // Loaded only after authorization and only for managed HTTP/HTTPS origins.
           // Missing keys fail closed for these origins without blocking API startup.
-          origin = { target: originTarget, config: readAppsOriginAuthConfig(process.env) };
+          origin = { target: originTarget, config: readAppsOriginAuthConfig(infra) };
         }
       } catch {
         return c.text("app origin is unavailable", 503);

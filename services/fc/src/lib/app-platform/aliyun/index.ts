@@ -37,23 +37,23 @@ function inRegion(profile: AppsOssProfile, region: string): AppsOssProfile {
   return region === profile.region ? profile : { ...profile, region };
 }
 
-function aliyunCompute(profile: AppsOssProfile): ComputeDriver {
+function aliyunCompute(profile: AppsOssProfile, env: NodeJS.ProcessEnv): ComputeDriver {
   return {
-    configured: () => !!resolveFcEndpoint(),
-    joinsPrivateNetwork: () => !!readAppsFcVpcConfig(),
+    configured: () => !!resolveFcEndpoint(undefined, env),
+    joinsPrivateNetwork: () => !!readAppsFcVpcConfig(env),
     ops: (options = {}) => {
       const region = options.region ?? profile.region;
       return makeFcOps(getFcClient(inRegion(profile, region)), {
         ...options,
         bucket: profile.bucket,
-        role: process.env.ROLE_ARN,
+        role: env.ROLE_ARN,
         resourceGroupId: process.env.APPS_FC_RESOURCE_GROUP_ID?.trim() || undefined,
         region,
         // Read when a function is created or updated, the only calls that send
         // it: a half-set APPS_FC_VPC_* then fails the deploy that needs it,
         // naming the variables, and not every status read or teardown.
         get vpc() {
-          return readAppsFcVpcConfig();
+          return readAppsFcVpcConfig(env);
         },
         get tagEnvironment(): FcOpsConfig["tagEnvironment"] {
           const value = process.env.APPS_FC_TAG_ENV;
@@ -71,7 +71,7 @@ function aliyunCompute(profile: AppsOssProfile): ComputeDriver {
   };
 }
 
-function aliyunObjectStore(profile: AppsOssProfile): ObjectStoreDriver {
+function aliyunObjectStore(profile: AppsOssProfile, env: NodeJS.ProcessEnv): ObjectStoreDriver {
   let s3: S3Client | undefined;
   const client = () => (s3 ??= getAppsS3Client(profile));
   return {
@@ -93,12 +93,13 @@ function aliyunObjectStore(profile: AppsOssProfile): ObjectStoreDriver {
           DeleteObjectsCommand,
           ListObjectsV2Command,
         },
+        env,
       }),
   };
 }
 
-function aliyunLogs(profile: AppsOssProfile): LogsDriver {
-  const resolved = resolveAppsSls();
+function aliyunLogs(profile: AppsOssProfile, env: NodeJS.ProcessEnv): LogsDriver {
+  const resolved = resolveAppsSls(env);
   if (resolved.error || !resolved.config) {
     return { unavailableReason: resolved.error ?? "app logs are not configured" };
   }
@@ -109,8 +110,12 @@ function aliyunLogs(profile: AppsOssProfile): LogsDriver {
   };
 }
 
-export function resolveAliyunAppPlatform(): AppPlatformResolution {
-  const resolved = resolveAppsOss();
+/**
+ * `env` is the infra profile's environment (app-platform/infra.ts); every
+ * account-specific read below goes through it, never `process.env`.
+ */
+export function resolveAliyunAppPlatform(env: NodeJS.ProcessEnv = process.env): AppPlatformResolution {
+  const resolved = resolveAppsOss(env);
   if (resolved.error) return { error: resolved.error };
   const profile = resolved.profile;
   let compute: ComputeDriver | undefined;
@@ -120,13 +125,13 @@ export function resolveAliyunAppPlatform(): AppPlatformResolution {
     region: profile.region,
     bucket: profile.bucket,
     get compute() {
-      return (compute ??= aliyunCompute(profile));
+      return (compute ??= aliyunCompute(profile, env));
     },
     get objectStore() {
-      return (objectStore ??= aliyunObjectStore(profile));
+      return (objectStore ??= aliyunObjectStore(profile, env));
     },
     get logs() {
-      return (logs ??= aliyunLogs(profile));
+      return (logs ??= aliyunLogs(profile, env));
     },
   };
   return { platform };

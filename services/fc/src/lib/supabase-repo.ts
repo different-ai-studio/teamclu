@@ -613,6 +613,10 @@ export function createSupabaseBusinessRepository(options) {
     // the reason names what is missing, as with the two above.
     appLogs,
     appLogsUnavailableReason,
+    // The four app-platform deps above for another infra profile (an app
+    // whose `infra_profile` names a second cloud account; app-platform/infra.ts).
+    // The ones above are the default profile's. Absent: every app is default.
+    appPlatformFor,
     readRuntimeCatalog = defaultReadRuntimeCatalog,
     readAppFunction = defaultReadAppFunction,
     validateAppOrigin = defaultValidateAppOrigin,
@@ -4860,6 +4864,7 @@ export function createSupabaseBusinessRepository(options) {
       appStorageUnavailableReason,
       appLogs,
       appLogsUnavailableReason,
+      appPlatformFor,
       readRuntimeCatalog,
       readAppFunction,
       validateAppOrigin,
