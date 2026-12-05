@@ -203,7 +203,8 @@ public struct SessionsHome: View {
             onInviteFirstAgent: actorStore == nil ? nil : { showInvite = true },
             notificationPrefsStore: notificationPrefsStore,
             sessionsListRepository: sessionsListRepository,
-            liveActivityStore: liveActivityStore
+            liveActivityStore: liveActivityStore,
+            teamAppsStore: teamAppsStore
         )
         .navigationTitle("Sessions")
         .navigationBarTitleDisplayMode(.large)

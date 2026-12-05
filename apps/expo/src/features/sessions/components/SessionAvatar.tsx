@@ -1,0 +1,285 @@
+import { Image, StyleSheet, Text, View } from "react-native";
+
+import { StatusDot } from "../../../ui/atoms/StatusDot";
+import { colors, hai } from "../../../ui/theme";
+import { t } from "../../../lib/i18n";
+import type { SessionLiveActivity } from "../live-activity";
+
+/**
+ * The leading avatar of a session row, after Telegram's chat list. Port of
+ * iOS `SessionAvatar` (`SessionList/SessionAvatar.swift`): a circle for a
+ * one-to-one session, a rounded square tiled with up to four faces for a
+ * group, the unread count on the top-right corner and the live-activity dot
+ * on the bottom-right.
+ */
+
+export type SessionAvatarFace = {
+  actorId: string;
+  displayName: string;
+  isAgent: boolean;
+  isCurrentUser: boolean;
+  avatarUrl?: string | null;
+};
+
+/** What a row knows about an actor, from the team directory. */
+export type SessionAvatarActor = {
+  displayName: string;
+  isAgent: boolean;
+  avatarUrl?: string | null;
+};
+
+export type UnreadMarker = { kind: "none" } | { kind: "dot" } | { kind: "count"; count: number };
+
+export const SESSION_AVATAR_SIZE = 46;
+export const SESSION_AVATAR_MAX_TILES = 4;
+const GROUP_CORNER = 10;
+const TILE_GAP = 1.5;
+const MAX_SHOWN_COUNT = 99;
+
+/**
+ * The count while it is 1–99, a dot past that (the server caps at 100, so
+ * 100 means "at least 100"), and a dot when unread with no count. Mirrors iOS
+ * `UnreadMarker`.
+ */
+export function unreadMarker(hasUnread: boolean, count: number): UnreadMarker {
+  if (count > MAX_SHOWN_COUNT) return { kind: "dot" };
+  if (count > 0) return { kind: "count", count };
+  return hasUnread ? { kind: "dot" } : { kind: "none" };
+}
+
+/**
+ * The faces a row draws: the other side first (primary agent, creator, then
+ * participants), the current user left out unless nobody else is known.
+ */
+export function sessionAvatarFaces(input: {
+  primaryAgentId?: string | null;
+  createdBy?: string | null;
+  participantActorIds: readonly string[];
+  currentActorId?: string | null;
+  actorsById?: ReadonlyMap<string, SessionAvatarActor>;
+}): SessionAvatarFace[] {
+  const ids: string[] = [];
+  const add = (id: string | null | undefined) => {
+    if (id && !ids.includes(id)) ids.push(id);
+  };
+  add(input.primaryAgentId);
+  add(input.createdBy);
+  input.participantActorIds.forEach(add);
+  const me = input.currentActorId ?? null;
+  let others = me ? ids.filter((id) => id !== me) : ids;
+  if (others.length === 0 && me) others = [me];
+  return others.slice(0, SESSION_AVATAR_MAX_TILES).map((actorId) => {
+    const actor = input.actorsById?.get(actorId);
+    return {
+      actorId,
+      displayName: actor?.displayName ?? "",
+      isAgent: actor?.isAgent ?? false,
+      isCurrentUser: actorId === me,
+      avatarUrl: actor?.avatarUrl ?? null,
+    };
+  });
+}
+
+export function faceGlyph(face: SessionAvatarFace): string {
+  const name = face.displayName.trim();
+  const parts = name.split(/[\s·\-_]+/).filter(Boolean).slice(0, 2);
+  const joined = parts.map((part) => part.charAt(0)).join("").toUpperCase();
+  if (joined) return joined;
+  if (name) return name.slice(0, 2).toUpperCase();
+  return face.isAgent ? "AG" : "·";
+}
+
+function faceColors(face: SessionAvatarFace): { bg: string; fg: string } {
+  if (face.isCurrentUser) return { bg: hai.cinnabar, fg: "#FFFFFF" };
+  if (face.isAgent) return { bg: hai.pebble, fg: hai.basalt };
+  // Same hash as iOS, so a person keeps their colour across clients.
+  const palette = [hai.basalt, hai.slate, hai.onyx];
+  let hash = 0;
+  for (const ch of face.actorId) hash += ch.codePointAt(0) ?? 0;
+  return { bg: palette[Math.abs(hash) % palette.length] ?? hai.basalt, fg: "#FFFFFF" };
+}
+
+function Tile({ face, fontSize }: { face: SessionAvatarFace; fontSize: number }) {
+  const { bg, fg } = faceColors(face);
+  return (
+    <View style={[styles.tile, { backgroundColor: bg }]}>
+      {face.avatarUrl ? (
+        <Image source={{ uri: face.avatarUrl }} style={StyleSheet.absoluteFill} />
+      ) : (
+        <Text
+          adjustsFontSizeToFit
+          numberOfLines={1}
+          style={[styles.glyph, { color: fg, fontSize }]}
+        >
+          {faceGlyph(face)}
+        </Text>
+      )}
+    </View>
+  );
+}
+
+function Mosaic({ faces }: { faces: SessionAvatarFace[] }) {
+  const [a, b, c, d] = faces;
+  if (!a) return <View style={[styles.tile, { backgroundColor: hai.pebble }]} />;
+  if (!b) return <Tile face={a} fontSize={16} />;
+  if (!c) {
+    return (
+      <View style={styles.mosaicRow}>
+        <Tile face={a} fontSize={12} />
+        <Tile face={b} fontSize={12} />
+      </View>
+    );
+  }
+  if (!d) {
+    return (
+      <View style={styles.mosaicRow}>
+        <Tile face={a} fontSize={12} />
+        <View style={styles.mosaicColumn}>
+          <Tile face={b} fontSize={9} />
+          <Tile face={c} fontSize={9} />
+        </View>
+      </View>
+    );
+  }
+  return (
+    <View style={styles.mosaicColumn}>
+      <View style={styles.mosaicRow}>
+        <Tile face={a} fontSize={9} />
+        <Tile face={b} fontSize={9} />
+      </View>
+      <View style={styles.mosaicRow}>
+        <Tile face={c} fontSize={9} />
+        <Tile face={d} fontSize={9} />
+      </View>
+    </View>
+  );
+}
+
+export function SessionAvatar({
+  faces,
+  isGroup,
+  unread,
+  activity,
+}: {
+  faces: SessionAvatarFace[];
+  isGroup: boolean;
+  unread: UnreadMarker;
+  activity: SessionLiveActivity;
+}) {
+  const shown = faces.slice(0, SESSION_AVATAR_MAX_TILES);
+  return (
+    <View style={styles.box}>
+      <View style={[styles.face, isGroup ? styles.faceGroup : styles.faceCircle]}>
+        {isGroup ? (
+          <Mosaic faces={shown} />
+        ) : shown[0] ? (
+          <Tile face={shown[0]} fontSize={16} />
+        ) : (
+          <View style={[styles.tile, { backgroundColor: hai.pebble }]} />
+        )}
+      </View>
+
+      {unread.kind === "count" ? (
+        <View accessibilityLabel={`${unread.count} unread`} style={styles.countBadge}>
+          <Text style={styles.countText}>{unread.count}</Text>
+        </View>
+      ) : unread.kind === "dot" ? (
+        <View accessibilityLabel="Unread" style={styles.unreadDot} />
+      ) : null}
+
+      {activity !== "quiet" ? (
+        <View
+          accessibilityLabel={
+            activity === "needsAttention" ? t("Waiting for you") : t("Agent working")
+          }
+          style={styles.activityRing}
+        >
+          <StatusDot
+            breathing
+            color={activity === "needsAttention" ? hai.cinnabar : hai.sage}
+            size={10}
+          />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  activityRing: {
+    backgroundColor: colors.mist,
+    borderRadius: 999,
+    bottom: -1,
+    padding: 2,
+    position: "absolute",
+    right: -1,
+  },
+  box: {
+    height: SESSION_AVATAR_SIZE,
+    width: SESSION_AVATAR_SIZE,
+  },
+  countBadge: {
+    alignItems: "center",
+    backgroundColor: hai.cinnabar,
+    borderColor: colors.mist,
+    borderRadius: 999,
+    borderWidth: 2,
+    justifyContent: "center",
+    minHeight: 21,
+    minWidth: 21,
+    paddingHorizontal: 5,
+    position: "absolute",
+    right: -6,
+    top: -4,
+  },
+  countText: {
+    color: "#FFFFFF",
+    fontSize: 11,
+    fontVariant: ["tabular-nums"],
+    fontWeight: "600",
+    lineHeight: 13,
+  },
+  face: {
+    backgroundColor: colors.mist,
+    height: SESSION_AVATAR_SIZE,
+    overflow: "hidden",
+    width: SESSION_AVATAR_SIZE,
+  },
+  faceCircle: {
+    borderRadius: SESSION_AVATAR_SIZE / 2,
+  },
+  faceGroup: {
+    borderRadius: GROUP_CORNER,
+  },
+  glyph: {
+    fontWeight: "600",
+    letterSpacing: -0.3,
+    paddingHorizontal: 2,
+  },
+  mosaicColumn: {
+    flex: 1,
+    gap: TILE_GAP,
+  },
+  mosaicRow: {
+    flex: 1,
+    flexDirection: "row",
+    gap: TILE_GAP,
+  },
+  tile: {
+    alignItems: "center",
+    flex: 1,
+    justifyContent: "center",
+    overflow: "hidden",
+  },
+  unreadDot: {
+    backgroundColor: hai.cinnabar,
+    borderColor: colors.mist,
+    borderRadius: 999,
+    borderWidth: 2,
+    height: 13,
+    position: "absolute",
+    right: -2,
+    top: -2,
+    width: 13,
+  },
+});

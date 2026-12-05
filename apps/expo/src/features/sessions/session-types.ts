@@ -14,6 +14,13 @@ export interface SessionSummary {
   createdAt: string;
   createdBy: string;
   hasUnread?: boolean;
+  /**
+   * Unread messages for the caller, capped at 100; absent on servers that
+   * predate it, where the row falls back to `hasUnread`.
+   */
+  unreadCount?: number;
+  /** The session's primary agent; the row's avatar leads with it. */
+  primaryAgentId?: string;
   /** The idea this session belongs to; absent/empty for none. */
   ideaId?: string;
   /** The app this session was created from (`sessions.app_id`); absent/empty for none. */

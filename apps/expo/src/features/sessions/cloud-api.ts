@@ -44,6 +44,10 @@ type CloudSessionFull = {
   lastMessagePreview: string | null;
   participantCount: number;
   hasUnread: boolean;
+  /** Capped at 100; null/absent on databases that predate it. */
+  unreadCount?: number | null;
+  /** First participants by join time, at most 4; GET /v1/sessions only. */
+  participantActorIds?: string[] | null;
   createdAt: string | null;
   updatedAt: string | null;
   /** The app the session belongs to; absent on older servers. */
@@ -138,14 +142,16 @@ function mapSession(row: CloudSessionFull): SessionSummary {
     title: row.title ?? "",
     summary: row.summary ?? "",
     participantCount: row.participantCount ?? 0,
-    // Neither session read carries the member list; `getSession` fills it from
-    // `/participants`. List rows stay empty.
-    participantActorIds: [],
+    // The list carries the first few participants for the row avatar; the
+    // full roster comes from `/participants` (`getSession`).
+    participantActorIds: Array.isArray(row.participantActorIds) ? row.participantActorIds : [],
     lastMessagePreview: row.lastMessagePreview ?? "",
     lastMessageAt: row.lastMessageAt ?? "",
     createdAt: row.createdAt ?? "",
     createdBy: row.createdByActorId ?? "",
     hasUnread: row.hasUnread ?? false,
+    unreadCount: row.unreadCount ?? 0,
+    primaryAgentId: row.primaryAgentId ?? "",
     ideaId: row.ideaId ?? "",
     appId: row.appId ?? "",
     source: row.source ?? "",

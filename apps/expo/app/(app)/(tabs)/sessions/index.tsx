@@ -42,7 +42,13 @@ import {
   openShortcutTarget,
 } from "../../../../src/features/shortcuts/ShortcutsDrawer";
 import { useAppsFeatureEnabled } from "../../../../src/features/apps/use-apps-feature";
-import { createTeamAppsApi } from "../../../../src/features/apps/team-apps-api";
+import {
+  createConfiguredTeamAppsApi,
+  createTeamAppsApi,
+} from "../../../../src/features/apps/team-apps-api";
+import { recallTeamApp, rememberTeamApps } from "../../../../src/features/apps/team-apps-memory";
+import { teamAppOpenableUrl, type TeamApp } from "../../../../src/features/apps/team-app-types";
+import type { SessionAvatarActor } from "../../../../src/features/sessions/components/SessionAvatar";
 import { createIdeasApi } from "../../../../src/features/ideas/idea-api";
 import {
   hasAppSessions,
@@ -122,7 +128,7 @@ export default function SessionsIndexRoute() {
     new Set(),
   );
   const [hasAgents, setHasAgents] = useState(true);
-  const [actorGlyphById, setActorGlyphById] = useState<ReadonlyMap<string, string>>(
+  const [actorsById, setActorsById] = useState<ReadonlyMap<string, SessionAvatarActor>>(
     new Map(),
   );
   const [zeroAgentSheetOpen, setZeroAgentSheetOpen] = useState(false);
@@ -154,33 +160,15 @@ export default function SessionsIndexRoute() {
       .then((rows) => {
         if (cancelled) return;
         setHasAgents(rows.some((row) => row.actorType === "agent"));
-        const glyphs = new Map<string, string>();
+        const directory = new Map<string, SessionAvatarActor>();
         for (const row of rows) {
-          if (row.actorType === "agent") {
-            switch (row.agentKind) {
-              case "claude":
-                glyphs.set(row.actorId, "CC");
-                break;
-              case "opencode":
-                glyphs.set(row.actorId, "OC");
-                break;
-              case "codex":
-                glyphs.set(row.actorId, "CX");
-                break;
-              default:
-                if (row.displayName.length > 0) {
-                  glyphs.set(
-                    row.actorId,
-                    row.displayName.charAt(0).toUpperCase() || "·",
-                  );
-                }
-                break;
-            }
-          } else if (row.displayName.length > 0) {
-            glyphs.set(row.actorId, row.displayName.charAt(0).toUpperCase());
-          }
+          directory.set(row.actorId, {
+            displayName: row.displayName,
+            isAgent: row.actorType === "agent",
+            avatarUrl: row.avatarUrl,
+          });
         }
-        setActorGlyphById(glyphs);
+        setActorsById(directory);
       })
       .catch(() => {
         // Keep optimistic-true so we don't flash the empty-agents banner on transient errors.
@@ -355,6 +343,28 @@ export default function SessionsIndexRoute() {
     return map;
   }, [listState.sessions, contextNames]);
 
+  // A row's "Open" button: the app's own page in the in-app browser, read
+  // afresh because deploy state is what may have moved on. An app with no
+  // address yet opens its detail page, which says why.
+  const openSessionApp = useCallback(
+    async (appId: string) => {
+      let app: TeamApp | null = null;
+      try {
+        app = await createConfiguredTeamAppsApi(cloudAuth).getApp(appId);
+        rememberTeamApps([app]);
+      } catch {
+        app = recallTeamApp(appId);
+      }
+      const url = app ? teamAppOpenableUrl(app) : null;
+      if (app && url) {
+        router.push({ pathname: "/(app)/shortcut-web", params: { url, title: app.name } });
+      } else {
+        router.push({ pathname: "/(app)/team-app-detail", params: { appId } });
+      }
+    },
+    [router],
+  );
+
   // Badge dot, status label and workspace name come off the live runtime, the
   // same three facts iOS reads from its per-session AgentAttachment.
   const agentsStore = useConnectedAgentsStore();
@@ -409,7 +419,9 @@ export default function SessionsIndexRoute() {
     <View style={styles.home}>
     <SessionsListScreen
       searchMessageContent={searchMessageContent}
-      actorGlyphById={actorGlyphById}
+      actorsById={actorsById}
+      currentActorId={state.currentMemberActorId ?? null}
+      onOpenApp={appsEnabled ? (appId) => void openSessionApp(appId) : undefined}
       runtimeBySessionId={runtimeBySessionId}
       contextBySessionId={contextBySessionId}
       hasAgents={hasAgents}

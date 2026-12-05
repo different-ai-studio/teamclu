@@ -827,6 +827,9 @@ public final class SessionListViewModel {
                     session.isPinned = state.pinnedAt != nil
                 }
             }
+            if let ids = record.participantActorIDs, session.participantPreviewIds != ids {
+                session.participantPreviewIds = ids
+            }
             let appID = record.appID ?? ""
             if session.appId != appID {
                 session.appId = appID

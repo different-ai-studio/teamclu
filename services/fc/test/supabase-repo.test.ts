@@ -116,7 +116,54 @@ test("listSessions maps current actor session rpc rows", async () => {
     appId: null,
     createdAt: "2026-05-26T01:00:00Z",
     updatedAt: "2026-05-27T01:00:00Z",
+    // No session_participants rows in this fixture.
+    participantActorIds: [],
   }]);
+});
+
+test("listSessions attaches the first joined participants per row, capped", async () => {
+  const tableCalls = [];
+  const repo = createRepo(fakeSupabase({
+    tableCalls,
+    rpcData: {
+      list_current_actor_sessions: [
+        { id: "session-1", team_id: "team-1", title: "A", created_at: "2026-05-26T01:00:00Z" },
+        { id: "session-2", team_id: "team-1", title: "B", created_at: "2026-05-26T01:00:00Z" },
+      ],
+    },
+    tableData: {
+      session_participants: [
+        { session_id: "session-1", actor_id: "a1", joined_at: "2026-05-26T01:00:00Z" },
+        { session_id: "session-1", actor_id: "a2", joined_at: "2026-05-26T01:01:00Z" },
+        { session_id: "session-1", actor_id: "a3", joined_at: "2026-05-26T01:02:00Z" },
+        { session_id: "session-1", actor_id: "a4", joined_at: "2026-05-26T01:03:00Z" },
+        { session_id: "session-1", actor_id: "a5", joined_at: "2026-05-26T01:04:00Z" },
+        { session_id: "session-2", actor_id: "b1", joined_at: "2026-05-26T01:00:00Z" },
+      ],
+    },
+  }));
+
+  const rows = await repo.listSessions({ limit: 10, teamId: "team-1" });
+
+  assert.deepEqual(rows.map((row) => row.participantActorIds), [["a1", "a2", "a3", "a4"], ["b1"]]);
+});
+
+test("listSessions keeps the page when the participant read fails", async () => {
+  const repo = createRepo(fakeSupabase({
+    rpcData: {
+      list_current_actor_sessions: [{ id: "session-1", team_id: "team-1", title: "A" }],
+    },
+    tableErrors: { session_participants: { code: "42501", message: "rls denied" } },
+  }));
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    const rows = await repo.listSessions({ limit: 10, teamId: "team-1" });
+    assert.equal(rows.length, 1);
+    assert.deepEqual(rows[0].participantActorIds, []);
+  } finally {
+    console.warn = warn;
+  }
 });
 
 test("listSessions carries unread count, read position and pin (20261202000000)", async () => {

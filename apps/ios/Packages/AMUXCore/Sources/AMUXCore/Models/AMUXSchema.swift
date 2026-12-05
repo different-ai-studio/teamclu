@@ -10,6 +10,10 @@ import SwiftData
 /// 2. Introduce a new schema version that points at the live models.
 /// 3. Register a migration stage for the transition.
 public enum AMUXSchemaV1: VersionedSchema {
+    // 1.24.0: Session grew `participantPreviewIds` — the first few
+    // participants from the list, for the row avatar. Additive with a
+    // default, so lightweight migration covers it; old rows draw from cached
+    // senders until the next list refresh.
     // 1.23.0: Session grew `unreadCount` and `lastReadAt` — the caller's
     // server-side unread count and read marker from the list (#1701).
     // Additive with defaults, so lightweight migration covers it; old rows
@@ -38,7 +42,7 @@ public enum AMUXSchemaV1: VersionedSchema {
     // what the server already holds.
     // 1.17.0: AgentEvent grew diffPath/diffOldText/diffNewText and Session
     // grew autoApprovePermissions + source (additive, lightweight migration).
-    public static var versionIdentifier: Schema.Version { Schema.Version(1, 23, 0) }
+    public static var versionIdentifier: Schema.Version { Schema.Version(1, 24, 0) }
 
     public static var models: [any PersistentModel.Type] {
         [

@@ -473,6 +473,51 @@ async function findUniqueWorkspaceName(
   }
 }
 
+/**
+ * How many participants a list row carries. Enough for the mobile list's
+ * avatar mosaic (up to four faces); the full roster is
+ * `GET /v1/sessions/{id}/participants`.
+ */
+export const LIST_PARTICIPANT_PREVIEW_LIMIT = 4;
+
+/**
+ * Adds `participantActorIds` (earliest joined first, capped) to list rows.
+ *
+ * A second, indexed read on the page's own ids rather than a column on the
+ * list RPC: that function is the plan-sensitive one (20260810030000), and a
+ * per-row participant aggregate inside it is exactly the kind of change that
+ * has tipped it into a slow generic plan before. The list is still usable
+ * without avatars, so a failed read leaves the rows with empty arrays instead
+ * of failing the page.
+ */
+async function attachParticipantPreviews(supabase, sessions: any[]): Promise<any[]> {
+  if (sessions.length === 0) return sessions;
+  const byId = new Map<string, string[]>();
+  try {
+    const rows = await chunkedIn(sessions.map((s) => s.id), async (chunk) => {
+      const { data, error } = await supabase
+        .from("session_participants")
+        .select("session_id, actor_id, joined_at")
+        .in("session_id", chunk)
+        .order("joined_at", { ascending: true })
+        .order("actor_id", { ascending: true });
+      if (error) throw error;
+      return data ?? [];
+    });
+    for (const row of rows) {
+      if (typeof row?.session_id !== "string" || typeof row?.actor_id !== "string") continue;
+      const ids = byId.get(row.session_id) ?? [];
+      if (ids.length < LIST_PARTICIPANT_PREVIEW_LIMIT && !ids.includes(row.actor_id)) {
+        ids.push(row.actor_id);
+      }
+      byId.set(row.session_id, ids);
+    }
+  } catch (error) {
+    console.warn("[supabase-repo] session list participant preview read failed", error);
+  }
+  return sessions.map((s) => ({ ...s, participantActorIds: byId.get(s.id) ?? [] }));
+}
+
 async function loadWorkspaceSessionIds(supabase, workspaceId): Promise<string[]> {
   const { data: participants, error: rtError } = await supabase
     .from("session_participants")
@@ -2055,7 +2100,8 @@ export function createSupabaseBusinessRepository(options) {
         p_kind: kind,
       });
       if (error) throw error;
-      return (data ?? []).map(mapSession);
+      // Mobile rows draw a participant avatar; see attachParticipantPreviews.
+      return attachParticipantPreviews(supabase, (data ?? []).map(mapSession));
     },
 
     // Desktop session-list v2. Independent RPC so /v1/sessions keeps

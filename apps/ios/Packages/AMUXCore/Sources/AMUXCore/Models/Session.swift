@@ -67,6 +67,10 @@ public final class Session {
     /// answers. May lag a rename until the next refresh.
     public var appName: String = ""
     public var ideaTitle: String = ""
+    /// The first participants by join time, at most 4, as of the last list
+    /// refresh (`GET /v1/sessions` → `participantActorIds`). Only what the
+    /// list row's avatar needs; the full roster is read per session.
+    public var participantPreviewIds: [String] = []
 
     public init(
         sessionId: String,
