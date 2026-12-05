@@ -134,6 +134,13 @@ test('configuration pins canonical MCP resource and Codex metadata host', () => 
   assert.equal(loadConfig(env).studioUrl.href, prodStudioUrl);
   assert.equal(loadConfig(env).cimdProxy, codexMetadataProxy);
   assert.equal(loadConfig(env).slsEnabled, false);
+  const devStudio = 'http://supabase-studio.teamclu-dev.svc.cluster.local:3000/api/mcp';
+  const dev = { ...env, OPS_MCP_RESOURCE: 'https://ops-mcp.dev.teamclu.cn/mcp' };
+  assert.equal(loadConfig({ ...dev, OPS_MCP_STUDIO_URL: devStudio }).studioUrl.href, devStudio);
+  assert.throws(() => loadConfig(dev), /private Studio/);
+  assert.throws(() => loadConfig({ ...env, OPS_MCP_STUDIO_URL: devStudio }), /private Studio/);
+  assert.throws(() => loadConfig({ ...dev, OPS_MCP_STUDIO_URL: devStudio, OPS_MCP_SLS_ENABLED: 'true' }),
+    /OPS_MCP_SLS_ENABLED/);
   assert.equal(loadConfig({ ...env, OPS_MCP_SLS_ENABLED: 'true' }).slsEnabled, true);
   assert.throws(() => loadConfig({ ...env, OPS_MCP_SLS_ENABLED: 'typo' }), /OPS_MCP_SLS_ENABLED/);
   assert.throws(() => loadConfig({ ...env, OPS_MCP_CIMD_PROXY: undefined }), /missing OPS_MCP_CIMD_PROXY/);

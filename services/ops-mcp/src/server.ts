@@ -13,6 +13,9 @@ import { createToolRouter } from './tools.js';
 import { createSlsTool, isSlsService } from './sls.js';
 import { connectToStudio, prodStudioUrl, studioFailureAudit } from './studio.js';
 
+const devMcpResource = 'https://ops-mcp.dev.teamclu.cn/mcp';
+const devStudioUrl = 'http://supabase-studio.teamclu-dev.svc.cluster.local:3000/api/mcp';
+
 type OAuthHandler = ReturnType<typeof createOAuth>;
 type VerifyAccess = (header?: string) => Promise<OpsIdentity>;
 type HandlerDependencies = {
@@ -50,9 +53,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   const cimdProxy = required('OPS_MCP_CIMD_PROXY');
   if (cimdProxy !== codexMetadataProxy) throw new Error('OPS_MCP_CIMD_PROXY must be the private metadata proxy');
   const studio = required('OPS_MCP_STUDIO_URL');
-  if (studio !== prodStudioUrl) throw new Error('OPS_MCP_STUDIO_URL must be the private Studio MCP endpoint');
+  const isDev = resource.href === devMcpResource;
+  const expectedStudio = isDev ? devStudioUrl : prodStudioUrl;
+  if (studio !== expectedStudio) throw new Error('OPS_MCP_STUDIO_URL must be the private Studio MCP endpoint for the configured resource');
   const slsEnabled = env.OPS_MCP_SLS_ENABLED ?? 'false';
   if (slsEnabled !== 'true' && slsEnabled !== 'false') throw new Error('invalid OPS_MCP_SLS_ENABLED');
+  if (isDev && slsEnabled === 'true') throw new Error('OPS_MCP_SLS_ENABLED must be false for dev');
   return {
     resource: resource.href,
     issuer: resource.origin,
@@ -73,6 +79,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
 export function createHandler(config: ResourceConfig & { policyPath: string }, dependencies: HandlerDependencies) {
   const load = dependencies.loadPolicy ?? (() => loadPolicy(config.policyPath));
   const tools = dependencies.tools;
+  const environment = config.resource === devMcpResource ? 'dev' : 'prod';
   const oauth = dependencies.oauth;
   const verify = dependencies.verify ?? dependencies.oauth.verify;
   const audit = dependencies.audit ?? ((record) => console.info(JSON.stringify(record)));
@@ -122,7 +129,6 @@ export function createHandler(config: ResourceConfig & { policyPath: string }, d
     if (req.method !== 'POST') { res.writeHead(405, { Allow: 'POST' }).end(); return; }
     const server = new Server({ name: 'teamclu-ops-mcp', version: '0.1.0' }, { capabilities: { tools: {} } });
     server.setRequestHandler(ListToolsRequestSchema, async () => {
-      const environment = 'prod';
       try {
         const policy = await load();
         let studioUnavailable = false;
@@ -151,7 +157,7 @@ export function createHandler(config: ResourceConfig & { policyPath: string }, d
       const log = (result: string, error?: unknown, data?: CallToolResult['structuredContent']) => {
         const sls = route.backend === 'sls';
         audit({ requestId, corpId: identity.corpId, userId: identity.userId,
-          ...route, environment: 'prod', result, durationMs: Date.now() - started, ...studioFailureAudit(error),
+          ...route, environment, result, durationMs: Date.now() - started, ...studioFailureAudit(error),
           ...(sls && isSlsService(args.service) ? { service: args.service } : {}),
           ...(sls && Array.isArray(data?.logs) ? { count: data.logs.length } : {}),
         });
