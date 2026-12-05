@@ -443,121 +443,162 @@ public struct EventBubbleView: View {
 
 // MARK: - ActiveStreamCardView
 //
-// Compact full-width card rendered for an agent whose runtime is still
-// producing output. Replaces the live thinking/tool/output stream that
-// used to clutter the main feed when multiple agents work in parallel.
-// Tap routes to `StreamingDetailView` for the full event timeline.
+// The one-line row an agent gets while it is still producing output. It
+// never grows: when two agents answer at once, two of these stack instead of
+// two growing replies pushing the feed around. The line says what the agent
+// is busy with — a stage, a tool's name, or the tail of the reply it is
+// writing — and how long the turn has run, so a stalled agent reads
+// differently from a busy one. The whole row opens `StreamingDetailView` for
+// the full trace; the stop button interrupts the turn.
 
 public struct ActiveStreamCardView: View {
     public let agentName: String
     /// Model stamped on the stream's deltas so far; nil until the first one.
     public let modelName: String?
-    /// Latest single-line text drawn from (in priority): live streaming
-    /// text buffer, the most recent runtime event's text, or "Working…"
-    /// when nothing readable has arrived yet. Ignored when `isPending`
-    /// is true — the placeholder label takes precedence there.
-    public let lastLine: String
-    /// True when the agent has been engaged (send tapped) but no ACP
-    /// runtime event or text delta has come back yet. Drives the
-    /// breathing-light color (cinnabar = waiting) and the placeholder
-    /// label ("Agent loading…"). Flips false the moment the first event
-    /// arrives, at which point the dot turns sage and the label switches
-    /// to the live last-line preview.
-    public let isPending: Bool
+    public let phase: ActiveStreamPhase
+    /// When the turn started; nil until its first event, in which case the
+    /// clock runs from when the row appeared.
+    public let startedAt: Date?
+    /// Nil hides the stop button (the interrupt is already on its way).
+    public let onStop: (() -> Void)?
 
+    @State private var appearedAt = Date()
     @State private var pulse = false
-    @State private var pendingElapsed: TimeInterval = 0
-    @State private var pendingTicker: Timer? = nil
 
-    /// Seconds the pending card must stay visible before its label
-    /// switches from "Agent loading…" to the patience copy. Cold-spawn
-    /// agents routinely take >10s before the first delta lands, so 15s
-    /// is the point where the user starts to wonder if anything is happening.
-    private static let patienceThreshold: TimeInterval = 15
-
-    public init(agentName: String, modelName: String? = nil, lastLine: String, isPending: Bool = false) {
+    public init(
+        agentName: String,
+        modelName: String? = nil,
+        phase: ActiveStreamPhase,
+        startedAt: Date? = nil,
+        onStop: (() -> Void)? = nil
+    ) {
         self.agentName = agentName
         self.modelName = modelName
-        self.lastLine = lastLine
-        self.isPending = isPending
+        self.phase = phase
+        self.startedAt = startedAt
+        self.onStop = onStop
     }
 
-    private var dotColor: Color {
-        isPending ? Color.amux.cinnabar : Color.amux.sage
-    }
-
-    private var displayText: String {
-        if isPending {
-            if pendingElapsed >= Self.patienceThreshold {
-                return String(localized: "Agent is taking a while to start — hang tight…")
-            }
-            return String(localized: "Agent loading…")
+    private var stageLabel: String {
+        switch phase {
+        case .pending: String(localized: "Agent loading…")
+        case .thinking: String(localized: "Thinking…")
+        case .tool(let name?): String(localized: "Running \(name)…")
+        case .tool(nil): String(localized: "Using a tool")
+        case .replying: String(localized: "Replying")
+        case .working: String(localized: "Working…")
         }
-        return lastLine.isEmpty ? String(localized: "Working…") : lastLine
+    }
+
+    private var snippet: String? {
+        if case .replying(let text) = phase, !text.isEmpty { return text }
+        return nil
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             AgentReplyHeader(agentName: agentName, modelName: modelName)
 
-            HStack(alignment: .center, spacing: 10) {
-                Circle()
-                    .fill(dotColor)
-                    .frame(width: 8, height: 8)
-                    .scaleEffect(pulse ? 1.25 : 0.85)
-                    .opacity(pulse ? 0.55 : 1.0)
-                    .animation(AMUXAnimation.fast, value: dotColor)
+            HStack(alignment: .center, spacing: 8) {
+                indicator
 
-                Text(displayText)
+                Text(stageLabel)
                     .font(.subheadline)
-                    .foregroundStyle(Color.amux.onyx)
+                    .foregroundStyle(Color.amux.basalt)
                     .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .layoutPriority(1)
 
-                Image(systemName: "chevron.right")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                if let snippet {
+                    // The newest words stay in view: truncate the front.
+                    Text(snippet)
+                        .font(.subheadline)
+                        .foregroundStyle(Color.amux.slate)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                elapsed
+
+                if let onStop {
+                    Button(action: onStop) {
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(Color.amux.cinnabarDeep)
+                            .frame(width: 22, height: 22)
+                            .background(Circle().fill(Color.amux.cinnabar.opacity(0.12)))
+                            .contentShape(Circle().inset(by: -8))
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(Text("Stop \(agentName)"))
+                }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 14)
+            .padding(.trailing, onStop == nil ? 14 : 8)
+            .frame(height: 40)
             .liquidGlass(in: RoundedRectangle(cornerRadius: 18), interactive: true)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
+        .animation(AMUXAnimation.fast, value: stageLabel)
+        .accessibilityElement(children: .combine)
         .onAppear {
             withAnimation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true)) {
                 pulse.toggle()
             }
-            if isPending { startPendingTicker() }
-        }
-        .onDisappear { stopPendingTicker() }
-        .onChange(of: isPending) { _, nowPending in
-            if nowPending {
-                startPendingTicker()
-            } else {
-                stopPendingTicker()
-                pendingElapsed = 0
-            }
         }
     }
 
-    private func startPendingTicker() {
-        stopPendingTicker()
-        let started = Date()
-        pendingElapsed = 0
-        pendingTicker = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
-            Task { @MainActor in
-                pendingElapsed = Date().timeIntervalSince(started)
-            }
+    /// Typing dots while nothing has come back, a breathing dot after.
+    @ViewBuilder
+    private var indicator: some View {
+        if phase == .pending {
+            TypingDots()
+        } else {
+            Circle()
+                .fill(Color.amux.sage)
+                .frame(width: 7, height: 7)
+                .scaleEffect(pulse ? 1.2 : 0.85)
+                .opacity(pulse ? 0.55 : 1.0)
         }
     }
 
-    private func stopPendingTicker() {
-        pendingTicker?.invalidate()
-        pendingTicker = nil
+    private var elapsed: some View {
+        let start = min(startedAt ?? appearedAt, appearedAt)
+        return TimelineView(.periodic(from: start, by: 1)) { context in
+            let seconds = max(0, Int(context.date.timeIntervalSince(start)))
+            Text(Duration.seconds(seconds).formatted(
+                .units(allowed: [.hours, .minutes, .seconds], width: .narrow, maximumUnitCount: 2)
+            ))
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(Color.amux.slate)
+            .lineLimit(1)
+            .fixedSize()
+        }
+    }
+}
+
+/// Three small dots that rise in turn, the IM "typing" mark.
+private struct TypingDots: View {
+    @State private var phase = 0.0
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(0..<3) { i in
+                let value = sin((phase + Double(i) * 0.2) * .pi)
+                Circle()
+                    .fill(Color.amux.slate)
+                    .frame(width: 5, height: 5)
+                    .opacity(0.35 + 0.65 * value)
+            }
+        }
+        .onAppear {
+            withAnimation(.easeInOut(duration: 0.6).repeatForever(autoreverses: true)) {
+                phase = 1
+            }
+        }
     }
 }
 

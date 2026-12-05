@@ -393,16 +393,6 @@
         }
       }
     },
-    "Agent is taking a while to start — hang tight…": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Agent 启动较慢，请耐心等候…"
-          }
-        }
-      }
-    },
     "Agent isn't attached to this session right now — it may have gone idle.": {
       "localizations": {
         "zh-Hans": {
@@ -3456,6 +3446,16 @@
         }
       }
     },
+    "Replying": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在回复"
+          }
+        }
+      }
+    },
     "Replying to %@": {
       "localizations": {
         "zh-Hans": {
@@ -3522,6 +3522,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "路由目标未解析——主 Agent 可能离线。"
+          }
+        }
+      }
+    },
+    "Running %@…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在运行 %@…"
           }
         }
       }
@@ -4587,6 +4597,16 @@
         }
       }
     },
+    "Thinking…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "思考中…"
+          }
+        }
+      }
+    },
     "This actor may have been removed.": {
       "localizations": {
         "zh-Hans": {
@@ -4923,6 +4943,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "用户退出登录且无法找回时使用。仅匿名账号可用。"
+          }
+        }
+      }
+    },
+    "Using a tool": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在使用工具"
           }
         }
       }

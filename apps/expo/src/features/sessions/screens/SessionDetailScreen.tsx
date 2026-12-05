@@ -33,6 +33,7 @@ import { SessionAvatar } from "../components/SessionAvatar";
 import { DaySeparator } from "../components/DaySeparator";
 import { buildThinkingPreview } from "../components/agent-thinking-presentation";
 import { feedLayout, feedTimeMarkerLabel } from "../feed-layout";
+import { activeStreamPhase, type ActiveStreamPhase } from "../active-stream-phase";
 import { buildMarkdownStyles } from "../components/markdown-styles";
 import { TURN_PALETTE } from "../components/markdown-palettes";
 import { MessageMarkdown } from "../components/MessageMarkdown";
@@ -427,14 +428,87 @@ function agentTurnPreview(turn: AgentTurnFeedItem): string {
   return t("Working…");
 }
 
+/** "8s", "1m 20s", "1h 5m": the live row's clock. */
+function formatElapsed(seconds: number): string {
+  if (seconds < 60) return t("{{value}}s", { value: seconds });
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return t("{{m}}m {{s}}s", { m: minutes, s: seconds % 60 });
+  return t("{{h}}h {{m}}m", { h: Math.floor(minutes / 60), m: minutes % 60 });
+}
+
 /**
- * The live card's single line: the reply being written, never thinking or tool
- * calls (those are on the trace page), as iOS `ActiveStreamRow.lastLine`. Only
- * the tail of the buffer is touched, so a long reply is not copied per chunk.
+ * The one line an agent gets while it is still producing output, as iOS
+ * `ActiveStreamCardView`: what it is busy with (a stage, a tool's name, or the
+ * tail of the reply it is writing), how long the turn has run, and a stop
+ * button. It keeps one height, so agents answering at once stack instead of
+ * pushing the feed around; the trace is on the process page.
  */
-function liveLine(turn: AgentTurnFeedItem): string {
-  const text = turn.stream?.text ?? "";
-  return text.slice(-240).replace(/\s+/g, " ").trim();
+function ActiveStreamLine({
+  elapsedSeconds,
+  onStop,
+  phase,
+  stopLabel,
+}: {
+  elapsedSeconds: number;
+  onStop?: () => void;
+  phase: ActiveStreamPhase;
+  stopLabel: string;
+}) {
+  const { t: tHook } = useTranslation();
+  const stage =
+    phase.kind === "pending"
+      ? tHook("Agent loading…")
+      : phase.kind === "thinking"
+        ? tHook("Thinking…")
+        : phase.kind === "tool"
+          ? phase.name
+            ? tHook("Running {{value}}…", { value: phase.name })
+            : tHook("Using a tool")
+          : phase.kind === "replying"
+            ? tHook("Replying")
+            : tHook("Working…");
+  return (
+    <View style={styles.turnLiveRow}>
+      {phase.kind === "pending" ? <TypingDots /> : <StatusDot kind="working" size={7} />}
+      <Text numberOfLines={1} style={styles.turnLiveStage}>
+        {stage}
+      </Text>
+      {phase.kind === "replying" ? (
+        // The newest words stay in view: truncate the front.
+        <Text ellipsizeMode="head" numberOfLines={1} style={styles.turnLiveSnippet}>
+          {phase.snippet}
+        </Text>
+      ) : null}
+      <Text style={styles.turnLiveElapsed}>{formatElapsed(elapsedSeconds)}</Text>
+      {onStop ? (
+        <Pressable
+          accessibilityLabel={stopLabel}
+          accessibilityRole="button"
+          hitSlop={10}
+          onPress={onStop}
+          style={styles.turnStopButton}
+        >
+          <Ionicons color={colors.cinnabarDeep} name="stop" size={10} />
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+/** Three dots that fade in turn, the IM "typing" mark. */
+function TypingDots() {
+  const [step, setStep] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setStep((value) => (value + 1) % 3), 400);
+    return () => clearInterval(timer);
+  }, []);
+  return (
+    <View style={styles.typingDots}>
+      {[0, 1, 2].map((i) => (
+        <View key={i} style={[styles.typingDot, { opacity: i === step ? 1 : 0.35 }]} />
+      ))}
+    </View>
+  );
 }
 
 function agentTurnDetailCount(turn: AgentTurnFeedItem): number {
@@ -496,17 +570,15 @@ function AgentTurnCard({
   turn: AgentTurnFeedItem;
 }) {
   const { t: tHook } = useTranslation();
-  const [cursorVisible, setCursorVisible] = useState(true);
+  const isLive = turn.isActive && !turn.stream?.isComplete && !turn.finalMessage;
+  // The live row's clock: how long this turn has run, so a stalled agent
+  // reads differently from a busy one.
+  const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
-    if (!turn.isActive || turn.stream?.isComplete) {
-      setCursorVisible(false);
-      return;
-    }
-    const timer = setInterval(() => {
-      setCursorVisible((value) => !value);
-    }, 420);
+    if (!isLive) return;
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [turn.isActive, turn.stream?.isComplete]);
+  }, [isLive]);
   const displayName = senderName ?? tHook("Agent");
   const avatarGlyph = senderAvatarGlyph ?? (displayName.charAt(0).toUpperCase() || "AI");
   const preview = agentTurnPreview(turn);
@@ -555,6 +627,8 @@ function AgentTurnCard({
           style={({ pressed }) => [
             styles.turnCard,
             turn.isActive ? styles.turnCardActive : null,
+            // The live row hugs its line, as iOS; a finished reply fills the column.
+            !turn.finalMessage ? styles.turnCardLive : null,
             pressed && onOpenDetail ? styles.turnCardPressed : null,
           ]}
         >
@@ -566,29 +640,14 @@ function AgentTurnCard({
               text={preview || tHook("(empty message)")}
             />
           ) : (
-            // One line, as iOS `ActiveStreamCardView`: up to four lines made the
-            // bubble grow and shrink with every paragraph the agent wrote. The
-            // newest words stay in view by truncating the front.
-            <View style={styles.turnLiveRow}>
-              <StatusDot kind="working" size={7} />
-              <Text ellipsizeMode="head" numberOfLines={1} style={styles.turnPreview}>
-                {liveLine(turn) || tHook("Working…")}
-                {isWorking && cursorVisible ? " ▌" : ""}
-              </Text>
-              {isWorking && onInterrupt ? (
-                <Pressable
-                  accessibilityLabel={tHook("Interrupt {{value}}", { value: displayName })}
-                  accessibilityRole="button"
-                  hitSlop={6}
-                  onPress={() => onInterrupt(turn.agentId)}
-                  style={styles.turnStopButton}
-                >
-                  <Ionicons color={colors.cinnabarDeep} name="stop" size={10} />
-                </Pressable>
-              ) : null}
-            </View>
+            <ActiveStreamLine
+              elapsedSeconds={Math.max(0, Math.floor((nowMs - Date.parse(turn.createdAt)) / 1000))}
+              onStop={isWorking && onInterrupt ? () => onInterrupt(turn.agentId) : undefined}
+              phase={activeStreamPhase(turn.stream?.text ?? "", turn.runtimeEvents)}
+              stopLabel={tHook("Interrupt {{value}}", { value: displayName })}
+            />
           )}
-          {detailCount > 0 || (turn.finalMessage && !turn.isActive && onFeedback) ? (
+          {turn.finalMessage && (detailCount > 0 || (!turn.isActive && onFeedback)) ? (
             <View style={styles.turnFooter}>
               {detailCount > 0 ? (
                 <View style={styles.turnDetailRow}>
@@ -1983,6 +2042,10 @@ const styles = StyleSheet.create({
   turnCardActive: {
     borderColor: "rgba(184,75,54,0.24)",
   },
+  turnCardLive: {
+    alignSelf: "flex-start",
+    maxWidth: "100%",
+  },
   turnCardPressed: {
     opacity: 0.88,
   },
@@ -2018,10 +2081,31 @@ const styles = StyleSheet.create({
     alignItems: "center",
     flexDirection: "row",
     gap: 8,
+    minHeight: 20,
   },
-  turnPreview: {
-    color: colors.onyx,
-    flex: 1,
+  typingDot: {
+    backgroundColor: colors.slate,
+    borderRadius: 999,
+    height: 5,
+    width: 5,
+  },
+  typingDots: {
+    flexDirection: "row",
+    gap: 3,
+  },
+  turnLiveElapsed: {
+    color: colors.slate,
+    fontSize: 12,
+    fontVariant: ["tabular-nums"],
+  },
+  turnLiveSnippet: {
+    color: colors.slate,
+    flexShrink: 1,
+    ...typography.secondaryBody,
+  },
+  turnLiveStage: {
+    color: colors.basalt,
+    flexShrink: 0,
     ...typography.secondaryBody,
   },
   turnRow: {
@@ -2032,9 +2116,9 @@ const styles = StyleSheet.create({
     alignItems: "center",
     backgroundColor: "rgba(184,75,54,0.14)",
     borderRadius: 999,
-    height: 18,
+    height: 20,
     justifyContent: "center",
-    width: 18,
+    width: 20,
   },
   headerSeparator: {
     color: colors.slate,
