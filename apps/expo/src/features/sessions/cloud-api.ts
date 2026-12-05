@@ -44,6 +44,8 @@ type CloudSessionFull = {
   lastMessagePreview: string | null;
   participantCount: number;
   hasUnread: boolean;
+  /** Capped at 100; null/absent on databases that predate it. */
+  unreadCount?: number | null;
   createdAt: string | null;
   updatedAt: string | null;
   /** The app the session belongs to; absent on older servers. */
@@ -146,6 +148,8 @@ function mapSession(row: CloudSessionFull): SessionSummary {
     createdAt: row.createdAt ?? "",
     createdBy: row.createdByActorId ?? "",
     hasUnread: row.hasUnread ?? false,
+    unreadCount: row.unreadCount ?? 0,
+    primaryAgentId: row.primaryAgentId ?? "",
     ideaId: row.ideaId ?? "",
     appId: row.appId ?? "",
     source: row.source ?? "",

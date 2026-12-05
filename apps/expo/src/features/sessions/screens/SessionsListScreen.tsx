@@ -25,7 +25,12 @@ import { impactLight, selectionTick } from "../../../lib/haptics";
 import { t } from "../../../lib/i18n";
 import { colors, spacing, typography } from "../../../ui/theme";
 import { matchesAnyField } from "../../search/search-matcher";
-import { SessionRow, type SessionRowRuntime } from "../components/SessionRow";
+import type { SessionAvatarActor } from "../components/SessionAvatar";
+import {
+  SESSION_ROW_TEXT_INDENT,
+  SessionRow,
+  type SessionRowRuntime,
+} from "../components/SessionRow";
 import { endChatMetric, markChatMetric } from "../../../lib/telemetry/chat-metrics";
 import { MESSAGE_SEARCH_MIN_LENGTH } from "../message-actions";
 import {
@@ -41,7 +46,11 @@ type SessionsListScreenProps = {
   /** Extra bottom inset so content clears the floating tab bar. */
   bottomInset?: number;
   onArchiveBatch?: (sessionIds: string[]) => Promise<void>;
-  actorGlyphById?: ReadonlyMap<string, string>;
+  actorsById?: ReadonlyMap<string, SessionAvatarActor>;
+  /** The signed-in member; left out of row avatars. */
+  currentActorId?: string | null;
+  /** Opens a session's app from its row's "Open" button. */
+  onOpenApp?: (appId: string) => void;
   hasAgents?: boolean;
   onInviteAgent?: () => void;
   onLoad: () => void;
@@ -85,7 +94,9 @@ type SessionsListScreenProps = {
 const SKELETON_DELAY_MS = 400;
 
 export function SessionGroupSection({
-  actorGlyphById,
+  actorsById,
+  currentActorId,
+  onOpenApp,
   group,
   mutedSessionIds,
   activityBySessionId,
@@ -99,7 +110,11 @@ export function SessionGroupSection({
   contextBySessionId,
   draftBySessionId,
 }: {
-  actorGlyphById?: ReadonlyMap<string, string>;
+  actorsById?: ReadonlyMap<string, SessionAvatarActor>;
+  /** The signed-in member; left out of row avatars. */
+  currentActorId?: string | null;
+  /** Opens a session's app from its row's "Open" button. */
+  onOpenApp?: (appId: string) => void;
   /** Unsent composer text per session; the row previews it as "Draft: …". */
   draftBySessionId?: ReadonlyMap<string, string>;
   group: SessionGroup;
@@ -118,7 +133,9 @@ export function SessionGroupSection({
   // exercised in tests by calling it as a plain function outside of a React
   // render pass, where hooks have no dispatcher to attach to.
   const rowProps: SessionListRowProps = {
-    actorGlyphById,
+    actorsById,
+    currentActorId,
+    onOpenApp,
     activityBySessionId,
     contextBySessionId,
     draftBySessionId,
@@ -148,7 +165,11 @@ type SessionListItem =
   | { kind: "row"; key: string; session: SessionSummary; isLastInGroup: boolean };
 
 type SessionListRowProps = {
-  actorGlyphById?: ReadonlyMap<string, string>;
+  actorsById?: ReadonlyMap<string, SessionAvatarActor>;
+  /** The signed-in member; left out of row avatars. */
+  currentActorId?: string | null;
+  /** Opens a session's app from its row's "Open" button. */
+  onOpenApp?: (appId: string) => void;
   activityBySessionId?: ReadonlyMap<string, SessionLiveActivity>;
   contextBySessionId?: ReadonlyMap<string, SessionContext>;
   draftBySessionId?: ReadonlyMap<string, string>;
@@ -171,7 +192,9 @@ function renderSessionListRow(
   session: SessionSummary,
   isLastInGroup: boolean,
   {
-    actorGlyphById,
+    actorsById,
+    currentActorId,
+    onOpenApp,
     activityBySessionId,
     contextBySessionId,
     draftBySessionId,
@@ -201,7 +224,9 @@ function renderSessionListRow(
         ) : null}
         <View style={{ flex: 1 }}>
           <SessionRow
-            actorGlyphById={actorGlyphById}
+            actorsById={actorsById}
+            currentActorId={currentActorId}
+            onOpenApp={selectionMode ? undefined : onOpenApp}
             isActive={selectedSessionId === session.sessionId}
             isMuted={mutedSessionIds?.has(session.sessionId) ?? false}
             activity={activityBySessionId?.get(session.sessionId) ?? "quiet"}
@@ -289,7 +314,9 @@ function HeaderBar({
 
 export function SessionsListScreen({
   bottomInset = 0,
-  actorGlyphById,
+  actorsById,
+  currentActorId,
+  onOpenApp,
   hasAgents = true,
   onArchiveBatch,
   onInviteAgent,
@@ -517,7 +544,9 @@ export function SessionsListScreen({
   }, [filteredGroups]);
 
   const rowProps: SessionListRowProps = {
-    actorGlyphById,
+    actorsById,
+    currentActorId,
+    onOpenApp,
     activityBySessionId,
     contextBySessionId,
     draftBySessionId,
@@ -854,7 +883,8 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
   },
   rowDivider: {
-    marginLeft: 54,
+    // Under the text, not the avatar, as in Telegram.
+    marginLeft: SESSION_ROW_TEXT_INDENT,
   },
   batchAction: {
     paddingHorizontal: 12,

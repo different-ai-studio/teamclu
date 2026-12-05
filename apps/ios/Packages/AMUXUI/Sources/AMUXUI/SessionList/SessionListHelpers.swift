@@ -36,8 +36,14 @@ struct SessionListContent: View {
     /// quiet rather than guessing from the actor retain, which cannot see a
     /// turn boundary at all.
     let liveActivityStore: SessionLiveActivityStore?
+    /// Backs each app session's "Open" button. Nil hides the button.
+    var teamAppsStore: TeamAppsStore? = nil
 
     @Environment(\.modelContext) private var modelContext
+    /// The app being opened in the in-app browser from a row's button.
+    @State private var openedApp: OpenedApp?
+    /// An app with nothing to open yet: its detail page says why.
+    @State private var appDetailTarget: TeamAppRecord?
 
     /// Session being renamed via the context-menu alert; nil = alert hidden.
     @State private var renameTarget: Session?
@@ -116,23 +122,27 @@ struct SessionListContent: View {
             ids.append(id); seen.insert(id)
         }
 
-        // Order: current user first (so the "YT" chip leads the stack),
-        // then the primary agent, then anyone else who has spoken. Falls
-        // through to session.createdBy when the user hasn't sent a message
-        // yet — covers freshly-created sessions before any reply arrives.
-        if let me = currentActorID { add(me) }
+        // The avatar shows the other side, Telegram-style: the primary agent
+        // first, then the creator, then anyone else who has spoken. The
+        // current user is left out — their own face says nothing about which
+        // session this is — unless nobody else is known yet.
         add(session.primaryAgentId)
         if !session.createdBy.isEmpty { add(session.createdBy) }
         for sender in senders { add(sender) }
+        if let me = currentActorID, ids.contains(me) {
+            ids.removeAll { $0 == me }
+        }
+        if ids.isEmpty, let me = currentActorID { ids.append(me) }
 
-        return ids.prefix(ParticipantCluster.maxVisible).map { id in
+        return ids.prefix(SessionAvatar.maxTiles).map { id in
             let actor = directory[id]
             return ParticipantPreview(
                 actorID: id,
                 displayName: actor?.displayName ?? "",
                 isAgent: actor?.isAgent ?? false,
                 isCurrentUser: id == currentActorID,
-                defaultAgentType: actor?.defaultAgentType
+                defaultAgentType: actor?.defaultAgentType,
+                avatarURL: actor?.avatarURL
             )
         }
     }
@@ -210,6 +220,25 @@ struct SessionListContent: View {
                 }
             }
             Button("Cancel", role: .cancel) { renameTarget = nil }
+        }
+        .fullScreenCover(item: $openedApp) { target in
+            ShortcutWebScreen(title: target.title, url: target.url) {
+                openedApp = nil
+            }
+        }
+        .sheet(item: $appDetailTarget) { app in
+            if let teamAppsStore {
+                NavigationStack {
+                    TeamAppDetailView(app: app, store: teamAppsStore) { sessionID in
+                        // Close the sheet first, then push: pushing under a
+                        // sheet that is still up leaves the stack animating.
+                        appDetailTarget = nil
+                        DispatchQueue.main.async {
+                            navigationPath.append("session:\(sessionID)")
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -326,7 +355,8 @@ struct SessionListContent: View {
                 runtime: runtime,
                 participants: participantPreviews(for: session, lookup: lookup),
                 isMuted: notificationPrefsStore?.isMuted(session.sessionId) ?? false,
-                activity: liveActivityStore?.activity(for: session.sessionId) ?? .quiet
+                activity: liveActivityStore?.activity(for: session.sessionId) ?? .quiet,
+                onOpenApp: teamAppsStore == nil ? nil : { openApp(of: session) }
             )
         }
         .contentShape(Rectangle())
@@ -430,6 +460,24 @@ struct SessionListContent: View {
             .max(by: { ($0.lastEventTime ?? .distantPast) < ($1.lastEventTime ?? .distantPast) })
     }
 
+    /// Opens the session's app in the in-app browser, reading the app afresh
+    /// because its deploy state is the very thing that may have moved on. An
+    /// app with no address yet opens its detail page instead.
+    private func openApp(of session: Session) {
+        guard let store = teamAppsStore else { return }
+        let appID = session.appId
+        Task {
+            let app = await store.refresh(appID: appID)
+                ?? store.apps.first(where: { $0.id == appID })
+            guard let app else { return }
+            if let url = app.openableURL {
+                openedApp = OpenedApp(title: app.name, url: url)
+            } else {
+                appDetailTarget = app
+            }
+        }
+    }
+
     private func toggleSelection(_ id: String) {
         if selectedIDs.contains(id) { selectedIDs.remove(id) }
         else { selectedIDs.insert(id) }
@@ -456,6 +504,12 @@ struct SessionListContent: View {
     }
 }
 
+private struct OpenedApp: Identifiable {
+    let title: String
+    let url: URL
+    var id: String { url.absoluteString }
+}
+
 // MARK: - AgentRowView
 
 struct AgentRowView: View {
@@ -468,19 +522,23 @@ struct AgentRowView: View {
     /// is only republished on attach/detach, so its status cannot see a turn
     /// start or a pending permission.
     let activity: SessionLiveActivity
+    /// Opens the session's app. Nil hides the button (no apps store wired).
+    let onOpenApp: (() -> Void)?
 
     init(
         session: Session,
         runtime: AgentAttachment? = nil,
         participants: [ParticipantPreview] = [],
         isMuted: Bool = false,
-        activity: SessionLiveActivity = .quiet
+        activity: SessionLiveActivity = .quiet,
+        onOpenApp: (() -> Void)? = nil
     ) {
         self.session = session
         self.runtime = runtime
         self.participants = participants
         self.isMuted = isMuted
         self.activity = activity
+        self.onOpenApp = onOpenApp
     }
 
     private var displayTitle: String {
@@ -522,14 +580,6 @@ struct AgentRowView: View {
         return nil
     }
 
-    /// Long enough for a name, short enough to leave the participant cluster
-    /// its room; `lineLimit` alone would let one long name take the line.
-    private static let contextMaxLength = 16
-
-    private static func clipped(_ name: String) -> String {
-        name.count > contextMaxLength ? String(name.prefix(contextMaxLength)) + "…" : name
-    }
-
     private var rowTimestamp: Date {
         session.lastMessageAt ?? session.createdAt
     }
@@ -545,131 +595,122 @@ struct AgentRowView: View {
         return f.string(from: date)
     }
 
+    /// A group gets the square, tiled avatar: more than the user and one
+    /// other side, by the server's count or by who we have seen speak.
+    private var isGroup: Bool {
+        session.participantCount > 2
+            || participants.filter { !$0.isCurrentUser }.count > 1
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .center, spacing: 8) {
-                activityDot
-                Text(displayTitle)
-                    .font(.body)
-                    .fontWeight(.semibold)
-                    .lineLimit(1)
-                    .foregroundStyle(isStopped ? Color.amux.basalt : Color.amux.onyx)
-                Spacer(minLength: 4)
-                // Quiet muted marker — bare Slate glyph, no capsule, per the
-                // Hai restraint rules (status whispers, never shouts).
-                if isMuted {
-                    Image(systemName: "bell.slash")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color.amux.slate)
-                        .accessibilityLabel("Muted")
-                }
-                switch UnreadMarker(hasUnread: isUnread, count: session.unreadCount) {
-                case .none:
-                    EmptyView()
-                case .dot:
-                    Circle()
-                        .fill(Color.amux.cinnabar)
-                        .frame(width: 7, height: 7)
-                        .accessibilityLabel("Unread")
-                case .count(let n):
-                    Text("\(n)")
-                        .font(.caption2.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 5)
-                        .frame(minWidth: 16, minHeight: 16)
-                        .background(Capsule().fill(Color.amux.cinnabar))
-                        .accessibilityLabel("\(n) unread")
-                }
-                Text(formatTime(rowTimestamp))
-                    .font(.caption)
-                    .foregroundStyle(Color.amux.slate)
-            }
+        HStack(alignment: .center, spacing: Self.avatarGap) {
+            SessionAvatar(
+                participants: participants,
+                isGroup: isGroup,
+                unread: UnreadMarker(hasUnread: isUnread, count: session.unreadCount),
+                activity: activity
+            )
 
-            if let draft {
-                // An unsent draft outranks the last message, as in IM apps:
-                // it is what the user was in the middle of.
-                (Text("Draft: ").foregroundStyle(Color.amux.cinnabar)
-                    + Text(draft).foregroundStyle(Color.amux.basalt))
-                    .font(.subheadline)
-                    .lineLimit(1)
-                    .padding(.leading, badgeIndent)
-            } else if !lastMessage.isEmpty {
-                Text(lastMessage)
-                    .font(.subheadline)
-                    .foregroundStyle(Color.amux.basalt)
-                    .lineLimit(1)
-                    .padding(.leading, badgeIndent)
-            }
+            VStack(alignment: .leading, spacing: 3) {
+                titleLine
+                HStack(alignment: .center, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        if let context { contextLine(context) }
+                        previewText
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
-            metaStrip
-                .padding(.leading, badgeIndent)
+                    if hasApp, let onOpenApp {
+                        openAppButton(onOpenApp)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: SessionAvatar.size, alignment: .topLeading)
         }
         .padding(.vertical, 6)
-        .alignmentGuide(.listRowSeparatorLeading) { _ in Self.badgeIndent }
+        // Separator starts under the text, as in Telegram, not under the avatar.
+        .alignmentGuide(.listRowSeparatorLeading) { _ in Self.textIndent }
     }
 
-    /// Leading inset for the title's continuation lines and the row
-    /// separator: the dot's box plus the HStack's 8pt gap.
-    private static let badgeIndent: CGFloat = Self.dotBoxWidth + 8
-    private var badgeIndent: CGFloat { Self.badgeIndent }
-    /// The dot keeps a fixed box whether or not it is drawn, so titles stay
-    /// on one vertical line down the list.
-    private static let dotBoxWidth: CGFloat = 10
+    private static let avatarGap: CGFloat = 12
+    static let textIndent: CGFloat = SessionAvatar.size + avatarGap
 
-    private var dotColor: Color {
-        switch activity {
-        case .needsAttention: Color.amux.cinnabar
-        case .running:        Color.amux.sage
-        // Not absent: an empty gap reads as a rendering bug. A dot at 10%
-        // Onyx is present without competing with the title.
-        case .quiet:          Color.amux.onyx.opacity(0.10)
-        }
-    }
+    private var hasApp: Bool { !session.appId.isEmpty }
 
-    /// One dot, two things worth interrupting someone for: an agent is
-    /// working here, or an agent is waiting on this person. Everything the
-    /// old badge said — backend initials, Starting/Stopped/cold — has no
-    /// reader on a list screen and is gone.
-    private var activityDot: some View {
-        Circle()
-            .fill(dotColor)
-            .frame(width: 6, height: 6)
-            .breathingOpacity(active: activity != .quiet)
-            .frame(width: Self.dotBoxWidth)
-            .accessibilityLabel(
-                activity == .needsAttention
-                    ? Text("Waiting for you")
-                    : Text("Agent working")
-            )
-            .accessibilityHidden(activity == .quiet)
-    }
-
-    @ViewBuilder
-    private var metaStrip: some View {
-        HStack(spacing: 8) {
-            if let context {
-                HStack(spacing: 4) {
-                    Image(systemName: context.icon)
-                        .font(.system(size: 10))
-                    Text(Self.clipped(context.name))
-                        .font(.caption)
-                        .lineLimit(1)
-                }
+    private var titleLine: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Text(displayTitle)
+                .font(.body)
+                .fontWeight(.semibold)
+                .lineLimit(1)
+                .foregroundStyle(isStopped ? Color.amux.basalt : Color.amux.onyx)
+            // Quiet markers — bare Slate glyphs, no capsule, per the Hai
+            // restraint rules (status whispers, never shouts).
+            if session.isPinned {
+                Image(systemName: "pin.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Color.amux.slate)
+                    .accessibilityLabel("Pinned")
+            }
+            if isMuted {
+                Image(systemName: "bell.slash")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.amux.slate)
+                    .accessibilityLabel("Muted")
+            }
+            Spacer(minLength: 6)
+            Text(formatTime(rowTimestamp))
+                .font(.caption)
                 .foregroundStyle(Color.amux.slate)
-            }
-
-            Spacer(minLength: 0)
-
-            // Right-side participant cluster — `sessions-list.jsx →
-            // ParticipantStack`. Source data is stitched together from
-            // local SwiftData caches (current user, primary agent, session
-            // creator, then anyone who has sent a message) by
-            // SessionListContent.participantPreviews; we never round-trip
-            // to Supabase for this read.
-            if !participants.isEmpty {
-                ParticipantCluster(participants: participants)
-            }
         }
+    }
+
+    /// The app or idea the session belongs to, one quiet line above the
+    /// preview — Telegram puts the group sender here.
+    private func contextLine(_ context: (icon: String, name: String)) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: context.icon)
+                .font(.system(size: 10))
+            Text(context.name)
+                .font(.subheadline)
+                .lineLimit(1)
+        }
+        .foregroundStyle(Color.amux.onyx.opacity(0.75))
+    }
+
+    /// Two lines of preview, or one under a context line, so every row
+    /// stays the same three-line height at most.
+    @ViewBuilder
+    private var previewText: some View {
+        let lines = context == nil ? 2 : 1
+        if let draft {
+            // An unsent draft outranks the last message, as in IM apps:
+            // it is what the user was in the middle of.
+            (Text("Draft: ").foregroundStyle(Color.amux.cinnabar)
+                + Text(draft).foregroundStyle(Color.amux.slate))
+                .font(.subheadline)
+                .lineLimit(lines)
+        } else if !lastMessage.isEmpty {
+            Text(lastMessage)
+                .font(.subheadline)
+                .foregroundStyle(Color.amux.slate)
+                .lineLimit(lines)
+        }
+    }
+
+    private func openAppButton(_ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(String(localized: "sessions.row.openApp", defaultValue: "Open"))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(Color.amux.cinnabar))
+        }
+        // Plain, so the row's tap gesture does not swallow it and the List
+        // does not turn the whole row into this button.
+        .buttonStyle(.borderless)
+        .accessibilityIdentifier("sessions.row.openApp")
     }
 }
 

@@ -1,33 +1,30 @@
 import { Ionicons } from "@expo/vector-icons";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
-import { actorAvatarColor } from "../../../lib/actor-color";
 import { formatRelativeTime } from "../../../lib/relative-time";
-import { AgentBadge } from "../../../ui/atoms/AgentBadge";
-import { AvatarStack, type AvatarEntry } from "../../../ui/atoms/AvatarStack";
-import { UnreadDot } from "../../../ui/atoms/UnreadDot";
 import { colors, hai, iosType, spacing } from "../../../ui/theme";
 import { t } from "../../../lib/i18n";
 import { mentionPlainText } from "../mention-display";
 import type { SessionLiveActivity } from "../live-activity";
 import type { SessionContext } from "../session-context-names";
 import type { SessionSummary } from "../session-types";
+import {
+  SESSION_AVATAR_SIZE,
+  SessionAvatar,
+  sessionAvatarFaces,
+  unreadMarker,
+  type SessionAvatarActor,
+} from "./SessionAvatar";
 
 /**
- * One row of the sessions list, ported from the iOS `AgentRowView`
- * (`SessionListHelpers.swift`). Structure, type sizes and the meta strip follow
- * that source; see `docs/expo-ios-parity-audit.md` for why the type scale is
- * read from `iosType` rather than this app's own smaller scale.
+ * One row of the sessions list, laid out after Telegram's chat list and
+ * ported from the iOS `AgentRowView` (`SessionListHelpers.swift`): avatar on
+ * the left carrying the unread count and the live-activity dot, title and
+ * time on the first line, then the app/idea context and the preview, with an
+ * "Open" button on the right when the session belongs to an app.
  */
 
-/** `Amux_AgentType` raw values, as carried on the runtime attachment. */
-const AGENT_TYPE_CLAUDE = 1;
-const AGENT_TYPE_OPENCODE = 2;
-const AGENT_TYPE_CODEX = 3;
-
 /** Runtime status raw values (`AgentAttachment.status`). */
-const STATUS_STARTING = 1;
-const STATUS_RUNNING = 2;
 const STATUS_STOPPED = 5;
 
 export type SessionRowRuntime = {
@@ -38,105 +35,41 @@ export type SessionRowRuntime = {
 };
 
 type SessionRowProps = {
-  /** Per-actor glyph override (e.g. "CC"/"OC"/"CX" for known agent kinds). */
-  actorGlyphById?: ReadonlyMap<string, string>;
+  /** Team directory, for the avatar's names, kinds and pictures. */
+  actorsById?: ReadonlyMap<string, SessionAvatarActor>;
+  /** Left out of the avatar: the row shows the other side. */
+  currentActorId?: string | null;
   isActive?: boolean;
   isMuted?: boolean;
   isPinned?: boolean;
   /**
    * From the session's live stream (iOS #1567): an agent is working here, or
-   * is waiting on you. Overrides the runtime colour while lit.
+   * is waiting on you. Drawn as a dot on the avatar's corner while lit.
    */
   activity?: SessionLiveActivity;
   /** Live runtime attachment for this session's agent, when known. */
   runtime?: SessionRowRuntime | null;
   session: SessionSummary;
-  /**
-   * The app or idea this session belongs to, at the head of the meta strip
-   * (iOS #1597, which replaced the workspace name and status word there: the
-   * leading dot already says what the agent is doing).
-   */
+  /** The app or idea this session belongs to (iOS #1597). */
   context?: SessionContext | null;
   /** Unsent composer text: shown as "Draft: …" in place of the last message. */
   draft?: string | null;
   onLongPress?: (session: SessionSummary) => void;
   onPress?: (session: SessionSummary) => void;
+  /** Opens the session's app. Absent hides the button. */
+  onOpenApp?: (appId: string) => void;
+  /** Overrides the server's `unreadCount` (e.g. a local unread store). */
   unreadCount?: number;
 };
 
-const BADGE_INDENT = 38;
-
-type Badge = { glyph: string; fg: string };
-
-/**
- * Pebble-tinted badge with a backend-keyed foreground. Per "spare the
- * vermillion" only the Claude variant gets Cinnabar; OpenCode/Codex sit in
- * Basalt, and an unknown backend drops to Slate.
- */
-function agentBadge(
-  session: SessionSummary,
-  runtime: SessionRowRuntime | null | undefined,
-  actorGlyphById?: ReadonlyMap<string, string>,
-): Badge {
-  switch (runtime?.agentType) {
-    case AGENT_TYPE_CLAUDE:
-      return { glyph: "CC", fg: hai.cinnabar };
-    case AGENT_TYPE_OPENCODE:
-      return { glyph: "OC", fg: hai.basalt };
-    case AGENT_TYPE_CODEX:
-      return { glyph: "CX", fg: hai.basalt };
-    default:
-      return { glyph: fallbackGlyph(session, actorGlyphById), fg: hai.slate };
-  }
-}
-
-function fallbackGlyph(
-  session: SessionSummary,
-  actorGlyphById?: ReadonlyMap<string, string>,
-): string {
-  for (const actorId of session.participantActorIds) {
-    const glyph = actorGlyphById?.get(actorId);
-    if (glyph && glyph.length > 1) return glyph;
-  }
-  const source = (session.title || session.sessionId).trim();
-  const last = source.split("/").pop() ?? source;
-  if (!last) return "·";
-  return last.charAt(0).toUpperCase() || "·";
-}
-
-function statusDotColor(runtime: SessionRowRuntime | null | undefined): string {
-  switch (runtime?.status) {
-    case STATUS_RUNNING:
-      return hai.sage;
-    case STATUS_STARTING:
-      return hai.slate;
-    case STATUS_STOPPED:
-      // Onyx at 25% — a stopped session reads as spent, not idle.
-      return "rgba(34,32,29,0.25)";
-    default:
-      return hai.slate;
-  }
-}
-
-function buildAvatars(
-  session: SessionSummary,
-  actorGlyphById?: ReadonlyMap<string, string>,
-): AvatarEntry[] {
-  const ids = session.participantActorIds.length
-    ? session.participantActorIds.slice(0, 3)
-    : [session.createdBy].filter(Boolean);
-
-  return ids.map((id) => {
-    const palette = actorAvatarColor(id);
-    const override = actorGlyphById?.get(id);
-    const initials =
-      override ?? (id.replace(/[^A-Za-z0-9一-龥]/g, "").slice(0, 2) || "·");
-    return { id, initials, bg: palette.bg, fg: palette.fg };
-  });
-}
+const AVATAR_GAP = 12;
+const CONTEXT_COLOR = "rgba(34,32,29,0.75)";
+/** Where the text column starts; the list's divider lines up with it. */
+export const SESSION_ROW_TEXT_INDENT = spacing.lg + SESSION_AVATAR_SIZE + AVATAR_GAP;
 
 export function SessionRow({
-  actorGlyphById,
+  actorsById,
+  currentActorId = null,
   isActive = false,
   isMuted = false,
   isPinned = false,
@@ -147,16 +80,28 @@ export function SessionRow({
   draft = null,
   onLongPress,
   onPress,
-  unreadCount = 0,
+  onOpenApp,
+  unreadCount,
 }: SessionRowProps) {
   const title = session.title.trim() || "Untitled session";
   const lastMessage = mentionPlainText(session.lastMessagePreview).trim();
   const draftPreview = draft ? mentionPlainText(draft).replace(/\s+/g, " ").trim() : "";
   const timeLabel = formatRelativeTime(session.lastMessageAt || session.createdAt);
-  const isUnread = unreadCount > 0 || Boolean(session.hasUnread);
-  const isRunning = runtime?.status === STATUS_RUNNING;
+  const count = unreadCount ?? session.unreadCount ?? 0;
   const isStopped = runtime?.status === STATUS_STOPPED;
-  const badge = agentBadge(session, runtime, actorGlyphById);
+  const faces = sessionAvatarFaces({
+    primaryAgentId: session.primaryAgentId,
+    createdBy: session.createdBy,
+    participantActorIds: session.participantActorIds,
+    currentActorId,
+    actorsById,
+  });
+  const isGroup =
+    session.participantCount > 2 || faces.filter((face) => !face.isCurrentUser).length > 1;
+  const appId = session.appId ?? "";
+  // Two preview lines, or one under the context line, so no row grows past
+  // three lines of text.
+  const previewLines = context ? 1 : 2;
 
   return (
     <Pressable
@@ -171,69 +116,74 @@ export function SessionRow({
         pressed && onPress ? styles.pressed : null,
       ]}
     >
-      <View style={styles.headerRow}>
-        <AgentBadge
-          bg={colors.pebble}
-          breathing={isRunning || activity !== "quiet"}
-          dotColor={
-            activity === "needsAttention"
-              ? hai.cinnabar
-              : activity === "running"
-                ? hai.sage
-                : statusDotColor(runtime)
-          }
-          fg={badge.fg}
-          label={badge.glyph}
-        />
-        <Text
-          numberOfLines={1}
-          style={[styles.title, isStopped ? styles.titleStopped : null]}
-        >
-          {title}
-        </Text>
-        {/* Quiet markers — bare Slate glyphs, no capsule, per the Hai
-            restraint rule that status whispers rather than shouts. */}
-        {isPinned ? (
-          <Ionicons color={colors.slate} name="pin" size={11} />
-        ) : null}
-        {isMuted ? (
-          <Ionicons
-            accessibilityLabel="Muted"
-            color={colors.slate}
-            name="notifications-off"
-            size={11}
-          />
-        ) : null}
-        <UnreadDot hidden={!isUnread} />
-        <Text style={styles.time}>{timeLabel}</Text>
-      </View>
+      <SessionAvatar
+        activity={activity}
+        faces={faces}
+        isGroup={isGroup}
+        unread={unreadMarker(Boolean(session.hasUnread) || count > 0, count)}
+      />
 
-      {draftPreview ? (
-        <Text numberOfLines={1} style={styles.summary}>
-          <Text style={styles.draftLabel}>{t("Draft:")}</Text>
-          {draftPreview}
-        </Text>
-      ) : lastMessage ? (
-        <Text numberOfLines={1} style={styles.summary}>
-          {lastMessage}
-        </Text>
-      ) : null}
-
-      <View style={styles.metaStrip}>
-        {context ? (
-          <View style={styles.context}>
+      <View style={styles.textColumn}>
+        <View style={styles.titleLine}>
+          <Text
+            numberOfLines={1}
+            style={[styles.title, isStopped ? styles.titleStopped : null]}
+          >
+            {title}
+          </Text>
+          {/* Quiet markers — bare Slate glyphs, no capsule, per the Hai
+              restraint rule that status whispers rather than shouts. */}
+          {isPinned ? <Ionicons color={colors.slate} name="pin" size={11} /> : null}
+          {isMuted ? (
             <Ionicons
+              accessibilityLabel={t("Muted")}
               color={colors.slate}
-              name={context.kind === "app" ? "grid-outline" : "bulb-outline"}
-              size={10}
+              name="notifications-off"
+              size={11}
             />
-            <Text numberOfLines={1} style={styles.contextName}>
-              {context.name}
-            </Text>
+          ) : null}
+          <View style={styles.titleSpacer} />
+          <Text style={styles.time}>{timeLabel}</Text>
+        </View>
+
+        <View style={styles.bodyLine}>
+          <View style={styles.bodyText}>
+            {context ? (
+              <View style={styles.context}>
+                <Ionicons
+                  color={CONTEXT_COLOR}
+                  name={context.kind === "app" ? "grid-outline" : "bulb-outline"}
+                  size={11}
+                />
+                <Text numberOfLines={1} style={styles.contextName}>
+                  {context.name}
+                </Text>
+              </View>
+            ) : null}
+            {draftPreview ? (
+              <Text numberOfLines={previewLines} style={styles.summary}>
+                <Text style={styles.draftLabel}>{t("Draft:")}</Text>
+                {draftPreview}
+              </Text>
+            ) : lastMessage ? (
+              <Text numberOfLines={previewLines} style={styles.summary}>
+                {lastMessage}
+              </Text>
+            ) : null}
           </View>
-        ) : null}
-        <View style={styles.metaSpacer} />
-        <AvatarStack avatars={buildAvatars(session, actorGlyphById)} max={3} size={22} />
+
+          {appId && onOpenApp ? (
+            <Pressable
+              accessibilityRole="button"
+              hitSlop={6}
+              onPress={() => onOpenApp(appId)}
+              style={({ pressed }) => [styles.openButton, pressed ? styles.openPressed : null]}
+              testID="sessions.row.openApp"
+            >
+              <Text style={styles.openText}>{t("Open session app")}</Text>
+            </Pressable>
+          ) : null}
+        </View>
       </View>
     </Pressable>
   );
@@ -243,48 +193,62 @@ const styles = StyleSheet.create({
   activeRow: {
     backgroundColor: colors.paper,
   },
-  headerRow: {
+  bodyLine: {
     alignItems: "center",
     flexDirection: "row",
-    gap: spacing.sm,
+    gap: 10,
+  },
+  bodyText: {
+    flex: 1,
+    gap: 2,
   },
   context: {
     alignItems: "center",
     flexDirection: "row",
-    flexShrink: 1,
     gap: 4,
   },
   contextName: {
-    color: colors.slate,
+    color: CONTEXT_COLOR,
     flexShrink: 1,
-    ...iosType.caption,
+    ...iosType.subheadline,
   },
-  metaSpacer: {
-    flex: 1,
+  draftLabel: {
+    color: hai.cinnabar,
   },
-  metaStrip: {
-    alignItems: "center",
-    flexDirection: "row",
-    gap: spacing.sm,
-    paddingLeft: BADGE_INDENT,
+  openButton: {
+    backgroundColor: hai.cinnabar,
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+  },
+  openPressed: {
+    opacity: 0.75,
+  },
+  openText: {
+    color: "#FFFFFF",
+    ...iosType.subheadline,
+    fontWeight: "600",
   },
   pressed: {
     backgroundColor: "rgba(34,32,29,0.03)",
   },
   row: {
+    alignItems: "center",
     backgroundColor: "transparent",
-    gap: 6,
+    flexDirection: "row",
+    gap: AVATAR_GAP,
     paddingHorizontal: spacing.lg,
-    // iOS uses `.padding(.vertical, 6)`; the List supplies the rest.
-    paddingVertical: 6,
-  },
-  draftLabel: {
-    color: hai.cinnabar,
+    paddingVertical: 10,
   },
   summary: {
-    color: colors.basalt,
-    paddingLeft: BADGE_INDENT,
+    color: colors.slate,
     ...iosType.subheadline,
+  },
+  textColumn: {
+    alignSelf: "stretch",
+    flex: 1,
+    gap: 3,
+    minHeight: SESSION_AVATAR_SIZE,
   },
   time: {
     color: colors.slate,
@@ -292,9 +256,18 @@ const styles = StyleSheet.create({
   },
   title: {
     color: colors.onyx,
-    flex: 1,
+    flexShrink: 1,
     ...iosType.body,
     fontWeight: "600",
+  },
+  titleLine: {
+    alignItems: "center",
+    flexDirection: "row",
+    gap: 4,
+  },
+  titleSpacer: {
+    flex: 1,
+    minWidth: 6,
   },
   titleStopped: {
     color: colors.basalt,
