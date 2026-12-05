@@ -23,7 +23,7 @@ import { getAppsS3Client, resolveAppsOss, type AppsOssProfile } from "./oss.js";
 import type { AppStorageOps } from "../../provisioning/app-storage.js";
 import { aliyunRuntimeDiscovery } from "./runtimes.js";
 import { makeAppStorageOps } from "./storage.js";
-import { getFcClient, makeFcOps, readAppsFcVpcConfig, resolveFcEndpoint } from "./fc.js";
+import { getFcClient, makeFcOps, readAppsFcVpcConfig, resolveFcEndpoint, type FcOpsConfig } from "./fc.js";
 import { getSlsClient, makeSlsOps, resolveAppsSls } from "./sls.js";
 import type {
   AppPlatform,
@@ -47,12 +47,19 @@ function aliyunCompute(profile: AppsOssProfile): ComputeDriver {
         ...options,
         bucket: profile.bucket,
         role: process.env.ROLE_ARN,
+        resourceGroupId: process.env.APPS_FC_RESOURCE_GROUP_ID?.trim() || undefined,
         region,
         // Read when a function is created or updated, the only calls that send
         // it: a half-set APPS_FC_VPC_* then fails the deploy that needs it,
         // naming the variables, and not every status read or teardown.
         get vpc() {
           return readAppsFcVpcConfig();
+        },
+        get tagEnvironment(): FcOpsConfig["tagEnvironment"] {
+          const value = process.env.APPS_FC_TAG_ENV;
+          if (value === undefined) return undefined;
+          if (value === "dev" || value === "prod") return value;
+          throw new Error("APPS_FC_TAG_ENV must be dev or prod when configured");
         },
       });
     },
