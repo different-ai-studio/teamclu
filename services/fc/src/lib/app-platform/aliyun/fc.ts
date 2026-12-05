@@ -137,6 +137,8 @@ export interface FcOpsConfig {
   };
   /** When set, every app function create/update joins this VPC. */
   vpc?: AppsFcVpcConfig;
+  /** Trusted deployment environment for tagging new FC resources. */
+  tagEnvironment?: "dev" | "prod" | "belayo-prod";
   /**
    * Where the function's own output goes. Omitted (the state every app was in
    * until 2026-09) means Function Compute keeps NO logs at all: not in the
@@ -628,6 +630,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
 
   return {
     async ensureFunction(functionName: string, args: EnsureFunctionArgs): Promise<void> {
+      const tagEnvironment = cfg.tagEnvironment;
       let exists = true;
       try { await client.getFunction(functionName, new $fc.GetFunctionRequest({})); }
       catch (e) { if (isNotFound(e)) exists = false; else throw e; }
@@ -643,6 +646,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
           ...runtimeInput(cfg, args, codeLocation),
           ...functionNetworkInput(cfg.vpc),
           ...functionLogInput(cfg.logs?.()),
+          ...(tagEnvironment ? { tags: [new $fc.Tag({ key: "t-env", value: tagEnvironment })] } : {}),
         });
         try { await client.createFunctionWithOptions(new $fc.CreateFunctionRequest({
           body,

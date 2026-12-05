@@ -23,7 +23,7 @@ import { getAppsS3Client, resolveAppsOss, type AppsOssProfile } from "./oss.js";
 import type { AppStorageOps } from "../../provisioning/app-storage.js";
 import { aliyunRuntimeDiscovery } from "./runtimes.js";
 import { makeAppStorageOps } from "./storage.js";
-import { getFcClient, makeFcOps, readAppsFcVpcConfig, resolveFcEndpoint } from "./fc.js";
+import { getFcClient, makeFcOps, readAppsFcVpcConfig, resolveFcEndpoint, type FcOpsConfig } from "./fc.js";
 import { getSlsClient, makeSlsOps, resolveAppsSls } from "./sls.js";
 import type {
   AppPlatform,
@@ -53,6 +53,12 @@ function aliyunCompute(profile: AppsOssProfile): ComputeDriver {
         // naming the variables, and not every status read or teardown.
         get vpc() {
           return readAppsFcVpcConfig();
+        },
+        get tagEnvironment(): FcOpsConfig["tagEnvironment"] {
+          const value = process.env.APPS_FC_TAG_ENV;
+          if (value === undefined) return undefined;
+          if (value === "dev" || value === "prod" || value === "belayo-prod") return value;
+          throw new Error("APPS_FC_TAG_ENV must be dev, prod, or belayo-prod when configured");
         },
       });
     },
