@@ -558,6 +558,24 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
   function codeLocation(ossObjectName: string) {
     return new $fc.InputCodeLocation({ ossBucketName: cfg.bucket, ossObjectName });
   }
+  async function functionExists(functionName: string): Promise<boolean> {
+    if (cfg.resourceGroupId) {
+      // A group-scoped caller gets 403 from GetFunction until the function
+      // exists in its group. ListFunctions can check the group explicitly.
+      const { body } = await client.listFunctions(new $fc.ListFunctionsRequest({
+        resourceGroupId: cfg.resourceGroupId, functionName, limit: 1,
+      }));
+      if (!Array.isArray(body?.functions)) throw new Error("FC function list response is invalid");
+      return body.functions.some((item: { functionName?: string }) => item?.functionName === functionName);
+    }
+    try {
+      await client.getFunction(functionName, new $fc.GetFunctionRequest({}));
+      return true;
+    } catch (error) {
+      if (isNotFound(error)) return false;
+      throw error;
+    }
+  }
   async function writeHttpTrigger<T>(stage: string, functionName: string, triggerConfig: string, verify: () => Promise<T>): Promise<T> {
     let operation = "createTrigger";
     return originCall(stage, () => retryOriginPropagation(async () => {
@@ -633,10 +651,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
   return {
     async ensureFunction(functionName: string, args: EnsureFunctionArgs): Promise<void> {
       const tagEnvironment = cfg.tagEnvironment;
-      let exists = true;
-      try { await client.getFunction(functionName, new $fc.GetFunctionRequest({})); }
-      catch (e) { if (isNotFound(e)) exists = false; else throw e; }
-      if (!exists) {
+      if (!await functionExists(functionName)) {
         const body = new $fc.CreateFunctionInput({
           environmentVariables: { ...args.env, [DEPLOY_MARKER]: randomBytes(16).toString("hex") },
           functionName,
