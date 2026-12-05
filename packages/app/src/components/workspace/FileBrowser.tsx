@@ -62,6 +62,11 @@ interface FileBrowserProps {
    * column starts the inline naming row when the empty pane asks.
    */
   onRootCreateRequest?: (kind: 'file' | 'folder') => void
+  /**
+   * Bumped by the 资料库 tab's Upload file button. Forwarded to the tree,
+   * which opens the add dialog. See FileTree's `libraryAddRequest`.
+   */
+  libraryAddRequest?: number
   /** Hide the built-in toolbar/header row, for callers rendering external controls. */
   hideToolbar?: boolean
   filterText?: string
@@ -76,7 +81,7 @@ interface FileBrowserProps {
   defaultFileExtension?: string
 }
 
-export function FileBrowser({ className, variant = 'default', rootPath, rootPaths, rootLabels, hideFileActions = false, actionIcons, rootCreating, onRootCreateConfirm, onRootCreateCancel, onRootCreateRequest, hideToolbar = false, filterText: controlledFilterText, onFilterTextChange, searchExpanded: controlledSearchExpanded, onSearchExpandedChange, defaultFileExtension }: FileBrowserProps) {
+export function FileBrowser({ className, variant = 'default', rootPath, rootPaths, rootLabels, hideFileActions = false, actionIcons, rootCreating, onRootCreateConfirm, onRootCreateCancel, onRootCreateRequest, libraryAddRequest, hideToolbar = false, filterText: controlledFilterText, onFilterTextChange, searchExpanded: controlledSearchExpanded, onSearchExpandedChange, defaultFileExtension }: FileBrowserProps) {
   const { t } = useTranslation()
   const workspacePath = useWorkspaceStore(s => s.workspacePath)
   const syncRoot = useTeamConflictsStore(s => s.syncRoot)
@@ -429,7 +434,7 @@ export function FileBrowser({ className, variant = 'default', rootPath, rootPath
       <ScrollAreaPrimitive.Root className="flex-1 relative overflow-hidden">
         <ScrollAreaPrimitive.Viewport className="h-full w-full">
           <div className="h-full min-h-full min-w-max py-1">
-            <FileTree filterText={deferredFilterText} nodes={effectiveTree} rootPath={singleRootPath} rootCreating={rootCreating} onRootCreateConfirm={onRootCreateConfirm} onRootCreateCancel={onRootCreateCancel} onRootCreateRequest={onRootCreateRequest} defaultFileExtension={defaultFileExtension} dropPaneRef={dropPaneRef} />
+            <FileTree filterText={deferredFilterText} nodes={effectiveTree} rootPath={singleRootPath} rootCreating={rootCreating} onRootCreateConfirm={onRootCreateConfirm} onRootCreateCancel={onRootCreateCancel} onRootCreateRequest={onRootCreateRequest} libraryAddRequest={libraryAddRequest} defaultFileExtension={defaultFileExtension} dropPaneRef={dropPaneRef} />
           </div>
         </ScrollAreaPrimitive.Viewport>
         <ScrollBar orientation="vertical" />

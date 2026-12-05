@@ -14,6 +14,7 @@ import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { basenameOf, dirnameOf, isPathUnder, isSamePath, joinPathLike } from "@/lib/fs-path";
+import type { CopyItemOptions } from "../file-tree-operations";
 import { allowFsScopeDirs } from "@/lib/fs-scope";
 import type { LibraryDropKind } from "@/lib/knowledge/documents-import";
 import {
@@ -44,6 +45,7 @@ export function useOsFileDrop({
   setDragOverPath,
   libraryKind = "workspace",
   getDropPane,
+  prepareDocumentsDirRef,
 }: {
   workspacePath: string | null;
   treeRoot: string | null;
@@ -62,6 +64,16 @@ export function useOsFileDrop({
   libraryKind?: LibraryDropKind;
   /** The pane this tree paints. Drops are attributed by its rectangle. */
   getDropPane?: () => Element | null;
+  /**
+   * Creates a listed-only documents directory before the copy, and reports
+   * the names that must not be written. Absent outside 资料库.
+   */
+  prepareDocumentsDirRef?: React.MutableRefObject<
+    (dir: string) => Promise<
+      | { ok: true; reservedNames: ReadonlySet<string>; reservedIn: CopyItemOptions["reservedIn"] }
+      | { ok: false; reason: string }
+    >
+  >;
 }) {
   const { t } = useTranslation();
   const libraryKindRef = useRef(libraryKind);
@@ -167,9 +179,21 @@ export function useOsFileDrop({
             if (!targetDir) return;
 
             const { copyItemWithReason } = await import('../file-tree-operations');
+            const prepared = prepareDocumentsDirRef?.current
+              ? await prepareDocumentsDirRef.current(targetDir)
+              : null;
+            if (prepared && !prepared.ok) {
+              toast.error(t('fileExplorer.importDirUnavailable', {
+                defaultValue: 'Could not create this folder locally, so nothing was added. {{reason}}',
+                reason: prepared.reason,
+              }));
+              return;
+            }
             const outcome = await importPathsIntoDirectory(paths, targetDir, {
               allowScope: allowFsScopeDirs,
-              copy: copyItemWithReason,
+              copy: (source, dir) => copyItemWithReason(source, dir, prepared && prepared.ok
+                ? { reservedNames: prepared.reservedNames, reservedIn: prepared.reservedIn }
+                : undefined),
             });
             const intoFolder = isSamePath(targetDir, root) ? null : basenameOf(targetDir);
             const notice = documentsDropMessage(outcome, intoFolder, (key, options) => {

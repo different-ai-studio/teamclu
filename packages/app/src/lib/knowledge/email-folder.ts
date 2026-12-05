@@ -89,6 +89,12 @@ export async function importEmailFolder(
   fs: MailFs,
   sourceDir: string,
   targetParent: string,
+  /**
+   * Folder names that exist for the team but not on this disk. The new mail
+   * folder must not take one, or its messages would be written onto paths the
+   * teammate already owns.
+   */
+  reservedFolderNames?: ReadonlySet<string>,
 ): Promise<EmailFolderImportResult> {
   const picked = basenameOf(sourceDir)
   const stripped = stripMailDirSuffix(picked)
@@ -198,7 +204,7 @@ export async function importEmailFolder(
     return { ok: false, reason: 'not-mail' }
   }
 
-  const folderName = await unusedFolderName(fs, targetParent, top)
+  const folderName = await unusedFolderName(fs, targetParent, top, reservedFolderNames)
   for (const file of collected) {
     const abs = file.rel.split('/').reduce((parent, part) => joinPathLike(parent, part), joinPathLike(targetParent, folderName))
     const parent = abs.slice(0, Math.max(abs.lastIndexOf('/'), abs.lastIndexOf('\\')))
@@ -212,6 +218,7 @@ export async function importEmailFolder(
 export async function importEmailFolderFromDisk(
   sourceDir: string,
   targetParent: string,
+  reservedFolderNames?: ReadonlySet<string>,
 ): Promise<EmailFolderImportResult> {
   const { mkdir, readDir, readFile, writeFile } = await import('@tauri-apps/plugin-fs')
   const fs: MailFs = {
@@ -227,7 +234,7 @@ export async function importEmailFolderFromDisk(
     },
     write: (path, data) => writeFile(path, data),
   }
-  return importEmailFolder(fs, sourceDir, targetParent)
+  return importEmailFolder(fs, sourceDir, targetParent, reservedFolderNames)
 }
 
 /** Apple Mail `.emlx`: a byte count, that many RFC822 bytes, then a plist. */
@@ -325,7 +332,12 @@ async function readOrNull(fs: MailFs, path: string): Promise<Uint8Array | null> 
   }
 }
 
-async function unusedFolderName(fs: MailFs, parent: string, name: string): Promise<string> {
+async function unusedFolderName(
+  fs: MailFs,
+  parent: string,
+  name: string,
+  reserved?: ReadonlySet<string>,
+): Promise<string> {
   let entries: MailDirEntry[]
   try {
     entries = await fs.list(parent)
@@ -333,6 +345,7 @@ async function unusedFolderName(fs: MailFs, parent: string, name: string): Promi
     entries = []
   }
   const taken = new Set(entries.map((entry) => entry.name.toLowerCase()))
+  for (const reservedName of reserved ?? []) taken.add(reservedName.toLowerCase())
   if (!taken.has(name.toLowerCase())) return name
   const first = `${name} copy`
   if (!taken.has(first.toLowerCase())) return first

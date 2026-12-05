@@ -38,6 +38,11 @@ import { fileNameError } from "@/lib/file-name";
 import { proposeDocumentToKnowledge } from "@/lib/knowledge/propose-from-document";
 import { fsScopeDirsForPicked, isDocumentsImportTarget, libraryDropKind } from "@/lib/knowledge/documents-import";
 import { importPathsIntoDirectory } from "@/lib/knowledge/documents-drop";
+import {
+  ensureLocalDirectory,
+  reservedDocumentBasenames,
+  reservedDocumentFolderNames,
+} from "@/lib/knowledge/documents-add";
 import { currentDesktopOs, emailMailboxDefaultDir, importEmailFolderFromDisk } from "@/lib/knowledge/email-folder";
 import { allowFsScopeDirs } from "@/lib/fs-scope";
 import { LibraryAddDialog } from "./LibraryAddDialog";
@@ -113,6 +118,12 @@ interface FileTreeProps {
    */
   onRootCreateRequest?: (kind: 'file' | 'folder') => void;
   /**
+   * Bumped by the 资料库 tab's Upload file button. Each new value opens the
+   * same add dialog a right-click on the empty pane opens. Zero, and a value
+   * the tree already saw, do nothing — remounting the tab must not reopen it.
+   */
+  libraryAddRequest?: number;
+  /**
    * The file-browser pane this tree is painted in. OS drops are attributed to
    * its rectangle, which is taller than the rows when the library is empty.
    */
@@ -128,6 +139,7 @@ export function FileTree({
   onRootCreateCancel,
   defaultFileExtension,
   onRootCreateRequest,
+  libraryAddRequest = 0,
   dropPaneRef,
 }: FileTreeProps) {
   const { t } = useTranslation();
@@ -250,6 +262,8 @@ export function FileTree({
    * visible at all.
    */
   const [knownDocs, setKnownDocs] = useState<Map<string, number>>(new Map());
+  const knownDocsRef = useRef(knownDocs);
+  knownDocsRef.current = knownDocs;
   const [failedDownloads, setFailedDownloads] = useState<Set<string>>(new Set());
 
   const refreshKnown = useCallback(async () => {
@@ -860,17 +874,56 @@ export function FileTree({
   );
 
   /**
-   * Copy local files or folders into a documents directory.
+   * Make a documents directory exist locally, without fetching what the
+   * manifest already lists inside it.
    *
-   * A copy, never a move: the source is somewhere the user chose and probably
-   * still wants — a Downloads folder, a shared drive — and taking it away would
-   * be a surprise no dialog warned about.
-   *
-   * `copyItem` already handles recursion and name collisions (it appends
-   * " copy"), so nothing here needs to know about either.
+   * `reservedNames` are the listed files directly in that directory. A copy
+   * that would land on one of them is given a " copy" name instead, so the
+   * teammate's file is neither downloaded nor overwritten.
    */
+  const prepareDocumentsDir = useCallback(async (dir: string) => {
+    const reservedIn = (nested: string) =>
+      reservedDocumentBasenames(
+        teamSyncKeyForPath(nested, { syncRoot, workspacePath }),
+        knownDocsRef.current.keys(),
+      )
+    if (!isTauri()) return { ok: true as const, reservedNames: reservedIn(dir), reservedIn }
+    try {
+      const { exists, mkdir } = await import('@tauri-apps/plugin-fs')
+      const staged = await ensureLocalDirectory(dir, {
+        exists: (path) => exists(path),
+        mkdir: (path) => mkdir(path, { recursive: true }),
+      })
+      if (!staged.ok) return staged
+      return { ok: true as const, reservedNames: reservedIn(dir), reservedIn }
+    } catch (error) {
+      const reason = error instanceof Error && error.message.trim()
+        ? error.message.trim()
+        : String(error).trim() || 'unknown error'
+      return { ok: false as const, reason }
+    }
+  }, [syncRoot, workspacePath])
+  const prepareDocumentsDirRef = useRef(prepareDocumentsDir)
+  prepareDocumentsDirRef.current = prepareDocumentsDir
+
+  const importDirFailed = useCallback((reason: string) => {
+    toast.error(t('fileExplorer.importDirUnavailable', {
+      defaultValue: 'Could not create this folder locally, so nothing was added. {{reason}}',
+      reason,
+    }))
+  }, [t])
+
   // Right-click on an empty library. There is no row to attach a menu to.
   const [libraryAdd, setLibraryAdd] = useState<null | { mode: 'documents' | 'knowledge'; target: string }>(null);
+  // The tab button bumps this. The first value, and any value this tree has
+  // already opened, is ignored so switching away and back does not reopen it.
+  const seenLibraryAdd = useRef(libraryAddRequest)
+  useEffect(() => {
+    if (libraryAddRequest === seenLibraryAdd.current) return
+    seenLibraryAdd.current = libraryAddRequest
+    if (!documentsTarget) return
+    setLibraryAdd({ mode: 'documents', target: documentsTarget })
+  }, [libraryAddRequest, documentsTarget])
 
   /**
    * Copy a pick into a documents directory.
@@ -894,11 +947,21 @@ export function FileTree({
       const paths = Array.isArray(picked) ? picked : picked ? [picked] : [];
       if (paths.length === 0) return;
 
+      const prepared = await prepareDocumentsDir(targetDir)
+      if (!prepared.ok) {
+        importDirFailed(prepared.reason)
+        return
+      }
+
       // The same copy the OS drop uses: scope grant, then one file or folder
-      // at a time, refusing to copy a directory into itself.
+      // at a time, refusing to copy a directory into itself. Listed names are
+      // reserved so a not-yet-downloaded file is not written over.
       const outcome = await importPathsIntoDirectory(paths, targetDir, {
         allowScope: allowFsScopeDirs,
-        copy: copyItemWithReason,
+        copy: (source, dir) => copyItemWithReason(source, dir, {
+          reservedNames: prepared.reservedNames,
+          reservedIn: prepared.reservedIn,
+        }),
       });
 
       await expandDirectory(targetDir);
@@ -917,7 +980,7 @@ export function FileTree({
       );
       console.error('[FileTree] import failed', e);
     }
-  }, [expandDirectory, refreshFileTree, t]);
+  }, [expandDirectory, refreshFileTree, t, prepareDocumentsDir, importDirFailed]);
 
   const handleImportLocal = useCallback(
     (targetDir: string) => importPicked(targetDir, 'files'),
@@ -948,8 +1011,21 @@ export function FileTree({
       const source = typeof picked === 'string' ? picked : null;
       if (!source || isPathAtOrUnder(targetDir, source)) return;
 
+      const prepared = await prepareDocumentsDir(targetDir)
+      if (!prepared.ok) {
+        importDirFailed(prepared.reason)
+        return
+      }
+      const reservedFolders = new Set<string>([
+        ...prepared.reservedNames,
+        ...reservedDocumentFolderNames(
+          teamSyncKeyForPath(targetDir, { syncRoot, workspacePath }),
+          knownDocsRef.current.keys(),
+        ),
+      ])
+
       await allowFsScopeDirs(fsScopeDirsForPicked([source]));
-      const result = await importEmailFolderFromDisk(source, targetDir);
+      const result = await importEmailFolderFromDisk(source, targetDir, reservedFolders);
       if (!result.ok) {
         toast.error(
           result.reason === 'pst-only'
@@ -979,7 +1055,7 @@ export function FileTree({
       toast.error(t('fileExplorer.importEmailFailed', 'Could not add the email folder'));
       console.error('[FileTree] email folder import failed', e);
     }
-  }, [expandDirectory, refreshFileTree, t]);
+  }, [expandDirectory, refreshFileTree, t, prepareDocumentsDir, importDirFailed, syncRoot, workspacePath]);
 
   const handlePaste = useCallback(async (targetDir: string) => {
     const success = await pasteFiles(targetDir);
@@ -1067,6 +1143,24 @@ export function FileTree({
 
       const fileName = basenameOf(sourcePath);
 
+      // A listed-only directory is not on disk. Create the shell first, and
+      // refuse a name the team already has — a move onto that path would push
+      // over the file that has not been downloaded here.
+      if (isDocumentsImportTarget(targetDirPath, { syncRoot, workspacePath })) {
+        const prepared = await prepareDocumentsDir(targetDirPath)
+        if (!prepared.ok) {
+          importDirFailed(prepared.reason)
+          return
+        }
+        if (prepared.reservedNames.has(fileName)) {
+          toast.error(t('fileExplorer.importRemoteName', {
+            defaultValue: '"{{name}}" is already in this folder and has not been downloaded here, so it was left unchanged.',
+            name: fileName,
+          }))
+          return
+        }
+      }
+
       // Option/Alt+drag = copy, otherwise move
       if (e.altKey) {
         const success = await copyItem(sourcePath, targetDirPath);
@@ -1091,7 +1185,7 @@ export function FileTree({
       }
       setDragSourcePath(null);
     },
-    [refreshFileTree, expandDirectory, pushUndo],
+    [refreshFileTree, expandDirectory, pushUndo, prepareDocumentsDir, importDirFailed, syncRoot, workspacePath, t],
   );
 
   // Filter and flatten tree
@@ -1210,6 +1304,7 @@ export function FileTree({
     setDragOverPath,
     libraryKind: dropKind,
     getDropPane,
+    prepareDocumentsDirRef,
   });
 
   const closeLibraryAdd = () => setLibraryAdd(null);
@@ -1253,25 +1348,28 @@ export function FileTree({
   if (fileTree.length === 0) {
     if (rootCreating && onRootCreateConfirm && onRootCreateCancel) {
       return (
-        <div className="py-1">
-          <InlineInput
-            defaultValue={
-              rootCreating === "file"
-                ? `untitled${defaultFileExtension ?? ""}`
-                : "new-folder"
-            }
-            onConfirm={onRootCreateConfirm}
-            onCancel={onRootCreateCancel}
-            level={0}
-            icon={
-              rootCreating === "file" ? (
-                <File className="h-4 w-4 shrink-0 text-muted-foreground" />
-              ) : (
-                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground rotate-90" />
-              )
-            }
-          />
-        </div>
+        <>
+          <div className="py-1">
+            <InlineInput
+              defaultValue={
+                rootCreating === "file"
+                  ? `untitled${defaultFileExtension ?? ""}`
+                  : "new-folder"
+              }
+              onConfirm={onRootCreateConfirm}
+              onCancel={onRootCreateCancel}
+              level={0}
+              icon={
+                rootCreating === "file" ? (
+                  <File className="h-4 w-4 shrink-0 text-muted-foreground" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground rotate-90" />
+                )
+              }
+            />
+          </div>
+          {libraryAddDialog}
+        </>
       );
     }
     if (rootLoadError) {
@@ -1327,7 +1425,7 @@ export function FileTree({
             <p className="max-w-[260px] text-[12px] text-faint">
               {knowledgeOnly
                 ? t('fileExplorer.libraryEmptyKnowledgeHint', 'Right-click to create a note or a folder.')
-                : t('fileExplorer.libraryEmptyHint', 'Drop files or folders here, or right-click to add them.')}
+                : t('fileExplorer.libraryEmptyHint', 'Drop files or folders here, or use Upload file above.')}
             </p>
             {rootDropActive && (
               <p className="text-[12px] text-ink-2">
@@ -1348,9 +1446,12 @@ export function FileTree({
 
   if (filterText.trim() && filteredTree.length === 0) {
     return (
-      <div className="flex items-center justify-center py-8 text-sm text-muted-foreground">
-        {t("fileExplorer.noFilesMatchFilter", "No files match filter")}
-      </div>
+      <>
+        <div className="flex items-center justify-center py-8 text-sm text-muted-foreground">
+          {t("fileExplorer.noFilesMatchFilter", "No files match filter")}
+        </div>
+        {libraryAddDialog}
+      </>
     );
   }
 
@@ -1679,6 +1780,7 @@ export function FileTree({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      {libraryAddDialog}
     </>
   );
 }

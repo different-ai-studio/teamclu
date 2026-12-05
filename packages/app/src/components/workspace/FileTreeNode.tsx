@@ -490,9 +490,9 @@ export const FileTreeItem = React.memo(function FileTreeItem({
       onClick={handleClick}
       onDragStart={(e) => onDragStart(e, node.path)}
       onDragEnd={onDragEnd}
-      onDragOver={(e) => isDirectory && onDisk ? onDragOver(e, node.path) : undefined}
-      onDragLeave={(e) => isDirectory && onDisk ? onDragLeave(e) : undefined}
-      onDrop={(e) => isDirectory && onDisk ? onDrop(e, node.path) : undefined}
+      onDragOver={(e) => (isDirectory ? onDragOver(e, node.path) : undefined)}
+      onDragLeave={(e) => isDirectory ? onDragLeave(e) : undefined}
+      onDrop={(e) => isDirectory ? onDrop(e, node.path) : undefined}
       onContextMenu={() => {
         contextMenuOpenedAtRef.current = Date.now();
         window.getSelection()?.removeAllRanges();
@@ -698,19 +698,26 @@ export const FileTreeItem = React.memo(function FileTreeItem({
             {t("fileExplorer.releaseLocal", "Remove local copy")}
           </ContextMenuItem>
         )}
-        {isDirectory && onDisk && onImportLocal && (
+        {/*
+          A listed-only directory has nothing on disk yet. These three still
+          show: choosing one creates that directory locally, without downloading
+          the files already in it, and then copies in. Delete, rename and the
+          rest stay hidden — they would only fail, or read as deleting the
+          team's copy.
+        */}
+        {isDirectory && onImportLocal && (
           <ContextMenuItem onSelect={guardedMenuAction(() => onImportLocal(node.path))}>
             <FolderInput className="h-4 w-4" />
             {t("fileExplorer.importLocal", "Add files…")}
           </ContextMenuItem>
         )}
-        {isDirectory && onDisk && onImportFolder && (
+        {isDirectory && onImportFolder && (
           <ContextMenuItem onSelect={guardedMenuAction(() => onImportFolder(node.path))}>
             <FolderOpen className="h-4 w-4" />
             {t("fileExplorer.importFolder", "Add folder…")}
           </ContextMenuItem>
         )}
-        {isDirectory && onDisk && onImportEmailFolder && (
+        {isDirectory && onImportEmailFolder && (
           <ContextMenuItem onSelect={guardedMenuAction(() => onImportEmailFolder(node.path))}>
             <Mail className="h-4 w-4" />
             {t("fileExplorer.importEmailFolder", "Add email folder…")}
