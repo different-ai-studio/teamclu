@@ -1,11 +1,13 @@
 name: Daily R&D report
 
 # Posts the R&D progress card (scripts/daily-report/) to the WeCom group every
-# morning at 09:00 Asia/Shanghai. Scheduled runs only fire from the default
-# branch; use workflow_dispatch to send one by hand.
+# morning at 09:17 Asia/Shanghai. The minute is off the hour on purpose: GitHub
+# delays and sometimes drops scheduled runs at :00, when load peaks, and the
+# first 09:00 run (2026-12-05) never fired. Scheduled runs only fire from the
+# default branch; use workflow_dispatch to send one by hand.
 on:
   schedule:
-    - cron: "0 1 * * *"
+    - cron: "17 1 * * *"
   workflow_dispatch:
 
 permissions:
