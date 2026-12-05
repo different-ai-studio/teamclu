@@ -951,9 +951,22 @@ export interface SessionMemberCandidate extends ActorDirectoryEntry {
   is_present: boolean;
 }
 
+/** Seated actor labels from `GET /v1/sessions/:id/roster` (bypasses actor_directory). */
+export type SessionRosterEntry = {
+  actorId: string;
+  displayName: string | null;
+  kind: string | null;
+  isSelf: boolean;
+};
+
 export interface SessionMembersBackend {
   /** `fresh` skips the short-lived shared read; use it when the roster is known to have changed. */
   listParticipants(sessionId: string, options?: { fresh?: boolean }): Promise<ActorDirectoryEntry[]>;
+  /**
+   * Display names for seated actors, read from `actors` (not `actor_directory`).
+   * Use this to label personal agents that directory visibility hides from non-owners.
+   */
+  listRoster(sessionId: string): Promise<SessionRosterEntry[]>;
   /** Drop the shared roster read for a session whose participants changed elsewhere. */
   forgetParticipants?(sessionId: string): void;
   listSessionIdsForActor(actorId: string): Promise<string[]>;

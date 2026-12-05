@@ -6,7 +6,26 @@ import {
   loadSessionParticipants,
 } from "@/lib/cache/local-cache";
 import { syncParticipantsForSession } from "@/lib/sync/session-participant-sync";
+import { primeActorDisplayNames } from "@/hooks/use-actor-display-name";
 import { isTauri } from "@/lib/utils";
+
+/**
+ * `/participants` enriches via actor_directory, which hides other members'
+ * personal agents. `/roster` reads `actors` directly for seated ids — prime
+ * the shared display-name cache so live dock / bubbles can show real names.
+ */
+async function primeDisplayNamesFromRoster(sessionId: string): Promise<void> {
+  try {
+    const items = await getBackend().sessionMembers.listRoster(sessionId);
+    primeActorDisplayNames(
+      items
+        .filter((row) => Boolean(row.displayName?.trim()))
+        .map((row) => ({ id: row.actorId, name: row.displayName!.trim() })),
+    );
+  } catch (error) {
+    console.warn("[session-participants] roster name prime failed:", error);
+  }
+}
 
 export type SessionParticipantInfo = {
   actorId: string;
@@ -161,7 +180,11 @@ export const useSessionParticipantStore = create<State>((set, get) => ({
     await Promise.all(
       missing.map(async (sessionId) => {
         try {
-          const participants = await loadParticipantInfo(sessionId, force);
+          const [participants] = await Promise.all([
+            loadParticipantInfo(sessionId, force),
+            // Names for personal agents: do not block the roster list on this.
+            primeDisplayNamesFromRoster(sessionId),
+          ]);
           set((state) => ({
             participantsBySession: {
               ...state.participantsBySession,
