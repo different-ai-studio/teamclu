@@ -1,4 +1,5 @@
 import { basenameOf, dirnameOf, isSamePath, joinPathLike } from '@/lib/fs-path';
+import { disambiguatedName } from '@/lib/knowledge/documents-add';
 import { isTauri } from '@/lib/utils';
 
 // File operation helpers
@@ -118,6 +119,38 @@ export async function moveItem(fromPath: string, toDir: string): Promise<boolean
 
 export type CopyItemResult = { ok: true } | { ok: false; reason: string }
 
+export type CopyItemOptions = {
+  /**
+   * Basenames that must not be written in the target, even when nothing is on
+   * disk there yet. A teammate's file that this machine has not downloaded is
+   * one of these: writing its path would push a new blob over theirs.
+   */
+  reservedNames?: ReadonlySet<string>
+  /**
+   * Reserved basenames for a directory this copy creates and then fills.
+   * Applied to the children, not to the directory's own name.
+   */
+  reservedIn?: (dir: string) => ReadonlySet<string>
+}
+
+async function pickCopyName(
+  name: string,
+  targetDir: string,
+  reserved: ReadonlySet<string> | undefined,
+  exists: (path: string) => Promise<boolean>,
+): Promise<string> {
+  const seen = new Set<string>()
+  let candidate = name
+  for (;;) {
+    const onDisk = await exists(joinPathLike(targetDir, candidate))
+    if (!onDisk && !reserved?.has(candidate) && !seen.has(candidate)) return candidate
+    seen.add(candidate)
+    const next = disambiguatedName(name, (option) => reserved?.has(option) === true || seen.has(option))
+    if (next === candidate) return candidate
+    candidate = next
+  }
+}
+
 function copyErrorReason(error: unknown): string {
   if (error instanceof Error && error.message.trim()) return error.message.trim()
   const text = String(error).trim()
@@ -131,7 +164,11 @@ function copyErrorReason(error: unknown): string {
  * format restriction — a path the copy cannot read (missing, not permitted)
  * says so, and everything else is copied.
  */
-export async function copyItemWithReason(sourcePath: string, targetDir: string): Promise<CopyItemResult> {
+export async function copyItemWithReason(
+  sourcePath: string,
+  targetDir: string,
+  options?: CopyItemOptions,
+): Promise<CopyItemResult> {
   if (!isTauri()) return { ok: false, reason: 'not-desktop' }
   try {
     const { exists, readDir, readFile, writeFile, mkdir } = await import("@tauri-apps/plugin-fs");
@@ -139,19 +176,10 @@ export async function copyItemWithReason(sourcePath: string, targetDir: string):
     // dialog hands back `C:\…` on Windows, and cutting at `/` alone used the
     // whole path as the name, so the write failed on the colon.
     const name = basenameOf(sourcePath);
-    let destPath = joinPathLike(targetDir, name);
-
-    // Handle naming conflict: append " copy" or " copy N"
-    if (await exists(destPath)) {
-      const ext = name.includes('.') ? '.' + name.split('.').pop() : '';
-      const base = ext ? name.slice(0, -ext.length) : name;
-      let suffix = 1;
-      destPath = joinPathLike(targetDir, `${base} copy${ext}`);
-      while (await exists(destPath)) {
-        suffix++;
-        destPath = joinPathLike(targetDir, `${base} copy ${suffix}${ext}`);
-      }
-    }
+    // On-disk collisions and listed-but-not-downloaded names share one
+    // spelling (" copy", then " copy N"). The listed name is never written.
+    const destName = await pickCopyName(name, targetDir, options?.reservedNames, exists);
+    const destPath = joinPathLike(targetDir, destName);
 
     // Check if source is a directory. A rejection here is what a file looks
     // like to readDir, so the byte copy is the fallback — the same split the
@@ -160,9 +188,12 @@ export async function copyItemWithReason(sourcePath: string, targetDir: string):
     try {
       const entries = await readDir(sourcePath);
       await mkdir(destPath);
+      const childOptions: CopyItemOptions | undefined = options?.reservedIn
+        ? { reservedNames: options.reservedIn(destPath), reservedIn: options.reservedIn }
+        : undefined
       for (const entry of entries) {
         const childPath = joinPathLike(sourcePath, entry.name);
-        const child = await copyItemWithReason(childPath, destPath);
+        const child = await copyItemWithReason(childPath, destPath, childOptions);
         if (!child.ok) return child;
       }
       return { ok: true };

@@ -62,6 +62,7 @@ import { TrafficLights } from '@/components/ui/traffic-lights'
 import { useSidebar } from '@/components/ui/sidebar'
 import { useEnvVarsStore } from '@/stores/env-vars'
 import { FileBrowser } from '@/components/workspace/FileBrowser'
+import { DocumentsLibraryToolbar } from '@/components/workspace/DocumentsLibraryToolbar'
 import { TeamDirInitPanel } from '@/components/teamshare/TeamDirInitPanel'
 import { isPathUnder, joinPathLike } from '@/lib/fs-path'
 import { fileNameError } from '@/lib/file-name'
@@ -422,6 +423,10 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
 
   // Inline "name this thing" row at the top of the knowledge tree.
   const [rootCreating, setRootCreating] = React.useState<'file' | 'folder' | null>(null)
+  // Each click of 资料库's Upload file opens the tree's add dialog. The count
+  // is what the tree watches, so a remount does not reopen a dialog the user
+  // already dismissed.
+  const [documentsAddRequest, setDocumentsAddRequest] = React.useState(0)
   const openExternalRoot = useWorkspaceStore((s) => s.openExternalRoot)
   const selectFile = useWorkspaceStore((s) => s.selectFile)
   const workspacePath = useWorkspaceStore((s) => s.workspacePath)
@@ -1098,12 +1103,10 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
             </Button>
           )}
           {/*
-            No "new document / new folder" here any more. This header acts on
-            the tree root, and the root now holds exactly two fixed directories
-            — a third would never sync, since the scanner only descends into
-            the fixed prefixes. Creating happens inside 资料库 or 知识库: a
-            folder's context menu when the tree has rows, and a right-click on
-            the empty pane when it does not.
+            No "new document / new folder" on this strip. It acts on the tree
+            root, and the root holds exactly two fixed directories — a third
+            would never sync. 资料库's own tab row has Upload file and New
+            folder; 知识库 still creates from a folder menu or the empty pane.
           */}
           {(section === 'mcp' || section === 'env') && (
             <Button
@@ -1209,12 +1212,17 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
       )}
 
       {section === 'knowledge' && syncRoot && (
-        <div className="border-b border-border px-3 py-2">
+        <div className="flex items-center gap-2 border-b border-border px-3 py-2">
           <QuickFilterChips
             value={knowledgeTab}
-            onChange={setKnowledgeTab}
+            onChange={(tab) => {
+              setKnowledgeTab(tab)
+              // A name row started on one tab must not appear on the other.
+              setRootCreating(null)
+            }}
             ariaLabel={t('teamShare.knowledgeTabs', '资料库与知识库')}
             testIdPrefix="knowledge-tab"
+            className="min-w-0 flex-1"
             // No counts: 资料库 lists what the manifest knows as well as what
             // is on disk, and a number from the disk alone would undercount.
             chips={[
@@ -1222,6 +1230,12 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
               { value: 'knowledge' as const, label: t('teamShare.knowledgeTab', '知识库') },
             ]}
           />
+          {knowledgeTab === 'documents' && (
+            <DocumentsLibraryToolbar
+              onUpload={() => setDocumentsAddRequest((n) => n + 1)}
+              onNewFolder={() => setRootCreating('folder')}
+            />
+          )}
         </div>
       )}
 
@@ -1377,6 +1391,7 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
               filterText={query}
               onFilterTextChange={setQuery}
               rootCreating={rootCreating}
+              libraryAddRequest={knowledgeTab === 'documents' ? documentsAddRequest : 0}
               defaultFileExtension={KNOWLEDGE_DEFAULT_EXTENSION}
               onRootCreateCancel={() => setRootCreating(null)}
               onRootCreateRequest={(kind) => setRootCreating(kind)}

@@ -107,6 +107,34 @@ describe('FileTreeItem documents actions', () => {
     expect(await screen.findByText('Add files…')).toBeTruthy()
   })
 
+  it('offers add actions on a directory that is not on disk yet, and still accepts a drop', async () => {
+    const onDragOver = vi.fn()
+    const onDrop = vi.fn()
+    render(
+      <FileTreeItem
+        {...props({
+          isNotDownloaded: true,
+          onImportLocal: vi.fn(),
+          onImportFolder: vi.fn(),
+          onImportEmailFolder: vi.fn(),
+          onDragOver,
+          onDrop,
+        })}
+      />,
+    )
+    openMenu()
+    expect(await screen.findByText('Add files…')).toBeTruthy()
+    expect(screen.getByText('Add folder…')).toBeTruthy()
+    expect(screen.getByText('Add email folder…')).toBeTruthy()
+    // Delete would read as removing the team's folder. It stays hidden.
+    expect(screen.queryByText('Delete')).toBeNull()
+
+    fireEvent.dragOver(screen.getByTestId('file-tree-item'))
+    expect(onDragOver).toHaveBeenCalled()
+    fireEvent.drop(screen.getByTestId('file-tree-item'))
+    expect(onDrop).toHaveBeenCalled()
+  })
+
   it('offers a folder and an email folder on the same documents directory', async () => {
     render(<FileTreeItem {...props({ onImportFolder: vi.fn(), onImportEmailFolder: vi.fn() })} />)
     openMenu()

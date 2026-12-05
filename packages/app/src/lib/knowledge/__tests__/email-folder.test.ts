@@ -134,6 +134,22 @@ describe('mailbox parsers', () => {
 })
 
 describe('importEmailFolder', () => {
+  it('does not take a folder name the team already has when that folder is not on disk', async () => {
+    const { fs, mem } = memFs({
+      '/mail/receipts/a.eml': eml('Alpha'),
+    })
+    const result = await importEmailFolder(
+      fs,
+      '/mail/receipts',
+      '/library/documents',
+      new Set(['receipts']),
+    )
+    expect(result).toMatchObject({ ok: true, folderName: 'receipts copy' })
+    const written = relWritten(mem, '/library/documents')
+    expect(written.some((path) => path.startsWith('receipts/'))).toBe(false)
+    expect(written).toContain('receipts copy/a.eml')
+  })
+
   it('adds a folder of .eml files as one folder, not loose files', async () => {
     const { fs, mem } = memFs({
       '/mail/receipts/a.eml': eml('Alpha'),

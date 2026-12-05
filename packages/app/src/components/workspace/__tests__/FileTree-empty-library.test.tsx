@@ -114,7 +114,7 @@ describe('empty library', () => {
     render(<FileTree nodes={[]} rootPath={`${SYNC}/documents`} onRootCreateRequest={vi.fn()} />)
 
     expect(screen.getByTestId('library-empty')).toBeTruthy()
-    expect(screen.getByText('Drop files or folders here, or right-click to add them.')).toBeTruthy()
+    expect(screen.getByText('Drop files or folders here, or use Upload file above.')).toBeTruthy()
     expect(screen.queryByRole('dialog')).toBeNull()
 
     fireEvent.contextMenu(screen.getByTestId('library-empty'))
