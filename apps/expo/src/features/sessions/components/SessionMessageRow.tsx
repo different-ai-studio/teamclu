@@ -23,6 +23,7 @@ import { AudioPlayerChip } from "./AudioPlayerChip";
 import { useAttachmentImageSource } from "./attachment-image-source";
 import { ImageLightbox } from "./ImageLightbox";
 import { buildMarkdownStyles, hasBlockMarkdown } from "./markdown-styles";
+import { SessionAvatar } from "./SessionAvatar";
 import { MessageMarkdown } from "./MessageMarkdown";
 import { OTHER_PALETTE, OWN_PALETTE } from "./markdown-palettes";
 import { PermissionBanner } from "./PermissionBanner";
@@ -76,6 +77,13 @@ export type SessionMessageRowProps = {
    * names the agent and model for the whole turn. iOS `EventBubbleView.flat`.
    */
   flat?: boolean;
+  /**
+   * False on a row that continues the previous row's sender run: the name and
+   * avatar are already on the first message of the run (`feed-layout`).
+   */
+  showsSender?: boolean;
+  /** The sender's face for the left avatar column; omitted for own messages. */
+  senderAvatar?: { actorId: string; glyph?: string | null; url?: string | null };
 };
 
 export function normalizeBody(message: SessionMessage): string {
@@ -150,6 +158,8 @@ export function SessionMessageRow({
   feedbackKind = null,
   onFeedback,
   flat = false,
+  showsSender = true,
+  senderAvatar,
 }: SessionMessageRowProps) {
   const { t: tHook } = useTranslation();
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
@@ -402,18 +412,26 @@ export function SessionMessageRow({
   const body = isAgentReply ? normalizeBody(message) : mentionPlainText(normalizeBody(message)) || normalizeBody(message);
   // Flat (turn detail): every non-own row is the agent's, named in the header.
   const isFlatRow = flat && !isOwnMessage;
-  const captionLabel = isFlatRow
+  // No caption on your own messages (no IM labels them) or on a row that
+  // continues a run.
+  const captionLabel = isFlatRow || isOwnMessage || !showsSender
     ? ""
-    : isOwnMessage
-    ? tHook("You")
     : isAgentReply
       ? [senderName, message.model].filter(Boolean).join(" · ")
       : senderName ?? "";
 
-  return (
-    <View style={[styles.row, isOwnMessage ? styles.rowOwn : styles.rowOther]}>
+  const avatarColumn = flat ? undefined : senderAvatar;
+  const bubbleColumn = (
+    <View
+      style={[
+        styles.row,
+        isOwnMessage ? styles.rowOwn : styles.rowOther,
+        flat ? null : isOwnMessage ? styles.rowOwnGutter : styles.rowOtherGutter,
+        avatarColumn ? styles.rowBesideAvatar : null,
+      ]}
+    >
       {/* iOS puts identity in a caption above the bubble, not inside it, and
-          not in bold — `EventBubbleView.selfUserBubble` / `otherUserBubble`. */}
+          not in bold — `EventBubbleView.otherUserBubble`. */}
       {captionLabel ? (
         <Text
           numberOfLines={1}
@@ -510,6 +528,7 @@ export function SessionMessageRow({
           </Animated.Text>
         ) : null}
 
+        {(isAgentReply && onFeedback && !isStreaming) || (isOwnMessage && outboxStatus) ? (
         <View style={styles.footerRow}>
           {isAgentReply && onFeedback && !isStreaming ? (
             <View style={styles.feedbackGroup}>
@@ -535,13 +554,8 @@ export function SessionMessageRow({
               })}
             </View>
           ) : null}
-          {timestamp && !isFlatRow ? (
-            <Text
-              style={[styles.time, isOwnMessage ? styles.timeOwn : styles.timeOther]}
-            >
-              {timestamp}
-            </Text>
-          ) : null}
+          {/* No clock per bubble: the feed draws a centred time after a
+              pause, as IM apps do (`feed-layout`). */}
           {isOwnMessage && outboxStatus ? (
             <OutboxStatusDot
               messageId={message.messageId}
@@ -550,10 +564,42 @@ export function SessionMessageRow({
             />
           ) : null}
         </View>
+        ) : null}
       </Pressable>
     </View>
   );
+
+  if (!avatarColumn) return bubbleColumn;
+  // IM layout: the sender's face in a left column, drawn on the first row of
+  // a run and held as blank space on the rows after it.
+  return (
+    <View style={styles.avatarRow}>
+      <View style={styles.avatarSlot}>
+        {showsSender ? (
+          <SessionAvatar
+            activity="quiet"
+            faces={[
+              {
+                actorId: avatarColumn.actorId,
+                displayName: senderName || avatarColumn.glyph || "",
+                isAgent: false,
+                isCurrentUser: false,
+                avatarUrl: avatarColumn.url ?? null,
+              },
+            ]}
+            isGroup={false}
+            size={FEED_AVATAR_SIZE}
+            unread={{ kind: "none" }}
+          />
+        ) : null}
+      </View>
+      {bubbleColumn}
+    </View>
+  );
 }
+
+/** Face size in the chat feed's avatar column (iOS `FeedSenderGutter`). */
+export const FEED_AVATAR_SIZE = 32;
 
 function OutboxStatusDot({
   messageId,
@@ -703,6 +749,28 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
     paddingVertical: spacing.xs,
     width: "100%",
+  },
+  /* Room on the side a bubble does not belong to, so left and right read
+     apart at a glance (iOS `FeedSenderGutter.farSide`). */
+  rowOtherGutter: {
+    paddingRight: spacing.lg + 40,
+  },
+  rowOwnGutter: {
+    paddingLeft: spacing.lg + 40,
+  },
+  rowBesideAvatar: {
+    flex: 1,
+    paddingLeft: 8,
+    width: undefined,
+  },
+  avatarRow: {
+    flexDirection: "row",
+    width: "100%",
+  },
+  avatarSlot: {
+    paddingLeft: spacing.lg,
+    paddingTop: spacing.xs,
+    width: spacing.lg + FEED_AVATAR_SIZE,
   },
   rowOther: {
     alignItems: "flex-start",

@@ -67,6 +67,9 @@ public struct EventBubbleView: View {
     let onSelect: (() -> Void)?
 
     @Environment(\.horizontalSizeClass) private var sizeClass
+    /// False on a row that continues the previous row's sender run: the
+    /// name is already above the first message of the run.
+    @Environment(\.feedShowsSenderHeader) private var feedShowsSenderHeader
     @State private var fullscreenImageContext: FullscreenImageContext?
     /// Separate from `fullscreenImageContext`: that viewer pages through the
     /// local outbox by URL, which a message-carried attachment has no place
@@ -193,10 +196,9 @@ public struct EventBubbleView: View {
 
     // MARK: - User Bubble
     //
-    // Every human sits on the right; agents keep the left. The edge says
-    // "person or agent", the color says whose: the local user gets the
-    // Cinnabar-tinted glass with a "You" label, another collaborator a
-    // slate-tinted glass under their display name.
+    // IM layout: only the signed-in user sits on the right, in Cinnabar
+    // glass; everyone else — people and agents — is on the left, under
+    // their name, beside the avatar the feed draws (`FeedSenderGutter`).
 
     private var userBubble: some View {
         if isFromOtherUser {
@@ -208,12 +210,9 @@ public struct EventBubbleView: View {
 
     private var selfUserBubble: some View {
         let parsed = ParsedMessageContent.parse(event.text ?? "")
+        // No "You" caption: the right edge and the cinnabar already say it,
+        // and no IM labels your own messages.
         return VStack(alignment: .trailing, spacing: 2) {
-            Text("You")
-                .font(.caption)
-                .foregroundStyle(Color.amux.basalt)
-                .padding(.trailing, 4)
-
             HStack(alignment: .bottom, spacing: 0) {
                 Spacer(minLength: 0)
                 HStack(alignment: .bottom, spacing: 6) {
@@ -293,20 +292,21 @@ public struct EventBubbleView: View {
     }
 
     private var otherUserBubble: some View {
-        VStack(alignment: .trailing, spacing: 2) {
-            Text(senderDisplayName)
-                .font(.caption)
-                .foregroundStyle(Color.amux.basalt)
-                .padding(.trailing, 4)
+        VStack(alignment: .leading, spacing: 2) {
+            if feedShowsSenderHeader {
+                Text(senderDisplayName)
+                    .font(.caption)
+                    .foregroundStyle(Color.amux.basalt)
+                    .padding(.leading, 4)
+            }
 
             HStack(spacing: 0) {
-                Spacer(minLength: 0)
-                VStack(alignment: .trailing, spacing: 6) {
+                VStack(alignment: .leading, spacing: 6) {
                     if let replyQuote {
                         ReplyQuoteChip(
                             quote: replyQuote,
                             actorMap: actorMap,
-                            alignment: .trailing,
+                            alignment: .leading,
                             onTap: onTapQuote
                         )
                     }
@@ -333,7 +333,8 @@ public struct EventBubbleView: View {
                             }
                         }
                 }
-                .frame(maxWidth: sizeClass == .regular ? 500 : 260, alignment: .trailing)
+                .frame(maxWidth: sizeClass == .regular ? 500 : 260, alignment: .leading)
+                Spacer(minLength: 0)
             }
         }
         .padding(.horizontal, 16)
@@ -569,10 +570,12 @@ public struct ActiveStreamCardView: View {
 struct AgentReplyHeader: View {
     let agentName: String?
     let modelName: String?
+    /// Off on rows that continue a run of this agent's replies.
+    @Environment(\.feedShowsSenderHeader) private var showsHeader
 
     var body: some View {
         let agent = agentName.flatMap { $0.isEmpty ? nil : $0 }
-        if agent != nil || modelName != nil {
+        if showsHeader, agent != nil || modelName != nil {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 if let agent {
                     Text(agent)

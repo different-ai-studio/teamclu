@@ -47,6 +47,8 @@ struct SessionAvatar: View {
     let isGroup: Bool
     let unread: UnreadMarker
     let activity: SessionLiveActivity
+    /// Drawn size; the chat feed uses a smaller face than the session list.
+    var diameter: CGFloat = SessionAvatar.size
 
     static let size: CGFloat = 46
     static let maxTiles = 4
@@ -55,7 +57,7 @@ struct SessionAvatar: View {
 
     var body: some View {
         face
-            .frame(width: Self.size, height: Self.size)
+            .frame(width: diameter, height: diameter)
             .overlay(alignment: .topTrailing) { unreadBadge.offset(x: 6, y: -4) }
             .overlay(alignment: .bottomTrailing) { activityDot.offset(x: 1, y: 1) }
     }
@@ -69,7 +71,7 @@ struct SessionAvatar: View {
             mosaic(shown)
                 .clipShape(RoundedRectangle(cornerRadius: Self.groupCorner, style: .continuous))
         } else if let one = shown.first {
-            tile(one, fontSize: 16)
+            tile(one, fontSize: diameter < 40 ? 13 : 16)
                 .clipShape(Circle())
         } else {
             Circle().fill(Color.amux.pebble)

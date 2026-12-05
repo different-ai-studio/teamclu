@@ -23,15 +23,16 @@ import { initialWindowMetrics, useSafeAreaInsets } from "react-native-safe-area-
 import { Hairline } from "../../../ui/atoms/Hairline";
 import { StatusDot } from "../../../ui/atoms/StatusDot";
 import { GlassHeader, GLASS_HEADER_HEIGHT } from "../../../ui/GlassHeader";
-import { colors, hai, spacing, typography } from "../../../ui/theme";
+import { colors, hai, iosType, spacing, typography } from "../../../ui/theme";
 import {
   AgentChipBar,
   type AgentChip,
 } from "../components/AgentChipBar";
 import { ConnectionBannerOverlay } from "../components/ConnectionBannerOverlay";
+import { SessionAvatar } from "../components/SessionAvatar";
 import { DaySeparator } from "../components/DaySeparator";
 import { buildThinkingPreview } from "../components/agent-thinking-presentation";
-import { dayLabel, isSameCalendarDay } from "../components/day-separator-labels";
+import { feedLayout, feedTimeMarkerLabel } from "../feed-layout";
 import { buildMarkdownStyles } from "../components/markdown-styles";
 import { TURN_PALETTE } from "../components/markdown-palettes";
 import { MessageMarkdown } from "../components/MessageMarkdown";
@@ -43,7 +44,13 @@ import {
   type MentionTarget,
 } from "../components/mentions";
 import { SessionComposerShell } from "../components/SessionComposerShell";
-import { formatTimestamp, SessionMessageRow } from "../components/SessionMessageRow";
+import {
+  FEED_AVATAR_SIZE,
+  formatTimestamp,
+  isAgentNoteKind,
+  isAgentThinkingKind,
+  SessionMessageRow,
+} from "../components/SessionMessageRow";
 import { SessionPlansPanel } from "../components/SessionPlansPanel";
 import {
   getOutboxSnapshot,
@@ -430,12 +437,23 @@ function liveLine(turn: AgentTurnFeedItem): string {
   return text.slice(-240).replace(/\s+/g, " ").trim();
 }
 
-function agentTurnTime(turn: AgentTurnFeedItem): string {
-  return formatTime(turn.finalMessage?.createdAt || turn.stream?.startedAt || turn.createdAt);
-}
-
 function agentTurnDetailCount(turn: AgentTurnFeedItem): number {
   return turn.runtimeEvents.length + (turn.stream?.text.trim() ? 1 : 0);
+}
+
+/** Who a feed row speaks for, for sender runs; null for system rows. */
+function feedSenderId(source: SessionFeedSource, ownActorId?: string | null): string | null {
+  if (source.kind === "agentTurn") return source.turn.agentId;
+  const kind = source.message.kind.trim().toLowerCase();
+  if (
+    kind === "permission_request" ||
+    kind === "agent_tool_call" ||
+    isAgentNoteKind(kind) ||
+    isAgentThinkingKind(kind)
+  ) {
+    return null;
+  }
+  return source.message.senderActorId || ownActorId || "";
 }
 
 function isOwnOutgoingFeedSource(
@@ -460,8 +478,11 @@ function AgentTurnCard({
   senderAvatarGlyph,
   senderAvatarUrl,
   senderName,
+  showsSender = true,
   turn,
 }: {
+  /** False on a reply that continues this agent's run (`feed-layout`). */
+  showsSender?: boolean;
   /** Copy / reply / ask again / select, for a finished reply. */
   onLongPress?: () => void;
   onOpenDetail?: (turn: AgentTurnFeedItem) => void;
@@ -489,127 +510,127 @@ function AgentTurnCard({
   const displayName = senderName ?? tHook("Agent");
   const avatarGlyph = senderAvatarGlyph ?? (displayName.charAt(0).toUpperCase() || "AI");
   const preview = agentTurnPreview(turn);
-  const time = agentTurnTime(turn);
   const detailCount = agentTurnDetailCount(turn);
   const isWorking = turn.isActive && !turn.stream?.isComplete;
   const modelName = turn.finalMessage?.model || turn.stream?.model || null;
+  // An IM bubble like everyone else's: face in the left column, "Agent ·
+  // model" above on the first reply of a run, the reply inside, and a quiet
+  // footer for the trace and thumbs. The old header strip (dot, badge, time,
+  // chevron) repeated on every reply; the feed's time markers and a tap on
+  // the bubble cover what it said.
   return (
-    <View style={[styles.row, styles.rowOther]}>
-      <View style={styles.senderAvatar}>
-        {senderAvatarUrl ? (
-          <Image
-            accessibilityRole="image"
-            source={{ uri: senderAvatarUrl }}
-            style={styles.senderAvatarImage}
+    <View style={styles.turnRow}>
+      <View style={styles.turnAvatarSlot}>
+        {showsSender ? (
+          <SessionAvatar
+            activity="quiet"
+            faces={[
+              {
+                actorId: turn.agentId,
+                displayName: displayName || avatarGlyph,
+                isAgent: true,
+                isCurrentUser: false,
+                avatarUrl: senderAvatarUrl ?? null,
+              },
+            ]}
+            isGroup={false}
+            size={FEED_AVATAR_SIZE}
+            unread={{ kind: "none" }}
           />
-        ) : (
-          <Text style={styles.senderAvatarText}>{avatarGlyph}</Text>
-        )}
+        ) : null}
       </View>
-      <Pressable
-        accessibilityHint={tHook("Open agent turn details")}
-        accessibilityRole="button"
-        delayLongPress={350}
-        onLongPress={onLongPress}
-        onPress={onOpenDetail ? () => onOpenDetail(turn) : undefined}
-        style={({ pressed }) => [
-          styles.turnCard,
-          turn.isActive ? styles.turnCardActive : null,
-          pressed && onOpenDetail ? styles.turnCardPressed : null,
-        ]}
-      >
-        <View style={styles.turnHeader}>
-          <View style={styles.turnTitleRow}>
-            <StatusDot kind={isWorking ? "working" : "active"} size={7} />
-            <Text numberOfLines={1} style={styles.turnTitle}>
-              {displayName}
-            </Text>
-            {/* The model sits right after the agent name, as iOS
-                AgentReplyHeader (#1698): who answered and with what read as
-                one line instead of a second line under the title. */}
-            {modelName ? (
-              <Text numberOfLines={1} style={styles.turnModel}>
-                · {modelName}
-              </Text>
-            ) : null}
-            <Text style={styles.turnBadge}>
-              {turn.isActive
-                ? turn.stream?.isComplete
-                  ? tHook("Syncing")
-                  : tHook("Replying")
-                : tHook("Reply")}
-            </Text>
-          </View>
-          <View style={styles.turnActions}>
-            {time ? <Text style={styles.turnTime}>{time}</Text> : null}
-            <Ionicons color={colors.slate} name="chevron-forward" size={14} />
-          </View>
-          {isWorking && onInterrupt ? (
-            <Pressable
-              accessibilityLabel={tHook("Interrupt {{value}}", { value: displayName })}
-              accessibilityRole="button"
-              hitSlop={6}
-              onPress={() => onInterrupt(turn.agentId)}
-              style={styles.turnStopButton}
-            >
-              <Ionicons color={colors.cinnabarDeep} name="stop" size={10} />
-            </Pressable>
-          ) : null}
-        </View>
-        {turn.finalMessage ? (
-          <MessageMarkdown
-            definiteWidth
-            palette={TURN_PALETTE}
-            style={turnMarkdown}
-            text={preview || tHook("(empty message)")}
-          />
-        ) : (
-          // One line, as iOS `ActiveStreamCardView`: up to four lines made the
-          // card grow and shrink with every paragraph the agent wrote. The
-          // newest words stay in view by truncating the front.
-          <Text ellipsizeMode="head" numberOfLines={1} style={styles.turnPreview}>
-            {liveLine(turn) || tHook("Working…")}
-            {isWorking && cursorVisible ? " ▌" : ""}
+      <View style={styles.turnColumn}>
+        {showsSender ? (
+          <Text numberOfLines={1} style={styles.turnCaption}>
+            {displayName}
+            {modelName ? <Text style={styles.turnCaptionModel}>{` · ${modelName}`}</Text> : null}
           </Text>
-        )}
-        {detailCount > 0 || !turn.finalMessage ? (
-          <View
-            style={[styles.turnDetailRow, detailCount > 0 ? null : styles.turnDetailRowReserved]}
-          >
-            <Ionicons color={colors.slate} name="list-outline" size={13} />
-            <Text style={styles.turnDetailText}>
-              {tHook("Process · {{count}}", { count: detailCount })}
-            </Text>
-          </View>
         ) : null}
-        {/* Completed agent replies are drawn here, not as message rows, so
-            the thumbs (iOS CompletedTurnBubbleView.onFeedback) live here too. */}
-        {turn.finalMessage && !turn.isActive && onFeedback ? (
-          <View style={styles.turnFeedbackRow}>
-            {(["positive", "negative"] as const).map((kind) => {
-              const active = feedbackKind === kind;
-              const icon = kind === "positive" ? "thumbs-up" : "thumbs-down";
-              const messageId = turn.finalMessage!.messageId;
-              return (
+        <Pressable
+          accessibilityHint={tHook("Open agent turn details")}
+          accessibilityRole="button"
+          delayLongPress={350}
+          onLongPress={onLongPress}
+          onPress={onOpenDetail ? () => onOpenDetail(turn) : undefined}
+          style={({ pressed }) => [
+            styles.turnCard,
+            turn.isActive ? styles.turnCardActive : null,
+            pressed && onOpenDetail ? styles.turnCardPressed : null,
+          ]}
+        >
+          {turn.finalMessage ? (
+            <MessageMarkdown
+              definiteWidth
+              palette={TURN_PALETTE}
+              style={turnMarkdown}
+              text={preview || tHook("(empty message)")}
+            />
+          ) : (
+            // One line, as iOS `ActiveStreamCardView`: up to four lines made the
+            // bubble grow and shrink with every paragraph the agent wrote. The
+            // newest words stay in view by truncating the front.
+            <View style={styles.turnLiveRow}>
+              <StatusDot kind="working" size={7} />
+              <Text ellipsizeMode="head" numberOfLines={1} style={styles.turnPreview}>
+                {liveLine(turn) || tHook("Working…")}
+                {isWorking && cursorVisible ? " ▌" : ""}
+              </Text>
+              {isWorking && onInterrupt ? (
                 <Pressable
-                  accessibilityLabel={kind === "positive" ? tHook("Helpful") : tHook("Not Helpful")}
+                  accessibilityLabel={tHook("Interrupt {{value}}", { value: displayName })}
                   accessibilityRole="button"
-                  accessibilityState={{ selected: active }}
-                  hitSlop={8}
-                  key={kind}
-                  onPress={() => onFeedback(messageId, kind)}
+                  hitSlop={6}
+                  onPress={() => onInterrupt(turn.agentId)}
+                  style={styles.turnStopButton}
                 >
-                  <Ionicons
-                    color={active ? hai.cinnabar : colors.slate}
-                    name={active ? icon : `${icon}-outline`}
-                    size={13}
-                  />
+                  <Ionicons color={colors.cinnabarDeep} name="stop" size={10} />
                 </Pressable>
-              );
-            })}
-          </View>
-        ) : null}
-      </Pressable>
+              ) : null}
+            </View>
+          )}
+          {detailCount > 0 || (turn.finalMessage && !turn.isActive && onFeedback) ? (
+            <View style={styles.turnFooter}>
+              {detailCount > 0 ? (
+                <View style={styles.turnDetailRow}>
+                  <Ionicons color={colors.slate} name="list-outline" size={12} />
+                  <Text style={styles.turnDetailText}>
+                    {tHook("Process · {{count}}", { count: detailCount })}
+                  </Text>
+                </View>
+              ) : null}
+              <View style={styles.turnFooterSpacer} />
+              {/* Completed agent replies are drawn here, not as message rows,
+                  so the thumbs (iOS CompletedTurnBubbleView.onFeedback) live
+                  here too. */}
+              {turn.finalMessage && !turn.isActive && onFeedback ? (
+                <View style={styles.turnFeedbackRow}>
+                  {(["positive", "negative"] as const).map((kind) => {
+                    const active = feedbackKind === kind;
+                    const icon = kind === "positive" ? "thumbs-up" : "thumbs-down";
+                    const messageId = turn.finalMessage!.messageId;
+                    return (
+                      <Pressable
+                        accessibilityLabel={kind === "positive" ? tHook("Helpful") : tHook("Not Helpful")}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: active }}
+                        hitSlop={8}
+                        key={kind}
+                        onPress={() => onFeedback(messageId, kind)}
+                      >
+                        <Ionicons
+                          color={active ? hai.cinnabar : colors.slate}
+                          name={active ? icon : `${icon}-outline`}
+                          size={13}
+                        />
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ) : null}
+            </View>
+          ) : null}
+        </Pressable>
+      </View>
     </View>
   );
 }
@@ -726,8 +747,8 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
 
   type FeedItem =
     | { kind: "separator"; key: string; label: string }
-    | { kind: "message"; key: string; message: SessionMessage }
-    | { kind: "agentTurn"; key: string; turn: AgentTurnFeedItem };
+    | { kind: "message"; key: string; message: SessionMessage; showsSender: boolean }
+    | { kind: "agentTurn"; key: string; turn: AgentTurnFeedItem; showsSender: boolean };
 
   // Pair each `agent_tool_result` with the call it answers, so one row carries
   // both and a failed tool is visibly different from one that succeeded.
@@ -790,28 +811,39 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
     onRequestTurnHistory(selectedDaemonTurnId, selectedTurnAgentId);
   }, [onRequestTurnHistory, selectedDaemonTurnId, selectedTurnAgentId]);
 
+  // IM rhythm: a centred time only after a pause or a new day, and the
+  // sender's name and avatar only on the first row of each run.
+  const layout = feedLayout(
+    feedSources.map((source) => ({
+      key: source.key,
+      createdAt: source.createdAt,
+      senderId: feedSenderId(source, ownActorId),
+    })),
+  );
   const feedItems: FeedItem[] = [];
-  for (let i = 0; i < feedSources.length; i += 1) {
-    const current = feedSources[i];
-    const prev = i > 0 ? feedSources[i - 1] : null;
-    if (!prev || !isSameCalendarDay(prev.createdAt, current.createdAt)) {
+  for (const current of feedSources) {
+    const marker = layout.markers.get(current.key);
+    if (marker) {
       feedItems.push({
         kind: "separator" as const,
         key: `sep:${current.key}`,
-        label: dayLabel(current.createdAt),
+        label: feedTimeMarkerLabel(marker, formatTimestamp),
       });
     }
+    const showsSender = layout.runStarts.has(current.key);
     if (current.kind === "message") {
       feedItems.push({
         kind: "message",
         key: current.key,
         message: current.message,
+        showsSender,
       });
     } else {
       feedItems.push({
         kind: "agentTurn",
         key: current.key,
         turn: current.turn,
+        showsSender,
       });
     }
   }
@@ -913,21 +945,9 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [planSnapshots.length]);
 
-  const separatorIndices = useMemo(() => {
-    const out: number[] = [];
-    for (let i = 0; i < feedItems.length; i += 1) {
-      if (feedItems[i].kind === "separator") out.push(i);
-    }
-    return out;
-    // feedItems is derived from feedSources each render; safe to depend on length only
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [feedSources.length]);
 
   const hasFeedHeader =
     state.isLoadingOlder || (state.canLoadOlder && onLoadOlder !== undefined);
-  // FlashList counts sticky headers among the data, so the list header does
-  // not shift them (VirtualizedList counted it as the first child).
-  const stickyIndices = separatorIndices;
 
   useEffect(() => {
     // Only growth at the *tail* is a new message to follow. A back-scrolled
@@ -1420,7 +1440,6 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
             ref={messageListRef}
             extraData={`${highlightKey ?? ""}|${selection ? [...selection].join(",") : "-"}`}
             scrollEventThrottle={80}
-            stickyHeaderIndices={stickyIndices}
             renderItem={({ item }) => {
               if (item.kind === "separator") {
                 return <DaySeparator label={item.label} />;
@@ -1450,6 +1469,7 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
                     }
                     senderAvatarUrl={senderAvatars?.get(item.turn.agentId) ?? null}
                     senderName={senderNames?.get(item.turn.agentId) ?? undefined}
+                    showsSender={item.showsSender}
                     turn={item.turn}
                   />,
                 );
@@ -1536,6 +1556,16 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
                   replyToMessage={replyToMessage}
                   senderName={
                     !isOwn ? senderNames?.get(msg.senderActorId) ?? undefined : undefined
+                  }
+                  showsSender={item.showsSender}
+                  senderAvatar={
+                    isOwn
+                      ? undefined
+                      : {
+                          actorId: msg.senderActorId,
+                          glyph: senderAvatarGlyphs?.get(msg.senderActorId) ?? null,
+                          url: senderAvatars?.get(msg.senderActorId) ?? null,
+                        }
                   }
                 />,
               );
@@ -1926,50 +1956,28 @@ const styles = StyleSheet.create({
   rowOther: {
     alignItems: "flex-start",
   },
-  senderAvatar: {
-    alignItems: "center",
-    alignSelf: "flex-end",
-    backgroundColor: hai.basalt,
-    borderRadius: 999,
-    height: 24,
-    justifyContent: "center",
-    marginBottom: 4,
-    overflow: "hidden",
-    width: 24,
+  turnAvatarSlot: {
+    paddingLeft: spacing.lg,
+    paddingTop: spacing.xs,
+    width: spacing.lg + FEED_AVATAR_SIZE,
   },
-  senderAvatarImage: {
-    height: "100%",
-    width: "100%",
+  turnCaption: {
+    color: colors.basalt,
+    marginBottom: 2,
+    paddingLeft: 4,
+    ...iosType.caption,
   },
-  senderAvatarText: {
-    color: hai.paper,
-    fontSize: 10,
-    fontWeight: "700",
-  },
-  turnActions: {
-    alignItems: "center",
-    flexDirection: "row",
-    gap: 3,
-  },
-  turnBadge: {
-    color: colors.cinnabarDeep,
-    ...typography.caption,
-    fontSize: 10,
-    fontWeight: "700",
-  },
-  turnPreview: {
-    color: colors.onyx,
-    ...typography.secondaryBody,
+  turnCaptionModel: {
+    color: colors.slate,
+    ...iosType.caption2,
   },
   turnCard: {
     backgroundColor: colors.paper,
     borderColor: colors.hairline,
-    borderRadius: 12,
+    borderRadius: 18,
     borderWidth: StyleSheet.hairlineWidth,
-    flex: 1,
-    gap: 5,
-    maxWidth: "86%",
-    paddingHorizontal: 12,
+    gap: 6,
+    paddingHorizontal: 14,
     paddingVertical: 10,
   },
   turnCardActive: {
@@ -1978,41 +1986,47 @@ const styles = StyleSheet.create({
   turnCardPressed: {
     opacity: 0.88,
   },
-  turnFeedbackRow: {
-    flexDirection: "row",
-    gap: 14,
-    marginTop: 6,
-  },
-  // Holds the row's height on a live card before it has anything to count.
-  turnDetailRowReserved: {
-    opacity: 0,
+  /* Same far-side room as a person's bubble (iOS `FeedSenderGutter`). */
+  turnColumn: {
+    flex: 1,
+    paddingLeft: 8,
+    paddingRight: spacing.lg + 40,
+    paddingVertical: spacing.xs,
   },
   turnDetailRow: {
     alignItems: "center",
-    alignSelf: "flex-start",
-    backgroundColor: "rgba(226,223,217,0.55)",
-    borderRadius: 8,
     flexDirection: "row",
-    gap: 5,
-    marginTop: 2,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
+    gap: 4,
   },
   turnDetailText: {
-    color: colors.basalt,
+    color: colors.slate,
     ...typography.caption,
-    fontWeight: "600",
   },
-  turnHeader: {
+  turnFeedbackRow: {
+    flexDirection: "row",
+    gap: 14,
+  },
+  turnFooter: {
     alignItems: "center",
     flexDirection: "row",
     gap: 8,
-    justifyContent: "space-between",
   },
-  turnModel: {
-    color: colors.slate,
-    flexShrink: 2,
-    ...typography.monoMeta,
+  turnFooterSpacer: {
+    flex: 1,
+  },
+  turnLiveRow: {
+    alignItems: "center",
+    flexDirection: "row",
+    gap: 8,
+  },
+  turnPreview: {
+    color: colors.onyx,
+    flex: 1,
+    ...typography.secondaryBody,
+  },
+  turnRow: {
+    flexDirection: "row",
+    width: "100%",
   },
   turnStopButton: {
     alignItems: "center",
@@ -2021,23 +2035,6 @@ const styles = StyleSheet.create({
     height: 18,
     justifyContent: "center",
     width: 18,
-  },
-  turnTime: {
-    color: colors.slate,
-    ...typography.monoMeta,
-    fontSize: 10,
-  },
-  turnTitle: {
-    color: colors.onyx,
-    flexShrink: 1,
-    ...typography.caption,
-    fontWeight: "700",
-  },
-  turnTitleRow: {
-    alignItems: "center",
-    flex: 1,
-    flexDirection: "row",
-    gap: 6,
   },
   headerSeparator: {
     color: colors.slate,

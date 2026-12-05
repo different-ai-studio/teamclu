@@ -186,6 +186,11 @@ public struct SessionDetailView: View {
 
     private var transcript: some View {
         let actorMap = cachedActorMap
+        let actorsByID = Dictionary(
+            cachedActors.map { ($0.actorId, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let me = viewModel.currentHumanActorIDRef
         let attachmentsByActor = Dictionary(
             sessionAttachments.map { ($0.actorID, $0) },
             uniquingKeysWith: { first, _ in first }
@@ -226,6 +231,10 @@ public struct SessionDetailView: View {
                             }
                             selectableRow(item) {
                                 feedItemRow(item, actorMap: actorMap, attachmentsByActor: attachmentsByActor)
+                                    .feedSenderGutter(
+                                        feedSender(for: item, actorsByID: actorsByID, me: me),
+                                        isRunStart: viewModel.feedSenderRunStarts.contains(item.id)
+                                    )
                             }
                             .background(highlightedFeedID == item.id ? Color.amux.cinnabar.opacity(0.10) : .clear)
                         }
@@ -1271,6 +1280,29 @@ public struct SessionDetailView: View {
 
     /// Resolve an agent actor id to a member-sheet display name. Falls
     /// back to a truncated id so an unmapped sender still has a label.
+    /// Who a row is from, for the avatar column. Agent turns are always the
+    /// agent's; a message is the signed-in user's when its sender is.
+    private func feedSender(
+        for item: FeedItem,
+        actorsByID: [String: CachedActor],
+        me: String?
+    ) -> FeedSender? {
+        guard let id = item.senderActorID else { return nil }
+        let actor = actorsByID[id]
+        let isTurn: Bool
+        switch item {
+        case .completedTurn, .activeStream: isTurn = true
+        default: isTurn = false
+        }
+        return FeedSender(
+            actorID: id,
+            displayName: isTurn ? agentDisplayName(for: id) : (actor?.displayName ?? ""),
+            isAgent: isTurn || actor?.isAgent == true,
+            avatarURL: actor?.avatarURL,
+            isCurrentUser: !isTurn && (id.isEmpty || id == me)
+        )
+    }
+
     private func agentDisplayName(for agentID: String) -> String {
         viewModel.memberSheetAgents.first(where: { $0.id == agentID })?.displayName
             ?? String(agentID.prefix(8))
