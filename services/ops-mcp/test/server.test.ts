@@ -1,7 +1,6 @@
 import { createToolRouter } from '../src/tools.js';
 import { createSlsTool } from '../src/sls.js';
 import { codexMetadataProxy } from '../src/cimd.js';
-import { prodStudioUrl } from '../src/studio.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -118,7 +117,8 @@ test('HTTP MCP challenges unauthenticated requests and denies hidden direct call
   }
 });
 
-test('configuration pins canonical MCP resource and Codex metadata host', () => {
+test('configuration reads a private Studio endpoint from the environment', () => {
+  const prodStudioUrl = 'http://studio-reader.prod.svc.cluster.local:3000/api/mcp';
   const env = {
     OPS_MCP_RESOURCE: 'https://mcp.example.test/mcp',
     OPS_MCP_WECOM_AGENT_ID: '123',
@@ -134,18 +134,26 @@ test('configuration pins canonical MCP resource and Codex metadata host', () => 
   assert.equal(loadConfig(env).studioUrl.href, prodStudioUrl);
   assert.equal(loadConfig(env).cimdProxy, codexMetadataProxy);
   assert.equal(loadConfig(env).slsEnabled, false);
-  const devStudio = 'http://supabase-studio.teamclu-dev.svc.cluster.local:3000/api/mcp';
+  const devStudio = 'http://studio-replica.dev.svc.cluster.local:8080/api/mcp';
   const dev = { ...env, OPS_MCP_RESOURCE: 'https://ops-mcp.dev.teamclu.cn/mcp' };
   assert.equal(loadConfig({ ...dev, OPS_MCP_STUDIO_URL: devStudio }).studioUrl.href, devStudio);
-  assert.throws(() => loadConfig(dev), /private Studio/);
-  assert.throws(() => loadConfig({ ...env, OPS_MCP_STUDIO_URL: devStudio }), /private Studio/);
   assert.throws(() => loadConfig({ ...dev, OPS_MCP_STUDIO_URL: devStudio, OPS_MCP_SLS_ENABLED: 'true' }),
     /OPS_MCP_SLS_ENABLED/);
   assert.equal(loadConfig({ ...env, OPS_MCP_SLS_ENABLED: 'true' }).slsEnabled, true);
   assert.throws(() => loadConfig({ ...env, OPS_MCP_SLS_ENABLED: 'typo' }), /OPS_MCP_SLS_ENABLED/);
   assert.throws(() => loadConfig({ ...env, OPS_MCP_CIMD_PROXY: undefined }), /missing OPS_MCP_CIMD_PROXY/);
   assert.throws(() => loadConfig({ ...env, OPS_MCP_CIMD_PROXY: 'http://example.test:7890' }), /private metadata proxy/);
-  assert.throws(() => loadConfig({ ...env, OPS_MCP_STUDIO_URL: 'https://example.test/api/mcp' }), /private Studio/);
+  for (const invalidStudio of [
+    'http://example.test/api/mcp',
+    'http://127.0.0.1/api/mcp',
+    'http://studio.dev.svc.cluster.local.example.test/api/mcp',
+    'http://user:password@studio.dev.svc.cluster.local/api/mcp',
+    'http://studio.dev.svc.cluster.local/api/mcp?token=example',
+    'http://studio.dev.svc.cluster.local/admin',
+    'not a URL',
+  ]) {
+    assert.throws(() => loadConfig({ ...env, OPS_MCP_STUDIO_URL: invalidStudio }), /private Studio/);
+  }
   assert.throws(() => loadConfig({ ...env, OPS_MCP_STUDIO_URL: undefined }), /missing OPS_MCP_STUDIO_URL/);
   assert.throws(() => loadConfig({ ...env, OPS_MCP_RESOURCE: 'https://mcp.example.test' }));
   assert.throws(() => loadConfig({ ...env, OPS_MCP_CIMD_CLIENT_IDS:

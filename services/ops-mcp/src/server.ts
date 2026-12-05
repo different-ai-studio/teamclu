@@ -11,10 +11,10 @@ import { codexMetadataProxy, createCimdFetch } from './cimd.js';
 import { loadPolicy, type OpsIdentity, type OpsPolicy } from './policy.js';
 import { createToolRouter } from './tools.js';
 import { createSlsTool, isSlsService } from './sls.js';
-import { connectToStudio, prodStudioUrl, studioFailureAudit } from './studio.js';
+import { connectToStudio, studioFailureAudit } from './studio.js';
 
 const devMcpResource = 'https://ops-mcp.dev.teamclu.cn/mcp';
-const devStudioUrl = 'http://supabase-studio.teamclu-dev.svc.cluster.local:3000/api/mcp';
+const studioServiceHostname = /^[a-z0-9-]+\.[a-z0-9-]+\.svc\.cluster\.local$/;
 
 type OAuthHandler = ReturnType<typeof createOAuth>;
 type VerifyAccess = (header?: string) => Promise<OpsIdentity>;
@@ -52,13 +52,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   })) throw new Error('invalid Codex client metadata URL');
   const cimdProxy = required('OPS_MCP_CIMD_PROXY');
   if (cimdProxy !== codexMetadataProxy) throw new Error('OPS_MCP_CIMD_PROXY must be the private metadata proxy');
-  const studio = required('OPS_MCP_STUDIO_URL');
-  const isDev = resource.href === devMcpResource;
-  const expectedStudio = isDev ? devStudioUrl : prodStudioUrl;
-  if (studio !== expectedStudio) throw new Error('OPS_MCP_STUDIO_URL must be the private Studio MCP endpoint for the configured resource');
+  const studio = URL.parse(required('OPS_MCP_STUDIO_URL'));
+  if (!studio || studio.protocol !== 'http:' || !studioServiceHostname.test(studio.hostname) ||
+      studio.href !== `${studio.origin}/api/mcp`) {
+    throw new Error('OPS_MCP_STUDIO_URL must be a private Studio MCP Service endpoint');
+  }
   const slsEnabled = env.OPS_MCP_SLS_ENABLED ?? 'false';
   if (slsEnabled !== 'true' && slsEnabled !== 'false') throw new Error('invalid OPS_MCP_SLS_ENABLED');
-  if (isDev && slsEnabled === 'true') throw new Error('OPS_MCP_SLS_ENABLED must be false for dev');
+  if (resource.href === devMcpResource && slsEnabled === 'true') throw new Error('OPS_MCP_SLS_ENABLED must be false for dev');
   return {
     resource: resource.href,
     issuer: resource.origin,
@@ -71,7 +72,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     cimdProxy,
     policyPath: required('OPS_MCP_POLICY_PATH'),
     port: Number(env.PORT ?? 3000),
-    studioUrl: new URL(studio),
+    studioUrl: studio,
     slsEnabled: slsEnabled === 'true',
   };
 }
