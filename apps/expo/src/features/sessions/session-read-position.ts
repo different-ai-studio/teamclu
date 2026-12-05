@@ -8,7 +8,8 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
  *   marker is written but never read back, so this does not follow the user
  *   to another device.
  * - `anchorKey`: the feed row at the top of the screen when they left from the
- *   middle of the history; null when they left at the bottom.
+ *   middle of the history. No longer read: a session reopens at its first
+ *   unread row, not where the reader was scrolled.
  */
 export type SessionReadPosition = {
   readAt: string;
@@ -100,8 +101,54 @@ export type ReadPositionRow = {
   isOwn: boolean;
 };
 
-/** iOS shows the "N unread ↑" pill from this many unread rows. */
-export const FIRST_UNREAD_THRESHOLD = 5;
+/** What a session knew about its unread rows when it was opened. */
+export type OpeningUnread = {
+  /** Read up to here; null when never read anywhere. */
+  readAt: string | null;
+  /** The unread count the list row showed. */
+  count: number;
+};
+
+/**
+ * What to land on when a session opens, or null to open at the bottom. Null
+ * when the list row showed nothing unread, so an all-read session goes
+ * straight to the end without waiting for history. `readAt` is the later of
+ * this device's position and the server's marker, so reading done on another
+ * device counts too (iOS `firstUnreadOnOpen`).
+ */
+export function openingUnread(input: {
+  localReadAt: string | null | undefined;
+  serverReadAt: string | null | undefined;
+  hasUnread: boolean;
+  unreadCount: number;
+}): OpeningUnread | null {
+  if (!input.hasUnread && input.unreadCount <= 0) return null;
+  return {
+    readAt: laterIso(input.localReadAt, input.serverReadAt),
+    count: Math.max(input.unreadCount, 0),
+  };
+}
+
+/**
+ * The first unread row: the first one others wrote after `readAt`, or — with
+ * no marker at all — the start of the last `count` such rows. Null opens at
+ * the bottom.
+ */
+export function firstUnreadKey(
+  rows: readonly ReadPositionRow[],
+  opening: OpeningUnread,
+): string | null {
+  if (opening.readAt) return unreadSince(rows, opening.readAt).firstKey;
+  if (opening.count <= 0) return null;
+  let seen = 0;
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    const row = rows[i]!;
+    if (row.isOwn) continue;
+    seen += 1;
+    if (seen === opening.count) return row.key;
+  }
+  return null;
+}
 
 /**
  * Rows other people posted after `readAt`, and the first of them. Own rows

@@ -46,6 +46,8 @@ type CloudSessionFull = {
   hasUnread: boolean;
   /** Capped at 100; null/absent on databases that predate it. */
   unreadCount?: number | null;
+  /** The caller's read marker; null when never read, absent on older servers. */
+  lastReadAt?: string | null;
   /** First participants by join time, at most 4; GET /v1/sessions only. */
   participantActorIds?: string[] | null;
   createdAt: string | null;
@@ -151,6 +153,7 @@ function mapSession(row: CloudSessionFull): SessionSummary {
     createdBy: row.createdByActorId ?? "",
     hasUnread: row.hasUnread ?? false,
     unreadCount: row.unreadCount ?? 0,
+    ...(row.lastReadAt ? { lastReadAt: row.lastReadAt } : {}),
     primaryAgentId: row.primaryAgentId ?? "",
     ideaId: row.ideaId ?? "",
     appId: row.appId ?? "",

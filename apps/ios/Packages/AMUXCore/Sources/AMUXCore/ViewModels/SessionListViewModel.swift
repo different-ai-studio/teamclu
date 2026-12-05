@@ -481,6 +481,7 @@ public final class SessionListViewModel {
         guard !sessionId.isEmpty,
               let session = sessions.first(where: { $0.sessionId == sessionId }),
               session.hasUnread || session.unreadCount > 0 else { return }
+        SessionOpenUnreadCounts.shared.record(session.unreadCount, for: sessionId)
         session.hasUnread = false
         session.unreadCount = 0
         try? ctx?.save()

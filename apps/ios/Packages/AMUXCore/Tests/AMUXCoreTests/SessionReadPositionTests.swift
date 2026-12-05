@@ -54,4 +54,23 @@ final class SessionReadPositionTests: XCTestCase {
         let items = [message(100, from: "other"), message(200, from: "me")]
         XCTAssertNil(firstUnread(in: items, after: Date(timeIntervalSince1970: 100), excludingSender: "me"))
     }
+
+    func testUnreadCountBacksUpOverOthersRowsOnly() {
+        let a = message(100, from: "other")
+        let b = message(200, from: "other")
+        let mine = message(300, from: "me")
+        let c = message(400, from: "other")
+        let items = [a, b, mine, c]
+        XCTAssertEqual(firstUnread(in: items, lastCount: 2, excludingSender: "me"), b.id)
+        XCTAssertEqual(firstUnread(in: items, lastCount: 1, excludingSender: "me"), c.id)
+        XCTAssertNil(firstUnread(in: items, lastCount: 0, excludingSender: "me"))
+        XCTAssertNil(firstUnread(in: items, lastCount: 9, excludingSender: "me"))
+    }
+
+    func testOpenUnreadCountIsTakenOnce() {
+        let counts = SessionOpenUnreadCounts()
+        counts.record(3, for: "s1")
+        XCTAssertEqual(counts.take(for: "s1"), 3)
+        XCTAssertEqual(counts.take(for: "s1"), 0)
+    }
 }

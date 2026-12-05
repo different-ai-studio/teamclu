@@ -96,12 +96,13 @@ import {
   shouldLoadOlderOnStartReached,
 } from "../session-feed-scroll";
 import {
-  FIRST_UNREAD_THRESHOLD,
   formatNewMessageCount,
   getReadPosition,
   positionOnLeave,
   saveReadPosition,
-  unreadSince,
+  firstUnreadKey,
+  openingUnread,
+  type OpeningUnread,
   type ReadPositionRow,
 } from "../session-read-position";
 import type { SessionMessage, SessionSummary } from "../session-types";
@@ -915,19 +916,27 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
   const previousFeedKeys = useRef<string[]>(feedKeys);
   const hasMeasuredFeedLayout = useRef(false);
   // The row to land on when the session opens, instead of the bottom: the
-  // message a push pointed at, else where the reader left off last time
-  // (iOS #1709). Cleared once reached, given up on, or the reader scrolls.
+  // message a push pointed at, else the first row others wrote since the
+  // reader last read it. Nothing unread opens at the bottom. Cleared once
+  // reached or given up on.
   const sessionKey = session.sessionId;
-  const [openedReadPosition] = useState(() => getReadPosition(sessionKey));
+  const [openedUnread] = useState(() =>
+    openingUnread({
+      localReadAt: getReadPosition(sessionKey)?.readAt,
+      serverReadAt: session.lastReadAt,
+      hasUnread: Boolean(session.hasUnread),
+      unreadCount: session.unreadCount ?? 0,
+    }),
+  );
   const pendingTarget = useRef<
     | { mode: "focus"; messageId: string; pagesPulled: number }
-    | { mode: "anchor"; key: string }
+    | { mode: "unread"; opening: OpeningUnread }
     | null
   >(
     focusMessageId
       ? { mode: "focus", messageId: focusMessageId, pagesPulled: 0 }
-      : openedReadPosition?.anchorKey
-        ? { mode: "anchor", key: openedReadPosition.anchorKey }
+      : openedUnread
+        ? { mode: "unread", opening: openedUnread }
         : null,
   );
   const openedOnTarget = useRef(pendingTarget.current !== null);
@@ -971,9 +980,6 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
   const [isAtBottom, setIsAtBottom] = useState(true);
   const [newBelowCount, setNewBelowCount] = useState(0);
   const [highlightKey, setHighlightKey] = useState<string | null>(null);
-  const [unreadPill, setUnreadPill] = useState<{ count: number; firstKey: string } | null>(null);
-  const unreadPillKeyRef = useRef<string | null>(null);
-  unreadPillKeyRef.current = unreadPill?.firstKey ?? null;
   const visibleKeysRef = useRef<string[]>([]);
 
   const outboxByMessageId = useSyncExternalStore(
@@ -1076,16 +1082,17 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
   );
 
   // Land on the pending target once its row is in the feed. A pushed message
-  // older than the loaded page pulls older pages (bounded); anything still
-  // missing once history settles falls back to the bottom.
+  // older than the loaded page pulls older pages (bounded). The first unread
+  // row waits for the network page, since the cache may stop short of it.
+  // Anything still missing once history settles falls back to the bottom.
   useEffect(() => {
     const target = pendingTarget.current;
     if (!target || !hasMessages) return;
     const key =
       target.mode === "focus"
         ? feedKeyContainingMessageId(feedSources, target.messageId)
-        : feedSources.some((source) => source.key === target.key)
-          ? target.key
+        : state.historySettled
+          ? firstUnreadKey(readRows, target.opening)
           : null;
     if (key) {
       pendingTarget.current = null;
@@ -1116,7 +1123,8 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
       messageListRef.current?.scrollToEnd({ animated: false });
       revealFeed();
     });
-    // feedItems is rebuilt from feedSources every render.
+    // feedItems is rebuilt from feedSources every render; readRows follows
+    // feedSources.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [feedSources, hasMessages, state.historySettled, state.isLoadingOlder, state.canLoadOlder]);
 
@@ -1128,28 +1136,20 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
     return () => clearTimeout(timer);
   }, [feedRevealed, hasMessages]);
 
-  // "N unread ↑": once the network page is in, count what others posted since
-  // the reader was last here. Shown from FIRST_UNREAD_THRESHOLD rows, until
-  // the first unread row is seen or the pill is tapped.
-  const unreadComputed = useRef(false);
+  // Open-session metrics, once the network page is in.
+  const openMeasured = useRef(false);
   useEffect(() => {
-    if (unreadComputed.current || !state.historySettled) return;
-    unreadComputed.current = true;
+    if (openMeasured.current || !state.historySettled) return;
+    openMeasured.current = true;
     measureChatMetric("chat.open_session", sessionKey, "rows", readRows.length);
     // An empty session never lays out a feed; its empty state is the frame.
     if (readRows.length === 0) markChatMetric("chat.open_session", sessionKey, "first_frame");
     markChatMetric("chat.open_session", sessionKey, "seeded");
-    const { count, firstKey } = unreadSince(readRows, openedReadPosition?.readAt ?? null);
-    if (firstKey && count >= FIRST_UNREAD_THRESHOLD && !visibleKeysRef.current.includes(firstKey)) {
-      setUnreadPill({ count, firstKey });
-    }
-  }, [openedReadPosition, readRows, state.historySettled]);
+  }, [readRows, sessionKey, state.historySettled]);
 
   const onViewableItemsChanged = useRef(
     ({ viewableItems }: { viewableItems: ReadonlyArray<{ key: string }> }) => {
       visibleKeysRef.current = viewableItems.map((item) => item.key);
-      const pillKey = unreadPillKeyRef.current;
-      if (pillKey && visibleKeysRef.current.includes(pillKey)) setUnreadPill(null);
     },
   ).current;
   const viewabilityConfig = useRef({ itemVisiblePercentThreshold: 10 }).current;
@@ -1184,14 +1184,6 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
     setNewBelowCount(0);
     messageListRef.current?.scrollToEnd({ animated: true });
   };
-  const jumpToFirstUnread = () => {
-    if (!unreadPill) return;
-    selectionTick();
-    const index = feedItems.findIndex((item) => item.key === unreadPill.firstKey);
-    setUnreadPill(null);
-    scrollToFeedIndex(index, 0);
-  };
-
   const sourceByKey = useMemo(
     () => new Map(feedSources.map((source) => [source.key, source] as const)),
     [feedSources],
@@ -1483,7 +1475,7 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
             onScrollBeginDrag={() => {
               feedSettling.current = false;
               // The reader took over; stop steering toward the saved spot.
-              if (pendingTarget.current?.mode === "anchor") pendingTarget.current = null;
+              if (pendingTarget.current?.mode === "unread") pendingTarget.current = null;
               targetSettleUntil.current = 0;
             }}
             onViewableItemsChanged={onViewableItemsChanged}
@@ -1662,20 +1654,6 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
               query={searchQuery}
             />
           </View>
-        ) : null}
-        {hasMessages && unreadPill && !searchOpen ? (
-          <Pressable
-            accessibilityLabel={tHook("{{value}} unread", { value: unreadPill.count })}
-            accessibilityRole="button"
-            onPress={jumpToFirstUnread}
-            style={({ pressed }) => [styles.unreadPill, pressed ? styles.floatingPressed : null]}
-            testID="session.firstUnread"
-          >
-            <Text style={styles.unreadPillText}>
-              {tHook("{{value}} unread", { value: formatNewMessageCount(unreadPill.count) })}
-            </Text>
-            <Ionicons color={hai.cinnabar} name="arrow-up" size={12} />
-          </Pressable>
         ) : null}
         {hasMessages && !isAtBottom ? (
           <Pressable
@@ -1968,26 +1946,6 @@ const styles = StyleSheet.create({
     shadowRadius: 4,
     width: 36,
     elevation: 3,
-  },
-  unreadPill: {
-    alignItems: "center",
-    backgroundColor: colors.background,
-    borderColor: colors.border,
-    borderRadius: 14,
-    borderWidth: StyleSheet.hairlineWidth,
-    flexDirection: "row",
-    gap: 4,
-    paddingHorizontal: spacing.md,
-    paddingVertical: 6,
-    position: "absolute",
-    right: spacing.lg,
-    top: GLASS_HEADER_HEIGHT + spacing.sm,
-    elevation: 2,
-  },
-  unreadPillText: {
-    color: hai.cinnabar,
-    fontSize: 12,
-    fontWeight: "500",
   },
   feedContent: {
     paddingBottom: spacing.sm,

@@ -56,7 +56,6 @@ public struct SessionDetailView: View {
     /// Feed rows at least partly on screen, for saving where the reader left.
     @State private var visibleRows = VisibleRows()
     /// "N unread ↑": the first row that arrived since the reader last left.
-    @State private var unreadJump: (id: String, count: Int)?
     /// Find-in-conversation: open, its query, the matching rows (feed order)
     /// and which one is current.
     @State private var isSearching = false
@@ -269,13 +268,11 @@ public struct SessionDetailView: View {
             }
             .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.3) { ids in
                 visibleRows.ids = Set(ids)
-                if let jump = unreadJump, visibleRows.ids.contains(jump.id) { unreadJump = nil }
             }
             .task(id: viewModel.hasLoadedInitialFeed) {
                 guard viewModel.hasLoadedInitialFeed, !isInitialFeedVisible else { return }
                 await Task.yield()
-                let target = initialScrollTarget()
-                if let anchorID = target.anchorID {
+                if let anchorID = await firstUnreadOnOpen() {
                     // Not at the bottom, before scrolling: the at-bottom
                     // re-pin would otherwise drag the view back down as the
                     // lazy rows settle their heights.
@@ -289,10 +286,13 @@ public struct SessionDetailView: View {
                         try? await Task.sleep(for: .milliseconds(40))
                         if topVisibleFeedID() == anchorID { break }
                     }
+                    // A short session fits on screen: landing on its first
+                    // unread row is landing at the bottom, so no "jump to
+                    // latest" button.
+                    isAtBottom = visibleRows.distanceFromBottom < nearBottomThreshold
                 } else {
                     proxy.scrollTo("session-detail-bottom", anchor: .bottom)
                 }
-                unreadJump = target.unread
                 await Task.yield()
                 isInitialFeedVisible = true
                 // M1's headline number: the cached feed is now on screen.
@@ -322,6 +322,7 @@ public struct SessionDetailView: View {
                     contentHeight: geo.contentSize.height
                 )
             } action: { old, new in
+                visibleRows.distanceFromBottom = new.distanceFromBottom
                 // A viewport resize — the keyboard opening, the composer
                 // growing a line — moves the bottom without the user
                 // having scrolled, and arrives *before* the keyboard
@@ -403,7 +404,6 @@ public struct SessionDetailView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button {
-                        unreadJump = nil
                         isSearching = true
                     } label: {
                         Label("Search in Conversation", systemImage: "magnifyingglass")
@@ -579,7 +579,7 @@ public struct SessionDetailView: View {
                         .animation(AMUXAnimation.fast, value: isAtBottom)
                 }
                 .overlay(alignment: .top) {
-                    if isSearching { searchOverlay } else { unreadJumpOverlay }
+                    if isSearching { searchOverlay }
                 }
         }
         // Mist canvas — matches `agent-session.jsx`. Without an explicit
@@ -635,54 +635,31 @@ public struct SessionDetailView: View {
         Task { await scrollUntilVisible(id, anchor: .center) }
     }
 
-    @ViewBuilder
-    private var unreadJumpOverlay: some View {
-        if let jump = unreadJump, isInitialFeedVisible {
-            Button {
-                Haptics.selection()
-                withAnimation(AMUXAnimation.fast) {
-                    scrollProxy?.scrollTo(jump.id, anchor: .top)
-                }
-                unreadJump = nil
-            } label: {
-                Label(String(localized: "\(jump.count) unread"), systemImage: "arrow.up")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Color.amux.cinnabar)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(Color.amux.paper, in: Capsule())
-                    .overlay(Capsule().strokeBorder(Color.amux.slate.opacity(0.2)))
-                    .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("session.unreadJump")
-            .padding(.top, 8)
-            .transition(.opacity)
-        }
-    }
-
-    /// A handful of new rows land in view at the bottom anyway; the jump is
-    /// for when they don't fit on one screen.
-    private static let unreadJumpThreshold = 5
-
-    /// Where to open: the row the reader had at the top when they left
-    /// mid-history (nil = the bottom), and the first unread row if there are
-    /// enough of them to need a jump.
+    /// Where to open: the first row someone else wrote since the reader last
+    /// read this session, or nil for the bottom when everything is read.
     ///
-    /// "Read up to" is the later of this device's own position and the
+    /// "Last read" is the later of this device's own position and the
     /// server's read marker as of the last list refresh, so a session read
-    /// on another device does not reopen here with its whole history unread.
-    /// The anchor stays device-local: only this device knows where it was
-    /// scrolled.
-    private func initialScrollTarget() -> (anchorID: String?, unread: (id: String, count: Int)?) {
-        guard let session = viewModel.session else { return (nil, nil) }
+    /// on another device opens at the bottom here too. A session never read
+    /// anywhere has no marker; then the unread count the row showed says how
+    /// many of the last rows to back up over.
+    ///
+    /// When the row showed unread messages, waits (briefly) for the network
+    /// page: the cache usually stops before the rows that are new.
+    private func firstUnreadOnOpen() async -> String? {
+        guard let session = viewModel.session else { return nil }
+        let rowCount = SessionOpenUnreadCounts.shared.take(for: session.sessionId)
+        if rowCount > 0 {
+            for _ in 0..<40 where !viewModel.hasFinishedInitialSeed {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        let me = viewModel.currentHumanActorIDRef
         let saved = SessionReadPositionStore.shared.position(for: session.sessionId)
-        guard let readUpTo = [saved?.lastSeenAt, session.lastReadAt].compactMap({ $0 }).max()
-        else { return (nil, nil) }
-        let items = viewModel.feedItems
-        let anchor = saved?.anchorItemID.flatMap { id in items.contains { $0.id == id } ? id : nil }
-        let unread = firstUnread(in: items, after: readUpTo, excludingSender: viewModel.currentHumanActorIDRef)
-        return (anchor, (unread?.count ?? 0) >= Self.unreadJumpThreshold ? unread : nil)
+        if let readUpTo = [saved?.lastSeenAt, session.lastReadAt].compactMap({ $0 }).max() {
+            return firstUnread(in: viewModel.feedItems, after: readUpTo, excludingSender: me)?.id
+        }
+        return firstUnread(in: viewModel.feedItems, lastCount: rowCount, excludingSender: me)
     }
 
     /// Sits above the oldest loaded row while the server has more; reaching
@@ -717,7 +694,6 @@ public struct SessionDetailView: View {
               let messageID = navigationRouter?.takeFocusMessage(for: sessionID) else { return }
         for _ in 0..<20 {
             if let rowID = viewModel.feedItems.feedItemID(containingServerMessageID: messageID) {
-                unreadJump = nil
                 isAtBottom = false
                 await scrollUntilVisible(rowID, anchor: .center)
                 highlightedFeedID = rowID
@@ -871,8 +847,7 @@ public struct SessionDetailView: View {
         viewModel.feedItems.first { visibleRows.ids.contains($0.id) }?.id
     }
 
-    /// Records how far the reader got, and the top row if they are parked
-    /// in history. Called whenever the screen goes away.
+    /// Records how far the reader got. Called whenever the screen goes away.
     private func saveReadPosition() {
         guard isInitialFeedVisible, let sessionID = viewModel.session?.sessionId else { return }
         let items = viewModel.feedItems
@@ -883,7 +858,7 @@ public struct SessionDetailView: View {
         // Scrolling back up to reread must not un-read what came after.
         let lastSeenAt = max(seen, store.position(for: sessionID)?.lastSeenAt ?? seen)
         store.save(
-            SessionReadPosition(lastSeenAt: lastSeenAt, anchorItemID: isAtBottom ? nil : visible.first?.id),
+            SessionReadPosition(lastSeenAt: lastSeenAt),
             for: sessionID
         )
     }
@@ -1125,7 +1100,7 @@ public struct SessionDetailView: View {
                     await viewModel._replayPerfTurn()
                 }
             }
-            #endif
+#endif
             await viewModel.refreshMemberSheet()
             await viewModel.loadFeedback()
         }
@@ -1812,4 +1787,7 @@ private struct ScrollBottomMetrics: Equatable {
 /// the whole session screen per envelope.
 private final class VisibleRows {
     var ids: Set<String> = []
+    /// Points between the viewport's bottom and the content's, as of the
+    /// last scroll geometry change.
+    var distanceFromBottom: CGFloat = 0
 }
