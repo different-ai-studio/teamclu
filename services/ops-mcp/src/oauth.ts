@@ -22,6 +22,43 @@ interface OAuthDependencies {
 const scope = 'ops:read';
 const interactionPath = '/oauth/wecom';
 
+// Register the published callback URLs locally. Only Codex uses a metadata fetch.
+// Native loopback callbacks allow a variable port per RFC 8252.
+const registeredClients: NonNullable<Configuration['clients']> = [
+  {
+    client_id: 'https://cursor.com/oauth/mcp-client.json',
+    client_name: 'Cursor and Grok Bot',
+    redirect_uris: [
+      'https://www.cursor.com/agents/mcp/oauth/callback',
+      'https://www.cursor.com/bot/mcp/oauth/callback',
+      'https://grok.com/connectors-oauth-exchange-code/',
+      'http://localhost:8787/callback',
+      'http://127.0.0.1:8787/callback',
+    ],
+  },
+  {
+    client_id: 'https://grok.com/oauth/mcp-client.json',
+    client_name: 'Grok',
+    redirect_uris: [
+      'https://grok.com/connectors-oauth-exchange-code/',
+      'https://console.x.ai/connectors-oauth-exchange-code/',
+      'http://localhost:8787/callback',
+      'http://127.0.0.1:8787/callback',
+    ],
+  },
+  {
+    client_id: 'teamclu-claude-code',
+    client_name: 'Claude Code',
+    redirect_uris: ['http://localhost:8788/callback', 'http://127.0.0.1:8788/callback'],
+  },
+].map((client) => ({
+  ...client,
+  application_type: 'native',
+  grant_types: ['authorization_code'],
+  response_types: ['code'],
+  token_endpoint_auth_method: 'none',
+}));
+
 export function wecomIdentity(corpId: string, userId: string): Omit<OpsIdentity, 'authEpoch'> {
   return { corpId, userId, subject: `wecom:${corpId}:${userId}` };
 }
@@ -34,6 +71,7 @@ export function createOAuth(config: OAuthConfig, {
   const provider = new Provider(config.issuer, {
     ...(fetchMetadata ? { fetch: fetchMetadata } : {}),
     adapter: createOAuthState(),
+    clients: registeredClients,
     jwks: config.jwks,
     cookies: {
       keys: [config.cookieKey],
