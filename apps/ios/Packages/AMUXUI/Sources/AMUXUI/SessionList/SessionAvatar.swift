@@ -62,6 +62,7 @@ struct SessionAvatar: View {
     var body: some View {
         face
             .frame(width: diameter, height: diameter)
+            .overlay { if activity == .running { runningRing } }
             .overlay(alignment: .topTrailing) { unreadBadge.offset(x: 6, y: -4) }
             .overlay(alignment: .bottomTrailing) { activityDot.offset(x: 1, y: 1) }
     }
@@ -198,6 +199,23 @@ struct SessionAvatar: View {
         return Color(UIColor { $0.userInterfaceStyle == .dark ? color(dark) : color(light) })
     }
 
+    /// 2pt outside the face with a 1.5pt gap, so the ring never covers it.
+    @ViewBuilder
+    private var runningRing: some View {
+        let inset: CGFloat = -3.5
+        Group {
+            if isGroup {
+                AvatarRunningRing(shape: RoundedRectangle(cornerRadius: Self.groupCorner + 3.5, style: .continuous))
+            } else if squareAgents, participants.first?.isAgent == true {
+                AvatarRunningRing(shape: RoundedRectangle(cornerRadius: diameter * 0.28 + 3.5, style: .continuous))
+            } else {
+                AvatarRunningRing(shape: Circle())
+            }
+        }
+        .padding(inset)
+        .accessibilityLabel(Text("Agent working"))
+    }
+
     // MARK: Corner marks
 
     @ViewBuilder
@@ -223,23 +241,54 @@ struct SessionAvatar: View {
         }
     }
 
-    /// Only drawn when there is something worth interrupting for: an agent
-    /// working here, or an agent waiting on this person.
+    /// An agent waiting on this person. An agent mid-turn draws
+    /// `runningRing` around the face instead.
     @ViewBuilder
     private var activityDot: some View {
-        if activity != .quiet {
+        if activity == .needsAttention {
             Circle()
-                .fill(activity == .needsAttention ? Color.amux.cinnabar : Color.amux.sage)
+                .fill(Color.amux.cinnabar)
                 .frame(width: 10, height: 10)
                 .breathingOpacity(active: true)
                 .padding(2)
                 .background(Circle().fill(Color.amux.mist))
-                .accessibilityLabel(
-                    activity == .needsAttention
-                        ? Text("Waiting for you")
-                        : Text("Agent working")
-                )
+                .accessibilityLabel(Text("Waiting for you"))
         }
+    }
+}
+
+/// A sage comet circling the face while an agent is mid-turn: a bright head
+/// fading into a faint track, in the face's own shape (circle or rounded
+/// square), sitting just outside it on the list background.
+private struct AvatarRunningRing<S: InsettableShape>: View {
+    let shape: S
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var period: Double { 1.6 }
+
+    var body: some View {
+        TimelineView(.animation(paused: reduceMotion)) { context in
+            let t = context.date.timeIntervalSinceReferenceDate
+            let turn = reduceMotion ? 0 : (t / period).truncatingRemainder(dividingBy: 1)
+            let start = Angle.degrees(turn * 360)
+            ZStack {
+                shape.strokeBorder(Color.amux.sage.opacity(0.18), lineWidth: 2)
+                shape.strokeBorder(
+                    AngularGradient(
+                        stops: [
+                            .init(color: Color.amux.sage.opacity(0), location: 0),
+                            .init(color: Color.amux.sage.opacity(0), location: 0.55),
+                            .init(color: Color.amux.sage, location: 1),
+                        ],
+                        center: .center,
+                        startAngle: start,
+                        endAngle: start + .degrees(360)
+                    ),
+                    lineWidth: 2
+                )
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
 
