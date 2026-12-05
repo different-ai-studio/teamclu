@@ -54,7 +54,8 @@ public actor CloudAPISessionsRepository: SessionsRepository {
                         lastReadAt: parseCloudDate(row.lastReadAt),
                         pinnedAt: parseCloudDate(row.pinnedAt)
                     )
-                }
+                },
+                participantActorIDs: row.participantActorIds
             )
         }
     }
@@ -1112,6 +1113,8 @@ private struct CloudSessionFull: Decodable, Sendable {
     let source: String?
     /// The app the session belongs to; absent on older servers.
     let appId: String?
+    /// First participants by join time, at most 4; absent on older servers.
+    let participantActorIds: [String]?
 }
 
 private struct CloudSessionCreateRequest: Encodable, Sendable {

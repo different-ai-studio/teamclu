@@ -34,6 +34,9 @@ public struct SessionRecord: Equatable, Sendable {
     /// predates it — then the local unread count, read position and pin are
     /// left alone rather than reset.
     public var callerState: SessionCallerState? = nil
+    /// The first participants by join time, at most 4. nil when the server
+    /// predates the field, in which case the cached preview is left alone.
+    public var participantActorIDs: [String]? = nil
 }
 
 /// Per-caller fields of a list row: what only this user sees.

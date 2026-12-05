@@ -13026,6 +13026,17 @@ components:
             - string
             - "null"
           format: date-time
+        participantActorIds:
+          description: >-
+            The session's first participants by join time, at most 4, for the
+            mobile list's avatar. Served on GET /v1/sessions only (not
+            /v2/sessions); empty when the participant read fails. The full
+            roster is GET /v1/sessions/{sessionId}/participants.
+          type: array
+          maxItems: 4
+          items:
+            type: string
+            format: uuid
         appId:
           description: >-
             The app this session belongs to, when it was created from one

@@ -123,11 +123,13 @@ struct SessionListContent: View {
         }
 
         // The avatar shows the other side, Telegram-style: the primary agent
-        // first, then the creator, then anyone else who has spoken. The
-        // current user is left out — their own face says nothing about which
-        // session this is — unless nobody else is known yet.
+        // first, then the creator, then the participants the list carries,
+        // then anyone else seen speaking in the cached messages. The current
+        // user is left out — their own face says nothing about which session
+        // this is — unless nobody else is known yet.
         add(session.primaryAgentId)
         if !session.createdBy.isEmpty { add(session.createdBy) }
+        for id in session.participantPreviewIds { add(id) }
         for sender in senders { add(sender) }
         if let me = currentActorID, ids.contains(me) {
             ids.removeAll { $0 == me }
