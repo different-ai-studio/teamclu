@@ -241,7 +241,9 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     gap: AVATAR_GAP,
     paddingHorizontal: spacing.lg,
-    paddingVertical: 6,
+    // iOS gets ~8pt more per side from SwiftUI List's own row padding on top
+    // of the same insets; 14 lands both at ~92pt for a two-line row.
+    paddingVertical: 14,
   },
   summary: {
     color: colors.slate,
