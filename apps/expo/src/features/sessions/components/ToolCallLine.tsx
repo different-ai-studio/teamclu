@@ -10,6 +10,12 @@ export type ToolCallLineProps = {
   presentation: ToolCallPresentation;
   result?: ToolResult;
   timestamp?: string;
+  /**
+   * Turn detail page: one row, one disclosure, no timestamp. The arguments and
+   * the result open together under a single chevron, as iOS `CompactToolLine`
+   * does, instead of a RESULT row and a time under every call.
+   */
+  flat?: boolean;
 };
 
 /**
@@ -24,10 +30,11 @@ export type ToolCallLineProps = {
  * of pre-joined text and no status at all, so a failed tool was
  * indistinguishable from one that succeeded.
  */
-export function ToolCallLine({ presentation, result, timestamp }: ToolCallLineProps) {
+export function ToolCallLine({ presentation, result, timestamp, flat = false }: ToolCallLineProps) {
   const [showArguments, setShowArguments] = useState(false);
   const [showResult, setShowResult] = useState(false);
-  const canExpand = presentation.summary !== null;
+  const hasResult = Boolean(result && result.summary);
+  const canExpand = presentation.summary !== null || (flat && hasResult);
 
   const toggle = (set: (updater: (value: boolean) => boolean) => void) => () => {
     LayoutAnimation.configureNext({
@@ -38,6 +45,63 @@ export function ToolCallLine({ presentation, result, timestamp }: ToolCallLinePr
     });
     set((value) => !value);
   };
+
+  if (flat) {
+    // Same head as below; the line under it is the first line of the result
+    // when the call has no readable arguments (iOS `headPreview`).
+    const preview =
+      presentation.summary ?? (result?.summary ? firstLine(result.summary) : null);
+    return (
+      <View style={[styles.container, styles.containerFlat]}>
+        <Pressable
+          accessibilityHint={canExpand ? "Tap to show details" : undefined}
+          accessibilityLabel={`${presentation.label}, ${statusLabel(presentation.status)}`}
+          accessibilityRole="button"
+          disabled={!canExpand}
+          onPress={toggle(setShowArguments)}
+          style={styles.headerRow}
+        >
+          <ToolStatusDot status={presentation.status} />
+          <Text numberOfLines={1} style={styles.toolName}>
+            {presentation.label}
+          </Text>
+          {preview ? (
+            <Text ellipsizeMode="middle" numberOfLines={1} style={styles.summary}>
+              {preview}
+            </Text>
+          ) : null}
+          <View style={styles.resultSpacer} />
+          {canExpand ? (
+            <Ionicons
+              color={colors.slate}
+              name={showArguments ? "chevron-down" : "chevron-forward"}
+              size={9}
+            />
+          ) : null}
+        </Pressable>
+        {showArguments ? (
+          <View style={styles.detailRow}>
+            <View style={styles.detailRule} />
+            <View style={styles.detailStack}>
+              {presentation.summary ? (
+                <Text numberOfLines={10} selectable style={styles.detailText}>
+                  {presentation.description}
+                </Text>
+              ) : null}
+              {hasResult ? (
+                <>
+                  <Text style={styles.resultEyebrow}>RESULT</Text>
+                  <Text numberOfLines={20} selectable style={styles.detailText}>
+                    {result?.summary}
+                  </Text>
+                </>
+              ) : null}
+            </View>
+          </View>
+        ) : null}
+      </View>
+    );
+  }
 
   return (
     <View style={styles.container}>
@@ -100,6 +164,11 @@ export function ToolCallLine({ presentation, result, timestamp }: ToolCallLinePr
   );
 }
 
+function firstLine(text: string): string | null {
+  const line = text.split("\n", 1)[0]?.trim() ?? "";
+  return line.length > 0 ? line : null;
+}
+
 function statusLabel(status: ToolCallPresentation["status"]): string {
   switch (status) {
     case "running":
@@ -143,6 +212,13 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     gap: 12,
     paddingLeft: DETAIL_INSET,
+  },
+  detailStack: {
+    flex: 1,
+    gap: 6,
+  },
+  containerFlat: {
+    paddingVertical: 6,
   },
   detailRule: {
     backgroundColor: colors.hairline,

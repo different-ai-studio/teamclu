@@ -5,10 +5,14 @@ import UIKit
 
 public struct StreamingTextView: View {
     public let content: String
+    /// Text straight on the page with no bubble behind it (the turn detail
+    /// page, where the finished reply is not in a bubble either).
+    public let plain: Bool
     @State private var cursorVisible = true
 
-    public init(content: String) {
+    public init(content: String, plain: Bool = false) {
         self.content = content
+        self.plain = plain
     }
 
     public var body: some View {
@@ -21,9 +25,9 @@ public struct StreamingTextView: View {
                 .font(.subheadline)
                 .opacity(cursorVisible ? 1 : 0)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 18))
+        .padding(.horizontal, plain ? 0 : 14)
+        .padding(.vertical, plain ? 8 : 10)
+        .background(plain ? Color.clear : Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 18))
         .contextMenu {
             Button {
                 #if canImport(UIKit)

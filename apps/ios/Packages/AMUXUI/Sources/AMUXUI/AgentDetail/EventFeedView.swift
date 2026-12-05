@@ -41,6 +41,10 @@ public struct EventBubbleView: View {
     /// `StreamingDetailView` collects the whole turn's files and renders them
     /// once at the end, so rendering them here too would double them up.
     var showsAttachments: Bool = true
+    /// Plain layout for `StreamingDetailView`: the reply and errors sit
+    /// straight on the page instead of in glass cards. The detail page is a
+    /// single agent's trace, so the bubbles only added chrome.
+    var flat: Bool = false
     /// Actor map built by the parent once per recomputeGroups cycle.
     /// Replaces the per-row @Query(CachedActor) so ~100 bubbles don't
     /// each register a SwiftData observation.
@@ -77,6 +81,7 @@ public struct EventBubbleView: View {
                 onRetryOutbox: ((String) -> Void)? = nil,
                 showsAssistantHeader: Bool = true,
                 showsAttachments: Bool = true,
+                flat: Bool = false,
                 actorMap: CachedActorMap = .empty,
                 onEdit: (() -> Void)? = nil,
                 onDelete: (() -> Void)? = nil,
@@ -93,6 +98,7 @@ public struct EventBubbleView: View {
         self.onRetryOutbox = onRetryOutbox
         self.showsAssistantHeader = showsAssistantHeader
         self.showsAttachments = showsAttachments
+        self.flat = flat
         self.actorMap = actorMap
         self.onEdit = onEdit
         self.onDelete = onDelete
@@ -358,16 +364,26 @@ public struct EventBubbleView: View {
                 AgentReplyHeader(agentName: senderDisplayName, modelName: modelDisplayName)
             }
             HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 4) {
+                if flat {
                     MarkdownRenderer(content: event.text ?? "")
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .liquidGlass(in: RoundedRectangle(cornerRadius: 18), interactive: false)
-                .contextMenu {
-                    MessageContextMenu(text: event.text ?? "")
+                        .padding(.vertical, 8)
+                        .contentShape(Rectangle())
+                        .contextMenu {
+                            MessageContextMenu(text: event.text ?? "")
+                        }
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        MarkdownRenderer(content: event.text ?? "")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .liquidGlass(in: RoundedRectangle(cornerRadius: 18), interactive: false)
+                    .contextMenu {
+                        MessageContextMenu(text: event.text ?? "")
+                    }
                 }
             }
 
@@ -420,7 +436,7 @@ public struct EventBubbleView: View {
     // MARK: - Error
 
     private var errorBlock: some View {
-        ErrorBlockView(message: event.text ?? String(localized: "Unknown error"))
+        ErrorBlockView(message: event.text ?? String(localized: "Unknown error"), plain: flat)
     }
 }
 
@@ -810,9 +826,11 @@ struct ThinkingBlockView: View {
 
 struct ErrorBlockView: View {
     let message: String
+    /// No glass card: the icon and colour already mark it as an error.
+    var plain: Bool = false
 
-    var body: some View {
-        HStack(spacing: 8) {
+    private var content: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(Color.amux.cinnabarDeep)
             Text(message)
@@ -821,10 +839,20 @@ struct ErrorBlockView: View {
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(12)
-        .liquidGlass(in: RoundedRectangle(cornerRadius: 12),
-                     tint: Color.amux.cinnabarDeep,
-                     interactive: false)
+    }
+
+    var body: some View {
+        Group {
+            if plain {
+                content.padding(.vertical, 4)
+            } else {
+                content
+                    .padding(12)
+                    .liquidGlass(in: RoundedRectangle(cornerRadius: 12),
+                                 tint: Color.amux.cinnabarDeep,
+                                 interactive: false)
+            }
+        }
         .padding(.horizontal, 16)
         .padding(.vertical, 4)
         .contextMenu {
@@ -836,21 +864,33 @@ struct ErrorBlockView: View {
 // MARK: - TypingIndicatorView
 
 struct TypingIndicatorView: View {
+    /// Bare dots, no glass bubble (the turn detail page).
+    var plain: Bool = false
     @State private var phase = 0.0
 
-    var body: some View {
+    private var dots: some View {
         HStack(spacing: 5) {
             ForEach(0..<3) { i in
                 Circle()
                     .fill(Color.amux.slate)
-                    .frame(width: 8, height: 8)
+                    .frame(width: plain ? 6 : 8, height: plain ? 6 : 8)
                     .scaleEffect(dotScale(for: i))
                     .opacity(dotOpacity(for: i))
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .liquidGlass(in: RoundedRectangle(cornerRadius: 18), interactive: false)
+    }
+
+    var body: some View {
+        Group {
+            if plain {
+                dots.padding(.vertical, 8)
+            } else {
+                dots
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .liquidGlass(in: RoundedRectangle(cornerRadius: 18), interactive: false)
+            }
+        }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)
         .padding(.vertical, 4)

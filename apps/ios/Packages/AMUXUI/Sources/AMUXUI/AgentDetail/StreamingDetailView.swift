@@ -264,18 +264,21 @@ public struct StreamingDetailView: View {
                             // together at the end rather than scattered
                             // through its reply segments.
                             showsAttachments: false,
+                            // No cards on this page: one agent's trace reads
+                            // as a document, not a conversation.
+                            flat: true,
                             actorMap: cachedActorMap
                         )
                         .id(event.id)
                     }
 
                     if stillStreaming, !liveText.isEmpty {
-                        StreamingTextView(content: liveText)
+                        StreamingTextView(content: liveText, plain: true)
                             .id("detail-streaming")
                     }
 
                     if snapshot.isActive || stillStreaming {
-                        TypingIndicatorView()
+                        TypingIndicatorView(plain: true)
                             .id("detail-typing")
                     }
 

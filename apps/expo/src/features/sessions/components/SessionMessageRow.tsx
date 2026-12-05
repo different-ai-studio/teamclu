@@ -70,6 +70,12 @@ export type SessionMessageRowProps = {
   feedbackKind?: FeedbackKind | null;
   /** Thumbs on agent replies — iOS `CompletedTurnBubbleView.onFeedback`. */
   onFeedback?: (kind: FeedbackKind) => void;
+  /**
+   * Plain layout for the turn detail page: no bubbles, cards or captions.
+   * The reply, thinking and notes sit straight on the page; the header already
+   * names the agent and model for the whole turn. iOS `EventBubbleView.flat`.
+   */
+  flat?: boolean;
 };
 
 export function normalizeBody(message: SessionMessage): string {
@@ -143,6 +149,7 @@ export function SessionMessageRow({
   toolResult,
   feedbackKind = null,
   onFeedback,
+  flat = false,
 }: SessionMessageRowProps) {
   const { t: tHook } = useTranslation();
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
@@ -289,24 +296,26 @@ export function SessionMessageRow({
     const preview = buildThinkingPreview(message.content);
     return (
       <View style={[styles.row, styles.thinkingRow, styles.rowOther]}>
-        <View style={styles.thinkingGutter} />
+        {flat ? null : <View style={styles.thinkingGutter} />}
         <Pressable
           accessibilityHint={tHook("Tap to expand")}
           accessibilityRole="button"
           onPress={() => setNoteExpanded((value) => !value)}
           style={({ pressed }) => [
-            styles.thinkingSurface,
+            flat ? styles.thinkingFlat : styles.thinkingSurface,
             pressed ? styles.surfacePressed : null,
           ]}
         >
           <View style={styles.thinkingHeaderRow}>
             <View style={styles.thinkingTitleRow}>
-              <Ionicons
-                color={colors.slate}
-                name={noteExpanded ? "chevron-down" : "chevron-forward"}
-                size={12}
-              />
-              <Ionicons color={colors.slate} name="sparkles-outline" size={13} />
+              {flat ? null : (
+                <Ionicons
+                  color={colors.slate}
+                  name={noteExpanded ? "chevron-down" : "chevron-forward"}
+                  size={12}
+                />
+              )}
+              <Ionicons color={colors.slate} name="sparkles-outline" size={flat ? 11 : 13} />
               <Text style={styles.thinkingLabel}>{tHook("Thinking")}</Text>
               {!noteExpanded ? (
                 <Text numberOfLines={1} style={styles.thinkingPreview}>
@@ -314,10 +323,17 @@ export function SessionMessageRow({
                 </Text>
               ) : null}
             </View>
-            {timestamp ? <Text style={styles.thinkingTime}>{timestamp}</Text> : null}
+            {timestamp && !flat ? <Text style={styles.thinkingTime}>{timestamp}</Text> : null}
+            {flat ? (
+              <Ionicons
+                color={colors.slate}
+                name={noteExpanded ? "chevron-down" : "chevron-forward"}
+                size={9}
+              />
+            ) : null}
           </View>
           {noteExpanded ? (
-            <View style={styles.thinkingExpanded}>
+            <View style={flat ? styles.thinkingExpandedFlat : styles.thinkingExpanded}>
               <Text style={styles.thinkingExpandedText}>{body}</Text>
             </View>
           ) : null}
@@ -329,6 +345,7 @@ export function SessionMessageRow({
   if (kindKey === "agent_tool_call") {
     return (
       <ToolCallLine
+        flat={flat}
         presentation={toolCallPresentation(message, toolResult)}
         result={toolResult}
         timestamp={timestamp}
@@ -351,6 +368,7 @@ export function SessionMessageRow({
           style={({ pressed }) => [
             styles.surface,
             styles.surfaceNote,
+            flat ? styles.surfaceFlat : null,
             pressed ? styles.surfacePressed : null,
           ]}
         >
@@ -382,7 +400,11 @@ export function SessionMessageRow({
   // People's messages from the desktop carry mention/skill tokens written for
   // the model; show them as @Name and /name (iOS MentionDisplayText).
   const body = isAgentReply ? normalizeBody(message) : mentionPlainText(normalizeBody(message)) || normalizeBody(message);
-  const captionLabel = isOwnMessage
+  // Flat (turn detail): every non-own row is the agent's, named in the header.
+  const isFlatRow = flat && !isOwnMessage;
+  const captionLabel = isFlatRow
+    ? ""
+    : isOwnMessage
     ? tHook("You")
     : isAgentReply
       ? [senderName, message.model].filter(Boolean).join(" · ")
@@ -407,13 +429,17 @@ export function SessionMessageRow({
         accessibilityHint={tHook("Long-press to copy or delete")}
         delayLongPress={350}
         onLongPress={handleLongPress}
-        style={({ pressed }) => [
-          styles.surface,
-          isAgentReply ? styles.surfaceAgent : styles.surfaceBounded,
-          !isAgentReply && hasBlockMarkdown(body) ? styles.surfaceBlock : null,
-          isOwnMessage ? styles.surfaceOwn : styles.surfaceOther,
-          pressed ? styles.surfacePressed : null,
-        ]}
+        style={({ pressed }) =>
+          isFlatRow
+            ? [styles.surface, styles.surfaceAgent, styles.surfaceFlat]
+            : [
+                styles.surface,
+                isAgentReply ? styles.surfaceAgent : styles.surfaceBounded,
+                !isAgentReply && hasBlockMarkdown(body) ? styles.surfaceBlock : null,
+                isOwnMessage ? styles.surfaceOwn : styles.surfaceOther,
+                pressed ? styles.surfacePressed : null,
+              ]
+        }
       >
 
         {replyToMessage ? (
@@ -464,7 +490,7 @@ export function SessionMessageRow({
 
         {body.length > 0 ? (
           <MessageMarkdown
-            definiteWidth={isAgentReply || hasBlockMarkdown(body)}
+            definiteWidth={isAgentReply || isFlatRow || hasBlockMarkdown(body)}
             palette={isOwnMessage ? OWN_PALETTE : OTHER_PALETTE}
             streaming={isStreaming}
             style={isOwnMessage ? ownMarkdown : otherMarkdown}
@@ -509,7 +535,7 @@ export function SessionMessageRow({
               })}
             </View>
           ) : null}
-          {timestamp ? (
+          {timestamp && !isFlatRow ? (
             <Text
               style={[styles.time, isOwnMessage ? styles.timeOwn : styles.timeOther]}
             >
@@ -701,6 +727,13 @@ const styles = StyleSheet.create({
   surfaceAgent: {
     alignSelf: "stretch",
   },
+  /* Turn detail: text straight on the page, aligned with the tool lines. */
+  surfaceFlat: {
+    backgroundColor: "transparent",
+    maxWidth: "100%",
+    paddingHorizontal: 0,
+    paddingVertical: spacing.sm,
+  },
   surfaceOther: {
     backgroundColor: colors.paper,
     borderColor: colors.hairline,
@@ -741,6 +774,17 @@ const styles = StyleSheet.create({
     marginTop: 6,
     paddingHorizontal: 10,
     paddingVertical: 8,
+  },
+  /* Same hairline left rule as an expanded tool line, no box. */
+  thinkingExpandedFlat: {
+    borderLeftColor: colors.hairline,
+    borderLeftWidth: StyleSheet.hairlineWidth,
+    marginTop: 6,
+    paddingLeft: 12,
+  },
+  thinkingFlat: {
+    flex: 1,
+    paddingVertical: 4,
   },
   thinkingExpandedText: {
     color: colors.basalt,
