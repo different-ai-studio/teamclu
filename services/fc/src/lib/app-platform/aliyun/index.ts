@@ -47,6 +47,7 @@ function aliyunCompute(profile: AppsOssProfile): ComputeDriver {
         ...options,
         bucket: profile.bucket,
         role: process.env.ROLE_ARN,
+        resourceGroupId: process.env.APPS_FC_RESOURCE_GROUP_ID?.trim() || undefined,
         region,
         // Read when a function is created or updated, the only calls that send
         // it: a half-set APPS_FC_VPC_* then fails the deploy that needs it,

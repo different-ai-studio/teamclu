@@ -230,6 +230,20 @@ test("ensureFunction updates code when the function already exists", async () =>
   assert.ok(!calls.some((c) => c[0] === "createFunction"));
 });
 
+test("new functions use the configured FC resource group", async () => {
+  const notFound = Object.assign(new Error("not found"), { statusCode: 404, code: "FunctionNotFound" });
+  const { client, calls } = fakeClient({ getFunction: async () => { throw notFound; } });
+  const resourceGroupId = "rg-dev-app-fc";
+  const ops = makeFcOps(client, { ...OPS_CONFIG, resourceGroupId });
+  await ops.ensureFunction("tc-app-1", {
+    declaration: NODE_DECL,
+    ossObjectName: "apps/1/code.zip",
+    env: { PORT: "9000" },
+  });
+  const create = calls.find((call) => call[0] === "createFunction")[1].body;
+  assert.equal(create.resourceGroupId, resourceGroupId);
+});
+
 test("ensureFunction passes the declared FC runtime and start config through on create", async () => {
   const notFound = Object.assign(new Error("not found"), { statusCode: 404, code: "FunctionNotFound" });
   const { client, calls } = fakeClient({ getFunction: async () => { throw notFound; } });

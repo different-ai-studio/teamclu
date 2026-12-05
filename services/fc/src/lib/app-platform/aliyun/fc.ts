@@ -123,6 +123,8 @@ export interface FcOpsConfig {
   bucket: string;
   role: string | undefined;
   region: string;
+  /** Optional FC resource group for new functions. Existing functions are never moved. */
+  resourceGroupId?: string;
   /**
    * How a deployed container function logs into the image registry, and the
    * host it reaches it on. Absent on a deployment with no registry — which is
@@ -635,6 +637,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
         const body = new $fc.CreateFunctionInput({
           environmentVariables: { ...args.env, [DEPLOY_MARKER]: randomBytes(16).toString("hex") },
           functionName,
+          resourceGroupId: cfg.resourceGroupId,
           handler: "index.handler",
           memorySize: 512, cpu: 0.5, timeout: 60, diskSize: 512,
           role: cfg.role,
