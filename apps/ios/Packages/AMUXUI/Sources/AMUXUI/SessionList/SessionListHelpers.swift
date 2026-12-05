@@ -612,10 +612,10 @@ struct AgentRowView: View {
                 activity: activity
             )
 
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 4) {
                 titleLine
                 HStack(alignment: .center, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 1) {
+                    VStack(alignment: .leading, spacing: 2) {
                         if let context { contextLine(context) }
                         previewText
                     }
@@ -628,7 +628,7 @@ struct AgentRowView: View {
             }
             .frame(maxWidth: .infinity, minHeight: SessionAvatar.size, alignment: .topLeading)
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 6)
         // Separator starts under the text, as in Telegram, not under the avatar.
         .alignmentGuide(.listRowSeparatorLeading) { _ in Self.textIndent }
     }
