@@ -8,12 +8,12 @@
  * `APPS_INFRA_PROFILES` adds named profiles, each a complete replacement for
  * the account-specific variables:
  *
- *     {"banana": {"APPS_ACCESS_KEY_ID": "…", "APPS_ACCESS_KEY_SECRET": "…",
+ *     {"second": {"APPS_ACCESS_KEY_ID": "…", "APPS_ACCESS_KEY_SECRET": "…",
  *                 "APPS_OSS_BUCKET": "…", "ROLE_ARN": "…", …}}
  *
  * and `APPS_INFRA_ORG_PROFILES` says which org's NEW apps land in which one:
  *
- *     {"<org uuid>": "banana"}
+ *     {"<org uuid>": "second"}
  *
  * An app records the profile it was deployed under in `amux.apps.infra_profile`
  * (null = default), and every operation on it — deploy, files, data, logs,

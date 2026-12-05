@@ -21,17 +21,17 @@ import { resolveAppConnectionString } from "../../src/lib/provisioning/app-postg
 import { createFakeAppPlatform } from "../fixtures/app-platform/fake.js";
 import { installOriginEnv } from "../fixtures/apps-origin-auth/config.js";
 
-const ORG_BANANA = "5f7cb659-7302-4465-85b1-68a64bb3322e";
+const ORG_SECOND = "0b6d1c2e-1111-4a2b-9c3d-000000000001";
 const ORG_OTHER = "89a9d5c7-2646-4a17-b644-86d0582d9135";
 const APP_ID = "6f1c2a4e-8b3d-4c5e-9f70-1a2b3c4d5e6f";
 
-const BANANA = {
-  APPS_ACCESS_KEY_ID: "LTAIbanana",
-  APPS_ACCESS_KEY_SECRET: "banana-secret",
-  APPS_OSS_BUCKET: "banana-apps",
-  ROLE_ARN: "acs:ram::1457752404144823:role/banana-fc",
-  APPS_FC_ROUTE_DOMAIN: "banana.origins.test",
-  APPS_DB_ADMIN_URL: "postgres://admin:pw@banana-db:5432/postgres",
+const SECOND = {
+  APPS_ACCESS_KEY_ID: "LTAIsecond",
+  APPS_ACCESS_KEY_SECRET: "second-secret",
+  APPS_OSS_BUCKET: "second-apps",
+  ROLE_ARN: "acs:ram::100000000000002:role/second-fc",
+  APPS_FC_ROUTE_DOMAIN: "second.origins.test",
+  APPS_DB_ADMIN_URL: "postgres://admin:pw@second-db:5432/postgres",
 };
 
 const DEFAULT_ACCOUNT = {
@@ -41,7 +41,7 @@ const DEFAULT_ACCOUNT = {
   ENDPOINT: "https://oss-cn-shenzhen.aliyuncs.com",
   REGION: "cn-shenzhen",
   APPS_OSS_BUCKET: "default-apps",
-  ROLE_ARN: "acs:ram::1317424610922997:role/default-fc",
+  ROLE_ARN: "acs:ram::100000000000001:role/default-fc",
   APPS_FC_VPC_ID: "vpc-default",
   APPS_FC_VSWITCH_ID: "vsw-default",
   APPS_FC_SECURITY_GROUP_ID: "sg-default",
@@ -51,7 +51,7 @@ const DEFAULT_ACCOUNT = {
 };
 
 const TOUCHED = [
-  ...Object.keys(DEFAULT_ACCOUNT), ...Object.keys(BANANA),
+  ...Object.keys(DEFAULT_ACCOUNT), ...Object.keys(SECOND),
   "APPS_INFRA_PROFILES", "APPS_INFRA_ORG_PROFILES", "APPS_FC_ORIGIN_MODE",
 ];
 let saved: Record<string, string | undefined>;
@@ -62,8 +62,8 @@ beforeEach(() => {
   restoreOrigin = installOriginEnv();
   delete process.env.APPS_FC_ORIGIN_MODE;
   Object.assign(process.env, DEFAULT_ACCOUNT);
-  process.env.APPS_INFRA_PROFILES = JSON.stringify({ banana: BANANA });
-  process.env.APPS_INFRA_ORG_PROFILES = JSON.stringify({ [ORG_BANANA]: "banana", [ORG_OTHER]: "default" });
+  process.env.APPS_INFRA_PROFILES = JSON.stringify({ second: SECOND });
+  process.env.APPS_INFRA_ORG_PROFILES = JSON.stringify({ [ORG_SECOND]: "second", [ORG_OTHER]: "default" });
 });
 
 afterEach(() => {
@@ -81,14 +81,14 @@ test("the default profile is the deployment's own environment", () => {
   assert.equal(infraEnv("default"), process.env);
   assert.equal(normalizeInfraProfile("default"), null);
   assert.equal(normalizeInfraProfile("  "), null);
-  assert.deepEqual(infraProfileNames(), ["default", "banana"]);
+  assert.deepEqual(infraProfileNames(), ["default", "second"]);
 });
 
 test("a named profile inherits no account-specific variable from the default one", () => {
-  const env = infraEnv("banana");
-  assert.equal(env.APPS_OSS_BUCKET, "banana-apps");
-  assert.equal(env.ROLE_ARN, BANANA.ROLE_ARN);
-  assert.equal(env.APPS_DB_ADMIN_URL, BANANA.APPS_DB_ADMIN_URL);
+  const env = infraEnv("second");
+  assert.equal(env.APPS_OSS_BUCKET, "second-apps");
+  assert.equal(env.ROLE_ARN, SECOND.ROLE_ARN);
+  assert.equal(env.APPS_DB_ADMIN_URL, SECOND.APPS_DB_ADMIN_URL);
   // Left unset by the profile, so unset — not the default account's VPC.
   assert.equal(env.APPS_FC_VPC_ID, undefined);
   assert.equal(env.APPS_FC_VSWITCH_ID, undefined);
@@ -109,33 +109,33 @@ test("profiles are validated, and their values never echoed", () => {
   const bad = (profiles: unknown, re: RegExp) => {
     process.env.APPS_INFRA_PROFILES = typeof profiles === "string" ? profiles : JSON.stringify(profiles);
     process.env.APPS_INFRA_ORG_PROFILES = "";
-    assert.throws(() => infraEnv("banana"), (e: unknown) => e instanceof InfraProfileError && re.test(e.message));
+    assert.throws(() => infraEnv("second"), (e: unknown) => e instanceof InfraProfileError && re.test(e.message));
   };
   bad("{nope", /not valid JSON/);
-  bad({ banana: { ...BANANA, ACCESS_KEY_ID: "x" } }, /ACCESS_KEY_ID is not an account-specific variable/);
-  bad({ banana: { ...BANANA, APPS_ACCESS_KEY_ID: "" } }, /must set APPS_ACCESS_KEY_ID/);
-  bad({ banana: { ...BANANA, APPS_OSS_BUCKET: undefined } }, /must set APPS_OSS_BUCKET/);
-  bad({ Banana: BANANA }, /invalid profile name/);
-  bad({ default: BANANA }, /invalid profile name/);
-  process.env.APPS_INFRA_PROFILES = JSON.stringify({ banana: { ...BANANA, APPS_ACCESS_KEY_SECRET: "s3cr3t-value" } });
-  process.env.APPS_INFRA_ORG_PROFILES = JSON.stringify({ [ORG_BANANA]: "nope" });
-  assert.throws(() => orgInfraProfile(ORG_BANANA), (e: unknown) =>
+  bad({ second: { ...SECOND, ACCESS_KEY_ID: "x" } }, /ACCESS_KEY_ID is not an account-specific variable/);
+  bad({ second: { ...SECOND, APPS_ACCESS_KEY_ID: "" } }, /must set APPS_ACCESS_KEY_ID/);
+  bad({ second: { ...SECOND, APPS_OSS_BUCKET: undefined } }, /must set APPS_OSS_BUCKET/);
+  bad({ Second: SECOND }, /invalid profile name/);
+  bad({ default: SECOND }, /invalid profile name/);
+  process.env.APPS_INFRA_PROFILES = JSON.stringify({ second: { ...SECOND, APPS_ACCESS_KEY_SECRET: "s3cr3t-value" } });
+  process.env.APPS_INFRA_ORG_PROFILES = JSON.stringify({ [ORG_SECOND]: "nope" });
+  assert.throws(() => orgInfraProfile(ORG_SECOND), (e: unknown) =>
     e instanceof InfraProfileError && /unknown profile/.test(e.message) && !e.message.includes("s3cr3t"));
 });
 
 test("orgs map to the profile their new apps land in", () => {
-  assert.equal(orgInfraProfile(ORG_BANANA), "banana");
-  assert.equal(orgInfraProfile(ORG_BANANA.toUpperCase()), "banana");
+  assert.equal(orgInfraProfile(ORG_SECOND), "second");
+  assert.equal(orgInfraProfile(ORG_SECOND.toUpperCase()), "second");
   assert.equal(orgInfraProfile(ORG_OTHER), null, "naming the default profile is the same as no entry");
   assert.equal(orgInfraProfile("00000000-0000-0000-0000-000000000000"), null);
   assert.equal(orgInfraProfile(null), null);
 });
 
 test("the Aliyun provider resolves a named profile entirely from that profile", () => {
-  const banana = resolveAppPlatform("banana");
-  assert.equal(banana.error, undefined);
-  assert.equal(banana.platform!.bucket, "banana-apps");
-  assert.equal(banana.platform!.compute.joinsPrivateNetwork(), false, "the default VPC is not inherited");
+  const second = resolveAppPlatform("second");
+  assert.equal(second.error, undefined);
+  assert.equal(second.platform!.bucket, "second-apps");
+  assert.equal(second.platform!.compute.joinsPrivateNetwork(), false, "the default VPC is not inherited");
   const fallback = resolveAppPlatform(null);
   assert.equal(fallback.platform!.bucket, "default-apps");
   assert.equal(fallback.platform!.compute.joinsPrivateNetwork(), true);
@@ -144,27 +144,27 @@ test("the Aliyun provider resolves a named profile entirely from that profile", 
 test("deploy deps for a profile use that account's cloud, route domain and database", async () => {
   const fakes = {
     default: createFakeAppPlatform({ bucket: "default-apps" }),
-    banana: createFakeAppPlatform({ bucket: "banana-apps" }),
+    second: createFakeAppPlatform({ bucket: "second-apps" }),
   };
   setAppPlatformForTests((profile) => ({ platform: fakes[(profile ?? "default") as keyof typeof fakes].platform }));
   resetAppPlatformDepsForTests();
 
-  const deps = makeDeployDeps("banana");
+  const deps = makeDeployDeps("second");
   assert.ok("startDeploy" in deps && deps.startDeploy && deps.finalizeDeploy);
   const started = await deps.startDeploy({ appId: APP_ID, slug: "demo", region: "x", buildKind: "node" } as any);
-  assert.match(started.presignedPut!, /^https:\/\/banana-apps\./);
+  assert.match(started.presignedPut!, /^https:\/\/second-apps\./);
   await deps.finalizeDeploy({
     appId: APP_ID, slug: "demo", appType: "static_web",
     fcFunctionName: started.fcFunctionName, ossObjectName: started.ossObjectName!,
   });
-  assert.equal(fakes.banana.state.functions.size, 1, "the function went to the profile's account");
+  assert.equal(fakes.second.state.functions.size, 1, "the function went to the profile's account");
   assert.equal(fakes.default.state.functions.size, 0, "and not to the default one");
-  const [domain] = [...fakes.banana.state.customDomains.keys()];
-  assert.ok(domain.endsWith(".banana.origins.test"), `origin under the profile's route domain, got ${domain}`);
+  const [domain] = [...fakes.second.state.customDomains.keys()];
+  assert.ok(domain.endsWith(".second.origins.test"), `origin under the profile's route domain, got ${domain}`);
 
-  assert.ok(makeAppDataDeps("banana").appData, "the profile's database is configured");
-  process.env.APPS_INFRA_PROFILES = JSON.stringify({ banana: { ...BANANA, APPS_DB_ADMIN_URL: undefined } });
-  assert.match(String(makeAppDataDeps("banana").appDataUnavailableReason), /APPS_DB_ADMIN_URL/,
+  assert.ok(makeAppDataDeps("second").appData, "the profile's database is configured");
+  process.env.APPS_INFRA_PROFILES = JSON.stringify({ second: { ...SECOND, APPS_DB_ADMIN_URL: undefined } });
+  assert.match(String(makeAppDataDeps("second").appDataUnavailableReason), /APPS_DB_ADMIN_URL/,
     "and a profile without one does not borrow the default account's");
 });
 
@@ -175,12 +175,12 @@ test("an unknown profile makes its deploy unavailable, naming why", () => {
 test("undeploy cleanup reaches the account named in the operation snapshot", async () => {
   const fakes = {
     default: createFakeAppPlatform(),
-    banana: createFakeAppPlatform(),
+    second: createFakeAppPlatform(),
   };
   setAppPlatformForTests((profile) => ({ platform: fakes[(profile ?? "default") as keyof typeof fakes].platform }));
   const op = {
     id: "op-1", lease_owner: "me",
-    snapshot: { appId: APP_ID, slug: "demo", functionName: "a-banana", oauthClientId: null, originDomain: null, infraProfile: "banana" },
+    snapshot: { appId: APP_ID, slug: "demo", functionName: "a-second", oauthClientId: null, originDomain: null, infraProfile: "second" },
     steps: {},
   };
   const store = {
@@ -194,15 +194,15 @@ test("undeploy cleanup reaches the account named in the operation snapshot", asy
     store,
     deps: (profile) => { seen.push(profile); return makeAppUndeployDeps(profile); },
   });
-  assert.deepEqual(seen, ["banana"]);
-  assert.ok(fakes.banana.state.calls.includes("deleteFunction a-banana"));
+  assert.deepEqual(seen, ["second"]);
+  assert.ok(fakes.second.state.calls.includes("deleteFunction a-second"));
   assert.equal(fakes.default.state.calls.length, 0);
 });
 
 test("a deployed app's DATABASE_URL never points at the default account's database", () => {
-  const conn = "postgres://app_x:pw@banana-db:5432/tc_org_abc";
+  const conn = "postgres://app_x:pw@second-db:5432/tc_org_abc";
   // The profile sets no APPS_DB_APP_URL: the admin host is the one to use.
-  assert.equal(resolveAppConnectionString(conn, BANANA.APPS_DB_ADMIN_URL, undefined, infraEnv("banana")), conn);
+  assert.equal(resolveAppConnectionString(conn, SECOND.APPS_DB_ADMIN_URL, undefined, infraEnv("second")), conn);
   // Whereas the default account rewrites to its private host, as before.
   assert.match(resolveAppConnectionString(conn, DEFAULT_ACCOUNT.APPS_DB_ADMIN_URL, undefined, infraEnv(null)), /@default-db-private:5432\/tc_org_abc$/);
 });

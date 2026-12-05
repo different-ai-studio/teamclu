@@ -19,7 +19,7 @@ insert into amux.apps(id, team_id, created_by_actor_id, name, slug, type, org_id
 values ('00000000-0000-0000-0612-000000000003', '00000000-0000-0000-0612-000000000001', '00000000-0000-0000-0612-000000000002', 'Infra', 'infra-profile-test', 'static_web', '00000000-0000-0000-0612-000000000005');
 
 select is((select infra_profile from amux.apps where id = '00000000-0000-0000-0612-000000000003'), null, 'a new app starts in the default account');
-select lives_ok($$update amux.apps set infra_profile = 'banana' where id = '00000000-0000-0000-0612-000000000003'$$,
+select lives_ok($$update amux.apps set infra_profile = 'second' where id = '00000000-0000-0000-0612-000000000003'$$,
   'the platform can place an app');
 select throws_like($$update amux.apps set infra_profile = 'default' where id = '00000000-0000-0000-0612-000000000003'$$,
   '%apps_infra_profile_check%', 'the default account is stored as null, never by name');
@@ -30,7 +30,7 @@ select throws_like($$update amux.apps set infra_profile = 'Bad Name' where id = 
 insert into amux.app_lifecycle_operations(app_id, kind, snapshot)
 values ('00000000-0000-0000-0612-000000000003', 'undeploy', jsonb_build_object('appId', '00000000-0000-0000-0612-000000000003'));
 select is((select snapshot->>'infraProfile' from amux.app_lifecycle_operations where app_id = '00000000-0000-0000-0612-000000000003'),
-  'banana', 'an operation remembers the account its resources are in');
+  'second', 'an operation remembers the account its resources are in');
 
 -- ── the guard, as a PostgREST caller sees it ─────────────────────────────
 -- Exercised on a scratch table so row-level security on amux.apps (which
@@ -42,9 +42,9 @@ insert into infra_guard_probe values (1, null);
 grant all on infra_guard_probe to authenticated;
 
 set local role authenticated;
-select throws_ok($$update infra_guard_probe set infra_profile = 'banana' where id = 1$$,
+select throws_ok($$update infra_guard_probe set infra_profile = 'second' where id = 1$$,
   '42501', 'apps.infra_profile is written by the platform only', 'a client cannot move an app to another account');
-select throws_ok($$insert into infra_guard_probe values (2, 'banana')$$,
+select throws_ok($$insert into infra_guard_probe values (2, 'second')$$,
   '42501', 'apps.infra_profile is written by the platform only', 'a client cannot create an app in another account');
 select lives_ok($$insert into infra_guard_probe values (3, null)$$, 'a client still creates apps in the default place');
 reset role;
