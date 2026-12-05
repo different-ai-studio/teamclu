@@ -186,6 +186,11 @@ public struct SessionDetailView: View {
 
     private var transcript: some View {
         let actorMap = cachedActorMap
+        let actorsByID = Dictionary(
+            cachedActors.map { ($0.actorId, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let me = viewModel.currentHumanActorIDRef
         let attachmentsByActor = Dictionary(
             sessionAttachments.map { ($0.actorID, $0) },
             uniquingKeysWith: { first, _ in first }
@@ -226,6 +231,10 @@ public struct SessionDetailView: View {
                             }
                             selectableRow(item) {
                                 feedItemRow(item, actorMap: actorMap, attachmentsByActor: attachmentsByActor)
+                                    .feedSenderGutter(
+                                        feedSender(for: item, actorsByID: actorsByID, me: me),
+                                        isRunStart: viewModel.feedSenderRunStarts.contains(item.id)
+                                    )
                             }
                             .background(highlightedFeedID == item.id ? Color.amux.cinnabar.opacity(0.10) : .clear)
                         }
@@ -1271,6 +1280,29 @@ public struct SessionDetailView: View {
 
     /// Resolve an agent actor id to a member-sheet display name. Falls
     /// back to a truncated id so an unmapped sender still has a label.
+    /// Who a row is from, for the avatar column. Agent turns are always the
+    /// agent's; a message is the signed-in user's when its sender is.
+    private func feedSender(
+        for item: FeedItem,
+        actorsByID: [String: CachedActor],
+        me: String?
+    ) -> FeedSender? {
+        guard let id = item.senderActorID else { return nil }
+        let actor = actorsByID[id]
+        let isTurn: Bool
+        switch item {
+        case .completedTurn, .activeStream: isTurn = true
+        default: isTurn = false
+        }
+        return FeedSender(
+            actorID: id,
+            displayName: isTurn ? agentDisplayName(for: id) : (actor?.displayName ?? ""),
+            isAgent: isTurn || actor?.isAgent == true,
+            avatarURL: actor?.avatarURL,
+            isCurrentUser: !isTurn && (id.isEmpty || id == me)
+        )
+    }
+
     private func agentDisplayName(for agentID: String) -> String {
         viewModel.memberSheetAgents.first(where: { $0.id == agentID })?.displayName
             ?? String(agentID.prefix(8))
@@ -1339,15 +1371,10 @@ public struct SessionDetailView: View {
             // `TurnRoute` would be silently dropped by SwiftUI when the
             // type doesn't match the path's element type.
             //
-            // `isPending` is true between send-tap and the first ACP
-            // delta/event arrival. In that window the card is surfaced
-            // by `markAgentWorking()` priming `streamingAgentSet` —
-            // there are no runtime events and no live text buffer yet,
-            // so we render the cinnabar breathing light + "Agent
-            // loading…". The first delta both populates `runtimeEvents`
-            // /`streamingTextByAgent` and flips `isPending` false, at
-            // which point the dot transitions to sage and the label
-            // switches to the live last-line preview.
+            // Between send-tap and the first ACP delta/event the row is
+            // surfaced by `markAgentWorking()` priming `streamingAgentSet`,
+            // with no runtime events and no live text yet: the phase is
+            // `.pending` (typing dots). See `ActiveStreamPhase`.
             NavigationLink(
                 destination: StreamingDetailView(
                     route: TurnRoute(agentID: agentID, frozenTurnID: nil),
@@ -1478,43 +1505,32 @@ private struct ActiveStreamRow: View {
     let runtime: AgentAttachment?
     let runtimeEvents: [AgentEvent]
 
+    @State private var confirmingStop = false
+
     var body: some View {
-        let liveText = viewModel.streamingTextByAgent[agentID] ?? ""
+        let interrupting = viewModel.interruptPendingAgents.contains(agentID)
         ActiveStreamCardView(
             agentName: agentName,
             modelName: AgentAttachment.modelDisplayName(
                 for: viewModel.streamingModelByAgent[agentID], via: runtime
             ),
-            lastLine: lastLine,
-            isPending: runtimeEvents.isEmpty && liveText.isEmpty
+            phase: ActiveStreamPhase.resolve(
+                liveText: viewModel.streamingTextByAgent[agentID] ?? "",
+                events: runtimeEvents
+            ),
+            startedAt: runtimeEvents.first?.timestamp,
+            onStop: interrupting ? nil : { confirmingStop = true }
         )
-    }
-
-    /// One line for the active-stream card: the turn's own message text and
-    /// nothing else — the live delta buffer, else the newest `output` entry.
-    ///
-    /// Thinking and tool calls deliberately don't feed this line. They used
-    /// to, which made the card narrate the agent's internals ("Running
-    /// bash…", a reasoning fragment) instead of what it is saying. Both live
-    /// on the trace page behind the card's chevron.
-    ///
-    /// Returns "" when there is no message text yet, handing the fallback
-    /// copy to `ActiveStreamCardView` — it owns that string and localizes it,
-    /// whereas the literals here never were.
-    private var lastLine: String {
-        let live = viewModel.streamingTextByAgent[agentID] ?? ""
-        if !live.isEmpty {
-            // The card is lineLimit(1). Operate on the buffer tail so a
-            // 50KB reply doesn't get copied and newline-replaced in full
-            // on every token — the visible output is identical.
-            return live.suffix(240).replacingOccurrences(of: "\n", with: " ")
+        // Same confirmation as the composer's agent chip: an interrupt
+        // throws away the reply in progress.
+        .alert("Interrupt \(agentName)?", isPresented: $confirmingStop) {
+            Button("Cancel", role: .cancel) {}
+            Button("Interrupt", role: .destructive) {
+                viewModel.interruptAgent(agentID)
+            }
+        } message: {
+            Text("Stop \(agentName)'s current response. The message it was working on won't be saved.")
         }
-        if let last = runtimeEvents.reversed().first(where: { e in
-            e.eventType == "output" && !(e.text ?? "").isEmpty
-        }) {
-            return (last.text ?? "").suffix(240).replacingOccurrences(of: "\n", with: " ")
-        }
-        return ""
     }
 }
 

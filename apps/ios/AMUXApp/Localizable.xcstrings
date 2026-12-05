@@ -393,16 +393,6 @@
         }
       }
     },
-    "Agent is taking a while to start — hang tight…": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Agent 启动较慢，请耐心等候…"
-          }
-        }
-      }
-    },
     "Agent isn't attached to this session right now — it may have gone idle.": {
       "localizations": {
         "zh-Hans": {
@@ -3456,6 +3446,16 @@
         }
       }
     },
+    "Replying": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在回复"
+          }
+        }
+      }
+    },
     "Replying to %@": {
       "localizations": {
         "zh-Hans": {
@@ -3522,6 +3522,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "路由目标未解析——主 Agent 可能离线。"
+          }
+        }
+      }
+    },
+    "Running %@…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在运行 %@…"
           }
         }
       }
@@ -4296,6 +4306,16 @@
         }
       }
     },
+    "Stop recording": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止录音"
+          }
+        }
+      }
+    },
     "Stopped": {
       "localizations": {
         "zh-Hans": {
@@ -4583,6 +4603,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "对方将失去该团队所有想法与会话的访问权限。"
+          }
+        }
+      }
+    },
+    "Thinking…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "思考中…"
           }
         }
       }
@@ -4927,6 +4957,16 @@
         }
       }
     },
+    "Using a tool": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在使用工具"
+          }
+        }
+      }
+    },
     "Use your email and password to sign in.": {
       "localizations": {
         "zh-Hans": {
@@ -4973,6 +5013,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "查看过程"
+          }
+        }
+      }
+    },
+    "Voice input": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语音输入"
           }
         }
       }

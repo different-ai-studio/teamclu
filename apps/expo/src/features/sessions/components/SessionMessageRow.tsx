@@ -23,6 +23,7 @@ import { AudioPlayerChip } from "./AudioPlayerChip";
 import { useAttachmentImageSource } from "./attachment-image-source";
 import { ImageLightbox } from "./ImageLightbox";
 import { buildMarkdownStyles, hasBlockMarkdown } from "./markdown-styles";
+import { SessionAvatar } from "./SessionAvatar";
 import { MessageMarkdown } from "./MessageMarkdown";
 import { OTHER_PALETTE, OWN_PALETTE } from "./markdown-palettes";
 import { PermissionBanner } from "./PermissionBanner";
@@ -70,6 +71,19 @@ export type SessionMessageRowProps = {
   feedbackKind?: FeedbackKind | null;
   /** Thumbs on agent replies — iOS `CompletedTurnBubbleView.onFeedback`. */
   onFeedback?: (kind: FeedbackKind) => void;
+  /**
+   * Plain layout for the turn detail page: no bubbles, cards or captions.
+   * The reply, thinking and notes sit straight on the page; the header already
+   * names the agent and model for the whole turn. iOS `EventBubbleView.flat`.
+   */
+  flat?: boolean;
+  /**
+   * False on a row that continues the previous row's sender run: the name and
+   * avatar are already on the first message of the run (`feed-layout`).
+   */
+  showsSender?: boolean;
+  /** The sender's face for the left avatar column; omitted for own messages. */
+  senderAvatar?: { actorId: string; glyph?: string | null; url?: string | null };
 };
 
 export function normalizeBody(message: SessionMessage): string {
@@ -143,6 +157,9 @@ export function SessionMessageRow({
   toolResult,
   feedbackKind = null,
   onFeedback,
+  flat = false,
+  showsSender = true,
+  senderAvatar,
 }: SessionMessageRowProps) {
   const { t: tHook } = useTranslation();
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
@@ -289,24 +306,26 @@ export function SessionMessageRow({
     const preview = buildThinkingPreview(message.content);
     return (
       <View style={[styles.row, styles.thinkingRow, styles.rowOther]}>
-        <View style={styles.thinkingGutter} />
+        {flat ? null : <View style={styles.thinkingGutter} />}
         <Pressable
           accessibilityHint={tHook("Tap to expand")}
           accessibilityRole="button"
           onPress={() => setNoteExpanded((value) => !value)}
           style={({ pressed }) => [
-            styles.thinkingSurface,
+            flat ? styles.thinkingFlat : styles.thinkingSurface,
             pressed ? styles.surfacePressed : null,
           ]}
         >
           <View style={styles.thinkingHeaderRow}>
             <View style={styles.thinkingTitleRow}>
-              <Ionicons
-                color={colors.slate}
-                name={noteExpanded ? "chevron-down" : "chevron-forward"}
-                size={12}
-              />
-              <Ionicons color={colors.slate} name="sparkles-outline" size={13} />
+              {flat ? null : (
+                <Ionicons
+                  color={colors.slate}
+                  name={noteExpanded ? "chevron-down" : "chevron-forward"}
+                  size={12}
+                />
+              )}
+              <Ionicons color={colors.slate} name="sparkles-outline" size={flat ? 11 : 13} />
               <Text style={styles.thinkingLabel}>{tHook("Thinking")}</Text>
               {!noteExpanded ? (
                 <Text numberOfLines={1} style={styles.thinkingPreview}>
@@ -314,10 +333,17 @@ export function SessionMessageRow({
                 </Text>
               ) : null}
             </View>
-            {timestamp ? <Text style={styles.thinkingTime}>{timestamp}</Text> : null}
+            {timestamp && !flat ? <Text style={styles.thinkingTime}>{timestamp}</Text> : null}
+            {flat ? (
+              <Ionicons
+                color={colors.slate}
+                name={noteExpanded ? "chevron-down" : "chevron-forward"}
+                size={9}
+              />
+            ) : null}
           </View>
           {noteExpanded ? (
-            <View style={styles.thinkingExpanded}>
+            <View style={flat ? styles.thinkingExpandedFlat : styles.thinkingExpanded}>
               <Text style={styles.thinkingExpandedText}>{body}</Text>
             </View>
           ) : null}
@@ -329,6 +355,7 @@ export function SessionMessageRow({
   if (kindKey === "agent_tool_call") {
     return (
       <ToolCallLine
+        flat={flat}
         presentation={toolCallPresentation(message, toolResult)}
         result={toolResult}
         timestamp={timestamp}
@@ -351,6 +378,7 @@ export function SessionMessageRow({
           style={({ pressed }) => [
             styles.surface,
             styles.surfaceNote,
+            flat ? styles.surfaceFlat : null,
             pressed ? styles.surfacePressed : null,
           ]}
         >
@@ -382,16 +410,28 @@ export function SessionMessageRow({
   // People's messages from the desktop carry mention/skill tokens written for
   // the model; show them as @Name and /name (iOS MentionDisplayText).
   const body = isAgentReply ? normalizeBody(message) : mentionPlainText(normalizeBody(message)) || normalizeBody(message);
-  const captionLabel = isOwnMessage
-    ? tHook("You")
+  // Flat (turn detail): every non-own row is the agent's, named in the header.
+  const isFlatRow = flat && !isOwnMessage;
+  // No caption on your own messages (no IM labels them) or on a row that
+  // continues a run.
+  const captionLabel = isFlatRow || isOwnMessage || !showsSender
+    ? ""
     : isAgentReply
       ? [senderName, message.model].filter(Boolean).join(" · ")
       : senderName ?? "";
 
-  return (
-    <View style={[styles.row, isOwnMessage ? styles.rowOwn : styles.rowOther]}>
+  const avatarColumn = flat ? undefined : senderAvatar;
+  const bubbleColumn = (
+    <View
+      style={[
+        styles.row,
+        isOwnMessage ? styles.rowOwn : styles.rowOther,
+        flat ? null : isOwnMessage ? styles.rowOwnGutter : styles.rowOtherGutter,
+        avatarColumn ? styles.rowBesideAvatar : null,
+      ]}
+    >
       {/* iOS puts identity in a caption above the bubble, not inside it, and
-          not in bold — `EventBubbleView.selfUserBubble` / `otherUserBubble`. */}
+          not in bold — `EventBubbleView.otherUserBubble`. */}
       {captionLabel ? (
         <Text
           numberOfLines={1}
@@ -407,13 +447,17 @@ export function SessionMessageRow({
         accessibilityHint={tHook("Long-press to copy or delete")}
         delayLongPress={350}
         onLongPress={handleLongPress}
-        style={({ pressed }) => [
-          styles.surface,
-          isAgentReply ? styles.surfaceAgent : styles.surfaceBounded,
-          !isAgentReply && hasBlockMarkdown(body) ? styles.surfaceBlock : null,
-          isOwnMessage ? styles.surfaceOwn : styles.surfaceOther,
-          pressed ? styles.surfacePressed : null,
-        ]}
+        style={({ pressed }) =>
+          isFlatRow
+            ? [styles.surface, styles.surfaceAgent, styles.surfaceFlat]
+            : [
+                styles.surface,
+                isAgentReply ? styles.surfaceAgent : styles.surfaceBounded,
+                !isAgentReply && hasBlockMarkdown(body) ? styles.surfaceBlock : null,
+                isOwnMessage ? styles.surfaceOwn : styles.surfaceOther,
+                pressed ? styles.surfacePressed : null,
+              ]
+        }
       >
 
         {replyToMessage ? (
@@ -464,7 +508,7 @@ export function SessionMessageRow({
 
         {body.length > 0 ? (
           <MessageMarkdown
-            definiteWidth={isAgentReply || hasBlockMarkdown(body)}
+            definiteWidth={isAgentReply || isFlatRow || hasBlockMarkdown(body)}
             palette={isOwnMessage ? OWN_PALETTE : OTHER_PALETTE}
             streaming={isStreaming}
             style={isOwnMessage ? ownMarkdown : otherMarkdown}
@@ -484,6 +528,7 @@ export function SessionMessageRow({
           </Animated.Text>
         ) : null}
 
+        {(isAgentReply && onFeedback && !isStreaming) || (isOwnMessage && outboxStatus) ? (
         <View style={styles.footerRow}>
           {isAgentReply && onFeedback && !isStreaming ? (
             <View style={styles.feedbackGroup}>
@@ -509,13 +554,8 @@ export function SessionMessageRow({
               })}
             </View>
           ) : null}
-          {timestamp ? (
-            <Text
-              style={[styles.time, isOwnMessage ? styles.timeOwn : styles.timeOther]}
-            >
-              {timestamp}
-            </Text>
-          ) : null}
+          {/* No clock per bubble: the feed draws a centred time after a
+              pause, as IM apps do (`feed-layout`). */}
           {isOwnMessage && outboxStatus ? (
             <OutboxStatusDot
               messageId={message.messageId}
@@ -524,10 +564,42 @@ export function SessionMessageRow({
             />
           ) : null}
         </View>
+        ) : null}
       </Pressable>
     </View>
   );
+
+  if (!avatarColumn) return bubbleColumn;
+  // IM layout: the sender's face in a left column, drawn on the first row of
+  // a run and held as blank space on the rows after it.
+  return (
+    <View style={styles.avatarRow}>
+      <View style={styles.avatarSlot}>
+        {showsSender ? (
+          <SessionAvatar
+            activity="quiet"
+            faces={[
+              {
+                actorId: avatarColumn.actorId,
+                displayName: senderName || avatarColumn.glyph || "",
+                isAgent: false,
+                isCurrentUser: false,
+                avatarUrl: avatarColumn.url ?? null,
+              },
+            ]}
+            isGroup={false}
+            size={FEED_AVATAR_SIZE}
+            unread={{ kind: "none" }}
+          />
+        ) : null}
+      </View>
+      {bubbleColumn}
+    </View>
+  );
 }
+
+/** Face size in the chat feed's avatar column (iOS `FeedSenderGutter`). */
+export const FEED_AVATAR_SIZE = 32;
 
 function OutboxStatusDot({
   messageId,
@@ -678,6 +750,28 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.xs,
     width: "100%",
   },
+  /* Room on the side a bubble does not belong to, so left and right read
+     apart at a glance (iOS `FeedSenderGutter.farSide`). */
+  rowOtherGutter: {
+    paddingRight: spacing.lg + 40,
+  },
+  rowOwnGutter: {
+    paddingLeft: spacing.lg + 40,
+  },
+  rowBesideAvatar: {
+    flex: 1,
+    paddingLeft: 8,
+    width: undefined,
+  },
+  avatarRow: {
+    flexDirection: "row",
+    width: "100%",
+  },
+  avatarSlot: {
+    paddingLeft: spacing.lg,
+    paddingTop: spacing.xs,
+    width: spacing.lg + FEED_AVATAR_SIZE,
+  },
   rowOther: {
     alignItems: "flex-start",
   },
@@ -700,6 +794,13 @@ const styles = StyleSheet.create({
   },
   surfaceAgent: {
     alignSelf: "stretch",
+  },
+  /* Turn detail: text straight on the page, aligned with the tool lines. */
+  surfaceFlat: {
+    backgroundColor: "transparent",
+    maxWidth: "100%",
+    paddingHorizontal: 0,
+    paddingVertical: spacing.sm,
   },
   surfaceOther: {
     backgroundColor: colors.paper,
@@ -741,6 +842,17 @@ const styles = StyleSheet.create({
     marginTop: 6,
     paddingHorizontal: 10,
     paddingVertical: 8,
+  },
+  /* Same hairline left rule as an expanded tool line, no box. */
+  thinkingExpandedFlat: {
+    borderLeftColor: colors.hairline,
+    borderLeftWidth: StyleSheet.hairlineWidth,
+    marginTop: 6,
+    paddingLeft: 12,
+  },
+  thinkingFlat: {
+    flex: 1,
+    paddingVertical: 4,
   },
   thinkingExpandedText: {
     color: colors.basalt,

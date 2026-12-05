@@ -89,6 +89,9 @@ public final class SessionDetailViewModel {
     /// Day / time labels to draw above feed rows, by row id. Rebuilt with
     /// `feedItems`, so the view does no date math while scrolling.
     public private(set) var feedTimeMarkers: [String: FeedTimeMarker] = [:]
+    /// Rows that open a run of one sender's messages (see
+    /// `feedSenderRunStarts`). Only these show the sender's name and avatar.
+    public private(set) var feedSenderRunStarts: Set<String> = []
     /// True after `start(modelContext:)` has loaded the initial local event
     /// snapshot and projected it into `feedItems`. The detail view uses this
     /// to reveal the scroll view only after the first real layout pass can
@@ -417,6 +420,7 @@ public final class SessionDetailViewModel {
         feedStreamingAgents = streaming
         feedItems = buildFeedItems(events, streamingAgentIDs: streaming)
         feedTimeMarkers = AMUXCore.feedTimeMarkers(for: feedItems)
+        feedSenderRunStarts = AMUXCore.feedSenderRunStarts(for: feedItems, markers: feedTimeMarkers)
     }
 
     /// The streaming agents the current `feedItems` were built with. A

@@ -160,20 +160,31 @@ export function SessionAvatar({
   isGroup,
   unread,
   activity,
+  size = SESSION_AVATAR_SIZE,
 }: {
   faces: SessionAvatarFace[];
   isGroup: boolean;
   unread: UnreadMarker;
   activity: SessionLiveActivity;
+  /** Drawn size; the chat feed uses a smaller face than the session list. */
+  size?: number;
 }) {
   const shown = faces.slice(0, SESSION_AVATAR_MAX_TILES);
+  const sized = size === SESSION_AVATAR_SIZE ? null : { height: size, width: size };
   return (
-    <View style={styles.box}>
-      <View style={[styles.face, isGroup ? styles.faceGroup : styles.faceCircle]}>
+    <View style={[styles.box, sized]}>
+      <View
+        style={[
+          styles.face,
+          isGroup ? styles.faceGroup : styles.faceCircle,
+          sized,
+          sized && !isGroup ? { borderRadius: size / 2 } : null,
+        ]}
+      >
         {isGroup ? (
           <Mosaic faces={shown} />
         ) : shown[0] ? (
-          <Tile face={shown[0]} fontSize={16} />
+          <Tile face={shown[0]} fontSize={size < 40 ? 13 : 16} />
         ) : (
           <View style={[styles.tile, { backgroundColor: hai.pebble }]} />
         )}
