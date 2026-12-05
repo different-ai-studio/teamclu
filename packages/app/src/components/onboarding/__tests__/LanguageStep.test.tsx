@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { act, render, screen, fireEvent } from '@testing-library/react'
 
 vi.mock('@/lib/config/version', () => ({ useAppVersion: () => '0.0.0-test' }))
 
@@ -22,6 +22,47 @@ describe('LanguageStep', () => {
     localeState.current = 'zh-CN'
     localeState.languages = ['en', 'zh-CN']
     changeLanguage.mockClear()
+  })
+
+  afterEach(() => {
+    document.getElementById('skeleton')?.remove()
+  })
+
+  it('keeps the paper cover through the first StrictMode mount, then releases it', () => {
+    const skeleton = document.createElement('div')
+    skeleton.id = 'skeleton'
+    skeleton.setAttribute('data-hold', 'language')
+    document.body.appendChild(skeleton)
+
+    const frames: FrameRequestCallback[] = []
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      frames.push(cb)
+      return frames.length
+    })
+    const caf = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+
+    const { unmount } = render(<LanguageStep onDone={() => {}} />)
+    expect(document.getElementById('skeleton')).toBeTruthy()
+
+    // First StrictMode mount schedules the release, then cleans up before it runs.
+    unmount()
+    expect(caf).toHaveBeenCalled()
+    expect(document.getElementById('skeleton')).toBeTruthy()
+
+    render(<LanguageStep onDone={() => {}} />)
+    expect(document.getElementById('skeleton')).toBeTruthy()
+    act(() => {
+      const queued = frames.splice(0)
+      for (const frame of queued) frame(0)
+    })
+    act(() => {
+      const queued = frames.splice(0)
+      for (const frame of queued) frame(0)
+    })
+    expect(document.getElementById('skeleton')).toBeNull()
+
+    raf.mockRestore()
+    caf.mockRestore()
   })
 
   // Each language in its own script — an ISO code is unreadable to exactly the

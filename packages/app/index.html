@@ -3,8 +3,12 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="app-short-name" content="__APP_SHORT_NAME__" />
-    <meta name="app-palette" content="__PALETTE__" />
+      <meta name="app-short-name" content="__APP_SHORT_NAME__" />
+      <meta name="app-palette" content="__PALETTE__" />
+      <!-- 1 when this build still asks which language to use. language-hold.js
+           reads it before the app bundle, so a single-locale build keeps the
+           workspace skeleton. -->
+      <meta name="app-ask-language" content="__ASK_LANGUAGE__" />
     <!--__WEB_CSP__-->
     <title>__APP_NAME__</title>
     <style>
@@ -46,6 +50,14 @@
         --sk-panel: oklch(0.205 0 0);
         --sk-border: oklch(1 0 0 / 10%);
         --sk-bone: oklch(0.3 0 0);
+      }
+
+      /* Same paper as the language page and the workspace, so tearing the
+         skeleton down cannot flash the browser's default white. */
+      html,
+      body {
+        margin: 0;
+        background: var(--sk-bg);
       }
 
       #skeleton {
@@ -131,6 +143,12 @@
           animation: none;
         }
       }
+
+      /* First launch opens on the language card. Keep the paper fill and hide
+         the workspace columns until LanguageStep releases the cover. */
+      #skeleton[data-hold="language"] > * {
+        display: none;
+      }
     </style>
     <script src="./scripts/theme-boot.js"></script>
     <!--__BRAND_THEME__-->
@@ -173,6 +191,7 @@
         </div>
       </div>
     </div>
+    <script src="./scripts/language-hold.js"></script>
     <script src="./scripts/font-prewarm.js"></script>
     <script type="module" src="/src/main.tsx"></script>
   </body>

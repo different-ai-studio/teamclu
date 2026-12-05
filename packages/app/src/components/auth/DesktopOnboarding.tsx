@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, ArrowLeft, Link2, RotateCcw, Server } from "lucide-react";
+import { AlertCircle, ArrowLeft, Link2, Server } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
@@ -22,6 +22,7 @@ import { useAuthStore } from "@/stores/auth-store";
 import { useOnboardingStore } from "@/stores/onboarding";
 import { useUpdaterStore } from "@/stores/updater";
 import { LoginScreen } from "./LoginScreen";
+import { RerunSetupButton } from "./RerunSetupButton";
 import { useShallow } from "zustand/react/shallow";
 
 /**
@@ -150,36 +151,6 @@ function Shell({ children }: { children: React.ReactNode }) {
   );
 }
 
-/**
- * Re-run the wizard from the top — the language step included; the runtime
- * install lives in the post-login daemon wizard and re-checks itself every
- * launch.
- *
- * Reload rather than flipping state in place: half the wizard's inputs (the
- * daemon store) were seeded on the way here, and a reload re-derives all of it,
- * which is what makes the re-run identical to a first run.
- */
-function rerunSetup() {
-  useOnboardingStore.getState().reset();
-  window.location.reload();
-}
-
-function RerunButton() {
-  const { t } = useTranslation();
-  return (
-    // Sits inside the drag strip, opposite the traffic lights. Painted after
-    // the drag region, so it stays clickable.
-    <button
-      type="button"
-      onClick={rerunSetup}
-      className="absolute right-6 top-6 inline-flex items-center gap-1.5 rounded-[8px] px-2 py-1 text-[12px] text-faint transition-colors hover:bg-panel hover:text-foreground"
-    >
-      <RotateCcw className="h-3.5 w-3.5" />
-      {t("auth.onboarding.rerunSetup", "Run setup again")}
-    </button>
-  );
-}
-
 function StepFrame({
   children,
   onBack,
@@ -192,7 +163,7 @@ function StepFrame({
   const { t } = useTranslation();
   return (
     <Shell>
-      {rerun && <RerunButton />}
+      {rerun && <RerunSetupButton />}
       <div className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center">
         {onBack ? (
           <button

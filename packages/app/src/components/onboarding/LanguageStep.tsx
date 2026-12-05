@@ -1,9 +1,10 @@
+import { useLayoutEffect } from 'react'
 import { Check } from 'lucide-react'
 
 import { changeLanguage, getCurrentLanguage, availableLanguages } from '@/lib/i18n'
 import { useAppVersion } from '@/lib/config/version'
 import { appLogoUrl } from '@/lib/config/app-logo-url'
-import { cn } from '@/lib/utils'
+import { cn, removeStartupSkeleton } from '@/lib/utils'
 
 /**
  * Each language named in its own script, never as an ISO code. Somebody looking
@@ -29,13 +30,38 @@ export function LanguageStep({ onDone }: { onDone: () => void }) {
   const appVersion = useAppVersion()
   const current = getCurrentLanguage()
 
+  // Keep the paper cover until this page has survived React StrictMode's
+  // development remount. Removing it on the first mount leaves one blank
+  // frame between unmount and remount — the flash after the language page
+  // already appeared. Production has no remount, so release before paint.
+  useLayoutEffect(() => {
+    if (!import.meta.env.DEV) {
+      removeStartupSkeleton()
+      return
+    }
+    let cancelled = false
+    let innerId = 0
+    const outerId = window.requestAnimationFrame(() => {
+      innerId = window.requestAnimationFrame(() => {
+        if (!cancelled) removeStartupSkeleton()
+      })
+    })
+    return () => {
+      cancelled = true
+      window.cancelAnimationFrame(outerId)
+      window.cancelAnimationFrame(innerId)
+    }
+  }, [])
+
   const choose = (lang: string) => {
     void changeLanguage(lang)
     onDone()
   }
 
   return (
-    <div className="relative flex min-h-screen flex-col bg-background px-6 py-8" data-tauri-drag-region>
+    <div className="relative flex min-h-screen flex-col bg-background px-6 py-8">
+      {/* Only the top strip is draggable. A full-page drag region is applied
+          after this screen paints, and on Windows that repaints the webview. */}
       <div className="absolute inset-x-0 top-0 h-12" data-tauri-drag-region />
       <div className="mx-auto flex w-full max-w-[520px] flex-1 flex-col">
         <div className="flex flex-1 flex-col justify-center">

@@ -43,6 +43,7 @@ pub mod ui_layout_prefs;
 pub mod updater;
 pub mod voice_input;
 pub mod webview;
+pub mod webview2_runtime;
 pub mod window;
 pub mod window_chrome;
 pub mod workspace_files;

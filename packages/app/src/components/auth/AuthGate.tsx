@@ -28,6 +28,8 @@ import { isExtensionAutoCreateTeamEnabled } from "@/lib/config/extension-auto-cr
 import { NoTeamScreen } from "./NoTeamScreen";
 import { NameYourTeamScreen } from "./NameYourTeamScreen";
 import { IdentityPickerScreen } from "./IdentityPickerScreen";
+import { useWebView2Gate } from "@/lib/auth/webview2-runtime";
+import { WebView2UpdateScreen } from "./WebView2UpdateScreen";
 import { useInviteLinkConfirmation } from "@/lib/team/invite-link-confirmation";
 import { useJoinLinkConfirmation } from "@/lib/team/join-link-confirmation";
 import {
@@ -144,6 +146,9 @@ export function AuthGate({ children }: AuthGateProps) {
   // re-checks the daemon's doctor on every launch, so nothing is cached here.
   const onboardingLanguageAck = useOnboardingStore((s) => s.languageAck);
   const markOnboardingLanguageAck = useOnboardingStore((s) => s.markLanguageAck);
+  // Resolved while the language step is up, so answering it does not wait on
+  // another probe. A current runtime is `skip` and changes nothing below.
+  const webview2Gate = useWebView2Gate();
 
   const daemonStatus = useDaemonOnboardingStore((s) => s.status);
   const daemonLoaded = useDaemonOnboardingStore((s) => s.loaded);
@@ -648,8 +653,22 @@ export function AuthGate({ children }: AuthGateProps) {
   // whichever language this answers. Skipped outright on single-locale builds,
   // where there is nothing to ask.
   if (shouldAskLanguageOnThisSurface() && !onboardingLanguageAck && canChooseLanguage) {
-    removeStartupSkeleton();
+    // LanguageStep owns tearing the cover down. Doing it here during render
+    // races React StrictMode's remount and flashes a blank frame after the
+    // language page has already painted.
     return <LanguageStep onDone={markOnboardingLanguageAck} />;
+  }
+
+  // After language, before every step that talks to the network through the
+  // webview. Invite, the server probe, and login all use `fetch`; an old
+  // WebView2 fails that call before it leaves the machine. macOS never
+  // enters this branch. A probe that itself fails does not hold the gate.
+  if (webview2Gate.phase === "checking") {
+    return <GateHold />;
+  }
+  if (webview2Gate.phase === "required") {
+    removeStartupSkeleton();
+    return <WebView2UpdateScreen onPassed={webview2Gate.pass} />;
   }
 
   if (isTauri() && loading && authFlow === "invite") {
