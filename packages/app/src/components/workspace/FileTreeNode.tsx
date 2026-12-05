@@ -5,6 +5,7 @@ import {
   File,
   Loader2,
   Pencil,
+  PencilOff,
   Terminal,
   FilePlus,
   FolderPlus,
@@ -285,6 +286,12 @@ export interface FileTreeItemProps {
    */
   isPermissionRestricted?: boolean;
   /**
+   * This directory may be read by the whole team, and this device may not
+   * upload, modify, or delete under it. Not a lock: the local copy can still
+   * be edited; the server will not distribute that change.
+   */
+  isWriteRestricted?: boolean;
+  /**
    * Import local files into this directory, by copy.
    *
    * Supplied only for directories inside 资料库 — that root is for files that
@@ -372,6 +379,7 @@ export const FileTreeItem = React.memo(function FileTreeItem({
   disallowCreate,
   agentOwned = false,
   isPermissionRestricted,
+  isWriteRestricted,
   onImportLocal,
   onImportFolder,
   onImportEmailFolder,
@@ -577,6 +585,17 @@ export const FileTreeItem = React.memo(function FileTreeItem({
         <Lock
           className="h-3 w-3 shrink-0 text-muted-foreground"
           aria-label={t("fileExplorer.restrictedFolder", "Restricted to specific people")}
+        />
+      )}
+
+      {isWriteRestricted && (
+        <PencilOff
+          data-testid="file-tree-write-restricted"
+          className="h-3 w-3 shrink-0 text-muted-foreground"
+          aria-label={t(
+            "fileExplorer.writeRestricted",
+            "Only specified roles can modify. The copy on this device is not locked.",
+          )}
         />
       )}
 

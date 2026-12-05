@@ -1378,6 +1378,7 @@
     "emailFolderPst": "Outlook data files (.pst / .ost) can't be read directly. Export that mailbox folder as .msg files, then add the folder.",
     "importEmailFailed": "Could not add the email folder",
     "restrictedFolder": "Restricted to specific people",
+    "writeRestricted": "Only specified roles can modify. The copy on this device is not locked.",
     "openWithDefault": "Open with Default App",
     "duplicate": "Duplicate",
     "openInTerminal": "Open in Terminal",
@@ -2235,7 +2236,14 @@
     "impactCaveat": "Server content is not deleted, and copies already taken cannot be recalled.",
     "scopeNoticeShort": "Removing access stops future syncing. It cannot take back copies already on someone’s device.",
     "clearRule": "Inherit from parent",
-    "check": "Check impact"
+    "check": "Check impact",
+    "startWriters": "Everyone can read; only specific people can modify",
+    "dialogTitleWriters": "Who can modify this folder",
+    "modeVisibility": "Who can see",
+    "modeWriters": "Who can modify",
+    "writersNote": "Everyone on the team can still read this folder, including people who join later. Only the people listed here can upload, modify, or delete. A new member does not get that until you add them. The server will not distribute other changes. It does not lock the copy on their device.",
+    "impactWriteBody": "{{members}} member(s) will no longer be able to modify {{files}} file(s). The files still sync to their devices. Copies already taken cannot be recalled.",
+    "writersScope": "Limiting who can modify does not stop the files from syncing. The server stores them in plaintext, and it cannot take back copies already on a device."
   },
   "settings": {
     "description": "Configure TeamClu settings.",
@@ -3832,7 +3840,9 @@
       "addHint": "To restrict a folder, right-click it in the knowledge tree and choose Permissions. Setting it there means the folder is already chosen, and the dialog can show what it inherits from its parent.",
       "documentLibrariesTitle": "Document folders",
       "documentLibrariesEmpty": "No document folders are restricted by role.",
-      "documentLibraryActorAudience": "Still granted by member."
+      "documentLibraryActorAudience": "Still granted by member.",
+      "documentLibraryWriters": "Everyone can read. Can modify: {{roles}}",
+      "writersCount": "Everyone can read. {{count}} member(s) can modify."
     }
   },
   "knowledgeReview": {
@@ -3869,6 +3879,8 @@
     "groupIncoming": "Waiting to download",
     "itemConflict": "both sides changed it",
     "itemStuck": "retried {{count}}× · {{reason}}",
+    "groupWriteDenied": "Will not upload",
+    "itemWriteDenied": "Only specified roles can modify this. The server will not distribute the change. The copy on this device is not locked.",
     "itemNew": "new",
     "itemModified": "edited",
     "itemDeleted": "deleted",
@@ -4347,7 +4359,14 @@
     "confirmCaveat": "Files already copied away cannot be taken back.",
     "save": "Save",
     "remove": "Make visible to the team",
-    "scopeNotice": "Removing access stops future syncing. It cannot take back copies already on someone's device."
+    "scopeNotice": "Removing access stops future syncing. It cannot take back copies already on someone's device.",
+    "modeVisibility": "Only selected roles can see",
+    "modeWriters": "Everyone can read; only selected roles can modify",
+    "seeNote": "Who can see. Selected roles can sync and can modify. People who join later are not included until you add them.",
+    "writersNote": "Who can modify. Everyone on the team still receives these files, including people who join later. Roles that are not selected cannot upload, modify, or delete. A new member does not get that until you add them. The server will not distribute their changes. It does not lock the copy on their device.",
+    "writersScope": "Limiting who can modify does not stop distribution. The server stores files in plaintext, and removing modify access cannot take back copies already on a device.",
+    "confirmWrite": "Limit who can modify",
+    "confirmWriteBody": "{{members}} member(s) will no longer be able to modify {{files}} file(s) in this folder. The files still sync to their devices. Copies already taken cannot be recalled."
   },
   "thread": {
     "agentFallback": "Agent",

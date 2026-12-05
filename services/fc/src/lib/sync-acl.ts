@@ -75,11 +75,40 @@ export interface SyncAclDeps {
 export interface AclView {
   /** Prefixes this caller may NOT see. Empty => unrestricted. */
   denied: string[];
+  /**
+   * Prefixes this caller may read but may not upload, modify, or delete.
+   *
+   * Manifest and download ignore this list: the bytes are still delivered.
+   * Upload and delete consult it. A visibility denial is not repeated here;
+   * those paths are already in `denied`, and a write to them is refused as
+   * `PathForbidden` rather than as a write refusal the caller can read.
+   *
+   * Optional so callers that built a view before this field existed still
+   * type-check. Absence means no write-only restriction.
+   */
+  writeDenied?: string[];
   /** Every restricted prefix in the team, grant or no grant. */
   allPrefixes: string[];
 }
 
-const EMPTY_VIEW: AclView = Object.freeze({ denied: [], allPrefixes: [] });
+const EMPTY_VIEW: AclView = Object.freeze({ denied: [], writeDenied: [], allPrefixes: [] });
+
+/**
+ * Whether a grant's `permissions` string includes a write.
+ *
+ * The column stores Sync-in's `a`dd / `m`odify / `d`elete tokens, colon-joined.
+ * This feature treats them as one axis: any write token may upload, modify, and
+ * delete. Splitting those three operations is not implemented.
+ *
+ * `null` and `undefined` are the historical default `'a:m:d'`. The column is
+ * `NOT NULL DEFAULT 'a:m:d'`, and every grant written before it was read has
+ * that value. An empty string is an explicit "no write bits" and does not write.
+ */
+export function grantAllowsWrite(permissions: string | null | undefined): boolean {
+  const raw = permissions == null ? 'a:m:d' : permissions;
+  const bits = new Set(raw.split(':').map((part) => part.trim()).filter(Boolean));
+  return bits.has('a') || bits.has('m') || bits.has('d');
+}
 
 /**
  * Largest number of rules one team may hold.
@@ -159,6 +188,19 @@ export function matchPrefix(path: string, prefixes: string[]): string | null {
 /** Whether `path` is closed to this caller. Thin wrapper for readability. */
 export function isDenied(path: string, view: AclView): boolean {
   return view.denied.length > 0 && matchPrefix(path, view.denied) !== null;
+}
+
+/**
+ * Whether this caller may not upload, modify, or delete `path`.
+ *
+ * True for a write-only restriction and for a prefix they cannot see. Callers
+ * that must keep a hidden directory opaque check {@link isDenied} first and
+ * return `PathForbidden`; this helper is the write gate.
+ */
+export function isWriteDenied(path: string, view: AclView): boolean {
+  if (isDenied(path, view)) return true;
+  const writeDenied = view.writeDenied ?? [];
+  return writeDenied.length > 0 && matchPrefix(path, writeDenied) !== null;
 }
 
 /**
@@ -261,17 +303,22 @@ async function loadView(
   const supabase = deps.supabase ?? createServiceRoleClient();
   const { data: rules, error: rulesErr } = await supabase
     .from('amuxc_path_acl')
-    .select('id, path_prefix')
+    .select('id, path_prefix, enforcement')
     .eq('team_id', teamId);
   if (rulesErr) throw new Error(`acl rules query failed: ${rulesErr.message}`);
   if (!rules || rules.length === 0) return EMPTY_VIEW;
 
   const { data: grants, error: grantsErr } = await supabase
     .from('amuxc_path_acl_grants')
-    .select('acl_id')
+    .select('acl_id, permissions')
     .eq('actor_id', actorId);
   if (grantsErr) throw new Error(`acl grants query failed: ${grantsErr.message}`);
-  const granted = new Set((grants ?? []).map((g: { acl_id: string }) => g.acl_id));
+  const granted = new Map<string, string | null>(
+    (grants ?? []).map((g: { acl_id: string; permissions?: string | null }) => [
+      g.acl_id,
+      g.permissions ?? null,
+    ]),
+  );
 
   const ruleIds = (rules as { id: string }[]).map((r) => r.id);
   const { data: roleGrantRows, error: roleGrantsErr } = await supabase
@@ -294,17 +341,31 @@ async function loadView(
     : { ids: [], codes: [] };
 
   const denied: string[] = [];
-  for (const rule of rules as { id: string; path_prefix: string }[]) {
+  const writeDenied: string[] = [];
+  for (const rule of rules as { id: string; path_prefix: string; enforcement?: string }[]) {
+    const writersOnly = rule.enforcement === 'writers';
     const grantedRoleIds = rolesByAcl.get(rule.id) ?? [];
     if (grantedRoleIds.length > 0) {
-      if (roleRuleDenies(caller, grantedRoleIds)) denied.push(rule.path_prefix);
-    } else if (!granted.has(rule.id)) {
-      denied.push(rule.path_prefix);
+      const roleClosed = roleRuleDenies(caller, grantedRoleIds);
+      if (!roleClosed) continue;
+      if (writersOnly) writeDenied.push(rule.path_prefix);
+      else denied.push(rule.path_prefix);
+      continue;
     }
+    const actorPermissions = granted.get(rule.id);
+    const hasActorGrant = actorPermissions !== undefined;
+    const actorCanWrite = hasActorGrant && grantAllowsWrite(actorPermissions);
+    if (writersOnly) {
+      if (!actorCanWrite) writeDenied.push(rule.path_prefix);
+      continue;
+    }
+    if (!hasActorGrant) denied.push(rule.path_prefix);
+    else if (!actorCanWrite) writeDenied.push(rule.path_prefix);
   }
 
   return {
     denied,
+    writeDenied,
     allPrefixes: (rules as { path_prefix: string }[]).map((r) => r.path_prefix),
   };
 }
@@ -373,19 +434,26 @@ export async function recordAccess(
     path?: string | null;
     action: AclAction;
     allowed: boolean;
+    /**
+     * Why a write was refused. Omitted on allows and on reads, so those inserts
+     * stay the shape they had before the column existed.
+     */
+    reason?: 'write_denied' | 'visibility_denied';
   },
   deps: SyncAclDeps = {},
 ): Promise<void> {
   try {
     const supabase = deps.supabase ?? createServiceRoleClient();
-    const { error } = await supabase.from('amuxc_access_log').insert({
+    const row: Record<string, unknown> = {
       team_id: entry.teamId,
       actor_id: entry.actorId,
       path_prefix: entry.pathPrefix,
       path: entry.path ?? null,
       action: entry.action,
       allowed: entry.allowed,
-    });
+    };
+    if (entry.reason) row.reason = entry.reason;
+    const { error } = await supabase.from('amuxc_access_log').insert(row);
     if (error) throw new Error(error.message);
   } catch (e: unknown) {
     console.error(
@@ -409,7 +477,14 @@ export async function recordAccess(
  */
 export async function auditIfRestricted(
   view: AclView,
-  entry: { teamId: string; actorId: string; path: string; action: AclAction; allowed: boolean },
+  entry: {
+    teamId: string;
+    actorId: string;
+    path: string;
+    action: AclAction;
+    allowed: boolean;
+    reason?: 'write_denied' | 'visibility_denied';
+  },
   deps: SyncAclDeps = {},
 ): Promise<void> {
   if (view.allPrefixes.length === 0) return;
@@ -423,6 +498,7 @@ export async function auditIfRestricted(
       path: entry.path,
       action: entry.action,
       allowed: entry.allowed,
+      reason: entry.reason,
     },
     deps,
   );
@@ -458,7 +534,29 @@ export async function auditManifest(
   }
 }
 
-/** The 403 body every write-path rejection returns. Shape is part of the wire contract. */
+/**
+ * The 403 for a change the server will not distribute.
+ *
+ * Distinct from {@link pathForbiddenResponse}. The caller can already see this
+ * path — that is the point of a writers rule — so the refusal says the change
+ * will not be distributed, and names the prefix the daemon should stop offering.
+ * It does not say the folder is locked or protected, and it does not name who
+ * may modify it.
+ */
+export function writeDeniedResponse(path: string, pathPrefix: string | null) {
+  return {
+    statusCode: 403,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      error: `only specified roles can modify ${path}; the server will not distribute this change`,
+      code: 'WriteDenied',
+      reason: 'write_denied',
+      ...(pathPrefix ? { pathPrefix } : {}),
+    }),
+  };
+}
+
+/** The 403 body every visibility rejection returns. Shape is part of the wire contract. */
 export function pathForbiddenResponse(path: string) {
   return {
     statusCode: 403,

@@ -7,6 +7,16 @@ export type LibraryAudience =
   | { kind: "actors"; actorIds: string[] }
   | { kind: "roles"; roleCodes: string[] };
 
+/** `visibility` hides the folder. `writers` lets everyone read and limits who may modify. */
+export type AclEnforcement = "visibility" | "writers";
+
+/** `null` when the caller sent a value this API does not accept. */
+export function parseEnforcement(value: unknown): AclEnforcement | null {
+  if (value === undefined || value === null || value === "visibility") return "visibility";
+  if (value === "writers") return "writers";
+  return null;
+}
+
 export type MemberAccess = { actorId: string; roleCodes: string[] };
 
 const LIBRARY_PREFIX = /^documents\/[^/]+\/$/;
@@ -61,6 +71,57 @@ export function libraryPrefixesToResurface(input: {
   return input.libraries
     .filter((library) => library.roleIds.some((roleId) => added.has(roleId)))
     .map((library) => library.pathPrefix);
+}
+
+/**
+ * Who loses something when a library is saved.
+ *
+ * `stop_sync` is a visibility tighten: those members stop receiving the folder.
+ * `lose_write` is a writers tighten: they still receive every file, and they
+ * can no longer upload, modify, or delete. The two are not the same promise.
+ */
+export function membersAffectedByLibraryWrite(input: {
+  members: MemberAccess[];
+  previously: LibraryAudience;
+  previousEnforcement: AclEnforcement;
+  nextRoleCodes: string[];
+  nextEnforcement: AclEnforcement;
+}): { affectedMembers: string[]; effect: "stop_sync" | "lose_write" } {
+  const next: LibraryAudience = { kind: "roles", roleCodes: input.nextRoleCodes };
+  if (input.nextEnforcement === "visibility") {
+    const previousForSee: LibraryAudience =
+      input.previousEnforcement === "writers" ? { kind: "open" } : input.previously;
+    return {
+      affectedMembers: membersLosingLibraryAccess(input.members, previousForSee, input.nextRoleCodes),
+      effect: "stop_sync",
+    };
+  }
+  const couldWrite = (member: MemberAccess) => {
+    if (input.previously.kind === "open") return true;
+    return canSee(member, input.previously);
+  };
+  return {
+    affectedMembers: input.members
+      .filter((member) => couldWrite(member) && !canSee(member, next))
+      .map((member) => member.actorId),
+    effect: "lose_write",
+  };
+}
+
+/**
+ * Whether the next rule lets someone read a file they could not read before.
+ * Adding a writer to a folder everyone already receives does not.
+ */
+export function libraryReadWidens(input: {
+  previously: { kind: "open" } | { kind: "actors" } | { kind: "roles"; roleIds: string[] };
+  previousEnforcement: AclEnforcement;
+  nextEnforcement: AclEnforcement;
+  nextRoleIds: string[];
+}): boolean {
+  if (input.nextEnforcement === "writers") {
+    return input.previousEnforcement === "visibility" && input.previously.kind !== "open";
+  }
+  return libraryGrantWidens(input.previously, input.nextRoleIds);
 }
 
 /** Member actor ids who can see `previously` and cannot see the next role set. */

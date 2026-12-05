@@ -32,6 +32,7 @@ import { useTeamSyncStatusStore } from "@/stores/team-sync-status";
 import { useOssSyncStore } from "@/stores/oss-sync";
 import { buildBadgeMap, badgeForDirectory } from "@/lib/team/team-sync-badges";
 import { teamSyncKeyForPath } from "@/lib/team/team-skill-paths";
+import { isUnderAclPrefix } from "@/lib/team/path-acl";
 import { isLlmWikiSyncKey } from "@/lib/knowledge/wiki-vault";
 import { basenameOf, dirnameOf, isPathAtOrUnder, isPathUnder, isSamePath, joinPathLike, normalizePathForCompare } from "@/lib/fs-path";
 import { fileNameError } from "@/lib/file-name";
@@ -166,18 +167,29 @@ export function FileTree({
    */
   const aclTeamId = useCurrentTeamStore((s) => s.team?.id) ?? null;
   const [restrictedPrefixes, setRestrictedPrefixes] = useState<Set<string>>(new Set());
+  const [writerRulePrefixes, setWriterRulePrefixes] = useState<Set<string>>(new Set());
+  const writeDeniedPrefixes = useTeamSyncStatusStore((s) => s.writeDeniedPrefixes ?? []);
   const refreshRestricted = useCallback(async () => {
     if (!canManageTeam || !aclTeamId || !syncRoot) {
       setRestrictedPrefixes(new Set());
+      setWriterRulePrefixes(new Set());
       return;
     }
     try {
       const rules = await getBackend().knowledgeAcl.listKnowledgeAcl(aclTeamId);
-      setRestrictedPrefixes(new Set(rules.map((r) => r.pathPrefix)));
+      const hidden = new Set<string>();
+      const writers = new Set<string>();
+      for (const rule of rules) {
+        if (rule.enforcement === 'writers') writers.add(rule.pathPrefix);
+        else hidden.add(rule.pathPrefix);
+      }
+      setRestrictedPrefixes(hidden);
+      setWriterRulePrefixes(writers);
     } catch {
       // A tree that cannot say which folders are restricted is still a usable
       // tree; the dialog is where an error about permissions belongs.
       setRestrictedPrefixes(new Set());
+      setWriterRulePrefixes(new Set());
     }
   }, [canManageTeam, aclTeamId, syncRoot]);
   useEffect(() => {
@@ -1506,6 +1518,16 @@ export function FileTree({
       (() => {
         const key = teamSyncKeyForPath(node.path, { syncRoot, workspacePath });
         return key !== null && restrictedPrefixes.has(`${key}/`);
+      })(),
+    // A writers rule: everyone can read, only the grant list can modify.
+    // Members learn the prefix from the daemon (they are not given the rule
+    // list). Admins also see it on the folder the rule is attached to.
+    isWriteRestricted:
+      node.type === 'directory' &&
+      (() => {
+        const key = teamSyncKeyForPath(node.path, { syncRoot, workspacePath });
+        if (key === null) return false;
+        return writerRulePrefixes.has(`${key}/`) || isUnderAclPrefix(key, writeDeniedPrefixes);
       })(),
     onDragStart: handleDragStart,
     onDragOver: handleDragOver,

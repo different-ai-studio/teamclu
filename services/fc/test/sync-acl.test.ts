@@ -13,10 +13,9 @@
  * untouched": if that ever fails, this feature is charging every team in the
  * product for something almost none of them use.
  *
- * Enforcement at the five /sync/* entry points is still NOT covered — that
- * needs a stub of the whole sync-handlers supabase path, which does not exist
- * yet. What is covered is the module that decides the answer those entry points
- * act on.
+ * Upload and delete enforcement for a writers rule is covered in
+ * sync-write-deny.test.ts. Manifest and download keep using `denied` only,
+ * which these view tests pin: a writers rule leaves `denied` empty.
  */
 
 import { test, describe, beforeEach } from "node:test";
@@ -24,6 +23,8 @@ import assert from "node:assert/strict";
 import {
   matchPrefix,
   isDenied,
+  isWriteDenied,
+  grantAllowsWrite,
   validateAclPrefix,
   aclViewFor,
   loadCallerRoles,
@@ -34,6 +35,7 @@ import {
   resetSyncAclCache,
   invalidateTeamAcl,
   pathForbiddenResponse,
+  writeDeniedResponse,
   MAX_ACL_RULES_PER_TEAM,
 } from "../src/lib/sync-acl.js";
 
@@ -43,8 +45,8 @@ import {
 // not just their results.
 // ---------------------------------------------------------------------------
 
-type Rule = { id: string; path_prefix: string };
-type Grant = { acl_id: string };
+type Rule = { id: string; path_prefix: string; enforcement?: string };
+type Grant = { acl_id: string; permissions?: string | null };
 
 function fakeSupabase({
   rules = [] as Rule[],
@@ -133,6 +135,24 @@ describe("sync-acl matchers", () => {
     assert.equal(validateAclPrefix(undefined).ok, false);
   });
 
+  test("grantAllowsWrite reads the reserved permission bits", () => {
+    assert.equal(grantAllowsWrite("a:m:d"), true);
+    assert.equal(grantAllowsWrite(undefined), true, "missing is the historical default");
+    assert.equal(grantAllowsWrite(null), true);
+    assert.equal(grantAllowsWrite(""), false);
+    assert.equal(grantAllowsWrite("r"), false);
+  });
+
+  test("writeDeniedResponse names the refusal and not a lock", () => {
+    const res = writeDeniedResponse("documents/handbook/a.md", "documents/handbook/");
+    assert.equal(res.statusCode, 403);
+    const body = JSON.parse(res.body);
+    assert.equal(body.code, "WriteDenied");
+    assert.equal(body.reason, "write_denied");
+    assert.equal(body.pathPrefix, "documents/handbook/");
+    assert.ok(!/lock|protected|revoke|recall/i.test(res.body), res.body);
+  });
+
   test("pathForbiddenResponse names the path and nothing about the rule", () => {
     const res = pathForbiddenResponse("knowledge/hr/salary.md");
     assert.equal(res.statusCode, 403);
@@ -155,11 +175,11 @@ describe("sync-acl view", () => {
     const supabase = fakeSupabase({ rules: [] });
     const view = await aclViewFor(TEAM, ALICE, { supabase });
 
-    assert.deepEqual(view, { denied: [], allPrefixes: [] });
+    assert.deepEqual(view, { denied: [], writeDenied: [], allPrefixes: [] });
     assert.equal(supabase.calls.length, 1, "no grants query for an unrestricted team");
     assert.deepEqual(supabase.calls[0], {
       table: "amuxc_path_acl",
-      columns: "id, path_prefix",
+      columns: "id, path_prefix, enforcement",
       column: "team_id",
       value: TEAM,
     });
@@ -206,7 +226,7 @@ describe("sync-acl view", () => {
 
     assert.deepEqual(supabase.calls[1], {
       table: "amuxc_path_acl_grants",
-      columns: "acl_id",
+      columns: "acl_id, permissions",
       column: "actor_id",
       value: ALICE,
     });
@@ -218,6 +238,75 @@ describe("sync-acl view", () => {
       grants: [],
     });
     assert.deepEqual(await deniedPrefixesFor(TEAM, ALICE, { supabase }), ["knowledge/hr/"]);
+  });
+
+  test("a writers rule lets everyone read and only the grant write", async () => {
+    const reader = fakeSupabase({
+      rules: [{ id: "acl-1", path_prefix: "documents/handbook/", enforcement: "writers" }],
+      grants: [],
+    });
+    const readView = await aclViewFor(TEAM, ALICE, { supabase: reader });
+    assert.deepEqual(readView.denied, [], "readers are not hidden");
+    assert.deepEqual(readView.writeDenied, ["documents/handbook/"]);
+    assert.equal(isDenied("documents/handbook/a.md", readView), false);
+    assert.equal(isWriteDenied("documents/handbook/a.md", readView), true);
+    assert.equal(isWriteDenied("documents/other/a.md", readView), false);
+
+    resetSyncAclCache();
+    const writer = fakeSupabase({
+      rules: [{ id: "acl-1", path_prefix: "documents/handbook/", enforcement: "writers" }],
+      grants: [{ acl_id: "acl-1", permissions: "a:m:d" }],
+    });
+    const writeView = await aclViewFor(TEAM, ALICE, { supabase: writer });
+    assert.deepEqual(writeView.denied, []);
+    assert.deepEqual(writeView.writeDenied, []);
+    assert.equal(isWriteDenied("documents/handbook/a.md", writeView), false);
+  });
+
+  test("a writers role rule write-denies anyone who is not that role, including admin", async () => {
+    const supabase = fakeSupabase({
+      rules: [{ id: "acl-fin", path_prefix: "documents/财务/", enforcement: "writers" }],
+      roleGrants: [{ acl_id: "acl-fin", role_id: "role-finance" }],
+    });
+    const view = await aclViewFor(TEAM, ALICE, {
+      supabase,
+      activeRoleCodes: async () => ({ ids: ["role-admin"], codes: ["admin"] }),
+    });
+    assert.deepEqual(view.denied, []);
+    assert.deepEqual(view.writeDenied, ["documents/财务/"]);
+  });
+
+  test("owner can still write a writers role rule", async () => {
+    const supabase = fakeSupabase({
+      rules: [{ id: "acl-fin", path_prefix: "documents/财务/", enforcement: "writers" }],
+      roleGrants: [{ acl_id: "acl-fin", role_id: "role-finance" }],
+    });
+    const view = await aclViewFor(TEAM, ALICE, {
+      supabase,
+      activeRoleCodes: async () => ({ ids: ["role-owner"], codes: ["owner"] }),
+    });
+    assert.deepEqual(view.writeDenied, []);
+    assert.deepEqual(view.denied, []);
+  });
+
+  test("a visibility grant without write bits can read and cannot write", async () => {
+    const supabase = fakeSupabase({
+      rules: [{ id: "acl-1", path_prefix: "knowledge/hr/" }],
+      grants: [{ acl_id: "acl-1", permissions: "" }],
+    });
+    const view = await aclViewFor(TEAM, ALICE, { supabase });
+    assert.deepEqual(view.denied, [], "the grant still sees the prefix");
+    assert.deepEqual(view.writeDenied, ["knowledge/hr/"]);
+  });
+
+  test("an existing visibility grant with the default bits still reads and writes", async () => {
+    const supabase = fakeSupabase({
+      rules: [{ id: "acl-1", path_prefix: "knowledge/hr/" }],
+      grants: [{ acl_id: "acl-1" }],
+    });
+    const view = await aclViewFor(TEAM, ALICE, { supabase });
+    assert.deepEqual(view.denied, []);
+    assert.deepEqual(view.writeDenied, []);
   });
 
   test("a rules query error fails CLOSED — it must never resolve to 'show everything'", async () => {
@@ -565,6 +654,25 @@ describe("sync-acl audit", () => {
       { supabase },
     );
     assert.deepEqual(supabase.inserted, []);
+  });
+
+  test("a refused write records why", async () => {
+    const supabase = fakeSupabase();
+    await recordAccess(
+      {
+        teamId: TEAM,
+        actorId: ALICE,
+        pathPrefix: "documents/handbook/",
+        path: "documents/handbook/a.md",
+        action: "upload",
+        allowed: false,
+        reason: "write_denied",
+      },
+      { supabase },
+    );
+    assert.equal(supabase.inserted[0].reason, "write_denied");
+    assert.equal(supabase.inserted[0].allowed, false);
+    assert.equal(supabase.inserted[0].action, "upload");
   });
 
   test("auditIfRestricted records a REFUSED access, not only a permitted one", async () => {

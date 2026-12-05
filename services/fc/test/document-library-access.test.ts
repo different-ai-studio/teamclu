@@ -5,8 +5,11 @@ import {
   documentPrefixesOverlap,
   roleRuleDenies,
   membersLosingLibraryAccess,
+  membersAffectedByLibraryWrite,
+  libraryReadWidens,
   libraryPrefixesToResurface,
   libraryGrantWidens,
+  parseEnforcement,
 } from "../src/lib/document-library-access.js";
 
 describe("document library prefix", () => {
@@ -125,6 +128,97 @@ describe("libraryPrefixesToResurface", () => {
       addedRoleIds: [],
       addedOwner: false,
     }), []);
+  });
+});
+
+describe("membersAffectedByLibraryWrite", () => {
+  const members = [
+    { actorId: "boss", roleCodes: ["owner"] },
+    { actorId: "fin", roleCodes: ["finance"] },
+    { actorId: "hr", roleCodes: ["hr"] },
+    { actorId: "admin", roleCodes: ["admin"] },
+  ];
+
+  test("open to writers keeps read and drops write for everyone outside the list", () => {
+    const impact = membersAffectedByLibraryWrite({
+      members,
+      previously: { kind: "open" },
+      previousEnforcement: "visibility",
+      nextRoleCodes: ["owner", "finance"],
+      nextEnforcement: "writers",
+    });
+    assert.equal(impact.effect, "lose_write");
+    assert.deepEqual(impact.affectedMembers.sort(), ["admin", "hr"]);
+  });
+
+  test("open to visibility is still stop-sync for people outside the list", () => {
+    const impact = membersAffectedByLibraryWrite({
+      members,
+      previously: { kind: "open" },
+      previousEnforcement: "visibility",
+      nextRoleCodes: ["owner", "finance"],
+      nextEnforcement: "visibility",
+    });
+    assert.equal(impact.effect, "stop_sync");
+    assert.deepEqual(impact.affectedMembers.sort(), ["admin", "hr"]);
+  });
+
+  test("writers to visibility stops sync for people who could read and now cannot", () => {
+    const impact = membersAffectedByLibraryWrite({
+      members,
+      previously: { kind: "roles", roleCodes: ["owner", "finance"] },
+      previousEnforcement: "writers",
+      nextRoleCodes: ["owner", "finance"],
+      nextEnforcement: "visibility",
+    });
+    assert.equal(impact.effect, "stop_sync");
+    assert.deepEqual(impact.affectedMembers.sort(), ["admin", "hr"]);
+  });
+
+  test("narrowing a writers list only drops write", () => {
+    const impact = membersAffectedByLibraryWrite({
+      members,
+      previously: { kind: "roles", roleCodes: ["owner", "finance", "hr"] },
+      previousEnforcement: "writers",
+      nextRoleCodes: ["owner", "finance"],
+      nextEnforcement: "writers",
+    });
+    assert.equal(impact.effect, "lose_write");
+    assert.deepEqual(impact.affectedMembers, ["hr"]);
+  });
+});
+
+describe("libraryReadWidens", () => {
+  test("opening a hidden folder to writers resurfaces it", () => {
+    assert.equal(libraryReadWidens({
+      previously: { kind: "roles", roleIds: ["role-owner", "role-finance"] },
+      previousEnforcement: "visibility",
+      nextEnforcement: "writers",
+      nextRoleIds: ["role-owner", "role-finance"],
+    }), true);
+  });
+
+  test("adding a writer to an already-open folder does not", () => {
+    assert.equal(libraryReadWidens({
+      previously: { kind: "roles", roleIds: ["role-owner", "role-finance"] },
+      previousEnforcement: "writers",
+      nextEnforcement: "writers",
+      nextRoleIds: ["role-owner", "role-finance", "role-hr"],
+    }), false);
+    assert.equal(libraryReadWidens({
+      previously: { kind: "open" },
+      previousEnforcement: "visibility",
+      nextEnforcement: "writers",
+      nextRoleIds: ["role-owner"],
+    }), false);
+  });
+});
+
+describe("parseEnforcement", () => {
+  test("omitted stays visibility and an unknown value is refused", () => {
+    assert.equal(parseEnforcement(undefined), "visibility");
+    assert.equal(parseEnforcement("writers"), "writers");
+    assert.equal(parseEnforcement("secret"), null);
   });
 });
 

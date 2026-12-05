@@ -11583,10 +11583,17 @@ components:
     KnowledgeAclRule:
       type: object
       description: >
-        A restricted knowledge prefix and the actors allowed to see it.
-        Whitelist semantics: anyone not in `actorIds` is denied.
+        A restricted knowledge prefix and the actors allowed to see it, or —
+        when `enforcement` is `writers` — the actors allowed to modify it.
+        Visibility whitelist: anyone not in `actorIds` is denied. Writers:
+        everyone may read; anyone not in `actorIds` may not upload, modify, or
+        delete. Omitted `enforcement` means `visibility`.
       properties:
         id: { type: string, format: uuid }
+        enforcement:
+          type: string
+          enum: [visibility, writers]
+          default: visibility
         pathPrefix:
           type: string
           description: >
@@ -11618,12 +11625,22 @@ components:
         actorIds:
           type: array
           items: { type: string, format: uuid }
+        enforcement:
+          type: string
+          enum: [visibility, writers]
+          default: visibility
+          description: >
+            `visibility` (default) hides the prefix from anyone not listed.
+            `writers` lets everyone read it and lets only the listed actors
+            upload, modify, or delete.
         confirmRevokeExisting:
           type: boolean
           default: false
           description: >
-            Required when the prefix already holds files. Acknowledges that
-            those files will be removed from every unlisted member's device.
+            Required when the prefix already holds files and someone loses
+            access. For `visibility`, those files stop syncing to unlisted
+            members. For `writers`, unlisted members keep receiving the files
+            and can no longer modify them.
     KnowledgeAclImpact:
       type: object
       properties:
@@ -11633,7 +11650,14 @@ components:
           description: Live (non-deleted) files under the prefix.
         affectedMembers:
           type: integer
-          description: Member actors that would lose access. Agents are not counted — they inherit their device owner.
+          description: Member actors that would lose access or the ability to modify. Agents are not counted — they inherit their device owner.
+        effect:
+          type: string
+          enum: [stop_sync, lose_write]
+          description: >
+            `stop_sync` stops distributing the files. `lose_write` keeps
+            distributing them and refuses later uploads, modifications, and
+            deletes.
     DocumentLibraryRole:
       type: object
       required: [id, code, name, status]
@@ -11655,8 +11679,18 @@ components:
         actorIds:
           type: array
           items: { type: string, format: uuid }
+        enforcement:
+          type: string
+          enum: [visibility, writers]
+          default: visibility
+          description: >
+            `visibility` (default): the role list may see and modify the folder.
+            `writers`: everyone may read; the role list is who may modify.
         affectedFiles: { type: integer }
         affectedMembers: { type: integer }
+        effect:
+          type: string
+          enum: [stop_sync, lose_write]
     DocumentLibraryWrite:
       type: object
       required: [roleIds]
@@ -11665,6 +11699,13 @@ components:
         roleIds:
           type: array
           items: { type: string, format: uuid }
+        enforcement:
+          type: string
+          enum: [visibility, writers]
+          default: visibility
+          description: >
+            `writers` means `roleIds` are who may modify. Everyone else can
+            still read. Omitted means `visibility`.
         confirmRevokeExisting: { type: boolean, default: false }
     TeamMcpServer:
       type: object

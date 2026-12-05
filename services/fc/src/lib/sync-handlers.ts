@@ -16,9 +16,11 @@ import {
   auditIfRestricted,
   auditManifest,
   isDenied,
+  isWriteDenied,
   matchPrefix,
   pathForbiddenResponse,
   recordAccess,
+  writeDeniedResponse,
   type AclView,
 } from './sync-acl.js';
 import { getTeamBlobStorage, type BlobStorage } from './team-blob-storage.js';
@@ -62,6 +64,14 @@ export interface SyncHandlerDeps {
    * clocks have different names — see SyncAclDeps.
    */
   nowMs?: () => number;
+  /**
+   * Service-role client override for the ACL read. Production omits it.
+   * Tests pass the same stub `aclViewFor` accepts so a write refusal can be
+   * asserted without a database. The rest of a handler still opens its own
+   * client once the ACL check has allowed the call.
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  supabase?: any;
   /**
    * When true, skip the per-call hint — batch wrappers publish once after
    * all items finish.
@@ -477,7 +487,15 @@ export async function handleSyncManifest(
     nextCursor = Buffer.from(JSON.stringify({ seq: last.changeSeq, id: lastRow.id })).toString('base64');
   }
 
-  return json(200, { snapshotSeq, items, nextCursor });
+  return json(200, {
+    snapshotSeq,
+    items,
+    nextCursor,
+    // Always present, including `[]`. The daemon replaces its local list from
+    // this field; omitting it when empty would leave a stale write-deny prefix
+    // after the rule is removed. Visibility denies are not in this list.
+    writeDeniedPrefixes: aclView.writeDenied ?? [],
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -522,10 +540,33 @@ export async function handleSyncUploadPrepare(
     if (isDenied(path as string, view)) {
       await auditIfRestricted(
         view,
-        { teamId: caller.teamId, actorId: caller.actorId, path: path as string, action: 'upload', allowed: false },
+        {
+          teamId: caller.teamId,
+          actorId: caller.actorId,
+          path: path as string,
+          action: 'upload',
+          allowed: false,
+          reason: 'visibility_denied',
+        },
         deps,
       );
       return pathForbiddenResponse(path as string);
+    }
+    if (isWriteDenied(path as string, view)) {
+      const prefix = matchPrefix(path as string, view.writeDenied ?? []);
+      await auditIfRestricted(
+        view,
+        {
+          teamId: caller.teamId,
+          actorId: caller.actorId,
+          path: path as string,
+          action: 'upload',
+          allowed: false,
+          reason: 'write_denied',
+        },
+        deps,
+      );
+      return writeDeniedResponse(path as string, prefix);
     }
   }
 
@@ -911,10 +952,19 @@ export async function handleSyncDelete(
     if (isDenied(path as string, view)) {
       await auditIfRestricted(
         view,
-        { teamId, actorId, path: path as string, action: 'delete', allowed: false },
+        { teamId, actorId, path: path as string, action: 'delete', allowed: false, reason: 'visibility_denied' },
         deps,
       );
       return pathForbiddenResponse(path as string);
+    }
+    if (isWriteDenied(path as string, view)) {
+      const prefix = matchPrefix(path as string, view.writeDenied ?? []);
+      await auditIfRestricted(
+        view,
+        { teamId, actorId, path: path as string, action: 'delete', allowed: false, reason: 'write_denied' },
+        deps,
+      );
+      return writeDeniedResponse(path as string, prefix);
     }
   }
 

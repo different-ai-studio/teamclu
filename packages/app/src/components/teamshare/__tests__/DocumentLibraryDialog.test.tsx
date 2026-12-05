@@ -196,6 +196,34 @@ describe('DocumentLibraryDialog', () => {
     expect(screen.queryByRole('button', { name: /停止同步|Stop syncing/ })).toBeNull()
   })
 
+  it('writers mode confirms a modify limit and still syncs the files', async () => {
+    previewDocumentLibrary.mockResolvedValue({
+      pathPrefix: PREFIX,
+      affectedFiles: 4,
+      affectedMembers: 2,
+      effect: 'lose_write',
+    })
+    render(<DocumentLibraryDialog prefix={PREFIX} open onOpenChange={() => {}} />)
+    await waitLoaded()
+
+    fireEvent.click(screen.getByRole('button', { name: '全员可读，仅指定角色可修改' }))
+    expect(screen.getByText(/不会锁住本机上的副本/)).toBeTruthy()
+    fireEvent.click(roleCheckbox('财务'))
+    fireEvent.click(screen.getByRole('button', { name: /保存|Save/ }))
+
+    expect(await screen.findByText(/不能再修改/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /停止同步|Stop syncing/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '确认限制修改' }))
+
+    await waitFor(() => expect(createDocumentLibrary).toHaveBeenCalledTimes(1))
+    expect(createDocumentLibrary.mock.calls[0][1]).toMatchObject({
+      pathPrefix: PREFIX,
+      roleIds: ['role-finance'],
+      enforcement: 'writers',
+      confirmRevokeExisting: true,
+    })
+  })
+
   it('lists a granted role that was deactivated so it can be kept or removed', async () => {
     listOrgRoles.mockResolvedValue([
       ...ROLES,

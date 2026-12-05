@@ -179,6 +179,14 @@ describe('FileTreeItem restriction marker', () => {
     expect(screen.queryByLabelText('Restricted to specific people')).toBeNull()
   })
 
+  it('marks a folder everyone can read and this device cannot modify', () => {
+    render(<FileTreeItem {...props({ isWriteRestricted: true })} />)
+    expect(
+      screen.getByLabelText('Only specified roles can modify. The copy on this device is not locked.'),
+    ).toBeTruthy()
+    expect(screen.queryByLabelText('Restricted to specific people')).toBeNull()
+  })
+
   it('draws nothing when the caller says nothing — the default is unmarked', () => {
     // This is the case for every member who cannot manage the team: they never
     // receive the rule list, so the flag is never set for them.

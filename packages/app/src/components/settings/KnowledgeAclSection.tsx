@@ -221,7 +221,12 @@ export function KnowledgeAclSection() {
                         </p>
                       ) : (
                         <p className="mt-1 text-xs text-muted-foreground">
-                          {library.roles.map((role) => role.name).join(' · ')}
+                          {library.enforcement === 'writers'
+                            ? t('settings.knowledgeAcl.documentLibraryWriters', {
+                                defaultValue: 'Everyone can read. Can modify: {{roles}}',
+                                roles: library.roles.map((role) => role.name).join(' · '),
+                              })
+                            : library.roles.map((role) => role.name).join(' · ')}
                         </p>
                       )}
                     </div>
@@ -257,10 +262,15 @@ export function KnowledgeAclSection() {
                   <div className="min-w-0">
                     <p className="font-mono text-sm">{rule.pathPrefix}</p>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      {t('settings.knowledgeAcl.grantedCount', {
-                        defaultValue: '{{count}} member(s) have access',
-                        count: rule.actorIds.length,
-                      })}
+                      {rule.enforcement === 'writers'
+                        ? t('settings.knowledgeAcl.writersCount', {
+                            defaultValue: 'Everyone can read. {{count}} member(s) can modify.',
+                            count: rule.actorIds.length,
+                          })
+                        : t('settings.knowledgeAcl.grantedCount', {
+                            defaultValue: '{{count}} member(s) have access',
+                            count: rule.actorIds.length,
+                          })}
                     </p>
                   </div>
                   <Button

@@ -16,6 +16,7 @@
  */
 
 import { ApiError } from "../http-utils.js";
+import { parseEnforcement, type AclEnforcement } from "../document-library-access.js";
 import {
   MAX_ACL_RULES_PER_TEAM,
   invalidateTeamAcl,
@@ -25,6 +26,8 @@ import {
 export interface AclImpact {
   affectedFiles: number;
   affectedMembers: number;
+  /** `stop_sync` takes the files off devices. `lose_write` leaves them syncing. */
+  effect: "stop_sync" | "lose_write";
 }
 
 export function assertLegacyDocumentCreate(pathPrefix: string): void {
@@ -180,6 +183,7 @@ export function makeKnowledgeAclRepo(host: KnowledgeAclHost) {
     teamId: string,
     pathPrefix: string,
     keepActorIds: string[],
+    enforcement: AclEnforcement,
   ): Promise<AclImpact> {
     const { count, error } = await admin
       .from("amuxc_files")
@@ -200,6 +204,7 @@ export function makeKnowledgeAclRepo(host: KnowledgeAclHost) {
     return {
       affectedFiles: typeof count === "number" ? count : 0,
       affectedMembers: (members ?? []).filter((m: any) => !keep.has(m.id)).length,
+      effect: enforcement === "writers" ? "lose_write" : "stop_sync",
     };
   }
 
@@ -209,10 +214,19 @@ export function makeKnowledgeAclRepo(host: KnowledgeAclHost) {
       pathPrefix: row.path_prefix,
       actorIds,
       audience: roleGrantCount > 0 ? ("roles" as const) : ("actors" as const),
+      enforcement: row.enforcement === "writers" ? ("writers" as const) : ("visibility" as const),
       createdBy: row.created_by,
       createdAt: row.created_at ?? null,
       updatedAt: row.updated_at ?? null,
     };
+  }
+
+  function requireEnforcement(value: unknown): AclEnforcement {
+    const enforcement = parseEnforcement(value);
+    if (!enforcement) {
+      throw new ApiError(400, "validation_failed", "enforcement must be visibility or writers");
+    }
+    return enforcement;
   }
 
   async function loadRule(admin: any, teamId: string, aclId: string) {
@@ -283,8 +297,9 @@ export function makeKnowledgeAclRepo(host: KnowledgeAclHost) {
       await requireTeamAdmin(teamId);
       const pathPrefix = assertPrefix(body.pathPrefix);
       const actorIds: string[] = Array.isArray(body.actorIds) ? body.actorIds : [];
+      const enforcement = requireEnforcement(body.enforcement);
       const admin = await host.serviceRoleClient("preview knowledge ACL impact");
-      return { pathPrefix, ...(await impactOf(admin, teamId, pathPrefix, actorIds)) };
+      return { pathPrefix, ...(await impactOf(admin, teamId, pathPrefix, actorIds, enforcement)) };
     },
 
     async createKnowledgeAcl(teamId: string, body: any = {}) {
@@ -292,6 +307,7 @@ export function makeKnowledgeAclRepo(host: KnowledgeAclHost) {
       const pathPrefix = assertPrefix(body.pathPrefix);
       assertLegacyDocumentCreate(pathPrefix);
       const actorIds: string[] = Array.isArray(body.actorIds) ? body.actorIds : [];
+      const enforcement = requireEnforcement(body.enforcement);
       const admin = await host.serviceRoleClient("create a knowledge ACL rule");
 
       const { count: ruleCount, error: cErr } = await admin
@@ -307,21 +323,30 @@ export function makeKnowledgeAclRepo(host: KnowledgeAclHost) {
         );
       }
 
-      // Restricting a populated directory takes it off every unlisted member's
-      // disk. Refuse until the caller has been shown the number (design D8).
-      const impact = await impactOf(admin, teamId, pathPrefix, actorIds);
-      if (impact.affectedFiles > 0 && body.confirmRevokeExisting !== true) {
-        throw new ApiError(
-          409,
-          "confirmation_required",
-          `restricting ${pathPrefix} removes ${impact.affectedFiles} already-synced file(s) from ${impact.affectedMembers} member(s); resend with confirmRevokeExisting: true`,
-          { details: impact },
-        );
+      // A populated directory is not restricted until the caller has seen who
+      // it affects. Visibility takes files off other devices. Writers mode
+      // leaves the files syncing and only stops modifications.
+      const impact = await impactOf(admin, teamId, pathPrefix, actorIds, enforcement);
+      const needsConfirm =
+        impact.effect === "lose_write"
+          ? impact.affectedFiles > 0 && impact.affectedMembers > 0
+          : impact.affectedFiles > 0;
+      if (needsConfirm && body.confirmRevokeExisting !== true) {
+        const message =
+          impact.effect === "lose_write"
+            ? `restricting ${pathPrefix} stops ${impact.affectedMembers} member(s) from modifying ${impact.affectedFiles} file(s) that still sync to them; resend with confirmRevokeExisting: true`
+            : `restricting ${pathPrefix} removes ${impact.affectedFiles} already-synced file(s) from ${impact.affectedMembers} member(s); resend with confirmRevokeExisting: true`;
+        throw new ApiError(409, "confirmation_required", message, { details: impact });
       }
 
       const { data: rule, error } = await admin
         .from("amuxc_path_acl")
-        .insert({ team_id: teamId, path_prefix: pathPrefix, created_by: callerActorId })
+        .insert({
+          team_id: teamId,
+          path_prefix: pathPrefix,
+          created_by: callerActorId,
+          enforcement,
+        })
         .select()
         .single();
       if (error) throw error;
@@ -337,10 +362,12 @@ export function makeKnowledgeAclRepo(host: KnowledgeAclHost) {
         if (gErr) throw gErr;
       }
 
-      // Granted actors may be missing files that predate this rule.
-      await resurfaceAclPrefix(admin, teamId, pathPrefix);
+      // Granted actors may be missing files that predate a visibility rule,
+      // because their cursor walked past rows the manifest hid. A writers rule
+      // never hid those rows, so there is nothing to put back in range.
+      if (enforcement !== "writers") await resurfaceAclPrefix(admin, teamId, pathPrefix);
       invalidateTeamAcl(teamId);
-      return { ...mapRule(rule, actorIds), ...impact };
+      return { ...mapRule({ ...rule, enforcement }, actorIds), ...impact };
     },
 
     async updateKnowledgeAcl(teamId: string, aclId: string, body: any = {}) {
@@ -350,6 +377,10 @@ export function makeKnowledgeAclRepo(host: KnowledgeAclHost) {
 
       const add: string[] = Array.isArray(body.addActorIds) ? body.addActorIds : [];
       const remove: string[] = Array.isArray(body.removeActorIds) ? body.removeActorIds : [];
+      const nextEnforcement =
+        body.enforcement === undefined ? null : requireEnforcement(body.enforcement);
+      const currentEnforcement: AclEnforcement =
+        rule.enforcement === "writers" ? "writers" : "visibility";
 
       if (add.length > 0 || remove.length > 0) {
         const { count: roleGrantCount, error: roleCountErr } = await admin
@@ -358,6 +389,27 @@ export function makeKnowledgeAclRepo(host: KnowledgeAclHost) {
           .eq("acl_id", aclId);
         if (roleCountErr) throw roleCountErr;
         assertLegacyDocumentUpdate(roleGrantCount ?? 0);
+      }
+
+      if (nextEnforcement && nextEnforcement !== currentEnforcement) {
+        const byAclNow = await grantsFor(admin, [aclId]);
+        const nextIds = new Set(byAclNow.get(aclId) ?? []);
+        for (const id of remove) nextIds.delete(id);
+        for (const id of add) nextIds.add(id);
+        const impact = await impactOf(
+          admin,
+          teamId,
+          rule.path_prefix,
+          [...nextIds],
+          nextEnforcement,
+        );
+        if (impact.affectedFiles > 0 && impact.affectedMembers > 0 && body.confirmRevokeExisting !== true) {
+          const message =
+            impact.effect === "lose_write"
+              ? `restricting ${rule.path_prefix} stops ${impact.affectedMembers} member(s) from modifying ${impact.affectedFiles} file(s) that still sync to them; resend with confirmRevokeExisting: true`
+              : `restricting ${rule.path_prefix} removes ${impact.affectedFiles} already-synced file(s) from ${impact.affectedMembers} member(s); resend with confirmRevokeExisting: true`;
+          throw new ApiError(409, "confirmation_required", message, { details: impact });
+        }
       }
 
       if (remove.length > 0) {
@@ -385,15 +437,27 @@ export function makeKnowledgeAclRepo(host: KnowledgeAclHost) {
         await resurfaceAclPrefix(admin, teamId, rule.path_prefix);
       }
 
+      // Opening read to people a visibility rule hid. A writers rule never hid them.
+      if (nextEnforcement === "writers" && currentEnforcement !== "writers") {
+        await resurfaceAclPrefix(admin, teamId, rule.path_prefix);
+      }
+
       await admin
         .from("amuxc_path_acl")
-        .update({ updated_at: new Date().toISOString() })
+        .update({
+          updated_at: new Date().toISOString(),
+          ...(nextEnforcement ? { enforcement: nextEnforcement } : {}),
+        })
         .eq("id", aclId);
 
       invalidateTeamAcl(teamId);
       const byAcl = await grantsFor(admin, [aclId]);
       const roleCounts = await roleGrantCountsFor(admin, [aclId]);
-      return mapRule(rule, byAcl.get(aclId) ?? [], roleCounts.get(aclId) ?? 0);
+      return mapRule(
+        { ...rule, enforcement: nextEnforcement ?? currentEnforcement },
+        byAcl.get(aclId) ?? [],
+        roleCounts.get(aclId) ?? 0,
+      );
     },
 
     /** Remove the rule, reopening the prefix to the whole team. */

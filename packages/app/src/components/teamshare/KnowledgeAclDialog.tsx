@@ -21,7 +21,11 @@ import {
 } from '@/components/ui/command'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import type { KnowledgeAclRule, KnowledgeAclImpact } from '@/lib/backend/cloud-api/knowledge-acl'
+import type {
+  AclEnforcement,
+  KnowledgeAclRule,
+  KnowledgeAclImpact,
+} from '@/lib/backend/cloud-api/knowledge-acl'
 
 interface TeamMember {
   id: string
@@ -93,6 +97,7 @@ export function KnowledgeAclDialog({
   const [members, setMembers] = React.useState<TeamMember[]>([])
   const [selected, setSelected] = React.useState<string[]>([])
   const [restricting, setRestricting] = React.useState(false)
+  const [enforcement, setEnforcement] = React.useState<AclEnforcement>('visibility')
   const [impact, setImpact] = React.useState<KnowledgeAclImpact | null>(null)
   const [pickerOpen, setPickerOpen] = React.useState(false)
 
@@ -145,6 +150,7 @@ export function KnowledgeAclDialog({
       setRules(items)
       setMembers(memberList)
       setRestricting(own !== null)
+      setEnforcement(own?.enforcement === 'writers' ? 'writers' : 'visibility')
       setSelected(own ? own.actorIds.filter((id) => allowed.has(id)) : [])
       setImpact(null)
     } catch (e) {
@@ -219,6 +225,7 @@ export function KnowledgeAclDialog({
         await getBackend().knowledgeAcl.previewKnowledgeAcl(teamId, {
           pathPrefix: prefix,
           actorIds: selected,
+          enforcement,
         }),
       )
     } catch (e) {
@@ -236,16 +243,19 @@ export function KnowledgeAclDialog({
       if (ownRule) {
         const add = selected.filter((id) => !ownRule.actorIds.includes(id))
         const removed = ownRule.actorIds.filter((id) => !selected.includes(id))
-        if (add.length || removed.length) {
+        const modeChanged = (ownRule.enforcement ?? 'visibility') !== enforcement
+        if (add.length || removed.length || modeChanged) {
           await getBackend().knowledgeAcl.updateKnowledgeAcl(teamId, ownRule.id, {
             addActorIds: add,
             removeActorIds: removed,
+            ...(modeChanged ? { enforcement, confirmRevokeExisting: true } : {}),
           })
         }
       } else {
         await getBackend().knowledgeAcl.createKnowledgeAcl(teamId, {
           pathPrefix: prefix,
           actorIds: selected,
+          enforcement,
           confirmRevokeExisting: true,
         })
       }
@@ -262,7 +272,15 @@ export function KnowledgeAclDialog({
 
   const dirName = prefix.replace(/\/$/, '').split('/').slice(1).join('/') || '/'
   const parentPrefix = ancestorRules.map((r) => r.pathPrefix).sort((a, b) => b.length - a.length)[0]
-  const needsImpactFirst = !ownRule && restricting && !impact
+  const modeChanged = !!ownRule && (ownRule.enforcement ?? 'visibility') !== enforcement
+  const needsImpactFirst = restricting && (!ownRule || modeChanged) && !impact
+  const loseWrite = enforcement === 'writers' && impact?.effect !== 'stop_sync'
+
+  const begin = (next: AclEnforcement) => {
+    setEnforcement(next)
+    setRestricting(true)
+    setImpact(null)
+  }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -270,7 +288,9 @@ export function KnowledgeAclDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Lock className="h-4 w-4" />
-            {t('knowledgeAcl.dialogTitle', 'Who can see this folder')}
+            {enforcement === 'writers' && restricting
+              ? t('knowledgeAcl.dialogTitleWriters', 'Who can modify this folder')
+              : t('knowledgeAcl.dialogTitle', 'Who can see this folder')}
           </DialogTitle>
           <DialogDescription className="break-all font-mono text-xs">{dirName}</DialogDescription>
         </DialogHeader>
@@ -300,20 +320,52 @@ export function KnowledgeAclDialog({
                     )}
               </p>
             </div>
-            <div>
-              <Button variant="outline" size="sm" onClick={() => setRestricting(true)}>
+            <div className="flex flex-col items-start gap-2">
+              <Button variant="outline" size="sm" onClick={() => begin('visibility')}>
                 <Lock className="mr-2 h-3.5 w-3.5" />
                 {t('knowledgeAcl.startRestricting', 'Restrict to specific people')}
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => begin('writers')}>
+                {t('knowledgeAcl.startWriters', 'Everyone can read; only specific people can modify')}
               </Button>
             </div>
           </div>
         ) : (
           <div className="flex flex-col gap-3">
+            {restricting && (
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={enforcement === 'visibility' ? 'default' : 'outline'}
+                  aria-pressed={enforcement === 'visibility'}
+                  disabled={busy}
+                  onClick={() => begin('visibility')}
+                >
+                  {t('knowledgeAcl.modeVisibility', 'Who can see')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={enforcement === 'writers' ? 'default' : 'outline'}
+                  aria-pressed={enforcement === 'writers'}
+                  disabled={busy}
+                  onClick={() => begin('writers')}
+                >
+                  {t('knowledgeAcl.modeWriters', 'Who can modify')}
+                </Button>
+              </div>
+            )}
             <p className="text-xs text-muted-foreground">
-              {t(
-                'knowledgeAcl.allowListNote',
-                'Only the people listed here will receive this folder and everything under it. Anyone who joins the team later will not, until you add them.',
-              )}
+              {enforcement === 'writers'
+                ? t(
+                    'knowledgeAcl.writersNote',
+                    'Everyone on the team can still read this folder, including people who join later. Only the people listed here can upload, modify, or delete. A new member does not get that until you add them. The server will not distribute other changes. It does not lock the copy on their device.',
+                  )
+                : t(
+                    'knowledgeAcl.allowListNote',
+                    'Only the people listed here will receive this folder and everything under it. Anyone who joins the team later will not, until you add them.',
+                  )}
               {parentPrefix
                 ? ' ' +
                   t('knowledgeAcl.limitedByParent', {
@@ -384,12 +436,19 @@ export function KnowledgeAclDialog({
             {impact && (
               <div className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm">
                 <p className="text-muted-foreground">
-                  {t('knowledgeAcl.impactBody', {
-                    defaultValue:
-                      '{{members}} member(s) will lose access. {{files}} already-synced file(s) will be removed from their devices on the next sync.',
-                    members: impact.affectedMembers,
-                    files: impact.affectedFiles,
-                  })}
+                  {loseWrite
+                    ? t('knowledgeAcl.impactWriteBody', {
+                        defaultValue:
+                          '{{members}} member(s) will no longer be able to modify {{files}} file(s). The files still sync to their devices. Copies already taken cannot be recalled.',
+                        members: impact.affectedMembers,
+                        files: impact.affectedFiles,
+                      })
+                    : t('knowledgeAcl.impactBody', {
+                        defaultValue:
+                          '{{members}} member(s) will lose access. {{files}} already-synced file(s) will be removed from their devices on the next sync.',
+                        members: impact.affectedMembers,
+                        files: impact.affectedFiles,
+                      })}
                 </p>
                 <p className="mt-1 text-muted-foreground">
                   {t(
@@ -403,10 +462,15 @@ export function KnowledgeAclDialog({
             <div className="flex gap-2 text-xs text-muted-foreground">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <p>
-                {t(
-                  'knowledgeAcl.scopeNoticeShort',
-                  'Removing access stops future syncing. It cannot take back copies already on someone’s device.',
-                )}
+                {enforcement === 'writers'
+                  ? t(
+                      'knowledgeAcl.writersScope',
+                      'Limiting who can modify does not stop the files from syncing. The server stores them in plaintext, and it cannot take back copies already on a device.',
+                    )
+                  : t(
+                      'knowledgeAcl.scopeNoticeShort',
+                      'Removing access stops future syncing. It cannot take back copies already on someone’s device.',
+                    )}
               </p>
             </div>
           </div>
