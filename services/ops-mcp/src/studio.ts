@@ -4,8 +4,6 @@ import { CallToolResultSchema, McpError, type Tool } from '@modelcontextprotocol
 import { Agent } from 'undici';
 import type { WithStudio } from './tools.js';
 
-export const prodStudioUrl = 'http://supabase-studio.teamclu-prod.svc.cluster.local:3000/api/mcp';
-
 // Studio can close MCP sockets while the next request is pending on a reused connection.
 const studioDispatcher = new Agent({ pipelining: 0 });
 
