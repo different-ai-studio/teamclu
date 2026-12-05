@@ -29,6 +29,8 @@ export interface VanityApp {
   fcEndpoint: string | null;
   fcFunctionName?: string | null;
   fcStatus: string | null;
+  /** `apps.infra_profile`: which cloud account serves it (null = default). */
+  infraProfile?: string | null;
   /**
    * `apps.org_id` — the app's tenant org, read straight off the row.
    *
@@ -97,7 +99,7 @@ export function selectByIdPrefix(rows: VanityApp[], idPrefix: string): VanityApp
  * result. At most one row per team shares a slug, so the list is tiny.
  */
 const LOOKUP_COLUMNS =
-  "id, slug, app_code, function_naming_mode, uses_app_code_domain, fc_endpoint, fc_function_name, fc_status, org_id, auth_mode, auth_audience, auth_scope, auth_rules, custom_domain, custom_domain_verified_at";
+  "id, slug, app_code, function_naming_mode, uses_app_code_domain, fc_endpoint, fc_function_name, fc_status, infra_profile, org_id, auth_mode, auth_audience, auth_scope, auth_rules, custom_domain, custom_domain_verified_at";
 
 function mapVanityRow(r: any): VanityApp {
   return {
@@ -109,6 +111,7 @@ function mapVanityRow(r: any): VanityApp {
     fcEndpoint: r.fc_endpoint ?? null,
     ...(r.fc_function_name ? { fcFunctionName: r.fc_function_name } : {}),
     fcStatus: r.fc_status ?? null,
+    infraProfile: r.infra_profile ?? null,
     orgId: r.org_id ?? null,
     authMode: r.auth_mode ?? null,
     authAudience: r.auth_audience ?? null,

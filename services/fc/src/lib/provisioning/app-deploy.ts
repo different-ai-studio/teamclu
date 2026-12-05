@@ -351,6 +351,12 @@ export interface FinalizeDeps {
   appsAdminUrl?: string;
   /** Reachable Postgres base URL for rewriting app DATABASE_URL host. */
   appsAppUrl?: string;
+  /**
+   * The infra profile's environment the two URLs above fall back to when
+   * absent. A profile that sets no APPS_DB_APP_URL must not borrow the default
+   * account's database host.
+   */
+  env?: NodeJS.ProcessEnv;
   /** Optional override of {@link provisionAppPostgres} for tests. */
   provisionDb?: typeof provisionAppPostgres;
   /** Optional override of {@link runAppMigrations} for tests. */
@@ -523,11 +529,11 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
   }
 
   if (needsDatabase(input.appType)) {
-    const appsAdminUrl = deps.appsAdminUrl ?? readAppsAdminUrl();
+    const appsAdminUrl = deps.appsAdminUrl ?? readAppsAdminUrl(deps.env);
     if (!appsAdminUrl) {
       throw new Error("apps database is not configured (APPS_DB_ADMIN_URL)");
     }
-    const appsAppUrl = deps.appsAppUrl ?? readAppsAppUrl();
+    const appsAppUrl = deps.appsAppUrl ?? readAppsAppUrl(deps.env);
     if (appsAppUrl && !deps.joinsPrivateNetwork?.()) {
       throw new Error(
         "APPS_FC_VPC_ID, APPS_FC_VSWITCH_ID, and APPS_FC_SECURITY_GROUP_ID are required when APPS_DB_APP_URL is set — deployed app functions must join the App Postgres VPC",
@@ -564,6 +570,7 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
       conn.connectionString,
       appsAdminUrl,
       appsAppUrl,
+      deps.env,
     );
   }
 

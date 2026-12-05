@@ -20,7 +20,7 @@ type FcClientInstance = InstanceType<typeof FcClient.default>;
 // The function's region, which is the apps region — NOT necessarily the
 // deployment's default `REGION`. On self-host that one labels a MinIO client
 // and has nothing to do with where the app function runs.
-const REGION = () => appsRegion();
+const REGION = (env: NodeJS.ProcessEnv = process.env) => appsRegion(env);
 
 /** Pull the account id out of a RAM role ARN: `acs:ram::<accountId>:role/<name>`. */
 export function accountIdFromRoleArn(arn: string | undefined): string | null {
@@ -41,14 +41,15 @@ export function accountIdFromRoleArn(arn: string | undefined): string | null {
  * Function Compute, which rejects the whole deploy with
  * `InvalidArgument: The environment variable name 'FC_ENDPOINT' is reserved`.
  */
-export function resolveFcEndpoint(region = REGION()): string | null {
-  const explicit = process.env.APPS_FC_ENDPOINT?.trim();
+export function resolveFcEndpoint(region?: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  region ??= REGION(env);
+  const explicit = env.APPS_FC_ENDPOINT?.trim();
   if (explicit) {
     const hostname = new URL(explicit.includes("://") ? explicit : `https://${explicit}`).hostname;
     // Alibaba endpoints carry their region. A private proxy has no discoverable
     // region, so it belongs only to the configured apps region, never any region
     // a catalog caller happens to request.
-    const endpointRegion = /(?:^|\.)([a-z0-9-]+?)(?:-internal)?\.fc(?:-internal)?\.aliyuncs\.com$/.exec(hostname)?.[1] ?? REGION();
+    const endpointRegion = /(?:^|\.)([a-z0-9-]+?)(?:-internal)?\.fc(?:-internal)?\.aliyuncs\.com$/.exec(hostname)?.[1] ?? REGION(env);
     if (endpointRegion !== region) {
       throw Object.assign(new Error("FC endpoint does not match the requested region"), {
         code: "FcEndpointRegionMismatch",
@@ -57,12 +58,12 @@ export function resolveFcEndpoint(region = REGION()): string | null {
     return explicit;
   }
   const accountId =
-    process.env.ALIYUN_ACCOUNT_ID?.trim() || accountIdFromRoleArn(process.env.ROLE_ARN);
+    env.ALIYUN_ACCOUNT_ID?.trim() || accountIdFromRoleArn(env.ROLE_ARN);
   return accountId ? `${accountId}.${region}.fc.aliyuncs.com` : null;
 }
 
-export function fcEndpoint(region = REGION()): string {
-  const endpoint = resolveFcEndpoint(region);
+export function fcEndpoint(region?: string, env: NodeJS.ProcessEnv = process.env): string {
+  const endpoint = resolveFcEndpoint(region, env);
   // Without any of them the composed host used to come out as the literal
   // "undefined.<region>.fc.aliyuncs.com" and every call failed with a DNS
   // error that named no variable at all. Fail with the config problem instead.
@@ -81,10 +82,11 @@ export function fcEndpoint(region = REGION()): string {
  * is MinIO's, those credentials do not authenticate against the FC API at all.
  */
 export function getFcClient(profile?: AppsOssProfile): FcClientInstance {
-  const endpoint = fcEndpoint(profile?.region);
+  const env = profile?.env ?? process.env;
+  const endpoint = fcEndpoint(profile?.region, env);
   return new FcClient.default(new Config({
     ...appsOpenApiCredentials(profile),
-    regionId: profile?.region ?? REGION(),
+    regionId: profile?.region ?? REGION(env),
     endpoint,
   }) as any);
 }

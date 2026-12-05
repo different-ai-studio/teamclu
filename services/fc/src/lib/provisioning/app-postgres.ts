@@ -267,8 +267,9 @@ export function resolveAppConnectionString(
   connectionString: string,
   appsAdminUrl: string,
   appsAppUrl?: string,
+  env: NodeJS.ProcessEnv = process.env,
 ): string {
-  const appUrl = appsAppUrl ?? readAppsAppUrl();
+  const appUrl = appsAppUrl ?? readAppsAppUrl(env);
   if (appUrl) return withDbHost(connectionString, appUrl);
   if (isComposeInternalDbHost(appsAdminUrl)) {
     throw new Error(
