@@ -105,12 +105,12 @@ export function collectAcpStreamingPermissionsForList(
 export function collectAcpStreamingPermissions(
   activeSessionId: string | null,
   byKey: Record<string, StreamKeyEntry>,
+  memberActorId = useCurrentTeamStore.getState().currentMember?.id ?? null,
 ): PendingPermissionEntry[] {
   if (!activeSessionId) return [];
-  const me = useCurrentTeamStore.getState().currentMember?.id ?? null;
   const out: PendingPermissionEntry[] = [];
   forEachPendingInSession(activeSessionId, byKey, (entry, pending) => {
-    if (!canCurrentMemberActOnPermission(pending, me)) return;
+    if (!canCurrentMemberActOnPermission(pending, memberActorId)) return;
     out.push(buildPendingEntryFromAcpPermission(entry.sessionId, entry.actorId, pending));
   });
   return out;
@@ -123,15 +123,15 @@ export function collectAcpStreamingPermissions(
 export function collectAcpBystanderWaitingPermissions(
   activeSessionId: string | null,
   byKey: Record<string, StreamKeyEntry>,
+  memberActorId = useCurrentTeamStore.getState().currentMember?.id ?? null,
 ): PendingPermissionEntry[] {
   if (!activeSessionId) return [];
-  const me = useCurrentTeamStore.getState().currentMember?.id ?? null;
   const out: PendingPermissionEntry[] = [];
   forEachPendingInSession(activeSessionId, byKey, (entry, pending) => {
     const requester =
       pending.requesterActorId?.trim() || pending.params?.requester_actor_id?.trim() || "";
     if (!requester) return;
-    if (canCurrentMemberActOnPermission(pending, me)) return;
+    if (canCurrentMemberActOnPermission(pending, memberActorId)) return;
     out.push(buildPendingEntryFromAcpPermission(entry.sessionId, entry.actorId, pending));
   });
   return out;

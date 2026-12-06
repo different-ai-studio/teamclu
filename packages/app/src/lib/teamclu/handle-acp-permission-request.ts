@@ -21,11 +21,11 @@ function requesterActorIdFromRequest(request: StreamingPermissionRequest): strin
 /** Interactive Allow/Deny when legacy (empty) or current member is requester. */
 export function canCurrentMemberActOnPermission(
   request: StreamingPermissionRequest,
-  currentMemberId?: string | null,
+  currentMemberId = useCurrentTeamStore.getState().currentMember?.id ?? null,
 ): boolean {
   const requester = requesterActorIdFromRequest(request);
   if (!requester) return true; // legacy daemon
-  const me = (currentMemberId ?? useCurrentTeamStore.getState().currentMember?.id ?? "").trim();
+  const me = currentMemberId?.trim();
   return Boolean(me) && me === requester;
 }
 
