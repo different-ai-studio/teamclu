@@ -13,9 +13,9 @@ For **UI / visual design** work, source-of-truth depends on the platform:
 ## Git Workflow
 
 This section is the shared development workflow for contributors and coding
-agents. The branch and release model below takes effect after the cutover steps
-in [Deployment](#deployment) are complete. Until then, check the actual base
-branch and workflow triggers before opening a PR or starting a release.
+agents. The dev CI-to-GitOps path has been exercised in Hangzhou. Before a
+production promotion, confirm the applicable [release steps](#release-to-production)
+and the actual triggers for each target.
 
 ### Branches and pull requests
 
@@ -342,20 +342,65 @@ Compose stack remains in use.
 
 ### Deploy TeamClu dev
 
-1. **TeamClu CI publishes images.** After a merge to `teamclu/dev`, build
-   immutable images for affected services, push them to ACR, and publish
-   the source SHA and image digests for the release agent. The GitHub
-   workflow ends at image publication.
-2. **The release agent handles deployment.** Use the CI output to pin the
-   image digests in the relevant dev overlay via a `teamclu-k8s` PR. If the
-   release requires SQL, verify the dev migration and record its ledger
-   result before merging the rollout PR. Follow the repository's merge
-   requirements and track the PR through merge.
-3. **Argo CD applies the change.** Argo CD reads `teamclu-k8s/main` and
-   deploys the updated dev overlay. The release agent verifies the deployed
-   digests, Argo CD health, and smoke results before marking the revision
-   ready to promote. Serialize dev rollouts and confirm the intended
-   revision before retrying an older run.
+1. **TeamClu CI publishes images.** A merge to `teamclu/dev` triggers branch
+   CI and image publication to Hangzhou ACR for affected services. Use
+   `image.json` from the exact push run's `dev-release-*` artifact. Check CI
+   success, the full source SHA, and the published ACR manifest digest.
+2. **The release agent prepares the dev rollout.** Read the actual running
+   Pod's `imageID` and trace it to its source commit. Compare that source
+   against the candidate, including the service and its migration
+   dependencies. For a release without SQL, verify that the candidate works
+   with the deployed schema and check the dev ledger and schema when the
+   diff includes migration dependencies. For a release requiring SQL, use
+   the approved dev migration path and record its ledger result before
+   rolling out dependent services.
+3. **Pin the image in GitOps.** Open a `teamclu-k8s` PR with the ACR digest in
+   the target dev overlay. Compare rendered manifests with the current
+   GitOps base and confirm the change is limited to the intended dev
+   workload. Follow the repository's review and merge requirements. Argo CD
+   follows `teamclu-k8s/main` and syncs the dev overlay. CI ends at image
+   publication.
+4. **Verify the rollout.** Record the merged GitOps SHA and confirm the dev
+   Argo Application is Synced and Healthy at that revision. In the
+   `teamclu-dev` namespace, verify the new Pod is Ready and its actual
+   `imageID` matches the ACR digest. Run the service's dev smoke tests and
+   record the commands or probes and results. Serialize dev rollouts and
+   confirm the intended revision before retrying an older run.
+
+#### Ops MCP dev smoke
+
+- Use `https://ops-mcp.dev.teamclu.cn`. Over TLS,
+  `/.well-known/oauth-protected-resource/mcp` and
+  `/.well-known/oauth-authorization-server` return HTTP 200 and identify the
+  dev resource and issuer. Anonymous `GET` and `POST /mcp` return 401 with
+  the dev `WWW-Authenticate` challenge.
+- Use the approved dev WeCom OAuth connection. List the MCP tools, call
+  `get_service_health`, and query dev SLS for the probe's audit entry.
+  Match its request ID and Pod name to the new Pod. For Studio, verify the
+  connection is read-only using connection metadata.
+- Ops MCP keeps opaque access-token records and OAuth grant state in
+  Pod-local memory. After a Pod replacement, an old token receives the
+  401 challenge. Start a fresh dev WeCom login before retrying the
+  authenticated smoke.
+
+#### Verified dev release · 2026-12-06
+
+The source revision `526a77ee8f085592031927c02c8df117dd1864cf` passed
+[branch CI](https://github.com/different-ai-studio/teamclu/actions/runs/47658675251).
+[ACR publication](https://github.com/different-ai-studio/teamclu/actions/runs/47658675369)
+produced the Ops MCP digest
+`sha256:f3901f7e826a81a296236cb0ca329fa945a799fc0ef8c32e4f9f79fbc921f3b3`.
+[GitOps PR #207](https://github.com/different-ai-studio/teamclu-k8s/pull/207)
+pinned it in dev and merged as `e94bf6f334f4b6a9af53c224808d4ebd748eaec3`.
+Argo was Synced and Healthy, and the Ready Pod `ops-mcp-84896cc4dd-2ljc8`
+reported the same `imageID` with zero restarts. Ops MCP source and migration
+inputs matched the previous deployment.
+
+Public OAuth smoke passed. After a new WeCom login, the dev session listed
+12 tools and health returned `ok`. Dev SLS recorded request
+`99a995f5-21ba-4880-9658-8bfe0570e731` on the new Pod. Studio returned
+`teamclu_dev_studio_reader` with `transaction_read_only=on`.
+The exercise covered the dev release path.
 
 ### Release to production
 
@@ -388,16 +433,12 @@ The Actions and deployment configuration need a separate rollout.
    relevant pushes to `main` can deploy to Belayo and AI Gateway still has
    a scheduled deployment. Verify the triggers in GitHub before the first
    `dev` → `main` release.
-2. Create `dev` from current `main`, retarget active feature PRs, and enable
-   CI for both base branches. Ensure the CI result used for review is
-   available on docs-only PRs. Set up CI to publish dev images to ACR and
-   hand the source SHA and digests to the release agent. Set up the agent to
-   update the dev GitOps overlay and verify migrations, rollout, and smoke
-   results.
-3. Test the full path with a small release requiring no SQL. After dev
-   traffic and monitoring have moved, disable the legacy ECS deploy,
-   daemon rollout, and canary jobs. Check for active consumers before
-   removing Compose files or shared build inputs.
+2. Use `dev` for feature PRs. Its CI, ACR publication, and GitOps handoff
+   are covered by the [verified dev release](#verified-dev-release--2026-12-06).
+3. Validate production promotion separately with a small compatible release
+   requiring no SQL. After dev traffic and monitoring have moved, disable
+   the legacy ECS deploy, daemon rollout, and canary jobs. Check for active
+   consumers before removing Compose files or shared build inputs.
 
 Cloud API endpoints: see `docs/openapi/teamclu-api.v1.yaml` (the contract) —
 `/v1/teams`, `/v1/sessions`, `/v1/messages`, `/v1/invites`, plus `/ai/*`.

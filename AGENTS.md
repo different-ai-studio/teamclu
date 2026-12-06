@@ -18,7 +18,7 @@ It came from the Claude Design handoff at
 The prototype is not checked in; fetch it from that handoff URL if you need it.
 
 > **Git workflow:** Start normal work on a task branch from `dev` and target
-> `dev` with the PR once the new workflow is active. The team convention
+> `dev` with the PR. The team convention
 > requires PRs for `dev` and `main` and prohibits direct pushes and
 > force-pushes to either branch. Promote `dev` → `main` with a release PR and
 > a merge commit. See [Git Workflow](CLAUDE.md#git-workflow) for review and
