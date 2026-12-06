@@ -341,17 +341,20 @@ Compose stack remains in use.
 
 ### Deploy TeamClu dev
 
-After cutover, a merge to `teamclu/dev` builds immutable images for affected
-services. Record the source SHA and image digest, then update the relevant dev
-overlay via a `teamclu-k8s` PR. Start with automated PR creation and human
-review and merge. Argo CD reads `teamclu-k8s/main` for both Hangzhou
-environments and deploys their separate overlays. Check the deployed digest,
-Argo CD health, and smoke results before marking the revision ready to promote.
-
-If the change requires SQL, verify the migration against the dev database and
-record its ledger result before deploying services that depend on the new
-schema. Serialize rollouts within each environment and confirm the intended
-revision before retrying an older run.
+1. **TeamClu CI publishes images.** After a merge to `teamclu/dev`, build
+   immutable images for affected services, push them to ACR, and publish
+   the source SHA and image digests for the release agent. The GitHub
+   workflow ends at image publication.
+2. **The release agent handles deployment.** Use the CI output to pin the
+   image digests in the relevant dev overlay via a `teamclu-k8s` PR. If the
+   release requires SQL, verify the dev migration and record its ledger
+   result before merging the rollout PR. Follow the repository's merge
+   requirements and track the PR through merge.
+3. **Argo CD applies the change.** Argo CD reads `teamclu-k8s/main` and
+   deploys the updated dev overlay. The release agent verifies the deployed
+   digests, Argo CD health, and smoke results before marking the revision
+   ready to promote. Serialize dev rollouts and confirm the intended
+   revision before retrying an older run.
 
 ### Release to production
 
@@ -386,8 +389,10 @@ The Actions and deployment configuration need a separate rollout.
    `dev` → `main` release.
 2. Create `dev` from current `main`, retarget active feature PRs, and enable
    CI for both base branches. Ensure the CI result used for review is
-   available on docs-only PRs. Connect dev image builds, the dev GitOps
-   overlay, and dev-specific migration and smoke verification.
+   available on docs-only PRs. Set up CI to publish dev images to ACR and
+   hand the source SHA and digests to the release agent. Set up the agent to
+   update the dev GitOps overlay and verify migrations, rollout, and smoke
+   results.
 3. Test the full path with a small release requiring no SQL. After dev
    traffic and monitoring have moved, disable the legacy ECS deploy,
    daemon rollout, and canary jobs. Check for active consumers before
