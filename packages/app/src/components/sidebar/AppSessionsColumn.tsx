@@ -2,9 +2,11 @@ import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   Archive,
+  Info,
   Loader2,
   MessageSquare,
   Pencil,
+  Pin,
   Plus,
   X,
 } from 'lucide-react'
@@ -24,6 +26,7 @@ import { createAppSessionShell, openAppSession } from '@/lib/apps/app-session'
 import { appSessionIsArchived, upsertAppSessionsIntoList } from '@/lib/apps/app-session-list-rows'
 import { appTypeIcon } from '@/lib/apps/app-type-icon'
 import { formatRelativeTime } from '@/lib/ui/date-format'
+import { SessionDetailDialog, type SessionDetailListHints } from '@/components/sidebar/SessionDetailDialog'
 import type { AppRow, AppSessionRow } from '@/lib/backend/types'
 
 function SessionTitleInput({
@@ -79,26 +82,36 @@ const rowActionClass =
 function SessionRow({
   session,
   active,
+  pinned,
   renaming,
   busy,
+  pinLabel,
   renameLabel,
+  detailLabel,
   archiveLabel,
   onOpen,
   onStartRename,
   onConfirmRename,
   onCancelRename,
+  onTogglePin,
+  onViewDetail,
   onArchive,
 }: {
   session: AppSessionRow
   active: boolean
+  pinned: boolean
   renaming: boolean
   busy: boolean
+  pinLabel: string
   renameLabel: string
+  detailLabel: string
   archiveLabel: string
   onOpen: () => void
   onStartRename: () => void
   onConfirmRename: (title: string) => void
   onCancelRename: () => void
+  onTogglePin: () => void
+  onViewDetail: () => void
   onArchive: () => void
 }) {
   const when = session.lastMessageAt ?? session.createdAt
@@ -115,7 +128,10 @@ function SessionRow({
             onCancel={onCancelRename}
           />
         ) : (
-          <span className="truncate text-[13px] font-semibold text-foreground">{session.title}</span>
+          <span className="flex min-w-0 items-center gap-1">
+            {pinned && <Pin className="h-3 w-3 shrink-0 fill-amber-500/20 text-amber-500" />}
+            <span className="truncate text-[13px] font-semibold text-foreground">{session.title}</span>
+          </span>
         )}
         {rel && (
           <span className="font-mono text-[11px] text-faint">{rel}</span>
@@ -153,11 +169,26 @@ function SessionRow({
           className={cn(
             'mt-2.5 mr-2 flex w-0 shrink-0 items-center gap-0.5 overflow-hidden opacity-0',
             'transition-[width,opacity] duration-150',
-            'group-hover:w-[46px] group-hover:opacity-100',
-            'focus-within:w-[46px] focus-within:opacity-100',
-            '[@media(hover:none)]:w-[46px] [@media(hover:none)]:opacity-100',
+            // Pin, rename, detail, archive — the same four actions as a chat row.
+            'group-hover:w-[94px] group-hover:opacity-100',
+            'focus-within:w-[94px] focus-within:opacity-100',
+            '[@media(hover:none)]:w-[94px] [@media(hover:none)]:opacity-100',
           )}
         >
+          <button
+            type="button"
+            title={pinLabel}
+            aria-label={pinLabel}
+            data-testid="app-session-pin"
+            onClick={(e) => {
+              e.stopPropagation()
+              onTogglePin()
+            }}
+            onDoubleClick={(e) => e.stopPropagation()}
+            className={rowActionClass}
+          >
+            <Pin className={cn('h-3.5 w-3.5', pinned && 'fill-amber-500/20 text-amber-500')} />
+          </button>
           <button
             type="button"
             title={renameLabel}
@@ -171,6 +202,20 @@ function SessionRow({
             className={rowActionClass}
           >
             <Pencil className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title={detailLabel}
+            aria-label={detailLabel}
+            data-testid="app-session-detail"
+            onClick={(e) => {
+              e.stopPropagation()
+              onViewDetail()
+            }}
+            onDoubleClick={(e) => e.stopPropagation()}
+            className={rowActionClass}
+          >
+            <Info className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
@@ -239,15 +284,29 @@ export function AppSessionsColumn({ app }: { app: AppRow }) {
   const TypeIcon = appTypeIcon(app.type)
 
   const activeSessionId = useSessionSelectionStore((s) => s.activeSessionId)
+  const teamId = useCurrentTeamStore((s) => s.team?.id ?? '')
+  const pinnedSessionIds = useSessionListStore((s) => s.pinnedSessionIds)
+  const initPinnedSessionIds = useSessionListStore((s) => s.initPinnedSessionIds)
+  const toggleSessionPinned = useSessionListStore((s) => s.toggleSessionPinned)
   const [sessions, setSessions] = React.useState<AppSessionRow[]>([])
   const [loading, setLoading] = React.useState(false)
   const [creating, setCreating] = React.useState(false)
   const [renamingSessionId, setRenamingSessionId] = React.useState<string | null>(null)
   const [busySessionId, setBusySessionId] = React.useState<string | null>(null)
+  const [detailSessionId, setDetailSessionId] = React.useState<string | null>(null)
+  const [detailHints, setDetailHints] = React.useState<SessionDetailListHints | null>(null)
   const renameLabel = t('sidebar.rename', '重命名')
   const archiveLabel = t('sidebar.archive', 'Archive')
   const restoreLabel = t('apps.restoreSession', 'Restore')
+  const detailLabel = t('sidebar.viewDetail', 'View detail')
   const { live: liveSessions, archived: archivedSessions } = partitionAppSessions(sessions)
+  const pinnedSet = React.useMemo(() => new Set(pinnedSessionIds), [pinnedSessionIds])
+  const pinnedSessions = liveSessions.filter((session) => pinnedSet.has(session.id))
+  const unpinnedSessions = liveSessions.filter((session) => !pinnedSet.has(session.id))
+
+  React.useEffect(() => {
+    initPinnedSessionIds(teamId || null)
+  }, [initPinnedSessionIds, teamId])
   // Set once the user opens or creates a session here, so the first load
   // landing late never pulls them off the one they picked.
   const userPickedRef = React.useRef(false)
@@ -261,6 +320,8 @@ export function AppSessionsColumn({ app }: { app: AppRow }) {
     userPickedRef.current = false
     setRenamingSessionId(null)
     setBusySessionId(null)
+    setDetailSessionId(null)
+    setDetailHints(null)
     setLoading(true)
     void getBackend()
       .apps.listAppSessions(app.id)
@@ -398,6 +459,21 @@ export function AppSessionsColumn({ app }: { app: AppRow }) {
     )))
   }, [sessions, t])
 
+  const handleTogglePin = React.useCallback((sessionId: string) => {
+    // Same team-scoped pin list as the chat session list.
+    toggleSessionPinned(sessionId, teamId || null)
+  }, [teamId, toggleSessionPinned])
+
+  const handleViewDetail = React.useCallback((session: AppSessionRow) => {
+    setRenamingSessionId(null)
+    setDetailHints({
+      title: session.title,
+      isPinned: pinnedSet.has(session.id),
+      lastMessageAt: session.lastMessageAt,
+    })
+    setDetailSessionId(session.id)
+  }, [pinnedSet])
+
   const handleArchive = React.useCallback(async (sessionId: string) => {
     if (busySessionId) return
     setRenamingSessionId((current) => (current === sessionId ? null : current))
@@ -441,8 +517,46 @@ export function AppSessionsColumn({ app }: { app: AppRow }) {
     }
   }, [app.id, busySessionId, sessions, t])
 
+  const renderLiveRow = (session: AppSessionRow) => (
+    <SessionRow
+      key={session.id}
+      session={session}
+      active={session.id === activeSessionId}
+      pinned={pinnedSet.has(session.id)}
+      renaming={renamingSessionId === session.id}
+      busy={busySessionId === session.id}
+      pinLabel={pinnedSet.has(session.id) ? t('sidebar.unpin', 'Unpin') : t('sidebar.pinToTop', 'Pin to top')}
+      renameLabel={renameLabel}
+      detailLabel={detailLabel}
+      archiveLabel={archiveLabel}
+      onOpen={() => void openSession(app, session.id)}
+      onStartRename={() => setRenamingSessionId(session.id)}
+      onConfirmRename={(title) => void handleRenameConfirm(session.id, title)}
+      onCancelRename={() => setRenamingSessionId(null)}
+      onTogglePin={() => handleTogglePin(session.id)}
+      onViewDetail={() => handleViewDetail(session)}
+      onArchive={() => void handleArchive(session.id)}
+    />
+  )
+
   return (
     <div className="flex h-full min-w-0 flex-col border-r border-border bg-background">
+      <SessionDetailDialog
+        sessionId={detailSessionId}
+        teamId={teamId || null}
+        hints={detailHints}
+        activeSessionId={activeSessionId}
+        onOpenChange={(open) => {
+          if (!open) {
+            setDetailSessionId(null)
+            setDetailHints(null)
+          }
+        }}
+        onOpenSession={(sessionId) => {
+          setDetailSessionId(null)
+          void openSession(app, sessionId)
+        }}
+      />
       <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3" data-tauri-drag-region="deep">
         {sidebarCollapsed && (
           <div className="flex shrink-0 items-center gap-1">
@@ -506,22 +620,19 @@ export function AppSessionsColumn({ app }: { app: AppRow }) {
           </div>
         ) : (
           <>
-            {liveSessions.map((session) => (
-              <SessionRow
-                key={session.id}
-                session={session}
-                active={session.id === activeSessionId}
-                renaming={renamingSessionId === session.id}
-                busy={busySessionId === session.id}
-                renameLabel={renameLabel}
-                archiveLabel={archiveLabel}
-                onOpen={() => void openSession(app, session.id)}
-                onStartRename={() => setRenamingSessionId(session.id)}
-                onConfirmRename={(title) => void handleRenameConfirm(session.id, title)}
-                onCancelRename={() => setRenamingSessionId(null)}
-                onArchive={() => void handleArchive(session.id)}
-              />
-            ))}
+            {pinnedSessions.length > 0 && (
+              <div data-testid="app-session-pinned">
+                <div className="px-4 pt-3 pb-1 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">
+                  {t('sidebar.pinned', 'Pinned')}
+                  <span className="font-mono font-normal"> · {pinnedSessions.length}</span>
+                </div>
+                {pinnedSessions.map(renderLiveRow)}
+                {unpinnedSessions.length > 0 && (
+                  <div className="mx-4 my-2 border-t border-border-soft" role="separator" />
+                )}
+              </div>
+            )}
+            {unpinnedSessions.map(renderLiveRow)}
             {archivedSessions.length > 0 && (
               <div data-testid="app-session-archived">
                 <div className="px-4 pt-3 pb-1 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">

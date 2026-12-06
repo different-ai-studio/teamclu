@@ -58,6 +58,11 @@ vi.mock('@/lib/session/session-by-workspace', () => ({
   switchToSessionWorkspaceIfNeeded: mocks.switchToSessionWorkspaceIfNeeded,
 }))
 
+vi.mock('@/components/sidebar/SessionDetailDialog', () => ({
+  SessionDetailDialog: ({ sessionId }: { sessionId: string | null }) =>
+    sessionId ? <div data-testid="session-detail-dialog">{sessionId}</div> : null,
+}))
+
 function row(p: Partial<AppSessionRow>): AppSessionRow {
   return {
     id: 'id',
@@ -114,9 +119,12 @@ describe('AppSessionsColumn', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     localStorage.removeItem('teamclu.sessionList.archivedIds')
+    for (const key of Object.keys(localStorage)) {
+      if (key.endsWith('-pinned-sessions')) localStorage.removeItem(key)
+    }
     updateSessionTitle.mockResolvedValue(true)
     archiveSession.mockResolvedValue(undefined)
-    useSessionListStore.setState({ rows: [], error: null })
+    useSessionListStore.setState({ rows: [], error: null, pinnedSessionIds: [] })
     listAppSessions.mockResolvedValue([row({ id: 's1', title: 'First' })])
     useAppsStore.setState({ items: [app], selectedAppId: 'app-1' })
     useCurrentTeamStore.setState({ team: { id: 'team-1' } as never })
@@ -218,6 +226,28 @@ describe('AppSessionsColumn', () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('会话改名失败'))
     expect(screen.getByText('First')).toBeInTheDocument()
     expect(screen.queryByText('报价讨论')).not.toBeInTheDocument()
+  })
+
+  it('pins a session into the same pinned group chat uses', async () => {
+    render(<AppSessionsColumn app={app} />)
+    await screen.findByText('First')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Pin to top' }))
+
+    expect(await screen.findByTestId('app-session-pinned')).toHaveTextContent('Pinned')
+    expect(useSessionListStore.getState().pinnedSessionIds).toContain('s1')
+    expect(screen.getByRole('button', { name: 'Unpin' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Unpin' }))
+
+    expect(screen.queryByTestId('app-session-pinned')).not.toBeInTheDocument()
+    expect(useSessionListStore.getState().pinnedSessionIds).not.toContain('s1')
+  })
+
+  it('opens session details the same way a chat row does', async () => {
+    render(<AppSessionsColumn app={app} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'View detail' }))
+    expect(await screen.findByTestId('session-detail-dialog')).toHaveTextContent('s1')
   })
 
   it('archives a session the same way chat does, and lists it under Archived', async () => {
