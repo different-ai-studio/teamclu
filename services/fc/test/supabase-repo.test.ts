@@ -41,6 +41,48 @@ test("createSupabaseBusinessRepository creates caller-scoped Supabase client", a
   assert.equal(typeof calls[0].options.global.fetch, "function", "expected guarded fetch");
 });
 
+test("attachment downloads verify the caller's team before reading Storage", async () => {
+  const teamId = "00000000-0000-4000-8000-000000000001";
+  const storagePath = `${teamId}/session/a/file.png`;
+  const encoded = encodeURIComponent(storagePath);
+  const bytes = Uint8Array.of(1, 2, 3);
+
+  for (const isMember of [false, true]) {
+    const rpcCalls = [];
+    const storageCalls = [];
+    const supabase = fakeSupabase({ rpcCalls, rpcData: { is_team_member: isMember } });
+    supabase.storage = {
+      from(bucket) {
+        return {
+          async download(path) {
+            storageCalls.push({ bucket, path });
+            return { data: new Blob([bytes], { type: "image/png" }), error: null };
+          },
+        };
+      },
+    };
+    const repo = createRepo(supabase);
+    const download = () => repo.downloadAttachment(encoded);
+    const thumbnail = () => repo.downloadAttachmentThumbnail(storagePath, {
+      bucket: "attachments", width: 100, quality: 70,
+    });
+
+    if (isMember) {
+      assert.deepEqual((await download()).bytes, Buffer.from(bytes));
+      assert.deepEqual((await thumbnail()).bytes, Buffer.from(bytes));
+      assert.equal(storageCalls.length, 2);
+    } else {
+      const isForbidden = (error) => error instanceof ApiError && error.statusCode === 403;
+      await assert.rejects(download, isForbidden);
+      await assert.rejects(thumbnail, isForbidden);
+      assert.equal(storageCalls.length, 0);
+    }
+    assert.deepEqual(rpcCalls, Array.from({ length: 2 }, () => ({
+      name: "is_team_member", args: { target_team_id: teamId },
+    })));
+  }
+});
+
 test("publishableKeyFromEnv prefers publishable key and falls back to anon key", () => {
   assert.equal(publishableKeyFromEnv({ SUPABASE_PUBLISHABLE_KEY: "pk", SUPABASE_ANON_KEY: "anon" }), "pk");
   assert.equal(publishableKeyFromEnv({ SUPABASE_ANON_KEY: "anon" }), "anon");

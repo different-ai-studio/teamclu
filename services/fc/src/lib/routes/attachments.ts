@@ -68,9 +68,9 @@ export function registerAttachments(router) {
     if (!out) throw new ApiError(404, "not_found", "attachment not found");
     return {
       binary: { mime: out.mime, bytes: out.bytes },
-      // The bytes for a given path and width never change — a new picture is
-      // a new path — so this is worth caching hard at every hop.
-      headers: { "Cache-Control": "public, max-age=31536000, immutable" },
+      headers: { "Cache-Control": bucket === DEFAULT_BUCKET
+        ? "private, no-store"
+        : "public, max-age=31536000, immutable" },
     };
   });
 
@@ -78,6 +78,9 @@ export function registerAttachments(router) {
     const bucket = resolveBucket(ctx.query.get("bucket"));
     const out = await ctx.repository.downloadAttachment(ctx.params.path, { bucket });
     if (!out) throw new ApiError(404, "not_found", "attachment not found");
-    return { binary: { mime: out.mime, bytes: out.bytes } };
+    return {
+      binary: { mime: out.mime, bytes: out.bytes },
+      headers: bucket === DEFAULT_BUCKET ? { "Cache-Control": "private, no-store" } : undefined,
+    };
   });
 }
