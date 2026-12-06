@@ -150,8 +150,9 @@ test("a dead primary is logged, or it is invisible behind the backstop", async (
 
 for (const status of [400, 401, 403]) {
   test(`max does not fail over on ${status}; it passes through verbatim`, async (t) => {
-    // 400 is the request's fault and would fail on every route; 401/403 is a
-    // broken key, which should be loud rather than quietly served elsewhere.
+    // Plain 400 is the request's fault and would fail on every route; 401/403
+    // without a moderation marker is a broken key or a permission, which
+    // should be loud rather than quietly served elsewhere.
     t.mock.method(console, "error", () => {});
     const body = { error: { message: `upstream said ${status}` } };
     const up = upstream({ status, body });
@@ -161,6 +162,21 @@ for (const status of [400, 401, 403]) {
     assert.equal(up.calls.length, 1);
   });
 }
+
+test("max fails over when the primary's output is blocked by content moderation", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const blocked = {
+    status: 400,
+    body: { error: { message: "Output data may contain inappropriate content." } },
+  };
+  const up = upstream(blocked, OK);
+  const { app, sql } = build(up.impl);
+
+  const r = await chat(app, "max");
+  assert.equal(r.status, 200);
+  assert.deepEqual(up.models(), ["gpt-5.6-terra", "deepseek-v4-pro"]);
+  assert.ok(sql.usageValues.includes("ds-v4-pro"), "usage is recorded against the backend that served");
+});
 
 test("a transport error fails over too", async (t) => {
   t.mock.method(console, "warn", () => {});
