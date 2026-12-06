@@ -283,7 +283,7 @@ test(`authorization code and PKCE flow with ${databaseUrl ? 'PostgreSQL' : 'in-m
       const tokenHash = createHash('sha256').update(expiring.access_token).digest('hex');
       const [stored] = await inspector<{ raw_token_absent: boolean }[]>`
         select coalesce(payload ->> 'jti' = id_hash, true) as raw_token_absent
-        from ops_mcp_oauth.records where model = 'AccessToken' and id_hash = ${tokenHash}
+        from ops_mcp.oauth_records where model = 'AccessToken' and id_hash = ${tokenHash}
       `;
       assert.equal(stored?.raw_token_absent, true);
     } finally {
