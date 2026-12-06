@@ -11,6 +11,8 @@ type Props = {
   onRemoveAgent: (agentId: string) => void
   onSwitchToLocalAgent?: (agent: AttachedAgent) => void
   onRetryOffline?: () => void
+  /** Opens the daemon settings page, which can rebind the machine to this team. */
+  onRebindToCurrentTeam?: () => void
   agentMentionLocked?: boolean
 }
 
@@ -60,6 +62,7 @@ export function EngagedAgentOfflineBanner({
   onRemoveAgent,
   onSwitchToLocalAgent,
   onRetryOffline,
+  onRebindToCurrentTeam,
   agentMentionLocked = false,
 }: Props) {
   const { t } = useTranslation()
@@ -74,6 +77,10 @@ export function EngagedAgentOfflineBanner({
     !!onSwitchToLocalAgent &&
     (hasStale || actionable.length > 0)
   const showRetry = (hasOffline || hasRuntimeError) && !!onRetryOffline
+  // No local agent in this team means the daemon is bound to another team:
+  // one machine serves one team at a time, so the way back is rebinding it
+  // here, which the daemon settings page offers (issue #2211).
+  const showRebind = hasStale && !localDaemonAgent && !!onRebindToCurrentTeam
 
   return (
     <div
@@ -91,6 +98,15 @@ export function EngagedAgentOfflineBanner({
             onClick={onRetryOffline}
           >
             {t('chat.sessionAgent.retryConnection', 'Retry connection')}
+          </button>
+        ) : null}
+        {showRebind ? (
+          <button
+            type="button"
+            className="text-ink-2 hover:text-foreground underline-offset-2 hover:underline"
+            onClick={onRebindToCurrentTeam}
+          >
+            {t('chat.sessionAgent.rebindToCurrentTeam', 'Rebind to current team')}
           </button>
         ) : null}
         {showSwitch && localDaemonAgent ? (
@@ -134,7 +150,7 @@ export function pillSuffixForUiState(
     case 'offline':
       return t('chat.sessionAgent.pillOffline', 'Offline')
     case 'stale':
-      return t('chat.sessionAgent.pillStale', 'Rebind required')
+      return t('chat.sessionAgent.pillStale', 'Not on this machine')
     case 'connecting':
       return t('chat.sessionAgent.pillConnecting', 'Connecting…')
     case 'unconfigured':

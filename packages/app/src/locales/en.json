@@ -1089,17 +1089,18 @@
       "modelChangeWillRetry": "Pick saved; will reapply on next send. Detail: {{message}}"
     },
     "sessionAgent": {
-      "bannerStaleOne": "{{name}} is no longer linked to this machine's agent — messages may not be processed",
+      "bannerStaleOne": "This machine's agent is now bound to another team or was reset, so {{name}} will not handle messages",
       "bannerOfflineOne": "{{name}} is offline — messages may not be processed by the agent",
       "bannerOfflineMany": "{{count}} agents are offline — messages may not be processed",
-      "bannerStaleMany": "{{count}} agents need to be rebound to this machine — messages may not be processed",
-      "bannerMixed": "{{offlineCount}} agent(s) offline and {{staleCount}} need rebinding — messages may not be processed",
+      "bannerStaleMany": "This machine's agent is now bound to another team or was reset, so {{count}} agents will not handle messages",
+      "bannerMixed": "{{offlineCount}} agent(s) offline and {{staleCount}} no longer on this machine — messages may not be processed",
       "switchToLocal": "Switch to local agent",
+      "rebindToCurrentTeam": "Rebind to current team",
       "retryConnection": "Retry connection",
       "removeMention": "Remove",
       "removeAllOffline": "Remove all",
       "pillOffline": "Offline",
-      "pillStale": "Rebind required",
+      "pillStale": "Not on this machine",
       "pillConnecting": "Connecting…",
       "pillUnconfigured": "No model configured",
       "pillCatalogError": "Model list unavailable",
@@ -1108,9 +1109,9 @@
       "mentionAlready": "Mentioned",
       "mentionKeptHint": "Later messages automatically mention {{name}}",
       "mentionOffline": "Offline",
-      "mentionStale": "Rebind required",
+      "mentionStale": "Not on this machine",
       "mentionConnecting": "Connecting…",
-      "dropdownStale": "Agent must be rebound to this machine's identity",
+      "dropdownStale": "This machine's agent is now bound to another team or was reset — rebind it to the current team in Settings › Daemon › General",
       "dropdownOffline": "Agent is offline — models will be available when it comes online",
       "dropdownUnconfigured": "No model provider configured yet — add one in Settings to start chatting",
       "dropdownRuntimeError": "Agent failed to start — retry the connection",
@@ -1127,7 +1128,7 @@
       "sendConfirmDismiss": "Don't ask again in this session",
       "sendConfirmAction": "Send anyway",
       "metaOffline": "→ {{name}} (offline)",
-      "metaStale": "→ {{name}} (rebind required)"
+      "metaStale": "→ {{name}} (not on this machine)"
     },
     "newSessionDialog": {
       "title": "New session",
