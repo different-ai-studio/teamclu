@@ -30,9 +30,10 @@ and agents do not push directly or force-push either branch. Follow this
 convention independently of GitHub branch protection. Link the relevant issue
 or issues on every PR, including a release PR.
 
-1. For normal work, branch from `dev`. Open the PR against `dev`, link the
-   issue with `Refs #123`, get a review from another team member, and pass the
-   relevant CI checks. Squash-merge the task PR.
+1. For normal work, branch from `dev`. Open the PR against `dev` and link the
+   issue with `Refs #123`. Follow the existing
+   [code review process](CONTRIBUTING.md#code-review-process) and squash-merge
+   the task PR.
 2. Keep unfinished work on its task branch. If it needs early integration,
    use a feature flag that defaults to off in both production environments.
    Include any schema changes in the compatibility review even when the flag
@@ -48,9 +49,9 @@ or issues on every PR, including a release PR.
    tests in TeamClu dev. Record its full SHA, included issues, smoke results,
    and any required database migrations. Release the ready batch while other
    work continues on task branches.
-2. Open a `dev` → `main` PR. Pause merges into `dev` during final review.
-   Another team member reviews the release and the relevant CI must pass. If
-   either branch moves, revalidate the candidate before merging.
+2. Open a `dev` → `main` PR and follow the same code review process. Pause
+   merges into `dev` during final review. If either branch moves, revalidate
+   the candidate before merging.
 3. Use a **merge commit** for `dev` → `main` to preserve shared history.
    Record the resulting `main` SHA and use it for both production release
    requests. The two environments can deploy at different times.
