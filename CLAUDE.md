@@ -413,10 +413,10 @@ window. Each target has its own approval and rollback decision.
   release, complete preflight, apply, and ledger verification before
   merging the application rollout PR. Verify Argo CD health and run smoke
   tests after rollout, including releases with no schema changes.
-- **Belayo.** Use an approved Dokploy release for the specified revision
-  after the cutover to version-pinned deployment. Verify Belayo's database
-  changes independently before deploying a dependent image. Run its smoke
-  tests and record the result.
+- **Belayo.** Follow the existing [Belayo deployment contract](deploy/belayo/README.md)
+  for Dokploy releases. Confirm the exact source revision and existing
+  triggers before promotion. Verify Belayo's database changes independently
+  before deploying a dependent image. Run its smoke tests and record the result.
 
 For an application rollback, use the previous verified image compatible with
 the current schema. Handle database recovery through the target's database
@@ -428,11 +428,10 @@ and wait for any required backend changes in the target environment.
 The workflow above describes the agreed branch and environment model.
 The Actions and deployment configuration need a separate rollout.
 
-1. Replace the Belayo Cloud API and AI Gateway automatic deployments with
-   an approved, revision-pinned release entry point. Until that is live,
-   relevant pushes to `main` can deploy to Belayo and AI Gateway still has
-   a scheduled deployment. Verify the triggers in GitHub before the first
-   `dev` → `main` release.
+1. Before the first `dev` → `main` release, verify Belayo's current
+   triggers in GitHub and account for them in the release plan. Relevant
+   pushes to `main` can deploy to Belayo, and AI Gateway still has a
+   scheduled deployment.
 2. Use `dev` for feature PRs. Its CI, ACR publication, and GitOps handoff
    are covered by the [verified dev release](#verified-dev-release--2026-12-06).
 3. Validate production promotion separately with a small compatible release
