@@ -17,6 +17,8 @@ import {
   MessageLocalAttachmentChip,
 } from "@/components/chat/message-attachment-chip";
 import { parseSlashToken } from "@/lib/messages/slash-token";
+import { storagePathFromPublicAttachmentUrl } from "@/lib/attachments/download-remote-attachment";
+import { getBackend } from "@/lib/backend/provider";
 
 /** Max pixel height before the message is collapsed */
 const COLLAPSED_HEIGHT = 200;
@@ -215,12 +217,64 @@ function groupUserMessageParts(parts: UserMessagePart[]): UserMessageRenderSegme
   return segments;
 }
 
+function CloudMessageImage({
+  filename,
+  url,
+  storagePath,
+  surface,
+}: {
+  filename: string;
+  url: string;
+  storagePath: string;
+  surface: "self" | "other";
+}) {
+  const [previewUrl, setPreviewUrl] = React.useState<string>();
+
+  React.useEffect(() => {
+    let disposed = false;
+    let objectUrl: string | undefined;
+    void (async () => {
+      try {
+        const { bytes, contentType } = await getBackend().attachments.downloadByStoragePath(storagePath);
+        if (disposed || !contentType.startsWith("image/")) return;
+        objectUrl = URL.createObjectURL(new Blob([Uint8Array.from(bytes)], { type: contentType }));
+        setPreviewUrl(objectUrl);
+      } catch {
+        // Keep the attachment action available for retry through the same authenticated API.
+      }
+    })();
+    return () => {
+      disposed = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [storagePath]);
+
+  return previewUrl ? (
+    <ClickableImage src={previewUrl} alt={filename} className={USER_MESSAGE_IMAGE_THUMB_CLASS} />
+  ) : (
+    <MessageCloudAttachmentChip filename={filename} remoteUrl={url} surface={surface} />
+  );
+}
+
 function renderUserMessageImage(
   part: UserMessagePart,
   basePath: string | undefined,
+  surface: "self" | "other",
 ) {
   if (part.type === "image") {
     if (part.dataUrl) {
+      const storagePath = storagePathFromPublicAttachmentUrl(part.dataUrl);
+      if (storagePath) {
+        return (
+          <CloudMessageImage
+            key={storagePath}
+            filename={part.content}
+            url={part.dataUrl}
+            storagePath={storagePath}
+            surface={surface}
+          />
+        );
+      }
       return (
         <ClickableImage
           src={part.dataUrl}
@@ -547,7 +601,7 @@ export function UserMessageWithMentions({
           >
             {segment.parts.map((part, imageIndex) => (
               <span key={`${segment.index}-${imageIndex}`} className="shrink-0">
-                {renderUserMessageImage(part, basePath)}
+                {renderUserMessageImage(part, basePath, attachmentSurface)}
               </span>
             ))}
           </div>
