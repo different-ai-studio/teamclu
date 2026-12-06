@@ -1,6 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { UserMessageWithMentions } from '../UserMessageWithMentions'
+import { openChatAttachment } from '@/lib/messages/open-chat-file'
+
+const downloadByStoragePath = vi.hoisted(() => vi.fn())
+
+vi.mock('@/lib/backend/provider', () => ({
+  getBackend: () => ({ attachments: { downloadByStoragePath } }),
+}))
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -84,6 +91,42 @@ describe('UserMessageWithMentions', () => {
 
     expect(screen.queryByText(/\(url:/)).toBeNull()
     expect(document.querySelector('img[src="https://cdn.example.test/screenshot.png"]')).toBeTruthy()
+  })
+
+  it('downloads historical Storage images with Cloud API auth and releases the preview', async () => {
+    const url = 'https://storage.example.test/storage/v1/object/public/attachments/t/s/a/a.png'
+    downloadByStoragePath.mockResolvedValueOnce({
+      bytes: new Uint8Array([1, 2, 3]),
+      contentType: 'image/png',
+    })
+    const createObjectURL = vi.fn(() => 'blob:qa-preview')
+    const revokeObjectURL = vi.fn()
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = createObjectURL
+      static revokeObjectURL = revokeObjectURL
+    })
+    try {
+      const { unmount } = render(<UserMessageWithMentions content={`[Image: a.png] (url: ${url})`} />)
+
+      expect(document.querySelector(`img[src="${url}"]`)).toBeNull()
+      await waitFor(() => expect(screen.getByRole('img', { name: 'a.png' }).getAttribute('src')).toBe('blob:qa-preview'))
+      expect(downloadByStoragePath).toHaveBeenLastCalledWith('t/s/a/a.png')
+      unmount()
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:qa-preview')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('keeps an attachment action when Cloud API refuses to load a Storage image', async () => {
+    const url = 'https://storage.example.test/storage/v1/object/public/attachments/t/s/a/private.png'
+    downloadByStoragePath.mockRejectedValueOnce(new Error('HTTP 403'))
+
+    render(<UserMessageWithMentions content={`[Image: private.png] (url: ${url})`} />)
+
+    expect(document.querySelector(`img[src="${url}"]`)).toBeNull()
+    fireEvent.click(await screen.findByRole('button', { name: 'private.png' }))
+    expect(openChatAttachment).toHaveBeenLastCalledWith({ filename: 'private.png', url })
   })
 
   it('lays out multiple image attachments in a horizontal row', () => {
