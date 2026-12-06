@@ -1513,6 +1513,9 @@
     "showCronSessions": "Show scheduled sessions",
     "sessionKindMenu": "List kind",
     "pinned": "Pinned",
+    "pinAgent": "Pin to sidebar",
+    "unpinAgent": "Unpin",
+    "pinnedAgentNewChat": "New chat",
     "contacts": "Contacts",
     "more": "More",
     "participantCount": "{{count}} participants",
@@ -4171,6 +4174,8 @@
       "cta": "Remove"
     },
     "copyFailed": "Copy failed",
+    "pinFullTitle": "Pin limit reached",
+    "pinFullHint": "You can pin up to {{n}} agents",
     "removed": "Removed from team",
     "removeFailed": {
       "generic": "Remove failed: {{msg}}",

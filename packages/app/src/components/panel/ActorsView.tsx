@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import { Loader2, Monitor, Plus, Search, Sparkles, Star, User as UserIcon, Users } from 'lucide-react'
+import { Loader2, Monitor, Pin, Plus, Search, Sparkles, Star, User as UserIcon, Users } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { QuickFilterChips } from '@/components/ui/quick-filter-chips'
 import { InviteActorDialog } from '@/components/sidebar/InviteActorDialog'
@@ -20,6 +20,8 @@ import {
 import { getBackend } from '@/lib/backend'
 import { formatActorRemoveError } from '@/lib/actor/actor-remove-error'
 import { useMemberPreferencesStore } from '@/stores/member-preferences-store'
+import { usePinnedAgentsStore } from '@/stores/pinned-agents-store'
+import { MAX_PINNED_AGENTS } from '@/stores/pinned-agents'
 import { SidebarCollapseToggle } from '@/components/app-sidebar'
 import { TrafficLights } from '@/components/ui/traffic-lights'
 import { useSidebar } from '@/components/ui/sidebar'
@@ -224,7 +226,13 @@ function AgentActorRowView({
   onRequestRemove: (actor: ActorRow) => void
 }) {
   const { t } = useTranslation()
+  // Same team id the directory resolved (current team, or cold-start fallback).
+  const { teamId } = useActorDirectory()
   const isDefaultAgent = useMemberPreferencesStore((s) => s.defaultAgentId === actor.id)
+  const pinnedIds = usePinnedAgentsStore((s) => s.pinnedIds)
+  const pinAgent = usePinnedAgentsStore((s) => s.pin)
+  const unpinAgent = usePinnedAgentsStore((s) => s.unpin)
+  const isPinned = pinnedIds.includes(actor.id)
   const initial = actor.display_name?.trim().slice(0, 1).toUpperCase() || ''
   const colors = actorAvatarColor(actor.id)
   const lastActive = actor.last_active_at ? formatRelativeTimeShort(new Date(actor.last_active_at)) : ''
@@ -250,6 +258,31 @@ function AgentActorRowView({
     }
   }
 
+  const handleTogglePin = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation()
+    e.preventDefault()
+    // Mouse click leaves :focus on the control; without blur, focus-within
+    // would keep the hover chrome visible after the pointer leaves.
+    e.currentTarget.blur()
+    if (!teamId) return
+    if (isPinned) {
+      unpinAgent(teamId, actor.id)
+      return
+    }
+    const result = pinAgent(teamId, actor.id)
+    if (result.ok) return
+    if (result.reason === 'full') {
+      toast.error(
+        t('actors.pinFullTitle', 'Pin limit reached'),
+        {
+          description: t('actors.pinFullHint', 'You can pin up to {{n}} agents', {
+            n: MAX_PINNED_AGENTS,
+          }),
+        },
+      )
+    }
+  }
+
   return (
     <ActorContextMenu
       actor={actor}
@@ -259,37 +292,64 @@ function AgentActorRowView({
       onCopyId={handleCopyId}
       onRequestRemove={onRequestRemove}
     >
-      <button
-        type="button"
-        onClick={() => onOpen(actor)}
+      <div
         className={cn(
-          'flex w-full items-center gap-2.5 border-b border-border-soft px-4 py-2.5 text-left hover:bg-selected focus:outline-none focus-visible:bg-selected',
+          'group/actor-pin relative flex w-full items-center border-b border-border-soft hover:bg-selected',
           selected && 'bg-selected',
         )}
       >
-        <div
-          className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-[11px] text-[16px] font-semibold text-white ring-[1.5px] ring-coral"
-          style={{ backgroundColor: colors.bg, color: colors.fg }}
+        <button
+          type="button"
+          onClick={() => onOpen(actor)}
+          className="flex min-w-0 flex-1 items-center gap-2.5 px-4 py-2.5 text-left focus:outline-none focus-visible:bg-selected"
         >
-          {initial || <Sparkles className="h-4 w-4" />}
-          <span className="absolute -bottom-1 -right-1 rounded border border-coral bg-paper px-1 py-px font-mono text-[8px] font-bold leading-tight text-coral">
-            AI
-          </span>
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="truncate text-[13px] font-semibold leading-[19px] text-foreground">{actor.display_name}</span>
-            {isDefaultAgent && (
-              <Star
-                className="h-3 w-3 shrink-0 fill-coral text-coral"
-                aria-label={t('actors.defaultAgent', 'Default agent')}
-              />
-            )}
+          <div
+            className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-[11px] text-[16px] font-semibold text-white ring-[1.5px] ring-coral"
+            style={{ backgroundColor: colors.bg, color: colors.fg }}
+          >
+            {initial || <Sparkles className="h-4 w-4" />}
+            <span className="absolute -bottom-1 -right-1 rounded border border-coral bg-paper px-1 py-px font-mono text-[8px] font-bold leading-tight text-coral">
+              AI
+            </span>
           </div>
-          <div className="mt-0.5 truncate text-[11.5px] leading-[18px] text-muted-foreground">{subtitle}</div>
-        </div>
-        {lastActive && <span className="ml-2 shrink-0 font-mono text-[11.5px] text-faint">{lastActive}</span>}
-      </button>
+          <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="truncate text-[13px] font-semibold leading-[19px] text-foreground">{actor.display_name}</span>
+              {isDefaultAgent && (
+                <Star
+                  className="h-3 w-3 shrink-0 fill-coral text-coral"
+                  aria-label={t('actors.defaultAgent', 'Default agent')}
+                />
+              )}
+            </div>
+            <div className="mt-0.5 truncate text-[11.5px] leading-[18px] text-muted-foreground">{subtitle}</div>
+          </div>
+          {lastActive && (
+            <span className="ml-2 shrink-0 font-mono text-[11.5px] text-faint transition-opacity group-hover/actor-pin:opacity-0">
+              {lastActive}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          data-testid={`actor-pin-${actor.id}`}
+          title={isPinned ? t('sidebar.unpinAgent', 'Unpin') : t('sidebar.pinAgent', 'Pin to sidebar')}
+          aria-label={isPinned ? t('sidebar.unpinAgent', 'Unpin') : t('sidebar.pinAgent', 'Pin to sidebar')}
+          aria-pressed={isPinned}
+          onClick={handleTogglePin}
+          className={cn(
+            'absolute right-3 top-1/2 z-[1] flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-[7px]',
+            'bg-paper text-muted-foreground shadow-[0_0_0_1px_rgba(26,26,20,0.08)]',
+            'opacity-0 pointer-events-none transition-opacity',
+            'group-hover/actor-pin:pointer-events-auto group-hover/actor-pin:opacity-100',
+            // Keyboard only — mouse click must not leave the pin stuck visible.
+            'focus-visible:pointer-events-auto focus-visible:opacity-100',
+            isPinned && 'text-coral',
+          )}
+        >
+          <Pin className={cn('h-3.5 w-3.5', isPinned && 'fill-current')} />
+        </button>
+      </div>
     </ActorContextMenu>
   )
 }
@@ -416,10 +476,24 @@ export function ActorsView() {
   const sidebarCollapsed = sidebarState === 'collapsed'
   const { actors, loading, error, teamId, refetch } = useActorDirectory()
   const ensureDefaultAgentLoaded = useMemberPreferencesStore((s) => s.ensureLoaded)
+  const hydratePins = usePinnedAgentsStore((s) => s.hydrate)
+  const reconcilePins = usePinnedAgentsStore((s) => s.reconcile)
 
   React.useEffect(() => {
     if (teamId) void ensureDefaultAgentLoaded(teamId)
   }, [teamId, ensureDefaultAgentLoaded])
+
+  React.useEffect(() => {
+    hydratePins(teamId)
+  }, [teamId, hydratePins])
+
+  React.useEffect(() => {
+    if (!teamId || actors.length === 0) return
+    reconcilePins(
+      teamId,
+      actors.filter((a) => a.actor_type === 'agent').map((a) => a.id),
+    )
+  }, [teamId, actors, reconcilePins])
 
   // Opening the "All actors" panel kicks one background reconcile so a teammate's
   // recent change (e.g. an agent flipped team→personal, which the server already

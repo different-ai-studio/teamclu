@@ -1513,6 +1513,9 @@
     "showCronSessions": "显示定时会话",
     "sessionKindMenu": "列表类型",
     "pinned": "已置顶",
+    "pinAgent": "置顶到侧栏",
+    "unpinAgent": "取消置顶",
+    "pinnedAgentNewChat": "新建会话",
     "contacts": "联系人",
     "more": "更多",
     "participantCount": "{{count}} 位",
@@ -4171,6 +4174,8 @@
       "cta": "移除"
     },
     "copyFailed": "复制失败",
+    "pinFullTitle": "置顶已满",
+    "pinFullHint": "最多置顶 {{n}} 个智能体",
     "removed": "已从团队移除",
     "removeFailed": {
       "generic": "移除失败: {{msg}}",
