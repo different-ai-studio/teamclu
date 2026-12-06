@@ -39,6 +39,21 @@ test("error responses are sorted by whose problem they are", () => {
   for (const status of [400, 403, 404, 413, 422]) assert.equal(cls(status, "nope"), "caller", String(status));
 });
 
+test("output moderation on 400/403 is a route problem, not the caller's", () => {
+  for (const text of [
+    "Output data may contain inappropriate content.",
+    '{"error":{"code":"content_filter","message":"blocked"}}',
+    '{"error":{"code":"data_inspection_failed"}}',
+    "Response may contain sensitive content",
+    '{"error":{"code":"moderation_blocked"}}',
+  ]) {
+    assert.equal(cls(400, text), "route", text);
+    assert.equal(cls(403, text), "route", text);
+  }
+  // A plain bad request must stay with the caller even on 400.
+  assert.equal(cls(400, '{"error":{"message":"missing required parameter: messages"}}'), "caller");
+});
+
 test("a 429 is a quota when its text says so, and a throttle otherwise", () => {
   // Plain throttles — including OpenAI's, which says "limit reached".
   assert.equal(cls(429, '{"error":{"message":"Rate limit reached for requests"}}'), "rate_limited/model");
