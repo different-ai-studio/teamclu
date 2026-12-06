@@ -1770,6 +1770,7 @@ test("GET /v1/attachments/thumbnail resizes through the repository", async () =>
   }, { createRepository: () => repo });
 
   assert.equal(response.statusCode, 200);
+  assert.equal(response.headers["cache-control"], "private, no-store");
   assert.deepEqual(repo.calls[0], {
     method: "downloadAttachmentThumbnail",
     path: "team/ideas/photo.jpg",
@@ -2181,6 +2182,7 @@ test("GET /v1/attachments/:path returns binary response", async () => {
     headers: { Authorization: "Bearer token" },
   }, { createRepository: () => repo });
   assert.equal(response.statusCode, 200);
+  assert.equal(response.headers["cache-control"], "private, no-store");
   assert.equal((response as any).isBase64Encoded, true);
   assert.equal(response.headers["Content-Type"], "image/png");
   const decoded = Buffer.from(response.body, "base64");

@@ -29,7 +29,7 @@ import {
 } from "./session-attachments/aggregate-list.js";
 
 import { resolveFeatures } from "./routes/config.js";
-import { encodeStorageObjectKeyForUrl } from "./storage-object-key.js";
+import { encodeStorageObjectKeyForUrl, isSupabaseStorageKey } from "./storage-object-key.js";
 
 /**
  * Self-registration switch, resolved per request from the deployment's feature
@@ -955,6 +955,24 @@ export function createSupabaseBusinessRepository(options) {
       .maybeSingle();
     if (error) throw error;
     return data ? { id: data.id } : null;
+  }
+
+  async function requireAttachmentTeamAccess(path: string) {
+    const [teamId, ...objectParts] = path.split("/");
+    if (
+      !isSupabaseStorageKey(path) ||
+      !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(teamId) ||
+      objectParts.length === 0 ||
+      objectParts.some((part) => !part || part === "." || part === "..")
+    ) {
+      throw new ApiError(400, "invalid_request", "invalid team attachment path");
+    }
+
+    // Public storage buckets can serve known paths without SELECT RLS.
+    // Apply the same membership predicate as the storage policy before reading any bytes.
+    const { data: isMember, error } = await supabase.rpc("is_team_member", { target_team_id: teamId });
+    if (error) throw error;
+    if (isMember !== true) throw new ApiError(403, "forbidden", "not a member of this team");
   }
 
   return {
@@ -2885,6 +2903,15 @@ export function createSupabaseBusinessRepository(options) {
 
     async downloadAttachment(path, { bucket }: any = {}) {
       const targetBucket = bucket || DEFAULT_ATTACHMENT_BUCKET;
+      if (targetBucket === DEFAULT_ATTACHMENT_BUCKET) {
+        let objectKey: string;
+        try {
+          objectKey = decodeURIComponent(path);
+        } catch {
+          throw new ApiError(400, "invalid_request", "invalid team attachment path");
+        }
+        await requireAttachmentTeamAccess(objectKey);
+      }
       const { data, error } = await supabase.storage
         .from(targetBucket)
         .download(path);
@@ -2902,6 +2929,7 @@ export function createSupabaseBusinessRepository(options) {
     /// Same object, resized by the storage service on its way out.
     async downloadAttachmentThumbnail(path, { bucket, width, quality }: any = {}) {
       const targetBucket = bucket || DEFAULT_ATTACHMENT_BUCKET;
+      if (targetBucket === DEFAULT_ATTACHMENT_BUCKET) await requireAttachmentTeamAccess(path);
       // `transform` sends this through `/render/image/...`, which imgproxy
       // serves. That path wants credentials where `/object/public/...` does
       // not, which is the whole reason this goes through FC: the clients

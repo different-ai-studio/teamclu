@@ -5937,6 +5937,8 @@ paths:
           $ref: "#/components/responses/Error"
         "401":
           $ref: "#/components/responses/Error"
+        "403":
+          description: The caller is not a member of the attachment team.
         "404":
           $ref: "#/components/responses/Error"
   /v1/attachments/{path}:
@@ -5962,13 +5964,21 @@ paths:
       responses:
         "200":
           description: Attachment bytes.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
           content:
             application/octet-stream:
               schema:
                 type: string
                 format: binary
+        "400":
+          $ref: "#/components/responses/Error"
         "401":
           $ref: "#/components/responses/Error"
+        "403":
+          description: The caller is not a member of the attachment team.
         "404":
           $ref: "#/components/responses/NotFound"
   /v1/notifications/prefs:
