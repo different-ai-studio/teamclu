@@ -12,21 +12,52 @@ For **UI / visual design** work, source-of-truth depends on the platform:
 
 ## Git Workflow
 
-**Never push directly to `main`.** All changes go through a feature branch and a
-Pull Request:
+This section is the shared development workflow for contributors and coding
+agents. The branch and release model below takes effect after the cutover steps
+in [Deployment](#deployment) are complete. Until then, check the actual base
+branch and workflow triggers before opening a PR or starting a release.
 
-1. Work on a task-scoped branch, never on `main`.
-2. **Wait for the user to explicitly ask you to open the PR.** Do not `git push`
-   or run `gh pr create` on your own initiative, even if the work looks "done"
-   and tests pass. An explicit "open the PR", "ship it", "提 PR", or
-   "可以提 PR 了" is the trigger; absent that, stop after committing and report
-   back.
-3. Do not merge or push to `main` directly, even for small fixes.
-4. **Every PR references an issue.** Put `Fixes #123` (closes it on merge) or
-   `Refs #123` (links only) in the description. The `linked-issue` check
-   (`.github/workflows/pr-linked-issue.yml`) is required by the `main` ruleset,
-   so a PR without one cannot merge. A change that truly needs no issue gets
-   the `no-issue` label instead; ask the user before applying it.
+### Branches and pull requests
+
+| Branch in `teamclu` | Purpose |
+| --- | --- |
+| `dev` | Integrates day-to-day changes and supplies TeamClu dev on Hangzhou ACK. |
+| `main` | Supplies release revisions for TeamClu prod on Hangzhou ACK and the private Belayo (Banana) production deployment. |
+| Task branches | One branch per change, normally created from the latest `dev`. |
+
+**Team convention:** Changes to `dev` and `main` go through PRs. Team members
+and agents do not push directly or force-push either branch. Follow this
+convention independently of GitHub branch protection. Link the relevant issue
+or issues on every PR, including a release PR.
+
+1. For normal work, branch from `dev`. Open the PR against `dev`, link the
+   issue with `Refs #123`, get a review from another team member, and pass the
+   relevant CI checks. Squash-merge the task PR.
+2. Keep unfinished work on its task branch. If it needs early integration,
+   use a feature flag that defaults to off in both production environments.
+   Include any schema changes in the compatibility review even when the flag
+   is off.
+3. **Agents wait for explicit user authorization before pushing a task branch
+   or opening a PR.** Instructions such as “open the PR” or “提 PR” authorize
+   that step. Otherwise, commit locally and report back. If a change truly
+   needs no issue, ask before applying the `no-issue` label.
+
+### Promote a release
+
+1. The rotating release owner selects the `dev` revision that passed smoke
+   tests in TeamClu dev. Record its full SHA, included issues, smoke results,
+   and any required database migrations. Release the ready batch while other
+   work continues on task branches.
+2. Open a `dev` → `main` PR. Pause merges into `dev` during final review.
+   Another team member reviews the release and the relevant CI must pass. If
+   either branch moves, revalidate the candidate before merging.
+3. Use a **merge commit** for `dev` → `main` to preserve shared history.
+   Record the resulting `main` SHA and use it for both production release
+   requests. The two environments can deploy at different times.
+4. Production hotfixes branch from `main` and go through an expedited
+   `main` PR with review and relevant CI. After any `main`-only change,
+   including a desktop release bump, sync `main` → `dev` through a PR using a
+   merge commit so future releases include it.
 
 If `SDLC.md` exists at the repo root of this checkout, read it before starting
 any change.
@@ -82,9 +113,7 @@ pnpm daemon:test            # Daemon tests
 pnpm ios:test:core          # AMUXCore SwiftPM tests
 pnpm ios:test               # iOS UI tests
 
-# Deploy — self-host: nightly at 00:00 Asia/Shanghai (self-host-deploy.yml
-# schedule) or manual workflow_dispatch. No longer on push to main. Belayo is
-# a separate path.
+# Deploy: see the Deployment section for environment and release routing.
 ```
 
 ## Architecture
@@ -96,7 +125,7 @@ pnpm ios:test               # iOS UI tests
 - `apps/ios/` — iOS app, Xcode project, and Swift packages
 - `services/supabase/` — Supabase migrations, seed, and database tests
 - `services/fc/` — Cloud API service (Node.js 20). Deploys as a container to
-  the self-host Compose stack and Belayo Dokploy
+  Hangzhou ACK and Belayo Dokploy.
 - `crates/` — shared Rust crates (`teamclu-proto`, `teamclu-types`, `teamclu-transport`,
   `teamclu-gateway`, `teamclu-apps`, `teamclu-binpath`, `teamclu-runtime-env`,
   `teamclu-skillpack`)
@@ -289,78 +318,80 @@ handles that: after the debounce it checks whether HEAD carries an `ios-v*` tag 
 stands down if so, leaving the tag's run to publish. A main push with no tag behind
 it still releases as before.
 
-## Deployment — Cloud API environments
+## Deployment
 
-The Hangzhou production release uses GHCR and Argo CD on ACK. The independent
-database Application syncs automatically when a migration release is merged.
-See [Hangzhou production releases](docs/release/hangzhou-production.md) for the
-independent database release and application rollout.
+- **TeamClu dev** is the shared development environment on Hangzhou ACK. It
+  shares ACK and Argo CD with TeamClu prod and uses dedicated namespaces,
+  databases, object storage, and logs.
+- **TeamClu prod** is the first-party production environment on Hangzhou ACK.
+  GitHub Actions publishes images to Hangzhou ACR. Release operators promote
+  a pinned digest through a reviewed production PR in `teamclu-k8s`.
+  [Hangzhou production release runbook](docs/release/hangzhou-production.md)
+- **Belayo (Banana)** is a separate private production deployment on Dokploy.
+  It has its own database, configuration, release window, and smoke tests.
+  [Belayo deployment contract](deploy/belayo/README.md)
+- **Legacy self-host** is the ECS Compose environment being retired from this
+  workflow. Use TeamClu dev for integration testing. Keep shared build inputs
+  such as `deploy/self-host/amuxd/Dockerfile` while they have active consumers.
 
-The other Cloud API environments are:
+When adding a Cloud API environment variable, update the affected deployment
+configuration and the Belayo key manifest where applicable. Keep the existing
+`services/fc/test/deploy-env-parity.test.ts` contract in mind while the legacy
+Compose stack remains in use.
 
-- **self-host** is the Docker Compose test environment and stays on Caddy;
-- **Belayo** is the hosted environment. Its production Cloud API runs on
-  Dokploy, and its HTTP ingress is owned by Traefik.
+### Deploy TeamClu dev
 
-Do not collapse the two environments or share proxy certificate files between
-them. Align their application contract instead: environment keys, internal
-ports, URL behaviour, health checks, immutable images, and smoke tests.
+After cutover, a merge to `teamclu/dev` builds immutable images for affected
+services. Record the source SHA and image digest, then update the relevant dev
+overlay via a `teamclu-k8s` PR. Start with automated PR creation and human
+review and merge. Argo CD reads `teamclu-k8s/main` for both Hangzhou
+environments and deploys their separate overlays. Check the deployed digest,
+Argo CD health, and smoke results before marking the revision ready to promote.
 
-`services/fc/` is the Cloud API service, and its self-host and Belayo deploy targets
-share the same source:
+If the change requires SQL, verify the migration against the dev database and
+record its ledger result before deploying services that depend on the new
+schema. Serialize rollouts within each environment and confirm the intended
+revision before retrying an older run.
 
-- **self-host test** — built as a container by
-  `deploy/self-host/docker-compose.yml` (`build: context: ../../services/fc`).
-  Env comes from the `fc:` service's `environment:` map, which is an explicit
-  allowlist: a var absent from it never reaches the container.
-- **Belayo Dokploy** — immutable container image on the main Swarm, exposed
-  through `teamclaw-api.ucar.cc` via Cloudflare and Traefik. Its names-only
-  environment contract is
-  `deploy/belayo/cloud-api.env.keys`.
+### Release to production
 
-Both targets must keep working. When adding a Cloud API env var, update the
-Compose `environment:` map and the Belayo keys manifest unless the difference
-is explicitly documented and enforced by
-`services/fc/test/deploy-env-parity.test.ts`.
+Use the approved full `main` SHA for both targets and record each target's
+image digest, deployed version, migration evidence, and smoke result. Release
+to TeamClu prod first by default, then release to Belayo in its deployment
+window. Each target has its own approval and rollback decision.
 
-**Self-host test host:** `47.112.210.217` (ECS
-`i-wz90nb0me448q3k22fxt`). Every self-host subdomain below resolves to it:
+- **TeamClu prod.** Follow the existing GitOps runbook. For a database
+  release, complete preflight, apply, and ledger verification before
+  merging the application rollout PR. Verify Argo CD health and run smoke
+  tests after rollout, including releases with no schema changes.
+- **Belayo.** Use an approved Dokploy release for the specified revision
+  after the cutover to version-pinned deployment. Verify Belayo's database
+  changes independently before deploying a dependent image. Run its smoke
+  tests and record the result.
 
-| URL | What |
-|---|---|
-| `https://api.teamclu-test.ucar.cc` | Cloud API (`/v1`) — what clients call. The box also answers on the older `api.teamclu-dev.ucar.cc` until that name is pointed at Hangzhou production |
-| `https://supabase.teamclu-dev.ucar.cc` | Supabase gateway (PostgREST / GoTrue / Storage) |
-| `https://studio.teamclu-dev.ucar.cc` | Supabase Studio (behind Kong basic-auth — `DASHBOARD_*` in the box's `.env`) |
-| `https://emqx.teamclu-dev.ucar.cc` | EMQX dashboard |
-| `wss://mqtt.teamclu-dev.ucar.cc/mqtt` | MQTT over WSS (JWT access_token as password) |
+For an application rollback, use the previous verified image compatible with
+the current schema. Handle database recovery through the target's database
+runbook. Desktop builds follow the [desktop release process](docs/release/desktop.md)
+and wait for any required backend changes in the target environment.
 
-The `-dev` hostnames identify the self-host test environment. Belayo's current
-topology and migration state are tracked in
-`docs/specs/2026-09-11-belayo-dokploy-target-architecture.md`.
+### Workflow cutover
 
-**Self-host deploys on a nightly schedule**, not on every merge.
-`.github/workflows/self-host-deploy.yml` runs at 00:00 Asia/Shanghai (`cron:
-0 16 * * *` UTC) and on `workflow_dispatch`. It SSHes to the box, `git pull`s,
-`docker compose build fc ai-gateway`, `docker compose up -d`, waits for both to
-report healthy, then runs `run-e2e.sh`.
+The workflow above describes the agreed branch and environment model.
+The Actions and deployment configuration need a separate rollout.
 
-The one per-merge exception is the daemon: `.github/workflows/daemon-deploy.yml`
-runs on pushes to `main` under `apps/daemon/**`, `crates/**`, the amuxd deploy
-files or `Cargo.*`. It builds the amuxd image in CI, resets the box's checkout,
-and recreates only `amuxd` (`up --no-deps`, so it does not rerun `migrate` or
-rebuild FC).
-
-**belayo does not ride that workflow.** Self-host builds the gateway from
-source in compose; belayo's Dokploy app is `sourceType: docker`, so it pulls a
-pre-built image from Alibaba ACR and a source change reaches it only when
-someone builds and pushes that image. `.github/workflows/belayo-ai-gateway.yml`
-triggers on push to `main` under `services/ai-gateway/**`, on a nightly schedule
-(16:00 UTC), and on `workflow_dispatch`. Database migrations are applied by the `migrate`
-compose service (`deploy/self-host/init/apply-migrations.sh`, tracked in
-`_selfhost.schema_migrations`, idempotent, lexical order).
-
-Credentials (SSH, Postgres, service-role key, dashboard logins) live in the
-box's `.env` and GitHub Actions secrets — never in this repo.
+1. Replace the Belayo Cloud API and AI Gateway automatic deployments with
+   an approved, revision-pinned release entry point. Until that is live,
+   relevant pushes to `main` can deploy to Belayo and AI Gateway still has
+   a scheduled deployment. Verify the triggers in GitHub before the first
+   `dev` → `main` release.
+2. Create `dev` from current `main`, retarget active feature PRs, and enable
+   CI for both base branches. Ensure the CI result used for review is
+   available on docs-only PRs. Connect dev image builds, the dev GitOps
+   overlay, and dev-specific migration and smoke verification.
+3. Test the full path with a small release requiring no SQL. After dev
+   traffic and monitoring have moved, disable the legacy ECS deploy,
+   daemon rollout, and canary jobs. Check for active consumers before
+   removing Compose files or shared build inputs.
 
 Cloud API endpoints: see `docs/openapi/teamclu-api.v1.yaml` (the contract) —
 `/v1/teams`, `/v1/sessions`, `/v1/messages`, `/v1/invites`, plus `/ai/*`.
