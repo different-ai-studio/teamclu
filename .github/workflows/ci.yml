@@ -7,18 +7,18 @@ name: CI
 # today; if one becomes required, a skipped run would leave it pending.
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
     paths-ignore:
       - 'docs/**'
       - '*.md'
   pull_request:
-    branches: [main]
+    branches: [main, dev]
     paths-ignore:
       - 'docs/**'
       - '*.md'
 
-# A new push to a PR supersedes the run in flight. Pushes to main are never
-# cancelled, so every main commit keeps its own result.
+# A new push to a PR supersedes the run in flight. Branch pushes each keep
+# their own result.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
