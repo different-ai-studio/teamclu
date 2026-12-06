@@ -64,4 +64,29 @@ describe('pinned-agents-store', () => {
     usePinnedAgentsStore.getState().hydrate('team-b')
     expect(usePinnedAgentsStore.getState().pinnedIds).toEqual(['b1'])
   })
+
+  it('reconcile drops missing agents so the cap frees up', () => {
+    const store = usePinnedAgentsStore.getState()
+    for (let i = 1; i <= MAX_PINNED_AGENTS; i++) {
+      expect(store.pin('team-a', `a${i}`)).toEqual({ ok: true })
+    }
+    expect(usePinnedAgentsStore.getState().pin('team-a', 'fresh')).toEqual({
+      ok: false,
+      reason: 'full',
+    })
+
+    // Directory still has agents, but a1 was removed from the team.
+    const stillPresent = Array.from({ length: MAX_PINNED_AGENTS - 1 }, (_, i) => `a${i + 2}`)
+    usePinnedAgentsStore.getState().reconcile('team-a', stillPresent)
+    expect(usePinnedAgentsStore.getState().pinnedIds).toEqual(stillPresent)
+    expect(loadPinnedAgentIds('team-a')).toEqual(stillPresent)
+    expect(usePinnedAgentsStore.getState().pin('team-a', 'fresh')).toEqual({ ok: true })
+  })
+
+  it('reconcile no-ops on an empty known set (cold-start guard)', () => {
+    usePinnedAgentsStore.getState().pin('team-a', 'a1')
+    usePinnedAgentsStore.getState().reconcile('team-a', [])
+    expect(usePinnedAgentsStore.getState().pinnedIds).toEqual(['a1'])
+    expect(loadPinnedAgentIds('team-a')).toEqual(['a1'])
+  })
 })

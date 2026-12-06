@@ -15,6 +15,12 @@ interface PinnedAgentsState {
   pinnedIds: string[]
   /** Reload from localStorage for the active team. */
   hydrate: (teamId: string | null) => void
+  /**
+   * Drop pins that are no longer in the known agent set (removed / left the
+   * team). Call only against a populated directory snapshot — never an empty
+   * cold-start list — so we do not wipe pins before actors load.
+   */
+  reconcile: (teamId: string, knownAgentIds: Iterable<string>) => void
   /** Append agent to the end when under the cap. */
   pin: (teamId: string, agentId: string) => PinAgentResult
   unpin: (teamId: string, agentId: string) => void
@@ -31,6 +37,28 @@ export const usePinnedAgentsStore = create<PinnedAgentsState>((set, get) => ({
       teamId: next,
       pinnedIds: next ? loadPinnedAgentIds(next) : [],
     })
+  },
+
+  reconcile: (teamId, knownAgentIds) => {
+    const key = teamId.trim()
+    if (!key) return
+
+    const known = knownAgentIds instanceof Set
+      ? knownAgentIds
+      : new Set(Array.from(knownAgentIds, (id) => id.trim()).filter(Boolean))
+    // Empty known set is indistinguishable from "directory not loaded yet".
+    if (known.size === 0) return
+
+    const state = get()
+    const current =
+      state.teamId === key ? state.pinnedIds : loadPinnedAgentIds(key)
+    if (current.length === 0) return
+
+    const next = current.filter((id) => known.has(id))
+    if (next.length === current.length) return
+
+    savePinnedAgentIds(key, next)
+    set({ teamId: key, pinnedIds: next })
   },
 
   pin: (teamId, agentId) => {

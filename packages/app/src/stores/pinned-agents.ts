@@ -1,7 +1,7 @@
 import { appStoragePrefix } from '@/lib/config/build-config'
 
 /** Cap for sidebar quick-chat pins (per team, local only). */
-export const MAX_PINNED_AGENTS = 8
+export const MAX_PINNED_AGENTS = 5
 
 const STORAGE_KEY = `${appStoragePrefix}-pinned-agents`
 

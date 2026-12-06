@@ -29,6 +29,7 @@ export function PinnedAgentsNavSection() {
   const rail = isRailMode(mode)
   const teamId = useCurrentTeamStore((s) => s.team?.id ?? null)
   const hydrate = usePinnedAgentsStore((s) => s.hydrate)
+  const reconcile = usePinnedAgentsStore((s) => s.reconcile)
   const pinnedIds = usePinnedAgentsStore((s) => s.pinnedIds)
   const unpin = usePinnedAgentsStore((s) => s.unpin)
   const { actors } = useActorDirectory()
@@ -38,6 +39,16 @@ export function PinnedAgentsNavSection() {
   React.useEffect(() => {
     hydrate(teamId)
   }, [teamId, hydrate])
+
+  // Free cap slots when pinned agents leave the directory. Skip empty snapshots
+  // so a cold-start race does not wipe every pin before actors load.
+  React.useEffect(() => {
+    if (!teamId || actors.length === 0) return
+    reconcile(
+      teamId,
+      actors.filter((a) => a.actor_type === 'agent').map((a) => a.id),
+    )
+  }, [teamId, actors, reconcile])
 
   const rows = React.useMemo(() => {
     if (pinnedIds.length === 0) return []

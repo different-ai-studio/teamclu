@@ -258,9 +258,12 @@ function AgentActorRowView({
     }
   }
 
-  const handleTogglePin = (e: React.MouseEvent) => {
+  const handleTogglePin = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation()
     e.preventDefault()
+    // Mouse click leaves :focus on the control; without blur, focus-within
+    // would keep the hover chrome visible after the pointer leaves.
+    e.currentTarget.blur()
     if (!teamId) return
     if (isPinned) {
       unpinAgent(teamId, actor.id)
@@ -322,7 +325,7 @@ function AgentActorRowView({
             <div className="mt-0.5 truncate text-[11.5px] leading-[18px] text-muted-foreground">{subtitle}</div>
           </div>
           {lastActive && (
-            <span className="ml-2 shrink-0 font-mono text-[11.5px] text-faint transition-opacity group-hover/actor-pin:opacity-0 group-focus-within/actor-pin:opacity-0">
+            <span className="ml-2 shrink-0 font-mono text-[11.5px] text-faint transition-opacity group-hover/actor-pin:opacity-0">
               {lastActive}
             </span>
           )}
@@ -338,7 +341,9 @@ function AgentActorRowView({
             'absolute right-3 top-1/2 z-[1] flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-[7px]',
             'bg-paper text-muted-foreground shadow-[0_0_0_1px_rgba(26,26,20,0.08)]',
             'opacity-0 pointer-events-none transition-opacity',
-            'group-hover/actor-pin:pointer-events-auto group-hover/actor-pin:opacity-100 group-focus-within/actor-pin:pointer-events-auto group-focus-within/actor-pin:opacity-100',
+            'group-hover/actor-pin:pointer-events-auto group-hover/actor-pin:opacity-100',
+            // Keyboard only — mouse click must not leave the pin stuck visible.
+            'focus-visible:pointer-events-auto focus-visible:opacity-100',
             isPinned && 'text-coral',
           )}
         >
@@ -472,6 +477,7 @@ export function ActorsView() {
   const { actors, loading, error, teamId, refetch } = useActorDirectory()
   const ensureDefaultAgentLoaded = useMemberPreferencesStore((s) => s.ensureLoaded)
   const hydratePins = usePinnedAgentsStore((s) => s.hydrate)
+  const reconcilePins = usePinnedAgentsStore((s) => s.reconcile)
 
   React.useEffect(() => {
     if (teamId) void ensureDefaultAgentLoaded(teamId)
@@ -480,6 +486,14 @@ export function ActorsView() {
   React.useEffect(() => {
     hydratePins(teamId)
   }, [teamId, hydratePins])
+
+  React.useEffect(() => {
+    if (!teamId || actors.length === 0) return
+    reconcilePins(
+      teamId,
+      actors.filter((a) => a.actor_type === 'agent').map((a) => a.id),
+    )
+  }, [teamId, actors, reconcilePins])
 
   // Opening the "All actors" panel kicks one background reconcile so a teammate's
   // recent change (e.g. an agent flipped team→personal, which the server already
