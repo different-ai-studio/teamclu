@@ -21,7 +21,7 @@ describe('PostgreSQL OAuth state', { skip: !databaseUrl }, () => {
     const ddl = await readFile(new URL('../sql/oauth-state.sql', import.meta.url), 'utf8');
     await sql.begin(async (transaction) => {
       // Fail if the database already has this schema so cleanup only removes our fixture.
-      await transaction`create schema ops_mcp_oauth`;
+      await transaction`create schema ops_mcp`;
       await transaction.unsafe(ddl);
     });
     installed = true;
@@ -31,7 +31,7 @@ describe('PostgreSQL OAuth state', { skip: !databaseUrl }, () => {
   after(async () => {
     try {
       await storage?.close();
-      if (installed) await sql`drop schema ops_mcp_oauth cascade`;
+      if (installed) await sql`drop schema ops_mcp cascade`;
     } finally {
       await sql?.end();
     }
@@ -52,7 +52,7 @@ describe('PostgreSQL OAuth state', { skip: !databaseUrl }, () => {
     assert.deepEqual(await storage.adapter('DeviceCode').findByUserCode('CODE-1'), { userCode: 'CODE-1' });
     assert.equal(await storage.adapter('Session').findByUid('uid-1'), undefined);
     assert.equal(await storage.adapter('Session').findByUserCode('CODE-1'), undefined);
-    const [stored] = await sql`select id_hash from ops_mcp_oauth.records where model = 'Interaction'`;
+    const [stored] = await sql`select id_hash from ops_mcp.oauth_records where model = 'Interaction'`;
     assert.equal(stored.id_hash, createHash('sha256').update('interaction').digest('hex'));
   });
 
@@ -63,7 +63,7 @@ describe('PostgreSQL OAuth state', { skip: !databaseUrl }, () => {
       const adapter = storage.adapter(model);
       await adapter.upsert(fixtureId, payload, 60);
       const [row] = await sql`
-        select id_hash, payload::text as payload from ops_mcp_oauth.records where model = ${model}
+        select id_hash, payload::text as payload from ops_mcp.oauth_records where model = ${model}
       `;
       assert.equal(row.id_hash, createHash('sha256').update(fixtureId).digest('hex'));
       assert.equal(row.payload.includes(fixtureId), false);
@@ -84,7 +84,7 @@ describe('PostgreSQL OAuth state', { skip: !databaseUrl }, () => {
     assert.equal(await adapter.findByUserCode('EXPIRED'), undefined);
     await assert.rejects(adapter.consume('expired'), errors.InvalidGrant);
     await adapter.upsert('live', {}, 60);
-    const [remaining] = await sql`select count(*)::int as count from ops_mcp_oauth.records where model = 'Expiring'`;
+    const [remaining] = await sql`select count(*)::int as count from ops_mcp.oauth_records where model = 'Expiring'`;
     assert.equal(remaining.count, 1);
   });
 
@@ -122,7 +122,7 @@ describe('PostgreSQL OAuth state', { skip: !databaseUrl }, () => {
     assert.equal(await storage.consumeWeComState('callback-state', 'wrong-uid'), false);
     const [stored] = await sql`
       select state_hash, extract(epoch from (expires_at - now()))::int as ttl
-      from ops_mcp_oauth.wecom_states
+      from ops_mcp.oauth_wecom_states
     `;
     assert.equal(stored.state_hash, createHash('sha256').update('callback-state').digest('hex'));
     assert.ok(stored.ttl >= 295 && stored.ttl <= 300);
@@ -142,18 +142,18 @@ describe('PostgreSQL OAuth state', { skip: !databaseUrl }, () => {
 
   it('rejects expired WeCom callback state and frees its slot', async () => {
     assert.equal(await storage.issueWeComState('expired-state', 'uid'), true);
-    await sql`update ops_mcp_oauth.wecom_states set expires_at = now() - interval '1 second'`;
+    await sql`update ops_mcp.oauth_wecom_states set expires_at = now() - interval '1 second'`;
     assert.equal(await storage.consumeWeComState('expired-state', 'uid'), false);
     assert.equal(await storage.issueWeComState('new-state', 'uid'), true);
     assert.equal(await storage.consumeWeComState('new-state', 'uid'), true);
-    const [remaining] = await sql`select count(*)::int as count from ops_mcp_oauth.wecom_states`;
+    const [remaining] = await sql`select count(*)::int as count from ops_mcp.oauth_wecom_states`;
     assert.equal(remaining.count, 0);
   });
 
   it('enforces the OAuth record capacity under concurrent writers while allowing updates', async () => {
-    await sql`truncate ops_mcp_oauth.records`;
+    await sql`truncate ops_mcp.oauth_records`;
     await sql`
-      insert into ops_mcp_oauth.records (model, id_hash, payload, expires_at)
+      insert into ops_mcp.oauth_records (model, id_hash, payload, expires_at)
       select 'Full', lpad(n::text, 64, '0'), '{}'::jsonb, now() + interval '1 minute'
       from generate_series(1, 4095) as n
     `;
@@ -169,7 +169,7 @@ describe('PostgreSQL OAuth state', { skip: !databaseUrl }, () => {
 
   it('enforces the WeCom callback capacity under concurrent writers', async () => {
     await sql`
-      insert into ops_mcp_oauth.wecom_states (state_hash, uid, expires_at)
+      insert into ops_mcp.oauth_wecom_states (state_hash, uid, expires_at)
       select lpad(n::text, 64, '0'), 'uid', now() + interval '1 minute'
       from generate_series(1, 255) as n
     `;
