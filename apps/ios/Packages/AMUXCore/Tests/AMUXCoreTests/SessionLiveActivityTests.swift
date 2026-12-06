@@ -245,7 +245,7 @@ final class SessionLiveActivityTests: XCTestCase {
         XCTAssertEqual(store.activity(for: "sess-1"), .quiet)
         XCTAssertTrue(store.litSessions.isEmpty)
 
-        store.noteLocalPrompt(sessionID: "sess-1")
+        store.apply(.turnStarted, to: "sess-1")
         XCTAssertEqual(store.activity(for: "sess-1"), .running)
         XCTAssertEqual(store.litSessions, ["sess-1": .running])
 
@@ -258,7 +258,7 @@ final class SessionLiveActivityTests: XCTestCase {
     @MainActor
     func testStoreIgnoresEmptySessionIDs() {
         let store = SessionLiveActivityStore()
-        store.noteLocalPrompt(sessionID: "")
+        store.apply(.turnStarted, to: "")
         store.noteActivity(sessionID: "")
         XCTAssertTrue(store.litSessions.isEmpty)
     }

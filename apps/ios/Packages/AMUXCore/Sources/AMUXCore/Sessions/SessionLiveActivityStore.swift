@@ -163,13 +163,6 @@ public final class SessionLiveActivityStore {
         apply(.idleChatter, to: sessionID)
     }
 
-    /// This device just sent a prompt into this session: treat the turn as
-    /// open immediately rather than waiting for the daemon's first delta, so
-    /// the dot is already green when the user swipes back to the list.
-    public func noteLocalPrompt(sessionID: String) {
-        apply(.turnStarted, to: sessionID)
-    }
-
     // MARK: - Ingest
 
     private func ingest(payload: Data, sessionID: String) {
@@ -183,7 +176,12 @@ public final class SessionLiveActivityStore {
         apply(signal, to: sessionID)
     }
 
-    private func apply(_ signal: SessionLiveSignal, to sessionID: String) {
+    /// Internal so tests can drive the store without building envelopes.
+    /// Nothing outside the live stream lights a session: sending a message
+    /// does not, because a message to a person (or one no agent picks up)
+    /// opens no turn. The daemon's `promptAccepted` follows a real hand-off
+    /// within moments.
+    func apply(_ signal: SessionLiveSignal, to sessionID: String) {
         guard !sessionID.isEmpty else { return }
         var state = states[sessionID] ?? SessionActivityState()
         state.apply(signal, at: .now)
