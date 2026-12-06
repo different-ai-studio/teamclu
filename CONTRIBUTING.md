@@ -145,6 +145,9 @@ cargo clippy --manifest-path apps/desktop/Cargo.toml -- -D warnings
 
 ## Development Workflow
 
+See [Git Workflow](CLAUDE.md#git-workflow) for the team’s branch targets, PR
+conventions, and release process.
+
 1. **Fork** the repository on GitHub
 2. **Clone** your fork locally
 3. **Create** a branch for your contribution:

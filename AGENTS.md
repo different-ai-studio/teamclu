@@ -17,10 +17,12 @@ It came from the Claude Design handoff at
 `https://api.anthropic.com/v1/design/h/OLWqffBkDMYRHp_p7cFRNg` (Direction B).
 The prototype is not checked in; fetch it from that handoff URL if you need it.
 
-> **Git note:** Work on a task-scoped branch, never on `main`, and never push
-> to `main` directly. See `CLAUDE.md` → Git Workflow for the full rule. If
-> `SDLC.md` exists at the repo root of this checkout, it may add personal
-> worktree / preview-integration conventions on top.
+> **Git workflow:** Start normal work on a task branch from `dev` and target
+> `dev` with the PR. The team convention
+> requires PRs for `dev` and `main` and prohibits direct pushes and
+> force-pushes to either branch. Promote `dev` → `main` with a release PR and
+> a merge commit. See [Git Workflow](CLAUDE.md#git-workflow) for review and
+> cutover details. Read `SDLC.md` before editing if it exists in the checkout.
 >
 > **PR rule:** Do **not** push the branch or run `gh pr create` on your own
 > initiative. Until the user explicitly says "open the PR" / "ship it" /
