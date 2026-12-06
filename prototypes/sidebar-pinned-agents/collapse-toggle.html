@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>TeamClu · 侧栏折叠按钮原型</title>
+<style>
+  :root {
+    --background: #fbfaf7;
+    --paper: #ffffff;
+    --panel: #efece4;
+    --selected: #e7e2d6;
+    --foreground: #1a1a14;
+    --ink-2: #3d3c34;
+    --muted: #75736a;
+    --faint: #a8a6a0;
+    --border: rgba(26,26,20,0.08);
+    --border-soft: rgba(26,26,20,0.05);
+    --coral: #e85a4a;
+    --font-sans: "PingFang SC", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+    --list-w: 232px;
+    --rail-w: 76px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    font-family: var(--font-sans);
+    background: #e8e4da;
+    color: var(--foreground);
+    padding: 22px 24px 36px;
+  }
+  h1 { margin: 0 0 6px; font-size: 18px; font-weight: 700; }
+  .lead {
+    margin: 0 0 16px;
+    font-size: 13px;
+    color: var(--muted);
+    line-height: 1.55;
+    max-width: 880px;
+  }
+  .os {
+    display: inline-flex;
+    gap: 6px;
+    margin-bottom: 16px;
+  }
+  .os button {
+    border: 1px solid var(--border);
+    background: var(--paper);
+    border-radius: 7px;
+    padding: 5px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    color: var(--ink-2);
+  }
+  .os button.on {
+    background: var(--foreground);
+    color: #fefdfa;
+    border-color: transparent;
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+  @media (max-width: 1100px) { .grid { grid-template-columns: 1fr; } }
+
+  .card {
+    background: rgba(255,255,255,0.45);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 12px;
+  }
+  .card.pick {
+    outline: 2px solid var(--coral);
+    outline-offset: 2px;
+  }
+  .card-top {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+  .card-top h2 { margin: 0; font-size: 14px; font-weight: 700; }
+  .card-top .tag {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--faint);
+  }
+  .card > p {
+    margin: 0 0 10px;
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.5;
+    min-height: 36px;
+  }
+
+  .demo {
+    height: 340px;
+    background: var(--background);
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: 0 10px 28px -16px rgba(20,20,15,0.35);
+    display: grid;
+    grid-template-columns: var(--side-w, var(--list-w)) 1fr;
+    transition: grid-template-columns 220ms cubic-bezier(0.22,1,0.36,1);
+    position: relative;
+  }
+  .demo.rail { --side-w: var(--rail-w); }
+
+  .side {
+    background: var(--panel);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .main {
+    display: grid;
+    place-items: center;
+    color: var(--faint);
+    font-size: 12.5px;
+  }
+
+  /* chrome */
+  .hdr {
+    height: 48px;
+    display: flex;
+    align-items: center;
+    padding: 0 8px;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .lights {
+    display: none;
+    gap: 6px;
+    padding-left: 4px;
+    margin-right: 2px;
+  }
+  body.mac .lights { display: flex; }
+  .lights i {
+    width: 10px; height: 10px; border-radius: 50%;
+    background: #d0cbc0; display: block;
+  }
+  .drag { flex: 1; min-width: 0; height: 100%; }
+  .brand {
+    font-size: 11px;
+    color: var(--faint);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .demo.rail .brand { display: none; }
+
+  .body {
+    flex: 1;
+    min-height: 0;
+    padding: 0 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .demo.rail .body { padding: 0 6px; }
+  .new {
+    height: 36px;
+    border-radius: 8px;
+    background: var(--coral);
+    color: #fff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .demo.rail .new {
+    height: 56px;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    border-radius: 10px;
+  }
+  .demo.rail .new .hide-rail { display: none; }
+  .row {
+    height: 34px;
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 9px;
+    font-size: 13px;
+    color: var(--ink-2);
+  }
+  .row.active { background: var(--paper); font-weight: 600; box-shadow: 0 0 0 1px rgba(0,0,0,0.05); }
+  .demo.rail .row {
+    height: 56px;
+    flex-direction: column;
+    justify-content: center;
+    gap: 4px;
+    padding: 0;
+    font-size: 12px;
+    text-align: center;
+  }
+  .dot {
+    width: 15px; height: 15px; border-radius: 4px;
+    background: var(--muted); opacity: 0.45; flex-shrink: 0;
+  }
+  .demo.rail .dot { width: 20px; height: 20px; }
+
+  .foot {
+    margin-top: auto;
+    padding: 8px;
+    display: flex;
+    justify-content: space-between;
+    color: var(--faint);
+    font-size: 11px;
+  }
+  .demo.rail .foot { justify-content: center; flex-direction: column; align-items: center; gap: 8px; }
+
+  /* ——— toggle styles per variant ——— */
+  .tog {
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease, transform 180ms ease;
+    font-family: inherit;
+  }
+  .tog:hover { color: var(--foreground); background: rgba(0,0,0,0.04); }
+  .tog:active { transform: scale(0.96); }
+  .tog svg { display: block; }
+
+  /* A: quiet square, optical center of header when rail */
+  .v-a .tog {
+    width: 28px; height: 28px; border-radius: 8px;
+  }
+  .v-a.rail .hdr { justify-content: center; padding: 0 6px; }
+  .v-a.rail .drag { display: none; }
+  .v-a.rail .tog { margin: 0 auto; }
+
+  /* B: soft inset chip aligned to content gutter */
+  .v-b .hdr { padding: 0 10px; }
+  .v-b .tog {
+    width: 30px; height: 28px; border-radius: 7px;
+    background: rgba(255,255,255,0.55);
+    box-shadow: inset 0 0 0 1px var(--border-soft);
+  }
+  .v-b .tog:hover {
+    background: var(--paper);
+    box-shadow: inset 0 0 0 1px var(--border);
+  }
+  .v-b.rail .hdr { justify-content: center; padding: 0 6px; }
+  .v-b.rail .drag, .v-b.rail .lights { display: none; }
+  body.mac .v-b.rail .lights { display: none; }
+
+  /* C: seam chevron — sits on the right edge of the side column */
+  .v-c .side { position: relative; }
+  .v-c .hdr { padding-right: 4px; }
+  .v-c .seam {
+    position: absolute;
+    top: 50%;
+    right: -11px;
+    transform: translateY(-50%);
+    z-index: 3;
+    width: 22px;
+    height: 44px;
+    border-radius: 11px;
+    background: var(--paper);
+    border: 1px solid var(--border);
+    box-shadow: 0 4px 14px -8px rgba(20,20,15,0.35);
+    color: var(--muted);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
+  }
+  .v-c .seam:hover {
+    color: var(--foreground);
+    box-shadow: 0 6px 16px -8px rgba(20,20,15,0.4);
+  }
+  .v-c .hdr .tog { display: none; }
+  .v-c.rail .seam { right: -11px; }
+
+  /* D: paired with brand — left cluster, expands to label */
+  .v-d .cluster {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .v-d .tog {
+    width: 28px; height: 28px; border-radius: 8px;
+  }
+  .v-d .cluster .brand {
+    font-size: 12px;
+    color: var(--ink-2);
+    font-weight: 600;
+  }
+  .v-d.rail .cluster .brand { display: none; }
+  .v-d.rail .hdr { justify-content: center; }
+  .v-d.rail .drag { display: none; }
+  .v-d.rail .cluster { justify-content: center; width: 100%; }
+
+  .actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .actions button {
+    flex: 1;
+    border: 1px solid var(--border);
+    background: var(--paper);
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 12.5px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    color: var(--ink-2);
+  }
+  .actions button:hover { background: #faf9f5; }
+  .actions .pick-btn.on {
+    background: var(--foreground);
+    color: #fefdfa;
+    border-color: transparent;
+  }
+
+  .hint {
+    margin-top: 16px;
+    font-size: 12.5px;
+    color: var(--ink-2);
+    background: rgba(255,255,255,0.65);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+    line-height: 1.55;
+    max-width: 880px;
+  }
+</style>
+</head>
+<body>
+  <h1>侧栏折叠按钮 · 造型方案</h1>
+  <p class="lead">
+    Windows 上没有红绿灯占位，左上角一颗孤立图标容易显得「空」。下面四版都保证：展开 / 折叠同一位置可点，动效对称。点卡片里的按钮可来回折叠试手感。
+  </p>
+  <div class="os">
+    <button type="button" class="on" data-os="win">Windows 预览</button>
+    <button type="button" data-os="mac">macOS 预览</button>
+  </div>
+
+  <div class="grid">
+    <!-- A -->
+    <section class="card" data-v="a">
+      <div class="card-top"><h2>A · 居中对齐磁贴</h2><span class="tag">rail 时居中</span></div>
+      <p>展开：靠左，与下方内容 gutter 对齐。折叠：整颗按钮在窄轨里水平居中，和底下磁贴同一轴线。</p>
+      <div class="demo v-a" id="demo-a"></div>
+      <div class="actions">
+        <button type="button" data-toggle="a">展开 / 折叠</button>
+        <button type="button" class="pick-btn" data-pick="a">选 A</button>
+      </div>
+    </section>
+
+    <!-- B -->
+    <section class="card" data-v="b">
+      <div class="card-top"><h2>B · 浅底内嵌芯片</h2><span class="tag">更像控件</span></div>
+      <p>浅纸底 + 细描边，读起来是「工具」而不是装饰。折叠后同样居中，视觉重量和「新聊天」红块形成上下节奏。</p>
+      <div class="demo v-b" id="demo-b"></div>
+      <div class="actions">
+        <button type="button" data-toggle="b">展开 / 折叠</button>
+        <button type="button" class="pick-btn" data-pick="b">选 B</button>
+      </div>
+    </section>
+
+    <!-- C -->
+    <section class="card" data-v="c">
+      <div class="card-top"><h2>C · 缝上箭头</h2><span class="tag">贴分栏线</span></div>
+      <p>按钮骑在一二栏之间的分割线上，天然表示「收/放这一列」。折叠后仍贴在窄轨右缘，位置语义不变。</p>
+      <div class="demo v-c" id="demo-c"></div>
+      <div class="actions">
+        <button type="button" data-toggle="c">展开 / 折叠</button>
+        <button type="button" class="pick-btn" data-pick="c">选 C</button>
+      </div>
+    </section>
+
+    <!-- D -->
+    <section class="card" data-v="d">
+      <div class="card-top"><h2>D · 与标题成组</h2><span class="tag">左簇</span></div>
+      <p>图标 +「TeamClu」成一组左对齐；折叠只留图标并居中。标题给了视觉锚点，按钮不再孤单。</p>
+      <div class="demo v-d" id="demo-d"></div>
+      <div class="actions">
+        <button type="button" data-toggle="d">展开 / 折叠</button>
+        <button type="button" class="pick-btn" data-pick="d">选 D</button>
+      </div>
+    </section>
+  </div>
+
+  <div class="hint">
+    共通：点击切换展开/折叠；图标用 Panel-left 语义（收起 = 变窄，展开 = 变宽）。选定后我再改产品代码。
+  </div>
+
+<script>
+const ICON = {
+  // panel-left
+  panel: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>`,
+  // chevron for seam
+  chevL: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M15 6l-6 6 6 6"/></svg>`,
+  chevR: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M9 6l6 6-6 6"/></svg>`,
+};
+
+function renderDemo(id, variant) {
+  const el = document.getElementById(id);
+  const collapsed = el.classList.contains('rail');
+  const title = collapsed ? '展开侧栏' : '折叠到图标';
+  let hdrControls = '';
+  if (variant === 'd') {
+    hdrControls = `<div class="cluster"><button type="button" class="tog" data-act="toggle" title="${title}">${ICON.panel}</button><span class="brand">TeamClu</span></div>`;
+  } else if (variant === 'c') {
+    hdrControls = `<span class="brand">workspace</span>`;
+  } else {
+    hdrControls = `<button type="button" class="tog" data-act="toggle" title="${title}">${ICON.panel}</button><div class="drag"></div><span class="brand">workspace</span>`;
+  }
+
+  const seam = variant === 'c'
+    ? `<button type="button" class="seam" data-act="toggle" title="${title}">${collapsed ? ICON.chevR : ICON.chevL}</button>`
+    : '';
+
+  el.innerHTML = `
+    <aside class="side">
+      ${seam}
+      <div class="hdr">
+        <div class="lights"><i></i><i></i><i></i></div>
+        ${hdrControls}
+      </div>
+      <div class="body">
+        <div class="new"><span>✎</span><span class="hide-rail">新聊天</span></div>
+        <div class="row active"><span class="dot"></span><span>会话</span></div>
+        <div class="row"><span class="dot"></span><span>联系人</span></div>
+        <div class="row"><span class="dot"></span><span>技能</span></div>
+      </div>
+      <div class="foot">${collapsed ? '<span>⚙</span>' : '<span>设置</span><span>v2.4.1</span>'}</div>
+    </aside>
+    <div class="main">${collapsed ? '折叠态 · 点按钮展开' : '展开态 · 点按钮折叠'}</div>
+  `;
+
+  el.querySelectorAll('[data-act=toggle]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      el.classList.toggle('rail');
+      renderDemo(id, variant);
+    });
+  });
+}
+
+['a','b','c','d'].forEach(v => renderDemo('demo-' + v, v));
+
+document.querySelectorAll('[data-toggle]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const v = btn.dataset.toggle;
+    const el = document.getElementById('demo-' + v);
+    el.classList.toggle('rail');
+    renderDemo('demo-' + v, v);
+  });
+});
+
+document.querySelectorAll('[data-pick]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const v = btn.dataset.pick;
+    document.querySelectorAll('.card').forEach(c => c.classList.toggle('pick', c.dataset.v === v));
+    document.querySelectorAll('.pick-btn').forEach(b => b.classList.toggle('on', b.dataset.pick === v));
+  });
+});
+
+document.querySelectorAll('[data-os]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('[data-os]').forEach(b => b.classList.toggle('on', b === btn));
+    document.body.classList.toggle('mac', btn.dataset.os === 'mac');
+  });
+});
+</script>
+</body>
+</html>

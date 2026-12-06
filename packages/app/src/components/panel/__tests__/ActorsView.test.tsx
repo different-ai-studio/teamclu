@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { ActorsView, compareMembersByRoleThenName, memberTeamRolePill } from '../ActorsView'
 import { patchActorAvatar, useActorDirectoryStore, type ActorRow } from '@/stores/actor-directory-store'
 import { useActorDetailStore } from '@/stores/actor-detail-store'
+import { usePinnedAgentsStore } from '@/stores/pinned-agents-store'
 import { useUIStore } from '@/stores/ui'
 
 const listActorDirectory = vi.fn()
@@ -36,6 +37,8 @@ beforeEach(() => {
   listActorDirectory.mockReset()
   useActorDetailStore.setState({ actorId: null })
   useUIStore.setState({ draftPreselectedActor: null })
+  usePinnedAgentsStore.setState({ teamId: null, pinnedIds: [] })
+  localStorage.clear()
 })
 
 /** A gateway contact as the directory returns it: no role, no membership. */
@@ -304,6 +307,25 @@ describe('ActorsView', () => {
     fireEvent.click(row)
 
     expect(useActorDetailStore.getState().actorId).toBe('x-9')
+  })
+
+  it('pins an agent from the contacts row without opening detail', async () => {
+    mockActorsRows([
+      {
+        id: 'agent-9',
+        actor_type: 'agent',
+        display_name: 'Reviewer',
+        member_status: null,
+        agent_status: 'online',
+        last_active_at: null,
+      },
+    ])
+    render(<ActorsView />)
+    fireEvent.click(await screen.findByTestId('actor-tab-agent'))
+    const pin = await screen.findByTestId('actor-pin-agent-9')
+    fireEvent.click(pin)
+    expect(usePinnedAgentsStore.getState().pinnedIds).toEqual(['agent-9'])
+    expect(useActorDetailStore.getState().actorId).toBeNull()
   })
 
   describe('member photos', () => {
