@@ -16,6 +16,10 @@ on:
         description: Merged App FC patch commit for the dev-only image
         type: string
         required: false
+      dev_attachment_patch_commit:
+        description: Optional merged attachment authorization patch for the dev-only image
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -118,12 +122,13 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     concurrency:
-      group: ${{ github.ref_name == 'dev' && 'dev' || 'prod' }}-image-${{ matrix.service == 'dev-cloud-api-app-fc' && matrix.service || matrix.image }}-${{ matrix.service == 'dev-cloud-api-app-fc' && inputs.dev_app_fc_patch_commit || github.sha }}
+      group: ${{ github.ref_name == 'dev' && 'dev' || 'prod' }}-image-${{ matrix.service == 'dev-cloud-api-app-fc' && matrix.service || matrix.image }}-${{ matrix.service == 'dev-cloud-api-app-fc' && format('{0}-{1}', inputs.dev_app_fc_patch_commit, inputs.dev_attachment_patch_commit) || github.sha }}
       cancel-in-progress: false
     env:
       ACR_REGISTRY: registry.cn-hangzhou.aliyuncs.com
       IMAGE: registry.cn-hangzhou.aliyuncs.com/teamclu/${{ matrix.image }}
       ACK_IMAGE: registry-vpc.cn-hangzhou.aliyuncs.com/teamclu/${{ matrix.image }}
+      ATTACHMENT_PATCH_COMMIT: ${{ inputs.dev_attachment_patch_commit }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -144,7 +149,7 @@ jobs:
         env:
           PATCH_COMMIT: ${{ inputs.dev_app_fc_patch_commit }}
         run: |
-          bash .github/scripts/stage-dev-app-fc-image.sh "$PATCH_COMMIT" "$RUNNER_TEMP/dev-app-fc"
+          bash .github/scripts/stage-dev-app-fc-image.sh "$PATCH_COMMIT" "$RUNNER_TEMP/dev-app-fc" "$ATTACHMENT_PATCH_COMMIT"
 
       - uses: docker/setup-buildx-action@v4
 
@@ -169,6 +174,9 @@ jobs:
             tag="$tag-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           elif [[ "$SERVICE" == dev-cloud-api-app-fc ]]; then
             tag="dev-app-fc-$PATCH_COMMIT"
+            if [[ -n "$ATTACHMENT_PATCH_COMMIT" ]]; then
+              tag="$tag-$ATTACHMENT_PATCH_COMMIT"
+            fi
           fi
           printf 'reference=%s:%s\n' "$IMAGE" "$tag" >> "$GITHUB_OUTPUT"
 
@@ -201,7 +209,7 @@ jobs:
           tags: ${{ steps.tag.outputs.reference }}
           labels: |
             org.opencontainers.image.source=https://github.com/different-ai-studio/teamclu
-            org.opencontainers.image.revision=${{ matrix.service == 'dev-cloud-api-app-fc' && inputs.dev_app_fc_patch_commit || github.sha }}
+            org.opencontainers.image.revision=${{ matrix.service == 'dev-cloud-api-app-fc' && (inputs.dev_attachment_patch_commit || inputs.dev_app_fc_patch_commit) || github.sha }}
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,scope=${{ matrix.image }},mode=max
 
@@ -227,7 +235,7 @@ jobs:
             '{source_commit: $commit, image: $image, digest: $digest, image_ref: $ref, platform: "linux/amd64", build_run: $run}' \
             > "$RUNNER_TEMP/release/image.json"
           if [[ "$SERVICE" == dev-cloud-api-app-fc ]]; then
-            jq --arg patch "$PATCH_COMMIT" --slurpfile base "$RUNNER_TEMP/dev-app-fc-release.json" \
+            jq --arg patch "${ATTACHMENT_PATCH_COMMIT:-$PATCH_COMMIT}" --slurpfile base "$RUNNER_TEMP/dev-app-fc-release.json" \
               '. + $base[0] + {source_commit: $patch, workflow_commit: .source_commit}' \
               "$RUNNER_TEMP/release/image.json" > "$RUNNER_TEMP/release/dev-image.json"
             mv "$RUNNER_TEMP/release/dev-image.json" "$RUNNER_TEMP/release/image.json"
