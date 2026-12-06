@@ -39,6 +39,24 @@ test('rejects sources, unsupported search syntax and unbounded queries before ca
   ]) await assert.rejects(async () => tool.call(args), /invalid_arguments/);
 });
 
+test('dev SLS fixes the namespace and rejects target overrides and production rows', async () => {
+  let calls = 0;
+  const devRow = { ...row, '__tag__:_namespace_': 'teamclu-dev' };
+  const tool = createSlsTool(async ({ query }) => {
+    assert.equal(query, '__tag__:_namespace_: "teamclu-dev" and __tag__:_container_name_: "cloud-api"');
+    return { rows: [calls++ === 0 ? devRow : row], complete: true };
+  }, () => now, 'teamclu-dev');
+  assert.match(tool.definition.description ?? '', /Hangzhou dev/);
+  for (const target of [
+    { project: 'teamclu-prod-logs-1664167993086068' },
+    { logstore: 'app-fc-stdout' },
+    { namespace: 'teamclu-prod' },
+  ]) await assert.rejects(async () => tool.call({ service: 'cloud-api', ...target }), /invalid_arguments/);
+  assert.equal(calls, 0);
+  assert.equal((await tool.call({ service: 'cloud-api' })).structuredContent?.complete, true);
+  await assert.rejects(async () => tool.call({ service: 'cloud-api' }), /sls_invalid_response/);
+});
+
 test('distinguishes an incomplete result from a complete empty window', async () => {
   const tool = createSlsTool(async ({ limit, query }) => {
     assert.equal(limit, 100);

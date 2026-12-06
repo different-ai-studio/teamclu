@@ -5,6 +5,7 @@ import { createSlsQuery } from "../src/sls-client.js";
 
 type SdkClient = InstanceType<typeof SlsClient.default>;
 
+const project = "teamclu-dev-logs-1234567890123456";
 const rrsaEnv = {
   ALIBABA_CLOUD_ROLE_ARN: "acs:ram::1234567890123456:role/test-ops-mcp",
   ALIBABA_CLOUD_OIDC_PROVIDER_ARN: "acs:ram::1234567890123456:oidc-provider/test-ack",
@@ -17,13 +18,13 @@ const request = {
   limit: 50,
 };
 
-test("uses RRSA and sends a bounded newest-first request to the fixed Hangzhou Logstore", async (t) => {
+test("uses RRSA and sends a bounded newest-first request to the configured project and fixed Hangzhou Logstore", async (t) => {
   const execute = t.mock.method(SlsClient.default.prototype, "execute", async function (
     ..._args: Parameters<SdkClient["execute"]>
   ) {
     return { statusCode: 200, body: { meta: { progress: "Complete", count: 0 }, data: [] } };
   });
-  const query = createSlsQuery({ ...rrsaEnv, SLS_ENDPOINT: "other.example.test" });
+  const query = createSlsQuery(project, { ...rrsaEnv, SLS_ENDPOINT: "other.example.test" });
 
   assert.deepEqual(await query({ ...request, limit: 150 }), { rows: [], complete: true });
   assert.equal(execute.mock.callCount(), 1);
@@ -38,7 +39,7 @@ test("uses RRSA and sends a bounded newest-first request to the fixed Hangzhou L
   assert.equal(params.action, "GetLogsV2");
   assert.equal(params.protocol, "HTTPS");
   assert.equal(params.pathname, "/logstores/application-stdout/logs");
-  assert.equal(sdkRequest.hostMap?.project, "teamclu-prod-logs-1664167993086068");
+  assert.equal(sdkRequest.hostMap?.project, project);
   assert.deepEqual(sdkRequest.body, {
     from: 1_798_000_000,
     to: 1_798_000_900,
@@ -64,7 +65,7 @@ test("uses bounded offsets and stops at a short page", async (t) => {
     return { statusCode: 200, body: { meta: { progress: "Complete", count: data.length }, data } };
   });
 
-  assert.deepEqual(await createSlsQuery(rrsaEnv)({ ...request, limit: 10 }), {
+  assert.deepEqual(await createSlsQuery(project, rrsaEnv)({ ...request, limit: 10 }), {
     rows: pages.flat(),
     complete: true,
   });
@@ -80,7 +81,7 @@ test("does not start another page after an incomplete page", async (t) => {
     body: { meta: { progress: "Incomplete", count: data.length }, data },
   }));
 
-  assert.deepEqual(await createSlsQuery(rrsaEnv)(request), { rows: data, complete: false });
+  assert.deepEqual(await createSlsQuery(project, rrsaEnv)(request), { rows: data, complete: false });
   assert.equal(execute.mock.callCount(), 1);
 });
 
@@ -93,7 +94,7 @@ test("returns the rows fetched so far when the page-launch deadline passes", asy
     return { statusCode: 200, body: { meta: { progress: "Complete", count: data.length }, data } };
   });
 
-  assert.deepEqual(await createSlsQuery(rrsaEnv)(request), { rows: data, complete: false });
+  assert.deepEqual(await createSlsQuery(project, rrsaEnv)(request), { rows: data, complete: false });
   assert.equal(execute.mock.callCount(), 1);
 });
 
@@ -105,7 +106,7 @@ test("preserves whole newest rows before hitting the serialized UTF-8 budget", a
     body: { meta: { progress: "Complete", count: 3 }, data: [newest, next, { content: "tail" }] },
   }));
 
-  const result = await createSlsQuery(rrsaEnv)(request);
+  const result = await createSlsQuery(project, rrsaEnv)(request);
   assert.equal(result.rows.length, 1);
   assert.equal(result.rows[0].content, newest.content);
   assert.equal(result.complete, false);
@@ -119,7 +120,7 @@ test("omits an oversized first record in its entirety", async (t) => {
     body: { meta: { progress: "Complete", count: 1 }, data: [{ content: "0".repeat(129 * 1_024) }] },
   }));
 
-  const result = await createSlsQuery(rrsaEnv)(request);
+  const result = await createSlsQuery(project, rrsaEnv)(request);
   assert.equal(result.rows.length, 0);
   assert.equal(result.complete, false);
   assert.ok("truncated" in result && result.truncated === true);
@@ -127,7 +128,7 @@ test("omits an oversized first record in its entirety", async (t) => {
 });
 
 test("requires a complete ACK RRSA configuration even when static credentials are available", () => {
-  assert.throws(() => createSlsQuery({
+  assert.throws(() => createSlsQuery(project, {
     ...rrsaEnv,
     ALIBABA_CLOUD_OIDC_TOKEN_FILE: "  ",
     ALIBABA_CLOUD_ACCESS_KEY_ID: "test-key",
@@ -144,7 +145,7 @@ test("preserves a partial result and defensively caps the number of returned row
     },
   }));
 
-  assert.deepEqual(await createSlsQuery(rrsaEnv)({ ...request, limit: 1 }), {
+  assert.deepEqual(await createSlsQuery(project, rrsaEnv)({ ...request, limit: 1 }), {
     rows: [{ content: "line 1\nline 2", __time__: "1798000025" }],
     complete: false,
   });
@@ -156,7 +157,7 @@ test("reports an empty result without a progress marker as incomplete", async (t
     body: { meta: { count: 0 }, data: [] },
   }));
 
-  assert.deepEqual(await createSlsQuery(rrsaEnv)(request), { rows: [], complete: false });
+  assert.deepEqual(await createSlsQuery(project, rrsaEnv)(request), { rows: [], complete: false });
 });
 
 test("rejects malformed log data as an upstream failure", async (t) => {
@@ -165,7 +166,7 @@ test("rejects malformed log data as an upstream failure", async (t) => {
     body: { meta: { progress: "Complete", count: 1 } },
   }));
 
-  await assert.rejects(createSlsQuery(rrsaEnv)(request), { message: "SLS log query failed" });
+  await assert.rejects(createSlsQuery(project, rrsaEnv)(request), { message: "SLS log query failed" });
 });
 
 test("removes SDK errors which could echo log content, the query, or credentials", async (t) => {
@@ -173,7 +174,7 @@ test("removes SDK errors which could echo log content, the query, or credentials
     throw new Error("sensitive-sdk-error", { cause: request.query });
   });
 
-  await assert.rejects(createSlsQuery(rrsaEnv)(request), (error: unknown) => {
+  await assert.rejects(createSlsQuery(project, rrsaEnv)(request), (error: unknown) => {
     assert.ok(error instanceof Error);
     assert.equal(error.message, "SLS log query failed");
     assert.equal(error.cause, undefined);
