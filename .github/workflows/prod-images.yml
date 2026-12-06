@@ -1,12 +1,14 @@
 name: Publish production images
 
+# Dev uses the same service repositories with dev-prefixed tags. The workflow
+# hands off digests to the release agent and has no deployment step.
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   workflow_dispatch:
     inputs:
       image:
-        description: Images to build from the selected main commit
+        description: Images to build from the selected branch (the fixed App FC patch is main-only)
         type: choice
         options: [all, cloud-api, db-migrate, ai-gateway, amuxd, ops-mcp, dev-cloud-api-app-fc]
         default: all
@@ -20,7 +22,7 @@ permissions:
 
 jobs:
   plan:
-    if: github.repository == 'different-ai-studio/teamclu' && github.ref == 'refs/heads/main'
+    if: github.repository == 'different-ai-studio/teamclu' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -52,10 +54,12 @@ jobs:
               "ops-mcp": ("services/ops-mcp", "services/ops-mcp/Dockerfile"),
               "amuxd": (".", "deploy/self-host/amuxd/Dockerfile"),
           }
+          dev = os.environ["GITHUB_REF"] == "refs/heads/dev"
+          standard_images = [service for service in images if service != "dev-cloud-api-app-fc"]
           if os.environ["EVENT"] == "push":
               before = os.environ["BEFORE"]
               if before == "0" * 40:
-                  selected = ["cloud-api", "db-migrate"]
+                  selected = standard_images if dev else ["cloud-api", "db-migrate"]
               else:
                   subprocess.run(
                       ["git", "fetch", "--no-tags", "--depth=1", "origin", before],
@@ -76,9 +80,23 @@ jobs:
                       for path in changed
                   ):
                       selected.append("db-migrate")
+                  if dev:
+                      if b".github/workflows/prod-images.yml" in changed:
+                          selected = standard_images
+                      else:
+                          if any(path.startswith(b"services/ai-gateway/") for path in changed):
+                              selected.append("ai-gateway")
+                          if any(
+                              path.startswith((b"apps/daemon/", b"crates/", b"deploy/self-host/amuxd/", b"vendor/"))
+                              or path in (b"Cargo.toml", b"Cargo.lock", b"rust-toolchain.toml", b".dockerignore")
+                              for path in changed
+                          ):
+                              selected.append("amuxd")
           else:
               requested = os.environ["SELECTED"] or "all"
-              selected = [service for service in images if service != "dev-cloud-api-app-fc"] if requested == "all" else [requested]
+              if dev and requested == "dev-cloud-api-app-fc":
+                  raise SystemExit("The fixed dev-cloud-api-app-fc patch build must run from main")
+              selected = standard_images if requested == "all" else [requested]
 
           matrix = [
               {"service": service, "image": "teamclu-prod-" + ("cloud-api" if service == "dev-cloud-api-app-fc" else service),
@@ -100,7 +118,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     concurrency:
-      group: prod-image-${{ matrix.service == 'dev-cloud-api-app-fc' && matrix.service || matrix.image }}-${{ matrix.service == 'dev-cloud-api-app-fc' && inputs.dev_app_fc_patch_commit || github.sha }}
+      group: ${{ github.ref_name == 'dev' && 'dev' || 'prod' }}-image-${{ matrix.service == 'dev-cloud-api-app-fc' && matrix.service || matrix.image }}-${{ matrix.service == 'dev-cloud-api-app-fc' && inputs.dev_app_fc_patch_commit || github.sha }}
       cancel-in-progress: false
     env:
       ACR_REGISTRY: registry.cn-hangzhou.aliyuncs.com
@@ -144,6 +162,9 @@ jobs:
           PATCH_COMMIT: ${{ inputs.dev_app_fc_patch_commit }}
         run: |
           tag="$GITHUB_SHA"
+          if [[ "$GITHUB_REF" == refs/heads/dev ]]; then
+            tag="dev-$tag"
+          fi
           if [[ "$SERVICE" == db-migrate ]]; then
             tag="$tag-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           elif [[ "$SERVICE" == dev-cloud-api-app-fc ]]; then
@@ -235,7 +256,7 @@ jobs:
       - name: Upload immutable image metadata and SQL index
         uses: actions/upload-artifact@v7
         with:
-          name: prod-release-${{ matrix.image }}-${{ github.sha }}
+          name: ${{ github.ref_name == 'dev' && 'dev' || 'prod' }}-release-${{ matrix.image }}-${{ github.sha }}
           path: ${{ runner.temp }}/release/
           if-no-files-found: error
           overwrite: true
