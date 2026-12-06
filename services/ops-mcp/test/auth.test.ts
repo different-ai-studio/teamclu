@@ -7,6 +7,7 @@ import { createHash, generateKeyPairSync } from 'node:crypto';
 import { createHandler } from '../src/server.js';
 import { createOAuth, wecomIdentity } from '../src/oauth.js';
 import { createWeCom } from '../src/wecom.js';
+import type { OAuthState } from '../src/oauth-state.js';
 import type { OpsPolicy } from '../src/policy.js';
 
 interface AccessTokenResponse {
@@ -56,7 +57,9 @@ test('WeCom uses the internal app and only accepts a corporate member ID', async
   assert.equal(accessCalls, 1);
 });
 
-test('authorization code and PKCE flow reaches MCP and revokes the original token', async (t) => {
+const databaseUrl = process.env.OPS_MCP_TEST_OAUTH_DATABASE_URL;
+
+test(`authorization code and PKCE flow with ${databaseUrl ? 'PostgreSQL' : 'in-memory'} OAuth state`, async (t) => {
   let members: OpsPolicy['members'] = [{ ...identity, authEpoch: 1, roles: ['maintainer'] }];
   const loadPolicy = async () => ({ members });
   const redirectUri = 'http://127.0.0.1:54321/callback';
@@ -92,13 +95,19 @@ test('authorization code and PKCE flow reaches MCP and revokes the original toke
       },
     },
   };
-  const oauth = createOAuth(oauthConfig, dependencies);
-  const server = http.createServer(createHandler(config, {
-    oauth, loadPolicy, tools: createToolRouter(async (use) => use({
+  const openPostgresState = databaseUrl ? (await import('../src/postgres-oauth-state.js')).createPostgresOAuthState : undefined;
+  let state = openPostgresState && databaseUrl ? openPostgresState(databaseUrl) : undefined;
+  t.after(() => state?.close());
+  await state?.checkReady();
+  const makeHandler = (oauthState?: OAuthState) => createHandler(config, {
+    oauth: createOAuth(oauthConfig, { ...dependencies, state: oauthState }),
+    loadPolicy, tools: createToolRouter(async (use) => use({
       listTools: async () => [{ name: 'list_tables', inputSchema: { type: 'object' } }],
       callTool: async () => ({ content: [] }),
     })), audit: () => {},
-  }));
+  });
+  let handler = makeHandler(state);
+  const server = http.createServer((req, res) => handler(req, res));
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
@@ -267,7 +276,28 @@ test('authorization code and PKCE flow reaches MCP and revokes the original toke
   assert.deepEqual(exchanges.map((response) => response.status).sort(), [200, 400]);
   const expiring = await (await form('/token', await authorize())).json() as AccessTokenResponse;
   assert.equal((await list(expiring.access_token)).status, 200);
-  await assert.rejects(createOAuth(oauthConfig, dependencies).verify(`Bearer ${expiring.access_token}`), /invalid_bearer/);
+  if (state && openPostgresState && databaseUrl) {
+    const { default: postgres } = await import('postgres');
+    const inspector = postgres(databaseUrl, { max: 1, onnotice: () => {} });
+    try {
+      const tokenHash = createHash('sha256').update(expiring.access_token).digest('hex');
+      const [stored] = await inspector<{ raw_token_absent: boolean }[]>`
+        select coalesce(payload ->> 'jti' = id_hash, true) as raw_token_absent
+        from ops_mcp_oauth.records where model = 'AccessToken' and id_hash = ${tokenHash}
+      `;
+      assert.equal(stored?.raw_token_absent, true);
+    } finally {
+      await inspector.end();
+    }
+    await state.close();
+    state = openPostgresState(databaseUrl);
+    await state.checkReady();
+    handler = makeHandler(state);
+    assert.equal((await list(expiring.access_token)).status, 200);
+    assert.equal((await list(revocable.access_token)).status, 401);
+  } else {
+    await assert.rejects(createOAuth(oauthConfig, dependencies).verify(`Bearer ${expiring.access_token}`), /invalid_bearer/);
+  }
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 6 * 24 * 60 * 60 * 1000 });
   assert.equal((await list(expiring.access_token)).status, 200);
   t.mock.timers.tick((24 * 60 * 60 + 1) * 1000);
