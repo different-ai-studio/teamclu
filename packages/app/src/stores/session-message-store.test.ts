@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { create as createMessage } from "@bufbuild/protobuf";
 import { MessageKind, MessageSchema } from "@/lib/proto/teamclu_pb";
+import {
+  clearFeedbackNudge,
+  peekFeedbackNudge,
+} from "@/lib/messages/feedback-nudge";
 import { useSessionSelectionStore } from "./session-selection-store";
 import { useSessionMessageStore } from "./session-message-store";
 
@@ -15,6 +19,7 @@ beforeEach(() => {
     messageRefreshTrigger: 0,
     messageRefreshForceFull: false,
   });
+  clearFeedbackNudge();
 });
 
 describe("session-message-store", () => {
@@ -170,5 +175,36 @@ describe("session-message-store", () => {
       useSessionMessageStore.getState().messages.s1?.map((row) => row.messageId) ??
       [];
     expect(ids).toEqual(["u1", "r-early", "u2", "r-late"]);
+  });
+
+  it("arms a feedback nudge when a live AGENT_REPLY lands", () => {
+    const reply = createMessage(MessageSchema, {
+      messageId: "r-live",
+      sessionId: "s1",
+      senderActorId: "agent",
+      kind: MessageKind.AGENT_REPLY,
+      content: "done",
+      turnId: "turn-live",
+      createdAt: BigInt(1),
+    });
+    useSessionMessageStore.getState().replaceTurnAgentRepliesInStore("s1", reply);
+    expect(peekFeedbackNudge()).toBe("r-live");
+  });
+
+  it("clears the feedback nudge when history setMessages remounts the thread", () => {
+    const reply = createMessage(MessageSchema, {
+      messageId: "r-live",
+      sessionId: "s1",
+      senderActorId: "agent",
+      kind: MessageKind.AGENT_REPLY,
+      content: "done",
+      turnId: "turn-live",
+      createdAt: BigInt(1),
+    });
+    useSessionMessageStore.getState().replaceTurnAgentRepliesInStore("s1", reply);
+    expect(peekFeedbackNudge()).toBe("r-live");
+
+    useSessionMessageStore.getState().setMessages("s1", [reply]);
+    expect(peekFeedbackNudge()).toBeNull();
   });
 });
