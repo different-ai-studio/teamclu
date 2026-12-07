@@ -610,6 +610,15 @@ services:
       APNS_TEAM_ID: "${APNS_TEAM_ID:-}"
       APNS_TOPIC: "${APNS_TOPIC:-}"
       APNS_ENV: "${APNS_ENV:-}"
+      # Android push via Aliyun EMAS (#2234). Blank AppKey = Android rows are
+      # skipped. A dedicated AK pair: ACCESS_KEY_ID here may be MinIO's.
+      ALIYUN_PUSH_APP_KEY: "${ALIYUN_PUSH_APP_KEY:-}"
+      ALIYUN_PUSH_ACCESS_KEY_ID: "${ALIYUN_PUSH_ACCESS_KEY_ID:-}"
+      ALIYUN_PUSH_ACCESS_KEY_SECRET: "${ALIYUN_PUSH_ACCESS_KEY_SECRET:-}"
+      # Vendors whose IM message class is approved (huawei,honor,oppo,vivo,meizu)
+      # and the Xiaomi channel id; both blank until the vendor consoles approve.
+      ALIYUN_PUSH_VENDOR_CATEGORIES: "${ALIYUN_PUSH_VENDOR_CATEGORIES:-}"
+      ALIYUN_PUSH_XIAOMI_CHANNEL_ID: "${ALIYUN_PUSH_XIAOMI_CHANNEL_ID:-}"
       PUSH_WEBHOOK_SECRET: "${PUSH_WEBHOOK_SECRET:-}"
       MARKETPLACE_ADMIN_SECRET: "${MARKETPLACE_ADMIN_SECRET:-}"
       # Platform operators of this deployment (services/fc/src/lib/platform-operators.ts):

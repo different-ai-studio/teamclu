@@ -6,20 +6,35 @@ export function registerNotifications(router) {
     const body = ctx.json ?? {};
     requireString(body.deviceId, "deviceId");
     requireString(body.token, "token");
-    // Both optional (#2050): older apps send neither, and FC then falls back
-    // to APNS_TOPIC / APNS_ENV for the row.
-    const topic = body.topic ?? null;
+    const provider = body.provider ?? "apns";
+    if (!PUSH_PROVIDERS.has(provider)) {
+      throw new ApiError(400, "validation_failed", PROVIDER_MESSAGE);
+    }
+    const platform = body.platform ?? "ios";
+    if (!PUSH_PLATFORMS.has(platform)) {
+      throw new ApiError(400, "validation_failed", "platform must be ios, android or desktop");
+    }
+    // Aliyun EMAS (#2234) is Android's provider; its token is the EMAS deviceId.
+    if (provider === "aliyun" && platform !== "android") {
+      throw new ApiError(400, "validation_failed", "provider aliyun requires platform android");
+    }
+    // topic/environment route an APNs push and mean nothing to any other
+    // provider: dropped for those, not validated. Both optional for apns
+    // (#2050): older apps send neither, and FC then falls back to
+    // APNS_TOPIC / APNS_ENV for the row.
+    const apns = provider === "apns";
+    const topic = apns ? body.topic ?? null : null;
     if (topic !== null && (typeof topic !== "string" || !APNS_TOPIC.test(topic))) {
       throw new ApiError(400, "validation_failed", "topic must be a bundle id");
     }
-    const environment = body.environment ?? null;
+    const environment = apns ? body.environment ?? null : null;
     if (environment !== null && !APNS_ENVIRONMENTS.has(environment)) {
       throw new ApiError(400, "validation_failed", "environment must be sandbox or production");
     }
     await ctx.repository.registerDevicePushToken({
       deviceId: body.deviceId,
-      platform: body.platform ?? "ios",
-      provider: body.provider ?? "apns",
+      platform,
+      provider,
       token: body.token,
       appVersion: body.appVersion ?? null,
       topic,
@@ -33,7 +48,7 @@ export function registerNotifications(router) {
     const deviceId = requireString(ctx.query.get("deviceId"), "deviceId");
     const provider = ctx.query.get("provider") || null;
     if (provider !== null && !PUSH_PROVIDERS.has(provider)) {
-      throw new ApiError(400, "validation_failed", "provider must be apns, jpush or tauri");
+      throw new ApiError(400, "validation_failed", PROVIDER_MESSAGE);
     }
     await ctx.repository.revokeDevicePushToken({ deviceId, provider });
     return { statusCode: 204, body: null };
@@ -132,4 +147,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 /** Same bounds as device_push_tokens' CHECKs (20261207100000). */
 const APNS_TOPIC = /^[A-Za-z0-9.-]{1,255}$/;
 const APNS_ENVIRONMENTS = new Set(["sandbox", "production"]);
-const PUSH_PROVIDERS = new Set(["apns", "jpush", "tauri"]);
+/** Same lists as device_push_tokens' CHECKs (20261207200000). */
+const PUSH_PROVIDERS = new Set(["apns", "jpush", "tauri", "aliyun"]);
+const PROVIDER_MESSAGE = "provider must be apns, jpush, tauri or aliyun";
+const PUSH_PLATFORMS = new Set(["ios", "android", "desktop"]);

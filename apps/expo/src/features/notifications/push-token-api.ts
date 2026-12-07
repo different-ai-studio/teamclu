@@ -6,9 +6,9 @@ export type PushTokenUpload = {
   deviceId: string;
   /** "ios" | "android" — matches the iOS PushService convention. */
   platform: string;
-  /** "apns" today; "fcm" can be enabled after the FC dispatcher supports it. */
+  /** "apns" (iOS) or "aliyun" (Android, Aliyun EMAS — #2234). */
   provider: string;
-  /** Native push token returned by Expo Notifications / APNs. */
+  /** APNs device token, or the EMAS deviceId for provider "aliyun". */
   token: string;
   appVersion?: string | null;
   /** APNs topic (the app's bundle id); FC falls back to APNS_TOPIC when absent. */

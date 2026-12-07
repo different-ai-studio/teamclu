@@ -3,6 +3,7 @@ import { inDnd, isForegroundDevice, truncate } from './push-filters.js';
 import { encodeMessageCreatedLiveEvent } from './live-message-envelope.js';
 import { sessionLiveTopic } from './mqtt-topics.js';
 import { isDeadTokenResponse } from './apns.js';
+import { notificationPlainText } from './notification-text.js';
 
 /** Payload version on `<agent>/inbox`. Bump when the shape changes. */
 const AGENT_INBOX_PAYLOAD_VERSION = 1;
@@ -308,7 +309,7 @@ export async function publishSessionLive(msg, deps) {
 
 export async function dispatchPush(msg, deps) {
   const { id: messageId, session_id, sender_actor_id, kind, content } = msg;
-  const { sb, apns, mqtt, now = () => new Date() } = deps;
+  const { sb, apns, mqtt, aliyun = null, now = () => new Date() } = deps;
 
   if (kind === 'system') return { skipped: 'system_kind' };
 
@@ -325,20 +326,33 @@ export async function dispatchPush(msg, deps) {
   });
   const ctx = ctxRes?.data ?? { recipients: [], sender_display_name: 'Someone' };
 
+  // One list per provider (#2234). APNs gets one request per token; Aliyun
+  // EMAS takes up to 1000 device ids per request, grouped by badge below.
   const jobs = [];
+  const aliyunJobs = [];
+  let aliyunSkipped = 0;
   for (const r of ctx.recipients) {
     if (r.muted) continue;
     if (r.prefs && r.prefs.enabled === false) continue;
     if (inDnd(r.prefs, now())) continue;
     for (const t of r.tokens) {
-      if (t.provider !== 'apns') continue;
       if (isForegroundDevice(r.presence, t.device_id)) continue;
-      jobs.push({ userId: r.user_id, token: t, badge: recipientBadge(r.badge) });
+      if (t.provider === 'apns') {
+        jobs.push({ userId: r.user_id, token: t, badge: recipientBadge(r.badge) });
+      } else if (t.provider === 'aliyun') {
+        if (!aliyun) { aliyunSkipped++; continue; }
+        aliyunJobs.push({ userId: r.user_id, token: t, badge: recipientBadge(r.badge) });
+      }
     }
+  }
+  if (aliyunSkipped > 0) {
+    console.debug('[push] aliyun push not configured; skipping Android devices', {
+      messageId, devices: aliyunSkipped,
+    });
   }
 
   let profile = null;
-  if (jobs.length > 0 && sender_actor_id && typeof sb.actorProfile === 'function') {
+  if ((jobs.length > 0 || aliyunJobs.length > 0) && sender_actor_id && typeof sb.actorProfile === 'function') {
     try { profile = await sb.actorProfile(sender_actor_id); } catch (err) {
       console.error('[push] sender profile lookup failed', { messageId, error: String(err) });
     }
@@ -367,7 +381,7 @@ export async function dispatchPush(msg, deps) {
     : [];
   const ts = now().getTime();
 
-  const [apnsResults, inboxResults] = await Promise.all([
+  const [apnsResults, inboxResults, aliyunResult] = await Promise.all([
     // One payload per job: the badge is the recipient's own unread count.
     // Topic and host come from the token row, APNS_TOPIC / APNS_ENV when null.
     Promise.allSettled(jobs.map((j) => apns.send(
@@ -392,6 +406,7 @@ export async function dispatchPush(msg, deps) {
           }),
         )
       : Promise.resolve([]),
+    sendAliyun(aliyunJobs, { ...basePayload, content }, aliyun),
   ]);
 
   let sent = 0, revoked = 0, failed = 0;
@@ -409,6 +424,10 @@ export async function dispatchPush(msg, deps) {
     failed++;
   }
 
+  for (const token of aliyunResult.dead) {
+    await sb.revokeToken(token, 'aliyun');
+  }
+
   let inboxSent = 0, inboxFailed = 0;
   for (const r of inboxResults) {
     if (r.status === 'fulfilled') inboxSent++; else inboxFailed++;
@@ -417,6 +436,72 @@ export async function dispatchPush(msg, deps) {
   return {
     sent, revoked, failed, recipients: ctx.recipients.length,
     inboxSent, inboxFailed, inboxTargets: inboxRecipients.length,
+    aliyun: {
+      targets: aliyunJobs.length,
+      sent: aliyunResult.sent,
+      failed: aliyunResult.failed,
+      revoked: aliyunResult.dead.length,
+      ...(aliyunSkipped > 0 ? { skipped: aliyunSkipped } : {}),
+    },
+  };
+}
+
+/**
+ * Android devices through Aliyun EMAS: one request per distinct badge (the
+ * badge is a request-level parameter), the client chunks each to 1000 ids.
+ * The body is plain text — no notification service extension rewrites it on
+ * Android — and the ext parameters are the same keys the APNs payload
+ * flattens to its top level, so the app's notification routing reads both.
+ */
+export async function sendAliyun(aliyunJobs, payload, aliyun) {
+  const empty = { sent: 0, failed: 0, dead: [] as string[] };
+  if (!aliyun || aliyunJobs.length === 0) return empty;
+  const byBadge = new Map<number, string[]>();
+  for (const job of aliyunJobs) {
+    const ids = byBadge.get(job.badge) ?? [];
+    ids.push(job.token.token);
+    byBadge.set(job.badge, ids);
+  }
+  const ext = buildAndroidExtParameters(payload);
+  const body = notificationPlainText(payload.content, 80);
+  const out = { ...empty, dead: [] as string[] };
+  for (const [badge, deviceIds] of byBadge) {
+    try {
+      const r = await aliyun.send({
+        deviceIds, badge, title: payload.title, body, sessionId: payload.sessionId, ext,
+      });
+      out.sent += r.sent;
+      out.failed += r.failed;
+      out.dead.push(...r.dead);
+    } catch (err) {
+      out.failed += deviceIds.length;
+      console.error('[push] aliyun send threw', {
+        messageId: payload.messageId, devices: deviceIds.length, error: String(err),
+      });
+    }
+  }
+  return out;
+}
+
+/** AndroidExtParameters: buildApnsPayload's `data` keys, preview as plain text. */
+export function buildAndroidExtParameters({
+  sessionId, messageId, teamId = null, senderActorId = null, content = '', senderKind = null,
+  senderAvatarUrl = null,
+}: {
+  sessionId: string; messageId: string; teamId?: string | null; senderActorId?: string | null;
+  content?: string | null; senderKind?: string | null; senderAvatarUrl?: string | null;
+}) {
+  return {
+    session_id: sessionId,
+    message_id: messageId,
+    kind: 'message',
+    team_id: teamId,
+    sender_actor_id: senderActorId,
+    // Plain and short: the whole request (title, body, ext) has to stay
+    // under EMAS's 4 KB payload limit.
+    preview: notificationPlainText(content, 200),
+    sender_kind: senderKind,
+    sender_avatar_url: senderAvatarUrl,
   };
 }
 

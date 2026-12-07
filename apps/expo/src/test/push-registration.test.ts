@@ -62,7 +62,7 @@ describe("registerNativePushToken", () => {
     expect(api.upload).not.toHaveBeenCalled();
   });
 
-  it("skips Android until the backend can deliver FCM tokens", async () => {
+  it("skips Android when the EMAS SDK is not in the build", async () => {
     const notifications = createNotifications();
     const api = { upload: vi.fn().mockResolvedValue(undefined) };
 
@@ -76,6 +76,61 @@ describe("registerNativePushToken", () => {
 
     expect(result).toEqual({ status: "skipped", reason: "unsupported_platform" });
     expect(notifications.getPermissionsAsync).not.toHaveBeenCalled();
+    expect(api.upload).not.toHaveBeenCalled();
+  });
+
+  it("registers the Android EMAS deviceId as an aliyun token, without APNs routing", async () => {
+    const notifications = createNotifications();
+    const api = { upload: vi.fn().mockResolvedValue(undefined) };
+    const android = { getDeviceId: vi.fn().mockResolvedValue(" emas-device-1 ") };
+
+    const result = await registerNativePushToken({
+      notifications,
+      api,
+      userId: "user-1",
+      deviceId: "device-1",
+      platform: "android",
+      appVersion: "0.1.0",
+      topic: "com.teamclu",
+      environment: "production",
+      android,
+    });
+
+    expect(result).toEqual({ status: "registered", provider: "aliyun" });
+    expect(notifications.getDevicePushTokenAsync).not.toHaveBeenCalled();
+    expect(api.upload).toHaveBeenCalledWith({
+      userId: "user-1",
+      deviceId: "device-1",
+      platform: "android",
+      provider: "aliyun",
+      token: "emas-device-1",
+      appVersion: "0.1.0",
+    });
+  });
+
+  it("does not register Android without the notification permission or a deviceId", async () => {
+    const api = { upload: vi.fn().mockResolvedValue(undefined) };
+    const denied = await registerNativePushToken({
+      notifications: createNotifications({
+        requestPermissionsAsync: vi.fn().mockResolvedValue({ status: "denied" }),
+      }),
+      api,
+      userId: "user-1",
+      deviceId: "device-1",
+      platform: "android",
+      android: { getDeviceId: vi.fn().mockResolvedValue("emas") },
+    });
+    expect(denied).toEqual({ status: "skipped", reason: "permission_denied" });
+
+    const empty = await registerNativePushToken({
+      notifications: createNotifications(),
+      api,
+      userId: "user-1",
+      deviceId: "device-1",
+      platform: "android",
+      android: { getDeviceId: vi.fn().mockResolvedValue(null) },
+    });
+    expect(empty).toEqual({ status: "skipped", reason: "empty_token" });
     expect(api.upload).not.toHaveBeenCalled();
   });
 });

@@ -72,6 +72,12 @@ import { hydrateCloudApiUrl } from "../src/lib/cloud-api/cloud-api-url";
 import { tearDownCloudAuthForServerSwitch } from "../src/lib/auth/cloud-auth";
 import { createPushTokenApi } from "../src/features/notifications/push-token-api";
 import {
+  aliyunDeviceId,
+  aliyunEventToNotificationResponse,
+  ensureAndroidNotificationChannel,
+  loadAliyunPush,
+} from "../src/features/notifications/android-push";
+import {
   registerNativePushToken,
   resolveApnsEnvironment,
   resolveApnsTopic,
@@ -201,6 +207,15 @@ function OnboardingProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
+  }, []);
+
+  // Android: the channel Aliyun EMAS pushes are posted to (#2234) has to
+  // exist before the first one arrives, signed in or not.
+  useEffect(() => {
+    if (Platform.OS !== "android") return;
+    void ensureAndroidNotificationChannel(Notifications, t("Messages")).catch(() => {
+      // Without it Android drops the notification; nothing else to do here.
+    });
   }, []);
 
   useEffect(() => {
@@ -400,7 +415,18 @@ function OnboardingProvider({ children }: { children: ReactNode }) {
         // Notification response replay is best-effort.
       });
 
+    // Android (#2234): a tap on an Aliyun EMAS notification — its own channel
+    // or a vendor channel through TeamCluPopupActivity — arrives here, cached
+    // natively until this listener exists (cold start). Same router as iOS.
+    let aliyunListening = true;
+    loadAliyunPush(Platform)?.addNotificationOpenedCallback((event) => {
+      if (!aliyunListening) return;
+      const response = aliyunEventToNotificationResponse(event);
+      if (response) openSessionFromResponse(response);
+    });
+
     return () => {
+      aliyunListening = false;
       subscription.remove();
     };
   }, [state.route]);
@@ -408,6 +434,8 @@ function OnboardingProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (state.route !== "ready") return;
     let cancelled = false;
+    // Android: Aliyun EMAS instead of FCM (no Google services on most phones).
+    const aliyunPush = loadAliyunPush(Platform);
 
     const register = async (knownToken: string | null) => {
       const [{ data }, deviceId, profileEnvironment] = await Promise.all([
@@ -439,6 +467,7 @@ function OnboardingProvider({ children }: { children: ReactNode }) {
           isDevBundle: __DEV__,
         }),
         knownToken,
+        android: aliyunPush ? { getDeviceId: () => aliyunDeviceId(aliyunPush) } : null,
       });
     };
 

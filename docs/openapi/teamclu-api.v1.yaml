@@ -6143,7 +6143,14 @@ paths:
         `topic` and `environment` say which app and which APNs host the token
         belongs to. FC sends each push with the row's own topic and host and
         falls back to its `APNS_TOPIC` / `APNS_ENV` when they are absent, so
-        older clients keep working unchanged.
+        older clients keep working unchanged. They only mean something for
+        `provider: apns` and are ignored (stored as null) for any other
+        provider.
+
+        Android (Expo) registers with `platform: android`, `provider: aliyun`
+        and the Aliyun EMAS deviceId (`CloudPushService.getDeviceId()`) as
+        `token`; FC pushes to it through EMAS Mobile Push and its vendor
+        channels. `aliyun` with any other platform is rejected.
       tags: [Notifications]
       requestBody:
         required: true
@@ -6159,10 +6166,15 @@ paths:
                   type: string
                 platform:
                   type: string
+                  enum: [ios, android, desktop]
                   default: ios
                 provider:
                   type: string
+                  enum: [apns, jpush, tauri, aliyun]
                   default: apns
+                  description: >-
+                    `apns` for iOS, `aliyun` (Aliyun EMAS Mobile Push, Android
+                    only) with the EMAS deviceId as `token`.
                 appVersion:
                   type: [string, "null"]
                 topic:
@@ -6211,7 +6223,7 @@ paths:
           required: false
           schema:
             type: string
-            enum: [apns, jpush, tauri]
+            enum: [apns, jpush, tauri, aliyun]
       responses:
         "204":
           description: Revoked (or nothing to revoke).
