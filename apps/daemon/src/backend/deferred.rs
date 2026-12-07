@@ -645,6 +645,16 @@ impl Backend for DeferredBackend {
             .await
     }
 
+    async fn end_live_activities(
+        &self,
+        session_id: &str,
+        agent_actor_id: &str,
+    ) -> BackendResult<()> {
+        self.inner()?
+            .end_live_activities(session_id, agent_actor_id)
+            .await
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn insert_message(
         &self,
