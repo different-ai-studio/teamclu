@@ -52,6 +52,9 @@ test("output moderation on 400/403 is a route problem, not the caller's", () => 
   }
   // A plain bad request must stay with the caller even on 400.
   assert.equal(cls(400, '{"error":{"message":"missing required parameter: messages"}}'), "caller");
+  // Another status with the same words is not a moderation block.
+  assert.equal(cls(404, "content_filter"), "caller");
+  assert.equal(cls(422, "inappropriate content"), "caller");
 });
 
 test("a 429 is a quota when its text says so, and a throttle otherwise", () => {

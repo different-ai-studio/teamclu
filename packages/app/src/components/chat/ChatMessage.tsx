@@ -763,7 +763,7 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
             aria-hidden
           />
           <span className="font-semibold">
-            {message.turnFailureReason
+            {message.turnFailureReason && message.turnFailureReason !== "content_moderation"
               ? t("chat.turnFailed.notRunTitle", "Turn not run")
               : t("chat.turnFailed.failedTitle", "Turn failed")}
           </span>
@@ -773,7 +773,9 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
               ? t("chat.turnFailed.insufficientCreditsLabel", "team balance used up")
               : message.turnFailureReason === "quota_exceeded"
                 ? t("chat.turnFailed.quotaExceededLabel", "quota used up")
-                : t("chat.turnFailed.statusLabel", "provider error")}
+                : message.turnFailureReason === "content_moderation"
+                  ? t("chat.turnFailed.contentModerationLabel", "blocked by content moderation")
+                  : t("chat.turnFailed.statusLabel", "provider error")}
           </span>
           <p className="mt-0.5 w-full text-[12.5px] leading-[1.55] text-muted-foreground">
             {message.turnFailureReason === "insufficient_credits"
@@ -786,10 +788,15 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
                     "chat.turnFailed.quotaExceededDescription",
                     "Your personal AI quota for this period was used up, so this turn did not run.",
                   )
-                : t(
-                    "chat.turnFailed.description",
-                    "The model provider errored out before a reply was produced. The work was not completed.",
-                  )}
+                : message.turnFailureReason === "content_moderation"
+                  ? t(
+                      "chat.turnFailed.contentModerationDescription",
+                      "The model provider's content moderation blocked this reply. Retrying the same content will likely be blocked again — rephrase it, split it up, or switch model tier.",
+                    )
+                  : t(
+                      "chat.turnFailed.description",
+                      "The model provider errored out before a reply was produced. The work was not completed.",
+                    )}
           </p>
         </div>
       ) : null}

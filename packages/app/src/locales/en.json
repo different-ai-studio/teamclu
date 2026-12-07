@@ -1237,7 +1237,9 @@
       "insufficientCreditsLabel": "team balance used up",
       "insufficientCreditsDescription": "The team's AI balance was used up, so this turn did not run. It works again as soon as credits are added.",
       "quotaExceededLabel": "quota used up",
-      "quotaExceededDescription": "Your personal AI quota for this period was used up, so this turn did not run."
+      "quotaExceededDescription": "Your personal AI quota for this period was used up, so this turn did not run.",
+      "contentModerationLabel": "blocked by content moderation",
+      "contentModerationDescription": "The model provider's content moderation blocked this reply. Retrying the same content will likely be blocked again — rephrase it, split it up, or switch model tier."
     },
     "unsupportedNativeSkill": {
       "failedTitle": "Skill not created",
@@ -1559,6 +1561,8 @@
     "quotaExceeded": "Quota Exceeded",
     "modelTimeout": "Model Not Responding",
     "providerError": "Provider Error",
+    "contentModerationTitle": "Blocked by Content Moderation",
+    "contentModerationBody": "The model provider's content moderation blocked this reply, so the turn did not finish. Retrying the same content will likely be blocked again — rephrase it, split it into smaller parts, or switch to another model tier.",
     "insufficientCreditsTitle": "Team AI balance is used up",
     "insufficientCreditsBody": "The team's AI balance is used up, so this turn was not run. Retrying or switching models will not help — every model draws on the same team balance. It works again as soon as credits are added, no restart needed.",
     "insufficientCreditsAction": "Add credits",
