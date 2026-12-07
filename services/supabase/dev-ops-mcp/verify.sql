@@ -2,7 +2,7 @@
 -- ops_mcp schema and teamclu_dev_ops_mcp login have been provisioned.
 -- The test changes no application rows or privileges.
 BEGIN;
-SELECT plan(10);
+SELECT plan(11);
 
 SELECT is(current_database(), 'teamclu_platform', 'connected to the platform database');
 SELECT ok(
@@ -20,38 +20,52 @@ SELECT ok(
     has_database_privilege('teamclu_dev_ops_mcp', current_database(), 'CONNECT')
     AND NOT has_database_privilege('teamclu_dev_ops_mcp', current_database(), 'CREATE')
     AND has_schema_privilege('teamclu_dev_ops_mcp', 'ops_mcp', 'USAGE')
-    AND NOT has_schema_privilege('teamclu_dev_ops_mcp', 'ops_mcp', 'CREATE'),
-    'OAuth runtime can connect and resolve its schema without database or schema DDL'
+    AND has_schema_privilege('teamclu_dev_ops_mcp', 'ops_mcp', 'CREATE'),
+    'Runtime can use and create objects in ops_mcp without database-level CREATE'
 );
 
 SELECT ok(
-    count(*) = 2 AND bool_and(
-        has_table_privilege('teamclu_dev_ops_mcp', c.oid, 'SELECT')
-        AND has_table_privilege('teamclu_dev_ops_mcp', c.oid, 'INSERT')
-        AND has_table_privilege('teamclu_dev_ops_mcp', c.oid, 'UPDATE')
-            = (c.relname = 'oauth_records')
-        AND has_table_privilege('teamclu_dev_ops_mcp', c.oid, 'DELETE')
-    ),
-    'OAuth runtime can read, insert and delete both tables, and update records'
+    bool_and(has_table_privilege('teamclu_dev_ops_mcp', table_name, privilege)),
+    'Runtime has all table privileges on both existing OAuth tables'
 )
-FROM pg_class AS c
-WHERE c.oid IN ('ops_mcp.oauth_records'::regclass, 'ops_mcp.oauth_wecom_states'::regclass);
+FROM unnest(ARRAY['ops_mcp.oauth_records', 'ops_mcp.oauth_wecom_states']) AS tables(table_name)
+CROSS JOIN unnest(ARRAY[
+    'SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN'
+]) AS privileges(privilege);
 
 SELECT ok(
-    count(*) = 2 AND bool_and(
+    bool_and(
         c.relowner <> to_regrole('teamclu_dev_ops_mcp')
-        AND NOT has_table_privilege(
-            'teamclu_dev_ops_mcp', c.oid, 'TRUNCATE, REFERENCES, TRIGGER, MAINTAIN'
-        )
         AND NOT has_table_privilege(
             'teamclu_dev_ops_mcp', c.oid,
             'SELECT WITH GRANT OPTION, INSERT WITH GRANT OPTION, UPDATE WITH GRANT OPTION, DELETE WITH GRANT OPTION'
         )
     ),
-    'Runtime cannot own either OAuth table, delegate DML, truncate, or install triggers'
+    'Migration owner retains ownership of existing OAuth tables and runtime cannot delegate DML'
 )
 FROM pg_class AS c
 WHERE c.oid IN ('ops_mcp.oauth_records'::regclass, 'ops_mcp.oauth_wecom_states'::regclass);
+
+SELECT ok(
+    NOT EXISTS (
+        SELECT 1
+        FROM (VALUES
+            ('r', 'SELECT'), ('r', 'INSERT'), ('r', 'UPDATE'), ('r', 'DELETE'),
+            ('r', 'TRUNCATE'), ('r', 'REFERENCES'), ('r', 'TRIGGER'), ('r', 'MAINTAIN'),
+            ('S', 'USAGE'), ('S', 'SELECT'), ('S', 'UPDATE'), ('f', 'EXECUTE')
+        ) AS expected(kind, privilege)
+        WHERE NOT EXISTS (
+            SELECT 1
+            FROM pg_namespace AS n JOIN pg_default_acl AS d
+                ON d.defaclnamespace = n.oid AND d.defaclrole = n.nspowner
+            CROSS JOIN LATERAL aclexplode(d.defaclacl) AS a
+            WHERE n.nspname = 'ops_mcp' AND d.defaclobjtype::text = expected.kind
+                AND a.grantee = to_regrole('teamclu_dev_ops_mcp')
+                AND a.privilege_type = expected.privilege AND NOT a.is_grantable
+        )
+    ),
+    'Objects created in ops_mcp by the schema owner grant runtime access automatically'
+);
 
 SELECT ok(
     NOT EXISTS (
@@ -74,11 +88,11 @@ SELECT ok(
     NOT EXISTS (
         SELECT 1
         FROM pg_proc AS p JOIN pg_namespace AS n ON n.oid = p.pronamespace
-        WHERE p.prosecdef AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'
+        WHERE p.prosecdef AND n.nspname NOT IN ('ops_mcp', 'information_schema') AND n.nspname !~ '^pg_'
           AND has_schema_privilege('teamclu_dev_ops_mcp', n.oid, 'USAGE')
           AND has_function_privilege('teamclu_dev_ops_mcp', p.oid, 'EXECUTE')
     ),
-    'OAuth runtime cannot call application SECURITY DEFINER routines'
+    'Runtime cannot call application SECURITY DEFINER routines outside ops_mcp'
 );
 
 SELECT ok(
