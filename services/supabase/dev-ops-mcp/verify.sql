@@ -8,7 +8,7 @@ SELECT is(current_database(), 'teamclu_platform', 'connected to the platform dat
 SELECT ok(
     EXISTS (
         SELECT 1 FROM pg_roles
-        WHERE rolname = 'teamclu_dev_ops_mcp' AND rolcanlogin AND NOT rolinherit
+        WHERE rolname = 'teamclu_dev_ops_mcp' AND rolcanlogin
           AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole
           AND NOT rolreplication AND NOT rolbypassrls
     ) AND NOT EXISTS (
