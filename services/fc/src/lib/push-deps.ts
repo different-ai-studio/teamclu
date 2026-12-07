@@ -76,10 +76,20 @@ function buildPushDeps() {
   });
   const sb = {
     rpc: (name: string, args: unknown) => sbClient.schema("amux").rpc(name, args as Record<string, unknown>),
-    revokeToken: async (token: string) => {
-      await sbClient.from('device_push_tokens')
+    // `provider` narrows the match: an EMAS deviceId and an APNs token live in
+    // different namespaces, and a dead one of each must not revoke the other.
+    //
+    // schema("amux"): this client's default schema is `public`, which has no
+    // device_push_tokens, and the error was never checked — so a dead token
+    // was never actually revoked and FC kept pushing to it.
+    revokeToken: async (token: string, provider: string | null = null) => {
+      let query = sbClient.schema("amux").from('device_push_tokens')
         .update({ revoked_at: new Date().toISOString() })
-        .eq('token', token);
+        .eq('token', token)
+        .is('revoked_at', null);
+      if (provider) query = query.eq('provider', provider);
+      const { error } = await query;
+      if (error) console.error('[push] token revoke failed', { provider, error: error.message });
     },
     // Agent participants of a session, for the agent-inbox fan-out.
     //
