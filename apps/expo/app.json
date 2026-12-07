@@ -28,6 +28,7 @@
     },
     "plugins": [
       "./plugins/withTeamCluMqtt",
+      "./plugins/withAliyunPush",
       "expo-audio",
       [
         "expo-speech-recognition",

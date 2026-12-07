@@ -14,7 +14,7 @@ export type NotificationPermissionLike = {
 };
 
 export type PushRegistrationResult =
-  | { status: "registered"; provider: "apns" }
+  | { status: "registered"; provider: "apns" | "aliyun" }
   | {
       status: "skipped";
       reason:
@@ -23,6 +23,14 @@ export type PushRegistrationResult =
         | "unsupported_platform"
         | "empty_token";
     };
+
+/**
+ * Android's push address (#2234): the Aliyun EMAS deviceId, or null when the
+ * SDK is missing or could not register. See android-push.ts.
+ */
+export type AndroidPushRegistrar = {
+  getDeviceId: () => Promise<string | null>;
+};
 
 export type ApnsEnvironment = "sandbox" | "production";
 
@@ -77,6 +85,7 @@ export async function registerNativePushToken({
   topic = null,
   environment = null,
   knownToken = null,
+  android = null,
 }: {
   notifications: NativePushNotificationsAdapter;
   api: Pick<PushTokenApi, "upload">;
@@ -91,8 +100,13 @@ export async function registerNativePushToken({
    * it as-is. Permission was necessarily granted for it to exist.
    */
   knownToken?: string | null;
+  /** Android only: the EMAS SDK. Without it Android is unsupported. */
+  android?: AndroidPushRegistrar | null;
 }): Promise<PushRegistrationResult> {
   if (!userId || !deviceId) return { status: "skipped", reason: "missing_identity" };
+  if (platform === "android") {
+    return registerAndroidAliyun({ notifications, api, userId, deviceId, appVersion, android });
+  }
   if (platform !== "ios") {
     return { status: "skipped", reason: "unsupported_platform" };
   }
@@ -128,6 +142,46 @@ export async function registerNativePushToken({
     environment,
   });
   return { status: "registered", provider: "apns" };
+}
+
+/**
+ * Android: the notification permission (Android 13+ asks; older versions
+ * report granted), then the EMAS deviceId as the token, `provider: "aliyun"`.
+ * No topic / environment — they are APNs routing. Runs on every app start,
+ * so a deviceId that changed (reinstall, data cleared) is re-registered then.
+ */
+async function registerAndroidAliyun({
+  notifications, api, userId, deviceId, appVersion, android,
+}: {
+  notifications: NativePushNotificationsAdapter;
+  api: Pick<PushTokenApi, "upload">;
+  userId: string;
+  deviceId: string;
+  appVersion: string | null;
+  android: AndroidPushRegistrar | null;
+}): Promise<PushRegistrationResult> {
+  if (!android) return { status: "skipped", reason: "unsupported_platform" };
+
+  const existingPermission = await notifications.getPermissionsAsync();
+  const permission = isGranted(existingPermission)
+    ? existingPermission
+    : await notifications.requestPermissionsAsync();
+  if (!isGranted(permission)) {
+    return { status: "skipped", reason: "permission_denied" };
+  }
+
+  const token = (await android.getDeviceId())?.trim() ?? "";
+  if (!token) return { status: "skipped", reason: "empty_token" };
+
+  await api.upload({
+    userId,
+    deviceId,
+    platform: "android",
+    provider: "aliyun",
+    token,
+    appVersion,
+  });
+  return { status: "registered", provider: "aliyun" };
 }
 
 function isGranted(permission: NotificationPermissionLike): boolean {
