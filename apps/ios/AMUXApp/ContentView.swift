@@ -33,6 +33,10 @@ struct ContentView: View {
     /// Presents the server sheet from the `.failed` route — the rescue hatch
     /// when the configured server is mistyped or gone.
     @State private var showServerSettings = false
+    /// A tapped notification for another team, held until onboarding is
+    /// `.ready` (cold launch) so the team can be switched before the
+    /// session opens.
+    @State private var pendingPushOpen: PushOpenIntent?
     /// The Cloud API base the current onboarding store was built against.
     /// `rebuildCloudBackend` compares against it to detect a real server
     /// move (vs a same-URL re-save) before tearing down session + MQTT.
@@ -255,6 +259,8 @@ struct ContentView: View {
                 logger.info("Auth session was revoked; returning to sign-in")
                 connectTask?.cancel()
                 isConnecting = false
+                await AgentTurnActivityController.shared.endAll()
+                await OutboxSender.stopAppWide()
                 await mqtt.disconnect()
                 mqtt.resetSubscriptions()
                 await onboarding.wipeLocalCache(modelContext: modelContext)
@@ -264,6 +270,7 @@ struct ContentView: View {
             // Anyone who has made it into the app — including people upgrading
             // from a build without the intro — never needs the intro cards.
             if route == .ready {
+                routePendingPushOpen()
                 ChatMetrics.shared.mark(.coldStart, "route_ready")
                 #if DEBUG
                 PerfFixtureInstaller.installIfEnabled(
@@ -276,7 +283,7 @@ struct ContentView: View {
             // Signed out, by hand or by a dead session: nothing of that
             // account's is unread on this device any more.
             if route == .needsAuth {
-                Task { await AppIconBadge.apply(count: 0) }
+                Task { await AppIconBadge.reset() }
             }
         }
         .onChange(of: onboarding.pendingCreatedTeam) { _, createdTeam in
@@ -302,6 +309,10 @@ struct ContentView: View {
                 currentActorID: runtime.memberActorID,
                 messagesRepository: runtime.messagesRepo
             )
+            // One outbox loop for the whole app, so a message queued in a
+            // session that is no longer open still goes out.
+            let outbox = OutboxSender.appWide(teamclu: teamcluService, modelContainer: modelContext.container)
+            Task { await outbox.start() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .amuxAuthCallbackReceived)) { notification in
             guard let url = notification.object as? URL else { return }
@@ -318,7 +329,19 @@ struct ContentView: View {
             logger.info("Open-session deep link received; routing to \(sid, privacy: .public)")
             // A push names the message it is about; the session screen
             // scrolls to it once its feed is up.
-            navigationRouter.openSession(sid, focusMessageID: note.userInfo?["message_id"] as? String)
+            let intent = PushOpenIntent(
+                sessionID: sid,
+                messageID: note.userInfo?["message_id"] as? String,
+                teamID: note.userInfo?["team_id"] as? String
+            )
+            if let team = intent.teamID, team != onboarding.currentContext?.team.id {
+                // Another team's session (or the team is not known yet at a
+                // cold launch): switch first, open after.
+                pendingPushOpen = intent
+                routePendingPushOpen()
+            } else {
+                navigationRouter.openSession(sid, focusMessageID: intent.messageID)
+            }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active && pairing.isPaired && onboarding.route == .ready {
@@ -327,10 +350,32 @@ struct ContentView: View {
         }
     }
 
+    /// Opens the held notification's session, switching to its team first
+    /// when the user belongs to it. Waits for `.ready`; a team the user is
+    /// not in (or a failed switch) opens nothing in the wrong team.
+    private func routePendingPushOpen() {
+        guard let intent = pendingPushOpen, onboarding.route == .ready else { return }
+        pendingPushOpen = nil
+        Task {
+            if let teamID = intent.teamID {
+                let switched = await onboarding.switchTeamForNotification(teamID)
+                guard switched else {
+                    logger.info("Push names team \(teamID, privacy: .public), which this account cannot switch to")
+                    return
+                }
+            }
+            navigationRouter.openSession(intent.sessionID, focusMessageID: intent.messageID)
+        }
+    }
+
     private func signOut() {
         connectTask?.cancel()
         isConnecting = false
         Task {
+            // While the session still exists: the revoke needs its bearer.
+            await PushBootstrap.shared.revokeTokenForSignOut()
+            await AgentTurnActivityController.shared.endAll()
+            await OutboxSender.stopAppWide()
             await mqtt.disconnect()
             mqtt.resetSubscriptions()
             await onboarding.signOutAndWipeCache(modelContext: modelContext)
@@ -534,4 +579,11 @@ private actor FailingOnboardingStore: AppOnboardingStore {
     func claimInvite(token: String) async throws -> ClaimResult { throw error }
     func setSession(refreshToken: String) async throws { throw error }
     nonisolated func tokenRefreshes() -> AsyncStream<Void> { AsyncStream { $0.finish() } }
+}
+
+/// What a tapped notification asks to open.
+private struct PushOpenIntent: Equatable {
+    let sessionID: String
+    let messageID: String?
+    let teamID: String?
 }

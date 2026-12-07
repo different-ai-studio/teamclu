@@ -12,13 +12,24 @@ public actor CloudAPIPushTokenUploader: PushTokenUploader {
         self.client = client
     }
 
-    public func upload(userID: String, deviceID: String, platform: String,
-                       provider: String, token: String, appVersion: String?) async throws {
-        // userID is ignored — the FC route resolves it from the bearer token.
+    public func upload(_ registration: PushTokenRegistration) async throws {
+        // No user id — the FC route resolves it from the bearer token. An
+        // older FC ignores `topic` / `environment` and uses its own config.
         try await client.postVoid("/v1/devices/push-token", body: TokenRequest(
-            deviceId: deviceID, platform: platform, provider: provider,
-            token: token, appVersion: appVersion
+            deviceId: registration.deviceID, platform: registration.platform,
+            provider: registration.provider, token: registration.token,
+            appVersion: registration.appVersion, topic: registration.topic,
+            environment: registration.environment?.rawValue
         ))
+    }
+
+    public func revoke(deviceID: String, provider: String) async throws {
+        var query = URLComponents()
+        query.queryItems = [
+            URLQueryItem(name: "deviceId", value: deviceID),
+            URLQueryItem(name: "provider", value: provider),
+        ]
+        try await client.deleteVoid("/v1/devices/push-token?\(query.percentEncodedQuery ?? "")")
     }
 
     private struct TokenRequest: Encodable, Sendable {
@@ -27,6 +38,8 @@ public actor CloudAPIPushTokenUploader: PushTokenUploader {
         let provider: String
         let token: String
         let appVersion: String?
+        let topic: String?
+        let environment: String?
     }
 }
 
@@ -125,7 +138,9 @@ public actor CloudAPIPresenceWriter: PresenceWriter {
 /// Where the app reports the ActivityKit push token of an agent-turn Live
 /// Activity, so the server can end it after the app has been swiped away.
 public protocol LiveActivityTokenReporter: Sendable {
-    func register(sessionID: String, token: String) async throws
+    /// `agentActorID`: the agent whose turn the activity shows, so FC ends it
+    /// only when that agent replies. Older FC ignores it.
+    func register(sessionID: String, token: String, agentActorID: String?) async throws
     /// Forgets `token` — only while it is still the one stored, so a late
     /// call cannot remove the next activity's token.
     func unregister(sessionID: String, token: String) async throws
@@ -144,10 +159,10 @@ public actor CloudAPILiveActivityTokenReporter: LiveActivityTokenReporter {
         self.deviceID = deviceID
     }
 
-    public func register(sessionID: String, token: String) async throws {
+    public func register(sessionID: String, token: String, agentActorID: String?) async throws {
         try await client.putVoid(
             "/v1/sessions/\(Self.encoded(sessionID))/live-activity",
-            body: TokenRequest(deviceId: deviceID, token: token)
+            body: TokenRequest(deviceId: deviceID, token: token, agentActorId: agentActorID)
         )
     }
 
@@ -169,6 +184,7 @@ public actor CloudAPILiveActivityTokenReporter: LiveActivityTokenReporter {
     private struct TokenRequest: Encodable, Sendable {
         let deviceId: String
         let token: String
+        let agentActorId: String?
     }
 }
 

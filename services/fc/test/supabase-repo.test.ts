@@ -7500,3 +7500,257 @@ test("apps: valid stale recovery proceeds and never allocated failure permits a 
     }
   } finally { restore(); }
 });
+
+// ── #2050 push hardening ────────────────────────────────────────────────────
+
+test("registerDevicePushToken goes through the hand-over RPC with topic and environment", async () => {
+  const rpcCalls: any[] = [];
+  const repo = createRepo(fakeSupabase({ rpcCalls, rpcData: {} }));
+  await repo.registerDevicePushToken({
+    deviceId: "d1", token: "abc", platform: "ios", provider: "apns",
+    appVersion: "1.2", topic: "com.teamclu.mobile", environment: "sandbox",
+  });
+  await repo.registerDevicePushToken({ deviceId: "d2", token: "def" });
+  assert.deepEqual(rpcCalls, [
+    {
+      name: "register_current_user_push_token",
+      args: {
+        p_device_id: "d1", p_token: "abc", p_platform: "ios", p_provider: "apns",
+        p_app_version: "1.2", p_apns_topic: "com.teamclu.mobile", p_apns_environment: "sandbox",
+      },
+    },
+    {
+      name: "register_current_user_push_token",
+      args: {
+        p_device_id: "d2", p_token: "def", p_platform: "ios", p_provider: "apns",
+        p_app_version: null, p_apns_topic: null, p_apns_environment: null,
+      },
+    },
+  ]);
+});
+
+test("registerDevicePushToken maps RPC validation errors to 400", async () => {
+  const repo = createRepo(fakeSupabase({
+    rpcErrors: { register_current_user_push_token: { code: "22023", message: "environment must be sandbox or production" } },
+  }));
+  await assert.rejects(
+    () => repo.registerDevicePushToken({ deviceId: "d1", token: "abc", environment: "x" }),
+    (err: any) => err?.statusCode === 400,
+  );
+});
+
+test("revokeDevicePushToken stamps revoked_at on the caller's active rows for the device", async () => {
+  const tableCalls: any[] = [];
+  const repo = createRepo(fakeSupabase({ tableCalls }));
+  await repo.revokeDevicePushToken({ deviceId: "d1", provider: "apns" });
+  const ops = tableCalls.filter((c) => c.table === "device_push_tokens");
+  assert.equal(ops[0].op, "update");
+  assert.equal(typeof ops[0].row.revoked_at, "string");
+  assert.deepEqual(ops.slice(1).map((c) => [c.op, c.column, c.value]), [
+    ["update.eq", "device_id", "d1"],
+    ["update.is", "revoked_at", null],
+    ["update.eq", "provider", "apns"],
+  ]);
+
+  const anyCalls: any[] = [];
+  await createRepo(fakeSupabase({ tableCalls: anyCalls })).revokeDevicePushToken({ deviceId: "d1" });
+  assert.ok(!anyCalls.some((c) => c.column === "provider"), "no provider filter without provider");
+});
+
+test("registerLiveActivityToken sends the agent only when given", async () => {
+  const rpcCalls: any[] = [];
+  const repo = createRepo(fakeSupabase({ rpcCalls, rpcData: {} }));
+  await repo.registerLiveActivityToken("session-1", { deviceId: "d1", token: "00ff00ff00ff00ff", agentActorId: "agent-1" });
+  assert.deepEqual(rpcCalls[0].args, {
+    p_session_id: "session-1", p_device_id: "d1", p_token: "00ff00ff00ff00ff", p_agent_actor_id: "agent-1",
+  });
+});
+
+test("endSessionLiveActivities checks participation on the caller's token, then ends via the push dep", async () => {
+  for (const participant of [true, false]) {
+    const rpcCalls: any[] = [];
+    const ended: any[] = [];
+    const repo = createRepo(
+      fakeSupabase({ rpcCalls, rpcData: { is_session_participant_any_actor: participant } }),
+      { endLiveActivitiesForAgent: async (args) => { ended.push(args); } },
+    );
+    const run = () => repo.endSessionLiveActivities("session-1", { agentActorId: "agent-1" });
+    if (participant) {
+      await run();
+      assert.deepEqual(ended, [{ sessionId: "session-1", agentActorId: "agent-1" }]);
+    } else {
+      await assert.rejects(run, (err: any) => err?.statusCode === 404);
+      assert.equal(ended.length, 0);
+    }
+    assert.deepEqual(rpcCalls, [{ name: "is_session_participant_any_actor", args: { p_session_id: "session-1" } }]);
+  }
+});
+
+test("endSessionLiveActivities answers 503 when FC has no push deps", async () => {
+  const repo = createRepo(fakeSupabase({ rpcData: { is_session_participant_any_actor: true } }));
+  await assert.rejects(
+    () => repo.endSessionLiveActivities("session-1", { agentActorId: "agent-1" }),
+    (err: any) => err?.statusCode === 503,
+  );
+});
+
+test("mapSession: hasUnread follows unreadCount when the count is present", async () => {
+  const { mapSession } = await import("../src/lib/supabase-repo/shared.js");
+  const base = { id: "s1", team_id: "t1" };
+  // Newest message is my own: has_unread true from the RPC, count 0.
+  const own = mapSession({ ...base, has_unread: true, has_mention: true, unread_count: 0 });
+  assert.equal(own.hasUnread, false);
+  assert.equal(own.hasMention, false);
+  assert.equal(own.unreadCount, 0);
+  const some = mapSession({ ...base, has_unread: true, has_mention: true, unread_count: 3 });
+  assert.equal(some.hasUnread, true);
+  assert.equal(some.hasMention, true);
+  // Older database: no count, fall back to has_unread.
+  const legacy = mapSession({ ...base, has_unread: true });
+  assert.equal(legacy.hasUnread, true);
+  assert.equal(legacy.unreadCount, null);
+});
+
+test("registerDevicePushToken falls back to the plain upsert when the RPC is missing", async () => {
+  for (const code of ["PGRST202", "42883"]) {
+    const rpcCalls: any[] = [];
+    const tableCalls: any[] = [];
+    const warnings: any[] = [];
+    const origWarn = console.warn;
+    console.warn = (...args) => { warnings.push(args); };
+    try {
+      const repo = createRepo(fakeSupabase({
+        rpcCalls,
+        tableCalls,
+        rpcErrors: { register_current_user_push_token: { code, message: "function not found" } },
+        auth: { async getUser() { return { data: { user: { id: "user-1" } }, error: null }; } },
+      }));
+      await repo.registerDevicePushToken({
+        deviceId: "d1", token: "abc", appVersion: "1.2", topic: "com.teamclu.mobile", environment: "sandbox",
+      });
+    } finally {
+      console.warn = origWarn;
+    }
+    assert.equal(rpcCalls[0].name, "register_current_user_push_token");
+    const upsert = tableCalls.find((c) => c.table === "device_push_tokens" && c.op === "upsert");
+    assert.ok(upsert, `${code}: fell back to upsert`);
+    assert.deepEqual(upsert.options, { onConflict: "user_id,device_id,provider" });
+    const { last_seen_at, ...row } = upsert.row;
+    assert.equal(typeof last_seen_at, "string");
+    assert.deepEqual(row, {
+      user_id: "user-1", device_id: "d1", platform: "ios", provider: "apns", token: "abc", app_version: "1.2",
+    });
+    assert.equal(warnings.length, 1, `${code}: one warn line`);
+  }
+});
+
+// ── /v1/auth/refresh error mapping (#2050) ──────────────────────────────────
+
+function refreshRepo(fetchImpl) {
+  return createSupabaseAuthRepository({
+    supabaseUrl: "https://example.supabase.co",
+    publishableKey: "anon-key",
+    fetchImpl,
+  });
+}
+
+test("refreshAccessToken: a rejected refresh token is 401 missing_auth; outages are not", async () => {
+  const cases: Array<[() => Promise<Response>, number, string]> = [
+    [async () => new Response('{"error":"invalid_grant","error_description":"Invalid Refresh Token: Refresh Token Not Found"}', { status: 400 }), 401, "missing_auth"],
+    [async () => new Response('{"code":"refresh_token_not_found"}', { status: 401 }), 401, "missing_auth"],
+    [async () => new Response('{"code":"user_banned"}', { status: 403 }), 401, "missing_auth"],
+    [async () => new Response("slow down", { status: 429, headers: { "retry-after": "30" } }), 429, "rate_limited"],
+    [async () => new Response("bad gateway", { status: 502 }), 503, "auth_upstream_unavailable"],
+    [async () => new Response("oops", { status: 500 }), 503, "auth_upstream_unavailable"],
+    [async () => { throw new TypeError("fetch failed"); }, 503, "auth_upstream_unreachable"],
+    [async () => { throw new DOMException("The operation was aborted due to timeout", "TimeoutError"); }, 503, "auth_upstream_unreachable"],
+  ];
+  for (const [fetchImpl, status, code] of cases) {
+    await assert.rejects(
+      () => refreshRepo(fetchImpl).refreshAccessToken({ refreshToken: "rt" }),
+      (err: any) => {
+        assert.equal(err.statusCode, status, code);
+        assert.equal(err.code, code);
+        return true;
+      },
+    );
+  }
+  await assert.rejects(
+    () => refreshRepo(async () => new Response("", { status: 429, headers: { "retry-after": "30" } }))
+      .refreshAccessToken({ refreshToken: "rt" }),
+    (err: any) => err.details?.retryAfterSeconds === 30,
+  );
+});
+
+test("refreshAccessToken passes a timeout signal to GoTrue", async () => {
+  let signal: any = null;
+  await refreshRepo(async (_url, options) => {
+    signal = options.signal;
+    return new Response(JSON.stringify({ access_token: "a", refresh_token: "r", expires_at: 1 }), { status: 200 });
+  }).refreshAccessToken({ refreshToken: "rt" });
+  assert.ok(signal instanceof AbortSignal);
+});
+
+// ── insertMessage retry idempotency (#2050) ─────────────────────────────────
+
+function duplicateInsertSupabase(existing) {
+  const calls: any[] = [];
+  const client: any = {
+    auth: { async getUser() { return { data: { user: null }, error: null }; } },
+    async rpc() { return { data: null, error: null }; },
+    from(table) {
+      return {
+        insert(row) {
+          calls.push({ op: "insert", table, row });
+          return { select() { return { async single() {
+            return { data: null, error: { code: "23505", message: "duplicate key value violates unique constraint \"messages_pkey\"" } };
+          } }; } };
+        },
+        select() {
+          const q: any = {
+            eq(column, value) { calls.push({ op: "eq", table, column, value }); return q; },
+            async maybeSingle() { return { data: existing, error: null }; },
+          };
+          return q;
+        },
+      };
+    },
+    schema() { return client; },
+  };
+  return { client, calls };
+}
+
+const STORED_MESSAGE = {
+  id: "message-1", team_id: "team-1", session_id: "session-1", turn_id: null,
+  sender_actor_id: "actor-1", reply_to_message_id: null, kind: "text", content: "hello",
+  metadata: {}, model: null, created_at: "2026-05-27T01:00:00Z", updated_at: null,
+};
+
+test("insertMessage: a retried send of the same message returns the stored row without a second fan-out", async () => {
+  const { client, calls } = duplicateInsertSupabase(STORED_MESSAGE);
+  const fanned: any[] = [];
+  const repo = createRepo(client, { fanoutMessage: async (row) => { fanned.push(row); } });
+  const message = await repo.insertMessage("session-1", {
+    id: "message-1", teamId: "team-1", senderActorId: "actor-1", content: "hello",
+  });
+  assert.equal(message.id, "message-1");
+  assert.equal(message.sessionId, "session-1");
+  assert.equal(message.content, "hello");
+  assert.ok(calls.some((c) => c.op === "eq" && c.column === "id" && c.value === "message-1"));
+  assert.equal(fanned.length, 0);
+});
+
+test("insertMessage: a duplicate id from another session or sender is still a conflict", async () => {
+  for (const existing of [
+    { ...STORED_MESSAGE, session_id: "session-other" },
+    { ...STORED_MESSAGE, sender_actor_id: "actor-other" },
+    null,
+  ]) {
+    const { client } = duplicateInsertSupabase(existing);
+    const repo = createRepo(client);
+    await assert.rejects(
+      () => repo.insertMessage("session-1", { id: "message-1", teamId: "team-1", senderActorId: "actor-1", content: "hello" }),
+      (err: any) => err?.code === "23505" || err?.statusCode === 409,
+    );
+  }
+});

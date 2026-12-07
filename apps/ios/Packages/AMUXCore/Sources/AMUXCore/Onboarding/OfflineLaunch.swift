@@ -20,6 +20,18 @@ public enum NetworkErrorClassifier {
 
 /// Emits `true` each time the device regains a usable network path.
 public enum NetworkPathUpdates {
+    /// Every path change as reachable / not, starting with the current one.
+    public static func statuses() -> AsyncStream<Bool> {
+        AsyncStream { continuation in
+            let monitor = NWPathMonitor()
+            monitor.pathUpdateHandler = { path in
+                continuation.yield(path.status == .satisfied)
+            }
+            continuation.onTermination = { _ in monitor.cancel() }
+            monitor.start(queue: DispatchQueue(label: "teamclu.network-path.status"))
+        }
+    }
+
     public static func becameReachable() -> AsyncStream<Void> {
         AsyncStream { continuation in
             let monitor = NWPathMonitor()

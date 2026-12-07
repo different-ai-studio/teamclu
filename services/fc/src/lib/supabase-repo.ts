@@ -637,6 +637,10 @@ export function createSupabaseBusinessRepository(options) {
     // (teamclu-apps/main-session-repo.ts). Inbox only, like the page-action
     // gateway — no push for an app action.
     publishAgentInbox,
+    // Optional: sends `event: end` to the session's Live Activity tokens of
+    // one agent and deletes them (push-dispatch endSessionLiveActivities,
+    // service role). Absent in tests and processes without push deps.
+    endLiveActivitiesForAgent,
   } = options;
 
   if (!supabaseUrl) throw new Error("SUPABASE_URL is required");
@@ -685,6 +689,53 @@ export function createSupabaseBusinessRepository(options) {
     } catch (cause) {
       return { data: { user: null }, error: cause };
     }
+  }
+
+  /**
+   * The stored row for a message id the caller is re-sending, when it is the
+   * same message (same session and sender); null otherwise or on any read
+   * failure, so the caller falls back to the original 409. Read with the
+   * caller's token: a row they cannot see is not theirs to get back.
+   */
+  async function findOwnRetriedMessage(sessionId, input) {
+    try {
+      const { data, error } = await supabase
+        .from("messages")
+        .select(MESSAGE_COLUMNS)
+        .eq("id", input.id)
+        .maybeSingle();
+      if (error || !data) return null;
+      if (data.session_id !== sessionId) return null;
+      if ((data.sender_actor_id ?? null) !== (input.senderActorId ?? null)) return null;
+      return data;
+    } catch {
+      return null;
+    }
+  }
+
+  /** PostgREST PGRST202 / Postgres 42883: the function does not exist (yet). */
+  function isMissingRpcError(error) {
+    return error?.code === "PGRST202" || error?.code === "42883";
+  }
+
+  /** Pre-20261207100000 registration: plain upsert under the owner RLS policy. */
+  async function legacyUpsertDevicePushToken(input) {
+    const { data: userData, error: userErr } = await getCurrentUser();
+    if (userErr) throw userErr;
+    const userId = userData?.user?.id;
+    if (!userId) throw new ApiError(401, "unauthorized", "no authenticated user");
+    const { error } = await supabase
+      .from("device_push_tokens")
+      .upsert({
+        user_id: userId,
+        device_id: input.deviceId,
+        platform: input.platform ?? "ios",
+        provider: input.provider ?? "apns",
+        token: input.token,
+        app_version: input.appVersion ?? null,
+        last_seen_at: new Date().toISOString(),
+      }, { onConflict: "user_id,device_id,provider" });
+    if (error) throw error;
   }
 
   /**
@@ -2223,7 +2274,19 @@ export function createSupabaseBusinessRepository(options) {
         .insert(outgoingMessageRow(sessionId, input))
         .select(MESSAGE_COLUMNS)
         .single();
-      if (error) throw error;
+      if (error) {
+        // A retried send (the first attempt landed, its response was lost)
+        // hits the primary key. When the stored row is the same message —
+        // same id, session and sender — answer with it as if this insert had
+        // written it, so the client's retry is idempotent. Anything else
+        // (an id reused for another session or sender) stays a 409. No second
+        // fan-out: the first insert already sent it.
+        if (error.code === "23505" && input.id) {
+          const existing = await findOwnRetriedMessage(sessionId, input);
+          if (existing) return mapMessage(existing);
+        }
+        throw error;
+      }
 
       if (fanoutMessage) {
         // The whole row, not a six-field digest: the agent inbox carries the
@@ -2570,25 +2633,54 @@ export function createSupabaseBusinessRepository(options) {
       return row ?? null;
     },
 
+    /**
+     * Identity comes from the bearer token (auth.uid() inside the RPC), not
+     * the client. A SECURITY DEFINER RPC rather than a plain upsert because
+     * registering also revokes OTHER users' active rows holding the same
+     * token — one phone, a new account — and the owner-only RLS policy hides
+     * those rows from the caller (20261207100000). It also clears revoked_at
+     * on the caller's own row, which the old upsert left set.
+     */
     async registerDevicePushToken(input) {
-      // Identity comes from the bearer token, not the client, mirroring
-      // writeForegroundPresence. Clients send device/platform/provider/token.
-      const { data: userData, error: userErr } = await getCurrentUser();
-      if (userErr) throw userErr;
-      const userId = userData?.user?.id;
-      if (!userId) throw new ApiError(401, "unauthorized", "no authenticated user");
-      const row = {
-        user_id: userId,
-        device_id: input.deviceId,
-        platform: input.platform ?? "ios",
-        provider: input.provider ?? "apns",
-        token: input.token,
-        app_version: input.appVersion ?? null,
-        last_seen_at: new Date().toISOString(),
-      };
-      const { error } = await supabase
+      const { error } = await supabase.rpc("register_current_user_push_token", {
+        p_device_id: input.deviceId,
+        p_token: input.token,
+        p_platform: input.platform ?? "ios",
+        p_provider: input.provider ?? "apns",
+        p_app_version: input.appVersion ?? null,
+        p_apns_topic: input.topic ?? null,
+        p_apns_environment: input.environment ?? null,
+      });
+      if (error) {
+        if (isMissingRpcError(error)) {
+          // Database without 20261207100000 (FC released ahead of the
+          // migration): keep registration working through the old owner-RLS
+          // upsert. No topic/environment and no hand-over until it lands.
+          console.warn(
+            "[push] register_current_user_push_token missing; falling back to plain upsert "
+            + "(apply migration 20261207100000)",
+            { code: error.code },
+          );
+          return legacyUpsertDevicePushToken(input);
+        }
+        if (error.code === "22023") throw new ApiError(400, "validation_failed", error.message);
+        if (error.code === "42501") throw new ApiError(401, "unauthorized", "no authenticated user");
+        throw error;
+      }
+    },
+
+    /**
+     * Sign-out: revoke the caller's own row(s) for this device. The owner
+     * RLS policy pins the UPDATE to the caller; matching nothing is fine.
+     */
+    async revokeDevicePushToken({ deviceId, provider = null }) {
+      let query = supabase
         .from("device_push_tokens")
-        .upsert(row, { onConflict: "user_id,device_id,provider" });
+        .update({ revoked_at: new Date().toISOString() })
+        .eq("device_id", deviceId)
+        .is("revoked_at", null);
+      if (provider) query = query.eq("provider", provider);
+      const { error } = await query;
       if (error) throw error;
     },
 
@@ -3842,13 +3934,35 @@ export function createSupabaseBusinessRepository(options) {
      * Live Activity (#1706). FC ends the activity with it when the turn's
      * agent_reply lands (push-dispatch `endLiveActivities`).
      */
-    async registerLiveActivityToken(sessionId, { deviceId, token }) {
-      const { error } = await supabase.rpc("upsert_current_user_live_activity_token", {
+    async registerLiveActivityToken(sessionId, { deviceId, token, agentActorId = null }) {
+      const args: Record<string, unknown> = {
         p_session_id: sessionId,
         p_device_id: deviceId,
         p_token: token,
+      };
+      // Only sent when given, so an app that omits it still reaches a
+      // database that predates the parameter (20261207100000).
+      if (agentActorId) args.p_agent_actor_id = agentActorId;
+      const { error } = await supabase.rpc("upsert_current_user_live_activity_token", args);
+      if (error) throw sessionCallerRowRpcError(error);
+    },
+
+    /**
+     * The daemon ends an agent's Live Activities when its turn finishes
+     * without an agent_reply row (#2050). Participation is checked on the
+     * caller's token, under any of its actors; the push and the row deletes
+     * then run with the service role (the table has no client policies).
+     */
+    async endSessionLiveActivities(sessionId, { agentActorId }) {
+      const { data, error } = await supabase.rpc("is_session_participant_any_actor", {
+        p_session_id: sessionId,
       });
       if (error) throw sessionCallerRowRpcError(error);
+      if (data !== true) throw new ApiError(404, "not_found", "session not found");
+      if (!endLiveActivitiesForAgent) {
+        throw new ApiError(503, "unavailable", "live activity push is not configured");
+      }
+      await endLiveActivitiesForAgent({ sessionId, agentActorId });
     },
 
     async deleteLiveActivityToken(sessionId, { deviceId, token = null }) {

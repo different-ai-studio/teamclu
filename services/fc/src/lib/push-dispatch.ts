@@ -2,6 +2,7 @@
 import { inDnd, isForegroundDevice, truncate } from './push-filters.js';
 import { encodeMessageCreatedLiveEvent } from './live-message-envelope.js';
 import { sessionLiveTopic } from './mqtt-topics.js';
+import { isDeadTokenResponse } from './apns.js';
 
 /** Payload version on `<agent>/inbox`. Bump when the shape changes. */
 const AGENT_INBOX_PAYLOAD_VERSION = 1;
@@ -108,8 +109,15 @@ const FOUNDATION_EPOCH_OFFSET_S = 978_307_200;
 const LIVE_ACTIVITY_DISMISS_AFTER_S = 10 * 60;
 
 /**
- * End every agent-turn Live Activity registered for the session once the
- * turn's `agent_reply` is stored (#1706).
+ * A Live Activity token older than this belongs to an activity iOS has
+ * already removed: an activity runs at most 8h and an ended one stays on the
+ * lock screen at most 4h more.
+ */
+export const LIVE_ACTIVITY_STALE_MS = 12 * 60 * 60 * 1000;
+
+/**
+ * End the agent-turn Live Activities of the replying agent once its
+ * `agent_reply` is stored (#1706, per-agent since #2050).
  *
  * The daemon writes exactly one cloud `agent_reply` per turn, at the end
  * (`TurnAggregator::cloud_persistent`), so the row landing IS the turn ending.
@@ -121,41 +129,71 @@ const LIVE_ACTIVITY_DISMISS_AFTER_S = 10 * 60;
  * something the user is already looking at, not a new notification. Sent
  * before `push_idempotency_claim` for the same reason the agent inbox is — a
  * duplicate `end` is harmless, a skipped one leaves the activity stuck.
- *
- * Rows are dropped once their `end` is sent (an ended activity's token is
- * dead) and on APNs' "token is gone" answers. Deletion matches on the token
- * value, so a token a new turn registered meanwhile is left alone.
  */
 export async function endLiveActivities(msg, deps) {
-  const { sb, apns, now = () => new Date() } = deps;
   if (msg.kind !== 'agent_reply') return { skipped: 'kind' };
   if (!msg.session_id) return { skipped: 'incomplete_row' };
+  return endSessionLiveActivities({
+    sessionId: msg.session_id,
+    agentActorId: msg.sender_actor_id ?? null,
+    line: liveActivityLine(msg.content),
+    messageId: msg.id ?? null,
+  }, deps);
+}
+
+/**
+ * Send `event: end` to the session's Live Activity tokens that belong to
+ * `agentActorId` — rows naming that agent, plus rows naming none (apps that
+ * predate agentActorId, which keep the old end-on-any-reply behaviour). With
+ * `agentActorId` null every row matches. Shared by the agent_reply fan-out
+ * above and `POST /v1/sessions/{id}/live-activity/end`, which the daemon
+ * calls for a turn that ends without a reply.
+ *
+ * Rows are dropped once their `end` is sent (an ended activity's token is
+ * dead), on APNs' "token is gone" answers, and when stale (12h, without
+ * sending). Deletion matches on the token value, so a token a new turn
+ * registered meanwhile is left alone.
+ */
+export async function endSessionLiveActivities({ sessionId, agentActorId = null, line = '', messageId = null }, deps) {
+  const { sb, apns, now = () => new Date() } = deps;
+  if (!sessionId) return { skipped: 'incomplete_row' };
   if (typeof sb?.listLiveActivityTokens !== 'function'
       || typeof apns?.sendLiveActivity !== 'function') {
     return { skipped: 'unsupported' };
   }
 
-  let rows;
+  let allRows;
   try {
-    rows = await sb.listLiveActivityTokens(msg.session_id);
+    allRows = await sb.listLiveActivityTokens(sessionId);
   } catch (err) {
     console.error('[live-activity] token lookup failed', {
-      messageId: msg.id, sessionId: msg.session_id, error: String(err),
+      messageId, sessionId, error: String(err),
     });
     return { failed: 'lookup', targets: 0, sent: 0 };
   }
-  if (!rows || rows.length === 0) return { targets: 0, sent: 0 };
+  if (!allRows || allRows.length === 0) return { targets: 0, sent: 0 };
 
-  const payload = buildLiveActivityEndPayload({
-    line: liveActivityLine(msg.content),
-    now: now(),
-  });
+  const at = now();
+  const staleBefore = at.getTime() - LIVE_ACTIVITY_STALE_MS;
+  const stale = [];
+  const rows = [];
+  for (const row of allRows) {
+    const updated = row.updated_at ? Date.parse(row.updated_at) : NaN;
+    if (Number.isFinite(updated) && updated < staleBefore) { stale.push(row.token); continue; }
+    const owner = row.agent_actor_id ?? null;
+    if (agentActorId === null || owner === null || owner === agentActorId) rows.push(row);
+  }
+
+  const payload = buildLiveActivityEndPayload({ line, now: at });
   const results = await Promise.allSettled(
-    rows.map((row) => apns.sendLiveActivity(row.token, payload)),
+    rows.map((row) => apns.sendLiveActivity(row.token, payload, {
+      topic: row.apns_topic ?? null,
+      environment: row.apns_environment ?? null,
+    })),
   );
 
   let sent = 0, gone = 0, failed = 0;
-  const drop = [];
+  const drop = [...stale];
   for (let i = 0; i < results.length; i++) {
     const r = results[i];
     if (r.status === 'fulfilled' && r.value.status === 200) {
@@ -163,16 +201,15 @@ export async function endLiveActivities(msg, deps) {
       drop.push(rows[i].token);
       continue;
     }
-    if (r.status === 'fulfilled'
-        && (r.value.status === 410 || r.value.reason === 'BadDeviceToken' || r.value.reason === 'Unregistered')) {
+    if (r.status === 'fulfilled' && isDeadTokenResponse(r.value)) {
       gone++;
       drop.push(rows[i].token);
       continue;
     }
     failed++;
     console.error('[live-activity] end push failed', {
-      messageId: msg.id,
-      sessionId: msg.session_id,
+      messageId,
+      sessionId,
       status: r.status === 'fulfilled' ? r.value.status : null,
       reason: r.status === 'fulfilled' ? r.value.reason : String(r.reason),
     });
@@ -180,15 +217,17 @@ export async function endLiveActivities(msg, deps) {
 
   if (drop.length > 0 && typeof sb.deleteLiveActivityTokens === 'function') {
     try {
-      await sb.deleteLiveActivityTokens(msg.session_id, drop);
+      await sb.deleteLiveActivityTokens(sessionId, drop);
     } catch (err) {
       console.error('[live-activity] token cleanup failed', {
-        sessionId: msg.session_id, error: String(err),
+        sessionId, error: String(err),
       });
     }
   }
 
-  return { targets: rows.length, sent, gone, failed };
+  const out: Record<string, number> = { targets: rows.length, sent, gone, failed };
+  if (stale.length > 0) out.stale = stale.length;
+  return out;
 }
 
 /**
@@ -294,7 +333,7 @@ export async function dispatchPush(msg, deps) {
     for (const t of r.tokens) {
       if (t.provider !== 'apns') continue;
       if (isForegroundDevice(r.presence, t.device_id)) continue;
-      jobs.push({ userId: r.user_id, token: t });
+      jobs.push({ userId: r.user_id, token: t, badge: recipientBadge(r.badge) });
     }
   }
 
@@ -305,7 +344,7 @@ export async function dispatchPush(msg, deps) {
     }
   }
 
-  const payload = buildApnsPayload({
+  const basePayload = {
     title: ctx.sender_display_name || 'Someone',
     body: truncate(content, 80),
     sessionId: session_id,
@@ -315,7 +354,7 @@ export async function dispatchPush(msg, deps) {
     preview: truncate(content, 400),
     senderKind: profile?.kind ?? null,
     senderAvatarUrl: profile?.avatarUrl ?? null,
-  });
+  };
 
   // Inbox fan-out: every non-muted recipient gets a lightweight ping on their
   // own MQTT topic so connected clients can light unread / @ badges without
@@ -329,7 +368,13 @@ export async function dispatchPush(msg, deps) {
   const ts = now().getTime();
 
   const [apnsResults, inboxResults] = await Promise.all([
-    Promise.allSettled(jobs.map((j) => apns.send(j.token.token, payload))),
+    // One payload per job: the badge is the recipient's own unread count.
+    // Topic and host come from the token row, APNS_TOPIC / APNS_ENV when null.
+    Promise.allSettled(jobs.map((j) => apns.send(
+      j.token.token,
+      buildApnsPayload({ ...basePayload, badge: j.badge }),
+      { topic: j.token.apns_topic ?? null, environment: j.token.apns_environment ?? null },
+    ))),
     mqtt
       ? Promise.allSettled(
           inboxRecipients.map((r) => {
@@ -355,7 +400,7 @@ export async function dispatchPush(msg, deps) {
     const r = apnsResults[i];
     if (r.status === 'fulfilled') {
       if (r.value.status === 200) { sent++; continue; }
-      if (r.value.status === 410 || r.value.reason === 'BadDeviceToken' || r.value.reason === 'Unregistered') {
+      if (isDeadTokenResponse(r.value)) {
         await sb.revokeToken(job.token.token);
         revoked++;
         continue;
@@ -373,6 +418,19 @@ export async function dispatchPush(msg, deps) {
     sent, revoked, failed, recipients: ctx.recipients.length,
     inboxSent, inboxFailed, inboxTargets: inboxRecipients.length,
   };
+}
+
+/** APNs badge cap; the app draws the same. */
+export const APNS_BADGE_MAX = 99;
+
+/**
+ * The recipient's app-icon badge from list_session_push_targets (unread
+ * sessions, 20261207100000), capped at 99. A database that predates the
+ * column sends none: 1, the old constant.
+ */
+export function recipientBadge(badge) {
+  if (!Number.isInteger(badge)) return 1;
+  return Math.max(0, Math.min(APNS_BADGE_MAX, badge));
 }
 
 const SESSION_KINDS = new Set(['regular', 'channel', 'app', 'cron']);
@@ -427,9 +485,23 @@ export function buildSessionReadInboxPayload({ sessionId, teamId = null, kind = 
  */
 export function buildApnsPayload({
   title, body, sessionId, messageId, teamId = null, senderActorId = null,
-  preview = null, senderKind = null, senderAvatarUrl = null,
+  preview = null, senderKind = null, senderAvatarUrl = null, badge = 1,
 }) {
+  const data = {
+    session_id: sessionId,
+    message_id: messageId,
+    kind: 'message',
+    team_id: teamId,
+    sender_actor_id: senderActorId,
+    preview,
+    sender_kind: senderKind,
+    sender_avatar_url: senderAvatarUrl,
+  };
   return {
+    // The same keys at the top level too (#2050): Expo's notification handler
+    // and the native app read top-level custom keys; `data` stays for clients
+    // that already read it there.
+    ...data,
     aps: {
       alert: { title, body },
       'thread-id': sessionId,
@@ -441,17 +513,9 @@ export function buildApnsPayload({
       // session's Live Activity. Ignored by clients that don't use it.
       'content-available': 1,
       sound: 'default',
-      badge: 1,
+      // The recipient's unread-session count (recipientBadge), not a constant.
+      badge,
     },
-    data: {
-      session_id: sessionId,
-      message_id: messageId,
-      kind: 'message',
-      team_id: teamId,
-      sender_actor_id: senderActorId,
-      preview,
-      sender_kind: senderKind,
-      sender_avatar_url: senderAvatarUrl,
-    },
+    data,
   };
 }

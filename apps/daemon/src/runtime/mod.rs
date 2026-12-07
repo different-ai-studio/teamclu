@@ -17,6 +17,7 @@ mod handle;
 pub mod host_facts;
 pub mod host_pool_stats;
 mod instruction_delivery;
+pub mod live_activity_end;
 pub mod local_agent;
 pub mod managed_llm;
 mod manager;

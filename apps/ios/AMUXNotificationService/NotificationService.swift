@@ -11,7 +11,7 @@ import UserNotifications
 ///   screen says who wrote without reading the title.
 ///
 /// Kept to Foundation + UIKit: an extension has a small memory ceiling, so
-/// the two text helpers it needs are compiled in directly rather than
+/// the text and payload helpers it needs are compiled in directly rather than
 /// linking AMUXCore.
 ///
 /// `@unchecked Sendable`: the system calls `didReceive` and
@@ -32,13 +32,13 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         bestAttempt = content
         let info = content.userInfo
 
-        let raw = (info["preview"] as? String) ?? content.body
+        let raw = PushPayload.string(PushPayload.preview, in: info) ?? content.body
         let body = NotificationPreview.plain(raw, limit: 240)
         if !body.isEmpty { content.body = body }
 
         let name = content.title
-        let isAgent = (info["sender_kind"] as? String) == "agent"
-        let avatarURL = (info["sender_avatar_url"] as? String).flatMap(URL.init(string:))
+        let isAgent = PushPayload.string(PushPayload.senderKind, in: info) == "agent"
+        let avatarURL = PushPayload.string(PushPayload.senderAvatarURL, in: info).flatMap(URL.init(string:))
 
         Task { [self] in
             let attachment = await Self.avatarAttachment(url: avatarURL, name: name, isAgent: isAgent)

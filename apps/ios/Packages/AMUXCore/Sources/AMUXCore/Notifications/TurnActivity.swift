@@ -12,13 +12,18 @@ public struct TurnActivitySnapshot: Equatable, Sendable {
     public let phase: Phase
     /// The newest non-empty line of the agent's output, if any yet.
     public let latestLine: String?
+    /// The agent whose turn this is. FC ends only that agent's activities
+    /// when its reply lands; nil keeps the end-on-any-reply behaviour.
+    public let agentActorID: String?
 
-    public init(sessionID: String, sessionTitle: String, agentName: String, phase: Phase, latestLine: String?) {
+    public init(sessionID: String, sessionTitle: String, agentName: String, phase: Phase,
+                latestLine: String?, agentActorID: String? = nil) {
         self.sessionID = sessionID
         self.sessionTitle = sessionTitle
         self.agentName = agentName
         self.phase = phase
         self.latestLine = latestLine
+        self.agentActorID = agentActorID
     }
 }
 

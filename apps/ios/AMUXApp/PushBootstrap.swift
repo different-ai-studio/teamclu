@@ -31,6 +31,20 @@ final class PushBootstrap {
         try? await svc.uploadToken(hex)
     }
 
+    /// Sign-out, before the session is cleared (the call needs its bearer):
+    /// tell the server to stop pushing this account to this device. Best
+    /// effort and bounded — a slow or unreachable server must not hold up
+    /// signing out.
+    func revokeTokenForSignOut(timeout: Duration = .seconds(3)) async {
+        guard let svc = service else { return }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { try? await svc.revokeToken() }
+            group.addTask { try? await Task.sleep(for: timeout) }
+            await group.next()
+            group.cancelAll()
+        }
+    }
+
     /// Convenience: build all three Cloud-API-backed adapters and register
     /// them. Identity is derived server-side from the bearer token, so the
     /// only thing the uploader needs locally is whether a session exists

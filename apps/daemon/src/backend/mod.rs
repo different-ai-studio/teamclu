@@ -952,6 +952,19 @@ pub trait Backend: Send + Sync {
         status: TurnTraceStatus,
     ) -> BackendResult<()>;
 
+    /// End the iOS Live Activities this agent's turn started in a session
+    /// (`POST /v1/sessions/{id}/live-activity/end`). FC already ends them when
+    /// the turn's `agent_reply` row lands; the daemon calls this only for a
+    /// turn that finished without one, or the activity stays "running".
+    ///
+    /// Required, not defaulted: a default body would let `DeferredBackend`
+    /// (which wraps the real client on every startup path) silently skip it.
+    async fn end_live_activities(
+        &self,
+        session_id: &str,
+        agent_actor_id: &str,
+    ) -> BackendResult<()>;
+
     /// Insert one row into `public.messages` from the daemon's runtime.
     #[allow(clippy::too_many_arguments)]
     async fn insert_message(

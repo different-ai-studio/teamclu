@@ -50,10 +50,10 @@ final class PushAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
     /// it is not running.
     func application(_ application: UIApplication,
                      didReceiveRemoteNotification userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
-        guard let sessionID = userInfo["session_id"] as? String,
-              NotificationReplySender.isAgent(userInfo["sender_actor_id"] as? String)
+        guard let sessionID = PushPayload.string(PushPayload.sessionID, in: userInfo),
+              NotificationReplySender.isAgent(PushPayload.string(PushPayload.senderActorID, in: userInfo))
         else { return .noData }
-        let preview = (userInfo["preview"] as? String)
+        let preview = PushPayload.string(PushPayload.preview, in: userInfo)
             ?? ((userInfo["aps"] as? [String: Any])?["alert"] as? [String: Any])?["body"] as? String
         AgentTurnActivityController.shared.finish(
             sessionID: sessionID,
@@ -76,7 +76,7 @@ final class PushAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
                                  willPresent notification: UNNotification) async
                                  -> UNNotificationPresentationOptions {
         let info = notification.request.content.userInfo
-        let sid = info["session_id"] as? String
+        let sid = PushPayload.string(PushPayload.sessionID, in: info)
         if sid != nil && sid == CurrentSessionFocus.sessionID {
             return []
         }
@@ -97,8 +97,9 @@ final class PushAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
             ? (response as? UNTextInputNotificationResponse)?.userText
             : nil
         let replyTarget = replyText == nil ? nil : NotificationReply.target(from: info)
-        let sid = info["session_id"] as? String
-        let mid = info["message_id"] as? String
+        let sid = PushPayload.string(PushPayload.sessionID, in: info)
+        let mid = PushPayload.string(PushPayload.messageID, in: info)
+        let tid = PushPayload.string(PushPayload.teamID, in: info)
         // Only ever called on the main actor below, which is what UIKit needs.
         nonisolated(unsafe) let done = completionHandler
         Task { @MainActor in
@@ -112,6 +113,7 @@ final class PushAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
             guard let sid else { return }
             var payload: [String: Any] = ["session_id": sid]
             if let mid { payload["message_id"] = mid }
+            if let tid { payload["team_id"] = tid }
             NotificationCenter.default.post(
                 name: .amuxOpenSession, object: nil, userInfo: payload)
         }

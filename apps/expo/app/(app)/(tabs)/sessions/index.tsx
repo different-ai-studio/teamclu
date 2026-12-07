@@ -1,5 +1,5 @@
 import { Redirect, useFocusEffect, useRouter } from "expo-router";
-import { StyleSheet, View } from "react-native";
+import { AppState, StyleSheet, View } from "react-native";
 import { rememberOpeningSession } from "../../../../src/features/sessions/opening-session";
 import { prefetchSessionMessages } from "../../../../src/features/sessions/session-detail-cache";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -282,6 +282,33 @@ export default function SessionsIndexRoute() {
       if (refreshTimer) clearTimeout(refreshTimer);
     };
   }, [teamMqtt, activeTeamId, liveActivity]);
+
+  // Inbox pings are fire-and-forget on a non-retained topic: any that landed
+  // while the socket was down, or while iOS had the app frozen, are gone. So a
+  // reconnect (the disconnected → connected edge, not the replay on
+  // registration) and a return to the foreground each refetch the list.
+  useEffect(() => {
+    if (!activeTeamId) return;
+    const refresh = () => void controllerRef.current?.refresh({ quiet: true });
+    let wasDown = false;
+    let replaying = true;
+    const unsubscribeState = teamMqtt?.onConnectionState((connection) => {
+      if (connection === "connected") {
+        if (wasDown && !replaying) refresh();
+        wasDown = false;
+      } else {
+        wasDown = true;
+      }
+    });
+    replaying = false;
+    const appStateSubscription = AppState.addEventListener("change", (next) => {
+      if (next === "active") refresh();
+    });
+    return () => {
+      unsubscribeState?.();
+      appStateSubscription.remove();
+    };
+  }, [teamMqtt, activeTeamId]);
 
   // Third line of each row: the session's app, else its idea (iOS #1597).
   // Only reaches the network for what the cache can't answer — the apps list

@@ -1059,16 +1059,15 @@ public struct SessionDetailView: View {
             Text("The message is removed for everyone in this session.")
         }
         .task {
-            // Build & start the outbox sender once the modelContext (and
-            // its container) is available. Idempotent — `OutboxSender.start`
-            // bails if a loop task is already running, so re-entry from
-            // re-task does not spawn duplicates.
+            // Hand the VM the app-wide outbox sender once the modelContext
+            // (and its container) is available. ContentView starts it after
+            // sign-in; `start` is idempotent, so this only covers a screen
+            // that got here first.
             if viewModel.outboxSender == nil, let svc = pendingTeamcluService {
-                let sender = OutboxSender(
+                viewModel.outboxSender = OutboxSender.appWide(
                     teamclu: svc,
                     modelContainer: modelContext.container
                 )
-                viewModel.outboxSender = sender
             }
             await viewModel.outboxSender?.start()
             viewModel.start(modelContext: modelContext)

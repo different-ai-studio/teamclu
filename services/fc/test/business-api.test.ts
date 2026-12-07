@@ -477,12 +477,25 @@ test("PUT /v1/sessions/:sessionId/live-activity stores the device's activity tok
   assert.deepEqual(repo.calls[0], {
     method: "registerLiveActivityToken",
     sessionId: "session-1",
-    input: { deviceId: "device-1", token: "00ff00ff00ff00ff" },
+    input: { deviceId: "device-1", token: "00ff00ff00ff00ff", agentActorId: null },
   });
 });
 
+test("PUT /v1/sessions/:sessionId/live-activity passes the agent the activity belongs to", async () => {
+  const repo = fakeRepo();
+  const agent = "11111111-2222-4333-8444-555555555555";
+  const response = await handleBusinessApiRequest({
+    httpMethod: "PUT",
+    path: "/v1/sessions/session-1/live-activity",
+    headers: { Authorization: "Bearer token" },
+    body: JSON.stringify({ deviceId: "device-1", token: "00ff00ff00ff00ff", agentActorId: agent }),
+  }, { createRepository: () => repo });
+  assert.equal(response.statusCode, 204);
+  assert.deepEqual(repo.calls[0].input, { deviceId: "device-1", token: "00ff00ff00ff00ff", agentActorId: agent });
+});
+
 test("PUT /v1/sessions/:sessionId/live-activity rejects a missing device or non-hex token", async () => {
-  for (const body of [{ token: "00ff00ff00ff00ff" }, { deviceId: "d", token: "zz" }, { deviceId: "d", token: "00ff" }]) {
+  for (const body of [{ token: "00ff00ff00ff00ff" }, { deviceId: "d", token: "zz" }, { deviceId: "d", token: "00ff" }, { deviceId: "d", token: "00ff00ff00ff00ff", agentActorId: "not-a-uuid" }]) {
     const repo = fakeRepo();
     const response = await handleBusinessApiRequest({
       httpMethod: "PUT",
@@ -510,6 +523,101 @@ test("DELETE /v1/sessions/:sessionId/live-activity forgets this device's token",
     sessionId: "session-1",
     input: { deviceId: "device-1", token: "00ff00ff00ff00ff" },
   });
+});
+
+test("POST /v1/sessions/:sessionId/live-activity/end ends one agent's activities", async () => {
+  const repo = fakeRepo();
+  const agent = "11111111-2222-4333-8444-555555555555";
+  const response = await handleBusinessApiRequest({
+    httpMethod: "POST",
+    path: "/v1/sessions/session-1/live-activity/end",
+    headers: { Authorization: "Bearer token" },
+    body: JSON.stringify({ agentActorId: agent }),
+  }, { createRepository: () => repo });
+  assert.equal(response.statusCode, 204);
+  assert.deepEqual(repo.calls[0], { method: "endSessionLiveActivities", sessionId: "session-1", input: { agentActorId: agent } });
+
+  for (const body of [{}, { agentActorId: "agent-1" }]) {
+    const r2 = fakeRepo();
+    const bad = await handleBusinessApiRequest({
+      httpMethod: "POST",
+      path: "/v1/sessions/session-1/live-activity/end",
+      headers: { Authorization: "Bearer token" },
+      body: JSON.stringify(body),
+    }, { createRepository: () => r2 });
+    assert.equal(bad.statusCode, 400, JSON.stringify(body));
+    assert.equal(r2.calls.length, 0);
+  }
+});
+
+test("POST /v1/devices/push-token carries topic and environment", async () => {
+  const repo = fakeRepo();
+  const response = await handleBusinessApiRequest({
+    httpMethod: "POST",
+    path: "/v1/devices/push-token",
+    headers: { Authorization: "Bearer token" },
+    body: JSON.stringify({ deviceId: "d1", token: "abc", topic: "com.teamclu.mobile", environment: "sandbox" }),
+  }, { createRepository: () => repo });
+  assert.equal(response.statusCode, 204);
+  assert.deepEqual(repo.calls[0], {
+    method: "registerDevicePushToken",
+    input: { deviceId: "d1", platform: "ios", provider: "apns", token: "abc", appVersion: null, topic: "com.teamclu.mobile", environment: "sandbox" },
+  });
+
+  const legacy = fakeRepo();
+  await handleBusinessApiRequest({
+    httpMethod: "POST",
+    path: "/v1/devices/push-token",
+    headers: { Authorization: "Bearer token" },
+    body: JSON.stringify({ deviceId: "d1", token: "abc" }),
+  }, { createRepository: () => legacy });
+  assert.equal(legacy.calls[0].input.topic, null);
+  assert.equal(legacy.calls[0].input.environment, null);
+
+  for (const extra of [{ environment: "staging" }, { topic: "bad topic!" }, { topic: 42 }]) {
+    const r2 = fakeRepo();
+    const bad = await handleBusinessApiRequest({
+      httpMethod: "POST",
+      path: "/v1/devices/push-token",
+      headers: { Authorization: "Bearer token" },
+      body: JSON.stringify({ deviceId: "d1", token: "abc", ...extra }),
+    }, { createRepository: () => r2 });
+    assert.equal(bad.statusCode, 400, JSON.stringify(extra));
+    assert.equal(r2.calls.length, 0);
+  }
+});
+
+test("DELETE /v1/devices/push-token revokes this device's token", async () => {
+  const repo = fakeRepo();
+  const response = await handleBusinessApiRequest({
+    httpMethod: "DELETE",
+    path: "/v1/devices/push-token",
+    headers: { Authorization: "Bearer token" },
+    queryParameters: { deviceId: "d1", provider: "apns" },
+  }, { createRepository: () => repo });
+  assert.equal(response.statusCode, 204);
+  assert.deepEqual(repo.calls[0], { method: "revokeDevicePushToken", input: { deviceId: "d1", provider: "apns" } });
+
+  const any = fakeRepo();
+  await handleBusinessApiRequest({
+    httpMethod: "DELETE",
+    path: "/v1/devices/push-token",
+    headers: { Authorization: "Bearer token" },
+    queryParameters: { deviceId: "d1" },
+  }, { createRepository: () => any });
+  assert.deepEqual(any.calls[0].input, { deviceId: "d1", provider: null });
+
+  for (const q of [{}, { deviceId: "d1", provider: "fcm" }]) {
+    const r2 = fakeRepo();
+    const bad = await handleBusinessApiRequest({
+      httpMethod: "DELETE",
+      path: "/v1/devices/push-token",
+      headers: { Authorization: "Bearer token" },
+      queryParameters: q,
+    }, { createRepository: () => r2 });
+    assert.equal(bad.statusCode, 400, JSON.stringify(q));
+    assert.equal(r2.calls.length, 0);
+  }
 });
 
 test("claim invite is anonymous and routes to auth repository", async () => {
@@ -2328,6 +2436,9 @@ function fakeRepo({ sessions = [], error = null, workspaces = [], ideas = null, 
     async setSessionPinned(sessionId, pinned) { calls.push({ method: "setSessionPinned", sessionId, pinned }); if (error) throw error; return { sessionId, pinnedAt: pinned ? "2026-12-02T08:00:00Z" : null }; },
     async registerLiveActivityToken(sessionId, input) { calls.push({ method: "registerLiveActivityToken", sessionId, input }); if (error) throw error; },
     async deleteLiveActivityToken(sessionId, input) { calls.push({ method: "deleteLiveActivityToken", sessionId, input }); if (error) throw error; },
+    async endSessionLiveActivities(sessionId, input) { calls.push({ method: "endSessionLiveActivities", sessionId, input }); if (error) throw error; },
+    async registerDevicePushToken(input) { calls.push({ method: "registerDevicePushToken", input }); if (error) throw error; },
+    async revokeDevicePushToken(input) { calls.push({ method: "revokeDevicePushToken", input }); if (error) throw error; },
     async listAgentRuntimesForTeam(teamId) { calls.push({ method: "listAgentRuntimesForTeam", teamId }); if (error) throw error; return [{ id: "rt-1", teamId, agentId: "agent-1", sessionId: "session-1", workspaceId: null, backendType: "claude_code", status: "ready", backendSessionId: "bs-1", runtimeId: "rt12abcd", currentModel: "claude-opus-4-7", lastSeenAt: "2026-05-27T01:00:00Z", createdAt: "2026-05-27T00:00:00Z", updatedAt: "2026-05-27T01:00:00Z" }]; },
     async listSessionParticipants(sessionId) { calls.push({ method: "listSessionParticipants", sessionId }); if (error) throw error; const store = sessions.length > 0 ? sessions : sessionStore; const s = store.find(s => s.id === sessionId); return { items: s?.participants ?? [] }; },
     async listSessionRoster(sessionId) { calls.push({ method: "listSessionRoster", sessionId }); if (error) throw error; const store = sessions.length > 0 ? sessions : sessionStore; const s = store.find(s => s.id === sessionId); const participants = s?.participants ?? []; return { sessionId, callerActorId: participants[0]?.actorId ?? "actor-1", title: s?.title ?? null, selfAgent: null, items: participants.map(p => ({ actorId: p.actorId, displayName: "Alice", kind: "member", isSelf: p.actorId === (participants[0]?.actorId ?? "actor-1") })) }; },

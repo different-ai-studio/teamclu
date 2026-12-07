@@ -1,4 +1,5 @@
 import { uuidV4 } from "../../lib/uuid";
+import { notificationResponseData } from "./notification-routing";
 
 /**
  * Inline reply from a message notification (iOS #1709 `NotificationReply`).
@@ -37,13 +38,9 @@ export function replyRequestFromResponse(response: unknown): NotificationReplyRe
   if (!isRecord(response) || response.actionIdentifier !== SESSION_REPLY_ACTION) return null;
   const text = typeof response.userText === "string" ? response.userText.trim() : "";
   if (!text) return null;
-  const notification = isRecord(response.notification) ? response.notification : null;
-  const request = notification && isRecord(notification.request) ? notification.request : null;
-  const content = request && isRecord(request.content) ? request.content : null;
-  const outer = content && isRecord(content.data) ? content.data : null;
-  // FC puts its fields under `data` in the APNs payload, and expo-notifications
-  // hands over everything outside `aps` — so they arrive one level down.
-  const data = outer && isRecord(outer.data) ? outer.data : outer;
+  // Top-level keys first, then FC's `data` object; raw APNs payloads live under
+  // `trigger.payload`, not `content.data` (see notificationRequestPayload).
+  const data = notificationResponseData(response);
   if (!data) return null;
   const sessionId = str(data.session_id);
   const teamId = str(data.team_id);
