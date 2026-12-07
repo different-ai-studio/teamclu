@@ -8,12 +8,14 @@ import type { FeedbackRating } from '@/lib/telemetry/types'
 interface MessageFeedbackProps {
   sessionId: string
   messageId: string
+  /** Keep thumbs visible without requiring message hover (e.g. latest agent reply). */
+  alwaysVisible?: boolean
 }
 
 const feedbackBtnBase =
   'inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-[7px] bg-transparent transition-colors hover:bg-selected'
 
-export function MessageFeedback({ sessionId, messageId }: MessageFeedbackProps) {
+export function MessageFeedback({ sessionId, messageId, alwaysVisible = false }: MessageFeedbackProps) {
   const { t } = useTranslation()
   const setFeedback = useTelemetryStore((s) => s.setFeedback)
   const removeFeedback = useTelemetryStore((s) => s.removeFeedback)
@@ -53,7 +55,7 @@ export function MessageFeedback({ sessionId, messageId }: MessageFeedbackProps) 
     <div
       className={cn(
         'inline-flex items-center gap-0.5 transition-opacity duration-200',
-        isRated ? 'opacity-100' : 'opacity-0 group-hover/msg:opacity-100',
+        alwaysVisible || isRated ? 'opacity-100' : 'opacity-0 group-hover/msg:opacity-100',
       )}
     >
       <button
