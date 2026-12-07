@@ -7,6 +7,7 @@ import { initSentry, wrapRoot } from "../src/lib/telemetry/sentry";
 // being built is still reported.
 initSentry();
 
+import * as Application from "expo-application";
 import Constants from "expo-constants";
 import * as Linking from "expo-linking";
 import * as Notifications from "expo-notifications";
@@ -60,6 +61,7 @@ import { createConnectedAgentsCache } from "../src/features/actors/connected-age
 import { getExpoDeviceId } from "../src/features/notifications/device-id";
 import {
   notificationResponseDedupeKey,
+  notificationResponseTeamId,
   notificationResponseToSessionHref,
 } from "../src/features/notifications/notification-routing";
 import { createPresenceApi } from "../src/features/notifications/presence-api";
@@ -69,8 +71,17 @@ import { cloudApiBaseUrl, createCloudApiClient } from "../src/lib/cloud-api/clie
 import { hydrateCloudApiUrl } from "../src/lib/cloud-api/cloud-api-url";
 import { tearDownCloudAuthForServerSwitch } from "../src/lib/auth/cloud-auth";
 import { createPushTokenApi } from "../src/features/notifications/push-token-api";
-import { registerNativePushToken } from "../src/features/notifications/push-registration";
+import {
+  registerNativePushToken,
+  resolveApnsEnvironment,
+  resolveApnsTopic,
+} from "../src/features/notifications/push-registration";
 import { getDb } from "../src/lib/db/sqlite";
+import {
+  getOutboxRuntime,
+  startOutboxRuntime,
+  stopOutboxRuntime,
+} from "../src/features/sessions/outbox-runtime";
 import { decodeActorPresence } from "../src/features/actors/actor-presence";
 import { setActiveUnreadTeam } from "../src/features/sessions/unread-store";
 import {
@@ -362,6 +373,20 @@ function OnboardingProvider({ children }: { children: ReactNode }) {
       const dedupeKey = notificationResponseDedupeKey(response) ?? href;
       if (dedupeKey === lastNotificationDedupeKeyRef.current) return;
       lastNotificationDedupeKeyRef.current = dedupeKey;
+      // The detail screen loads the session under the *current* team, so a
+      // push from another team has to switch first or it opens a session the
+      // screen cannot find.
+      const pushTeamId = notificationResponseTeamId(response);
+      const currentTeamId = controller.getState().currentTeam?.id ?? null;
+      if (pushTeamId && currentTeamId && pushTeamId !== currentTeamId) {
+        void controller
+          .switchTeam(pushTeamId)
+          .then(() => router.push(href))
+          .catch(() => {
+            // Not a member of that team any more: stay where we are.
+          });
+        return;
+      }
       router.push(href);
     };
 
@@ -384,10 +409,13 @@ function OnboardingProvider({ children }: { children: ReactNode }) {
     if (state.route !== "ready") return;
     let cancelled = false;
 
-    void (async () => {
-      const [{ data }, deviceId] = await Promise.all([
+    const register = async (knownToken: string | null) => {
+      const [{ data }, deviceId, profileEnvironment] = await Promise.all([
         cloudAuth.auth.getSession(),
         getExpoDeviceId(),
+        Platform.OS === "ios"
+          ? Application.getIosPushNotificationServiceEnvironmentAsync().catch(() => null)
+          : Promise.resolve(null),
       ]);
       if (cancelled) return;
       const userId = data.session?.user.id ?? null;
@@ -398,13 +426,36 @@ function OnboardingProvider({ children }: { children: ReactNode }) {
         deviceId,
         platform: Platform.OS,
         appVersion: Constants.expoConfig?.version ?? null,
+        // FC addresses each token with its own topic + APNs host, so a
+        // dev-client token is not sent to production APNs (or under the
+        // native app's bundle id) and silently dropped.
+        topic: resolveApnsTopic({
+          nativeApplicationId: Application.applicationId,
+          configBundleId: Constants.expoConfig?.ios?.bundleIdentifier ?? null,
+        }),
+        environment: resolveApnsEnvironment({
+          override: process.env.EXPO_PUBLIC_APNS_ENVIRONMENT ?? null,
+          profileEnvironment: typeof profileEnvironment === "string" ? profileEnvironment : null,
+          isDevBundle: __DEV__,
+        }),
+        knownToken,
       });
-    })().catch(() => {
+    };
+
+    void register(null).catch(() => {
       // Push registration should not block opening the app.
+    });
+    // APNs can rotate the token (restore from backup, reinstall-in-place, OS
+    // update); the old one then stops delivering until it is re-uploaded.
+    const tokenSubscription = Notifications.addPushTokenListener((token) => {
+      const next = typeof token.data === "string" ? token.data : null;
+      if (!next) return;
+      void register(next).catch(() => {});
     });
 
     return () => {
       cancelled = true;
+      tokenSubscription.remove();
     };
   }, [state.route]);
 
@@ -474,6 +525,32 @@ function OnboardingProvider({ children }: { children: ReactNode }) {
   // Entered on the cached team without network: recheck once it is back (iOS #1606).
   useOfflineLaunchRevalidation(controller, state.route);
 
+  // App-wide outbox: one sender for this account + team from the moment auth
+  // is ready, so a message is delivered (and a leftover from a previous launch
+  // replayed) whether or not its session screen is open. Torn down on sign-out
+  // and team switch — rows are never sent under another account's token.
+  useEffect(() => {
+    if (state.route !== "ready") return;
+    const teamId = state.currentTeam?.id;
+    const senderActorId = state.currentMemberActorId;
+    if (!teamId || !senderActorId) return;
+    void startOutboxRuntime({
+      getDb,
+      scope: { teamId, senderActorId },
+      api: createConfiguredSessionsApi(cloudAuth),
+    }).catch(() => {
+      // SQLite unavailable: the detail screen falls back to inline inserts.
+    });
+    // Coming forward: retry now rather than on the next tick.
+    const subscription = AppState.addEventListener("change", (next) => {
+      if (next === "active") getOutboxRuntime()?.sender.wake();
+    });
+    return () => {
+      subscription.remove();
+      stopOutboxRuntime();
+    };
+  }, [state.route, state.currentTeam?.id, state.currentMemberActorId]);
+
   // Wire up team-scoped MQTT + ConnectedAgentsStore when the user is ready.
   // Tears down and recreates automatically when the team or actor changes.
   useEffect(() => {
@@ -484,8 +561,18 @@ function OnboardingProvider({ children }: { children: ReactNode }) {
     // Back in the foreground: a client dropped while backgrounded reconnects
     // now rather than at the end of its backoff wait.
     let stopResumeMetric: (() => void) | null = null;
+    // When the app last left the foreground: iOS freezes the process, and a
+    // socket that sat frozen past the keepalive may be half-open even though
+    // the client still reads "connected".
+    let backgroundedAt: number | null = null;
     const foregroundSubscription = AppState.addEventListener("change", (next) => {
+      if (next === "background") {
+        backgroundedAt ??= Date.now();
+        return;
+      }
       if (next !== "active") return;
+      const suspendedForMs = backgroundedAt === null ? 0 : Date.now() - backgroundedAt;
+      backgroundedAt = null;
       const client = teamMqttRef.current;
       if (!client) return;
       // M5: back in the foreground → MQTT usable again (at once if it stayed up).
@@ -513,7 +600,7 @@ function OnboardingProvider({ children }: { children: ReactNode }) {
         if (connection === "connected") finish("ok");
       });
       if (done) unsubscribe();
-      client.resume();
+      client.resume({ suspendedForMs });
     });
 
     void (async () => {

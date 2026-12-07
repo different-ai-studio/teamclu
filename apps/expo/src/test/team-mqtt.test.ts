@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ExpoMqttAdapter, ExpoMqttMessage } from "../lib/mqtt/expo-mqtt";
-import { createTeamMqttClient } from "../lib/mqtt/team-mqtt";
+import { createTeamMqttClient, defaultReconnectDelayMs, MQTT_KEEPALIVE_SECONDS } from "../lib/mqtt/team-mqtt";
 
 function createFakeAdapter(): ExpoMqttAdapter & {
   emitMessage: (m: ExpoMqttMessage) => void;
@@ -218,5 +218,47 @@ describe("TeamMqttClient reconnect", () => {
     await flush();
     expect(connect).toHaveBeenCalledTimes(2);
     await client.dispose();
+  });
+
+  it("resume() after a long suspension reconnects a client that still reads connected", async () => {
+    const { adapter, connect } = createDroppableAdapter();
+    const disconnect = vi.spyOn(adapter, "disconnect");
+    const client = createTeamMqttClient({
+      adapter, url: "mqtt://x", username: "u", password: "p", clientId: "c",
+      reconnectDelayMs: () => 0,
+      suspectHalfOpenAfterMs: 30_000,
+    });
+    await client.start();
+    const states: string[] = [];
+    client.onConnectionState((s) => states.push(s));
+
+    client.resume({ suspendedForMs: 5_000 });
+    await flush();
+    expect(connect).toHaveBeenCalledTimes(1);
+
+    client.resume({ suspendedForMs: 120_000 });
+    await flush();
+    await flush();
+    expect(disconnect).toHaveBeenCalledTimes(1);
+    expect(connect).toHaveBeenCalledTimes(2);
+    // The edge open screens use to fill the gap.
+    expect(states).toEqual(["connected", "disconnected", "connected"]);
+    await client.dispose();
+  });
+
+  it("connects with a short keepalive", async () => {
+    const { adapter, connect } = createDroppableAdapter();
+    const client = createTeamMqttClient({ adapter, url: "mqtt://x", username: "u", password: "p", clientId: "c" });
+    await client.start();
+    expect((connect.mock.calls[0]![0] as { options?: { keepalive?: number } }).options?.keepalive).toBe(MQTT_KEEPALIVE_SECONDS);
+    expect(MQTT_KEEPALIVE_SECONDS).toBeLessThanOrEqual(30);
+    await client.dispose();
+  });
+
+  it("jitters the backoff between half and the full step, capped at 30s", () => {
+    expect(defaultReconnectDelayMs(1, () => 0)).toBe(500);
+    expect(defaultReconnectDelayMs(1, () => 1)).toBe(1000);
+    expect(defaultReconnectDelayMs(3, () => 0.5)).toBe(3000);
+    expect(defaultReconnectDelayMs(20, () => 1)).toBe(30_000);
   });
 });

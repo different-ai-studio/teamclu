@@ -37,6 +37,7 @@
         }
       ],
       "expo-localization",
+      "expo-notifications",
       "expo-web-browser",
       "expo-router",
       "expo-sqlite",

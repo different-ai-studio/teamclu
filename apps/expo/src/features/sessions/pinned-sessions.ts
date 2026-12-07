@@ -60,3 +60,17 @@ export function subscribePinnedSessions(listener: Listener): () => void {
     listeners.delete(listener);
   };
 }
+
+/**
+ * Sign-out: pins were made by the outgoing account. The key is device-wide,
+ * so leaving it would pin the same ids for whoever signs in next.
+ */
+export async function clearPinnedSessions(): Promise<void> {
+  cache = new Set();
+  try {
+    await AsyncStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // best-effort
+  }
+  for (const listener of listeners) listener(new Set());
+}

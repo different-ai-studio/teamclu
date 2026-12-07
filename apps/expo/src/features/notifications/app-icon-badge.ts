@@ -1,5 +1,5 @@
 import type { SessionSummary } from "../sessions/session-types";
-import { sessionIdFromNotificationData } from "./notification-routing";
+import { notificationRequestPayload, sessionIdFromNotificationData } from "./notification-routing";
 
 /**
  * The number on the app icon: how many sessions show a red dot (iOS #1608,
@@ -42,6 +42,7 @@ export type PresentedNotification = {
   request: {
     identifier: string;
     content: { data?: unknown; threadIdentifier?: string | null } & Record<string, unknown>;
+    trigger?: unknown;
   };
 };
 
@@ -58,7 +59,10 @@ export function notificationIdsInSession(
   for (const notification of presented) {
     const content = notification.request.content;
     const thread = typeof content.threadIdentifier === "string" ? content.threadIdentifier : null;
-    if (thread === sessionId || sessionIdFromNotificationData(content.data) === sessionId) {
+    if (
+      thread === sessionId ||
+      sessionIdFromNotificationData(notificationRequestPayload(notification.request)) === sessionId
+    ) {
       ids.push(notification.request.identifier);
     }
   }

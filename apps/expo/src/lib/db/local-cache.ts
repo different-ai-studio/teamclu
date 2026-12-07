@@ -536,3 +536,22 @@ export async function clearTeamCache(db: CacheDb, teamId: string): Promise<void>
     await db.runAsync("DELETE FROM cached_messages WHERE team_id = ?", teamId);
   });
 }
+
+/**
+ * Drop every account-scoped row on this device, for every team: the read
+ * caches, interrupted-stream snapshots, the connected-agents list and the
+ * unsent outbox. Sign-out runs this — a cache keyed only by team would hand
+ * the previous account's messages to the next one, and an outbox row would be
+ * sent later with the next account's token.
+ */
+export async function clearAccountData(db: CacheDb): Promise<void> {
+  await inTransaction(db, async () => {
+    for (const table of [
+      "cached_sessions", "cached_messages", "cached_ideas", "cached_actors",
+      "cached_workspaces", "cached_shortcuts", "streaming_snapshots",
+      "connected_agents", "outbox",
+    ]) {
+      await db.runAsync(`DELETE FROM ${table}`);
+    }
+  });
+}
