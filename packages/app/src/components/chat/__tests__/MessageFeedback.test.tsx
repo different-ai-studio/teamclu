@@ -44,7 +44,6 @@ describe('MessageFeedback', () => {
     )
 
     const up = screen.getByLabelText('chat.feedback.goodResponse')
-    const down = screen.getByLabelText('chat.feedback.poorResponse')
     expect(up.className).not.toContain('message-feedback-nudge')
 
     // Survive a StrictMode-style remount: delay cleanup must not eat the arm.
