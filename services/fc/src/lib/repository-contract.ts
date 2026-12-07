@@ -233,6 +233,29 @@ export function runBusinessRepositoryContract({ test, assert, createRepository }
     );
   });
 
+  test("repository contract: live activity tokens accept an agent and end per agent", async () => {
+    const repo = createRepository();
+    await repo.registerLiveActivityToken("session-1", {
+      deviceId: "device-1", token: "00ff00ff00ff00ff", agentActorId: "11111111-2222-4333-8444-555555555555",
+    });
+    await repo.endSessionLiveActivities("session-1", { agentActorId: "11111111-2222-4333-8444-555555555555" });
+    await assert.rejects(
+      repo.endSessionLiveActivities("missing", { agentActorId: "11111111-2222-4333-8444-555555555555" }),
+      (error: any) => error.statusCode === 404,
+    );
+  });
+
+  test("repository contract: device push tokens register with topic/environment and revoke", async () => {
+    const repo = createRepository();
+    await repo.registerDevicePushToken({
+      deviceId: "device-1", token: "abc", platform: "ios", provider: "apns",
+      appVersion: null, topic: "com.teamclu.mobile", environment: "sandbox",
+    });
+    await repo.revokeDevicePushToken({ deviceId: "device-1", provider: "apns" });
+    // Nothing to revoke is not an error.
+    await repo.revokeDevicePushToken({ deviceId: "never-registered", provider: null });
+  });
+
   test("repository contract: markSessionViewed succeeds", async () => {
     const repo = createRepository();
     await repo.markSessionViewed("session-1");

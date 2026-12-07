@@ -3,7 +3,7 @@ import {
   createSupabaseBusinessRepository,
   publishableKeyFromEnv,
 } from "./lib/supabase-repo.js";
-import { fanoutMessage } from "./lib/push-dispatch.js";
+import { endSessionLiveActivities, fanoutMessage } from "./lib/push-dispatch.js";
 import { ssoServiceFromEnv } from "./lib/sso/from-env.js";
 import { pushDeps } from "./lib/admin-handlers.js";
 import { ApiError } from "./lib/http-utils.js";
@@ -323,6 +323,9 @@ export function makeBusinessRepoFactory() {
       publishableKey: SUPABASE_PUBLISHABLE_KEY(),
       accessToken,
       fanoutMessage: async (record) => { await fanoutMessage(record, pushDeps()); },
+      endLiveActivitiesForAgent: async ({ sessionId, agentActorId }) => {
+        await endSessionLiveActivities({ sessionId, agentActorId }, pushDeps());
+      },
       publishSessionParticipantInbox: async (topic: string, body: string) => {
         const mqtt = pushDeps().mqtt;
         if (!mqtt) return;

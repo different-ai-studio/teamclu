@@ -1,7 +1,7 @@
 import { createClient as createSupabaseClient } from '@supabase/supabase-js';
 import { REALTIME_TRANSPORT_OPTS } from './supabase-repo/shared.js';
 import { createApnsJwtCache } from './apns-jwt.js';
-import { createApnsClient, createHttp2Transport } from './apns.js';
+import { createApnsClient, createApnsTransportPool } from './apns.js';
 import { createMqttPublisher } from './mqtt-client.js';
 
 // ---------------------------------------------------------------------------
@@ -38,7 +38,6 @@ export function mqttPublisherUrl(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 function buildApns() {
-  const apnsHost = APNS_ENV() === 'sandbox' ? 'api.sandbox.push.apple.com' : 'api.push.apple.com';
   const jwt = createApnsJwtCache({
     privateKeyP8: APNS_PRIVATE_KEY_P8(),
     keyId: APNS_KEY_ID(),
@@ -46,7 +45,8 @@ function buildApns() {
   });
   return createApnsClient({
     jwt, topic: APNS_TOPIC(),
-    transport: createHttp2Transport(apnsHost),
+    // Per token row: its apns_environment picks the host, APNS_ENV when null.
+    transportFor: createApnsTransportPool({ defaultEnvironment: APNS_ENV() }),
   });
 }
 
@@ -107,13 +107,46 @@ function buildPushDeps() {
     },
     // ActivityKit tokens registered for a session's agent-turn Live Activity
     // (20261202000100). Clients cannot read the table; this is the only reader.
+    //
+    // Each row also carries the APNs topic/host of the same device's push
+    // token registration: an ActivityKit token is minted by the same build,
+    // so a debug build's activity token only works on the sandbox host too.
     listLiveActivityTokens: async (sessionId: string) => {
       const { data, error } = await sbClient.schema("amux")
         .from('live_activity_tokens')
-        .select('user_id, device_id, token')
+        .select('user_id, device_id, token, agent_actor_id, updated_at')
         .eq('session_id', sessionId);
       if (error) throw error;
-      return (data ?? []) as Array<{ user_id: string; device_id: string; token: string }>;
+      const rows = (data ?? []) as Array<{
+        user_id: string; device_id: string; token: string;
+        agent_actor_id: string | null; updated_at: string | null;
+      }>;
+      if (rows.length === 0) return [];
+      const userIds = [...new Set(rows.map((r) => r.user_id))];
+      const routes = new Map<string, { apns_topic: string | null; apns_environment: string | null }>();
+      try {
+        const { data: devices, error: devErr } = await sbClient.schema("amux")
+          .from('device_push_tokens')
+          .select('user_id, device_id, apns_topic, apns_environment')
+          .eq('provider', 'apns')
+          .is('revoked_at', null)
+          .in('user_id', userIds);
+        if (devErr) throw devErr;
+        for (const d of (devices ?? []) as Array<any>) {
+          routes.set(`${d.user_id}\u0000${d.device_id}`, {
+            apns_topic: d.apns_topic ?? null,
+            apns_environment: d.apns_environment ?? null,
+          });
+        }
+      } catch (err) {
+        // Best-effort: without it the end goes out with APNS_TOPIC / APNS_ENV.
+        console.error('[live-activity] device route lookup failed', { sessionId, error: String(err) });
+      }
+      return rows.map((r) => ({
+        ...r,
+        apns_topic: routes.get(`${r.user_id}\u0000${r.device_id}`)?.apns_topic ?? null,
+        apns_environment: routes.get(`${r.user_id}\u0000${r.device_id}`)?.apns_environment ?? null,
+      }));
     },
     // By token value, not by (user, device): a device that started a new
     // activity meanwhile has already replaced its row with a fresh token.

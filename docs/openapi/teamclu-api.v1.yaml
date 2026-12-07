@@ -126,6 +126,11 @@ paths:
     post:
       operationId: refreshAccessToken
       summary: Exchange a refresh token for a new access token
+      description: |
+        Only 401 means the refresh token itself is no longer valid (GoTrue
+        answered 400/401/403: `invalid_grant`, `refresh_token_not_found`,
+        `refresh_token_already_used`, revoked session, …); clients sign out
+        on it. 429 and 503 are temporary — keep the session and retry later.
       security: []
       requestBody:
         required: true
@@ -153,8 +158,34 @@ paths:
                   expiresAt:
                     type: integer
                     format: int64
+        "400":
+          description: "`validation_failed`: `refreshToken` missing."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
         "401":
-          $ref: "#/components/responses/Error"
+          description: "`missing_auth`: the refresh token was rejected (invalid, not found, already used, revoked)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: "`rate_limited`: GoTrue rate-limited the refresh. `details.retryAfterSeconds` when GoTrue sent Retry-After."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          description: >-
+            The auth service is unavailable; the refresh token may still be
+            valid. `auth_upstream_unavailable`: GoTrue answered 5xx (or an
+            unexpected status). `auth_upstream_unreachable`: network error or
+            timeout reaching GoTrue.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /v1/teams:
     get:
       operationId: listTeams
@@ -1952,6 +1983,11 @@ paths:
     post:
       operationId: insertMessage
       summary: Insert message
+      description: |
+        Idempotent on the message `id`: re-sending a message whose first
+        attempt already landed (same `id`, same session, same sender) answers
+        200 with the stored row and does not notify anyone a second time. An
+        `id` already used by a different session or sender is 409.
       tags: [Messages]
       parameters:
         - $ref: "#/components/parameters/SessionId"
@@ -1979,7 +2015,11 @@ paths:
         "400":
           $ref: "#/components/responses/Error"
         "409":
-          $ref: "#/components/responses/Error"
+          description: The message id is already used by another session or sender.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /v1/sessions/{sessionId}/attachments:
     get:
       operationId: listSessionAttachments
@@ -6091,9 +6131,19 @@ paths:
       summary: Register or refresh a device push token
       description: |
         Upserts the caller's push token for one device into
-        `device_push_tokens`, keyed by (user, `deviceId`, `provider`), and
-        stamps `last_seen_at`. The user comes from the bearer token, never the
-        body.
+        `device_push_tokens`, keyed by (user, `deviceId`, `provider`), stamps
+        `last_seen_at` and clears any earlier revocation of that row. The user
+        comes from the bearer token, never the body.
+
+        The same token held by any other active row — another account that
+        signed in on this phone before, or this account under an older
+        `deviceId` — is revoked, so one phone never receives a second
+        account's pushes.
+
+        `topic` and `environment` say which app and which APNs host the token
+        belongs to. FC sends each push with the row's own topic and host and
+        falls back to its `APNS_TOPIC` / `APNS_ENV` when they are absent, so
+        older clients keep working unchanged.
       tags: [Notifications]
       requestBody:
         required: true
@@ -6115,9 +6165,56 @@ paths:
                   default: apns
                 appVersion:
                   type: [string, "null"]
+                topic:
+                  type: [string, "null"]
+                  minLength: 1
+                  maxLength: 255
+                  pattern: "^[A-Za-z0-9.-]+$"
+                  description: >-
+                    APNs topic, i.e. the app's bundle id (e.g.
+                    `com.teamclu.mobile` for the native iOS app, `com.teamclu`
+                    for Expo). Absent/null = FC's `APNS_TOPIC`.
+                environment:
+                  type: [string, "null"]
+                  enum: [sandbox, production, null]
+                  description: >-
+                    APNs host the token belongs to: `sandbox` for debug and
+                    dev-client builds, `production` for TestFlight and the App
+                    Store. Absent/null = FC's `APNS_ENV`.
       responses:
         "204":
           description: Stored.
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+    delete:
+      operationId: revokeDevicePushToken
+      summary: Revoke this device's push token (sign-out)
+      description: |
+        Marks the caller's own row(s) for `deviceId` revoked, so the device
+        stops receiving this account's pushes. Clients call it on sign-out,
+        before the auth session is cleared (it needs the bearer token).
+        Idempotent: nothing to revoke is not an error. Without `provider`
+        every provider's row for the device is revoked.
+      tags: [Notifications]
+      parameters:
+        - name: deviceId
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 200
+        - name: provider
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [apns, jpush, tauri]
+      responses:
+        "204":
+          description: Revoked (or nothing to revoke).
         "400":
           $ref: "#/components/responses/Error"
         "401":
@@ -6128,12 +6225,14 @@ paths:
       summary: Register the push token of this device's Live Activity for a session
       description: |
         iOS reports the ActivityKit push token (`Activity.pushTokenUpdates`) of
-        the agent-turn Live Activity it started for this session. When the
-        turn's `agent_reply` is stored, FC sends an `apns-push-type:
+        the agent-turn Live Activity it started for this session. When an
+        agent's `agent_reply` is stored, FC sends an `apns-push-type:
         liveactivity` push with `event: end` to every token registered for the
-        session, then drops those rows. One token per (session, user,
-        `deviceId`); registering again replaces it. The user comes from the
-        bearer token. The caller must be a participant of the session.
+        session whose `agentActorId` is that agent or is unset, then drops
+        those rows. One token per (session, user, `deviceId`); registering
+        again replaces it. Rows not refreshed for 12 hours are pruned. The user
+        comes from the bearer token. The caller must be a participant of the
+        session.
       tags: [Notifications]
       parameters:
         - $ref: "#/components/parameters/SessionId"
@@ -6155,6 +6254,13 @@ paths:
                   maxLength: 512
                   pattern: "^[0-9a-fA-F]+$"
                   description: Hex-encoded ActivityKit push token.
+                agentActorId:
+                  type: [string, "null"]
+                  format: uuid
+                  description: >-
+                    The agent whose turn this activity shows. Only that
+                    agent's reply (or turn end) ends it. Absent/null = ended by
+                    any agent's reply in the session.
       responses:
         "204":
           description: Stored.
@@ -6194,6 +6300,41 @@ paths:
         "400":
           $ref: "#/components/responses/Error"
         "401":
+          $ref: "#/components/responses/Error"
+  /v1/sessions/{sessionId}/live-activity/end:
+    post:
+      operationId: endSessionLiveActivities
+      summary: End an agent's Live Activities for a session
+      description: |
+        For the daemon: called when an agent turn finishes without writing a
+        non-empty `agent_reply` (tool-only turn, error, cancel, empty text);
+        a turn that does write one is already handled by FC. FC sends an
+        `apns-push-type: liveactivity` push with `event: end` to every Live
+        Activity token of the session whose `agentActorId` is the given agent
+        or is unset, then deletes those rows. The caller must be a participant
+        of the session under any of its actors.
+      tags: [Notifications]
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [agentActorId]
+              properties:
+                agentActorId:
+                  type: string
+                  format: uuid
+      responses:
+        "204":
+          description: Ended (or nothing to end).
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
           $ref: "#/components/responses/Error"
   /v1/sessions/{sessionId}/mute:
     post:
@@ -13003,6 +13144,12 @@ components:
             - string
             - "null"
         hasUnread:
+          description: >-
+            Whether the session shows an unread dot. When `unreadCount` is
+            present this is exactly `unreadCount > 0`, so a session whose newest
+            message is the caller's own does not read as unread. Without
+            `unreadCount` (older database) it is "last message is newer than the
+            caller's read marker".
           type: boolean
         hasMention:
           description: >-
