@@ -147,15 +147,21 @@ pub fn build(state: HttpState) -> Router {
             "/v1/cron/restart-imminent",
             post(cron::set_restart_imminent),
         )
-        // Register a workspace into the cloud `amux.workspaces` table
-        // (idempotent). Used by the desktop on first launch to ensure its
-        // default team workspace (`~/.amuxd/teams/<teamId>`) exists there.
-        // GET lists this daemon's team's workspaces, filtered to paths that
-        // exist on this machine — the desktop uses this for cron's
-        // workspace picker instead of reading `workspaces.toml` directly.
+        // The daemon owns workspaces (ADR-0017). POST registers a folder into
+        // the cloud `amux.workspaces` table (idempotent; the daemon creates the
+        // folder if missing — never under the amuxd home). GET lists this
+        // agent's workspaces that exist on this machine: the only list the
+        // desktop shows or opens folders from.
         .route(
             "/v1/workspaces",
             post(workspaces::register_workspace).get(workspaces::list_workspaces),
+        )
+        // Make sure the agent has a default workspace on this machine
+        // (`~/<product name>` on a fresh install) and return it. The desktop
+        // calls this instead of choosing a folder itself.
+        .route(
+            "/v1/workspaces/ensure-default",
+            post(workspaces::ensure_default_workspace),
         )
         // The daemon's own agent default workspace, resolved from the cloud
         // (`agents.default_workspace_id` -> `amux.workspaces`), with a
@@ -297,6 +303,11 @@ pub fn build(state: HttpState) -> Router {
         .route(
             "/v1/workspaces/:id/roles/:slug",
             put(workspaces::put_role).delete(workspaces::delete_role),
+        )
+        // The device-wide system prompt (ADR-0017): one for every workspace.
+        .route(
+            "/v1/system-prompt",
+            get(workspaces::get_system_prompt).put(workspaces::put_system_prompt),
         )
         .route("/v1/workspaces/:id/runtime", get(workspaces::get_runtime))
         .route(

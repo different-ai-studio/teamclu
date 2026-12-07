@@ -7,43 +7,40 @@ import { SettingCard, SectionHeader } from './shared'
 import { toast } from 'sonner'
 import { appStoragePrefix } from '@/lib/config/build-config'
 import { isTauri } from '@/lib/utils'
-import { encodeWorkspaceId, reloadDaemonRuntime } from '@/lib/daemon/daemon-local-client'
-import { useEffectiveWorkspacePath } from '@/lib/workspace/effective-workspace'
 
-// Legacy global storage key — kept only for one-time migration into
-// per-workspace teamclu.json.
+// Oldest storage of the prompt, from before it lived in the daemon. Adopted
+// once if the daemon has none.
 const LEGACY_STORAGE_KEY = `${appStoragePrefix}-system-prompt`
 
+/**
+ * The system prompt is the daemon's, for every workspace on this machine
+ * (ADR-0017) — not the folder this window shows. Runtimes pick it up when
+ * they next start.
+ */
 export const PromptSection = React.memo(function PromptSection() {
   const { t } = useTranslation()
-  const workspacePath = useEffectiveWorkspacePath()
   const [systemPrompt, setSystemPrompt] = React.useState('')
 
   React.useEffect(() => {
-    if (!isTauri() || !workspacePath) return
+    if (!isTauri()) return
     let cancelled = false
     ;(async () => {
       try {
-        const stored = await invoke<string>('load_system_prompt', { workspacePath })
+        const stored = await invoke<string>('load_system_prompt')
         if (cancelled) return
         if (stored) {
           setSystemPrompt(stored)
           return
         }
-        // One-time migration: seed from legacy global localStorage into
-        // the current workspace, then clear the legacy entry.
         const legacy =
           typeof localStorage !== 'undefined' ? localStorage.getItem(LEGACY_STORAGE_KEY) : null
-        if (legacy) {
-          setSystemPrompt(legacy)
-          try {
-            await invoke('save_system_prompt', { prompt: legacy, workspacePath })
-            localStorage.removeItem(LEGACY_STORAGE_KEY)
-          } catch (err) {
-            console.error('[PromptSection] Legacy prompt migration failed:', err)
-          }
-        } else {
-          setSystemPrompt('')
+        if (!legacy) return
+        setSystemPrompt(legacy)
+        try {
+          await invoke('save_system_prompt', { prompt: legacy })
+          localStorage.removeItem(LEGACY_STORAGE_KEY)
+        } catch (err) {
+          console.error('[PromptSection] Legacy prompt migration failed:', err)
         }
       } catch (err) {
         console.error('[PromptSection] Failed to load system prompt:', err)
@@ -52,28 +49,11 @@ export const PromptSection = React.memo(function PromptSection() {
     return () => {
       cancelled = true
     }
-  }, [workspacePath])
+  }, [])
 
   const handleSave = React.useCallback(async () => {
     try {
-      await invoke('save_system_prompt', { prompt: systemPrompt, workspacePath: workspacePath ?? undefined })
-      if (workspacePath) {
-        try {
-          await reloadDaemonRuntime(encodeWorkspaceId(workspacePath))
-        } catch (reloadErr) {
-          toast.warning(
-            t(
-              'settings.prompt.saveReloadWarning',
-              'System prompt saved, but Agent runtime reload failed'
-            ),
-            {
-              description:
-                reloadErr instanceof Error ? reloadErr.message : String(reloadErr),
-              duration: 4000,
-            }
-          )
-        }
-      }
+      await invoke('save_system_prompt', { prompt: systemPrompt })
     } catch (err) {
       console.error('[PromptSection] Failed to save system prompt:', err)
       toast.error(
@@ -81,7 +61,7 @@ export const PromptSection = React.memo(function PromptSection() {
         { duration: 3000 }
       )
     }
-  }, [systemPrompt, workspacePath, t])
+  }, [systemPrompt, t])
 
   return (
     <div className="space-y-6">

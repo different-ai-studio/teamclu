@@ -467,7 +467,6 @@ pub fn run() {
                 tauri::plugin::Builder::<tauri::Wry, ()>::new("tauri-mcp").build()
             }
         })
-        .manage(commands::window::WindowRegistry::default())
         .manage(commands::filewatcher::FileWatcherState::default())
         .manage(commands::cron::CronState::default())
         .manage(local_cache::commands::LocalCacheState::default())
@@ -498,6 +497,7 @@ pub fn run() {
             commands::daemon_http::get_daemon_http_info,
             commands::daemon_http::get_daemon_team_id,
             commands::daemon_http::list_local_daemon_workspaces,
+            commands::daemon_http::ensure_daemon_default_workspace,
             commands::daemon_http::register_daemon_workspace,
             commands::git_credential::git_credential_status,
             commands::git_credential::git_credential_verify,
@@ -518,7 +518,6 @@ pub fn run() {
             commands::system_appearance::get_system_accent_color,
             commands::system_share::system_share_text,
             commands::window::open_local_agent_panel_window,
-            commands::window::register_window_workspace,
             fs_scope::allow_fs_scope_dirs,
             fs_scope::path_is_directory,
             commands::window::set_window_title,
@@ -564,8 +563,6 @@ pub fn run() {
             commands::gateway::qr::poll_wechat_qr_status,
             commands::gateway::qr::start_wecom_qr_auth,
             commands::gateway::qr::poll_wecom_qr_auth,
-            commands::gateway::load_shortcuts,
-            commands::gateway::save_shortcuts,
             commands::gateway::load_system_prompt,
             commands::gateway::save_system_prompt,
             commands::gateway::set_config_locale,
@@ -780,9 +777,8 @@ pub fn run() {
                 });
             }
 
-            // Team sync will be triggered from the frontend after workspace is set,
-            // since workspace_path is not available at setup time.
-            // The frontend calls team_sync_repo on startup when team config is enabled.
+            // Team sync is the daemon's: it links and syncs every workspace it
+            // registers, so nothing here waits on a workspace.
 
             log::info!("[Startup] Setup hook: {:.1}ms", setup_t0.elapsed().as_secs_f64() * 1000.0);
 

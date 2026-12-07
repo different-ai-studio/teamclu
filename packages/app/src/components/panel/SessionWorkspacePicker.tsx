@@ -11,8 +11,6 @@ import {
 import { shortenWorkspacePath } from '@/lib/workspace/shorten-path'
 import { useCurrentTeamStore } from '@/stores/current-team'
 import { useSessionSelectionStore } from '@/stores/session-selection-store'
-import { workspacePathsMatch } from '@/stores/session-utils'
-import { useWorkspaceStore } from '@/stores/workspace'
 
 /** `bindingKey` while the directory dialog, rather than a listed row, is being bound. */
 const BROWSE = 'browse'
@@ -34,7 +32,6 @@ export function SessionWorkspacePicker({ agentId }: SessionWorkspacePickerProps)
   const sessionId = useSessionSelectionStore((s) => s.currentSessionId)
   const teamId = useCurrentTeamStore((s) => s.team?.id ?? null)
   const memberId = useCurrentTeamStore((s) => s.currentMember?.id ?? null)
-  const windowPath = useWorkspaceStore((s) => s.workspacePath)
 
   // Null while loading.
   const [workspaces, setWorkspaces] = React.useState<SeatableWorkspace[] | null>(null)
@@ -126,7 +123,6 @@ export function SessionWorkspacePicker({ agentId }: SessionWorkspacePickerProps)
           className="max-h-[50vh] overflow-y-auto rounded-[10px] border border-border bg-paper"
         >
           {workspaces.map((w) => {
-            const isWindow = !!windowPath && workspacePathsMatch(w.path, windowPath)
             return (
               <li key={w.id} className="border-b border-border-soft last:border-b-0">
                 <button
@@ -139,11 +135,6 @@ export function SessionWorkspacePicker({ agentId }: SessionWorkspacePickerProps)
                   <span className="min-w-0 flex-1">
                     <span className="flex items-baseline gap-1.5">
                       <span className="truncate text-[12.5px] font-medium text-ink-2">{w.name}</span>
-                      {isWindow ? (
-                        <span className="shrink-0 text-[11px] text-faint">
-                          {t('fileExplorer.workspaceCurrentWindowTag', '当前窗口')}
-                        </span>
-                      ) : null}
                     </span>
                     <span className="block truncate text-[11px] text-faint">
                       {shortenWorkspacePath(w.path)}

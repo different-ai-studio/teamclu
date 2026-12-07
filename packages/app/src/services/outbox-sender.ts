@@ -28,7 +28,6 @@ import {
   useOutboxStore,
   type OutboxEntry,
 } from "@/stores/outbox-store";
-import { useWorkspaceStore } from "@/stores/workspace";
 import {
   sessionFlowError,
   sessionFlowLog,
@@ -255,7 +254,6 @@ function kickRemoteRuntimeEnsure(
       entry.workspaceIdHint?.trim() ||
       (await resolveSessionWorkspaceHintForRuntimeStart({
         teamId: entry.teamId,
-        localWorkspacePath: useWorkspaceStore.getState().workspacePath,
         sessionId: entry.sessionId,
         agentActorIds,
         localDaemonActorId,

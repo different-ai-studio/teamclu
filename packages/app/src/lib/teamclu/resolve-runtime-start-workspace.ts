@@ -201,68 +201,12 @@ export async function resolveBoundWorkspaceForExistingSession(args: {
 }
 
 /**
- * Resolve or create the cloud workspace UUID for runtimeStart.workspaceId.
- * Never returns a filesystem path.
- *
- * Deliberately resolves **live only**, unlike
- * `resolveSessionWorkspaceHintForRuntimeStart`. Here a non-empty answer is an
- * existence claim — "this path already has a cloud workspace, don't create one"
- * — and a remembered id from a previous run cannot support that claim. Reading
- * the cache here suppressed `createDaemonWorkspace` for a directory that had no
- * workspace at all, leaving the runtime bound to one whose path is somewhere
- * else entirely. The cache exists to avoid a slow start, not to answer whether
- * a row exists.
- */
-export async function ensureCloudWorkspaceIdForAgentRuntime(args: {
-  teamId: string
-  agentActorId: string
-  localWorkspacePath?: string | null
-  sessionId?: string
-  createdByMemberId?: string | null
-}): Promise<string> {
-  const agentActorId = args.agentActorId.trim()
-  if (!agentActorId || !args.teamId.trim()) return ''
-
-  const path = args.localWorkspacePath?.trim()
-  if (path) {
-    const exact = await resolveCloudWorkspaceIdForLocalPath(args.teamId, path, {
-      agentActorId,
-    })
-    if (exact) {
-      rememberDefaultWorkspaceId([agentActorId], exact)
-      return exact
-    }
-  } else {
-    return ''
-  }
-
-  const name = path.split('/').filter(Boolean).pop() || 'workspace'
-  try {
-    const created = await getBackend().workspaces.createDaemonWorkspace({
-      teamId: args.teamId,
-      agentId: agentActorId,
-      createdByMemberId: args.createdByMemberId ?? null,
-      name,
-      path,
-    })
-    const id = created.id?.trim() || ''
-    // A workspace we just created is as live as it gets — seed the cache with
-    // it so the next send skips the lookup round trip.
-    if (id) rememberDefaultWorkspaceId([agentActorId], id)
-    return id
-  } catch {
-    return ''
-  }
-}
-
-/**
- * Best-effort workspace hint for runtimeStart on the outbox/send path.
- * Prefer the current local workspace binding; fall back to per-session /
- * per-agent backend lookups when path matching fails.
+ * Best-effort workspace hint for runtimeStart on the outbox/send path: the
+ * session's own seat, else per-agent backend lookups. Never the folder the
+ * window shows — with nothing bound, the daemon picks (ADR-0017).
  */
 export async function resolveSessionWorkspaceHintForRuntimeStart(args: {
   teamId: string
-  localWorkspacePath?: string | null
   sessionId?: string
   agentActorIds?: string[]
   /** When set, local-path matching only considers workspaces bound to this agent. */
@@ -332,24 +276,19 @@ export async function cachedSessionWorkspaceForLocalDaemon(args: {
   }
 }
 
-/** The original chain: session binding → local path → per-agent lookups. */
+/** Session binding → per-agent lookups. */
 async function resolveLiveWorkspaceHint(
   args: {
     teamId: string
-    localWorkspacePath?: string | null
     sessionId?: string
     localDaemonActorId?: string | null
   },
   agentActorIds: string[],
 ): Promise<string> {
 
-  const localPath = args.localWorkspacePath?.trim()
   const localDaemonActorId = args.localDaemonActorId?.trim()
 
-  // The session's own workspace binding outranks `localWorkspacePath`, which
-  // is ambient UI state (the workspace store) and lags a session switch by a
-  // background round trip. Sending in a just-opened app otherwise resolved to
-  // whichever app happened to be open before, and the agent ran there.
+  // The session's own workspace binding is the only local answer.
   if (localDaemonActorId && args.sessionId?.trim()) {
     const { resolveSessionWorkspacePath } = await import('@/lib/session/session-by-workspace')
     const bound = (
@@ -361,14 +300,6 @@ async function resolveLiveWorkspaceHint(
       })
       if (fromSession) return fromSession
     }
-  }
-
-  if (localPath && localDaemonActorId) {
-    const fromPath = await resolveCloudWorkspaceIdForLocalPath(args.teamId, localPath, {
-      agentActorId: localDaemonActorId,
-    })
-    if (fromPath) return fromPath
-    return ''
   }
 
   const sessionId = args.sessionId?.trim() ?? ''

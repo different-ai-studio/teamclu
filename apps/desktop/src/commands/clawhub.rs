@@ -190,35 +190,30 @@ pub(crate) fn build_client() -> Result<reqwest::blocking::Client, String> {
         .map_err(|e| format!("Failed to build HTTP client: {}", e))
 }
 
-fn lockfile_path(workspace_path: &str) -> PathBuf {
-    PathBuf::from(workspace_path)
-        .join(".clawhub")
-        .join("lock.json")
+/// `~/.agents/.clawhub/lock.json` — next to the shared skills root the packs it
+/// tracks live in.
+///
+/// It used to be `<workspace>/.clawhub/lock.json`, one per folder the window had
+/// open, while every pack it described was machine-global — so the list of
+/// installed skills changed with whichever folder was open. The desktop no
+/// longer owns workspaces; the lock is as global as the packs.
+fn lockfile_path() -> PathBuf {
+    let base = agents_skills_dir()
+        .ok()
+        .and_then(|skills| skills.parent().map(std::path::Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from(".agents"));
+    base.join(".clawhub").join("lock.json")
 }
 
-pub(crate) fn read_lockfile(workspace_path: &str) -> Lockfile {
-    let path = lockfile_path(workspace_path);
-    if !path.exists() {
-        let legacy = PathBuf::from(workspace_path)
-            .join(".clawdhub")
-            .join("lock.json");
-        if legacy.exists() {
-            if let Ok(raw) = std::fs::read_to_string(&legacy) {
-                if let Ok(lock) = serde_json::from_str::<Lockfile>(&raw) {
-                    return lock;
-                }
-            }
-        }
-        return Lockfile::default();
-    }
-    match std::fs::read_to_string(&path) {
+pub(crate) fn read_lockfile() -> Lockfile {
+    match std::fs::read_to_string(lockfile_path()) {
         Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
         Err(_) => Lockfile::default(),
     }
 }
 
-pub(crate) fn write_lockfile(workspace_path: &str, lock: &Lockfile) -> Result<(), String> {
-    let path = lockfile_path(workspace_path);
+pub(crate) fn write_lockfile(lock: &Lockfile) -> Result<(), String> {
+    let path = lockfile_path();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create .clawhub dir: {}", e))?;
@@ -229,7 +224,7 @@ pub(crate) fn write_lockfile(workspace_path: &str, lock: &Lockfile) -> Result<()
         .map_err(|e| format!("Failed to write lockfile: {}", e))
 }
 
-pub(crate) fn skills_dir(_workspace_path: &str) -> PathBuf {
+pub(crate) fn skills_dir() -> PathBuf {
     // All TeamClu / ClawHub / marketplace installs land in the shared Agents
     // skills root so OpenCode, Claude Code, and Pi can discover the same pack.
     agents_skills_dir().unwrap_or_else(|_| PathBuf::from(".agents/skills"))
@@ -476,14 +471,13 @@ pub async fn clawhub_get_skill(slug: String) -> Result<ClawHubSkillDetail, Strin
 
 #[tauri::command]
 pub async fn clawhub_install(
-    workspace_path: Option<String>,
     slug: String,
     version: Option<String>,
     force: Option<bool>,
     is_global: Option<bool>,
 ) -> Result<String, String> {
     tokio::task::spawn_blocking(move || -> Result<String, String> {
-        clawhub_install_blocking(workspace_path, slug, version, force, is_global)
+        clawhub_install_blocking(slug, version, force, is_global)
     })
     .await
     .map_err(|e| format!("clawhub task failed: {}", e))?
@@ -492,7 +486,6 @@ pub async fn clawhub_install(
 /// Blocking implementation of skill installation. Runs inside `spawn_blocking`
 /// (never on the Tauri main thread) because it performs blocking HTTP + zip IO.
 fn clawhub_install_blocking(
-    workspace_path: Option<String>,
     slug: String,
     version: Option<String>,
     force: Option<bool>,
@@ -589,23 +582,17 @@ fn clawhub_install_blocking(
         },
     )?;
 
-    // Lockfile + default permission when a workspace is open (tracking only).
-    if let Some(ws_path) = workspace_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let mut lock = read_lockfile(ws_path);
-        lock.skills.insert(
-            slug.clone(),
-            LockfileEntry {
-                version: Some(resolved_version.clone()),
-                installed_at: now_millis(),
-                source: Some(SOURCE_CLAWHUB.to_string()),
-            },
-        );
-        write_lockfile(ws_path, &lock)?;
-    }
+    // Lockfile (tracking only).
+    let mut lock = read_lockfile();
+    lock.skills.insert(
+        slug.clone(),
+        LockfileEntry {
+            version: Some(resolved_version.clone()),
+            installed_at: now_millis(),
+            source: Some(SOURCE_CLAWHUB.to_string()),
+        },
+    );
+    write_lockfile(&lock)?;
 
     Ok(format!(
         "Installed {}@{} -> {}",
@@ -616,17 +603,17 @@ fn clawhub_install_blocking(
 }
 
 #[tauri::command]
-pub async fn clawhub_uninstall(workspace_path: String, slug: String) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || clawhub_uninstall_blocking(workspace_path, slug))
+pub async fn clawhub_uninstall(slug: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || clawhub_uninstall_blocking(slug))
         .await
         .map_err(|e| format!("clawhub_uninstall task failed: {e}"))?
 }
 
-fn clawhub_uninstall_blocking(workspace_path: String, slug: String) -> Result<String, String> {
+fn clawhub_uninstall_blocking(slug: String) -> Result<String, String> {
     let slug = slug.trim().to_string();
     validate_slug(&slug)?;
 
-    let mut lock = read_lockfile(&workspace_path);
+    let mut lock = read_lockfile();
     let Some(entry) = lock.skills.get(&slug) else {
         return Err(format!("Skill '{}' is not installed via ClawHub", slug));
     };
@@ -640,46 +627,38 @@ fn clawhub_uninstall_blocking(workspace_path: String, slug: String) -> Result<St
         ));
     }
 
-    let target = skills_dir(&workspace_path).join(&slug);
+    let target = skills_dir().join(&slug);
     if target.exists() {
         std::fs::remove_dir_all(&target)
             .map_err(|e| format!("Failed to remove skill directory: {}", e))?;
     }
 
     lock.skills.remove(&slug);
-    write_lockfile(&workspace_path, &lock)?;
+    write_lockfile(&lock)?;
 
     Ok(format!("Uninstalled {}", slug))
 }
 
 #[tauri::command]
-pub async fn clawhub_list_installed(workspace_path: String) -> Result<Lockfile, String> {
-    tokio::task::spawn_blocking(move || clawhub_list_installed_blocking(workspace_path))
+pub async fn clawhub_list_installed() -> Result<Lockfile, String> {
+    tokio::task::spawn_blocking(|| Ok(read_lockfile()))
         .await
         .map_err(|e| format!("clawhub_list_installed task failed: {e}"))?
 }
 
-fn clawhub_list_installed_blocking(workspace_path: String) -> Result<Lockfile, String> {
-    Ok(read_lockfile(&workspace_path))
-}
-
 #[tauri::command]
-pub async fn clawhub_update(
-    workspace_path: String,
-    slug: String,
-    version: Option<String>,
-) -> Result<String, String> {
+pub async fn clawhub_update(slug: String, version: Option<String>) -> Result<String, String> {
     tokio::task::spawn_blocking(move || -> Result<String, String> {
         let slug = slug.trim().to_string();
         validate_slug(&slug)?;
 
-        let lock = read_lockfile(&workspace_path);
+        let lock = read_lockfile();
         if !lock.skills.contains_key(&slug) {
             return Err(format!("Skill '{}' is not installed via ClawHub", slug));
         }
 
-        // Re-install with force to update (workspace install)
-        clawhub_install_blocking(Some(workspace_path), slug, version, Some(true), Some(false))
+        // Re-install with force to update.
+        clawhub_install_blocking(slug, version, Some(true), Some(false))
     })
     .await
     .map_err(|e| format!("clawhub task failed: {}", e))?

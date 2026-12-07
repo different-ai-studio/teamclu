@@ -343,8 +343,6 @@ export function resetDaemonOnboardingPostReadyForTests(): void {
   runGeneration += 1
   postReadyTail = Promise.resolve()
   runtimeReadyInflight = null
-  completedDefaultWorkspaceRegistrations.clear()
-  defaultWorkspaceRegistrationInflight.clear()
 }
 
 function schedulePostReadyWork(
@@ -710,104 +708,24 @@ async function ensureHealthy(): Promise<DaemonHealth> {
 }
 
 /**
- * Register the active UI workspace for this machine's agent — cloud row first
- * (same writer as the sidebar "+" button), then the local daemon mirror.
+ * Make sure this machine's agent has a default workspace.
  *
- * First-login used to only call `register_daemon_workspace` as a best-effort
- * side effect after status flipped to ready. That raced the agent bind and
- * never told the sidebar to reload, so WORKSPACE stayed empty until a later
- * incidental refresh. Fix: after bind, POST /v1/workspaces with this machine's
- * agentId (user JWT).
+ * The daemon owns workspaces (ADR-0017): it picks the folder, creates it,
+ * writes the cloud row with its own credentials and makes it the agent's
+ * default (`POST /v1/workspaces/ensure-default`). The desktop used to do all of
+ * that with the folder its window happened to have open, which is how a path
+ * from another machine ended up as an agent's default (#1579).
  *
- * The local daemon mirror is best-effort and needs daemon cloud auth.
+ * Idempotent on the daemon side; a run that fails (daemon cloud auth expired,
+ * not onboarded yet) is retried by the next refresh that reaches ready.
  */
-async function ensureDefaultWorkspaceRegistered(teamId: string): Promise<void> {
-  const { useWorkspaceStore } = await import('@/stores/workspace')
-  const workspacePath = useWorkspaceStore.getState().workspacePath
-  // Official `~/.amuxd/...` and white-label `~/.amuxd-<brand>/...` are daemon
-  // state dirs, not user project workspaces.
-  // Both separators: Windows paths are `C:\Users\x\.amuxd\...`.
-  if (!workspacePath || /[\\/]\.amuxd(-[^/\\]+)?[\\/]/.test(workspacePath)) return
-
-  const { getLocalDaemonActorId } = await import('@/lib/daemon/daemon-agent-admin')
-  let agentId: string | null = null
-  for (let i = 0; i < 20; i++) {
-    agentId = await getLocalDaemonActorId()
-    if (agentId) break
-    await new Promise((r) => setTimeout(r, 250))
-  }
-  if (!agentId) {
-    throw new Error('local daemon agent id unavailable')
-  }
-
-  // Every daemon refresh that reaches ready lands here, and several can
-  // overlap at cold start. Share an in-flight registration of the same
-  // team/agent/path and skip one already completed this app session; a team,
-  // agent or path change is a different key and registers normally.
-  const key = `${teamId}|${agentId}|${workspacePath}`
-  if (completedDefaultWorkspaceRegistrations.has(key)) return
-  const inflight = defaultWorkspaceRegistrationInflight.get(key)
-  if (inflight) return inflight
-  const work = registerDefaultWorkspace(teamId, agentId, workspacePath).then((mirrored) => {
-    // Only a run that also reached the local daemon is final: a mirror skipped
-    // for daemon cloud auth must be retried by a later refresh.
-    if (mirrored) completedDefaultWorkspaceRegistrations.add(key)
-  })
-  defaultWorkspaceRegistrationInflight.set(key, work)
-  try {
-    await work
-  } finally {
-    defaultWorkspaceRegistrationInflight.delete(key)
-  }
-}
-
-const completedDefaultWorkspaceRegistrations = new Set<string>()
-const defaultWorkspaceRegistrationInflight = new Map<string, Promise<void>>()
-
-/** Returns whether the local daemon mirror was written too. */
-async function registerDefaultWorkspace(
-  teamId: string,
-  agentId: string,
-  workspacePath: string,
-): Promise<boolean> {
-
-  const name =
-    workspacePath.replace(/\/+$/, '').split(/[/\\]/).pop() || workspacePath
-  const memberId = useCurrentTeamStore.getState().currentMember?.id ?? null
-
-  const {
-    createDaemonWorkspace,
-    getCurrentDaemonWorkspaceAgent,
-    setAgentDefaultWorkspace,
-  } = await import('@/lib/daemon/daemon-workspaces')
-
-  // Cloud identity first so listDaemonWorkspaces(teamId, agentId) sees the row.
-  const created = await createDaemonWorkspace({
-    teamId,
-    agentId,
-    createdByMemberId: memberId,
-    name,
-    path: workspacePath,
-  })
-
-  const agent = await getCurrentDaemonWorkspaceAgent(teamId).catch(() => null)
-  if (agent && !agent.defaultWorkspaceId) {
-    try {
-      await setAgentDefaultWorkspace(agentId, created.id)
-    } catch (e) {
-      console.warn('[daemon-onboarding] set default workspace failed', e)
-    }
-  }
-
-  // Local daemon registry (cron / model catalog). Needs daemon cloud auth.
-  // checkCloudSession already ran before us — if it left cloudAuthExpired,
-  // skip without spinning; otherwise one probe is enough.
-  if (useDaemonOnboardingStore.getState().cloudAuthExpired) return false
-  const auth = await fetchDaemonCloudAuthStatus()
-  if (auth !== 'ok') return false
-  const { invoke } = await import('@tauri-apps/api/core')
-  await invoke('register_daemon_workspace', { workspacePath })
-  return true
+async function ensureDefaultWorkspaceRegistered(_teamId: string): Promise<void> {
+  if (useDaemonOnboardingStore.getState().cloudAuthExpired) return
+  const { ensureDaemonDefaultWorkspace } = await import('@/lib/daemon/local-daemon-workspaces')
+  const row = await ensureDaemonDefaultWorkspace()
+  if (!row) throw new Error('daemon did not provide a default workspace')
+  const { invalidateEffectiveWorkspacePath } = await import('@/lib/workspace/effective-workspace')
+  invalidateEffectiveWorkspacePath()
 }
 
 /**

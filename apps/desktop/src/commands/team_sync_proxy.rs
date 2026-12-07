@@ -1,7 +1,7 @@
 //! Plan B Task 5 — loopback HTTP client for the daemon's team-sync endpoints.
 //!
 //! The daemon owns team-sync now: it stores team secrets, materializes the
-//! global team directory + per-workspace `teamclu-team` symlink, runs the
+//! global team directory and links it into the workspaces it owns, runs the
 //! actual OSS sync, and surfaces conflicts/versions. The desktop only
 //! *delivers* the secrets and *triggers* link/sync over the daemon's local
 //! HTTP server.
@@ -9,10 +9,10 @@
 //! Discovery, the shared HTTP client and the root→session token exchange (with
 //! its cache — one exchange per scope set, not one per call) live in
 //! [`crate::daemon_client`]. This file knows the routes:
-//!   - `POST /v1/team/sync`              `{ workspacePath?, forceSync, allowBulkAdd }` scope `workspace:write`
+//!   - `POST /v1/team/sync`              `{ forceSync, allowBulkAdd }`  scope `workspace:write`
 //!   - `GET  /v1/team/sync/status?teamId`                              scope `workspace:read`
 //!   - `POST /v1/team/secrets`           `{ teamId, ossTeamSecret? }`   scope `workspace:write`
-//!   - `POST /v1/team/link`              `{ path }`                    scope `workspace:write`
+//!   - `POST /v1/team/link`              `{}`                          scope `workspace:write`
 //!   - `GET  /v1/team/conflicts?teamId`                               scope `workspace:read`
 //!   - `GET  /v1/team/remote-pending?teamId`                          scope `workspace:read`
 //!   - `POST /v1/team/conflicts/resolve` `{ teamId, path, sidecar?, choice }` scope `workspace:write`
@@ -89,21 +89,16 @@ fn urlencode(value: &str) -> String {
 
 // ─── typed helpers ─────────────────────────────────────────────────────────
 
-/// `POST /v1/team/sync` `{ workspacePath?, forceSync? }` — trigger a team sync.
+/// `POST /v1/team/sync` `{ forceSync? }` — trigger a team sync.
 ///
-/// The workspace is optional and never decides what is synced — the daemon
-/// syncs the team's own tree under its amuxd home. Passing one only asks the
-/// daemon to repair that workspace's team links on the way through.
+/// No workspace: the daemon syncs the team's own tree under its amuxd home and
+/// keeps the team links of the workspaces it registered in repair itself.
 pub async fn daemon_team_sync(
-    workspace_path: Option<&str>,
     force_sync: bool,
     allow_bulk_add: bool,
 ) -> Result<serde_json::Value, String> {
     let body = wire::TeamSyncRequest {
-        workspace_path: workspace_path
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-            .map(str::to_owned),
+        workspace_path: None,
         force_sync,
         allow_bulk_add,
     };
@@ -186,11 +181,11 @@ pub async fn daemon_team_secrets(
     .await
 }
 
-/// `POST /v1/team/link` `{ path }` — materialize the global team dir + symlink.
-pub async fn daemon_team_link(workspace_path: &str) -> Result<serde_json::Value, String> {
-    let body = wire::TeamLinkRequest {
-        path: Some(workspace_path.to_owned()),
-    };
+/// `POST /v1/team/link` `{}` — materialize the team's global directory.
+///
+/// No path: linking a workspace is the daemon's job when it registers one.
+pub async fn daemon_team_link() -> Result<serde_json::Value, String> {
+    let body = wire::TeamLinkRequest { path: None };
     daemon_request(
         reqwest::Method::POST,
         "/v1/team/link",
@@ -301,24 +296,15 @@ pub async fn daemon_team_restore_version(
 /// (common after daemon restart or a deferred delivery at enable time), the
 /// secret is re-pushed once before returning — same self-heal as `oss_sync_now`.
 #[tauri::command]
-pub async fn team_env_runtime_status(
-    team_id: String,
-    workspace_path: Option<String>,
-) -> Result<bool, String> {
+pub async fn team_env_runtime_status(team_id: String) -> Result<bool, String> {
     if team_id.trim().is_empty() {
         return Ok(false);
     }
     if daemon_team_env_available(&team_id).await? {
         return Ok(true);
     }
-    if let Some(wp) = workspace_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if redeliver_local_team_secret(&team_id, Some(wp)).await {
-            return daemon_team_env_available(&team_id).await;
-        }
+    if redeliver_local_team_secret(&team_id).await {
+        return daemon_team_env_available(&team_id).await;
     }
     Ok(false)
 }
@@ -331,79 +317,53 @@ fn is_missing_team_secret_error(msg: &str) -> bool {
     msg.contains("no OSS team secret")
 }
 
-/// Resolve the team secret from desktop-local storage (`team_secret_store` blob
-/// key, then inline `team.envSecret` / blob fallback via `resolve_team_env_secret`).
-fn local_team_secret_for_redelivery(workspace_path: &str, team_id: &str) -> Option<String> {
-    if let Ok(secret) =
-        crate::commands::team_secret_store::load_team_secret(workspace_path, team_id)
-    {
-        if !secret.trim().is_empty() {
-            return Some(secret);
-        }
-    }
-    teamclu_runtime_env::env_catalog::resolve_team_env_secret(
-        std::path::Path::new(workspace_path),
-        Some(team_id),
-        Some(crate::commands::APP_SHORT_NAME),
-    )
-}
-
-/// Re-deliver the locally-stored team secret to the daemon and re-link the
-/// workspace. Best-effort self-heal for the "no OSS team secret" state: the
-/// desktop is the source of truth for the secret (persisted in
-/// `team_secret_store`), so if the daemon is missing it we push it back.
+/// Re-deliver the locally-stored team secret to the daemon. Best-effort
+/// self-heal for the "no OSS team secret" state: the desktop's personal secret
+/// store (`team_secret_store`) holds the secret the user entered, so if the
+/// daemon is missing it we push it back.
 ///
-/// Needs a workspace: the secret lookup reads the legacy per-workspace stores,
-/// and the re-link is per-workspace by definition. With no folder open there is
-/// nothing to recover from, so the caller's sync simply reports the daemon's
-/// own error instead.
-///
-/// Returns `true` if a secret existed locally and was delivered, `false`
-/// otherwise (no workspace, no local secret, or delivery failed).
-async fn redeliver_local_team_secret(team_id: &str, workspace_path: Option<&str>) -> bool {
-    let Some(workspace_path) = workspace_path.map(str::trim).filter(|p| !p.is_empty()) else {
-        return false;
-    };
-    let Some(secret) = local_team_secret_for_redelivery(workspace_path, team_id) else {
+/// Returns `true` if a secret existed locally and was delivered.
+async fn redeliver_local_team_secret(team_id: &str) -> bool {
+    let Some(secret) = crate::commands::team_secret_store::load_team_secret(team_id)
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+    else {
         return false;
     };
     if daemon_team_secrets(team_id, Some(&secret)).await.is_err() {
         return false;
     }
-    // Re-link is non-fatal — the secret is what unblocks sync.
-    let _ = daemon_team_link(workspace_path).await;
+    // Non-fatal — the secret is what unblocks sync.
+    let _ = daemon_team_link().await;
     true
 }
 
-/// `oss_sync_now(workspacePath?, teamId)` — trigger a team sync via the daemon.
+/// `oss_sync_now(teamId)` — trigger a team sync via the daemon.
 ///
-/// `workspacePath` is optional: team sync is per team, not per workspace, so
-/// this works with no folder open. When one is given it also gets its team
-/// links repaired, and it is what the secret self-heal below reads.
+/// Team sync is per team, not per workspace; a `workspacePath` argument from
+/// an older frontend is ignored.
 ///
 /// The frontend only reads back fresh status afterwards (it does not depend on
 /// the exact `{pulled,pushed,conflicts}` numbers), so we map the daemon's sync
 /// response into that shape, defaulting any missing field to `0`.
 #[tauri::command]
 pub async fn oss_sync_now(
-    workspace_path: Option<String>,
     team_id: String,
     allow_bulk_add: Option<bool>,
 ) -> Result<serde_json::Value, String> {
-    let workspace_path = workspace_path.as_deref();
     // Defaults to false: this flag is a person's answer to "you added N files
     // at once — send them?", so it has to be passed explicitly every time.
     let allow_bulk_add = allow_bulk_add.unwrap_or(false);
-    let mut status = daemon_team_sync(workspace_path, true, allow_bulk_add).await?;
+    let mut status = daemon_team_sync(true, allow_bulk_add).await?;
     // Self-heal: if the daemon reports it has no team secret, re-deliver the
     // locally-stored one and retry the sync once.
     if status
         .get("lastError")
         .and_then(|v| v.as_str())
         .is_some_and(is_missing_team_secret_error)
-        && redeliver_local_team_secret(&team_id, workspace_path).await
+        && redeliver_local_team_secret(&team_id).await
     {
-        status = daemon_team_sync(workspace_path, true, allow_bulk_add).await?;
+        status = daemon_team_sync(true, allow_bulk_add).await?;
     }
     Ok(map_sync_result(&status))
 }
@@ -429,16 +389,11 @@ fn map_sync_result(status: &serde_json::Value) -> serde_json::Value {
     })
 }
 
-/// `oss_sync_status(workspacePath?, teamId)` — current sync status from the daemon.
+/// `oss_sync_status(teamId)` — current sync status from the daemon.
 ///
-/// Returns the daemon status JSON verbatim. The daemon keys status by team; the
-/// optional `workspacePath` only feeds the secret self-heal below.
+/// Returns the daemon status JSON verbatim. The daemon keys status by team.
 #[tauri::command]
-pub async fn oss_sync_status(
-    workspace_path: Option<String>,
-    team_id: String,
-) -> Result<serde_json::Value, String> {
-    let workspace_path = workspace_path.as_deref();
+pub async fn oss_sync_status(team_id: String) -> Result<serde_json::Value, String> {
     let status = daemon_team_sync_status(&team_id).await?;
     // Self-heal a stale "no OSS team secret" state: the desktop holds the secret
     // locally, so re-deliver it and run a sync so the daemon clears its
@@ -449,50 +404,44 @@ pub async fn oss_sync_status(
         .get("lastError")
         .and_then(|v| v.as_str())
         .is_some_and(is_missing_team_secret_error)
-        && redeliver_local_team_secret(&team_id, workspace_path).await
+        && redeliver_local_team_secret(&team_id).await
     {
-        let _ = daemon_team_sync(workspace_path, true, false).await;
+        let _ = daemon_team_sync(true, false).await;
         return daemon_team_sync_status(&team_id).await;
     }
     Ok(status)
 }
 
-/// `oss_sync_list_versions(workspacePath, teamId, path, cursor?)`.
+/// `oss_sync_list_versions(teamId, path, cursor?)`.
 #[tauri::command]
 pub async fn oss_sync_list_versions(
-    workspace_path: String,
     team_id: String,
     path: String,
     cursor: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    let _ = &workspace_path;
     daemon_team_versions(&team_id, &path, cursor.as_deref()).await
 }
 
-/// `oss_sync_restore_version(workspacePath, teamId, path, contentHash)`.
+/// `oss_sync_restore_version(teamId, path, contentHash)`.
 #[tauri::command]
 pub async fn oss_sync_restore_version(
-    workspace_path: String,
     team_id: String,
     path: String,
     content_hash: String,
 ) -> Result<(), String> {
-    let _ = &workspace_path;
     daemon_team_restore_version(&team_id, &path, &content_hash).await
 }
 
-/// `oss_sync_resolve_conflict(workspacePath, teamId, path, choice)`.
+/// `oss_sync_resolve_conflict(teamId, path, choice)`.
 ///
 /// `choice` is the camelCase string the frontend already sends
 /// (`keepRemote` | `keepLocal`); forwarded verbatim to the daemon.
 #[tauri::command]
 pub async fn oss_sync_resolve_conflict(
-    workspace_path: String,
     team_id: String,
     path: String,
     choice: String,
 ) -> Result<(), String> {
-    let _ = &workspace_path;
     daemon_team_resolve_conflict(&team_id, &path, None, &choice).await
 }
 

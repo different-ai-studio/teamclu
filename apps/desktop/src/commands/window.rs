@@ -1,69 +1,11 @@
-//! Multi-window support — Phase 2 MVP.
+//! Window helpers: the tray's settings-only panel window and the title setter.
 //!
-//! The window registry maps window labels to workspace paths so that
-//! commands can resolve the correct workspace for the calling window.
-
-use std::collections::HashMap;
-use std::sync::Mutex;
+//! Windows are not bound to workspaces any more. The daemon owns workspaces
+//! (see `commands::daemon_workspaces`); a window only shows one.
 
 #[cfg(target_os = "macos")]
 use tauri::TitleBarStyle;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
-
-/// window_label → workspace_path mapping for every workspace-owning window.
-///
-/// Both the main window (label `"main"`) and secondary windows opened via
-/// `create_workspace_window` register here. Commands resolve their workspace
-/// from the calling window's label so that, in multi-window mode, an event
-/// from window A never routes to window B's workspace.
-#[derive(Default)]
-pub struct WindowRegistry {
-    pub windows: Mutex<HashMap<String, String>>,
-    /// Single-window fallback: last registered workspace path.
-    pub current_workspace: Mutex<Option<String>>,
-}
-
-/// Insert or update the label → workspace mapping.
-/// Also updates the single-window fallback.
-pub fn bind_window_to_workspace(registry: &WindowRegistry, label: &str, workspace_path: &str) {
-    if let Ok(mut windows) = registry.windows.lock() {
-        windows.insert(label.to_string(), workspace_path.to_string());
-    }
-    if let Ok(mut cw) = registry.current_workspace.lock() {
-        *cw = Some(workspace_path.to_string());
-    }
-}
-
-/// Look up the workspace path associated with a window label.
-pub fn workspace_for_window(registry: &WindowRegistry, label: &str) -> Option<String> {
-    registry.windows.lock().ok()?.get(label).cloned()
-}
-
-/// Resolve the workspace for the calling window.
-///
-/// Take [`tauri::Window`], not `WebviewWindow`: native URL tabs attach a child
-/// webview, and Tauri then refuses to inject `WebviewWindow` (`current webview
-/// is not a WebviewWindow`). `Window` still resolves.
-///
-/// Strategy:
-/// 1. Look up the window label in `WindowRegistry` — this is authoritative once
-///    the workspace is selected.
-/// 2. Fall back to `current_workspace` for the single-window flow before
-///    the registry is populated.
-pub fn current_workspace_for_window(
-    window: &tauri::Window,
-    registry: &WindowRegistry,
-) -> Result<String, String> {
-    if let Some(ws) = workspace_for_window(registry, window.label()) {
-        return Ok(ws);
-    }
-    registry
-        .current_workspace
-        .lock()
-        .ok()
-        .and_then(|cw| cw.clone())
-        .ok_or_else(|| "No workspace path set. Please select a workspace first.".to_string())
-}
 
 const LOCAL_AGENT_PANEL_LABEL: &str = "local-agent-panel";
 
@@ -118,49 +60,7 @@ pub fn open_local_agent_panel_window(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Bind the calling window to a workspace path.
-///
-/// Daemon-mode startup no longer goes through `start_opencode`, so the frontend
-/// must call this after `setWorkspace` so window-scoped IPC commands can resolve
-/// the active workspace (env catalog, MCP, etc.).
-#[tauri::command]
-pub async fn register_window_workspace(
-    window: tauri::Window,
-    registry: tauri::State<'_, WindowRegistry>,
-    workspace_path: String,
-) -> Result<(), String> {
-    if workspace_path.trim().is_empty() {
-        return Err("workspace_path is empty".to_string());
-    }
-    // The binding itself is a map insert and happens before the first await, so
-    // a command issued right after this one already resolves the workspace.
-    bind_window_to_workspace(&registry, window.label(), &workspace_path);
-    // Second line of defence for the narrowed fs scope (SEC-2 / ADR-0009). The
-    // frontend already grants the workspace at the top of `setWorkspace`, which
-    // is what actually orders the grant before the first read; this covers any
-    // path that reaches a window binding without going through that store.
-    if let Err(e) =
-        crate::fs_scope::allow_directory(window.app_handle(), std::path::Path::new(&workspace_path))
-    {
-        log::warn!("[FsScope] {e}");
-    }
-    // Everything below touches disk (env index, personal secret blob) and used
-    // to run inline on the main thread (PERF-3).
-    tokio::task::spawn_blocking(move || {
-        // Personal values are machine-global; backfill this workspace's envVars
-        // cache so settings/diagnostics stay aligned after switching projects.
-        if let Err(e) = super::env_vars::derive_personal_env_index_from_blob(&workspace_path) {
-            log::error!(
-                "[EnvVars] Warning: failed to derive personal env index on workspace bind: {}",
-                e
-            );
-        }
-    })
-    .await
-    .map_err(|e| format!("register_window_workspace task failed: {e}"))
-}
-
-/// Update the title of the calling window (used by the frontend after workspace selection).
+/// Update the title of the calling window (used by the frontend when it shows a workspace).
 /// This keeps the dock right-click menu label in sync with the active workspace.
 #[tauri::command]
 pub fn set_window_title(window: tauri::Window, title: String) {

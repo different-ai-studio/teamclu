@@ -414,8 +414,11 @@ fn install_engine(_app: &AppHandle, _model_variant: VoiceModelVariant) -> Result
     platform_support()
 }
 
+/// Start capturing. Transcripts land in `<workspace>/voice-transcripts/`, and
+/// that workspace must be one the daemon owns — the desktop has none of its
+/// own to vouch for.
 #[tauri::command]
-pub fn voice_input_start(
+pub async fn voice_input_start(
     app: AppHandle,
     state: State<'_, VoiceInputState>,
     recording_id: String,
@@ -424,6 +427,7 @@ pub fn voice_input_start(
     speaker_diarization: bool,
 ) -> Result<(), String> {
     platform_support()?;
+    super::daemon_workspaces::ensure_known_root(&workspace_path).await?;
     let root = install_dir(&app)?;
     let model_variant = installed_variant(&root).ok_or("FunASR is not installed")?;
     let workspace_path = std::path::PathBuf::from(workspace_path)

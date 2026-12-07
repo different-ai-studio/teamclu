@@ -11,7 +11,6 @@ import {
 import { resolveAgentSessionModel } from '@/lib/agent/resolve-agent-session-model'
 import { useAgentModelPickStore } from '@/stores/agent-model-pick-store'
 import { useRuntimeStateStore } from '@/stores/runtime-state-store'
-import { useWorkspaceStore } from '@/stores/workspace'
 import {
   upsertSessionsBatch,
   upsertSessionParticipantsBatch,
@@ -27,9 +26,7 @@ import {
   summarizeText,
 } from '@/lib/session/session-flow-log'
 import {
-  ensureCloudWorkspaceIdForAgentRuntime,
   loadAgentWorkspaceLookups,
-  resolveCloudWorkspaceIdForLocalPath,
   runtimeStartWorkspaceArgs,
 } from '@/lib/teamclu/resolve-runtime-start-workspace'
 import { resolveSessionWorkspacePath } from '@/lib/session/session-by-workspace'
@@ -250,8 +247,7 @@ const workspaceBindingPrefetch = new Map<
 
 function workspaceBindingKey(teamId: string, agentActorIds: readonly string[]): string {
   const agents = agentActorIds.map((id) => id.trim()).filter(Boolean).sort().join(',')
-  const folder = useWorkspaceStore.getState().workspacePath?.trim() || ''
-  return `${teamId.trim()}|${agents}|${folder}`
+  return `${teamId.trim()}|${agents}`
 }
 
 /**
@@ -314,48 +310,25 @@ async function computeLocalDaemonWorkspaceBinding(
   if (!localDaemonActorId) return null
   if (!agentActorIds.some((id) => id.trim() === localDaemonActorId)) return null
 
-  // The agent's own workspace outranks the window folder.
-  //
-  // The folder is ambient UI state, and `teamclu-workspace-path` survives
-  // restarts, so a path that arrived from another machine sticks. Resolving it
-  // matches on the path string alone — it happily returns the workspace row
-  // another member created for the same-looking path — and the seat written
-  // from it names a directory this daemon does not have. The start is then
-  // refused with WORKSPACE_PATH_UNAVAILABLE and the outbox retries forever,
-  // which surfaces as "the agent is offline".
-  //
-  // Observed 2026-09-23: `/Users/liziliu/TeamClu` in this client's stored
-  // folder, a valid cloud workspace row behind it, and every new session with
-  // this daemon stuck retrying. The agent's own default pointed at a real
-  // local path the whole time.
-  const ownWorkspace = await localDaemonOwnWorkspace(trimmedTeam, localDaemonActorId)
-  if (ownWorkspace) {
-    return {
-      agentId: localDaemonActorId,
-      workspaceId: ownWorkspace.workspaceId,
-      path: ownWorkspace.path,
+  // The agent's own workspace — its default, else one it owns. Never the
+  // window's folder: the desktop owns no workspace (ADR-0017), and resolving a
+  // window path by string is how a path from another machine got seated and
+  // every start was refused with WORKSPACE_PATH_UNAVAILABLE (#1579).
+  let ownWorkspace = await localDaemonOwnWorkspace(trimmedTeam, localDaemonActorId)
+  if (!ownWorkspace) {
+    // An agent with no workspace yet: the daemon creates and registers its
+    // default, then it is the agent's own like any other.
+    const { ensureDaemonDefaultWorkspace } = await import('@/lib/daemon/local-daemon-workspaces')
+    if (await ensureDaemonDefaultWorkspace()) {
+      ownWorkspace = await localDaemonOwnWorkspace(trimmedTeam, localDaemonActorId)
     }
   }
-
-  const path = useWorkspaceStore.getState().workspacePath?.trim() || ''
-  if (!path) return null
-
-  let workspaceId =
-    (await resolveCloudWorkspaceIdForLocalPath(trimmedTeam, path, {
-      agentActorId: localDaemonActorId,
-    })) ?? ''
-  if (!workspaceId) {
-    const createdByMemberId = useCurrentTeamStore.getState().currentMember?.id?.trim() || null
-    workspaceId = await ensureCloudWorkspaceIdForAgentRuntime({
-      teamId: trimmedTeam,
-      agentActorId: localDaemonActorId,
-      localWorkspacePath: path,
-      createdByMemberId,
-    })
+  if (!ownWorkspace) return null
+  return {
+    agentId: localDaemonActorId,
+    workspaceId: ownWorkspace.workspaceId,
+    path: ownWorkspace.path,
   }
-  const trimmedId = workspaceId.trim()
-  if (!trimmedId) return null
-  return { agentId: localDaemonActorId, workspaceId: trimmedId, path }
 }
 
 interface CreateSessionWithFirstMessageArgs {
