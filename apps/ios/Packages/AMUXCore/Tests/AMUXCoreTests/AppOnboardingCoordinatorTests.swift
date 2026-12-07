@@ -975,6 +975,56 @@ struct AppOnboardingCoordinatorTests {
     }
 }
 
+@Suite("AppOnboardingCoordinator — notification team switch")
+struct NotificationTeamSwitchTests {
+    private let alpha = TeamSummary(id: "team-1", name: "Alpha", slug: "alpha", role: "owner")
+    private let beta = TeamSummary(id: "team-2", name: "Beta", slug: "beta", role: "member")
+
+    @MainActor
+    private func readyOnAlpha() async -> (AppOnboardingCoordinator, InMemoryOnboardingStore) {
+        let store = InMemoryOnboardingStore(bootstrap: AppBootstrap(
+            memberActorID: "m1", teams: [alpha, beta],
+            memberActorIDByTeam: ["team-1": "m1", "team-2": "m2"]
+        ))
+        let coordinator = AppOnboardingCoordinator(store: store)
+        await coordinator.bootstrap(preferringTeamID: "team-1")
+        return (coordinator, store)
+    }
+
+    @MainActor
+    @Test("a push for another team the user belongs to switches to it")
+    func switchesToAMemberTeam() async throws {
+        let (coordinator, store) = await readyOnAlpha()
+        try #require(coordinator.currentContext?.team.id == "team-1")
+        await store.setMyTeams([
+            MembershipTeam(id: "team-1", name: "Alpha", slug: "alpha", orgID: nil, orgName: nil),
+            MembershipTeam(id: "team-2", name: "Beta", slug: "beta", orgID: nil, orgName: nil),
+        ])
+
+        let switched = await coordinator.switchTeamForNotification("team-2")
+
+        #expect(switched)
+        #expect(coordinator.currentContext?.team.id == "team-2")
+        #expect(coordinator.route == .ready)
+    }
+
+    @MainActor
+    @Test("a push for a team the user is not in stays put")
+    func ignoresAForeignTeam() async throws {
+        let (coordinator, store) = await readyOnAlpha()
+        try #require(coordinator.currentContext?.team.id == "team-1")
+        await store.setMyTeams([
+            MembershipTeam(id: "team-1", name: "Alpha", slug: "alpha", orgID: nil, orgName: nil),
+        ])
+
+        let switched = await coordinator.switchTeamForNotification("team-9")
+
+        #expect(!switched)
+        #expect(coordinator.currentContext?.team.id == "team-1")
+        #expect(coordinator.route == .ready)
+    }
+}
+
 private actor InMemoryOnboardingStore: AppOnboardingStore {
     var bootstrapResult: AppBootstrap
     let bootstrapAfterClaimResult: AppBootstrap?
@@ -1063,7 +1113,9 @@ private actor InMemoryOnboardingStore: AppOnboardingStore {
         }
         throw InMemoryError.missingCreatedTeam
     }
-    func listAllMyTeams() async throws -> [MembershipTeam] { [] }
+    var myTeams: [MembershipTeam] = []
+    func setMyTeams(_ value: [MembershipTeam]) { myTeams = value }
+    func listAllMyTeams() async throws -> [MembershipTeam] { myTeams }
     func setIdentities(_ value: [MyIdentity]) { identities = value }
     func listMyIdentities() async throws -> [MyIdentity] { identities }
     func switchIdentity(userID: String) async throws { switchedIdentityIDs.append(userID) }

@@ -470,7 +470,7 @@ struct CloudAPIRepositoryTests {
         try await sessions.setSessionPinned(sessionId: "s-1", pinned: true)
         try await sessions.setSessionPinned(sessionId: "s-1", pinned: false)
         let reporter = CloudAPILiveActivityTokenReporter(client: client, deviceID: "device 1")
-        try await reporter.register(sessionID: "s-1", token: "00ff00ff00ff00ff")
+        try await reporter.register(sessionID: "s-1", token: "00ff00ff00ff00ff", agentActorID: "agent-1")
         try await reporter.unregister(sessionID: "s-1", token: "00ff00ff00ff00ff")
 
         let requests = await recorder.requests
@@ -484,6 +484,7 @@ struct CloudAPIRepositoryTests {
         let json = try #require(try JSONSerialization.jsonObject(with: body) as? [String: Any])
         #expect(json["deviceId"] as? String == "device 1")
         #expect(json["token"] as? String == "00ff00ff00ff00ff")
+        #expect(json["agentActorId"] as? String == "agent-1")
         #expect(requests[3].url?.query == "deviceId=device%201&token=00ff00ff00ff00ff")
     }
 

@@ -213,27 +213,18 @@ public final class SessionListViewModel {
             guard let self else { return }
             let ctx = ModelContext(container)
 
-            // Wait for MQTT connect (same pattern as the runtime-state loop).
-            var waited = 0
-            while mqtt.connectionState != .connected {
-                try? await Task.sleep(for: .milliseconds(200))
-                if Task.isCancelled { return }
-                waited += 200
-                if waited >= 15_000 {
-                    NSLog("[SessionListVM] inbox: timed out waiting for MQTT")
-                    return
-                }
-            }
-
-            do {
-                try await mqtt.subscribe(topic)
-                NSLog("[SessionListVM] inbox: subscribed to %@", topic)
-            } catch {
-                NSLog("[SessionListVM] inbox: subscribe failed: %@", String(describing: error))
-                return
-            }
-
+            // Listen first, so a ping published the moment the SUBACK lands
+            // is not missed.
             let stream = await hub.messages(matching: { msg in msg.topic == topic })
+
+            // Subscribe until it takes — however long MQTT takes to come up —
+            // and again after every reconnect. Giving up after one wait, as
+            // this did (15 s), left the unread dot dead for the whole run.
+            let subscriber = Task {
+                await Self.keepSubscribed(topic: topic, mqtt: mqtt)
+            }
+            defer { subscriber.cancel() }
+
             for await msg in stream {
                 if Task.isCancelled { return }
                 switch parseInboxEnvelope(topic: msg.topic, payload: msg.payload, expectedUserID: userID) {
@@ -243,6 +234,41 @@ public final class SessionListViewModel {
                     NSLog("[SessionListVM] inbox: parse failed (%@)", String(describing: err))
                 }
             }
+        }
+    }
+
+    /// Subscribes to `topic`, retrying with backoff (1 s doubling to 30 s)
+    /// until the broker acknowledges, then re-subscribes on every accepted
+    /// connection. Runs until cancelled.
+    nonisolated static func keepSubscribed(
+        topic: String,
+        mqtt: MQTTService,
+        initialDelay: Duration = .seconds(1),
+        maxDelay: Duration = .seconds(30)
+    ) async {
+        // Opened before the first attempt so a connect that lands during it
+        // is not missed.
+        let accepted = mqtt.connectionAccepted()
+        var delay = initialDelay
+        while !Task.isCancelled {
+            if mqtt.connectionState == .connected {
+                do {
+                    try await mqtt.subscribe(topic)
+                    NSLog("[SessionListVM] inbox: subscribed to %@", topic)
+                    break
+                } catch {
+                    NSLog("[SessionListVM] inbox: subscribe failed (%@); retrying", String(describing: error))
+                }
+            }
+            try? await Task.sleep(for: delay)
+            delay = min(delay * 2, maxDelay)
+        }
+        for await _ in accepted {
+            if Task.isCancelled { return }
+            // The broker forgot every subscription with the old connection.
+            // `restoreSubscriptions` replays claimed topics too; this covers
+            // the case where the replay's SUBSCRIBE was lost.
+            try? await mqtt.subscribe(topic)
         }
     }
 
@@ -820,6 +846,10 @@ public final class SessionListViewModel {
             if let hasUnread = record.hasUnread { session.hasUnread = hasUnread }
             if let state = record.callerState {
                 session.unreadCount = state.unreadCount
+                // The count is the finer signal: an older FC flagged a session
+                // unread when its newest message was the caller's own, which
+                // drew an empty dot with nothing to read.
+                session.hasUnread = state.unreadCount > 0
                 session.lastReadAt = state.lastReadAt
                 if state.pinnedAt == nil && session.isPinned && !localPinsUploaded {
                     // A pre-sync local pin: keep it and send it up.
