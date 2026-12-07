@@ -1148,6 +1148,14 @@ fn gateway_turn_failure_notice(error: &CoreError) -> String {
         }
         None => {}
     }
+    // A provider content filter: retrying the same content is blocked again,
+    // so "request failed: <vendor English>" is the wrong advice.
+    if crate::runtime::content_moderation::detect(&rendered) {
+        return teamclu_gateway::i18n::t(
+            teamclu_gateway::i18n::MsgKey::ContentModerationBlocked,
+            locale,
+        );
+    }
     let detail = rendered
         .strip_prefix("turn: ")
         .unwrap_or(&rendered)

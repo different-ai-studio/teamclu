@@ -26,7 +26,9 @@
 //!   - `{"turn_status":"failed"}` — the model provider errored out
 //!     (host/extension noise is *not* this; see `AcpErrorKind::SideChannel`).
 //!     Adds `"failure_reason": "insufficient_credits" | "quota_exceeded"` when
-//!     the AI gateway refused the turn for credits (`runtime::credit_error`).
+//!     the AI gateway refused the turn for credits (`runtime::credit_error`),
+//!     or `"content_moderation"` when a provider's content filter blocked it
+//!     (`runtime::content_moderation`).
 //!   - `{"turn_status":"no_final_reply"}` — Idle with no final prose
 //!     (frontends hide the English notice and render a localized strip)
 //!   - `{"turn_status":"skill_created_in_unsupported_directory", ...}` —
@@ -370,6 +372,11 @@ impl TurnAggregator {
                             .or_else(|| crate::runtime::credit_error::detect(&err.message))
                         {
                             self.turn_failure_reason = Some(kind.code());
+                        } else if crate::runtime::content_moderation::detect(&err.details)
+                            || crate::runtime::content_moderation::detect(&err.message)
+                        {
+                            self.turn_failure_reason =
+                                Some(crate::runtime::content_moderation::CONTENT_MODERATION);
                         }
                     }
                 }
@@ -832,6 +839,30 @@ mod tests {
             amux::AgentStatus::Idle,
         ));
         assert_eq!(emitted[0].metadata_json, r#"{"turn_status":"failed"}"#);
+    }
+
+    #[test]
+    fn a_moderation_block_names_its_reason() {
+        let mut agg = TurnAggregator::new();
+        agg.ingest(&status_change(
+            amux::AgentStatus::Idle,
+            amux::AgentStatus::Active,
+        ));
+        agg.ingest(&amux::AcpEvent {
+            event: Some(amux::acp_event::Event::Error(amux::AcpError {
+                message: "model provider error".into(),
+                details: "400 Output data may contain inappropriate content.".into(),
+            })),
+            model: String::new(),
+        });
+        let emitted = agg.ingest(&status_change(
+            amux::AgentStatus::Active,
+            amux::AgentStatus::Idle,
+        ));
+        assert_eq!(emitted.len(), 1);
+        let md: serde_json::Value = serde_json::from_str(&emitted[0].metadata_json).unwrap();
+        assert_eq!(md["turn_status"], "failed");
+        assert_eq!(md["failure_reason"], "content_moderation");
     }
 
     #[test]
