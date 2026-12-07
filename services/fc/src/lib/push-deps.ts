@@ -3,6 +3,7 @@ import { REALTIME_TRANSPORT_OPTS } from './supabase-repo/shared.js';
 import { createApnsJwtCache } from './apns-jwt.js';
 import { createApnsClient, createApnsTransportPool } from './apns.js';
 import { createMqttPublisher } from './mqtt-client.js';
+import { aliyunPushFromEnv } from './aliyun-push.js';
 
 // ---------------------------------------------------------------------------
 // Push-notification dependency wiring (APNS + MQTT + token store).
@@ -181,7 +182,8 @@ function buildPushDeps() {
       return data ? { kind: data.actor_type as string, avatarUrl: (data.avatar_url as string | null) ?? null } : null;
     },
   };
-  return { sb, apns: buildApns(), mqtt: buildMqtt() };
+  // Android via Aliyun EMAS (#2234); null when ALIYUN_PUSH_* is not set.
+  return { sb, apns: buildApns(), mqtt: buildMqtt(), aliyun: aliyunPushFromEnv() };
 }
 export function pushDeps() {
   if (_pushDeps) return _pushDeps;

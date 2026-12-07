@@ -587,6 +587,52 @@ test("POST /v1/devices/push-token carries topic and environment", async () => {
   }
 });
 
+test("POST /v1/devices/push-token accepts an Android EMAS deviceId (#2234)", async () => {
+  const repo = fakeRepo();
+  const response = await handleBusinessApiRequest({
+    httpMethod: "POST",
+    path: "/v1/devices/push-token",
+    headers: { Authorization: "Bearer token" },
+    // topic/environment are APNs-only: dropped for aliyun, even malformed ones.
+    body: JSON.stringify({
+      deviceId: "d1", platform: "android", provider: "aliyun", token: "emas-device",
+      appVersion: "0.1.0", topic: "bad topic!", environment: "staging",
+    }),
+  }, { createRepository: () => repo });
+  assert.equal(response.statusCode, 204);
+  assert.deepEqual(repo.calls[0], {
+    method: "registerDevicePushToken",
+    input: { deviceId: "d1", platform: "android", provider: "aliyun", token: "emas-device", appVersion: "0.1.0", topic: null, environment: null },
+  });
+
+  for (const extra of [
+    { provider: "aliyun", platform: "ios" },
+    { provider: "aliyun" },
+    { provider: "fcm", platform: "android" },
+    { platform: "watch" },
+  ]) {
+    const r2 = fakeRepo();
+    const bad = await handleBusinessApiRequest({
+      httpMethod: "POST",
+      path: "/v1/devices/push-token",
+      headers: { Authorization: "Bearer token" },
+      body: JSON.stringify({ deviceId: "d1", token: "abc", ...extra }),
+    }, { createRepository: () => r2 });
+    assert.equal(bad.statusCode, 400, JSON.stringify(extra));
+    assert.equal(r2.calls.length, 0);
+  }
+
+  const revoke = fakeRepo();
+  const del = await handleBusinessApiRequest({
+    httpMethod: "DELETE",
+    path: "/v1/devices/push-token",
+    headers: { Authorization: "Bearer token" },
+    queryParameters: { deviceId: "d1", provider: "aliyun" },
+  }, { createRepository: () => revoke });
+  assert.equal(del.statusCode, 204);
+  assert.deepEqual(revoke.calls[0].input, { deviceId: "d1", provider: "aliyun" });
+});
+
 test("DELETE /v1/devices/push-token revokes this device's token", async () => {
   const repo = fakeRepo();
   const response = await handleBusinessApiRequest({
