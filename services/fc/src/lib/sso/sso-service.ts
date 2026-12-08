@@ -271,6 +271,21 @@ export function createSsoService(deps: SsoServiceDeps) {
       void task().catch((e) => console.error(`sso: ${label} failed:`, e?.message ?? e));
     });
 
+  /**
+   * One log line per WeCom callback event, so an event that changes nothing
+   * still leaves a trace (FC keeps no access log). Only routing fields: never
+   * AuthCode, tickets or message content.
+   */
+  function logCallbackEvent(route: string, xml: string): void {
+    const parts = [`route=${route}`];
+    for (const name of ["InfoType", "Event", "ChangeType", "SuiteId", "AuthCorpId", "ToUserName"]) {
+      const v = xmlField(xml, name);
+      if (v) parts.push(`${name}=${v}`);
+    }
+    parts.push(`authCode=${xmlField(xml, "AuthCode") ? "yes" : "no"}`);
+    console.info(`sso: WeCom callback ${parts.join(" ")}`);
+  }
+
   function wecom() {
     if (!deps.wecom) {
       throw new ApiError(501, "not_implemented", "WeCom sign-in is not configured on this deployment");
@@ -416,6 +431,10 @@ export function createSsoService(deps: SsoServiceDeps) {
     const { client, directory: d } = directory();
     const infoType = xmlField(xml, "InfoType");
     const corpIdFromXml = xmlField(xml, "AuthCorpId");
+    if ((infoType === "create_auth" || infoType === "reset_permanent_code") && !xmlField(xml, "AuthCode")) {
+      console.warn(`sso: 代开发 ${infoType} carries no AuthCode; ignored`);
+      return;
+    }
     if (infoType === "create_auth") {
       const authCode = xmlField(xml, "AuthCode");
       if (!authCode) return;
@@ -436,7 +455,10 @@ export function createSsoService(deps: SsoServiceDeps) {
       }
     } else if (infoType === "change_auth" && corpIdFromXml) {
       const app = await store.directoryAppForAuthCorp(provider, corpIdFromXml);
-      if (!app) return;
+      if (!app) {
+        console.warn(`sso: 代开发 change_auth from ${corpIdFromXml}, which has no kept authorization; ignored`);
+        return;
+      }
       const checked = await checkDirectory(provider, app.tenantId);
       if (checked?.namesGranted) await fillNames(provider, app.tenantId);
     } else if (infoType === "cancel_auth" && corpIdFromXml) {
@@ -734,6 +756,7 @@ export function createSsoService(deps: SsoServiceDeps) {
         if (!encrypt) return { status: 400, text: "missing Encrypt" };
         const xml = openWithAnyKey(config, { signature, timestamp, nonce, encrypt }, receiveIds);
         const infoType = xmlField(xml, "InfoType");
+        if (infoType !== "suite_ticket") logCallbackEvent("suite", xml);
         const fromDirectoryTemplate =
           !!config.directory && xmlField(xml, "SuiteId") === config.directory.template.suiteId;
         if (fromDirectoryTemplate && infoType !== "suite_ticket") {
@@ -787,7 +810,8 @@ export function createSsoService(deps: SsoServiceDeps) {
         }
         const encrypt = xmlField(args.body, "Encrypt");
         if (!encrypt) return { status: 400, text: "missing Encrypt" };
-        openWecomCallback(config.callback, { signature, timestamp, nonce, encrypt }, "any");
+        const xml = openWecomCallback(config.callback, { signature, timestamp, nonce, encrypt }, "any");
+        logCallbackEvent("data", xml);
         return { status: 200, text: "success" };
       } catch (e) {
         if (e instanceof WecomCryptoError) {
