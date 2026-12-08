@@ -280,7 +280,11 @@ export interface SessionsBackend {
     title: string,
     options?: { lock?: boolean },
   ): Promise<boolean>;
-  archiveSession(sessionId: string, archivedAt: string): Promise<void>;
+  /**
+   * `archivedAt` stamps the archive. `null` clears it — the same field the
+   * chat list filters on (`archived_at is null`).
+   */
+  archiveSession(sessionId: string, archivedAt: string | null): Promise<void>;
   /**
    * Link an existing session to an app (`POST /v1/sessions/:id/app`). Linking
    * to the app it already has is a no-op; another app is a 409. It only links:
@@ -951,9 +955,22 @@ export interface SessionMemberCandidate extends ActorDirectoryEntry {
   is_present: boolean;
 }
 
+/** Seated actor labels from `GET /v1/sessions/:id/roster` (bypasses actor_directory). */
+export type SessionRosterEntry = {
+  actorId: string;
+  displayName: string | null;
+  kind: string | null;
+  isSelf: boolean;
+};
+
 export interface SessionMembersBackend {
   /** `fresh` skips the short-lived shared read; use it when the roster is known to have changed. */
   listParticipants(sessionId: string, options?: { fresh?: boolean }): Promise<ActorDirectoryEntry[]>;
+  /**
+   * Display names for seated actors, read from `actors` (not `actor_directory`).
+   * Use this to label personal agents that directory visibility hides from non-owners.
+   */
+  listRoster(sessionId: string): Promise<SessionRosterEntry[]>;
   /** Drop the shared roster read for a session whose participants changed elsewhere. */
   forgetParticipants?(sessionId: string): void;
   listSessionIdsForActor(actorId: string): Promise<string[]>;
@@ -1521,6 +1538,12 @@ export interface AppSessionRow {
   lastMessageAt: string | null;
   createdAt: string;
   updatedAt: string;
+  /**
+   * Set when the session is archived. The chat list omits those rows; this
+   * list still returns them so the app can offer restore. Absent on a server
+   * that predates the field — the client then trusts its own archive hide.
+   */
+  archivedAt?: string | null;
 }
 
 /** One column of an app table, as `information_schema` describes it. */

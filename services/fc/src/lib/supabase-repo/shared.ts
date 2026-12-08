@@ -141,7 +141,7 @@ export function mapSetTeamMemberRoleError(error: any) {
 // the client contract. Selecting it keeps finalizeDeploy and the data browser
 // from needing a second round trip.
 export const APP_COLUMNS =
-  "id, org_id, name, slug, app_code, function_naming_mode, uses_app_code_domain, type, deployed_revision, runtime, start_spec, artifact_verification, auth_mode, auth_audience, auth_scope, auth_rules, deployed_auth_mode, deployed_type, env_updated_at, env_deployed_at, oauth_client_id, undeploy_operation, provision_status, fc_status, fc_endpoint, fc_function_name, fc_region, deploy_token, deploy_attempt_id, deploy_started_at, custom_domain, custom_domain_verified_at, created_at, updated_at";
+  "id, org_id, name, slug, app_code, function_naming_mode, uses_app_code_domain, type, deployed_revision, runtime, start_spec, artifact_verification, auth_mode, auth_audience, auth_scope, auth_rules, deployed_auth_mode, deployed_type, env_updated_at, env_deployed_at, oauth_client_id, undeploy_operation, provision_status, fc_status, fc_endpoint, fc_function_name, fc_region, deploy_token, deploy_attempt_id, deploy_started_at, custom_domain, custom_domain_verified_at, infra_profile, created_at, updated_at";
 
 export function slugify(name: string): string {
   return (
@@ -384,6 +384,15 @@ export function mapTeam(row) {
 }
 
 export function mapSession(row) {
+  // Per-caller list state, served by both list RPCs as of 20261202000000.
+  // `null` (not 0) when the row predates it, so a client can tell "nothing
+  // unread" from "count not available" and fall back to hasUnread.
+  const unreadCount = Number.isInteger(row?.unread_count) ? row.unread_count : null;
+  // With a count, the dot is exactly "count > 0" (#2050). The RPC's has_unread
+  // is "last message newer than my marker", which is also true when that
+  // message is my own — the count excludes those, so the two used to disagree
+  // and a session I had just written in showed an empty red dot.
+  const hasUnread = unreadCount !== null ? unreadCount > 0 : row?.has_unread === true;
   return {
     id: requiredString(row?.id, "sessions.mapSession", "id"),
     teamId: requiredString(row?.team_id, "sessions.mapSession", "team_id"),
@@ -392,12 +401,10 @@ export function mapSession(row) {
     ideaId: row?.idea_id ?? null,
     lastMessageAt: row?.last_message_at ?? null,
     lastMessagePreview: row?.last_message_preview ?? null,
-    hasUnread: row?.has_unread === true,
-    hasMention: row?.has_mention === true,
-    // Per-caller list state, served by both list RPCs as of 20261202000000.
-    // `null` (not 0) when the row predates it, so a client can tell "nothing
-    // unread" from "count not available" and fall back to hasUnread.
-    unreadCount: Number.isInteger(row?.unread_count) ? row.unread_count : null,
+    hasUnread,
+    // An @ only counts while it is unread, so it follows hasUnread.
+    hasMention: hasUnread && row?.has_mention === true,
+    unreadCount,
     lastReadAt: row?.last_read_at ?? null,
     pinnedAt: row?.pinned_at ?? null,
     createdAt: row?.created_at ?? null,

@@ -24,7 +24,12 @@ export function makeUndeployStore(db: any): UndeployStore {
 }
 export async function runAppUndeployTick({ store, deps, maxTickMs = 45000 }: {
     store: UndeployStore;
-    deps: AppUndeployDeps;
+    /**
+     * The cleanup adapters, or a factory taking the operation's infra profile
+     * (`snapshot.infraProfile`, null = default) so each deployment is removed
+     * from the account it was made in.
+     */
+    deps: AppUndeployDeps | ((infraProfile: string | null) => AppUndeployDeps);
     maxTickMs?: number;
 }): Promise<{
     processed: number;
@@ -38,7 +43,8 @@ export async function runAppUndeployTick({ store, deps, maxTickMs = 45000 }: {
         if (!op)
             continue;
         try {
-            const steps = await cleanupAppDeployment({ ...deps, deadline }, op.snapshot, op.steps ?? {}, (s, p) => store.save(op.id, op.lease_owner, s, p));
+            const opDeps = typeof deps === 'function' ? deps(op.snapshot?.infraProfile ?? null) : deps;
+            const steps = await cleanupAppDeployment({ ...opDeps, deadline }, op.snapshot, op.steps ?? {}, (s, p) => store.save(op.id, op.lease_owner, s, p));
             await store.finish(op.id, op.lease_owner, steps);
             processed++;
         }

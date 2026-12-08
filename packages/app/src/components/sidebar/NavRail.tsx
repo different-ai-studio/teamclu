@@ -30,6 +30,7 @@ import {
 } from '@/components/sidebar/TeamShareNavSection'
 import { NewChatSplitButton } from '@/components/sidebar/NewChatSplitButton'
 import { AppsNavSection } from '@/components/sidebar/AppsNavSection'
+import { PinnedAgentsNavSection } from '@/components/sidebar/PinnedAgentsNavSection'
 import { useFeatures } from '@/lib/config/remote-features'
 import { cn } from '@/lib/utils'
 import { NAV_ROW_TRAILING_SLOT } from '@/components/sidebar/nav-row'
@@ -282,6 +283,8 @@ export function NavRail() {
             drawn as the list draws them. */}
         {rail ? <RailMoreEntry active={moreFilterActive}>{moreRows}</RailMoreEntry> : null}
       </div>
+
+      <PinnedAgentsNavSection />
 
       {rail ? null : (
       <div className="flex min-h-0 flex-1 flex-col">

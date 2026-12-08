@@ -7,6 +7,7 @@ import { createHash, generateKeyPairSync } from 'node:crypto';
 import { createHandler } from '../src/server.js';
 import { createOAuth, wecomIdentity } from '../src/oauth.js';
 import { createWeCom } from '../src/wecom.js';
+import type { OAuthState } from '../src/oauth-state.js';
 import type { OpsPolicy } from '../src/policy.js';
 
 interface AccessTokenResponse {
@@ -56,7 +57,9 @@ test('WeCom uses the internal app and only accepts a corporate member ID', async
   assert.equal(accessCalls, 1);
 });
 
-test('authorization code and PKCE flow reaches MCP and revokes the original token', async (t) => {
+const databaseUrl = process.env.OPS_MCP_TEST_OAUTH_DATABASE_URL;
+
+test(`authorization code and PKCE flow with ${databaseUrl ? 'PostgreSQL' : 'in-memory'} OAuth state`, async (t) => {
   let members: OpsPolicy['members'] = [{ ...identity, authEpoch: 1, roles: ['maintainer'] }];
   const loadPolicy = async () => ({ members });
   const redirectUri = 'http://127.0.0.1:54321/callback';
@@ -64,8 +67,15 @@ test('authorization code and PKCE flow reaches MCP and revokes the original toke
   const oauthConfig = { ...config, cimdClientIds: [clientId] };
   const localFetch = fetch;
   let metadataFetches = 0;
+  const unexpectedMetadataRequests: string[] = [];
   t.mock.method(globalThis, 'fetch', (url: Parameters<typeof fetch>[0], opts?: RequestInit) => {
-    if (String(url) !== clientId) return localFetch(url, opts);
+    if (String(url) !== clientId) {
+      if (new URL(String(url)).hostname !== '127.0.0.1') {
+        unexpectedMetadataRequests.push(String(url));
+        throw new Error('unexpected metadata request');
+      }
+      return localFetch(url, opts);
+    }
     metadataFetches++;
     assert.equal(opts?.redirect, 'manual');
     return Promise.resolve(Response.json({
@@ -85,13 +95,19 @@ test('authorization code and PKCE flow reaches MCP and revokes the original toke
       },
     },
   };
-  const oauth = createOAuth(oauthConfig, dependencies);
-  const server = http.createServer(createHandler(config, {
-    oauth, loadPolicy, tools: createToolRouter(async (use) => use({
+  const openPostgresState = databaseUrl ? (await import('../src/postgres-oauth-state.js')).createPostgresOAuthState : undefined;
+  let state = openPostgresState && databaseUrl ? openPostgresState(databaseUrl) : undefined;
+  t.after(() => state?.close());
+  await state?.checkReady();
+  const makeHandler = (oauthState?: OAuthState) => createHandler(config, {
+    oauth: createOAuth(oauthConfig, { ...dependencies, state: oauthState }),
+    loadPolicy, tools: createToolRouter(async (use) => use({
       listTools: async () => [{ name: 'list_tables', inputSchema: { type: 'object' } }],
       callTool: async () => ({ content: [] }),
     })), audit: () => {},
-  }));
+  });
+  let handler = makeHandler(state);
+  const server = http.createServer((req, res) => handler(req, res));
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
@@ -144,9 +160,12 @@ test('authorization code and PKCE flow reaches MCP and revokes the original toke
     assert.ok(location, `expected redirect, HTTP ${response.status}`);
     return new URL(location, issuer);
   }
-  async function authorize() {
+  async function authorize(registeredId = clientId, callbackUri = redirectUri) {
     cookieJar.clear();
-    const start = await request(`/auth?${params}`);
+    const requestParams = new URLSearchParams(params);
+    requestParams.set('client_id', registeredId);
+    requestParams.set('redirect_uri', callbackUri);
+    const start = await request(`/auth?${requestParams}`);
     assert.ok(start.headers.getSetCookie().some((cookie) => /\.sig=.*;.*Secure/i.test(cookie)));
     const wecom = await follow(start);
     const state = redirectUrl(wecom).searchParams.get('state');
@@ -160,13 +179,14 @@ test('authorization code and PKCE flow reaches MCP and revokes the original toke
     const granted = await follow(consent);
     const finish = await follow(granted);
     const clientReturn = redirectUrl(finish);
-    assert.equal(clientReturn.origin, new URL(redirectUri).origin);
+    assert.equal(clientReturn.origin, new URL(callbackUri).origin);
+    assert.equal(clientReturn.pathname, new URL(callbackUri).pathname);
     assert.equal(clientReturn.searchParams.get('state'), 'codex-state');
     assert.equal(clientReturn.searchParams.get('iss'), issuer);
     const code = clientReturn.searchParams.get('code');
     assert.ok(code);
     return {
-      grant_type: 'authorization_code', client_id: clientId, redirect_uri: redirectUri,
+      grant_type: 'authorization_code', client_id: registeredId, redirect_uri: callbackUri,
       code, code_verifier: verifier,
       resource: config.resource,
     };
@@ -203,6 +223,38 @@ test('authorization code and PKCE flow reaches MCP and revokes the original toke
   const operators = (await (await list(token)).json() as ListedTools).result.tools;
   assert.deepEqual(operators.map((tool) => tool.name), ['get_service_health', 'list_tables']);
   assert.equal((await list('product-token-that-is-not-minted-here')).status, 401);
+  for (const [registeredId, callbackUri] of [
+    ['https://cursor.com/oauth/mcp-client.json', 'https://www.cursor.com/agents/mcp/oauth/callback'],
+    ['https://cursor.com/oauth/mcp-client.json', 'https://www.cursor.com/bot/mcp/oauth/callback'],
+    ['https://cursor.com/oauth/mcp-client.json', 'http://localhost:8787/callback'],
+    ['https://grok.com/oauth/mcp-client.json', 'https://grok.com/connectors-oauth-exchange-code/'],
+    ['teamclu-claude-code', 'http://localhost:8788/callback'],
+    ['teamclu-claude-code', 'http://127.0.0.1:8788/callback'],
+  ]) {
+    const registeredToken = await form('/token', await authorize(registeredId, callbackUri));
+    assert.equal(registeredToken.status, 200);
+    const credentials = await registeredToken.json() as AccessTokenResponse;
+    assert.equal(credentials.scope, 'ops:read');
+    assert.equal(credentials.refresh_token, undefined);
+    const result = await list(credentials.access_token);
+    assert.equal(result.status, 200);
+    assert.deepEqual((await result.json() as ListedTools).result.tools.map(({ name }) => name),
+      ['get_service_health', 'list_tables']);
+  }
+  assert.equal(metadataFetches, 1);
+  for (const [id, redirect] of [
+    ['https://cursor.com/oauth/mcp-client.json', 'https://www.cursor.com/agents/mcp/oauth/unregistered'],
+    ['https://grok.com/oauth/mcp-client.json', 'https://unknown.example.test/callback'],
+    ['teamclu-claude-code', 'http://localhost:8788/other'],
+    ['https://unknown.example.test/client.json', 'https://unknown.example.test/callback'],
+  ]) {
+    const rejected = await request(`/auth?${new URLSearchParams({
+      ...Object.fromEntries(params), client_id: id, redirect_uri: redirect,
+    })}`);
+    assert.equal(rejected.status, 400);
+    assert.equal(rejected.headers.get('location'), null);
+  }
+  assert.deepEqual(unexpectedMetadataRequests, []);
   members = [{ ...identity, authEpoch: 2, disabled: true, roles: [] }];
   assert.equal((await list(token)).status, 401);
   members = [{ ...identity, authEpoch: 2, roles: ['maintainer'] }];
@@ -224,7 +276,28 @@ test('authorization code and PKCE flow reaches MCP and revokes the original toke
   assert.deepEqual(exchanges.map((response) => response.status).sort(), [200, 400]);
   const expiring = await (await form('/token', await authorize())).json() as AccessTokenResponse;
   assert.equal((await list(expiring.access_token)).status, 200);
-  await assert.rejects(createOAuth(oauthConfig, dependencies).verify(`Bearer ${expiring.access_token}`), /invalid_bearer/);
+  if (state && openPostgresState && databaseUrl) {
+    const { default: postgres } = await import('postgres');
+    const inspector = postgres(databaseUrl, { max: 1, onnotice: () => {} });
+    try {
+      const tokenHash = createHash('sha256').update(expiring.access_token).digest('hex');
+      const [stored] = await inspector<{ raw_token_absent: boolean }[]>`
+        select coalesce(payload ->> 'jti' = id_hash, true) as raw_token_absent
+        from ops_mcp.oauth_records where model = 'AccessToken' and id_hash = ${tokenHash}
+      `;
+      assert.equal(stored?.raw_token_absent, true);
+    } finally {
+      await inspector.end();
+    }
+    await state.close();
+    state = openPostgresState(databaseUrl);
+    await state.checkReady();
+    handler = makeHandler(state);
+    assert.equal((await list(expiring.access_token)).status, 200);
+    assert.equal((await list(revocable.access_token)).status, 401);
+  } else {
+    await assert.rejects(createOAuth(oauthConfig, dependencies).verify(`Bearer ${expiring.access_token}`), /invalid_bearer/);
+  }
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 6 * 24 * 60 * 60 * 1000 });
   assert.equal((await list(expiring.access_token)).status, 200);
   t.mock.timers.tick((24 * 60 * 60 + 1) * 1000);

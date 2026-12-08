@@ -21,6 +21,7 @@ vi.mock('@/components/sidebar/NewChatSplitButton', () => ({
 }))
 vi.mock('@/components/sidebar/ContactsNavEntry', () => ({ ContactsNavEntry: () => null }))
 vi.mock('@/components/sidebar/AppsNavSection', () => ({ AppsNavSection: () => null }))
+vi.mock('@/components/sidebar/PinnedAgentsNavSection', () => ({ PinnedAgentsNavSection: () => null }))
 vi.mock('@/lib/config/remote-features', () => ({ useFeatures: () => ({ apps: true }) }))
 vi.mock('sonner', () => ({ toast: { error: vi.fn() } }))
 

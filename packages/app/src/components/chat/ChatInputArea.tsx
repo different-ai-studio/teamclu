@@ -655,6 +655,7 @@ export function ChatInputArea({
               onRemoveAgent={onRemoveAgent}
               onSwitchToLocalAgent={onSwitchToLocalAgent}
               onRetryOffline={onRetryOfflineAgents}
+              onRebindToCurrentTeam={() => useUIStore.getState().openSettings('daemonGeneral')}
               agentMentionLocked={agentMentionLocked}
             />
           ) : null}

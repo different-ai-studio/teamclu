@@ -10,6 +10,8 @@ export type SessionComposerPresentation = {
 };
 
 export function buildComposerPresentation(input: {
+  /** Who the message goes to ("alice", "alice ×2"), named in the placeholder. */
+  agentLabel?: string | null;
   composerText: string;
   connectionState: SessionDetailConnectionState;
   isSending: boolean;
@@ -43,7 +45,9 @@ export function buildComposerPresentation(input: {
     canSend: hasBody && !input.isSending,
     helperText: input.sendErrorMessage,
     isDisabled: !hasBody || input.isSending,
-    placeholder: t("Send a message to this session"),
+    placeholder: input.agentLabel
+      ? t("Message {{value}}…", { value: input.agentLabel })
+      : t("Send a message to this session"),
     sendLabel: input.isSending ? t("Sending…") : t("Send"),
   };
 }

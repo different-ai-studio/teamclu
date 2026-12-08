@@ -1,22 +1,20 @@
 import { StyleSheet, Text, View } from "react-native";
 
-import { colors, spacing, typography } from "../../../ui/theme";
+import { colors, iosType, spacing } from "../../../ui/theme";
 
 export type DaySeparatorProps = {
   label: string;
 };
 
 /**
- * Inline date marker drawn between messages from different days.
- * Mirrors the centered slate eyebrow iOS draws between message
- * groups inside `StreamingDetailView`.
+ * The centred time label between messages, IM style: the day and time on
+ * the first message of a day, just the time after a pause (`feed-layout`).
+ * Plain small slate text with no rules, as iOS `FeedTimeMarkerLabel`.
  */
 export function DaySeparator({ label }: DaySeparatorProps) {
   return (
-    <View style={styles.row}>
-      <View style={styles.line} />
+    <View accessibilityRole="header" style={styles.row}>
       <Text style={styles.label}>{label}</Text>
-      <View style={styles.line} />
     </View>
   );
 }
@@ -24,20 +22,13 @@ export function DaySeparator({ label }: DaySeparatorProps) {
 const styles = StyleSheet.create({
   label: {
     color: colors.slate,
-    ...typography.eyebrow,
-    fontWeight: "700",
-    paddingHorizontal: spacing.md,
-  },
-  line: {
-    backgroundColor: colors.hairline,
-    flex: 1,
-    height: StyleSheet.hairlineWidth,
+    ...iosType.caption2,
   },
   row: {
     alignItems: "center",
-    flexDirection: "row",
+    paddingBottom: 2,
     paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.sm,
+    paddingTop: 10,
   },
 });
 

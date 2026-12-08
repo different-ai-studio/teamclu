@@ -19,3 +19,15 @@ codex mcp login ops-mcp
 ```
 
 After signing in, ask Codex to use `ops-mcp` to inspect Hangzhou Prod. If Codex asks you to sign in again, repeat the WeCom login.
+
+## Cursor and Grok Bot
+
+Add `https://ops-mcp.teamclu.cn/mcp` as a remote HTTP MCP server and sign in with WeCom. If Grok Bot asks for an OAuth Client ID, use `https://cursor.com/oauth/mcp-client.json`. In Cursor, you can set the same ID as `auth.CLIENT_ID` in the server entry in `mcp.json`.
+
+## Claude Code
+
+```sh
+claude mcp add --transport http --client-id teamclu-claude-code --callback-port 8788 ops-mcp https://ops-mcp.teamclu.cn/mcp
+```
+
+Open `/mcp` in Claude Code and authenticate with WeCom.

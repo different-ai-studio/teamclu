@@ -230,6 +230,40 @@ test("ensureFunction updates code when the function already exists", async () =>
   assert.ok(!calls.some((c) => c[0] === "createFunction"));
 });
 
+test("new functions use the configured FC resource group", async () => {
+  const resourceGroupId = "rg-dev-app-fc";
+  const { client, calls } = fakeClient({
+    getFunction: async () => { throw new Error("a missing function cannot be read with group-only permissions"); },
+    listFunctions: async (req: any) => {
+      assert.equal(req.resourceGroupId, resourceGroupId);
+      assert.equal(req.functionName, "tc-app-1");
+      return { body: { functions: [] } };
+    },
+  });
+  const ops = makeFcOps(client, { ...OPS_CONFIG, resourceGroupId });
+  await ops.ensureFunction("tc-app-1", {
+    declaration: NODE_DECL,
+    ossObjectName: "apps/1/code.zip",
+    env: { PORT: "9000" },
+  });
+  const create = calls.find((call) => call[0] === "createFunction")[1].body;
+  assert.equal(create.resourceGroupId, resourceGroupId);
+});
+
+test("existing functions in the configured resource group are updated", async () => {
+  const { client, calls } = fakeClient({
+    listFunctions: async () => ({ body: { functions: [{ functionName: "tc-app-1" }] } }),
+  });
+  const ops = makeFcOps(client, { ...OPS_CONFIG, resourceGroupId: "rg-dev-app-fc" });
+  await ops.ensureFunction("tc-app-1", {
+    declaration: NODE_DECL,
+    ossObjectName: "apps/1/code.zip",
+    env: { PORT: "9000" },
+  });
+  assert.ok(calls.some(([operation, name]) => operation === "updateFunction" && name === "tc-app-1"));
+  assert.ok(!calls.some(([operation]) => operation === "createFunction"));
+});
+
 test("ensureFunction passes the declared FC runtime and start config through on create", async () => {
   const notFound = Object.assign(new Error("not found"), { statusCode: 404, code: "FunctionNotFound" });
   const { client, calls } = fakeClient({ getFunction: async () => { throw notFound; } });

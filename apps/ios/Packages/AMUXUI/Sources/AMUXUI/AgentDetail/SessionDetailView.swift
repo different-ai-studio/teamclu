@@ -56,7 +56,6 @@ public struct SessionDetailView: View {
     /// Feed rows at least partly on screen, for saving where the reader left.
     @State private var visibleRows = VisibleRows()
     /// "N unread ↑": the first row that arrived since the reader last left.
-    @State private var unreadJump: (id: String, count: Int)?
     /// Find-in-conversation: open, its query, the matching rows (feed order)
     /// and which one is current.
     @State private var isSearching = false
@@ -186,6 +185,11 @@ public struct SessionDetailView: View {
 
     private var transcript: some View {
         let actorMap = cachedActorMap
+        let actorsByID = Dictionary(
+            cachedActors.map { ($0.actorId, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let me = viewModel.currentHumanActorIDRef
         let attachmentsByActor = Dictionary(
             sessionAttachments.map { ($0.actorID, $0) },
             uniquingKeysWith: { first, _ in first }
@@ -226,6 +230,10 @@ public struct SessionDetailView: View {
                             }
                             selectableRow(item) {
                                 feedItemRow(item, actorMap: actorMap, attachmentsByActor: attachmentsByActor)
+                                    .feedSenderGutter(
+                                        feedSender(for: item, actorsByID: actorsByID, me: me),
+                                        isRunStart: viewModel.feedSenderRunStarts.contains(item.id)
+                                    )
                             }
                             .background(highlightedFeedID == item.id ? Color.amux.cinnabar.opacity(0.10) : .clear)
                         }
@@ -260,13 +268,11 @@ public struct SessionDetailView: View {
             }
             .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.3) { ids in
                 visibleRows.ids = Set(ids)
-                if let jump = unreadJump, visibleRows.ids.contains(jump.id) { unreadJump = nil }
             }
             .task(id: viewModel.hasLoadedInitialFeed) {
                 guard viewModel.hasLoadedInitialFeed, !isInitialFeedVisible else { return }
                 await Task.yield()
-                let target = initialScrollTarget()
-                if let anchorID = target.anchorID {
+                if let anchorID = await firstUnreadOnOpen() {
                     // Not at the bottom, before scrolling: the at-bottom
                     // re-pin would otherwise drag the view back down as the
                     // lazy rows settle their heights.
@@ -280,10 +286,13 @@ public struct SessionDetailView: View {
                         try? await Task.sleep(for: .milliseconds(40))
                         if topVisibleFeedID() == anchorID { break }
                     }
+                    // A short session fits on screen: landing on its first
+                    // unread row is landing at the bottom, so no "jump to
+                    // latest" button.
+                    isAtBottom = visibleRows.distanceFromBottom < nearBottomThreshold
                 } else {
                     proxy.scrollTo("session-detail-bottom", anchor: .bottom)
                 }
-                unreadJump = target.unread
                 await Task.yield()
                 isInitialFeedVisible = true
                 // M1's headline number: the cached feed is now on screen.
@@ -313,6 +322,7 @@ public struct SessionDetailView: View {
                     contentHeight: geo.contentSize.height
                 )
             } action: { old, new in
+                visibleRows.distanceFromBottom = new.distanceFromBottom
                 // A viewport resize — the keyboard opening, the composer
                 // growing a line — moves the bottom without the user
                 // having scrolled, and arrives *before* the keyboard
@@ -394,7 +404,6 @@ public struct SessionDetailView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button {
-                        unreadJump = nil
                         isSearching = true
                     } label: {
                         Label("Search in Conversation", systemImage: "magnifyingglass")
@@ -570,7 +579,7 @@ public struct SessionDetailView: View {
                         .animation(AMUXAnimation.fast, value: isAtBottom)
                 }
                 .overlay(alignment: .top) {
-                    if isSearching { searchOverlay } else { unreadJumpOverlay }
+                    if isSearching { searchOverlay }
                 }
         }
         // Mist canvas — matches `agent-session.jsx`. Without an explicit
@@ -626,54 +635,31 @@ public struct SessionDetailView: View {
         Task { await scrollUntilVisible(id, anchor: .center) }
     }
 
-    @ViewBuilder
-    private var unreadJumpOverlay: some View {
-        if let jump = unreadJump, isInitialFeedVisible {
-            Button {
-                Haptics.selection()
-                withAnimation(AMUXAnimation.fast) {
-                    scrollProxy?.scrollTo(jump.id, anchor: .top)
-                }
-                unreadJump = nil
-            } label: {
-                Label(String(localized: "\(jump.count) unread"), systemImage: "arrow.up")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Color.amux.cinnabar)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(Color.amux.paper, in: Capsule())
-                    .overlay(Capsule().strokeBorder(Color.amux.slate.opacity(0.2)))
-                    .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("session.unreadJump")
-            .padding(.top, 8)
-            .transition(.opacity)
-        }
-    }
-
-    /// A handful of new rows land in view at the bottom anyway; the jump is
-    /// for when they don't fit on one screen.
-    private static let unreadJumpThreshold = 5
-
-    /// Where to open: the row the reader had at the top when they left
-    /// mid-history (nil = the bottom), and the first unread row if there are
-    /// enough of them to need a jump.
+    /// Where to open: the first row someone else wrote since the reader last
+    /// read this session, or nil for the bottom when everything is read.
     ///
-    /// "Read up to" is the later of this device's own position and the
+    /// "Last read" is the later of this device's own position and the
     /// server's read marker as of the last list refresh, so a session read
-    /// on another device does not reopen here with its whole history unread.
-    /// The anchor stays device-local: only this device knows where it was
-    /// scrolled.
-    private func initialScrollTarget() -> (anchorID: String?, unread: (id: String, count: Int)?) {
-        guard let session = viewModel.session else { return (nil, nil) }
+    /// on another device opens at the bottom here too. A session never read
+    /// anywhere has no marker; then the unread count the row showed says how
+    /// many of the last rows to back up over.
+    ///
+    /// When the row showed unread messages, waits (briefly) for the network
+    /// page: the cache usually stops before the rows that are new.
+    private func firstUnreadOnOpen() async -> String? {
+        guard let session = viewModel.session else { return nil }
+        let rowCount = SessionOpenUnreadCounts.shared.take(for: session.sessionId)
+        if rowCount > 0 {
+            for _ in 0..<40 where !viewModel.hasFinishedInitialSeed {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        let me = viewModel.currentHumanActorIDRef
         let saved = SessionReadPositionStore.shared.position(for: session.sessionId)
-        guard let readUpTo = [saved?.lastSeenAt, session.lastReadAt].compactMap({ $0 }).max()
-        else { return (nil, nil) }
-        let items = viewModel.feedItems
-        let anchor = saved?.anchorItemID.flatMap { id in items.contains { $0.id == id } ? id : nil }
-        let unread = firstUnread(in: items, after: readUpTo, excludingSender: viewModel.currentHumanActorIDRef)
-        return (anchor, (unread?.count ?? 0) >= Self.unreadJumpThreshold ? unread : nil)
+        if let readUpTo = [saved?.lastSeenAt, session.lastReadAt].compactMap({ $0 }).max() {
+            return firstUnread(in: viewModel.feedItems, after: readUpTo, excludingSender: me)?.id
+        }
+        return firstUnread(in: viewModel.feedItems, lastCount: rowCount, excludingSender: me)
     }
 
     /// Sits above the oldest loaded row while the server has more; reaching
@@ -708,7 +694,6 @@ public struct SessionDetailView: View {
               let messageID = navigationRouter?.takeFocusMessage(for: sessionID) else { return }
         for _ in 0..<20 {
             if let rowID = viewModel.feedItems.feedItemID(containingServerMessageID: messageID) {
-                unreadJump = nil
                 isAtBottom = false
                 await scrollUntilVisible(rowID, anchor: .center)
                 highlightedFeedID = rowID
@@ -862,8 +847,7 @@ public struct SessionDetailView: View {
         viewModel.feedItems.first { visibleRows.ids.contains($0.id) }?.id
     }
 
-    /// Records how far the reader got, and the top row if they are parked
-    /// in history. Called whenever the screen goes away.
+    /// Records how far the reader got. Called whenever the screen goes away.
     private func saveReadPosition() {
         guard isInitialFeedVisible, let sessionID = viewModel.session?.sessionId else { return }
         let items = viewModel.feedItems
@@ -874,7 +858,7 @@ public struct SessionDetailView: View {
         // Scrolling back up to reread must not un-read what came after.
         let lastSeenAt = max(seen, store.position(for: sessionID)?.lastSeenAt ?? seen)
         store.save(
-            SessionReadPosition(lastSeenAt: lastSeenAt, anchorItemID: isAtBottom ? nil : visible.first?.id),
+            SessionReadPosition(lastSeenAt: lastSeenAt),
             for: sessionID
         )
     }
@@ -1075,16 +1059,15 @@ public struct SessionDetailView: View {
             Text("The message is removed for everyone in this session.")
         }
         .task {
-            // Build & start the outbox sender once the modelContext (and
-            // its container) is available. Idempotent — `OutboxSender.start`
-            // bails if a loop task is already running, so re-entry from
-            // re-task does not spawn duplicates.
+            // Hand the VM the app-wide outbox sender once the modelContext
+            // (and its container) is available. ContentView starts it after
+            // sign-in; `start` is idempotent, so this only covers a screen
+            // that got here first.
             if viewModel.outboxSender == nil, let svc = pendingTeamcluService {
-                let sender = OutboxSender(
+                viewModel.outboxSender = OutboxSender.appWide(
                     teamclu: svc,
                     modelContainer: modelContext.container
                 )
-                viewModel.outboxSender = sender
             }
             await viewModel.outboxSender?.start()
             viewModel.start(modelContext: modelContext)
@@ -1116,7 +1099,7 @@ public struct SessionDetailView: View {
                     await viewModel._replayPerfTurn()
                 }
             }
-            #endif
+#endif
             await viewModel.refreshMemberSheet()
             await viewModel.loadFeedback()
         }
@@ -1271,6 +1254,29 @@ public struct SessionDetailView: View {
 
     /// Resolve an agent actor id to a member-sheet display name. Falls
     /// back to a truncated id so an unmapped sender still has a label.
+    /// Who a row is from, for the avatar column. Agent turns are always the
+    /// agent's; a message is the signed-in user's when its sender is.
+    private func feedSender(
+        for item: FeedItem,
+        actorsByID: [String: CachedActor],
+        me: String?
+    ) -> FeedSender? {
+        guard let id = item.senderActorID else { return nil }
+        let actor = actorsByID[id]
+        let isTurn: Bool
+        switch item {
+        case .completedTurn, .activeStream: isTurn = true
+        default: isTurn = false
+        }
+        return FeedSender(
+            actorID: id,
+            displayName: isTurn ? agentDisplayName(for: id) : (actor?.displayName ?? ""),
+            isAgent: isTurn || actor?.isAgent == true,
+            avatarURL: actor?.avatarURL,
+            isCurrentUser: !isTurn && (id.isEmpty || id == me)
+        )
+    }
+
     private func agentDisplayName(for agentID: String) -> String {
         viewModel.memberSheetAgents.first(where: { $0.id == agentID })?.displayName
             ?? String(agentID.prefix(8))
@@ -1339,15 +1345,10 @@ public struct SessionDetailView: View {
             // `TurnRoute` would be silently dropped by SwiftUI when the
             // type doesn't match the path's element type.
             //
-            // `isPending` is true between send-tap and the first ACP
-            // delta/event arrival. In that window the card is surfaced
-            // by `markAgentWorking()` priming `streamingAgentSet` —
-            // there are no runtime events and no live text buffer yet,
-            // so we render the cinnabar breathing light + "Agent
-            // loading…". The first delta both populates `runtimeEvents`
-            // /`streamingTextByAgent` and flips `isPending` false, at
-            // which point the dot transitions to sage and the label
-            // switches to the live last-line preview.
+            // Between send-tap and the first ACP delta/event the row is
+            // surfaced by `markAgentWorking()` priming `streamingAgentSet`,
+            // with no runtime events and no live text yet: the phase is
+            // `.pending` (typing dots). See `ActiveStreamPhase`.
             NavigationLink(
                 destination: StreamingDetailView(
                     route: TurnRoute(agentID: agentID, frozenTurnID: nil),
@@ -1478,43 +1479,32 @@ private struct ActiveStreamRow: View {
     let runtime: AgentAttachment?
     let runtimeEvents: [AgentEvent]
 
+    @State private var confirmingStop = false
+
     var body: some View {
-        let liveText = viewModel.streamingTextByAgent[agentID] ?? ""
+        let interrupting = viewModel.interruptPendingAgents.contains(agentID)
         ActiveStreamCardView(
             agentName: agentName,
             modelName: AgentAttachment.modelDisplayName(
                 for: viewModel.streamingModelByAgent[agentID], via: runtime
             ),
-            lastLine: lastLine,
-            isPending: runtimeEvents.isEmpty && liveText.isEmpty
+            phase: ActiveStreamPhase.resolve(
+                liveText: viewModel.streamingTextByAgent[agentID] ?? "",
+                events: runtimeEvents
+            ),
+            startedAt: runtimeEvents.first?.timestamp,
+            onStop: interrupting ? nil : { confirmingStop = true }
         )
-    }
-
-    /// One line for the active-stream card: the turn's own message text and
-    /// nothing else — the live delta buffer, else the newest `output` entry.
-    ///
-    /// Thinking and tool calls deliberately don't feed this line. They used
-    /// to, which made the card narrate the agent's internals ("Running
-    /// bash…", a reasoning fragment) instead of what it is saying. Both live
-    /// on the trace page behind the card's chevron.
-    ///
-    /// Returns "" when there is no message text yet, handing the fallback
-    /// copy to `ActiveStreamCardView` — it owns that string and localizes it,
-    /// whereas the literals here never were.
-    private var lastLine: String {
-        let live = viewModel.streamingTextByAgent[agentID] ?? ""
-        if !live.isEmpty {
-            // The card is lineLimit(1). Operate on the buffer tail so a
-            // 50KB reply doesn't get copied and newline-replaced in full
-            // on every token — the visible output is identical.
-            return live.suffix(240).replacingOccurrences(of: "\n", with: " ")
+        // Same confirmation as the composer's agent chip: an interrupt
+        // throws away the reply in progress.
+        .alert("Interrupt \(agentName)?", isPresented: $confirmingStop) {
+            Button("Cancel", role: .cancel) {}
+            Button("Interrupt", role: .destructive) {
+                viewModel.interruptAgent(agentID)
+            }
+        } message: {
+            Text("Stop \(agentName)'s current response. The message it was working on won't be saved.")
         }
-        if let last = runtimeEvents.reversed().first(where: { e in
-            e.eventType == "output" && !(e.text ?? "").isEmpty
-        }) {
-            return (last.text ?? "").suffix(240).replacingOccurrences(of: "\n", with: " ")
-        }
-        return ""
     }
 }
 
@@ -1796,4 +1786,7 @@ private struct ScrollBottomMetrics: Equatable {
 /// the whole session screen per envelope.
 private final class VisibleRows {
     var ids: Set<String> = []
+    /// Points between the viewport's bottom and the content's, as of the
+    /// last scroll geometry change.
+    var distanceFromBottom: CGFloat = 0
 }

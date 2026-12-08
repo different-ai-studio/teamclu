@@ -203,7 +203,7 @@ const styles = StyleSheet.create({
   },
   bodyText: {
     flex: 1,
-    gap: 1,
+    gap: 2,
   },
   context: {
     alignItems: "center",
@@ -242,8 +242,8 @@ const styles = StyleSheet.create({
     gap: AVATAR_GAP,
     paddingHorizontal: spacing.lg,
     // iOS gets ~8pt more per side from SwiftUI List's own row padding on top
-    // of the same insets; 14 lands both at ~92pt for a two-line row.
-    paddingVertical: 14,
+    // of the same insets; 18 lands both at ~103pt for a two-line row.
+    paddingVertical: 18,
   },
   summary: {
     color: colors.slate,
@@ -252,7 +252,7 @@ const styles = StyleSheet.create({
   textColumn: {
     alignSelf: "stretch",
     flex: 1,
-    gap: 1,
+    gap: 4,
     minHeight: SESSION_AVATAR_SIZE,
   },
   time: {

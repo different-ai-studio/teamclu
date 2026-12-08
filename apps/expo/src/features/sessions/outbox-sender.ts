@@ -1,19 +1,38 @@
 import { OUTBOX_MAX_ATTEMPTS, outboxBackoffMs } from "./outbox-backoff";
-import type { NewOutboxRow, OutboxDao, OutboxRow } from "./outbox-db";
+import type { NewOutboxRow, OutboxDao, OutboxRow, OutboxScope } from "./outbox-db";
 
 export type OutboxSendFn = (row: OutboxRow) => Promise<void>;
+
+/**
+ * A send failure retrying cannot fix (the server refused the message: 400,
+ * 403, 404). The row goes straight to `failed` so the user sees it and can
+ * retry by hand, instead of burning twenty backoff attempts.
+ */
+export class PermanentOutboxError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PermanentOutboxError";
+  }
+}
 
 export type OutboxSender = {
   start: () => void;
   stop: () => void;
   enqueue: (row: NewOutboxRow) => Promise<void>;
   retry: (messageId: string) => Promise<void>;
+  /** Run a pass now (e.g. on reconnect / foreground) instead of on the next tick. */
+  wake: () => void;
 };
 
 type Deps = {
   dao: OutboxDao;
   send: OutboxSendFn;
-  onChange: () => void;
+  /** Called after each state transition, with the row it concerns. */
+  onChange: (messageId?: string) => void;
+  /** Only this team + sender's rows are sent (see `OutboxScope`). */
+  scope?: OutboxScope;
+  /** Housekeeping after each pass (pruning delivered rows). Errors are ignored. */
+  afterPass?: () => Promise<void>;
   tickMs?: number;
   now?: () => number;
 };
@@ -25,22 +44,24 @@ export function createOutboxSender(deps: Deps): OutboxSender {
   let running = false;
 
   async function pass() {
-    const due = await deps.dao.fetchDue(now());
+    const due = await deps.dao.fetchDue(now(), deps.scope);
     for (const row of due) {
+      if (!running) break;
       await attempt(row);
     }
+    if (deps.afterPass) await deps.afterPass().catch(() => {});
   }
 
   async function attempt(row: OutboxRow) {
     await deps.dao.markInFlight(row.messageId, now());
-    deps.onChange();
+    deps.onChange(row.messageId);
     try {
       await deps.send(row);
       await deps.dao.markDelivered(row.messageId);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       const nextAttempt = row.attemptCount + 1;
-      if (nextAttempt >= OUTBOX_MAX_ATTEMPTS) {
+      if (err instanceof PermanentOutboxError || nextAttempt >= OUTBOX_MAX_ATTEMPTS) {
         await deps.dao.markFailedExhausted(row.messageId, nextAttempt, message);
       } else {
         await deps.dao.markFailedRetry(
@@ -51,7 +72,7 @@ export function createOutboxSender(deps: Deps): OutboxSender {
         );
       }
     }
-    deps.onChange();
+    deps.onChange(row.messageId);
   }
 
   // One pass at a time: a wake that lands mid-pass asks for another pass
@@ -107,13 +128,14 @@ export function createOutboxSender(deps: Deps): OutboxSender {
     },
     async enqueue(row) {
       await deps.dao.enqueue(row);
-      deps.onChange();
+      deps.onChange(row.messageId);
       wake();
     },
     async retry(messageId) {
       await deps.dao.retry(messageId);
-      deps.onChange();
+      deps.onChange(messageId);
       wake();
     },
+    wake,
   };
 }

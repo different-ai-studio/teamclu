@@ -814,6 +814,41 @@ describe("session-list-store", () => {
     localStorage.removeItem("teamclu.sessionList.archivedIds");
   });
 
+  it("restores a session by clearing archivedAt and the local hide", async () => {
+    mocks.archiveSession.mockResolvedValueOnce(undefined);
+    localStorage.setItem(
+      "teamclu.sessionList.archivedIds",
+      JSON.stringify(["session-1"]),
+    );
+
+    const { useSessionListStore } = await import("./session-list-store");
+    const restored = await useSessionListStore.getState().unarchiveSession("session-1");
+
+    expect(restored).toBe(true);
+    expect(mocks.archiveSession).toHaveBeenCalledWith("session-1", null);
+    expect(
+      JSON.parse(localStorage.getItem("teamclu.sessionList.archivedIds") ?? "[]"),
+    ).toEqual([]);
+    localStorage.removeItem("teamclu.sessionList.archivedIds");
+  });
+
+  it("keeps the local hide when restore is refused", async () => {
+    mocks.archiveSession.mockRejectedValueOnce(new Error("nope"));
+    localStorage.setItem(
+      "teamclu.sessionList.archivedIds",
+      JSON.stringify(["session-1"]),
+    );
+
+    const { useSessionListStore } = await import("./session-list-store");
+    const restored = await useSessionListStore.getState().unarchiveSession("session-1");
+
+    expect(restored).toBe(false);
+    expect(
+      JSON.parse(localStorage.getItem("teamclu.sessionList.archivedIds") ?? "[]"),
+    ).toEqual(["session-1"]);
+    localStorage.removeItem("teamclu.sessionList.archivedIds");
+  });
+
   it("refills one row after archive when the kind still has more", async () => {
     mocks.archiveSession.mockResolvedValueOnce(undefined);
     mocks.listCurrentActorSessionsV2.mockResolvedValueOnce({

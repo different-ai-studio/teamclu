@@ -5,6 +5,7 @@ import {
   collectAcpStreamingPermissions,
 } from "@/lib/teamclu/acp-permission-entries";
 import { useSessionStore } from "@/stores/session-store";
+import { useCurrentTeamStore } from "@/stores/current-team";
 import {
   useV2StreamingStore,
   type AgentStreamEntry,
@@ -36,6 +37,7 @@ function selectPendingMaps(
 export function usePendingPermissionsQueue(permissionSessionId: string | null) {
   const sessions = useSessionStore((s) => s.sessions);
   const pendingPermissions = useSessionStore((s) => s.pendingPermissions);
+  const memberActorId = useCurrentTeamStore((s) => s.currentMember?.id ?? null);
   const pendingMaps = useV2StreamingStore(
     useShallow((s) => selectPendingMaps(s.byKey, permissionSessionId)),
   );
@@ -43,17 +45,17 @@ export function usePendingPermissionsQueue(permissionSessionId: string | null) {
 
   const acpStreamingPermissions = React.useMemo(() => {
     const streamByKey = useV2StreamingStore.getState().byKey;
-    return collectAcpStreamingPermissions(permissionSessionId, streamByKey);
+    return collectAcpStreamingPermissions(permissionSessionId, streamByKey, memberActorId);
     // pendingMaps is the change signal for the getState() read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [permissionSessionId, pendingMaps]);
+  }, [permissionSessionId, pendingMaps, memberActorId]);
 
   const waitingPermissions = React.useMemo(() => {
     const streamByKey = useV2StreamingStore.getState().byKey;
-    return collectAcpBystanderWaitingPermissions(permissionSessionId, streamByKey);
+    return collectAcpBystanderWaitingPermissions(permissionSessionId, streamByKey, memberActorId);
     // pendingMaps is the change signal for the getState() read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [permissionSessionId, pendingMaps]);
+  }, [permissionSessionId, pendingMaps, memberActorId]);
 
   const baseVisiblePermissions = React.useMemo(
     () =>

@@ -3,6 +3,7 @@ import { Buffer } from "buffer";
 import {
   cloudApiBaseUrl,
   createCloudApiClient,
+  setCloudApiUnauthorizedHandler,
   type CloudApiClient,
 } from "../cloud-api/client";
 import {
@@ -68,6 +69,10 @@ function store(): SessionStore {
   }
   return storeSingleton;
 }
+
+// Every Cloud API client retries a 401 once after a forced refresh of this
+// store's session (single in-flight refresh, shared with expiry refreshes).
+setCloudApiUnauthorizedHandler((staleAccessToken) => store().forceRefresh(staleAccessToken));
 
 function api(): CloudApiClient {
   if (!apiSingleton) {

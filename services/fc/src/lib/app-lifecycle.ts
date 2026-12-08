@@ -11,6 +11,8 @@ export type AppDeploymentResourceSnapshot = {
     functionName: string | null;
     oauthClientId: string | null;
     originDomain?: string | null;
+    /** The app's infra profile when the operation began (null = default); added by a trigger. */
+    infraProfile?: string | null;
 };
 export type AppUndeployOperation = {
     id: string;

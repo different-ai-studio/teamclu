@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  firstUnreadKey,
+  openingUnread,
   formatNewMessageCount,
   positionOnLeave,
   unreadSince,
@@ -22,6 +24,38 @@ describe("unreadSince", () => {
 
   it("is empty for a session never opened on this device", () => {
     expect(unreadSince([row("a", 1)], null)).toEqual({ count: 0, firstKey: null });
+  });
+});
+
+describe("openingUnread", () => {
+  const local = "2026-12-01T10:00:00.000Z";
+  const server = "2026-12-02T10:00:00.000Z";
+  const open = (over: Partial<Parameters<typeof openingUnread>[0]>) =>
+    openingUnread({ localReadAt: local, serverReadAt: server, hasUnread: true, unreadCount: 2, ...over });
+
+  it("opens at the bottom when the row showed nothing unread", () => {
+    expect(open({ hasUnread: false, unreadCount: 0 })).toBeNull();
+  });
+
+  it("reads up to the later of this device and the server marker", () => {
+    expect(open({})).toEqual({ readAt: server, count: 2 });
+    expect(open({ localReadAt: server, serverReadAt: local })?.readAt).toBe(server);
+    expect(open({ localReadAt: null, serverReadAt: undefined })).toEqual({ readAt: null, count: 2 });
+  });
+});
+
+describe("firstUnreadKey", () => {
+  const rows = [row("a", 1), row("b", 2), row("mine", 3, true), row("c", 4)];
+
+  it("starts after the read marker", () => {
+    expect(firstUnreadKey(rows, { readAt: at(1), count: 0 })).toBe("b");
+    expect(firstUnreadKey(rows, { readAt: at(4), count: 3 })).toBeNull();
+  });
+
+  it("without a marker, backs up over the last N rows others wrote", () => {
+    expect(firstUnreadKey(rows, { readAt: null, count: 2 })).toBe("b");
+    expect(firstUnreadKey(rows, { readAt: null, count: 0 })).toBeNull();
+    expect(firstUnreadKey(rows, { readAt: null, count: 9 })).toBeNull();
   });
 });
 

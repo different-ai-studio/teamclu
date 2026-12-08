@@ -1,4 +1,6 @@
-import { Image, StyleSheet, Text, View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { AccessibilityInfo, Animated, Easing, Image, StyleSheet, Text, View } from "react-native";
+import { LinearGradient } from "expo-linear-gradient";
 
 import { StatusDot } from "../../../ui/atoms/StatusDot";
 import { colors, hai } from "../../../ui/theme";
@@ -92,12 +94,22 @@ export function faceGlyph(face: SessionAvatarFace): string {
 function faceColors(face: SessionAvatarFace): { bg: string; fg: string } {
   if (face.isCurrentUser) return { bg: hai.cinnabar, fg: "#FFFFFF" };
   if (face.isAgent) return { bg: hai.pebble, fg: hai.basalt };
-  // Same hash as iOS, so a person keeps their colour across clients.
-  const palette = [hai.basalt, hai.slate, hai.onyx];
+  // A soft tint with ink of the same hue, by the same hash as iOS, so a person
+  // keeps their colour across screens and clients. Dark grey faces read heavy
+  // against the paper bubbles.
   let hash = 0;
   for (const ch of face.actorId) hash += ch.codePointAt(0) ?? 0;
-  return { bg: palette[Math.abs(hash) % palette.length] ?? hai.basalt, fg: "#FFFFFF" };
+  return PERSON_PALETTE[Math.abs(hash) % PERSON_PALETTE.length] ?? PERSON_PALETTE[0]!;
 }
+
+/** Muted sage, clay, sand, blue-grey and plum, as iOS `personPalette`. */
+const PERSON_PALETTE = [
+  { bg: "#DDE5D6", fg: "#4E6A40" },
+  { bg: "#EEDCD2", fg: "#9A553F" },
+  { bg: "#ECE3CC", fg: "#7A6534" },
+  { bg: "#DAE1E6", fg: "#4A5E6E" },
+  { bg: "#E6DAE1", fg: "#74526A" },
+] as const;
 
 function Tile({ face, fontSize }: { face: SessionAvatarFace; fontSize: number }) {
   const { bg, fg } = faceColors(face);
@@ -155,25 +167,146 @@ function Mosaic({ faces }: { faces: SessionAvatarFace[] }) {
   );
 }
 
+const RING_WIDTH = 2;
+const RING_GAP = 1.5;
+const RING_OUTSET = RING_WIDTH + RING_GAP;
+const RING_PERIOD_MS = 1600;
+
+function useReduceMotion(): boolean {
+  const [reduceMotion, setReduceMotion] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    void AccessibilityInfo.isReduceMotionEnabled().then((enabled) => {
+      if (!cancelled) setReduceMotion(enabled);
+    });
+    const subscription = AccessibilityInfo.addEventListener("reduceMotionChanged", setReduceMotion);
+    return () => {
+      cancelled = true;
+      subscription.remove();
+    };
+  }, []);
+  return reduceMotion;
+}
+
+/**
+ * A sage comet circling the face while an agent is mid-turn, in the face's
+ * own shape, as iOS `AvatarRunningRing`. React Native has no angular
+ * gradient, so a faint track is clipped to the ring's shape, a gradient
+ * square spins inside it, and a list-coloured cover leaves only the 2pt
+ * border showing.
+ */
+function RunningRing({ size, radius }: { size: number; radius: number }) {
+  const reduceMotion = useReduceMotion();
+  const turn = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    if (reduceMotion) {
+      turn.setValue(0);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.timing(turn, {
+        duration: RING_PERIOD_MS,
+        easing: Easing.linear,
+        toValue: 1,
+        useNativeDriver: true,
+      }),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [reduceMotion, turn]);
+
+  const outer = size + RING_OUTSET * 2;
+  const sweep = outer * 1.2;
+  const rotate = turn.interpolate({ inputRange: [0, 1], outputRange: ["0deg", "360deg"] });
+  return (
+    <View
+      accessibilityLabel={t("Agent working")}
+      pointerEvents="none"
+      style={[
+        styles.ring,
+        {
+          borderRadius: radius + RING_OUTSET,
+          height: outer,
+          left: -RING_OUTSET,
+          top: -RING_OUTSET,
+          width: outer,
+        },
+      ]}
+    >
+      <Animated.View
+        style={{
+          height: sweep,
+          left: (outer - sweep) / 2,
+          position: "absolute",
+          top: (outer - sweep) / 2,
+          transform: [{ rotate }],
+          width: sweep,
+        }}
+      >
+        {/* The head sits in the top-right quarter, fading back toward 12 o'clock. */}
+        <LinearGradient
+          colors={[`${hai.sage}00`, hai.sage, hai.sage]}
+          end={{ x: 1, y: 1 }}
+          locations={[0, 0.55, 1]}
+          start={{ x: 0, y: 0 }}
+          style={styles.ringHead}
+        />
+      </Animated.View>
+      <View
+        style={{
+          backgroundColor: colors.mist,
+          borderRadius: radius + RING_GAP,
+          height: outer - RING_WIDTH * 2,
+          left: RING_WIDTH,
+          position: "absolute",
+          top: RING_WIDTH,
+          width: outer - RING_WIDTH * 2,
+        }}
+      />
+    </View>
+  );
+}
+
 export function SessionAvatar({
   faces,
   isGroup,
   unread,
   activity,
+  size = SESSION_AVATAR_SIZE,
+  squareAgents = false,
 }: {
   faces: SessionAvatarFace[];
   isGroup: boolean;
   unread: UnreadMarker;
   activity: SessionLiveActivity;
+  /** Drawn size; the chat feed uses a smaller face than the session list. */
+  size?: number;
+  /**
+   * The chat feed draws an agent as a rounded square and a person as a
+   * circle. Off in the session list, where the rounded square means "group".
+   */
+  squareAgents?: boolean;
 }) {
+  const squareFace = squareAgents && !isGroup && faces[0]?.isAgent === true;
   const shown = faces.slice(0, SESSION_AVATAR_MAX_TILES);
+  const sized = size === SESSION_AVATAR_SIZE ? null : { height: size, width: size };
+  const faceRadius = isGroup ? GROUP_CORNER : squareFace ? Math.round(size * 0.28) : size / 2;
   return (
-    <View style={styles.box}>
-      <View style={[styles.face, isGroup ? styles.faceGroup : styles.faceCircle]}>
+    <View style={[styles.box, sized]}>
+      {activity === "running" ? <RunningRing radius={faceRadius} size={size} /> : null}
+      <View
+        style={[
+          styles.face,
+          isGroup ? styles.faceGroup : styles.faceCircle,
+          sized,
+          sized && !isGroup ? { borderRadius: size / 2 } : null,
+          squareFace ? { borderRadius: Math.round(size * 0.28) } : null,
+        ]}
+      >
         {isGroup ? (
           <Mosaic faces={shown} />
         ) : shown[0] ? (
-          <Tile face={shown[0]} fontSize={16} />
+          <Tile face={shown[0]} fontSize={size < 40 ? 13 : 16} />
         ) : (
           <View style={[styles.tile, { backgroundColor: hai.pebble }]} />
         )}
@@ -187,18 +320,9 @@ export function SessionAvatar({
         <View accessibilityLabel="Unread" style={styles.unreadDot} />
       ) : null}
 
-      {activity !== "quiet" ? (
-        <View
-          accessibilityLabel={
-            activity === "needsAttention" ? t("Waiting for you") : t("Agent working")
-          }
-          style={styles.activityRing}
-        >
-          <StatusDot
-            breathing
-            color={activity === "needsAttention" ? hai.cinnabar : hai.sage}
-            size={10}
-          />
+      {activity === "needsAttention" ? (
+        <View accessibilityLabel={t("Waiting for you")} style={styles.activityRing}>
+          <StatusDot breathing color={hai.cinnabar} size={10} />
         </View>
       ) : null}
     </View>
@@ -264,6 +388,18 @@ const styles = StyleSheet.create({
     flex: 1,
     flexDirection: "row",
     gap: TILE_GAP,
+  },
+  ring: {
+    backgroundColor: `${hai.sage}2E`,
+    overflow: "hidden",
+    position: "absolute",
+  },
+  ringHead: {
+    height: "50%",
+    left: "50%",
+    position: "absolute",
+    top: 0,
+    width: "50%",
   },
   tile: {
     alignItems: "center",

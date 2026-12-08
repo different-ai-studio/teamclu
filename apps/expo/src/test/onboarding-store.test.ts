@@ -511,6 +511,39 @@ describe("createOnboardingController", () => {
     expect(storageMock.items.has("teamclu.mqtt.broker-url")).toBe(false);
   });
 
+  it("signOut revokes the push token before clearing auth and wipes device state after", async () => {
+    const { createOnboardingController } = await loadController();
+    const order: string[] = [];
+    const api = createApiMock({
+      signOut: vi.fn().mockImplementation(async () => void order.push("signOut")),
+    });
+    const cleanup = {
+      beforeSignOut: vi.fn().mockImplementation(async () => void order.push("revokePushToken")),
+      afterSignOut: vi.fn().mockImplementation(async () => void order.push("clearDevice")),
+    };
+    const controller = createOnboardingController(api, undefined, undefined, undefined, undefined, cleanup);
+
+    await controller.signOut();
+
+    expect(order).toEqual(["revokePushToken", "signOut", "clearDevice"]);
+    expect(controller.getState().route).toBe("needsAuth");
+  });
+
+  it("signOut still signs out when the cleanup steps fail", async () => {
+    const { createOnboardingController } = await loadController();
+    const api = createApiMock();
+    const cleanup = {
+      beforeSignOut: vi.fn().mockRejectedValue(new Error("offline")),
+      afterSignOut: vi.fn().mockRejectedValue(new Error("db locked")),
+    };
+    const controller = createOnboardingController(api, undefined, undefined, undefined, undefined, cleanup);
+
+    await controller.signOut();
+
+    expect(api.signOut).toHaveBeenCalledTimes(1);
+    expect(controller.getState().route).toBe("needsAuth");
+  });
+
   it("ignores a stale signOut completion after a newer requestOtp", async () => {
     const { createOnboardingController } = await loadController();
     const deferredSignOut = createDeferredPromise<void>();

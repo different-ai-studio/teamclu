@@ -745,6 +745,10 @@ impl DaemonServer {
             if is_child_event { &acp_session_id } else { "" },
             &acp_event,
         );
+        // Sessions where this event landed a cloud `agent_reply`. FC ends the
+        // turn's Live Activities on that insert; the rest are ended below.
+        let mut replied_sessions: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
         if !collab_sessions.is_empty() && !emitted.is_empty() {
             if let Some(tc) = self.teamclu.as_ref() {
                 let actor_id = self.actor_id.clone();
@@ -818,6 +822,7 @@ impl DaemonServer {
                             message_id,
                         } = persisted
                         {
+                            replied_sessions.insert(sid.clone());
                             trace_targets.push(crate::runtime::turn_trace::TraceTarget {
                                 session_id: sid.clone(),
                                 message_id,
@@ -843,6 +848,21 @@ impl DaemonServer {
                     }
                 }
             }
+        }
+        // A turn that ended without a cloud `agent_reply` (runtime stopped
+        // mid-turn, reply insert failed) would leave its iOS Live Activity at
+        // "running": FC only ends them when that row lands. Ask FC directly.
+        if self.teamclu.is_some() {
+            let ended = crate::runtime::live_activity_end::sessions_needing_end(
+                crate::runtime::live_activity_end::is_turn_end(&acp_event, is_child_event),
+                &collab_sessions,
+                &replied_sessions,
+            );
+            crate::runtime::live_activity_end::spawn_end_live_activities(
+                self.backend.clone(),
+                ended,
+                self.actor_id.clone(),
+            );
         }
         if clear_reply_to {
             if let Some(handle) = self.agents.lock().await.get_handle_mut(agent_id) {

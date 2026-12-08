@@ -5,6 +5,7 @@ import { privateFcTriggerUrl, usesPrivateFcOrigin, classifyOriginEndpoint, origi
 import { ApiError } from "../http-utils.js";
 import { resolveAppPlatform } from "../app-platform/index.js";
 import { appsRegion } from "../app-platform/region.js";
+import { infraEnv, type InfraProfile } from "../app-platform/infra.js";
 
 /** Only the fields required to compare a deployment may cross the API boundary. */
 export function projectFunction(raw: any) {
@@ -25,8 +26,8 @@ export function projectFunction(raw: any) {
   };
 }
 
-export async function readAppFunction(functionName: string, region: string) {
-  const { platform } = resolveAppPlatform();
+export async function readAppFunction(functionName: string, region: string, profile?: InfraProfile) {
+  const { platform } = resolveAppPlatform(profile);
   if (!platform) throw Object.assign(new Error("FC credentials unavailable"), { code: "provider_unavailable" });
   return platform.compute.getFunction(functionName, region) as Promise<any>;
 }
@@ -71,8 +72,17 @@ export function projectOriginSecurity(raw?: any): OriginSecuritySummary {
   };
 }
 
-/** Strict and lazy: callers invoke this only after deploy authorization. */
-export function validateAppOrigin(target: OriginTarget, readConfig = () => readAppsOriginAuthConfig(process.env)): { config: OriginAuthConfig; host: string } {
+/** The origin configuration as `profile`'s account sees it (its route domain). */
+export function originAuthReader(profile?: InfraProfile): () => OriginAuthConfig {
+  return () => readAppsOriginAuthConfig(infraEnv(profile));
+}
+
+/**
+ * Strict and lazy: callers invoke this only after deploy authorization.
+ * `readConfig` may be a profile name (the app's `infra_profile`) instead of a reader.
+ */
+export function validateAppOrigin(target: OriginTarget, readConfig: InfraProfile | (() => OriginAuthConfig) = null): { config: OriginAuthConfig; host: string } {
+  if (typeof readConfig !== "function") readConfig = originAuthReader(readConfig);
   try {
     const config = readConfig();
     const publicDomain = process.env.APPS_PUBLIC_DOMAIN?.trim().toLowerCase().replace(/\.$/, "");
@@ -96,14 +106,15 @@ export async function verifyAppPrivateOrigin(
   target: OriginTarget & { fcFunctionName?: string | null },
   config: OriginAuthConfig,
   region: string,
+  profile?: InfraProfile,
 ): Promise<void> {
   const functionName = resolveAppFunctionName(target);
   const keyDigest = createHash("sha256").update(JSON.stringify(originJwks(config, target.appId))).digest("hex");
-  const key = JSON.stringify([region, functionName, endpoint, target.appId, keyDigest]);
+  const key = JSON.stringify([profile ?? null, region, functionName, endpoint, target.appId, keyDigest]);
   const now = Date.now();
   let entry = verifiedPrivateOrigins.get(key);
   if (!entry || entry.expiresAt <= now) {
-    const { platform } = resolveAppPlatform();
+    const { platform } = resolveAppPlatform(profile);
     if (!platform || platform.region !== region) throw new Error("FC credentials unavailable");
     const ops = platform.compute.ops({ region, originAuth: config });
     const readback = ops.readPrivateOrigin(functionName, target);
@@ -119,10 +130,10 @@ export async function verifyAppPrivateOrigin(
   }
 }
 
-type OriginRow = { app_code?: string | null; function_naming_mode?: unknown; id: string; slug: string; fc_endpoint?: string | null; fc_function_name?: string | null; fc_region?: string | null };
-type OriginReader = (functionName: string, host: string, target: OriginTarget, config: OriginAuthConfig, region?: string | null) => Promise<OriginSecuritySummary>;
-const readProviderOrigin: OriginReader = async (functionName, host, target, config, region) => {
-  const { platform } = resolveAppPlatform();
+type OriginRow = { app_code?: string | null; function_naming_mode?: unknown; id: string; slug: string; fc_endpoint?: string | null; fc_function_name?: string | null; fc_region?: string | null; infra_profile?: string | null };
+type OriginReader = (functionName: string, host: string, target: OriginTarget, config: OriginAuthConfig, region?: string | null, profile?: InfraProfile) => Promise<OriginSecuritySummary>;
+const readProviderOrigin: OriginReader = async (functionName, host, target, config, region, profile) => {
+  const { platform } = resolveAppPlatform(profile);
   if (!platform) throw new Error("provider unavailable");
   return platform.compute.ops({ region: region || platform.region, originAuth: config })
     .readOriginSecurity(functionName, host, target);
@@ -136,18 +147,20 @@ export async function readAppOriginSecurity(row: OriginRow, reader: OriginReader
     if (!row.fc_endpoint) return summary;
     const target = appFunctionTargetFromRow(row);
     const name = resolveAppFunctionName({ ...target, fcFunctionName: row.fc_function_name });
-    const region = row.fc_region || appsRegion();
+    const profile = row.infra_profile ?? null;
+    const env = infraEnv(profile);
+    const region = row.fc_region || appsRegion(env);
     if (usesPrivateFcOrigin() && privateFcTriggerUrl(row.fc_endpoint, region)) {
-      const { config } = validateAppOrigin(target);
-      const platform = resolveAppPlatform().platform;
+      const { config } = validateAppOrigin(target, profile);
+      const platform = resolveAppPlatform(profile).platform;
       if (!platform || platform.region !== region) return { ...summary, driftFields: ["originAuth"] };
       const ops = platform.compute.ops({ region, originAuth: config });
       return projectOriginSecurity(await ops.readPrivateOriginSecurity(name, target, row.fc_endpoint));
     }
-    legacy = classifyOriginEndpoint(row.fc_endpoint, target, process.env.APPS_FC_ROUTE_DOMAIN ?? "") === "legacy";
-    const { config, host } = validateAppOrigin(target);
+    legacy = classifyOriginEndpoint(row.fc_endpoint, target, env.APPS_FC_ROUTE_DOMAIN ?? "") === "legacy";
+    const { config, host } = validateAppOrigin(target, profile);
     if (!row.fc_function_name) return { ...summary, status: legacy ? "legacy_unverified" : "unavailable", driftFields: ["providerFunction"] };
-    const actual = projectOriginSecurity(await reader(row.fc_function_name, host, target, config, row.fc_region));
+    const actual = projectOriginSecurity(await reader(row.fc_function_name, host, target, config, row.fc_region, profile));
     return { ...actual, status: legacy ? "legacy_unverified" : actual.status };
   } catch {
     return { ...summary, status: legacy ? "legacy_unverified" : "unavailable", driftFields: ["originAuth"] };

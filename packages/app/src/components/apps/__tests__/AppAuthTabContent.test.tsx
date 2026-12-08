@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import React from 'react'
 import { AppAuthTabContent } from '../AppAuthTabContent'
@@ -125,13 +125,18 @@ describe('AppAuthTabContent', () => {
     ])
   })
 
-  it('shows three columns: path, login, and roles', async () => {
+  it('labels the baseline and page rule controls independently of the column header', async () => {
     await renderWith({ authScope: 'all', authAudience: 'any' })
-    expect(screen.getByText('页面地址')).toBeTruthy()
-    expect(screen.getByText('是否需要登录')).toBeTruthy()
-    expect(screen.getByText('角色')).toBeTruthy()
-    expect(screen.getByTestId('app-auth-baseline-login').textContent).toContain('需要登录')
-    expect(screen.getByTestId('app-auth-baseline-roles').textContent).toContain('任意已登录用户')
+    const baseline = within(screen.getByTestId('app-auth-baseline'))
+    expect(baseline.getByText('其余所有页面')).toBeTruthy()
+    expect(baseline.getByRole('combobox', { name: '是否需要登录' }).textContent).toContain('需要登录')
+    expect(baseline.getByRole('combobox', { name: '角色' }).textContent).toContain('任意已登录用户')
+
+    await userEvent.setup().click(screen.getByTestId('app-auth-add-rule'))
+    const rules = within(screen.getByTestId('app-auth-rules'))
+    expect(rules.getByRole('textbox', { name: '页面地址' })).toBeTruthy()
+    expect(rules.getByRole('combobox', { name: '是否需要登录' })).toBeTruthy()
+    expect(rules.getByRole('combobox', { name: '角色' })).toBeTruthy()
   })
 
   it('reads scope=paths as a public baseline and disables roles', async () => {

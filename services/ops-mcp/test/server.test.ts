@@ -133,13 +133,26 @@ test('configuration reads a private Studio endpoint from the environment', () =>
   assert.equal(loadConfig(env).issuer, 'https://mcp.example.test');
   assert.equal(loadConfig(env).studioUrl.href, prodStudioUrl);
   assert.equal(loadConfig(env).cimdProxy, codexMetadataProxy);
-  assert.equal(loadConfig(env).slsEnabled, false);
-  const devStudio = 'http://studio-replica.dev.svc.cluster.local:8080/api/mcp';
+  assert.equal(loadConfig(env).sls, undefined);
+  assert.equal(loadConfig(env).oauthDatabaseUrl, undefined);
+  const databaseUrl = 'postgresql://ops_mcp:fixture-password@postgres.example.test:5432/teamclu_platform?sslmode=require';
+  assert.equal(loadConfig({ ...env, OPS_MCP_OAUTH_DATABASE_URL: databaseUrl }).oauthDatabaseUrl, databaseUrl);
+  assert.throws(() => loadConfig({ ...env, OPS_MCP_OAUTH_DATABASE_URL: 'https://fixture-password@example.test' }),
+    { message: 'invalid OPS_MCP_OAUTH_DATABASE_URL' });
+  const devStudio = 'http://studio-replica.teamclu-dev.svc.cluster.local:8080/api/mcp';
   const dev = { ...env, OPS_MCP_RESOURCE: 'https://ops-mcp.dev.teamclu.cn/mcp' };
   assert.equal(loadConfig({ ...dev, OPS_MCP_STUDIO_URL: devStudio }).studioUrl.href, devStudio);
-  assert.throws(() => loadConfig({ ...dev, OPS_MCP_STUDIO_URL: devStudio, OPS_MCP_SLS_ENABLED: 'true' }),
-    /OPS_MCP_SLS_ENABLED/);
-  assert.equal(loadConfig({ ...env, OPS_MCP_SLS_ENABLED: 'true' }).slsEnabled, true);
+  assert.throws(() => loadConfig(dev), /teamclu-dev/);
+  const devWithSls = { ...dev, OPS_MCP_STUDIO_URL: devStudio, OPS_MCP_SLS_ENABLED: 'true' };
+  assert.throws(() => loadConfig(devWithSls), /OPS_MCP_SLS_PROJECT/);
+  assert.throws(() => loadConfig({ ...devWithSls, OPS_MCP_SLS_PROJECT: 'teamclu-prod-logs-1664167993086068' }),
+    /OPS_MCP_SLS_PROJECT/);
+  assert.deepEqual(loadConfig({ ...devWithSls, OPS_MCP_SLS_PROJECT: 'teamclu-dev-logs-1664167993086068' }).sls, {
+    namespace: 'teamclu-dev', project: 'teamclu-dev-logs-1664167993086068',
+  });
+  assert.deepEqual(loadConfig({ ...env, OPS_MCP_SLS_ENABLED: 'true' }).sls, {
+    namespace: 'teamclu-prod', project: 'teamclu-prod-logs-1664167993086068',
+  });
   assert.throws(() => loadConfig({ ...env, OPS_MCP_SLS_ENABLED: 'typo' }), /OPS_MCP_SLS_ENABLED/);
   assert.throws(() => loadConfig({ ...env, OPS_MCP_CIMD_PROXY: undefined }), /missing OPS_MCP_CIMD_PROXY/);
   assert.throws(() => loadConfig({ ...env, OPS_MCP_CIMD_PROXY: 'http://example.test:7890' }), /private metadata proxy/);

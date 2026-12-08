@@ -138,7 +138,7 @@ export function getSlsClient(profile?: AppsOssProfile): SlsClientInstance {
       ...appsOpenApiCredentials(profile),
       // The SDK maps the region to `<region>.log.aliyuncs.com` itself and adds
       // the project as a host prefix per call, so no endpoint is set here.
-      regionId: profile?.region ?? appsRegion(),
+      regionId: profile?.region ?? appsRegion(profile?.env),
     }) as any,
   );
 }

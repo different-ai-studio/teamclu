@@ -39,6 +39,9 @@ vi.mock('@/lib/config/remote-features', () => ({
 vi.mock('@/components/sidebar/AppsNavSection', () => ({
   AppsNavSection: () => <div data-testid="apps-nav-section" />,
 }))
+vi.mock('@/components/sidebar/PinnedAgentsNavSection', () => ({
+  PinnedAgentsNavSection: () => null,
+}))
 vi.mock('sonner', () => ({
   toast: vi.fn(),
 }))

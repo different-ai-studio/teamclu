@@ -3,7 +3,7 @@ import {
   createSupabaseBusinessRepository,
   publishableKeyFromEnv,
 } from "./lib/supabase-repo.js";
-import { fanoutMessage } from "./lib/push-dispatch.js";
+import { endSessionLiveActivities, fanoutMessage } from "./lib/push-dispatch.js";
 import { ssoServiceFromEnv } from "./lib/sso/from-env.js";
 import { pushDeps } from "./lib/admin-handlers.js";
 import { ApiError } from "./lib/http-utils.js";
@@ -11,6 +11,8 @@ import { assertSupportSessionLive, cachedAgentAccessCheck } from "./lib/platform
 import {
   makeAppDataDeps,
   makeAppLogsDeps,
+  makeAppPlatformDeps,
+  type AppPlatformDeps,
   makeAppStorageDeps,
   makeDeployDeps,
   makeTeardownDeps,
@@ -293,6 +295,23 @@ async function supportAgentAccessIsLive(userId: string): Promise<boolean> {
 
 const supportAgentAccessCheck = cachedAgentAccessCheck(supportAgentAccessIsLive);
 
+/**
+ * Per-request memo of {@link makeAppPlatformDeps}: an app on a second infra
+ * profile gets that account's deploy / data / storage / logs deps, built once
+ * per repository however many calls touch it.
+ */
+function appPlatformForRequest(): (profile: string) => AppPlatformDeps {
+  const built = new Map<string, AppPlatformDeps>();
+  return (profile) => {
+    let deps = built.get(profile);
+    if (!deps) {
+      deps = makeAppPlatformDeps(profile);
+      built.set(profile, deps);
+    }
+    return deps;
+  };
+}
+
 export function makeBusinessRepoFactory() {
   return async ({ accessToken }: { accessToken: string }) => {
     // A support account whose grant ended, or a bot set up under such a grant,
@@ -304,6 +323,9 @@ export function makeBusinessRepoFactory() {
       publishableKey: SUPABASE_PUBLISHABLE_KEY(),
       accessToken,
       fanoutMessage: async (record) => { await fanoutMessage(record, pushDeps()); },
+      endLiveActivitiesForAgent: async ({ sessionId, agentActorId }) => {
+        await endSessionLiveActivities({ sessionId, agentActorId }, pushDeps());
+      },
       publishSessionParticipantInbox: async (topic: string, body: string) => {
         const mqtt = pushDeps().mqtt;
         if (!mqtt) return;
@@ -314,6 +336,7 @@ export function makeBusinessRepoFactory() {
       ...makeAppDataDeps(),
       ...makeAppStorageDeps(),
       ...makeAppLogsDeps(),
+      appPlatformFor: appPlatformForRequest(),
       ...makeForgeDeps(),
       ...makeGotrueOAuthDeps(),
     });
@@ -342,6 +365,7 @@ export function makeSystemRepoFactory() {
       publishAgentInbox: (message: Record<string, unknown>) => publishAgentInbox(message, pushDeps()),
       ...makeDeployDeps(),
       ...makeAppStorageDeps(),
+      appPlatformFor: appPlatformForRequest(),
       ...makeForgeDeps(),
       ...makeGotrueOAuthDeps(),
     });

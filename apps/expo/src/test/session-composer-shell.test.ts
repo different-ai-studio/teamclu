@@ -76,4 +76,13 @@ describe("buildComposerPresentation", () => {
       isDisabled: true,
     });
   });
+
+  it("names the addressed agents in the placeholder", async () => {
+    const { buildComposerPresentation } = await import(
+      "../features/sessions/components/session-composer-copy"
+    );
+    const base = { composerText: "", connectionState: "connected" as const, isSending: false, sendErrorMessage: null };
+    expect(buildComposerPresentation({ ...base, agentLabel: "alice ×2" }).placeholder).toBe("Message alice ×2…");
+    expect(buildComposerPresentation(base).placeholder).toBe("Send a message to this session");
+  });
 });

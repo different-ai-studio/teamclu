@@ -1,4 +1,9 @@
-import type { ActorDirectoryEntry, SessionMemberCandidate, SessionMembersBackend } from "@/lib/backend/types";
+import type {
+  ActorDirectoryEntry,
+  SessionMemberCandidate,
+  SessionMembersBackend,
+  SessionRosterEntry,
+} from "@/lib/backend/types";
 import type { CloudApiClient } from "@/lib/backend/cloud-api/http";
 import { createCoalescedRead } from "@/lib/backend/cloud-api/coalesced-read";
 
@@ -11,6 +16,15 @@ type CloudSessionParticipant = {
   displayName?: string | null;
   actorType?: string | null;
   teamId?: string | null;
+};
+
+type CloudSessionRoster = {
+  items?: Array<{
+    actorId: string;
+    displayName?: string | null;
+    kind?: string | null;
+    isSelf?: boolean;
+  }>;
 };
 
 function mapParticipant(row: CloudSessionParticipant): ActorDirectoryEntry {
@@ -89,6 +103,18 @@ export function createSessionMembersModule(client: CloudApiClient): SessionMembe
         { fresh: listOptions?.fresh },
       );
       return items.map(mapParticipant);
+    },
+    async listRoster(sessionId) {
+      const out = await client.get<CloudSessionRoster>(
+        `/v1/sessions/${encodeURIComponent(sessionId)}/roster`,
+      );
+      const items: SessionRosterEntry[] = (out.items ?? []).map((row) => ({
+        actorId: row.actorId,
+        displayName: row.displayName ?? null,
+        kind: row.kind ?? null,
+        isSelf: Boolean(row.isSelf),
+      }));
+      return items;
     },
     forgetParticipants(sessionId) {
       participantsRead.invalidate(sessionId);

@@ -107,7 +107,11 @@ public final class MQTTService: NSObject, @unchecked Sendable {
         mqtt.password = password
         mqtt.keepAlive = 90
         mqtt.enableSSL = useTLS
-        mqtt.allowUntrustCACertificate = true
+        // Not "trust anything": this only routes the server's certificate to
+        // `mqtt(_:didReceive:completionHandler:)`, which evaluates it against
+        // the system roots and the broker's host name. Left to the socket,
+        // the chain is checked but the host name never is.
+        mqtt.allowUntrustCACertificate = useTLS
         // A dropped socket redials on its own (1 s, doubling, capped at 30 s)
         // instead of staying down until the app is foregrounded again. The
         // broker forgets every subscription on a clean-start reconnect, so
@@ -611,7 +615,27 @@ extension MQTTService: CocoaMQTTDelegate {
     }
 
     public func mqtt(_ mqtt: CocoaMQTT, didStateChangeTo state: CocoaMQTTConnState) {}
+    /// The broker's TLS certificate must chain to a system-trusted root and
+    /// name the host dialled — the same check URLSession makes. Evaluated off
+    /// the delegate queue: `SecTrustEvaluateWithError` may block on network
+    /// revocation checks.
     public func mqtt(_ mqtt: CocoaMQTT, didReceive trust: SecTrust, completionHandler: @escaping (Bool) -> Void) {
-        completionHandler(true)
+        let host = mqtt.host
+        nonisolated(unsafe) let trust = trust
+        nonisolated(unsafe) let completionHandler = completionHandler
+        DispatchQueue.global(qos: .userInitiated).async {
+            completionHandler(Self.evaluateServerTrust(trust, host: host))
+        }
+    }
+
+    static func evaluateServerTrust(_ trust: SecTrust, host: String) -> Bool {
+        let policy = SecPolicyCreateSSL(true, host as CFString)
+        guard SecTrustSetPolicies(trust, policy) == errSecSuccess else { return false }
+        var error: CFError?
+        let trusted = SecTrustEvaluateWithError(trust, &error)
+        if !trusted {
+            NSLog("[MQTT] TLS certificate for %@ rejected: %@", host, String(describing: error))
+        }
+        return trusted
     }
 }

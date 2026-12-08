@@ -19,6 +19,11 @@ export interface SessionSummary {
    * predate it, where the row falls back to `hasUnread`.
    */
   unreadCount?: number;
+  /**
+   * The caller's server read marker (ISO), as of the list fetch; absent when
+   * never read or on older servers. Read on another device counts.
+   */
+  lastReadAt?: string;
   /** The session's primary agent; the row's avatar leads with it. */
   primaryAgentId?: string;
   /** The idea this session belongs to; absent/empty for none. */

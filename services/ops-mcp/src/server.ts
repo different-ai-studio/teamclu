@@ -14,6 +14,7 @@ import { createSlsTool, isSlsService } from './sls.js';
 import { connectToStudio, studioFailureAudit } from './studio.js';
 
 const devMcpResource = 'https://ops-mcp.dev.teamclu.cn/mcp';
+const prodSlsProject = 'teamclu-prod-logs-1664167993086068';
 const studioServiceHostname = /^[a-z0-9-]+\.[a-z0-9-]+\.svc\.cluster\.local$/;
 
 type OAuthHandler = ReturnType<typeof createOAuth>;
@@ -52,14 +53,32 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   })) throw new Error('invalid Codex client metadata URL');
   const cimdProxy = required('OPS_MCP_CIMD_PROXY');
   if (cimdProxy !== codexMetadataProxy) throw new Error('OPS_MCP_CIMD_PROXY must be the private metadata proxy');
+  const isDev = resource.href === devMcpResource;
+  const namespace = isDev ? 'teamclu-dev' : 'teamclu-prod';
   const studio = URL.parse(required('OPS_MCP_STUDIO_URL'));
   if (!studio || studio.protocol !== 'http:' || !studioServiceHostname.test(studio.hostname) ||
       studio.href !== `${studio.origin}/api/mcp`) {
     throw new Error('OPS_MCP_STUDIO_URL must be a private Studio MCP Service endpoint');
   }
+  if (isDev && studio.hostname.split('.')[1] !== namespace) {
+    throw new Error('OPS_MCP_STUDIO_URL must target the teamclu-dev namespace');
+  }
+  const oauthDatabaseUrl = env.OPS_MCP_OAUTH_DATABASE_URL;
+  if (oauthDatabaseUrl !== undefined) {
+    const db = URL.parse(oauthDatabaseUrl);
+    if (!db || !['postgresql:', 'postgres:'].includes(db.protocol) || !db.hostname || !db.username ||
+        !db.pathname.slice(1) || db.hash) throw new Error('invalid OPS_MCP_OAUTH_DATABASE_URL');
+  }
   const slsEnabled = env.OPS_MCP_SLS_ENABLED ?? 'false';
   if (slsEnabled !== 'true' && slsEnabled !== 'false') throw new Error('invalid OPS_MCP_SLS_ENABLED');
-  if (resource.href === devMcpResource && slsEnabled === 'true') throw new Error('OPS_MCP_SLS_ENABLED must be false for dev');
+  let sls: { project: string; namespace: typeof namespace } | undefined;
+  if (slsEnabled === 'true') {
+    const project = env.OPS_MCP_SLS_PROJECT ?? (isDev ? '' : prodSlsProject);
+    if (/^(teamclu-(?:dev|prod))-logs-\d+$/.exec(project)?.[1] !== namespace) {
+      throw new Error('OPS_MCP_SLS_PROJECT must identify the SLS project for the resource environment');
+    }
+    sls = { project, namespace };
+  }
   return {
     resource: resource.href,
     issuer: resource.origin,
@@ -70,10 +89,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     jwksPath: required('OPS_MCP_OAUTH_JWKS_PATH'),
     cimdClientIds,
     cimdProxy,
+    oauthDatabaseUrl,
     policyPath: required('OPS_MCP_POLICY_PATH'),
     port: Number(env.PORT ?? 3000),
     studioUrl: studio,
-    slsEnabled: slsEnabled === 'true',
+    sls,
   };
 }
 
@@ -193,12 +213,18 @@ export function createHandler(config: ResourceConfig & { policyPath: string }, d
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = loadConfig();
-  const sls = config.slsEnabled ? createSlsTool((await import('./sls-client.js')).createSlsQuery()) : undefined;
+  const sls = config.sls
+    ? createSlsTool((await import('./sls-client.js')).createSlsQuery(config.sls.project), Date.now, config.sls.namespace)
+    : undefined;
   const tools = createToolRouter(connectToStudio(config.studioUrl), sls);
   const jwks: OAuthConfig['jwks'] = JSON.parse(await readFile(config.jwksPath, 'utf8'));
   const load = () => loadPolicy(config.policyPath);
   await load();
   const { fetchMetadata } = createCimdFetch(config.cimdProxy, config.cimdClientIds);
-  const oauth = createOAuth({ ...config, jwks }, { loadPolicy: load, fetchMetadata });
+  const oauthState = config.oauthDatabaseUrl
+    ? (await import('./postgres-oauth-state.js')).createPostgresOAuthState(config.oauthDatabaseUrl)
+    : undefined;
+  await oauthState?.checkReady();
+  const oauth = createOAuth({ ...config, jwks }, { loadPolicy: load, fetchMetadata, state: oauthState });
   http.createServer(createHandler(config, { tools, oauth, loadPolicy: load })).listen(config.port);
 }

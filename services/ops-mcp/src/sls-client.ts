@@ -3,7 +3,6 @@ import { $OpenApiUtil } from "@alicloud/openapi-core";
 import SlsClient, { GetLogsV2Request } from "@alicloud/sls20201230";
 
 const REGION = "cn-hangzhou";
-const PROJECT = "teamclu-prod-logs-1664167993086068";
 const LOGSTORE = "application-stdout";
 const MAX_LIMIT = 100;
 const PAGE_SIZE = 4;
@@ -31,7 +30,7 @@ function rowJsonBytes(row: Record<string, string>, available: number): number {
   return Buffer.byteLength(JSON.stringify(row));
 }
 
-export function createSlsQuery(env: NodeJS.ProcessEnv = process.env) {
+export function createSlsQuery(project: string, env: NodeJS.ProcessEnv = process.env) {
   const roleArn = env.ALIBABA_CLOUD_ROLE_ARN?.trim();
   const oidcProviderArn = env.ALIBABA_CLOUD_OIDC_PROVIDER_ARN?.trim();
   const tokenFile = env.ALIBABA_CLOUD_OIDC_TOKEN_FILE?.trim();
@@ -66,7 +65,7 @@ export function createSlsQuery(env: NodeJS.ProcessEnv = process.env) {
     try {
       while (rows.length < maxRows && performance.now() < deadline) {
         const line = Math.min(PAGE_SIZE, maxRows - rows.length);
-        const { body } = await client.getLogsV2(PROJECT, LOGSTORE, new GetLogsV2Request({
+        const { body } = await client.getLogsV2(project, LOGSTORE, new GetLogsV2Request({
           query,
           from,
           to,

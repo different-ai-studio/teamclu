@@ -25,8 +25,8 @@ import type { AppStorageOps } from "../provisioning/app-storage.js";
 import type { EnsureFunctionArgs, FcOpsConfig } from "./aliyun/fc.js";
 import type { SlsRow } from "./aliyun/sls.js";
 
-/** What a caller may tune per use; bucket, region, execution role and network come from the provider. */
-export type ComputeOptions = Omit<FcOpsConfig, "bucket" | "region" | "role" | "vpc"> & {
+/** Per-call options. The provider owns the account, resource group and network settings. */
+export type ComputeOptions = Omit<FcOpsConfig, "bucket" | "region" | "role" | "vpc" | "resourceGroupId"> & {
   /** Defaults to the platform region. */
   region?: string;
 };

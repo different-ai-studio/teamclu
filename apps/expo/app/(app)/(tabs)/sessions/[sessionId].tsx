@@ -36,11 +36,12 @@ import {
   startChatMetric,
 } from "../../../../src/lib/telemetry/chat-metrics";
 import { hydrateReadPositions } from "../../../../src/features/sessions/session-read-position";
-import { createOutboxDao } from "../../../../src/features/sessions/outbox-db";
-import { createOutboxSender } from "../../../../src/features/sessions/outbox-sender";
-import type { OutboxSqliteDb } from "../../../../src/features/sessions/outbox-db";
-import { publishOutboxRowViaOptionalMqtt } from "../../../../src/features/sessions/session-outbox-publish";
-import { resetOutbox, syncOutboxFromDao } from "../../../../src/features/sessions/outbox-store";
+import {
+  getOutboxRuntime,
+  subscribeOutboxRuntime,
+} from "../../../../src/features/sessions/outbox-runtime";
+import { syncOutboxFromDao } from "../../../../src/features/sessions/outbox-store";
+import { createEffectOwnedResource } from "../../../../src/features/sessions/effect-owned-resource";
 import { createConfiguredSessionsApi } from "../../../../src/features/sessions/api-provider";
 import { loadTeamSessionsPreferCache } from "../../../../src/features/sessions/session-cache";
 import { removeSessionParticipant } from "../../../../src/features/sessions/remove-participant";
@@ -73,7 +74,6 @@ import {
 import { impactLight, selectionTick, successTone, warningTone } from "../../../../src/lib/haptics";
 import { showToast } from "../../../../src/ui/Toast";
 import { cloudAuth } from "../../../../src/lib/auth/cloud-auth";
-import { getDb } from "../../../../src/lib/db/sqlite";
 import { getKnownMqttUrl } from "../../../../src/lib/mqtt/config";
 import {
   createRuntimeCommandSender,
@@ -164,13 +164,11 @@ export default function SessionDetailRoute() {
     null,
   );
 
-  // Durable outbox: DAO + sender live here at the route so they survive
-  // across controller rebuilds and we can call sender.retry() from UI.
-  type OutboxHandle = { dao: ReturnType<typeof createOutboxDao>; sender: ReturnType<typeof createOutboxSender> };
-  const outboxRef = useRef<OutboxHandle | null>(null);
+  // The durable outbox is app-wide (started by the root layout once auth is
+  // ready, scoped to this account + team); the screen enqueues into it and
+  // retries failed rows through it.
+  const outboxRuntime = useSyncExternalStore(subscribeOutboxRuntime, getOutboxRuntime, getOutboxRuntime);
   const teamActorsRef = useRef<Actor[]>([]);
-  // Tracks message ids sent in this session so onChange can sync them.
-  const recentMessageIdsRef = useRef<Set<string>>(new Set());
 
   const handleBackToList = () => {
     // A real pop, so the list slides back in from the left. `replace` pushed a
@@ -203,36 +201,21 @@ export default function SessionDetailRoute() {
     // Opening the session reads it: its pushes are stale (iOS #1608).
     clearDeliveredSessionNotifications(sessionId);
 
-    let cancelled = false;
-    // Capture the shared team MQTT client for the outbox sender's send closure.
-    // teamMqtt may be null while the root layout is still connecting; in that
-    // case the outbox send rejects so the row stays pending and retries after
-    // the route rebuilds with a live MQTT adapter.
+    // This run's controller. Disposed by this run's cleanup — not the
+    // `controller` state captured in the closure, which is the previous run's
+    // (or null), and which leaked every rebuilt controller along with its
+    // live subscription (it kept marking unseen sessions read).
+    const owned = createEffectOwnedResource<ReturnType<typeof createSessionDetailController>>();
     const mqttSnapshot = teamMqtt;
+    // Only use the outbox if it belongs to this team and member.
+    const outbox =
+      outboxRuntime &&
+      outboxRuntime.scope.teamId === currentTeam.id &&
+      outboxRuntime.scope.senderActorId === state.currentMemberActorId
+        ? { dao: outboxRuntime.dao, sender: outboxRuntime.sender }
+        : undefined;
 
     void (async () => {
-      // Build the outbox before the controller so load() has it available
-      // on the very first call.
-      const db = await getDb();
-      if (cancelled) return;
-
-      const dao = createOutboxDao(db as unknown as OutboxSqliteDb);
-      const sender = createOutboxSender({
-        dao,
-        send: (row) => {
-          // Track this id so onChange can sync its status from the DAO.
-          recentMessageIdsRef.current.add(row.messageId);
-          return publishOutboxRowViaOptionalMqtt(row, mqttSnapshot).then(() => {
-            markChatMetric("chat.send", row.messageId, "published");
-            endChatMetric("chat.send", row.messageId);
-          });
-        },
-        onChange: () => {
-          void syncOutboxFromDao(dao, Array.from(recentMessageIdsRef.current));
-        },
-      });
-      outboxRef.current = { dao, sender };
-
       const noOpMqtt: Pick<TeamMqttClient, "subscribe" | "publish" | "onConnectionState"> = {
         subscribe: () => () => {},
         publish: async () => {},
@@ -253,42 +236,30 @@ export default function SessionDetailRoute() {
         getTeamActors: () => teamActorsRef.current,
         mqtt: mqttSnapshot ?? noOpMqtt,
         mqttUrl: getKnownMqttUrl(),
-        outbox: { dao, sender },
+        outbox,
         sessionId,
         streamingSnapshots: streamingSnapshotStore,
         teamId: currentTeam.id,
       });
-
-      if (cancelled) {
-        void nextController.dispose();
-        return;
-      }
+      if (!owned.adopt(nextController)) return;
 
       // The screen reads the saved read position synchronously on mount.
       await hydrateReadPositions();
-      if (cancelled) {
-        void nextController.dispose();
-        return;
-      }
+      if (owned.released) return;
       setController(nextController);
       await nextController.load();
 
       // Restore any composer draft saved for this session on a prior visit.
       const draft = await loadComposerDraft(sessionId);
-      if (!cancelled && draft.length > 0) {
+      if (!owned.released && draft.length > 0) {
         nextController.setComposerText(draft);
       }
     })();
 
     return () => {
-      cancelled = true;
-      outboxRef.current?.sender.stop();
-      outboxRef.current = null;
-      recentMessageIdsRef.current = new Set();
-      void controller?.dispose();
-      resetOutbox();
+      owned.release();
     };
-  }, [currentTeam, sessionId, state.currentMemberActorId, state.route, teamMqtt]);
+  }, [currentTeam, outboxRuntime, sessionId, state.currentMemberActorId, state.route, teamMqtt]);
 
   // M1: push of this screen → first frame on screen + network history in.
   // The screen marks both; leaving first means no sample.
@@ -1190,15 +1161,9 @@ export default function SessionDetailRoute() {
             }
           }}
           onRetryFailed={(messageId) => {
-            const handle = outboxRef.current;
+            const handle = getOutboxRuntime();
             if (!handle) return;
-            recentMessageIdsRef.current.add(messageId);
-            void handle.sender.retry(messageId).then(() => {
-              void syncOutboxFromDao(
-                handle.dao,
-                Array.from(recentMessageIdsRef.current),
-              );
-            });
+            void handle.sender.retry(messageId).then(() => syncOutboxFromDao(handle.dao, [messageId]));
           }}
           onSend={() => {
             impactLight();

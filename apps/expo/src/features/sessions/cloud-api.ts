@@ -46,6 +46,8 @@ type CloudSessionFull = {
   hasUnread: boolean;
   /** Capped at 100; null/absent on databases that predate it. */
   unreadCount?: number | null;
+  /** The caller's read marker; null when never read, absent on older servers. */
+  lastReadAt?: string | null;
   /** First participants by join time, at most 4; GET /v1/sessions only. */
   participantActorIds?: string[] | null;
   createdAt: string | null;
@@ -135,6 +137,12 @@ async function listAllTeamSessions(
   return all;
 }
 
+/** `unreadCount > 0` when the server reports a count; otherwise its `hasUnread`. */
+export function sessionHasUnread(row: { hasUnread?: boolean | null; unreadCount?: number | null }): boolean {
+  if (typeof row.unreadCount === "number" && Number.isFinite(row.unreadCount)) return row.unreadCount > 0;
+  return row.hasUnread ?? false;
+}
+
 function mapSession(row: CloudSessionFull): SessionSummary {
   return {
     sessionId: row.id,
@@ -149,8 +157,12 @@ function mapSession(row: CloudSessionFull): SessionSummary {
     lastMessageAt: row.lastMessageAt ?? "",
     createdAt: row.createdAt ?? "",
     createdBy: row.createdByActorId ?? "",
-    hasUnread: row.hasUnread ?? false,
+    // The count is the truth when the server sends one: `hasUnread` used to
+    // be set by the newest message alone, so a session whose last message was
+    // your own showed an empty dot. Older servers send only the flag.
+    hasUnread: sessionHasUnread(row),
     unreadCount: row.unreadCount ?? 0,
+    ...(row.lastReadAt ? { lastReadAt: row.lastReadAt } : {}),
     primaryAgentId: row.primaryAgentId ?? "",
     ideaId: row.ideaId ?? "",
     appId: row.appId ?? "",

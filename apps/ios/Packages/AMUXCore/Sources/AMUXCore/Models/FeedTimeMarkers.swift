@@ -47,3 +47,44 @@ public func feedTimeMarkers(
     }
     return markers
 }
+
+// MARK: - Sender runs
+
+extension FeedItem {
+    /// Who the row speaks for, for grouping consecutive rows IM style. Nil
+    /// for system rows (permission, todo, error), which break a run.
+    public var senderActorID: String? {
+        switch self {
+        case .userMessage(let e):
+            // A prompt not yet stamped with a sender is the local user's own
+            // (outbox): "" keeps it a sender, distinct from system rows.
+            return e.senderActorID ?? ""
+        case .completedTurn(_, let agentID, _, _), .activeStream(_, let agentID, _):
+            return agentID
+        case .permission, .todo, .error:
+            return nil
+        }
+    }
+}
+
+/// Ids of the rows that open a sender run: the first row after a different
+/// sender, a system row, or a time marker. Only these draw the sender's name
+/// and avatar; the rows after them sit tight underneath, as in WeChat or
+/// Telegram, instead of repeating who said it on every message.
+public func feedSenderRunStarts(
+    for items: [FeedItem],
+    markers: [String: FeedTimeMarker]
+) -> Set<String> {
+    var starts: Set<String> = []
+    var previousSender: String?
+    for item in items {
+        let sender = item.senderActorID
+        if let sender, sender == previousSender, markers[item.id] == nil {
+            // Same speaker, no pause: a continuation.
+        } else if sender != nil {
+            starts.insert(item.id)
+        }
+        previousSender = sender
+    }
+    return starts
+}

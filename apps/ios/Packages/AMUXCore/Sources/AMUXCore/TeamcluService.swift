@@ -50,8 +50,8 @@ public final class TeamcluService {
     /// `inbox/<user>` never covers our own sends — FC's fan-out excludes the
     /// sender's actor (`list_session_push_targets`), and it excludes the actor,
     /// not the device, so a prompt sent from the desktop misses the phone too.
-    /// Without this hook the dot for a turn the user just started here stays
-    /// grey until the agent's first delta lands.
+    /// This hook subscribes on send so the agent's own turn signals reach the
+    /// list; it does not light the ring by itself.
     public weak var liveActivityStore: SessionLiveActivityStore?
     private var listenerTask: Task<Void, Never>?
     private var modelContainer: ModelContainer?
@@ -597,10 +597,10 @@ public final class TeamcluService {
         let resolvedMessageID = messageID ?? UUID().uuidString.lowercased()
         let msgIdPrefix = String(resolvedMessageID.prefix(8))
         let actorPrefix = String(actorId.prefix(8))
-        // Before the insert, not after: it is a round-trip, and the dot should
-        // be green the moment the user hits send. A send that then fails is
-        // swept back to grey by the watchdog.
-        liveActivityStore?.noteLocalPrompt(sessionID: sessionId)
+        // Subscribe to the session's live stream before the insert so the
+        // daemon's `promptAccepted` reaches the list, but do not light the
+        // ring: a message to a person, or one no agent picks up, opens no turn.
+        liveActivityStore?.noteActivity(sessionID: sessionId)
         teamcluLogger.notice("sendMessage[\(sidPrefix, privacy: .public)] msgId=\(msgIdPrefix, privacy: .public) actor=\(actorPrefix, privacy: .public)")
 
         try await persistMessageToSupabaseThrowing(
@@ -667,6 +667,10 @@ public final class TeamcluService {
                 return
             }
             teamcluLogger.error("sendMessage[\(sidPrefix, privacy: .public)] msgId=\(msgIdPrefix, privacy: .public) supabase persist FAILED: \(String(describing: error), privacy: .public)")
+            // HTTP and transport errors go up as they are: the outbox decides
+            // from them whether to retry (status code, offline) — wrapped in
+            // a string it could only retry everything twenty times.
+            if error is CloudAPIError || error is URLError { throw error }
             throw SendMessageError.persistFailed(String(describing: error))
         }
     }

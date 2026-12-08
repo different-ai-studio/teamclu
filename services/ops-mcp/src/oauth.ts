@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { Provider, errors, type Configuration } from 'oidc-provider';
 import { createWeCom, type WeComConfig } from './wecom.js';
-import { createOAuthState } from './oauth-state.js';
+import { createMemoryOAuthState, type OAuthState } from './oauth-state.js';
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { OpsIdentity, OpsPolicy } from './policy.js';
@@ -17,23 +17,61 @@ interface OAuthDependencies {
   loadPolicy(): Promise<OpsPolicy>;
   wecom?: ReturnType<typeof createWeCom>;
   fetchMetadata?: typeof fetch;
+  state?: OAuthState;
 }
 
 const scope = 'ops:read';
 const interactionPath = '/oauth/wecom';
+
+// Register the published callback URLs locally. Only Codex uses a metadata fetch.
+// Native loopback callbacks allow a variable port per RFC 8252.
+const registeredClients: NonNullable<Configuration['clients']> = [
+  {
+    client_id: 'https://cursor.com/oauth/mcp-client.json',
+    client_name: 'Cursor and Grok Bot',
+    redirect_uris: [
+      'https://www.cursor.com/agents/mcp/oauth/callback',
+      'https://www.cursor.com/bot/mcp/oauth/callback',
+      'https://grok.com/connectors-oauth-exchange-code/',
+      'http://localhost:8787/callback',
+      'http://127.0.0.1:8787/callback',
+    ],
+  },
+  {
+    client_id: 'https://grok.com/oauth/mcp-client.json',
+    client_name: 'Grok',
+    redirect_uris: [
+      'https://grok.com/connectors-oauth-exchange-code/',
+      'https://console.x.ai/connectors-oauth-exchange-code/',
+      'http://localhost:8787/callback',
+      'http://127.0.0.1:8787/callback',
+    ],
+  },
+  {
+    client_id: 'teamclu-claude-code',
+    client_name: 'Claude Code',
+    redirect_uris: ['http://localhost:8788/callback', 'http://127.0.0.1:8788/callback'],
+  },
+].map((client) => ({
+  ...client,
+  application_type: 'native',
+  grant_types: ['authorization_code'],
+  response_types: ['code'],
+  token_endpoint_auth_method: 'none',
+}));
 
 export function wecomIdentity(corpId: string, userId: string): Omit<OpsIdentity, 'authEpoch'> {
   return { corpId, userId, subject: `wecom:${corpId}:${userId}` };
 }
 
 export function createOAuth(config: OAuthConfig, {
-  loadPolicy, wecom = createWeCom(config), fetchMetadata,
+  loadPolicy, wecom = createWeCom(config), fetchMetadata, state: store = createMemoryOAuthState(),
 }: OAuthDependencies) {
-  const states = new Map<string, { uid: string; expires: number }>();
   const clientIds = new Set(config.cimdClientIds);
   const provider = new Provider(config.issuer, {
     ...(fetchMetadata ? { fetch: fetchMetadata } : {}),
-    adapter: createOAuthState(),
+    adapter: store.adapter,
+    clients: registeredClients,
     jwks: config.jwks,
     cookies: {
       keys: [config.cookieKey],
@@ -133,25 +171,20 @@ export function createOAuth(config: OAuthConfig, {
       return provider.interactionFinished(req, res, { error: 'access_denied' });
     }
     if (url.searchParams.size === 0) {
-      const now = Date.now();
-      for (const [key, value] of states) if (value.expires <= now) states.delete(key);
-      if (states.size >= 256) { res.writeHead(503).end(); return; }
       const state = randomBytes(32).toString('base64url');
-      states.set(state, { uid: details.uid, expires: now + 300_000 });
+      if (!await store.issueWeComState(state, details.uid)) { res.writeHead(503).end(); return; }
       res.writeHead(303, { Location: wecom.loginUrl(state) }).end();
       return;
     }
     const state = url.searchParams.get('state');
     const code = url.searchParams.get('code');
-    const entry = state ? states.get(state) : undefined;
-    if (!state || !entry || entry.expires <= Date.now() || entry.uid !== details.uid ||
+    if (!state || !/^[A-Za-z0-9_-]{43}$/.test(state) ||
         url.searchParams.getAll('state').length !== 1 ||
         url.searchParams.getAll('code').length !== 1 ||
-        !code || Buffer.byteLength(code) > 512) {
+        !code || Buffer.byteLength(code) > 512 || !await store.consumeWeComState(state, details.uid)) {
       res.writeHead(400).end('Invalid WeCom callback');
       return;
     }
-    states.delete(state);
     const userId = await wecom.identify(code);
     const identity = await enrollment(userId);
     if (!identity) {

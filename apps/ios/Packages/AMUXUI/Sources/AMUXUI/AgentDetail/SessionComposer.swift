@@ -17,8 +17,8 @@ struct SessionComposer: View {
     let teamID: String
 
     /// Ordered list of session agents. Used only as the source of truth for
-    /// the order in which selected display names appear on the Row-2 `[@]`
-    /// button label; the chip-bar itself is no longer rendered inline.
+    /// the order in which selected display names appear in the field's
+    /// placeholder; the chip-bar itself is no longer rendered inline.
     let agentChips: [AgentChipBar.AgentChip]
     @Binding var agentChipSelection: Set<String>
     let streamingAgentIDs: Set<String>
@@ -45,7 +45,6 @@ struct SessionComposer: View {
     @State private var showDrawer = false
     @State private var showAgentsSheet = false
     @State private var slashCandidates: [SlashCommand] = []
-    @State private var hasPendingSlashCommand = false
     @State private var mentionCandidates: [MentionTarget] = []
     @State private var uploadingAttachments: [String: AttachmentUpload] = [:]
     /// The pasteboard holds an image. Read through `hasImages`, which does
@@ -83,14 +82,6 @@ struct SessionComposer: View {
         return String(rest)
     }
 
-    private var matchesKnownCommand: Bool {
-        guard promptText.hasPrefix("/") else { return false }
-        let after = promptText.dropFirst()
-        let head = after.split(whereSeparator: { $0.isWhitespace }).first.map(String.init) ?? String(after)
-        guard !head.isEmpty else { return false }
-        return availableCommands.contains(where: { $0.name == head })
-    }
-
     /// Active `@<query>` token at the end of `promptText`, if any. Returns
     /// the substring after the trailing `@` (possibly empty), or nil if no
     /// in-progress mention is being typed. Anchored to end-of-string so the
@@ -125,7 +116,6 @@ struct SessionComposer: View {
                     onTap: { cmd in
                         promptText = "/\(cmd.name) "
                         slashCandidates = []
-                        hasPendingSlashCommand = true
                     }
                 )
                 .padding(.horizontal, 16)
@@ -158,8 +148,7 @@ struct SessionComposer: View {
                 .transition(.opacity)
             }
 
-            // Attachment thumbnails pre-send tray (agent chips have moved
-            // into the Row-2 agent button label — no longer shown here).
+            // Attachment thumbnails pre-send tray.
             if !attachments.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
@@ -185,8 +174,8 @@ struct SessionComposer: View {
                 }
             }
 
-            twoRowComposer
-                .padding(.horizontal, 16)
+            composerBar
+                .padding(.horizontal, 12)
                 // Bottom gap is owned by the host's `safeAreaInset` — it has
                 // to differ between resting (measured from the screen edge)
                 // and keyboard-up (measured from the keyboard).
@@ -251,89 +240,100 @@ struct SessionComposer: View {
         }
     }
 
-    // MARK: - Two-row capsule
+    // MARK: - One-row bar
 
-    private static let composerCornerRadius: CGFloat = 18
-    private static let composerInputFontSize: CGFloat = 15
-    private static let composerAgentLabelFontSize: CGFloat = 14
-    private static let composerAgentIconFontSize: CGFloat = 16
+    private static let inputFontSize: CGFloat = 16
+    /// Height of the bar at rest: one line of text in the pill.
+    private static let barHeight: CGFloat = 40
 
-    /// The LiquidGlass composer containing:
-    ///   Row 1 — text field (or waveform when recording)
-    ///   Row 2 — [+] attachment · [@ …] agent button · Spacer · right-button
+    /// The IM bar: `[+]` · a pill holding the field (or the waveform) with
+    /// `@` at its trailing edge · one round button (mic, send, stop). One
+    /// line at rest, growing with the text up to six. Who the message goes to
+    /// is in the placeholder and on the `@`, so it takes no row of its own.
     @ViewBuilder
-    private var twoRowComposer: some View {
-        VStack(spacing: 0) {
-            // Row 1: input area
-            Group {
-                switch inputMode {
-                case .textField:
-                    TextField("Send a message…", text: $promptText, axis: .vertical)
-                        .font(.system(size: Self.composerInputFontSize))
-                        .lineLimit(2...6)
-                        .focused($inputFocused)
-                        .submitLabel(.return)
-                        .accessibilityIdentifier("composer.textField")
-                case .waveform:
-                    RecordingWaveform(level: voiceRecorder.audioLevel)
-                        .frame(maxWidth: .infinity)
-                }
+    private var composerBar: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            Button { showDrawer = true } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(Color.amux.onyx)
+                    .frame(width: Self.barHeight, height: Self.barHeight)
+                    .contentShape(Circle())
             }
-            .padding(.horizontal, 14)
-            .padding(.top, 10)
-            .padding(.bottom, 4)
+            .buttonStyle(.plain)
+            .liquidGlass(in: Circle())
+            .accessibilityLabel("Attach")
+            .accessibilityIdentifier("composer.plusButton")
 
-            // Divider between rows
-            Divider()
-                .padding(.horizontal, 10)
-
-            // Row 2: [+] attachment · [@ agent] + Spacer + right-button
-            HStack(spacing: 8) {
-                Button { showDrawer = true } label: {
-                    Image(systemName: "plus")
-                        .font(.body)
-                        .frame(width: 32, height: 32)
-                        .contentShape(Circle())
+            HStack(alignment: .bottom, spacing: 4) {
+                Group {
+                    switch inputMode {
+                    case .textField:
+                        TextField(placeholder, text: $promptText, axis: .vertical)
+                            .font(.system(size: Self.inputFontSize))
+                            .lineLimit(1...6)
+                            .focused($inputFocused)
+                            .submitLabel(.return)
+                            .accessibilityIdentifier("composer.textField")
+                    case .waveform:
+                        RecordingWaveform(level: voiceRecorder.audioLevel)
+                            .frame(maxWidth: .infinity)
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("composer.plusButton")
+                .padding(.leading, 14)
+                .padding(.vertical, 10)
+                .frame(minHeight: Self.barHeight)
+                // The whole pill takes the tap, not just the line of text.
+                .contentShape(Rectangle())
+                .onTapGesture { inputFocused = true }
 
                 agentButton
-                Spacer()
-                rightButtonView
-                    .padding(.trailing, 4)
             }
-            .padding(.horizontal, 10)
-            .padding(.bottom, 8)
+            .liquidGlass(in: RoundedRectangle(cornerRadius: Self.barHeight / 2, style: .continuous))
+
+            rightButtonView
         }
-        .liquidGlass(in: RoundedRectangle(cornerRadius: Self.composerCornerRadius, style: .continuous))
     }
 
-    /// The agent selection button. Shows "@ name ×N" when agents are selected,
-    /// or just "@ " icon-only when none are selected.
+    /// "Message ios-e2e-agent" while an agent is addressed, so the target
+    /// reads before typing; the plain prompt when the message goes only to
+    /// the people here.
+    private var placeholder: String {
+        if let label = agentButtonLabelText {
+            return String(localized: "Message \(label)…")
+        }
+        return String(localized: "Send a message…")
+    }
+
+    /// `@` inside the pill: opens the agents sheet. Tinted with a count when
+    /// agents are addressed, plain when none are.
     @ViewBuilder
     private var agentButton: some View {
+        let count = agentChipSelection.count
         Button { showAgentsSheet = true } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "at")
-                    .font(.system(size: Self.composerAgentIconFontSize))
-                if let labelText = agentButtonLabelText {
-                    Text(labelText)
-                        .font(.system(size: Self.composerAgentLabelFontSize, weight: .medium))
-                        .lineLimit(1)
+            Image(systemName: "at")
+                .font(.system(size: 17, weight: count > 0 ? .semibold : .regular))
+                .foregroundStyle(count > 0 ? Color.amux.cinnabar : Color.amux.slate)
+                .frame(width: Self.barHeight, height: Self.barHeight)
+                .overlay(alignment: .topTrailing) {
+                    if count > 1 {
+                        Text("\(count)")
+                            .font(.system(size: 10, weight: .bold).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .frame(minWidth: 15, minHeight: 15)
+                            .background(Circle().fill(Color.amux.cinnabar))
+                            .offset(x: -4, y: 4)
+                    }
                 }
-            }
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 8)
-            .frame(minWidth: 44, minHeight: 44)
-            .contentShape(Capsule())
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("composer.agentButton")
-        .accessibilityLabel("Agents, \(agentChipSelection.count) selected")
+        .accessibilityLabel("Agents, \(count) selected")
     }
 
-    /// Text shown after the `@` glyph in the agent button. Nil → icon only.
+    /// Selected agents' names for the placeholder ("alice", "alice ×2"); nil
+    /// when none are selected.
     private var agentButtonLabelText: String? {
         AgentButtonLabel.text(selectedDisplayNamesInOrder: orderedSelectedAgentDisplayNames())
     }
@@ -354,13 +354,15 @@ struct SessionComposer: View {
                 Haptics.tap()
                 voiceRecorder.stopRecording()
             } label: {
-                Image(systemName: "mic.fill")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(Color.amux.cinnabarDeep)
-                    .frame(width: 32, height: 32)
+                Image(systemName: "stop.fill")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: Self.barHeight, height: Self.barHeight)
+                    .background(Circle().fill(Color.amux.cinnabarDeep))
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Stop recording")
             .accessibilityIdentifier("composer.stopRecordingButton")
 
         case .send:
@@ -378,30 +380,27 @@ struct SessionComposer: View {
                     inputFocused = false
                     Haptics.tap()
                     onSend(storageURLs)
-                    hasPendingSlashCommand = false
                     // The host clears the `attachments` tray; these are the
                     // matching upload records. Without this they ride along
                     // as storage URLs on the *next* message too.
                     uploadingAttachments = [:]
                 }
             } label: {
+                // Filled, in the brand red, as IM send buttons are: the one
+                // thing on the bar that acts the moment it is tapped.
                 Image(systemName: "arrow.up")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(
-                        hasUploadingAttachments || hasFailedAttachments
-                            ? Color.amux.mist
-                            : Color.amux.onyx
-                    )
-                    .frame(width: 32, height: 32)
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: Self.barHeight, height: Self.barHeight)
+                    .background(Circle().fill(Color.amux.cinnabar))
+                    .opacity(hasUploadingAttachments || hasFailedAttachments ? 0.35 : 1)
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
             // A failed upload blocks sending rather than going out silently
             // without that file; its tile retries on tap or can be removed.
             .disabled(hasUploadingAttachments || hasFailedAttachments)
-            .modifier(SendButtonGlassModifier(
-                emphasized: hasPendingSlashCommand && !hasUploadingAttachments
-            ))
+            .accessibilityLabel("Send")
             .accessibilityIdentifier("composer.sendButton")
 
         case .mic:
@@ -410,12 +409,14 @@ struct SessionComposer: View {
                 voiceRecorder.startRecording()
             } label: {
                 Image(systemName: "mic")
-                    .font(.body)
-                    .foregroundStyle(.primary)
-                    .frame(width: 32, height: 32)
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(Color.amux.onyx)
+                    .frame(width: Self.barHeight, height: Self.barHeight)
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
+            .liquidGlass(in: Circle())
+            .accessibilityLabel("Voice input")
             .accessibilityIdentifier("composer.micButton")
         }
     }
@@ -508,7 +509,6 @@ struct SessionComposer: View {
         } else {
             slashCandidates = []
         }
-        hasPendingSlashCommand = matchesKnownCommand
     }
 
     private func recomputeMentionCandidates() {
@@ -662,13 +662,3 @@ private struct AttachmentThumbnailTile: View {
     }
 }
 
-private struct SendButtonGlassModifier: ViewModifier {
-    let emphasized: Bool
-    func body(content: Content) -> some View {
-        if emphasized {
-            content.liquidGlass(in: Circle(), tint: .accentColor)
-        } else {
-            content.liquidGlass(in: Circle())
-        }
-    }
-}

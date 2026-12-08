@@ -173,6 +173,7 @@ export function TurnDetailScreen({
 
         {visibleEvents.map((event) => (
           <EventRow
+            flat
             key={event.messageId}
             message={event}
             onDenyPermission={
@@ -192,6 +193,7 @@ export function TurnDetailScreen({
 
         {isStreaming && liveText ? (
           <SessionMessageRow
+            flat
             isStreaming
             message={streamingMessage(turn, liveText)}
             senderName={agentName}

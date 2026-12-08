@@ -37,7 +37,14 @@ type AppsRrsa = {
   stsEndpoint: string;
 };
 
-export type AppsOssProfile = AppsOssLocation & (
+export type AppsOssProfile = AppsOssLocation & {
+  /**
+   * The environment this profile was resolved from — the infra profile's
+   * (app-platform/infra.ts), so the FC / SLS clients built from this profile
+   * read their endpoint, account and role from the same account.
+   */
+  env?: Env;
+} & (
   { accessKeyId: string; accessKeySecret: string; rrsa?: never }
   | { accessKeyId?: never; accessKeySecret?: never; rrsa: AppsRrsa }
 );
@@ -51,6 +58,15 @@ type Env = NodeJS.ProcessEnv;
 const trimmed = (v: string | undefined) => v?.trim() || "";
 
 let cachedRrsa: { key: string; rrsa: AppsRrsa } | undefined;
+
+/**
+ * Attach the environment a profile was resolved from, non-enumerable: it holds
+ * every credential in the process, and a profile that is logged, compared or
+ * serialized must not carry it along.
+ */
+function withEnv(profile: Omit<AppsOssProfile, "env">, env: Env): AppsOssProfile {
+  return Object.defineProperty(profile, "env", { value: env, enumerable: false }) as AppsOssProfile;
+}
 
 function resolveAppsRrsa(env: Env): AppsOssResolution {
   const role = trimmed(env.ALIBABA_CLOUD_ROLE_ARN);
@@ -78,21 +94,21 @@ function resolveAppsRrsa(env: Env): AppsOssResolution {
     };
   }
   return {
-    profile: {
+    profile: withEnv({
       bucket,
       region,
       endpoint: trimmed(env.APPS_OSS_ENDPOINT) || `https://oss-${region}.aliyuncs.com`,
       forcePathStyle: false,
       rrsa: cachedRrsa.rrsa,
-    },
+    }, env),
   };
 }
 
 export function appsOpenApiCredentials(profile?: AppsOssProfile) {
   if (profile?.rrsa) return { credential: profile.rrsa.client };
   return {
-    accessKeyId: profile?.accessKeyId ?? process.env.ACCESS_KEY_ID,
-    accessKeySecret: profile?.accessKeySecret ?? process.env.ACCESS_KEY_SECRET,
+    accessKeyId: profile?.accessKeyId ?? (profile?.env ?? process.env).ACCESS_KEY_ID,
+    accessKeySecret: profile?.accessKeySecret ?? (profile?.env ?? process.env).ACCESS_KEY_SECRET,
   };
 }
 
@@ -145,14 +161,14 @@ export function resolveAppsOss(env: Env = process.env): AppsOssResolution {
     }
     const region = appsRegion(env);
     return {
-      profile: {
+      profile: withEnv({
         bucket,
         region,
         endpoint: trimmed(env.APPS_OSS_ENDPOINT) || `https://oss-${region}.aliyuncs.com`,
         accessKeyId: dedicatedKey,
         accessKeySecret: secret,
         forcePathStyle: false,
-      },
+      }, env),
     };
   }
 
@@ -172,14 +188,14 @@ export function resolveAppsOss(env: Env = process.env): AppsOssResolution {
     };
   }
   return {
-    profile: {
+    profile: withEnv({
       bucket: trimmed(env.APPS_OSS_BUCKET) || OSS_BUCKET(env),
       region: OSS_REGION(env),
       endpoint: OSS_ENDPOINT(env),
       accessKeyId,
       accessKeySecret,
       forcePathStyle: OSS_FORCE_PATH_STYLE(env),
-    },
+    }, env),
   };
 }
 

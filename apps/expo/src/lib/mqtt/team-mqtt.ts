@@ -13,9 +13,13 @@ export type TeamMqttClient = {
   /**
    * The app came back to the foreground. A dropped client may be sitting in a
    * backoff wait of up to 30s; reconnect now instead. A live client is left
-   * alone — tearing it down would only cost a reconnect and a history refetch.
+   * alone — unless the app was suspended long enough for the socket to have
+   * gone half-open (iOS freezes the process; the broker drops the session
+   * after 1.5× keepalive, but the client still reads "connected" and nothing
+   * arrives). Then it is torn down and reconnected, and the "connected" edge
+   * that follows makes open screens fill the gap.
    */
-  resume: () => void;
+  resume: (options?: { suspendedForMs?: number }) => void;
   dispose: () => Promise<void>;
 };
 
@@ -33,12 +37,30 @@ type Deps = {
   refreshPassword?: () => Promise<string | null>;
   /** Reconnect delay for the given attempt (1-based). Tests pass 0. */
   reconnectDelayMs?: (attempt: number) => number;
+  /**
+   * A suspension at least this long makes a "connected" client suspect on
+   * resume. Defaults to the keepalive: past it the broker may already have
+   * dropped the session without the client hearing about it.
+   */
+  suspectHalfOpenAfterMs?: number;
 };
 
 const MAX_RECONNECT_DELAY_MS = 30_000;
 
-function defaultReconnectDelayMs(attempt: number): number {
-  return Math.min(1000 * 2 ** (attempt - 1), MAX_RECONNECT_DELAY_MS);
+/**
+ * MQTT keepalive, seconds. Short enough that a dead socket is noticed (and the
+ * broker drops a vanished client) within ~45s rather than the 135s the old 90s
+ * default allowed; long enough not to matter for battery.
+ */
+export const MQTT_KEEPALIVE_SECONDS = 30;
+
+/**
+ * Exponential backoff with jitter (50–100% of the step), so a broker restart
+ * doesn't get every client of the deployment back in the same instant.
+ */
+export function defaultReconnectDelayMs(attempt: number, random: () => number = Math.random): number {
+  const step = Math.min(1000 * 2 ** (attempt - 1), MAX_RECONNECT_DELAY_MS);
+  return Math.round(step * (0.5 + random() * 0.5));
 }
 
 export function createTeamMqttClient(deps: Deps): TeamMqttClient {
@@ -77,6 +99,7 @@ export function createTeamMqttClient(deps: Deps): TeamMqttClient {
         password,
         clean: true,
         reconnectPeriod: 0,
+        keepalive: MQTT_KEEPALIVE_SECONDS,
       },
     });
   };
@@ -118,6 +141,20 @@ export function createTeamMqttClient(deps: Deps): TeamMqttClient {
       return;
     }
     reconnecting = false;
+  };
+
+  const suspectHalfOpenAfterMs = deps.suspectHalfOpenAfterMs ?? MQTT_KEEPALIVE_SECONDS * 1000;
+
+  // Tear down a connection that may be half-open and build a fresh one. The
+  // "disconnected" → "connected" edge is what open screens treat as a
+  // reconnect, so they refetch what was missed.
+  const forceReconnect = async () => {
+    reconnecting = true;
+    setConnectionState("disconnected");
+    await adapter.disconnect().catch(() => {});
+    reconnecting = false;
+    if (disposed) return;
+    await reconnect();
   };
 
   adapter.onConnectionState((next) => {
@@ -187,12 +224,17 @@ export function createTeamMqttClient(deps: Deps): TeamMqttClient {
         stateListeners.delete(listener);
       };
     },
-    resume() {
+    resume(options) {
       if (!started || disposed || reconnecting) return;
-      if (connectionState === "connected") return;
       if (reconnectTimer) clearTimeout(reconnectTimer);
       reconnectTimer = null;
       reconnectAttempt = 0;
+      if (connectionState === "connected") {
+        const suspendedForMs = options?.suspendedForMs ?? 0;
+        if (suspendedForMs < suspectHalfOpenAfterMs) return;
+        void forceReconnect();
+        return;
+      }
       void reconnect();
     },
     async dispose() {
