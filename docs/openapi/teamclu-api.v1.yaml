@@ -2212,6 +2212,36 @@ paths:
         "422":
           $ref: "#/components/responses/Error"
   /v1/messages/{messageId}:
+    get:
+      operationId: getMessage
+      summary: Get one message by id
+      description: >-
+        Returns the message when the caller can see it under messages RLS
+        (session participant + team membership). Absent or inaccessible rows
+        answer 404 — the same shape as a failed PATCH that matched no row.
+        Intended for O(1) parent lookup on quote/reply (not list pagination).
+      tags: [Messages]
+      parameters:
+        - name: messageId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The message.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
     patch:
       operationId: patchMessage
       summary: Update message content or metadata

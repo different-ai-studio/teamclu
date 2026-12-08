@@ -155,6 +155,23 @@ impl CloudApiBackend {
         Ok((out, next))
     }
 
+    /// O(1) parent lookup for quote injection. Soft 404 → `None`.
+    pub(super) async fn get_message_impl(
+        &self,
+        message_id: &str,
+    ) -> BackendResult<Option<StoredMessage>> {
+        let id = message_id.trim();
+        if id.is_empty() {
+            return Ok(None);
+        }
+        let path = format!("/v1/messages/{}", urlencoding::encode(id));
+        match self.get::<CloudMessage>(&path).await {
+            Ok(row) => Ok(Some(row.into_stored_message()?)),
+            Err(BackendError::NotFound(_)) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
     pub(super) async fn insert_gateway_message_impl(
         &self,
         session_id: &str,

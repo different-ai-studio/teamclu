@@ -841,6 +841,40 @@ test("getTurnTrace reads the pointer off the turn's reply", async () => {
   assert.equal(await empty.getTurnTrace({ teamId: "team-1", sessionId: "session-1", turnId: "turn-1" }), null);
 });
 
+// ── getMessage ───────────────────────────────────────────────────────────────
+
+test("getMessage selects one row by id", async () => {
+  const tableCalls: any[] = [];
+  const repo = createRepo(fakeSupabase({
+    tableCalls,
+    tableData: {
+      messages: [
+        {
+          id: "m1",
+          team_id: "team-1",
+          session_id: "session-1",
+          sender_actor_id: "actor-1",
+          kind: "text",
+          content: "hello",
+          created_at: "2026-05-27T00:00:01Z",
+        },
+      ],
+    },
+  }));
+
+  const row = await repo.getMessage("m1");
+  assert.equal(row?.id, "m1");
+  assert.equal(row?.content, "hello");
+  assert.ok(tableCalls.some((c) => c.op === "eq" && c.column === "id" && c.value === "m1"));
+});
+
+test("getMessage returns null when PostgREST reports no row", async () => {
+  const repo = createRepo(fakeSupabase({
+    tableErrors: { messages: { code: "PGRST116", message: "no rows" } },
+  }));
+  assert.equal(await repo.getMessage("missing"), null);
+});
+
 // ── listMessages pagination ──────────────────────────────────────────────────
 // The query fetches NEWEST-first so `limit` truncates the old end of a long
 // history, then reverses so the page reads oldest-first. Fetching ascending and

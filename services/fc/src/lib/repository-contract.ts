@@ -102,6 +102,33 @@ export function runBusinessRepositoryContract({ test, assert, createRepository }
     );
   });
 
+  test("repository contract: getMessage returns a canonical row by id", async () => {
+    const repo = createRepository();
+    const row = await repo.getMessage("message-1");
+    assert.ok(row, "fixture message-1 should exist");
+    assert.equal(row.id, "message-1");
+    assert.deepEqual(Object.keys(row).sort(), [
+      "content",
+      "createdAt",
+      "id",
+      "kind",
+      "metadata",
+      "model",
+      "replyToMessageId",
+      "senderActorId",
+      "sessionId",
+      "teamId",
+      "turnId",
+      "updatedAt",
+    ].sort());
+  });
+
+  test("repository contract: getMessage returns null for an unknown id", async () => {
+    const repo = createRepository();
+    const row = await repo.getMessage("missing-message-id");
+    assert.equal(row, null);
+  });
+
   test("repository contract: patchMessage updates content", async () => {
     const repo = createRepository();
     const patched = await repo.patchMessage("message-1", { content: "updated content" });

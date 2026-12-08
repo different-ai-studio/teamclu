@@ -306,6 +306,9 @@ function contractRepo() {
       messageStore.push(msg);
       return msg;
     },
+    async getMessage(messageId) {
+      return messageStore.find(m => m.id === messageId) ?? null;
+    },
     async patchMessage(messageId, patch) {
       const msg = messageStore.find(m => m.id === messageId);
       if (!msg) return null;

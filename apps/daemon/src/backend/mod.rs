@@ -708,6 +708,13 @@ pub trait Backend: Send + Sync {
         Ok((self.messages_after_cursor(session_id, None).await?, None))
     }
 
+    /// One message by id (`GET /v1/messages/{id}`). `Ok(None)` when missing
+    /// or inaccessible under RLS. Default: always `None` (no Cloud surface).
+    async fn get_message(&self, message_id: &str) -> BackendResult<Option<StoredMessage>> {
+        let _ = message_id;
+        Ok(None)
+    }
+
     /// Persist the read cursor on the participant row that owns it (ADR-0005),
     /// addressed by (session, actor) rather than by a per-spawn row id.
     async fn update_session_cursor(

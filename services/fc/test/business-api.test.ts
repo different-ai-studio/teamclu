@@ -409,6 +409,35 @@ test("PATCH /v1/messages/:messageId answers 404 when no row was updated", async 
   assert.equal(response.statusCode, 404);
 });
 
+test("GET /v1/messages/:messageId returns one message", async () => {
+  const repo = fakeRepo();
+  const response = await handleBusinessApiRequest({
+    httpMethod: "GET",
+    path: "/v1/messages/message-1",
+    headers: { Authorization: "Bearer token" },
+  }, { createRepository: () => repo });
+
+  assert.equal(response.statusCode, 200);
+  const body = JSON.parse(response.body);
+  assert.equal(body.id, "message-1");
+  assert.equal(body.content, "hello");
+  assert.deepEqual(repo.calls[0], {
+    method: "getMessage",
+    messageId: "message-1",
+  });
+});
+
+test("GET /v1/messages/:messageId answers 404 when missing", async () => {
+  const repo = { ...fakeRepo(), async getMessage() { return null; } };
+  const response = await handleBusinessApiRequest({
+    httpMethod: "GET",
+    path: "/v1/messages/missing",
+    headers: { Authorization: "Bearer token" },
+  }, { createRepository: () => repo });
+
+  assert.equal(response.statusCode, 404);
+});
+
 test("DELETE /v1/messages/:messageId removes message", async () => {
   const repo = fakeRepo();
   const response = await handleBusinessApiRequest({
@@ -2504,6 +2533,24 @@ function fakeRepo({ sessions = [], error = null, workspaces = [], ideas = null, 
     async listMessages(sessionId, opts: SyncPageOpts = {}) { calls.push({ method: "listMessages", sessionId, limit: opts?.limit ?? null, cursor: opts?.cursor ?? null }); if (error) throw error; return messageStore.slice(0, opts?.limit ?? messageStore.length); },
     async listSessionAttachments(sessionId, opts: SyncPageOpts = {}) { calls.push({ method: "listSessionAttachments", sessionId, limit: opts?.limit ?? null, cursor: opts?.cursor ?? null }); if (error) throw error; return { items: [], nextCursor: null }; },
     async insertMessage(sessionId, input) { calls.push({ method: "insertMessage", sessionId, input }); if (error) throw error; return { id: input.id, teamId: input.teamId, sessionId, turnId: null, senderActorId: input.senderActorId, replyToMessageId: null, kind: input.kind ?? "text", content: input.content, metadata: input.metadata ?? null, model: null, createdAt: "2026-05-27T01:00:00Z", updatedAt: null }; },
+    async getMessage(messageId) {
+      calls.push({ method: "getMessage", messageId });
+      if (error) throw error;
+      return {
+        id: messageId,
+        teamId: "team-1",
+        sessionId: "session-1",
+        turnId: null,
+        senderActorId: "actor-1",
+        replyToMessageId: null,
+        kind: "text",
+        content: "hello",
+        metadata: null,
+        model: null,
+        createdAt: "2026-05-27T01:00:00Z",
+        updatedAt: null,
+      };
+    },
     async patchMessage(messageId, patch) { calls.push({ method: "patchMessage", messageId, patch }); if (error) throw error; return { id: messageId, teamId: "team-1", sessionId: "session-1", turnId: null, senderActorId: "actor-1", replyToMessageId: null, kind: "text", content: patch.content ?? "hello", metadata: patch.metadata ?? null, model: null, createdAt: "2026-05-27T01:00:00Z", updatedAt: "2026-05-27T02:00:00Z" }; },
     async deleteMessage(messageId) { calls.push({ method: "deleteMessage", messageId }); if (error) throw error; },
     async claimInvite(token) { calls.push({ method: "claimInvite", token }); if (error) throw error; return { actorId: "actor-1", teamId: "team-1", actorType: "member", displayName: "Alice", refreshToken: null }; },

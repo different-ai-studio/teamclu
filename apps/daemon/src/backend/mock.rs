@@ -661,6 +661,16 @@ impl Backend for MockBackend {
         Ok(msgs)
     }
 
+    async fn get_message(&self, message_id: &str) -> BackendResult<Option<StoredMessage>> {
+        let st = self.state.lock().unwrap();
+        for msgs in st.messages_by_session.values() {
+            if let Some(found) = msgs.iter().find(|m| m.id == message_id) {
+                return Ok(Some(found.clone()));
+            }
+        }
+        Ok(None)
+    }
+
     async fn update_session_cursor(
         &self,
         session_id: &str,

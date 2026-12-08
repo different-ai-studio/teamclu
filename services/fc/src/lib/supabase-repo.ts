@@ -2300,6 +2300,20 @@ export function createSupabaseBusinessRepository(options) {
       return mapMessage(data);
     },
 
+    async getMessage(messageId) {
+      const { data, error } = await supabase
+        .from("messages")
+        .select(MESSAGE_COLUMNS)
+        .eq("id", messageId)
+        .single();
+      if (error) {
+        // No row, or RLS hid every candidate — same null contract as patch.
+        if (error.code === "PGRST116") return null;
+        throw error;
+      }
+      return mapMessage(data);
+    },
+
     async patchMessage(messageId, patch) {
       const row: any = {};
       if (patch.content !== undefined) row.content = patch.content;

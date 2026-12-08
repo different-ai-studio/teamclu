@@ -1520,8 +1520,6 @@ impl DaemonServer {
     }
 
     const QUOTE_SNIPPET_CAP: usize = 4_096;
-    /// Cap Cloud pages walked on a cold quote miss (200 msgs/page → ~1000).
-    const QUOTE_LOOKUP_MAX_PAGES: usize = 5;
 
     fn remember_quote_snippet(&mut self, message: &crate::proto::teamclu::Message) {
         if message.message_id.is_empty() {
@@ -1595,49 +1593,31 @@ impl DaemonServer {
             }
         }
 
-        // Cold miss: walk Cloud pages newest→older until found or page cap.
-        let mut cursor: Option<String> = None;
-        for _ in 0..Self::QUOTE_LOOKUP_MAX_PAGES {
-            match self
-                .backend
-                .list_session_messages_page(session_id, cursor.as_deref())
-                .await
-            {
-                Ok((rows, next)) => {
-                    for row in &rows {
-                        if row.id.is_empty() {
-                            continue;
-                        }
-                        let sender_display: String =
-                            row.sender_actor_id.chars().take(8).collect();
-                        self.insert_quote_snippet(
-                            row.id.clone(),
-                            super::quote_context::QuoteSnippet {
-                                sender_display,
-                                content: row.content.clone(),
-                            },
-                        );
-                    }
-                    if let Some(snip) = self.quote_snippets.get(reply_to) {
-                        return Some(snip.as_quoted_text());
-                    }
-                    match next.filter(|c| !c.trim().is_empty()) {
-                        Some(c) => cursor = Some(c),
-                        None => break,
-                    }
-                }
-                Err(err) => {
-                    warn!(
-                        session_id = %session_id,
-                        reply_to = %reply_to,
-                        err = %err,
-                        "resolve_quoted_text: cloud lookup failed"
-                    );
-                    return None;
-                }
+        // Cold miss: one GET by id. Failure / 404 → drop quote only; never
+        // block send_prompt / cursor for the current message body.
+        match self.backend.get_message(reply_to).await {
+            Ok(Some(row)) => {
+                let sender_display: String = row.sender_actor_id.chars().take(8).collect();
+                self.insert_quote_snippet(
+                    row.id.clone(),
+                    super::quote_context::QuoteSnippet {
+                        sender_display,
+                        content: row.content.clone(),
+                    },
+                );
+                self.quote_snippets.get(reply_to).map(|s| s.as_quoted_text())
+            }
+            Ok(None) => None,
+            Err(err) => {
+                warn!(
+                    session_id = %session_id,
+                    reply_to = %reply_to,
+                    err = %err,
+                    "resolve_quoted_text: cloud get_message failed; continuing without quote"
+                );
+                None
             }
         }
-        None
     }
 
     /// Advance in-memory cursor immediately; persist to Cloud before returning
