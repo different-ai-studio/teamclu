@@ -845,6 +845,8 @@
     "thinking": "思考中...",
     "thinkingProcess": "思考过程",
     "process": "处理过程",
+    "reply": "引用",
+    "cancelReply": "取消引用",
     "replyToPrefix": "回复",
     "you": "你",
     "someone": "某人",

@@ -845,6 +845,8 @@
     "thinking": "Thinking...",
     "thinkingProcess": "Thinking Process",
     "process": "Process",
+    "reply": "Quote",
+    "cancelReply": "Cancel quote",
     "replyToPrefix": "Reply to",
     "you": "You",
     "someone": "Someone",

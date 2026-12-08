@@ -281,12 +281,9 @@ impl LocalCacheStore {
             .ok();
 
         // Flat quote/reply target for user sends.
-        conn.execute(
-            "ALTER TABLE outbox ADD COLUMN reply_to_message_id TEXT",
-            (),
-        )
-        .await
-        .ok();
+        conn.execute("ALTER TABLE outbox ADD COLUMN reply_to_message_id TEXT", ())
+            .await
+            .ok();
 
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_outbox_due ON outbox(state, next_attempt_at)",
