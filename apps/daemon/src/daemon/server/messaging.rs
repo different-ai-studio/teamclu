@@ -1319,13 +1319,14 @@ impl DaemonServer {
         use crate::runtime::PendingMessage;
         use super::quote_context::compose_quoted_prompt;
 
+        // Remember every inbound message (including this daemon's own replies)
+        // so a later quote can inject the parent into the agent prompt — even
+        // when this row is self-skipped or later dedup-skipped.
+        self.remember_quote_snippet(message);
+
         if message.sender_actor_id == self.actor_id {
             return;
         }
-
-        // Remember every inbound message so a later reply can inject the parent
-        // into the agent prompt (even when this row is later dedup-skipped).
-        self.remember_quote_snippet(message);
 
         // Single dedup gate for ALL ingestion paths. A freshly-sent message
         // reaches the daemon twice — once via live MQTT `message.created` and
@@ -1518,22 +1519,46 @@ impl DaemonServer {
         }
     }
 
+    const QUOTE_SNIPPET_CAP: usize = 4_096;
+    /// Cap Cloud pages walked on a cold quote miss (200 msgs/page → ~1000).
+    const QUOTE_LOOKUP_MAX_PAGES: usize = 5;
+
     fn remember_quote_snippet(&mut self, message: &crate::proto::teamclu::Message) {
         if message.message_id.is_empty() {
             return;
         }
         let sender_display: String = message.sender_actor_id.chars().take(8).collect();
-        // Cap growth; drop oldest insertion order by clearing when oversized.
-        if self.quote_snippets.len() >= 4_096 {
-            self.quote_snippets.clear();
-        }
-        self.quote_snippets.insert(
+        self.insert_quote_snippet(
             message.message_id.clone(),
             super::quote_context::QuoteSnippet {
                 sender_display,
                 content: message.content.clone(),
             },
         );
+    }
+
+    fn insert_quote_snippet(
+        &mut self,
+        message_id: String,
+        snippet: super::quote_context::QuoteSnippet,
+    ) {
+        if message_id.is_empty() {
+            return;
+        }
+        if self.quote_snippets.contains_key(&message_id) {
+            self.quote_snippets.insert(message_id, snippet);
+            return;
+        }
+        while self.quote_snippets.len() >= Self::QUOTE_SNIPPET_CAP {
+            match self.quote_snippet_order.pop_front() {
+                Some(old) => {
+                    self.quote_snippets.remove(&old);
+                }
+                None => break,
+            }
+        }
+        self.quote_snippet_order.push_back(message_id.clone());
+        self.quote_snippets.insert(message_id, snippet);
     }
 
     async fn resolve_quoted_text(
@@ -1548,36 +1573,71 @@ impl DaemonServer {
         if let Some(snip) = self.quote_snippets.get(reply_to) {
             return Some(snip.as_quoted_text());
         }
-        // Cold start / miss: pull recent session messages from Cloud once.
-        match self.backend.messages_after_cursor(session_id, None).await {
-            Ok(rows) => {
-                for row in &rows {
-                    if row.id.is_empty() {
-                        continue;
-                    }
-                    let sender_display: String = row.sender_actor_id.chars().take(8).collect();
-                    self.quote_snippets.insert(
-                        row.id.clone(),
-                        super::quote_context::QuoteSnippet {
-                            sender_display,
-                            content: row.content.clone(),
-                        },
-                    );
-                }
-                self.quote_snippets
-                    .get(reply_to)
-                    .map(|s| s.as_quoted_text())
-            }
-            Err(err) => {
-                warn!(
-                    session_id = %session_id,
-                    reply_to = %reply_to,
-                    err = %err,
-                    "resolve_quoted_text: cloud lookup failed"
+
+        // Local session store (catch-up / offline mirror) before Cloud.
+        if let Ok(store) =
+            crate::teamclu::MessageStore::load(&crate::config::DaemonConfig::config_dir(), session_id)
+        {
+            if let Some(msg) = store
+                .messages
+                .iter()
+                .find(|m| m.message_id == reply_to)
+            {
+                let sender_display: String = msg.sender_actor_id.chars().take(8).collect();
+                self.insert_quote_snippet(
+                    msg.message_id.clone(),
+                    super::quote_context::QuoteSnippet {
+                        sender_display,
+                        content: msg.content.clone(),
+                    },
                 );
-                None
+                return self.quote_snippets.get(reply_to).map(|s| s.as_quoted_text());
             }
         }
+
+        // Cold miss: walk Cloud pages newest→older until found or page cap.
+        let mut cursor: Option<String> = None;
+        for _ in 0..Self::QUOTE_LOOKUP_MAX_PAGES {
+            match self
+                .backend
+                .list_session_messages_page(session_id, cursor.as_deref())
+                .await
+            {
+                Ok((rows, next)) => {
+                    for row in &rows {
+                        if row.id.is_empty() {
+                            continue;
+                        }
+                        let sender_display: String =
+                            row.sender_actor_id.chars().take(8).collect();
+                        self.insert_quote_snippet(
+                            row.id.clone(),
+                            super::quote_context::QuoteSnippet {
+                                sender_display,
+                                content: row.content.clone(),
+                            },
+                        );
+                    }
+                    if let Some(snip) = self.quote_snippets.get(reply_to) {
+                        return Some(snip.as_quoted_text());
+                    }
+                    match next.filter(|c| !c.trim().is_empty()) {
+                        Some(c) => cursor = Some(c),
+                        None => break,
+                    }
+                }
+                Err(err) => {
+                    warn!(
+                        session_id = %session_id,
+                        reply_to = %reply_to,
+                        err = %err,
+                        "resolve_quoted_text: cloud lookup failed"
+                    );
+                    return None;
+                }
+            }
+        }
+        None
     }
 
     /// Advance in-memory cursor immediately; persist to Cloud before returning

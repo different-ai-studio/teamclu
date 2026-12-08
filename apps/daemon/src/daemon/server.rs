@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -205,6 +205,8 @@ pub struct DaemonServer {
     recent_workspace_adds: HashMap<String, peers_workspaces::RecentWorkspaceAdd>,
     /// Recent session messages for quote → prompt injection (keyed by message id).
     quote_snippets: HashMap<String, quote_context::QuoteSnippet>,
+    /// Insertion order for `quote_snippets` FIFO eviction (oldest first).
+    quote_snippet_order: VecDeque<String>,
     /// Shared flag written by the MQTT event loop and read by `/v1/info`.
     mqtt_connected_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// Recovery signal receiver is installed into the supervisor exactly once.
@@ -742,6 +744,7 @@ impl DaemonServer {
             refresh_auto_apply_task: None,
             recent_workspace_adds: HashMap::new(),
             quote_snippets: HashMap::new(),
+            quote_snippet_order: VecDeque::new(),
             mqtt_connected_flag: None,
             // Built without a token source: the HTTP layer owns the TokenStore
             // and has not started yet. HTTP spawn binds tokens + the local
@@ -3475,6 +3478,7 @@ pub(crate) mod tests {
                 refresh_auto_apply_task: None,
                 recent_workspace_adds: HashMap::new(),
                 quote_snippets: HashMap::new(),
+                quote_snippet_order: VecDeque::new(),
                 mqtt_connected_flag: None,
                 mqtt_recovery_rx: None,
                 mqtt_recovery_handle: crate::mqtt::MqttRecoveryHandle::channel().0,

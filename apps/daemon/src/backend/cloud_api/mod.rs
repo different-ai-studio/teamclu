@@ -1505,6 +1505,14 @@ impl Backend for CloudApiBackend {
         self.messages_after_cursor_impl(session_id, after_id).await
     }
 
+    async fn list_session_messages_page(
+        &self,
+        session_id: &str,
+        cursor: Option<&str>,
+    ) -> BackendResult<(Vec<StoredMessage>, Option<String>)> {
+        self.list_session_messages_page_impl(session_id, cursor).await
+    }
+
     async fn update_session_cursor(
         &self,
         session_id: &str,
