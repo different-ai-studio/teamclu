@@ -1,7 +1,7 @@
 name: Publish production images
 
 # Dev uses the same service repositories with dev-prefixed tags. The workflow
-# hands off immutable artifacts to the GitOps release workflow.
+# builds the immutable artifacts and then releases Hangzhou dev in the same run.
 on:
   push:
     branches: [main, dev]
@@ -12,6 +12,10 @@ on:
         type: choice
         options: [all, cloud-api, db-migrate, ai-gateway, amuxd, ops-mcp, dev-cloud-api-app-fc]
         default: all
+      hangzhou_dev_dry_run:
+        description: On dev, verify the paired build and plan without updating GitOps
+        type: boolean
+        default: false
       dev_app_fc_patch_commit:
         description: Merged App FC patch commit for the dev-only image
         type: string
@@ -32,6 +36,7 @@ jobs:
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       publish: ${{ steps.plan.outputs.publish }}
+      dev_release: ${{ steps.plan.outputs.dev_release }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -116,6 +121,7 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               print("matrix=" + json.dumps({"include": matrix}), file=output)
               print("publish=" + str(bool(matrix)).lower(), file=output)
+              print("dev_release=" + str(dev_release).lower(), file=output)
           PY
 
   publish:
@@ -270,7 +276,76 @@ jobs:
       - name: Upload immutable image metadata and SQL index
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ github.ref_name == 'dev' && 'dev' || 'prod' }}-release-${{ matrix.image }}-${{ github.sha }}
+          name: >-
+            ${{ format('{0}-release-{1}-{2}{3}',
+            github.ref_name == 'dev' && 'dev' || 'prod', matrix.image, github.sha,
+            github.ref_name == 'dev' && (matrix.service == 'cloud-api' || matrix.service == 'db-migrate')
+            && format('-attempt-{0}', github.run_attempt) || '') }}
           path: ${{ runner.temp }}/release/
           if-no-files-found: error
           overwrite: true
+
+  release-hangzhou-dev:
+    name: Release Hangzhou dev
+    needs: [plan, publish]
+    if: >-
+      github.repository == 'different-ai-studio/teamclu' &&
+      github.ref == 'refs/heads/dev' && github.ref_protected &&
+      needs.plan.outputs.dev_release == 'true' &&
+      ((github.event_name == 'push' && vars.HANGZHOU_DEV_GITOPS_RELEASE_ENABLED == 'true') ||
+       (github.event_name == 'workflow_dispatch' && inputs.hangzhou_dev_dry_run))
+    runs-on: ubuntu-latest
+    environment: hangzhou-dev-release
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    concurrency:
+      group: hangzhou-dev-platform-release
+      queue: max
+    steps:
+      - name: Mint GitOps repository token
+        id: gitops
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.HANGZHOU_DEV_RELEASE_CLIENT_ID }}
+          private-key: ${{ secrets.HANGZHOU_DEV_RELEASE_APP_KEY }}
+          owner: different-ai-studio
+          repositories: teamclu-k8s
+          permission-actions: read
+          permission-contents: ${{ github.event_name == 'push' && 'write' || 'read' }}
+          permission-pull-requests: ${{ github.event_name == 'push' && 'write' || 'read' }}
+
+      - name: Check out GitOps release tooling
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: different-ai-studio/teamclu-k8s
+          ref: main
+          path: gitops
+          fetch-depth: 0
+          token: ${{ steps.gitops.outputs.token }}
+          persist-credentials: ${{ github.event_name == 'push' }}
+
+      - name: Prepare release tools
+        run: |
+          python3 -m venv "$RUNNER_TEMP/dev-release-python"
+          "$RUNNER_TEMP/dev-release-python/bin/pip" install 'PyYAML==6.0.2'
+          kubectl version --client
+
+      - name: Migrate, update the image through GitOps, and verify Argo CD
+        working-directory: gitops
+        env:
+          TEAMCLU_SOURCE_TOKEN: ${{ github.token }}
+          TEAMCLU_GITOPS_TOKEN: ${{ steps.gitops.outputs.token }}
+          ARGOCD_DEV_AUTH_TOKEN: ${{ github.event_name == 'push' && secrets.ARGOCD_DEV_AUTH_TOKEN || '' }}
+          DEV_RDS_IPV4: ${{ vars.HANGZHOU_DEV_RDS_IPV4 }}
+          DEV_RELEASE_MIN_SOURCE_SHA: ${{ vars.HANGZHOU_DEV_RELEASE_MIN_SOURCE_SHA }}
+        run: |
+          args=(--work-dir "$RUNNER_TEMP/hangzhou-dev-release"
+            --source-commit "$GITHUB_SHA" --source-run-id "$GITHUB_RUN_ID"
+            --source-run-attempt "$GITHUB_RUN_ATTEMPT")
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            args+=(--dry-run)
+          fi
+          "$RUNNER_TEMP/dev-release-python/bin/python" ci/run_hangzhou_dev_release.py "${args[@]}"
