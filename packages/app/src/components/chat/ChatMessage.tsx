@@ -1,6 +1,6 @@
 import * as React from "react";
 import { useTranslation } from "react-i18next";
-import { Check, Copy, Loader2 } from "lucide-react";
+import { Check, Copy, Loader2, Reply } from "lucide-react";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { cn, copyToClipboard } from "@/lib/utils";
 import type { Message as StoreMessage } from "@/stores/session-types";
@@ -42,12 +42,14 @@ import { useSessionMessageStore } from "@/stores/session-message-store";
 import { useV2StreamingStore } from "@/stores/v2-streaming-store";
 import {
   AgentReplyQuote,
+  USER_REPLY_QUOTE_MAX_BODY_LEN,
   jumpToMessageById,
 } from "./AgentReplyQuote";
 import { ThreadBadge } from "./ThreadBadge";
 import { MessageActionIconButton } from "./MessageActionIconButton";
 import { useActorDisplayName } from "@/hooks/use-actor-display-name";
 import { useCurrentTeamStore } from "@/stores/current-team";
+import { useComposerReplyStore } from "@/stores/composer-reply-store";
 
 const DynamicUIMessage = lazyNamed(
   () => import("@/lib/dynamic-ui/DynamicUI"),
@@ -146,6 +148,7 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
   >(null);
   const [processHydrating, setProcessHydrating] = React.useState(false);
   const replyAuthorResolved = useActorDisplayName(replyToMessage?.senderActorId);
+  const selfAuthorResolved = useActorDisplayName(message.senderActorId);
   const myActorId = useCurrentTeamStore((s) => s.currentMember?.id);
   const isSelfUser = Boolean(
     isUser &&
@@ -380,6 +383,25 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
     setTimeout(() => setCopied(false), 2000);
   }, [textContent, t]);
 
+  const handleReply = React.useCallback(() => {
+    if (!activeSessionId || !message.id) return;
+    const authorName = isSelfUser
+      ? t("chat.you", "你")
+      : selfAuthorResolved.trim() || t("chat.someone", "某人");
+    useComposerReplyStore.getState().set(activeSessionId, {
+      messageId: message.id,
+      authorName,
+      content: textContent,
+    });
+  }, [
+    activeSessionId,
+    isSelfUser,
+    message.id,
+    selfAuthorResolved,
+    t,
+    textContent,
+  ]);
+
   const shouldShowAssistantCopyAction =
     !isUser &&
     !latestMessage.isStreaming &&
@@ -410,6 +432,7 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
         }
         timestamp={latestMessage.isStreaming ? undefined : latestMessage.timestamp}
       />
+      {/* Agent notes keep the quote above the memo body (left-aligned). */}
       {!isUser && replyToMessage ? (
         <AgentReplyQuote
           authorName={replyAuthorName}
@@ -514,25 +537,60 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
           className="items-end gap-1.5"
         >
           <MessageStatusDot messageId={message.id} />
-          <MessageContent>
-            <UserMessageWithMentions
-              content={textContent}
-              basePath={basePath}
-              leadingMentionActorIds={latestMessage.mentionActorIds}
-              mentionDeliverySnapshot={latestMessage.mentionDeliverySnapshot}
-              userBubble={isSelfUser ? "self" : "other"}
-            />
-          </MessageContent>
+          {/* Same-width rule: column = max(quote, bubble) content width;
+              both stretch to that width. Quote body is hard-capped in chars. */}
+          <div
+            className={cn(
+              "inline-grid min-w-0 grid-cols-1 justify-items-stretch gap-1",
+              isSelfUser ? "max-w-[85%]" : "max-w-[65%]",
+            )}
+          >
+            {replyToMessage ? (
+              <AgentReplyQuote
+                className="mb-0 w-full min-w-0 max-w-none"
+                authorName={replyAuthorName}
+                content={replyToMessage.content || ""}
+                maxBodyLen={USER_REPLY_QUOTE_MAX_BODY_LEN}
+                onJump={() => jumpToMessageById(replyToMessage.id)}
+              />
+            ) : null}
+            <MessageContent className="w-full min-w-0 max-w-none">
+              <UserMessageWithMentions
+                content={textContent}
+                basePath={basePath}
+                leadingMentionActorIds={latestMessage.mentionActorIds}
+                mentionDeliverySnapshot={latestMessage.mentionDeliverySnapshot}
+                userBubble={isSelfUser ? "self" : "other"}
+              />
+            </MessageContent>
+          </div>
         </Message>
       )}
 
-      {/* User message actions */}
+      {/* User message actions — quote + copy, same ghost row */}
       {isUser && !latestMessage.isStreaming && (
-        <div className={cn("flex justify-end mt-1 pr-1 transition-opacity", copied ? "opacity-100" : "opacity-0 group-hover/msg:opacity-100")}>
+        <div
+          className={cn(
+            "mt-1 flex justify-end gap-0.5 pr-1 transition-opacity",
+            copied ? "opacity-100" : "opacity-0 group-hover/msg:opacity-100",
+          )}
+        >
+          {activeSessionId ? (
+            <button
+              type="button"
+              onClick={handleReply}
+              data-testid="message-reply-action"
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-muted-foreground/70 transition-colors hover:bg-muted/40 hover:text-foreground"
+              title={t("chat.reply", "引用")}
+            >
+              <Reply className="h-3.5 w-3.5" />
+              <span>{t("chat.reply", "引用")}</span>
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={handleCopy}
-            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-muted-foreground/70 hover:text-foreground hover:bg-muted/40 transition-colors"
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-muted-foreground/70 transition-colors hover:bg-muted/40 hover:text-foreground"
             title={copied ? t("common.copied", "Copied!") : t("common.copy", "Copy")}
           >
             {copied ? <Check className="h-3.5 w-3.5 text-green-500" /> : <Copy className="h-3.5 w-3.5" />}
@@ -840,18 +898,31 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
           allowStartThread={allowStartThread}
           actionsRevealed={copied}
           copySlot={
-            shouldShowAssistantCopyAction ? (
-              <MessageActionIconButton
-                label={copied ? t("common.copied", "Copied!") : t("common.copy", "Copy")}
-                onClick={handleCopy}
-                testId="message-copy-action"
-              >
-                {copied ? (
-                  <Check className="h-3.5 w-3.5 text-green-500" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5" />
-                )}
-              </MessageActionIconButton>
+            activeSessionId || shouldShowAssistantCopyAction ? (
+              <>
+                {activeSessionId ? (
+                  <MessageActionIconButton
+                    label={t("chat.reply", "引用")}
+                    onClick={handleReply}
+                    testId="message-reply-action"
+                  >
+                    <Reply className="h-3.5 w-3.5" />
+                  </MessageActionIconButton>
+                ) : null}
+                {shouldShowAssistantCopyAction ? (
+                  <MessageActionIconButton
+                    label={copied ? t("common.copied", "Copied!") : t("common.copy", "Copy")}
+                    onClick={handleCopy}
+                    testId="message-copy-action"
+                  >
+                    {copied ? (
+                      <Check className="h-3.5 w-3.5 text-green-500" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                  </MessageActionIconButton>
+                ) : null}
+              </>
             ) : null
           }
         />

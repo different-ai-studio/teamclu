@@ -68,6 +68,7 @@ function buildLiveEnvelope(
   const createdAtSec = BigInt(
     Math.floor(new Date(entry.createdAt).getTime() / 1000),
   );
+  const replyTo = entry.replyToMessageId?.trim() || "";
   const proto = createMessage(MessageSchema, {
     messageId: entry.messageId,
     sessionId: entry.sessionId,
@@ -77,6 +78,7 @@ function buildLiveEnvelope(
     metadataJson: JSON.stringify(metadata),
     createdAt: createdAtSec,
     model: entry.model ?? "",
+    ...(replyTo ? { replyToMessageId: replyTo } : {}),
   });
   const sessionEnv = createMessage(SessionMessageEnvelopeSchema, {
     message: proto,
@@ -186,6 +188,7 @@ async function insertOutgoingCloud(
   });
   let duplicateAlreadyInserted = false;
   try {
+    const replyTo = entry.replyToMessageId?.trim() || null;
     await getBackend().messages.insertOutgoingMessage({
       id: entry.messageId,
       teamId: entry.teamId,
@@ -196,6 +199,7 @@ async function insertOutgoingCloud(
       model: entry.model ?? null,
       metadata,
       createdAt: entry.createdAt,
+      ...(replyTo ? { replyToMessageId: replyTo } : {}),
     });
   } catch (error) {
     // Conflict on `id` means this same message already landed on a prior

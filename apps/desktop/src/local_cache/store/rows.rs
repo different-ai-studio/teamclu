@@ -126,6 +126,9 @@ pub struct OutboxRow {
     /// The model picked for this send; fixed at enqueue.
     #[serde(default)]
     pub model: Option<String>,
+    /// Parent message this send quotes (flat reply).
+    #[serde(default)]
+    pub reply_to_message_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }

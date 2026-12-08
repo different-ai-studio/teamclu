@@ -50,6 +50,7 @@ mod messaging;
 mod offline_restart;
 mod peers_workspaces;
 mod permission_sweep;
+mod quote_context;
 mod rpc;
 mod runtime_lifecycle;
 mod skills_manage;
@@ -202,6 +203,8 @@ pub struct DaemonServer {
     /// cloud row inside [`peers_workspaces::RECENT_WORKSPACE_ADD_TTL`] only
     /// re-runs the cloud upsert. See `apply_add_workspace`.
     recent_workspace_adds: HashMap<String, peers_workspaces::RecentWorkspaceAdd>,
+    /// Recent session messages for quote → prompt injection (keyed by message id).
+    quote_snippets: HashMap<String, quote_context::QuoteSnippet>,
     /// Shared flag written by the MQTT event loop and read by `/v1/info`.
     mqtt_connected_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// Recovery signal receiver is installed into the supervisor exactly once.
@@ -738,6 +741,7 @@ impl DaemonServer {
             runtime_supervisor: None,
             refresh_auto_apply_task: None,
             recent_workspace_adds: HashMap::new(),
+            quote_snippets: HashMap::new(),
             mqtt_connected_flag: None,
             // Built without a token source: the HTTP layer owns the TokenStore
             // and has not started yet. HTTP spawn binds tokens + the local
@@ -3470,6 +3474,7 @@ pub(crate) mod tests {
                 runtime_supervisor: None,
                 refresh_auto_apply_task: None,
                 recent_workspace_adds: HashMap::new(),
+                quote_snippets: HashMap::new(),
                 mqtt_connected_flag: None,
                 mqtt_recovery_rx: None,
                 mqtt_recovery_handle: crate::mqtt::MqttRecoveryHandle::channel().0,

@@ -148,6 +148,8 @@ export type OutboxRow = {
   mentionActorIdsJson?: string | null;
   displayMentionActorIdsJson?: string | null;
   attachmentUrlsJson?: string | null;
+  /** Parent message this send quotes (flat reply). */
+  replyToMessageId?: string | null;
   /** 'pending' | 'inFlight' | 'delivered' | 'failed' */
   state: string;
   attemptCount: number;

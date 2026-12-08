@@ -23,6 +23,8 @@ export interface OutboxEntry {
   mentionActorIds: string[];
   displayMentionActorIds?: string[];
   attachmentUrls: string[];
+  /** Parent message this send quotes (flat reply). */
+  replyToMessageId?: string | null;
   /** Cloud workspace UUID captured at enqueue — survives outbox retries. */
   workspaceIdHint?: string | null;
   state: OutboxState;
@@ -101,6 +103,7 @@ const rowToEntry = (r: OutboxRow): OutboxEntry => ({
   attachmentUrls: r.attachmentUrlsJson
     ? (JSON.parse(r.attachmentUrlsJson) as string[])
     : [],
+  replyToMessageId: r.replyToMessageId ?? null,
   state: r.state as OutboxState,
   attemptCount: r.attemptCount,
   lastAttemptAt: r.lastAttemptAt ?? null,
@@ -126,6 +129,7 @@ const entryToRow = (e: OutboxEntry): OutboxRow => ({
       : null,
   attachmentUrlsJson:
     e.attachmentUrls.length > 0 ? JSON.stringify(e.attachmentUrls) : null,
+  replyToMessageId: e.replyToMessageId?.trim() || null,
   state: e.state,
   attemptCount: e.attemptCount,
   lastAttemptAt: e.lastAttemptAt,

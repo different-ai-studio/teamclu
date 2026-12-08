@@ -15,8 +15,8 @@ impl LocalCacheStore {
                 (message_id, team_id, session_id, sender_actor_id, content,
                  mention_actor_ids_json, display_mention_actor_ids_json, attachment_urls_json,
                  state, attempt_count, last_attempt_at, next_attempt_at, last_error,
-                 created_at, updated_at, local_delivered_at, model)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
+                 created_at, updated_at, local_delivered_at, model, reply_to_message_id)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
              ON CONFLICT(message_id) DO UPDATE SET
                 state            = excluded.state,
                 attempt_count    = excluded.attempt_count,
@@ -24,7 +24,8 @@ impl LocalCacheStore {
                 next_attempt_at  = excluded.next_attempt_at,
                 last_error       = excluded.last_error,
                 updated_at       = excluded.updated_at,
-                local_delivered_at = COALESCE(outbox.local_delivered_at, excluded.local_delivered_at)",
+                local_delivered_at = COALESCE(outbox.local_delivered_at, excluded.local_delivered_at),
+                reply_to_message_id = excluded.reply_to_message_id",
             params![
                 row.message_id.clone(),
                 row.team_id.clone(),
@@ -42,7 +43,8 @@ impl LocalCacheStore {
                 row.created_at.clone(),
                 row.updated_at.clone(),
                 opt_val(&row.local_delivered_at),
-                opt_val(&row.model)
+                opt_val(&row.model),
+                opt_val(&row.reply_to_message_id)
             ],
         )
         .await
@@ -72,7 +74,7 @@ impl LocalCacheStore {
                 "SELECT message_id, team_id, session_id, sender_actor_id, content,
                         mention_actor_ids_json, display_mention_actor_ids_json, attachment_urls_json,
                         state, attempt_count, last_attempt_at, next_attempt_at, last_error,
-                        created_at, updated_at, local_delivered_at, model
+                        created_at, updated_at, local_delivered_at, model, reply_to_message_id
                  FROM outbox ORDER BY created_at ASC",
                 (),
             )
@@ -102,6 +104,7 @@ impl LocalCacheStore {
                 updated_at: row.get::<String>(14).unwrap_or_default(),
                 local_delivered_at: row.get::<String>(15).ok().filter(|s| !s.is_empty()),
                 model: row.get::<String>(16).ok().filter(|s| !s.is_empty()),
+                reply_to_message_id: row.get::<String>(17).ok().filter(|s| !s.is_empty()),
             });
         }
         Ok(result)
@@ -115,7 +118,7 @@ impl LocalCacheStore {
                 "SELECT message_id, team_id, session_id, sender_actor_id, content,
                         mention_actor_ids_json, display_mention_actor_ids_json, attachment_urls_json,
                         state, attempt_count, last_attempt_at, next_attempt_at, last_error,
-                        created_at, updated_at, local_delivered_at, model
+                        created_at, updated_at, local_delivered_at, model, reply_to_message_id
                  FROM outbox WHERE team_id = ?1 ORDER BY created_at ASC",
                 params![team_id.to_string()],
             )
@@ -145,6 +148,7 @@ impl LocalCacheStore {
                 updated_at: row.get::<String>(14).unwrap_or_default(),
                 local_delivered_at: row.get::<String>(15).ok().filter(|s| !s.is_empty()),
                 model: row.get::<String>(16).ok().filter(|s| !s.is_empty()),
+                reply_to_message_id: row.get::<String>(17).ok().filter(|s| !s.is_empty()),
             });
         }
         Ok(result)
