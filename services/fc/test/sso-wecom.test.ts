@@ -757,6 +757,31 @@ test("directory: reset_permanent_code adopts an authorization that was never kep
   assert.equal(app.authCorpId, "wpCorp");
 });
 
+test("callbacks: every non-ticket event leaves a log line without the AuthCode", async () => {
+  resetDirectoryWorld();
+  const mem = boundStore();
+  const pending: Promise<unknown>[] = [];
+  const { svc } = service(mem, [], DIRECTORY, pending);
+  const lines: string[] = [];
+  const info = console.info;
+  const warn = console.warn;
+  console.info = (...args: unknown[]) => void lines.push(args.join(" "));
+  console.warn = (...args: unknown[]) => void lines.push(args.join(" "));
+  try {
+    const reset = templateEvent("<InfoType>reset_permanent_code</InfoType><AuthCode>RESET</AuthCode>");
+    await svc.handleSuiteCallback({ method: "POST", query: reset.query, body: reset.body });
+    const change = templateEvent("<InfoType>change_auth</InfoType><AuthCorpId>wpNobody</AuthCorpId>");
+    await svc.handleSuiteCallback({ method: "POST", query: change.query, body: change.body });
+    await Promise.all(pending.splice(0));
+  } finally {
+    console.info = info;
+    console.warn = warn;
+  }
+  assert.ok(lines.some((l) => /route=suite InfoType=reset_permanent_code .*authCode=yes/.test(l)), lines.join("\n"));
+  assert.ok(lines.some((l) => /change_auth from wpNobody.*ignored/.test(l)), lines.join("\n"));
+  assert.ok(!lines.some((l) => l.includes("RESET")), "the AuthCode itself is never logged");
+});
+
 test("directory: without the 「姓名」 grant nothing is filled; change_auth after the grant fills", async () => {
   resetDirectoryWorld();
   directoryWorld.permissions = [];
