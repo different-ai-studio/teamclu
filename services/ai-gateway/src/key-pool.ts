@@ -41,8 +41,13 @@ export type KeyFailure = {
 export type Verdict =
   /** This account's. Another key can serve. */
   | { kind: "key"; failure: KeyFailure }
-  /** The upstream's own (5xx). Every key reaches the same broken service. */
-  | { kind: "route" }
+  /**
+   * This provider/model's. Another key will not help; a failover tier should
+   * try its next route (5xx, unreachable host, content moderation).
+   * `moderated` marks the provider's content filter, so the final answer can
+   * say so in a shape clients recognise (`upstream_content_blocked`).
+   */
+  | { kind: "route"; moderated?: true }
   /** The request's. Nothing we switch to will accept it; pass it through. */
   | { kind: "caller" };
 
@@ -56,6 +61,37 @@ export type Verdict =
  * for requests") must NOT match, which is why "limit reached" alone is not here.
  */
 const QUOTA_TEXT = /quota|usage.?limit|balance|billing|credit|spend|insufficient/i;
+
+/**
+ * Output / response content moderation. Domestic providers (DeepSeek,
+ * DashScope and their relays) often answer 400 with one of these strings when
+ * the *completion* is blocked — not because the request was malformed. Another
+ * vendor's filter may accept the same prompt, so a failover tier should move
+ * on. Plain 400s ("missing field", bad JSON) must stay `caller`.
+ *
+ * Shapes observed or documented: "Output data may contain inappropriate
+ * content.", OpenAI `content_filter` / `content_filter_error`, DashScope-style
+ * `data_inspection_failed`, generic "sensitive content" refusals.
+ *
+ * Matched against the whole error body. A provider that echoes the caller's
+ * input in a plain 400 could trip it when that input happens to contain one of
+ * these phrases; the cost is one extra backstop call that fails the same way.
+ *
+ * Only pre-commit refusals are covered. A filter that fires after a 200 has
+ * started streaming (OpenAI `finish_reason: "content_filter"`) is already the
+ * caller's response.
+ *
+ * Clients recognise the same markers (`packages/app/src/lib/agent/
+ * content-moderation.ts`, `apps/daemon/src/runtime/content_moderation.rs`);
+ * keep the three in step.
+ */
+const MODERATION_TEXT =
+  /inappropriate\s+content|content[_\s-]?filter|data[_\s-]?inspection|sensitive\s+content|moderation[_\s-]?(?:blocked|rejected|failed)/i;
+
+/** A 400/403 whose body is a provider content-moderation refusal. */
+export function isModerationBlock(status: number, text: string): boolean {
+  return (status === 400 || status === 403) && MODERATION_TEXT.test(text);
+}
 
 /** A Retry-After this long is not a throttle, whatever the body says. */
 const LONG_RETRY_MS = 5 * 60_000;
@@ -73,8 +109,9 @@ export function classifyUpstream(status: number, headers: Headers, text: string)
       failure: { class: exhausted ? "exhausted" : "rate_limited", scope: "model", hintMs },
     };
   }
-  // 403 stays with the caller: across providers it means a region block, a
-  // permission, or a content refusal far more often than a dead account.
+  // Content moderation on 400/403 is the provider's filter, not a bad request.
+  // Region blocks and permission denials without these words stay with the caller.
+  if (isModerationBlock(status, text)) return { kind: "route", moderated: true };
   return { kind: "caller" };
 }
 

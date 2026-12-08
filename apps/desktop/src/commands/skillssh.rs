@@ -113,28 +113,24 @@ fn validate_skill_import_slug(slug: &str) -> Result<(), String> {
 /// archive root, the install folder name is derived from the zip file name.
 #[tauri::command]
 pub async fn import_skill_from_zip(
-    workspace_path: Option<String>,
     zip_path: String,
     is_global: bool,
     force: Option<bool>,
 ) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || {
-        import_skill_from_zip_blocking(workspace_path, zip_path, is_global, force)
-    })
-    .await
-    .map_err(|e| format!("import_skill_from_zip task failed: {e}"))?
+    tokio::task::spawn_blocking(move || import_skill_from_zip_blocking(zip_path, is_global, force))
+        .await
+        .map_err(|e| format!("import_skill_from_zip task failed: {e}"))?
 }
 
 fn import_skill_from_zip_blocking(
-    workspace_path: Option<String>,
     zip_path: String,
     is_global: bool,
     force: Option<bool>,
 ) -> Result<String, String> {
     use std::fs;
 
-    // Always lands in ~/.agents/skills; params kept for API stability.
-    let _ = (workspace_path.as_ref(), is_global);
+    // Always lands in ~/.agents/skills; `is_global` kept for API stability.
+    let _ = is_global;
 
     let zip_path = PathBuf::from(zip_path.trim());
     if !zip_path.is_file() {
@@ -308,7 +304,7 @@ mod tests {
     }
 
     fn import(zip: &std::path::Path, force: Option<bool>) -> Result<String, String> {
-        import_skill_from_zip_blocking(None, zip.display().to_string(), true, force)
+        import_skill_from_zip_blocking(zip.display().to_string(), true, force)
     }
 
     #[test]

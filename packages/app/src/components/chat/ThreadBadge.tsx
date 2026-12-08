@@ -66,9 +66,14 @@ export function ThreadBadge({
 
   const showThread = isAgentReply && !hideThread;
   const forkEnabled = isAgentReplyForkEnabled();
+  const feedbackAlwaysVisible = actionsRevealed || isActive;
   const feedbackEl =
     isAgentReply ? (
-      <MessageFeedback sessionId={parentSessionId} messageId={messageId} />
+      <MessageFeedback
+        sessionId={parentSessionId}
+        messageId={messageId}
+        alwaysVisible={feedbackAlwaysVisible}
+      />
     ) : null;
 
   const actionOpacityClass = cn(

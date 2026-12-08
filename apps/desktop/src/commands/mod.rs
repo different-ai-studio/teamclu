@@ -9,6 +9,7 @@ pub mod cron;
 pub mod daemon_http;
 pub mod daemon_live;
 pub mod daemon_onboarding;
+pub mod daemon_workspaces;
 pub mod deps;
 pub mod diagnostics;
 pub mod env_vars;

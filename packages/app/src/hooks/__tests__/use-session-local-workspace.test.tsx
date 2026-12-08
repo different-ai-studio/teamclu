@@ -73,33 +73,73 @@ describe('useSessionLocalWorkspace', () => {
     mocks.localSeatNeedsWorkspace.mockResolvedValue(true)
   })
 
-  // The header greys the files entry out for a session started on another
-  // machine and names that machine's agent; it needs the names without the
-  // local agent being seated.
-  it('names the agents from other machines when the local agent is not seated', async () => {
-    mocks.participantsBySession = {
-      'sess-a': [
-        { actorId: 'member-1', displayName: 'Matt', isAgent: false },
-        { actorId: 'agent-remote', displayName: 'Mac.lan', isAgent: true },
-      ],
-    }
-    const { result } = renderHook(() => useSessionLocalWorkspace())
-    await waitFor(() => expect(result.current.otherAgentNames).toEqual(['Mac.lan']))
-    expect(result.current.hasLocalAgent).toBe(false)
-    expect(result.current.path).toBeNull()
-  })
+  // The four kinds of session and what the header's folder shows for each.
+  // ADR-0017: the folder is always the local daemon's workspace for that
+  // session, never the window's own; with no local agent there is none.
+  describe('which folder a session shows', () => {
+    it('1. members-only chat: no folder', async () => {
+      mocks.participantsBySession = {
+        'sess-a': [
+          { actorId: 'member-1', displayName: 'Matt', isAgent: false },
+          { actorId: 'member-2', displayName: 'Haigang', isAgent: false },
+        ],
+      }
+      const { result } = renderHook(() => useSessionLocalWorkspace())
+      await waitFor(() => expect(result.current.rosterLoaded).toBe(true))
+      expect(result.current.hasLocalAgent).toBe(false)
+      expect(result.current.path).toBeNull()
+      expect(result.current.boundPath).toBeNull()
+    })
 
-  it('leaves the local agent out of the other-agent names', async () => {
-    mocks.participantsBySession = {
-      'sess-a': [
-        { actorId: 'agent-local', displayName: 'Mac-mini-3', isAgent: true },
-        { actorId: 'agent-remote', displayName: 'Mac.lan', isAgent: true },
-      ],
-    }
-    const { result } = renderHook(() => useSessionLocalWorkspace())
-    await waitFor(() => expect(result.current.path).toBe('/tmp/a'))
-    expect(result.current.hasLocalAgent).toBe(true)
-    expect(result.current.otherAgentNames).toEqual(['Mac.lan'])
+    it("2. local daemon: that session's daemon workspace", async () => {
+      mocks.participantsBySession = {
+        'sess-a': [
+          { actorId: 'member-1', displayName: 'Matt', isAgent: false },
+          { actorId: 'agent-local', displayName: 'Mac-mini-3', isAgent: true },
+        ],
+      }
+      const { result } = renderHook(() => useSessionLocalWorkspace())
+      await waitFor(() => expect(result.current.path).toBe('/tmp/a'))
+      expect(result.current.hasLocalAgent).toBe(true)
+      expect(mocks.resolveSessionWorkspacePath).toHaveBeenCalledWith('team-1', 'sess-a')
+    })
+
+    it('3. remote daemon only: no folder', async () => {
+      mocks.participantsBySession = {
+        'sess-a': [
+          { actorId: 'member-1', displayName: 'Matt', isAgent: false },
+          { actorId: 'agent-remote', displayName: 'armbian', isAgent: true },
+        ],
+      }
+      const { result } = renderHook(() => useSessionLocalWorkspace())
+      await waitFor(() => expect(result.current.rosterLoaded).toBe(true))
+      expect(result.current.hasLocalAgent).toBe(false)
+      expect(result.current.path).toBeNull()
+      expect(result.current.boundPath).toBeNull()
+    })
+
+    it("4. local and remote daemons: the local daemon's session workspace", async () => {
+      mocks.participantsBySession = {
+        'sess-a': [
+          { actorId: 'agent-remote', displayName: 'armbian', isAgent: true },
+          { actorId: 'agent-local', displayName: 'Mac-mini-3', isAgent: true },
+        ],
+      }
+      const { result } = renderHook(() => useSessionLocalWorkspace())
+      await waitFor(() => expect(result.current.path).toBe('/tmp/a'))
+      expect(result.current.hasLocalAgent).toBe(true)
+      expect(result.current.agentId).toBe('agent-local')
+      expect(result.current.agentName).toBe('Mac-mini-3')
+    })
+
+    // Before the roster arrives `hasLocalAgent: false` is not an answer; the
+    // app must not close the files pane on it.
+    it('does not report the roster as loaded before it arrives', async () => {
+      mocks.participantsBySession = {}
+      const { result } = renderHook(() => useSessionLocalWorkspace())
+      await waitFor(() => expect(mocks.ensureParticipants).toHaveBeenCalledWith(['sess-a']))
+      expect(result.current.rosterLoaded).toBe(false)
+    })
   })
 
   it('reports the session folder once the workspace store agrees', async () => {

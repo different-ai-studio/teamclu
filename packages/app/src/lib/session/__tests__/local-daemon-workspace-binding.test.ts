@@ -1,8 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// The window folder. Polluted on purpose: `teamclu-workspace-path` survives
-// restarts, so a path that arrived from another machine is exactly the state
-// this resolution has to survive.
+// The window folder. Polluted on purpose: the binding must never read it
+// (ADR-0017), whatever it holds.
 const FOREIGN_FOLDER = '/Users/someone-else/TeamClu'
 const AGENT_ID = 'agent-local-daemon'
 const TEAM_ID = 'team-1'
@@ -25,14 +24,14 @@ const h = vi.hoisted(() => ({
   listDaemonWorkspaces: vi.fn(),
   loadAgentWorkspaceLookups: vi.fn(),
   resolveCloudWorkspaceIdForLocalPath: vi.fn(),
-  ensureCloudWorkspaceIdForAgentRuntime: vi.fn(),
   runtimeStartWorkspaceArgs: vi.fn(),
+  ensureDaemonDefaultWorkspace: vi.fn(),
 }))
 const {
   listDaemonWorkspaces,
   loadAgentWorkspaceLookups,
   resolveCloudWorkspaceIdForLocalPath,
-  ensureCloudWorkspaceIdForAgentRuntime,
+  ensureDaemonDefaultWorkspace,
 } = h
 
 vi.mock('@/lib/backend', () => ({
@@ -41,8 +40,10 @@ vi.mock('@/lib/backend', () => ({
 vi.mock('@/lib/teamclu/resolve-runtime-start-workspace', () => ({
   loadAgentWorkspaceLookups: h.loadAgentWorkspaceLookups,
   resolveCloudWorkspaceIdForLocalPath: h.resolveCloudWorkspaceIdForLocalPath,
-  ensureCloudWorkspaceIdForAgentRuntime: h.ensureCloudWorkspaceIdForAgentRuntime,
   runtimeStartWorkspaceArgs: h.runtimeStartWorkspaceArgs,
+}))
+vi.mock('@/lib/daemon/local-daemon-workspaces', () => ({
+  ensureDaemonDefaultWorkspace: h.ensureDaemonDefaultWorkspace,
 }))
 
 import {
@@ -58,7 +59,7 @@ describe('resolveLocalDaemonWorkspaceBinding', () => {
     listDaemonWorkspaces.mockResolvedValue([])
     loadAgentWorkspaceLookups.mockResolvedValue(new Map())
     resolveCloudWorkspaceIdForLocalPath.mockResolvedValue('')
-    ensureCloudWorkspaceIdForAgentRuntime.mockResolvedValue('')
+    ensureDaemonDefaultWorkspace.mockResolvedValue(null)
   })
 
   it("uses the agent's default workspace instead of the window folder", async () => {
@@ -93,20 +94,18 @@ describe('resolveLocalDaemonWorkspaceBinding', () => {
 
   it('ignores a workspace row that carries no path', async () => {
     // An app's workspace row starts without one. Seating a local runtime on it
-    // leaves the daemon with nothing to resolve, which is the failure the
-    // window folder already caused.
+    // leaves the daemon with nothing to resolve.
     loadAgentWorkspaceLookups.mockResolvedValue(
       new Map([[AGENT_ID, { defaultWorkspaceId: 'ws-pathless' }]]),
     )
     listDaemonWorkspaces.mockResolvedValue([
       { id: 'ws-pathless', agent_id: AGENT_ID, path: null, archived: false },
     ])
-    resolveCloudWorkspaceIdForLocalPath.mockResolvedValue('ws-from-folder')
 
     const bound = await resolveLocalDaemonWorkspaceBinding(TEAM_ID, [AGENT_ID])
 
-    expect(bound?.workspaceId).toBe('ws-from-folder')
-    expect(bound?.path).toBe(FOREIGN_FOLDER)
+    expect(bound).toBeNull()
+    expect(resolveCloudWorkspaceIdForLocalPath).not.toHaveBeenCalled()
   })
 
   it('ignores an archived workspace row', async () => {
@@ -116,25 +115,27 @@ describe('resolveLocalDaemonWorkspaceBinding', () => {
     listDaemonWorkspaces.mockResolvedValue([
       { id: 'ws-archived', agent_id: AGENT_ID, path: '/Users/me/Old', archived: true },
     ])
-    resolveCloudWorkspaceIdForLocalPath.mockResolvedValue('ws-from-folder')
 
     const bound = await resolveLocalDaemonWorkspaceBinding(TEAM_ID, [AGENT_ID])
 
-    expect(bound?.workspaceId).toBe('ws-from-folder')
+    expect(bound).toBeNull()
   })
 
-  it('still falls back to the window folder when the agent has no workspace', async () => {
-    // Nothing is lost for a daemon that has never been given one — this is the
-    // path that used to be the only one.
-    resolveCloudWorkspaceIdForLocalPath.mockResolvedValue('ws-from-folder')
+  it('asks the daemon for its default when the agent has no workspace, never the window folder', async () => {
+    // First lookup: nothing. The daemon then creates and registers its default
+    // and makes it the agent's, so the second lookup finds it.
+    loadAgentWorkspaceLookups
+      .mockResolvedValueOnce(new Map())
+      .mockResolvedValueOnce(new Map([[AGENT_ID, { defaultWorkspaceId: 'ws-daemon' }]]))
+    ensureDaemonDefaultWorkspace.mockResolvedValue({ path: '/Users/me/TeamClu', isDefault: true })
+    listDaemonWorkspaces.mockResolvedValue([
+      { id: 'ws-daemon', agent_id: AGENT_ID, path: '/Users/me/TeamClu', archived: false },
+    ])
 
     const bound = await resolveLocalDaemonWorkspaceBinding(TEAM_ID, [AGENT_ID])
 
-    expect(bound).toEqual({
-      agentId: AGENT_ID,
-      workspaceId: 'ws-from-folder',
-      path: FOREIGN_FOLDER,
-    })
+    expect(bound).toEqual({ agentId: AGENT_ID, workspaceId: 'ws-daemon', path: '/Users/me/TeamClu' })
+    expect(resolveCloudWorkspaceIdForLocalPath).not.toHaveBeenCalled()
   })
 
   it('returns null when the local daemon is not a participant', async () => {

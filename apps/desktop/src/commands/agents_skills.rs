@@ -261,32 +261,23 @@ fn patch_config_file(path: &Path, agents_skills: &str) -> Result<bool, String> {
     Ok(changed)
 }
 
-/// Create `~/.agents/skills` and register it in Claude's `skills.paths`:
-/// `~/.claude/settings.json`, and `{workspace}/.claude/settings.json` when set.
+/// Create `~/.agents/skills` and register it in Claude's `skills.paths` in
+/// `~/.claude/settings.json`.
+///
+/// Global only. It used to also patch `{workspace}/.claude/settings.json` for
+/// whatever folder the window had open; the desktop no longer writes into
+/// workspaces (the daemon owns them), and a `workspacePath` argument is ignored.
 ///
 /// No OpenCode config is written any more — neither the workspace's
 /// `opencode.json` nor the user's own `~/.config/opencode/opencode.json`. No
 /// OpenCode runtime ships, and the latter is a file the user owns.
 #[tauri::command]
-pub fn ensure_agents_skills_paths(workspace_path: Option<String>) -> Result<String, String> {
+pub fn ensure_agents_skills_paths() -> Result<String, String> {
     let agents = agents_skills_dir()?;
     ensure_dir(&agents)?;
     let agents_str = agents.to_string_lossy().to_string();
 
     let mut touched = Vec::new();
-
-    if let Some(ws) = workspace_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        // Claude needs the member root registered; the hosted cache is not a
-        // runtime path.
-        let claude_ws = Path::new(ws).join(".claude").join("settings.json");
-        if patch_config_file(&claude_ws, &agents_str)? {
-            touched.push(claude_ws.display().to_string());
-        }
-    }
 
     let home = dirs::home_dir().ok_or_else(|| "HOME directory not found".to_string())?;
     let claude_global = home.join(".claude").join("settings.json");
@@ -327,24 +318,14 @@ mod tests {
     #[test]
     fn ensure_agents_skills_paths_writes_no_opencode_config() {
         let home = tempdir().unwrap();
-        let ws = tempdir().unwrap();
-        let opencode = ws.path().join("opencode.json");
-        std::fs::write(&opencode, "{}\n").unwrap();
-
-        let prev_home = std::env::var_os("HOME");
-        std::env::set_var("HOME", home.path());
-        let result = ensure_agents_skills_paths(Some(ws.path().to_string_lossy().into_owned()));
-        match prev_home {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
+        let guard = crate::test_home::HomeGuard::set(home.path());
+        let result = ensure_agents_skills_paths();
+        drop(guard);
         result.unwrap();
 
-        let raw = std::fs::read_to_string(&opencode).unwrap();
-        let v: Value = serde_json::from_str(&raw).unwrap();
         assert!(
-            v.get("skills").is_none(),
-            "workspace opencode.json must not gain a member skills.paths entry"
+            home.path().join(".claude/settings.json").exists(),
+            "the global Claude settings get the skills path"
         );
         assert!(
             !home.path().join(".config/opencode/opencode.json").exists(),

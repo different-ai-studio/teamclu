@@ -1,10 +1,8 @@
 //! What the diagnostics panel reports about env storage: which team and
 //! personal stores exist, and how many encrypted files each holds.
 
-use super::catalog::resolve_workspace_path;
 use serde::Serialize;
 use std::path::Path;
-use tauri::State;
 
 /// Diagnostics for the team env-var sync chain, surfaced in the settings UI so
 /// a member whose team variables aren't syncing can see *where* the chain is
@@ -49,18 +47,18 @@ pub struct TeamEnvDiagnostics {
 }
 
 /// Gather team env-var sync diagnostics for the given workspace/team.
+///
+/// The workspace is the explicit one when the daemon knows it, else the
+/// daemon's default; only its `team-knowledge` link is inspected.
 #[tauri::command]
 pub async fn team_env_diagnostics(
-    window: tauri::Window,
-    registry: State<'_, crate::commands::window::WindowRegistry>,
     team_id: Option<String>,
     workspace_path: Option<String>,
 ) -> Result<TeamEnvDiagnostics, String> {
-    let workspace_path = resolve_workspace_path(workspace_path, &window, &registry)?;
+    let workspace_path = crate::commands::team::resolve_workspace_path(workspace_path).await?;
     Ok(collect_team_env_diagnostics(
         Path::new(&workspace_path),
         team_id.as_deref(),
-        Some(crate::commands::APP_SHORT_NAME),
     ))
 }
 
@@ -69,11 +67,7 @@ pub async fn team_env_diagnostics(
 pub(crate) const TEAM_KNOWLEDGE_LINK_NAME: &str = "team-knowledge";
 
 /// Shared by the settings card and the diagnostic bundle so the two can't drift.
-pub(crate) fn collect_team_env_diagnostics(
-    ws: &Path,
-    team_id: Option<&str>,
-    app_short_name: Option<&str>,
-) -> TeamEnvDiagnostics {
+pub(crate) fn collect_team_env_diagnostics(ws: &Path, team_id: Option<&str>) -> TeamEnvDiagnostics {
     let team_id_trimmed = team_id
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -104,18 +98,19 @@ pub(crate) fn collect_team_env_diagnostics(
     let (cloud_secrets_dir, secrets_dir_exists, secret_file_count) =
         team_cloud_secrets_diag(team_id_trimmed.as_deref());
 
-    // Legacy git/OSS-era secrets lived under the old `teamclu-team` dir.
-    let legacy_team_dir = teamclu_runtime_env::env_catalog::resolve_team_dir_for_workspace(ws);
-    let legacy_secrets_dir = legacy_team_dir.join(crate::commands::shared_secrets::SECRETS_DIR);
+    // Legacy git/OSS-era secrets lived under the old `teamclu-team` link.
+    // Presence only — the workspace's `teamclu.json` is the daemon's to read.
+    let legacy_secrets_dir = ws
+        .join(crate::commands::TEAM_REPO_DIR)
+        .join(crate::commands::shared_secrets::SECRETS_DIR);
     let legacy_secrets_dir_exists = legacy_secrets_dir.exists();
     let legacy_secret_file_count = count_enc_json_files(&legacy_secrets_dir);
 
-    let secret_configured = teamclu_runtime_env::env_catalog::resolve_team_env_secret(
-        ws,
-        team_id_trimmed.as_deref(),
-        app_short_name,
-    )
-    .is_some();
+    // The team key the desktop encrypts with: this machine's personal store.
+    let secret_configured = team_id_trimmed
+        .as_deref()
+        .map(|id| crate::commands::team_secret_store::load_team_secret(id).is_ok())
+        .unwrap_or(false);
 
     TeamEnvDiagnostics {
         team_id_present: team_id_trimmed.is_some(),
@@ -179,9 +174,9 @@ pub struct PersonalEnvDiagnostics {
     pub stored_var_count: usize,
     pub user_stored_var_count: usize,
     pub workspace_index_count: usize,
-    /// Keys listed in `teamclu.json` but absent from the encrypted blob.
+    /// Keys listed in the personal env index but absent from the encrypted blob.
     pub index_keys_missing_from_blob: Vec<String>,
-    /// Keys in the blob but not listed in the workspace index (non-system).
+    /// Keys in the blob but not listed in the personal env index (non-system).
     pub blob_keys_missing_from_index: Vec<String>,
     /// Personal keys that exist in the host OS env and would override opencode serve spawn.
     pub host_shadowed_keys: Vec<String>,
@@ -198,7 +193,7 @@ mod tests {
         std::os::unix::fs::symlink(target.path(), ws.path().join(TEAM_KNOWLEDGE_LINK_NAME))
             .unwrap();
 
-        let diag = collect_team_env_diagnostics(ws.path(), None, None);
+        let diag = collect_team_env_diagnostics(ws.path(), None);
         assert!(diag.team_link_path.ends_with(TEAM_KNOWLEDGE_LINK_NAME));
         assert!(diag.link_exists);
         assert!(diag.link_is_symlink);
@@ -209,7 +204,7 @@ mod tests {
     #[test]
     fn missing_link_without_team_is_not_a_fallback() {
         let ws = tempfile::tempdir().unwrap();
-        let diag = collect_team_env_diagnostics(ws.path(), None, None);
+        let diag = collect_team_env_diagnostics(ws.path(), None);
         assert!(!diag.link_exists);
         assert!(!diag.link_fallback);
     }

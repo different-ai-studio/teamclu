@@ -6,11 +6,10 @@
 //! supply) and read-only status.
 //!
 //! The team shared directory is created and linked by the daemon (one global
-//! copy per team under `~/.amuxd/teams/<team_id>/teamclu-team`, exposed via a
-//! `teamclu-team` symlink in each workspace); these commands no longer create
-//! a per-workspace real dir. Team identifiers (team_id / share_mode / git URL)
-//! are NOT persisted to `teamclu.json` — the single source of truth is the
-//! Cloud API current-team store.
+//! copy per team under the amuxd home, linked into each workspace the daemon
+//! registers); these commands take no workspace. Team identifiers (team_id /
+//! share_mode / git URL) are NOT persisted to `teamclu.json` — the single
+//! source of truth is the Cloud API current-team store.
 
 use crate::commands::team_secret_store;
 use crate::commands::team_sync_proxy;
@@ -23,15 +22,11 @@ use tracing::info;
 /// up once it can be reached and the user can retry.
 ///
 /// Returns `Some(warning)` describing the first failure, or `None` on success.
-async fn deliver_secrets_and_link(
-    team_id: &str,
-    workspace_path: &str,
-    oss_team_secret: Option<&str>,
-) -> Option<String> {
+async fn deliver_secrets_and_link(team_id: &str, oss_team_secret: Option<&str>) -> Option<String> {
     if let Err(e) = team_sync_proxy::daemon_team_secrets(team_id, oss_team_secret).await {
         return Some(format!("daemon secret delivery deferred: {e}"));
     }
-    if let Err(e) = team_sync_proxy::daemon_team_link(workspace_path).await {
+    if let Err(e) = team_sync_proxy::daemon_team_link().await {
         return Some(format!("daemon link deferred: {e}"));
     }
     None
@@ -52,7 +47,6 @@ async fn deliver_secrets_and_link(
 pub async fn set_team_secret_impl(
     team_id: String,
     secret_hex: String,
-    workspace_path: String,
 ) -> Result<Option<String>, String> {
     let normalized = secret_hex.trim().to_ascii_lowercase();
     if normalized.len() != 64 || !normalized.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -61,10 +55,9 @@ pub async fn set_team_secret_impl(
     // A rebuilt secret store is worth telling the user about, so it rides the
     // same channel the delivery warning already uses rather than only reaching
     // the log.
-    let store_notice = team_secret_store::save_team_secret(&workspace_path, &team_id, &normalized)?;
+    let store_notice = team_secret_store::save_team_secret(&team_id, &normalized)?;
 
-    let delivery_warning =
-        deliver_secrets_and_link(&team_id, &workspace_path, Some(&normalized)).await;
+    let delivery_warning = deliver_secrets_and_link(&team_id, Some(&normalized)).await;
     let warning = match (store_notice, delivery_warning) {
         (Some(a), Some(b)) => Some(format!("{a} {b}")),
         (Some(a), None) => Some(a),
@@ -80,24 +73,20 @@ pub async fn set_team_secret_impl(
 pub async fn team_share_set_team_secret(
     team_id: String,
     secret_hex: String,
-    workspace_path: String,
 ) -> Result<Option<String>, String> {
-    set_team_secret_impl(team_id, secret_hex, workspace_path).await
+    set_team_secret_impl(team_id, secret_hex).await
 }
 
 // ─── get_team_secret ─────────────────────────────────────────────────────
 
 /// Read back the locally-stored team secret so the settings UI can show the
 /// currently-configured value instead of a blank box on re-entry. Returns
-/// `None` when no secret has been saved for this team/workspace yet (rather
+/// `None` when no secret has been saved for this team yet (rather
 /// than an error) so the frontend can distinguish "not configured" from a real
 /// read failure.
 #[tauri::command]
-pub async fn team_share_get_team_secret(
-    team_id: String,
-    workspace_path: String,
-) -> Result<Option<String>, String> {
-    match team_secret_store::load_team_secret(&workspace_path, &team_id) {
+pub async fn team_share_get_team_secret(team_id: String) -> Result<Option<String>, String> {
+    match team_secret_store::load_team_secret(&team_id) {
         Ok(secret) => Ok(Some(secret)),
         Err(team_secret_store::TeamSecretReadError::NotConfigured) => Ok(None),
         // A store that will not open is NOT "no secret configured", and showing
@@ -110,32 +99,5 @@ pub async fn team_share_get_team_secret(
         // the read goes through the encrypted personal blob, which fails loudly
         // when its master key no longer matches.
         Err(team_secret_store::TeamSecretReadError::StoreUnreadable(e)) => Err(e),
-    }
-}
-
-// ─── get_share_status ────────────────────────────────────────────────────
-
-/// `~/.amuxd/teams/<team_id>/shared/teamclu-team` — the daemon's global copy
-/// path, shown in the UI so users can see where synced content actually lives.
-pub(crate) fn global_team_dir_display(team_id: &str) -> Option<String> {
-    Some(
-        crate::commands::amuxd_team_shared_dir(team_id)
-            .to_string_lossy()
-            .into_owned(),
-    )
-}
-
-#[cfg(test)]
-mod link_status_tests {
-    use super::*;
-    use crate::commands::TEAM_REPO_DIR;
-
-    #[test]
-    fn global_path_contains_team_and_amuxd() {
-        if let Some(p) = global_team_dir_display("team-xyz") {
-            assert!(p.contains("team-xyz"));
-            assert!(p.contains(".amuxd"));
-            assert!(p.ends_with(TEAM_REPO_DIR));
-        }
     }
 }

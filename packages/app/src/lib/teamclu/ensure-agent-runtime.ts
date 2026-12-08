@@ -57,7 +57,6 @@ import {
   reportRuntimeStartFailure,
   type RuntimeErrorContext,
 } from "@/lib/telemetry/runtime-error-report";
-import { useWorkspaceStore } from "@/stores/workspace";
 import { useActorPresenceStore } from "@/stores/actor-presence-store";
 import { useMqttReconnectStore } from "@/stores/mqtt-reconnect";
 
@@ -436,7 +435,6 @@ async function runEnsureRuntimeThenSetModel(
     throw new Error(failureDescription(failure), { cause: error });
   }
 
-  const localWorkspacePath = useWorkspaceStore.getState().workspacePath?.trim() || null;
   let localDaemonActorId: string | null = null;
   const { isTauri } = await import("@/lib/utils");
   if (isTauri()) {
@@ -450,7 +448,6 @@ async function runEnsureRuntimeThenSetModel(
   const workspaceIdHint =
     (await resolveSessionWorkspaceHintForRuntimeStart({
       teamId: args.teamId,
-      localWorkspacePath,
       sessionId: args.sessionId,
       agentActorIds: [agentActorId],
       localDaemonActorId,
@@ -712,7 +709,6 @@ export async function ensureAgentRuntimesForSession(args: EnsureAgentRuntimeArgs
       return;
     }
 
-    const localWorkspacePath = useWorkspaceStore.getState().workspacePath?.trim() || null
     let localDaemonActorId: string | null = null
     const { isTauri } = await import("@/lib/utils")
     if (isTauri()) {
@@ -727,7 +723,6 @@ export async function ensureAgentRuntimesForSession(args: EnsureAgentRuntimeArgs
       args.workspaceIdHint?.trim() ||
       (await resolveSessionWorkspaceHintForRuntimeStart({
         teamId: args.teamId,
-        localWorkspacePath,
         sessionId: args.sessionId,
         agentActorIds: eligible,
         localDaemonActorId,
@@ -742,7 +737,6 @@ export async function ensureAgentRuntimesForSession(args: EnsureAgentRuntimeArgs
         agentActorIds: eligible,
         modelId: args.modelId ?? null,
         workspaceIdHint: workspaceIdHint ?? null,
-        localWorkspacePath,
       },
       { sessionId: args.sessionId, topic: `rpc/runtimeStart/${args.sessionId}` },
     );
@@ -751,7 +745,6 @@ export async function ensureAgentRuntimesForSession(args: EnsureAgentRuntimeArgs
       teamId: args.teamId,
       reason,
       workspaceIdHint: workspaceIdHint ?? null,
-      localWorkspacePath,
     });
 
     const { failures: runtimeFailures } = await startAgentRuntimesAsync({

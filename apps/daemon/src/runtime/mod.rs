@@ -7,6 +7,7 @@ mod agent_trace;
 pub mod attachment_filename;
 pub mod backend;
 pub mod backend_session_metadata;
+pub mod content_moderation;
 pub mod context_registry;
 pub mod context_service;
 pub mod credit_error;

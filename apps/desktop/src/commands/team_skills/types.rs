@@ -25,7 +25,6 @@ pub struct TeamSkillVersionPayload {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamSkillInstallRequest {
-    pub workspace_path: Option<String>,
     pub slug: String,
     /// Which team's registry this came from. Recorded on disk so a reconcile for
     /// a different team can tell this pack is not its business.
@@ -65,7 +64,6 @@ pub struct TeamSkillInstallRequest {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamSkillInstallFromDirRequest {
-    pub workspace_path: Option<String>,
     pub slug: String,
     pub team_id: Option<String>,
     pub source_dir: String,
@@ -90,7 +88,6 @@ pub struct TeamSkillInstallFromDirRequest {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamSkillRebaselineRequest {
-    pub workspace_path: Option<String>,
     pub slug: String,
     pub team_id: Option<String>,
     pub version: i64,
@@ -139,13 +136,12 @@ pub struct TeamSkillInstallResult {
 /// This is the left-hand side of the reconcile diff: the server's install rows
 /// are the desired state (§4), and this is what the machine actually has.
 ///
-/// It reads each pack's own `origin.json` rather than the workspace lockfile,
-/// because the two disagree by construction. Packs are global
-/// (`~/.agents/skills/<slug>`) while lockfiles are per-workspace, so a lockfile
-/// is silent about a pack installed from a different workspace and can still
-/// name a version that another workspace has since moved past. Reconciling
-/// against a source that is structurally allowed to be wrong would produce
-/// exactly the phantom installs this whole change is meant to remove.
+/// It reads each pack's own `origin.json` rather than the ClawHub lockfile:
+/// the pack's own record is what is actually on disk, while the lockfile is a
+/// tracking list (and used to be per-workspace, so older ones can still name a
+/// version another machine state has since moved past). Reconciling against a
+/// source that is allowed to be wrong would produce exactly the phantom
+/// installs this whole change is meant to remove.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledTeamSkill {

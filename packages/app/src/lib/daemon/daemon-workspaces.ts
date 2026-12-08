@@ -56,6 +56,21 @@ export async function listDaemonWorkspaces(teamId: string, agentId?: string | nu
   return data.map(mapWorkspace)
 }
 
+/**
+ * Register a folder as a workspace for `agentId`.
+ *
+ * For this machine's own agent the daemon does it (ADR-0017): it creates the
+ * folder if needed, writes the cloud row with its own credentials, links the
+ * team folders and prepares the runtime. The desktop never writes that row for
+ * its own daemon any more — a row written from here named whatever path the
+ * window had, which is how another machine's path became an agent's default
+ * (#1579).
+ *
+ * A remote agent's folder is on a machine this one cannot reach, so for it the
+ * row goes to the Cloud API and that agent's daemon resolves it from there.
+ * So does `id` (filling in a row that already exists, e.g. an app's own
+ * workspace): the daemon registers by path and cannot target a given row.
+ */
 export async function createDaemonWorkspace(input: {
   /** Fill in an existing row (the app's own workspace) instead of inserting. */
   id?: string
@@ -65,8 +80,58 @@ export async function createDaemonWorkspace(input: {
   name: string
   path: string
 }): Promise<DaemonWorkspace> {
+  if (!input.id && (await isLocalDaemonAgent(input.agentId))) {
+    const registered = await registerWithLocalDaemon(input.path)
+    if (registered) {
+      const now = new Date().toISOString()
+      return {
+        id: registered.id,
+        teamId: input.teamId,
+        agentId: input.agentId,
+        createdByMemberId: input.createdByMemberId,
+        name: registered.name || input.name,
+        path: registered.path,
+        archived: false,
+        createdAt: now,
+        updatedAt: now,
+      }
+    }
+    throw new Error('The local daemon is not running; start it to add a workspace.')
+  }
   const data = await getBackend().workspaces.createDaemonWorkspace(input)
   return mapWorkspace(data)
+}
+
+async function isLocalDaemonAgent(agentId: string): Promise<boolean> {
+  const { isTauri } = await import('@/lib/utils')
+  if (!isTauri()) return false
+  try {
+    const { getLocalDaemonActorId } = await import('@/lib/daemon/daemon-agent-admin')
+    const local = (await getLocalDaemonActorId())?.trim()
+    return !!local && local === agentId.trim()
+  } catch {
+    return false
+  }
+}
+
+/** `POST /v1/workspaces` on the local daemon. `null` when its HTTP is down. */
+async function registerWithLocalDaemon(
+  path: string,
+): Promise<{ id: string; path: string; name: string } | null> {
+  const { invoke } = await import('@tauri-apps/api/core')
+  const row = await invoke<{
+    workspace_id?: string
+    workspaceId?: string
+    path: string
+    display_name?: string
+    displayName?: string
+  } | null>('register_daemon_workspace', { workspacePath: path })
+  if (!row) return null
+  const id = (row.workspace_id ?? row.workspaceId ?? '').trim()
+  if (!id) throw new Error('daemon registered the workspace but returned no id')
+  const { invalidateEffectiveWorkspacePath } = await import('@/lib/workspace/effective-workspace')
+  invalidateEffectiveWorkspacePath()
+  return { id, path: row.path || path, name: row.display_name ?? row.displayName ?? '' }
 }
 
 // Archiving a workspace archives its sessions, and restoring it brings back the

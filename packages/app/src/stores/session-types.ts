@@ -250,8 +250,9 @@ export interface Message {
   /** Structured native skill violations when turnStatus is unsupported-directory. */
   nativeSkillViolations?: { slug: string; root: string; path?: string }[];
   /** Daemon `metadata.failure_reason` when turnStatus is failed: the AI gateway
-   *  refused the turn for credits (empty team wallet / member quota). */
-  turnFailureReason?: "insufficient_credits" | "quota_exceeded" | null;
+   *  refused the turn for credits (empty team wallet / member quota), or the
+   *  provider's content moderation blocked it. */
+  turnFailureReason?: "insufficient_credits" | "quota_exceeded" | "content_moderation" | null;
   /** Historical turn: process parts omitted until user expands collapsible. */
   processDeferred?: boolean;
   /** Lightweight process summary while {@link processDeferred} is true. */

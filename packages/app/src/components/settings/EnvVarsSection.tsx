@@ -20,7 +20,7 @@ import { useDeviceIdentityStore } from '@/stores/device-identity'
 import { useTeamPermissions } from '@/lib/team/team-permissions'
 import { encodeWorkspaceId, notifyDaemonRuntimePendingChanges } from '@/lib/daemon/daemon-local-client'
 import { formatEnvKeyActivationStatus } from '@/lib/diagnostics/env-diagnostics'
-import { useWorkspaceStore } from '@/stores/workspace'
+import { effectiveWorkspacePath, useEffectiveWorkspacePath } from '@/lib/workspace/effective-workspace'
 import { useCurrentTeamStore } from '@/stores/current-team'
 import { toast } from 'sonner'
 import { listen } from '@tauri-apps/api/event'
@@ -689,7 +689,7 @@ export const EnvVarsSection = React.memo(function EnvVarsSection() {
   const { envVars, teamSecrets, isLoading: envLoading, loadEnvCatalog, setCatalogEntry, deleteCatalogEntry } = useEnvVarsStore(
     useShallow((s) => ({ envVars: s.envVars, teamSecrets: s.teamSecrets, isLoading: s.isLoading, loadEnvCatalog: s.loadEnvCatalog, setCatalogEntry: s.setCatalogEntry, deleteCatalogEntry: s.deleteCatalogEntry })),
   )
-  const workspacePath = useWorkspaceStore((s) => s.workspacePath)
+  const workspacePath = useEffectiveWorkspacePath()
   const teamId = useCurrentTeamStore((s) => s.team?.id ?? null)
   const teamName = useCurrentTeamStore((s) => s.team?.name ?? null)
   const currentActorId = useDeviceIdentityStore((s) => s.currentActorId)
@@ -841,7 +841,7 @@ export const EnvVarsSection = React.memo(function EnvVarsSection() {
   }, [envVars, teamSecrets, dirtyKeys, hasSyncDirty])
 
   async function queueEnvRuntimeRefresh(key: string): Promise<boolean> {
-    const path = useWorkspaceStore.getState().workspacePath
+    const path = await effectiveWorkspacePath()
     if (!path) {
       toast.warning(
         t('settings.envVars.savedNoWorkspace', '环境变量已保存，但无法通知运行时'),
