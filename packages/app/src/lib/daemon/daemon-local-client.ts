@@ -412,59 +412,6 @@ export async function recoverDaemonMqtt(
   })
 }
 
-/**
- * Like {@link daemonFetch} but does not parse a JSON body. Used for protobuf
- * POSTs that return an empty 2xx (e.g. `202 Accepted`).
- */
-async function daemonFetchNoContent(
-  path: string,
-  init?: RequestInit,
-  allowRetry = true,
-): Promise<{ ok: true; status: number } | { ok: false; status: number; error: string }> {
-  const conn = await getConnection()
-  if (!conn) {
-    return {
-      ok: false,
-      status: 0,
-      error: 'amuxd daemon is not connected. Restart TeamClu or confirm amuxd is running.',
-    }
-  }
-
-  let resp: Response
-  try {
-    resp = await fetch(`${conn.baseUrl}${path}`, {
-      ...init,
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${conn.sessionToken}`,
-        ...(init?.headers ?? {}),
-      },
-    })
-  } catch (err) {
-    const raw = err instanceof Error ? err.message : String(err)
-    if (allowRetry) {
-      invalidateDaemonConnection()
-      return daemonFetchNoContent(path, init, false)
-    }
-    return {
-      ok: false,
-      status: 0,
-      error: formatFetchNetworkError(conn.baseUrl, raw),
-    }
-  }
-
-  if (!resp.ok) {
-    if (resp.status === 401 && allowRetry) {
-      invalidateDaemonConnection()
-      return daemonFetchNoContent(path, init, false)
-    }
-    const text = await resp.text().catch(() => '')
-    return { ok: false, status: resp.status, error: text || `HTTP ${resp.status}` }
-  }
-
-  return { ok: true, status: resp.status }
-}
-
 // ─── Workspace-control types (mirrors Rust workspace_control.rs) ──────────────
 
 export interface DaemonProviderInfo {
@@ -1498,35 +1445,3 @@ export async function linkDaemonTeamWorkspace(
   }
 }
 
-/**
- * Deliver a `teamclu.LiveEventEnvelope` to the local daemon over loopback
- * (`POST /v1/session-live/ingest`). Same `route_session_message` sink as MQTT
- * `amux/{team}/session/{id}/live`, including `message_id` dedup — so a later
- * MQTT copy of the same envelope is a no-op.
- */
-export async function ingestSessionLiveLocally(
-  sessionId: string,
-  liveEnvelopeBytes: Uint8Array,
-): Promise<void> {
-  const sid = sessionId.trim()
-  if (!sid) throw new Error('session_id is required')
-  if (liveEnvelopeBytes.byteLength === 0) {
-    throw new Error('empty live envelope payload')
-  }
-
-  const result = await daemonFetchNoContent(
-    `/v1/session-live/ingest?session_id=${encodeURIComponent(sid)}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-protobuf' },
-      // `fetch` accepts a Uint8Array at runtime; only TypeScript's `BodyInit`
-      // rejects `Uint8Array<ArrayBufferLike>` since the lib tightened its
-      // generics. Cast rather than wrap — a Blob would change what actually
-      // goes on the wire.
-      body: liveEnvelopeBytes as unknown as BodyInit,
-    },
-  )
-  if (!result.ok) {
-    throw new Error(result.error || `live ingest failed (${result.status})`)
-  }
-}

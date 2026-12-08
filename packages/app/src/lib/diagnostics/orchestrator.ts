@@ -23,7 +23,6 @@ const SEND_STAGES = new Set<TraceEvent['stage']>([
   'mqtt.publish',
   'runtime.ensure',
   'runtime.start',
-  'local.ingest',
   'agent.turn',
 ])
 
@@ -291,17 +290,14 @@ function diagnoseSend(ctx: DiagnosticContext): DiagnosticFinding[] {
 
   const mqttFail = lastErrorOf(sendTraces, 'mqtt.publish')
   if (mqttFail) {
-    const localFast = mqttFail.path === 'local_fast'
     out.push(
       finding({
         code: 'send.mqtt_publish_failed',
         symptom: 'send',
-        status: localFast ? 'warn' : 'fail',
+        status: 'fail',
         confidence: 'high',
         title: 'MQTT 投递',
-        message: localFast
-          ? `本机已投递，MQTT 扇出失败（best-effort）：${mqttFail.errorCode ?? 'publish failed'}`
-          : (mqttFail.errorCode ?? 'MQTT publish 失败'),
+        message: mqttFail.errorCode ?? 'MQTT publish 失败',
         nextAction: '设置 → 通用 → 重新连接 MQTT',
         hintSection: 'general',
         evidence: [
@@ -312,23 +308,6 @@ function diagnoseSend(ctx: DiagnosticContext): DiagnosticFinding[] {
             data: { path: mqttFail.path },
           },
         ],
-      }),
-    )
-  }
-
-  const ingestFail = lastErrorOf(sendTraces, 'local.ingest')
-  if (ingestFail) {
-    out.push(
-      finding({
-        code: 'send.local_ingest_failed',
-        symptom: 'send',
-        status: 'fail',
-        confidence: 'high',
-        title: '本地投递',
-        message: ingestFail.errorCode ?? 'local ingest 失败',
-        nextAction: '检查本地 daemon 后重试',
-        hintSection: 'daemonGeneral',
-        evidence: [{ source: 'trace', summary: ingestFail.rawStage, at: ingestFail.startedAt }],
       }),
     )
   }

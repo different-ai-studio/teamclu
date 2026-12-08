@@ -58,14 +58,14 @@ describe('session-flow-adapter', () => {
     )
     adaptSessionFlowLog(
       'outbox_sender.attempt.delivered',
-      { messageId: 'm2', sessionId: 's1', path: 'local_fast' },
+      { messageId: 'm2', sessionId: 's1', path: 'remote' },
       'info',
     )
 
     const [begin, done] = listTraces({ traceId: 'm2' })
     expect(begin?.durationMs).toBeUndefined()
     expect(done?.status).toBe('ok')
-    expect(done?.path).toBe('local_fast')
+    expect(done?.path).toBe('remote')
     expect(done?.attempt).toBe(2)
     expect(done?.durationMs).toBeGreaterThanOrEqual(0)
     expect(Date.parse(done!.startedAt)).toBeGreaterThanOrEqual(beginAt)

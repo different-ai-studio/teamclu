@@ -69,7 +69,6 @@ pub(super) fn outbox(message_id: &str, team: &str, session_id: &str) -> OutboxRo
         last_attempt_at: None,
         next_attempt_at: None,
         last_error: None,
-        local_delivered_at: None,
         model: None,
         reply_to_message_id: None,
         created_at: "2024-01-01T00:00:00Z".to_string(),

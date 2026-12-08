@@ -53,7 +53,7 @@ describe('diagnose send flow', () => {
     expect(findings.find((f) => f.code === 'send.outbox_failed')).toBeUndefined()
   })
 
-  it('treats remote MQTT publish failure as fail and local_fast as warn', () => {
+  it('treats MQTT publish failure as fail', () => {
     const remote = diagnose(
       emptyCtx({
         traces: [
@@ -68,21 +68,6 @@ describe('diagnose send flow', () => {
       }),
     )
     expect(remote.find((f) => f.code === 'send.mqtt_publish_failed')?.status).toBe('fail')
-
-    const local = diagnose(
-      emptyCtx({
-        traces: [
-          trace({
-            stage: 'mqtt.publish',
-            rawStage: 'outbox_sender.mqtt_publish.failed',
-            status: 'error',
-            path: 'local_fast',
-            errorCode: 'broker down',
-          }),
-        ],
-      }),
-    )
-    expect(local.find((f) => f.code === 'send.mqtt_publish_failed')?.status).toBe('warn')
   })
 
   it('warns delivered_no_turn when delivery succeeded and runtime is active', () => {

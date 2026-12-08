@@ -156,8 +156,6 @@ export type OutboxRow = {
   lastAttemptAt?: string | null;
   nextAttemptAt?: string | null;
   lastError?: string | null;
-  /** Set once the local daemon took the message (desktop fast path). */
-  localDeliveredAt?: string | null;
   createdAt: string;
   updatedAt: string;
 };

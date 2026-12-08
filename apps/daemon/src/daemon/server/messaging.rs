@@ -1004,7 +1004,7 @@ impl DaemonServer {
 
     /// Decode a `LiveEventEnvelope` (same bytes MQTT `session/{id}/live`
     /// carries) and route `message.created` through [`Self::route_session_message`].
-    /// Shared by the MQTT subscriber and `POST /v1/session-live/ingest` so
+    /// Shared by the MQTT subscriber (session/live + agent inbox) so
     /// local loopback delivery and the broker copy share one `message_id` dedup
     /// gate. Non-`message.created` events are ignored here (HTTP ingest only
     /// sends user messages); the MQTT path still handles ideas itself.

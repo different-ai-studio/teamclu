@@ -21,7 +21,6 @@ use super::cron;
 use super::knowledge_inbox;
 use super::limit::{body_limit_layer, rate_limit_layer};
 use super::live_events;
-use super::live_ingest;
 use super::observ::request_id_layer;
 use super::pi_auth;
 use super::pi_transcript;
@@ -119,16 +118,12 @@ pub fn build(state: HttpState) -> Router {
         .route("/v1/sessions/:id/restart", post(sessions::restart))
         .route("/v1/sessions/:id/events", get(sessions::replay_events))
         .route("/v1/sessions/:id/stream", get(sessions::stream))
-        // Local fast-path: mirrors session/live MQTT publishes over SSE so a
-        // same-machine UI streams independently of broker RTT/availability.
+        // Mirrors session/live MQTT publishes over SSE so a same-machine UI
+        // streams independently of broker RTT/availability.
         .route("/v1/live/events", get(live_events::stream))
-        // Local fast-path ingest: same LiveEventEnvelope bytes a client would
-        // publish to session/{id}/live, routed through the daemon actor so
-        // message_id dedup matches the MQTT copy.
-        .route("/v1/session-live/ingest", post(live_ingest::ingest))
-        // Local fast-path RPC: same protobuf envelope as the MQTT
-        // `amux/{team}/{actor}/rpc/req` topic, dispatched over loopback so a
-        // same-machine UI's commands skip the broker round-trip.
+        // Same protobuf envelope as the MQTT `amux/{team}/{actor}/rpc/req`
+        // topic, dispatched over loopback so a same-machine UI's commands
+        // skip the broker round-trip.
         .route("/v1/rpc", post(rpc::dispatch))
         // Daemon-owned cron (ADR-0010). The desktop settings page and its
         // introspect `/cron-*` handlers both proxy here.
