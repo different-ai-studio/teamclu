@@ -19,6 +19,11 @@ esac
 : "${EXPECTED_LEDGER_COUNT:?}"
 : "${EXPECTED_LEDGER_MD5:?}"
 migration_role=${MIGRATION_DB_ROLE:-$EXPECTED_DB_USER}
+verify_dev_final_ledger=${DB_VERIFY_DEV_FINAL_LEDGER:-0}
+case "$verify_dev_final_ledger" in
+    0|1) ;;
+    *) die 'invalid final ledger verification option' ;;
+esac
 if [ "${PGHOST:-}" != "$EXPECTED_DB_HOST" ] ||
    [ "${PGDATABASE:-}" != "$EXPECTED_DB_NAME" ] ||
    [ "${PGUSER:-}" != "$EXPECTED_DB_USER" ]; then
@@ -133,6 +138,26 @@ SQL
     done
 
     cat <<'SQL'
+\if :verify_dev_final_ledger
+WITH expected AS (SELECT string_to_array(:'release_files', ',') AS files),
+ledger AS (
+    SELECT filename, filename = ANY(expected.files) AS in_release
+    FROM _selfhost.schema_migrations CROSS JOIN expected
+)
+SELECT count(*) FILTER (WHERE NOT in_release) = :'ledger_count'::bigint
+   AND md5(string_agg(filename, chr(10) ORDER BY filename COLLATE "C")
+       FILTER (WHERE NOT in_release)) = :'ledger_md5'
+   AND ARRAY(SELECT filename FROM ledger WHERE in_release ORDER BY filename COLLATE "C")
+       = string_to_array(:'release_files', ',')
+    AS final_ledger_matches
+FROM ledger
+\gset
+\if :final_ledger_matches
+\echo dev final migration ledger verified
+\else
+DO $$ BEGIN RAISE EXCEPTION 'final migration ledger differs from the planned release'; END $$;
+\endif
+\endif
 NOTIFY pgrst, 'reload schema';
 \echo psql migration complete
 \else
@@ -145,4 +170,5 @@ psql -X --no-password --set=ON_ERROR_STOP=1 --set=VERBOSITY=terse \
     --set=expected_database="$EXPECTED_DB_NAME" --set=expected_user="$EXPECTED_DB_USER" \
     --set=migration_role="$migration_role" \
     --set=ledger_count="$EXPECTED_LEDGER_COUNT" --set=ledger_md5="$EXPECTED_LEDGER_MD5" \
-    --set=release_files="$release_files" --set=apply="$apply" --file="$driver"
+    --set=release_files="$release_files" --set=apply="$apply" \
+    --set=verify_dev_final_ledger="$verify_dev_final_ledger" --file="$driver"

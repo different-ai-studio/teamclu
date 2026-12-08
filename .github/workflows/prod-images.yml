@@ -1,7 +1,7 @@
 name: Publish production images
 
 # Dev uses the same service repositories with dev-prefixed tags. The workflow
-# hands off digests to the release agent and has no deployment step.
+# hands off immutable artifacts to the GitOps release workflow.
 on:
   push:
     branches: [main, dev]
@@ -101,6 +101,12 @@ jobs:
               if dev and requested == "dev-cloud-api-app-fc":
                   raise SystemExit("The fixed dev-cloud-api-app-fc patch build must run from main")
               selected = standard_images if requested == "all" else [requested]
+
+          dev_release = dev and bool({"cloud-api", "db-migrate"}.intersection(selected))
+          if dev_release:
+              # A queued or retried release must carry a complete image and SQL
+              # inventory from one SHA, even if only one of them changed.
+              selected = list(dict.fromkeys([*selected, "cloud-api", "db-migrate"]))
 
           matrix = [
               {"service": service, "image": "teamclu-prod-" + ("cloud-api" if service == "dev-cloud-api-app-fc" else service),
