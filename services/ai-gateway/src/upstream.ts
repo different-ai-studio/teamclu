@@ -35,7 +35,14 @@ const MAX_KEYS_PER_ROUTE = 3;
 
 type Failure =
   | { kind: "transport"; backendId: string; error: Error }
-  | { kind: "response"; backendId: string; status: number; text: string; contentType: string | null }
+  | {
+      kind: "response";
+      backendId: string;
+      status: number;
+      text: string;
+      contentType: string | null;
+      moderated?: boolean;
+    }
   | { kind: "no_keys"; backendId: string; retryAfterMs: number; onlyInvalid: boolean }
   | { kind: "empty"; backendId: string };
 
@@ -126,6 +133,7 @@ export async function callUpstream(call: UpstreamCall): Promise<UpstreamResult> 
         return { ok: false, response: upstreamFailure(res.status, text, last.contentType) };
       }
       if (verdict.kind === "route") {
+        if (verdict.moderated) last.moderated = true;
         // Without this line a dead primary is invisible: the backstop answers,
         // and every request looks fine.
         console.warn(`[upstream] ${route.backendId} answered ${res.status}: ${text.slice(0, 300)}`);
@@ -190,6 +198,18 @@ const UPSTREAM_BILLING_MESSAGE =
 const EMPTY_COMPLETION_MESSAGE =
   "The model finished without text, reasoning, or tool calls.";
 
+/**
+ * A provider's content filter refused the request or its completion, and a
+ * failover tier had no route left to try. One stable code, so the daemon and the clients can tell
+ * this apart from a malformed request without matching each vendor's wording.
+ * Status stays the upstream's (400/403): not retryable, and pi does not retry
+ * it. The wording avoids pi's retryable phrases (see EMPTY_COMPLETION_MESSAGE).
+ */
+export const CONTENT_BLOCKED_CODE = "upstream_content_blocked";
+const CONTENT_BLOCKED_MESSAGE =
+  "The AI provider's content moderation blocked this response (upstream_content_blocked). " +
+  "Retrying the same content is likely to be blocked again; rephrase it, split it up, or pick another model tier.";
+
 type Accepted =
   | { kind: "commit"; res: Response }
   | { kind: "empty" }
@@ -228,6 +248,16 @@ function finalFailure(last: Failure | null, exhaustedFailover: boolean): Respons
   }
   if (last.kind === "empty") {
     return errorJson(422, "upstream_empty_completion", EMPTY_COMPLETION_MESSAGE);
+  }
+  // A failover tier that saw moderation on its last route says so in one
+  // stable code. A single route stays verbatim like every other upstream error;
+  // clients recognise the provider's own moderation wording as well.
+  if (exhaustedFailover && last.moderated) {
+    return errorJson(
+      last.status,
+      CONTENT_BLOCKED_CODE,
+      `${CONTENT_BLOCKED_MESSAGE} Upstream said: ${last.text.slice(0, 300)}`,
+    );
   }
   // A failover tier that ran out of routes reports the last one's error in the
   // gateway's own shape; a single route passes its upstream's through.

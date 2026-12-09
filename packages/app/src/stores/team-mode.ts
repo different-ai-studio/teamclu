@@ -1,11 +1,8 @@
 import { create } from 'zustand'
-import { deleteDaemonProviderAuth, encodeWorkspaceId } from '@/lib/daemon/daemon-local-client'
 import { TEAM_SHARED_PROVIDER_ID } from '@/lib/agent/team-provider'
 import { getBackend } from '@/lib/backend'
 import { useProviderStore } from './provider'
-import { useWorkspaceStore } from './workspace'
 import { useCurrentTeamStore } from './current-team'
-import { workspaceScopedKey } from '@/lib/config/storage'
 import { appStoragePrefix, type TeamModelOption } from '@/lib/config/build-config'
 import { getFeatures } from '@/lib/config/remote-features'
 
@@ -14,14 +11,14 @@ const TEAM_PROVIDER_ID = TEAM_SHARED_PROVIDER_ID
 
 const TEAM_MODEL_BASE = `${appStoragePrefix}-team-model`
 
+// The team-model pick is the device's, not a folder's (ADR-0017). Older builds
+// kept it per window folder; that key is no longer read.
 function teamModelKey(): string {
-  return workspaceScopedKey(TEAM_MODEL_BASE, useWorkspaceStore.getState().workspacePath)
+  return TEAM_MODEL_BASE
 }
 
-// Read with workspace-scoped key first, fall back to legacy unscoped key
-// for users upgrading from before workspace scoping.
 function readTeamModel(): string | null {
-  return localStorage.getItem(teamModelKey()) ?? localStorage.getItem(TEAM_MODEL_BASE)
+  return localStorage.getItem(teamModelKey())
 }
 
 /**
@@ -72,7 +69,7 @@ interface TeamModeState {
   loadTeamConfig: (workspacePath: string) => Promise<void>
   applyTeamModel: (workspacePath: string, force?: boolean) => Promise<void>
   switchTeamModel: (modelId: string, workspacePath: string) => Promise<void>
-  clearTeamMode: (workspacePath?: string) => Promise<void>
+  clearTeamMode: () => Promise<void>
   setDevUnlocked: (unlocked: boolean) => void
 }
 
@@ -209,7 +206,7 @@ export const useTeamModeStore = create<TeamModeState>((set, get) => ({
     set({ devUnlocked: true })
   },
 
-  clearTeamMode: async (workspacePath?: string) => {
+  clearTeamMode: async () => {
     // When LLM config is locked, prevent exiting team mode. The lock now
     // comes from the Cloud API when it sends one, and falls back to the
     // build config otherwise.
@@ -217,12 +214,6 @@ export const useTeamModeStore = create<TeamModeState>((set, get) => ({
 
     // Set state immediately to trigger UI updates
     set({ teamModelConfig: null, _appliedConfigKey: null })
-
-    if (workspacePath) {
-      try {
-        await deleteDaemonProviderAuth(encodeWorkspaceId(workspacePath), TEAM_PROVIDER_ID)
-      } catch { /* ignore */ }
-    }
 
     // Drop the team provider so its models leave every agent's catalog. There
     // is no global model selection to restore afterwards — an agent whose pick

@@ -1,7 +1,6 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import { useWorkspaceStore } from '@/stores/workspace'
 import { useOssSyncStore } from '@/stores/oss-sync'
 import { TEAM_SYNCED_EVENT } from '@/lib/config/build-config'
 import { isTauri } from '@/lib/utils'
@@ -18,7 +17,6 @@ import { isTauri } from '@/lib/utils'
  */
 export function useTeamCloudSync() {
   const { t } = useTranslation()
-  const workspacePath = useWorkspaceStore((s) => s.workspacePath)
   const syncing = useOssSyncStore((s) => s.syncing)
   const ossSyncNow = useOssSyncStore((s) => s.syncNow)
 
@@ -40,7 +38,7 @@ export function useTeamCloudSync() {
    */
   const syncNow = React.useCallback(async (opts?: { allowBulkAdd?: boolean }) => {
     if (!available || syncing) return
-    await ossSyncNow(workspacePath, opts)
+    await ossSyncNow(null, opts)
     const { lastError: err, failed } = useOssSyncStore.getState()
     if (err) {
       toast.error(t('teamShare.cloudSyncFailed', 'Sync failed: {{msg}}', { msg: err }))
@@ -58,7 +56,7 @@ export function useTeamCloudSync() {
       )
     }
     window.dispatchEvent(new CustomEvent(TEAM_SYNCED_EVENT))
-  }, [available, syncing, workspacePath, ossSyncNow, t])
+  }, [available, syncing, ossSyncNow, t])
 
   return { available, syncing, syncNow }
 }

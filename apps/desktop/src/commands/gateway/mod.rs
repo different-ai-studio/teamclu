@@ -268,101 +268,23 @@ pub async fn test_seatalk_credentials(
     SeaTalkGateway::test_credentials(&app_id, &app_secret).await
 }
 
-// ─── Workspace teamclu.json helpers (not channel-specific) ───────────────────
+// ─── System prompt (daemon-global) ───────────────────────────────────────────
 //
-// These four commands manage non-channel fields of the workspace-level
-// `teamclu.json` (shortcuts list, system prompt, UI locale). They lived in
-// this module historically because the file-reader helper was here; rather
-// than scatter them across new modules we keep them here as siblings of the
-// new sock-RPC commands. The H1 channel rewrite intentionally leaves them
-// untouched.
+// The system prompt is one device-level setting the daemon owns and hands to
+// every runtime, whatever its workspace (ADR-0017). These commands only proxy
+// `/v1/system-prompt`. Shortcuts are not here any more: their source of truth
+// is the cloud and the client caches them itself.
 
-use tauri::State;
-
-/// Load personal shortcuts from the workspace config file (teamclu.json).
+/// Load the daemon-global system prompt. "" if unset.
 #[tauri::command]
-pub async fn load_shortcuts(
-    window: tauri::Window,
-    registry: State<'_, crate::commands::window::WindowRegistry>,
-    workspace_path: Option<String>,
-) -> Result<Vec<serde_json::Value>, String> {
-    // Resolving the path is a registry lookup; the file read goes off-thread.
-    let workspace_path =
-        crate::commands::team::resolve_workspace_path(workspace_path, &window, &registry)?;
-    tokio::task::spawn_blocking(move || load_shortcuts_blocking(&workspace_path))
-        .await
-        .map_err(|e| format!("load_shortcuts task failed: {e}"))?
+pub async fn load_system_prompt() -> Result<String, String> {
+    crate::commands::daemon_workspaces::get_system_prompt().await
 }
 
-fn load_shortcuts_blocking(workspace_path: &str) -> Result<Vec<serde_json::Value>, String> {
-    let config = teamclu_gateway::read_config(workspace_path)?;
-    let shortcuts = config
-        .other
-        .get("shortcuts")
-        .cloned()
-        .unwrap_or(serde_json::json!([]));
-    Ok(shortcuts.as_array().cloned().unwrap_or_default())
-}
-
-/// Save personal shortcuts to the workspace config file (teamclu.json).
+/// Save the daemon-global system prompt.
 #[tauri::command]
-pub async fn save_shortcuts(
-    window: tauri::Window,
-    registry: State<'_, crate::commands::window::WindowRegistry>,
-    nodes: Vec<serde_json::Value>,
-    workspace_path: Option<String>,
-) -> Result<(), String> {
-    let workspace_path =
-        crate::commands::team::resolve_workspace_path(workspace_path, &window, &registry)?;
-    tokio::task::spawn_blocking(move || {
-        teamclu_gateway::patch_config_value(&workspace_path, "shortcuts", serde_json::json!(nodes))
-    })
-    .await
-    .map_err(|e| format!("save_shortcuts task failed: {e}"))?
-}
-
-/// Load the per-workspace system prompt from teamclu.json. Returns "" if unset.
-#[tauri::command]
-pub async fn load_system_prompt(
-    window: tauri::Window,
-    registry: State<'_, crate::commands::window::WindowRegistry>,
-    workspace_path: Option<String>,
-) -> Result<String, String> {
-    let workspace_path =
-        crate::commands::team::resolve_workspace_path(workspace_path, &window, &registry)?;
-    tokio::task::spawn_blocking(move || load_system_prompt_blocking(&workspace_path))
-        .await
-        .map_err(|e| format!("load_system_prompt task failed: {e}"))?
-}
-
-fn load_system_prompt_blocking(workspace_path: &str) -> Result<String, String> {
-    let config = teamclu_gateway::read_config(workspace_path)?;
-    Ok(config
-        .other
-        .get("systemPrompt")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string())
-}
-
-/// Save the per-workspace system prompt to teamclu.json.
-#[tauri::command]
-pub async fn save_system_prompt(
-    window: tauri::Window,
-    registry: State<'_, crate::commands::window::WindowRegistry>,
-    prompt: String,
-    workspace_path: Option<String>,
-) -> Result<(), String> {
-    let workspace_path =
-        crate::commands::team::resolve_workspace_path(workspace_path, &window, &registry)?;
-    tokio::task::spawn_blocking(move || save_system_prompt_blocking(&workspace_path, &prompt))
-        .await
-        .map_err(|e| format!("save_system_prompt task failed: {e}"))?
-}
-
-fn save_system_prompt_blocking(workspace_path: &str, prompt: &str) -> Result<(), String> {
-    teamclu_gateway::patch_config_value(workspace_path, "systemPrompt", serde_json::json!(prompt))?;
-    teamclu_runtime_env::sync_teamclu_claude_md(workspace_path, prompt)
+pub async fn save_system_prompt(prompt: String) -> Result<(), String> {
+    crate::commands::daemon_workspaces::put_system_prompt(prompt).await
 }
 
 /// Report the app's UI language to amuxd, which is what the gateways reply in.

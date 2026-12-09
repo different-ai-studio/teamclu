@@ -8,6 +8,7 @@ import {
   TURN_INTERRUPTED_ERROR_NAME,
 } from '@/lib/agent/agent-turn-error'
 import { creditErrorReasonForName, detectCreditErrorReason } from '@/lib/agent/credit-error'
+import { CONTENT_MODERATION_ERROR_NAME } from '@/lib/agent/content-moderation'
 import type { SessionErrorEvent } from '@/stores/session-types'
 import { CreditErrorAlert } from './CreditErrorAlert'
 
@@ -80,6 +81,15 @@ export function SessionErrorAlert({ error, onDismiss, onRetry }: SessionErrorAle
         title: t('errors.modelTimeout', 'Model Not Responding'),
         accentColor: 'text-orange-600 dark:text-orange-400',
         iconBg: 'bg-orange-100 dark:bg-orange-900/40',
+        ...DEFAULT_BODY_STYLE,
+      }
+    }
+    if (errorName === CONTENT_MODERATION_ERROR_NAME) {
+      return {
+        icon: ShieldAlert,
+        title: t('errors.contentModerationTitle', 'Blocked by Content Moderation'),
+        accentColor: 'text-amber-600 dark:text-amber-400',
+        iconBg: 'bg-amber-100 dark:bg-amber-900/40',
         ...DEFAULT_BODY_STYLE,
       }
     }

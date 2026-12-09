@@ -4,7 +4,6 @@ import { useVirtualizer } from '@tanstack/react-virtual'
 import { Search, Loader2, MessageSquare, Pin, Archive, Pencil, Ellipsis, Info, SquarePen, SlidersHorizontal, X, ListChecks, Check, HelpCircle, Stamp, Clock, ChevronDown, Waypoints, LayoutGrid } from 'lucide-react'
 import { useSessionStore } from '@/stores/session-store'
 import { useUIStore } from '@/stores/ui'
-import { useWorkspaceStore } from '@/stores/workspace'
 import { useSessionListStore, type SessionListEntry } from '@/stores/session-list-store'
 import { useCurrentTeamStore } from '@/stores/current-team'
 import { getKnownLocalDaemonActorId } from '@/lib/daemon/local-daemon-identity'
@@ -271,9 +270,6 @@ export function SessionListColumn({
     [attentionByKind, listKind],
   )
 
-  const workspacePath = useWorkspaceStore((s) => s.workspacePath)
-  const hasWorkspace = !!workspacePath
-  const sessionHeaderActionsEnabled = hasWorkspace || embedMode
   const { state: sidebarState } = useSidebarSafe()
   const sidebarCollapsed = sidebarState === 'collapsed'
   const { ref: columnRef, compact: compactHeader } = useCompactColumnHeader()
@@ -356,12 +352,12 @@ export function SessionListColumn({
     const down = (e: KeyboardEvent) => {
       if (e.key === 'k' && (e.metaKey || e.ctrlKey)) {
         e.preventDefault()
-        if (sessionHeaderActionsEnabled) setSearchOpen((o) => !o)
+        setSearchOpen((o) => !o)
       }
     }
     document.addEventListener('keydown', down)
     return () => document.removeEventListener('keydown', down)
-  }, [sessionHeaderActionsEnabled])
+  }, [])
 
   /**
    * Apply cron / pin / idea / actor filters and sort by last_message_at DESC.
@@ -1103,7 +1099,6 @@ export function SessionListColumn({
                     'inline-flex max-w-full items-center gap-1.5 overflow-visible font-bold tracking-tight text-foreground outline-none',
                     'text-[14px] hover:opacity-80 disabled:opacity-40',
                   )}
-                  disabled={!sessionHeaderActionsEnabled}
                   data-testid="v2-session-kind-dropdown"
                   aria-label={t('sidebar.sessionKindMenu', 'Session list kind')}
                 >
@@ -1209,7 +1204,6 @@ export function SessionListColumn({
               variant="ghost"
               size="icon"
               className="h-7 w-7 text-muted-foreground hover:text-foreground disabled:opacity-40"
-              disabled={!sessionHeaderActionsEnabled}
               onClick={() => setSearchOpen(true)}
               title={sidebarSearchWithShortcutLabel(t)}
             >
@@ -1225,7 +1219,7 @@ export function SessionListColumn({
                 ? 'bg-selected text-foreground'
                 : 'text-muted-foreground hover:text-foreground',
             )}
-            disabled={!sessionHeaderActionsEnabled || filteredRows.length === 0}
+            disabled={filteredRows.length === 0}
             onClick={() => {
               if (batchSelecting) exitBatchSelect()
               else enterBatchSelect()

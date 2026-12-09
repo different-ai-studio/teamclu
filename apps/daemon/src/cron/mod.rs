@@ -34,6 +34,9 @@ use scheduler::CronScheduler;
 use storage::CronStorage;
 use types::*;
 
+/// File name of the desktop's pre-ADR-0010 job store.
+const LEGACY_JOBS_FILE: &str = "cron-jobs.json";
+
 // ==================== Execution seam ====================
 
 /// One cron turn, as the daemon's `prompt-await` handler takes it. Field names
@@ -376,6 +379,72 @@ impl CronService {
         }
         tracing::info!(added, workspace = ?workspace_path, "cron: imported desktop jobs");
         Ok(added)
+    }
+
+    // ---------- legacy desktop files ----------
+
+    /// Import a jobs file the desktop's old scheduler left behind, then rename
+    /// it `*.json.migrated`. No-op when the file is absent.
+    ///
+    /// The desktop used to do this on its own startup, reading every workspace's
+    /// `<ws>/.teamclu/cron-jobs.json`. It no longer reads workspace files
+    /// (ADR-0017), so the daemon, which owns both the jobs and the workspace
+    /// list, picks them up: on startup for each local workspace, and when a
+    /// workspace is registered. Import is idempotent by job id.
+    pub async fn import_legacy_file(
+        &self,
+        file: &std::path::Path,
+        workspace_path: Option<&str>,
+    ) -> Result<usize, String> {
+        let content = match tokio::fs::read_to_string(file).await {
+            Ok(c) => c,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(format!("read {}: {e}", file.display())),
+        };
+        let parsed: serde_json::Value =
+            serde_json::from_str(&content).map_err(|e| format!("parse {}: {e}", file.display()))?;
+        let jobs: Vec<CronJob> = match parsed.get("jobs") {
+            Some(jobs) => serde_json::from_value(jobs.clone())
+                .map_err(|e| format!("parse jobs in {}: {e}", file.display()))?,
+            None => Vec::new(),
+        };
+        let added = if jobs.is_empty() {
+            0
+        } else {
+            self.import_jobs(jobs, workspace_path).await?
+        };
+        let migrated = file.with_extension("json.migrated");
+        if let Err(e) = tokio::fs::rename(file, &migrated).await {
+            tracing::warn!(file = %file.display(), error = %e, "cron: imported legacy file but could not rename it");
+        }
+        Ok(added)
+    }
+
+    /// [`import_legacy_file`](Self::import_legacy_file) for one workspace's
+    /// `<ws>/<meta dir>/cron-jobs.json`. Errors are logged, not returned.
+    pub async fn import_legacy_workspace(&self, workspace: &std::path::Path) {
+        let file =
+            teamclu_runtime_env::resolve_workspace_meta_path_from_env(workspace, LEGACY_JOBS_FILE);
+        let ws = workspace.to_string_lossy();
+        if let Err(e) = self.import_legacy_file(&file, Some(&ws)).await {
+            tracing::warn!(workspace = %ws, error = %e, "cron: legacy workspace import failed");
+        }
+    }
+
+    /// The desktop's old global jobs file:
+    /// `<config dir>/<brand storage dir>/cron-global/<meta dir>/cron-jobs.json`.
+    pub async fn import_legacy_global(&self) {
+        let Some(config_dir) = dirs::config_dir() else {
+            return;
+        };
+        let brand = teamclu_runtime_env::brand_short_name_from_env();
+        let root = config_dir
+            .join(teamclu_runtime_env::resolve_storage_dir_name(&brand))
+            .join("cron-global");
+        let file = teamclu_runtime_env::workspace_meta_dir(&root, &brand).join(LEGACY_JOBS_FILE);
+        if let Err(e) = self.import_legacy_file(&file, None).await {
+            tracing::warn!(error = %e, "cron: legacy global import failed");
+        }
     }
 
     // ---------- MCP ----------
@@ -738,6 +807,31 @@ mod tests {
         let listed = svc.list_jobs(Some(ws)).await;
         assert_eq!(listed.len(), 1);
         assert!(listed[0].next_run_at.unwrap() > chrono::Utc::now());
+    }
+
+    #[tokio::test]
+    async fn legacy_workspace_file_is_imported_once_and_renamed() {
+        let _brand = crate::test_brand_env::BrandEnvGuard::set("teamclu");
+        let (dir, svc) = service();
+        let ws = dir.path().join("proj");
+        let file = teamclu_runtime_env::workspace_meta_dir_from_env(&ws).join(LEGACY_JOBS_FILE);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let job = storage::tests::make_job("legacy-1");
+        std::fs::write(
+            &file,
+            serde_json::to_string(&serde_json::json!({ "jobs": [job] })).unwrap(),
+        )
+        .unwrap();
+
+        svc.import_legacy_workspace(&ws).await;
+        let listed = svc.list_jobs(Some(ws.to_str().unwrap())).await;
+        assert_eq!(listed.len(), 1);
+        assert!(!file.exists());
+        assert!(file.with_extension("json.migrated").exists());
+
+        // Absent file: nothing happens.
+        svc.import_legacy_workspace(&ws).await;
+        assert_eq!(svc.list_jobs(Some(ws.to_str().unwrap())).await.len(), 1);
     }
 
     #[test]

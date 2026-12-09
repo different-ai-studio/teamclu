@@ -721,7 +721,6 @@
   },
   "navigation": {
     "files": "文件",
-    "filesUnavailableRemoteAgent": "此会话的 agent 在 {{agents}} 上运行，文件不在这台电脑。换成本机 Agent 会保留聊天记录，但看不到那边的文件。",
     "restoreTabs": "显示文件",
     "collapseSidebar": "收起侧边栏",
     "expandSidebar": "展开侧边栏",
@@ -1070,8 +1069,6 @@
     },
     "inputPlaceholderContinue": "继续输入...",
     "refreshMessages": "刷新消息",
-    "startingAgent": "正在启动助手...",
-    "waitingForAgent": "会话已准备好。正在等待助手运行时完成启动。",
     "newSessionBadge": "新",
     "draftContinueBanner": "与 {{name}} 还有 {{count}} 个进行中",
     "draftContinueRecent": "最近会话",
@@ -1153,7 +1150,6 @@
       "workspaceScope": "仅对本机 Agent 生效",
       "workspaceNone": "本机还没有工作目录",
       "workspaceDefaultTag": "默认",
-      "workspaceCurrentWindowTag": "当前窗口",
       "workspaceBrowse": "选择工作目录",
       "workspaceBrowseAction": "浏览…",
       "workspaceAddFailed": "添加工作目录失败：{{msg}}",
@@ -1237,7 +1233,9 @@
       "insufficientCreditsLabel": "团队余额已用完",
       "insufficientCreditsDescription": "团队 AI 余额已用完，本轮没有执行。充值后立即恢复。",
       "quotaExceededLabel": "个人额度已用完",
-      "quotaExceededDescription": "你本周期的个人 AI 额度已用完，本轮没有执行。"
+      "quotaExceededDescription": "你本周期的个人 AI 额度已用完，本轮没有执行。",
+      "contentModerationLabel": "被内容审核拦截",
+      "contentModerationDescription": "模型服务商的内容审核拦截了本次回复。同样的内容重试大概率仍会被拦截——请调整表述、拆分内容，或切换模型档位。"
     },
     "unsupportedNativeSkill": {
       "failedTitle": "技能未创建",
@@ -1339,7 +1337,6 @@
     "pickWorkspaceHintNoName": "为本机 Agent 选择一个工作目录",
     "workspacesLoading": "加载中…",
     "noLocalWorkspaces": "本机还没有工作目录",
-    "workspaceCurrentWindowTag": "当前窗口",
     "browseWorkspace": "浏览其他目录…",
     "browseWorkspaceTitle": "选择工作目录",
     "bindWorkspaceFailed": "设置工作目录失败：{{msg}}",
@@ -1486,7 +1483,6 @@
     "searchPlaceholder": "搜索会话...",
     "sessions": "会话",
     "active": "活动中",
-    "selectWorkspaceFirst": "请先选择工作区",
     "noConversations": "无对话",
     "noSessionsFound": "未找到会话",
     "pinToTop": "固定到顶部",
@@ -1559,6 +1555,8 @@
     "quotaExceeded": "额度已用尽",
     "modelTimeout": "模型无响应",
     "providerError": "模型服务异常",
+    "contentModerationTitle": "内容被审核拦截",
+    "contentModerationBody": "模型服务商的内容审核拦截了本次回复，本轮没有完成。同样的内容重试大概率仍会被拦截——请调整表述、拆分内容，或切换模型档位。",
     "insufficientCreditsTitle": "团队 AI 余额已用完",
     "insufficientCreditsBody": "团队 AI 余额已用完，本轮没有执行。重试或切换模型都没有用，所有模型共用同一个团队余额。充值后立即恢复，不需要重启。",
     "insufficientCreditsAction": "去充值",
@@ -2707,10 +2705,6 @@
       "archiveConfirmTitle": "归档工作区「{{name}}」？",
       "archiveConfirmDescription": "这个工作区里的会话会一起归档，从会话列表中隐藏。之后在下方「已归档」里恢复工作区，这些会话会一并回来。",
       "archiveConfirmAction": "归档",
-      "current": "当前",
-      "open": "打开",
-      "opened": "已切换到 {{name}}",
-      "openFailed": "打开工作目录失败：{{msg}}",
       "title": "工作区",
       "description": "管理 Daemon Agent 可使用的 workspace",
       "noTeam": "加入或创建团队后再配置 Daemon workspace。",
@@ -3558,8 +3552,7 @@
       "proTip": "专业提示",
       "proTipDesc": "良好的系统提示词应包含您偏好的回复风格、所需的领域专业知识以及 AI 应遵循的具体指南。",
       "saveChanges": "保存更改",
-      "saveError": "保存系统提示词失败",
-      "saveReloadWarning": "系统提示词已保存，但 Agent 运行时重载失败"
+      "saveError": "保存系统提示词失败"
     },
     "cron": {
       "advancedOptions": "高级选项",

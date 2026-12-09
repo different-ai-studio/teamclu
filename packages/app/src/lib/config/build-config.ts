@@ -224,7 +224,6 @@ export function resolveDeeplinkSchemes(scheme: string | undefined): string[] {
 }
 
 export const deeplinkSchemes: readonly string[] = resolveDeeplinkSchemes(buildConfig.app.scheme)
-export const DEFAULT_WORKSPACE_PATH = `~/${buildConfig.app.name}`
 export const TEAMCLU_DIR = isOfficialBrand(appShortName) ? '.teamclu' : `.${appShortName}`
 /** Team share link + global sync dir name. Fixed across brands so daemon, git, and all clients agree. */
 export const TEAM_REPO_DIR = 'teamclu-team'

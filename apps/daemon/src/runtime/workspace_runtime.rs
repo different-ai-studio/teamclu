@@ -2,9 +2,7 @@ use std::path::Path;
 
 use super::instruction_delivery::{resolve_instruction_delivery, skips_buffered_inject};
 use super::RuntimeManager;
-use crate::config::{
-    append_policy_to_prompt, claude_md_block_present_at, load_system_prompt, sync_teamclu_claude_md,
-};
+use crate::config::{append_policy_to_prompt, claude_md_block_present_at, sync_teamclu_claude_md};
 use crate::proto::amux;
 
 /// OpenCode plugins are gone (pi-only). System instructions always use buffered inject.
@@ -18,7 +16,12 @@ pub fn apply_workspace_system_instructions(
     worktree: &Path,
     agent_type: amux::AgentType,
 ) -> crate::error::Result<()> {
-    let prompt = load_system_prompt(worktree);
+    // The prompt is device-wide (ADR-0017), not this worktree's. A daemon
+    // whose startup adoption has not run yet (or found nothing) still adopts
+    // this worktree's legacy `systemPrompt` once, so upgrading never drops a
+    // prompt the user had.
+    let _ = crate::config::system_prompt::adopt_legacy_system_prompt(&[worktree.to_path_buf()]);
+    let prompt = crate::config::system_prompt::load_global_system_prompt();
     let prompt_with_policy = append_policy_to_prompt(&prompt);
     let delivery = resolve_instruction_delivery(
         agent_type,

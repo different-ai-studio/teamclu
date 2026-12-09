@@ -175,9 +175,13 @@ public_models:
   # weaker availability story than a first-party API, so the tier keeps serving
   # from DeepSeek if it goes down — at the same price either way.
   #
-  # ⚠️ Failover advances on 5xx, 429, 402, a transport error, or a completed
-  # 200 with no text, reasoning text, or tool call (`acceptChatCompletion`).
-  # 429 is how a spent subscription pool behind the relay answers.
+  # ⚠️ Failover advances on 5xx, 429, 402, a transport error, a completed 200
+  # with no text, reasoning text, or tool call (`acceptChatCompletion`), or a
+  # 400/403 that is a provider content-moderation refusal ("inappropriate
+  # content", `content_filter`, `data_inspection_failed`; `isModerationBlock`).
+  # 429 is how a spent subscription pool behind the relay answers. Failover
+  # only walks forward: a moderation block on the LAST route has nowhere to
+  # go, and comes back as `upstream_content_blocked`.
   # A 401 from a bad OPENAI_API_KEY still passes straight through to the caller
   # instead of quietly serving DeepSeek — which is what you want: a wrong key
   # should be loud.

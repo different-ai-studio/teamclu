@@ -1,5 +1,4 @@
 import { create } from 'zustand'
-import { invoke } from '@tauri-apps/api/core'
 import {
   selectShortcuts,
   rpcShortcutCreate,
@@ -10,7 +9,8 @@ import {
   type ShortcutScope,
   type ShortcutNodeType,
 } from '@/lib/daemon/shortcuts-rpc'
-import { useWorkspaceStore } from './workspace'
+import { useCurrentTeamStore } from './current-team'
+import { appStoragePrefix } from '@/lib/config/build-config'
 
 export type { ShortcutNode } from '@/lib/daemon/shortcuts-rpc'
 
@@ -46,10 +46,6 @@ interface ShortcutsState {
 
 const CACHE_VERSION = 2
 
-function getWorkspaceArgs(): { workspacePath?: string } {
-  const wp = useWorkspaceStore.getState().workspacePath
-  return wp ? { workspacePath: wp } : {}
-}
 
 interface CacheRow {
   id: string
@@ -102,21 +98,29 @@ function cacheToNode(r: CacheRow): ShortcutNode {
   }
 }
 
+// Shortcuts are personal and live in the Cloud API; this is only a first-paint
+// cache, kept per member in localStorage (it used to sit in a workspace's
+// teamclu.json — ADR-0017).
+function cacheKey(): string | null {
+  const memberId = useCurrentTeamStore.getState().currentMember?.id
+  return memberId ? `${appStoragePrefix}-shortcuts-cache:${memberId}` : null
+}
+
 async function persistCache(nodes: ShortcutNode[]): Promise<void> {
+  const key = cacheKey()
+  if (!key) return
   try {
-    await invoke('save_shortcuts', {
-      ...getWorkspaceArgs(),
-      nodes: nodes.map(nodeToCache),
-    })
+    localStorage.setItem(key, JSON.stringify(nodes.map(nodeToCache)))
   } catch { /* best-effort */ }
 }
 
 async function readCache(): Promise<ShortcutNode[]> {
+  const key = cacheKey()
+  if (!key) return []
   try {
-    const raw = await invoke<CacheRow[]>('load_shortcuts', getWorkspaceArgs())
+    const raw: unknown = JSON.parse(localStorage.getItem(key) ?? '[]')
     if (!Array.isArray(raw)) return []
-    // Drop rows that look like legacy v1 (no `scope` field) — clean break.
-    return raw.filter(r => r && (r as { scope?: unknown }).scope).map(cacheToNode)
+    return (raw as CacheRow[]).filter(r => r && (r as { scope?: unknown }).scope).map(cacheToNode)
   } catch {
     return []
   }

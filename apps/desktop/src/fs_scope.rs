@@ -78,11 +78,12 @@ pub fn grant_fixed_roots<R: Runtime>(app: &AppHandle<R>) {
 
 /// Widen the fs scope to directories the frontend is about to read or write.
 ///
-/// Called with the workspace root before anything touches it, and with the
+/// Called with the root of the daemon workspace the window shows before
+/// anything touches it, with dropped/picked files' folders, and with the
 /// user's configured extra skill-scan directories before they are scanned.
-/// Both are known to the frontend first: the workspace lives in `localStorage`
-/// and the scan paths in a config file the frontend parses, so having the
-/// frontend ask is what keeps that parsing in one place.
+/// The frontend learns each of those first (the workspace from the daemon, the
+/// scan paths from a config file it parses), so having it ask is what keeps
+/// that in one place.
 ///
 /// This widens the scope and never narrows it, so it is safe to call again for
 /// a directory that is already allowed. It is *not* a way to reach outside the
@@ -103,8 +104,8 @@ pub async fn allow_fs_scope_dirs(app: AppHandle, paths: Vec<String>) -> Result<(
 
 /// Whether `path` is a directory on this machine — without widening the scope.
 ///
-/// The frontend asks this before adopting a session's bound folder as the
-/// window's workspace (`switchToSessionWorkspaceIfNeeded`). It used to ask the
+/// The frontend asks this before showing a session's bound folder in the
+/// window (`switchToSessionWorkspaceIfNeeded`). It used to ask the
 /// fs plugin's `exists`, which is scope-gated: a folder this run had not opened
 /// yet (the window started on an app checkout under the amuxd home, say) was
 /// rejected as out of scope, read as "not on this machine", and the switch was
@@ -112,7 +113,7 @@ pub async fn allow_fs_scope_dirs(app: AppHandle, paths: Vec<String>) -> Result<(
 ///
 /// Widening the scope just to check would be wrong: the path comes from a cloud
 /// binding and may be another machine's. A yes/no on the directory reveals
-/// nothing a scope grant protects; `setWorkspace` grants it once it is adopted.
+/// nothing a scope grant protects; the grant comes once the folder is shown.
 #[tauri::command]
 pub fn path_is_directory(path: String) -> bool {
     let trimmed = path.trim();

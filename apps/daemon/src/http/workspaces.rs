@@ -302,13 +302,19 @@ async fn reconcile_team_provider(state: &HttpState) {
 
 /// `GET /v1/providers`
 ///
-/// Device-level provider list (#742). No workspace, and no daemon-managed
-/// `provider.team` entry — just what this user configured on this machine.
+/// Device-level provider list (#742): the active team's `providers.json`, with
+/// no workspace overlay — what this user configured on this machine plus the
+/// daemon-managed `provider.team` entry.
 pub async fn get_device_providers(
     principal: Principal,
-    State(_state): State<HttpState>,
+    State(state): State<HttpState>,
 ) -> Result<Json<Vec<ProviderInfo>>, HttpError> {
     require_scope(&principal, "workspace:read")?;
+    // Same as the workspace view: refresh the team's `provider.team` from the
+    // cloud LLM config first, best-effort. The desktop lists providers only
+    // through this route now (ADR-0017), so skipping it here would leave an
+    // admin's model-list change invisible until the next runtime spawn.
+    reconcile_team_provider(&state).await;
     crate::config::workspace_control::device_providers()
         .map(Json)
         .map_err(map_control_err)
@@ -1399,7 +1405,40 @@ pub async fn register_workspace(
     if path.is_empty() {
         return Err(HttpError::validation("path must not be empty"));
     }
+    ensure_workspace_dir(StdPath::new(&path))?;
+    register_via_actor(&state, path).await.map(Json)
+}
 
+/// Create a workspace folder that does not exist yet. The desktop used to
+/// `mkdir` before registering; it no longer decides anything about workspace
+/// folders (ADR-0017), so the daemon does. Only absolute paths outside the
+/// amuxd home — the same rule `apply_add_workspace` enforces.
+fn ensure_workspace_dir(path: &StdPath) -> Result<(), HttpError> {
+    if !path.is_absolute() {
+        return Err(HttpError::validation(format!(
+            "workspace path must be absolute: {}",
+            path.display()
+        )));
+    }
+    let as_str = path.to_string_lossy();
+    if !crate::config::workspace_path::is_linkable_workspace_path(&as_str) {
+        return Err(HttpError::validation(format!(
+            "workspace path must not be inside the daemon config directory: {as_str}"
+        )));
+    }
+    if path.is_dir() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(path)
+        .map_err(|e| HttpError::internal(format!("create workspace dir {as_str}: {e}")))
+}
+
+/// Hand a registration to the daemon actor (`apply_add_workspace`): cloud
+/// upsert, default promotion, team link, seeding, prepare, prewarm.
+async fn register_via_actor(
+    state: &HttpState,
+    path: String,
+) -> Result<RegisterWorkspaceResponseBody, HttpError> {
     let tx = state
         .register_workspace_tx
         .as_ref()
@@ -1421,23 +1460,18 @@ pub async fn register_workspace(
         let result = value
             .get("result")
             .ok_or_else(|| HttpError::internal("actor reply missing result"))?;
-        Ok(Json(RegisterWorkspaceResponseBody {
-            workspace_id: result
-                .get("workspace_id")
+        let field = |key: &str| {
+            result
+                .get(key)
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
-                .to_string(),
-            path: result
-                .get("path")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string(),
-            display_name: result
-                .get("display_name")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string(),
-        }))
+                .to_string()
+        };
+        Ok(RegisterWorkspaceResponseBody {
+            workspace_id: field("workspace_id"),
+            path: field("path"),
+            display_name: field("display_name"),
+        })
     } else {
         let error = value
             .get("error")
@@ -1446,6 +1480,143 @@ pub async fn register_workspace(
             .to_string();
         Err(HttpError::internal(error))
     }
+}
+
+// ── POST /v1/workspaces/ensure-default ───────────────────────────────────────
+
+/// The folder a fresh install starts in: `~/<product name>` (`~/TeamClu` on
+/// the official build). This is the path the desktop used to pick itself
+/// (`DEFAULT_WORKSPACE_PATH = ~/${buildConfig.app.name}`); the display name
+/// comes from `TEAMCLU_APP_DISPLAY_NAME`, which the desktop sets when it spawns
+/// amuxd, falling back to `TeamClu`.
+pub fn default_user_workspace_path() -> Option<std::path::PathBuf> {
+    let name = teamclu_runtime_env::brand_display_name_from_env();
+    let name = name.trim();
+    let name = if name.is_empty() || name.contains(['/', '\\']) {
+        "TeamClu"
+    } else {
+        name
+    };
+    dirs::home_dir().map(|home| home.join(name))
+}
+
+/// `POST /v1/workspaces/ensure-default` — make sure this daemon's agent has a
+/// default workspace on this machine, and return it.
+///
+/// The daemon owns the choice (ADR-0017). An existing default that is on this
+/// machine is returned as is. Otherwise `~/<product name>` is created,
+/// registered (the full `apply_add_workspace` pass) and made the agent's
+/// default — explicitly, because `apply_add_workspace` only promotes when no
+/// default is set at all, and a default pointing at a folder that is gone from
+/// this machine is still "set".
+///
+/// Response: one `GET /v1/workspaces` entry. 503 when the daemon is not
+/// onboarded (no backend / team) or no actor is wired.
+pub async fn ensure_default_workspace(
+    principal: Principal,
+    State(state): State<HttpState>,
+) -> Result<Json<ListedWorkspace>, HttpError> {
+    require_scope(&principal, "workspace:write")?;
+
+    let backend = state
+        .backend
+        .as_ref()
+        .ok_or_else(|| HttpError::runtime_unavailable("daemon is not onboarded"))?;
+    let team_id = backend.team_id().to_string();
+    if team_id.trim().is_empty() {
+        return Err(HttpError::runtime_unavailable(
+            "daemon is not onboarded to a team",
+        ));
+    }
+    let actor_id = backend.actor_id().to_string();
+
+    let rows = backend
+        .get_workspaces_by_agent(&team_id, &actor_id)
+        .await
+        .map_err(|e| HttpError::internal(format!("get_workspaces_by_agent: {e}")))?;
+    // A failed read is not "no default". Treating it as one would create
+    // `~/<product name>` and promote it over the agent's real default on any
+    // Cloud API blip, permanently.
+    let default_id = backend
+        .get_agent_defaults(&actor_id)
+        .await
+        .map_err(|e| HttpError::runtime_unavailable(format!("get_agent_defaults: {e}")))?
+        .default_workspace_id;
+
+    if let Some(default_id) = default_id.as_deref() {
+        if let Some((path, display_name)) = rows
+            .iter()
+            .find(|row| row.id == default_id)
+            .and_then(crate::config::workspace_path::listable_local_workspace)
+        {
+            return Ok(Json(ListedWorkspace {
+                workspace_id: default_id.to_string(),
+                path,
+                display_name,
+                is_default: true,
+            }));
+        }
+    }
+
+    let path = default_user_workspace_path()
+        .ok_or_else(|| HttpError::internal("home directory not found"))?;
+    ensure_workspace_dir(&path)?;
+    let registered = register_via_actor(&state, path.to_string_lossy().into_owned()).await?;
+    if registered.workspace_id.is_empty() {
+        return Err(HttpError::internal("registration returned no workspace id"));
+    }
+    if default_id.as_deref() != Some(registered.workspace_id.as_str()) {
+        backend
+            .set_agent_default_workspace(&registered.workspace_id)
+            .await
+            .map_err(|e| HttpError::internal(format!("set default workspace: {e}")))?;
+    }
+    Ok(Json(ListedWorkspace {
+        workspace_id: registered.workspace_id,
+        path: registered.path,
+        display_name: registered.display_name,
+        is_default: true,
+    }))
+}
+
+// ── /v1/system-prompt ─────────────────────────────────────────────────────────
+//
+// The device-wide system prompt (ADR-0017). It used to be per workspace
+// (`systemPrompt` in `<ws>/.teamclu/teamclu.json`), edited for whatever folder
+// the desktop window showed; it is one prompt for this machine's agent now.
+// Runtimes read it at start (`apply_workspace_system_instructions`).
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SystemPromptBody {
+    pub prompt: String,
+}
+
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, HttpError> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| HttpError::internal(format!("task failed: {e}")))?
+        .map_err(HttpError::internal)
+}
+
+/// `GET /v1/system-prompt` → `{ "prompt": string }` ("" when unset).
+pub async fn get_system_prompt(principal: Principal) -> Result<Json<SystemPromptBody>, HttpError> {
+    require_scope(&principal, "workspace:read")?;
+    let prompt = blocking(crate::config::system_prompt::load_global_system_prompt_raw).await?;
+    Ok(Json(SystemPromptBody { prompt }))
+}
+
+/// `PUT /v1/system-prompt` body `{ "prompt": string }` → 204. Saving "" is how
+/// the prompt is cleared; running runtimes pick the change up when they next
+/// start.
+pub async fn put_system_prompt(
+    principal: Principal,
+    Json(body): Json<SystemPromptBody>,
+) -> Result<StatusCode, HttpError> {
+    require_scope(&principal, "workspace:write")?;
+    blocking(move || crate::config::system_prompt::save_global_system_prompt(&body.prompt)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]

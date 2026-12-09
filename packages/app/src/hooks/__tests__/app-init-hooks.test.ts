@@ -1,10 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, waitFor } from '@testing-library/react'
-// Derived from `buildConfig.app.name`, so it is brand- and config-dependent —
-// a local run bakes in build.config.dev.json and gets `~/TeamClu Dev`. These
-// tests are about "falls back to the default workspace", not about which brand
-// is being built, so they assert the constant rather than a literal.
-import { DEFAULT_WORKSPACE_PATH } from '@/lib/config/build-config'
 
 // --- Hoist mocks ---
 const {
@@ -83,10 +78,6 @@ vi.mock('@/stores/workspace', () => ({
       selector(workspaceState as unknown as Record<string, unknown>),
     { getState: () => workspaceState },
   ),
-  // Mirrors the real export; the restore path reads/clears localStorage
-  // through it, and omitting it made every restore throw and silently fall
-  // back to the default workspace.
-  WORKSPACE_STORAGE_KEY: 'teamclu-workspace-path',
 }))
 
 const teamModeState = {
@@ -155,9 +146,10 @@ const currentTeamState = {
 }
 
 vi.mock('@/stores/current-team', () => ({
-  useCurrentTeamStore: {
-    getState: () => currentTeamState,
-  },
+  useCurrentTeamStore: Object.assign(
+    (selector: (s: typeof currentTeamState) => unknown) => selector(currentTeamState),
+    { getState: () => currentTeamState },
+  ),
 }))
 
 const uiState = {
@@ -195,6 +187,7 @@ beforeEach(() => {
   mockLoadPersonal.mockResolvedValue(undefined)
   mockLoadTeamForCurrentTeam.mockResolvedValue(undefined)
   workspaceState.workspacePath = null
+  workspaceState.daemonHttpReady = false
   workspaceState.workspaceBootstrapped = false
   workspaceState.workspaceReady = false
   teamModeState.teamModeType = null
@@ -221,56 +214,10 @@ describe('useWorkspaceInit', () => {
     expect(mockSetWorkspace).not.toHaveBeenCalled()
   })
 
-  it('restores the last workspace when one is saved', async () => {
-    localStorage.setItem('teamclu-workspace-path', '/tmp/teamclu-last')
-
-    const { useWorkspaceInit } = await import('@/hooks/use-workspace-init')
-    const { result } = renderHook(() => useWorkspaceInit())
-
-    await waitFor(() => {
-      expect(mockSetWorkspace).toHaveBeenCalledWith('/tmp/teamclu-last')
-      expect(result.current.initialWorkspaceResolved).toBe(true)
-    })
-  })
-
-  it('clears a saved workspace when it no longer exists in Tauri and falls back to default', async () => {
+  // ADR-0017: the desktop owns no workspace. A path a previous version saved
+  // is never read back, and there is no `~/<appName>` of its own any more.
+  it('never restores a saved path or invents a default folder', async () => {
     mockIsTauri.mockReturnValue(true)
-    mockInvoke.mockImplementation(async (cmd: string) => (cmd === 'path_is_directory' ? false : null))
-    localStorage.setItem('teamclu-workspace-path', '/tmp/missing-workspace')
-
-    const { useWorkspaceInit } = await import('@/hooks/use-workspace-init')
-    const { result } = renderHook(() => useWorkspaceInit())
-
-    await waitFor(() => {
-      expect(localStorage.getItem('teamclu-workspace-path')).toBeNull()
-      expect(result.current.initialWorkspaceResolved).toBe(true)
-    })
-    expect(mockSetWorkspace).toHaveBeenCalledWith(DEFAULT_WORKSPACE_PATH)
-  })
-
-  it('restores a saved workspace in Tauri when Rust confirms the folder is here', async () => {
-    mockIsTauri.mockReturnValue(true)
-    mockInvoke.mockImplementation(async (cmd: string) => (cmd === 'path_is_directory' ? true : null))
-    localStorage.setItem('teamclu-workspace-path', '/tmp/teamclu-here')
-
-    const { useWorkspaceInit } = await import('@/hooks/use-workspace-init')
-    const { result } = renderHook(() => useWorkspaceInit())
-
-    await waitFor(() => {
-      expect(result.current.initialWorkspaceResolved).toBe(true)
-    })
-    expect(mockInvoke).toHaveBeenCalledWith('path_is_directory', { path: '/tmp/teamclu-here' })
-    expect(mockSetWorkspace).toHaveBeenCalledWith('/tmp/teamclu-here')
-  })
-
-  // #1579: the old `exists` check was scope-gated and its errors meant "restore
-  // anyway", so a folder persisted from another machine came back every launch.
-  it('does not restore a saved workspace it could not check', async () => {
-    mockIsTauri.mockReturnValue(true)
-    mockInvoke.mockImplementation(async (cmd: string) => {
-      if (cmd === 'path_is_directory') throw new Error('ipc unavailable')
-      return null
-    })
     localStorage.setItem('teamclu-workspace-path', '/Users/someone-else/TeamClu')
 
     const { useWorkspaceInit } = await import('@/hooks/use-workspace-init')
@@ -279,24 +226,13 @@ describe('useWorkspaceInit', () => {
     await waitFor(() => {
       expect(result.current.initialWorkspaceResolved).toBe(true)
     })
-    expect(localStorage.getItem('teamclu-workspace-path')).toBeNull()
-    expect(mockSetWorkspace).not.toHaveBeenCalledWith('/Users/someone-else/TeamClu')
-    expect(mockSetWorkspace).toHaveBeenCalledWith(DEFAULT_WORKSPACE_PATH)
+    expect(mockSetWorkspace).not.toHaveBeenCalled()
+    expect(mockInvoke).not.toHaveBeenCalledWith('path_is_directory', expect.anything())
   })
 
-  it('uses the default workspace when nothing is saved', async () => {
-    const { useWorkspaceInit } = await import('@/hooks/use-workspace-init')
-    const { result } = renderHook(() => useWorkspaceInit())
-
-    await waitFor(() => {
-      expect(result.current.initialWorkspaceResolved).toBe(true)
-    })
-    expect(mockSetWorkspace).toHaveBeenCalledWith(DEFAULT_WORKSPACE_PATH)
-  })
-
-  it('uses the default workspace on first launch even when a team is known', async () => {
+  it('shows no folder of its own once the daemon answers (ADR-0017)', async () => {
     mockIsTauri.mockReturnValue(true)
-    currentTeamState.team = { id: 'team-xyz' }
+    workspaceState.daemonHttpReady = true
 
     const { useWorkspaceInit } = await import('@/hooks/use-workspace-init')
     const { result } = renderHook(() => useWorkspaceInit())
@@ -304,12 +240,14 @@ describe('useWorkspaceInit', () => {
     await waitFor(() => {
       expect(result.current.initialWorkspaceResolved).toBe(true)
     })
-    expect(mockSetWorkspace).toHaveBeenCalledWith(DEFAULT_WORKSPACE_PATH)
+    expect(mockInvoke).not.toHaveBeenCalledWith('ensure_daemon_default_workspace')
+    expect(mockSetWorkspace).not.toHaveBeenCalled()
   })
 
-  it('uses the default workspace on first launch in Tauri when no team is known', async () => {
+  it('keeps a folder something else already chose for the window', async () => {
     mockIsTauri.mockReturnValue(true)
-    currentTeamState.team = null
+    workspaceState.daemonHttpReady = true
+    workspaceState.workspacePath = '/Users/me/Project'
 
     const { useWorkspaceInit } = await import('@/hooks/use-workspace-init')
     const { result } = renderHook(() => useWorkspaceInit())
@@ -317,7 +255,8 @@ describe('useWorkspaceInit', () => {
     await waitFor(() => {
       expect(result.current.initialWorkspaceResolved).toBe(true)
     })
-    expect(mockSetWorkspace).toHaveBeenCalledWith(DEFAULT_WORKSPACE_PATH)
+    expect(mockInvoke).not.toHaveBeenCalledWith('ensure_daemon_default_workspace')
+    expect(mockSetWorkspace).not.toHaveBeenCalled()
   })
 })
 
@@ -330,10 +269,10 @@ describe('useTauriBodyClass', () => {
 })
 
 describe('useTeamBootstrapInit', () => {
-  it('loads current node id at startup', async () => {
+  it('loads current node id at startup without any folder', async () => {
     mockIsTauri.mockReturnValue(true)
-    workspaceState.workspacePath = '/workspace-team'
-    workspaceState.workspaceReady = true
+    workspaceState.workspacePath = null
+    currentTeamState.team = { id: 'team-1' }
 
     const { useTeamBootstrapInit } = await import('@/hooks/use-team-bootstrap-init')
     renderHook(() => useTeamBootstrapInit())

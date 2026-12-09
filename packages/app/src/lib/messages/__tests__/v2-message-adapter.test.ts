@@ -910,6 +910,22 @@ describe("adaptTeamcluMessages", () => {
     expect(result?.[0]?.turnFailureReason).toBe("insufficient_credits");
   });
 
+  it("carries the daemon's content_moderation failure_reason on a failed AGENT_REPLY", () => {
+    const result = adaptTeamcluMessages([
+      tmsg({
+        kind: MessageKind.AGENT_REPLY,
+        content: "[Turn failed] x",
+        turnId: "t-moderated",
+        metadataJson: JSON.stringify({
+          turn_status: "failed",
+          failure_reason: "content_moderation",
+        }),
+      }),
+    ]);
+    expect(result?.[0]?.turnStatus).toBe("failed");
+    expect(result?.[0]?.turnFailureReason).toBe("content_moderation");
+  });
+
   it("leaves turnFailureReason unset for an ordinary failure", () => {
     const result = adaptTeamcluMessages([
       tmsg({

@@ -6,6 +6,10 @@ import {
   mergeTurnAgentReplyProto,
   protoPartsJson,
 } from "@/lib/messages/merge-turn-agent-reply";
+import {
+  armFeedbackNudge,
+  clearFeedbackNudge,
+} from "@/lib/messages/feedback-nudge";
 
 const EMPTY_MESSAGES: Message[] = [];
 
@@ -59,6 +63,9 @@ export const useSessionMessageStore = create<SessionMessageState>((set, get) => 
     const cur = get().messages[sessionId] ?? [];
     if (cur.some((m) => m.messageId === message.messageId)) return;
     set({ messages: { ...get().messages, [sessionId]: [...cur, message] } });
+    if (message.kind === MessageKind.AGENT_REPLY) {
+      armFeedbackNudge(message.messageId);
+    }
   },
   replaceTurnAgentRepliesInStore: (sessionId, message) => {
     const turnId = message.turnId?.trim();
@@ -87,6 +94,7 @@ export const useSessionMessageStore = create<SessionMessageState>((set, get) => 
         [sessionId]: insertProtoMessageSorted(withoutSameId, merged),
       },
     });
+    armFeedbackNudge(merged.messageId);
   },
   removeMessageById: (sessionId, messageId) => {
     const trimmed = messageId.trim();
@@ -97,6 +105,8 @@ export const useSessionMessageStore = create<SessionMessageState>((set, get) => 
     set({ messages: { ...get().messages, [sessionId]: next } });
   },
   setMessages: (sessionId, messages) => {
+    // History / refresh remounts must not replay the live completion nudge.
+    clearFeedbackNudge();
     set({ messages: { ...get().messages, [sessionId]: messages } });
   },
   currentMessages: () => {
