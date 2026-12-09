@@ -101,6 +101,8 @@ daemon.toml  device-id  mcp.json  teams/  run/  logs/  cache/  bin/
 │   ├── model-catalog.toml             # 键控：backend → worktree
 │   ├── model-mru.toml                 # 键控：backend
 │   ├── node/<version>/                # amuxd 托管的 Node.js（ADR-0015）
+│   ├── tools/<connector>/<version>/   # 能力包 CLI（npm install --prefix，不自动升级）
+│   │   └── …/bin → tools/bin/         # agent PATH 里只有这一个目录
 │   └── pi/                            # 托管 pi 运行时：package.json + node_modules/
 │       ├── extensions/teamclu.ts      #   + 扩展、host 脚本、权限规则、MCP 工具缓存
 │       └── host/host.mjs

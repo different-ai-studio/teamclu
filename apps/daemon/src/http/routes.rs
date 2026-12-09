@@ -32,6 +32,7 @@ use super::state::HttpState;
 use super::team;
 use super::team_cloud;
 use super::team_sync;
+use super::tools;
 use super::workspaces;
 use crate::mqtt::MqttRecoveryReason;
 
@@ -404,6 +405,14 @@ pub fn build(state: HttpState) -> Router {
             "/v1/team/mcp-servers/:name/install",
             put(team_sync::install_team_mcp).delete(team_sync::uninstall_team_mcp),
         )
+        .route(
+            "/v1/tools/connectors/install",
+            post(tools::install_connector),
+        )
+        .route("/v1/tools/connectors/status", post(tools::connector_status))
+        .route("/v1/tools/connectors/remove", post(tools::remove_connector))
+        .route("/v1/tools/connectors/login", post(tools::start_login))
+        .route("/v1/tools/connectors/login/:id", get(tools::login_status))
         .route(
             "/v1/team/secrets",
             post(team_sync::set_secrets).get(team_sync::get_secrets),

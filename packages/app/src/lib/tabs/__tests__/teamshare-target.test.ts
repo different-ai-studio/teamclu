@@ -26,6 +26,8 @@ describe('team-share tab targets', () => {
       { kind: 'env', keyId: 'team:OPENAI_API_KEY' },
       { kind: 'create', section: 'mcp' },
       { kind: 'create', section: 'env' },
+      { kind: 'pack', slug: 'wecom' },
+      { kind: 'pack-create' },
     ]
     for (const c of cases) expect(round(c)).toEqual(c)
   })
@@ -67,6 +69,7 @@ describe('team-share tab targets', () => {
     expect(tabSelectionForSection('teamshare:skill/deploy-check', 'skills')).toBe('deploy-check')
     expect(tabSelectionForSection('teamshare:mcp/context7', 'mcp')).toBe('context7')
     expect(tabSelectionForSection('teamshare:env/team:KEY', 'env')).toBe('team:KEY')
+    expect(tabSelectionForSection('teamshare:pack/wecom', 'packs')).toBe('wecom')
   })
 
   test('a tab from one section never highlights another', () => {

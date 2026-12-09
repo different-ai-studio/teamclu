@@ -1,6 +1,7 @@
 import type { TeamSkillsBackend } from "@/lib/backend/cloud-api/team-skills";
 import type { MarketplaceBackend } from "@/lib/backend/cloud-api/marketplace";
 import type { TeamMcpBackend } from "@/lib/backend/cloud-api/team-mcp";
+import type { CapabilityPacksBackend } from "@/lib/backend/cloud-api/capability-packs";
 import type { KnowledgeAclBackend } from "@/lib/backend/cloud-api/knowledge-acl";
 import type { DocumentLibrariesBackend } from "@/lib/backend/cloud-api/document-libraries";
 import type { WikiMaintainerBackend } from "@/lib/backend/cloud-api/wiki-maintainer";
@@ -2015,6 +2016,7 @@ export interface TeamCluBackend {
   teamSkills: TeamSkillsBackend;
   marketplace: MarketplaceBackend;
   teamMcp: TeamMcpBackend;
+  capabilityPacks: CapabilityPacksBackend;
   knowledgeAcl: KnowledgeAclBackend;
   documentLibraries: DocumentLibrariesBackend;
   wikiMaintainer: WikiMaintainerBackend;

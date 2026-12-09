@@ -10,6 +10,8 @@ export type TeamShareTarget =
   | { kind: 'skill-file'; id: string; rel: string }
   | { kind: 'mcp'; name: string }
   | { kind: 'env'; keyId: string }
+  | { kind: 'pack'; slug: string }
+  | { kind: 'pack-create' }
   /** The compose surface for a new MCP server or env key. */
   | { kind: 'create'; section: 'mcp' | 'env' }
   /** First-party skills marketplace browse view (design §10.2). */
@@ -44,6 +46,10 @@ export function encodeTeamShareTarget(t: TeamShareTarget): string {
       return `${PREFIX}mcp/${t.name}`
     case 'env':
       return `${PREFIX}env/${t.keyId}`
+    case 'pack':
+      return `${PREFIX}pack/${t.slug}`
+    case 'pack-create':
+      return `${PREFIX}pack-create/_`
     case 'create':
       return `${PREFIX}create/${t.section}`
     // No id to carry, but the decoder requires a non-empty body after the
@@ -85,6 +91,10 @@ export function decodeTeamShareTarget(target: string): TeamShareTarget | null {
       return { kind: 'mcp', name: rest }
     case 'env':
       return { kind: 'env', keyId: rest }
+    case 'pack':
+      return { kind: 'pack', slug: rest }
+    case 'pack-create':
+      return { kind: 'pack-create' }
     case 'create':
       return rest === 'mcp' || rest === 'env' ? { kind: 'create', section: rest } : null
     case 'marketplace':
@@ -167,7 +177,7 @@ export function isTeamShareOwnedTarget(target: string): boolean {
  */
 export function tabSelectionForSection(
   target: string,
-  section: 'skills' | 'mcp' | 'env' | 'knowledge',
+  section: 'skills' | 'mcp' | 'env' | 'knowledge' | 'packs',
 ): string | null {
   const t = decodeTeamShareTarget(target)
   if (!t) return null
@@ -178,17 +188,19 @@ export function tabSelectionForSection(
   }
   if (section === 'mcp') return t.kind === 'mcp' ? t.name : null
   if (section === 'env') return t.kind === 'env' ? t.keyId : null
+  if (section === 'packs') return t.kind === 'pack' ? t.slug : null
   return null
 }
 
 /** Which sidebar section owns a direct team-share detail target. */
 export function teamShareSectionForTarget(
   target: TeamShareTarget | null,
-): 'skills' | 'mcp' | 'env' | null {
+): 'skills' | 'mcp' | 'env' | 'packs' | null {
   if (!target) return null
   if (target.kind === 'skill' || target.kind === 'skill-file') return 'skills'
   if (target.kind === 'mcp') return 'mcp'
   if (target.kind === 'env') return 'env'
+  if (target.kind === 'pack' || target.kind === 'pack-create') return 'packs'
   // The marketplace lives under the Skills nav row — it is a second way into
   // the same registry, not a section of its own.
   if (target.kind === 'marketplace' || target.kind === 'marketplace-item') return 'skills'
@@ -198,11 +210,12 @@ export function teamShareSectionForTarget(
 /** Which row a direct detail target highlights in the requested section. */
 export function detailSelectionForSection(
   target: TeamShareTarget | null,
-  section: 'skills' | 'mcp' | 'env' | 'knowledge',
+  section: 'skills' | 'mcp' | 'env' | 'knowledge' | 'packs',
 ): string | null {
   if (!target || teamShareSectionForTarget(target) !== section) return null
   if (target.kind === 'skill' || target.kind === 'skill-file') return target.id
   if (target.kind === 'mcp') return target.name
   if (target.kind === 'env') return target.keyId
+  if (target.kind === 'pack') return target.slug
   return null
 }

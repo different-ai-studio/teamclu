@@ -33,6 +33,10 @@ mod mqtt;
 mod node_install;
 #[path = "../../src/pi_install/mod.rs"]
 mod pi_install;
+// `http::tools` and the pi host PATH both reach for `crate::tools_install`.
+// An integration-test crate root only has the modules declared here.
+#[path = "../../src/tools_install.rs"]
+mod tools_install;
 // Spawning helper introduced by #1045. Only the bin crate root declared it, so
 // every src module that reached for `crate::process_util::CommandNoWindow`
 // failed to resolve here — the same E0433/E0432 shape the note below covers.
