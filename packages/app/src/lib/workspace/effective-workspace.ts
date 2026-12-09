@@ -1,24 +1,21 @@
 import * as React from 'react'
 
-import { useWorkspaceStore } from '@/stores/workspace'
 import {
   defaultLocalDaemonWorkspacePath,
   listLocalDaemonWorkspaces,
 } from '@/lib/daemon/local-daemon-workspaces'
 
 /**
- * The workspace that daemon-scoped *config* calls should use: the folder the
- * user has open, or — when there is none — the daemon's own default workspace.
+ * The workspace that daemon-scoped *config* calls use: always the daemon's own
+ * default workspace, never the folder this window happens to be showing.
  *
- * The fallback is not a guess. The daemon registers a default workspace and
- * runs there itself whenever nothing else is picked: gateway sessions and
- * global cron jobs already land in it. So the MCP servers, skills, permissions
- * and env this resolves to are the ones those runs actually read. Before this,
- * every such surface simply died with no folder open — an empty panel for
- * config that was never per-project to begin with.
+ * The daemon registers a default workspace and runs there whenever nothing
+ * else is picked: gateway sessions and global cron jobs already land in it.
+ * Following the window instead made "which workspace's MCP servers am I
+ * editing" depend on which session was opened last (ADR-0017).
  *
- * NOT for workspace *content*: the file tree, the editor, session diffs and
- * chat all address a real project the user chose, and must keep requiring one.
+ * NOT for workspace *content*: the file tree and editor show the open
+ * session's seat folder (`useWorkspaceStore.workspacePath`).
  */
 let cachedFallback: string | null = null
 let inflight: Promise<string | null> | null = null
@@ -46,7 +43,7 @@ async function daemonDefaultWorkspacePath(): Promise<string | null> {
 }
 
 export async function effectiveWorkspacePath(): Promise<string | null> {
-  return useWorkspaceStore.getState().workspacePath ?? (await daemonDefaultWorkspacePath())
+  return daemonDefaultWorkspacePath()
 }
 
 /** Drop the cached fallback — the daemon's workspace registry has changed. */
@@ -55,25 +52,20 @@ export function invalidateEffectiveWorkspacePath(): void {
   inflight = null
 }
 
-/**
- * React binding for {@link effectiveWorkspacePath}. Returns the open folder
- * immediately and resolves the fallback in the background, so a panel renders
- * its "no workspace" state for at most one paint rather than forever.
- */
+/** React binding for {@link effectiveWorkspacePath}. */
 export function useEffectiveWorkspacePath(): string | null {
-  const open = useWorkspaceStore((s) => s.workspacePath)
-  const [fallback, setFallback] = React.useState<string | null>(cachedFallback)
+  const [path, setPath] = React.useState<string | null>(cachedFallback)
 
   React.useEffect(() => {
-    if (open) return
+    if (path) return
     let cancelled = false
-    void daemonDefaultWorkspacePath().then((path) => {
-      if (!cancelled) setFallback(path)
+    void daemonDefaultWorkspacePath().then((resolved) => {
+      if (!cancelled) setPath(resolved)
     })
     return () => {
       cancelled = true
     }
-  }, [open])
+  }, [path])
 
-  return open ?? fallback
+  return path
 }

@@ -1,4 +1,4 @@
-/** Per-workspace / per-team bootstrap once a workspace is ready: hydrate
+/** Per-team bootstrap once a team is current (no folder needed — ADR-0017): hydrate
  * shortcuts (local cache first, then the Cloud API), load this device's actor
  * id, and refresh the team sync status. (It used to be `useGitReposInit`; it
  * has had nothing to do with git repos for a long time.)
@@ -8,18 +8,16 @@
  */
 import { useEffect } from "react";
 import { isTauri } from "@/lib/utils";
-import { useWorkspaceStore } from "@/stores/workspace";
 import { useDeviceIdentityStore } from "@/stores/device-identity";
 import { useShortcutsStore } from "@/stores/shortcuts";
 import { useCurrentTeamStore } from "@/stores/current-team";
 import { useOssSyncStore } from "@/stores/oss-sync";
 
 export function useTeamBootstrapInit() {
-  const workspacePath = useWorkspaceStore((s) => s.workspacePath);
-  const workspaceReady = !!workspacePath;
+  const teamId = useCurrentTeamStore((s) => s.team?.id ?? null);
 
   useEffect(() => {
-    if (!workspacePath || !workspaceReady || !isTauri()) return;
+    if (!teamId || !isTauri()) return;
 
     // Hydrate shortcuts: first paint from local cache, then refresh from the Cloud API.
     void (async () => {
@@ -27,8 +25,7 @@ export function useTeamBootstrapInit() {
         const store = useShortcutsStore.getState();
         await store.hydrateFromCache();
         await store.loadPersonal();
-        const teamId = useCurrentTeamStore.getState().team?.id ?? null;
-        if (teamId) await store.loadTeamForCurrentTeam(teamId);
+        await store.loadTeamForCurrentTeam(teamId);
       } catch (err: unknown) {
         console.warn("[App] Failed to load shortcuts (non-critical):", err);
       }
@@ -42,7 +39,7 @@ export function useTeamBootstrapInit() {
       }
     })();
 
-  }, [workspacePath, workspaceReady]);
+  }, [teamId]);
 
   // Team sync status. Not gated on a workspace (the status is per team), and no
   // longer on a cloud share-mode flag either — nothing in the product sets that
@@ -56,6 +53,6 @@ export function useTeamBootstrapInit() {
   // `shared/knowledge` now, which that path never pointed at.
   useEffect(() => {
     if (!isTauri()) return;
-    void useOssSyncStore.getState().refresh(workspacePath);
-  }, [workspacePath]);
+    void useOssSyncStore.getState().refresh();
+  }, [teamId]);
 }

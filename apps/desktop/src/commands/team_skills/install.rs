@@ -144,24 +144,7 @@ fn team_skill_install_blocking(
     commit_staged_pack(&target, staging.path())
         .map_err(|e| format!("Failed to install skill files: {}", e))?;
 
-    // Lockfile stays workspace-scoped for update checks, even though the pack
-    // itself always lives under ~/.agents/skills.
-    if let Some(ws) = req
-        .workspace_path
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-    {
-        let mut lock = read_lockfile(ws);
-        lock.skills.insert(
-            slug.clone(),
-            LockfileEntry {
-                version: Some(req.version.to_string()),
-                installed_at: now_millis(),
-                source: Some(SOURCE_TEAM.to_string()),
-            },
-        );
-        write_lockfile(ws, &lock)?;
-    }
+    record_team_install(&slug, req.version)?;
 
     Ok(TeamSkillInstallResult {
         slug,
@@ -172,21 +155,29 @@ fn team_skill_install_blocking(
     })
 }
 
+/// Record a team install in the (machine-global) ClawHub lockfile, which the
+/// update checks read alongside ClawHub's own installs.
+fn record_team_install(slug: &str, version: i64) -> Result<(), String> {
+    let mut lock = read_lockfile();
+    lock.skills.insert(
+        slug.to_string(),
+        LockfileEntry {
+            version: Some(version.to_string()),
+            installed_at: now_millis(),
+            source: Some(SOURCE_TEAM.to_string()),
+        },
+    );
+    write_lockfile(&lock)
+}
+
 #[tauri::command]
-pub async fn team_skill_uninstall(
-    workspace_path: Option<String>,
-    slug: String,
-    is_global: Option<bool>,
-) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || {
-        team_skill_uninstall_blocking(workspace_path, slug, is_global)
-    })
-    .await
-    .map_err(|e| format!("team_skill_uninstall task failed: {e}"))?
+pub async fn team_skill_uninstall(slug: String, is_global: Option<bool>) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || team_skill_uninstall_blocking(slug, is_global))
+        .await
+        .map_err(|e| format!("team_skill_uninstall task failed: {e}"))?
 }
 
 pub(super) fn team_skill_uninstall_blocking(
-    workspace_path: Option<String>,
     slug: String,
     is_global: Option<bool>,
 ) -> Result<String, String> {
@@ -205,10 +196,9 @@ pub(super) fn team_skill_uninstall_blocking(
     remove_managed_files(&target, baseline.as_ref())
         .map_err(|e| format!("Failed to remove skill directory: {}", e))?;
 
-    if let Some(ws) = workspace_path.as_deref().filter(|s| !s.trim().is_empty()) {
-        let mut lock = read_lockfile(ws);
-        lock.skills.remove(&slug);
-        write_lockfile(ws, &lock)?;
+    let mut lock = read_lockfile();
+    if lock.skills.remove(&slug).is_some() {
+        write_lockfile(&lock)?;
     }
 
     Ok(format!("Uninstalled {}", slug))
@@ -388,7 +378,7 @@ pub async fn team_skill_pack_and_upload(
     .map_err(|e| format!("team skill pack_and_upload task failed: {}", e))?
 }
 
-/// Copy a personal skill folder into the workspace team-skills install location
+/// Copy a personal skill folder into the team-skills install location
 /// and stamp registry frontmatter / lockfile. Used after Share so the publisher
 /// does not need an OSS download of a blob that may not exist yet.
 #[tauri::command]
@@ -446,22 +436,7 @@ pub async fn team_skill_install_from_dir(
             },
         )?;
 
-        if let Some(ws) = request
-            .workspace_path
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-        {
-            let mut lock = read_lockfile(ws);
-            lock.skills.insert(
-                slug.clone(),
-                LockfileEntry {
-                    version: Some(request.version.to_string()),
-                    installed_at: now_millis(),
-                    source: Some(SOURCE_TEAM.to_string()),
-                },
-            );
-            write_lockfile(ws, &lock)?;
-        }
+        record_team_install(&slug, request.version)?;
 
         Ok(TeamSkillInstallResult {
             slug,
@@ -531,22 +506,7 @@ pub(super) fn team_skill_rebaseline_blocking(
         },
     )?;
 
-    if let Some(ws) = request
-        .workspace_path
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-    {
-        let mut lock = read_lockfile(ws);
-        lock.skills.insert(
-            slug.clone(),
-            LockfileEntry {
-                version: Some(request.version.to_string()),
-                installed_at: now_millis(),
-                source: Some(SOURCE_TEAM.to_string()),
-            },
-        );
-        write_lockfile(ws, &lock)?;
-    }
+    record_team_install(&slug, request.version)?;
 
     Ok(TeamSkillInstallResult {
         slug,

@@ -1003,14 +1003,22 @@ const MessageListInner = React.forwardRef<MessageListHandle, MessageListProps>(
               )
             ) : (
               <div className="space-y-1">
-                {/* Find the last completed assistant message for star rating */}
+                {/* Find the last completed assistant message for star rating / actions */}
                 {(() => {
                   // Star rating only on the last non-streaming assistant message with tokens
                   let lastCompletedAssistantIdx = -1;
+                  // Latest completed agent reply keeps copy / feedback / fork visible
+                  let lastCompletedAgentReplyIdx = -1;
                   for (let i = renderedMessages.length - 1; i >= 0; i--) {
                     const m = renderedMessages[i];
-                    if (m.role !== "user" && !m.isStreaming && m.tokens) {
+                    if (m.role === "user" || m.isStreaming) continue;
+                    if (lastCompletedAgentReplyIdx < 0) {
+                      lastCompletedAgentReplyIdx = i;
+                    }
+                    if (m.tokens && lastCompletedAssistantIdx < 0) {
                       lastCompletedAssistantIdx = i;
+                    }
+                    if (lastCompletedAgentReplyIdx >= 0 && lastCompletedAssistantIdx >= 0) {
                       break;
                     }
                   }
@@ -1071,6 +1079,9 @@ const MessageListInner = React.forwardRef<MessageListHandle, MessageListProps>(
                                   }
                                   suppressThreadBadge={suppressThreadBadge}
                                   allowStartThread={allowStartThread}
+                                  actionsAlwaysVisible={
+                                    virtualItem.index === lastCompletedAgentReplyIdx
+                                  }
                                 />
                               </ErrorBoundary>
                             </div>
@@ -1108,6 +1119,9 @@ const MessageListInner = React.forwardRef<MessageListHandle, MessageListProps>(
                               }
                               suppressThreadBadge={suppressThreadBadge}
                               allowStartThread={allowStartThread}
+                              actionsAlwaysVisible={
+                                index === lastCompletedAgentReplyIdx
+                              }
                             />
                           </ErrorBoundary>
                         </div>

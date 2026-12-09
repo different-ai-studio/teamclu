@@ -4,7 +4,6 @@ import { Search, SquarePen, PanelLeftIcon, Settings, ChevronUp, Mail, CalendarDa
 
 import { useSessionStore } from "@/stores/session-store"
 import { useUIStore } from "@/stores/ui"
-import { useWorkspaceStore } from "@/stores/workspace"
 import { useCronStore } from "@/stores/cron"
 import { useAuthStore } from "@/stores/auth-store"
 import { isSsoPlaceholderEmail } from "@/lib/auth/sso-identity"
@@ -92,12 +91,10 @@ export function SidebarSecondarySessionActions({
   newChatVariant?: "compact" | "sidebarWide"
 }) {
   const { t } = useTranslation()
-  const workspacePath = useWorkspaceStore(s => s.workspacePath)
   const showCronSessions = useCronStore(s => s.showCronSessions)
   const toggleShowCronSessions = useCronStore(s => s.toggleShowCronSessions)
   const [searchOpen, setSearchOpen] = React.useState(false)
 
-  const hasWorkspace = !!workspacePath
   const showSearchAndCron = !newChatOnly
   const effectiveIncludeSearchDialog = includeSearchDialog && showSearchAndCron
 
@@ -106,17 +103,14 @@ export function SidebarSecondarySessionActions({
     const down = (e: KeyboardEvent) => {
       if (e.key === 'k' && (e.metaKey || e.ctrlKey)) {
         e.preventDefault()
-        if (hasWorkspace) {
-          setSearchOpen((open) => !open)
-        }
+        setSearchOpen((open) => !open)
       }
     }
     document.addEventListener('keydown', down)
     return () => document.removeEventListener('keydown', down)
-  }, [hasWorkspace, effectiveIncludeSearchDialog])
+  }, [effectiveIncludeSearchDialog])
 
   const handleNewSession = () => {
-    if (!hasWorkspace) return
     useUIStore.getState().startNewChat()
   }
 
@@ -133,9 +127,8 @@ export function SidebarSecondarySessionActions({
         variant="ghost"
         size="icon"
         className="h-7 w-7 text-muted-foreground hover:text-foreground disabled:opacity-40"
-        disabled={!hasWorkspace}
         onClick={() => includeSearchDialog && setSearchOpen(true)}
-        title={hasWorkspace ? sidebarSearchWithShortcutLabel(t) : t('sidebar.selectWorkspaceFirst', 'Please select a workspace first')}
+        title={sidebarSearchWithShortcutLabel(t)}
       >
         <Search className="h-4 w-4" />
       </Button>
@@ -148,7 +141,6 @@ export function SidebarSecondarySessionActions({
             ? "text-foreground bg-muted"
             : "text-muted-foreground hover:text-foreground"
         )}
-        disabled={!hasWorkspace}
         onClick={toggleShowCronSessions}
         title={showCronSessions ? t('sidebar.showAllSessions', 'Show all sessions') : t('sidebar.showCronSessions', 'Show scheduled sessions')}
       >
@@ -163,8 +155,7 @@ export function SidebarSecondarySessionActions({
       size="icon"
       className="h-7 w-7 text-muted-foreground hover:text-foreground disabled:opacity-40"
       onClick={handleNewSession}
-      disabled={!hasWorkspace}
-      title={hasWorkspace ? newChatLabel : t('sidebar.selectWorkspaceFirst', 'Please select a workspace first')}
+      title={newChatLabel}
     >
       <SquarePen className="h-4 w-4" />
     </Button>
@@ -181,8 +172,7 @@ export function SidebarSecondarySessionActions({
             variant="secondary"
             className="h-7 min-w-0 flex-1 justify-center gap-1.5 rounded-lg px-2.5 text-xs font-normal shadow-none disabled:opacity-40"
             onClick={handleNewSession}
-            disabled={!hasWorkspace}
-            title={hasWorkspace ? newChatLabel : t('sidebar.selectWorkspaceFirst', 'Please select a workspace first')}
+            title={newChatLabel}
           >
             <SquarePen className="h-3.5 w-3.5 shrink-0" />
             <span className="truncate">{newChatLabel}</span>
@@ -195,9 +185,8 @@ export function SidebarSecondarySessionActions({
                   workspaceToolbarSquareBtn,
                   "text-muted-foreground hover:!bg-muted/30",
                 )}
-                disabled={!hasWorkspace}
                 onClick={() => includeSearchDialog && setSearchOpen(true)}
-                title={hasWorkspace ? sidebarSearchWithShortcutLabel(t) : t('sidebar.selectWorkspaceFirst', 'Please select a workspace first')}
+                title={sidebarSearchWithShortcutLabel(t)}
               >
                 <Search className="h-3.5 w-3.5" />
               </Button>
@@ -210,7 +199,6 @@ export function SidebarSecondarySessionActions({
                     ? "!bg-secondary/35 text-foreground"
                     : "text-muted-foreground",
                 )}
-                disabled={!hasWorkspace}
                 onClick={toggleShowCronSessions}
                 title={showCronSessions ? t('sidebar.showAllSessions', 'Show all sessions') : t('sidebar.showCronSessions', 'Show scheduled sessions')}
               >
@@ -447,7 +435,7 @@ export function AppSidebar({
   useCloseDrawerOnNavigate(onPickSection)
   const sessionActivityMap = useSessionListActivityMap(activeSessionId)
   const teamId = useCurrentTeamStore((s) => s.team?.id ?? null)
-  const { open, isMobile } = useSidebar()
+  const { open, isMobile, toggleSidebar } = useSidebar()
   // Pinning open is a wide-window affordance: on a medium window the full list
   // would leave the chat too little room, so it stays a rail there.
   const canPin = useLayoutBreakpoint() === "wide"
@@ -455,6 +443,7 @@ export function AppSidebar({
   // icon over label — so every destination is readable without hovering.
   const rail = !isMobile && !open
   const mode: NavRailMode = rail ? "rail" : "list"
+  const pinLabel = t("navigation.pinSidebar", "Keep sidebar open")
 
   const [detailSessionId, setDetailSessionId] = React.useState<string | null>(null)
   const [detailHints, setDetailHints] = React.useState<SessionDetailListHints | null>(null)
@@ -500,11 +489,11 @@ export function AppSidebar({
           data-tauri-drag-region
         >
           <TrafficLights />
-          {/* Left-aligned so the control stays in the same spot when the
-              sidebar collapses to the icon rail (Windows has no traffic-light
-              spacer; macOS sits it just after the lights). */}
-          {(canPin || isMobile) ? <SidebarCollapseToggle /> : null}
+          {/* Flexible drag region */}
           <div className="flex-1" data-tauri-drag-region />
+          {/* The traffic lights fill the collapsed rail's header, so the pin
+              control only shows once the rail has widened. */}
+          {!rail && (canPin || isMobile) ? <SidebarCollapseToggle /> : null}
         </SidebarHeader>
 
         <SidebarContent className="overflow-hidden">
@@ -515,8 +504,19 @@ export function AppSidebar({
           <SidebarFooter className="gap-0.5 px-1.5 pb-3 pt-1">
             {/* Icons only down here, stacked tight: settings and the account
                 are found by their glyphs, and the room goes to the
-                destinations above. Expand/collapse lives in the header so it
-                keeps the same left spot as the open sidebar. */}
+                destinations above. The traffic lights fill the rail's header,
+                so the control that pins the full sidebar open lives here. */}
+            {canPin ? (
+              <button
+                type="button"
+                onClick={toggleSidebar}
+                title={pinLabel}
+                aria-label={pinLabel}
+                className="flex h-8 w-full items-center justify-center rounded-lg text-muted-foreground transition-colors duration-150 hover:bg-black/[0.04] hover:text-foreground"
+              >
+                <PanelLeftIcon className="h-4 w-4" />
+              </button>
+            ) : null}
             {/* The team card has no room on the rail; its agent sits here and
                 opens the card on click. */}
             <RailLocalDaemonEntry />

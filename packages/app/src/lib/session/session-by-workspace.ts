@@ -25,20 +25,14 @@ export async function sessionBelongsToWorkspace(
 }
 
 /**
- * Switch the desktop workspace when opening a session bound to another folder.
+ * Show the folder a session is bound to when it is opened.
  *
- * Only to a folder that exists here. A session's bound path is whatever machine
- * created it, so opening a teammate's session otherwise switches this window to
- * *their* path — and `setWorkspace` persists it to `teamclu-workspace-path`,
- * where it outlives the session view and becomes this client's idea of "the
- * current folder". Everything downstream that resolves a folder to a cloud
- * workspace then matches on the path string and hands back the row that other
- * machine owns.
- *
- * That is how a daemon ended up seated on `/Users/<someone-else>/TeamClu` on
- * 2026-09-23: every new session with it was refused with
- * WORKSPACE_PATH_UNAVAILABLE and retried forever, which reads as "the agent is
- * offline". See #1579.
+ * Only a folder that exists here. A session's bound path is whatever machine
+ * created it; opening a teammate's session must not point this window at
+ * *their* path. The window's folder is only what it is viewing — nothing
+ * downstream resolves workspaces from it any more (ADR-0017) — but a foreign
+ * path would still give an empty, failing file panel. See #1579 for what the
+ * stored window path used to cause.
  */
 export async function switchToSessionWorkspaceIfNeeded(
   teamId: string,

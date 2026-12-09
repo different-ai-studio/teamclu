@@ -1,0 +1,596 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>反馈按钮 nudge 动效 — 多方案原型</title>
+  <style>
+    :root {
+      --background: #fbfaf7;
+      --paper: #ffffff;
+      --panel: #efece4;
+      --selected: #e7e2d6;
+      --foreground: #1a1a14;
+      --ink-2: #3d3c34;
+      --muted-foreground: #75736a;
+      --faint: #a8a6a0;
+      --border: rgba(26, 26, 20, 0.08);
+      --border-soft: rgba(26, 26, 20, 0.05);
+      --coral: #e85a4a;
+      --coral-soft: #f5d6cf;
+      --green: #2eb872;
+      --red: #ef4444;
+      --font-sans: "PingFang SC", "Noto Sans SC", "Source Han Sans SC", -apple-system, BlinkMacSystemFont, "Microsoft YaHei", system-ui, sans-serif;
+      --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: var(--font-sans);
+      background: #e8e5de;
+      color: var(--foreground);
+      min-height: 100vh;
+    }
+
+    .spec {
+      background: var(--paper);
+      border-bottom: 1px solid var(--border);
+      padding: 22px 28px 18px;
+    }
+    .spec h1 { font-size: 15px; font-weight: 700; }
+    .spec .lead {
+      margin-top: 8px;
+      font-size: 13px;
+      color: var(--muted-foreground);
+      line-height: 1.65;
+      max-width: 52rem;
+    }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 14px;
+      align-items: center;
+    }
+    .toolbar button {
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      color: var(--ink-2);
+      cursor: pointer;
+    }
+    .toolbar button:hover { background: var(--selected); }
+    .toolbar button.primary {
+      background: var(--foreground);
+      color: #fefdfa;
+      border-color: var(--foreground);
+    }
+    .toolbar .note {
+      font-size: 11px;
+      color: var(--faint);
+      font-family: var(--font-mono);
+    }
+
+    .stage {
+      padding: 22px 28px 48px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      gap: 16px;
+    }
+
+    .card {
+      background: var(--paper);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+      box-shadow: 0 12px 40px -20px rgba(20, 20, 15, 0.16);
+    }
+    .card-head {
+      padding: 12px 14px 10px;
+      border-bottom: 1px solid var(--border-soft);
+      background: var(--background);
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .card-head h2 {
+      font-size: 13px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .badge {
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: var(--coral-soft);
+      color: var(--coral);
+    }
+    .badge.soft {
+      background: var(--panel);
+      color: var(--muted-foreground);
+    }
+    .card-head p {
+      margin-top: 4px;
+      font-size: 12px;
+      color: var(--muted-foreground);
+      line-height: 1.5;
+    }
+    .replay {
+      flex-shrink: 0;
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 5px 9px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--paper);
+      color: var(--ink-2);
+      cursor: pointer;
+    }
+    .replay:hover { background: var(--selected); }
+
+    .demo {
+      background: var(--background);
+      padding: 18px 16px 16px;
+      min-height: 168px;
+    }
+    .msg { padding-left: 33px; }
+    .msg-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+      margin-left: -33px;
+    }
+    .avatar {
+      width: 24px;
+      height: 24px;
+      border-radius: 5px;
+      background: rgba(232, 90, 74, 0.12);
+      color: var(--coral);
+      font-size: 11px;
+      font-weight: 700;
+      display: grid;
+      place-items: center;
+      box-shadow: 0 0 0 1.5px var(--coral);
+    }
+    .name { font-size: 13px; font-weight: 600; }
+    .ai {
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 600;
+      padding: 1px 5px;
+      border-radius: 3px;
+      border: 1px solid var(--coral);
+      color: var(--coral);
+    }
+    .body {
+      font-size: 13.5px;
+      line-height: 1.7;
+      color: var(--ink-2);
+    }
+
+    .actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      margin-top: 10px;
+      padding-left: 1px;
+    }
+    .fb {
+      display: inline-flex;
+      width: 28px;
+      height: 28px;
+      align-items: center;
+      justify-content: center;
+      border: none;
+      border-radius: 7px;
+      background: transparent;
+      color: rgba(117, 115, 106, 0.55);
+      cursor: pointer;
+    }
+    .fb svg {
+      width: 14px;
+      height: 14px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    .fb:hover { background: var(--selected); color: var(--ink-2); }
+
+    /* ── A: Dual bounce + color (current) ── */
+    @keyframes a-up {
+      0%, 100% { transform: scale(1); color: rgba(117, 115, 106, 0.55); }
+      18%, 36%, 54%, 72% { color: var(--green); }
+      18% { transform: scale(1.18); }
+      36% { transform: scale(1); }
+      54% { transform: scale(1.12); }
+      72% { transform: scale(1); }
+    }
+    @keyframes a-down {
+      0%, 100% { transform: scale(1); color: rgba(117, 115, 106, 0.55); }
+      18%, 36%, 54%, 72% { color: var(--red); }
+      18% { transform: scale(1.18); }
+      36% { transform: scale(1); }
+      54% { transform: scale(1.12); }
+      72% { transform: scale(1); }
+    }
+    .play-a .up { animation: a-up 1.05s ease-out; }
+    .play-a .down { animation: a-down 1.05s ease-out 0.12s both; }
+
+    /* ── B: Soft ring pulse ── */
+    @keyframes b-up {
+      0%, 100% {
+        transform: scale(1);
+        color: rgba(117, 115, 106, 0.55);
+        box-shadow: 0 0 0 0 rgba(46, 184, 114, 0);
+      }
+      25% {
+        transform: scale(1.08);
+        color: var(--green);
+        box-shadow: 0 0 0 6px rgba(46, 184, 114, 0.18);
+      }
+      55% {
+        transform: scale(1);
+        color: var(--green);
+        box-shadow: 0 0 0 10px rgba(46, 184, 114, 0);
+      }
+      80% { color: var(--green); }
+    }
+    @keyframes b-down {
+      0%, 100% {
+        transform: scale(1);
+        color: rgba(117, 115, 106, 0.55);
+        box-shadow: 0 0 0 0 rgba(239, 68, 68, 0);
+      }
+      25% {
+        transform: scale(1.08);
+        color: var(--red);
+        box-shadow: 0 0 0 6px rgba(239, 68, 68, 0.16);
+      }
+      55% {
+        transform: scale(1);
+        color: var(--red);
+        box-shadow: 0 0 0 10px rgba(239, 68, 68, 0);
+      }
+      80% { color: var(--red); }
+    }
+    .play-b .up { animation: b-up 1.2s ease-out; }
+    .play-b .down { animation: b-down 1.2s ease-out 0.15s both; }
+
+    /* ── C: Sequential spotlight ── */
+    @keyframes c-up {
+      0% { transform: scale(1); color: rgba(117, 115, 106, 0.55); opacity: 0.55; }
+      12% { transform: scale(1.22); color: var(--green); opacity: 1; }
+      28% { transform: scale(1); color: var(--green); opacity: 1; }
+      45%, 100% { transform: scale(1); color: rgba(117, 115, 106, 0.55); opacity: 1; }
+    }
+    @keyframes c-down {
+      0%, 40% { transform: scale(1); color: rgba(117, 115, 106, 0.55); opacity: 0.55; }
+      52% { transform: scale(1.22); color: var(--red); opacity: 1; }
+      68% { transform: scale(1); color: var(--red); opacity: 1; }
+      85%, 100% { transform: scale(1); color: rgba(117, 115, 106, 0.55); opacity: 1; }
+    }
+    .play-c .up { animation: c-up 1.35s ease-out; }
+    .play-c .down { animation: c-down 1.35s ease-out; }
+
+    /* ── D: Heartbeat pair ── */
+    @keyframes d-up {
+      0%, 100% { transform: scale(1); color: rgba(117, 115, 106, 0.55); }
+      14% { transform: scale(1.2); color: var(--green); }
+      28% { transform: scale(0.96); color: var(--green); }
+      42% { transform: scale(1.16); color: var(--green); }
+      56% { transform: scale(1); color: var(--green); }
+      100% { color: rgba(117, 115, 106, 0.55); }
+    }
+    @keyframes d-down {
+      0%, 100% { transform: scale(1); color: rgba(117, 115, 106, 0.55); }
+      14% { transform: scale(1.2); color: var(--red); }
+      28% { transform: scale(0.96); color: var(--red); }
+      42% { transform: scale(1.16); color: var(--red); }
+      56% { transform: scale(1); color: var(--red); }
+      100% { color: rgba(117, 115, 106, 0.55); }
+    }
+    .play-d .up { animation: d-up 1.1s cubic-bezier(0.34, 1.3, 0.64, 1); }
+    .play-d .down { animation: d-down 1.1s cubic-bezier(0.34, 1.3, 0.64, 1) 0.08s both; }
+
+    /* ── E: Color bloom fade-in ── */
+    @keyframes e-row {
+      0% { opacity: 0; transform: translateY(4px); }
+      100% { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes e-up {
+      0% { color: transparent; filter: blur(1px); }
+      35% { color: var(--green); filter: blur(0); }
+      70% { color: var(--green); }
+      100% { color: rgba(117, 115, 106, 0.55); }
+    }
+    @keyframes e-down {
+      0% { color: transparent; filter: blur(1px); }
+      35% { color: var(--red); filter: blur(0); }
+      70% { color: var(--red); }
+      100% { color: rgba(117, 115, 106, 0.55); }
+    }
+    .play-e .actions { animation: e-row 0.35s ease-out; }
+    .play-e .up { animation: e-up 1.25s ease-out; }
+    .play-e .down { animation: e-down 1.25s ease-out 0.1s both; }
+
+    /* ── F: Wiggle attention (no color) ── */
+    @keyframes f-wiggle {
+      0%, 100% { transform: rotate(0deg) scale(1); }
+      15% { transform: rotate(-12deg) scale(1.12); }
+      30% { transform: rotate(10deg) scale(1.12); }
+      45% { transform: rotate(-6deg) scale(1.06); }
+      60% { transform: rotate(4deg) scale(1.02); }
+      75% { transform: rotate(0deg) scale(1); }
+    }
+    .play-f .up { animation: f-wiggle 0.95s ease-out; }
+    .play-f .down { animation: f-wiggle 0.95s ease-out 0.1s both; }
+
+    /* ── G: Underline sweep ── */
+    .actions-g { position: relative; }
+    .actions-g::after {
+      content: "";
+      position: absolute;
+      left: 4px;
+      right: 4px;
+      bottom: -2px;
+      height: 2px;
+      border-radius: 2px;
+      background: linear-gradient(90deg, var(--green), var(--red));
+      transform: scaleX(0);
+      transform-origin: left center;
+      opacity: 0;
+    }
+    @keyframes g-line {
+      0% { transform: scaleX(0); opacity: 0; }
+      20% { opacity: 1; }
+      55% { transform: scaleX(1); opacity: 1; }
+      100% { transform: scaleX(1); opacity: 0; }
+    }
+    @keyframes g-up {
+      0%, 100% { color: rgba(117, 115, 106, 0.55); transform: translateY(0); }
+      30%, 70% { color: var(--green); transform: translateY(-1px); }
+    }
+    @keyframes g-down {
+      0%, 100% { color: rgba(117, 115, 106, 0.55); transform: translateY(0); }
+      30%, 70% { color: var(--red); transform: translateY(-1px); }
+    }
+    .play-g .actions-g::after { animation: g-line 1.15s ease-out; }
+    .play-g .up { animation: g-up 1.15s ease-out; }
+    .play-g .down { animation: g-down 1.15s ease-out; }
+
+    /* ── H: Soft ping + hold color ── */
+    @keyframes h-up {
+      0% {
+        transform: scale(0.92);
+        color: var(--green);
+        box-shadow: 0 0 0 0 rgba(46, 184, 114, 0.35);
+      }
+      40% {
+        transform: scale(1.1);
+        color: var(--green);
+        box-shadow: 0 0 0 8px rgba(46, 184, 114, 0);
+      }
+      70% {
+        transform: scale(1);
+        color: var(--green);
+        box-shadow: none;
+      }
+      100% {
+        transform: scale(1);
+        color: rgba(117, 115, 106, 0.55);
+      }
+    }
+    @keyframes h-down {
+      0% {
+        transform: scale(0.92);
+        color: var(--red);
+        box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.3);
+      }
+      40% {
+        transform: scale(1.1);
+        color: var(--red);
+        box-shadow: 0 0 0 8px rgba(239, 68, 68, 0);
+      }
+      70% {
+        transform: scale(1);
+        color: var(--red);
+        box-shadow: none;
+      }
+      100% {
+        transform: scale(1);
+        color: rgba(117, 115, 106, 0.55);
+      }
+    }
+    .play-h .up { animation: h-up 1.3s ease-out; }
+    .play-h .down { animation: h-down 1.3s ease-out 0.12s both; }
+
+    .meta {
+      margin-top: 12px;
+      font-size: 11px;
+      color: var(--faint);
+      font-family: var(--font-mono);
+      line-height: 1.45;
+    }
+  </style>
+</head>
+<body>
+  <header class="spec">
+    <h1>反馈按钮 nudge 动效原型</h1>
+    <p class="lead">
+      场景：agent 回复刚落到消息区时，最新一条的赞/踩短暂提醒一次。刷新 session 不播。
+      颜色约定：赞 <strong style="color:#2eb872">#2eb872</strong>，踩 <strong style="color:#ef4444">#ef4444</strong>。
+      点卡片右上角「重播」，或顶部「全部重播」。
+    </p>
+    <div class="toolbar">
+      <button class="primary" type="button" id="replay-all">全部重播</button>
+      <button type="button" id="stagger">错峰重播（更像真实）</button>
+      <span class="note">file: packages/app/public/prototypes/feedback-nudge-variants.html</span>
+    </div>
+  </header>
+
+  <main class="stage" id="stage"></main>
+
+  <script>
+    const thumbUp = `
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M7 10v12" />
+        <path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z" />
+      </svg>`;
+    const thumbDown = `
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M17 14V2" />
+        <path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z" />
+      </svg>`;
+
+    const variants = [
+      {
+        id: "a",
+        title: "A · 双次轻弹 + 着色",
+        badge: "当前实现",
+        badgeClass: "badge",
+        desc: "赞/踩各弹两下，绿色/红色短暂点亮；踩晚 120ms。接近现在代码。",
+        meta: "1.05s · ease-out · stagger 120ms",
+        actionsClass: "",
+      },
+      {
+        id: "b",
+        title: "B · 柔光环脉冲",
+        badge: "安静提醒",
+        badgeClass: "badge soft",
+        desc: "轻微放大 + 绿/红光晕扩散，比纯缩放更「可点击」。",
+        meta: "1.2s · ring pulse · stagger 150ms",
+        actionsClass: "",
+      },
+      {
+        id: "c",
+        title: "C · 顺序聚光",
+        badge: "叙事感",
+        badgeClass: "badge soft",
+        desc: "先强调赞，再强调踩，像引导扫一眼两个选项。",
+        meta: "1.35s · sequential spotlight",
+        actionsClass: "",
+      },
+      {
+        id: "d",
+        title: "D · 心跳双拍",
+        badge: "更醒目",
+        badgeClass: "badge soft",
+        desc: "弹性心跳两下，存在感强；适合「务必看到反馈入口」。",
+        meta: "1.1s · springy heartbeat",
+        actionsClass: "",
+      },
+      {
+        id: "e",
+        title: "E · 淡入绽色",
+        badge: "落地感",
+        badgeClass: "badge soft",
+        desc: "整行上移淡入，图标从透明绽成绿/红再回灰，像回复刚落稳。",
+        meta: "1.25s · fade + bloom",
+        actionsClass: "",
+      },
+      {
+        id: "f",
+        title: "F · 轻晃注意",
+        badge: "已选用",
+        badgeClass: "badge",
+        desc: "消息落地后延迟 1s 再轻晃；不改颜色。踩晚 100ms。",
+        meta: "delay 1s + 0.95s wiggle · no color",
+        actionsClass: "",
+      },
+      {
+        id: "g",
+        title: "G · 底线扫过",
+        badge: "克制",
+        badgeClass: "badge soft",
+        desc: "绿→红渐变短线在图标下扫过，图标只微微上浮着色。最少打扰。",
+        meta: "1.15s · underline sweep",
+        actionsClass: "actions-g",
+      },
+      {
+        id: "h",
+        title: "H · Ping 后停色",
+        badge: "推荐候选",
+        badgeClass: "badge",
+        desc: "从略小弹出 + 一圈 ping，颜色多留一会儿再回灰。提醒清晰但不闹。",
+        meta: "1.3s · ping then hold",
+        actionsClass: "",
+      },
+    ];
+
+    const stage = document.getElementById("stage");
+
+    function cardHtml(v) {
+      return `
+        <article class="card" data-variant="${v.id}">
+          <div class="card-head">
+            <div>
+              <h2>${v.title} <span class="${v.badgeClass}">${v.badge}</span></h2>
+              <p>${v.desc}</p>
+            </div>
+            <button class="replay" type="button" data-replay="${v.id}">重播</button>
+          </div>
+          <div class="demo">
+            <div class="msg">
+              <div class="msg-head">
+                <div class="avatar">AI</div>
+                <div class="name">助手</div>
+                <span class="ai">AI</span>
+              </div>
+              <div class="body">这是一条刚完成的 agent 回复。下方赞/踩会按该方案提醒一次。</div>
+              <div class="actions ${v.actionsClass}" data-actions="${v.id}">
+                <button class="fb up" type="button" aria-label="赞" title="赞">${thumbUp}</button>
+                <button class="fb down" type="button" aria-label="踩" title="踩">${thumbDown}</button>
+              </div>
+              <div class="meta">${v.meta}</div>
+            </div>
+          </div>
+        </article>`;
+    }
+
+    stage.innerHTML = variants.map(cardHtml).join("");
+
+    function replay(id) {
+      const card = stage.querySelector(`[data-variant="${id}"]`);
+      if (!card) return;
+      card.classList.remove(`play-${id}`);
+      // force reflow
+      void card.offsetWidth;
+      card.classList.add(`play-${id}`);
+    }
+
+    function replayAll(stagger) {
+      variants.forEach((v, i) => {
+        const run = () => replay(v.id);
+        if (stagger) setTimeout(run, i * 180);
+        else run();
+      });
+    }
+
+    stage.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-replay]");
+      if (!btn) return;
+      replay(btn.getAttribute("data-replay"));
+    });
+
+    document.getElementById("replay-all").addEventListener("click", () => replayAll(false));
+    document.getElementById("stagger").addEventListener("click", () => replayAll(true));
+
+    // autoplay once on load
+    requestAnimationFrame(() => replayAll(true));
+  </script>
+</body>
+</html>

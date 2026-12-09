@@ -207,6 +207,41 @@ describe('ChatMessage', () => {
     expect(screen.getByLabelText('Copy')).toBeTruthy();
   });
 
+  it('keeps assistant actions visible when actionsAlwaysVisible is set', () => {
+    const message = makeMessage({
+      id: 'msg-asst-actions-visible',
+      role: 'assistant',
+      content: 'Latest agent reply',
+      isStreaming: false,
+    });
+
+    useSessionStore.setState({ activeSessionId: 'sess-1' });
+
+    const { container, rerender } = render(
+      <ChatMessage message={message} activeSessionId="sess-1" />,
+    );
+
+    const copyButton = screen.getByLabelText('Copy');
+    const actionRow = copyButton.closest('div');
+    expect(actionRow?.className).toContain('opacity-0');
+    expect(actionRow?.className).toContain('group-hover/msg:opacity-100');
+
+    rerender(
+      <ChatMessage
+        message={message}
+        activeSessionId="sess-1"
+        actionsAlwaysVisible
+      />,
+    );
+
+    const visibleCopy = screen.getByLabelText('Copy');
+    const visibleRow = visibleCopy.closest('div');
+    expect(visibleRow?.className).not.toContain('opacity-0');
+    expect(container.querySelector('[aria-label="chat.feedback.goodResponse"]')?.parentElement?.className).toContain(
+      'opacity-100',
+    );
+  });
+
   it('code blocks within messages render correctly', () => {
     const message = makeMessage({
       id: 'msg-code-1',

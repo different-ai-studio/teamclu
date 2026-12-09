@@ -78,7 +78,8 @@ Dev"）。移除它对本仓库产出的任何构建都是 no-op，且不影响�
   到凭证。这是一个用户可见的坏状态，优于静默双写两份身份
 - `~/.amuxd` 的清理与布局由 **daemon 自己**在启动早期执行（持锁之后、
   `DaemonConfig::load` 之前）。`~/.{brand}` 与 workspace 元数据仍归桌面端——
-  谁拥有目录谁负责
+  谁拥有目录谁负责（workspace 元数据这一半已被
+  [ADR-0017](0017-daemon-owns-workspaces.md) 推翻：workspace 只归 daemon）
 - `teams/<id>/shared/teamclu-team/` 的路径变化由 `ensure_workspace_link()` 惰性
   修复；workspace 侧的 `teamclu-team` 软链名不变
 - 护栏：根目录白名单单元测试 + 禁止 `.amuxd` / `.teamclu` 字面量出现在

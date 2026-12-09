@@ -28,7 +28,6 @@ import { cn, isTauri } from '@/lib/utils'
 import { formatShortcut } from '@/lib/platform-shortcuts'
 import { useMemberPreferencesStore } from '@/stores/member-preferences-store'
 import { rememberDefaultWorkspaceId } from '@/stores/agent-default-workspace-store'
-import { useWorkspaceStore } from '@/stores/workspace'
 import {
   createDaemonWorkspace,
   listDaemonWorkspaces,
@@ -36,10 +35,8 @@ import {
   type DaemonWorkspace,
 } from '@/lib/daemon/daemon-workspaces'
 import { shortenWorkspacePath, workspaceNameFromPath } from '@/lib/workspace/shorten-path'
-import { workspacePathsMatch } from '@/stores/session-utils'
 import { computeInitialSelection } from './new-session-prefill'
 import {
-  CURRENT_WINDOW_WORKSPACE_ID,
   pickNewSessionWorkspaceId,
 } from './new-session-workspace'
 
@@ -87,7 +84,6 @@ export function NewSessionDialog() {
   const [workspacesLoading, setWorkspacesLoading] = React.useState(false)
   const [selectedWorkspaceId, setSelectedWorkspaceId] = React.useState<string>('')
   const [workspaceBusy, setWorkspaceBusy] = React.useState(false)
-  const windowWorkspacePath = useWorkspaceStore((s) => s.workspacePath)
 
   React.useEffect(() => {
     if (open) setMessage(initialMessage ?? '')
@@ -231,33 +227,24 @@ export function NewSessionDialog() {
     void loadWorkspaces()
   }, [open, localAgentId, loadWorkspaces])
 
-  // Prefer the current window folder (even if it is not a cloud row yet).
-  // Never fall back to workspaces[0] — that is how Copilot 361 used to
-  // silently bind TeamClaw.
+  // The local agent's default unless the user picks another. Never
+  // workspaces[0] — that is how Copilot 361 used to silently bind TeamClaw.
   React.useEffect(() => {
     if (!localAgentId) return
     setSelectedWorkspaceId((current) =>
       pickNewSessionWorkspaceId({
         currentId: current,
         workspaces,
-        windowPath: windowWorkspacePath ?? '',
         defaultWorkspaceId: localAgentDefaultWorkspaceId,
       }),
     )
-  }, [localAgentId, workspaces, windowWorkspacePath, localAgentDefaultWorkspaceId])
+  }, [localAgentId, workspaces, localAgentDefaultWorkspaceId])
 
   const selectedRegisteredWorkspace = React.useMemo(
     () => workspaces.find((w) => w.id === selectedWorkspaceId) ?? null,
     [workspaces, selectedWorkspaceId],
   )
-  const selectedWorkspacePath =
-    selectedRegisteredWorkspace?.path
-    || (selectedWorkspaceId === CURRENT_WINDOW_WORKSPACE_ID ? (windowWorkspacePath ?? '') : '')
-  const windowAlreadyListed = React.useMemo(() => {
-    const path = windowWorkspacePath?.trim()
-    if (!path) return false
-    return workspaces.some((w) => !!w.path && workspacePathsMatch(w.path, path))
-  }, [workspaces, windowWorkspacePath])
+  const selectedWorkspacePath = selectedRegisteredWorkspace?.path || ''
 
   const handleBrowseWorkspace = async () => {
     if (!teamId || !localAgentId) return
@@ -613,21 +600,10 @@ export function NewSessionDialog() {
                     />
                   </SelectTrigger>
                   <SelectContent className="z-[60]">
-                    {windowWorkspacePath && !windowAlreadyListed && (
-                      <SelectItem value={CURRENT_WINDOW_WORKSPACE_ID}>
-                        {`${workspaceNameFromPath(windowWorkspacePath)} · ${t('chat.newSessionDialog.workspaceCurrentWindowTag', '当前窗口')}`}
-                      </SelectItem>
-                    )}
                     {workspaces.map((w) => {
-                      const isWindow =
-                        !!w.path
-                        && !!windowWorkspacePath
-                        && workspacePathsMatch(w.path, windowWorkspacePath)
-                      const tag = isWindow
-                        ? t('chat.newSessionDialog.workspaceCurrentWindowTag', '当前窗口')
-                        : w.id === localAgentDefaultWorkspaceId
-                          ? t('chat.newSessionDialog.workspaceDefaultTag', '默认')
-                          : null
+                      const tag = w.id === localAgentDefaultWorkspaceId
+                        ? t('chat.newSessionDialog.workspaceDefaultTag', '默认')
+                        : null
                       return (
                         <SelectItem key={w.id} value={w.id}>
                           {tag ? `${w.name} · ${tag}` : w.name}

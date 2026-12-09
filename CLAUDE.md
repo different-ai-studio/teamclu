@@ -165,6 +165,27 @@ nowhere else; this describes what exists, it decides nothing):
   `amuxd workspace`, `amuxd knowledge`. Verbs and output are one contract
   across these trees (`docs/specs/2026-11-28-amuxd-cli-conventions.md`).
 
+**Daemon-owned workspaces** (ADR-0017): the daemon alone decides which folders
+are workspaces — it registers them (`POST /v1/workspaces`, creating the folder),
+picks and creates the agent's default (`POST /v1/workspaces/ensure-default`,
+`~/<product name>`), seeds AGENTS.md/CLAUDE.md and `.gitignore`, and imports
+legacy per-workspace cron files. Nothing the user configures is per workspace
+any more: the system prompt is daemon-global (`GET/PUT /v1/system-prompt`,
+`<amuxd home>/system-prompt.md`), providers are device-level (`/v1/providers`),
+shortcuts are Cloud API data with a per-member localStorage cache, and settings
+panels that still need a workspace id use the daemon's default
+(`effectiveWorkspacePath`), never the window's folder. The desktop keeps no
+workspace of its own: no window↔workspace registry, no saved path, no default
+view, no reads or writes of `<ws>/.teamclu/teamclu.json`.
+`useWorkspaceStore.workspacePath` is only "the folder this machine's agent is
+seated in for the open session" — null with no session, in a members-only or
+remote-only session, or for a seat with no folder (`App.tsx` clears it) — and
+the Rust file commands (`read_workspace_*`, preview, Quick Look, voice
+transcripts) refuse a root the daemon does not list
+(`commands/daemon_workspaces.rs`). A local agent's new workspace goes through
+the daemon (`createDaemonWorkspace` routes it there); only a remote agent's row
+is written straight to the Cloud API.
+
 **Daemon-owned cron** (ADR-0010): scheduler, storage, execution and delivery
 live in `apps/daemon/src/cron/`, served at `/v1/cron/*` (`http/cron.rs`). Jobs
 are stored team-scoped at `~/.amuxd/teams/<id>/cron/` (`jobs.json` +

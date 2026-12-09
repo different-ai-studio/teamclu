@@ -12,6 +12,7 @@ pub mod provider_auth;
 mod roles_skills;
 mod session_store;
 mod skill_creation_policy;
+pub mod system_prompt;
 pub mod team_config;
 pub mod team_mcp;
 mod team_skill_draft;
@@ -20,6 +21,7 @@ mod workspace_instructions;
 pub mod workspace_link;
 pub mod workspace_path;
 mod workspace_resolver;
+pub mod workspace_settings;
 
 pub use daemon_config::{
     daemon_host_label, daemon_machine_hostname, ChannelsConfig, DaemonConfig, DiscordChannel,

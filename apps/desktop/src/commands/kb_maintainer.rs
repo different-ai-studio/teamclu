@@ -1441,7 +1441,7 @@ pub async fn kb_maintainer_publish(
         let _ = state.set_active(run);
         return Err(error);
     }
-    let sync_status = match super::team_sync_proxy::daemon_team_sync(None, true, false).await {
+    let sync_status = match super::team_sync_proxy::daemon_team_sync(true, false).await {
         Ok(_) => "synced",
         Err(_) => "published_local_sync_pending",
     };

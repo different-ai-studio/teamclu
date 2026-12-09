@@ -1,9 +1,7 @@
 import { homeDir } from "@tauri-apps/api/path"
 import { allowFsScopeDirs } from "@/lib/fs-scope"
-import { exists, mkdir, readDir, readFile, readTextFile, remove, rename, writeFile, writeTextFile } from "@tauri-apps/plugin-fs"
+import { exists, readDir, readTextFile } from "@tauri-apps/plugin-fs"
 import type {
-  AttachableSkill,
-  AttachSkillToRoleInput,
   ManagedSkillRecord,
   RoleEditorState,
   RoleRecord,
@@ -13,13 +11,11 @@ import type {
 import { loadAllSkills } from "@/lib/skills/loader"
 import type { SkillSource } from "@/lib/skills/types"
 import { isTauri } from "@/lib/utils"
-import { encodeWorkspaceId, getDaemonRolesSkillsState, putDaemonRole, deleteDaemonRole } from "@/lib/daemon/daemon-local-client"
+import { encodeWorkspaceId, getDaemonRolesSkillsState } from "@/lib/daemon/daemon-local-client"
 
 import { TEAMCLU_DIR } from "@/lib/config/build-config"
-import { basenameOf, dirnameOf, joinPathLike } from "@/lib/fs-path"
 
 const ROLE_ROOT = `${TEAMCLU_DIR}/roles`
-const ROLE_SKILL_DIR = `${TEAMCLU_DIR}/roles/skills`
 const ROLE_CONFIG_PATH = `${TEAMCLU_DIR}/roles/config.json`
 const ROLE_SKILL_DIR_NAME = "skills"
 
@@ -161,21 +157,6 @@ export function serializeRoleMarkdown(input: Pick<RoleEditorState, "slug" | "nam
   return parts.join("\n").replace(/\n{3,}/g, "\n\n").trim() + "\n"
 }
 
-async function ensureRolesRoot(workspacePath: string): Promise<void> {
-  const rolesRoot = `${workspacePath}/${ROLE_ROOT}`
-  if (!(await exists(rolesRoot))) {
-    await mkdir(rolesRoot, { recursive: true })
-  }
-  const fullPath = `${workspacePath}/${ROLE_SKILL_DIR}`
-  if (!(await exists(fullPath))) {
-    await mkdir(fullPath, { recursive: true })
-  }
-  const configPath = `${workspacePath}/${ROLE_CONFIG_PATH}`
-  if (!(await exists(configPath))) {
-    await writeTextFile(configPath, `${JSON.stringify({ paths: [] }, null, 2)}\n`)
-  }
-}
-
 async function readRoleConfigPaths(workspacePath: string): Promise<string[]> {
   const configPath = `${workspacePath}/${ROLE_CONFIG_PATH}`
   if (!(await exists(configPath))) return []
@@ -206,7 +187,6 @@ async function readRoleConfigPaths(workspacePath: string): Promise<string[]> {
 }
 
 async function getRoleRoots(workspacePath: string): Promise<RoleRoot[]> {
-  await ensureRolesRoot(workspacePath)
   const roots: RoleRoot[] = [{ rootPath: `${workspacePath}/${ROLE_ROOT}`, isDefault: true }]
   const extraPaths = await readRoleConfigPaths(workspacePath)
   for (const path of extraPaths) {
@@ -459,201 +439,6 @@ export async function loadRolesSkillsWorkspaceState(workspacePath: string | null
   }
 
   return loadRolesSkillsWorkspaceStateFromFs(workspacePath)
-}
-
-export async function saveRole(workspacePath: string, editor: RoleEditorState, targetFilePath?: string): Promise<RoleRecord> {
-  const slug = editor.slug.trim().toLowerCase().replace(/\s+/g, "-").replace(/[^a-z0-9-]/g, "")
-  if (!slug) {
-    throw new Error("Role name is required")
-  }
-
-  const markdown = serializeRoleMarkdown({ ...editor, slug })
-
-  if (isTauri()) {
-    try {
-      const saved = await putDaemonRole(encodeWorkspaceId(workspacePath), slug, {
-        rawMarkdown: markdown,
-        targetFilePath,
-      })
-      if (saved) {
-        return saved as RoleRecord
-      }
-    } catch (err) {
-      console.warn("[roles/loader] daemon role save failed, falling back to FS:", err)
-    }
-  }
-
-  await ensureRolesRoot(workspacePath)
-  const rolePath = targetFilePath ?? `${workspacePath}/${ROLE_ROOT}/${slug}/ROLE.md`
-  const roleDir = dirnameOf(rolePath)
-  if (!(await exists(roleDir))) {
-    await mkdir(roleDir, { recursive: true })
-  }
-
-  await writeTextFile(rolePath, markdown)
-  return parseRoleMarkdown(markdown, slug, rolePath)
-}
-
-export async function deleteRole(workspacePath: string, roleSlug: string, roleFilePath?: string): Promise<void> {
-  if (isTauri()) {
-    try {
-      const deleted = await deleteDaemonRole(
-        encodeWorkspaceId(workspacePath),
-        roleSlug,
-        roleFilePath,
-      )
-      if (deleted) return
-    } catch (err) {
-      console.warn("[roles/loader] daemon role delete failed, falling back to FS:", err)
-    }
-  }
-
-  if (roleFilePath) {
-    const roleDirFromPath = dirnameOf(roleFilePath)
-    if (await exists(roleDirFromPath)) {
-      await remove(roleDirFromPath, { recursive: true })
-      return
-    }
-  }
-
-  const roots = await getRoleRoots(workspacePath)
-  let roleDir = `${workspacePath}/${ROLE_ROOT}/${roleSlug}`
-  for (const root of roots) {
-    const candidate = `${root.rootPath}/${roleSlug}`
-    if (await exists(candidate)) {
-      roleDir = candidate
-      break
-    }
-  }
-  if (await exists(roleDir)) {
-    await remove(roleDir, { recursive: true })
-  }
-}
-
-/**
- * Skills a role can be given a copy of.
- *
- * Scoped to the TeamClu-managed roots — `~/.agents/skills` (where the desktop
- * writes new skills, and where the registry and ClawHub install) and the
- * workspace's `.agents/skills`. This used to be the brand meta skills dir,
- * which nothing writes and nothing scans any more; `.claude/skills` is
- * deliberately left out, because those belong to Claude Code rather than to
- * this app.
- */
-export async function loadAttachableSkills(workspacePath: string): Promise<AttachableSkill[]> {
-  const { skills } = await loadAllSkills(workspacePath)
-  return skills
-    .filter((skill) => skill.source === "global-agent" || skill.source === "shared")
-    .map((skill) => ({
-      filename: skill.filename,
-      name: skill.name,
-      description: extractSkillDescription(skill.content, skill.name),
-      content: skill.content,
-      dirPath: skill.dirPath,
-      source: skill.source,
-    }))
-    .sort((a, b) => a.filename.localeCompare(b.filename))
-}
-
-async function copyItem(sourcePath: string, targetDir: string): Promise<void> {
-  const name = basenameOf(sourcePath)
-  if (!name) throw new Error(`Invalid source path: ${sourcePath}`)
-  const destinationPath = joinPathLike(targetDir, name)
-
-  try {
-    const entries = await readDir(sourcePath)
-    if (!(await exists(destinationPath))) {
-      await mkdir(destinationPath, { recursive: true })
-    }
-    for (const entry of entries) {
-      if (!entry.name) continue
-      await copyItem(joinPathLike(sourcePath, entry.name), destinationPath)
-    }
-    return
-  } catch {
-    const bytes = await readFile(sourcePath)
-    await writeFile(destinationPath, bytes)
-  }
-}
-
-async function findExistingRoleSkill(workspacePath: string, skillSlug: string): Promise<{ roleSkillPath: string; roleSkillRoot: string } | null> {
-  const roots = await getRoleRoots(workspacePath)
-  for (const root of roots) {
-    const roleSkillRoot = `${root.rootPath}/${ROLE_SKILL_DIR_NAME}`
-    const roleSkillPath = `${roleSkillRoot}/${skillSlug}/SKILL.md`
-    if (await exists(roleSkillPath)) {
-      return { roleSkillPath, roleSkillRoot }
-    }
-  }
-  return null
-}
-
-function upsertRoleSkillLink(links: RoleSkillLink[], next: RoleSkillLink): RoleSkillLink[] {
-  const existing = links.find((link) => link.name === next.name)
-  if (!existing) return [...links, next]
-  return links.map((link) => (link.name === next.name ? next : link))
-}
-
-export async function attachSkillToRole(input: AttachSkillToRoleInput): Promise<RoleRecord> {
-  const { workspacePath, roleSlug, skillSlug, mode } = input
-  await ensureRolesRoot(workspacePath)
-
-  const rolePath = `${workspacePath}/${ROLE_ROOT}/${roleSlug}/ROLE.md`
-  if (!(await exists(rolePath))) {
-    throw new Error(`Role "${roleSlug}" does not exist`)
-  }
-
-  // Resolve the source through the attachable list rather than assuming a
-  // root: the skill can be in `~/.agents/skills` or the workspace's
-  // `.agents/skills`, and the single dir this used to hard-code (the brand meta
-  // skills dir) is not written or scanned any more, so attaching always failed
-  // with "not available".
-  const attachable = await loadAttachableSkills(workspacePath)
-  const source = attachable.find((skill) => skill.filename === skillSlug)
-  if (!source) {
-    throw new Error(`Skill "${skillSlug}" is not available for role attachment`)
-  }
-  const sourceDir = `${source.dirPath}/${skillSlug}`
-  const sourceSkillPath = `${sourceDir}/SKILL.md`
-  if (!(await exists(sourceSkillPath))) {
-    throw new Error(`Skill "${skillSlug}" is not available for role attachment`)
-  }
-
-  const roleSkillDir = `${workspacePath}/${ROLE_SKILL_DIR}/${skillSlug}`
-  const roleSkillPath = `${roleSkillDir}/SKILL.md`
-  const existingRoleSkill = await findExistingRoleSkill(workspacePath, skillSlug)
-  if (existingRoleSkill) {
-    const existingRole = parseRoleMarkdown(await readTextFile(rolePath), roleSlug, rolePath)
-    if (existingRole.roleSkills.some((skill) => skill.name === skillSlug)) {
-      return existingRole
-    }
-    throw new Error(`Role skill "${skillSlug}" already exists`)
-  }
-
-  const roleSkillRoot = `${workspacePath}/${ROLE_SKILL_DIR}`
-  if (!(await exists(roleSkillRoot))) {
-    await mkdir(roleSkillRoot, { recursive: true })
-  }
-
-  if (mode === "copy") {
-    await mkdir(roleSkillDir, { recursive: true })
-    await copyItem(sourceDir, roleSkillRoot)
-  } else {
-    await rename(sourceDir, roleSkillDir)
-  }
-
-  const role = parseRoleMarkdown(await readTextFile(rolePath), roleSlug, rolePath)
-  const skillContent = await readTextFile(roleSkillPath)
-  const nextRole = {
-    ...role,
-    roleSkills: upsertRoleSkillLink(role.roleSkills, {
-      name: skillSlug,
-      description: extractSkillDescription(skillContent, skillSlug),
-    }),
-  }
-
-  await writeTextFile(rolePath, serializeRoleMarkdown(nextRole))
-  return parseRoleMarkdown(await readTextFile(rolePath), roleSlug, rolePath)
 }
 
 export { extractSkillDescription }

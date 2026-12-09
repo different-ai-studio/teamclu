@@ -1,18 +1,13 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { useWorkspaceStore, WORKSPACE_STORAGE_KEY } from "../workspace";
+import { useWorkspaceStore } from "../workspace";
 import type { FileNode } from "../workspace";
-import { appShortName } from "@/lib/config/build-config";
 
-describe("Workspace store (W-03, W-14)", () => {
+describe("Workspace store (W-14)", () => {
   beforeEach(() => {
     useWorkspaceStore.setState({
       expandedPaths: new Set<string>(),
       fileTree: [],
     });
-  });
-
-  it("W-03: uses dynamic appShortName for localStorage persistence", () => {
-    expect(WORKSPACE_STORAGE_KEY).toBe(`${appShortName}-workspace-path`);
   });
 
   it("W-14: flattenVisibleFileTree returns visible file paths in order", () => {

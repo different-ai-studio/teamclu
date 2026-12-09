@@ -1634,3 +1634,14 @@ fn credit_refusals_reach_the_channel_as_a_readable_notice() {
     let other = CoreError::Turn("agent turn failed: 400 You're out of extra usage.".into());
     assert!(gateway_turn_failure_notice(&other).contains("out of extra usage"));
 }
+
+#[test]
+fn moderation_blocks_reach_the_channel_as_a_readable_notice() {
+    let blocked = CoreError::Turn(
+        "agent turn failed: 400 Output data may contain inappropriate content.".into(),
+    );
+    assert_eq!(
+        gateway_turn_failure_notice(&blocked),
+        gw_i18n::t(GwMsgKey::ContentModerationBlocked, gw_i18n::locale())
+    );
+}
