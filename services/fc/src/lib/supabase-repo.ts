@@ -142,6 +142,7 @@ function turnTraceRpcError(error: { code?: string; message?: string }): unknown 
 }
 
 import { makeSupabaseMarketplaceMethods } from "./supabase-repo/marketplace.js";
+import { makeCapabilityPacksRepo } from "./supabase-repo/capability-packs.js";
 import { makeDocumentLibrariesRepo } from "./supabase-repo/document-libraries.js";
 import { makeKnowledgeAclRepo } from "./supabase-repo/knowledge-acl.js";
 import { makeWikiMaintainerRepo } from "./supabase-repo/wiki-maintainer.js";
@@ -5755,6 +5756,14 @@ export function createSupabaseBusinessRepository(options) {
     ...makeOrgRolesRepo({
       supabase,
       serviceRoleClient,
+      resolveCallerActorForTeam: callerActorForTeam,
+    }),
+
+    // ─── Team capability packs ───────────────────────────────────────────────
+    // Catalog of skill refs + locked CLI connectors. Install is self-only;
+    // the binary is placed by the local daemon, not by this row.
+    ...makeCapabilityPacksRepo({
+      supabase,
       resolveCallerActorForTeam: callerActorForTeam,
     }),
 

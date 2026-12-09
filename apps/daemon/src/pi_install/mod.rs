@@ -339,7 +339,7 @@ pub(super) struct MirrorManifest {
 
 /// Where the npm packages should come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum RegistrySource {
+pub(crate) enum RegistrySource {
     /// Whatever npm is already configured with. No override.
     NpmDefault,
     /// Override our own invocation with this registry.
@@ -487,7 +487,7 @@ fn resolve_registry_source(package: &str, version: &str) -> RegistrySource {
 
 /// The registry decision, made once per process. Resolved lazily: an install
 /// that early-returns "already satisfied" must not pay for a probe.
-pub(super) fn registry_source() -> RegistrySource {
+pub(crate) fn registry_source() -> RegistrySource {
     static SOURCE: std::sync::OnceLock<RegistrySource> = std::sync::OnceLock::new();
     *SOURCE.get_or_init(|| resolve_registry_source(PI_NPM_PKG, &required_version()))
 }

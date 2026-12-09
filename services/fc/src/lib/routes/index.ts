@@ -28,6 +28,7 @@ import { registerAccount } from "./account.js";
 import { registerTeamSkills } from "./team-skills.js";
 import { registerMarketplace } from "./marketplace.js";
 import { registerTeamMcp } from "./team-mcp.js";
+import { registerTeamCapabilityPacks } from "./team-capability-packs.js";
 import { registerTeamEnvSecrets } from "./team-env-secrets.js";
 import { registerKnowledgeAcl } from "./knowledge-acl.js";
 import { registerDocumentLibraries } from "./document-libraries.js";
@@ -71,6 +72,8 @@ export function registerAllRoutes(router) {
   // /v1/teams/:teamId/env-secrets* and must not be shadowed by workspaces'
   // broader team match.
   registerTeamMcp(router);
+  // Owns /v1/teams/:teamId/capability-packs* and must precede workspaces.
+  registerTeamCapabilityPacks(router);
   registerTeamEnvSecrets(router);
   // Same ordering reason as every other team-scoped module here: this owns
   // /v1/teams/:teamId/knowledge-acl* and must precede workspaces' broader match.

@@ -1,0 +1,98 @@
+import type { CloudApiClient } from "@/lib/backend/cloud-api/http";
+
+/** A skill already in the team registry, pinned to one version. */
+export interface CapabilityPackSkill {
+  slug: string;
+  version: number;
+}
+
+/**
+ * A CLI the member's daemon installs with its managed Node.
+ * `lockedVersion` is exact. The daemon does not upgrade it on its own.
+ */
+export interface CapabilityPackConnector {
+  id?: string;
+  key: string;
+  npmPackage: string;
+  lockedVersion: string;
+  detectBin: string;
+  detectArgs: string[];
+  minVersion: string;
+  loginCheckArgs: string[];
+  loginArgs: string[];
+  source: "npm";
+  registryUrl: string | null;
+}
+
+export interface CapabilityPack {
+  id: string;
+  teamId: string;
+  slug: string;
+  displayName: string;
+  summary: string;
+  skills: CapabilityPackSkill[];
+  connectors: CapabilityPackConnector[];
+  /** The calling member recorded an install. The CLI may still be missing locally. */
+  installed: boolean;
+  createdBy: string | null;
+  updatedBy: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface CapabilityPackWrite {
+  slug?: string;
+  displayName?: string;
+  summary?: string;
+  skills?: CapabilityPackSkill[];
+  connectors?: CapabilityPackConnector[];
+}
+
+export interface CapabilityPackInstall {
+  id: string;
+  teamId: string;
+  actorId: string;
+  packId: string;
+  slug: string;
+  installedAt: string | null;
+}
+
+export interface CapabilityPacksBackend {
+  listCapabilityPacks(teamId: string): Promise<CapabilityPack[]>;
+  getCapabilityPack(teamId: string, slug: string): Promise<CapabilityPack>;
+  createCapabilityPack(teamId: string, input: CapabilityPackWrite): Promise<CapabilityPack>;
+  updateCapabilityPack(teamId: string, slug: string, patch: CapabilityPackWrite): Promise<CapabilityPack>;
+  deleteCapabilityPack(teamId: string, slug: string): Promise<void>;
+  installCapabilityPack(teamId: string, slug: string): Promise<CapabilityPackInstall>;
+  uninstallCapabilityPack(teamId: string, slug: string): Promise<void>;
+}
+
+export function createCapabilityPacksModule(client: CloudApiClient): CapabilityPacksBackend {
+  const base = (teamId: string) => `/v1/teams/${encodeURIComponent(teamId)}/capability-packs`;
+  const one = (teamId: string, slug: string) => `${base(teamId)}/${encodeURIComponent(slug)}`;
+
+  return {
+    async listCapabilityPacks(teamId) {
+      const out = await client.get<{ items: CapabilityPack[] }>(base(teamId));
+      return out.items ?? [];
+    },
+    async getCapabilityPack(teamId, slug) {
+      return client.get<CapabilityPack>(one(teamId, slug));
+    },
+    async createCapabilityPack(teamId, input) {
+      return client.post<CapabilityPack>(base(teamId), input);
+    },
+    async updateCapabilityPack(teamId, slug, patch) {
+      return client.patch<CapabilityPack>(one(teamId, slug), patch);
+    },
+    async deleteCapabilityPack(teamId, slug) {
+      await client.delete<void>(one(teamId, slug));
+    },
+    async installCapabilityPack(teamId, slug) {
+      return client.put<CapabilityPackInstall>(`${one(teamId, slug)}/install`, {});
+    },
+    async uninstallCapabilityPack(teamId, slug) {
+      await client.delete<void>(`${one(teamId, slug)}/install`);
+    },
+  };
+}

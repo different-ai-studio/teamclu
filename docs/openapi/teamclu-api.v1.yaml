@@ -4494,6 +4494,143 @@ paths:
         "204": { description: Removed. }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/capability-packs:
+    get:
+      operationId: listTeamCapabilityPacks
+      summary: List the team capability-pack catalog
+      description: >
+        Packs available to the team. `installed` is the caller's own install
+        intent. Adding a pack does not install its CLI or skills on anyone's
+        machine.
+      tags: [TeamCapabilityPacks]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      responses:
+        "200":
+          description: Catalog entries.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/TeamCapabilityPack" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createTeamCapabilityPack
+      summary: Add a capability pack to the team catalog
+      description: >
+        Team owner or admin. Skills must already exist in the team skill
+        registry at the pinned version. Connectors are exact npm packages;
+        ranges and `latest` are rejected. Phase 1 has no remote MCP connector.
+      tags: [TeamCapabilityPacks]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TeamCapabilityPackWrite" }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TeamCapabilityPack" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409":
+          description: A pack with that slug already exists.
+          $ref: "#/components/responses/Error"
+  /v1/teams/{teamId}/capability-packs/{slug}:
+    get:
+      operationId: getTeamCapabilityPack
+      summary: Read one capability pack
+      tags: [TeamCapabilityPacks]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - $ref: "#/components/parameters/TeamCapabilityPackSlug"
+      responses:
+        "200":
+          description: The pack.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TeamCapabilityPack" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateTeamCapabilityPack
+      summary: Edit a capability pack
+      description: Team owner or admin. `skills` or `connectors`, when present, replace that list.
+      tags: [TeamCapabilityPacks]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - $ref: "#/components/parameters/TeamCapabilityPackSlug"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TeamCapabilityPackWrite" }
+      responses:
+        "200":
+          description: Updated.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TeamCapabilityPack" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteTeamCapabilityPack
+      summary: Remove a capability pack from the catalog
+      description: Team owner or admin. Cascades to install records. Does not uninstall CLIs already on members' machines.
+      tags: [TeamCapabilityPacks]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - $ref: "#/components/parameters/TeamCapabilityPackSlug"
+      responses:
+        "204": { description: Deleted. }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/capability-packs/{slug}/install:
+    put:
+      operationId: installTeamCapabilityPack
+      summary: Record that you want this capability pack
+      description: >
+        Self-only and idempotent. Passing actorId is a 400. This records
+        intent; the client still installs skills through the team skill flow
+        and asks the local daemon to install each CLI. It does not install
+        the pack for a shared team agent.
+      tags: [TeamCapabilityPacks]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - $ref: "#/components/parameters/TeamCapabilityPackSlug"
+      responses:
+        "200":
+          description: Install recorded.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TeamCapabilityPackInstall" }
+        "400":
+          description: actorId was supplied — installs are self-only.
+          $ref: "#/components/responses/Error"
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: uninstallTeamCapabilityPack
+      summary: Drop your install record for a capability pack
+      tags: [TeamCapabilityPacks]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - $ref: "#/components/parameters/TeamCapabilityPackSlug"
+      responses:
+        "204": { description: Uninstalled. }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /v1/teams/{teamId}/mcp-servers:
     get:
       operationId: listTeamMcpServers
@@ -11227,6 +11364,13 @@ components:
       schema:
         type: string
         pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+    TeamCapabilityPackSlug:
+      name: slug
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^[a-z0-9][a-z0-9-]{0,63}$"
     TeamEnvKeyId:
       name: keyId
       in: path
@@ -11878,6 +12022,82 @@ components:
             `writers` means `roleIds` are who may modify. Everyone else can
             still read. Omitted means `visibility`.
         confirmRevokeExisting: { type: boolean, default: false }
+    TeamCapabilityPackSkill:
+      type: object
+      required: [slug, version]
+      properties:
+        slug: { type: string }
+        version: { type: integer, minimum: 1 }
+    TeamCapabilityPackConnector:
+      type: object
+      required: [key, npmPackage, lockedVersion, detectBin, detectArgs, minVersion, loginCheckArgs, loginArgs, source]
+      properties:
+        id: { type: string, format: uuid }
+        key: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,63}$" }
+        npmPackage: { type: string }
+        lockedVersion: { type: string, description: Exact semver. Not a range and not latest. }
+        detectBin: { type: string }
+        detectArgs:
+          type: array
+          items: { type: string }
+        minVersion: { type: string }
+        loginCheckArgs:
+          type: array
+          items: { type: string }
+        loginArgs:
+          type: array
+          items: { type: string }
+        source: { type: string, enum: [npm] }
+        registryUrl:
+          type: [string, "null"]
+          enum: ["https://registry.npmjs.org", "https://registry.npmmirror.com", null]
+    TeamCapabilityPack:
+      type: object
+      description: >
+        A team catalog entry. `installed` is the calling member's own record.
+        Skill rows point at the team skill registry; connectors describe a
+        locked npm CLI the member's daemon installs locally.
+      properties:
+        id: { type: string, format: uuid }
+        teamId: { type: string, format: uuid }
+        slug: { type: string }
+        displayName: { type: string }
+        summary: { type: string }
+        skills:
+          type: array
+          items: { $ref: "#/components/schemas/TeamCapabilityPackSkill" }
+        connectors:
+          type: array
+          items: { $ref: "#/components/schemas/TeamCapabilityPackConnector" }
+        installed: { type: boolean }
+        createdBy: { type: [string, "null"], format: uuid }
+        updatedBy: { type: [string, "null"], format: uuid }
+        createdAt: { type: [string, "null"], format: date-time }
+        updatedAt: { type: [string, "null"], format: date-time }
+    TeamCapabilityPackWrite:
+      type: object
+      description: >
+        Create requires slug, displayName, and at least one skill or connector.
+        Patch replaces skills or connectors only when that field is present.
+      properties:
+        slug: { type: string }
+        displayName: { type: string }
+        summary: { type: string }
+        skills:
+          type: array
+          items: { $ref: "#/components/schemas/TeamCapabilityPackSkill" }
+        connectors:
+          type: array
+          items: { $ref: "#/components/schemas/TeamCapabilityPackConnector" }
+    TeamCapabilityPackInstall:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        teamId: { type: string, format: uuid }
+        actorId: { type: string, format: uuid }
+        packId: { type: string, format: uuid }
+        slug: { type: string }
+        installedAt: { type: [string, "null"], format: date-time }
     TeamMcpServer:
       type: object
       description: >

@@ -11,6 +11,7 @@ import { SkillFileEditor } from './SkillFileEditor'
 import { MarketplacePane } from './MarketplacePane'
 import { McpDetail, McpEditForm } from './McpDetail'
 import { EnvDetail, EnvCreateForm } from './EnvDetail'
+import { CapabilityPackCreate, CapabilityPackDetail } from './CapabilityPacks'
 
 // SkillDetail is the largest team-share view by a wide margin (2,200+ lines with
 // eight private components); it loads when a skill is first opened.
@@ -151,6 +152,10 @@ export function TeamShareDetailContent({ target }: { target: TeamShareTarget }) 
       return <McpDetail key={target.name} name={target.name} />
     case 'env':
       return <EnvDetail key={target.keyId} keyId={target.keyId} />
+    case 'pack':
+      return <CapabilityPackDetail key={target.slug} slug={target.slug} />
+    case 'pack-create':
+      return <CapabilityPackCreate key="pack-create" />
     case 'create':
       return <CreatePane key={target.section} section={target.section} />
   }

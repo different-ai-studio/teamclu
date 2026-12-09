@@ -23,6 +23,7 @@ import { createSystemModule } from "@/lib/backend/cloud-api/system";
 import { createTeamSkillsModule } from "@/lib/backend/cloud-api/team-skills";
 import { createMarketplaceModule } from "@/lib/backend/cloud-api/marketplace";
 import { createTeamMcpModule } from "@/lib/backend/cloud-api/team-mcp";
+import { createCapabilityPacksModule } from "@/lib/backend/cloud-api/capability-packs";
 import { createKnowledgeAclModule } from "@/lib/backend/cloud-api/knowledge-acl";
 import { createDocumentLibrariesModule } from "@/lib/backend/cloud-api/document-libraries";
 import { createTeamEnvSecretsModule } from "@/lib/backend/cloud-api/team-env-secrets";
@@ -71,6 +72,7 @@ export function createCloudApiBackend(
     teamSkills: createTeamSkillsModule(client),
     marketplace: createMarketplaceModule(client),
     teamMcp: createTeamMcpModule(client),
+    capabilityPacks: createCapabilityPacksModule(client),
     knowledgeAcl: createKnowledgeAclModule(client),
     documentLibraries: createDocumentLibrariesModule(client),
     wikiMaintainer: createWikiMaintainerModule(client),
