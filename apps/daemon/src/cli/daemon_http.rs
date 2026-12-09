@@ -104,6 +104,16 @@ impl LocalDaemonClient {
             .map_err(|e| anyhow::anyhow!("decode daemon response {path}: {e}"))
     }
 
+    /// The running daemon's version, from `GET /v1/info`; `None` when it
+    /// does not say. Not this binary's version: replacing the binary on disk
+    /// leaves the running process on the old one until it restarts.
+    pub(crate) async fn running_version(&self) -> Option<String> {
+        match self.send(reqwest::Method::GET, "/v1/info", None).await {
+            Ok(Ok(info)) => info["version"].as_str().map(str::to_owned),
+            _ => None,
+        }
+    }
+
     /// `POST /v1/app-ops`. On unix over the runtime-context socket, where the
     /// daemon knows which process is calling and the deploy class is
     /// accepted (spec 2026-11-29 §4.7); over TCP where there is no socket.
