@@ -1322,7 +1322,7 @@ impl DaemonServer {
         // Remember every inbound message (including this daemon's own replies)
         // so a later quote can inject the parent into the agent prompt — even
         // when this row is self-skipped or later dedup-skipped.
-        self.remember_quote_snippet(message);
+        self.remember_quote_snippet(session_id, message);
 
         if message.sender_actor_id == self.actor_id {
             return;
@@ -1521,14 +1521,19 @@ impl DaemonServer {
 
     const QUOTE_SNIPPET_CAP: usize = 4_096;
 
-    fn remember_quote_snippet(&mut self, message: &crate::proto::teamclu::Message) {
-        if message.message_id.is_empty() {
+    fn remember_quote_snippet(
+        &mut self,
+        session_id: &str,
+        message: &crate::proto::teamclu::Message,
+    ) {
+        if message.message_id.is_empty() || session_id.is_empty() {
             return;
         }
         let sender_display: String = message.sender_actor_id.chars().take(8).collect();
         self.insert_quote_snippet(
             message.message_id.clone(),
             super::quote_context::QuoteSnippet {
+                session_id: session_id.to_string(),
                 sender_display,
                 content: message.content.clone(),
             },
@@ -1569,10 +1574,20 @@ impl DaemonServer {
             return None;
         }
         if let Some(snip) = self.quote_snippets.get(reply_to) {
+            if snip.session_id != session_id {
+                warn!(
+                    session_id = %session_id,
+                    reply_to = %reply_to,
+                    parent_session_id = %snip.session_id,
+                    "resolve_quoted_text: cached parent is cross-session; dropping quote"
+                );
+                return None;
+            }
             return Some(snip.as_quoted_text());
         }
 
         // Local session store (catch-up / offline mirror) before Cloud.
+        // Load is already keyed by `session_id`, so a hit is same-session.
         if let Ok(store) =
             crate::teamclu::MessageStore::load(&crate::config::DaemonConfig::config_dir(), session_id)
         {
@@ -1585,6 +1600,7 @@ impl DaemonServer {
                 self.insert_quote_snippet(
                     msg.message_id.clone(),
                     super::quote_context::QuoteSnippet {
+                        session_id: session_id.to_string(),
                         sender_display,
                         content: msg.content.clone(),
                     },
@@ -1594,7 +1610,7 @@ impl DaemonServer {
         }
 
         // Cold miss: one GET by id, bounded so a slow Cloud never HOL-blocks
-        // send_prompt. Failure / 404 / timeout → drop quote only.
+        // send_prompt. Failure / 404 / timeout / cross-session → drop quote only.
         const QUOTE_GET_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
         let lookup = tokio::time::timeout(QUOTE_GET_TIMEOUT, self.backend.get_message(reply_to)).await;
         match lookup {
@@ -1603,10 +1619,20 @@ impl DaemonServer {
                 self.insert_quote_snippet(
                     row.id.clone(),
                     super::quote_context::QuoteSnippet {
+                        session_id: row.session_id.clone(),
                         sender_display,
                         content: row.content.clone(),
                     },
                 );
+                if row.session_id != session_id {
+                    warn!(
+                        session_id = %session_id,
+                        reply_to = %reply_to,
+                        parent_session_id = %row.session_id,
+                        "resolve_quoted_text: cloud parent is cross-session; dropping quote"
+                    );
+                    return None;
+                }
                 self.quote_snippets.get(reply_to).map(|s| s.as_quoted_text())
             }
             Ok(Ok(None)) => None,

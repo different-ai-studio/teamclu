@@ -34,6 +34,8 @@ fn truncate_quote_body(content: &str) -> String {
 
 #[derive(Debug, Clone)]
 pub(crate) struct QuoteSnippet {
+    /// Owning session — reject cross-session quote injection.
+    pub session_id: String,
     pub sender_display: String,
     pub content: String,
 }

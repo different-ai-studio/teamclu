@@ -11,10 +11,12 @@ export type ReplyParentView = {
 /**
  * Prefer the in-window parent; on miss, soft-fetch GET /v1/messages/:id once
  * so quote strips still render when the parent sits outside the loaded page.
+ * Soft-fetched rows must belong to `sessionId` (DB only enforces same-team).
  */
 export function useResolveReplyParent(
   replyToMessageId: string | null | undefined,
   replyToMessage: Message | null | undefined,
+  sessionId?: string | null,
 ): ReplyParentView | null {
   const local = React.useMemo<ReplyParentView | null>(() => {
     if (!replyToMessage) return null;
@@ -26,13 +28,14 @@ export function useResolveReplyParent(
   }, [replyToMessage]);
 
   const parentId = replyToMessageId?.trim() || "";
+  const expectedSessionId = sessionId?.trim() || "";
   const [fetched, setFetched] = React.useState<ReplyParentView | null>(null);
   const [fetchFailed, setFetchFailed] = React.useState(false);
 
   React.useEffect(() => {
     setFetched(null);
     setFetchFailed(false);
-  }, [parentId]);
+  }, [parentId, expectedSessionId]);
 
   React.useEffect(() => {
     if (local || !parentId || fetchFailed) return;
@@ -42,6 +45,15 @@ export function useResolveReplyParent(
       .then((row) => {
         if (cancelled) return;
         if (!row) {
+          setFetchFailed(true);
+          return;
+        }
+        // Same-team FK allows cross-session parents; never render those.
+        if (
+          expectedSessionId &&
+          row.session_id?.trim() &&
+          row.session_id.trim() !== expectedSessionId
+        ) {
           setFetchFailed(true);
           return;
         }
@@ -57,7 +69,7 @@ export function useResolveReplyParent(
     return () => {
       cancelled = true;
     };
-  }, [local, parentId, fetchFailed]);
+  }, [local, parentId, expectedSessionId, fetchFailed]);
 
   if (local) return local;
   if (fetched) return fetched;

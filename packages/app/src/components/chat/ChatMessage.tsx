@@ -154,6 +154,7 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
   const resolvedReplyParent = useResolveReplyParent(
     message.replyToMessageId,
     replyToMessage,
+    activeSessionId ?? message.sessionId,
   );
   const replyAuthorResolved = useActorDisplayName(
     resolvedReplyParent?.senderActorId,
