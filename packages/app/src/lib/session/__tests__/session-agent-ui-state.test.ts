@@ -227,6 +227,17 @@ describe('resolveSessionAgentUiState', () => {
     })).toBe('catalog-error')
   })
 
+  it('does not let a stale MQTT offline retain paint a local draft offline when loopback is up', () => {
+    expect(resolveSessionAgentUiState({
+      ...draftBase,
+      isLocalAgent: true,
+      presenceOnline: false,
+      reachability: evidence('reachable'),
+      localCatalog: 'ready',
+      availableModelCount: 2,
+    })).toBe('ready')
+  })
+
   it('does not apply the local catalog to a remote draft', () => {
     expect(resolveSessionAgentUiState({
       ...draftBase,

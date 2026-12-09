@@ -23,7 +23,10 @@ import {
  * Each restart re-confirmed the wrong answer, which is why simply serving the
  * MRU to the client did not fix it. The rule below therefore refuses to write
  * anything while an input it depends on is merely *not yet known*, which is
- * distinct from being known-absent.
+ * distinct from being known-absent. Once settled with no stronger signal, it
+ * pins what the pill would show (MRU-if-offered, else available[0]) as a
+ * *session/draft pick only* — never the client MRU (ADR-0007) — so the first
+ * send cannot fall through to a different remembered model than the pill.
  *
  * Returns `null` for "persist nothing (yet)".
  */
@@ -84,8 +87,10 @@ export function resolveAutoPersistModelId(input: {
   // (no entry yet) is as unsettled as `'pending'`.
   if (isLocalAgent && !isSettledLocalCatalog(input.localCatalogStatus)) return null
 
-  // This client's history, or nothing. The resolver may use the first catalog
-  // entry for a fresh send, but this auto-persist path must not turn that
-  // transient default into a durable session pick that outranks later facts.
-  return input.localRecentModel.trim() || null
+  // Pin whatever the pill would show for this scope: device MRU when the live
+  // catalog still offers it, else the first advertised model. This writes a
+  // *session/draft pick* only — never the client MRU (ADR-0007). Without it the
+  // pill can display available[0] ("高级") while the first send falls through
+  // to a different remembered model once the catalog widens.
+  return input.localRecentModel.trim() || input.availableModelIds[0]?.trim() || null
 }

@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils";
 import { useSessionStore } from "@/stores/session-store";
 import { useSessionMessageStore } from "@/stores/session-message-store";
 import { useSessionSelectionStore } from "@/stores/session-selection-store";
-import { useWorkspaceStore } from "@/stores/workspace";
+import { useLocalDaemonCatalogWorkspacePath } from "@/lib/workspace/effective-workspace";
 import { runtimeModelSetSignature, useProviderStore } from "@/stores/provider";
 import { useRuntimeStateStore } from "@/stores/runtime-state-store";
 import { useTeamModeStore } from "@/stores/team-mode";
@@ -281,7 +281,7 @@ export function ChatPanel({ compact = false }: ChatPanelProps) {
   // ── Workspace store ───────────────────────────────────────────────────
   // The open session's seat folder for this machine's agent (ADR-0017). Only
   // the local model catalog below reads it; nothing here waits for one.
-  const workspacePath = useWorkspaceStore(s => s.workspacePath);
+  const catalogWorkspacePath = useLocalDaemonCatalogWorkspacePath();
   const teamId = useCurrentTeamStore(s => s.team?.id ?? null);
   // ── Local state ───────────────────────────────────────────────────────
   // Draft text is subscribed in ChatInputArea so typing does not re-render
@@ -607,10 +607,9 @@ export function ChatPanel({ compact = false }: ChatPanelProps) {
   // answer living in a workspace-global key is what made the pill and the send
   // path disagree on a freshly created session.
   const localDaemonActorId = useLocalDaemonActorId();
-  const localDaemonCatalog = useLocalDaemonCatalogStore((s) => {
-    const path = workspacePath?.trim();
-    return path ? s.byWorkspacePath[path] : undefined;
-  });
+  const localDaemonCatalog = useLocalDaemonCatalogStore((s) =>
+    catalogWorkspacePath ? s.byWorkspacePath[catalogWorkspacePath] : undefined,
+  );
   const modelAgentId = engagedAgentIds[0] ?? "";
   // Draft chats have no session id yet; picks live in the draft scope until
   // `promoteDraftPicks` moves them across at create time.
