@@ -144,6 +144,76 @@ test("extractPdf reports a corrupt file instead of throwing", async () => {
   assert.equal(result.quality, "pdf_unreadable");
 });
 
+test("extractPdf reads a page whose /Length object id has two or more digits", () => {
+  const text = "员工手册：年假十五天。病假需要主管审批。";
+  const pages = parsePages(buildUnicodePdf([{ text }], { indirectLength: true }));
+  assert.equal(pages.length, 1);
+  assert.equal(pages[0].quality, "accepted");
+  assert.equal(pages[0].text, text);
+});
+
+test("extractPdf follows an indirect /Font dictionary to ToUnicode", () => {
+  const text = "员工手册：年假十五天。病假需要主管审批。";
+  const pages = parsePages(buildUnicodePdf([{ text }], { indirectFont: true }));
+  assert.equal(pages.length, 1);
+  assert.equal(pages[0].quality, "accepted");
+  assert.equal(pages[0].text, text);
+});
+
+test("extractPdf reads LibreOffice-shaped indirect length and indirect font together", () => {
+  const text = "员工手册：年假十五天。病假需要主管审批。";
+  const pages = parsePages(buildUnicodePdf([{ text }], { indirectLength: true, indirectFont: true }));
+  assert.equal(pages.length, 1);
+  assert.equal(pages[0].quality, "accepted");
+  assert.equal(pages[0].text, text);
+});
+
+test("extractPdf keeps a contents page whose leader dots are ellipses", async () => {
+  const line = `一、课程性质 ${"…".repeat(24)} 1`;
+  const text = `${line}\n`.repeat(4).trim();
+  const bytes = buildSimplePdf([{ text }]);
+  const pages = parsePages(bytes);
+  assert.equal(pages[0].quality, "accepted");
+  assert.match(pages[0].text, /课程性质/);
+  assert.match(pages[0].text, /…/);
+  const midline = buildSimplePdf([{ text: `${"附录 "}${"⋯".repeat(24)} 80`.repeat(4) }]);
+  assert.equal(parsePages(midline)[0].quality, "accepted");
+  const leaders = buildSimplePdf([{ text: `${"附录 "}${"‥".repeat(24)} 80`.repeat(4) }]);
+  assert.equal(parsePages(leaders)[0].quality, "accepted");
+  const result = await extractPdf({
+    sourcePath: "documents/手册/目录.pdf",
+    bytes,
+    sourceSha256: SHA,
+  });
+  assert.equal(result.quality, "accepted");
+  assert.match(result.markdown, /课程性质/);
+});
+
+test("extractPdf treats tab-separated prose as readable", () => {
+  const text = `${"甲\t".repeat(40)}员工手册正文足够长`;
+  const pages = parsePages(buildSimplePdf([{ text }]));
+  assert.equal(pages[0].quality, "accepted");
+  assert.match(pages[0].text, /员工手册正文足够长/);
+});
+
+test("extractPdf does not accept control-character mojibake", async () => {
+  const controls = Array.from({ length: 40 }, (_, i) => String.fromCharCode(1 + (i % 8))).join("");
+  const text = `${controls}${"\n".repeat(40)}${"NOT_READABLE_MARKER".repeat(8)}`;
+  const bytes = buildSimplePdf([{ text }]);
+  const pages = parsePages(bytes);
+  assert.equal(pages[0].quality, "garbled");
+  const result = await extractPdf({
+    sourcePath: "documents/手册/乱码.pdf",
+    bytes,
+    sourceSha256: SHA,
+  });
+  assert.equal(result.quality, "vision_declined");
+  assert.equal(result.markdown.includes("NOT_READABLE_MARKER"), false);
+  const stray = parsePages(buildSimplePdf([{ text: "员工手册正文足够长，用来通过质量门禁。\u0001" }]));
+  assert.equal(stray[0].quality, "accepted");
+  assert.match(stray[0].text, /员工手册正文足够长/);
+});
+
 test("extractPdf caches vision pages by extractor cache key", async () => {
   const bytes = buildSimplePdf([{ text: "", imageOnly: true }]);
   const cache = new Map();
