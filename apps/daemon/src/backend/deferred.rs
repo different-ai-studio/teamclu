@@ -414,6 +414,20 @@ impl Backend for DeferredBackend {
             .await
     }
 
+    async fn list_session_messages_page(
+        &self,
+        session_id: &str,
+        cursor: Option<&str>,
+    ) -> BackendResult<(Vec<StoredMessage>, Option<String>)> {
+        self.inner()?
+            .list_session_messages_page(session_id, cursor)
+            .await
+    }
+
+    async fn get_message(&self, message_id: &str) -> BackendResult<Option<StoredMessage>> {
+        self.inner()?.get_message(message_id).await
+    }
+
     async fn update_session_cursor(
         &self,
         session_id: &str,

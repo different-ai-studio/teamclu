@@ -1321,7 +1321,7 @@ mod workspace_binding_tests {
     use super::{path_bearing_worktree, prefer_client_worktree, same_runtime_workspace};
 
     #[test]
-    fn local_fast_path_and_canonical_workspace_id_share_one_runtime() {
+    fn empty_and_canonical_workspace_id_share_one_runtime() {
         assert!(same_runtime_workspace(
             "/Users/test/project",
             "",

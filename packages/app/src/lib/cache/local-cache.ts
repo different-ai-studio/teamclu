@@ -148,14 +148,14 @@ export type OutboxRow = {
   mentionActorIdsJson?: string | null;
   displayMentionActorIdsJson?: string | null;
   attachmentUrlsJson?: string | null;
+  /** Parent message this send quotes (flat reply). */
+  replyToMessageId?: string | null;
   /** 'pending' | 'inFlight' | 'delivered' | 'failed' */
   state: string;
   attemptCount: number;
   lastAttemptAt?: string | null;
   nextAttemptAt?: string | null;
   lastError?: string | null;
-  /** Set once the local daemon took the message (desktop fast path). */
-  localDeliveredAt?: string | null;
   createdAt: string;
   updatedAt: string;
 };

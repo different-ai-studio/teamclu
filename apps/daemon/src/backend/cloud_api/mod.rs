@@ -1505,6 +1505,18 @@ impl Backend for CloudApiBackend {
         self.messages_after_cursor_impl(session_id, after_id).await
     }
 
+    async fn list_session_messages_page(
+        &self,
+        session_id: &str,
+        cursor: Option<&str>,
+    ) -> BackendResult<(Vec<StoredMessage>, Option<String>)> {
+        self.list_session_messages_page_impl(session_id, cursor).await
+    }
+
+    async fn get_message(&self, message_id: &str) -> BackendResult<Option<StoredMessage>> {
+        self.get_message_impl(message_id).await
+    }
+
     async fn update_session_cursor(
         &self,
         session_id: &str,
@@ -2561,6 +2573,47 @@ mod tests {
             .filter(|r| r.url.path() == "/v1/auth/refresh")
             .count();
         assert_eq!(refreshes, 1, "404 must not trigger auth retry refresh");
+    }
+
+    #[tokio::test]
+    async fn get_message_maps_cloud_row() {
+        let server = MockServer::start().await;
+        mount_refresh(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/v1/messages/msg-1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": "msg-1",
+                "teamId": "team-1",
+                "sessionId": "session-1",
+                "senderActorId": "actor-9",
+                "kind": "text",
+                "content": "quoted parent",
+                "metadata": null,
+                "createdAt": "2026-05-27T10:00:00Z",
+                "replyToMessageId": null
+            })))
+            .mount(&server)
+            .await;
+        let backend = CloudApiBackend::new(config(&server));
+        let row = backend.get_message("msg-1").await.unwrap().expect("row");
+        assert_eq!(row.id, "msg-1");
+        assert_eq!(row.content, "quoted parent");
+        assert_eq!(row.sender_actor_id, "actor-9");
+    }
+
+    #[tokio::test]
+    async fn get_message_404_is_none() {
+        let server = MockServer::start().await;
+        mount_refresh(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/v1/messages/missing"))
+            .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({
+                "error": { "code": "not_found", "message": "message not found" }
+            })))
+            .mount(&server)
+            .await;
+        let backend = CloudApiBackend::new(config(&server));
+        assert!(backend.get_message("missing").await.unwrap().is_none());
     }
 
     #[tokio::test]

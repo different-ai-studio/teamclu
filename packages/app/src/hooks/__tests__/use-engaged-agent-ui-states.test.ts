@@ -171,6 +171,42 @@ describe('useEngagedAgentUiStates', () => {
     }, { timeout: 3000 })
   })
 
+  // #2247: new-session composer painted offline while sidebar was green because
+  // merge omitted daemonMqttConnected and trusted a stale MQTT offline retain.
+  it('does not mark local agent offline when daemon MQTT is up despite stale offline presence', () => {
+    mocks.presenceByActor['local-agent'] = { online: false }
+    mocks.daemonMqttConnected = true
+    mocks.probeResult = 'reachable'
+
+    const { result } = renderHook(() =>
+      useEngagedAgentUiStates(
+        [{ id: 'local-agent', displayName: 'HGBOT' }],
+        new Map(),
+        new Set(),
+        { kind: 'session', sessionId: 'new-sess' },
+      ),
+    )
+
+    expect(result.current[0]?.uiState).not.toBe('offline')
+  })
+
+  it('still marks remote agent offline on MQTT offline retain (daemon MQTT override is local-only)', () => {
+    mocks.localDaemonActorId = 'local-agent'
+    mocks.daemonMqttConnected = true
+    mocks.presenceByActor['remote-agent'] = { online: false }
+
+    const { result } = renderHook(() =>
+      useEngagedAgentUiStates(
+        [{ id: 'remote-agent', displayName: 'Remote' }],
+        new Map([['remote-agent', 'rt-1']]),
+        new Set(),
+        { kind: 'session', sessionId: 'rt-1' },
+      ),
+    )
+
+    expect(result.current[0]?.uiState).toBe('offline')
+  })
+
   it('marks local ready agent offline when HTTP probe fails', async () => {
     mocks.presenceByActor['local-agent'] = { online: true }
     mocks.probeResult = 'unreachable'

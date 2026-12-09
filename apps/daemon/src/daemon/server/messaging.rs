@@ -97,6 +97,7 @@ pub(crate) fn catchup_message_to_proto(
         content: m.content.clone(),
         created_at: m.created_at,
         metadata_json: m.metadata_json.clone(),
+        reply_to_message_id: m.reply_to_message_id.clone(),
         ..Default::default()
     }
 }
@@ -1003,7 +1004,7 @@ impl DaemonServer {
 
     /// Decode a `LiveEventEnvelope` (same bytes MQTT `session/{id}/live`
     /// carries) and route `message.created` through [`Self::route_session_message`].
-    /// Shared by the MQTT subscriber and `POST /v1/session-live/ingest` so
+    /// Shared by the MQTT subscriber (session/live + agent inbox) so
     /// local loopback delivery and the broker copy share one `message_id` dedup
     /// gate. Non-`message.created` events are ignored here (HTTP ingest only
     /// sends user messages); the MQTT path still handles ideas itself.
@@ -1316,6 +1317,12 @@ impl DaemonServer {
         runtime_ids: Vec<String>,
     ) {
         use crate::runtime::PendingMessage;
+        use super::quote_context::compose_quoted_prompt;
+
+        // Remember every inbound message (including this daemon's own replies)
+        // so a later quote can inject the parent into the agent prompt — even
+        // when this row is self-skipped or later dedup-skipped.
+        self.remember_quote_snippet(session_id, message);
 
         if message.sender_actor_id == self.actor_id {
             return;
@@ -1343,6 +1350,9 @@ impl DaemonServer {
         }
 
         let sender_display: String = message.sender_actor_id.chars().take(8).collect();
+        let quoted_text = self
+            .resolve_quoted_text(session_id, &message.reply_to_message_id)
+            .await;
 
         // @-ing the person on the other end of a gateway chat sends them the
         // message. Runs before runtime routing because it is independent of
@@ -1448,16 +1458,20 @@ impl DaemonServer {
                 }
                 let requester =
                     (!message.sender_actor_id.is_empty()).then(|| message.sender_actor_id.clone());
+                // Stamp = this user message (UI jump). Quote parent is injected
+                // into the prompt body separately via `compose_quoted_prompt`.
                 let reply_to = (!message.message_id.is_empty()).then(|| message.message_id.clone());
+                let prompt_body = app_action_prompt(&message.content, &message.metadata_json)
+                    .unwrap_or_else(|| message.content.clone());
+                let prompt_body =
+                    compose_quoted_prompt(quoted_text.as_deref(), prompt_body.as_str());
                 let send_res = self
                     .agents
                     .lock()
                     .await
                     .send_prompt_with_requester(
                         &runtime_id,
-                        app_action_prompt(&message.content, &message.metadata_json)
-                            .as_deref()
-                            .unwrap_or(message.content.as_str()),
+                        &prompt_body,
                         attachment_urls.clone(),
                         requester,
                         reply_to,
@@ -1485,20 +1499,159 @@ impl DaemonServer {
                 self.persist_runtime_cursor(&runtime_id, &message.message_id)
                     .await;
             } else {
-                // Silent: queue for next real prompt.
+                // Silent: queue for next real prompt (keep quote in the body).
+                let silent_content =
+                    compose_quoted_prompt(quoted_text.as_deref(), message.content.as_str());
                 {
                     let mut agents = self.agents.lock().await;
                     if let Some(handle) = agents.get_handle_mut(&runtime_id) {
                         handle.pending_silent.push(PendingMessage {
                             message_id: message.message_id.clone(),
                             sender_display: sender_display.clone(),
-                            content: message.content.clone(),
+                            content: silent_content,
                             created_at: message.created_at,
                         });
                     }
                 }
                 self.persist_runtime_cursor(&runtime_id, &message.message_id)
                     .await;
+            }
+        }
+    }
+
+    const QUOTE_SNIPPET_CAP: usize = 4_096;
+
+    fn remember_quote_snippet(
+        &mut self,
+        session_id: &str,
+        message: &crate::proto::teamclu::Message,
+    ) {
+        if message.message_id.is_empty() || session_id.is_empty() {
+            return;
+        }
+        let sender_display: String = message.sender_actor_id.chars().take(8).collect();
+        self.insert_quote_snippet(
+            message.message_id.clone(),
+            super::quote_context::QuoteSnippet {
+                session_id: session_id.to_string(),
+                sender_display,
+                content: message.content.clone(),
+            },
+        );
+    }
+
+    fn insert_quote_snippet(
+        &mut self,
+        message_id: String,
+        snippet: super::quote_context::QuoteSnippet,
+    ) {
+        if message_id.is_empty() {
+            return;
+        }
+        if self.quote_snippets.contains_key(&message_id) {
+            self.quote_snippets.insert(message_id, snippet);
+            return;
+        }
+        while self.quote_snippets.len() >= Self::QUOTE_SNIPPET_CAP {
+            match self.quote_snippet_order.pop_front() {
+                Some(old) => {
+                    self.quote_snippets.remove(&old);
+                }
+                None => break,
+            }
+        }
+        self.quote_snippet_order.push_back(message_id.clone());
+        self.quote_snippets.insert(message_id, snippet);
+    }
+
+    async fn resolve_quoted_text(
+        &mut self,
+        session_id: &str,
+        reply_to_message_id: &str,
+    ) -> Option<String> {
+        let reply_to = reply_to_message_id.trim();
+        if reply_to.is_empty() {
+            return None;
+        }
+        if let Some(snip) = self.quote_snippets.get(reply_to) {
+            if snip.session_id != session_id {
+                warn!(
+                    session_id = %session_id,
+                    reply_to = %reply_to,
+                    parent_session_id = %snip.session_id,
+                    "resolve_quoted_text: cached parent is cross-session; dropping quote"
+                );
+                return None;
+            }
+            return Some(snip.as_quoted_text());
+        }
+
+        // Local session store (catch-up / offline mirror) before Cloud.
+        // Load is already keyed by `session_id`, so a hit is same-session.
+        if let Ok(store) =
+            crate::teamclu::MessageStore::load(&crate::config::DaemonConfig::config_dir(), session_id)
+        {
+            if let Some(msg) = store
+                .messages
+                .iter()
+                .find(|m| m.message_id == reply_to)
+            {
+                let sender_display: String = msg.sender_actor_id.chars().take(8).collect();
+                self.insert_quote_snippet(
+                    msg.message_id.clone(),
+                    super::quote_context::QuoteSnippet {
+                        session_id: session_id.to_string(),
+                        sender_display,
+                        content: msg.content.clone(),
+                    },
+                );
+                return self.quote_snippets.get(reply_to).map(|s| s.as_quoted_text());
+            }
+        }
+
+        // Cold miss: one GET by id, bounded so a slow Cloud never HOL-blocks
+        // send_prompt. Failure / 404 / timeout / cross-session → drop quote only.
+        const QUOTE_GET_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+        let lookup = tokio::time::timeout(QUOTE_GET_TIMEOUT, self.backend.get_message(reply_to)).await;
+        match lookup {
+            Ok(Ok(Some(row))) => {
+                let sender_display: String = row.sender_actor_id.chars().take(8).collect();
+                self.insert_quote_snippet(
+                    row.id.clone(),
+                    super::quote_context::QuoteSnippet {
+                        session_id: row.session_id.clone(),
+                        sender_display,
+                        content: row.content.clone(),
+                    },
+                );
+                if row.session_id != session_id {
+                    warn!(
+                        session_id = %session_id,
+                        reply_to = %reply_to,
+                        parent_session_id = %row.session_id,
+                        "resolve_quoted_text: cloud parent is cross-session; dropping quote"
+                    );
+                    return None;
+                }
+                self.quote_snippets.get(reply_to).map(|s| s.as_quoted_text())
+            }
+            Ok(Ok(None)) => None,
+            Ok(Err(err)) => {
+                warn!(
+                    session_id = %session_id,
+                    reply_to = %reply_to,
+                    err = %err,
+                    "resolve_quoted_text: cloud get_message failed; continuing without quote"
+                );
+                None
+            }
+            Err(_elapsed) => {
+                warn!(
+                    session_id = %session_id,
+                    reply_to = %reply_to,
+                    "resolve_quoted_text: cloud get_message timed out; continuing without quote"
+                );
+                None
             }
         }
     }
@@ -2497,12 +2650,14 @@ mod catchup_message_tests {
             content: "what is in this picture?".into(),
             metadata_json: r#"{"mention_actor_ids":["agent"],"attachment_urls":["https://storage.test/attachments/t/s/a.jpg"]}"#.into(),
             created_at: 1,
+            reply_to_message_id: "parent-1".into(),
         };
         let proto = catchup_message_to_proto(&row);
         assert_eq!(
             message_attachment_urls(&proto),
             vec!["https://storage.test/attachments/t/s/a.jpg".to_string()]
         );
+        assert_eq!(proto.reply_to_message_id, "parent-1");
     }
 }
 

@@ -80,8 +80,7 @@ EMQX 未改会话参数默认值：`max_inflight = 32`、`max_mqueue_len = 1000`
 
 | 场景 | 顺序 | 问题 |
 |---|---|---|
-| 桌面，只 @ 本机 agent（`isLocalOnlyAgentMention`） | 本机 HTTP ingest → MQTT live（best-effort）→ FC 写入（**best-effort**） | FC 写入失败时只有本机 agent 收到 |
-| 桌面，其余情况（`attemptRemotePath`） | FC 写入（await）→ MQTT live → 非阻塞 RPC 叫醒远端 runtime | — |
+| 桌面 outbox（所有 mention） | FC 写入（await）→ FC 扇出 inbox/live → 非阻塞 runtime ensure | — |
 | iOS | 默认先发 MQTT 后落库；`persistFirst` 只在新会话 / outbox 路径开启 | 发布成功不等于已落库 |
 | daemon 回复 | TurnAggregator 产出思考 / tool call / tool result / 中途回复 / 最终回复 → 全部发 live + 写本地 TOML；**只有每轮最终 AgentReply 写 FC**（`TurnAggregator::cloud_persistent`） | 中间数据云端缺失 |
 | FC 扇出 | `insertMessage` 后 fire-and-forget `dispatchPush`：幂等 claim → `list_session_push_targets`（仅 member、排除发送者、排除 muted）→ APNs + `inbox/<uid>` | inbox 与推送耦合 |
@@ -139,7 +138,7 @@ EMQX 未改会话参数默认值：`max_inflight = 32`、`max_mqueue_len = 1000`
 | B1 | iOS 订 `inbox/<memberActorID>`，FC 发往 `inbox/<auth user id>`，两个 UUID 不同 | `SessionListViewModel.startInboxSubscription`、`ContentView` 传入 `memberActorID` | iOS 红点 ping 永远收不到 |
 | B2 | 客户端处理 `type:"read"`，但 FC `markSessionViewed` 不发布 | `inbox-handler.ts`、`supabase-repo.ts` | 跨设备已读不同步 |
 | B3 | 桌面 `clean=false` + 每次随机 clientId + retained JSON LWT | `apps/desktop/src/mqtt/client.rs`、`MqttLiveWiring.tsx` | broker 堆积 2h 僵尸会话；每次异常断线在 `+/state` 下留一条永久 retained 垃圾，订阅方按 protobuf 解码失败 |
-| B4 | 本机快路径 FC 写入为 best-effort | `outbox-sender.ts attemptLocalFastPath` | 写入失败时其他人永远看不到 |
+| B4 | ~~本机快路径 FC 写入为 best-effort~~（已移除出站 local ingest；桌面统一 Cloud-first） | — | — |
 | B5 | 桌面订 `amux/<team>/+/rpc/res` | `teamclu-rpc.ts` | 收到全团队 RPC 响应（带宽 + 隐私） |
 | B6 | ACL hook 未启用（按仓库配置）+ 规则表与流量不符 | §2.4 | 无 topic 级隔离 |
 | B7 | inbox 载荷无 `team_id`；发送者其他设备收不到 | `push-dispatch.ts` | 跨团队 ping 触发无效列表重拉；多设备列表不同步 |

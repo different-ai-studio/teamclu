@@ -380,6 +380,8 @@ export interface MessagesBackend {
     sessionId: string,
     opts?: { limit?: number; cursor?: string | null },
   ): Promise<MessageHistoryPage>;
+  /** Soft lookup by id (RLS-scoped). Missing / forbidden → null. */
+  getMessage(messageId: string): Promise<MessageHistoryRow | null>;
   updateMessageContent(messageId: string, content: string): Promise<void>;
   listMessagesForSessionSince(sessionId: string, updatedAfter?: string | null): Promise<MessageSyncRow[]>;
 }

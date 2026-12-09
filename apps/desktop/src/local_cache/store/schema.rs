@@ -250,7 +250,6 @@ impl LocalCacheStore {
                 last_attempt_at         TEXT,
                 next_attempt_at         TEXT,
                 last_error              TEXT,
-                local_delivered_at      TEXT,
                 model                   TEXT,
                 created_at              TEXT NOT NULL,
                 updated_at              TEXT NOT NULL
@@ -267,16 +266,19 @@ impl LocalCacheStore {
         .await
         .ok();
 
-        // Set once the local daemon has the message (desktop fast path), so a
-        // retry only re-attempts the Cloud insert and never hands the agent
-        // the same prompt twice — including after an app restart.
-        conn.execute("ALTER TABLE outbox ADD COLUMN local_delivered_at TEXT", ())
+        // Drop the retired desktop local-ingest stamp (outbound fast path removed).
+        conn.execute("ALTER TABLE outbox DROP COLUMN local_delivered_at", ())
             .await
             .ok();
 
         // The model picked for this send. Without it a row reloaded after a
         // restart went out on the default model.
         conn.execute("ALTER TABLE outbox ADD COLUMN model TEXT", ())
+            .await
+            .ok();
+
+        // Flat quote/reply target for user sends.
+        conn.execute("ALTER TABLE outbox ADD COLUMN reply_to_message_id TEXT", ())
             .await
             .ok();
 

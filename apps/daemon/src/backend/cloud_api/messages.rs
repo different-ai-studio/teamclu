@@ -8,6 +8,8 @@ use serde_json::Value;
 #[derive(Deserialize)]
 pub(super) struct CloudPage<T> {
     pub(super) items: Vec<T>,
+    #[serde(rename = "nextCursor", default)]
+    pub(super) next_cursor: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -22,6 +24,8 @@ pub(super) struct CloudMessage {
     pub(super) metadata: Option<Value>,
     #[serde(rename = "createdAt")]
     pub(super) created_at: DateTime<Utc>,
+    #[serde(rename = "replyToMessageId", default)]
+    pub(super) reply_to_message_id: Option<String>,
 }
 
 impl CloudMessage {
@@ -34,6 +38,7 @@ impl CloudMessage {
             content: self.content,
             metadata_json: serde_json::to_string(&self.metadata.unwrap_or(Value::Null))?,
             created_at: self.created_at.timestamp(),
+            reply_to_message_id: self.reply_to_message_id.unwrap_or_default(),
         })
     }
 }
@@ -116,19 +121,55 @@ impl CloudApiBackend {
         session_id: &str,
         after_id: Option<&str>,
     ) -> BackendResult<Vec<StoredMessage>> {
-        let page: CloudPage<CloudMessage> = self
-            .get(&format!("/v1/sessions/{session_id}/messages"))
-            .await?;
+        let (page, _next) = self.list_session_messages_page_impl(session_id, None).await?;
         let mut seen_cursor = after_id.is_none();
         let mut out = Vec::new();
-        for row in page.items {
+        for row in page {
             if !seen_cursor {
                 seen_cursor = Some(row.id.as_str()) == after_id;
                 continue;
             }
-            out.push(row.into_stored_message()?);
+            out.push(row);
         }
         Ok(out)
+    }
+
+    /// Newest page first; `cursor` walks older pages via FC `nextCursor`.
+    pub(super) async fn list_session_messages_page_impl(
+        &self,
+        session_id: &str,
+        cursor: Option<&str>,
+    ) -> BackendResult<(Vec<StoredMessage>, Option<String>)> {
+        let mut path = format!("/v1/sessions/{session_id}/messages?limit=200");
+        if let Some(c) = cursor.map(str::trim).filter(|s| !s.is_empty()) {
+            path.push_str(&format!("&cursor={}", urlencoding::encode(c)));
+        }
+        let page: CloudPage<CloudMessage> = self.get(&path).await?;
+        let next = page
+            .next_cursor
+            .filter(|c| !c.trim().is_empty());
+        let mut out = Vec::with_capacity(page.items.len());
+        for row in page.items {
+            out.push(row.into_stored_message()?);
+        }
+        Ok((out, next))
+    }
+
+    /// O(1) parent lookup for quote injection. Soft 404 → `None`.
+    pub(super) async fn get_message_impl(
+        &self,
+        message_id: &str,
+    ) -> BackendResult<Option<StoredMessage>> {
+        let id = message_id.trim();
+        if id.is_empty() {
+            return Ok(None);
+        }
+        let path = format!("/v1/messages/{}", urlencoding::encode(id));
+        match self.get::<CloudMessage>(&path).await {
+            Ok(row) => Ok(Some(row.into_stored_message()?)),
+            Err(BackendError::NotFound(_)) => Ok(None),
+            Err(err) => Err(err),
+        }
     }
 
     pub(super) async fn insert_gateway_message_impl(
@@ -407,6 +448,7 @@ mod tests {
             content: "hello".to_string(),
             metadata: None,
             created_at: Utc.timestamp_opt(1_700_000_000, 0).unwrap(),
+            reply_to_message_id: None,
         }
     }
 
@@ -421,6 +463,33 @@ mod tests {
         assert_eq!(stored.content, "hello");
         assert_eq!(stored.metadata_json, "null");
         assert_eq!(stored.created_at, 1_700_000_000);
+    }
+
+    #[test]
+    fn cloud_page_parses_next_cursor() {
+        let page: CloudPage<CloudMessage> = serde_json::from_value(serde_json::json!({
+            "items": [{
+                "id": "m1",
+                "sessionId": "sess",
+                "senderActorId": "a1",
+                "kind": "text",
+                "content": "hi",
+                "createdAt": "2024-01-01T00:00:00Z"
+            }],
+            "nextCursor": "cursor-older"
+        }))
+        .unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.next_cursor.as_deref(), Some("cursor-older"));
+    }
+
+    #[test]
+    fn cloud_page_missing_next_cursor_is_none() {
+        let page: CloudPage<CloudMessage> = serde_json::from_value(serde_json::json!({
+            "items": []
+        }))
+        .unwrap();
+        assert!(page.next_cursor.is_none());
     }
 
     #[test]

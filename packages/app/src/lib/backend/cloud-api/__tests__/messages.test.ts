@@ -83,4 +83,37 @@ describe("messages module", () => {
     const mod = createMessagesModule(client);
     await expect(mod.updateMessageContent("message-1", "updated")).resolves.toBeUndefined();
   });
+
+  it("getMessage returns mapped row and soft-nulls 404", async () => {
+    const ok = mockClient({ "GET /v1/messages/message-1": cloudMessage });
+    await expect(createMessagesModule(ok).getMessage("message-1")).resolves.toMatchObject({
+      id: "message-1",
+    });
+
+    const missing = {
+      get: async () => {
+        const { CloudApiError } = await import("@/lib/backend/cloud-api/http");
+        throw new CloudApiError(404, "not_found", "missing", null);
+      },
+      post: async () => {
+        throw new Error("unused");
+      },
+      patch: async () => {
+        throw new Error("unused");
+      },
+      put: async () => {
+        throw new Error("unused");
+      },
+      delete: async () => {
+        throw new Error("unused");
+      },
+      postRaw: async () => {
+        throw new Error("unused");
+      },
+      getRaw: async () => {
+        throw new Error("unused");
+      },
+    };
+    await expect(createMessagesModule(missing as never).getMessage("missing")).resolves.toBeNull();
+  });
 });

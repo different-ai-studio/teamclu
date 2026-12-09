@@ -40,6 +40,8 @@ import { FileInputButton } from "./FileInputButton";
 import { ContextUsageBadge } from "./ContextUsageBadge";
 import { PermissionApprovalModeSelect } from "./PermissionApprovalModeSelect";
 import { type QueuedMessage } from "@/stores/session-types";
+import { AgentReplyQuote, jumpToMessageById } from "./AgentReplyQuote";
+import { useComposerReplyStore } from "@/stores/composer-reply-store";
 import {
   composerDraftKey,
   useComposerDraftStore,
@@ -343,6 +345,10 @@ export function ChatInputArea({
   // Subscribe to this session's draft only, so keystrokes do not re-render MessageList.
   const draftKey = composerDraftKey(activeSessionId);
   const inputValue = useComposerDraftStore((s) => s.textByKey[draftKey] ?? "");
+  const replyTarget = useComposerReplyStore((s) => s.byKey[draftKey] ?? null);
+  const clearReply = React.useCallback(() => {
+    useComposerReplyStore.getState().clear(activeSessionId);
+  }, [activeSessionId]);
 
   const handleInputChange = React.useCallback(
     (nextValue: string) => {
@@ -660,6 +666,29 @@ export function ChatInputArea({
             />
           ) : null}
 
+          {replyTarget ? (
+            <div
+              className="flex items-start gap-1 border-b border-border-soft px-3 pt-2.5 pb-1"
+              data-testid="composer-reply-bar"
+            >
+              <AgentReplyQuote
+                className="mb-0 min-w-0 flex-1"
+                authorName={replyTarget.authorName}
+                content={replyTarget.content}
+                onJump={() => jumpToMessageById(replyTarget.messageId)}
+              />
+              <button
+                type="button"
+                onClick={clearReply}
+                className="mt-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-panel hover:text-foreground"
+                title={t("chat.cancelReply", "取消引用")}
+                aria-label={t("chat.cancelReply", "取消引用")}
+                data-testid="composer-reply-clear"
+              >
+                <X className="size-3.5" />
+              </button>
+            </div>
+          ) : null}
           <VoiceRecordingStatus sessionId={activeSessionId} />
           <PromptInputBody>
             <PromptInputTextarea

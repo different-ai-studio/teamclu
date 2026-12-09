@@ -46,6 +46,18 @@ export function registerMessages(router) {
     return { body: message };
   });
 
+  router.get("/v1/messages/:messageId", async (ctx) => {
+    const message = await ctx.repository.getMessage(
+      decodeURIComponent(ctx.params.messageId),
+    );
+    // Same null→404 contract as patchMessage: RLS filtering to zero rows or a
+    // missing id must not look like success.
+    if (!message) {
+      throw new ApiError(404, "not_found", "message not found");
+    }
+    return { body: message };
+  });
+
   router.patch("/v1/messages/:messageId", async (ctx) => {
     const patch = ctx.json ?? {};
     const message = await ctx.repository.patchMessage(decodeURIComponent(ctx.params.messageId), patch);

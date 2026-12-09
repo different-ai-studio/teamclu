@@ -23,6 +23,8 @@ export interface OutboxEntry {
   mentionActorIds: string[];
   displayMentionActorIds?: string[];
   attachmentUrls: string[];
+  /** Parent message this send quotes (flat reply). */
+  replyToMessageId?: string | null;
   /** Cloud workspace UUID captured at enqueue — survives outbox retries. */
   workspaceIdHint?: string | null;
   state: OutboxState;
@@ -30,12 +32,6 @@ export interface OutboxEntry {
   lastAttemptAt: string | null;
   nextAttemptAt: string | null;
   lastError: string | null;
-  /**
-   * When the local daemon took this message (desktop fast path). From then on
-   * an attempt only re-tries the Cloud insert: the agent already has the
-   * prompt, and handing it over again would run the turn twice.
-   */
-  localDeliveredAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -74,7 +70,6 @@ interface OutboxStore {
         | "lastAttemptAt"
         | "nextAttemptAt"
         | "lastError"
-        | "localDeliveredAt"
       >
     >,
   ) => Promise<void>;
@@ -101,12 +96,12 @@ const rowToEntry = (r: OutboxRow): OutboxEntry => ({
   attachmentUrls: r.attachmentUrlsJson
     ? (JSON.parse(r.attachmentUrlsJson) as string[])
     : [],
+  replyToMessageId: r.replyToMessageId ?? null,
   state: r.state as OutboxState,
   attemptCount: r.attemptCount,
   lastAttemptAt: r.lastAttemptAt ?? null,
   nextAttemptAt: r.nextAttemptAt ?? null,
   lastError: r.lastError ?? null,
-  localDeliveredAt: r.localDeliveredAt ?? null,
   createdAt: r.createdAt,
   updatedAt: r.updatedAt,
 });
@@ -126,12 +121,12 @@ const entryToRow = (e: OutboxEntry): OutboxRow => ({
       : null,
   attachmentUrlsJson:
     e.attachmentUrls.length > 0 ? JSON.stringify(e.attachmentUrls) : null,
+  replyToMessageId: e.replyToMessageId?.trim() || null,
   state: e.state,
   attemptCount: e.attemptCount,
   lastAttemptAt: e.lastAttemptAt,
   nextAttemptAt: e.nextAttemptAt,
   lastError: e.lastError,
-  localDeliveredAt: e.localDeliveredAt ?? null,
   createdAt: e.createdAt,
   updatedAt: e.updatedAt,
 });

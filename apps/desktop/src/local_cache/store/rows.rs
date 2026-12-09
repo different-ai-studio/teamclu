@@ -119,13 +119,12 @@ pub struct OutboxRow {
     pub last_attempt_at: Option<String>,
     pub next_attempt_at: Option<String>,
     pub last_error: Option<String>,
-    /// When the local daemon took the message (desktop fast path). Retries
-    /// after this only re-attempt the Cloud insert.
-    #[serde(default)]
-    pub local_delivered_at: Option<String>,
     /// The model picked for this send; fixed at enqueue.
     #[serde(default)]
     pub model: Option<String>,
+    /// Parent message this send quotes (flat reply).
+    #[serde(default)]
+    pub reply_to_message_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }

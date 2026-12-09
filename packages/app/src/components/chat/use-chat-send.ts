@@ -21,6 +21,7 @@ import { useOutboxStore } from "@/stores/outbox-store";
 import { useRuntimeStateStore } from "@/stores/runtime-state-store";
 import { useCurrentTeamStore } from "@/stores/current-team";
 import { notePendingAgentReplyTo } from "@/lib/messages/pending-agent-reply-to";
+import { useComposerReplyStore } from "@/stores/composer-reply-store";
 import { useAuthStore } from "@/stores/auth-store";
 import { bumpSessionListLastMessage } from "@/lib/session/session-list-preview";
 import { useSessionListStore } from "@/stores/session-list-store";
@@ -523,6 +524,8 @@ export function useChatSend({
             ...summarizeText(outgoing),
           });
 
+          const replyTarget = useComposerReplyStore.getState().get(sid);
+          const replyToMessageId = replyTarget?.messageId?.trim() || "";
           const msg = createMessage(MessageSchema, {
             messageId,
             sessionId: sid,
@@ -532,6 +535,7 @@ export function useChatSend({
             metadataJson: JSON.stringify(outgoingMetadata),
             createdAt,
             model: outgoingModel,
+            ...(replyToMessageId ? { replyToMessageId } : {}),
           });
 
           // 1. Optimistic UI append.
@@ -602,12 +606,15 @@ export function useChatSend({
             mentionActorIds,
             displayMentionActorIds,
             attachmentUrls,
+            replyToMessageId: replyToMessageId || null,
             workspaceIdHint: null,
           });
+          useComposerReplyStore.getState().clear(sid);
           sessionFlowLog("send.outbox_enqueue.ok", {
             sessionId: sid,
             teamId: teamIdForSend,
             messageId,
+            replyToMessageId: replyToMessageId || null,
           });
           if (agentRuntimeIdsForSend.length > 0) {
             notePendingAgentReplyTo(sid, agentRuntimeIdsForSend, messageId);

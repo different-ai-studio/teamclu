@@ -49,4 +49,25 @@ describe("AgentReplyQuote", () => {
       body: "sleep10",
     });
   });
+
+  it("hard-caps quote body length so same-width stacks stay bounded", () => {
+    const long = "一二三四五六七八九十".repeat(5);
+    const { body } = parseReplyQuoteContent(long, 24);
+    expect(body.length).toBeLessThanOrEqual(24);
+    expect(body.endsWith("…")).toBe(true);
+  });
+
+  it("keeps overflow guards on the quote strip root", () => {
+    render(
+      <AgentReplyQuote
+        authorName={"很长很长的显示名".repeat(4)}
+        content={`[Mentioned agents: VeryLongAgentNameHere]\n${"x".repeat(200)}`}
+        onJump={() => {}}
+        maxBodyLen={24}
+      />,
+    );
+    const quote = screen.getByTestId("agent-reply-quote");
+    expect(quote.className).toContain("overflow-hidden");
+    expect(quote.className).toContain("min-w-0");
+  });
 });

@@ -26,14 +26,13 @@ const SEND_STAGES = new Set<TraceStage>([
   'mqtt.publish',
   'runtime.ensure',
   'runtime.start',
-  'local.ingest',
   'agent.turn',
 ])
 
 const STRIP_STAGES: Array<{ id: SendStripStage['id']; label: string; stages: TraceStage[] }> = [
   { id: 'enqueue', label: '入队', stages: ['send.enqueue', 'outbox.attempt'] },
   { id: 'cloud', label: 'Cloud', stages: ['cloud.insert'] },
-  { id: 'mqtt', label: 'MQTT', stages: ['mqtt.publish', 'local.ingest'] },
+  { id: 'mqtt', label: 'MQTT', stages: ['mqtt.publish'] },
   { id: 'runtime', label: 'Runtime', stages: ['runtime.ensure', 'runtime.start'] },
   { id: 'turn', label: 'Turn', stages: ['agent.turn'] },
 ]

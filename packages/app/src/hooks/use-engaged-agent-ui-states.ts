@@ -152,6 +152,12 @@ function computeProvisionalState(
   context: SessionAgentContext,
   contextKey: string,
   now: number,
+  /**
+   * Live `/v1/info.mqtt_connected` for THIS machine's daemon. Only meaningful
+   * when `agent` is the local daemon — remotes keep MQTT presence / RPC.
+   * Refs #2247: composer previously omitted this and painted false offline.
+   */
+  daemonMqttConnected: boolean | null = null,
 ): SessionAgentUiState {
   const dbRuntimeId = agentToRuntimeId.get(agent.id)
   const entry = resolveProvisionalRuntimeEntry(agent, agentToRuntimeId, byRuntimeId, context)
@@ -177,6 +183,9 @@ function computeProvisionalState(
   const devicePresence = mergeAgentDevicePresence({
     mqttOnline,
     isLocalDaemon: isLocalAgent,
+    // Same override the sidebar / wake path already use: local daemon HTTP
+    // mqtt_connected wins over a stale offline MQTT retain (#2247).
+    daemonMqttConnected: isLocalAgent ? daemonMqttConnected : null,
     localHttpOk:
       isLocalAgent && currentReachability?.status === 'reachable'
         ? true
@@ -265,6 +274,7 @@ function shouldProbeAgent(
   context: SessionAgentContext,
   contextKey: string,
   now: number,
+  daemonMqttConnected: boolean | null = null,
 ): boolean {
   if (isSupersededLocalAgent(agent.id)) return false
 
@@ -281,6 +291,7 @@ function shouldProbeAgent(
     context,
     contextKey,
     now,
+    daemonMqttConnected,
   )
   if (state === 'stale') return false
 
@@ -487,6 +498,7 @@ export function useEngagedAgentUiStates(
           stableContext,
           contextKey,
           now,
+          daemonMqttConnected,
         )
         const previousSince = prev[agent.id]
         if (
@@ -569,6 +581,7 @@ export function useEngagedAgentUiStates(
     defaultCatalogByActorId,
     stableContext,
     contextKey,
+    daemonMqttConnected,
   ])
 
   // One sweep decides, per engaged agent, whether a reachability probe is due
@@ -597,6 +610,7 @@ export function useEngagedAgentUiStates(
           stableContext,
           contextKey,
           now,
+          daemonMqttConnected,
         )
       ) {
         continue
@@ -663,6 +677,7 @@ export function useEngagedAgentUiStates(
     defaultCatalogByActorId,
     stableContext,
     contextKey,
+    daemonMqttConnected,
   ])
 
   React.useEffect(() => {
@@ -689,6 +704,7 @@ export function useEngagedAgentUiStates(
         stableContext,
         contextKey,
         now,
+        daemonMqttConnected,
       )
       return {
         agent,

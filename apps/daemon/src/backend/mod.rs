@@ -696,6 +696,25 @@ pub trait Backend: Send + Sync {
         after_id: Option<&str>,
     ) -> BackendResult<Vec<StoredMessage>>;
 
+    /// One page of session messages walking **backward** from newest (FC list
+    /// contract). `cursor` is the opaque `nextCursor` from a prior page.
+    /// Default: a single `messages_after_cursor` page with no further cursor.
+    async fn list_session_messages_page(
+        &self,
+        session_id: &str,
+        cursor: Option<&str>,
+    ) -> BackendResult<(Vec<StoredMessage>, Option<String>)> {
+        let _ = cursor;
+        Ok((self.messages_after_cursor(session_id, None).await?, None))
+    }
+
+    /// One message by id (`GET /v1/messages/{id}`). `Ok(None)` when missing
+    /// or inaccessible under RLS. Default: always `None` (no Cloud surface).
+    async fn get_message(&self, message_id: &str) -> BackendResult<Option<StoredMessage>> {
+        let _ = message_id;
+        Ok(None)
+    }
+
     /// Persist the read cursor on the participant row that owns it (ADR-0005),
     /// addressed by (session, actor) rather than by a per-spawn row id.
     async fn update_session_cursor(
