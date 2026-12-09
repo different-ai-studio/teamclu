@@ -36,6 +36,9 @@ mod mqtt;
 mod node_install;
 #[path = "../src/pi_install/mod.rs"]
 mod pi_install;
+// `http::tools` and the pi host PATH both reach for `crate::tools_install`.
+#[path = "../src/tools_install.rs"]
+mod tools_install;
 #[path = "../src/process_util.rs"]
 mod process_util;
 #[path = "../src/proto.rs"]
