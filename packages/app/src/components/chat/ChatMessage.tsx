@@ -45,6 +45,7 @@ import {
   USER_REPLY_QUOTE_MAX_BODY_LEN,
   jumpToMessageById,
 } from "./AgentReplyQuote";
+import { useResolveReplyParent } from "./use-resolve-reply-parent";
 import { ThreadBadge } from "./ThreadBadge";
 import { MessageActionIconButton } from "./MessageActionIconButton";
 import { useActorDisplayName } from "@/hooks/use-actor-display-name";
@@ -147,7 +148,13 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
     MessagePart[] | null
   >(null);
   const [processHydrating, setProcessHydrating] = React.useState(false);
-  const replyAuthorResolved = useActorDisplayName(replyToMessage?.senderActorId);
+  const resolvedReplyParent = useResolveReplyParent(
+    message.replyToMessageId,
+    replyToMessage,
+  );
+  const replyAuthorResolved = useActorDisplayName(
+    resolvedReplyParent?.senderActorId,
+  );
   const selfAuthorResolved = useActorDisplayName(message.senderActorId);
   const myActorId = useCurrentTeamStore((s) => s.currentMember?.id);
   const isSelfUser = Boolean(
@@ -157,16 +164,19 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
       message.senderActorId === myActorId,
   );
   const replyAuthorName = React.useMemo(() => {
-    if (!replyToMessage) return "";
+    if (!resolvedReplyParent) return "";
     if (
       myActorId &&
-      replyToMessage.senderActorId &&
-      replyToMessage.senderActorId === myActorId
+      resolvedReplyParent.senderActorId &&
+      resolvedReplyParent.senderActorId === myActorId
     ) {
       return t("chat.you", "你");
     }
+    if (!resolvedReplyParent.senderActorId && !resolvedReplyParent.content) {
+      return t("chat.quotedMessage", "原消息");
+    }
     return replyAuthorResolved || t("chat.someone", "某人");
-  }, [replyToMessage, myActorId, replyAuthorResolved, t]);
+  }, [resolvedReplyParent, myActorId, replyAuthorResolved, t]);
 
   // Live agent output is rendered by the v2 stream bubbles
   // (StreamingAgentBubble); a persisted ChatMessage always shows its own
@@ -433,11 +443,14 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
         timestamp={latestMessage.isStreaming ? undefined : latestMessage.timestamp}
       />
       {/* Agent notes keep the quote above the memo body (left-aligned). */}
-      {!isUser && replyToMessage ? (
+      {!isUser && resolvedReplyParent ? (
         <AgentReplyQuote
           authorName={replyAuthorName}
-          content={replyToMessage.content || ""}
-          onJump={() => jumpToMessageById(replyToMessage.id)}
+          content={
+            resolvedReplyParent.content ||
+            t("chat.quotedMessageUnavailable", "内容暂不可用")
+          }
+          onJump={() => jumpToMessageById(resolvedReplyParent.id)}
         />
       ) : null}
 
@@ -545,13 +558,16 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
               isSelfUser ? "max-w-[85%]" : "max-w-[65%]",
             )}
           >
-            {replyToMessage ? (
+            {resolvedReplyParent ? (
               <AgentReplyQuote
                 className="mb-0 w-full min-w-0 max-w-none"
                 authorName={replyAuthorName}
-                content={replyToMessage.content || ""}
+                content={
+                  resolvedReplyParent.content ||
+                  t("chat.quotedMessageUnavailable", "内容暂不可用")
+                }
                 maxBodyLen={USER_REPLY_QUOTE_MAX_BODY_LEN}
-                onJump={() => jumpToMessageById(replyToMessage.id)}
+                onJump={() => jumpToMessageById(resolvedReplyParent.id)}
               />
             ) : null}
             <MessageContent className="w-full min-w-0 max-w-none">

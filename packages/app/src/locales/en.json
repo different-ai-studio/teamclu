@@ -848,6 +848,8 @@
     "reply": "Quote",
     "cancelReply": "Cancel quote",
     "replyToPrefix": "Reply to",
+    "quotedMessage": "Original message",
+    "quotedMessageUnavailable": "Content unavailable",
     "you": "You",
     "someone": "Someone",
     "messagesQueued": "{{count}} messages queued",

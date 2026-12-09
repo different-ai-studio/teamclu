@@ -12,6 +12,7 @@
 
 import { isAgentActorType } from "@/lib/actor/actor-type";
 import { BackendError, getBackend } from "@/lib/backend";
+import { CloudApiError } from "@/lib/backend/cloud-api/http";
 import { ensureAgentRuntimesForSession } from "@/lib/teamclu/ensure-agent-runtime";
 import { resolveSessionWorkspaceHintForRuntimeStart } from "@/lib/teamclu/resolve-runtime-start-workspace";
 import {
@@ -30,6 +31,7 @@ import { bumpSessionListLastMessage } from "@/lib/session/session-list-preview";
 import { maybeAutoTitleSessionFromFirstMessage } from "@/lib/session/session-auto-title";
 import { useSessionListStore } from "@/stores/session-list-store";
 import { permanentSendRejection } from "@/lib/messages/send-rejection";
+import { isReplyToFkFailure } from "@/lib/messages/is-reply-to-fk-failure";
 import i18n from "@/lib/i18n";
 
 const TICK_MS = 1000;
@@ -63,6 +65,11 @@ async function resolveLocalDaemonActorIdIfTauri(): Promise<string | null> {
   }
 }
 
+function isIdConflict(error: unknown): boolean {
+  if (error instanceof BackendError && error.category === "Conflict") return true;
+  return error instanceof CloudApiError && error.status === 409;
+}
+
 async function insertOutgoingCloud(
   entry: OutboxEntry,
   metadata: Record<string, unknown>,
@@ -73,25 +80,48 @@ async function insertOutgoingCloud(
     teamId: entry.teamId,
   });
   let duplicateAlreadyInserted = false;
+  const replyTo = entry.replyToMessageId?.trim() || null;
+  const payload = {
+    id: entry.messageId,
+    teamId: entry.teamId,
+    sessionId: entry.sessionId,
+    senderActorId: entry.senderActorId,
+    kind: "text" as const,
+    content: entry.content,
+    model: entry.model ?? null,
+    metadata,
+    createdAt: entry.createdAt,
+    ...(replyTo ? { replyToMessageId: replyTo } : {}),
+  };
   try {
-    const replyTo = entry.replyToMessageId?.trim() || null;
-    await getBackend().messages.insertOutgoingMessage({
-      id: entry.messageId,
-      teamId: entry.teamId,
-      sessionId: entry.sessionId,
-      senderActorId: entry.senderActorId,
-      kind: "text",
-      content: entry.content,
-      model: entry.model ?? null,
-      metadata,
-      createdAt: entry.createdAt,
-      ...(replyTo ? { replyToMessageId: replyTo } : {}),
-    });
+    await getBackend().messages.insertOutgoingMessage(payload);
   } catch (error) {
     // Conflict on `id` means this same message already landed on a prior
     // attempt (the network round-trip dropped before we got the ACK).
-    if (error instanceof BackendError && error.category === "Conflict") {
+    if (isIdConflict(error)) {
       duplicateAlreadyInserted = true;
+    } else if (isReplyToFkFailure(error, Boolean(replyTo))) {
+      // Parent gone / never persisted — keep the send, drop the quote link.
+      sessionFlowLog("outbox_sender.message_insert.reply_to_stripped", {
+        messageId: entry.messageId,
+        sessionId: entry.sessionId,
+        teamId: entry.teamId,
+        replyToMessageId: replyTo,
+      });
+      const { replyToMessageId: _ignored, ...withoutReply } = {
+        ...payload,
+        replyToMessageId: replyTo ?? undefined,
+      };
+      void _ignored;
+      try {
+        await getBackend().messages.insertOutgoingMessage(withoutReply);
+      } catch (retryError) {
+        if (isIdConflict(retryError)) {
+          duplicateAlreadyInserted = true;
+        } else {
+          throw retryError;
+        }
+      }
     } else {
       throw error;
     }

@@ -4,7 +4,7 @@ import type {
   MessagesBackend,
   OutgoingMessageInput,
 } from "@/lib/backend/types";
-import type { CloudApiClient } from "@/lib/backend/cloud-api/http";
+import { CloudApiError, type CloudApiClient } from "@/lib/backend/cloud-api/http";
 import { fetchAllSyncPages } from "@/lib/backend/cloud-api/sync-paging";
 
 type CloudMessage = {
@@ -77,6 +77,17 @@ export function createMessagesModule(client: CloudApiClient): MessagesBackend {
         { idempotencyKey: input.id },
       );
       return mapMessage(message);
+    },
+    async getMessage(messageId: string): Promise<MessageHistoryRow | null> {
+      try {
+        const message = await client.get<CloudMessage>(
+          `/v1/messages/${encodeURIComponent(messageId)}`,
+        );
+        return mapMessage(message);
+      } catch (error) {
+        if (error instanceof CloudApiError && error.status === 404) return null;
+        throw error;
+      }
     },
     async updateMessageContent(messageId: string, content: string): Promise<void> {
       await client.patch<CloudMessage>(`/v1/messages/${encodeURIComponent(messageId)}`, { content });

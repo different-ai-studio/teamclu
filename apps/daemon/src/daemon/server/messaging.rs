@@ -1593,10 +1593,12 @@ impl DaemonServer {
             }
         }
 
-        // Cold miss: one GET by id. Failure / 404 → drop quote only; never
-        // block send_prompt / cursor for the current message body.
-        match self.backend.get_message(reply_to).await {
-            Ok(Some(row)) => {
+        // Cold miss: one GET by id, bounded so a slow Cloud never HOL-blocks
+        // send_prompt. Failure / 404 / timeout → drop quote only.
+        const QUOTE_GET_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+        let lookup = tokio::time::timeout(QUOTE_GET_TIMEOUT, self.backend.get_message(reply_to)).await;
+        match lookup {
+            Ok(Ok(Some(row))) => {
                 let sender_display: String = row.sender_actor_id.chars().take(8).collect();
                 self.insert_quote_snippet(
                     row.id.clone(),
@@ -1607,13 +1609,21 @@ impl DaemonServer {
                 );
                 self.quote_snippets.get(reply_to).map(|s| s.as_quoted_text())
             }
-            Ok(None) => None,
-            Err(err) => {
+            Ok(Ok(None)) => None,
+            Ok(Err(err)) => {
                 warn!(
                     session_id = %session_id,
                     reply_to = %reply_to,
                     err = %err,
                     "resolve_quoted_text: cloud get_message failed; continuing without quote"
+                );
+                None
+            }
+            Err(_elapsed) => {
+                warn!(
+                    session_id = %session_id,
+                    reply_to = %reply_to,
+                    "resolve_quoted_text: cloud get_message timed out; continuing without quote"
                 );
                 None
             }

@@ -557,7 +557,6 @@ mod tests {
             None,
             None,
             None,
-            None,
         )
         .await
         .unwrap();
@@ -587,7 +586,6 @@ mod tests {
             None,
             None,
             test_dispatcher(),
-            None,
             None,
             None,
             None,
@@ -645,7 +643,6 @@ mod tests {
             None,
             None,
             test_dispatcher(),
-            None,
             None,
             None,
             None,
@@ -917,7 +914,6 @@ mod tests {
             None,
             None,
             None,
-            None,
         )
         .await
         .unwrap();
@@ -992,7 +988,6 @@ mod tests {
             None,
             None,
             test_dispatcher(),
-            None,
             None,
             None,
             None,
@@ -1083,7 +1078,6 @@ mod tests {
             None,
             None,
             test_dispatcher(),
-            None,
             None,
             None,
             None,
@@ -1189,7 +1183,6 @@ mod tests {
             None,
             None,
             test_dispatcher(),
-            None,
             None,
             None,
             None,
@@ -1322,7 +1315,6 @@ mod tests {
             None,
             None,
             None,
-            None,
         )
         .await
         .unwrap();
@@ -1417,7 +1409,6 @@ mod tests {
             test_dispatcher(),
             None,
             Some(backend_dyn),
-            None,
             None,
             None,
             None,
@@ -1572,7 +1563,6 @@ mod tests {
             None,
             None,
             None,
-            None,
             Some(reconciler),
             None,
             None,
@@ -1720,7 +1710,6 @@ mod tests {
             None,
             None,
             test_dispatcher(),
-            None,
             None,
             None,
             None,
@@ -2005,7 +1994,6 @@ mod tests {
             None,
             None,
             None,
-            None,
             Some(Arc::clone(&service)),
             Some(prompt_service),
             None,
@@ -2077,7 +2065,6 @@ mod tests {
             None,
             None,
             test_dispatcher(),
-            None,
             None,
             None,
             None,

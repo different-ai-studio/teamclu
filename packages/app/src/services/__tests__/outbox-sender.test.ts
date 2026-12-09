@@ -461,4 +461,44 @@ describe('outbox sender', () => {
     })
     expect(resolveSessionWorkspaceHintForRuntimeStart).toHaveBeenCalled()
   })
+
+  it('strips replyToMessageId and retries once on reply_to FK failure', async () => {
+    mocks.insertOutgoingMessage
+      .mockRejectedValueOnce(
+        new Error(
+          'insert or update on table "messages" violates foreign key constraint "messages_reply_to_message_id_fkey"',
+        ),
+      )
+      .mockResolvedValueOnce({})
+
+    const { useOutboxStore } = await import('@/stores/outbox-store')
+    const { startOutboxSender } = await import('../outbox-sender')
+
+    await useOutboxStore.getState().enqueue({
+      messageId: 'msg-fk',
+      teamId: 'team-1',
+      sessionId: 'sess-fk',
+      senderActorId: 'member-1',
+      content: 'quote gone parent',
+      model: null,
+      mentionActorIds: [],
+      attachmentUrls: [],
+      replyToMessageId: 'missing-parent',
+    })
+
+    startOutboxSender()
+
+    await vi.waitFor(() => {
+      expect(mocks.insertOutgoingMessage).toHaveBeenCalledTimes(2)
+    })
+    expect(mocks.insertOutgoingMessage.mock.calls[0][0]).toEqual(
+      expect.objectContaining({ replyToMessageId: 'missing-parent' }),
+    )
+    expect(mocks.insertOutgoingMessage.mock.calls[1][0]).toEqual(
+      expect.not.objectContaining({ replyToMessageId: expect.anything() }),
+    )
+    await vi.waitFor(() => {
+      expect(useOutboxStore.getState().byId['msg-fk']?.state).toBe('delivered')
+    })
+  })
 })
