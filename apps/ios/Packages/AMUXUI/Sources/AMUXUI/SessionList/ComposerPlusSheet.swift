@@ -91,7 +91,7 @@ struct ComposerPlusSheet: View {
                 var urls: [URL] = []
                 for item in items {
                     if let data = try? await item.loadTransferable(type: Data.self),
-                       let url = Self.writeImage(data) {
+                       let url = await Self.writeImageInBackground(data) {
                         urls.append(url)
                     }
                 }
@@ -148,7 +148,7 @@ struct ComposerPlusSheet: View {
         Task {
             let data = await recent.fullImageData(for: asset)
             loadingAssetID = nil
-            guard let data, let url = Self.writeImage(data) else { return }
+            guard let data, let url = await Self.writeImageInBackground(data) else { return }
             finish(with: [url])
         }
     }
@@ -216,11 +216,16 @@ struct ComposerPlusSheet: View {
     }
 
     /// Library photos are downscaled and re-encoded before upload (#710).
-    static func writeImage(_ data: Data) -> URL? {
+    /// Off the main actor: callers await `writeImageInBackground`.
+    nonisolated static func writeImage(_ data: Data) -> URL? {
         let compressed = AttachmentDrawerSheet.compressedJPEGData(from: data)
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("photo-\(UUID().uuidString).jpg")
         return (try? compressed.write(to: url)) != nil ? url : nil
+    }
+
+    static func writeImageInBackground(_ data: Data) async -> URL? {
+        await Task.detached(priority: .userInitiated) { writeImage(data) }.value
     }
 
     /// Files from the importer are security-scoped and may vanish once the

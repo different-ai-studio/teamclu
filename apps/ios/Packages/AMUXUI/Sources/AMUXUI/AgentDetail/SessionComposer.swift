@@ -465,11 +465,17 @@ struct SessionComposer: View {
     }
 
     private func addImageAttachment(_ data: Data) {
-        let compressed = AttachmentDrawerSheet.compressedJPEGData(from: data)
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("pasted-\(UUID().uuidString).jpg")
-        guard (try? compressed.write(to: url)) != nil else { return }
-        addAttachment(url)
+        Task {
+            // Decode + re-encode off the main actor.
+            let url = await Task.detached(priority: .userInitiated) { () -> URL? in
+                let compressed = AttachmentDrawerSheet.compressedJPEGData(from: data)
+                let url = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("pasted-\(UUID().uuidString).jpg")
+                return (try? compressed.write(to: url)) != nil ? url : nil
+            }.value
+            guard let url else { return }
+            addAttachment(url)
+        }
     }
 
     /// Into the tray, uploading right away (when there is a session to

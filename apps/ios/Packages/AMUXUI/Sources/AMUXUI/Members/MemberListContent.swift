@@ -75,25 +75,31 @@ public struct MemberListContent: View {
         }
     }
 
-    private var humans: [CachedActor] { filtered.filter(\.isMember) }
-    private var agents: [CachedActor] { filtered.filter(\.isAgent) }
-
-    private var kindFilteredHumans: [CachedActor] {
-        kindFilter == .agents ? [] : humans
+    /// The search filter and the human/agent split, computed once per render:
+    /// these used to be computed properties read about six times a body,
+    /// each re-folding the search text against every actor.
+    private struct ActorPartition {
+        let isEmpty: Bool
+        let humans: [CachedActor]
+        let agents: [CachedActor]
     }
 
-    private var kindFilteredAgents: [CachedActor] {
-        kindFilter == .humans ? [] : agents
+    private func makePartition() -> ActorPartition {
+        let all = filtered
+        return ActorPartition(isEmpty: all.isEmpty,
+                              humans: all.filter(\.isMember),
+                              agents: all.filter(\.isAgent))
     }
 
-    private var kindSegments: [SegmentedFilterBar<ActorKindFilter>.Segment] {
+    private func kindSegments(_ part: ActorPartition) -> [SegmentedFilterBar<ActorKindFilter>.Segment] {
+        let humans = part.humans, agents = part.agents
         // "All" deliberately counts only `humans + agents` (what the row
         // sections actually render). `filtered.count` also picks up
         // gateway-only `actor_type='external'` rows (e.g. a WeCom bridge
         // actor) which today land in neither section — using it for the
         // pill would print "All · 4" alongside "Humans · 3 / Agents · 0",
         // a phantom row the user can never see.
-        [
+        return [
             .init(tag: .all,    title: String(localized: "All"),    count: humans.count + agents.count),
             .init(tag: .humans, title: ActorKindLabel.member, count: humans.count),
             .init(tag: .agents, title: ActorKindLabel.agent, count: agents.count),
@@ -101,16 +107,19 @@ public struct MemberListContent: View {
     }
 
     public var body: some View {
+        let part = makePartition()
+        let kindFilteredHumans = kindFilter == .agents ? [] : part.humans
+        let kindFilteredAgents = kindFilter == .humans ? [] : part.agents
         Group {
             if actors.isEmpty {
                 ContentUnavailableView("No Actors Yet", systemImage: "person.2",
                                        description: Text("Invite teammates or agents to see them here."))
-            } else if filtered.isEmpty {
+            } else if part.isEmpty {
                 ContentUnavailableView.search(text: searchText)
             } else {
                 List {
                     Section {
-                        SegmentedFilterBar(segments: kindSegments, selection: $kindFilter)
+                        SegmentedFilterBar(segments: kindSegments(part), selection: $kindFilter)
                             .padding(.horizontal, 16)
                             .padding(.top, 4)
                             .padding(.bottom, 12)
