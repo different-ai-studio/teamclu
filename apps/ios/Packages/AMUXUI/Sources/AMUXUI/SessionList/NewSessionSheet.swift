@@ -227,6 +227,7 @@ public struct NewSessionSheet: View {
         } message: {
             Text("The session was started and your message was sent without them.")
         }
+        .sensoryFeedback(trigger: errorMessage) { _, new in new == nil ? nil : .error }
         .sheet(isPresented: $showMemberPicker) {
             MemberListView(
                 selected: Set(collaborators.filter { !$0.isAgent }.map(\.actorId)),

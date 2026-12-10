@@ -416,6 +416,7 @@ public struct SessionDetailView: View {
                     }
                     if notificationPrefsStore != nil || pushPrefs != nil {
                         Button {
+                            Haptics.impact()
                             Task {
                                 let sessionID = viewModel.session?.sessionId ?? ""
                                 if let store = notificationPrefsStore {
@@ -440,6 +441,7 @@ public struct SessionDetailView: View {
                         // (allow-once each time). Local to this device,
                         // mirroring the desktop's per-session mode.
                         Button {
+                            Haptics.impact()
                             session.autoApprovePermissions.toggle()
                             try? modelContext.save()
                         } label: {
@@ -935,9 +937,18 @@ public struct SessionDetailView: View {
         ChatMetrics.shared.add(.turnRender, key: viewModel.session?.sessionId ?? "", "body_evals", 1)
     }
 
+    /// A reply finished; a send failed; something new landed below while
+    /// reading further up.
+    private var liveSessionSurfaceWithFeedback: some View {
+        liveSessionSurface
+            .sensoryFeedback(.success, trigger: viewModel.completedTurnCount)
+            .sensoryFeedback(trigger: viewModel.sendErrorMessage) { _, new in new == nil ? nil : .error }
+            .sensoryFeedback(trigger: unseenCount) { old, new in new > old ? .selection : nil }
+    }
+
     public var body: some View {
         let _ = recordBodyEvaluation()
-        liveSessionSurface
+        liveSessionSurfaceWithFeedback
         .sheet(isPresented: $isMemberSheetPresented) {
             SessionMemberSheet(
                 humans: viewModel.memberSheetHumans.map { h in

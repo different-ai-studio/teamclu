@@ -57,6 +57,10 @@ struct SessionComposer: View {
     @State private var uploadManager: AttachmentUploadManager?
     @Environment(\.modelContext) private var modelContext
 
+    private var failedUploadCount: Int {
+        uploadingAttachments.values.filter { $0.uploadState == .failed }.count
+    }
+
     private var hasText: Bool {
         !promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -186,6 +190,7 @@ struct SessionComposer: View {
             recomputeMentionCandidates()
         }
         .onChange(of: availableCommands) { _, _ in recomputeSlashCandidates() }
+        .sensoryFeedback(trigger: failedUploadCount) { old, new in new > old ? .error : nil }
         .onChange(of: inputFocused) { _, _ in refreshPasteboardImageFlag() }
         .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in
             refreshPasteboardImageFlag()
@@ -242,14 +247,17 @@ struct SessionComposer: View {
     private var composerBar: some View {
         HStack(alignment: .bottom, spacing: 10) {
             HStack(alignment: .bottom, spacing: 0) {
-                Button { showDrawer = true } label: {
+                Button {
+                    Haptics.tap()
+                    showDrawer = true
+                } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 20, weight: .regular))
                         .foregroundStyle(Color.amux.onyx)
                         .frame(width: ComposerMetrics.innerButton, height: ComposerMetrics.innerButton)
                         .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
                 .accessibilityLabel("Attach")
                 .accessibilityIdentifier("composer.plusButton")
 
@@ -337,7 +345,7 @@ struct SessionComposer: View {
                     .background(Circle().fill(Color.amux.cinnabarDeep))
                     .contentShape(Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressable)
             .accessibilityLabel("Stop recording")
             .accessibilityIdentifier("composer.stopRecordingButton")
 
@@ -350,16 +358,27 @@ struct SessionComposer: View {
                     let storageURLs = uploadingAttachments.values
                         .compactMap { $0.storageURL }
                         .compactMap { URL(string: $0) }
-                    // Drop focus before handing the text off: the keyboard
-                    // goes away and the IME commits any marked text, so the
-                    // host's `promptText = ""` empties the field for real.
-                    inputFocused = false
+                    // The keyboard stays up, as in IM apps. What dropping
+                    // focus used to buy — the IME committing marked text
+                    // (pinyin mid-composition), so the host's
+                    // `promptText = ""` empties the field for real — comes
+                    // from committing it explicitly, then handing off on the
+                    // next turn of the run loop once the binding has the
+                    // committed text.
+                    let committed = ComposerIME.commitMarkedText()
                     Haptics.tap()
-                    onSend(storageURLs)
-                    // The host clears the `attachments` tray; these are the
-                    // matching upload records. Without this they ride along
-                    // as storage URLs on the *next* message too.
-                    uploadingAttachments = [:]
+                    let send = {
+                        onSend(storageURLs)
+                        // The host clears the `attachments` tray; these are
+                        // the matching upload records. Without this they ride
+                        // along as storage URLs on the *next* message too.
+                        uploadingAttachments = [:]
+                    }
+                    if committed {
+                        DispatchQueue.main.async { send() }
+                    } else {
+                        send()
+                    }
                 }
             } label: {
                 // Filled, in the brand red, as IM send buttons are: the one
@@ -372,7 +391,7 @@ struct SessionComposer: View {
                     .opacity(hasUploadingAttachments || hasFailedAttachments ? 0.35 : 1)
                     .contentShape(Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressable)
             // A failed upload blocks sending rather than going out silently
             // without that file; its tile retries on tap or can be removed.
             .disabled(hasUploadingAttachments || hasFailedAttachments)
@@ -390,7 +409,7 @@ struct SessionComposer: View {
                     .frame(width: ComposerMetrics.innerButton, height: ComposerMetrics.innerButton)
                     .contentShape(Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressable)
             .accessibilityLabel("Voice input")
             .accessibilityIdentifier("composer.micButton")
         }
@@ -570,7 +589,7 @@ struct AttachmentThumbnailTile: View {
                     .symbolRenderingMode(.palette)
                     .foregroundStyle(.white, Color.black.opacity(0.55))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressable)
             .offset(x: 4, y: -4)
             .accessibilityLabel("Remove attachment")
         }
@@ -644,3 +663,35 @@ struct AttachmentThumbnailTile: View {
     }
 }
 
+
+/// Commits the focused field's IME marked text (pinyin still being
+/// composed) without resigning first responder, so a send can keep the
+/// keyboard up and still clear the field.
+@MainActor
+enum ComposerIME {
+    /// True when there was marked text to commit.
+    @discardableResult
+    static func commitMarkedText() -> Bool {
+        guard let input = FirstResponderProbe.current() as? UITextInput,
+              input.markedTextRange != nil else { return false }
+        input.unmarkText()
+        return true
+    }
+}
+
+@MainActor
+private enum FirstResponderProbe {
+    nonisolated(unsafe) static weak var found: UIResponder?
+
+    static func current() -> UIResponder? {
+        found = nil
+        UIApplication.shared.sendAction(#selector(UIResponder.amuxReportFirstResponder), to: nil, from: nil, for: nil)
+        return found
+    }
+}
+
+extension UIResponder {
+    @objc fileprivate func amuxReportFirstResponder() {
+        FirstResponderProbe.found = self
+    }
+}

@@ -290,6 +290,9 @@ public final class SessionDetailViewModel {
     /// covers raw text deltas and misses the thinking + tool_use phases.
     /// This flag flips on any ACP event arrival or sendPrompt, and
     /// clears on `statusChange:.idle` or after 10s of silence.
+    /// Bumped each time an agent's live turn settles on `idle` while the
+    /// session was working — the trigger for the "reply finished" haptic.
+    public private(set) var completedTurnCount = 0
     public private(set) var isAgentWorking: Bool = false {
         didSet { if isAgentWorking != oldValue { reportTurnActivity() } }
     }
@@ -3305,6 +3308,7 @@ public final class SessionDetailViewModel {
         interruptTimeoutTasks[bucket]?.cancel()
         interruptTimeoutTasks[bucket] = nil
         interruptPendingAgents.remove(bucket)
+        if isAgentWorking { completedTurnCount += 1 }
         // Single session-level "working" chip: idle from any runtime
         // drops it; the next real work event from a still-running agent
         // flips it back on (handleAcpEvent → markAgentWorking).

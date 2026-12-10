@@ -345,31 +345,38 @@ struct SessionListContent: View {
     @ViewBuilder
     private func sessionRow(_ session: Session, lookup: ParticipantLookup) -> some View {
         let runtime = liveAttachment(for: session)
-        HStack(spacing: 10) {
+        // A Button, not a tap gesture, so the row washes while pressed
+        // before the push — the press is the feedback that it took.
+        Button {
             if isEditing {
-                Image(systemName: selectedIDs.contains(session.sessionId) ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(selectedIDs.contains(session.sessionId) ? .blue : .secondary)
-                    .font(.title3)
-                    .onTapGesture { toggleSelection(session.sessionId) }
-            }
-            AgentRowView(
-                session: session,
-                runtime: runtime,
-                participants: participantPreviews(for: session, lookup: lookup),
-                isMuted: notificationPrefsStore?.isMuted(session.sessionId) ?? false,
-                activity: liveActivityStore?.activity(for: session.sessionId) ?? .quiet,
-                onOpenApp: teamAppsStore == nil ? nil : { openApp(of: session) }
-            )
-        }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if isEditing {
+                Haptics.selection()
                 toggleSelection(session.sessionId)
             } else {
                 viewModel.markAsRead(sessionId: session.sessionId)
                 navigationPath.append("session:\(session.sessionId)")
             }
+        } label: {
+            HStack(spacing: 10) {
+                if isEditing {
+                    Image(systemName: selectedIDs.contains(session.sessionId) ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(selectedIDs.contains(session.sessionId) ? .blue : .secondary)
+                        .font(.title3)
+                }
+                AgentRowView(
+                    session: session,
+                    runtime: runtime,
+                    participants: participantPreviews(for: session, lookup: lookup),
+                    isMuted: notificationPrefsStore?.isMuted(session.sessionId) ?? false,
+                    activity: liveActivityStore?.activity(for: session.sessionId) ?? .quiet,
+                    onOpenApp: teamAppsStore == nil ? nil : { openApp(of: session) }
+                )
+            }
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.rowPress)
+        // Keep the row's texts and its Open button reachable as before
+        // (UI tests find a row by its title text).
+        .accessibilityElement(children: .contain)
         .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
         // Plain-list rows default to systemBackground (stark white) which
         // breaks the seamless-on-Mist treatment from sessions-list.jsx. Clear
@@ -388,6 +395,7 @@ struct SessionListContent: View {
             if let store = notificationPrefsStore {
                 let isMuted = store.isMuted(session.sessionId)
                 Button {
+                    Haptics.impact()
                     Task { await store.toggleMute(sessionID: session.sessionId) }
                 } label: {
                     Label(isMuted ? "Unmute notifications" : "Mute notifications",
@@ -412,6 +420,7 @@ struct SessionListContent: View {
             .tint(Color.amux.cinnabarDeep)
 
             Button {
+                Haptics.impact()
                 let pinned = !session.isPinned
                 Task {
                     await viewModel.setSessionPinned(
@@ -435,6 +444,7 @@ struct SessionListContent: View {
         .swipeActions(edge: .leading, allowsFullSwipe: false) {
             if sessionsListRepository != nil && !session.hasUnread {
                 Button {
+                    Haptics.impact()
                     Task {
                         await viewModel.markSessionUnread(
                             sessionId: session.sessionId,
@@ -490,6 +500,7 @@ struct SessionListContent: View {
     /// immediate mirror. Falls back to local-only when no repository is
     /// wired (previews).
     private func archive(_ session: Session) {
+        Haptics.impact()
         guard let repo = sessionsListRepository else {
             session.isArchived = true
             try? modelContext.save()

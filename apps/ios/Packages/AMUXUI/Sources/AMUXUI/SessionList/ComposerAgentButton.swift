@@ -48,7 +48,7 @@ struct ComposerAgentButton: View {
                 }
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
         .accessibilityLabel(accessibilityLabel)
         .accessibilityIdentifier("composer.agentDisc")
     }
@@ -127,7 +127,7 @@ struct DefaultAgentPickerSheet: View {
                             }
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.rowPress)
                         .accessibilityIdentifier("defaultAgentPicker.row")
                     }
                 }

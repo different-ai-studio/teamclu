@@ -36,7 +36,10 @@ struct HomeComposerBar: View {
             HStack(alignment: .center, spacing: 10) {
                 HStack(spacing: 0) {
                     if onPickAttachments != nil {
-                        Button { showPlusSheet = true } label: {
+                        Button {
+                            Haptics.tap()
+                            showPlusSheet = true
+                        } label: {
                             Image(systemName: "plus")
                                 .font(.system(size: 20, weight: .regular))
                                 .foregroundStyle(Color.amux.onyx)
@@ -44,7 +47,7 @@ struct HomeComposerBar: View {
                                        height: ComposerMetrics.innerButton)
                                 .contentShape(Circle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.pressable)
                         .accessibilityLabel("Attach")
                         .accessibilityIdentifier("sessions.plusButton")
                     }
@@ -61,7 +64,7 @@ struct HomeComposerBar: View {
                         .frame(maxHeight: .infinity)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressableButtonStyle(scale: 0.98, pressedOpacity: 0.7))
                     .accessibilityLabel("New Session")
                     .accessibilityIdentifier("sessions.composerField")
 
@@ -77,7 +80,7 @@ struct HomeComposerBar: View {
                                        height: ComposerMetrics.innerButton)
                                 .contentShape(Circle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.pressable)
                         .accessibilityLabel("Voice")
                         .accessibilityIdentifier("sessions.voiceButton")
                     }

@@ -123,14 +123,17 @@ struct VoiceCaptureView: View {
     private var actions: some View {
         if phase == .preparing || phase == .recording {
             VStack(spacing: 14) {
-                Button(action: onDone) {
+                Button {
+                    Haptics.success()
+                    onDone()
+                } label: {
                     Image(systemName: "checkmark")
                         .font(.title2.weight(.semibold))
                         .foregroundStyle(Color.amux.mist)
                         .frame(width: 72, height: 72)
                         .background(Color.amux.cinnabar, in: Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
                 .disabled(phase != .recording)
                 .opacity(phase == .recording ? 1 : 0.35)
                 .accessibilityIdentifier("voice.stopRecordingButton")
@@ -140,7 +143,10 @@ struct VoiceCaptureView: View {
                     .font(.footnote)
                     .foregroundStyle(Color.amux.basalt)
 
-                Button("Cancel", action: onCancel)
+                Button("Cancel") {
+                    Haptics.tap()
+                    onCancel()
+                }
                     .font(.subheadline)
                     .foregroundStyle(Color.amux.slate)
                     .buttonStyle(.plain)

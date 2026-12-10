@@ -1,5 +1,6 @@
 import SwiftUI
 import AMUXCore
+import AMUXSharedUI
 
 // MARK: - AgentsSheet
 
@@ -181,6 +182,7 @@ struct AgentsSheet: View {
     }
 
     private func toggleSelection(_ agent: MemberSheetAgent) {
+        Haptics.selection()
         if selection.contains(agent.id) {
             selection.remove(agent.id)
         } else {

@@ -114,7 +114,7 @@ struct ComposerPlusSheet: View {
                 PhotosPicker(selection: $photoItems, maxSelectionCount: 9, matching: .images) {
                     PlusTileLabel(title: String(localized: "Album"), systemImage: "photo.on.rectangle")
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
                 .accessibilityIdentifier("plusSheet.photos")
 
                 tile(title: String(localized: "Files"), systemImage: "folder") {
@@ -139,7 +139,7 @@ struct ComposerPlusSheet: View {
         Button(action: action) {
             PlusTileLabel(title: title, systemImage: systemImage)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
     }
 
     private func pickRecent(_ asset: PHAsset) {
@@ -202,7 +202,7 @@ struct ComposerPlusSheet: View {
             .frame(height: 52)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.rowPress)
         .accessibilityIdentifier(id)
     }
 
@@ -329,7 +329,7 @@ private struct RecentPhotoTile: View {
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
         .accessibilityLabel("Photo")
         .accessibilityIdentifier("plusSheet.recentPhoto")
         .task(id: asset.localIdentifier) {
