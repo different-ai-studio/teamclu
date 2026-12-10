@@ -1,6 +1,6 @@
 # App FC 环境标签
 
-在 Cloud API 的可信部署配置中设置 `APPS_FC_TAG_ENV`。ACK dev 用 `dev`，ACK prod 用 `prod`，Belayo 用 `belayo-prod`。ACK 从各自 GitOps Deployment 注入，Belayo 从 Dokploy Cloud API 环境注入。设置后，新建用户 App 函数的 `CreateFunction` 请求直接携带 `t-env`，适用于 ZIP 和容器函数。该值从 Cloud API 进程环境读取，App 的环境变量仍只进入函数运行环境。变量未定义时按旧方式创建函数，配置为其他值（包括空字符串）时拒绝发布。
+在 Cloud API 的可信部署配置中设置 `APPS_FC_TAG_ENV`。ACK dev 用 `dev`，ACK prod 用 `prod`，Belayo 用 `belayo-prod`。ACK 从各自 GitOps Deployment 注入，Belayo 从 Dokploy Cloud API 环境注入。设置后，新建用户 App 函数的 `CreateFunction` 请求直接携带 `t-env`，适用于 ZIP 和容器函数。该值从 Cloud API 进程环境读取，App 的环境变量仍只进入函数运行环境。新增环境只需在部署配置中指定名称，例如 `staging-apac-2`。名称限 1–128 个小写 ASCII 字母、数字或连字符。变量未定义时按旧方式创建函数，配置为空或格式不合法时拒绝发布。
 
 重发已有函数走 `UpdateFunction`，保留其所有标签。对尚未打标的函数，重发后仍需走存量补标流程。当前标签用于识别资源归属。
 
