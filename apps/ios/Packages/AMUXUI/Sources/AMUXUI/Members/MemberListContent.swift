@@ -1000,11 +1000,17 @@ struct ActorDetailView: View {
                     Button {
                         newSessionIntent = NewSessionIntent(collaborators: [actor])
                     } label: {
-                        Label(String(localized: "actor.detail.startSession", defaultValue: "Start a chat"),
-                              systemImage: "bubble.left.and.bubble.right")
-                            .font(.system(size: 15, weight: .medium))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
+                        // Icon and title spelled out in white: as a Label the
+                        // prominent glass style tinted the icon cinnabar, on a
+                        // cinnabar fill — invisible, leaving a blank gap.
+                        HStack(spacing: 6) {
+                            Image(systemName: "bubble.left.and.bubble.right")
+                            Text(String(localized: "actor.detail.startSession", defaultValue: "Start a chat"))
+                        }
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
                     }
                     .glassProminentButtonStyle()
                     .tint(Color.amux.cinnabar)
