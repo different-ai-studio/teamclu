@@ -5,14 +5,18 @@ import AMUXSharedUI
 /// Metrics both composers share, so the home bar and a session's bar line
 /// up when one pushes in over the other.
 enum ComposerMetrics {
-    /// Height of the pill at rest and the diameter of the agent disc.
+    /// Height of the pill at rest.
     static let barHeight: CGFloat = 56
     /// Hit target for the `+` and mic inside the pill.
     static let innerButton: CGFloat = 44
+    /// Gap between the agent disc and the pill's edge: the disc sits inside
+    /// the pill, flush right, as on 灵光's bar.
+    static let discInset: CGFloat = 4
+    static let discDiameter: CGFloat = barHeight - 2 * discInset
 }
 
-/// The disc at the far right of a composer: whose agent the bar is talking
-/// to, as that agent's face. Home shows the default agent and opens the
+/// The disc at the right end of a composer's pill, inside it: whose agent
+/// the bar is talking to, as that agent's face. Home shows the default agent and opens the
 /// default picker; a session shows the first addressed agent (with a count
 /// when there are more) and opens the agents sheet.
 struct ComposerAgentButton: View {
@@ -33,8 +37,12 @@ struct ComposerAgentButton: View {
             action()
         } label: {
             face
-                .frame(width: ComposerMetrics.barHeight, height: ComposerMetrics.barHeight)
-                .liquidGlass(in: Circle())
+                .frame(width: ComposerMetrics.discDiameter, height: ComposerMetrics.discDiameter)
+                // A raised paper disc on the glass pill, not a second glass
+                // control beside it.
+                .background(Circle().fill(Color.amux.paper))
+                .overlay(Circle().stroke(Color.amux.hairline, lineWidth: 0.5))
+                .shadow(color: Color.black.opacity(0.06), radius: 3, y: 1)
                 .overlay(alignment: .topTrailing) {
                     if extraCount > 0 {
                         Text("+\(extraCount)")
@@ -67,7 +75,7 @@ struct ComposerAgentButton: View {
                 isGroup: false,
                 unread: .none,
                 activity: .quiet,
-                diameter: ComposerMetrics.barHeight - 12
+                diameter: ComposerMetrics.discDiameter - 8
             )
         } else {
             Image(systemName: "sparkles")

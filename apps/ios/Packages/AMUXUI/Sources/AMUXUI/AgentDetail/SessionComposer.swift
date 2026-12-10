@@ -260,8 +260,7 @@ struct SessionComposer: View {
     /// in the placeholder, so it takes no row of its own.
     @ViewBuilder
     private var composerBar: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            HStack(alignment: .bottom, spacing: 0) {
+        HStack(alignment: .bottom, spacing: 0) {
                 Button {
                     Haptics.tap()
                     showDrawer = true
@@ -299,13 +298,17 @@ struct SessionComposer: View {
 
                 rightButtonView
                     .animation(AMUXAnimation.fast, value: rightButton)
-            }
-            .padding(.horizontal, 6)
-            .padding(.vertical, (ComposerMetrics.barHeight - ComposerMetrics.innerButton) / 2)
-            .liquidGlass(in: RoundedRectangle(cornerRadius: ComposerMetrics.barHeight / 2, style: .continuous))
 
-            agentDisc
+                // Inside the pill, flush right; the negative padding keeps
+                // the row at the buttons' height so the pill stays 56 tall.
+                agentDisc
+                    .padding(.leading, 2)
+                    .padding(.trailing, ComposerMetrics.discInset - 6)
+                    .padding(.vertical, -(ComposerMetrics.discDiameter - ComposerMetrics.innerButton) / 2)
         }
+        .padding(.horizontal, 6)
+        .padding(.vertical, (ComposerMetrics.barHeight - ComposerMetrics.innerButton) / 2)
+        .liquidGlass(in: RoundedRectangle(cornerRadius: ComposerMetrics.barHeight / 2, style: .continuous))
     }
 
     /// "Message ios-e2e-agent" while an agent is addressed, so the target

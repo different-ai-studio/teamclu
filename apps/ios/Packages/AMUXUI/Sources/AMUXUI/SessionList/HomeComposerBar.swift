@@ -33,7 +33,6 @@ struct HomeComposerBar: View {
 
     var body: some View {
         LiquidGlassContainer(spacing: 10) {
-            HStack(alignment: .center, spacing: 10) {
                 HStack(spacing: 0) {
                     if onPickAttachments != nil {
                         Button {
@@ -84,20 +83,21 @@ struct HomeComposerBar: View {
                         .accessibilityLabel("Voice")
                         .accessibilityIdentifier("sessions.voiceButton")
                     }
+
+                    if let onAgentTap {
+                        ComposerAgentButton(
+                            agent: agent,
+                            accessibilityLabel: Text("Default Agent"),
+                            action: onAgentTap
+                        )
+                        .padding(.leading, 2)
+                    }
                 }
-                .padding(.horizontal, 6)
+                .padding(.leading, 6)
+                .padding(.trailing, onAgentTap == nil ? 6 : ComposerMetrics.discInset)
                 .frame(height: ComposerMetrics.barHeight)
                 .liquidGlass(in: Capsule())
                 .modifier(OptionalTransitionSource(namespace: transitionNamespace))
-
-                if let onAgentTap {
-                    ComposerAgentButton(
-                        agent: agent,
-                        accessibilityLabel: Text("Default Agent"),
-                        action: onAgentTap
-                    )
-                }
-            }
         }
         .padding(.horizontal, 16)
         .padding(.top, 8)
