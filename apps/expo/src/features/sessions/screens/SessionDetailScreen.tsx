@@ -6,7 +6,6 @@ import {
   ActivityIndicator,
   AppState,
   Image,
-  KeyboardAvoidingView,
   NativeScrollEvent,
   NativeSyntheticEvent,
   Platform,
@@ -60,6 +59,7 @@ import {
 } from "../outbox-store";
 import {
   getPendingAttachmentSnapshot,
+  getUploadingAttachmentSnapshot,
   removePendingAttachment,
   subscribePendingAttachments,
 } from "../pending-attachments";
@@ -106,7 +106,7 @@ import {
   type ReadPositionRow,
 } from "../session-read-position";
 import type { SessionMessage, SessionSummary } from "../session-types";
-import { impactLight, selectionTick, successTone } from "../../../lib/haptics";
+import { errorTone, impactLight, impactMedium, selectionTick, successTone } from "../../../lib/haptics";
 import { showActionSheet, type SheetAction } from "../../../ui/action-sheet";
 import { showToast } from "../../../ui/Toast";
 import { propsEqualIgnoringFunctions } from "../../../lib/memo-props";
@@ -126,6 +126,23 @@ import type { PendingAcpQuestion } from "../pending-questions";
 import { AcpQuestionCard } from "../components/AcpQuestionCard";
 import { SheetModal } from "../../../ui/SheetModal";
 import { t } from "../../../lib/i18n";
+import { PressableScale } from "../../../ui/atoms/PressableScale";
+import { KeyboardAvoidingView } from "react-native-keyboard-controller";
+import Reanimated, {
+  cancelAnimation,
+  Easing,
+  FadeInDown,
+  FadeOutDown,
+  useAnimatedStyle,
+  useSharedValue,
+  withDelay,
+  withRepeat,
+  withSequence,
+  withTiming,
+  ZoomIn,
+  ZoomOut,
+} from "react-native-reanimated";
+import { SkeletonRow } from "../../../ui/atoms/SkeletonRow";
 
 type SessionDetailRenderableState = SessionDetailControllerState & {
   status: "empty" | "ready" | "error";
@@ -282,9 +299,9 @@ function SessionHeader({
 
   return (
     <GlassHeader>
-      <Pressable hitSlop={8} onPress={onBack} style={styles.headerSlot}>
+      <PressableScale hitSlop={8} onPress={onBack} style={styles.headerSlot}>
           <Ionicons name="chevron-back" size={26} color={colors.onyx} />
-        </Pressable>
+        </PressableScale>
         {headerAvatars && headerAvatars.length > 0 ? (
           <View style={styles.headerAvatars}>
             {headerAvatars.slice(0, 3).map((avatar, index) => (
@@ -320,7 +337,7 @@ function SessionHeader({
           </View>
         </View>
         {onTogglePlans ? (
-          <Pressable
+          <PressableScale
             accessibilityLabel={plansPanelOpen ? tHook("Hide plans") : tHook("Show plans")}
             accessibilityRole="button"
             hitSlop={8}
@@ -332,12 +349,12 @@ function SessionHeader({
               name="list-outline"
               size={20}
             />
-          </Pressable>
+          </PressableScale>
         ) : null}
         {onShare || onSearch ? (
           // Search and share share one "…" menu, as on iOS, so the header
           // keeps room for the title.
-          <Pressable
+          <PressableScale
             accessibilityLabel={tHook("Conversation options")}
             accessibilityRole="button"
             hitSlop={8}
@@ -351,17 +368,17 @@ function SessionHeader({
             testID="session.optionsMenu"
           >
             <Ionicons color={colors.onyx} name="ellipsis-horizontal" size={20} />
-          </Pressable>
+          </PressableScale>
         ) : null}
-        <Pressable hitSlop={8} onPress={onOpenMembers} style={styles.headerSlot}>
+        <PressableScale hitSlop={8} onPress={onOpenMembers} style={styles.headerSlot}>
           <Ionicons
             name="people-outline"
             size={22}
             color={onOpenMembers ? colors.onyx : colors.slate}
           />
-        </Pressable>
+        </PressableScale>
         {onToggleMute ? (
-          <Pressable
+          <PressableScale
             accessibilityLabel={isMuted ? tHook("Unmute notifications") : tHook("Mute notifications")}
             accessibilityRole="button"
             hitSlop={8}
@@ -373,10 +390,10 @@ function SessionHeader({
               name={isMuted ? "notifications-off-outline" : "notifications-outline"}
               size={20}
             />
-          </Pressable>
+          </PressableScale>
         ) : null}
         {onToggleAutoApprove ? (
-          <Pressable
+          <PressableScale
             accessibilityLabel={
               autoApprove ? tHook("Stop auto-approving permissions") : tHook("Auto-approve permissions")
             }
@@ -391,7 +408,7 @@ function SessionHeader({
               name={autoApprove ? "shield-checkmark" : "shield-checkmark-outline"}
               size={20}
             />
-          </Pressable>
+          </PressableScale>
       ) : null}
     </GlassHeader>
   );
@@ -482,7 +499,7 @@ function ActiveStreamLine({
       ) : null}
       <Text style={styles.turnLiveElapsed}>{formatElapsed(elapsedSeconds)}</Text>
       {onStop ? (
-        <Pressable
+        <PressableScale
           accessibilityLabel={stopLabel}
           accessibilityRole="button"
           hitSlop={10}
@@ -490,26 +507,72 @@ function ActiveStreamLine({
           style={styles.turnStopButton}
         >
           <Ionicons color={colors.cinnabarDeep} name="stop" size={10} />
-        </Pressable>
+        </PressableScale>
       ) : null}
     </View>
   );
 }
 
 /** Three dots that fade in turn, the IM "typing" mark. */
+const PERMISSION_GRANTED = { granted: true } as const;
+const PERMISSION_DENIED = { granted: false } as const;
+
+/**
+ * The decision already made on a permission-request row, or null. Returns
+ * shared objects so a row's prop keeps its identity between renders.
+ */
+function resolvedPermissionFor(
+  msg: { kind: string; metadata?: unknown; messageId: string },
+  decisions: ReadonlyMap<string, boolean> | undefined,
+): { granted: boolean } | null {
+  if (!decisions || msg.kind.trim().toLowerCase() !== "permission_request") return null;
+  const meta =
+    msg.metadata && typeof msg.metadata === "object"
+      ? (msg.metadata as Record<string, unknown>)
+      : {};
+  const requestId =
+    (typeof meta.tool_id === "string" && meta.tool_id) ||
+    (typeof meta.request_id === "string" && meta.request_id) ||
+    msg.messageId;
+  const decision = decisions.get(requestId);
+  if (decision === undefined) return null;
+  return decision ? PERMISSION_GRANTED : PERMISSION_DENIED;
+}
+
+/**
+ * Three dots that pulse in turn on the UI thread (reanimated), instead of a
+ * JS timer stepping their opacity every 400 ms.
+ */
 function TypingDots() {
-  const [step, setStep] = useState(0);
-  useEffect(() => {
-    const timer = setInterval(() => setStep((value) => (value + 1) % 3), 400);
-    return () => clearInterval(timer);
-  }, []);
   return (
     <View style={styles.typingDots}>
       {[0, 1, 2].map((i) => (
-        <View key={i} style={[styles.typingDot, { opacity: i === step ? 1 : 0.35 }]} />
+        <TypingDot delay={i * 160} key={i} />
       ))}
     </View>
   );
+}
+
+function TypingDot({ delay }: { delay: number }) {
+  const progress = useSharedValue(0);
+  useEffect(() => {
+    progress.value = withDelay(
+      delay,
+      withRepeat(
+        withSequence(
+          withTiming(1, { duration: 360, easing: Easing.out(Easing.quad) }),
+          withTiming(0, { duration: 360, easing: Easing.in(Easing.quad) }),
+        ),
+        -1,
+      ),
+    );
+    return () => cancelAnimation(progress);
+  }, [delay, progress]);
+  const style = useAnimatedStyle(() => ({
+    opacity: 0.35 + progress.value * 0.65,
+    transform: [{ translateY: -2 * progress.value }],
+  }));
+  return <Reanimated.View style={[styles.typingDot, style]} />;
 }
 
 function agentTurnDetailCount(turn: AgentTurnFeedItem): number {
@@ -670,7 +733,7 @@ function AgentTurnCard({
                     const icon = kind === "positive" ? "thumbs-up" : "thumbs-down";
                     const messageId = turn.finalMessage!.messageId;
                     return (
-                      <Pressable
+                      <PressableScale
                         accessibilityLabel={kind === "positive" ? tHook("Helpful") : tHook("Not Helpful")}
                         accessibilityRole="button"
                         accessibilityState={{ selected: active }}
@@ -683,7 +746,7 @@ function AgentTurnCard({
                           name={active ? icon : `${icon}-outline`}
                           size={13}
                         />
-                      </Pressable>
+                      </PressableScale>
                     );
                   })}
                 </View>
@@ -818,6 +881,23 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
     [state.messages],
   );
 
+  // The last running reply here finishing is felt, as 灵光 does when an
+  // answer lands — only on the edge from "replying" to "done".
+  let liveStreamCount = 0;
+  for (const buffer of state.streamingByAgent.values()) {
+    if (!buffer.isComplete) liveStreamCount += 1;
+  }
+  const previousLiveStreamCount = useRef(liveStreamCount);
+  useEffect(() => {
+    if (previousLiveStreamCount.current > 0 && liveStreamCount === 0) successTone();
+    previousLiveStreamCount.current = liveStreamCount;
+  }, [liveStreamCount]);
+
+  // A send that fails is felt, not only shown under the composer.
+  useEffect(() => {
+    if (sendErrorMessage) errorTone();
+  }, [sendErrorMessage]);
+
   // A reply's quoted message, by id — each row used to search every message.
   const messageById = useMemo(
     () => new Map(state.messages.map((message) => [message.messageId, message])),
@@ -945,6 +1025,12 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
   // stays transparent until that first scroll has landed (or a short timeout,
   // so it can never stay hidden).
   const [feedRevealed, setFeedRevealed] = useState(false);
+  // Fades in once revealed instead of switching on in one frame.
+  const feedOpacity = useSharedValue(0);
+  useEffect(() => {
+    feedOpacity.value = withTiming(feedRevealed ? 1 : 0, { duration: feedRevealed ? 150 : 0 });
+  }, [feedRevealed, feedOpacity]);
+  const feedFadeStyle = useAnimatedStyle(() => ({ opacity: feedOpacity.value }));
   const revealFeed = () => {
     // Two frames: FlashList applies a scroll on its next layout pass, and
     // showing the list in the same frame flashed the pre-scroll position.
@@ -991,6 +1077,11 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
     subscribePendingAttachments,
     () => getPendingAttachmentSnapshot(state.session.teamId, state.session.sessionId),
     () => getPendingAttachmentSnapshot(state.session.teamId, state.session.sessionId),
+  );
+  const uploadingAttachments = useSyncExternalStore(
+    subscribePendingAttachments,
+    () => getUploadingAttachmentSnapshot(state.session.teamId, state.session.sessionId),
+    () => getUploadingAttachmentSnapshot(state.session.teamId, state.session.sessionId),
   );
 
   const planSnapshots = useMemo<AgentPlanSnapshot[]>(
@@ -1258,6 +1349,7 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
   const showTurnActions = (key: string, turn: AgentTurnFeedItem) => {
     const final = turn.finalMessage;
     if (!final || turn.isActive) return;
+    impactMedium();
     const actions: SheetAction[] = [
       {
         label: tHook("Copy"),
@@ -1393,9 +1485,9 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
 
       <View style={styles.feed}>
         {hasMessages ? (
+          <Reanimated.View style={[styles.feedFade, feedFadeStyle]}>
           <FlashList
             contentContainerStyle={styles.feedContent}
-            style={feedRevealed ? undefined : styles.feedHidden}
             data={feedItems}
             getItemType={(item) => item.kind}
             // First layout is done: land on the newest row (the initial index
@@ -1590,21 +1682,7 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
                       ? (requestId, m) => live().onDenyPermission?.(requestId, m)
                       : undefined
                   }
-                  resolvedPermission={(() => {
-                    if (msg.kind.trim().toLowerCase() !== "permission_request")
-                      return null;
-                    const meta =
-                      msg.metadata && typeof msg.metadata === "object"
-                        ? (msg.metadata as Record<string, unknown>)
-                        : {};
-                    const requestId =
-                      (typeof meta.tool_id === "string" && (meta.tool_id as string)) ||
-                      (typeof meta.request_id === "string" &&
-                        (meta.request_id as string)) ||
-                      msg.messageId;
-                    const decision = resolvedPermissionsByRequestId?.get(requestId);
-                    return decision === undefined ? null : { granted: decision };
-                  })()}
+                  resolvedPermission={resolvedPermissionFor(msg, resolvedPermissionsByRequestId)}
                   replyToMessage={replyToMessage}
                   senderName={
                     !isOwn ? senderNames?.get(msg.senderActorId) ?? undefined : undefined
@@ -1623,7 +1701,17 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
               );
             }}
           />
-        ) : !state.historySettled ? null : (
+          </Reanimated.View>
+        ) : !state.historySettled ? (
+          // History still loading: breathing placeholders instead of a blank
+          // screen that snaps full.
+          <View style={styles.feedSkeleton} testID="session.feedSkeleton">
+            <SkeletonRow />
+            <SkeletonRow />
+            <SkeletonRow avatar={false} />
+            <SkeletonRow />
+          </View>
+        ) : (
           <View style={styles.empty}>
             <Ionicons
               color={colors.slate}
@@ -1656,7 +1744,12 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
           </View>
         ) : null}
         {hasMessages && !isAtBottom ? (
-          <Pressable
+          <Reanimated.View
+            entering={ZoomIn.springify().damping(18)}
+            exiting={ZoomOut.duration(140)}
+            style={styles.jumpToBottomAnchor}
+          >
+          <PressableScale
             accessibilityLabel={
               newBelowCount > 0
                 ? tHook("{{value}} new messages", { value: newBelowCount })
@@ -1673,12 +1766,17 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
                 <Text style={styles.jumpBadgeText}>{formatNewMessageCount(newBelowCount)}</Text>
               </View>
             ) : null}
-          </Pressable>
+          </PressableScale>
+          </Reanimated.View>
         ) : null}
       </View>
 
       {replyTarget && !selection ? (
-        <View style={styles.replyBar}>
+        <Reanimated.View
+          entering={FadeInDown.duration(180)}
+          exiting={FadeOutDown.duration(140)}
+          style={styles.replyBar}
+        >
           <View style={styles.replyBarAccent} />
           <View style={styles.replyBarBody}>
             <Text style={styles.replyBarLabel}>{tHook("Replying to message")}</Text>
@@ -1687,11 +1785,11 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
             </Text>
           </View>
           {onClearReply ? (
-            <Pressable hitSlop={6} onPress={onClearReply} style={styles.replyBarClose}>
+            <PressableScale hitSlop={6} onPress={onClearReply} style={styles.replyBarClose}>
               <Ionicons color={colors.slate} name="close" size={16} />
-            </Pressable>
+            </PressableScale>
           ) : null}
-        </View>
+        </Reanimated.View>
       ) : null}
 
       <AgentTurnDetailModal
@@ -1721,6 +1819,7 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
           <SlashCommandsPopup
             candidates={candidates}
             onSelect={(command) => {
+              selectionTick();
               onChangeComposerText(`/${command.name} `);
             }}
           />
@@ -1735,7 +1834,10 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
         return (
           <MentionsPopup
             candidates={candidates}
-            onSelect={(target) => onChangeComposerText(applyMention(composerText, target))}
+            onSelect={(target) => {
+              selectionTick();
+              onChangeComposerText(applyMention(composerText, target));
+            }}
           />
         );
       })()}
@@ -1813,13 +1915,19 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
               onAttach={onAttach}
               onOpenAgents={onOpenMembers}
               onPasteImage={onPasteImage}
-              selectedAgentNames={(agentChips ?? []).map((chip) => chip.displayName)}
+              selectedAgents={(agentChips ?? []).map((chip) => ({
+                actorId: chip.agentId,
+                displayName: chip.displayName,
+                avatarUrl:
+                  headerAvatars?.find((avatar) => avatar.actorId === chip.agentId)?.avatarUrl ?? null,
+              }))}
               onChangeText={onChangeComposerText}
               onRemovePendingAttachment={(path) => {
                 removePendingAttachment(state.session.teamId, state.session.sessionId, path);
               }}
               onSend={onSend}
               pendingAttachments={pendingAttachments}
+              uploadingAttachments={uploadingAttachments}
               sendErrorMessage={sendErrorMessage}
             />
           )}
@@ -1848,8 +1956,11 @@ const MemoAgentTurnCard = memo(AgentTurnCard, propsEqualIgnoringFunctions);
 const MemoMessageRow = memo(SessionMessageRow, propsEqualIgnoringFunctions);
 
 const styles = StyleSheet.create({
-  feedHidden: {
-    opacity: 0,
+  feedFade: {
+    flex: 1,
+  },
+  feedSkeleton: {
+    paddingTop: spacing.lg,
   },
   empty: {
     alignItems: "center",
@@ -1929,17 +2040,19 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: "600",
   },
+  jumpToBottomAnchor: {
+    bottom: spacing.md,
+    position: "absolute",
+    right: spacing.lg,
+  },
   jumpToBottom: {
     alignItems: "center",
     backgroundColor: colors.background,
     borderColor: colors.border,
     borderRadius: 18,
     borderWidth: StyleSheet.hairlineWidth,
-    bottom: spacing.md,
     height: 36,
     justifyContent: "center",
-    position: "absolute",
-    right: spacing.lg,
     shadowColor: "#000",
     shadowOffset: { height: 1, width: 0 },
     shadowOpacity: 0.12,

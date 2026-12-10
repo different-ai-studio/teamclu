@@ -60,15 +60,11 @@ extension XCUIApplication {
         return splash.waitForNonExistence(timeout: 10)
     }
 
-    /// Opens one of the session list's top-right menu entries, e.g.
-    /// `"sessions.menu.members"`.
-    func openHomeMenuItem(_ identifier: String, timeout: TimeInterval = 8) -> Bool {
-        let menu = buttons["sessions.menuButton"]
-        guard waitForHome(timeout: timeout), menu.waitForExistence(timeout: 5) else { return false }
-        menu.tap()
-        let item = buttons[identifier]
-        guard item.waitForExistence(timeout: 5) else { return false }
-        item.tap()
+    /// Opens the actors list from the session list's top-right button.
+    func openHomeMembers(timeout: TimeInterval = 8) -> Bool {
+        let button = buttons["sessions.membersButton"]
+        guard waitForHome(timeout: timeout), button.waitForExistence(timeout: 5) else { return false }
+        button.tap()
         return true
     }
 

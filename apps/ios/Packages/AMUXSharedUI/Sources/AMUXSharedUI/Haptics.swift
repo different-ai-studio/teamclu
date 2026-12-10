@@ -37,4 +37,19 @@ public enum Haptics {
         UINotificationFeedbackGenerator().notificationOccurred(.warning)
         #endif
     }
+
+    /// Something failed: a send, an upload, starting a session.
+    public static func error() {
+        #if canImport(UIKit)
+        UINotificationFeedbackGenerator().notificationOccurred(.error)
+        #endif
+    }
+
+    /// A firmer tick for an action that changes a row's state (pin,
+    /// archive, mute) or a long press.
+    public static func impact() {
+        #if canImport(UIKit)
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        #endif
+    }
 }

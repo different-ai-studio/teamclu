@@ -19,7 +19,7 @@ import { SkeletonRow } from "../../../ui/atoms/SkeletonRow";
 import { PrimaryButton } from "../../../ui/button";
 import { AppCard } from "../../../ui/card";
 import { PageHeader } from "../../../ui/PageHeader";
-import { showActionSheet, type SheetAction } from "../../../ui/action-sheet";
+import { showActionSheet } from "../../../ui/action-sheet";
 import { TextPromptModal } from "../../../ui/TextPromptModal";
 import { impactLight, selectionTick } from "../../../lib/haptics";
 import { t } from "../../../lib/i18n";
@@ -28,7 +28,7 @@ import { matchesAnyField } from "../../search/search-matcher";
 import type { SessionAvatarActor } from "../components/SessionAvatar";
 import {
   SESSION_ROW_TEXT_INDENT,
-  SessionRow,
+  SessionRowMemo,
   type SessionRowRuntime,
 } from "../components/SessionRow";
 import { endChatMetric, markChatMetric } from "../../../lib/telemetry/chat-metrics";
@@ -41,6 +41,8 @@ import {
 import type { SessionLiveActivity } from "../live-activity";
 import type { SessionContext } from "../session-context-names";
 import type { SessionGroup, SessionSummary, SessionsListState } from "../session-types";
+import { animateNextLayout, listSignature } from "../../../ui/layout-animation";
+import { SwipeableRow, type SwipeableRowAction } from "../../../ui/SwipeableRow";
 
 type SessionsListScreenProps = {
   /** Extra bottom inset so content clears the floating tab bar. */
@@ -72,15 +74,12 @@ type SessionsListScreenProps = {
   /** "Agent working" / "waiting for you" per session (iOS #1567). */
   activityBySessionId?: ReadonlyMap<string, SessionLiveActivity>;
   onShortcuts?: () => void;
-  /** Opens the new-session screen from the header (beside the menu). */
-  onNewSession?: () => void;
   /**
-   * The team's other places, from the header menu (iOS #1752 dropped the tab
-   * bar for one session home). A missing handler leaves its entry out.
+   * The header's one right-hand entry: the team's members (iOS #1752 dropped
+   * the tab bar for one session home). New sessions start from the composer
+   * bar under the list; ideas have no entry for now.
    */
-  onOpenIdeas?: () => void;
   onOpenActors?: () => void;
-  onOpenSearch?: () => void;
   selectedSessionId?: string | null;
   state: SessionsListState;
   /**
@@ -181,6 +180,13 @@ type SessionListRowProps = {
   selectedSessionId: string | null;
   selection: ReadonlySet<string>;
   selectionMode: boolean;
+  /** Swipe actions for a row (leading, trailing); none when left out. */
+  swipeActionsFor?: (session: SessionSummary) => SessionSwipeActions;
+};
+
+type SessionSwipeActions = {
+  leading: SwipeableRowAction[];
+  trailing: SwipeableRowAction[];
 };
 
 /**
@@ -206,10 +212,12 @@ function renderSessionListRow(
     selectedSessionId,
     selection,
     selectionMode,
+    swipeActionsFor,
   }: SessionListRowProps,
 ) {
   const checked = selection.has(session.sessionId);
-  return (
+  const swipe = !selectionMode && swipeActionsFor ? swipeActionsFor(session) : null;
+  const row = (
     <View
       key={session.sessionId}
       style={[styles.sessionRowOuter, checked ? styles.sessionRowChecked : null]}
@@ -223,7 +231,7 @@ function renderSessionListRow(
           </View>
         ) : null}
         <View style={{ flex: 1 }}>
-          <SessionRow
+          <SessionRowMemo
             actorsById={actorsById}
             currentActorId={currentActorId}
             onOpenApp={selectionMode ? undefined : onOpenApp}
@@ -249,21 +257,26 @@ function renderSessionListRow(
       ) : null}
     </View>
   );
+  if (!swipe) return row;
+  return (
+    <SwipeableRow
+      key={session.sessionId}
+      leadingActions={swipe.leading}
+      trailingActions={swipe.trailing}
+    >
+      {row}
+    </SwipeableRow>
+  );
 }
 
 function HeaderBar({
-  menuActions,
-  onNewSession,
+  onOpenActors,
   onShortcuts,
 }: {
-  menuActions: SheetAction[];
-  onNewSession?: () => void;
+  onOpenActors?: () => void;
   onShortcuts: () => void;
 }) {
   const { t } = useTranslation();
-  // The right slot: a compose button (the same screen the composer bar under
-  // the list opens), then the menu to the places the tab bar used to hold
-  // (iOS `SessionsHome.menu`): none is somewhere you stay.
   return (
     <PageHeader
       left={
@@ -278,33 +291,17 @@ function HeaderBar({
         </Pressable>
       }
       right={
-        onNewSession || menuActions.length > 0 ? (
-          <View style={styles.toolbarGroup}>
-            {onNewSession ? (
-              <Pressable
-                accessibilityLabel={t("New Session")}
-                accessibilityRole="button"
-                hitSlop={8}
-                onPress={onNewSession}
-                style={styles.toolbarButton}
-                testID="sessions.newSessionButton"
-              >
-                <Ionicons name="create-outline" size={22} color={colors.onyx} />
-              </Pressable>
-            ) : null}
-            {menuActions.length > 0 ? (
-              <Pressable
-                accessibilityLabel={t("Menu")}
-                accessibilityRole="button"
-                hitSlop={8}
-                onPress={() => showActionSheet(menuActions, { cancelLabel: t("Cancel") })}
-                style={styles.toolbarButton}
-                testID="sessions.menuButton"
-              >
-                <Ionicons name="ellipsis-horizontal" size={22} color={colors.onyx} />
-              </Pressable>
-            ) : null}
-          </View>
+        onOpenActors ? (
+          <Pressable
+            accessibilityLabel={t("Actors")}
+            accessibilityRole="button"
+            hitSlop={8}
+            onPress={onOpenActors}
+            style={styles.toolbarButton}
+            testID="sessions.membersButton"
+          >
+            <Ionicons name="people-outline" size={22} color={colors.onyx} />
+          </Pressable>
         ) : null
       }
       title={t("Sessions")}
@@ -326,10 +323,7 @@ export function SessionsListScreen({
   onRefresh,
   onSelectSession,
   onShortcuts,
-  onNewSession,
-  onOpenIdeas,
   onOpenActors,
-  onOpenSearch,
   onTogglePin,
   onRenameSession,
   onToggleMute,
@@ -543,35 +537,169 @@ export function SessionsListScreen({
     return out;
   }, [filteredGroups]);
 
-  const rowProps: SessionListRowProps = {
-    actorsById,
-    currentActorId,
-    onOpenApp,
-    activityBySessionId,
-    contextBySessionId,
-    draftBySessionId,
-    mutedSessionIds,
-    onLongPressSession: (id) => {
-      if (selectionMode) {
-        toggleSelection(id);
-      } else {
-        showRowContextMenu(id);
-      }
-    },
-    onSelectSession: (id) => {
-      if (selectionMode) {
-        toggleSelection(id);
-      } else {
-        dismissSearchKeyboard();
-        onSelectSession(id);
-      }
-    },
-    pinnedSessionIds,
-    runtimeBySessionId,
-    selectedSessionId: selectedSessionId ?? null,
-    selection,
+  // Rows that archive, pin or get marked read slide into place instead of
+  // jumping, and selection mode eases in. The order is compared during
+  // render so the animation covers the very commit that changes it; the
+  // first fill and searching are left instant.
+  const rowSignature = useMemo(
+    () => listSignature(listItems.map((item) => item.key)),
+    [listItems],
+  );
+  const previousListShape = useRef<{ rows: string; selecting: boolean } | null>(null);
+  {
+    const previous = previousListShape.current;
+    const changed =
+      previous !== null &&
+      (previous.rows !== rowSignature || previous.selecting !== selectionMode);
+    if (changed && previous.rows.length > 0 && query.trim().length === 0) animateNextLayout();
+    previousListShape.current = { rows: rowSignature, selecting: selectionMode };
+  }
+
+  // Row handlers read the newest callbacks through a ref, so they keep one
+  // identity across renders and the memoized rows (SessionRowMemo) neither
+  // re-render nor call a stale handler when unrelated state changes.
+  const rowHandlersRef = useRef({
     selectionMode,
+    toggleSelection,
+    showRowContextMenu,
+    dismissSearchKeyboard,
+    onSelectSession,
+    onOpenApp,
+  });
+  rowHandlersRef.current = {
+    selectionMode,
+    toggleSelection,
+    showRowContextMenu,
+    dismissSearchKeyboard,
+    onSelectSession,
+    onOpenApp,
   };
+  const handleRowLongPress = useCallback((id: string) => {
+    const h = rowHandlersRef.current;
+    if (h.selectionMode) h.toggleSelection(id);
+    else h.showRowContextMenu(id);
+  }, []);
+  const handleRowPress = useCallback((id: string) => {
+    const h = rowHandlersRef.current;
+    if (h.selectionMode) {
+      h.toggleSelection(id);
+    } else {
+      h.dismissSearchKeyboard();
+      h.onSelectSession(id);
+    }
+  }, []);
+  const handleOpenApp = useCallback((appId: string) => {
+    rowHandlersRef.current.onOpenApp?.(appId);
+  }, []);
+
+  // Swipe right: pin and read state; swipe left: mute and archive. The
+  // same handlers as the long-press menu.
+  const swipeActionsFor = useCallback(
+    (session: SessionSummary): SessionSwipeActions => {
+      const id = session.sessionId;
+      const isPinned = pinnedSessionIds?.has(id) ?? false;
+      const isMuted = mutedSessionIds?.has(id) ?? false;
+      const isUnread = (session.unreadCount ?? 0) > 0;
+      const leading: SwipeableRowAction[] = [];
+      if (onTogglePin) {
+        leading.push({
+          label: isPinned ? t("Unpin") : t("Pin"),
+          iconName: isPinned ? "pin-outline" : "pin",
+          onPress: () => {
+            animateNextLayout();
+            void onTogglePin(id);
+          },
+        });
+      }
+      if (isUnread ? onMarkBatchRead : onMarkBatchUnread) {
+        leading.push({
+          label: isUnread ? t("Mark as read") : t("Mark as unread"),
+          iconName: isUnread ? "mail-open-outline" : "mail-unread-outline",
+          onPress: () => void (isUnread ? onMarkBatchRead : onMarkBatchUnread)?.([id]),
+        });
+      }
+      const trailing: SwipeableRowAction[] = [];
+      if (onToggleMute) {
+        trailing.push({
+          label: isMuted ? t("Unmute notifications") : t("Mute notifications"),
+          iconName: isMuted ? "notifications-outline" : "notifications-off-outline",
+          onPress: () => void onToggleMute(id, !isMuted),
+        });
+      }
+      if (onArchiveBatch) {
+        trailing.push({
+          label: t("Archive"),
+          iconName: "archive-outline",
+          destructive: true,
+          onPress: () => {
+            animateNextLayout();
+            void onArchiveBatch([id]);
+          },
+        });
+      }
+      return { leading, trailing };
+    },
+    [
+      pinnedSessionIds,
+      mutedSessionIds,
+      onTogglePin,
+      onMarkBatchRead,
+      onMarkBatchUnread,
+      onToggleMute,
+      onArchiveBatch,
+      t,
+    ],
+  );
+
+  const rowProps = useMemo<SessionListRowProps>(
+    () => ({
+      actorsById,
+      currentActorId,
+      onOpenApp: onOpenApp ? handleOpenApp : undefined,
+      activityBySessionId,
+      contextBySessionId,
+      draftBySessionId,
+      mutedSessionIds,
+      onLongPressSession: handleRowLongPress,
+      onSelectSession: handleRowPress,
+      pinnedSessionIds,
+      runtimeBySessionId,
+      selectedSessionId: selectedSessionId ?? null,
+      selection,
+      selectionMode,
+      swipeActionsFor,
+    }),
+    [
+      actorsById,
+      currentActorId,
+      onOpenApp,
+      handleOpenApp,
+      activityBySessionId,
+      contextBySessionId,
+      draftBySessionId,
+      mutedSessionIds,
+      handleRowLongPress,
+      handleRowPress,
+      pinnedSessionIds,
+      runtimeBySessionId,
+      selectedSessionId,
+      selection,
+      selectionMode,
+      swipeActionsFor,
+    ],
+  );
+
+  const renderListItem = useCallback(
+    ({ item }: { item: SessionListItem }) =>
+      item.kind === "header" ? (
+        <SectionEyebrow label={t(item.label)} style={styles.listGroupLabel} />
+      ) : (
+        <View onTouchStart={dismissSearchKeyboard}>
+          {renderSessionListRow(item.session, item.isLastInGroup, rowProps)}
+        </View>
+      ),
+    [dismissSearchKeyboard, rowProps, t],
+  );
 
   const handleShortcuts = () => {
     if (onShortcuts) {
@@ -597,15 +725,7 @@ export function SessionsListScreen({
     return () => clearTimeout(timer);
   }, [isWaitingForRows]);
 
-  const menuActions: SheetAction[] = [
-    ...(onOpenIdeas ? [{ label: t("Ideas"), run: onOpenIdeas }] : []),
-    ...(onOpenActors ? [{ label: t("Actors"), run: onOpenActors }] : []),
-    ...(onOpenSearch ? [{ label: t("Search"), run: onOpenSearch }] : []),
-  ];
-
-  const headerBar = (
-    <HeaderBar menuActions={menuActions} onNewSession={onNewSession} onShortcuts={handleShortcuts} />
-  );
+  const headerBar = <HeaderBar onOpenActors={onOpenActors} onShortcuts={handleShortcuts} />;
 
   if (isWaitingForRows) {
     return (
@@ -734,15 +854,7 @@ export function SessionsListScreen({
           tintColor={colors.slate}
         />
       }
-      renderItem={({ item }) =>
-        item.kind === "header" ? (
-          <SectionEyebrow label={t(item.label)} style={styles.listGroupLabel} />
-        ) : (
-          <View onTouchStart={dismissSearchKeyboard}>
-            {renderSessionListRow(item.session, item.isLastInGroup, rowProps)}
-          </View>
-        )
-      }
+      renderItem={renderListItem}
       style={{ flex: 1 }}
     />
 
@@ -992,9 +1104,5 @@ const styles = StyleSheet.create({
     height: 40,
     justifyContent: "center",
     width: 40,
-  },
-  toolbarGroup: {
-    alignItems: "center",
-    flexDirection: "row",
   },
 });

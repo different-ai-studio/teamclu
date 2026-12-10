@@ -28,7 +28,7 @@ struct JumpToBottomButton: View {
             .overlay(Capsule().strokeBorder(Color.amux.slate.opacity(0.2)))
             .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
         .accessibilityIdentifier("session.jumpToBottom")
         .accessibilityLabel(unseenCount > 0
             ? String(localized: "\(unseenCount) new messages")

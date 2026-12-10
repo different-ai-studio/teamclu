@@ -248,6 +248,9 @@
   "Bind an agent": "Bind an agent",
   "Bound agent": "Bound agent",
   "Build": "Build",
+  "Check for updates": "Check for updates",
+  "You're on the latest version.": "You're on the latest version.",
+  "Couldn't check for updates. Try again later.": "Couldn't check for updates. Try again later.",
   "BY WORKSPACE": "BY WORKSPACE",
   "Camera": "Camera",
   "Camera permission denied.": "Camera permission denied.",
@@ -1135,5 +1138,10 @@
   "Open with": "Open with",
   "Open in TeamClu": "Open in TeamClu",
   "Open in browser": "Open in browser",
-  "Start a session about {{name}}…": "Start a session about {{name}}…"
+  "Start a session about {{name}}…": "Start a session about {{name}}…",
+  "Album": "Album",
+  "Add App": "Add App",
+  "Choose Default Agent": "Choose Default Agent",
+  "Couldn't set the default agent.": "Couldn't set the default agent.",
+  "Pick an agent": "Pick an agent"
 }

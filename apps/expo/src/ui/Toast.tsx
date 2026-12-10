@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Animated, Pressable, StyleSheet, Text } from "react-native";
 
 import { colors, hai, radii, spacing, typography } from "./theme";
+import { errorTone } from "../lib/haptics";
 
 type IconName = ComponentProps<typeof Ionicons>["name"];
 
@@ -21,6 +22,8 @@ const listeners = new Set<Listener>();
 let counter = 0;
 
 export function showToast(kind: ToastKind, message: string): void {
+  // Every error toast is felt as well as seen.
+  if (kind === "error") errorTone();
   counter += 1;
   const toast: ToastDescriptor = { id: `toast-${counter}`, kind, message };
   for (const listener of listeners) listener(toast);

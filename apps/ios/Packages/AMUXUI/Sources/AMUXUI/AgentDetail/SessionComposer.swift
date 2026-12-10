@@ -57,6 +57,13 @@ struct SessionComposer: View {
     @State private var uploadManager: AttachmentUploadManager?
     @Environment(\.modelContext) private var modelContext
 
+    private static let trayTransition = AnyTransition.move(edge: .bottom).combined(with: .opacity)
+    private static let buttonSwapTransition = AnyTransition.scale(scale: 0.6).combined(with: .opacity)
+
+    private var failedUploadCount: Int {
+        uploadingAttachments.values.filter { $0.uploadState == .failed }.count
+    }
+
     private var hasText: Bool {
         !promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -120,6 +127,7 @@ struct SessionComposer: View {
                 )
                 .padding(.horizontal, 16)
                 .animation(AMUXAnimation.fast, value: slashCandidates)
+                .transition(Self.trayTransition)
             }
             if !mentionCandidates.isEmpty {
                 MentionsPopup(
@@ -128,6 +136,7 @@ struct SessionComposer: View {
                 )
                 .padding(.horizontal, 16)
                 .animation(AMUXAnimation.fast, value: mentionCandidates)
+                .transition(Self.trayTransition)
             }
 
             // SwiftUI's TextField pastes text only. While typing with an image
@@ -145,11 +154,12 @@ struct SessionComposer: View {
                     Spacer()
                 }
                 .padding(.horizontal, 16)
-                .transition(.opacity)
+                .transition(Self.trayTransition)
             }
 
             // Attachment thumbnails pre-send tray.
             if !attachments.isEmpty {
+                VStack(spacing: 6) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
                         ForEach(attachments, id: \.self) { url in
@@ -172,6 +182,8 @@ struct SessionComposer: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 16)
                 }
+                }
+                .transition(Self.trayTransition)
             }
 
             composerBar
@@ -181,11 +193,19 @@ struct SessionComposer: View {
                 // and keyboard-up (measured from the keyboard).
                 .padding(.top, 8)
         }
+        // Appear / disappear for the popups, paste chip and tray. On the
+        // parent, keyed on whether each is shown: an `.animation` inside the
+        // `if` never sees its own insertion or removal.
+        .animation(AMUXAnimation.fast, value: slashCandidates.isEmpty)
+        .animation(AMUXAnimation.fast, value: mentionCandidates.isEmpty)
+        .animation(AMUXAnimation.fast, value: pasteboardHasImage && inputFocused)
+        .animation(AMUXAnimation.fast, value: attachments)
         .onChange(of: promptText) { _, _ in
             recomputeSlashCandidates()
             recomputeMentionCandidates()
         }
         .onChange(of: availableCommands) { _, _ in recomputeSlashCandidates() }
+        .sensoryFeedback(trigger: failedUploadCount) { old, new in new > old ? .error : nil }
         .onChange(of: inputFocused) { _, _ in refreshPasteboardImageFlag() }
         .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in
             refreshPasteboardImageFlag()
@@ -209,21 +229,10 @@ struct SessionComposer: View {
             }
         }
         .sheet(isPresented: $showDrawer) {
-            AttachmentDrawerSheet(
-                attachments: $attachments,
-                uploadManager: ensureUploadManager(),
-                sessionID: sessionID,
-                teamID: teamID,
-                onUploadStarted: { key, upload in
-                    // The drawer appends to the tray first and starts the
-                    // upload after an await, so the tile can be removed
-                    // before this lands. Dropping a record for a URL that is
-                    // no longer in the tray keeps removal authoritative.
-                    guard attachments.contains(where: { $0.absoluteString == key }) else { return }
-                    uploadingAttachments[key] = upload
-                }
-            )
-            .presentationDetents([.fraction(0.4), .medium])
+            ComposerPlusSheet { urls in
+                for url in urls { addAttachment(url) }
+            }
+            .presentationDetents([.height(ComposerPlusSheet.preferredHeight)])
             .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showAgentsSheet) {
@@ -243,29 +252,29 @@ struct SessionComposer: View {
     // MARK: - One-row bar
 
     private static let inputFontSize: CGFloat = 16
-    /// Height of the bar at rest: one line of text in the pill.
-    private static let barHeight: CGFloat = 40
 
-    /// The IM bar: `[+]` · a pill holding the field (or the waveform) with
-    /// `@` at its trailing edge · one round button (mic, send, stop). One
-    /// line at rest, growing with the text up to six. Who the message goes to
-    /// is in the placeholder and on the `@`, so it takes no row of its own.
+    /// After 灵光's bar: one tall pill — `+` · the field (or the waveform) ·
+    /// one round button (mic, send, stop) — and the addressed agent's face
+    /// beside it, which opens the agents sheet. One line at rest, growing
+    /// with the text up to six. Who the message goes to is on the face and
+    /// in the placeholder, so it takes no row of its own.
     @ViewBuilder
     private var composerBar: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            Button { showDrawer = true } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(Color.amux.onyx)
-                    .frame(width: Self.barHeight, height: Self.barHeight)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .liquidGlass(in: Circle())
-            .accessibilityLabel("Attach")
-            .accessibilityIdentifier("composer.plusButton")
+        HStack(alignment: .bottom, spacing: 0) {
+                Button {
+                    Haptics.tap()
+                    showDrawer = true
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 20, weight: .regular))
+                        .foregroundStyle(Color.amux.onyx)
+                        .frame(width: ComposerMetrics.innerButton, height: ComposerMetrics.innerButton)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.pressable)
+                .accessibilityLabel("Attach")
+                .accessibilityIdentifier("composer.plusButton")
 
-            HStack(alignment: .bottom, spacing: 4) {
                 Group {
                     switch inputMode {
                     case .textField:
@@ -280,19 +289,26 @@ struct SessionComposer: View {
                             .frame(maxWidth: .infinity)
                     }
                 }
-                .padding(.leading, 14)
-                .padding(.vertical, 10)
-                .frame(minHeight: Self.barHeight)
+                .padding(.leading, 4)
+                .padding(.vertical, 11)
+                .frame(minHeight: ComposerMetrics.innerButton)
                 // The whole pill takes the tap, not just the line of text.
                 .contentShape(Rectangle())
                 .onTapGesture { inputFocused = true }
 
-                agentButton
-            }
-            .liquidGlass(in: RoundedRectangle(cornerRadius: Self.barHeight / 2, style: .continuous))
+                rightButtonView
+                    .animation(AMUXAnimation.fast, value: rightButton)
 
-            rightButtonView
+                // Inside the pill, flush right; the negative padding keeps
+                // the row at the buttons' height so the pill stays 56 tall.
+                agentDisc
+                    .padding(.leading, 2)
+                    .padding(.trailing, ComposerMetrics.discInset - 6)
+                    .padding(.vertical, -(ComposerMetrics.discDiameter - ComposerMetrics.innerButton) / 2)
         }
+        .padding(.horizontal, 6)
+        .padding(.vertical, (ComposerMetrics.barHeight - ComposerMetrics.innerButton) / 2)
+        .liquidGlass(in: RoundedRectangle(cornerRadius: ComposerMetrics.barHeight / 2, style: .continuous))
     }
 
     /// "Message ios-e2e-agent" while an agent is addressed, so the target
@@ -305,31 +321,18 @@ struct SessionComposer: View {
         return String(localized: "Send a message…")
     }
 
-    /// `@` inside the pill: opens the agents sheet. Tinted with a count when
-    /// agents are addressed, plain when none are.
-    @ViewBuilder
-    private var agentButton: some View {
-        let count = agentChipSelection.count
-        Button { showAgentsSheet = true } label: {
-            Image(systemName: "at")
-                .font(.system(size: 17, weight: count > 0 ? .semibold : .regular))
-                .foregroundStyle(count > 0 ? Color.amux.cinnabar : Color.amux.slate)
-                .frame(width: Self.barHeight, height: Self.barHeight)
-                .overlay(alignment: .topTrailing) {
-                    if count > 1 {
-                        Text("\(count)")
-                            .font(.system(size: 10, weight: .bold).monospacedDigit())
-                            .foregroundStyle(.white)
-                            .frame(minWidth: 15, minHeight: 15)
-                            .background(Circle().fill(Color.amux.cinnabar))
-                            .offset(x: -4, y: 4)
-                    }
-                }
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
+    /// The first addressed agent's face, `+N` for the rest; a placeholder
+    /// glyph when the message goes only to the people here.
+    private var agentDisc: some View {
+        let selected = agentChips.filter { agentChipSelection.contains($0.id) }
+        let first = selected.first.map { ComposerAgentButton.Agent(id: $0.id, displayName: $0.displayName) }
+        return ComposerAgentButton(
+            agent: first,
+            extraCount: max(0, selected.count - 1),
+            accessibilityLabel: Text("Agents, \(selected.count) selected"),
+            action: { showAgentsSheet = true }
+        )
         .accessibilityIdentifier("composer.agentButton")
-        .accessibilityLabel("Agents, \(count) selected")
     }
 
     /// Selected agents' names for the placeholder ("alice", "alice ×2"); nil
@@ -357,13 +360,14 @@ struct SessionComposer: View {
                 Image(systemName: "stop.fill")
                     .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(.white)
-                    .frame(width: Self.barHeight, height: Self.barHeight)
+                    .frame(width: ComposerMetrics.innerButton, height: ComposerMetrics.innerButton)
                     .background(Circle().fill(Color.amux.cinnabarDeep))
                     .contentShape(Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressable)
             .accessibilityLabel("Stop recording")
             .accessibilityIdentifier("composer.stopRecordingButton")
+            .transition(Self.buttonSwapTransition)
 
         case .send:
             let hasFailedAttachments = uploadingAttachments.values.contains { $0.uploadState == .failed }
@@ -374,16 +378,27 @@ struct SessionComposer: View {
                     let storageURLs = uploadingAttachments.values
                         .compactMap { $0.storageURL }
                         .compactMap { URL(string: $0) }
-                    // Drop focus before handing the text off: the keyboard
-                    // goes away and the IME commits any marked text, so the
-                    // host's `promptText = ""` empties the field for real.
-                    inputFocused = false
+                    // The keyboard stays up, as in IM apps. What dropping
+                    // focus used to buy — the IME committing marked text
+                    // (pinyin mid-composition), so the host's
+                    // `promptText = ""` empties the field for real — comes
+                    // from committing it explicitly, then handing off on the
+                    // next turn of the run loop once the binding has the
+                    // committed text.
+                    let committed = ComposerIME.commitMarkedText()
                     Haptics.tap()
-                    onSend(storageURLs)
-                    // The host clears the `attachments` tray; these are the
-                    // matching upload records. Without this they ride along
-                    // as storage URLs on the *next* message too.
-                    uploadingAttachments = [:]
+                    let send = {
+                        onSend(storageURLs)
+                        // The host clears the `attachments` tray; these are
+                        // the matching upload records. Without this they ride
+                        // along as storage URLs on the *next* message too.
+                        uploadingAttachments = [:]
+                    }
+                    if committed {
+                        DispatchQueue.main.async { send() }
+                    } else {
+                        send()
+                    }
                 }
             } label: {
                 // Filled, in the brand red, as IM send buttons are: the one
@@ -391,17 +406,18 @@ struct SessionComposer: View {
                 Image(systemName: "arrow.up")
                     .font(.system(size: 17, weight: .bold))
                     .foregroundStyle(.white)
-                    .frame(width: Self.barHeight, height: Self.barHeight)
+                    .frame(width: ComposerMetrics.innerButton, height: ComposerMetrics.innerButton)
                     .background(Circle().fill(Color.amux.cinnabar))
                     .opacity(hasUploadingAttachments || hasFailedAttachments ? 0.35 : 1)
                     .contentShape(Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressable)
             // A failed upload blocks sending rather than going out silently
             // without that file; its tile retries on tap or can be removed.
             .disabled(hasUploadingAttachments || hasFailedAttachments)
             .accessibilityLabel("Send")
             .accessibilityIdentifier("composer.sendButton")
+            .transition(Self.buttonSwapTransition)
 
         case .mic:
             Button {
@@ -409,15 +425,15 @@ struct SessionComposer: View {
                 voiceRecorder.startRecording()
             } label: {
                 Image(systemName: "mic")
-                    .font(.system(size: 18, weight: .medium))
+                    .font(.system(size: 20, weight: .regular))
                     .foregroundStyle(Color.amux.onyx)
-                    .frame(width: Self.barHeight, height: Self.barHeight)
+                    .frame(width: ComposerMetrics.innerButton, height: ComposerMetrics.innerButton)
                     .contentShape(Circle())
             }
-            .buttonStyle(.plain)
-            .liquidGlass(in: Circle())
+            .buttonStyle(.pressable)
             .accessibilityLabel("Voice input")
             .accessibilityIdentifier("composer.micButton")
+            .transition(Self.buttonSwapTransition)
         }
     }
 
@@ -452,10 +468,23 @@ struct SessionComposer: View {
     }
 
     private func addImageAttachment(_ data: Data) {
-        let compressed = AttachmentDrawerSheet.compressedJPEGData(from: data)
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("pasted-\(UUID().uuidString).jpg")
-        guard (try? compressed.write(to: url)) != nil else { return }
+        Task {
+            // Decode + re-encode off the main actor.
+            let url = await Task.detached(priority: .userInitiated) { () -> URL? in
+                let compressed = AttachmentDrawerSheet.compressedJPEGData(from: data)
+                let url = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("pasted-\(UUID().uuidString).jpg")
+                return (try? compressed.write(to: url)) != nil ? url : nil
+            }.value
+            guard let url else { return }
+            addAttachment(url)
+        }
+    }
+
+    /// Into the tray, uploading right away (when there is a session to
+    /// upload against).
+    private func addAttachment(_ url: URL) {
+        guard !attachments.contains(url) else { return }
         attachments.append(url)
         guard let uploadManager = ensureUploadManager() else { return }
         Task {
@@ -549,7 +578,7 @@ struct SessionComposer: View {
     }
 }
 
-private struct AttachmentThumbnailTile: View {
+struct AttachmentThumbnailTile: View {
     let url: URL
     let upload: AttachmentUpload?
     let onRetry: () -> Void
@@ -588,7 +617,7 @@ private struct AttachmentThumbnailTile: View {
                     .symbolRenderingMode(.palette)
                     .foregroundStyle(.white, Color.black.opacity(0.55))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressable)
             .offset(x: 4, y: -4)
             .accessibilityLabel("Remove attachment")
         }
@@ -662,3 +691,35 @@ private struct AttachmentThumbnailTile: View {
     }
 }
 
+
+/// Commits the focused field's IME marked text (pinyin still being
+/// composed) without resigning first responder, so a send can keep the
+/// keyboard up and still clear the field.
+@MainActor
+enum ComposerIME {
+    /// True when there was marked text to commit.
+    @discardableResult
+    static func commitMarkedText() -> Bool {
+        guard let input = FirstResponderProbe.current() as? UITextInput,
+              input.markedTextRange != nil else { return false }
+        input.unmarkText()
+        return true
+    }
+}
+
+@MainActor
+private enum FirstResponderProbe {
+    nonisolated(unsafe) static weak var found: UIResponder?
+
+    static func current() -> UIResponder? {
+        found = nil
+        UIApplication.shared.sendAction(#selector(UIResponder.amuxReportFirstResponder), to: nil, from: nil, for: nil)
+        return found
+    }
+}
+
+extension UIResponder {
+    @objc fileprivate func amuxReportFirstResponder() {
+        FirstResponderProbe.found = self
+    }
+}

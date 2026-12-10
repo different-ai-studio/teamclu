@@ -108,7 +108,9 @@ struct AttachmentDrawerSheet: View {
                             // Downscale + re-encode library photos before upload;
                             // originals waste bandwidth and get base64-inlined
                             // into the LLM prompt downstream (issue #710).
-                            let compressed = Self.compressedJPEGData(from: data)
+                            let compressed = await Task.detached(priority: .userInitiated) {
+                                Self.compressedJPEGData(from: data)
+                            }.value
                             let url = FileManager.default.temporaryDirectory
                                 .appendingPathComponent("photo-\(UUID().uuidString).jpg")
                             try? compressed.write(to: url)
@@ -141,12 +143,14 @@ struct AttachmentDrawerSheet: View {
         }
     }
 
-    private static let maxImageDimension: CGFloat = 2048
+    nonisolated private static let maxImageDimension: CGFloat = 2048
 
     /// Cap the longest edge at `maxImageDimension` and re-encode as JPEG.
     /// Returns the original data when it cannot be decoded or when the
     /// re-encoded result would be larger.
-    static func compressedJPEGData(from data: Data) -> Data {
+    /// Nonisolated: callers run it off the main actor, so decoding and
+    /// re-encoding a 12MP photo doesn't stall the UI.
+    nonisolated static func compressedJPEGData(from data: Data) -> Data {
         guard let image = UIImage(data: data) else { return data }
         let pixelWidth = image.size.width * image.scale
         let pixelHeight = image.size.height * image.scale

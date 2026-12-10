@@ -28,6 +28,8 @@ struct SegmentedFilterBar<Tag: Hashable>: View {
 
     let segments: [Segment]
     @Binding var selection: Tag
+    /// The active pill's fill slides between segments.
+    @Namespace private var indicator
 
     var body: some View {
         HStack(spacing: 4) {
@@ -46,7 +48,9 @@ struct SegmentedFilterBar<Tag: Hashable>: View {
     private func pill(for segment: Segment) -> some View {
         let isActive = segment.tag == selection
         Button {
-            selection = segment.tag
+            guard segment.tag != selection else { return }
+            Haptics.selection()
+            withAnimation(AMUXAnimation.fast) { selection = segment.tag }
         } label: {
             HStack(spacing: 5) {
                 Text(segment.title)
@@ -69,9 +73,13 @@ struct SegmentedFilterBar<Tag: Hashable>: View {
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 8)
             .padding(.vertical, 7)
-            .background(
-                Capsule().fill(isActive ? Color.amux.onyx : Color.clear)
-            )
+            .background {
+                if isActive {
+                    Capsule()
+                        .fill(Color.amux.onyx)
+                        .matchedGeometryEffect(id: "active", in: indicator)
+                }
+            }
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)

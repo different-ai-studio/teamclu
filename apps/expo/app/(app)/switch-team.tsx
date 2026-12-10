@@ -21,6 +21,7 @@ import { Hairline } from "../../src/ui/atoms/Hairline";
 import { SectionEyebrow } from "../../src/ui/atoms/SectionEyebrow";
 import { GlassHeader, GLASS_HEADER_HEIGHT } from "../../src/ui/GlassHeader";
 import { colors, hai, iosType, radii, spacing, typography } from "../../src/ui/theme";
+import { HeaderIconButton } from "../../src/ui/atoms/HeaderIconButton";
 
 /**
  * Settings → Switch Team: the org → team picker, reached after login. iOS
@@ -93,15 +94,13 @@ export default function SwitchTeamRoute() {
   return (
     <View style={styles.screen}>
       <GlassHeader>
-        <Pressable
-          accessibilityRole="button"
+        <HeaderIconButton
+          accessibilityLabel={t("Cancel")}
           disabled={busyTeamId !== null}
-          hitSlop={8}
+          kind="close"
           onPress={() => router.back()}
           style={styles.headerSlot}
-        >
-          <Text style={styles.headerAction}>{t("Cancel")}</Text>
-        </Pressable>
+        />
         <Text style={styles.headerTitle}>{t("Choose a team")}</Text>
         <View style={styles.headerSlot} />
       </GlassHeader>
@@ -198,10 +197,6 @@ const styles = StyleSheet.create({
     color: hai.cinnabarDeep,
     paddingHorizontal: spacing.xs,
     ...iosType.footnote,
-  },
-  headerAction: {
-    color: colors.onyx,
-    ...typography.body,
   },
   headerSlot: {
     alignItems: "center",

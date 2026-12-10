@@ -6,7 +6,6 @@ import {
   ActivityIndicator,
   Alert,
   Platform,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -25,6 +24,7 @@ import {
   lifecycleDotKind,
   type AgentLifecycleState,
 } from "../agent-runtime-state";
+import { PressableScale } from "../../../ui/atoms/PressableScale";
 
 export type MemberSheetHuman = {
   actorId: string;
@@ -67,7 +67,7 @@ function ToolbarButton({
   onPress?: () => void;
 }) {
   return (
-    <Pressable
+    <PressableScale
       accessibilityLabel={accessibilityLabel}
       accessibilityRole="button"
       disabled={!onPress}
@@ -80,7 +80,7 @@ function ToolbarButton({
         name={iconName}
         size={22}
       />
-    </Pressable>
+    </PressableScale>
   );
 }
 
@@ -126,9 +126,9 @@ export function SessionMemberSheet({
   return (
     <View style={styles.screen}>
       <GlassHeader>
-        <Pressable hitSlop={8} onPress={onClose} style={styles.headerSlot}>
+        <PressableScale hitSlop={8} onPress={onClose} style={styles.headerSlot}>
           <Ionicons color={colors.onyx} name="close" size={26} />
-        </Pressable>
+        </PressableScale>
         <Text style={styles.headerTitle}>{t("Actors")}</Text>
         <View style={styles.headerActions}>
           <ToolbarButton
@@ -239,7 +239,7 @@ function HumanMemberRow({
       </Text>
       <View style={styles.rowSpacer} />
       {onRemove ? (
-        <Pressable
+        <PressableScale
           accessibilityLabel={t("Remove {{value}}", { value: human.displayName })}
           accessibilityRole="button"
           hitSlop={8}
@@ -247,7 +247,7 @@ function HumanMemberRow({
           style={styles.rowTrailingButton}
         >
           <Ionicons color={hai.cinnabar} name="close-circle-outline" size={20} />
-        </Pressable>
+        </PressableScale>
       ) : null}
     </View>
   );
@@ -308,7 +308,7 @@ function AgentMemberRow({
         {trailing.kind === "spinner" ? (
           <ActivityIndicator color={colors.slate} size="small" />
         ) : interactive ? (
-          <Pressable
+          <PressableScale
             accessibilityLabel={t("Change model for {{value}}", { value: agent.displayName })}
             accessibilityRole="button"
             hitSlop={6}
@@ -319,7 +319,7 @@ function AgentMemberRow({
               {trailing.kind === "model" ? trailing.text : t("default")}
             </Text>
             <Ionicons color={colors.slate} name="chevron-expand" size={12} />
-          </Pressable>
+          </PressableScale>
         ) : (
           <Text numberOfLines={1} style={styles.modelText}>
             {trailing.kind === "model" ? trailing.text : t("default")}

@@ -9,10 +9,14 @@ public struct NewSessionIntent: Identifiable {
     /// agent instead of the viewer's default.
     public var collaborators: [CachedActor]
     public var appID: String?
+    /// Local files to attach to the first message (picked from the home
+    /// bar's `+` sheet). Uploaded once the session exists.
+    public var attachments: [URL]
 
-    public init(collaborators: [CachedActor] = [], appID: String? = nil) {
+    public init(collaborators: [CachedActor] = [], appID: String? = nil, attachments: [URL] = []) {
         self.collaborators = collaborators
         self.appID = appID
+        self.attachments = attachments
     }
 }
 
