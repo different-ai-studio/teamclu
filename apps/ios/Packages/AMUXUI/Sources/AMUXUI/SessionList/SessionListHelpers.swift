@@ -86,12 +86,25 @@ struct SessionListContent: View {
     private struct ParticipantLookup {
         let directory: [String: CachedActor]
         let sendersBySession: [String: [String]]
+        /// Each session's most recently active attachment — one pass over
+        /// the attachments instead of a filter per row.
+        let liveAttachmentBySession: [String: AgentAttachment]
     }
 
     private func makeParticipantLookup() -> ParticipantLookup {
-        ParticipantLookup(
+        var live: [String: AgentAttachment] = [:]
+        for attachment in viewModel.attachments {
+            let sid = attachment.sessionID
+            if let current = live[sid],
+               (current.lastEventTime ?? .distantPast) >= (attachment.lastEventTime ?? .distantPast) {
+                continue
+            }
+            live[sid] = attachment
+        }
+        return ParticipantLookup(
             directory: Dictionary(allActors.map { ($0.actorId, $0) }, uniquingKeysWith: { a, _ in a }),
-            sendersBySession: sendersBySession
+            sendersBySession: sendersBySession,
+            liveAttachmentBySession: live
         )
     }
 
@@ -148,7 +161,10 @@ struct SessionListContent: View {
             )
         }
     }
-    private var hasContent: Bool { !flatSessions.isEmpty }
+    /// Row order plus pin state — what a list animation should follow.
+    private static func rowOrderKey(_ rows: [Session]) -> [String] {
+        rows.map { $0.isPinned ? "p:" + $0.sessionId : $0.sessionId }
+    }
     private var hasActiveSearch: Bool {
         !viewModel.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -159,12 +175,16 @@ struct SessionListContent: View {
         // real estate on long lists. The header lives as a normal, non-
         // sticky row at the top; loading / empty states sit in their own
         // borderless row beneath it.
+        // Filtered, sorted and grouped once per render: this used to be a
+        // computed property read four times (empty checks, rows, the
+        // animation key), each a full filter + sort + group.
+        let rows = flatSessions
         List {
             headerRow
 
-            if !hasContent && viewModel.isLoading {
+            if rows.isEmpty && viewModel.isLoading {
                 loadingRow
-            } else if !hasContent {
+            } else if rows.isEmpty {
                 emptyRow
             } else {
                 // Plain flat list — day grouping retired per
@@ -172,12 +192,15 @@ struct SessionListContent: View {
                 // inset under the title (handled by AgentRowView's
                 // alignmentGuide(.listRowSeparatorLeading)).
                 let lookup = makeParticipantLookup()
-                ForEach(flatSessions, id: \.sessionId) { session in
+                ForEach(rows, id: \.sessionId) { session in
                     sessionRow(session, lookup: lookup)
                 }
             }
         }
         .listStyle(.plain)
+        // Pin, archive, a new message moving a row to the top: rows slide
+        // to their new place instead of jumping.
+        .animation(AMUXAnimation.standard, value: Self.rowOrderKey(rows))
         .scrollContentBackground(.hidden)
         .background(Color.amux.mist)
         // Same keyboard rules as the chat transcript (SessionDetailView):
@@ -344,32 +367,39 @@ struct SessionListContent: View {
 
     @ViewBuilder
     private func sessionRow(_ session: Session, lookup: ParticipantLookup) -> some View {
-        let runtime = liveAttachment(for: session)
-        HStack(spacing: 10) {
+        let runtime = lookup.liveAttachmentBySession[session.sessionId]
+        // A Button, not a tap gesture, so the row washes while pressed
+        // before the push — the press is the feedback that it took.
+        Button {
             if isEditing {
-                Image(systemName: selectedIDs.contains(session.sessionId) ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(selectedIDs.contains(session.sessionId) ? .blue : .secondary)
-                    .font(.title3)
-                    .onTapGesture { toggleSelection(session.sessionId) }
-            }
-            AgentRowView(
-                session: session,
-                runtime: runtime,
-                participants: participantPreviews(for: session, lookup: lookup),
-                isMuted: notificationPrefsStore?.isMuted(session.sessionId) ?? false,
-                activity: liveActivityStore?.activity(for: session.sessionId) ?? .quiet,
-                onOpenApp: teamAppsStore == nil ? nil : { openApp(of: session) }
-            )
-        }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if isEditing {
+                Haptics.selection()
                 toggleSelection(session.sessionId)
             } else {
                 viewModel.markAsRead(sessionId: session.sessionId)
                 navigationPath.append("session:\(session.sessionId)")
             }
+        } label: {
+            HStack(spacing: 10) {
+                if isEditing {
+                    Image(systemName: selectedIDs.contains(session.sessionId) ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(selectedIDs.contains(session.sessionId) ? .blue : .secondary)
+                        .font(.title3)
+                }
+                AgentRowView(
+                    session: session,
+                    runtime: runtime,
+                    participants: participantPreviews(for: session, lookup: lookup),
+                    isMuted: notificationPrefsStore?.isMuted(session.sessionId) ?? false,
+                    activity: liveActivityStore?.activity(for: session.sessionId) ?? .quiet,
+                    onOpenApp: teamAppsStore == nil ? nil : { openApp(of: session) }
+                )
+            }
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.rowPress)
+        // Keep the row's texts and its Open button reachable as before
+        // (UI tests find a row by its title text).
+        .accessibilityElement(children: .contain)
         .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
         // Plain-list rows default to systemBackground (stark white) which
         // breaks the seamless-on-Mist treatment from sessions-list.jsx. Clear
@@ -388,6 +418,7 @@ struct SessionListContent: View {
             if let store = notificationPrefsStore {
                 let isMuted = store.isMuted(session.sessionId)
                 Button {
+                    Haptics.impact()
                     Task { await store.toggleMute(sessionID: session.sessionId) }
                 } label: {
                     Label(isMuted ? "Unmute notifications" : "Mute notifications",
@@ -412,6 +443,7 @@ struct SessionListContent: View {
             .tint(Color.amux.cinnabarDeep)
 
             Button {
+                Haptics.impact()
                 let pinned = !session.isPinned
                 Task {
                     await viewModel.setSessionPinned(
@@ -435,6 +467,7 @@ struct SessionListContent: View {
         .swipeActions(edge: .leading, allowsFullSwipe: false) {
             if sessionsListRepository != nil && !session.hasUnread {
                 Button {
+                    Haptics.impact()
                     Task {
                         await viewModel.markSessionUnread(
                             sessionId: session.sessionId,
@@ -448,18 +481,6 @@ struct SessionListContent: View {
                 .tint(Color.amux.cinnabar)
             }
         }
-    }
-
-    /// The attachment serving this session, or nil when it is cold.
-    ///
-    /// Rows are keyed (actor, session); a session whose agents live on two
-    /// machines has one row per machine. The list row shows one, so take the
-    /// most recently active. A row that has never reported an event sorts
-    /// last rather than crashing the comparison.
-    private func liveAttachment(for session: Session) -> AgentAttachment? {
-        viewModel.attachments
-            .filter { $0.sessionID == session.sessionId }
-            .max(by: { ($0.lastEventTime ?? .distantPast) < ($1.lastEventTime ?? .distantPast) })
     }
 
     /// Opens the session's app in the in-app browser, reading the app afresh
@@ -490,6 +511,7 @@ struct SessionListContent: View {
     /// immediate mirror. Falls back to local-only when no repository is
     /// wired (previews).
     private func archive(_ session: Session) {
+        Haptics.impact()
         guard let repo = sessionsListRepository else {
             session.isArchived = true
             try? modelContext.save()
@@ -591,10 +613,16 @@ struct AgentRowView: View {
         if seconds < 3600   { return "\(seconds / 60)m" }
         if seconds < 86400  { return "\(seconds / 3600)h" }
         if seconds < 604800 { return "\(seconds / 86400)d" }
+        return Self.monthDayFormatter.string(from: date)
+    }
+
+    /// One formatter for every row: building a DateFormatter is costly, and
+    /// this ran for each row older than a week on every render.
+    private static let monthDayFormatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "MM/dd"
-        return f.string(from: date)
-    }
+        return f
+    }()
 
     /// A group gets the square, tiled avatar: more than the user and one
     /// other side, by the server's count or by who we have seen speak.

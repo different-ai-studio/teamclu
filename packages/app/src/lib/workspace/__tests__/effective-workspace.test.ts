@@ -2,7 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const workspaceState = vi.hoisted(() => ({ path: null as string | null }))
 vi.mock('@/stores/workspace', () => ({
-  useWorkspaceStore: { getState: () => ({ workspacePath: workspaceState.path }) },
+  useWorkspaceStore: Object.assign(
+    (selector: (s: { workspacePath: string | null }) => unknown) =>
+      selector({ workspacePath: workspaceState.path }),
+    { getState: () => ({ workspacePath: workspaceState.path }) },
+  ),
 }))
 
 const listLocalDaemonWorkspaces = vi.hoisted(() => vi.fn())
@@ -12,7 +16,15 @@ vi.mock('@/lib/daemon/local-daemon-workspaces', () => ({
     rows.find((r) => r.isDefault)?.path ?? null,
 }))
 
-import { effectiveWorkspacePath, invalidateEffectiveWorkspacePath } from '@/lib/workspace/effective-workspace'
+import { renderHook, waitFor } from '@testing-library/react'
+import {
+  effectiveWorkspacePath,
+  invalidateEffectiveWorkspacePath,
+  peekEffectiveWorkspacePath,
+  rememberEffectiveWorkspacePath,
+  resolveLocalDaemonCatalogWorkspacePath,
+  useLocalDaemonCatalogWorkspacePath,
+} from '@/lib/workspace/effective-workspace'
 
 const DEFAULT_WS = '/Users/x/.amuxd/teams/team-1/workspace'
 
@@ -27,11 +39,10 @@ describe('effectiveWorkspacePath', () => {
     ])
   })
 
-  it('uses the open folder without asking the daemon', async () => {
+  it('ignores the folder the window shows (ADR-0017)', async () => {
     workspaceState.path = '/projects/mine'
 
-    await expect(effectiveWorkspacePath()).resolves.toBe('/projects/mine')
-    expect(listLocalDaemonWorkspaces).not.toHaveBeenCalled()
+    await expect(effectiveWorkspacePath()).resolves.toBe(DEFAULT_WS)
   })
 
   /**
@@ -67,5 +78,70 @@ describe('effectiveWorkspacePath', () => {
   it('survives a daemon that cannot be reached', async () => {
     listLocalDaemonWorkspaces.mockRejectedValue(new Error('daemon HTTP unavailable'))
     await expect(effectiveWorkspacePath()).resolves.toBeNull()
+  })
+})
+
+describe('useLocalDaemonCatalogWorkspacePath', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    invalidateEffectiveWorkspacePath()
+    workspaceState.path = null
+    listLocalDaemonWorkspaces.mockResolvedValue([
+      { path: '/projects/other', isDefault: false },
+      { path: DEFAULT_WS, isDefault: true },
+    ])
+  })
+
+  it('prefers the open session seat folder', async () => {
+    workspaceState.path = '/projects/mine'
+    const { result } = renderHook(() => useLocalDaemonCatalogWorkspacePath())
+    expect(result.current).toBe('/projects/mine')
+  })
+
+  it('falls back to the daemon default when the window has no folder (draft)', async () => {
+    const { result } = renderHook(() => useLocalDaemonCatalogWorkspacePath())
+    await waitFor(() => {
+      expect(result.current).toBe(DEFAULT_WS)
+    })
+  })
+})
+
+describe('rememberEffectiveWorkspacePath', () => {
+  beforeEach(() => {
+    invalidateEffectiveWorkspacePath()
+    workspaceState.path = null
+  })
+
+  it('seeds the sync catalog path used by send/runtime start', () => {
+    rememberEffectiveWorkspacePath('/Users/me/new-default')
+    expect(peekEffectiveWorkspacePath()).toBe('/Users/me/new-default')
+    expect(resolveLocalDaemonCatalogWorkspacePath()).toBe('/Users/me/new-default')
+  })
+
+  it('lets the open session seat still win over the seeded default', () => {
+    rememberEffectiveWorkspacePath('/Users/me/new-default')
+    workspaceState.path = '/projects/mine'
+    expect(resolveLocalDaemonCatalogWorkspacePath()).toBe('/projects/mine')
+  })
+})
+
+describe('cache races', () => {
+  beforeEach(() => {
+    invalidateEffectiveWorkspacePath()
+    workspaceState.path = null
+  })
+
+  it('does not let a lookup started before remember overwrite the new default', async () => {
+    let resolveRows: (rows: Array<{ path: string; isDefault: boolean }>) => void = () => {}
+    listLocalDaemonWorkspaces.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveRows = resolve
+      }),
+    )
+    const stale = effectiveWorkspacePath()
+    rememberEffectiveWorkspacePath('/Users/me/new-default')
+    resolveRows([{ path: '/Users/me/old-default', isDefault: true }])
+    await expect(stale).resolves.toBe('/Users/me/new-default')
+    expect(peekEffectiveWorkspacePath()).toBe('/Users/me/new-default')
   })
 })

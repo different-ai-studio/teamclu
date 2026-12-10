@@ -23,6 +23,10 @@ import { cloudApiBaseUrl, cloudAccessToken } from "../../src/lib/cloud-api/clien
 import { getKnownMqttUrl } from "../../src/lib/mqtt/config";
 import { cloudAuth } from "../../src/lib/auth/cloud-auth";
 import { showToast } from "../../src/ui/Toast";
+import {
+  isManualUpdateCheckAvailable,
+  requestManualUpdateCheck,
+} from "../../src/features/updates/manual-update-check";
 
 /** Owner/admin can write the team default agent; everyone else reads it. */
 function canEditTeamDefault(role: string | null | undefined): boolean {
@@ -207,6 +211,22 @@ export default function SettingsRoute() {
   const displayName =
     profile?.displayName ?? userEmail?.split("@")[0] ?? "You";
   const appVersion = (Constants.expoConfig?.version as string | undefined) ?? "—";
+
+  // Only where an update channel exists (the sideloaded Android APK); the
+  // root update prompt shows the dialog when there is a newer version.
+  const [isCheckingForUpdates, setIsCheckingForUpdates] = useState(false);
+  const canCheckForUpdates = isManualUpdateCheckAvailable();
+  const handleCheckForUpdates = async () => {
+    if (isCheckingForUpdates) return;
+    setIsCheckingForUpdates(true);
+    const result = await requestManualUpdateCheck();
+    setIsCheckingForUpdates(false);
+    if (result.kind === "upToDate") {
+      showToast("success", t("You're on the latest version."));
+    } else if (result.kind === "failed") {
+      showToast("error", t("Couldn't check for updates. Try again later."));
+    }
+  };
   const buildNumber =
     (Constants.expoConfig?.runtimeVersion as string | undefined) ?? "—";
 
@@ -301,6 +321,8 @@ export default function SettingsRoute() {
   return (
     <SettingsScreen
       appVersion={appVersion}
+      isCheckingForUpdates={isCheckingForUpdates}
+      onCheckForUpdates={canCheckForUpdates ? () => void handleCheckForUpdates() : undefined}
       avatarUrl={profile?.avatarUrl ?? null}
       buildNumber={buildNumber}
       canEditTeamDefaultAgent={canEditTeamDefault(state.currentTeam?.role)}

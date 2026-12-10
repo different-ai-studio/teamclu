@@ -100,6 +100,11 @@ import { AgentCapabilityAction, AgentCapabilityKind } from '@/lib/proto/teamclu_
 import { manageAgentCapability } from '@/lib/daemon/teamclu-rpc'
 import { resolveAgentDevicePresenceSync } from '@/lib/agent/agent-device-reachability'
 import { getKnownLocalDaemonActorId } from '@/lib/daemon/local-daemon-identity'
+import type { CapabilityPack, CapabilityPackWrite } from '@/lib/backend/cloud-api/capability-packs'
+import {
+  installManagedConnector,
+  removeManagedConnector,
+} from '@/lib/daemon/capability-connectors'
 import { isSkillsMarketplaceDetail } from '@/lib/skills/default-subject-actor'
 
 function requireAgentOnline(actorId: string): void {
@@ -162,7 +167,7 @@ async function manageAgent(args: {
 }
 
 /** The four browsable team-shared content kinds. */
-export type TeamShareSection = 'skills' | 'mcp' | 'env' | 'knowledge'
+export type TeamShareSection = 'skills' | 'mcp' | 'env' | 'knowledge' | 'packs'
 
 export type TeamSkillKind = 'team-available' | 'team-installed' | 'personal'
 
@@ -309,6 +314,7 @@ interface TeamShareBrowserState {
    */
   skillRegistry: TeamSkillRegistryEntry[]
   mcp: SectionState<TeamMcpItem>
+  packs: SectionState<CapabilityPack>
   knowledge: SectionState<TeamKnowledgeItem>
   envCount: number
   /** Absolute path of the team shared root, for the knowledge file tree. */
@@ -364,6 +370,12 @@ interface TeamShareBrowserState {
   createMcp: (input: TeamMcpServerWrite) => Promise<void>
   updateMcp: (name: string, patch: TeamMcpServerWrite) => Promise<void>
   deleteMcp: (name: string) => Promise<void>
+  createCapabilityPack: (input: CapabilityPackWrite) => Promise<void>
+  updateCapabilityPack: (slug: string, patch: CapabilityPackWrite) => Promise<void>
+  deleteCapabilityPack: (slug: string) => Promise<void>
+  /** Record the install, install pinned skills, then npm-install each CLI locally. */
+  installCapabilityPack: (slug: string) => Promise<void>
+  uninstallCapabilityPack: (slug: string) => Promise<void>
   /** Add a server to this workspace only (the daemon's merged map, source `workspace`). */
   createPersonalMcp: (input: TeamMcpServerWrite) => Promise<void>
   /** Rewrite a personal or built-in entry in the daemon's workspace map. */
@@ -1341,6 +1353,7 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
   skills: emptySection<TeamSkillItem>(),
   skillRegistry: [],
   mcp: emptySection<TeamMcpItem>(),
+  packs: emptySection<CapabilityPack>(),
   knowledge: emptySection<TeamKnowledgeItem>(),
   envCount: 0,
   syncRoot: null,
@@ -1359,6 +1372,7 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
       mcp: s.mcp.items.length,
       env: s.envCount,
       knowledge: s.knowledge.items.length,
+      packs: s.packs.items.length,
     }
   },
 
@@ -1381,7 +1395,9 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
           ? { kind: 'mcp', name: id }
           : section === 'env'
             ? { kind: 'env', keyId: id }
-            : { kind: 'skill', id },
+            : section === 'packs'
+              ? { kind: 'pack', slug: id }
+              : { kind: 'skill', id },
     })
   },
 
@@ -1407,6 +1423,10 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
   },
 
   setCreating: (section) => {
+    if (section === 'packs') {
+      set({ detailTarget: { kind: 'pack-create' } })
+      return
+    }
     if (section !== 'mcp' && section !== 'env') return
     set({ detailTarget: { kind: 'create', section } })
   },
@@ -2374,6 +2394,91 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
     }).catch(() => [])
   },
 
+  createCapabilityPack: async (input) => {
+    const teamId = currentTeamId()
+    if (!teamId) throw new Error('no current team')
+    const created = await getBackend().capabilityPacks.createCapabilityPack(teamId, input)
+    await get().loadSection('packs', { force: true })
+    get().select('packs', created.slug)
+  },
+
+  updateCapabilityPack: async (slug, patch) => {
+    const teamId = currentTeamId()
+    if (!teamId) throw new Error('no current team')
+    await getBackend().capabilityPacks.updateCapabilityPack(teamId, slug, patch)
+    await get().loadSection('packs', { force: true })
+  },
+
+  deleteCapabilityPack: async (slug) => {
+    const teamId = currentTeamId()
+    if (!teamId) throw new Error('no current team')
+    await getBackend().capabilityPacks.deleteCapabilityPack(teamId, slug)
+    const detail = get().detailTarget
+    if (detail?.kind === 'pack' && detail.slug === slug) {
+      set({ detailTarget: null })
+    }
+    await get().loadSection('packs', { force: true })
+  },
+
+  installCapabilityPack: async (slug) => {
+    const teamId = currentTeamId()
+    if (!teamId) throw new Error('no current team')
+    const subjectActorId = get().subjectActorId
+    const localActorId = getKnownLocalDaemonActorId()
+    if (!subjectActorId || !localActorId || subjectActorId !== localActorId) {
+      throw new Error(i18n.t('teamShare.packsNeedLocalAgent', 'Select this machine’s agent before installing a capability pack.'))
+    }
+    requireAgentOnline(subjectActorId)
+    const listed = get().packs.items.find((pack) => pack.slug === slug)
+    const pack = listed ?? (await getBackend().capabilityPacks.getCapabilityPack(teamId, slug))
+    await getBackend().capabilityPacks.installCapabilityPack(teamId, slug)
+    const failures: string[] = []
+    for (const skill of pack.skills) {
+      try {
+        await manageAgent({
+          teamId,
+          actorId: subjectActorId,
+          scope: 'skills:install',
+          kind: AgentCapabilityKind.AGENT_SKILL,
+          action: AgentCapabilityAction.INSTALL_TEAM_ITEM,
+          itemId: skill.slug,
+          version: skill.version,
+          timeoutMs: AGENT_MUTATION_TIMEOUT_MS,
+        })
+      } catch (err) {
+        failures.push(`${skill.slug}: ${agentManagementError(err)}`)
+      }
+    }
+    for (const connector of pack.connectors) {
+      try {
+        await installManagedConnector(connector)
+      } catch (err) {
+        failures.push(`${connector.key}: ${err instanceof Error ? err.message : String(err)}`)
+      }
+    }
+    await get().reconcileSkills().catch(() => {})
+    await get().loadSection('skills', { force: true }).catch(() => {})
+    await get().loadSection('packs', { force: true })
+    if (failures.length) throw new Error(failures.join('\n'))
+  },
+
+  uninstallCapabilityPack: async (slug) => {
+    const teamId = currentTeamId()
+    if (!teamId) throw new Error('no current team')
+    const pack = get().packs.items.find((item) => item.slug === slug)
+    const keep = new Set(
+      get()
+        .packs.items.filter((item) => item.installed && item.slug !== slug)
+        .flatMap((item) => item.connectors.map((connector) => connector.key)),
+    )
+    await getBackend().capabilityPacks.uninstallCapabilityPack(teamId, slug)
+    for (const connector of pack?.connectors ?? []) {
+      if (keep.has(connector.key)) continue
+      await removeManagedConnector(connector.key).catch(() => {})
+    }
+    await get().loadSection('packs', { force: true })
+  },
+
   loadSection: (section, opts) => {
     const key = sectionLoadKey(section, Boolean(opts?.withTools), get().subjectActorId)
     if (opts?.coalesce) {
@@ -2474,6 +2579,10 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
             },
           }))
           if (opts?.withTools) await get().loadMcpTools()
+        } else if (section === 'packs') {
+          const teamId = currentTeamId()
+          const items = teamId ? await getBackend().capabilityPacks.listCapabilityPacks(teamId) : []
+          set({ packs: { items, loading: false, loaded: true, error: null } })
         }
       } catch (e) {
         const msg = section === 'skills' || section === 'mcp'
@@ -2530,6 +2639,7 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
       get().loadSection('mcp', { force: true }),
       get().loadSection('env'),
       get().loadSection('knowledge', { force: true }),
+      get().loadSection('packs', { force: true }),
     ])
   },
 }))

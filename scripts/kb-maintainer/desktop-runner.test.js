@@ -940,6 +940,49 @@ test("prepare does not stop a Chinese text PDF on the vision prompt", async () =
   assert.equal(summary.visionPages, 0);
 });
 
+test("prepare compiles an indirect-length PDF and a contents page, and skips control-character mojibake", async () => {
+  const { buildSimplePdf, buildUnicodePdf } = require("./extract-pdf");
+  const { prepare } = require("./desktop-runner");
+  const fx = pdfFolder("kb-pdf-libreoffice-");
+  writePdfConfig(fx);
+  const text = "员工手册：年假十五天。病假需要主管审批。";
+  const toc = `${"一、课程性质 "}${"…".repeat(24)} 1\n`.repeat(4);
+  const controls = Array.from({ length: 40 }, (_, i) => String.fromCharCode(1 + (i % 8))).join("");
+  const garbage = `${controls}${"\n".repeat(40)}${"NOT_READABLE_MARKER".repeat(8)}`;
+  fx.fs.writeFileSync(
+    fx.path.join(fx.documentsRoot, "手册", "合同.pdf"),
+    buildUnicodePdf([{ text }], { indirectLength: true, indirectFont: true }),
+  );
+  fx.fs.writeFileSync(fx.path.join(fx.documentsRoot, "手册", "目录.pdf"), buildSimplePdf([{ text: toc }]));
+  fx.fs.writeFileSync(fx.path.join(fx.documentsRoot, "手册", "乱码.pdf"), buildSimplePdf([{ text: garbage }]));
+  const summary = await prepare({
+    runId: "run-pdf-libreoffice",
+    expectedGeneration: 0,
+    configVersion: 1,
+    configPath: fx.path.join(fx.root, "config.json"),
+    statePath: fx.path.join(fx.workRoot, "state", "state.json"),
+    documentsRoot: fx.documentsRoot,
+    knowledgeRoot: fx.knowledgeRoot,
+    workRoot: fx.workRoot,
+    nodeId: "node-a",
+    known: [],
+    aclPrefixes: [],
+    runner: "fake",
+    visionChoice: "decline",
+  });
+  assert.equal(summary.canPublish, true, JSON.stringify(summary.blockers));
+  const joined = fx.fs.readdirSync(fx.path.join(fx.workRoot, "wiki", "pages")).map((name) =>
+    fx.fs.readFileSync(fx.path.join(fx.workRoot, "wiki", "pages", name), "utf8"),
+  ).join("\n");
+  assert.match(joined, /年假十五天/);
+  assert.match(joined, /课程性质/);
+  assert.equal(joined.includes("NOT_READABLE_MARKER"), false);
+  assert.ok(
+    summary.blockers.some((line) => line.includes("documents/手册/乱码.pdf") && line.includes("no selectable text")),
+    JSON.stringify(summary.blockers),
+  );
+});
+
 test("prepare asks to split an over-long PDF instead of failing the folder", async () => {
   const { buildUnicodePdf } = require("./extract-pdf");
   const { prepare } = require("./desktop-runner");

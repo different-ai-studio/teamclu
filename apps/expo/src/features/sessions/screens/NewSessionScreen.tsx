@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import {
   ActionSheetIOS,
   Alert,
-  KeyboardAvoidingView,
+  Image,
   Platform,
   Pressable,
   ScrollView,
@@ -30,10 +30,13 @@ import {
   agentConfigWorkspaceChoices,
   normalizeStoredAgentType,
 } from "../components/agent-config-helpers";
+import type { LocalAttachmentFile } from "../new-session-draft-files";
 import { MemberPickerSheet } from "./MemberPickerSheet";
 import { SheetModal } from "../../../ui/SheetModal";
 import type { TranslateWithOptions } from "../../../lib/i18n";
 import { showActionSheet, type SheetAction } from "../../../ui/action-sheet";
+import { impactLight } from "../../../lib/haptics";
+import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 
 export type AgentWorkspaceChoice = {
   id: string;
@@ -83,6 +86,12 @@ export type NewSessionScreenProps = {
   /** Set when opened from an app's page: the app starts picked. */
   initialAppId?: string | null;
   workspaces?: ReadonlyArray<AgentWorkspaceChoice>;
+  /**
+   * Files picked from the home bar's plus sheet, uploaded once the session
+   * exists. With any, the session can start without typing.
+   */
+  attachments?: ReadonlyArray<LocalAttachmentFile>;
+  onRemoveAttachment?: (uri: string) => void;
 };
 
 /** The blocker as a sentence, or null. */
@@ -121,6 +130,8 @@ export function NewSessionScreen({
   initialActorId = null,
   initialAppId = null,
   workspaces = [],
+  attachments = [],
+  onRemoveAttachment,
 }: NewSessionScreenProps) {
   const { t } = useTranslation();
   const [firstMessage, setFirstMessage] = useState("");
@@ -308,13 +319,14 @@ export function NewSessionScreen({
   }, []);
 
   const canSubmit =
-    firstMessage.trim().length > 0 &&
+    (firstMessage.trim().length > 0 || attachments.length > 0) &&
     collaborators.length > 0 &&
     !isBusy &&
     appBlocker === null;
 
   const handleStart = () => {
     if (!canSubmit) return;
+    impactLight();
     void onCreate({
       firstMessage: firstMessage.trim(),
       collaboratorActorIds: collaborators.map((actor) => actor.actorId),
@@ -414,7 +426,9 @@ export function NewSessionScreen({
       </GlassHeader>
 
       <KeyboardAvoidingView
-        behavior={Platform.select({ ios: "padding", default: undefined })}
+        // Both platforms: under SDK 57's edge-to-edge window Android no longer
+        // resizes for the keyboard, which covered the Start button.
+        behavior="padding"
         style={styles.body}
       >
         <ScrollView
@@ -558,6 +572,22 @@ export function NewSessionScreen({
                 style={styles.input}
                 value={firstMessage}
               />
+              {attachments.length > 0 ? (
+                <ScrollView
+                  contentContainerStyle={styles.attachmentTray}
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  testID="newSession.attachmentTray"
+                >
+                  {attachments.map((file) => (
+                    <DraftAttachmentTile
+                      file={file}
+                      key={file.uri}
+                      onRemove={onRemoveAttachment ? () => onRemoveAttachment(file.uri) : undefined}
+                    />
+                  ))}
+                </ScrollView>
+              ) : null}
             </View>
           </View>
         </ScrollView>
@@ -603,6 +633,43 @@ export function NewSessionScreen({
   );
 }
 
+function DraftAttachmentTile({
+  file,
+  onRemove,
+}: {
+  file: LocalAttachmentFile;
+  onRemove?: () => void;
+}) {
+  const { t } = useTranslation();
+  const name = file.uri.split("/").pop() || t("Attachment");
+  const isImage = (file.mime ?? "").startsWith("image/") || /\.(jpe?g|png|heic|heif|gif|webp)$/i.test(file.uri);
+  return (
+    <View style={styles.attachmentTile}>
+      {isImage ? (
+        <Image accessibilityLabel={name} resizeMode="cover" source={{ uri: file.uri }} style={styles.attachmentImage} />
+      ) : (
+        <View style={styles.attachmentFile}>
+          <Ionicons color={colors.basalt} name="document-outline" size={18} />
+          <Text numberOfLines={1} style={styles.attachmentFileLabel}>
+            {name}
+          </Text>
+        </View>
+      )}
+      {onRemove ? (
+        <Pressable
+          accessibilityLabel={t("Remove {{value}}", { value: name })}
+          accessibilityRole="button"
+          hitSlop={6}
+          onPress={onRemove}
+          style={styles.attachmentRemove}
+        >
+          <Ionicons color={colors.paper} name="close" size={12} />
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
 type CollaboratorChipProps = {
   actor: Actor;
   onRemove: () => void;
@@ -629,6 +696,48 @@ function CollaboratorChip({ actor, onRemove }: CollaboratorChipProps) {
 }
 
 const styles = StyleSheet.create({
+  attachmentFile: {
+    alignItems: "center",
+    backgroundColor: colors.panel,
+    gap: 4,
+    height: "100%",
+    justifyContent: "center",
+    paddingHorizontal: 6,
+    width: "100%",
+  },
+  attachmentFileLabel: {
+    color: colors.basalt,
+    maxWidth: 58,
+    textAlign: "center",
+    ...typography.caption,
+  },
+  attachmentImage: {
+    height: "100%",
+    width: "100%",
+  },
+  attachmentRemove: {
+    alignItems: "center",
+    backgroundColor: "rgba(34,32,29,0.72)",
+    borderRadius: 999,
+    height: 20,
+    justifyContent: "center",
+    position: "absolute",
+    right: 4,
+    top: 4,
+    width: 20,
+  },
+  attachmentTile: {
+    borderColor: colors.border,
+    borderRadius: radii.card,
+    borderWidth: 1,
+    height: 64,
+    overflow: "hidden",
+    width: 64,
+  },
+  attachmentTray: {
+    gap: spacing.sm,
+    paddingTop: spacing.sm,
+  },
   actionsBar: {
     padding: spacing.lg,
   },

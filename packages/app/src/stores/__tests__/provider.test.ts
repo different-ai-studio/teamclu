@@ -43,6 +43,9 @@ const daemonMocks = vi.hoisted(() => ({
 vi.mock('@/lib/daemon/daemon-local-client', () => ({
   encodeWorkspaceId: (path: string) => path,
   getDaemonProviders: mocks.getDaemonProviders,
+  getDeviceProviders: mocks.getDaemonProviders,
+  putDaemonDeviceProviderAuth: vi.fn(),
+  deleteDaemonDeviceProviderAuth: daemonMocks.deleteDaemonProviderAuth,
   getDaemonDeviceProviderAuthMethods: mocks.getDaemonDeviceProviderAuthMethods,
   reloadDaemonRuntime: mocks.reloadDaemonRuntime,
   putDaemonProviderAuth: vi.fn(),
@@ -144,7 +147,7 @@ describe('provider store initAll', () => {
     const ok = await useProviderStore.getState().disconnectProvider('openai')
 
     expect(ok).toBe(true)
-    expect(daemonMocks.deleteDaemonProviderAuth).toHaveBeenCalledWith('/workspace/demo', 'openai')
+    expect(daemonMocks.deleteDaemonProviderAuth).toHaveBeenCalledWith('openai')
     expect(useProviderStore.getState().providers).toEqual([
       { id: 'openai', name: 'OpenAI', configured: false },
     ])

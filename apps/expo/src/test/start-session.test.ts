@@ -219,3 +219,83 @@ describe("startSessionWithAgents · mentions and apps", () => {
     expect(seatWorkspaceByActorId(null, [plan])).toEqual({});
   });
 });
+
+describe("startSessionWithAgents · files picked before the session", () => {
+  const photo = { uri: "file:///p.jpg", mime: "image/jpeg" };
+  const doc = { uri: "file:///d.pdf", mime: "application/pdf" };
+  const uploadedFor = (sessionId: string, file: { uri: string; mime?: string }) => ({
+    path: `team-1/${sessionId}/x/${file.uri.split("/").pop()}`,
+    publicUrl: `https://cdn/${file.uri.split("/").pop()}`,
+    mime: file.mime ?? "application/octet-stream",
+    size: 10,
+  });
+
+  it("uploads under the new session id after the create, then sends them on the first message", async () => {
+    const { deps, sessionsApi, calls } = fakeDeps();
+    const uploadAttachment = vi.fn(async (sessionId: string, file: { uri: string; mime?: string }) => {
+      calls.push(`upload:${sessionId}`);
+      return uploadedFor(sessionId, file);
+    });
+    await startSessionWithAgents(
+      { ...deps, uploadAttachment },
+      { ...baseInput, attachments: [photo] },
+    );
+    expect(calls.slice(0, 3)).toEqual(["createSession", "upload:session-1", "insertOutgoingMessage"]);
+    expect(sessionsApi.insertOutgoingMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: "Hello there",
+        metadata: {
+          mention_actor_ids: ["agent-1"],
+          attachments: [
+            { filename: "p.jpg", mime: "image/jpeg", size: 10, bucket_path: "team-1/session-1/x/p.jpg" },
+          ],
+          attachment_urls: ["https://cdn/p.jpg"],
+        },
+      }),
+    );
+  });
+
+  it("sends a message with files and no text, addressed to the agent", async () => {
+    const { deps, sessionsApi } = fakeDeps();
+    await startSessionWithAgents(
+      { ...deps, uploadAttachment: async (id, file) => uploadedFor(id, file) },
+      { ...baseInput, message: "  ", attachments: [photo], mentionDisplayNameById: { "agent-1": "mini" } },
+    );
+    expect(sessionsApi.insertOutgoingMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ content: "@mini" }),
+    );
+  });
+
+  it("reports a failed upload and still sends the files that made it", async () => {
+    const { deps, sessionsApi } = fakeDeps();
+    const onAttachmentUploadError = vi.fn();
+    await startSessionWithAgents(
+      {
+        ...deps,
+        onAttachmentUploadError,
+        uploadAttachment: async (id, file) => {
+          if (file === doc) throw new Error("too big");
+          return uploadedFor(id, file);
+        },
+      },
+      { ...baseInput, attachments: [doc, photo] },
+    );
+    expect(onAttachmentUploadError).toHaveBeenCalledWith(doc, expect.any(Error));
+    const body = (sessionsApi.insertOutgoingMessage.mock.calls[0] as unknown[])[0] as {
+      metadata: { attachment_urls?: string[] };
+    };
+    expect(body.metadata.attachment_urls).toEqual(["https://cdn/p.jpg"]);
+  });
+});
+
+describe("new-session draft files", () => {
+  it("keeps the picked files until New Session clears them", async () => {
+    const { setNewSessionDraftFiles, peekNewSessionDraftFiles, clearNewSessionDraftFiles } =
+      await import("../features/sessions/new-session-draft-files");
+    setNewSessionDraftFiles([{ uri: "file:///a.jpg" }]);
+    expect(peekNewSessionDraftFiles()).toEqual([{ uri: "file:///a.jpg" }]);
+    expect(peekNewSessionDraftFiles()).toEqual([{ uri: "file:///a.jpg" }]);
+    clearNewSessionDraftFiles();
+    expect(peekNewSessionDraftFiles()).toEqual([]);
+  });
+});

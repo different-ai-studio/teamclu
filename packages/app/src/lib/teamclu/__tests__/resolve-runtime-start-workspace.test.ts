@@ -27,7 +27,6 @@ import {
   resolveAgentRuntimeWorkspaceId,
   resolveCloudWorkspaceIdForLocalPath,
   resolveSessionWorkspaceHintForRuntimeStart,
-  ensureCloudWorkspaceIdForAgentRuntime,
   runtimeStartWorkspaceArgs,
 } from '@/lib/teamclu/resolve-runtime-start-workspace'
 import { useAgentDefaultWorkspaceStore } from '@/stores/agent-default-workspace-store'
@@ -158,7 +157,7 @@ describe('resolveSessionWorkspaceHintForRuntimeStart', () => {
     backendMocks.listDaemonWorkspaces.mockResolvedValue([])
   })
 
-  it('prefers the current local workspace path over the first agent-bound workspace', async () => {
+  it('ignores the window folder: a path is not a hint (ADR-0017)', async () => {
     backendMocks.listDaemonWorkspaces.mockResolvedValue([
       {
         id: 'ws-accounting',
@@ -185,11 +184,12 @@ describe('resolveSessionWorkspaceHintForRuntimeStart', () => {
     await expect(
       resolveSessionWorkspaceHintForRuntimeStart({
         teamId: 'team-1',
+        // @ts-expect-error the window folder is no longer an input
         localWorkspacePath: '/Users/me/copilot-ws-v2',
         agentActorIds: ['agent-1'],
         localDaemonActorId: 'agent-1',
       }),
-    ).resolves.toBe('ws-copilot')
+    ).resolves.not.toBe('ws-copilot')
   })
 
   it('does not fall back to the remembered default for an existing session', async () => {
@@ -208,226 +208,3 @@ describe('resolveSessionWorkspaceHintForRuntimeStart', () => {
   })
 })
 
-describe('ensureCloudWorkspaceIdForAgentRuntime', () => {
-  beforeEach(() => {
-    backendMocks.listDaemonWorkspaces.mockReset()
-    backendMocks.createDaemonWorkspace.mockReset()
-    backendMocks.listDaemonWorkspaces.mockResolvedValue([])
-    useAgentDefaultWorkspaceStore.getState().clear()
-  })
-
-  it('creates a cloud workspace when lookup and path match both fail', async () => {
-    backendMocks.createDaemonWorkspace.mockResolvedValue({
-      id: 'ws-new',
-      team_id: 'team-1',
-      agent_id: 'agent-1',
-      name: 'TeamClu',
-      path: '/Users/me/TeamClu',
-      archived: false,
-      created_at: '',
-      updated_at: '',
-    })
-
-    await expect(
-      ensureCloudWorkspaceIdForAgentRuntime({
-        teamId: 'team-1',
-        agentActorId: 'agent-1',
-        localWorkspacePath: '/Users/me/TeamClu',
-        createdByMemberId: 'member-1',
-      }),
-    ).resolves.toBe('ws-new')
-
-    expect(backendMocks.createDaemonWorkspace).toHaveBeenCalledWith({
-      teamId: 'team-1',
-      agentId: 'agent-1',
-      createdByMemberId: 'member-1',
-      name: 'TeamClu',
-      path: '/Users/me/TeamClu',
-    })
-  })
-
-  it('still creates when this agent has a cached default from a previous run', async () => {
-    // The cache answers "what did this agent last start in", which is a hint.
-    // It cannot answer "does THIS path already have a cloud workspace" — and
-    // reading it here suppressed the create, leaving the runtime bound to a
-    // workspace pointing at a different directory.
-    useAgentDefaultWorkspaceStore.getState().remember('agent-1', 'ws-from-last-run')
-    backendMocks.createDaemonWorkspace.mockResolvedValue({
-      id: 'ws-new',
-      team_id: 'team-1',
-      agent_id: 'agent-1',
-      name: 'TeamClu',
-      path: '/Users/me/TeamClu',
-      archived: false,
-      created_at: '',
-      updated_at: '',
-    })
-
-    await expect(
-      ensureCloudWorkspaceIdForAgentRuntime({
-        teamId: 'team-1',
-        agentActorId: 'agent-1',
-        localWorkspacePath: '/Users/me/TeamClu',
-        createdByMemberId: 'member-1',
-      }),
-    ).resolves.toBe('ws-new')
-
-    expect(backendMocks.createDaemonWorkspace).toHaveBeenCalledTimes(1)
-    // And the freshly created one replaces the stale cache entry.
-    expect(useAgentDefaultWorkspaceStore.getState().recall('agent-1')).toBe('ws-new')
-  })
-
-  it('creates Copilot 361 instead of returning the agent first workspace TeamClaw', async () => {
-    backendMocks.listDaemonWorkspaces.mockResolvedValue([
-      {
-        id: 'ws-teamclaw',
-        team_id: 'team-1',
-        agent_id: 'agent-1',
-        name: 'TeamClaw',
-        path: '/Users/me/TeamClaw',
-        archived: false,
-        created_at: '',
-        updated_at: '',
-      },
-    ])
-    backendMocks.createDaemonWorkspace.mockResolvedValue({
-      id: 'ws-copilot-361',
-      team_id: 'team-1',
-      agent_id: 'agent-1',
-      name: 'Copilot 361',
-      path: '/Users/me/Copilot 361',
-      archived: false,
-      created_at: '',
-      updated_at: '',
-    })
-
-    await expect(
-      ensureCloudWorkspaceIdForAgentRuntime({
-        teamId: 'team-1',
-        agentActorId: 'agent-1',
-        localWorkspacePath: '/Users/me/Copilot 361',
-        createdByMemberId: 'member-1',
-      }),
-    ).resolves.toBe('ws-copilot-361')
-
-    expect(backendMocks.createDaemonWorkspace).toHaveBeenCalledWith({
-      teamId: 'team-1',
-      agentId: 'agent-1',
-      createdByMemberId: 'member-1',
-      name: 'Copilot 361',
-      path: '/Users/me/Copilot 361',
-    })
-  })
-
-  it('reuses the same id when the window path only differs by a trailing slash', async () => {
-    backendMocks.listDaemonWorkspaces.mockResolvedValue([
-      {
-        id: 'ws-copilot',
-        team_id: 'team-1',
-        agent_id: 'agent-1',
-        name: 'Copilot 361',
-        path: '/Users/me/Copilot 361',
-        archived: false,
-        created_at: '',
-        updated_at: '',
-      },
-    ])
-
-    await expect(
-      ensureCloudWorkspaceIdForAgentRuntime({
-        teamId: 'team-1',
-        agentActorId: 'agent-1',
-        localWorkspacePath: '/Users/me/Copilot 361/',
-        createdByMemberId: 'member-1',
-      }),
-    ).resolves.toBe('ws-copilot')
-
-    expect(backendMocks.createDaemonWorkspace).not.toHaveBeenCalled()
-  })
-
-  it('reuses an existing row for the same path_key even when it belongs to another agent', async () => {
-    backendMocks.listDaemonWorkspaces.mockResolvedValue([
-      {
-        id: 'ws-copilot',
-        team_id: 'team-1',
-        agent_id: 'agent-other',
-        name: 'Copilot 361',
-        path: '/Users/me/Copilot 361',
-        archived: false,
-        created_at: '',
-        updated_at: '',
-      },
-    ])
-
-    await expect(
-      ensureCloudWorkspaceIdForAgentRuntime({
-        teamId: 'team-1',
-        agentActorId: 'agent-1',
-        localWorkspacePath: '/Users/me/Copilot 361/ios/../',
-        createdByMemberId: 'member-1',
-      }),
-    ).resolves.toBe('ws-copilot')
-
-    expect(backendMocks.createDaemonWorkspace).not.toHaveBeenCalled()
-  })
-
-  it('prefers the local daemon row when duplicate path_keys exist', async () => {
-    backendMocks.listDaemonWorkspaces.mockResolvedValue([
-      {
-        id: 'ws-other-agent',
-        team_id: 'team-1',
-        agent_id: 'agent-other',
-        name: 'Copilot 361',
-        path: '/Users/me/Copilot 361',
-        archived: false,
-        created_at: '',
-        updated_at: '',
-      },
-      {
-        id: 'ws-local',
-        team_id: 'team-1',
-        agent_id: 'agent-1',
-        name: 'Copilot 361',
-        path: '/Users/me/Copilot 361',
-        archived: false,
-        created_at: '',
-        updated_at: '',
-      },
-    ])
-
-    await expect(
-      ensureCloudWorkspaceIdForAgentRuntime({
-        teamId: 'team-1',
-        agentActorId: 'agent-1',
-        localWorkspacePath: '/Users/me/Copilot 361',
-        createdByMemberId: 'member-1',
-      }),
-    ).resolves.toBe('ws-local')
-  })
-
-  it('does not create when the path already resolves to a live workspace', async () => {
-    backendMocks.listDaemonWorkspaces.mockResolvedValue([
-      {
-        id: 'ws-live',
-        team_id: 'team-1',
-        agent_id: 'agent-1',
-        name: 'TeamClu',
-        path: '/Users/me/TeamClu',
-        archived: false,
-        created_at: '',
-        updated_at: '',
-      },
-    ])
-
-    await expect(
-      ensureCloudWorkspaceIdForAgentRuntime({
-        teamId: 'team-1',
-        agentActorId: 'agent-1',
-        localWorkspacePath: '/Users/me/TeamClu',
-        createdByMemberId: 'member-1',
-      }),
-    ).resolves.toBe('ws-live')
-
-    expect(backendMocks.createDaemonWorkspace).not.toHaveBeenCalled()
-  })
-})

@@ -87,7 +87,7 @@ struct AttachmentPreviewSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button("Done") { dismiss() }
+                        ToolbarIconButton(.close, "Done") { dismiss() }
                     }
                     // Download is its own button rather than a row buried
                     // in the share sheet: keeping the file is the common ask.

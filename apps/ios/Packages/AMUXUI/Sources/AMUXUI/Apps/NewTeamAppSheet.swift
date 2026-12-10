@@ -47,16 +47,10 @@ struct NewTeamAppSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button("取消") { dismiss() }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(Color.amux.basalt)
+                    ToolbarIconButton(.close, "取消") { dismiss() }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("创建") { Task { await submit() } }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(
-                            canSubmit ? Color.amux.cinnabar : Color.amux.slate.opacity(0.5)
-                        )
+                    ToolbarIconButton(.confirm, "创建") { Task { await submit() } }
                         .disabled(!canSubmit)
                         .accessibilityIdentifier("apps.submitNewAppButton")
                 }

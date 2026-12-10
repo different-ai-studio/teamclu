@@ -6,13 +6,13 @@ import {
   ActionSheetIOS,
   Alert,
   Animated,
-  Image,
   Platform,
   Pressable,
   StyleSheet,
   Text,
   View,
 } from "react-native";
+import { Image } from "expo-image";
 
 import { t } from "../../../lib/i18n";
 import { colors, hai, iosType, radii, spacing, typography } from "../../../ui/theme";
@@ -30,7 +30,7 @@ import { PermissionBanner } from "./PermissionBanner";
 import { ToolCallLine } from "./ToolCallLine";
 import { mentionPlainText } from "../mention-display";
 import { toolCallPresentation, type ToolResult } from "../tool-display";
-import { successTone } from "../../../lib/haptics";
+import { impactMedium, successTone } from "../../../lib/haptics";
 
 const HIDDEN_MESSAGE_KINDS = new Set<string>([]);
 
@@ -183,6 +183,8 @@ export function SessionMessageRow({
   const timestamp = formatTimestamp(message.createdAt);
 
   const handleLongPress = () => {
+    // The long-press itself, felt the moment it fires (as iOS context menus do).
+    impactMedium();
     type Action = {
       label: string;
       style?: "default" | "cancel" | "destructive";
@@ -656,7 +658,14 @@ function OutboxStatusDot({
 function AttachmentImage({ url }: { url: string }) {
   const source = useAttachmentImageSource(url);
   return source ? (
-    <Image resizeMode="cover" source={source} style={styles.attachmentImage} />
+    <Image
+      cachePolicy="memory-disk"
+      contentFit="cover"
+      recyclingKey={url}
+      source={source}
+      style={styles.attachmentImage}
+      transition={150}
+    />
   ) : (
     <View style={styles.attachmentImage} />
   );

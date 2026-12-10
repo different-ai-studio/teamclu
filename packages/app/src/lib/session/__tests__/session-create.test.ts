@@ -355,36 +355,15 @@ describe('startAgentRuntimesAsync', () => {
     ).resolves.toBeNull()
   })
 
-  it('resolveLocalDaemonWorkspaceBinding creates a cloud workspace when the path is unknown', async () => {
+  // ADR-0017: a folder the window has open is never registered from here.
+  it('resolveLocalDaemonWorkspaceBinding never creates a workspace for the window folder', async () => {
     daemonAdminMocks.getLocalDaemonActorId.mockResolvedValue('agent-local')
     workspaceStoreMocks.workspacePath = '/Users/me/brand-new'
     backendMocks.listDaemonWorkspaces.mockResolvedValue([])
-    backendMocks.createDaemonWorkspace.mockResolvedValue({
-      id: 'ws-created',
-      team_id: 'team-1',
-      agent_id: 'agent-local',
-      name: 'brand-new',
-      path: '/Users/me/brand-new',
-      archived: false,
-      created_at: '',
-      updated_at: '',
-    })
 
     const { resolveLocalDaemonWorkspaceBinding } = await import('@/lib/session/session-create')
-    await expect(
-      resolveLocalDaemonWorkspaceBinding('team-1', ['agent-local']),
-    ).resolves.toEqual({
-      agentId: 'agent-local',
-      workspaceId: 'ws-created',
-      path: '/Users/me/brand-new',
-    })
-    expect(backendMocks.createDaemonWorkspace).toHaveBeenCalledWith(
-      expect.objectContaining({
-        teamId: 'team-1',
-        agentId: 'agent-local',
-        path: '/Users/me/brand-new',
-      }),
-    )
+    await expect(resolveLocalDaemonWorkspaceBinding('team-1', ['agent-local'])).resolves.toBeNull()
+    expect(backendMocks.createDaemonWorkspace).not.toHaveBeenCalled()
   })
 
   it('sends opencode runtimeStart requests for this-session runtime workspace', async () => {

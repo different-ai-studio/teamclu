@@ -21,6 +21,7 @@ import { cloudAuth } from "../../src/lib/auth/cloud-auth";
 import { GlassHeader, GLASS_HEADER_HEIGHT } from "../../src/ui/GlassHeader";
 import { colors, hai, radii, spacing, typography } from "../../src/ui/theme";
 import { showToast } from "../../src/ui/Toast";
+import { HeaderIconButton } from "../../src/ui/atoms/HeaderIconButton";
 
 /**
  * Invites addressed to the signed-in user's verified email/phone — iOS
@@ -89,14 +90,12 @@ export default function PendingInvitesRoute() {
       <GlassHeader>
         <View style={styles.headerSlot} />
         <Text style={styles.headerTitle}>{t("Pending Invites")}</Text>
-        <Pressable
-          accessibilityRole="button"
-          hitSlop={8}
+        <HeaderIconButton
+          accessibilityLabel={t("Done")}
+          kind="close"
           onPress={() => router.back()}
           style={styles.headerSlot}
-        >
-          <Text style={styles.headerAction}>{t("Done")}</Text>
-        </Pressable>
+        />
       </GlassHeader>
 
       <ScrollView
@@ -249,11 +248,6 @@ const styles = StyleSheet.create({
     color: hai.cinnabarDeep,
     paddingHorizontal: spacing.xs,
     ...typography.caption,
-  },
-  headerAction: {
-    color: colors.onyx,
-    ...typography.body,
-    fontWeight: "600",
   },
   headerSlot: {
     alignItems: "center",

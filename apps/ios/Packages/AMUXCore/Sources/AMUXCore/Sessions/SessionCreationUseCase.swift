@@ -248,7 +248,15 @@ public final class SessionCreationUseCase {
         self.modelContext = modelContext
     }
 
-    public func create(_ input: SessionCreationInput) async -> SessionCreationOutcome {
+    /// `uploadAttachments` runs once the session row exists (uploads are
+    /// filed under its id) and returns the storage URLs the first message
+    /// carries. It does not fail: a file that would not upload is left out
+    /// and the message still goes — the session already exists, and
+    /// stopping here would strand it empty (the caller tells the user).
+    public func create(
+        _ input: SessionCreationInput,
+        uploadAttachments: ((String) async -> [URL])? = nil
+    ) async -> SessionCreationOutcome {
         // Step 1: Supabase create. Hard failure — without this row, no
         // other step can do useful work.
         do {
@@ -287,11 +295,16 @@ public final class SessionCreationUseCase {
         // publishes the row on session/live and to the mentioned agents'
         // inboxes — and the daemon's post-spawn catchup query finds it.
         // A failed insert is a hard failure.
+        var attachmentURLs: [URL] = []
+        if let uploadAttachments {
+            attachmentURLs = await uploadAttachments(input.sessionID)
+        }
         do {
             _ = try await teamcluService.sendMessage(
                 sessionId: input.sessionID,
                 content: input.firstMessageContent,
-                mentionActorIDs: input.mentionAgentActorIDs
+                mentionActorIDs: input.mentionAgentActorIDs,
+                attachmentURLs: attachmentURLs
             )
         } catch {
             return .failed(.firstMessageRejected(sessionID: input.sessionID,

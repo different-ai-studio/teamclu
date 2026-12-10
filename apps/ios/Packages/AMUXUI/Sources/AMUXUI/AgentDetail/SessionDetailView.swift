@@ -238,6 +238,10 @@ public struct SessionDetailView: View {
                             .background(highlightedFeedID == item.id ? Color.amux.cinnabar.opacity(0.10) : .clear)
                         }
                         .id(item.id)
+                        // A new message fades in, and a finished reply
+                        // cross-fades from its "Replying…" card into the
+                        // full bubble instead of snapping (their ids differ).
+                        .transition(.opacity)
                     }
 
                     Color.clear
@@ -245,12 +249,28 @@ public struct SessionDetailView: View {
                         .id("session-detail-bottom")
                 }
                 .scrollTargetLayout()
+                // Keyed on the last row only: streamed deltas don't change
+                // it, so they never run through an animation — just an
+                // append, or the stream card giving way to its bubble.
+                .animation(isInitialFeedVisible ? Self.feedChangeAnimation : nil,
+                           value: viewModel.feedItems.last?.id)
                 .padding(.top, 8)
             }
             .id(viewModel.hasLoadedInitialFeed)
             .opacity(isInitialFeedVisible ? 1 : 0)
+            // Fade in once placed, rather than popping from blank in one
+            // frame. Scoped to the opacity: the first layout itself must
+            // not animate.
+            .animation(.easeOut(duration: 0.15), value: isInitialFeedVisible)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .onChange(of: viewModel.feedItems.last?.id) { oldLastID, _ in
+                // At the bottom: follow the new row down with the same
+                // curve it fades in on, so the swap reads as one motion.
+                if isAtBottom, isInitialFeedVisible, !isUserScrolling {
+                    withAnimation(Self.feedChangeAnimation) {
+                        proxy.scrollTo("session-detail-bottom", anchor: .bottom)
+                    }
+                }
                 // Here, inside the ScrollViewReader, not on the screen's body:
                 // a body-level read of `feedItems` re-rendered the whole
                 // screen on every streamed delta (each one rebuilds the feed).
@@ -416,6 +436,7 @@ public struct SessionDetailView: View {
                     }
                     if notificationPrefsStore != nil || pushPrefs != nil {
                         Button {
+                            Haptics.impact()
                             Task {
                                 let sessionID = viewModel.session?.sessionId ?? ""
                                 if let store = notificationPrefsStore {
@@ -440,6 +461,7 @@ public struct SessionDetailView: View {
                         // (allow-once each time). Local to this device,
                         // mirroring the desktop's per-session mode.
                         Button {
+                            Haptics.impact()
                             session.autoApprovePermissions.toggle()
                             try? modelContext.save()
                         } label: {
@@ -469,6 +491,16 @@ public struct SessionDetailView: View {
             }
     }
 
+    private static let feedChangeAnimation: Animation = .easeOut(duration: 0.2)
+    private static let bottomBarTransition = AnyTransition.move(edge: .bottom).combined(with: .opacity)
+
+    /// Which of the bottom bar's three faces is up, for its swap animation.
+    private var bottomBarMode: String {
+        if isSelecting { return "select" }
+        if let question = viewModel.pendingQuestions.first { return "question:\(question.id)" }
+        return "composer"
+    }
+
     /// The bottom bar — the pending-question card, or the composer.
     @ViewBuilder
     private var bottomBar: some View {
@@ -482,6 +514,7 @@ public struct SessionDetailView: View {
                         onDelete: { isBatchDeleteConfirming = true },
                         onCancel: endSelection
                     )
+                    .transition(Self.bottomBarTransition)
                 } else if let question = viewModel.pendingQuestions.first {
                     AcpQuestionCard(
                         pending: question,
@@ -493,9 +526,11 @@ public struct SessionDetailView: View {
                         }
                     )
                     .id(question.id)
+                    .transition(Self.bottomBarTransition)
                 } else {
                     VStack(spacing: 6) {
                     replyBar
+                        .transition(Self.bottomBarTransition)
                     SessionComposer(
                     promptText: $promptText,
                     attachments: $attachments,
@@ -549,8 +584,11 @@ public struct SessionDetailView: View {
                     inputFocused: $composerFocused
                     )
                     }
+                    .animation(AMUXAnimation.fast, value: replyTarget?.id)
+                    .transition(Self.bottomBarTransition)
                 }
             }
+            .animation(AMUXAnimation.standard, value: bottomBarMode)
             // The gap under the composer card lives here rather than inside
             // the composer, because it is measured from two different things:
             // at rest from the screen edge, with the keyboard up from the
@@ -921,10 +959,23 @@ public struct SessionDetailView: View {
         // but `willHide` follows it and settles the value at zero.
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
-            keyboardInset = frame?.height ?? 0
+            setKeyboardInset(frame?.height ?? 0, note: note)
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            keyboardInset = 0
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { note in
+            setKeyboardInset(0, note: note)
+        }
+    }
+
+    /// Moves the composer's bottom gap in step with the keyboard, over the
+    /// keyboard's own duration, so the bar rides it instead of the padding
+    /// snapping a beat ahead.
+    private func setKeyboardInset(_ value: CGFloat, note: Notification) {
+        guard value != keyboardInset else { return }
+        let duration = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0
+        if duration > 0 {
+            withAnimation(.smooth(duration: duration)) { keyboardInset = value }
+        } else {
+            keyboardInset = value
         }
     }
 
@@ -935,9 +986,18 @@ public struct SessionDetailView: View {
         ChatMetrics.shared.add(.turnRender, key: viewModel.session?.sessionId ?? "", "body_evals", 1)
     }
 
+    /// A reply finished; a send failed; something new landed below while
+    /// reading further up.
+    private var liveSessionSurfaceWithFeedback: some View {
+        liveSessionSurface
+            .sensoryFeedback(.success, trigger: viewModel.completedTurnCount)
+            .sensoryFeedback(trigger: viewModel.sendErrorMessage) { _, new in new == nil ? nil : .error }
+            .sensoryFeedback(trigger: unseenCount) { old, new in new > old ? .selection : nil }
+    }
+
     public var body: some View {
         let _ = recordBodyEvaluation()
-        liveSessionSurface
+        liveSessionSurfaceWithFeedback
         .sheet(isPresented: $isMemberSheetPresented) {
             SessionMemberSheet(
                 humans: viewModel.memberSheetHumans.map { h in
@@ -1739,10 +1799,10 @@ private struct EditMessageSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    ToolbarIconButton(.close, "Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
+                    ToolbarIconButton(.confirm, "Save") {
                         onSave(trimmedDraft)
                         dismiss()
                     }

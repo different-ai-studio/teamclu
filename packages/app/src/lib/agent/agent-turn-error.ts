@@ -6,6 +6,10 @@ import {
   QUOTA_EXCEEDED_ERROR_NAME,
   type CreditErrorReason,
 } from '@/lib/agent/credit-error'
+import {
+  CONTENT_MODERATION_ERROR_NAME,
+  isContentModerationError,
+} from '@/lib/agent/content-moderation'
 
 /** User-initiated turn cancel (opencode abort) — not a fault. */
 export const TURN_INTERRUPTED_ERROR_NAME = 'TurnInterrupted'
@@ -68,6 +72,11 @@ export function classifyAgentTurnErrorName(
   if (creditReason) {
     return creditErrorNameForReason(creditReason)
   }
+  // Also before the generic provider error: the provider's content filter
+  // blocks the same content again on retry.
+  if (isContentModerationError(raw, detail)) {
+    return CONTENT_MODERATION_ERROR_NAME
+  }
   if (lower === 'model provider error') {
     return 'ProviderError'
   }
@@ -95,9 +104,18 @@ export function localizeCreditErrorMessage(reason: CreditErrorReason, t: TFuncti
       )
 }
 
+/** User-facing sentence for a provider content-moderation block — replaces the vendor's English. */
+export function localizeContentModerationMessage(t: TFunction): string {
+  return t(
+    'errors.contentModerationBody',
+    "The model provider's content moderation blocked this reply, so the turn did not finish. Retrying the same content will likely be blocked again — rephrase it, split it into smaller parts, or switch to another model tier.",
+  )
+}
+
 /**
- * Display text for a daemon turn error. Credit refusals come back as a plain
- * sentence with no raw detail; everything else keeps the provider's words.
+ * Display text for a daemon turn error. Credit refusals and moderation blocks
+ * come back as a plain sentence with no raw detail; everything else keeps the
+ * provider's words.
  */
 export function agentTurnErrorDisplay(
   message: string | undefined,
@@ -107,6 +125,9 @@ export function agentTurnErrorDisplay(
   const creditReason = detectCreditErrorReason(message, detail)
   if (creditReason) {
     return { message: localizeCreditErrorMessage(creditReason, t), detail: '' }
+  }
+  if (isContentModerationError(message, detail)) {
+    return { message: localizeContentModerationMessage(t), detail: '' }
   }
   return { message: localizeAgentTurnErrorMessage(message, t), detail: (detail ?? '').trim() }
 }
@@ -152,6 +173,7 @@ export function isPersistentSessionTurnError(errorName: string | undefined): boo
     case 'ProviderError':
     case INSUFFICIENT_CREDITS_ERROR_NAME:
     case QUOTA_EXCEEDED_ERROR_NAME:
+    case CONTENT_MODERATION_ERROR_NAME:
       return true
     default:
       return false

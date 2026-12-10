@@ -15,14 +15,9 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-use crate::daemon_client::{self as daemon, wire, RequestSpec, NO_BODY};
+use crate::daemon_client::{self as daemon, wire, RequestSpec};
 
-const WORKSPACE_READ: &[&str] = &["workspace:read"];
-const WORKSPACE_WRITE: &[&str] = &["workspace:write"];
-
-fn amuxd_dir() -> std::path::PathBuf {
-    super::amuxd_home_dir()
-}
+use super::daemon_workspaces::WORKSPACE_WRITE;
 
 /// Connection information for the daemon's local HTTP server.
 #[derive(Debug, Serialize)]
@@ -79,25 +74,37 @@ pub async fn get_daemon_team_id() -> Result<Option<String>, String> {
 /// and an empty picker with a logged cause beats one with no cause.
 #[tauri::command]
 pub async fn list_local_daemon_workspaces() -> Result<Vec<LocalDaemonWorkspace>, String> {
-    let Ok(endpoint) = daemon::discover() else {
+    if daemon::discover().is_err() {
         return Ok(vec![]);
-    };
-    let listed: wire::ListWorkspacesResponse = daemon::call(
-        &endpoint,
-        RequestSpec::get("/v1/workspaces", WORKSPACE_READ),
-        NO_BODY,
-    )
-    .await?;
-    Ok(listed
-        .workspaces
-        .into_iter()
-        .map(|w| LocalDaemonWorkspace {
+    }
+    let rows = super::daemon_workspaces::list().await?;
+    Ok(rows.into_iter().map(LocalDaemonWorkspace::from).collect())
+}
+
+impl From<wire::WorkspaceRecord> for LocalDaemonWorkspace {
+    fn from(w: wire::WorkspaceRecord) -> Self {
+        Self {
             workspace_id: w.workspace_id,
             path: w.path,
             display_name: w.display_name,
             is_default: w.is_default,
-        })
-        .collect())
+        }
+    }
+}
+
+/// The daemon's default workspace, created and registered by the daemon when
+/// the agent has none yet (`POST /v1/workspaces/ensure-default`).
+///
+/// This replaces the desktop picking `~/<app>` itself, creating it, and
+/// registering it during onboarding: which folder is the agent's default is
+/// the daemon's decision. `Ok(None)` while the daemon HTTP listener is not up.
+#[tauri::command]
+pub async fn ensure_daemon_default_workspace() -> Result<Option<LocalDaemonWorkspace>, String> {
+    if daemon::discover().is_err() {
+        return Ok(None);
+    }
+    let record = super::daemon_workspaces::ensure_default().await?;
+    Ok(Some(LocalDaemonWorkspace::from(record)))
 }
 
 /// Local fast-path RPC: POST the given `teamclu.RpcRequest` protobuf bytes
@@ -133,9 +140,9 @@ pub type RegisteredDaemonWorkspace = wire::RegisterWorkspaceResponse;
 
 /// Register `workspace_path` into the cloud `amux.workspaces` table (the
 /// sole source of truth) by calling the daemon's loopback
-/// `POST /v1/workspaces`. Idempotent — safe to call on every launch. The
-/// desktop registers the user's chosen project workspace, not the daemon's
-/// internal `~/.amuxd/teams/<id>` global sync store (that path is rejected).
+/// `POST /v1/workspaces`. Idempotent. The daemon validates the path (it
+/// rejects its own `~/.amuxd*` home) and creates the folder if it is missing;
+/// the desktop no longer touches the filesystem for this.
 ///
 /// Returns `Ok(None)` when the daemon HTTP listener isn't up yet (port/token
 /// files missing) so the caller can treat it as a soft no-op and retry later.
@@ -147,24 +154,6 @@ pub async fn register_daemon_workspace(
     if path.is_empty() {
         return Err("workspace_path must not be empty".into());
     }
-
-    let amuxd_dir = amuxd_dir();
-    if std::path::Path::new(&path).starts_with(&amuxd_dir) {
-        return Err(format!(
-            "workspace path must not be inside the daemon config directory ({}): {path}",
-            amuxd_dir.display()
-        ));
-    }
-
-    // `apply_add_workspace` requires the path to already exist (it
-    // canonicalizes + checks `is_dir`). For a freshly-onboarded team the global
-    // dir under the brand amuxd home may not exist yet — the daemon only
-    // scaffolds `teamclu-team/` inside it once a workspace is linked. Create it
-    // up front so registration succeeds; the daemon then fills in the synced
-    // `teamclu-team/` via ensure_team_link.
-    if let Err(e) = std::fs::create_dir_all(&path) {
-        return Err(format!("create workspace dir {path}: {e}"));
-    }
     let Ok(endpoint) = daemon::discover() else {
         return Ok(None);
     };
@@ -174,5 +163,6 @@ pub async fn register_daemon_workspace(
         Some(&wire::RegisterWorkspaceRequest { path }),
     )
     .await?;
+    super::daemon_workspaces::forget();
     Ok(Some(registered))
 }

@@ -24,6 +24,7 @@ const workspaceStoreState = vi.hoisted(() => ({
   activeTab: 'shortcuts',
   openPanel: vi.fn(),
   closePanel: vi.fn(),
+  clearWorkspaceView: vi.fn(async () => {}),
   clearWorkspace: vi.fn(),
   selectedFile: null as string | null,
   fileContent: '',
@@ -177,9 +178,10 @@ vi.mock('@/stores/ui', () => ({
   ),
 }))
 vi.mock('@/stores/workspace', () => ({
-  useWorkspaceStore: vi.fn((sel: (s: any) => any) => {
-    return sel(workspaceStoreState)
-  }),
+  useWorkspaceStore: Object.assign(
+    vi.fn((sel: (s: any) => any) => sel(workspaceStoreState)),
+    { getState: () => workspaceStoreState },
+  ),
 }))
 // Mock the current-team store so App's mount-time load() doesn't fire the real
 // Tauri-invoke path (unavailable in jsdom) and leak unhandled rejections.

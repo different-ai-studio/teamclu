@@ -51,3 +51,18 @@ export function defaultLocalDaemonWorkspacePath(rows: LocalDaemonWorkspace[]): s
   if (rows.length === 1 && rows[0].path.trim()) return rows[0].path
   return null
 }
+
+/**
+ * The daemon's default workspace, created and registered by the daemon if it
+ * has none yet (`POST /v1/workspaces/ensure-default`). The desktop never picks
+ * or creates this folder itself (ADR-0017). `null` while the daemon's HTTP
+ * listener is down or the daemon is not onboarded.
+ */
+export async function ensureDaemonDefaultWorkspace(): Promise<LocalDaemonWorkspace | null> {
+  try {
+    return (await invoke<LocalDaemonWorkspace | null>('ensure_daemon_default_workspace')) ?? null
+  } catch (error) {
+    console.warn('[workspace] daemon could not provide a default workspace:', error)
+    return null
+  }
+}

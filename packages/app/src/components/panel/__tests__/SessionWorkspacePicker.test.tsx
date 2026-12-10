@@ -75,14 +75,12 @@ describe('SessionWorkspacePicker', () => {
     ])
   })
 
-  it('lists the local agent\'s live workspaces, most recent first, marking the window\'s', async () => {
+  it('lists the local agent\'s live workspaces, most recent first', async () => {
     render(<SessionWorkspacePicker agentId="agent-local" />)
     const list = await screen.findByTestId('files-workspace-options')
     const rows = list.querySelectorAll('button')
     expect(mocks.listDaemonWorkspaces).toHaveBeenCalledWith('team-1', 'agent-local')
     expect([...rows].map((r) => r.getAttribute('title'))).toEqual(['/Users/me/project', '/Users/me/old'])
-    expect(rows[0].textContent).toContain('当前窗口')
-    expect(rows[1].textContent).not.toContain('当前窗口')
   })
 
   it('binds a listed workspace to the agent\'s seat', async () => {

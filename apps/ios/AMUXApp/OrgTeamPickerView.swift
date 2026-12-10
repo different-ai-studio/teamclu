@@ -1,4 +1,5 @@
 import SwiftUI
+import AMUXSharedUI
 import AMUXCore
 
 /// Shown at login when the user belongs to more than one team (across orgs) and
@@ -61,7 +62,7 @@ struct OrgTeamPickerView: View {
                 // there is no previous team context to return to.
                 if coordinator.currentContext != nil {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") {
+                        ToolbarIconButton(.close, "Cancel") {
                             coordinator.cancelTeamSwitch()
                         }
                         .disabled(busyTeamID != nil)

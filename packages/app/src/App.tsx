@@ -229,9 +229,33 @@ function AppContent() {
   // and only moves when a session resolving to a local path is opened.
   const {
     hasLocalAgent: sessionHasLocalAgent,
+    rosterLoaded: sessionRosterLoaded,
+    bindingResolved: sessionBindingResolved,
+    boundPath: sessionBoundPath,
     path: sessionWorkspacePath,
-    otherAgentNames: sessionOtherAgentNames,
   } = useSessionLocalWorkspace();
+  // The window shows a folder only while the open session seats this
+  // machine's agent in one (ADR-0017). No session, a members-only chat, a
+  // session whose agents all run elsewhere, or a local seat with no folder:
+  // no folder at all — nothing falls back to a default or to the previous
+  // session's. A members-only or remote-only session also loses the header
+  // entry and closes a files pane left open, but only once the roster has
+  // loaded: before that `false` means "not known yet", and acting on it
+  // flickers the pane on every switch between two local sessions.
+  React.useEffect(() => {
+    const ws = useWorkspaceStore.getState();
+    if (!activeSessionId) {
+      void ws.clearWorkspaceView();
+      return;
+    }
+    if (!sessionRosterLoaded) return;
+    if (!sessionHasLocalAgent) {
+      if (ws.isPanelOpen && ws.activeTab === "files") ws.closePanel();
+      void ws.clearWorkspaceView();
+      return;
+    }
+    if (sessionBindingResolved && !sessionBoundPath) void ws.clearWorkspaceView();
+  }, [activeSessionId, sessionRosterLoaded, sessionHasLocalAgent, sessionBindingResolved, sessionBoundPath]);
   const showRightWorkspacePanel = isPanelOpen && !showAppControlPanel;
   const showRightSidePanel = showRightWorkspacePanel || showAppControlPanel;
   const sessionDrawerTitle = showAppControlPanel
@@ -286,7 +310,7 @@ function AppContent() {
     const DAEMON_TOAST_ID = "amuxd-daemon-unavailable";
     const suppressDaemonToast =
       localAgentInstallStatus === "absent" || localAgentInstallStatus === "pending";
-    if (isTauri() && workspacePath && !daemonHttpReady && daemonConnectionError && !suppressDaemonToast) {
+    if (isTauri() && !daemonHttpReady && daemonConnectionError && !suppressDaemonToast) {
       toast.error(daemonConnectionError, {
         id: DAEMON_TOAST_ID,
         duration: Infinity,
@@ -303,7 +327,7 @@ function AppContent() {
     } else {
       toast.dismiss(DAEMON_TOAST_ID);
     }
-  }, [workspacePath, daemonHttpReady, daemonConnectionError, localAgentInstallStatus, t]);
+  }, [daemonHttpReady, daemonConnectionError, localAgentInstallStatus, t]);
 
   useChannelGatewayInit();
   useTeamBootstrapInit();
@@ -628,32 +652,16 @@ function AppContent() {
                   onClick={() => isPanelOpen && activeTab === "actors" ? closePanel() : openPanel("actors")}
                 />
               )}
-              {/* Workspace file tree — the folder the local agent works in for
-                  the open session. With no local agent in it there is no
-                  folder on this machine to show, so the entry is greyed out
-                  with a hint naming where the session's agent runs, rather
-                  than vanishing (which read as a bug) or pointing at whatever
-                  was open before. */}
+              {/* Workspace file tree — the folder this machine's agent works in
+                  for the open session (ADR-0017: the daemon's workspace, never
+                  the window's own). With no local agent in the session there
+                  is no folder here, so there is no entry. */}
               {capabilities.workspace && sessionHasLocalAgent && (
                 <HeaderPanelTab
                   icon={BookOpen}
                   label={t("navigation.files", "files")}
                   isActive={isPanelOpen && activeTab === "files"}
                   onClick={() => isPanelOpen && activeTab === "files" ? closePanel() : openPanel("files")}
-                />
-              )}
-              {capabilities.workspace && !sessionHasLocalAgent && hasCurrentSession && sessionOtherAgentNames.length > 0 && (
-                <HeaderPanelTab
-                  icon={BookOpen}
-                  label={t("navigation.files", "files")}
-                  isActive={false}
-                  disabled
-                  title={t(
-                    "navigation.filesUnavailableRemoteAgent",
-                    "This session's agent runs on {{agents}}, so its files are not on this machine. Switching to this machine's agent keeps the chat history but not those files.",
-                    { agents: sessionOtherAgentNames.join(", ") },
-                  )}
-                  onClick={() => {}}
                 />
               )}
               {/* The team shared files tab moved to the Knowledge entry in the

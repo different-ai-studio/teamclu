@@ -23,7 +23,8 @@ import {
   agentReplyAttachmentsFromTurnReplies,
 } from "@/lib/attachments/agent-reply-attachments";
 import { agentReplyTextsEquivalent } from "@/lib/agent/agent-reply-text";
-import { parseCreditErrorReason, type CreditErrorReason } from "@/lib/agent/credit-error";
+import { parseCreditErrorReason } from "@/lib/agent/credit-error";
+import { CONTENT_MODERATION_REASON } from "@/lib/agent/content-moderation";
 
 function kindToRole(kind: MessageKind): SdkMessage["role"] {
   switch (kind) {
@@ -198,11 +199,18 @@ function isFailedReply(m: TeamcluMessage): boolean {
   return isAgentFacingFailedNotice(m.content ?? "");
 }
 
-/** Daemon `metadata.failure_reason` on a failed AGENT_REPLY (gateway credit refusal). */
-function turnFailureReasonFromReplies(replies: TeamcluMessage[]): CreditErrorReason | undefined {
+/**
+ * Daemon `metadata.failure_reason` on a failed AGENT_REPLY: a gateway credit
+ * refusal, or the provider's content moderation.
+ */
+function turnFailureReasonFromReplies(
+  replies: TeamcluMessage[],
+): NonNullable<SdkMessage["turnFailureReason"]> | undefined {
   for (const reply of replies) {
     if (!isFailedReply(reply)) continue;
-    const reason = parseCreditErrorReason(parseMetadata(reply).failure_reason);
+    const raw = parseMetadata(reply).failure_reason;
+    if (raw === CONTENT_MODERATION_REASON) return CONTENT_MODERATION_REASON;
+    const reason = parseCreditErrorReason(raw);
     if (reason) return reason;
   }
   return undefined;

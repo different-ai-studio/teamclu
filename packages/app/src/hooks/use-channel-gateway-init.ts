@@ -1,4 +1,7 @@
-/** Channel gateway auto-start on workspace change, plus the keep-alive poll.
+/** Channel gateway auto-start once the daemon answers, plus the keep-alive poll.
+ *
+ * Not tied to a folder: the window's folder follows the open session
+ * (ADR-0017), and gateways are the daemon's, for every session.
  *
  * STR-11: split out of `hooks/useAppInit.ts`, which exported ten unrelated
  * hooks and one event-name constant from one 647-line file.
@@ -9,47 +12,21 @@ import { useChannelsStore } from "@/stores/channels-store";
 import { useShallow } from "zustand/react/shallow";
 
 export function useChannelGatewayInit() {
-  const workspacePath = useWorkspaceStore((s) => s.workspacePath);
-  const workspaceReady = useWorkspaceStore((s) => s.daemonHttpReady);
+  const daemonReady = useWorkspaceStore((s) => s.daemonHttpReady);
   const {
     autoStartEnabledGateways,
     loadConfig: loadChannelsConfig,
-    stopAllAndReset,
     keepAliveCheck,
   } = useChannelsStore(
-    useShallow((s) => ({ autoStartEnabledGateways: s.autoStartEnabledGateways, loadConfig: s.loadConfig, stopAllAndReset: s.stopAllAndReset, keepAliveCheck: s.keepAliveCheck })),
+    useShallow((s) => ({ autoStartEnabledGateways: s.autoStartEnabledGateways, loadConfig: s.loadConfig, keepAliveCheck: s.keepAliveCheck })),
   );
   const hasAutoStarted = useRef(false);
-  const prevWorkspaceRef = useRef<string | null>(null);
 
-  // When workspace changes: stop all gateways, reset state, allow re-auto-start
+  // When the daemon becomes ready: load channel configs and auto-start enabled gateways
   useEffect(() => {
-    if (prevWorkspaceRef.current === null) {
-      prevWorkspaceRef.current = workspacePath;
-      return;
-    }
-
-    if (workspacePath !== prevWorkspaceRef.current) {
-      console.log(
-        "[App] Workspace changed from",
-        prevWorkspaceRef.current,
-        "to",
-        workspacePath,
-      );
-      prevWorkspaceRef.current = workspacePath;
-      hasAutoStarted.current = false;
-
-      stopAllAndReset().catch((err: unknown) => {
-        console.warn("[App] Failed to stop gateways on workspace change:", err);
-      });
-    }
-  }, [workspacePath, stopAllAndReset]);
-
-  // When workspace becomes ready: load channel configs and auto-start enabled gateways
-  useEffect(() => {
-    if (workspaceReady && !hasAutoStarted.current) {
+    if (daemonReady && !hasAutoStarted.current) {
       hasAutoStarted.current = true;
-      console.log("[App] Workspace ready, loading channel configs and auto-starting...");
+      console.log("[App] Daemon ready, loading channel configs and auto-starting...");
       loadChannelsConfig()
         .then(() => {
           autoStartEnabledGateways();
@@ -58,16 +35,16 @@ export function useChannelGatewayInit() {
           console.error("[App] Failed to load channel configs for auto-start:", err);
         });
     }
-  }, [workspaceReady, autoStartEnabledGateways, loadChannelsConfig]);
+  }, [daemonReady, autoStartEnabledGateways, loadChannelsConfig]);
 
   // Keep-alive: periodically check enabled channels and restart if disconnected/errored
   useEffect(() => {
-    if (!workspaceReady) return;
+    if (!daemonReady) return;
     const keepAliveInterval = setInterval(() => {
       keepAliveCheck().catch((err: unknown) => {
         console.warn("[App] Keep-alive check failed:", err);
       });
     }, 30_000);
     return () => clearInterval(keepAliveInterval);
-  }, [workspaceReady, keepAliveCheck]);
+  }, [daemonReady, keepAliveCheck]);
 }

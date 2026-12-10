@@ -117,18 +117,14 @@ public struct MemberInviteSheet: View {
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     if invite != nil {
-                        Button { reset(); dismiss() } label: { Text("Done") }
+                        ToolbarIconButton(.close, "Done") { reset(); dismiss() }
                             .accessibilityIdentifier("invite.doneButton")
+                    } else if isInviting {
+                        ProgressView()
                     } else {
-                        Button { run() } label: {
-                            HStack(spacing: 6) {
-                                if isInviting { ProgressView().controlSize(.small) }
-                                Text("Invite")
-                            }
-                        }
-                        .disabled(!canInvite)
-                        .opacity(canInvite ? 1 : 0.4)
-                        .accessibilityIdentifier("invite.submitButton")
+                        ToolbarIconButton(.confirm, "Invite") { run() }
+                            .disabled(!canInvite)
+                            .accessibilityIdentifier("invite.submitButton")
                     }
                 }
             }

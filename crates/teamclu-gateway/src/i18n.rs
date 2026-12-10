@@ -121,6 +121,10 @@ pub enum MsgKey<'a> {
     /// The AI gateway refused the turn because this member's own quota for the
     /// period is used up (`quota_exceeded`). Fixed by raising the limit.
     MemberQuotaExceeded,
+    /// The model provider's content moderation blocked the turn (vendor
+    /// "inappropriate content" or the gateway's `upstream_content_blocked`).
+    /// The same content is blocked again on retry.
+    ContentModerationBlocked,
 
     // === Unknown command ===
     UnknownCommand(&'a str),
@@ -385,6 +389,9 @@ pub fn t(key: MsgKey, locale: Locale) -> String {
 
         (MemberQuotaExceeded, En) => "Your personal AI quota for this period is used up, so this request was not run. Ask a team owner to raise your limit in Settings → Token Usage.".into(),
         (MemberQuotaExceeded, ZhCN) => "你本周期的个人 AI 额度已用完，本轮没有执行。请联系团队所有者在「设置 → Token 用量」调高你的额度。".into(),
+
+        (ContentModerationBlocked, En) => "The model provider's content moderation blocked this reply, so the request did not finish. Retrying the same content will likely be blocked again — rephrase it, split it into smaller parts, or switch to another model tier.".into(),
+        (ContentModerationBlocked, ZhCN) => "模型服务商的内容审核拦截了本次回复，本轮没有完成。同样的内容重试大概率仍会被拦截——请调整表述、拆分内容，或切换模型档位。".into(),
 
         // === Unknown command ===
         (UnknownCommand(cmd), En) => format!("Unknown command: {}\nType /help for available commands.", cmd),

@@ -137,8 +137,7 @@ struct TeamStatsSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("Done") { dismiss() }
-                        .foregroundStyle(Color.amux.onyx)
+                    ToolbarIconButton(.close, "Done") { dismiss() }
                 }
             }
             .task(id: period) { await load() }

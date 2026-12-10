@@ -703,6 +703,33 @@ html[data-content-column-resizing] * {
         message-feedback-pop 0.35s ease-out,
         message-feedback-ring-neutral 0.45s ease-out;
 }
+@keyframes message-feedback-nudge {
+    0%,
+    100% {
+        transform: rotate(0deg) scale(1);
+    }
+    15% {
+        transform: rotate(-12deg) scale(1.12);
+    }
+    30% {
+        transform: rotate(10deg) scale(1.12);
+    }
+    45% {
+        transform: rotate(-6deg) scale(1.06);
+    }
+    60% {
+        transform: rotate(4deg) scale(1.02);
+    }
+    75% {
+        transform: rotate(0deg) scale(1);
+    }
+}
+.message-feedback-nudge {
+    animation: message-feedback-nudge 0.95s ease-out;
+}
+.message-feedback-nudge-delay {
+    animation: message-feedback-nudge 0.95s ease-out 0.1s both;
+}
 .agent-reply-quote-flash {
     animation: agent-reply-quote-flash 1.1s ease;
     border-radius: 12px;

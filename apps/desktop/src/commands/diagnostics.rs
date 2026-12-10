@@ -224,12 +224,13 @@ pub async fn collect_diagnostic_bundle<R: Runtime>(
     let doctor = read_doctor(&app).await;
     let requirements = setup_list_requirements(app.clone()).await?;
 
-    let team_env = workspace_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    // Only a workspace the daemon knows (or its default); a bundle is still
+    // worth sending when the daemon cannot answer, just without this section.
+    let team_env = super::team::resolve_workspace_path(workspace_path)
+        .await
+        .ok()
         .map(|wp| {
-            super::env_vars::collect_team_env_diagnostics(Path::new(wp), team_id.as_deref(), None)
+            super::env_vars::collect_team_env_diagnostics(Path::new(&wp), team_id.as_deref())
         });
 
     let log_tails = collect_log_tails(&app);

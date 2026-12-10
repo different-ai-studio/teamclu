@@ -261,16 +261,11 @@ describe('NewSessionDialog', () => {
       })
     })
 
-    it('binds the current window directory when creating a session', async () => {
-      mocks.resolveLocalDaemonWorkspaceBinding.mockResolvedValue({
-        agentId: 'agent-1',
-        workspaceId: 'ws-copilot',
-        path: '/Users/me/Copilot 361',
-      })
+    it("starts on the local agent's default workspace, not the window's folder", async () => {
       render(<NewSessionDialog />)
 
       await waitFor(() => {
-        expect(screen.getByTestId('new-session-workspace')).toBeTruthy()
+        expect(mocks.listDaemonWorkspaces).toHaveBeenCalledWith('team-1', 'agent-1')
       })
       fireEvent.change(screen.getByPlaceholderText('想聊点什么？'), {
         target: { value: 'run here' },
@@ -278,23 +273,20 @@ describe('NewSessionDialog', () => {
       fireEvent.click(screen.getByRole('button', { name: /创建会话/ }))
 
       await waitFor(() => {
-        expect(mocks.resolveLocalDaemonWorkspaceBinding).toHaveBeenCalledWith(
-          'team-1',
-          expect.arrayContaining(['agent-1']),
-        )
         expect(mocks.createSessionWithFirstMessage).toHaveBeenCalledWith(
           expect.objectContaining({
-            localWorkspace: {
+            localWorkspace: expect.objectContaining({
               agentId: 'agent-1',
-              workspaceId: 'ws-copilot',
-              path: '/Users/me/Copilot 361',
-            },
+              workspaceId: 'ws-default',
+              path: '/tmp/teamclu',
+            }),
           }),
         )
       })
+      expect(mocks.resolveLocalDaemonWorkspaceBinding).not.toHaveBeenCalled()
     })
 
-    it('lets the user pick a registered workspace instead of the current window', async () => {
+    it('lets the user pick a registered workspace instead of the default', async () => {
       const user = userEvent.setup()
       render(<NewSessionDialog />)
 
@@ -334,7 +326,9 @@ describe('NewSessionDialog', () => {
       fireEvent.click(await screen.findByRole('button', { name: /设为默认/ }))
 
       await waitFor(() => {
-        expect(mocks.setAgentDefaultWorkspace).toHaveBeenCalledWith('agent-1', 'ws-other')
+        expect(mocks.setAgentDefaultWorkspace).toHaveBeenCalledWith('agent-1', 'ws-other', {
+          workspacePath: '/tmp/other',
+        })
         expect(mocks.rememberDefaultWorkspaceId).toHaveBeenCalledWith(['agent-1'], 'ws-other')
       })
     })

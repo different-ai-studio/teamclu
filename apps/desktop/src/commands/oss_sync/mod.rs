@@ -7,8 +7,8 @@
 //!
 //!   fc_client.rs      — reqwest FC client with JWT injection and error mapping
 //!   error.rs          — SyncError unified error type
-//!   get_fc_endpoint() — reads teamclu.json for the FC endpoint (callers
-//!                       supply their own fresh user JWT; see Design 2)
+//!   get_fc_endpoint() — the build-config FC endpoint (callers supply their
+//!                       own fresh user JWT; see Design 2)
 //!
 //! The deleted engine submodules were: engine, scanner, state, manifest,
 //! conflict, crypto — plus the blob-transfer/version methods on FcClient and
@@ -22,8 +22,7 @@ pub mod fc_client;
 // Shared helpers
 // ---------------------------------------------------------------------------
 
-/// Read the FC endpoint from the workspace's `teamclu.json` (falling back to
-/// the build-config Cloud API URL — see `default_fc_endpoint`).
+/// The FC endpoint: the build-config Cloud API URL (see `default_fc_endpoint`).
 ///
 /// The FC JWT is **not** read here anymore. Each Tauri command receives the
 /// caller's own fresh user session token (from the frontend `getSession()`,
@@ -32,7 +31,7 @@ pub mod fc_client;
 /// `teamclu.json` that nothing refreshed after the daemon-owns-team-sync
 /// refactor (#296) gutted the JWT bridge — so it went stale and FC returned
 /// 401. Tauri uses its own token; the daemon uses its own; neither crosses.
-pub(crate) fn get_fc_endpoint(_workspace_path: &str) -> String {
+pub(crate) fn get_fc_endpoint() -> String {
     // The build-config Cloud API URL (baked at compile time, see
     // `default_fc_endpoint`) is the single source of truth — the same one the
     // frontend resolves from. We deliberately do NOT honor a per-workspace
@@ -45,8 +44,7 @@ pub(crate) fn get_fc_endpoint(_workspace_path: &str) -> String {
     // backend while the Rust team-share / OSS commands hit the dead host —
     // surfacing as `FunctionNotFound: function 'legacy-test-api' does not exist`
     // when enabling Team Shared. Routing solely from the build config keeps the
-    // two in lockstep and cannot drift. `_workspace_path` is retained for call-
-    // site compatibility.
+    // two in lockstep and cannot drift.
     default_fc_endpoint().trim_end_matches('/').to_string()
 }
 
@@ -62,8 +60,7 @@ pub(crate) fn resolve_runtime_fc_endpoint(cloud_api_url: &str) -> Result<String,
     Ok(cloud_api_url.trim().trim_end_matches('/').to_string())
 }
 
-/// The default Cloud API endpoint used when a workspace's `teamclu.json` does
-/// not pin an explicit `fc_endpoint`.
+/// The default Cloud API endpoint.
 ///
 /// This is the **build-config** Cloud API URL (`build.config*.json` →
 /// `cloudApiUrl`, with the `VITE_CLOUD_API_URL` dev override), baked into the
@@ -86,13 +83,7 @@ fn default_fc_endpoint() -> &'static str {
 mod fc_endpoint_tests {
     use super::*;
 
-    fn write_workspace_config(dir: &std::path::Path, body: &str) {
-        let cfg_dir = dir.join(crate::commands::TEAMCLU_DIR);
-        std::fs::create_dir_all(&cfg_dir).unwrap();
-        std::fs::write(cfg_dir.join(crate::commands::CONFIG_FILE_NAME), body).unwrap();
-    }
-
-    /// These three assert on the Cloud API URL `build.rs` bakes in from
+    /// These assert on the Cloud API URL `build.rs` bakes in from
     /// `build.config*.json` — a gitignored file. A debug build without one leaves
     /// `CLOUD_API_URL` unset **on purpose** (`cargo check` / `tauri dev` have to
     /// keep working), and `default_fc_endpoint` panics on it by design, so on a
@@ -113,51 +104,15 @@ mod fc_endpoint_tests {
         }
     }
 
-    fn temp_dir() -> std::path::PathBuf {
-        let base = std::env::temp_dir().join(format!(
-            "teamclu-fc-endpoint-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        std::fs::create_dir_all(&base).unwrap();
-        base
-    }
-
     #[test]
-    fn workspace_fc_endpoint_override_is_ignored() {
-        // A stale per-workspace pin must NOT override the build-config URL —
-        // this is the regression that produced
-        // `FunctionNotFound: function 'legacy-test-api' does not exist`.
+    fn endpoint_is_the_build_default() {
         if baked_endpoint_or_skip().is_none() {
             return;
         }
-        let dir = temp_dir();
-        write_workspace_config(
-            &dir,
-            r#"{"fc_endpoint":"https://legacy-test-api.example.test/"}"#,
-        );
         assert_eq!(
-            get_fc_endpoint(dir.to_str().unwrap()),
+            get_fc_endpoint(),
             default_fc_endpoint().trim_end_matches('/')
         );
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn missing_config_uses_build_default() {
-        if baked_endpoint_or_skip().is_none() {
-            return;
-        }
-        let dir = temp_dir();
-        // No teamclu.json at all.
-        assert_eq!(
-            get_fc_endpoint(dir.to_str().unwrap()),
-            default_fc_endpoint().trim_end_matches('/')
-        );
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

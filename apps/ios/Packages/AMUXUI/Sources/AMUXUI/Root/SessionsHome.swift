@@ -6,9 +6,10 @@ import os
 
 private let sessionsHomeLogger = Logger(subsystem: "com.teamclu.mobile", category: "SessionsHome")
 
-/// The app's one root screen: the session list, with ideas and actors behind
-/// the top-right menu, shortcuts (and settings, team apps) behind the
-/// top-left drawer, and a new session one tap away at the bottom.
+/// The app's one root screen: the session list, with the actors list behind
+/// the top-right button, shortcuts (and settings, team apps) behind the
+/// top-left drawer, and a new session one tap away at the bottom. Ideas have
+/// no entry for now; their routes below still resolve for deep links.
 ///
 /// Its NavigationStack is the only one in the app. Ideas, actors, and the
 /// details under them all push onto `navigationPath` as strings —
@@ -62,7 +63,12 @@ public struct SessionsHome: View {
     @State private var showSettings = false
     @State private var showApps = false
     @State private var showNewSession = false
+    /// Files picked from the home bar's `+` sheet, handed to the next
+    /// new-session sheet and cleared once it closes.
+    @State private var newSessionAttachments: [URL] = []
     @State private var showInvite = false
+    @State private var showNewApp = false
+    @State private var showDefaultAgentPicker = false
     /// Set by RootView (the zero-agent reminder) to land on the actors list
     /// with its invite sheet open.
     @Binding var showMembersInvite: Bool
@@ -163,6 +169,8 @@ public struct SessionsHome: View {
         .environment(\.newSessionSheet, NewSessionSheetFactory { intent in
             AnyView(newSessionSheet(intent))
         })
+        // The `+` sheet's shortcuts, on the home bar and in every session.
+        .environment(\.composerQuickActions, quickActions)
         .onChange(of: navigationPath) { old, new in
             // M1 starts at the push itself — list tap, push notification
             // and new session all land here — so it includes building the
@@ -187,6 +195,17 @@ public struct SessionsHome: View {
                 ConnectionBannerOverlay(mqtt: mqtt, onReconnect: onReconnect)
             }
         }
+    }
+
+    private var quickActions: ComposerQuickActions {
+        var actions = ComposerQuickActions()
+        if teamAppsStore != nil {
+            actions.addApp = { showNewApp = true }
+        }
+        if actorStore != nil {
+            actions.inviteMember = { showInvite = true }
+        }
+        return actions
     }
 
     private var sessionList: some View {
@@ -216,12 +235,27 @@ public struct SessionsHome: View {
             ChatMetrics.shared.end(.coldStart)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !isEditing && !showShortcuts {
+            // Stays while the shortcuts panel is open (it sits under the
+            // panel's scrim). Removing it changed the list's bottom inset,
+            // and the list jumped back to the top when the panel closed.
+            if !isEditing {
                 HomeComposerBar(
                     agentName: defaultAgentName,
+                    agent: defaultAgentID.flatMap { id in
+                        defaultAgentName.map { ComposerAgentButton.Agent(id: id, displayName: $0) }
+                    },
                     transitionNamespace: sheetTransition,
                     onCompose: { showNewSession = true },
-                    onVoice: onStartVoice
+                    onVoice: onStartVoice,
+                    onPickAttachments: { urls in
+                        newSessionAttachments = urls
+                        // After the `+` sheet is gone, so the two sheets
+                        // don't race.
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            showNewSession = true
+                        }
+                    },
+                    onAgentTap: connectedAgentsStore == nil ? nil : { showDefaultAgentPicker = true }
                 )
             }
         }
@@ -237,17 +271,15 @@ public struct SessionsHome: View {
                 .disabled(shortcutsStore == nil)
             }
             ToolbarItem(placement: .navigationBarTrailing) {
-                Button { showNewSession = true } label: {
-                    Image(systemName: "square.and.pencil")
+                Button { navigationPath.append("members") } label: {
+                    Image(systemName: "person.2")
                         .font(.title3)
                         .foregroundStyle(.primary)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("New Session")
-                .accessibilityIdentifier("sessions.newSessionButton")
-            }
-            ToolbarItem(placement: .navigationBarTrailing) {
-                menu
+                .accessibilityLabel("Actors")
+                .accessibilityIdentifier("sessions.membersButton")
+                .disabled(actorStore == nil)
             }
         }
         .sheet(isPresented: $showSettings) {
@@ -272,9 +304,22 @@ public struct SessionsHome: View {
                 }
             }
         }
-        .sheet(isPresented: $showNewSession) {
-            newSessionSheet(NewSessionIntent())
+        .sheet(isPresented: $showNewSession, onDismiss: { newSessionAttachments = [] }) {
+            newSessionSheet(NewSessionIntent(attachments: newSessionAttachments))
                 .modifier(ZoomTransitionModifier(sourceID: "newSession", namespace: sheetTransition))
+        }
+        .sheet(isPresented: $showNewApp) {
+            if let teamAppsStore {
+                NewTeamAppSheet(store: teamAppsStore)
+            }
+        }
+        .sheet(isPresented: $showDefaultAgentPicker) {
+            DefaultAgentPickerSheet(
+                agents: connectedAgentsStore?.agents ?? [],
+                selectedID: defaultAgentID,
+                onSelect: { id in setDefaultAgent(id) }
+            )
+            .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $showInvite) {
             if let actorStore {
@@ -303,36 +348,6 @@ public struct SessionsHome: View {
         .onChange(of: teamcluService?.sessions.count) {
             viewModel.reloadSessions(modelContext: modelContext)
         }
-    }
-
-    /// The team's other two places. A system menu rather than a tab bar:
-    /// neither is somewhere you stay.
-    private var menu: some View {
-        Menu {
-            Button {
-                navigationPath.append("ideas")
-            } label: {
-                Label("Ideas", systemImage: IdeaUIPresentation.systemImage)
-            }
-            .accessibilityIdentifier("sessions.menu.ideas")
-            Button {
-                navigationPath.append("members")
-            } label: {
-                Label("Actors", systemImage: "person.2")
-            }
-            .accessibilityIdentifier("sessions.menu.members")
-            .disabled(actorStore == nil)
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.title3)
-                .foregroundStyle(.primary)
-        }
-        .buttonStyle(.plain)
-        // The menu's icons otherwise take the cinnabar accent; neither entry
-        // is the verb that earns it.
-        .tint(Color.amux.onyx)
-        .accessibilityLabel("Menu")
-        .accessibilityIdentifier("sessions.menuButton")
     }
 
     /// Resolves every path element any screen on the stack pushes.
@@ -443,6 +458,7 @@ public struct SessionsHome: View {
                         viewModel: viewModel,
                         preselectedCollaborators: intent.collaborators,
                         preselectedAppID: intent.appID,
+                        preselectedAttachments: intent.attachments,
                         defaultAgentID: defaultAgentID,
                         ideaStore: ideaStore) { sessionKey in
             if showApps {
@@ -464,6 +480,21 @@ public struct SessionsHome: View {
     private var defaultAgentName: String? {
         guard let defaultAgentID else { return nil }
         return connectedAgentsStore?.agents.first { $0.id == defaultAgentID }?.displayName
+    }
+
+    /// Makes `id` the viewer's personal default; the bar shows it at once and
+    /// goes back to the server's answer if the write fails.
+    private func setDefaultAgent(_ id: String) {
+        guard let actorStore, id != defaultAgentID else { return }
+        let previous = defaultAgentID
+        defaultAgentID = id
+        Task { @MainActor in
+            let result = await actorStore.setMemberDefaultAgent(agentID: id)
+            if !result.ok {
+                sessionsHomeLogger.error("set member default agent failed")
+                defaultAgentID = previous
+            }
+        }
     }
 
     /// A default pointing at an agent the viewer can no longer reach counts

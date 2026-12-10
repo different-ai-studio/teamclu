@@ -1572,6 +1572,61 @@ pub fn error_envelope(
     })
 }
 
+const RESTART_HINT: &str =
+    "restart amuxd so it runs this version: `amuxd stop && amuxd start`, or restart it from the desktop app";
+
+/// One app operation, as an envelope. The daemon answers every flow outcome
+/// with a 200, so a 404 means the running process has no `/v1/app-ops` at
+/// all: named by comparing its version with this binary's.
+async fn ask(daemon: &LocalDaemonClient, body: Value) -> Value {
+    let outcome = daemon.app_ops(body).await;
+    if let Ok(Err((404, detail))) = &outcome {
+        let running = daemon.running_version().await;
+        return missing_route(detail, running.as_deref(), env!("CARGO_PKG_VERSION"));
+    }
+    to_envelope(outcome)
+}
+
+/// A 404 from the daemon, given the running daemon's version and this CLI's.
+///
+/// `amuxd update` only replaces the binary on disk; a daemon outside a
+/// service manager (or the desktop's) keeps running the old one. So an older
+/// running daemon is told to restart, not to update — updating again cannot
+/// help once the binary is current.
+fn missing_route(detail: &str, running: Option<&str>, cli: &str) -> Value {
+    let parse = |v: &str| semver::Version::parse(v.trim().trim_start_matches('v')).ok();
+    let order = running
+        .and_then(parse)
+        .zip(parse(cli))
+        .map(|(r, c)| r.cmp(&c));
+    let shown = running.unwrap_or("an unknown version");
+    match order {
+        Some(std::cmp::Ordering::Equal) => error_envelope(
+            "daemon_error",
+            &format!("the running amuxd ({shown}) has no app operations route: {detail}"),
+            None,
+            7,
+            false,
+        ),
+        Some(std::cmp::Ordering::Greater) => error_envelope(
+            "cli_too_old",
+            &format!("the running amuxd is {shown}, newer than this amuxd CLI ({cli}): {detail}"),
+            Some("amuxd update"),
+            7,
+            false,
+        ),
+        _ => error_envelope(
+            "daemon_too_old",
+            &format!(
+                "the running amuxd is {shown}; this amuxd CLI is {cli}. The binary on disk is newer than the running process: {detail}"
+            ),
+            Some(RESTART_HINT),
+            7,
+            false,
+        ),
+    }
+}
+
 /// What the daemon answered, as an envelope. An HTTP error comes from below
 /// the flows (no scope, an older daemon): mapped by status.
 fn to_envelope(outcome: anyhow::Result<Result<Value, (u16, String)>>) -> Value {
@@ -1587,7 +1642,7 @@ fn to_envelope(outcome: anyhow::Result<Result<Value, (u16, String)>>) -> Value {
                 422 => ("refused", 6),
                 _ => ("daemon_error", 7),
             };
-            let next = (status == 404).then_some("amuxd update");
+            let next = (status == 404).then_some(RESTART_HINT);
             error_envelope(code, &detail, next, exit, false)
         }
         Err(e) => error_envelope(
@@ -2206,15 +2261,16 @@ async fn wait_op(daemon: &mut LocalDaemonClient, snap: Value) -> Value {
             "amuxd app: {action} {op} running ({}s) — safe to interrupt; `amuxd app op wait {op}` waits again",
             snap["elapsed_s"].as_i64().unwrap_or(0)
         );
-        let ask = json!({ "action": "op_wait", "args": { "op": op, "timeoutS": OP_WAIT_SECS } });
-        let mut reply = to_envelope(daemon.app_ops(ask.clone()).await);
+        let request =
+            json!({ "action": "op_wait", "args": { "op": op, "timeoutS": OP_WAIT_SECS } });
+        let mut reply = ask(daemon, request.clone()).await;
         // The session token is short-lived and a build is not: when it
         // expires mid-wait, trade the root token for a fresh one and ask
         // again, rather than reading the 401 as a daemon that went away.
         if reply["error"]["code"] == "daemon_unauthorized" {
             if let Ok(fresh) = LocalDaemonClient::connect("app-cli").await {
                 *daemon = fresh;
-                reply = to_envelope(daemon.app_ops(ask).await);
+                reply = ask(daemon, request).await;
             }
         }
         match op_snapshot(&reply) {
@@ -2243,7 +2299,7 @@ async fn wait_op(daemon: &mut LocalDaemonClient, snap: Value) -> Value {
 /// `files get --to`: sign on the daemon, fetch here.
 async fn files_get_to(daemon: &LocalDaemonClient, body: Value, dest: std::path::PathBuf) -> Value {
     let run = async {
-        let signed = ok_data(to_envelope(daemon.app_ops(body).await))?;
+        let signed = ok_data(ask(daemon, body).await)?;
         let url = signed["url"].as_str().ok_or_else(|| {
             error_envelope(
                 "unexpected_response",
@@ -2269,7 +2325,7 @@ async fn files_get_to(daemon: &LocalDaemonClient, body: Value, dest: std::path::
 /// landed.
 async fn files_put(daemon: &LocalDaemonClient, body: Value, upload: Upload) -> Value {
     let run = async {
-        let signed = ok_data(to_envelope(daemon.app_ops(body.clone()).await))?;
+        let signed = ok_data(ask(daemon, body.clone()).await)?;
         let url = signed["url"].as_str().ok_or_else(|| {
             error_envelope(
                 "unexpected_response",
@@ -2349,7 +2405,7 @@ pub fn run(args: AppArgs) -> anyhow::Result<i32> {
         if let Some(upload) = upload {
             return files_put(&daemon, body, upload).await;
         }
-        let reply = to_envelope(daemon.app_ops(body).await);
+        let reply = ask(&daemon, body).await;
         let detach = matches!(
             args.action,
             AppAction::Deploy { detach: true, .. } | AppAction::Undeploy { detach: true, .. }
@@ -2867,6 +2923,37 @@ mod tests {
         let old_daemon = to_envelope(Ok(Ok(json!({"ok":true,"action":"list"}))));
         assert_eq!(old_daemon["v"], 1);
         assert_eq!(old_daemon["data"]["action"], "list");
+    }
+
+    #[test]
+    fn a_missing_route_on_an_older_running_daemon_says_restart_not_update() {
+        let e = missing_route("Not Found", Some("0.4.1-beta.131"), "0.4.1-beta.135");
+        assert_eq!(e["error"]["code"], "daemon_too_old");
+        assert_eq!(exit_of(&e), 7);
+        let message = e["error"]["message"].as_str().unwrap();
+        assert!(message.contains("0.4.1-beta.131") && message.contains("0.4.1-beta.135"));
+        let next = e["error"]["next"].as_str().unwrap();
+        assert!(next.contains("amuxd stop && amuxd start"), "{next}");
+        assert!(!next.contains("amuxd update"), "{next}");
+
+        // An unknown running version is still most likely an old process.
+        let unknown = missing_route("Not Found", None, "0.4.1-beta.135");
+        assert_eq!(unknown["error"]["code"], "daemon_too_old");
+        assert!(unknown["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("an unknown version"));
+    }
+
+    #[test]
+    fn a_missing_route_on_the_same_version_is_not_called_too_old() {
+        let e = missing_route("Not Found", Some("0.4.1-beta.135"), "0.4.1-beta.135");
+        assert_eq!(e["error"]["code"], "daemon_error");
+        assert_eq!(e["error"]["next"], Value::Null);
+
+        let newer = missing_route("Not Found", Some("0.4.2"), "0.4.1-beta.135");
+        assert_eq!(newer["error"]["code"], "cli_too_old");
+        assert_eq!(newer["error"]["next"], "amuxd update");
     }
 
     #[test]

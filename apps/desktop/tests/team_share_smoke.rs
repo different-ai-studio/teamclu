@@ -10,7 +10,6 @@
 //! `team_secret_store` talks to the OS keychain / a host-wide env blob, which
 //! is not safely isolatable inside a `cargo test` run.
 
-use serde_json::json;
 use teamclu_lib::commands::team_secret_store;
 use teamclu_lib::commands::team_share;
 use tempfile::TempDir;
@@ -39,55 +38,26 @@ fn isolate_home(tmp: &TempDir) {
 /// Serialize Task 6 tests that mutate $HOME / global env state.
 static HOME_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Construct a workspace dir + write `.teamclu/teamclu.json` pointing at
-/// the mock FC endpoint, with a fake supabase_jwt.
-fn seed_workspace(tmp: &TempDir, fc_endpoint: &str) -> String {
-    let workspace = tmp.path().to_path_buf();
-    // Mirror `commands::TEAMCLU_DIR` (`.teamclu`) / `CONFIG_FILE_NAME`
-    // (`teamclu.json`) using the APP_SHORT_NAME compiled into the lib.
-    let cfg_dir = workspace.join(".teamclu");
-    std::fs::create_dir_all(&cfg_dir).expect("mkdir .teamclu");
-    let cfg = json!({
-        "fc_endpoint": fc_endpoint,
-        "supabase_jwt": "test-jwt",
-    });
-    std::fs::write(
-        cfg_dir.join("teamclu.json"),
-        serde_json::to_string_pretty(&cfg).unwrap(),
-    )
-    .expect("write teamclu.json");
-    workspace.to_string_lossy().into_owned()
-}
-
 #[tokio::test]
 async fn set_team_secret_validates_and_stores() {
     let _guard = HOME_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     let tmp = TempDir::new().expect("tempdir");
     isolate_home(&tmp);
-    let workspace = seed_workspace(&tmp, "http://unused");
 
     // 63 chars → reject.
     let too_short = "a".repeat(63);
-    let err = team_share::enable::set_team_secret_impl(
-        "team-sst".to_string(),
-        too_short,
-        workspace.clone(),
-    )
-    .await
-    .expect_err("should reject non-64-char secret");
+    let err = team_share::enable::set_team_secret_impl("team-sst".to_string(), too_short)
+        .await
+        .expect_err("should reject non-64-char secret");
     assert!(err.contains("64 hex"), "unexpected error: {err}");
 
     // 64 hex chars (uppercase accepted) → normalized to lowercase.
     let mixed_case = "ABCDEF0123456789".repeat(4);
-    team_share::enable::set_team_secret_impl(
-        "team-sst".to_string(),
-        mixed_case.clone(),
-        workspace.clone(),
-    )
-    .await
-    .expect("should accept valid hex");
-    let loaded = team_secret_store::load_team_secret(&workspace, "team-sst")
-        .expect("secret should be readable");
+    team_share::enable::set_team_secret_impl("team-sst".to_string(), mixed_case.clone())
+        .await
+        .expect("should accept valid hex");
+    let loaded =
+        team_secret_store::load_team_secret("team-sst").expect("secret should be readable");
     assert_eq!(loaded, mixed_case.to_ascii_lowercase());
 }
 
@@ -96,11 +66,10 @@ async fn set_team_secret_rejects_non_hex() {
     let _guard = HOME_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     let tmp = TempDir::new().expect("tempdir");
     isolate_home(&tmp);
-    let workspace = seed_workspace(&tmp, "http://unused");
     // 64 chars but contains a non-hex char.
     let mut bad = "a".repeat(63);
     bad.push('z');
-    let err = team_share::enable::set_team_secret_impl("team-x".to_string(), bad, workspace)
+    let err = team_share::enable::set_team_secret_impl("team-x".to_string(), bad)
         .await
         .expect_err("non-hex should be rejected");
     assert!(err.contains("64 hex"), "unexpected error: {err}");

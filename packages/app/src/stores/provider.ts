@@ -1,18 +1,12 @@
 import { create } from 'zustand'
 import { toast } from 'sonner'
 import { invoke } from '@tauri-apps/api/core'
-import { useWorkspaceStore } from '@/stores/workspace'
 import { useRuntimeStateStore } from '@/stores/runtime-state-store'
 import {
-  encodeWorkspaceId,
-  putDaemonProviderAuth,
   putDaemonDeviceProviderAuth,
   deleteDaemonDeviceProviderAuth,
-  deleteDaemonProviderAuth,
-  getDaemonProviders,
   getDeviceProviders,
   getDaemonDeviceProviderAuthMethods,
-  reloadDaemonRuntime,
   type DaemonProviderInfo,
 } from '@/lib/daemon/daemon-local-client'
 import {
@@ -20,12 +14,9 @@ import {
   mergeProviderAuthMethods,
 } from '@/lib/daemon/daemon-provider-auth'
 import {
-  type CustomProviderConfig,
-  customProviderIdFromName,
   providerApiKeyName,
 } from '@/lib/agent/provider-ids'
 import { TEAM_SHARED_PROVIDER_ID } from '@/lib/agent/team-provider'
-import { effectiveWorkspacePath } from '@/lib/workspace/effective-workspace'
 
 const DEFAULT_CONNECTABLE_PROVIDERS: ProviderEntry[] = [
   { id: 'openai', name: 'OpenAI', configured: false },
@@ -70,83 +61,12 @@ async function persistProviderApiKeyBestEffort(
       key: providerApiKeyName(providerId),
       value: apiKey,
       description,
-      workspacePath: useWorkspaceStore.getState().workspacePath ?? undefined,
     })
   } catch (err) {
     console.warn('[LLM] env_catalog_set failed; continuing with direct provider auth', err)
   }
 }
 
-async function reloadRuntimeAfterProviderChange(workspacePath: string): Promise<void> {
-  try {
-    const outcome = await reloadDaemonRuntime(encodeWorkspaceId(workspacePath))
-    if (outcome === 'restart_required') {
-      toast.info('Agent restart required', {
-        description: 'Provider credentials changed. Start a new session to use the updated connection.',
-      })
-    }
-  } catch (err) {
-    console.warn('[LLM] runtime reload after provider change failed:', err)
-  }
-}
-
-function providerDisplayName(providerId: string): string {
-  switch (providerId.toLowerCase()) {
-    case 'openai':
-      return 'OpenAI'
-    case 'opencode':
-      return 'OpenCode'
-    default:
-      return providerId
-        .split(/[-_\s]+/)
-        .filter(Boolean)
-        .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-        .join(' ') || providerId
-  }
-}
-
-function splitRuntimeModelId(runtimeModelId: string): [string, string] {
-  const trimmed = runtimeModelId.trim()
-  const slash = trimmed.indexOf('/')
-  if (slash > 0) {
-    return [trimmed.slice(0, slash), trimmed.slice(slash + 1)]
-  }
-  // pi is the only runtime (ADR-0014); a bare model id is a pi model.
-  return ['pi', trimmed]
-}
-
-function runtimeModelsToConfigured(disconnectedIds: Set<string>): ConfiguredProvider[] {
-  const byProvider = new Map<string, ConfiguredProvider>()
-  const entries = Object.values(useRuntimeStateStore.getState().byRuntimeId)
-
-  for (const entry of entries) {
-    for (const runtimeModel of entry.info.availableModels) {
-      const modelRef = runtimeModel.id?.trim()
-      if (!modelRef) continue
-
-      const [providerId, modelId] = splitRuntimeModelId(modelRef)
-      if (!providerId || !modelId || disconnectedIds.has(providerId)) continue
-
-      let provider = byProvider.get(providerId)
-      if (!provider) {
-        provider = {
-          id: providerId,
-          name: providerDisplayName(providerId),
-          models: [],
-        }
-        byProvider.set(providerId, provider)
-      }
-      if (!provider.models.some((model) => model.id === modelId)) {
-        provider.models.push({
-          id: modelId,
-          name: runtimeModel.displayName?.trim() || modelId,
-        })
-      }
-    }
-  }
-
-  return Array.from(byProvider.values())
-}
 
 /**
  * Union the daemon snapshot with models observed on live runtimes.
@@ -247,34 +167,79 @@ const daemonProvidersInflight = new Map<string, Promise<DaemonProviderInfo[] | n
  */
 const lastDaemonProviders = new Map<string, DaemonProviderInfo[]>()
 
-/** Cache key for the workspace-less read; a path can never collide with it. */
-const DEVICE_SCOPE = '\0device'
-
-function providersScopeKey(workspacePath: string | null): string {
-  return workspacePath ?? DEVICE_SCOPE
+function providerDisplayName(providerId: string): string {
+  switch (providerId.toLowerCase()) {
+    case 'openai':
+      return 'OpenAI'
+    case 'opencode':
+      return 'OpenCode'
+    default:
+      return providerId
+        .split(/[-_\s]+/)
+        .filter(Boolean)
+        .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+        .join(' ') || providerId
+  }
 }
 
-async function loadDaemonProvidersForWorkspace(
-  workspacePath: string | null,
-): Promise<DaemonProviderInfo[] | null> {
-  const key = providersScopeKey(workspacePath)
-  const existing = daemonProvidersInflight.get(key)
-  if (existing) return existing
+function splitRuntimeModelId(runtimeModelId: string): [string, string] {
+  const trimmed = runtimeModelId.trim()
+  const slash = trimmed.indexOf('/')
+  if (slash > 0) {
+    return [trimmed.slice(0, slash), trimmed.slice(slash + 1)]
+  }
+  // pi is the only runtime (ADR-0014); a bare model id is a pi model.
+  return ['pi', trimmed]
+}
 
-  // No workspace: read the device-level list. Provider credentials are
-  // per-machine, so this is the same data the workspace route would merge into
-  // its answer — minus the workspace overrides there is no workspace for.
-  const request = (
-    workspacePath ? getDaemonProviders(encodeWorkspaceId(workspacePath)) : getDeviceProviders()
-  )
+function runtimeModelsToConfigured(disconnectedIds: Set<string>): ConfiguredProvider[] {
+  const byProvider = new Map<string, ConfiguredProvider>()
+  const entries = Object.values(useRuntimeStateStore.getState().byRuntimeId)
+
+  for (const entry of entries) {
+    for (const runtimeModel of entry.info.availableModels) {
+      const modelRef = runtimeModel.id?.trim()
+      if (!modelRef) continue
+
+      const [providerId, modelId] = splitRuntimeModelId(modelRef)
+      if (!providerId || !modelId || disconnectedIds.has(providerId)) continue
+
+      let provider = byProvider.get(providerId)
+      if (!provider) {
+        provider = {
+          id: providerId,
+          name: providerDisplayName(providerId),
+          models: [],
+        }
+        byProvider.set(providerId, provider)
+      }
+      if (!provider.models.some((model) => model.id === modelId)) {
+        provider.models.push({
+          id: modelId,
+          name: runtimeModel.displayName?.trim() || modelId,
+        })
+      }
+    }
+  }
+
+  return Array.from(byProvider.values())
+}
+
+/** Provider credentials are the machine's, never a workspace's (ADR-0017). */
+const DEVICE_SCOPE = 'device'
+
+async function loadDeviceProviders(): Promise<DaemonProviderInfo[] | null> {
+  const existing = daemonProvidersInflight.get(DEVICE_SCOPE)
+  if (existing) return existing
+  const request = getDeviceProviders()
     .then((providers) => {
-      if (providers) lastDaemonProviders.set(key, providers)
+      if (providers) lastDaemonProviders.set(DEVICE_SCOPE, providers)
       return providers
     })
     .finally(() => {
-      daemonProvidersInflight.delete(key)
+      daemonProvidersInflight.delete(DEVICE_SCOPE)
     })
-  daemonProvidersInflight.set(key, request)
+  daemonProvidersInflight.set(DEVICE_SCOPE, request)
   return request
 }
 
@@ -320,13 +285,12 @@ export function resetProviderStoreCachesForTests(): void {
 }
 
 async function loadDaemonProviderSnapshot(
-  workspacePath: string | null,
   disconnectedIds: Set<string>,
 ): Promise<{
   configuredProviders: ConfiguredProvider[]
   providers: ProviderEntry[]
 } | null> {
-  const daemonProviders = await loadDaemonProvidersForWorkspace(workspacePath)
+  const daemonProviders = await loadDeviceProviders()
   const snapshot = daemonProvidersToConfigured(daemonProviders ?? [], disconnectedIds)
   const configuredProviders = mergeConfiguredProviders(
     snapshot.configuredProviders,
@@ -391,20 +355,15 @@ interface ProviderState {
   // Auth methods per provider (from GET /provider/auth)
   authMethods: Record<string, ProviderAuthMethod[]>
 
-  // Custom provider IDs (defined in the legacy workspace config)
-  customProviderIds: string[]
-
   // Provider IDs disconnected in the current session. The agent runtime reports
   // custom providers (defined in the legacy workspace config) as "connected"
   // even after auth is removed, so we track them here and filter during refreshes.
   _disconnectedIds: Set<string>
-  _workspacePath: string | null
 
   // Actions
   refreshAuthMethods: () => Promise<void>
   refreshProviders: () => Promise<void>
   refreshConfiguredProviders: () => Promise<void>
-  refreshCustomProviderIds: (workspacePath: string) => Promise<void>
   /**
    * React to a change in the models live runtimes advertise: re-merge locally
    * right away from the last daemon answer, and re-read the daemon at most once
@@ -413,10 +372,6 @@ interface ProviderState {
   syncRuntimeModels: () => Promise<void>
   connectProvider: (providerId: string, apiKey: string) => Promise<boolean>
   disconnectProvider: (providerId: string) => Promise<boolean>
-  addCustomProvider: (workspacePath: string, config: CustomProviderConfig, apiKey: string) => Promise<string | null>
-  updateCustomProvider: (workspacePath: string, providerId: string, config: CustomProviderConfig) => Promise<boolean>
-  getCustomProvider: (workspacePath: string, providerId: string) => Promise<CustomProviderConfig | null>
-  removeCustomProvider: (workspacePath: string, providerId: string) => Promise<boolean>
   initAll: () => Promise<void>
 }
 
@@ -428,9 +383,7 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
   configuredProviders: [],
   configuredProvidersLoading: false,
   models: [],
-  customProviderIds: [],
   _disconnectedIds: new Set<string>(),
-  _workspacePath: null,
 
   refreshAuthMethods: async () => {
     // Device-level (#742's reasoning, extended to OAuth): auth methods are a
@@ -455,9 +408,7 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
   refreshProviders: async () => {
     set({ providersLoading: true })
     try {
-      // Null is fine — the snapshot then reads the device-level provider list.
-      const workspacePath = await effectiveWorkspacePath()
-      const snapshot = await loadDaemonProviderSnapshot(workspacePath, get()._disconnectedIds)
+      const snapshot = await loadDaemonProviderSnapshot(get()._disconnectedIds)
       if (!snapshot) {
         set({ providersLoading: false })
         return
@@ -472,8 +423,7 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
   refreshConfiguredProviders: async () => {
     set({ configuredProvidersLoading: true })
     try {
-      const workspacePath = await effectiveWorkspacePath()
-      const snapshot = await loadDaemonProviderSnapshot(workspacePath, get()._disconnectedIds)
+      const snapshot = await loadDaemonProviderSnapshot(get()._disconnectedIds)
       if (!snapshot) {
         set({ configuredProvidersLoading: false })
         return
@@ -493,7 +443,6 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
     // #742: provider credentials are device-level, so a workspace is no longer
     // required to configure one. First-run onboarding connects a provider
     // before any project directory has been resolved.
-    const workspacePath = useWorkspaceStore.getState().workspacePath
     const trimmedKey = apiKey.trim()
     if (!trimmedKey) return false
     try {
@@ -510,13 +459,8 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
         newDisconnected.delete(providerId)
         return { _disconnectedIds: newDisconnected }
       })
-      // Only a live workspace has a runtime to reload. Without one there is
-      // nothing running yet, and whatever starts later reads the config at
-      // spawn time.
-      if (workspacePath) {
-        await reloadRuntimeAfterProviderChange(workspacePath)
-        await Promise.all([get().refreshProviders(), get().refreshConfiguredProviders()])
-      }
+      // The daemon refreshes its runtime hosts itself on a device-level write.
+      await Promise.all([get().refreshProviders(), get().refreshConfiguredProviders()])
       return true
     } catch (err) {
       console.error('[LLM connect] Failed to connect provider:', err)
@@ -528,17 +472,8 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
   },
 
   disconnectProvider: async (providerId: string) => {
-    const workspacePath = useWorkspaceStore.getState().workspacePath
     try {
-      // With a workspace, prefer the workspace-scoped call: it clears the
-      // device-level entry *and* any pre-#742 copy left in that workspace,
-      // which the merged view would otherwise use to resurrect the provider.
-      if (workspacePath) {
-        await deleteDaemonProviderAuth(encodeWorkspaceId(workspacePath), providerId)
-        await reloadRuntimeAfterProviderChange(workspacePath)
-      } else {
-        await deleteDaemonDeviceProviderAuth(providerId)
-      }
+      await deleteDaemonDeviceProviderAuth(providerId)
       set((state) => {
         const newDisconnected = new Set(state._disconnectedIds)
         newDisconnected.add(providerId)
@@ -564,24 +499,8 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
     }
   },
 
-  // Refresh custom provider IDs from the daemon workspace-control API.
-  refreshCustomProviderIds: async (workspacePath: string) => {
-    try {
-      const daemonProviders = await loadDaemonProvidersForWorkspace(workspacePath)
-      set({
-        customProviderIds: (daemonProviders ?? [])
-          .filter((p) => p.id !== 'team' && p.authenticated)
-          .map((p) => p.id),
-      })
-    } catch (err) {
-      console.error('Failed to load custom provider IDs:', err)
-      set({ customProviderIds: [] })
-    }
-  },
-
   syncRuntimeModels: async () => {
-    const workspacePath = useWorkspaceStore.getState().workspacePath ?? null
-    const cached = lastDaemonProviders.get(providersScopeKey(workspacePath))
+    const cached = lastDaemonProviders.get(DEVICE_SCOPE)
     if (!cached) {
       // Nothing to re-merge against yet: this is the first read.
       lastRuntimeTriggeredFetchAt = Date.now()
@@ -611,142 +530,26 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
     }, wait)
   },
 
-  // Add a custom OpenAI-compatible provider via daemon workspace-control API.
-  addCustomProvider: async (workspacePath: string, config: CustomProviderConfig, apiKey: string) => {
-    const providerId = customProviderIdFromName(config.name)
-    if (!providerId) {
-      toast.error('Failed to add custom provider', {
-        description: 'Provider name must include at least one letter or number.',
-      })
-      return null
-    }
-    const wsId = encodeWorkspaceId(workspacePath)
-    try {
-      await persistProviderApiKeyBestEffort(
-        providerId,
-        apiKey,
-        `API key for provider ${config.name}`,
-      )
-      await putDaemonProviderAuth(wsId, providerId, {
-        api_key: apiKey.trim(),
-        base_url: config.baseURL || undefined,
-        display_name: config.name,
-        models: config.models.map((m) => ({ model_id: m.modelId, model_name: m.modelName })),
-      })
-      set((state) => {
-        const newDisconnected = new Set(state._disconnectedIds)
-        newDisconnected.delete(providerId)
-        return { _disconnectedIds: newDisconnected }
-      })
-      await reloadRuntimeAfterProviderChange(workspacePath)
-      await Promise.all([get().refreshProviders(), get().refreshConfiguredProviders()])
-      return providerId
-    } catch (err) {
-      console.error('Failed to add custom provider:', err)
-      toast.error('Failed to add custom provider', {
-        description: err instanceof Error ? err.message : 'Unknown error',
-      })
-      return null
-    }
-  },
-
-  // Update an existing custom provider via daemon workspace-control API.
-  updateCustomProvider: async (workspacePath: string, providerId: string, config: CustomProviderConfig) => {
-    const wsId = encodeWorkspaceId(workspacePath)
-    try {
-      let storedApiKey = ''
-      if (config.apiKey && !/^\$\{?.+\}?$/.test(config.apiKey)) {
-        await persistProviderApiKeyBestEffort(
-          providerId,
-          config.apiKey,
-          `API key for provider ${config.name}`,
-        )
-        storedApiKey = config.apiKey.trim()
-      }
-      await putDaemonProviderAuth(wsId, providerId, {
-        api_key: storedApiKey,
-        base_url: config.baseURL || undefined,
-        display_name: config.name,
-        models: config.models.map((m) => ({ model_id: m.modelId, model_name: m.modelName })),
-      })
-      await reloadRuntimeAfterProviderChange(workspacePath)
-      await Promise.all([get().refreshProviders(), get().refreshConfiguredProviders()])
-      return true
-    } catch (err) {
-      console.error('Failed to update custom provider:', err)
-      toast.error('Failed to update custom provider', {
-        description: err instanceof Error ? err.message : 'Unknown error',
-      })
-      return false
-    }
-  },
-
-  // Get a custom provider config from the daemon workspace-control API.
-  getCustomProvider: async (workspacePath: string, providerId: string) => {
-    try {
-      const providers = await loadDaemonProvidersForWorkspace(workspacePath)
-      const p = providers?.find((x) => x.id === providerId)
-      if (!p) return null
-      return {
-        name: p.display_name,
-        baseURL: p.base_url ?? '',
-        models: p.models.map((id) => ({ modelId: id, modelName: id })),
-      } satisfies CustomProviderConfig
-    } catch (err) {
-      console.error('Failed to get custom provider:', err)
-      return null
-    }
-  },
-
-  // Remove a custom provider via daemon workspace-control API.
-  removeCustomProvider: async (workspacePath: string, providerId: string) => {
-    const wsId = encodeWorkspaceId(workspacePath)
-    try {
-      await deleteDaemonProviderAuth(wsId, providerId)
-      return true
-    } catch (err) {
-      console.error('Failed to remove custom provider:', err)
-      toast.error('Failed to remove custom provider', {
-        description: err instanceof Error ? err.message : 'Unknown error',
-      })
-      return false
-    }
-  },
-
   // Initialize all data at once
   initAll: async () => {
-    const workspacePathAtStart = useWorkspaceStore.getState().workspacePath
-    const previousWorkspacePath = get()._workspacePath
-    const workspaceChanged =
-      previousWorkspacePath !== null && previousWorkspacePath !== workspacePathAtStart
-    if (workspaceChanged || previousWorkspacePath === null) {
-      set({ _workspacePath: workspacePathAtStart ?? null })
-    }
-
-    const workspacePath = useWorkspaceStore.getState().workspacePath
-    if (workspacePath) {
-      set({ providersLoading: true, configuredProvidersLoading: true })
-      try {
-        const daemonProviders = await loadDaemonProvidersForWorkspace(workspacePath)
-        const baseSnapshot = daemonProvidersToConfigured(daemonProviders ?? [], get()._disconnectedIds)
-        const configuredProviders = mergeConfiguredProviders(
-          baseSnapshot.configuredProviders,
-          runtimeModelsToConfigured(get()._disconnectedIds),
-          { teamListAuthoritative: daemonProviders !== null },
-        )
-        set({
-          providers: mergeProviderEntries(baseSnapshot.providers, configuredProviders),
-          configuredProviders,
-          models: flattenConfiguredProviders(configuredProviders),
-          customProviderIds: (daemonProviders ?? [])
-            .filter((p) => p.id !== 'team' && p.authenticated)
-            .map((p) => p.id),
-        })
-      } catch (err) {
-        console.error('Failed to initialize providers:', err)
-      } finally {
-        set({ providersLoading: false, configuredProvidersLoading: false })
-      }
+    set({ providersLoading: true, configuredProvidersLoading: true })
+    try {
+      const daemonProviders = await loadDeviceProviders()
+      const baseSnapshot = daemonProvidersToConfigured(daemonProviders ?? [], get()._disconnectedIds)
+      const configuredProviders = mergeConfiguredProviders(
+        baseSnapshot.configuredProviders,
+        runtimeModelsToConfigured(get()._disconnectedIds),
+        { teamListAuthoritative: daemonProviders !== null },
+      )
+      set({
+        providers: mergeProviderEntries(baseSnapshot.providers, configuredProviders),
+        configuredProviders,
+        models: flattenConfiguredProviders(configuredProviders),
+      })
+    } catch (err) {
+      console.error('Failed to initialize providers:', err)
+    } finally {
+      set({ providersLoading: false, configuredProvidersLoading: false })
     }
 
     // This store no longer resolves "the selected model". It used to keep a

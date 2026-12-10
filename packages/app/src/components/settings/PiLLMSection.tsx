@@ -16,7 +16,7 @@ import {
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { useWorkspaceStore } from '@/stores/workspace'
+import { useEffectiveWorkspacePath } from '@/lib/workspace/effective-workspace'
 import { cn, isTauri } from '@/lib/utils'
 import {
   deletePiCustomProvider,
@@ -53,7 +53,7 @@ import { PiCustomProviderDialog } from './llm/PiCustomProviderDialog'
  */
 export function PiLLMSection() {
   const { t } = useTranslation()
-  const workspacePath = useWorkspaceStore((s) => s.workspacePath)
+  const workspacePath = useEffectiveWorkspacePath()
   // Only ever a hint about where to start a pi host if none is running; pi's
   // credentials are device-wide, so the pane works with no workspace open.
   const workspaceId = React.useMemo(

@@ -2,6 +2,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import { colors, hai, iosType, spacing } from "../../../ui/theme";
 import type { MentionTarget } from "./mentions";
+import Reanimated, { FadeInDown, FadeOut } from "react-native-reanimated";
 
 export type MentionsPopupProps = {
   candidates: MentionTarget[];
@@ -21,7 +22,11 @@ export function MentionsPopup({ candidates, onSelect }: MentionsPopupProps) {
   if (candidates.length === 0) return null;
 
   return (
-    <View style={styles.card}>
+    <Reanimated.View
+      entering={FadeInDown.duration(160)}
+      exiting={FadeOut.duration(120)}
+      style={styles.card}
+    >
       {candidates.map((target, index) => (
         <Pressable
           accessibilityLabel={`${target.kind} ${target.displayName}`}
@@ -50,7 +55,7 @@ export function MentionsPopup({ candidates, onSelect }: MentionsPopupProps) {
           {index < candidates.length - 1 ? <View style={styles.divider} /> : null}
         </Pressable>
       ))}
-    </View>
+    </Reanimated.View>
   );
 }
 

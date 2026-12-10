@@ -1,19 +1,14 @@
 import * as React from "react";
 import { useTranslation } from "react-i18next";
-import { Loader2 } from "lucide-react";
-import {
-  cn,
-  isTauri,
-} from "@/lib/utils";
+import { cn } from "@/lib/utils";
 import { useSessionStore } from "@/stores/session-store";
 import { useSessionMessageStore } from "@/stores/session-message-store";
 import { useSessionSelectionStore } from "@/stores/session-selection-store";
-import { useWorkspaceStore } from "@/stores/workspace";
+import { useLocalDaemonCatalogWorkspacePath } from "@/lib/workspace/effective-workspace";
 import { runtimeModelSetSignature, useProviderStore } from "@/stores/provider";
 import { useRuntimeStateStore } from "@/stores/runtime-state-store";
 import { useTeamModeStore } from "@/stores/team-mode";
 import { useCurrentTeamStore } from "@/stores/current-team";
-import { TEAMCLU_DIR, CONFIG_FILE_NAME, TEAM_REPO_DIR } from "@/lib/config/build-config";
 import { adaptTeamcluMessages } from "@/lib/messages/v2-message-adapter";
 import { clearDeferredProcessCache } from "@/lib/stream/lazy-process-parts";
 import { logInterruptMsgDiag } from "@/lib/diagnostics/interrupt-msg-diag";
@@ -280,16 +275,14 @@ export function ChatPanel({ compact = false }: ChatPanelProps) {
   );
 
   const loadSessions = acts.loadSessions;
-  const resetSessions = acts.resetSessions;
   const clearSessionError = acts.clearSessionError;
   const setError = acts.setError;
 
   // ── Workspace store ───────────────────────────────────────────────────
-  const workspacePath = useWorkspaceStore(s => s.workspacePath);
-  // Keep local semaphores that simply mirror "workspace is set"; the legacy
-  // separate bootstrapped vs ready flags collapsed into one signal.
-  const workspaceBootstrapped = !!workspacePath;
-  const workspaceReady = !!workspacePath;
+  // The open session's seat folder for this machine's agent (ADR-0017). Only
+  // the local model catalog below reads it; nothing here waits for one.
+  const catalogWorkspacePath = useLocalDaemonCatalogWorkspacePath();
+  const teamId = useCurrentTeamStore(s => s.team?.id ?? null);
   // ── Local state ───────────────────────────────────────────────────────
   // Draft text is subscribed in ChatInputArea so typing does not re-render
   // this panel / MessageList. Attachments follow the same per-session key.
@@ -614,10 +607,9 @@ export function ChatPanel({ compact = false }: ChatPanelProps) {
   // answer living in a workspace-global key is what made the pill and the send
   // path disagree on a freshly created session.
   const localDaemonActorId = useLocalDaemonActorId();
-  const localDaemonCatalog = useLocalDaemonCatalogStore((s) => {
-    const path = workspacePath?.trim();
-    return path ? s.byWorkspacePath[path] : undefined;
-  });
+  const localDaemonCatalog = useLocalDaemonCatalogStore((s) =>
+    catalogWorkspacePath ? s.byWorkspacePath[catalogWorkspacePath] : undefined,
+  );
   const modelAgentId = engagedAgentIds[0] ?? "";
   // Draft chats have no session id yet; picks live in the draft scope until
   // `promoteDraftPicks` moves them across at create time.
@@ -766,26 +758,21 @@ export function ChatPanel({ compact = false }: ChatPanelProps) {
   // Merged to avoid race condition: team mode restarts the agent, which
   // would break a concurrent initProviderStore call.
   React.useEffect(() => {
-    if (!workspaceReady) return;
-
-    if (!workspacePath) {
-      // No workspace yet, just init providers directly
-      initProviderStore();
-      return;
-    }
-
+    if (!teamId) return;
     const { loadTeamConfig, applyTeamModel } = useTeamModeStore.getState();
-    loadTeamConfig(workspacePath).then(async () => {
+    // Team mode restarts the agent, which would break a concurrent
+    // initProviderStore call, so the two run in order.
+    void loadTeamConfig("").then(async () => {
       // applyTeamModel is idempotent and self-noops when no team config is loaded.
-      await applyTeamModel(workspacePath);
+      await applyTeamModel("");
       initProviderStore();
     });
-  }, [workspaceReady, workspacePath, initProviderStore]);
+  }, [teamId, initProviderStore]);
 
   React.useEffect(() => {
-    if (!workspaceReady || !runtimeModelSignature) return;
+    if (!teamId || !runtimeModelSignature) return;
     void syncRuntimeModels();
-  }, [workspaceReady, runtimeModelSignature, syncRuntimeModels]);
+  }, [teamId, runtimeModelSignature, syncRuntimeModels]);
 
   // NOTE: there used to be an effect here that resolved the session's model
   // from its `agent_runtimes` rows and wrote the answer back into the provider
@@ -795,48 +782,6 @@ export function ChatPanel({ compact = false }: ChatPanelProps) {
   // so the key stayed on whatever the last workspace had persisted while the
   // pill resolved the session's real model independently. `selectAgentModel` is
   // the single resolver now; nothing mirrors its answer anywhere.
-
-  // ── Team config hot reload via file watcher ─────────────────────────
-  React.useEffect(() => {
-    if (!workspaceBootstrapped || !workspacePath) return;
-    const isTauriEnv = isTauri();
-    if (!isTauriEnv) return;
-
-    let unlisten: (() => void) | null = null;
-    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-
-    (async () => {
-      const { listen } = await import('@tauri-apps/api/event');
-      unlisten = await listen<{ paths: string[]; directories: string[] }>('file-change-batch', (event) => {
-        const touched = event.payload.paths.some(
-          (path) =>
-            path.includes(`${TEAMCLU_DIR}/${CONFIG_FILE_NAME}`) ||
-            path.includes(`${TEAM_REPO_DIR}/_meta/provider.json`),
-        );
-        if (!touched) return;
-        if (debounceTimer) clearTimeout(debounceTimer);
-        debounceTimer = setTimeout(async () => {
-          console.log('[TeamMode] Team config changed, reloading team config');
-          const store = useTeamModeStore.getState();
-          const hadTeamConfig = store.teamModelConfig != null;
-          await store.loadTeamConfig(workspacePath);
-          const hasTeamConfig = useTeamModeStore.getState().teamModelConfig != null;
-
-          if (hasTeamConfig) {
-            await store.applyTeamModel(workspacePath);
-          } else if (hadTeamConfig) {
-            // Team config was cleared — refresh provider store so UI drops the team provider
-            await useProviderStore.getState().initAll();
-          }
-        }, 1000);
-      });
-    })();
-
-    return () => {
-      if (unlisten) unlisten();
-      if (debounceTimer) clearTimeout(debounceTimer);
-    };
-  }, [workspaceReady, workspacePath]);
 
   // Per-actor draft + voice insert live in ChatInputArea.
 
@@ -858,43 +803,14 @@ export function ChatPanel({ compact = false }: ChatPanelProps) {
   // v2: pending permissions arrive on the ACP/MQTT stream — no HTTP poll fallback.
 
   // ── Session loading ───────────────────────────────────────────────────
-  const prevWorkspaceRef = React.useRef<string | null>(null);
-
+  // The list is the team's; it does not depend on which folder (if any) the
+  // window is showing.
   React.useEffect(() => {
-    if (!workspaceBootstrapped || !workspacePath) return;
-
-    const isWorkspaceChange =
-      prevWorkspaceRef.current !== null &&
-      prevWorkspaceRef.current !== workspacePath;
-    prevWorkspaceRef.current = workspacePath;
-
+    if (!teamId) return;
     let cancelled = false;
     void (async () => {
-      if (isWorkspaceChange) {
-        // Session list is team-scoped. Crossing workspaces must not always wipe
-        // the active session: clicking a session in another workspace sets
-        // selection first, then switches workspace in the background. Clearing
-        // here would flash the welcome empty state until a second click.
-        //
-        // Preserve when the active session belongs to the *new* workspace
-        // (session-driven switch). Clear when it does not (explicit workspace
-        // switch from the local-agent card / settings).
-        const activeId = useSessionSelectionStore.getState().activeSessionId;
-        const teamId = useCurrentTeamStore.getState().team?.id;
-        let preserve = false;
-        if (activeId && teamId) {
-          const { sessionBelongsToWorkspace } = await import("@/lib/session/session-by-workspace");
-          preserve = await sessionBelongsToWorkspace(teamId, activeId, workspacePath);
-        }
-        if (cancelled) return;
-        if (useWorkspaceStore.getState().workspacePath !== workspacePath) return;
-        if (!preserve) {
-          resetSessions();
-        }
-      }
-
       try {
-        await loadSessions(workspacePath);
+        await loadSessions();
         if (!cancelled) setError(null);
       } catch (err: unknown) {
         if (!cancelled) {
@@ -902,11 +818,10 @@ export function ChatPanel({ compact = false }: ChatPanelProps) {
         }
       }
     })();
-
     return () => {
       cancelled = true;
     };
-  }, [workspaceBootstrapped, workspacePath, loadSessions, resetSessions, setError]);
+  }, [teamId, loadSessions, setError]);
 
   // ── Input height change → forward to MessageList ───────────────────────
   const handleInputHeightChange = React.useCallback((height: number) => {
@@ -1142,21 +1057,6 @@ export function ChatPanel({ compact = false }: ChatPanelProps) {
       {/* Actors panel mounts in RightPanel for the 'actors' tab; trigger
        *  lives in App.tsx header alongside Knowledge / Changes. */}
 
-      {workspaceBootstrapped && !workspaceReady && (
-        <div className="absolute inset-0 z-30 flex items-center justify-center bg-background/80 backdrop-blur-sm">
-          <div className="flex flex-col items-center gap-3 px-4 text-center">
-            <Loader2 className="h-8 w-8 animate-spin text-primary" />
-            <div>
-              <p className="text-base font-medium">
-                {t("chat.startingAgent", "Starting agent...")}
-              </p>
-              <p className="mt-1 text-sm text-muted-foreground">
-                {t("chat.waitingForAgent", "Sessions are ready. Waiting for agent runtime to finish starting.")}
-              </p>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* ─── Message List (fade on session switch; input stays stable) ─── */}
       <div

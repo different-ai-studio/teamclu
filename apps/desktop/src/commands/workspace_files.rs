@@ -31,6 +31,15 @@ fn normalize_absolute_path(path: &Path) -> Result<PathBuf, String> {
     Ok(normalized)
 }
 
+/// The root every command here reads under must be one the daemon owns: a
+/// daemon workspace (or a folder inside one) or the amuxd home. The desktop
+/// keeps no workspace of its own, so it cannot vouch for a root itself.
+async fn ensure_root(workspace_path: &str) -> Result<(), String> {
+    super::daemon_workspaces::ensure_known_root(workspace_path)
+        .await
+        .map(|_| ())
+}
+
 fn resolve_workspace_view_path(workspace_path: &str, path: &str) -> Result<PathBuf, String> {
     let normalized_workspace = normalize_absolute_path(Path::new(workspace_path))?;
     let normalized_target = normalize_absolute_path(Path::new(path))?;
@@ -125,6 +134,7 @@ pub async fn read_workspace_directory(
     workspace_path: String,
     path: String,
 ) -> Result<Vec<WorkspaceDirectoryEntry>, String> {
+    ensure_root(&workspace_path).await?;
     tokio::task::spawn_blocking(move || list_workspace_directory(&workspace_path, &path))
         .await
         .map_err(|e| format!("read_workspace_directory task failed: {e}"))?
@@ -191,6 +201,7 @@ pub async fn read_workspace_text_file(
     workspace_path: String,
     path: String,
 ) -> Result<String, String> {
+    ensure_root(&workspace_path).await?;
     let target = resolve_workspace_view_path(&workspace_path, &path)?;
     tokio::task::spawn_blocking(move || -> Result<String, String> {
         guard_file_size(&target)?;
@@ -248,6 +259,7 @@ pub async fn allow_workspace_preview_file(
 ) -> Result<String, String> {
     use tauri::Manager as _;
 
+    ensure_root(&workspace_path).await?;
     let target = resolve_workspace_view_path(&workspace_path, &path)?;
     let canonical = tokio::task::spawn_blocking(move || -> Result<PathBuf, String> {
         let meta = std::fs::metadata(&target)
@@ -281,6 +293,7 @@ pub async fn quicklook_thumbnail(
     path: String,
     size: Option<u32>,
 ) -> Result<String, String> {
+    ensure_root(&workspace_path).await?;
     let target = resolve_workspace_view_path(&workspace_path, &path)?;
     let size = size.unwrap_or(1600).clamp(256, 4096);
     tokio::task::spawn_blocking(move || quicklook_thumbnail_blocking(&target, size))
@@ -348,6 +361,7 @@ fn quicklook_thumbnail_blocking(_target: &Path, _size: u32) -> Result<String, St
 /// macOS only.
 #[tauri::command]
 pub async fn quicklook_open(workspace_path: String, path: String) -> Result<(), String> {
+    ensure_root(&workspace_path).await?;
     let target = resolve_workspace_view_path(&workspace_path, &path)?;
     quicklook_open_impl(&target)
 }
@@ -392,6 +406,7 @@ pub async fn read_workspace_binary_file(
     workspace_path: String,
     path: String,
 ) -> Result<String, String> {
+    ensure_root(&workspace_path).await?;
     use base64::Engine as _;
 
     let target = resolve_workspace_view_path(&workspace_path, &path)?;

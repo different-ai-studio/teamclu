@@ -248,6 +248,9 @@
   "Bind an agent": "绑定一个 Agent",
   "Bound agent": "已绑定的 Agent",
   "Build": "构建号",
+  "Check for updates": "检查更新",
+  "You're on the latest version.": "已是最新版本。",
+  "Couldn't check for updates. Try again later.": "检查更新失败，请稍后再试。",
   "BY WORKSPACE": "按工作目录",
   "Camera": "相机",
   "Camera permission denied.": "相机权限被拒绝。",
@@ -1135,5 +1138,10 @@
   "Open with": "打开方式",
   "Open in TeamClu": "在当前应用中打开",
   "Open in browser": "在系统浏览器中打开",
-  "Start a session about {{name}}…": "围绕 {{name}} 发起会话…"
+  "Start a session about {{name}}…": "围绕 {{name}} 发起会话…",
+  "Album": "相册",
+  "Add App": "添加应用",
+  "Choose Default Agent": "选择默认 Agent",
+  "Couldn't set the default agent.": "无法设置默认 Agent。",
+  "Pick an agent": "选择 Agent"
 }

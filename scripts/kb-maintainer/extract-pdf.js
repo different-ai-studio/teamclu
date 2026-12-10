@@ -4,16 +4,22 @@ const zlib = require("node:zlib");
 const { extractorCacheKey, withRawFrontmatter } = require("./extract-text");
 const { classifyVisionError, readCachedResult, storeCachedResult } = require("./vision");
 
-// pdf-text-v1 version 2 reads a real text layer: Flate streams, ToUnicode (bfchar /
-// bfrange), Identity-H, and the common CJK encodings. A page that still has
-// no text (a scan) stays on the vision path. Password-protected and corrupt
+// pdf-text-v1 version 3 reads a real text layer: Flate streams, ToUnicode (bfchar /
+// bfrange), Identity-H, and the common CJK encodings. Indirect /Length values
+// and indirect /Font dictionaries (LibreOffice writes both) are resolved, so a
+// page is not emptied or decoded without its ToUnicode map. A page that still
+// has no text (a scan) stays on the vision path. Password-protected and corrupt
 // files are skipped on their own; they do not stop the rest of the folder.
 // Text past maxExtractedChars is split on page boundaries, then within a page,
 // once the person chooses "compile in parts" — the same gate as other sources.
-const TEXT_EXTRACTOR = { name: "pdf-text-v1", version: "2", mediaType: "application/pdf" };
+const TEXT_EXTRACTOR = { name: "pdf-text-v1", version: "3", mediaType: "application/pdf" };
 const VISION_EXTRACTOR = { name: "pdf-vision-v1", version: "1", mediaType: "application/pdf" };
 const MIN_COMPACT_CHARS = 8;
-const PRINTABLE_RE = /[\t\n\r\x20-\x7e\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/;
+// Control characters are left out on purpose. Tab is readable whitespace.
+// U+2025/U+2026/U+22EF are the leader dots and ellipses table-of-contents
+// pages use; without them a contents page is marked garbled and dropped.
+const PRINTABLE_RE = /[\t\n\r\x20-\x7e\u4e00-\u9fff\u3000-\u303f\uff00-\uffef\u2025\u2026\u22ef]/;
+const CONTROL_GARBLED_RATIO = 0.1;
 
 function pdfLiteralString(text) {
   const raw = Buffer.from(text, "utf8");
@@ -209,7 +215,10 @@ function unicodePieces(text, options = {}) {
  * A text PDF whose glyphs are CIDs, the shape Word / WPS / fpdf write for
  * Chinese. `poison` puts the bytes `endobj` inside an earlier stream so a
  * scanner that ignores /Length drops the real page. `objectStream` stores the
- * page dictionary in a PDF 1.5 object stream.
+ * page dictionary in a PDF 1.5 object stream. `indirectLength` stores the
+ * content-stream length as object 69 (two or more digits — the case a direct
+ * `/Length` match used to truncate). `indirectFont` points `/Font` at a
+ * separate dictionary, the way LibreOffice writes page resources.
  */
 function buildUnicodePdf(pages, options = {}) {
   const text = (pages || []).map((page) => page.text || "").join("\n") || "员工手册";
@@ -220,6 +229,8 @@ function buildUnicodePdf(pages, options = {}) {
   let fontId = 5;
   let cmapId = 6;
   let pageId = 7;
+  const lengthId = options.indirectLength ? 69 : null;
+  const fontDictId = options.indirectFont ? 70 : null;
   if (options.poison) {
     const poison = Buffer.from("endobj\n99 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n");
     objs[3] = streamObject(3, poison);
@@ -244,13 +255,30 @@ function buildUnicodePdf(pages, options = {}) {
       ]),
     );
   } else {
+    const fontResource = fontDictId ? `/Font ${fontDictId} 0 R` : `/Font << /F1 ${fontId} 0 R >>`;
     objs[pageId] = objectBuffer(
       pageId,
-      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 ${fontId} 0 R >> >> /Contents ${contentId} 0 R >>`,
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << ${fontResource} >> /Contents ${contentId} 0 R >>`,
     );
   }
   objs[2] = objectBuffer(2, `<< /Type /Pages /Kids [${pageId} 0 R] /Count 1 >>`);
-  objs[contentId] = streamObject(contentId, content);
+  if (lengthId && !options.objectStream) {
+    const compressed = zlib.deflateSync(content);
+    objs[contentId] = objectBuffer(
+      contentId,
+      Buffer.concat([
+        Buffer.from(`<< /Filter /FlateDecode /Length ${lengthId} 0 R >>\nstream\n`),
+        compressed,
+        Buffer.from("\nendstream"),
+      ]),
+    );
+    objs[lengthId] = objectBuffer(lengthId, String(compressed.length));
+  } else {
+    objs[contentId] = streamObject(contentId, content);
+  }
+  if (fontDictId && !options.objectStream) {
+    objs[fontDictId] = objectBuffer(fontDictId, `<< /F1 ${fontId} 0 R >>`);
+  }
   objs[cmapId] = streamObject(cmapId, cmap);
   objs[fontId] = objectBuffer(
     fontId,
@@ -303,12 +331,26 @@ function streamDataStart(latin, keywordAt) {
   return dataStart;
 }
 
+function indirectLengthId(header) {
+  const indirect = /\/Length\s+(\d+)\s+\d+\s+R\b/.exec(header);
+  return indirect ? Number(indirect[1]) : null;
+}
+
+function directLength(header) {
+  // Resolve an indirect reference first. A direct-number pattern with a
+  // negative lookahead backtracks: `/Length 69 0 R` matches as length 6,
+  // because `9 0 R` does not look like another indirect reference.
+  if (indirectLengthId(header) != null) return null;
+  const direct = /\/Length\s+(\d+)\b/.exec(header);
+  return direct ? Number(direct[1]) : null;
+}
+
 function lengthFromHeader(header, fileLatin) {
-  const direct = /\/Length\s+(\d+)(?!\s+\d+\s+R)/.exec(header);
-  if (direct) return Number(direct[1]);
-  const indirect = /\/Length\s+(\d+)\s+\d+\s+R/.exec(header);
-  if (!indirect || !fileLatin) return null;
-  const found = new RegExp(`${indirect[1]}\\s+\\d+\\s+obj\\s+(\\d+)\\s+endobj`).exec(fileLatin);
+  const direct = directLength(header);
+  if (direct != null) return direct;
+  const id = indirectLengthId(header);
+  if (id == null || !fileLatin) return null;
+  const found = new RegExp(`(?:^|[^\\d])${id}\\s+\\d+\\s+obj\\s+(\\d+)\\s+endobj`).exec(fileLatin);
   return found ? Number(found[1]) : null;
 }
 
@@ -349,13 +391,11 @@ function objectStream(body, objects) {
   const dict = body.slice(0, start.index);
   if (/\/Predictor\s+(?!1\b)\d+/.test(dict)) return Buffer.alloc(0);
   const dataStart = start.index + start[0].length;
-  let length = null;
-  const direct = /\/Length\s+(\d+)(?!\s+\d+\s+R)/.exec(dict);
-  if (direct) length = Number(direct[1]);
-  else {
-    const indirect = /\/Length\s+(\d+)\s+\d+\s+R/.exec(dict);
-    if (indirect && objects) {
-      const lenBody = objects.get(Number(indirect[1])) || "";
+  let length = directLength(dict);
+  if (length == null && objects) {
+    const id = indirectLengthId(dict);
+    if (id != null) {
+      const lenBody = objects.get(id) || "";
       const num = /^\s*(\d+)/.exec(lenBody);
       if (num) length = Number(num[1]);
     }
@@ -636,12 +676,53 @@ function resourceBody(body, objects) {
   return objects.get(Number(ref[1])) || "";
 }
 
+function nameEnd(text, name, from = 0) {
+  const needle = `/${name}`;
+  let at = from;
+  while ((at = text.indexOf(needle, at)) !== -1) {
+    const next = text[at + needle.length];
+    if (next == null || /[\s<>[\]/()]/.test(next)) return at + needle.length;
+    at += needle.length;
+  }
+  return -1;
+}
+
+function dictInterior(text, openAt) {
+  let depth = 0;
+  for (let i = openAt; i < text.length - 1; i += 1) {
+    if (text[i] === "<" && text[i + 1] === "<") {
+      depth += 1;
+      i += 1;
+      continue;
+    }
+    if (text[i] === ">" && text[i + 1] === ">") {
+      depth -= 1;
+      i += 1;
+      if (depth === 0) return text.slice(openAt + 2, i - 1);
+    }
+  }
+  return "";
+}
+
+function fontEntries(resources, objects) {
+  const at = nameEnd(resources, "Font");
+  if (at < 0) return "";
+  let i = at;
+  while (resources[i] === " " || resources[i] === "\t" || resources[i] === "\n" || resources[i] === "\r") i += 1;
+  if (resources.startsWith("<<", i)) return dictInterior(resources, i);
+  const indirect = /^(\d+)\s+\d+\s+R\b/.exec(resources.slice(i));
+  if (!indirect || !objects) return "";
+  const body = objects.get(Number(indirect[1])) || "";
+  const open = body.indexOf("<<");
+  return open < 0 ? "" : dictInterior(body, open);
+}
+
 function fontMap(body, objects) {
   const fonts = new Map();
   const resources = resourceBody(body, objects);
-  const dict = /\/Font\s*<<([\s\S]*?)>>/.exec(resources);
-  if (!dict) return fonts;
-  for (const ref of dict[1].matchAll(/\/([^\s/<>]+)\s+(\d+)\s+\d+\s+R/g)) {
+  const entries = fontEntries(resources, objects);
+  if (!entries) return fonts;
+  for (const ref of entries.matchAll(/\/([^\s/<>]+)\s+(\d+)\s+\d+\s+R/g)) {
     const fontBody = objects.get(Number(ref[2])) || "";
     const encoding = (/\/Encoding\s*\/([^\s/<>]+)/.exec(fontBody) || [])[1] || "";
     let cmap = null;
@@ -809,9 +890,18 @@ function pageHasImage(body, objects) {
 function pageQuality(text, imageOnly) {
   const compact = text.replace(/\s+/g, "");
   if (compact.length === 0) return imageOnly ? "low" : "empty";
+  const compactChars = [...compact];
+  // Whitespace is already gone. What remains in the C0/C1 ranges is mojibake
+  // from a truncated stream, not layout. Those bytes must not ride along with
+  // ASCII punctuation and still clear the printable-ratio gate.
+  const controls = compactChars.filter((ch) => {
+    const code = ch.codePointAt(0);
+    return code <= 0x1f || (code >= 0x7f && code <= 0x9f);
+  }).length;
+  if (controls / compactChars.length >= CONTROL_GARBLED_RATIO) return "garbled";
   const printable = [...text].filter((ch) => PRINTABLE_RE.test(ch)).length;
   if (text.length > 0 && printable / text.length < 0.7) return "garbled";
-  if (compact.length < MIN_COMPACT_CHARS) return "low";
+  if (compactChars.length < MIN_COMPACT_CHARS) return "low";
   return "accepted";
 }
 
