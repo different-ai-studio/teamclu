@@ -1800,10 +1800,10 @@ private struct EditMessageSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    ToolbarIconButton(.close, "Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
+                    ToolbarIconButton(.confirm, "Save") {
                         onSave(trimmedDraft)
                         dismiss()
                     }

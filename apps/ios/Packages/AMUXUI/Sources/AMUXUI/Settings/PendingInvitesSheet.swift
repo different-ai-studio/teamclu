@@ -1,4 +1,5 @@
 import SwiftUI
+import AMUXSharedUI
 import AMUXCore
 
 /// Invites addressed to the signed-in user's verified contact. Accepting
@@ -29,7 +30,7 @@ struct PendingInvitesSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
+                    ToolbarIconButton(.close, "Done") { dismiss() }
                 }
             }
             .task { await coordinator.refreshPendingInvites() }

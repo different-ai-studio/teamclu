@@ -146,8 +146,7 @@ struct IdeaStatsSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("Done") { dismiss() }
-                        .foregroundStyle(Color.amux.onyx)
+                    ToolbarIconButton(.close, "Done") { dismiss() }
                 }
             }
         }

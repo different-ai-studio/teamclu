@@ -49,8 +49,7 @@ struct AgentsSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("Done") { dismiss() }
-                        .foregroundStyle(Color.amux.cinnabar)
+                    ToolbarIconButton(.close, "Done") { dismiss() }
                 }
             }
             .alert(

@@ -1544,7 +1544,7 @@ private struct InviteShareSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("Done") { dismiss() }
+                    ToolbarIconButton(.close, "Done") { dismiss() }
                 }
             }
         }
@@ -1628,10 +1628,10 @@ private struct AuthorizedMemberPickerSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button("Cancel") { dismiss() }
+                    ToolbarIconButton(.close, "Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("Add") {
+                    ToolbarIconButton(.confirm, "Add") {
                         onConfirm(candidates.filter { selectedIDs.contains($0.actorId) })
                         dismiss()
                     }

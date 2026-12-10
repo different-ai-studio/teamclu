@@ -114,7 +114,7 @@ struct InviteJoinSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button("Cancel") { dismiss() }
+                    ToolbarIconButton(.close, "Cancel") { dismiss() }
                 }
             }
         }

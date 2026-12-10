@@ -959,14 +959,18 @@ private struct EditProfileSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    ToolbarIconButton(.close, "Cancel") { dismiss() }
                         .disabled(isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(isSaving ? "Saving" : "Save") {
-                        Task { await save() }
+                    if isSaving {
+                        ProgressView()
+                    } else {
+                        ToolbarIconButton(.confirm, "Save") {
+                            Task { await save() }
+                        }
+                        .disabled(!canSave)
                     }
-                    .disabled(!canSave)
                 }
             }
             .onChange(of: selectedPhoto) { _, item in
