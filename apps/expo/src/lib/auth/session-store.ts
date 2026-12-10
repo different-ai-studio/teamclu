@@ -77,21 +77,55 @@ export function createSessionStore(options: SessionStoreOptions) {
     if (had) notify();
   }
 
+  /**
+   * Whether a failed refresh means the refresh token itself is dead. FC answers
+   * 400 for a missing/malformed token and 401 when GoTrue rejects it (invalid,
+   * expired, revoked). Anything else — 408/429/5xx, a gateway page, a dropped
+   * connection — says nothing about the token, so signing the user out for it
+   * turned every flaky network moment near token expiry into a forced logout.
+   */
+  function refreshTokenRejected(status: number): boolean {
+    return status === 400 || status === 401;
+  }
+
+  /**
+   * Returns the refreshed session; `null` only when the session is gone (none
+   * to refresh, or the server rejected the refresh token and it was cleared).
+   * A transient failure keeps — and returns — the current session unchanged.
+   */
   async function refresh(): Promise<StoredSession | null> {
     if (!session?.refreshToken) return null;
     const refreshToken = session.refreshToken;
-    const response = await fetchImpl(`${baseUrl}/v1/auth/refresh`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refreshToken }),
-    });
-    const text = await response.text();
-    const payload = (text ? JSON.parse(text) : null) as RefreshResponse | null;
-    if (!response.ok || !payload?.accessToken || !payload?.refreshToken) {
-      // Refresh failed — the session is no longer valid. Clear it so the app
-      // routes back to auth rather than wedging on a dead token.
-      await clearSession();
-      return null;
+    let response: Response;
+    try {
+      response = await fetchImpl(`${baseUrl}/v1/auth/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refreshToken }),
+      });
+    } catch {
+      // Network down: the refresh token may be perfectly valid. Keep it.
+      return session;
+    }
+    let payload: RefreshResponse | null = null;
+    try {
+      const text = await response.text();
+      payload = (text ? JSON.parse(text) : null) as RefreshResponse | null;
+    } catch {
+      payload = null;
+    }
+    if (!response.ok) {
+      if (refreshTokenRejected(response.status) && session?.refreshToken === refreshToken) {
+        // The refresh token is invalid or revoked. Clear it so the app routes
+        // back to auth rather than wedging on a dead token.
+        await clearSession();
+        return null;
+      }
+      return session;
+    }
+    if (!payload?.accessToken || !payload?.refreshToken) {
+      // A 2xx without tokens is a server/proxy fault, not a verdict on ours.
+      return session;
     }
     session = {
       ...(session as StoredSession),
@@ -102,6 +136,15 @@ export function createSessionStore(options: SessionStoreOptions) {
     await persist();
     notify();
     return session;
+  }
+
+  function coalescedRefresh(): Promise<StoredSession | null> {
+    if (!inFlightRefresh) {
+      inFlightRefresh = refresh().finally(() => {
+        inFlightRefresh = null;
+      });
+    }
+    return inFlightRefresh;
   }
 
   return {
@@ -139,13 +182,27 @@ export function createSessionStore(options: SessionStoreOptions) {
         return session.accessToken;
       }
       // Coalesce concurrent refreshes.
-      if (!inFlightRefresh) {
-        inFlightRefresh = refresh().finally(() => {
-          inFlightRefresh = null;
-        });
-      }
-      const refreshed = await inFlightRefresh;
+      const refreshed = await coalescedRefresh();
       return refreshed?.accessToken ?? null;
+    },
+
+    /**
+     * The server rejected `staleAccessToken` (401) before its recorded expiry
+     * — clock skew, a server-side revocation of the access token, a token
+     * minted for another team. Refresh once regardless of `expiresAt`, sharing
+     * any refresh already in flight. Returns the token to retry with, or null
+     * when there is nothing newer to try.
+     */
+    async forceRefresh(staleAccessToken: string | null): Promise<string | null> {
+      await start();
+      if (!session) return null;
+      // Someone already swapped the token since this request was made.
+      if (staleAccessToken && session.accessToken !== staleAccessToken) {
+        return session.accessToken;
+      }
+      const refreshed = await coalescedRefresh();
+      if (!refreshed || refreshed.accessToken === staleAccessToken) return null;
+      return refreshed.accessToken;
     },
 
     subscribe(listener: () => void): () => void {

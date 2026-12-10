@@ -484,6 +484,15 @@ function contractRepo() {
     async deleteLiveActivityToken(sessionId, input) {
       assert.ok(typeof input.deviceId === "string");
     },
+    async endSessionLiveActivities(sessionId, input) {
+      if (!sessionStore.some(s => s.id === sessionId)) {
+        throw new ApiError(404, "not_found", "session not found");
+      }
+      assert.ok(typeof input.agentActorId === "string");
+    },
+    async revokeDevicePushToken(input) {
+      assert.ok(typeof input.deviceId === "string");
+    },
     async listMutedSessions() {
       return { items: [] };
     },

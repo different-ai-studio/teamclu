@@ -27,17 +27,65 @@ export function createHttp2Transport(host) {
   };
 }
 
+export const APNS_HOSTS = {
+  production: 'api.push.apple.com',
+  sandbox: 'api.sandbox.push.apple.com',
+};
+
+/** 'sandbox' or 'production'; anything else falls back to `fallback`. */
+export function normalizeApnsEnvironment(env, fallback = 'production') {
+  if (env === 'sandbox' || env === 'production') return env;
+  return fallback === 'sandbox' ? 'sandbox' : 'production';
+}
+
+/**
+ * One HTTP/2 transport per APNs host, each created on first use. A token is
+ * only valid on the host of the build that minted it (debug / dev-client =
+ * sandbox, TestFlight / App Store = production), and one FC serves both.
+ */
+export function createApnsTransportPool({ defaultEnvironment = 'production', makeTransport = createHttp2Transport } = {}) {
+  const fallback = normalizeApnsEnvironment(defaultEnvironment);
+  const transports = new Map();
+  return function transportFor(environment) {
+    const env = normalizeApnsEnvironment(environment, fallback);
+    let t = transports.get(env);
+    if (!t) {
+      t = makeTransport(APNS_HOSTS[env]);
+      transports.set(env, t);
+    }
+    return t;
+  };
+}
+
+/**
+ * APNs answers that mean the token will never work again for this topic and
+ * host, so its row should be revoked / deleted. Deliberately NOT here:
+ * `BadEnvironmentKeyInToken`, `InvalidProviderToken`, `TopicDisallowed` — those
+ * are FC's key or configuration, and revoking on them would wipe every user's
+ * token over one bad deploy.
+ */
+export function isDeadTokenResponse(res) {
+  if (!res) return false;
+  return res.status === 410
+    || res.reason === 'BadDeviceToken'
+    || res.reason === 'Unregistered'
+    || res.reason === 'DeviceTokenNotForTopic';
+}
+
 /**
  * `send` posts an ordinary alert push. `sendLiveActivity` posts to an
  * ActivityKit push token: Apple requires `apns-push-type: liveactivity` and the
  * app's bundle id suffixed with `.push-type.liveactivity` as the topic, and
  * rejects the push (400 TopicDisallowed / InvalidPushType) otherwise.
  */
-export function createApnsClient({ jwt, topic, transport }) {
-  async function post(deviceToken, payload, headers) {
+export function createApnsClient({ jwt, topic, transport = null, transportFor = null }) {
+  // `route` is the token row's own { topic, environment } (#2050); either
+  // missing falls back to the client's default topic / transport.
+  async function post(deviceToken, payload, headers, environment) {
     const body = JSON.stringify(payload);
     const token = await jwt.get();
-    const res = await transport({
+    const send = transportFor ? transportFor(environment ?? null) : transport;
+    const res = await send({
       method: 'POST',
       path: `/3/device/${deviceToken}`,
       headers: {
@@ -56,20 +104,20 @@ export function createApnsClient({ jwt, topic, transport }) {
   }
 
   return {
-    async send(deviceToken, payload) {
+    async send(deviceToken, payload, route: { topic?: string | null; environment?: string | null } = {}) {
       return post(deviceToken, payload, {
-        'apns-topic': topic,
+        'apns-topic': route?.topic || topic,
         'apns-push-type': 'alert',
-      });
+      }, route?.environment);
     },
-    async sendLiveActivity(activityToken, payload) {
+    async sendLiveActivity(activityToken, payload, route: { topic?: string | null; environment?: string | null } = {}) {
       return post(activityToken, payload, {
-        'apns-topic': `${topic}.push-type.liveactivity`,
+        'apns-topic': `${route?.topic || topic}.push-type.liveactivity`,
         'apns-push-type': 'liveactivity',
         // An `end` is user-visible (the lock screen shows the result), so it
         // goes out immediately rather than being coalesced for power.
         'apns-priority': '10',
-      });
+      }, route?.environment);
     },
   };
 }

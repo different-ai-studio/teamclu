@@ -30,6 +30,20 @@ public enum CloudAccessToken {
         }
     }
 
+    /// What `CloudAPIClient` does with a 401: refresh through the registered
+    /// store for `baseURL` and hand back the token to retry with. Looked up
+    /// when a 401 happens, never built here — a client must not create a
+    /// second store that would race the first for the rotating refresh token.
+    /// Throws when no store serves `baseURL`.
+    public static func refreshAfterUnauthorized(baseURL: URL, staleToken: String) async throws -> String {
+        let store = shared.withLock { current -> SessionStore? in
+            guard let current, current.baseURL == baseURL else { return nil }
+            return current
+        }
+        guard let store else { throw AuthRequired.notAuthenticated }
+        return try await store.refreshAfterUnauthorized(staleToken: staleToken)
+    }
+
     /// Replaces the registered store. Tests only.
     static func register(_ store: SessionStore?) {
         shared.withLock { $0 = store }

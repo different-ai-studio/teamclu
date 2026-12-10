@@ -1,5 +1,8 @@
 import type { RuntimeRpcClient } from "../../lib/teamclu/runtime-rpc";
+import type { UploadedAttachment } from "./attachment-upload";
 import type { createCloudSessionsApi } from "./cloud-api";
+import { attachmentMetadata } from "./message-attachments";
+import type { LocalAttachmentFile } from "./new-session-draft-files";
 import type { RuntimeStartPlan } from "./runtime-start";
 
 /**
@@ -26,6 +29,17 @@ export type StartSessionDeps = {
    * here rather than thrown.
    */
   onRuntimeStartError: (plan: RuntimeStartPlan, error: unknown) => void;
+  /**
+   * Uploads one picked file under the new session's id. Only called when the
+   * input carries `attachments`; required then.
+   */
+  uploadAttachment?: (sessionId: string, file: LocalAttachmentFile) => Promise<UploadedAttachment>;
+  /**
+   * A file that failed to upload. The session already exists by then, so the
+   * first message goes out with the files that did upload, and the failure is
+   * reported here rather than thrown.
+   */
+  onAttachmentUploadError?: (file: LocalAttachmentFile, error: unknown) => void;
 };
 
 export type StartSessionInput = {
@@ -53,6 +67,12 @@ export type StartSessionInput = {
    */
   mentionDisplayNameById?: Readonly<Record<string, string>>;
   runtimePlans: ReadonlyArray<RuntimeStartPlan>;
+  /**
+   * Files picked before the session existed (the home bar's plus sheet).
+   * Uploaded after the create, under the new session's id, and sent on the
+   * first message with the same metadata keys the chat uses.
+   */
+  attachments?: ReadonlyArray<LocalAttachmentFile>;
 };
 
 /**
@@ -151,19 +171,39 @@ export async function startSessionWithAgents(
     ...(Object.keys(workspaceByActorId).length > 0 ? { workspaceByActorId } : {}),
   });
 
+  const uploaded: UploadedAttachment[] = [];
+  for (const file of input.attachments ?? []) {
+    try {
+      if (!deps.uploadAttachment) throw new Error("No attachment uploader.");
+      uploaded.push(await deps.uploadAttachment(sessionId, file));
+    } catch (error) {
+      deps.onAttachmentUploadError?.(file, error);
+    }
+  }
+
   const trimmed = input.message.trim();
   const content =
-    trimmed.length > 0 && input.mentionDisplayNameById
+    (trimmed.length > 0 || uploaded.length > 0) && input.mentionDisplayNameById
       ? firstMessageWithMentions(trimmed, input.mentionActorIds, input.mentionDisplayNameById)
       : trimmed;
-  if (content.length > 0) {
+  if (content.length > 0 || uploaded.length > 0) {
     await sessionsApi.insertOutgoingMessage({
       id: deps.newMessageId(),
       teamId: input.teamId,
       sessionId,
       senderActorId: input.memberActorId,
       content,
-      metadata: { mention_actor_ids: [...input.mentionActorIds] },
+      metadata: {
+        mention_actor_ids: [...input.mentionActorIds],
+        ...attachmentMetadata(
+          uploaded.map((row) => ({
+            url: row.publicUrl || row.path,
+            path: row.path,
+            mime: row.mime,
+            size: row.size,
+          })),
+        ),
+      },
     });
   }
 

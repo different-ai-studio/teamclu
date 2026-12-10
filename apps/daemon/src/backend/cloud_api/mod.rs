@@ -608,6 +608,43 @@ impl CloudApiBackend {
         unreachable!("cloud_api patch_json retry loop exhausted")
     }
 
+    /// POST with the response body discarded, for endpoints that answer 204.
+    pub(super) async fn post_no_content<Req>(&self, path: &str, body: &Req) -> BackendResult<()>
+    where
+        Req: Serialize + ?Sized,
+    {
+        for is_retry in [false, true] {
+            let token = self.access_token().await?;
+            let url = self.cloud_url(path);
+            let resp = self
+                .send_with_doh_fallback(&url, |http| {
+                    http.post(&url)
+                        .bearer_auth(&token)
+                        .header("x-request-id", request_id())
+                        .json(body)
+                })
+                .await
+                .map_err(network_error)?;
+            if resp.status().is_success() {
+                return Ok(());
+            }
+            let status = resp.status();
+            let bytes = resp.bytes().await.map_err(network_error)?;
+            let envelope = serde_json::from_slice::<client::CloudErrorEnvelope>(&bytes).ok();
+            match client::decode_error(status, envelope) {
+                BackendError::Auth(_) if !is_retry => {
+                    tracing::debug!(
+                        path,
+                        "cloud_api: 401 unauthorized, invalidating cached access token and retrying once"
+                    );
+                    self.invalidate_access_token_cache();
+                }
+                err => return Err(err),
+            }
+        }
+        unreachable!("cloud_api post_no_content retry loop exhausted")
+    }
+
     /// PUT with the response body discarded. Used for idempotent upserts whose
     /// only interesting outcome is whether the write landed.
     pub(super) async fn put_no_content<Req>(&self, path: &str, body: &Req) -> BackendResult<()>
@@ -2016,6 +2053,15 @@ impl Backend for CloudApiBackend {
         self.complete_turn_trace_upload_impl(upload, status).await
     }
 
+    async fn end_live_activities(
+        &self,
+        session_id: &str,
+        agent_actor_id: &str,
+    ) -> BackendResult<()> {
+        self.end_live_activities_impl(session_id, agent_actor_id)
+            .await
+    }
+
     async fn insert_message(
         &self,
         id: &str,
@@ -2607,6 +2653,43 @@ mod tests {
             .set_agent_default_workspace("workspace-remote-1")
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn end_live_activities_posts_agent_actor_id() {
+        let server = MockServer::start().await;
+        mount_refresh(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/v1/sessions/sess-1/live-activity/end"))
+            .and(wiremock::matchers::body_json(
+                serde_json::json!({ "agentActorId": "agent-1" }),
+            ))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let backend = CloudApiBackend::new(config(&server));
+        backend
+            .end_live_activities("sess-1", "agent-1")
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn end_live_activities_on_an_older_fc_is_not_found() {
+        let server = MockServer::start().await;
+        mount_refresh(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/v1/sessions/sess-1/live-activity/end"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        let backend = CloudApiBackend::new(config(&server));
+        let err = backend
+            .end_live_activities("sess-1", "agent-1")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, BackendError::NotFound(_)), "got {err:?}");
     }
 
     #[tokio::test]

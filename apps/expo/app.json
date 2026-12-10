@@ -28,6 +28,7 @@
     },
     "plugins": [
       "./plugins/withTeamCluMqtt",
+      "./plugins/withAliyunPush",
       "expo-audio",
       [
         "expo-speech-recognition",
@@ -37,6 +38,17 @@
         }
       ],
       "expo-localization",
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "TeamClu shows your recent photos so you can attach them to a message.",
+          "savePhotosPermission": false,
+          "granularPermissions": [
+            "photo"
+          ]
+        }
+      ],
+      "expo-notifications",
       "expo-web-browser",
       "expo-router",
       "expo-sqlite",
@@ -46,13 +58,17 @@
           "organization": "ucar-inc",
           "project": "teamclu-expo"
         }
-      ]
+      ],
+      "expo-image"
     ],
     "ios": {
       "bundleIdentifier": "com.teamclu",
       "infoPlist": {
         "CFBundleDevelopmentRegion": "en",
-        "CFBundleLocalizations": ["en", "zh-Hans"]
+        "CFBundleLocalizations": [
+          "en",
+          "zh-Hans"
+        ]
       }
     },
     "extra": {

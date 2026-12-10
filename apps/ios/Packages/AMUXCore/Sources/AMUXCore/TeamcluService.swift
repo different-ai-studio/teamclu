@@ -667,6 +667,10 @@ public final class TeamcluService {
                 return
             }
             teamcluLogger.error("sendMessage[\(sidPrefix, privacy: .public)] msgId=\(msgIdPrefix, privacy: .public) supabase persist FAILED: \(String(describing: error), privacy: .public)")
+            // HTTP and transport errors go up as they are: the outbox decides
+            // from them whether to retry (status code, offline) — wrapped in
+            // a string it could only retry everything twenty times.
+            if error is CloudAPIError || error is URLError { throw error }
             throw SendMessageError.persistFailed(String(describing: error))
         }
     }

@@ -102,7 +102,7 @@ struct ForwardSessionPicker: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    ToolbarIconButton(.close, "Cancel") { dismiss() }
                 }
             }
         }

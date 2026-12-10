@@ -63,7 +63,11 @@ struct SessionAvatar: View {
         face
             .frame(width: diameter, height: diameter)
             .overlay { if activity == .running { runningRing } }
-            .overlay(alignment: .topTrailing) { unreadBadge.offset(x: 6, y: -4) }
+            .overlay(alignment: .topTrailing) {
+                unreadBadge
+                    .offset(x: 6, y: -4)
+                    .animation(AMUXAnimation.fast, value: unread)
+            }
             .overlay(alignment: .bottomTrailing) { activityDot.offset(x: 1, y: 1) }
     }
 
@@ -231,6 +235,7 @@ struct SessionAvatar: View {
                 .accessibilityLabel("Unread")
         case .count(let n):
             Text("\(n)")
+                .contentTransition(.numericText(value: Double(n)))
                 .font(.caption2.weight(.semibold).monospacedDigit())
                 .foregroundStyle(.white)
                 .padding(.horizontal, 5)

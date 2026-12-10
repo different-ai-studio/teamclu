@@ -35,6 +35,7 @@ mod teamclu;
 mod telemetry;
 #[cfg(test)]
 mod test_brand_env;
+mod tools_install;
 #[cfg(test)]
 mod workspace_meta_gate;
 

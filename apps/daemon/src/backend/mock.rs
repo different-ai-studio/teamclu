@@ -113,6 +113,10 @@ pub struct MockState {
     pub messages_inserted: Vec<RecordedMessageInsert>,
     /// `(message_id, size, sha256, status)` per `complete_turn_trace_upload`.
     pub turn_trace_completions: Vec<(String, u64, String, super::TurnTraceStatus)>,
+    /// `(session_id, agent_actor_id)` per `end_live_activities`.
+    pub live_activity_ends: Vec<(String, String)>,
+    /// Make `end_live_activities` answer 404 (an FC without the endpoint).
+    pub live_activity_end_not_found: bool,
     pub gateway_messages_inserted: Vec<RecordedGatewayMessage>,
     pub external_actors_upserted: Vec<RecordedExternalActor>,
     pub runtime_cursors_updated: Vec<(String, String)>,
@@ -971,6 +975,20 @@ impl Backend for MockBackend {
             upload.sha256.to_string(),
             status,
         ));
+        Ok(())
+    }
+
+    async fn end_live_activities(
+        &self,
+        session_id: &str,
+        agent_actor_id: &str,
+    ) -> BackendResult<()> {
+        let mut st = self.state.lock().unwrap();
+        st.live_activity_ends
+            .push((session_id.to_string(), agent_actor_id.to_string()));
+        if st.live_activity_end_not_found {
+            return Err(BackendError::NotFound("route not found".into()));
+        }
         Ok(())
     }
 

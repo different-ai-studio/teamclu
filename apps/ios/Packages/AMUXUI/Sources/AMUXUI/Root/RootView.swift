@@ -1,5 +1,6 @@
 import SwiftUI
 import AMUXCore
+import SwiftData
 
 /// The signed-in app: the session list as the single root screen, plus the
 /// app-wide work that has to outlive it — team runtime bring-up, the
@@ -16,6 +17,7 @@ public struct RootView: View {
     let preferencesAPI: (any PushPreferencesAPI)?
 
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(AppOnboardingCoordinator.self) private var coordinator: AppOnboardingCoordinator?
     @Environment(NavigationRouter.self) private var navigationRouter: NavigationRouter?
     /// Deployment feature flags from `/v1/config/bootstrap`. Absent in
@@ -47,6 +49,11 @@ public struct RootView: View {
     /// Owned here, not by SessionsHome, so its MQTT subscriptions survive
     /// that screen's view identity being torn down and rebuilt.
     @State private var liveActivityStore = SessionLiveActivityStore()
+
+    /// When the session list last asked the server, and whether it is asking
+    /// now — coming forward and an MQTT reconnect often land together.
+    @State private var lastSessionsRefreshAt: Date?
+    @State private var isRefreshingSessions = false
 
     /// Drives the "add the team's first agent" reminder. Set once per app
     /// launch when we observe a team with zero agents; soft-dismissible so it
@@ -260,6 +267,28 @@ public struct RootView: View {
                 await maybeShowFirstAgentReminder(team: team)
             }
         }
+        .task(id: activeTeam?.id) {
+            // Pings published while the socket was down are gone; the list
+            // (unread counts, order, previews) has to be asked for again.
+            for await _ in mqtt.connectionAccepted() {
+                await refreshSessionsIfStale()
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // Back from the background: pushes may have arrived that the
+            // list has not heard of.
+            guard phase == .active else { return }
+            Task { await refreshSessionsIfStale() }
+        }
+    }
+
+    /// `refreshSessionsFromBackend`, skipped while one is running or one
+    /// finished in the last few seconds.
+    @MainActor
+    private func refreshSessionsIfStale() async {
+        guard !isRefreshingSessions else { return }
+        if let last = lastSessionsRefreshAt, Date.now.timeIntervalSince(last) < 5 { return }
+        await refreshSessionsFromBackend()
     }
 
     /// …plus the invite, deep-link and lifecycle observers.
@@ -507,6 +536,11 @@ public struct RootView: View {
     @MainActor
     private func refreshSessionsFromBackend() async {
         guard let activeTeam, let runtime = teamRuntime else { return }
+        isRefreshingSessions = true
+        defer {
+            isRefreshingSessions = false
+            lastSessionsRefreshAt = .now
+        }
 
         let teamID = activeTeam.id
         let workspacesRepoLocal = runtime.workspacesRepo
@@ -531,6 +565,15 @@ public struct RootView: View {
                 await viewModel.uploadLocalPins(localPins, teamID: teamID, sessionsRepo: repo)
             }
             await refreshSessionContextNames(records: records, runtime: runtime, teamID: teamID)
+            // The server has just spoken: if nothing is unread, the pushes
+            // still in Notification Center are stale. (Never from the cached
+            // count alone — see `AppIconBadge.apply`.)
+            let unread = (try? modelContext.fetch(FetchDescriptor<Session>(
+                predicate: #Predicate { $0.hasUnread }
+            ))) ?? []
+            AppIconBadge.clearDeliveredIfNothingUnread(
+                confirmedCount: AppIconBadge.unreadCount(in: unread, teamID: teamID)
+            )
         } else if let repo = sessionIDsRepoLocal,
                   let ids = try? await repo.listSessionIDs(teamID: teamID) {
             viewModel.validSessionIDs = ids

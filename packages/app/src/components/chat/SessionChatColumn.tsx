@@ -52,7 +52,7 @@ import { useLocalDaemonCatalogStore } from "@/stores/local-daemon-catalog-store"
 import { useRuntimeStateStore } from "@/stores/runtime-state-store";
 import { useAgentModelPickStore } from "@/stores/agent-model-pick-store";
 import { clientMruModels } from "@/stores/client-model-mru";
-import { useWorkspaceStore } from "@/stores/workspace";
+import { useLocalDaemonCatalogWorkspacePath } from "@/lib/workspace/effective-workspace";
 import {
   quickChatLocalDaemonAgent,
   useQuickChatReadiness,
@@ -387,12 +387,11 @@ export function SessionChatColumn({
     };
   }, [composerSessionId, mentionSessionId, sessionId, engagedAgents.length, sessionParticipants, sheetTeamId]);
 
-  const workspacePath = useWorkspaceStore((s) => s.workspacePath);
+  const catalogWorkspacePath = useLocalDaemonCatalogWorkspacePath();
   const localDaemonActorId = useLocalDaemonActorId();
-  const localDaemonCatalog = useLocalDaemonCatalogStore((s) => {
-    const path = workspacePath?.trim();
-    return path ? s.byWorkspacePath[path] : undefined;
-  });
+  const localDaemonCatalog = useLocalDaemonCatalogStore((s) =>
+    catalogWorkspacePath ? s.byWorkspacePath[catalogWorkspacePath] : undefined,
+  );
   const runtimeStates = useRuntimeStateStore((s) => s.byRuntimeId);
   const modelAgentId = engagedAgentIds[0] ?? "";
   const modelPickScopeId = composerSessionId;

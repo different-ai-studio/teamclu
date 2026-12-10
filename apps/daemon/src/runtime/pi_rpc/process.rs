@@ -726,12 +726,13 @@ impl PiProcessPool {
         // PATH led by the managed Node: `#!/usr/bin/env node` shims (npx-run
         // MCP servers, npm helpers) resolve to the same Node pi runs on, not
         // to whatever the user's shell would have found.
-        // And `amuxd` itself in front, for `amuxd app …` (P2.5).
+        // Capability-pack CLIs sit just after that Node, ahead of a global
+        // npm install of the same name. `amuxd` itself stays in front.
         cmd.env(
             "PATH",
-            crate::runtime::agent_bin::with_agent_bin(
+            crate::runtime::agent_bin::with_agent_bin(crate::tools_install::with_managed_tool_bin(
                 crate::runtime::well_known_bin::augmented_path_led_by(launch.node.parent()),
-            ),
+            )),
         );
         for (k, v) in env.extra_env.iter() {
             if env.force_env_override || std::env::var_os(k).is_none() {

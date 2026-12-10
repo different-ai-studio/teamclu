@@ -200,11 +200,14 @@ public struct EventBubbleView: View {
     // glass; everyone else — people and agents — is on the left, under
     // their name, beside the avatar the feed draws (`FeedSenderGutter`).
 
+    // A view builder, not AnyView: type erasure hid the two branches'
+    // structure from the diff, so every row rebuilt its bubble wholesale.
+    @ViewBuilder
     private var userBubble: some View {
         if isFromOtherUser {
-            return AnyView(otherUserBubble)
+            otherUserBubble
         } else {
-            return AnyView(selfUserBubble)
+            selfUserBubble
         }
     }
 

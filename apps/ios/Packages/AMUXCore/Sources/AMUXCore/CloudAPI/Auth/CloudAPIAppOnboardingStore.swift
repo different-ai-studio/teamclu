@@ -39,7 +39,8 @@ public actor CloudAPIAppOnboardingStore: AppOnboardingStore {
         self.api = CloudAPIClient(
             configuration: configuration,
             accessToken: { try await sessionStore.accessToken() },
-            send: send
+            send: send,
+            onUnauthorized: { try await sessionStore.refreshAfterUnauthorized(staleToken: $0) }
         )
         self.pkce = PKCEStore()
     }

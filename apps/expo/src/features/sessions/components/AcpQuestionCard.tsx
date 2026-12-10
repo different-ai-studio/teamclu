@@ -1,7 +1,7 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { colors, hai, radii, spacing, typography } from "../../../ui/theme";
 import {
@@ -9,6 +9,7 @@ import {
   buildQuestionAnswers,
   type PendingAcpQuestion,
 } from "../pending-questions";
+import { PressableScale } from "../../../ui/atoms/PressableScale";
 
 /**
  * The composer replacement shown while an opencode `question` tool request is
@@ -83,7 +84,7 @@ export function AcpQuestionCard({
         <Text style={styles.headerTitle}>{prompt.header || t("Question")}</Text>
         {pending.questions.length > 1 ? (
           <View style={styles.pager}>
-            <Pressable
+            <PressableScale
               accessibilityLabel={t("Previous question")}
               accessibilityRole="button"
               disabled={page === 0 || isSubmitting}
@@ -95,11 +96,11 @@ export function AcpQuestionCard({
                 name="chevron-back"
                 size={16}
               />
-            </Pressable>
+            </PressableScale>
             <Text style={styles.pagerLabel}>
               {t("{{current}} of {{total}}", { current: page + 1, total: pending.questions.length })}
             </Text>
-            <Pressable
+            <PressableScale
               accessibilityLabel={t("Next question")}
               accessibilityRole="button"
               disabled={isLastPage || isSubmitting}
@@ -111,7 +112,7 @@ export function AcpQuestionCard({
                 name="chevron-forward"
                 size={16}
               />
-            </Pressable>
+            </PressableScale>
           </View>
         ) : null}
       </View>
@@ -123,7 +124,7 @@ export function AcpQuestionCard({
           {prompt.options.map((option, index) => {
             const isSelected = (selected[prompt.id] ?? []).includes(option.label);
             return (
-              <Pressable
+              <PressableScale
                 accessibilityRole="button"
                 accessibilityState={{ selected: isSelected }}
                 disabled={isSubmitting}
@@ -141,7 +142,7 @@ export function AcpQuestionCard({
                 {isSelected ? (
                   <Ionicons color={hai.cinnabar} name="checkmark" size={16} />
                 ) : null}
-              </Pressable>
+              </PressableScale>
             );
           })}
         </ScrollView>
@@ -159,22 +160,22 @@ export function AcpQuestionCard({
           style={styles.input}
           value={custom[prompt.id] ?? ""}
         />
-        <Pressable
+        <PressableScale
           accessibilityRole="button"
           disabled={isSubmitting}
           hitSlop={6}
           onPress={onSkip}
         >
           <Text style={styles.skip}>{t("Skip")}</Text>
-        </Pressable>
-        <Pressable
+        </PressableScale>
+        <PressableScale
           accessibilityRole="button"
           disabled={!canContinue}
           onPress={continueOrSubmit}
           style={[styles.submit, canContinue ? null : styles.submitDisabled]}
         >
           <Text style={styles.submitText}>{isLastPage ? t("Submit") : t("Continue")}</Text>
-        </Pressable>
+        </PressableScale>
       </View>
 
       {shownError ? <Text style={styles.error}>{shownError}</Text> : null}

@@ -55,6 +55,7 @@ pub mod team;
 pub mod team_cloud;
 pub mod team_sync;
 pub mod tokens;
+pub mod tools;
 pub mod workspaces;
 
 mod routes;

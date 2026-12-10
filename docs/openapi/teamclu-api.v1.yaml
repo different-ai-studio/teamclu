@@ -126,6 +126,11 @@ paths:
     post:
       operationId: refreshAccessToken
       summary: Exchange a refresh token for a new access token
+      description: |
+        Only 401 means the refresh token itself is no longer valid (GoTrue
+        answered 400/401/403: `invalid_grant`, `refresh_token_not_found`,
+        `refresh_token_already_used`, revoked session, …); clients sign out
+        on it. 429 and 503 are temporary — keep the session and retry later.
       security: []
       requestBody:
         required: true
@@ -153,8 +158,34 @@ paths:
                   expiresAt:
                     type: integer
                     format: int64
+        "400":
+          description: "`validation_failed`: `refreshToken` missing."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
         "401":
-          $ref: "#/components/responses/Error"
+          description: "`missing_auth`: the refresh token was rejected (invalid, not found, already used, revoked)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: "`rate_limited`: GoTrue rate-limited the refresh. `details.retryAfterSeconds` when GoTrue sent Retry-After."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          description: >-
+            The auth service is unavailable; the refresh token may still be
+            valid. `auth_upstream_unavailable`: GoTrue answered 5xx (or an
+            unexpected status). `auth_upstream_unreachable`: network error or
+            timeout reaching GoTrue.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /v1/teams:
     get:
       operationId: listTeams
@@ -1952,6 +1983,11 @@ paths:
     post:
       operationId: insertMessage
       summary: Insert message
+      description: |
+        Idempotent on the message `id`: re-sending a message whose first
+        attempt already landed (same `id`, same session, same sender) answers
+        200 with the stored row and does not notify anyone a second time. An
+        `id` already used by a different session or sender is 409.
       tags: [Messages]
       parameters:
         - $ref: "#/components/parameters/SessionId"
@@ -1979,7 +2015,11 @@ paths:
         "400":
           $ref: "#/components/responses/Error"
         "409":
-          $ref: "#/components/responses/Error"
+          description: The message id is already used by another session or sender.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /v1/sessions/{sessionId}/attachments:
     get:
       operationId: listSessionAttachments
@@ -4454,6 +4494,143 @@ paths:
         "204": { description: Removed. }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/capability-packs:
+    get:
+      operationId: listTeamCapabilityPacks
+      summary: List the team capability-pack catalog
+      description: >
+        Packs available to the team. `installed` is the caller's own install
+        intent. Adding a pack does not install its CLI or skills on anyone's
+        machine.
+      tags: [TeamCapabilityPacks]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      responses:
+        "200":
+          description: Catalog entries.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/TeamCapabilityPack" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createTeamCapabilityPack
+      summary: Add a capability pack to the team catalog
+      description: >
+        Team owner or admin. Skills must already exist in the team skill
+        registry at the pinned version. Connectors are exact npm packages;
+        ranges and `latest` are rejected. Phase 1 has no remote MCP connector.
+      tags: [TeamCapabilityPacks]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TeamCapabilityPackWrite" }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TeamCapabilityPack" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409":
+          description: A pack with that slug already exists.
+          $ref: "#/components/responses/Error"
+  /v1/teams/{teamId}/capability-packs/{slug}:
+    get:
+      operationId: getTeamCapabilityPack
+      summary: Read one capability pack
+      tags: [TeamCapabilityPacks]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - $ref: "#/components/parameters/TeamCapabilityPackSlug"
+      responses:
+        "200":
+          description: The pack.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TeamCapabilityPack" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateTeamCapabilityPack
+      summary: Edit a capability pack
+      description: Team owner or admin. `skills` or `connectors`, when present, replace that list.
+      tags: [TeamCapabilityPacks]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - $ref: "#/components/parameters/TeamCapabilityPackSlug"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TeamCapabilityPackWrite" }
+      responses:
+        "200":
+          description: Updated.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TeamCapabilityPack" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteTeamCapabilityPack
+      summary: Remove a capability pack from the catalog
+      description: Team owner or admin. Cascades to install records. Does not uninstall CLIs already on members' machines.
+      tags: [TeamCapabilityPacks]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - $ref: "#/components/parameters/TeamCapabilityPackSlug"
+      responses:
+        "204": { description: Deleted. }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/capability-packs/{slug}/install:
+    put:
+      operationId: installTeamCapabilityPack
+      summary: Record that you want this capability pack
+      description: >
+        Self-only and idempotent. Passing actorId is a 400. This records
+        intent; the client still installs skills through the team skill flow
+        and asks the local daemon to install each CLI. It does not install
+        the pack for a shared team agent.
+      tags: [TeamCapabilityPacks]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - $ref: "#/components/parameters/TeamCapabilityPackSlug"
+      responses:
+        "200":
+          description: Install recorded.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TeamCapabilityPackInstall" }
+        "400":
+          description: actorId was supplied — installs are self-only.
+          $ref: "#/components/responses/Error"
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: uninstallTeamCapabilityPack
+      summary: Drop your install record for a capability pack
+      tags: [TeamCapabilityPacks]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - $ref: "#/components/parameters/TeamCapabilityPackSlug"
+      responses:
+        "204": { description: Uninstalled. }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /v1/teams/{teamId}/mcp-servers:
     get:
       operationId: listTeamMcpServers
@@ -6091,9 +6268,26 @@ paths:
       summary: Register or refresh a device push token
       description: |
         Upserts the caller's push token for one device into
-        `device_push_tokens`, keyed by (user, `deviceId`, `provider`), and
-        stamps `last_seen_at`. The user comes from the bearer token, never the
-        body.
+        `device_push_tokens`, keyed by (user, `deviceId`, `provider`), stamps
+        `last_seen_at` and clears any earlier revocation of that row. The user
+        comes from the bearer token, never the body.
+
+        The same token held by any other active row — another account that
+        signed in on this phone before, or this account under an older
+        `deviceId` — is revoked, so one phone never receives a second
+        account's pushes.
+
+        `topic` and `environment` say which app and which APNs host the token
+        belongs to. FC sends each push with the row's own topic and host and
+        falls back to its `APNS_TOPIC` / `APNS_ENV` when they are absent, so
+        older clients keep working unchanged. They only mean something for
+        `provider: apns` and are ignored (stored as null) for any other
+        provider.
+
+        Android (Expo) registers with `platform: android`, `provider: aliyun`
+        and the Aliyun EMAS deviceId (`CloudPushService.getDeviceId()`) as
+        `token`; FC pushes to it through EMAS Mobile Push and its vendor
+        channels. `aliyun` with any other platform is rejected.
       tags: [Notifications]
       requestBody:
         required: true
@@ -6109,15 +6303,67 @@ paths:
                   type: string
                 platform:
                   type: string
+                  enum: [ios, android, desktop]
                   default: ios
                 provider:
                   type: string
+                  enum: [apns, jpush, tauri, aliyun]
                   default: apns
+                  description: >-
+                    `apns` for iOS, `aliyun` (Aliyun EMAS Mobile Push, Android
+                    only) with the EMAS deviceId as `token`.
                 appVersion:
                   type: [string, "null"]
+                topic:
+                  type: [string, "null"]
+                  minLength: 1
+                  maxLength: 255
+                  pattern: "^[A-Za-z0-9.-]+$"
+                  description: >-
+                    APNs topic, i.e. the app's bundle id (e.g.
+                    `com.teamclu.mobile` for the native iOS app, `com.teamclu`
+                    for Expo). Absent/null = FC's `APNS_TOPIC`.
+                environment:
+                  type: [string, "null"]
+                  enum: [sandbox, production, null]
+                  description: >-
+                    APNs host the token belongs to: `sandbox` for debug and
+                    dev-client builds, `production` for TestFlight and the App
+                    Store. Absent/null = FC's `APNS_ENV`.
       responses:
         "204":
           description: Stored.
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+    delete:
+      operationId: revokeDevicePushToken
+      summary: Revoke this device's push token (sign-out)
+      description: |
+        Marks the caller's own row(s) for `deviceId` revoked, so the device
+        stops receiving this account's pushes. Clients call it on sign-out,
+        before the auth session is cleared (it needs the bearer token).
+        Idempotent: nothing to revoke is not an error. Without `provider`
+        every provider's row for the device is revoked.
+      tags: [Notifications]
+      parameters:
+        - name: deviceId
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 200
+        - name: provider
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [apns, jpush, tauri, aliyun]
+      responses:
+        "204":
+          description: Revoked (or nothing to revoke).
         "400":
           $ref: "#/components/responses/Error"
         "401":
@@ -6128,12 +6374,14 @@ paths:
       summary: Register the push token of this device's Live Activity for a session
       description: |
         iOS reports the ActivityKit push token (`Activity.pushTokenUpdates`) of
-        the agent-turn Live Activity it started for this session. When the
-        turn's `agent_reply` is stored, FC sends an `apns-push-type:
+        the agent-turn Live Activity it started for this session. When an
+        agent's `agent_reply` is stored, FC sends an `apns-push-type:
         liveactivity` push with `event: end` to every token registered for the
-        session, then drops those rows. One token per (session, user,
-        `deviceId`); registering again replaces it. The user comes from the
-        bearer token. The caller must be a participant of the session.
+        session whose `agentActorId` is that agent or is unset, then drops
+        those rows. One token per (session, user, `deviceId`); registering
+        again replaces it. Rows not refreshed for 12 hours are pruned. The user
+        comes from the bearer token. The caller must be a participant of the
+        session.
       tags: [Notifications]
       parameters:
         - $ref: "#/components/parameters/SessionId"
@@ -6155,6 +6403,13 @@ paths:
                   maxLength: 512
                   pattern: "^[0-9a-fA-F]+$"
                   description: Hex-encoded ActivityKit push token.
+                agentActorId:
+                  type: [string, "null"]
+                  format: uuid
+                  description: >-
+                    The agent whose turn this activity shows. Only that
+                    agent's reply (or turn end) ends it. Absent/null = ended by
+                    any agent's reply in the session.
       responses:
         "204":
           description: Stored.
@@ -6194,6 +6449,41 @@ paths:
         "400":
           $ref: "#/components/responses/Error"
         "401":
+          $ref: "#/components/responses/Error"
+  /v1/sessions/{sessionId}/live-activity/end:
+    post:
+      operationId: endSessionLiveActivities
+      summary: End an agent's Live Activities for a session
+      description: |
+        For the daemon: called when an agent turn finishes without writing a
+        non-empty `agent_reply` (tool-only turn, error, cancel, empty text);
+        a turn that does write one is already handled by FC. FC sends an
+        `apns-push-type: liveactivity` push with `event: end` to every Live
+        Activity token of the session whose `agentActorId` is the given agent
+        or is unset, then deletes those rows. The caller must be a participant
+        of the session under any of its actors.
+      tags: [Notifications]
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [agentActorId]
+              properties:
+                agentActorId:
+                  type: string
+                  format: uuid
+      responses:
+        "204":
+          description: Ended (or nothing to end).
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
           $ref: "#/components/responses/Error"
   /v1/sessions/{sessionId}/mute:
     post:
@@ -11074,6 +11364,13 @@ components:
       schema:
         type: string
         pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+    TeamCapabilityPackSlug:
+      name: slug
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^[a-z0-9][a-z0-9-]{0,63}$"
     TeamEnvKeyId:
       name: keyId
       in: path
@@ -11725,6 +12022,82 @@ components:
             `writers` means `roleIds` are who may modify. Everyone else can
             still read. Omitted means `visibility`.
         confirmRevokeExisting: { type: boolean, default: false }
+    TeamCapabilityPackSkill:
+      type: object
+      required: [slug, version]
+      properties:
+        slug: { type: string }
+        version: { type: integer, minimum: 1 }
+    TeamCapabilityPackConnector:
+      type: object
+      required: [key, npmPackage, lockedVersion, detectBin, detectArgs, minVersion, loginCheckArgs, loginArgs, source]
+      properties:
+        id: { type: string, format: uuid }
+        key: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,63}$" }
+        npmPackage: { type: string }
+        lockedVersion: { type: string, description: Exact semver. Not a range and not latest. }
+        detectBin: { type: string }
+        detectArgs:
+          type: array
+          items: { type: string }
+        minVersion: { type: string }
+        loginCheckArgs:
+          type: array
+          items: { type: string }
+        loginArgs:
+          type: array
+          items: { type: string }
+        source: { type: string, enum: [npm] }
+        registryUrl:
+          type: [string, "null"]
+          enum: ["https://registry.npmjs.org", "https://registry.npmmirror.com", null]
+    TeamCapabilityPack:
+      type: object
+      description: >
+        A team catalog entry. `installed` is the calling member's own record.
+        Skill rows point at the team skill registry; connectors describe a
+        locked npm CLI the member's daemon installs locally.
+      properties:
+        id: { type: string, format: uuid }
+        teamId: { type: string, format: uuid }
+        slug: { type: string }
+        displayName: { type: string }
+        summary: { type: string }
+        skills:
+          type: array
+          items: { $ref: "#/components/schemas/TeamCapabilityPackSkill" }
+        connectors:
+          type: array
+          items: { $ref: "#/components/schemas/TeamCapabilityPackConnector" }
+        installed: { type: boolean }
+        createdBy: { type: [string, "null"], format: uuid }
+        updatedBy: { type: [string, "null"], format: uuid }
+        createdAt: { type: [string, "null"], format: date-time }
+        updatedAt: { type: [string, "null"], format: date-time }
+    TeamCapabilityPackWrite:
+      type: object
+      description: >
+        Create requires slug, displayName, and at least one skill or connector.
+        Patch replaces skills or connectors only when that field is present.
+      properties:
+        slug: { type: string }
+        displayName: { type: string }
+        summary: { type: string }
+        skills:
+          type: array
+          items: { $ref: "#/components/schemas/TeamCapabilityPackSkill" }
+        connectors:
+          type: array
+          items: { $ref: "#/components/schemas/TeamCapabilityPackConnector" }
+    TeamCapabilityPackInstall:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        teamId: { type: string, format: uuid }
+        actorId: { type: string, format: uuid }
+        packId: { type: string, format: uuid }
+        slug: { type: string }
+        installedAt: { type: [string, "null"], format: date-time }
     TeamMcpServer:
       type: object
       description: >
@@ -13003,6 +13376,12 @@ components:
             - string
             - "null"
         hasUnread:
+          description: >-
+            Whether the session shows an unread dot. When `unreadCount` is
+            present this is exactly `unreadCount > 0`, so a session whose newest
+            message is the caller's own does not read as unread. Without
+            `unreadCount` (older database) it is "last message is newer than the
+            caller's read marker".
           type: boolean
         hasMention:
           description: >-

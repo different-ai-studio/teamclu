@@ -74,7 +74,7 @@ function HeaderBar({
               accessibilityRole="button"
               hitSlop={8}
               onPress={onOpenStats}
-              style={styles.toolbarButton}
+              style={({ pressed }) => [styles.toolbarButton, pressed ? styles.toolbarPressed : null]}
             >
               <Ionicons color={colors.onyx} name="stats-chart-outline" size={20} />
             </Pressable>
@@ -85,7 +85,7 @@ function HeaderBar({
             disabled={!onInvite}
             hitSlop={8}
             onPress={onInvite}
-            style={styles.toolbarButton}
+            style={({ pressed }) => [styles.toolbarButton, pressed ? styles.toolbarPressed : null]}
           >
             <Ionicons
               color={onInvite ? colors.onyx : colors.slate}
@@ -119,6 +119,7 @@ function Section({
           <View key={actor.actorId}>
             <Pressable
               onPress={onSelectActor ? () => onSelectActor(actor.actorId) : undefined}
+              style={({ pressed }) => (pressed && onSelectActor ? styles.rowPressed : null)}
             >
               <ActorRow actor={actor} isMe={actor.actorId === currentActorId} />
             </Pressable>
@@ -309,6 +310,12 @@ export function ActorsListScreen({
 }
 
 const styles = StyleSheet.create({
+  rowPressed: {
+    backgroundColor: "rgba(34,32,29,0.07)",
+  },
+  toolbarPressed: {
+    opacity: 0.55,
+  },
   content: {
     gap: spacing.md,
     paddingBottom: spacing.xxxl,

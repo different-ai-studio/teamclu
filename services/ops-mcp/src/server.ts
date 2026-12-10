@@ -63,6 +63,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   if (isDev && studio.hostname.split('.')[1] !== namespace) {
     throw new Error('OPS_MCP_STUDIO_URL must target the teamclu-dev namespace');
   }
+  const oauthDatabaseUrl = env.OPS_MCP_OAUTH_DATABASE_URL;
+  if (oauthDatabaseUrl !== undefined) {
+    const db = URL.parse(oauthDatabaseUrl);
+    if (!db || !['postgresql:', 'postgres:'].includes(db.protocol) || !db.hostname || !db.username ||
+        !db.pathname.slice(1) || db.hash) throw new Error('invalid OPS_MCP_OAUTH_DATABASE_URL');
+  }
   const slsEnabled = env.OPS_MCP_SLS_ENABLED ?? 'false';
   if (slsEnabled !== 'true' && slsEnabled !== 'false') throw new Error('invalid OPS_MCP_SLS_ENABLED');
   let sls: { project: string; namespace: typeof namespace } | undefined;
@@ -83,6 +89,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     jwksPath: required('OPS_MCP_OAUTH_JWKS_PATH'),
     cimdClientIds,
     cimdProxy,
+    oauthDatabaseUrl,
     policyPath: required('OPS_MCP_POLICY_PATH'),
     port: Number(env.PORT ?? 3000),
     studioUrl: studio,
@@ -214,6 +221,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const load = () => loadPolicy(config.policyPath);
   await load();
   const { fetchMetadata } = createCimdFetch(config.cimdProxy, config.cimdClientIds);
-  const oauth = createOAuth({ ...config, jwks }, { loadPolicy: load, fetchMetadata });
+  const oauthState = config.oauthDatabaseUrl
+    ? (await import('./postgres-oauth-state.js')).createPostgresOAuthState(config.oauthDatabaseUrl)
+    : undefined;
+  await oauthState?.checkReady();
+  const oauth = createOAuth({ ...config, jwks }, { loadPolicy: load, fetchMetadata, state: oauthState });
   http.createServer(createHandler(config, { tools, oauth, loadPolicy: load })).listen(config.port);
 }

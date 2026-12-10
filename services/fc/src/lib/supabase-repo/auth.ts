@@ -10,6 +10,9 @@ import { makeDysmsSender } from "../sms.js";
 import { REALTIME_TRANSPORT_OPTS, requiredRow, requiredString, requiredInteger } from "./shared.js";
 import { assignSystemOrgRole } from "./org-roles.js";
 
+/** GoTrue refresh budget; past it the client gets 503, not a sign-out. */
+const REFRESH_TIMEOUT_MS = 10_000;
+
 export function shouldAssignMemberRole(result: { alreadyMember: boolean }): boolean {
   return result.alreadyMember === false;
 }
@@ -370,20 +373,45 @@ export function createSupabaseAuthRepository(options) {
       };
     },
 
+    /**
+     * Error mapping (#2050). Clients sign the user out only on 400/401, so a
+     * GoTrue outage must not look like a rejected refresh token:
+     *   GoTrue 400/401/403 (invalid_grant, refresh_token_not_found,
+     *     refresh_token_already_used, session_not_found, …) → 401 missing_auth
+     *   GoTrue 429                                          → 429 rate_limited
+     *   GoTrue 5xx or any other status                      → 503 auth_upstream_unavailable
+     *   network error / timeout                             → 503 auth_upstream_unreachable
+     */
     async refreshAccessToken({ refreshToken }) {
       const url = `${supabaseUrl}/auth/v1/token?grant_type=refresh_token`;
-      const res = await fetchImpl(url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          apikey: publishableKey,
-        },
-        body: JSON.stringify({ refresh_token: refreshToken }),
-      });
+      let res;
+      try {
+        res = await fetchImpl(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            apikey: publishableKey,
+          },
+          body: JSON.stringify({ refresh_token: refreshToken }),
+          signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
+        });
+      } catch (cause) {
+        throw new ApiError(503, "auth_upstream_unreachable",
+          `Token refresh could not reach the auth service: ${(cause as Error)?.message ?? cause}`, { cause });
+      }
 
       if (!res.ok) {
-        const text = await res.text();
-        throw new ApiError(401, "missing_auth", `Token refresh failed: ${text}`);
+        const text = await res.text().catch(() => "");
+        if (res.status === 400 || res.status === 401 || res.status === 403) {
+          throw new ApiError(401, "missing_auth", `Token refresh failed: ${text}`);
+        }
+        if (res.status === 429) {
+          const retryAfter = Number.parseInt(res.headers?.get?.("retry-after") ?? "", 10);
+          throw new ApiError(429, "rate_limited", "Token refresh is rate limited; retry later",
+            Number.isFinite(retryAfter) ? { details: { retryAfterSeconds: retryAfter } } : {});
+        }
+        throw new ApiError(503, "auth_upstream_unavailable",
+          `Token refresh failed: auth service answered HTTP ${res.status}`);
       }
 
       const body = await res.json();

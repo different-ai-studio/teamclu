@@ -1,7 +1,7 @@
 import { errors, type AdapterFactory, type AdapterPayload } from 'oidc-provider';
 
 // A single trial replica owns this state. Restarting it invalidates its grants.
-export function createOAuthState(): AdapterFactory {
+function createMemoryAdapter(): AdapterFactory {
   const records = new Map<string, { model: string; payload: AdapterPayload; expires: number }>();
   const key = (model: string, id: string) => `${model}:${id}`;
   const now = () => Math.floor(Date.now() / 1000);
@@ -55,4 +55,29 @@ export function createOAuthState(): AdapterFactory {
       }
     },
   });
+}
+
+export interface OAuthState {
+  adapter: AdapterFactory;
+  issueWeComState(state: string, uid: string): Promise<boolean>;
+  consumeWeComState(state: string, uid: string): Promise<boolean>;
+}
+
+export function createMemoryOAuthState(): OAuthState {
+  const states = new Map<string, { uid: string; expires: number }>();
+  return {
+    adapter: createMemoryAdapter(),
+    async issueWeComState(state, uid) {
+      const now = Date.now();
+      for (const [key, value] of states) if (value.expires <= now) states.delete(key);
+      if (states.size >= 256 || states.has(state)) return false;
+      states.set(state, { uid, expires: now + 300_000 });
+      return true;
+    },
+    async consumeWeComState(state, uid) {
+      const entry = states.get(state);
+      if (!entry || entry.expires <= Date.now() || entry.uid !== uid) return false;
+      return states.delete(state);
+    },
+  };
 }

@@ -12,6 +12,7 @@ import {
   resolveInitialAgentType,
   supportedAgentTypes,
 } from "./agent-config-helpers";
+import { HeaderIconButton } from "../../../ui/atoms/HeaderIconButton";
 
 export type { AgentType };
 export {
@@ -69,31 +70,19 @@ export function AgentConfigSheet({
   return (
     <View style={styles.screen}>
       <View style={styles.toolbar}>
-        <Pressable
-          accessibilityLabel={t("Cancel")}
-          accessibilityRole="button"
-          hitSlop={8}
-          onPress={onCancel}
-        >
-          <Text style={styles.toolbarMuted}>{t("Cancel")}</Text>
-        </Pressable>
+        <HeaderIconButton accessibilityLabel={t("Cancel")} kind="close" onPress={onCancel} />
         <Text numberOfLines={1} style={styles.toolbarTitle}>
           {t("Configure {{value}}", { value: actorDisplayName })}
         </Text>
-        <Pressable
+        <HeaderIconButton
           accessibilityLabel={t("Add")}
-          accessibilityRole="button"
           disabled={!canConfirm}
-          hitSlop={8}
+          kind="confirm"
           onPress={() => {
             if (!canConfirm) return;
             onConfirm({ workspaceId: selectedWorkspaceId, agentType: selectedType });
           }}
-        >
-          <Text style={[styles.toolbarPrimary, !canConfirm && styles.toolbarDisabled]}>
-            {t("Add")}
-          </Text>
-        </Pressable>
+        />
       </View>
 
       <ScrollView contentContainerStyle={styles.body}>
@@ -224,18 +213,6 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     paddingHorizontal: spacing.md,
     paddingVertical: 12,
-  },
-  toolbarDisabled: {
-    opacity: 0.4,
-  },
-  toolbarMuted: {
-    color: colors.basalt,
-    ...typography.body,
-  },
-  toolbarPrimary: {
-    ...typography.body,
-    color: colors.cinnabar,
-    fontWeight: "600",
   },
   toolbarTitle: {
     color: colors.onyx,

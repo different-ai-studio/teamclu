@@ -58,6 +58,7 @@ struct AMUXApp: App {
             modelContainer = try AMUXModelContainerFactory.make()
             NotificationReplySender.modelContainer = modelContainer
             TurnActivityCenter.sink = AgentTurnActivityController.shared
+            AgentTurnActivityController.shared.endLeftoverActivities()
         } catch {
             fatalError("Failed to initialise ModelContainer: \(error)")
         }

@@ -1,4 +1,5 @@
 import SwiftUI
+import AMUXSharedUI
 import AMUXCore
 
 public struct AgentConfigSheet: View {
@@ -74,10 +75,10 @@ public struct AgentConfigSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { onCancel() }
+                    ToolbarIconButton(.close, "Cancel") { onCancel() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Add") {
+                    ToolbarIconButton(.confirm, "Add") {
                         onConfirm(Selection(workspaceID: selectedWorkspaceID, agentType: selectedType))
                     }
                     .disabled(selectedWorkspaceID.isEmpty)

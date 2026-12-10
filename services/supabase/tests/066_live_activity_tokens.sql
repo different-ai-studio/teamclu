@@ -1,4 +1,5 @@
--- amux.live_activity_tokens and its two client functions (20261202000100).
+-- amux.live_activity_tokens and its two client functions (20261202000100;
+-- the upsert gained p_agent_actor_id in 20261207100000).
 
 begin;
 
@@ -18,9 +19,9 @@ select ok(
   'clients cannot read the table directly'
 );
 select ok(
-  has_function_privilege('authenticated', 'amux.upsert_current_user_live_activity_token(uuid, text, text)', 'EXECUTE')
+  has_function_privilege('authenticated', 'amux.upsert_current_user_live_activity_token(uuid, text, text, uuid)', 'EXECUTE')
   and has_function_privilege('authenticated', 'amux.delete_current_user_live_activity_token(uuid, text, text)', 'EXECUTE')
-  and not has_function_privilege('anon', 'amux.upsert_current_user_live_activity_token(uuid, text, text)', 'EXECUTE'),
+  and not has_function_privilege('anon', 'amux.upsert_current_user_live_activity_token(uuid, text, text, uuid)', 'EXECUTE'),
   'authenticated may call the token functions, anon may not'
 );
 

@@ -342,7 +342,9 @@ describe("createSessionDetailController", () => {
     expect(controller.getState().composerText).toBe("");
     expect(controller.getState().messages).toHaveLength(1);
     expect(controller.getState().messages[0]?.content).toBe("hello");
-    expect(mqtt.publish).toHaveBeenCalledTimes(1);
+    // FC publishes the stored row (#2127); members may not publish to live.
+    expect(api.insertOutgoingMessage).toHaveBeenCalledTimes(1);
+    expect(mqtt.publish).not.toHaveBeenCalled();
   });
 
   it("asks again with the given text, leaving the composer and reply target alone", async () => {
@@ -387,7 +389,7 @@ describe("createSessionDetailController", () => {
     expect(controller.getState().replyTarget?.messageId).toBe("m-quoted");
   });
 
-  it("forwards text into another session: written first, mentioning no one", async () => {
+  it("forwards text into another session as a REST insert, mentioning no one", async () => {
     const { createSessionDetailController } = await import(
       "../features/sessions/session-detail-controller"
     );
@@ -421,12 +423,8 @@ describe("createSessionDetailController", () => {
         replyToMessageId: null,
       }),
     );
-    expect(mqtt.publish).toHaveBeenCalledWith(
-      "amux/team-1/session/session-2/live",
-      expect.any(Uint8Array),
-      false,
-    );
-    expect(order).toEqual(["insert", "publish"]);
+    expect(mqtt.publish).not.toHaveBeenCalled();
+    expect(order).toEqual(["insert"]);
   });
 
   it("mentions the sole agent participant when sending from the composer", async () => {
@@ -493,11 +491,6 @@ describe("createSessionDetailController", () => {
     expect(controller.getState().messages[0]).toMatchObject({
       metadata: { mention_actor_ids: ["actor-agent"] },
     });
-
-    const publishBytes = mqtt.publish.mock.calls[0]?.[1] as Uint8Array;
-    const live = fromBinary(LiveEventEnvelopeSchema, publishBytes);
-    const sessionMessage = fromBinary(SessionMessageEnvelopeSchema, live.body);
-    expect(sessionMessage.mentionActorIds).toEqual(["actor-agent"]);
   });
 
   it("sends a pending attachment even when composer text is empty", async () => {
@@ -558,9 +551,6 @@ describe("createSessionDetailController", () => {
       }),
     );
     expect(api.insertOutgoingMessage.mock.calls[0]?.[0]).not.toHaveProperty("attachments");
-    const live = fromBinary(LiveEventEnvelopeSchema, mqtt.publish.mock.calls[0]?.[1] as Uint8Array);
-    const sent = fromBinary(SessionMessageEnvelopeSchema, live.body);
-    expect(sent.message?.attachmentUrls).toEqual(["https://storage.example.test/photo.png?token=abc"]);
     expect(controller.getState().messages[0]).toMatchObject({
       content: "",
       attachments: [
@@ -573,7 +563,7 @@ describe("createSessionDetailController", () => {
     expect(takePendingAttachments("team-1", "session-1")).toHaveLength(0);
   });
 
-  it("blocks sends until realtime has finished connecting", async () => {
+  it("sends over REST while realtime is still connecting", async () => {
     const { createSessionDetailController } = await import(
       "../features/sessions/session-detail-controller"
     );
@@ -612,12 +602,15 @@ describe("createSessionDetailController", () => {
     for (let i = 0; i < 50 && controller.getState().session === null; i += 1) {
       await Promise.resolve();
     }
-    controller.setComposerText("too early");
+    controller.setComposerText("not too early");
+    expect(controller.getState().connectionState).not.toBe("connected");
     await controller.sendMessage();
 
-    // connectionState should not yet be "connected" so send is blocked.
-    expect(controller.getState().sendErrorMessage).toMatch(/^实时连接/);
-    expect(api.insertOutgoingMessage).not.toHaveBeenCalled();
+    // Persistence is HTTP; the socket's state has nothing to do with it.
+    expect(controller.getState().sendErrorMessage).toBeNull();
+    expect(api.insertOutgoingMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ content: "not too early" }),
+    );
 
     deferredMessagePage.resolve(page([]));
     await loadPromise;
@@ -1113,6 +1106,175 @@ describe("createSessionDetailController", () => {
       composerText: "still here",
       sendErrorMessage: "insert failed",
     });
+  });
+
+  it("hands attachments back to the composer when an inline send fails", async () => {
+    const { createSessionDetailController } = await import(
+      "../features/sessions/session-detail-controller"
+    );
+    const { appendPendingAttachment, takePendingAttachments } = await import(
+      "../features/sessions/pending-attachments"
+    );
+    takePendingAttachments("team-1", "session-1");
+    appendPendingAttachment("team-1", "session-1", {
+      path: "team-1/session-1/photo.png",
+      publicUrl: "https://storage.example.test/photo.png",
+      mime: "image/png",
+      size: 123,
+    });
+    const api = {
+      getSession: vi.fn().mockResolvedValue(createSession()),
+      insertOutgoingMessage: vi.fn().mockRejectedValue(new Error("offline")),
+      listMessagesPage: vi.fn().mockResolvedValue(page([])),
+      resolveMemberActorId: vi.fn().mockResolvedValue("actor-1"),
+      markSessionRead: vi.fn().mockResolvedValue(undefined),
+    };
+    const controller = createSessionDetailController({
+      api: api as any,
+      currentMemberActorId: "actor-1",
+      getAuth: vi.fn().mockResolvedValue({ accessToken: "jwt", userId: "user-1" }),
+      mqtt: createMockMqtt() as any,
+      mqttUrl: null,
+      sessionId: "session-1",
+      teamId: "team-1",
+    });
+    await controller.load();
+
+    await controller.sendMessage();
+
+    expect(takePendingAttachments("team-1", "session-1")).toHaveLength(1);
+  });
+
+  it("with an outbox: enqueues the row (attachments included) instead of inserting inline", async () => {
+    const { createSessionDetailController } = await import(
+      "../features/sessions/session-detail-controller"
+    );
+    const { appendPendingAttachment, takePendingAttachments } = await import(
+      "../features/sessions/pending-attachments"
+    );
+    const { createMemoryCacheDb } = await import("./helpers/memory-db");
+    const { createOutboxDao } = await import("../features/sessions/outbox-db");
+    const { createOutboxSender } = await import("../features/sessions/outbox-sender");
+    const dao = createOutboxDao(createMemoryCacheDb() as any);
+    // Not started: the app-wide runtime owns delivery; here we only check the
+    // row is durable before anything else happens.
+    const sender = createOutboxSender({ dao, send: vi.fn(), onChange: () => {} });
+    takePendingAttachments("team-1", "session-1");
+    appendPendingAttachment("team-1", "session-1", {
+      path: "team-1/session-1/photo.png",
+      publicUrl: "https://storage.example.test/photo.png",
+      mime: "image/png",
+      size: 123,
+    });
+    const api = {
+      getSession: vi.fn().mockResolvedValue(createSession()),
+      insertOutgoingMessage: vi.fn(),
+      listMessagesPage: vi.fn().mockResolvedValue(page([])),
+      resolveMemberActorId: vi.fn().mockResolvedValue("actor-1"),
+      markSessionRead: vi.fn().mockResolvedValue(undefined),
+    };
+    const mqtt = createMockMqtt();
+    const controller = createSessionDetailController({
+      api: api as any,
+      currentMemberActorId: "actor-1",
+      getAuth: vi.fn().mockResolvedValue({ accessToken: "jwt", userId: "user-1" }),
+      mqtt: mqtt as any,
+      mqttUrl: null,
+      outbox: { dao, sender },
+      sessionId: "session-1",
+      teamId: "team-1",
+    });
+    await controller.load();
+    controller.setComposerText("queued");
+
+    await controller.sendMessage();
+
+    expect(api.insertOutgoingMessage).not.toHaveBeenCalled();
+    expect(mqtt.publish).not.toHaveBeenCalled();
+    const due = await dao.fetchDue(Date.now() + 1, { teamId: "team-1", senderActorId: "actor-1" });
+    expect(due).toHaveLength(1);
+    expect(due[0]).toMatchObject({ content: "queued", attachments: [expect.objectContaining({ path: "team-1/session-1/photo.png" })] });
+    expect(controller.getState()).toMatchObject({ composerText: "", isSending: false, sendErrorMessage: null });
+    expect(controller.getState().messages.map((m) => m.messageId)).toEqual([due[0]!.messageId]);
+    expect(takePendingAttachments("team-1", "session-1")).toHaveLength(0);
+  });
+
+  it("re-shows this member's undelivered outbox rows on load", async () => {
+    const { createSessionDetailController } = await import(
+      "../features/sessions/session-detail-controller"
+    );
+    const { createMemoryCacheDb } = await import("./helpers/memory-db");
+    const { createOutboxDao } = await import("../features/sessions/outbox-db");
+    const { createOutboxSender } = await import("../features/sessions/outbox-sender");
+    const dao = createOutboxDao(createMemoryCacheDb() as any);
+    const base = {
+      sessionId: "session-1", teamId: "team-1", content: "x", mentionActorIds: [],
+      replyToMessageId: null, attachments: [], createdAt: Date.parse("2026-05-19T09:00:00.000Z"),
+    };
+    await dao.enqueue({ ...base, messageId: "failed-1", senderActorId: "actor-1" });
+    await dao.markFailedExhausted("failed-1", 20, "boom");
+    await dao.enqueue({ ...base, messageId: "someone-else", senderActorId: "actor-9" });
+    const api = {
+      getSession: vi.fn().mockResolvedValue(createSession()),
+      insertOutgoingMessage: vi.fn(),
+      listMessagesPage: vi.fn().mockResolvedValue(page([createRowMessage("m1")])),
+      resolveMemberActorId: vi.fn().mockResolvedValue("actor-1"),
+      markSessionRead: vi.fn().mockResolvedValue(undefined),
+    };
+    const controller = createSessionDetailController({
+      api: api as any,
+      currentMemberActorId: "actor-1",
+      getAuth: vi.fn().mockResolvedValue({ accessToken: "jwt", userId: "user-1" }),
+      mqtt: createMockMqtt() as any,
+      mqttUrl: null,
+      outbox: { dao, sender: createOutboxSender({ dao, send: vi.fn(), onChange: () => {} }) },
+      sessionId: "session-1",
+      teamId: "team-1",
+    });
+
+    await controller.load();
+
+    expect(controller.getState().messages.map((m) => m.messageId)).toEqual(["m1", "failed-1"]);
+  });
+
+  it("on reconnect, pages back until the newest page meets what is already held", async () => {
+    const { createSessionDetailController } = await import(
+      "../features/sessions/session-detail-controller"
+    );
+    const held = createRowMessage("held", "actor-2", "2026-05-19T08:00:00.000Z");
+    const gapOld = createRowMessage("gap-old", "actor-2", "2026-05-19T08:30:00.000Z");
+    const gapNew = createRowMessage("gap-new", "actor-2", "2026-05-19T09:00:00.000Z");
+    const newest = createRowMessage("newest", "actor-2", "2026-05-19T10:00:00.000Z");
+    let reconnected = false;
+    const api = {
+      getSession: vi.fn().mockResolvedValue(createSession()),
+      insertOutgoingMessage: vi.fn(),
+      listMessagesPage: vi.fn(async (_team: string, _session: string, opts?: { cursor?: string | null }) => {
+        if (!reconnected) return page([held]);
+        if (opts?.cursor === "c1") return page([held, gapOld, gapNew], "c2");
+        return page([newest], "c1");
+      }),
+      resolveMemberActorId: vi.fn().mockResolvedValue("actor-1"),
+      markSessionRead: vi.fn().mockResolvedValue(undefined),
+    };
+    const controller = createSessionDetailController({
+      api: api as any,
+      currentMemberActorId: "actor-1",
+      getAuth: vi.fn().mockResolvedValue({ accessToken: "jwt", userId: "user-1" }),
+      mqtt: createMockMqtt() as any,
+      mqttUrl: null,
+      sessionId: "session-1",
+      teamId: "team-1",
+    });
+    await controller.load();
+    reconnected = true;
+
+    await controller.load({ preserveExisting: true });
+
+    expect(controller.getState().messages.map((m) => m.messageId)).toEqual([
+      "held", "gap-old", "gap-new", "newest",
+    ]);
+    expect(api.listMessagesPage).toHaveBeenCalledWith("team-1", "session-1", { cursor: "c1" });
   });
 
   it("does not let stale connect completions mutate a disposed controller", async () => {

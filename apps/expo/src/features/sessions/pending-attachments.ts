@@ -82,3 +82,44 @@ export function subscribePendingAttachments(listener: Listener): () => void {
     listeners.delete(listener);
   };
 }
+
+/**
+ * Files still uploading for a session's composer. The + sheet closes the
+ * moment something is picked and the upload carries on behind it; the tray
+ * shows these as spinner tiles (send waits for them) until each lands in
+ * `pending` or fails.
+ */
+export type UploadingAttachment = { id: string; localUri: string; mime?: string };
+
+const uploading = new Map<string, UploadingAttachment[]>();
+const EMPTY_UPLOADING: readonly UploadingAttachment[] = [];
+let uploadCounter = 0;
+
+export function beginAttachmentUpload(
+  teamId: string,
+  sessionId: string,
+  localUri: string,
+  mime?: string,
+): string {
+  uploadCounter += 1;
+  const id = `upload-${uploadCounter}`;
+  const k = key(teamId, sessionId);
+  uploading.set(k, [...(uploading.get(k) ?? []), { id, localUri, mime }]);
+  for (const listener of listeners) listener(k);
+  return id;
+}
+
+export function endAttachmentUpload(teamId: string, sessionId: string, id: string): void {
+  const k = key(teamId, sessionId);
+  const next = (uploading.get(k) ?? []).filter((entry) => entry.id !== id);
+  if (next.length > 0) uploading.set(k, next);
+  else uploading.delete(k);
+  for (const listener of listeners) listener(k);
+}
+
+export function getUploadingAttachmentSnapshot(
+  teamId: string,
+  sessionId: string,
+): readonly UploadingAttachment[] {
+  return uploading.get(key(teamId, sessionId)) ?? EMPTY_UPLOADING;
+}

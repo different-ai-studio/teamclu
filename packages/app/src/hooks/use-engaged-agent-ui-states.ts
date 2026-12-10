@@ -35,7 +35,6 @@ import {
   useLocalDaemonCatalogStore,
   type LocalDaemonCatalogEntry,
 } from '@/stores/local-daemon-catalog-store'
-import { useWorkspaceStore } from '@/stores/workspace'
 import { useCurrentTeamStore } from '@/stores/current-team'
 import { getLocalDaemonActorId } from '@/lib/daemon/daemon-agent-admin'
 import {
@@ -46,6 +45,7 @@ import {
   LOCAL_CATALOG_POLL_INTERVAL_MS,
 } from '@/lib/session/session-agent-probe'
 import { useDaemonMqttConnected } from '@/stores/daemon-mqtt-status'
+import { useLocalDaemonCatalogWorkspacePath } from '@/lib/workspace/effective-workspace'
 
 export type EngagedAgentUiEntry = {
   agent: AttachedAgent
@@ -152,6 +152,7 @@ function computeProvisionalState(
   context: SessionAgentContext,
   contextKey: string,
   now: number,
+  daemonMqttConnected: boolean | null,
 ): SessionAgentUiState {
   const dbRuntimeId = agentToRuntimeId.get(agent.id)
   const entry = resolveProvisionalRuntimeEntry(agent, agentToRuntimeId, byRuntimeId, context)
@@ -177,6 +178,10 @@ function computeProvisionalState(
   const devicePresence = mergeAgentDevicePresence({
     mqttOnline,
     isLocalDaemon: isLocalAgent,
+    // Same /v1/info.mqtt_connected the sidebar already trusts — without it a
+    // stale actor-presence LWT painted the draft pill offline while the rail
+    // stayed green.
+    daemonMqttConnected: isLocalAgent ? daemonMqttConnected : null,
     localHttpOk:
       isLocalAgent && currentReachability?.status === 'reachable'
         ? true
@@ -265,6 +270,7 @@ function shouldProbeAgent(
   context: SessionAgentContext,
   contextKey: string,
   now: number,
+  daemonMqttConnected: boolean | null,
 ): boolean {
   if (isSupersededLocalAgent(agent.id)) return false
 
@@ -281,6 +287,7 @@ function shouldProbeAgent(
     context,
     contextKey,
     now,
+    daemonMqttConnected,
   )
   if (state === 'stale') return false
 
@@ -340,9 +347,11 @@ export function useEngagedAgentUiStates(
   const byRuntimeId = useRuntimeStateStore((s) => s.byRuntimeId)
   const defaultCatalogByActorId = useRuntimeStateStore((s) => s.defaultCatalogByActorId)
   const presenceByActor = useActorPresenceStore((s) => s.byActorId)
-  const workspacePath = useWorkspaceStore((s) => s.workspacePath)?.trim() || ''
+  // Session seat when open; daemon default on a draft (ADR-0017 leaves the
+  // window with no folder until a session seats the local agent).
+  const catalogWorkspacePath = useLocalDaemonCatalogWorkspacePath()
   const localCatalog = useLocalDaemonCatalogStore((s) =>
-    workspacePath ? s.byWorkspacePath[workspacePath] : undefined,
+    catalogWorkspacePath ? s.byWorkspacePath[catalogWorkspacePath] : undefined,
   )
   const [connectingSinceByAgent, setConnectingSinceByAgent] = React.useState<
     Record<string, number>
@@ -423,18 +432,20 @@ export function useEngagedAgentUiStates(
   // loopback request for the whole device, and the store rate-limits a settled
   // answer to one refresh per 5 minutes, so the standing cost is negligible.
   // Still local-only: this reaches this machine's daemon and no other.
+  // Path is the session seat or, on a draft, the daemon default — never wait
+  // for the window folder that ADR-0017 cleared.
   React.useEffect(() => {
-    if (!workspacePath) return
+    if (!catalogWorkspacePath) return
     const run = () => {
       // No local daemon identity has ever been observed on this device — there
       // is nothing on loopback to ask.
       if (!getKnownLocalDaemonActorId()) return
-      ensureLocalDaemonCatalog(workspacePath)
+      ensureLocalDaemonCatalog(catalogWorkspacePath)
     }
     run()
     const interval = setInterval(run, LOCAL_CATALOG_POLL_INTERVAL_MS)
     return () => clearInterval(interval)
-  }, [workspacePath])
+  }, [catalogWorkspacePath])
 
   const engagedSignature = React.useMemo(
     () =>
@@ -487,6 +498,7 @@ export function useEngagedAgentUiStates(
           stableContext,
           contextKey,
           now,
+          daemonMqttConnected,
         )
         const previousSince = prev[agent.id]
         if (
@@ -569,6 +581,7 @@ export function useEngagedAgentUiStates(
     defaultCatalogByActorId,
     stableContext,
     contextKey,
+    daemonMqttConnected,
   ])
 
   // One sweep decides, per engaged agent, whether a reachability probe is due
@@ -597,6 +610,7 @@ export function useEngagedAgentUiStates(
           stableContext,
           contextKey,
           now,
+          daemonMqttConnected,
         )
       ) {
         continue
@@ -663,6 +677,7 @@ export function useEngagedAgentUiStates(
     defaultCatalogByActorId,
     stableContext,
     contextKey,
+    daemonMqttConnected,
   ])
 
   React.useEffect(() => {
@@ -689,6 +704,7 @@ export function useEngagedAgentUiStates(
         stableContext,
         contextKey,
         now,
+        daemonMqttConnected,
       )
       return {
         agent,

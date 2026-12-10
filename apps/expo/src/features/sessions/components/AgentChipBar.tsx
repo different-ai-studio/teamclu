@@ -4,7 +4,6 @@ import {
   ActionSheetIOS,
   Alert,
   Platform,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -13,6 +12,7 @@ import {
 
 import { StatusDot, type StatusDotKind } from "../../../ui/atoms/StatusDot";
 import { colors, radii, spacing, typography } from "../../../ui/theme";
+import { PressableScale } from "../../../ui/atoms/PressableScale";
 
 export type AgentRuntimeState =
   | "spawning"
@@ -118,7 +118,7 @@ export function AgentChipBar({
             <View style={styles.chipTint} pointerEvents="none" />
             <StatusDot kind={runtimeKind(chip.runtimeState)} size={6} />
             <Text style={styles.label}>{chip.displayName}</Text>
-            <Pressable
+            <PressableScale
               accessibilityLabel={
                 streaming ? `Interrupt ${chip.displayName}` : `Remove ${chip.displayName}`
               }
@@ -138,7 +138,7 @@ export function AgentChipBar({
                 name={streaming ? "stop" : "close"}
                 size={9}
               />
-            </Pressable>
+            </PressableScale>
           </View>
         );
       })}

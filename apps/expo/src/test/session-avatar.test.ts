@@ -8,6 +8,7 @@ vi.mock("react-native", () => ({
   View: "View",
 }));
 vi.mock("../ui/atoms/StatusDot", () => ({ StatusDot: "StatusDot" }));
+vi.mock("expo-image", () => ({ Image: "Image" }));
 
 const { faceGlyph, sessionAvatarFaces, unreadMarker } = await import(
   "../features/sessions/components/SessionAvatar"

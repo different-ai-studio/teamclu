@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   buildLiveActivityEndPayload,
   endLiveActivities,
+  endSessionLiveActivities,
   liveActivityLine,
 } from '../src/lib/push-dispatch.js';
 
@@ -11,7 +12,7 @@ const NOW = new Date('2026-12-02T08:00:00Z');
 const NOW_UNIX = Math.floor(NOW.getTime() / 1000);
 
 function makeDeps({ rows = [], answers = {}, lookupError = null, deleteError = null } = {}) {
-  const sent: Array<{ token: string; payload: any }> = [];
+  const sent: Array<{ token: string; payload: any; route?: any }> = [];
   const deleted: Array<{ sessionId: string; tokens: string[] }> = [];
   return {
     sent,
@@ -29,8 +30,8 @@ function makeDeps({ rows = [], answers = {}, lookupError = null, deleteError = n
     },
     apns: {
       send: async () => { throw new Error('alert push must not be used for a live activity'); },
-      sendLiveActivity: async (token: string, payload: any) => {
-        sent.push({ token, payload });
+      sendLiveActivity: async (token: string, payload: any, route?: any) => {
+        sent.push({ token, payload, route });
         const answer = (answers as any)[token];
         if (answer instanceof Error) throw answer;
         return answer ?? { status: 200, reason: null };
@@ -131,4 +132,61 @@ test('liveActivityLine: one plain line, capped', () => {
   assert.equal(liveActivityLine(null), '');
   const long = 'x'.repeat(200);
   assert.equal(liveActivityLine(long), `${'x'.repeat(160)}…`);
+});
+
+test('ends only the replying agent\'s activities, plus rows that name no agent (#2050)', async () => {
+  const d = makeDeps({ rows: [
+    { session_id: 's1', user_id: 'u1', device_id: 'a', token: 'aa01', agent_actor_id: 'agent-1' },
+    { session_id: 's1', user_id: 'u1', device_id: 'b', token: 'aa02', agent_actor_id: 'agent-2' },
+    { session_id: 's1', user_id: 'u2', device_id: 'c', token: 'aa03', agent_actor_id: null },
+  ] });
+  const r = await endLiveActivities(reply, d);
+  assert.deepEqual(r, { targets: 2, sent: 2, gone: 0, failed: 0 });
+  assert.deepEqual(d.sent.map((s) => s.token), ['aa01', 'aa03']);
+  assert.deepEqual(d.deleted, [{ sessionId: 's1', tokens: ['aa01', 'aa03'] }]);
+});
+
+test('rows idle for 12h are deleted without a push', async () => {
+  const old = new Date(NOW.getTime() - 13 * 3600 * 1000).toISOString();
+  const fresh = new Date(NOW.getTime() - 60 * 1000).toISOString();
+  const d = makeDeps({ rows: [
+    { session_id: 's1', user_id: 'u1', device_id: 'a', token: 'aa01', updated_at: old },
+    { session_id: 's1', user_id: 'u1', device_id: 'b', token: 'aa02', updated_at: fresh },
+  ] });
+  const r = await endLiveActivities(reply, d);
+  assert.deepEqual(r, { targets: 1, sent: 1, gone: 0, failed: 0, stale: 1 });
+  assert.deepEqual(d.sent.map((s) => s.token), ['aa02']);
+  assert.deepEqual(d.deleted, [{ sessionId: 's1', tokens: ['aa01', 'aa02'] }]);
+});
+
+test('each end goes out with its device\'s APNs topic and host', async () => {
+  const d = makeDeps({ rows: [
+    { session_id: 's1', user_id: 'u1', device_id: 'a', token: 'aa01',
+      apns_topic: 'com.teamclu.mobile', apns_environment: 'sandbox' },
+    { session_id: 's1', user_id: 'u1', device_id: 'b', token: 'aa02' },
+  ] });
+  await endLiveActivities(reply, d);
+  assert.deepEqual(d.sent[0].route, { topic: 'com.teamclu.mobile', environment: 'sandbox' });
+  assert.deepEqual(d.sent[1].route, { topic: null, environment: null });
+});
+
+test('DeviceTokenNotForTopic counts as gone', async () => {
+  const d = makeDeps({
+    rows: [{ session_id: 's1', user_id: 'u1', device_id: 'a', token: 'aa01' }],
+    answers: { aa01: { status: 400, reason: 'DeviceTokenNotForTopic' } },
+  });
+  assert.deepEqual(await endLiveActivities(reply, d), { targets: 1, sent: 0, gone: 1, failed: 0 });
+  assert.deepEqual(d.deleted, [{ sessionId: 's1', tokens: ['aa01'] }]);
+});
+
+test('endSessionLiveActivities (daemon turn end) filters by agent and sends an empty line', async () => {
+  const d = makeDeps({ rows: [
+    { session_id: 's1', user_id: 'u1', device_id: 'a', token: 'aa01', agent_actor_id: 'agent-1' },
+    { session_id: 's1', user_id: 'u1', device_id: 'b', token: 'aa02', agent_actor_id: 'agent-2' },
+  ] });
+  const r = await endSessionLiveActivities({ sessionId: 's1', agentActorId: 'agent-2' }, d);
+  assert.deepEqual(r, { targets: 1, sent: 1, gone: 0, failed: 0 });
+  assert.deepEqual(d.sent.map((s) => s.token), ['aa02']);
+  assert.equal(d.sent[0].payload.aps['content-state'].line, '');
+  assert.equal(d.sent[0].payload.aps.event, 'end');
 });

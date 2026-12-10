@@ -1,5 +1,6 @@
 import SwiftUI
 import AMUXCore
+import AMUXSharedUI
 
 // MARK: - AgentsSheet
 
@@ -48,8 +49,7 @@ struct AgentsSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("Done") { dismiss() }
-                        .foregroundStyle(Color.amux.cinnabar)
+                    ToolbarIconButton(.close, "Done") { dismiss() }
                 }
             }
             .alert(
@@ -181,6 +181,7 @@ struct AgentsSheet: View {
     }
 
     private func toggleSelection(_ agent: MemberSheetAgent) {
+        Haptics.selection()
         if selection.contains(agent.id) {
             selection.remove(agent.id)
         } else {

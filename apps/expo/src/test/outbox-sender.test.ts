@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { OutboxDao, OutboxRow } from "../features/sessions/outbox-db";
-import { createOutboxSender } from "../features/sessions/outbox-sender";
+import { createOutboxSender, PermanentOutboxError } from "../features/sessions/outbox-sender";
 
 function makeRow(overrides: Partial<OutboxRow> = {}): OutboxRow {
   return {
@@ -52,6 +52,13 @@ function createFakeDao(): OutboxDao & {
     },
     async getByMessageId(id) {
       return state.pending.find((r) => r.messageId === id) ?? null;
+    },
+    async resetStaleInFlight() {
+      for (const row of state.pending) if (row.state === "inFlight") row.state = "pending";
+    },
+    async pruneDelivered() {},
+    async listUndelivered(sessionId) {
+      return state.pending.filter((r) => r.sessionId === sessionId && r.state !== "delivered");
     },
   };
   return state;
@@ -151,5 +158,35 @@ describe("OutboxSender", () => {
     sender.stop();
     expect(send.mock.calls.map((c) => (c as unknown as [{ messageId: string }])[0].messageId)).toEqual(["m1", "m2"]);
     expect(dao.delivered).toEqual(["m1", "m2"]);
+  });
+
+  it("fails a row at once on a permanent error instead of backing off", async () => {
+    const dao = createFakeDao();
+    await dao.enqueue({
+      messageId: "m1", sessionId: "s", teamId: "t", senderActorId: "a",
+      content: "hi", mentionActorIds: [], replyToMessageId: null,
+      attachments: [], createdAt: 0,
+    });
+    const send = vi.fn().mockRejectedValue(new PermanentOutboxError("forbidden"));
+    const changed: (string | undefined)[] = [];
+    const sender = createOutboxSender({ dao, send, onChange: (id) => changed.push(id) });
+    sender.start();
+    await vi.advanceTimersByTimeAsync(1500);
+    sender.stop();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(dao.failed).toEqual([{ id: "m1", attempts: 1 }]);
+    expect(changed).toContain("m1");
+  });
+
+  it("passes its scope to fetchDue so another account's rows are never sent", async () => {
+    const dao = createFakeDao();
+    const fetchDue = vi.spyOn(dao, "fetchDue");
+    const sender = createOutboxSender({
+      dao, send: vi.fn(), onChange: () => {}, scope: { teamId: "t1", senderActorId: "a1" },
+    });
+    sender.start();
+    await vi.advanceTimersByTimeAsync(1100);
+    sender.stop();
+    expect(fetchDue).toHaveBeenCalledWith(expect.any(Number), { teamId: "t1", senderActorId: "a1" });
   });
 });

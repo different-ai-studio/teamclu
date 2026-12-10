@@ -114,7 +114,7 @@ struct LoginView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
+                    ToolbarIconButton(.close, "Cancel") {
                         coordinator.phoneMultipleUsers = []
                     }
                 }

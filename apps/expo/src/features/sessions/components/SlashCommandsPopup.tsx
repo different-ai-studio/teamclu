@@ -4,6 +4,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { t } from "../../../lib/i18n";
 import { colors, hai, iosType, spacing } from "../../../ui/theme";
 import { type SlashCommand } from "./slash-commands";
+import Reanimated, { FadeInDown, FadeOut } from "react-native-reanimated";
 
 export type SlashCommandsPopupProps = {
   candidates: SlashCommand[];
@@ -28,7 +29,11 @@ export function SlashCommandsPopup({ candidates, onSelect }: SlashCommandsPopupP
   if (candidates.length === 0) return null;
 
   return (
-    <View style={styles.card}>
+    <Reanimated.View
+      entering={FadeInDown.duration(160)}
+      exiting={FadeOut.duration(120)}
+      style={styles.card}
+    >
       <ScrollView bounces={false} style={styles.scroll}>
         {candidates.map((command, index) => (
           <Pressable
@@ -59,7 +64,7 @@ export function SlashCommandsPopup({ candidates, onSelect }: SlashCommandsPopupP
           </Pressable>
         ))}
       </ScrollView>
-    </View>
+    </Reanimated.View>
   );
 }
 

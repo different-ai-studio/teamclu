@@ -13,6 +13,7 @@ import {
 
 import { Hairline } from "./atoms/Hairline";
 import { colors, radii, spacing, typography } from "./theme";
+import Reanimated, { ZoomIn } from "react-native-reanimated";
 
 export type TextPromptModalProps = {
   cancelLabel?: string;
@@ -74,7 +75,7 @@ export function TextPromptModal({
           onPress={onCancel}
           style={StyleSheet.absoluteFill}
         />
-        <View style={styles.card}>
+        <Reanimated.View entering={ZoomIn.duration(200)} style={styles.card}>
           <Text style={styles.title}>{title}</Text>
           {description ? <Text style={styles.description}>{description}</Text> : null}
           <TextInput
@@ -110,7 +111,7 @@ export function TextPromptModal({
               </Text>
             </Pressable>
           </View>
-        </View>
+        </Reanimated.View>
       </KeyboardAvoidingView>
     </Modal>
   );

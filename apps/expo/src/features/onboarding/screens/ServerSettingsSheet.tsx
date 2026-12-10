@@ -2,7 +2,6 @@ import { Ionicons } from "@expo/vector-icons";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  ActivityIndicator,
   Pressable,
   StyleSheet,
   Text,
@@ -23,6 +22,7 @@ import {
 } from "../../../lib/cloud-api/server-endpoint";
 import { Hairline } from "../../../ui/atoms/Hairline";
 import { colors, radii, spacing, typography } from "../../../ui/theme";
+import { HeaderIconButton } from "../../../ui/atoms/HeaderIconButton";
 
 export type ServerSettingsSheetProps = {
   onCancel: () => void;
@@ -87,34 +87,23 @@ export function ServerSettingsSheet({ onCancel, onSaved }: ServerSettingsSheetPr
   return (
     <View style={styles.sheet}>
       <View style={styles.header}>
-        <Pressable
+        <HeaderIconButton
           accessibilityLabel={t("Cancel")}
-          accessibilityRole="button"
           disabled={isProbing}
-          hitSlop={8}
+          kind="close"
           onPress={onCancel}
           testID="serverSettings.cancelButton"
-        >
-          <Text style={[styles.headerAction, isProbing ? styles.disabled : null]}>
-            {t("Cancel")}
-          </Text>
-        </Pressable>
+        />
         <Text style={styles.title}>{t("Server")}</Text>
-        {isProbing ? (
-          <ActivityIndicator color={colors.cinnabar} style={styles.saveSpinner} />
-        ) : (
-          <Pressable
-            accessibilityLabel={t("Save")}
-            accessibilityRole="button"
-            hitSlop={8}
-            onPress={() => {
-              void save();
-            }}
-            testID="serverSettings.saveButton"
-          >
-            <Text style={[styles.headerAction, styles.saveAction]}>{t("Save")}</Text>
-          </Pressable>
-        )}
+        <HeaderIconButton
+          accessibilityLabel={t("Save")}
+          isLoading={isProbing}
+          kind="confirm"
+          onPress={() => {
+            void save();
+          }}
+          testID="serverSettings.saveButton"
+        />
       </View>
       <Hairline />
       <View style={styles.body}>
@@ -183,9 +172,6 @@ const styles = StyleSheet.create({
     gap: spacing.md,
     padding: spacing.xl,
   },
-  disabled: {
-    opacity: 0.4,
-  },
   errorBanner: {
     alignItems: "center",
     backgroundColor: "rgba(184,75,54,0.10)",
@@ -209,11 +195,6 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     paddingHorizontal: spacing.lg,
     paddingVertical: spacing.md,
-  },
-  headerAction: {
-    color: colors.onyx,
-    minWidth: 56,
-    ...typography.body,
   },
   input: {
     backgroundColor: colors.pebble,
@@ -252,14 +233,6 @@ const styles = StyleSheet.create({
     color: colors.onyx,
     ...typography.body,
     fontWeight: "600",
-  },
-  saveAction: {
-    color: colors.cinnabar,
-    fontWeight: "600",
-    textAlign: "right",
-  },
-  saveSpinner: {
-    minWidth: 56,
   },
   sheet: {
     backgroundColor: colors.mist,

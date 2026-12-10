@@ -58,14 +58,14 @@ struct ServerSettingsSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    ToolbarIconButton(.close, "Cancel") { dismiss() }
                         .disabled(isProbing)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if isProbing {
                         ProgressView()
                     } else {
-                        Button("Save") { Task { await save() } }
+                        ToolbarIconButton(.confirm, "Save") { Task { await save() } }
                             .accessibilityIdentifier("serverSettings.saveButton")
                     }
                 }
