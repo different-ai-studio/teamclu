@@ -149,6 +149,10 @@ struct SessionListContent: View {
         }
     }
     private var hasContent: Bool { !flatSessions.isEmpty }
+    /// Row order plus pin state — what a list animation should follow.
+    private var rowOrderKey: [String] {
+        flatSessions.map { $0.isPinned ? "p:" + $0.sessionId : $0.sessionId }
+    }
     private var hasActiveSearch: Bool {
         !viewModel.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -178,6 +182,9 @@ struct SessionListContent: View {
             }
         }
         .listStyle(.plain)
+        // Pin, archive, a new message moving a row to the top: rows slide
+        // to their new place instead of jumping.
+        .animation(AMUXAnimation.standard, value: rowOrderKey)
         .scrollContentBackground(.hidden)
         .background(Color.amux.mist)
         // Same keyboard rules as the chat transcript (SessionDetailView):

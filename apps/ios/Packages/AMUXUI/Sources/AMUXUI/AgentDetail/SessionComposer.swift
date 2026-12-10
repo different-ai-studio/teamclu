@@ -57,6 +57,9 @@ struct SessionComposer: View {
     @State private var uploadManager: AttachmentUploadManager?
     @Environment(\.modelContext) private var modelContext
 
+    private static let trayTransition = AnyTransition.move(edge: .bottom).combined(with: .opacity)
+    private static let buttonSwapTransition = AnyTransition.scale(scale: 0.6).combined(with: .opacity)
+
     private var failedUploadCount: Int {
         uploadingAttachments.values.filter { $0.uploadState == .failed }.count
     }
@@ -124,6 +127,7 @@ struct SessionComposer: View {
                 )
                 .padding(.horizontal, 16)
                 .animation(AMUXAnimation.fast, value: slashCandidates)
+                .transition(Self.trayTransition)
             }
             if !mentionCandidates.isEmpty {
                 MentionsPopup(
@@ -132,6 +136,7 @@ struct SessionComposer: View {
                 )
                 .padding(.horizontal, 16)
                 .animation(AMUXAnimation.fast, value: mentionCandidates)
+                .transition(Self.trayTransition)
             }
 
             // SwiftUI's TextField pastes text only. While typing with an image
@@ -149,11 +154,12 @@ struct SessionComposer: View {
                     Spacer()
                 }
                 .padding(.horizontal, 16)
-                .transition(.opacity)
+                .transition(Self.trayTransition)
             }
 
             // Attachment thumbnails pre-send tray.
             if !attachments.isEmpty {
+                VStack(spacing: 6) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
                         ForEach(attachments, id: \.self) { url in
@@ -176,6 +182,8 @@ struct SessionComposer: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 16)
                 }
+                }
+                .transition(Self.trayTransition)
             }
 
             composerBar
@@ -185,6 +193,13 @@ struct SessionComposer: View {
                 // and keyboard-up (measured from the keyboard).
                 .padding(.top, 8)
         }
+        // Appear / disappear for the popups, paste chip and tray. On the
+        // parent, keyed on whether each is shown: an `.animation` inside the
+        // `if` never sees its own insertion or removal.
+        .animation(AMUXAnimation.fast, value: slashCandidates.isEmpty)
+        .animation(AMUXAnimation.fast, value: mentionCandidates.isEmpty)
+        .animation(AMUXAnimation.fast, value: pasteboardHasImage && inputFocused)
+        .animation(AMUXAnimation.fast, value: attachments)
         .onChange(of: promptText) { _, _ in
             recomputeSlashCandidates()
             recomputeMentionCandidates()
@@ -283,6 +298,7 @@ struct SessionComposer: View {
                 .onTapGesture { inputFocused = true }
 
                 rightButtonView
+                    .animation(AMUXAnimation.fast, value: rightButton)
             }
             .padding(.horizontal, 6)
             .padding(.vertical, (ComposerMetrics.barHeight - ComposerMetrics.innerButton) / 2)
@@ -348,6 +364,7 @@ struct SessionComposer: View {
             .buttonStyle(.pressable)
             .accessibilityLabel("Stop recording")
             .accessibilityIdentifier("composer.stopRecordingButton")
+            .transition(Self.buttonSwapTransition)
 
         case .send:
             let hasFailedAttachments = uploadingAttachments.values.contains { $0.uploadState == .failed }
@@ -397,6 +414,7 @@ struct SessionComposer: View {
             .disabled(hasUploadingAttachments || hasFailedAttachments)
             .accessibilityLabel("Send")
             .accessibilityIdentifier("composer.sendButton")
+            .transition(Self.buttonSwapTransition)
 
         case .mic:
             Button {
@@ -412,6 +430,7 @@ struct SessionComposer: View {
             .buttonStyle(.pressable)
             .accessibilityLabel("Voice input")
             .accessibilityIdentifier("composer.micButton")
+            .transition(Self.buttonSwapTransition)
         }
     }
 
