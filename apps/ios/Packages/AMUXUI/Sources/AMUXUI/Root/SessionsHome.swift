@@ -235,7 +235,10 @@ public struct SessionsHome: View {
             ChatMetrics.shared.end(.coldStart)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !isEditing && !showShortcuts {
+            // Stays while the shortcuts panel is open (it sits under the
+            // panel's scrim). Removing it changed the list's bottom inset,
+            // and the list jumped back to the top when the panel closed.
+            if !isEditing {
                 HomeComposerBar(
                     agentName: defaultAgentName,
                     agent: defaultAgentID.flatMap { id in
