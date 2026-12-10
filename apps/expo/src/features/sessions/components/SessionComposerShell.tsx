@@ -22,6 +22,7 @@ import type { SessionDetailConnectionState } from "../session-detail-controller"
 import { impactLight } from "../../../lib/haptics";
 import {
   COMPOSER_BAR_HEIGHT,
+  COMPOSER_DISC_INSET,
   ComposerAgentButton,
   type ComposerAgent,
 } from "./ComposerAgentButton";
@@ -162,8 +163,8 @@ export function SessionComposerShell({
 
       {/* The bar, after 灵光's: one tall pill — [+] · the field (or the
           waveform) · mic, which turns into send once there is something to
-          send and into stop while recording — and the addressed agent in a
-          round button beside it, which opens the agents sheet. */}
+          send and into stop while recording · the addressed agent as a disc
+          at the pill's right end, which opens the agents sheet. */}
       <View style={styles.bar}>
         <Pressable
           accessible={false}
@@ -254,15 +255,15 @@ export function SessionComposerShell({
               )}
             </PressableScale>
           )}
+          <ComposerAgentButton
+            accessibilityLabel={t("Agents, {{count}} selected", { count: agentCount })}
+            agent={selectedAgents[0] ?? null}
+            count={agentCount}
+            onPress={onOpenAgents}
+            style={styles.disc}
+            testID="composer.agentButton"
+          />
         </Pressable>
-
-        <ComposerAgentButton
-          accessibilityLabel={t("Agents, {{count}} selected", { count: agentCount })}
-          agent={selectedAgents[0] ?? null}
-          count={agentCount}
-          onPress={onOpenAgents}
-          testID="composer.agentButton"
-        />
       </View>
 
       {recordError ?? (recorder.errorMessage ? t(recorder.errorMessage) : null) ? (
@@ -341,6 +342,11 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     gap: 10,
   },
+  // Inside the pill, flush right; its margins keep the resting pill 56 tall.
+  disc: {
+    marginLeft: 2,
+    marginVertical: COMPOSER_DISC_INSET,
+  },
   micButtonRecording: {
     backgroundColor: hai.cinnabarDeep,
   },
@@ -353,7 +359,8 @@ const styles = StyleSheet.create({
     flex: 1,
     flexDirection: "row",
     minHeight: COMPOSER_BAR_HEIGHT,
-    paddingHorizontal: 6,
+    paddingLeft: 6,
+    paddingRight: COMPOSER_DISC_INSET,
     ...shadows.composer,
   },
   pillButton: {

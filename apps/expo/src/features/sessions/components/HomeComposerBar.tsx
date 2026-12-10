@@ -7,6 +7,7 @@ import { impactLight } from "../../../lib/haptics";
 import { colors, shadows, typography } from "../../../ui/theme";
 import {
   COMPOSER_BAR_HEIGHT,
+  COMPOSER_DISC_INSET,
   ComposerAgentButton,
   type ComposerAgent,
 } from "./ComposerAgentButton";
@@ -52,7 +53,7 @@ export function HomeComposerBar({
       style={[styles.bar, { paddingBottom: Math.max(insets.bottom - 12, 8) }]}
       testID="sessions.composerBar"
     >
-      <View style={styles.pill}>
+      <View style={[styles.pill, onPickAgent ? styles.pillWithDisc : null]}>
         {onPlus ? (
           <PressableScale
             accessibilityLabel={t("Attach")}
@@ -96,15 +97,16 @@ export function HomeComposerBar({
             <Ionicons color={colors.onyx} name="mic-outline" size={24} />
           </PressableScale>
         ) : null}
+        {onPickAgent ? (
+          <ComposerAgentButton
+            accessibilityLabel={t("Choose Default Agent")}
+            agent={agent}
+            onPress={onPickAgent}
+            style={styles.disc}
+            testID="sessions.defaultAgentButton"
+          />
+        ) : null}
       </View>
-      {onPickAgent ? (
-        <ComposerAgentButton
-          accessibilityLabel={t("Choose Default Agent")}
-          agent={agent}
-          onPress={onPickAgent}
-          testID="sessions.defaultAgentButton"
-        />
-      ) : null}
     </View>
   );
 }
@@ -138,6 +140,12 @@ const styles = StyleSheet.create({
     height: COMPOSER_BAR_HEIGHT,
     paddingHorizontal: 6,
     ...shadows.composer,
+  },
+  pillWithDisc: {
+    paddingRight: COMPOSER_DISC_INSET,
+  },
+  disc: {
+    marginLeft: 2,
   },
   pillButton: {
     alignItems: "center",
