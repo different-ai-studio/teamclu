@@ -13,6 +13,7 @@ import * as Notifications from "expo-notifications";
 import { router, Slot } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
+import { KeyboardProvider } from "react-native-keyboard-controller";
 import {
   createContext,
   useContext,
@@ -648,6 +649,9 @@ function OnboardingProvider({ children }: { children: ReactNode }) {
 function RootLayout() {
   return (
     <GestureHandlerRootView style={styles.root}>
+      {/* Keyboard frames on the UI thread, so composers ride the keyboard's
+          own curve (react-native-keyboard-controller). */}
+      <KeyboardProvider>
       <StatusBar {...appStatusBarProps} />
       <OnboardingProvider>
         {/* Top only. The bottom belongs to whatever is at the bottom of the
@@ -667,6 +671,7 @@ function RootLayout() {
           </View>
         </SafeAreaView>
       </OnboardingProvider>
+      </KeyboardProvider>
     </GestureHandlerRootView>
   );
 }

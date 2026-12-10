@@ -3,6 +3,7 @@ import type { ComponentProps } from "react";
 import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
 
 import { colors, hai, radii, spacing, typography } from "./theme";
+import Reanimated, { ZoomIn } from "react-native-reanimated";
 
 type IconName = ComponentProps<typeof Ionicons>["name"];
 
@@ -37,6 +38,7 @@ export function PermissionPrimerSheet({
   return (
     <Modal animationType="fade" onRequestClose={onCancel} transparent visible={visible}>
       <Pressable onPress={onCancel} style={styles.backdrop}>
+        <Reanimated.View entering={ZoomIn.duration(200)} style={styles.sheetAnchor}>
         <Pressable onPress={(e) => e.stopPropagation()} style={styles.sheet}>
           <View style={styles.iconTile}>
             <Ionicons color={hai.paper} name={iconName} size={24} />
@@ -59,6 +61,7 @@ export function PermissionPrimerSheet({
             <Text style={styles.cancelText}>{cancelLabel}</Text>
           </Pressable>
         </Pressable>
+        </Reanimated.View>
       </Pressable>
     </Modal>
   );
@@ -110,6 +113,9 @@ const styles = StyleSheet.create({
     height: 52,
     justifyContent: "center",
     width: 52,
+  },
+  sheetAnchor: {
+    width: "100%",
   },
   sheet: {
     alignItems: "center",

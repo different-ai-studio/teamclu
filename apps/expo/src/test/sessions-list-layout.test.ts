@@ -22,6 +22,21 @@ vi.mock("expo-haptics", () => ({
 
 vi.mock("../ui/action-sheet", () => ({ showActionSheet: vi.fn() }));
 
+// Native animation libraries have no Node build; the layout under test
+// doesn't depend on them.
+vi.mock("react-native-reanimated", () => {
+  const passthrough = (props: Record<string, unknown>) =>
+    React.createElement("ReanimatedView", props, props.children as React.ReactNode);
+  const preset = { duration: () => preset, springify: () => preset, damping: () => preset };
+  return {
+    default: { View: passthrough },
+    FadeIn: preset,
+    FadeOut: preset,
+    SlideInDown: preset,
+    ZoomIn: preset,
+  };
+});
+
 vi.mock("@shopify/flash-list", () => ({
   FlashList: (props: Record<string, unknown>) => React.createElement("FlashList", props),
 }));

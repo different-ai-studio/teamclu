@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { SheetAction } from "./action-sheet";
 import { colors, hai, radii, spacing, typography } from "./theme";
+import Reanimated, { SlideInDown } from "react-native-reanimated";
 
 export type ActionSheetRequest = {
   actions: readonly SheetAction[];
@@ -60,7 +61,12 @@ export function ActionSheetHost() {
     >
       <Pressable accessibilityLabel={request?.cancelLabel} onPress={close} style={styles.backdrop} />
       {request ? (
-        <View style={[styles.panel, { paddingBottom: insets.bottom + spacing.sm }]}>
+        <Reanimated.View
+          // The panel slides up while the backdrop fades (the Modal's own
+          // animation), like a native bottom sheet.
+          entering={SlideInDown.duration(260)}
+          style={[styles.panel, { paddingBottom: insets.bottom + spacing.sm }]}
+        >
           {request.title ? <Text style={styles.title}>{request.title}</Text> : null}
           <ScrollView bounces={false} style={styles.list}>
             {request.actions.map((action, index) => (
@@ -87,7 +93,7 @@ export function ActionSheetHost() {
           >
             <Text style={[styles.label, styles.cancel]}>{request.cancelLabel}</Text>
           </Pressable>
-        </View>
+        </Reanimated.View>
       ) : null}
     </Modal>
   );

@@ -6,7 +6,6 @@ import {
   ActivityIndicator,
   AppState,
   Image,
-  KeyboardAvoidingView,
   NativeScrollEvent,
   NativeSyntheticEvent,
   Platform,
@@ -128,6 +127,22 @@ import { AcpQuestionCard } from "../components/AcpQuestionCard";
 import { SheetModal } from "../../../ui/SheetModal";
 import { t } from "../../../lib/i18n";
 import { PressableScale } from "../../../ui/atoms/PressableScale";
+import { KeyboardAvoidingView } from "react-native-keyboard-controller";
+import Reanimated, {
+  cancelAnimation,
+  Easing,
+  FadeInDown,
+  FadeOutDown,
+  useAnimatedStyle,
+  useSharedValue,
+  withDelay,
+  withRepeat,
+  withSequence,
+  withTiming,
+  ZoomIn,
+  ZoomOut,
+} from "react-native-reanimated";
+import { SkeletonRow } from "../../../ui/atoms/SkeletonRow";
 
 type SessionDetailRenderableState = SessionDetailControllerState & {
   status: "empty" | "ready" | "error";
@@ -499,19 +514,40 @@ function ActiveStreamLine({
 }
 
 /** Three dots that fade in turn, the IM "typing" mark. */
+/**
+ * Three dots that pulse in turn on the UI thread (reanimated), instead of a
+ * JS timer stepping their opacity every 400 ms.
+ */
 function TypingDots() {
-  const [step, setStep] = useState(0);
-  useEffect(() => {
-    const timer = setInterval(() => setStep((value) => (value + 1) % 3), 400);
-    return () => clearInterval(timer);
-  }, []);
   return (
     <View style={styles.typingDots}>
       {[0, 1, 2].map((i) => (
-        <View key={i} style={[styles.typingDot, { opacity: i === step ? 1 : 0.35 }]} />
+        <TypingDot delay={i * 160} key={i} />
       ))}
     </View>
   );
+}
+
+function TypingDot({ delay }: { delay: number }) {
+  const progress = useSharedValue(0);
+  useEffect(() => {
+    progress.value = withDelay(
+      delay,
+      withRepeat(
+        withSequence(
+          withTiming(1, { duration: 360, easing: Easing.out(Easing.quad) }),
+          withTiming(0, { duration: 360, easing: Easing.in(Easing.quad) }),
+        ),
+        -1,
+      ),
+    );
+    return () => cancelAnimation(progress);
+  }, [delay, progress]);
+  const style = useAnimatedStyle(() => ({
+    opacity: 0.35 + progress.value * 0.65,
+    transform: [{ translateY: -2 * progress.value }],
+  }));
+  return <Reanimated.View style={[styles.typingDot, style]} />;
 }
 
 function agentTurnDetailCount(turn: AgentTurnFeedItem): number {
@@ -964,6 +1000,12 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
   // stays transparent until that first scroll has landed (or a short timeout,
   // so it can never stay hidden).
   const [feedRevealed, setFeedRevealed] = useState(false);
+  // Fades in once revealed instead of switching on in one frame.
+  const feedOpacity = useSharedValue(0);
+  useEffect(() => {
+    feedOpacity.value = withTiming(feedRevealed ? 1 : 0, { duration: feedRevealed ? 150 : 0 });
+  }, [feedRevealed, feedOpacity]);
+  const feedFadeStyle = useAnimatedStyle(() => ({ opacity: feedOpacity.value }));
   const revealFeed = () => {
     // Two frames: FlashList applies a scroll on its next layout pass, and
     // showing the list in the same frame flashed the pre-scroll position.
@@ -1418,9 +1460,9 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
 
       <View style={styles.feed}>
         {hasMessages ? (
+          <Reanimated.View style={[styles.feedFade, feedFadeStyle]}>
           <FlashList
             contentContainerStyle={styles.feedContent}
-            style={feedRevealed ? undefined : styles.feedHidden}
             data={feedItems}
             getItemType={(item) => item.kind}
             // First layout is done: land on the newest row (the initial index
@@ -1648,7 +1690,17 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
               );
             }}
           />
-        ) : !state.historySettled ? null : (
+          </Reanimated.View>
+        ) : !state.historySettled ? (
+          // History still loading: breathing placeholders instead of a blank
+          // screen that snaps full.
+          <View style={styles.feedSkeleton} testID="session.feedSkeleton">
+            <SkeletonRow />
+            <SkeletonRow />
+            <SkeletonRow avatar={false} />
+            <SkeletonRow />
+          </View>
+        ) : (
           <View style={styles.empty}>
             <Ionicons
               color={colors.slate}
@@ -1681,6 +1733,11 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
           </View>
         ) : null}
         {hasMessages && !isAtBottom ? (
+          <Reanimated.View
+            entering={ZoomIn.springify().damping(18)}
+            exiting={ZoomOut.duration(140)}
+            style={styles.jumpToBottomAnchor}
+          >
           <PressableScale
             accessibilityLabel={
               newBelowCount > 0
@@ -1699,11 +1756,16 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
               </View>
             ) : null}
           </PressableScale>
+          </Reanimated.View>
         ) : null}
       </View>
 
       {replyTarget && !selection ? (
-        <View style={styles.replyBar}>
+        <Reanimated.View
+          entering={FadeInDown.duration(180)}
+          exiting={FadeOutDown.duration(140)}
+          style={styles.replyBar}
+        >
           <View style={styles.replyBarAccent} />
           <View style={styles.replyBarBody}>
             <Text style={styles.replyBarLabel}>{tHook("Replying to message")}</Text>
@@ -1716,7 +1778,7 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
               <Ionicons color={colors.slate} name="close" size={16} />
             </PressableScale>
           ) : null}
-        </View>
+        </Reanimated.View>
       ) : null}
 
       <AgentTurnDetailModal
@@ -1883,8 +1945,11 @@ const MemoAgentTurnCard = memo(AgentTurnCard, propsEqualIgnoringFunctions);
 const MemoMessageRow = memo(SessionMessageRow, propsEqualIgnoringFunctions);
 
 const styles = StyleSheet.create({
-  feedHidden: {
-    opacity: 0,
+  feedFade: {
+    flex: 1,
+  },
+  feedSkeleton: {
+    paddingTop: spacing.lg,
   },
   empty: {
     alignItems: "center",
@@ -1964,17 +2029,19 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: "600",
   },
+  jumpToBottomAnchor: {
+    bottom: spacing.md,
+    position: "absolute",
+    right: spacing.lg,
+  },
   jumpToBottom: {
     alignItems: "center",
     backgroundColor: colors.background,
     borderColor: colors.border,
     borderRadius: 18,
     borderWidth: StyleSheet.hairlineWidth,
-    bottom: spacing.md,
     height: 36,
     justifyContent: "center",
-    position: "absolute",
-    right: spacing.lg,
     shadowColor: "#000",
     shadowOffset: { height: 1, width: 0 },
     shadowOpacity: 0.12,

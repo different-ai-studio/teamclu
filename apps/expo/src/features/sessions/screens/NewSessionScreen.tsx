@@ -5,7 +5,6 @@ import {
   ActionSheetIOS,
   Alert,
   Image,
-  KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
@@ -37,6 +36,7 @@ import { SheetModal } from "../../../ui/SheetModal";
 import type { TranslateWithOptions } from "../../../lib/i18n";
 import { showActionSheet, type SheetAction } from "../../../ui/action-sheet";
 import { impactLight } from "../../../lib/haptics";
+import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 
 export type AgentWorkspaceChoice = {
   id: string;
@@ -426,7 +426,9 @@ export function NewSessionScreen({
       </GlassHeader>
 
       <KeyboardAvoidingView
-        behavior={Platform.select({ ios: "padding", default: undefined })}
+        // Both platforms: under SDK 57's edge-to-edge window Android no longer
+        // resizes for the keyboard, which covered the Start button.
+        behavior="padding"
         style={styles.body}
       >
         <ScrollView

@@ -41,6 +41,7 @@ import {
 import type { SessionLiveActivity } from "../live-activity";
 import type { SessionContext } from "../session-context-names";
 import type { SessionGroup, SessionSummary, SessionsListState } from "../session-types";
+import { animateNextLayout, listSignature } from "../../../ui/layout-animation";
 
 type SessionsListScreenProps = {
   /** Extra bottom inset so content clears the floating tab bar. */
@@ -515,6 +516,24 @@ export function SessionsListScreen({
     }
     return out;
   }, [filteredGroups]);
+
+  // Rows that archive, pin or get marked read slide into place instead of
+  // jumping, and selection mode eases in. The order is compared during
+  // render so the animation covers the very commit that changes it; the
+  // first fill and searching are left instant.
+  const rowSignature = useMemo(
+    () => listSignature(listItems.map((item) => item.key)),
+    [listItems],
+  );
+  const previousListShape = useRef<{ rows: string; selecting: boolean } | null>(null);
+  {
+    const previous = previousListShape.current;
+    const changed =
+      previous !== null &&
+      (previous.rows !== rowSignature || previous.selecting !== selectionMode);
+    if (changed && previous.rows.length > 0 && query.trim().length === 0) animateNextLayout();
+    previousListShape.current = { rows: rowSignature, selecting: selectionMode };
+  }
 
   const rowProps: SessionListRowProps = {
     actorsById,

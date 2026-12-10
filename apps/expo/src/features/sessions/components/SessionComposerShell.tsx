@@ -26,6 +26,7 @@ import {
 } from "./ComposerAgentButton";
 import { PressableScale } from "../../../ui/atoms/PressableScale";
 import type { UploadingAttachment } from "../pending-attachments";
+import Reanimated, { FadeIn, FadeInDown, FadeOut, LinearTransition, ZoomIn } from "react-native-reanimated";
 
 type SessionComposerShellProps = {
   composerText: string;
@@ -108,9 +109,16 @@ export function SessionComposerShell({
   return (
     <View style={styles.wrapper}>
       {onPasteImage && clipboardHasImage ? (
-        <ClipboardImagePasteButton onPaste={onPasteImage} />
+        <Reanimated.View entering={FadeIn.duration(160)} exiting={FadeOut.duration(120)}>
+          <ClipboardImagePasteButton onPaste={onPasteImage} />
+        </Reanimated.View>
       ) : null}
       {hasPendingAttachments ? (
+        <Reanimated.View
+          entering={FadeInDown.duration(180)}
+          exiting={FadeOut.duration(120)}
+          layout={LinearTransition.duration(180)}
+        >
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -118,14 +126,19 @@ export function SessionComposerShell({
           contentContainerStyle={styles.attachmentTrayContent}
         >
           {uploadingAttachments.map((upload) => (
-            <View key={upload.id} style={styles.attachmentTile} testID="composer.uploadingTile">
+            <Reanimated.View
+              entering={ZoomIn.duration(160)}
+              key={upload.id}
+              style={styles.attachmentTile}
+              testID="composer.uploadingTile"
+            >
               {upload.mime?.startsWith("image/") !== false ? (
                 <Image source={{ uri: upload.localUri }} style={styles.attachmentPreviewImage} />
               ) : null}
               <View style={styles.uploadingOverlay}>
                 <ActivityIndicator color={colors.paper} size="small" />
               </View>
-            </View>
+            </Reanimated.View>
           ))}
           {pendingAttachments.map((attachment) => (
             <PendingAttachmentTile
@@ -139,6 +152,7 @@ export function SessionComposerShell({
             />
           ))}
         </ScrollView>
+        </Reanimated.View>
       ) : null}
 
       {/* The bar, after 灵光's: one tall pill — [+] · the field (or the
@@ -200,14 +214,15 @@ export function SessionComposerShell({
               ]}
               testID="composer.sendButton"
             >
-              <View
+              <Reanimated.View
+                entering={ZoomIn.duration(140)}
                 style={[
                   styles.sendDisc,
                   presentation.isDisabled || isUploadingAttachments ? styles.sendButtonDisabled : null,
                 ]}
               >
                 <Ionicons color="#FFFFFF" name="arrow-up" size={20} />
-              </View>
+              </Reanimated.View>
             </PressableScale>
           ) : (
             <PressableScale
@@ -220,11 +235,17 @@ export function SessionComposerShell({
               testID={rightButton === "stopRecording" ? "composer.stopRecordingButton" : "composer.micButton"}
             >
               {rightButton === "stopRecording" ? (
-                <View style={[styles.sendDisc, styles.micButtonRecording]}>
+                <Reanimated.View
+                  entering={ZoomIn.duration(140)}
+                  key="stop"
+                  style={[styles.sendDisc, styles.micButtonRecording]}
+                >
                   <Ionicons color="#FFFFFF" name="stop" size={18} />
-                </View>
+                </Reanimated.View>
               ) : (
-                <Ionicons color={colors.onyx} name="mic-outline" size={24} />
+                <Reanimated.View entering={ZoomIn.duration(140)} key="mic">
+                  <Ionicons color={colors.onyx} name="mic-outline" size={24} />
+                </Reanimated.View>
               )}
             </PressableScale>
           )}
@@ -262,7 +283,7 @@ function PendingAttachmentTile({
   const isImage = mime.startsWith("image/");
   const label = attachment.path.split("/").pop() ?? t("Attachment");
   return (
-    <View style={styles.attachmentTile}>
+    <Reanimated.View entering={FadeIn.duration(160)} style={styles.attachmentTile}>
       {isImage && attachment.publicUrl ? (
         <Image
           accessibilityLabel={label}
@@ -289,7 +310,7 @@ function PendingAttachmentTile({
           <Ionicons color={colors.paper} name="close" size={12} />
         </PressableScale>
       ) : null}
-    </View>
+    </Reanimated.View>
   );
 }
 
