@@ -55,7 +55,7 @@ struct ComposerPlusSheet: View {
 
     static let tileSize: CGFloat = 84
     /// Fits the tile row and both shortcut rows above the home indicator.
-    static let preferredHeight: CGFloat = 300
+    static let preferredHeight: CGFloat = 250
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
