@@ -34,6 +34,9 @@ export type SettingsTeamDetails = {
 export type SettingsScreenProps = {
   appVersion: string;
   buildNumber: string;
+  /** About → "Check for updates"; the row hides when unset. */
+  onCheckForUpdates?: () => void;
+  isCheckingForUpdates?: boolean;
   displayName: string;
   avatarUrl?: string | null;
   /** Signed-in member's actor id, shown as the footer caption for support. */
@@ -130,7 +133,9 @@ export function SettingsScreen({
   isLoadingConnectedAgents = false,
   isSavingTeamDefaultAgent = false,
   isSigningOut = false,
+  isCheckingForUpdates = false,
   mqttBrokerAddress,
+  onCheckForUpdates,
   notificationsEnabled = false,
   onClose,
   onEditProfile,
@@ -497,6 +502,26 @@ export function SettingsScreen({
               <Text style={styles.rowLabel}>{t("Build")}</Text>
               <Text style={styles.rowValueMono}>{buildNumber}</Text>
             </View>
+            {onCheckForUpdates ? (
+              <>
+                <Hairline />
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ busy: isCheckingForUpdates, disabled: isCheckingForUpdates }}
+                  disabled={isCheckingForUpdates}
+                  onPress={onCheckForUpdates}
+                  style={({ pressed }) => [styles.row, pressed ? styles.rowPressed : null]}
+                  testID="settings.checkForUpdatesButton"
+                >
+                  <Text style={styles.rowLabel}>{t("Check for updates")}</Text>
+                  {isCheckingForUpdates ? (
+                    <ActivityIndicator color={colors.slate} size="small" />
+                  ) : (
+                    <Ionicons color={colors.slate} name="chevron-forward" size={16} />
+                  )}
+                </Pressable>
+              </>
+            ) : null}
             {/* The endpoints this build actually talks to. Support asks for
                 these first when a device "can't connect". */}
             <Hairline />

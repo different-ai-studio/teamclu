@@ -14,6 +14,7 @@ import {
   type AndroidUpdateManifest,
 } from "./android-update";
 import { downloadApk, installApk, type ApkDownload } from "./apk-installer";
+import { registerManualUpdateCheck } from "./manual-update-check";
 
 type Phase =
   | { kind: "available" }
@@ -59,6 +60,25 @@ export function AndroidUpdatePrompt() {
     } catch {
       // Offline or CDN hiccup: try again on the next foreground after the interval.
     }
+  }, [url, installedCode]);
+
+  // Settings → "Check for updates": fetch now, ignoring the interval and a
+  // "Later" on this version, and show the dialog when there is one.
+  useEffect(() => {
+    if (!url || installedCode === null) return;
+    return registerManualUpdateCheck(async () => {
+      lastCheckedAt.current = Date.now();
+      const next = await fetchAndroidUpdateManifest(url);
+      if (!next) return { kind: "failed" };
+      if (!isUpdateAvailable(next, installedCode)) return { kind: "upToDate" };
+      if (shownCode.current !== next.versionCode) {
+        shownCode.current = next.versionCode;
+        dismissedCode.current = null;
+        setPhase({ kind: "available" });
+        setManifest(next);
+      }
+      return { kind: "available", version: next.version };
+    });
   }, [url, installedCode]);
 
   useEffect(() => {
