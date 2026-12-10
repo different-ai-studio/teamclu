@@ -19,6 +19,11 @@ import { ClipboardImagePasteButton, useClipboardHasImage } from "./ClipboardImag
 import type { UploadedAttachment } from "../attachment-upload";
 import type { SessionDetailConnectionState } from "../session-detail-controller";
 import { impactLight } from "../../../lib/haptics";
+import {
+  COMPOSER_BAR_HEIGHT,
+  ComposerAgentButton,
+  type ComposerAgent,
+} from "./ComposerAgentButton";
 
 type SessionComposerShellProps = {
   composerText: string;
@@ -30,9 +35,9 @@ type SessionComposerShellProps = {
   onSend: () => void;
   pendingAttachments?: readonly UploadedAttachment[];
   sendErrorMessage: string | null;
-  /** Display names of the agents currently selected, in chip order. */
-  selectedAgentNames?: ReadonlyArray<string>;
-  /** Opens the agents sheet — iOS's row-2 `@` button. */
+  /** The agents currently addressed, in chip order. */
+  selectedAgents?: ReadonlyArray<ComposerAgent>;
+  /** Opens the agents sheet, from the round agent button. */
   onOpenAgents?: () => void;
   /** A clipboard image to attach; the paste button shows only when given. */
   onPasteImage?: (data: string) => void;
@@ -50,10 +55,11 @@ export function SessionComposerShell({
   onOpenAgents,
   onPasteImage,
   pendingAttachments = [],
-  selectedAgentNames = [],
+  selectedAgents = [],
   sendErrorMessage,
 }: SessionComposerShellProps) {
   const { t } = useTranslation();
+  const selectedAgentNames = selectedAgents.map((agent) => agent.displayName);
   const agentLabel = agentButtonLabel(selectedAgentNames);
   const presentation = buildComposerPresentation({
     agentLabel,
@@ -119,26 +125,26 @@ export function SessionComposerShell({
         </ScrollView>
       ) : null}
 
-      {/* The IM bar, as iOS `SessionComposer.composerBar`: [+] · a pill
-          holding the field (or the waveform) with @ at its trailing edge ·
-          one round button. One line at rest, growing with the text; who the
-          message goes to is in the placeholder and on the @. */}
+      {/* The bar, after 灵光's: one tall pill — [+] · the field (or the
+          waveform) · mic, which turns into send once there is something to
+          send and into stop while recording — and the addressed agent in a
+          round button beside it, which opens the agents sheet. */}
       <View style={styles.bar}>
-        <Pressable
-          accessibilityLabel={t("Attach")}
-          accessibilityRole="button"
-          disabled={!onAttach}
-          onPress={onAttach}
-          style={({ pressed }) => [styles.barButton, styles.barButtonPlain, pressed ? styles.pressed : null]}
-        >
-          <Ionicons color={onAttach ? colors.onyx : colors.slate} name="add" size={22} />
-        </Pressable>
-
         <Pressable
           accessible={false}
           onPress={() => inputRef.current?.focus()}
           style={styles.pill}
         >
+          <Pressable
+            accessibilityLabel={t("Attach")}
+            accessibilityRole="button"
+            disabled={!onAttach}
+            onPress={onAttach}
+            style={({ pressed }) => [styles.pillButton, pressed ? styles.pressed : null]}
+            testID="composer.plusButton"
+          >
+            <Ionicons color={onAttach ? colors.onyx : colors.slate} name="add" size={26} />
+          </Pressable>
           <View style={styles.pillField}>
             {inputMode === "waveform" ? (
               <RecordingWaveform level={recorder.level} />
@@ -154,63 +160,61 @@ export function SessionComposerShell({
                 ref={inputRef}
                 selectionColor={colors.coral}
                 style={styles.input}
+                testID="composer.textField"
                 value={composerText}
               />
             )}
           </View>
-          <Pressable
-            accessibilityLabel={t("Agents, {{count}} selected", { count: agentCount })}
-            accessibilityRole="button"
-            disabled={!onOpenAgents}
-            hitSlop={4}
-            onPress={onOpenAgents}
-            style={styles.agentButton}
-          >
-            <Ionicons color={agentCount > 0 ? hai.cinnabar : colors.slate} name="at" size={19} />
-            {agentCount > 1 ? (
-              <View style={styles.agentBadge}>
-                <Text style={styles.agentBadgeText}>{agentCount}</Text>
+          {rightButton === "send" ? (
+            <Pressable
+              accessibilityLabel={t("Send")}
+              accessibilityRole="button"
+              accessibilityState={{ disabled: presentation.isDisabled }}
+              disabled={presentation.isDisabled}
+              onPress={onSend}
+              style={({ pressed }) => [
+                styles.pillButton,
+                pressed && !presentation.isDisabled ? styles.pressed : null,
+              ]}
+              testID="composer.sendButton"
+            >
+              <View
+                style={[
+                  styles.sendDisc,
+                  presentation.isDisabled ? styles.sendButtonDisabled : null,
+                ]}
+              >
+                <Ionicons color="#FFFFFF" name="arrow-up" size={20} />
               </View>
-            ) : null}
-          </Pressable>
+            </Pressable>
+          ) : (
+            <Pressable
+              accessibilityLabel={
+                rightButton === "stopRecording" ? t("Stop recording") : t("Voice input")
+              }
+              accessibilityRole="button"
+              onPress={handleMicToggle}
+              style={({ pressed }) => [styles.pillButton, pressed ? styles.pressed : null]}
+              testID={rightButton === "stopRecording" ? "composer.stopRecordingButton" : "composer.micButton"}
+            >
+              {rightButton === "stopRecording" ? (
+                <View style={[styles.sendDisc, styles.micButtonRecording]}>
+                  <Ionicons color="#FFFFFF" name="stop" size={18} />
+                </View>
+              ) : (
+                <Ionicons color={colors.onyx} name="mic-outline" size={24} />
+              )}
+            </Pressable>
+          )}
         </Pressable>
 
-        {rightButton === "send" ? (
-          <Pressable
-            accessibilityLabel={t("Send")}
-            accessibilityRole="button"
-            accessibilityState={{ disabled: presentation.isDisabled }}
-            disabled={presentation.isDisabled}
-            onPress={onSend}
-            style={({ pressed }) => [
-              styles.barButton,
-              styles.sendButton,
-              presentation.isDisabled ? styles.sendButtonDisabled : null,
-              pressed && !presentation.isDisabled ? styles.pressed : null,
-            ]}
-          >
-            <Ionicons color="#FFFFFF" name="arrow-up" size={20} />
-          </Pressable>
-        ) : (
-          <Pressable
-            accessibilityLabel={
-              rightButton === "stopRecording" ? t("Stop recording") : t("Voice input")
-            }
-            accessibilityRole="button"
-            onPress={handleMicToggle}
-            style={({ pressed }) => [
-              styles.barButton,
-              rightButton === "stopRecording" ? styles.micButtonRecording : styles.barButtonPlain,
-              pressed ? styles.pressed : null,
-            ]}
-          >
-            <Ionicons
-              color={rightButton === "stopRecording" ? "#FFFFFF" : colors.onyx}
-              name={rightButton === "stopRecording" ? "stop" : "mic-outline"}
-              size={20}
-            />
-          </Pressable>
-        )}
+        <ComposerAgentButton
+          accessibilityLabel={t("Agents, {{count}} selected", { count: agentCount })}
+          agent={selectedAgents[0] ?? null}
+          count={agentCount}
+          onPress={onOpenAgents}
+          testID="composer.agentButton"
+        />
       </View>
 
       {recordError ?? (recorder.errorMessage ? t(recorder.errorMessage) : null) ? (
@@ -267,50 +271,14 @@ function PendingAttachmentTile({
   );
 }
 
-const BAR_HEIGHT = 40;
+/** The `+` and the mic/send/stop inside the pill. */
+const PILL_BUTTON_SIZE = 44;
 
 const styles = StyleSheet.create({
-  agentBadge: {
-    alignItems: "center",
-    backgroundColor: hai.cinnabar,
-    borderRadius: 999,
-    justifyContent: "center",
-    minHeight: 15,
-    minWidth: 15,
-    paddingHorizontal: 3,
-    position: "absolute",
-    right: 3,
-    top: 4,
-  },
-  agentBadgeText: {
-    color: "#FFFFFF",
-    fontSize: 10,
-    fontVariant: ["tabular-nums"],
-    fontWeight: "700",
-  },
-  agentButton: {
-    alignItems: "center",
-    height: BAR_HEIGHT,
-    justifyContent: "center",
-    width: BAR_HEIGHT,
-  },
   bar: {
     alignItems: "flex-end",
     flexDirection: "row",
-    gap: 8,
-  },
-  barButton: {
-    alignItems: "center",
-    borderRadius: BAR_HEIGHT / 2,
-    height: BAR_HEIGHT,
-    justifyContent: "center",
-    width: BAR_HEIGHT,
-  },
-  barButtonPlain: {
-    backgroundColor: colors.paper,
-    borderColor: colors.hairline,
-    borderWidth: StyleSheet.hairlineWidth,
-    ...shadows.composer,
+    gap: 10,
   },
   micButtonRecording: {
     backgroundColor: hai.cinnabarDeep,
@@ -319,22 +287,38 @@ const styles = StyleSheet.create({
     alignItems: "flex-end",
     backgroundColor: colors.paper,
     borderColor: colors.hairline,
-    borderRadius: BAR_HEIGHT / 2,
+    borderRadius: COMPOSER_BAR_HEIGHT / 2,
     borderWidth: StyleSheet.hairlineWidth,
     flex: 1,
     flexDirection: "row",
-    minHeight: BAR_HEIGHT,
+    minHeight: COMPOSER_BAR_HEIGHT,
+    paddingHorizontal: 6,
     ...shadows.composer,
+  },
+  pillButton: {
+    alignItems: "center",
+    height: PILL_BUTTON_SIZE,
+    justifyContent: "center",
+    marginVertical: (COMPOSER_BAR_HEIGHT - PILL_BUTTON_SIZE) / 2,
+    width: PILL_BUTTON_SIZE,
   },
   pillField: {
     flex: 1,
     justifyContent: "center",
-    minHeight: BAR_HEIGHT,
-    paddingLeft: 14,
-    paddingVertical: 9,
+    minHeight: COMPOSER_BAR_HEIGHT,
+    paddingHorizontal: 4,
+    paddingVertical: 15,
   },
   pressed: {
     opacity: 0.8,
+  },
+  sendDisc: {
+    alignItems: "center",
+    backgroundColor: hai.cinnabar,
+    borderRadius: 18,
+    height: 36,
+    justifyContent: "center",
+    width: 36,
   },
   attachmentFileLabel: {
     color: colors.basalt,
@@ -402,10 +386,6 @@ const styles = StyleSheet.create({
     ...typography.caption,
   },
 
-  // Filled in the brand red, as IM send buttons are.
-  sendButton: {
-    backgroundColor: hai.cinnabar,
-  },
   sendButtonDisabled: {
     opacity: 0.35,
   },

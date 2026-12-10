@@ -37,6 +37,14 @@
         }
       ],
       "expo-localization",
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "TeamClu shows your recent photos so you can attach them to a message.",
+          "savePhotosPermission": false,
+          "granularPermissions": ["photo"]
+        }
+      ],
       "expo-web-browser",
       "expo-router",
       "expo-sqlite",

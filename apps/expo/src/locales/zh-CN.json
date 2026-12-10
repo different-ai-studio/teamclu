@@ -1134,5 +1134,10 @@
   "Open with": "打开方式",
   "Open in TeamClu": "在当前应用中打开",
   "Open in browser": "在系统浏览器中打开",
-  "Start a session about {{name}}…": "围绕 {{name}} 发起会话…"
+  "Start a session about {{name}}…": "围绕 {{name}} 发起会话…",
+  "Album": "相册",
+  "Add App": "添加应用",
+  "Choose Default Agent": "选择默认 Agent",
+  "Couldn't set the default agent.": "无法设置默认 Agent。",
+  "Pick an agent": "选择 Agent"
 }

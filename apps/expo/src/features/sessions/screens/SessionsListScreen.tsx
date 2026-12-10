@@ -19,7 +19,7 @@ import { SkeletonRow } from "../../../ui/atoms/SkeletonRow";
 import { PrimaryButton } from "../../../ui/button";
 import { AppCard } from "../../../ui/card";
 import { PageHeader } from "../../../ui/PageHeader";
-import { showActionSheet, type SheetAction } from "../../../ui/action-sheet";
+import { showActionSheet } from "../../../ui/action-sheet";
 import { TextPromptModal } from "../../../ui/TextPromptModal";
 import { impactLight, selectionTick } from "../../../lib/haptics";
 import { t } from "../../../lib/i18n";
@@ -72,15 +72,12 @@ type SessionsListScreenProps = {
   /** "Agent working" / "waiting for you" per session (iOS #1567). */
   activityBySessionId?: ReadonlyMap<string, SessionLiveActivity>;
   onShortcuts?: () => void;
-  /** Opens the new-session screen from the header (beside the menu). */
-  onNewSession?: () => void;
   /**
-   * The team's other places, from the header menu (iOS #1752 dropped the tab
-   * bar for one session home). A missing handler leaves its entry out.
+   * The header's one right-hand entry: the team's members (iOS #1752 dropped
+   * the tab bar for one session home). New sessions start from the composer
+   * bar under the list; ideas have no entry for now.
    */
-  onOpenIdeas?: () => void;
   onOpenActors?: () => void;
-  onOpenSearch?: () => void;
   selectedSessionId?: string | null;
   state: SessionsListState;
   /**
@@ -252,18 +249,13 @@ function renderSessionListRow(
 }
 
 function HeaderBar({
-  menuActions,
-  onNewSession,
+  onOpenActors,
   onShortcuts,
 }: {
-  menuActions: SheetAction[];
-  onNewSession?: () => void;
+  onOpenActors?: () => void;
   onShortcuts: () => void;
 }) {
   const { t } = useTranslation();
-  // The right slot: a compose button (the same screen the composer bar under
-  // the list opens), then the menu to the places the tab bar used to hold
-  // (iOS `SessionsHome.menu`): none is somewhere you stay.
   return (
     <PageHeader
       left={
@@ -278,33 +270,17 @@ function HeaderBar({
         </Pressable>
       }
       right={
-        onNewSession || menuActions.length > 0 ? (
-          <View style={styles.toolbarGroup}>
-            {onNewSession ? (
-              <Pressable
-                accessibilityLabel={t("New Session")}
-                accessibilityRole="button"
-                hitSlop={8}
-                onPress={onNewSession}
-                style={styles.toolbarButton}
-                testID="sessions.newSessionButton"
-              >
-                <Ionicons name="create-outline" size={22} color={colors.onyx} />
-              </Pressable>
-            ) : null}
-            {menuActions.length > 0 ? (
-              <Pressable
-                accessibilityLabel={t("Menu")}
-                accessibilityRole="button"
-                hitSlop={8}
-                onPress={() => showActionSheet(menuActions, { cancelLabel: t("Cancel") })}
-                style={styles.toolbarButton}
-                testID="sessions.menuButton"
-              >
-                <Ionicons name="ellipsis-horizontal" size={22} color={colors.onyx} />
-              </Pressable>
-            ) : null}
-          </View>
+        onOpenActors ? (
+          <Pressable
+            accessibilityLabel={t("Actors")}
+            accessibilityRole="button"
+            hitSlop={8}
+            onPress={onOpenActors}
+            style={styles.toolbarButton}
+            testID="sessions.membersButton"
+          >
+            <Ionicons name="people-outline" size={22} color={colors.onyx} />
+          </Pressable>
         ) : null
       }
       title={t("Sessions")}
@@ -326,10 +302,7 @@ export function SessionsListScreen({
   onRefresh,
   onSelectSession,
   onShortcuts,
-  onNewSession,
-  onOpenIdeas,
   onOpenActors,
-  onOpenSearch,
   onTogglePin,
   onRenameSession,
   onToggleMute,
@@ -597,15 +570,7 @@ export function SessionsListScreen({
     return () => clearTimeout(timer);
   }, [isWaitingForRows]);
 
-  const menuActions: SheetAction[] = [
-    ...(onOpenIdeas ? [{ label: t("Ideas"), run: onOpenIdeas }] : []),
-    ...(onOpenActors ? [{ label: t("Actors"), run: onOpenActors }] : []),
-    ...(onOpenSearch ? [{ label: t("Search"), run: onOpenSearch }] : []),
-  ];
-
-  const headerBar = (
-    <HeaderBar menuActions={menuActions} onNewSession={onNewSession} onShortcuts={handleShortcuts} />
-  );
+  const headerBar = <HeaderBar onOpenActors={onOpenActors} onShortcuts={handleShortcuts} />;
 
   if (isWaitingForRows) {
     return (
@@ -992,9 +957,5 @@ const styles = StyleSheet.create({
     height: 40,
     justifyContent: "center",
     width: 40,
-  },
-  toolbarGroup: {
-    alignItems: "center",
-    flexDirection: "row",
   },
 });

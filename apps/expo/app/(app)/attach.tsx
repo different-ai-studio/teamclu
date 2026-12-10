@@ -1,15 +1,21 @@
 import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { useOnboarding } from "../_layout";
 import { uploadAttachment } from "../../src/features/sessions/attachment-upload";
+import { useAppsFeatureEnabled } from "../../src/features/apps/use-apps-feature";
+import { setNewSessionDraftFiles } from "../../src/features/sessions/new-session-draft-files";
 import { appendPendingAttachment } from "../../src/features/sessions/pending-attachments";
+import { loadRecentPhotos } from "../../src/features/sessions/recent-photos";
+import { toUploadableJpeg } from "../../src/features/sessions/recent-photo-jpeg";
 import {
   AttachmentDrawerSheet,
   type AttachmentSource,
+  type PlusSheetQuickAction,
+  type RecentPhoto,
 } from "../../src/features/sessions/screens/AttachmentDrawerSheet";
 import { cloudAccessToken } from "../../src/lib/cloud-api/client";
 import { cloudAuth } from "../../src/lib/auth/cloud-auth";
@@ -20,18 +26,61 @@ type PickedAsset = {
   mime?: string;
 };
 
+/**
+ * The composer's `+` sheet. From a session (`?sessionId=`) a picked file
+ * uploads into that session's tray; from the home bar (`?target=new-session`)
+ * there is no session yet, so the picked files ride along to New Session,
+ * which uploads them once it has created one.
+ */
 export default function AttachRoute() {
   const { t } = useTranslation();
   const router = useRouter();
   const { state } = useOnboarding();
-  const params = useLocalSearchParams<{ sessionId?: string }>();
+  const params = useLocalSearchParams<{ sessionId?: string; target?: string }>();
   const sessionId = typeof params.sessionId === "string" ? params.sessionId : null;
+  const forNewSession = params.target === "new-session";
   const teamId = state.currentTeam?.id ?? "";
+  const appsEnabled = useAppsFeatureEnabled();
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isUploading, setIsUploading] = useState(false);
   const [primer, setPrimer] = useState<"camera" | "photos" | null>(null);
+  const [recentPhotos, setRecentPhotos] = useState<RecentPhoto[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadRecentPhotos().then((photos) => {
+      if (!cancelled) setRecentPhotos(photos);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const quickActions: PlusSheetQuickAction[] = [
+    ...(appsEnabled
+      ? [
+          {
+            key: "addApp",
+            label: t("Add App"),
+            iconName: "apps-outline" as const,
+            onPress: () => router.replace("/(app)/new-team-app"),
+          },
+        ]
+      : []),
+    {
+      key: "inviteMember",
+      label: t("Invite Member"),
+      iconName: "person-add-outline",
+      onPress: () => router.replace("/(app)/invite"),
+    },
+  ];
 
   const persist = async (assets: PickedAsset[]) => {
+    if (forNewSession) {
+      setNewSessionDraftFiles(assets);
+      router.replace("/(app)/new-session");
+      return;
+    }
     if (!teamId || !sessionId) {
       setErrorMessage(t("Open a session before attaching files."));
       return;
@@ -133,8 +182,15 @@ export default function AttachRoute() {
     <>
       <AttachmentDrawerSheet
         errorMessage={errorMessage ?? (isUploading ? t("Uploading…") : null)}
-        onClose={() => router.back()}
+        onPickRecentPhoto={(photo) => {
+          setErrorMessage(null);
+          // The row hands over the library original (HEIC on iPhone); the
+          // camera and album tiles already get JPEG from the image picker.
+          void toUploadableJpeg(photo).then((asset) => persist([asset]));
+        }}
         onPickSource={handlePick}
+        quickActions={quickActions}
+        recentPhotos={recentPhotos}
       />
       <PermissionPrimerSheet
         body={

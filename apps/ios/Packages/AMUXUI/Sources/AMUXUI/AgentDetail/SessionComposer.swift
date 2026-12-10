@@ -209,21 +209,10 @@ struct SessionComposer: View {
             }
         }
         .sheet(isPresented: $showDrawer) {
-            AttachmentDrawerSheet(
-                attachments: $attachments,
-                uploadManager: ensureUploadManager(),
-                sessionID: sessionID,
-                teamID: teamID,
-                onUploadStarted: { key, upload in
-                    // The drawer appends to the tray first and starts the
-                    // upload after an await, so the tile can be removed
-                    // before this lands. Dropping a record for a URL that is
-                    // no longer in the tray keeps removal authoritative.
-                    guard attachments.contains(where: { $0.absoluteString == key }) else { return }
-                    uploadingAttachments[key] = upload
-                }
-            )
-            .presentationDetents([.fraction(0.4), .medium])
+            ComposerPlusSheet { urls in
+                for url in urls { addAttachment(url) }
+            }
+            .presentationDetents([.height(ComposerPlusSheet.preferredHeight)])
             .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showAgentsSheet) {
@@ -243,29 +232,27 @@ struct SessionComposer: View {
     // MARK: - One-row bar
 
     private static let inputFontSize: CGFloat = 16
-    /// Height of the bar at rest: one line of text in the pill.
-    private static let barHeight: CGFloat = 40
 
-    /// The IM bar: `[+]` · a pill holding the field (or the waveform) with
-    /// `@` at its trailing edge · one round button (mic, send, stop). One
-    /// line at rest, growing with the text up to six. Who the message goes to
-    /// is in the placeholder and on the `@`, so it takes no row of its own.
+    /// After 灵光's bar: one tall pill — `+` · the field (or the waveform) ·
+    /// one round button (mic, send, stop) — and the addressed agent's face
+    /// beside it, which opens the agents sheet. One line at rest, growing
+    /// with the text up to six. Who the message goes to is on the face and
+    /// in the placeholder, so it takes no row of its own.
     @ViewBuilder
     private var composerBar: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            Button { showDrawer = true } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(Color.amux.onyx)
-                    .frame(width: Self.barHeight, height: Self.barHeight)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .liquidGlass(in: Circle())
-            .accessibilityLabel("Attach")
-            .accessibilityIdentifier("composer.plusButton")
+        HStack(alignment: .bottom, spacing: 10) {
+            HStack(alignment: .bottom, spacing: 0) {
+                Button { showDrawer = true } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 20, weight: .regular))
+                        .foregroundStyle(Color.amux.onyx)
+                        .frame(width: ComposerMetrics.innerButton, height: ComposerMetrics.innerButton)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Attach")
+                .accessibilityIdentifier("composer.plusButton")
 
-            HStack(alignment: .bottom, spacing: 4) {
                 Group {
                     switch inputMode {
                     case .textField:
@@ -280,18 +267,20 @@ struct SessionComposer: View {
                             .frame(maxWidth: .infinity)
                     }
                 }
-                .padding(.leading, 14)
-                .padding(.vertical, 10)
-                .frame(minHeight: Self.barHeight)
+                .padding(.leading, 4)
+                .padding(.vertical, 11)
+                .frame(minHeight: ComposerMetrics.innerButton)
                 // The whole pill takes the tap, not just the line of text.
                 .contentShape(Rectangle())
                 .onTapGesture { inputFocused = true }
 
-                agentButton
+                rightButtonView
             }
-            .liquidGlass(in: RoundedRectangle(cornerRadius: Self.barHeight / 2, style: .continuous))
+            .padding(.horizontal, 6)
+            .padding(.vertical, (ComposerMetrics.barHeight - ComposerMetrics.innerButton) / 2)
+            .liquidGlass(in: RoundedRectangle(cornerRadius: ComposerMetrics.barHeight / 2, style: .continuous))
 
-            rightButtonView
+            agentDisc
         }
     }
 
@@ -305,31 +294,18 @@ struct SessionComposer: View {
         return String(localized: "Send a message…")
     }
 
-    /// `@` inside the pill: opens the agents sheet. Tinted with a count when
-    /// agents are addressed, plain when none are.
-    @ViewBuilder
-    private var agentButton: some View {
-        let count = agentChipSelection.count
-        Button { showAgentsSheet = true } label: {
-            Image(systemName: "at")
-                .font(.system(size: 17, weight: count > 0 ? .semibold : .regular))
-                .foregroundStyle(count > 0 ? Color.amux.cinnabar : Color.amux.slate)
-                .frame(width: Self.barHeight, height: Self.barHeight)
-                .overlay(alignment: .topTrailing) {
-                    if count > 1 {
-                        Text("\(count)")
-                            .font(.system(size: 10, weight: .bold).monospacedDigit())
-                            .foregroundStyle(.white)
-                            .frame(minWidth: 15, minHeight: 15)
-                            .background(Circle().fill(Color.amux.cinnabar))
-                            .offset(x: -4, y: 4)
-                    }
-                }
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
+    /// The first addressed agent's face, `+N` for the rest; a placeholder
+    /// glyph when the message goes only to the people here.
+    private var agentDisc: some View {
+        let selected = agentChips.filter { agentChipSelection.contains($0.id) }
+        let first = selected.first.map { ComposerAgentButton.Agent(id: $0.id, displayName: $0.displayName) }
+        return ComposerAgentButton(
+            agent: first,
+            extraCount: max(0, selected.count - 1),
+            accessibilityLabel: Text("Agents, \(selected.count) selected"),
+            action: { showAgentsSheet = true }
+        )
         .accessibilityIdentifier("composer.agentButton")
-        .accessibilityLabel("Agents, \(count) selected")
     }
 
     /// Selected agents' names for the placeholder ("alice", "alice ×2"); nil
@@ -357,7 +333,7 @@ struct SessionComposer: View {
                 Image(systemName: "stop.fill")
                     .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(.white)
-                    .frame(width: Self.barHeight, height: Self.barHeight)
+                    .frame(width: ComposerMetrics.innerButton, height: ComposerMetrics.innerButton)
                     .background(Circle().fill(Color.amux.cinnabarDeep))
                     .contentShape(Circle())
             }
@@ -391,7 +367,7 @@ struct SessionComposer: View {
                 Image(systemName: "arrow.up")
                     .font(.system(size: 17, weight: .bold))
                     .foregroundStyle(.white)
-                    .frame(width: Self.barHeight, height: Self.barHeight)
+                    .frame(width: ComposerMetrics.innerButton, height: ComposerMetrics.innerButton)
                     .background(Circle().fill(Color.amux.cinnabar))
                     .opacity(hasUploadingAttachments || hasFailedAttachments ? 0.35 : 1)
                     .contentShape(Circle())
@@ -409,13 +385,12 @@ struct SessionComposer: View {
                 voiceRecorder.startRecording()
             } label: {
                 Image(systemName: "mic")
-                    .font(.system(size: 18, weight: .medium))
+                    .font(.system(size: 20, weight: .regular))
                     .foregroundStyle(Color.amux.onyx)
-                    .frame(width: Self.barHeight, height: Self.barHeight)
+                    .frame(width: ComposerMetrics.innerButton, height: ComposerMetrics.innerButton)
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .liquidGlass(in: Circle())
             .accessibilityLabel("Voice input")
             .accessibilityIdentifier("composer.micButton")
         }
@@ -456,6 +431,13 @@ struct SessionComposer: View {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("pasted-\(UUID().uuidString).jpg")
         guard (try? compressed.write(to: url)) != nil else { return }
+        addAttachment(url)
+    }
+
+    /// Into the tray, uploading right away (when there is a session to
+    /// upload against).
+    private func addAttachment(_ url: URL) {
+        guard !attachments.contains(url) else { return }
         attachments.append(url)
         guard let uploadManager = ensureUploadManager() else { return }
         Task {
@@ -549,7 +531,7 @@ struct SessionComposer: View {
     }
 }
 
-private struct AttachmentThumbnailTile: View {
+struct AttachmentThumbnailTile: View {
     let url: URL
     let upload: AttachmentUpload?
     let onRetry: () -> Void

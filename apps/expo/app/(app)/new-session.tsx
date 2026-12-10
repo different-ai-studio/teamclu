@@ -16,6 +16,12 @@ import {
   type LastContactByActor,
 } from "../../src/features/sessions/actor-picker-ordering";
 import { applyAppCheckouts } from "../../src/features/sessions/app-session";
+import { uploadAttachment } from "../../src/features/sessions/attachment-upload";
+import {
+  clearNewSessionDraftFiles,
+  peekNewSessionDraftFiles,
+  type LocalAttachmentFile,
+} from "../../src/features/sessions/new-session-draft-files";
 import { buildFirstMessageWithIdea } from "../../src/features/sessions/idea-preface";
 import { resolveAgentRuntimeStartPlans } from "../../src/features/sessions/runtime-start";
 import { createConfiguredSessionsApi } from "../../src/features/sessions/api-provider";
@@ -55,6 +61,11 @@ export default function NewSessionRoute() {
   const [apps, setApps] = useState<TeamApp[]>([]);
   const [defaultAgentId, setDefaultAgentId] = useState<string | null>(null);
   const [lastContact, setLastContact] = useState<LastContactByActor>(new Map());
+  // Files picked from the home bar's plus sheet before this opened.
+  const [attachments, setAttachments] = useState<LocalAttachmentFile[]>(peekNewSessionDraftFiles);
+  useEffect(() => {
+    clearNewSessionDraftFiles();
+  }, []);
   const workspacesApi = useMemo(
     () => createWorkspacesApi({ getAccessToken: cloudAccessToken(cloudAuth) }),
     [],
@@ -176,6 +187,10 @@ export default function NewSessionRoute() {
       initialActorId={initialActorId}
       initialAppId={initialAppId}
       workspaces={workspaces}
+      attachments={attachments}
+      onRemoveAttachment={(uri) => {
+        setAttachments((prev) => prev.filter((file) => file.uri !== uri));
+      }}
       onClose={() => router.back()}
       onCreate={async ({
         firstMessage,
@@ -190,6 +205,7 @@ export default function NewSessionRoute() {
           setErrorMessage(tHook("No active team — bootstrap first."));
           return;
         }
+        const createTeamId = state.currentTeam.id;
         const memberActorId = state.currentMemberActorId;
         if (!memberActorId) {
           setErrorMessage(tHook("Couldn't resolve your member identity in this team."));
@@ -278,6 +294,20 @@ export default function NewSessionRoute() {
               sessionsApi,
               runtimeRpc,
               newMessageId: uuidV4,
+              uploadAttachment: (sessionId, file) =>
+                uploadAttachment({
+                  getAccessToken: cloudAccessToken(cloudAuth),
+                  teamId: createTeamId,
+                  sessionId,
+                  localUri: file.uri,
+                  fallbackMime: file.mime ?? "application/octet-stream",
+                }),
+              onAttachmentUploadError: (_file, err) => {
+                showToast(
+                  "error",
+                  err instanceof Error ? err.message : tHook("Couldn't upload the file."),
+                );
+              },
               onRuntimeStartError: (plan, err) => {
                 const actorName =
                   actorById.get(plan.agentActorId)?.displayName ?? tHook("Agent");
@@ -303,6 +333,7 @@ export default function NewSessionRoute() {
                 selectedAgents.map((actor) => [actor.actorId, actor.displayName]),
               ),
               runtimePlans,
+              attachments,
             },
           );
 

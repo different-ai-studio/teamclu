@@ -1134,5 +1134,10 @@
   "Open with": "Open with",
   "Open in TeamClu": "Open in TeamClu",
   "Open in browser": "Open in browser",
-  "Start a session about {{name}}…": "Start a session about {{name}}…"
+  "Start a session about {{name}}…": "Start a session about {{name}}…",
+  "Album": "Album",
+  "Add App": "Add App",
+  "Choose Default Agent": "Choose Default Agent",
+  "Couldn't set the default agent.": "Couldn't set the default agent.",
+  "Pick an agent": "Pick an agent"
 }

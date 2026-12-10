@@ -32,6 +32,8 @@ import { buildSessionRuntimeMaps } from "../../../../src/features/sessions/sessi
 import type { ConnectedAgentsStoreState } from "../../../../src/features/actors/connected-agents-store";
 import { SessionsListScreen } from "../../../../src/features/sessions/screens/SessionsListScreen";
 import { HomeComposerBar } from "../../../../src/features/sessions/components/HomeComposerBar";
+import type { ComposerAgent } from "../../../../src/features/sessions/components/ComposerAgentButton";
+import { DefaultAgentPickerSheet } from "../../../../src/features/sessions/components/DefaultAgentPickerSheet";
 import { ZeroAgentReminderSheet } from "../../../../src/features/sessions/screens/ZeroAgentReminderSheet";
 import {
   hasShownZeroAgentReminder,
@@ -376,22 +378,67 @@ export default function SessionsIndexRoute() {
 
   // The composer bar's placeholder names the viewer's default agent, as iOS.
   // A hint only: a failed lookup just says "Message".
+  // Re-read on focus: an actor's page or a voice take's agent pick may have
+  // just changed it, and the bar shows it as an avatar now.
   const [defaultAgentId, setDefaultAgentId] = useState<string | null>(null);
-  useEffect(() => {
-    if (!activeTeamId) return;
-    let cancelled = false;
-    void createActorsApi({ getAccessToken: cloudAccessToken(cloudAuth) })
-      .getEffectiveDefaultAgent(activeTeamId)
-      .then((id) => {
-        if (!cancelled) setDefaultAgentId(id);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [activeTeamId]);
+  useFocusEffect(
+    useCallback(() => {
+      if (!activeTeamId) return;
+      let cancelled = false;
+      void createActorsApi({ getAccessToken: cloudAccessToken(cloudAuth) })
+        .getEffectiveDefaultAgent(activeTeamId)
+        .then((id) => {
+          if (!cancelled) setDefaultAgentId(id);
+        })
+        .catch(() => {});
+      return () => {
+        cancelled = true;
+      };
+    }, [activeTeamId]),
+  );
   const defaultAgentName =
     agentsState.agents.find((agent) => agent.agentId === defaultAgentId)?.displayName ?? null;
+
+  // The bar's round button: the default agent, and the picker it opens.
+  const composerAgents: ComposerAgent[] = useMemo(
+    () =>
+      agentsState.agents.map((agent) => ({
+        actorId: agent.agentId,
+        displayName: agent.displayName,
+        avatarUrl: actorsById.get(agent.agentId)?.avatarUrl ?? null,
+      })),
+    [actorsById, agentsState.agents],
+  );
+  const defaultComposerAgent =
+    composerAgents.find((agent) => agent.actorId === defaultAgentId) ?? null;
+  const [agentPickerOpen, setAgentPickerOpen] = useState(false);
+  const [savingDefaultAgentId, setSavingDefaultAgentId] = useState<string | null>(null);
+  const [defaultAgentError, setDefaultAgentError] = useState<string | null>(null);
+  const pickDefaultAgent = useCallback(
+    async (agentId: string) => {
+      if (!activeTeamId) return;
+      if (agentId === defaultAgentId) {
+        setAgentPickerOpen(false);
+        return;
+      }
+      setSavingDefaultAgentId(agentId);
+      setDefaultAgentError(null);
+      try {
+        await createActorsApi({ getAccessToken: cloudAccessToken(cloudAuth) }).setMemberDefaultAgent(
+          activeTeamId,
+          agentId,
+        );
+        setDefaultAgentId(agentId);
+        selectionTick();
+        setAgentPickerOpen(false);
+      } catch (err) {
+        setDefaultAgentError(err instanceof Error ? err.message : t("Couldn't set the default agent."));
+      } finally {
+        setSavingDefaultAgentId(null);
+      }
+    },
+    [activeTeamId, defaultAgentId],
+  );
 
   const searchMessageContent = useCallback(
     async (query: string) => {
@@ -468,10 +515,7 @@ export default function SessionsIndexRoute() {
         }
         await controller.refresh();
       }}
-      onNewSession={() => router.push("/(app)/new-session")}
       onOpenActors={() => router.push("/(app)/(tabs)/actors")}
-      onOpenIdeas={() => router.push("/(app)/(tabs)/ideas")}
-      onOpenSearch={() => router.push("/(app)/(tabs)/search")}
       onTogglePin={async (sessionId) => {
         selectionTick();
         await togglePinnedSession(sessionId);
@@ -524,10 +568,32 @@ export default function SessionsIndexRoute() {
       state={listState}
     />
     <HomeComposerBar
+      agent={defaultComposerAgent}
       agentName={defaultAgentName}
       onCompose={() => router.push("/(app)/new-session")}
+      onPickAgent={() => {
+        setDefaultAgentError(null);
+        setAgentPickerOpen(true);
+      }}
+      onPlus={() => router.push("/(app)/attach?target=new-session")}
       onVoice={() => router.push("/(app)/voice-capture")}
     />
+    <SheetModal
+      onRequestClose={() => setAgentPickerOpen(false)}
+      presentationStyle="formSheet"
+      visible={agentPickerOpen}
+    >
+      <DefaultAgentPickerSheet
+        agents={composerAgents}
+        errorMessage={defaultAgentError}
+        onClose={() => setAgentPickerOpen(false)}
+        onPick={(agentId) => {
+          void pickDefaultAgent(agentId);
+        }}
+        savingAgentId={savingDefaultAgentId}
+        selectedAgentId={defaultAgentId}
+      />
+    </SheetModal>
     <SheetModal
       onRequestClose={dismissZeroAgentSheet}
       visible={zeroAgentSheetOpen}

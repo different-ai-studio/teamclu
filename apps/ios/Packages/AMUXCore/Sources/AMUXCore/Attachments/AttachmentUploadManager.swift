@@ -79,6 +79,30 @@ public class AttachmentUploadManager: NSObject, @unchecked Sendable {
         return upload
     }
 
+    /// Uploads one file and returns its storage URL, with no tray record —
+    /// for a new session's first message, which uploads after the session
+    /// row exists and sends only once every file is in.
+    public func upload(fileURL: URL, sessionID: String, teamID: String) async throws -> URL {
+        let fileData = try Data(contentsOf: fileURL)
+        let maxSize: Int64 = 52_428_800
+        guard fileData.count <= maxSize else {
+            throw UploadError.fileTooLarge(size: Int64(fileData.count), limit: maxSize)
+        }
+        let attachmentID = UUID().uuidString.prefix(12).lowercased()
+        let fileName = fileURL.lastPathComponent
+        let uploadPath = "\(teamID)/\(sessionID)/\(attachmentID)/\(fileName)"
+        let encodedPath = uploadPath.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? uploadPath
+        let result: AttachmentUploadResult = try await client.postRaw(
+            "/v1/attachments?path=\(encodedPath)&bucket=attachments",
+            bytes: fileData,
+            contentType: attachmentMimeType(for: fileName)
+        )
+        guard let url = URL(string: result.url) else {
+            throw UploadError.uploadFailed("Upload returned an invalid URL")
+        }
+        return url
+    }
+
     /// Perform the actual upload, updating state/storageURL/error as it progresses.
     private func performUpload(fileData: Data, teamID: String, uploadID: String) async {
         // Update to uploading state on main thread

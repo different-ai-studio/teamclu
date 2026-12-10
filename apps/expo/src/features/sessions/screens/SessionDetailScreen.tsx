@@ -1813,7 +1813,12 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
               onAttach={onAttach}
               onOpenAgents={onOpenMembers}
               onPasteImage={onPasteImage}
-              selectedAgentNames={(agentChips ?? []).map((chip) => chip.displayName)}
+              selectedAgents={(agentChips ?? []).map((chip) => ({
+                actorId: chip.agentId,
+                displayName: chip.displayName,
+                avatarUrl:
+                  headerAvatars?.find((avatar) => avatar.actorId === chip.agentId)?.avatarUrl ?? null,
+              }))}
               onChangeText={onChangeComposerText}
               onRemovePendingAttachment={(path) => {
                 removePendingAttachment(state.session.teamId, state.session.sessionId, path);

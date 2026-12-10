@@ -145,7 +145,7 @@ final class AMUXAuthUITests: XCTestCase {
         XCTAssertTrue(app.signInIfNeeded(), "Not signed in and no E2E account configured")
 
         let inviteButton = app.buttons["members.inviteButton"]
-        XCTAssertTrue(app.openHomeMenuItem("sessions.menu.members", timeout: 20)
+        XCTAssertTrue(app.openHomeMembers(timeout: 20)
                       && inviteButton.waitForExistence(timeout: 8),
                       "Invite button not found\n\(app.debugDescription)")
         inviteButton.tap()

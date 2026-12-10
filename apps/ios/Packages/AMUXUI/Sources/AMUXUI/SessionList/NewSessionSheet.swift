@@ -33,6 +33,8 @@ public struct NewSessionSheet: View {
     let preselectedCollaborators: [CachedActor]
     /// Starts the sheet with this app picked (opened from an app's page).
     let preselectedAppID: String?
+    /// Local files picked before the sheet opened (the home bar's `+`).
+    let preselectedAttachments: [URL]
     /// The viewer's effective default agent, when the caller already knows
     /// it. Nil makes the sheet ask the store itself.
     let defaultAgentID: String?
@@ -65,6 +67,12 @@ public struct NewSessionSheet: View {
     @State private var agentWorkspacesForApp: [WorkspaceRecord] = []
     @State private var isCheckingAppCheckout = false
     @State private var messageText: String = ""
+    /// Uploaded once the session exists, then sent with the first message.
+    @State private var attachments: [URL] = []
+    /// Files that would not upload on the last send; non-zero shows the
+    /// alert, whose OK lands on `createdSessionKey`.
+    @State private var failedUploadCount = 0
+    @State private var createdSessionKey: String?
     @State private var showMemberPicker = false
     @State private var isSending = false
     @State private var errorMessage: String?
@@ -98,6 +106,7 @@ public struct NewSessionSheet: View {
                 preselectedIdeaId: String? = nil,
                 preselectedCollaborators: [CachedActor] = [],
                 preselectedAppID: String? = nil,
+                preselectedAttachments: [URL] = [],
                 defaultAgentID: String? = nil,
                 ideaStore: IdeaStore? = nil,
                 onSessionCreated: ((String) -> Void)? = nil) {
@@ -117,6 +126,8 @@ public struct NewSessionSheet: View {
         self.preselectedIdeaId = preselectedIdeaId
         self.preselectedCollaborators = preselectedCollaborators
         self.preselectedAppID = preselectedAppID
+        self.preselectedAttachments = preselectedAttachments
+        self._attachments = State(initialValue: preselectedAttachments)
         self.defaultAgentID = defaultAgentID
         self.ideaStore = ideaStore
         self.onSessionCreated = onSessionCreated
@@ -130,7 +141,7 @@ public struct NewSessionSheet: View {
         let agentsConfigured = collaborators
             .filter { $0.isAgent }
             .allSatisfy { agentConfigs[$0.actorId] != nil }
-        return textOK && hasOtherActor && agentsConfigured && appBlocker == nil
+        return (textOK || !attachments.isEmpty) && hasOtherActor && agentsConfigured && appBlocker == nil
     }
 
     public var body: some View {
@@ -178,6 +189,7 @@ public struct NewSessionSheet: View {
                             .accessibilityIdentifier("newSession.debugTransport")
                     }
 #endif
+                    attachmentTray
                     inputBar
                 }
                 if isSending {
@@ -202,6 +214,18 @@ public struct NewSessionSheet: View {
                     .disabled(isSending)
                 }
             }
+        }
+        .alert(
+            String(localized: "\(failedUploadCount) attachment(s) failed to upload"),
+            isPresented: Binding(get: { failedUploadCount > 0 }, set: { if !$0 { failedUploadCount = 0 } })
+        ) {
+            Button("OK") {
+                if let key = createdSessionKey { onSessionCreated?(key) }
+                createdSessionKey = nil
+                dismiss()
+            }
+        } message: {
+            Text("The session was started and your message was sent without them.")
         }
         .sheet(isPresented: $showMemberPicker) {
             MemberListView(
@@ -569,6 +593,29 @@ public struct NewSessionSheet: View {
         return "\(names) 所在的电脑上还没有「\(app.name)」的代码，请先在那台电脑的桌面端打开这个应用。"
     }
 
+    // MARK: - Attachments
+
+    @ViewBuilder
+    private var attachmentTray: some View {
+        if !attachments.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(attachments, id: \.self) { url in
+                        AttachmentThumbnailTile(
+                            url: url,
+                            upload: nil,
+                            onRetry: {},
+                            onRemove: { attachments.removeAll { $0 == url } }
+                        )
+                        .accessibilityIdentifier("newSession.attachmentTile")
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 4)
+            }
+        }
+    }
+
     // MARK: - Input bar
 
     private var inputBar: some View {
@@ -727,9 +774,11 @@ public struct NewSessionSheet: View {
 
     private func sendAndCreate() {
         let userText = messageText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !userText.isEmpty else { return }
+        guard !userText.isEmpty || !attachments.isEmpty else { return }
 
         let text = firstMessageText(userText: userText)
+        // An attachments-only first message is titled after its first file.
+        let title = userText.isEmpty ? (attachments.first?.lastPathComponent ?? "") : userText
 
         isInputFocused = false
         errorMessage = nil
@@ -742,7 +791,7 @@ public struct NewSessionSheet: View {
             errorMessage = String(localized: "Not connected yet. Your message is kept — try again in a moment.")
             return
         }
-        createSession(text: text, title: userText)
+        createSession(text: text, title: title)
     }
 
     private var effectiveTeamID: String {
@@ -850,7 +899,26 @@ public struct NewSessionSheet: View {
                 teamcluService: teamcluService,
                 modelContext: modelContext
             )
-            let outcome = await useCase.create(input)
+            let files = attachments
+            let teamID = teamID
+            let manager = try? AttachmentUploadManager.fromMainBundle(modelContext: modelContext)
+            // Same as Expo: a file that won't upload is dropped, the message
+            // still goes with the rest, and the user is told how many.
+            var failedUploads = 0
+            let uploader: ((String) async -> [URL])? = files.isEmpty ? nil : { sessionID in
+                var urls: [URL] = []
+                for file in files {
+                    do {
+                        guard let manager else { throw UploadError.uploadFailed("Cloud API is not configured") }
+                        urls.append(try await manager.upload(fileURL: file, sessionID: sessionID, teamID: teamID))
+                    } catch {
+                        newSessionLogger.error("attachment upload failed: \(error.localizedDescription, privacy: .public)")
+                        failedUploads += 1
+                    }
+                }
+                return urls
+            }
+            let outcome = await useCase.create(input, uploadAttachments: uploader)
 
             switch outcome {
             case .created(let sessionID, _):
@@ -859,8 +927,15 @@ public struct NewSessionSheet: View {
                 newSessionLogger.info(
                     "session created destination=session:\(sessionID, privacy: .public)"
                 )
-                onSessionCreated?("session:\(sessionID)")
-                dismiss()
+                if failedUploads > 0 {
+                    // Held until the alert is dismissed, then lands on the
+                    // session like a clean create.
+                    createdSessionKey = "session:\(sessionID)"
+                    failedUploadCount = failedUploads
+                } else {
+                    onSessionCreated?("session:\(sessionID)")
+                    dismiss()
+                }
             case .failed(let failure):
                 isSending = false
                 errorMessage = failure.userFacingMessage
