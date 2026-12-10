@@ -187,10 +187,9 @@ export function resolveSessionAgentUiState(input: {
     }
 
     if (input.isLocalAgent) {
-      // Loopback is authoritative for the local draft, same layering as a local
-      // session: a stale MQTT offline retain must not paint the pill red while
-      // this machine can still answer over HTTP.
-      if (reachabilityStatus === 'unreachable') return 'offline'
+      if (reachabilityStatus === 'unreachable' || input.presenceOnline === false) {
+        return 'offline'
+      }
       if (reachabilityStatus === 'reachable') {
         if (input.availableModelCount > 0 || input.localCatalog === 'ready') return 'ready'
         if (input.localCatalog === 'empty') return 'unconfigured'

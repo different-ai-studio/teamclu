@@ -41,12 +41,17 @@ async function daemonDefaultWorkspacePath(): Promise<string | null> {
       .then((rows) => defaultLocalDaemonWorkspacePath(rows))
       .catch(() => null)
   }
+  // A remember/invalidate while this request is in flight makes its answer
+  // stale: it must neither overwrite the newer cache nor clear a newer request.
+  const request = inflight
+  const generation = cacheGeneration
   try {
-    const resolved = await inflight
+    const resolved = await request
+    if (generation !== cacheGeneration) return cachedFallback
     if (resolved) cachedFallback = resolved
     return resolved
   } finally {
-    inflight = null
+    if (inflight === request) inflight = null
   }
 }
 
@@ -88,7 +93,9 @@ export function useEffectiveWorkspacePath(): string | null {
   React.useEffect(() => {
     const onBump = () => {
       setGeneration(cacheGeneration)
-      setPath(cachedFallback)
+      // After an invalidate keep showing the previous path until the refetch
+      // below answers, so the draft pill does not flash to "connecting".
+      if (cachedFallback) setPath(cachedFallback)
     }
     cacheListeners.add(onBump)
     return () => {

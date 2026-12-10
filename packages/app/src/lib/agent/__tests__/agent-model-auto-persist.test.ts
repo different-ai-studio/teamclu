@@ -30,11 +30,12 @@ describe('resolveAutoPersistModelId', () => {
     expect(base()).toBe(MRU_HEAD)
   })
 
-  it('falls back to the first advertised model the pill would show', () => {
-    // Client MRU must stay untouched (ADR-0007 / recordClientModelPick). A
-    // *session/draft pick* of available[0] is required so the first send runs
-    // the same model the pill already displays when there is no history.
-    expect(base({ localRecentModel: '' })).toBe(LIST_HEAD)
+  it('writes nothing when this client has no history to honour', () => {
+    // Used to return `availableModelIds[0]` here. A pick is durable and
+    // outranks every later signal, so that guess got pinned for good — and
+    // `available` is ordered by provider probe order, which is not stable.
+    // The answer with no history is now "ask the user" (ADR-0007).
+    expect(base({ localRecentModel: '' })).toBeNull()
   })
 
   describe('refuses to write while an input is merely not-yet-known', () => {
@@ -68,15 +69,15 @@ describe('resolveAutoPersistModelId', () => {
         localRecentModel: 'remembered/model',
       }),
     ).toBe('remembered/model')
-    // ...and without history it pins what the pill would show (available[0]),
-    // same as the local agent — still a scope pick, never the client MRU.
+    // ...and without history it declines outright rather than guessing, same
+    // as the local agent.
     expect(
       base({
         agentId: 'some-remote-agent',
         localCatalogStatus: undefined,
         localRecentModel: '',
       }),
-    ).toBe(LIST_HEAD)
+    ).toBeNull()
   })
 
   it('never overrides an answer that already has more authority', () => {
@@ -97,12 +98,13 @@ describe('resolveAutoPersistModelId', () => {
     expect(base({ runtimeInfoLoading: true })).toBeNull()
   })
 
-  it('stops waiting once the probe has settled and pins the displayed model', () => {
-    // 'unknown' / 'empty' end the wait. With a non-empty advertised list the
-    // pill would show available[0]; pin that for send/pill agreement.
-    expect(base({ localCatalogStatus: 'unknown', localRecentModel: '' })).toBe(LIST_HEAD)
-    expect(base({ localCatalogStatus: 'empty', localRecentModel: '' })).toBe(LIST_HEAD)
-    // Settled + history still prefers MRU.
+  it('stops waiting once the probe has settled, but still refuses to guess', () => {
+    // 'unknown' / 'empty' mean we asked and learned nothing. That ends the
+    // wait — but a settled probe is not a model, so with no history there is
+    // still nothing to write.
+    expect(base({ localCatalogStatus: 'unknown', localRecentModel: '' })).toBeNull()
+    expect(base({ localCatalogStatus: 'empty', localRecentModel: '' })).toBeNull()
+    // Settled + history = write, which is what "stops waiting" buys.
     expect(base({ localCatalogStatus: 'unknown', localRecentModel: 'mru/model' })).toBe(
       'mru/model',
     )

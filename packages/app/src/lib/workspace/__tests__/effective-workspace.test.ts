@@ -124,3 +124,24 @@ describe('rememberEffectiveWorkspacePath', () => {
     expect(resolveLocalDaemonCatalogWorkspacePath()).toBe('/projects/mine')
   })
 })
+
+describe('cache races', () => {
+  beforeEach(() => {
+    invalidateEffectiveWorkspacePath()
+    workspaceState.path = null
+  })
+
+  it('does not let a lookup started before remember overwrite the new default', async () => {
+    let resolveRows: (rows: Array<{ path: string; isDefault: boolean }>) => void = () => {}
+    listLocalDaemonWorkspaces.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveRows = resolve
+      }),
+    )
+    const stale = effectiveWorkspacePath()
+    rememberEffectiveWorkspacePath('/Users/me/new-default')
+    resolveRows([{ path: '/Users/me/old-default', isDefault: true }])
+    await expect(stale).resolves.toBe('/Users/me/new-default')
+    expect(peekEffectiveWorkspacePath()).toBe('/Users/me/new-default')
+  })
+})
