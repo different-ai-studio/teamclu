@@ -46,19 +46,29 @@ struct NewTeamAppSheet: View {
             .navigationTitle("新建应用")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                // Icons, not words: the system wraps each in its glass
+                // capsule, and a two-character label crowds the circle.
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button("取消") { dismiss() }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(Color.amux.basalt)
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                            .font(.title3)
+                            .foregroundStyle(Color.amux.onyx)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("取消")
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("创建") { Task { await submit() } }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(
-                            canSubmit ? Color.amux.cinnabar : Color.amux.slate.opacity(0.5)
-                        )
-                        .disabled(!canSubmit)
-                        .accessibilityIdentifier("apps.submitNewAppButton")
+                    Button { Task { await submit() } } label: {
+                        Image(systemName: "checkmark")
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(
+                                canSubmit ? Color.amux.cinnabar : Color.amux.slate.opacity(0.5)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canSubmit)
+                    .accessibilityLabel("创建")
+                    .accessibilityIdentifier("apps.submitNewAppButton")
                 }
             }
             .onAppear { nameFocused = true }

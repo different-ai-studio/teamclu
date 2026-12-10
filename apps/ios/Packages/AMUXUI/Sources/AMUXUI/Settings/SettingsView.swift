@@ -7,6 +7,7 @@ import AMUXCore
 
 public struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     @Environment(\.modelContext) private var modelContext
     /// Injected by AMUXApp's `ContentView` via `.environment(onboarding)`.
     /// Read at this scope to gate the anonymous-upgrade banner. Marked
@@ -660,6 +661,34 @@ public struct SettingsView: View {
 
     // MARK: - About + Sign out
 
+    /// The app ships through TestFlight, which has no API an app can ask
+    /// "is there a newer build?" — so this opens TestFlight, where the
+    /// update (if any) is one tap away. Without the TestFlight app, its
+    /// web page, which links to install it.
+    private var checkForUpdatesRow: some View {
+        Button {
+            Haptics.tap()
+            openURL(URL(string: "itms-beta://")!) { opened in
+                if !opened { openURL(URL(string: "https://testflight.apple.com/")!) }
+            }
+        } label: {
+            HStack {
+                Text("Check for Updates")
+                    .font(.system(size: 14.5))
+                    .foregroundStyle(Color.amux.onyx)
+                Spacer()
+                Image(systemName: "arrow.up.forward.app")
+                    .font(.system(size: 14))
+                    .foregroundStyle(Color.amux.slate)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 13)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RowPressButtonStyle())
+        .accessibilityIdentifier("settings.checkForUpdatesButton")
+    }
+
     private var aboutSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             SettingsSectionLabel(String(localized: "About"))
@@ -669,6 +698,8 @@ public struct SettingsView: View {
                     value: "\(appVersion) (\(buildNumber))",
                     valueIsMonospaced: true
                 )
+                Divider().background(Color.amux.hairline).padding(.leading, 14)
+                checkForUpdatesRow
                 Divider().background(Color.amux.hairline).padding(.leading, 14)
                 SettingsRow(
                     label: "Cloud API",

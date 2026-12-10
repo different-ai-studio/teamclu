@@ -71,6 +71,16 @@
         }
       }
     },
+    "Check for Updates": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检查更新"
+          }
+        }
+      }
+    },
     "No agents yet": {
       "localizations": {
         "zh-Hans": {
