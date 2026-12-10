@@ -92,7 +92,7 @@ function belayoEnvKeys(): Set<string> {
   return namesOnlyEnvKeys(BELAYO_ENV_FILE);
 }
 
-test("Belayo Dokploy and self-host declare the same Cloud API environment", () => {
+test("Belayo Dokploy and self-host declare the shared Cloud API environment", () => {
   const belayo = belayoEnvKeys();
   const compose = composeFcEnvKeys();
   const onlyCompose = [...compose].filter((key) => !belayo.has(key));
@@ -100,11 +100,8 @@ test("Belayo Dokploy and self-host declare the same Cloud API environment", () =
 
   // Self-host uses this selector to choose bundled vs external Supabase.
   assert.deepEqual(onlyCompose.sort(), ["FC_SUPABASE_URL"]);
-  assert.deepEqual(
-    onlyBelayo.sort(),
-    [],
-    "declared for Belayo Dokploy but missing from the self-host allowlist",
-  );
+  // ACK declares this separately in GitOps. Legacy Compose does not set it.
+  assert.deepEqual(onlyBelayo.sort(), ["APPS_FC_TAG_ENV"]);
 });
 
 /**

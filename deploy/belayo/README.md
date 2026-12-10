@@ -44,7 +44,9 @@ Dokploy before rolling the compatible image. The keyring name appears in
 `cloud-api.env.keys` as an allowlist, not a secret injector. Do not print it in
 service-inspect output or shell tracing. `.github/scripts/belayo-rollout.sh`
 updates the image only; apply changed environment through an authorized Dokploy
-Cloud API deployment. Check the running container using the runbook's
+Cloud API deployment. Set `APPS_FC_TAG_ENV=belayo-prod` in the Dokploy Cloud API
+environment to identify newly created Belayo App functions once the compatible
+image is running. Check the running container using the runbook's
 secret-safe `readAppsOriginAuthConfig` command, then deploy a chosen new app and
 verify FC readback before claiming protection. Existing apps are not repaired by
 the image rollout. Follow the two-version key rotation procedure in the runbook.

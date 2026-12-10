@@ -35,7 +35,7 @@ const deploy = {
   },
 } satisfies EnsureFunctionArgs;
 
-for (const config of ["dev", "prod", undefined] as const) {
+for (const config of ["dev", "prod", "belayo-prod", "staging-apac-2", "a".repeat(128), undefined] as const) {
   test(`new FC functions use server tag config ${config ?? "(unset)"}`, async (t) => {
     const ops = computeOps(t, config);
     const client = FcClient.default.prototype;
@@ -60,7 +60,7 @@ for (const config of ["dev", "prod", undefined] as const) {
   });
 }
 
-for (const invalid of ["production", "DEV", ""] as const) {
+for (const invalid of ["DEV", "", "staging apac", "staging\n", "a".repeat(129)] as const) {
   test(`FC deployment rejects invalid tag config ${JSON.stringify(invalid)} before any FC call`, async (t) => {
     const ops = computeOps(t, invalid);
     const get = t.mock.method(FcClient.default.prototype, "getFunction", async () => {
@@ -68,7 +68,7 @@ for (const invalid of ["production", "DEV", ""] as const) {
     });
     const create = t.mock.method(FcClient.default.prototype, "createFunctionWithOptions", async () => {});
 
-    await assert.rejects(ops.ensureFunction("tc-app-1", deploy), /APPS_FC_TAG_ENV.*dev.*prod/);
+    await assert.rejects(ops.ensureFunction("tc-app-1", deploy), /APPS_FC_TAG_ENV.*environment name/);
     assert.equal(get.mock.callCount(), 0);
     assert.equal(create.mock.callCount(), 0);
   });
@@ -77,6 +77,7 @@ for (const invalid of ["production", "DEV", ""] as const) {
 for (const [config, previousTag] of [
   ["dev", "dev"],
   ["prod", "prod"],
+  ["belayo-prod", "belayo-prod"],
   ["prod", undefined],
 ] as const) {
   test(`FC redeploy in ${config} preserves tags with t-env ${previousTag ?? "(unset)"}`, async (t) => {

@@ -142,7 +142,7 @@ export interface FcOpsConfig {
   /** When set, every app function create/update joins this VPC. */
   vpc?: AppsFcVpcConfig;
   /** Trusted deployment environment for tagging new FC resources. */
-  tagEnvironment?: "dev" | "prod";
+  tagEnvironment?: string;
   /**
    * Where the function's own output goes. Omitted (the state every app was in
    * until 2026-09) means Function Compute keeps NO logs at all: not in the
