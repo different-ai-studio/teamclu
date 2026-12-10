@@ -35,8 +35,8 @@ importers:
         specifier: 2.2.0
         version: 2.2.0(react-native@0.86.3(@babel/core@7.29.16(supports-color@8.1.1))(@react-native/metro-config@0.86.3(@babel/core@7.29.16(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.2.18)(react@19.2.9)(supports-color@8.1.1))
       '@sentry/cli':
-        specifier: 3.8.2
-        version: 3.8.2
+        specifier: 4.6.0
+        version: 4.6.0
       '@sentry/react-native':
         specifier: ~8.37.0
         version: 8.37.0(@babel/core@7.29.16(supports-color@8.1.1))(@expo/config-types@57.0.2)(@expo/config@57.0.12(supports-color@8.1.1)(typescript@6.0.3))(@expo/env@2.6.0(supports-color@8.1.1))(dotenv@17.4.2)(expo-router@57.0.32)(expo@57.0.34)(metro-config@0.84.5(supports-color@8.1.1))(metro-resolver@0.84.5)(metro@0.84.5(supports-color@8.1.1))(open@11.0.4)(promise@8.3.0)(react-native@0.86.3(@babel/core@7.29.16(supports-color@8.1.1))(@react-native/metro-config@0.86.3(@babel/core@7.29.16(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.2.18)(react@19.2.9)(supports-color@8.1.1))(react@19.2.9)(rollup@4.60.2)(supports-color@8.1.1)
@@ -2929,6 +2929,11 @@ packages:
     resolution: {integrity: sha512-JbB/UTBPRQREkI6CaxD8Cs0ppNc3YT8CROgRV7WeaqPn7mZOAgTYqtcxiW/OF7OquOIHUd0u6gu2vL+g5ITdHQ==}
     engines: {node: '>= 18'}
     deprecated: Use the sentry package instead.
+    hasBin: true
+
+  '@sentry/cli@4.6.0':
+    resolution: {integrity: sha512-9HLYth2yzh1QREwe23zAicsQPSeLAtXyjyPDJAnhYA7MynC6auifC8bsDlRaTIaEUorYJQNNzXaKByL1rzUgeg==}
+    engines: {node: '>=20.0'}
     hasBin: true
 
   '@sentry/conventions@0.16.0':
@@ -10373,6 +10378,8 @@ snapshots:
       '@sentry/cli-win32-arm64': 3.8.2
       '@sentry/cli-win32-i686': 3.8.2
       '@sentry/cli-win32-x64': 3.8.2
+
+  '@sentry/cli@4.6.0': {}
 
   '@sentry/conventions@0.16.0': {}
 
