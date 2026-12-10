@@ -11,6 +11,7 @@ import {
   phoneAccountTitle,
   type PhoneAccount,
 } from "../phone-login";
+import { HeaderIconButton } from "../../../ui/atoms/HeaderIconButton";
 
 /**
  * One phone number, several accounts: pick which to sign in as. Each row shows
@@ -30,9 +31,7 @@ export function PhoneAccountPickerSheet({
   return (
     <View style={styles.sheet}>
       <View style={styles.header}>
-        <Pressable accessibilityRole="button" hitSlop={8} onPress={onCancel}>
-          <Text style={styles.cancel}>{t("Cancel")}</Text>
-        </Pressable>
+        <HeaderIconButton accessibilityLabel={t("Cancel")} kind="close" onPress={onCancel} size={24} />
         <Text style={styles.title}>{t("Choose account")}</Text>
         <View style={styles.headerSpacer} />
       </View>
@@ -103,10 +102,6 @@ const styles = StyleSheet.create({
     color: colors.onyx,
     ...iosType.body,
     fontWeight: "500",
-  },
-  cancel: {
-    color: colors.cinnabar,
-    ...iosType.body,
   },
   header: {
     alignItems: "center",
