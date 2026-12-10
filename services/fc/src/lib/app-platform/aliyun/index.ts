@@ -23,7 +23,7 @@ import { getAppsS3Client, resolveAppsOss, type AppsOssProfile } from "./oss.js";
 import type { AppStorageOps } from "../../provisioning/app-storage.js";
 import { aliyunRuntimeDiscovery } from "./runtimes.js";
 import { makeAppStorageOps } from "./storage.js";
-import { getFcClient, makeFcOps, readAppsFcVpcConfig, resolveFcEndpoint, type FcOpsConfig } from "./fc.js";
+import { getFcClient, makeFcOps, readAppsFcVpcConfig, resolveFcEndpoint } from "./fc.js";
 import { getSlsClient, makeSlsOps, resolveAppsSls } from "./sls.js";
 import type {
   AppPlatform,
@@ -55,11 +55,13 @@ function aliyunCompute(profile: AppsOssProfile, env: NodeJS.ProcessEnv): Compute
         get vpc() {
           return readAppsFcVpcConfig(env);
         },
-        get tagEnvironment(): FcOpsConfig["tagEnvironment"] {
-          const value = process.env.APPS_FC_TAG_ENV;
+        get tagEnvironment() {
+          const value = env.APPS_FC_TAG_ENV;
           if (value === undefined) return undefined;
-          if (value === "dev" || value === "prod") return value;
-          throw new Error("APPS_FC_TAG_ENV must be dev or prod when configured");
+          if (value.length === 0 || value.length > 128 || /[^a-z0-9-]/.test(value)) {
+            throw new Error("APPS_FC_TAG_ENV must be a 1–128 character environment name using lowercase letters, digits, or hyphens");
+          }
+          return value;
         },
       });
     },

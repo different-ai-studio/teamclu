@@ -29,6 +29,9 @@ public final class SessionListViewModel {
     public private(set) var contentMatchSessionIDs: Set<String> = []
     private var task: Task<Void, Never>?
     private var inboxTask: Task<Void, Never>?
+    /// The pending read-marker write for the session on screen; see
+    /// `markFocusedSessionViewedSoon`.
+    private var focusedReadTask: Task<Void, Never>?
     // Retained so markAsRead() can mutate the same context the ingest uses.
     private var ctx: ModelContext?
 
@@ -316,6 +319,15 @@ public final class SessionListViewModel {
             return
         }
 
+        // The user is looking at this session: the message is read as it
+        // lands. Counting it would leave a badge waiting on the list when
+        // they go back, and so would the server, whose marker still says
+        // "read when opened" — so move that marker forward instead.
+        if sid == CurrentSessionFocus.sessionID {
+            markFocusedSessionViewedSoon(sessionId: sid, sessionsRepo: sessionsRepo)
+            return
+        }
+
         // type == "message" or nil (legacy) — a new message arrived. FC sends
         // it to everyone but the sender, so each one is one more message from
         // someone else: what the server's count measures.
@@ -356,6 +368,20 @@ public final class SessionListViewModel {
             Task {
                 try? await repo.markSessionViewed(sessionId: sid, lastReadMessageId: lastReadMessageId)
             }
+        }
+    }
+
+    /// Moves the server read marker for the session on screen, once per burst:
+    /// an agent reply arrives as several messages, and one write after the
+    /// last of them covers them all (the marker is the server's `now()`).
+    @MainActor
+    private func markFocusedSessionViewedSoon(sessionId: String, sessionsRepo: SessionsRepository?) {
+        guard let repo = sessionsRepo else { return }
+        focusedReadTask?.cancel()
+        focusedReadTask = Task {
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled else { return }
+            try? await repo.markSessionViewed(sessionId: sessionId, lastReadMessageId: nil)
         }
     }
 

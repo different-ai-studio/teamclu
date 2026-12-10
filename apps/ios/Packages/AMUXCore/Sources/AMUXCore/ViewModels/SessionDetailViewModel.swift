@@ -1577,6 +1577,32 @@ public final class SessionDetailViewModel {
         return nil
     }
 
+    /// Marks the session read up to now: local first for instant UI, then the
+    /// server upsert so other devices' next session-list refresh reflects the
+    /// read. Called on open, and again when the user leaves or comes back to
+    /// the screen — messages that land while it is open are read too, and the
+    /// server marker would otherwise still say "read when opened".
+    /// Building the repo on demand avoids plumbing it through every
+    /// SessionDetailView call site; the client is cheap.
+    public func markSessionViewed() {
+        guard let (session, modelContext) = sessionBinding else { return }
+        if session.hasUnread || session.unreadCount > 0 {
+            session.hasUnread = false
+            session.unreadCount = 0
+            try? modelContext.save()
+        }
+        let sessionId = session.sessionId
+        guard !sessionId.isEmpty else { return }
+        Task.detached {
+            guard let config = CloudAPIConfigurationStore.configuration() else { return }
+            let repo = CloudAPIRepositoryFactory.sessionsRepository(
+                configuration: config,
+                accessToken: CloudAccessToken.provider()
+            )
+            try? await repo.markSessionViewed(sessionId: sessionId, lastReadMessageId: nil)
+        }
+    }
+
     public func start(modelContext: ModelContext) {
         // Idempotent on re-appear. SwiftUI's NavigationStack fires the
         // source view's `.onAppear` again when a pushed destination
@@ -1615,24 +1641,7 @@ public final class SessionDetailViewModel {
             dynamicAvailableCommands = cachedCommands
         }
 
-        // Inbox red-dot clear: local first for instant UI, then the
-        // server upsert so other devices' next session-list refresh reflects
-        // the read. Building the repo on demand avoids plumbing it through
-        // every SessionDetailView call site; the SupabaseClient is cheap.
-        if let session, session.hasUnread {
-            session.hasUnread = false
-            try? modelContext.save()
-        }
-        if let sessionId = session?.sessionId {
-            Task.detached {
-                guard let config = CloudAPIConfigurationStore.configuration() else { return }
-                let repo = CloudAPIRepositoryFactory.sessionsRepository(
-                    configuration: config,
-                    accessToken: CloudAccessToken.provider()
-                )
-                try? await repo.markSessionViewed(sessionId: sessionId, lastReadMessageId: nil)
-            }
-        }
+        markSessionViewed()
 
         // Load cached events immediately (works offline). Scope keys on
         // session_id when present so collab-only sessions (no runtime yet)

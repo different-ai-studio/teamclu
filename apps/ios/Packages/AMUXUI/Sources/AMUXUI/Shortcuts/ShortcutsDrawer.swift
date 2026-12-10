@@ -14,10 +14,19 @@ public struct ShortcutsDrawer: View {
     /// `BootstrapFeatureFlags.apps`.
     let appsStore: TeamAppsStore?
     let onOpenApps: () -> Void
+    /// Whether a drag in from the leading edge opens the drawer. The host
+    /// turns it off once a page is pushed, where that edge is the system's
+    /// back swipe.
+    let allowsEdgeOpen: Bool
 
     @Query private var cachedActors: [CachedActor]
     @State private var expandedIDs: Set<String> = []
     @State private var presentedLink: ShortcutLinkPresentation?
+    /// Horizontal finger travel of the drag in progress, nil when none is.
+    /// Set only once the drag reads as horizontal, so a vertical scroll of
+    /// the shortcut list never nudges the drawer.
+    @State private var dragTranslation: CGFloat?
+    @State private var dragIsHorizontal: Bool?
 
     public init(isPresented: Binding<Bool>,
                 store: ShortcutsStore,
@@ -25,7 +34,8 @@ public struct ShortcutsDrawer: View {
                 activeTeam: TeamSummary? = nil,
                 onOpenSettings: @escaping () -> Void,
                 appsStore: TeamAppsStore? = nil,
-                onOpenApps: @escaping () -> Void = {}) {
+                onOpenApps: @escaping () -> Void = {},
+                allowsEdgeOpen: Bool = false) {
         self._isPresented = isPresented
         self.store = store
         self.currentActorID = currentActorID
@@ -33,26 +43,63 @@ public struct ShortcutsDrawer: View {
         self.onOpenSettings = onOpenSettings
         self.appsStore = appsStore
         self.onOpenApps = onOpenApps
+        self.allowsEdgeOpen = allowsEdgeOpen
     }
 
+    /// The drawer stays mounted and parks off screen while closed, so opening
+    /// it animates one offset instead of building the header, the scroll view
+    /// and every shortcut row in the frame the slide starts. Its data loads
+    /// while it is parked and refreshes only once a slide has finished — a
+    /// reload landing mid-slide re-lays the list out under the animation.
     public var body: some View {
         GeometryReader { geometry in
             let drawerWidth = min(360, geometry.size.width * 0.86)
+            let offset = drawerOffset(width: drawerWidth)
+            // 0 parked … 1 fully open; the scrim follows the finger with it.
+            let progress = max(0, min(1, 1 + offset / drawerWidth))
             ZStack(alignment: .leading) {
-                if isPresented {
-                    Color.amux.onyx
-                        .opacity(0.22)
-                        .ignoresSafeArea()
-                        .onTapGesture { close() }
-                        .transition(.opacity)
+                Color.amux.onyx
+                    .opacity(0.22 * progress)
+                    .ignoresSafeArea()
+                    .onTapGesture { close() }
+                    .allowsHitTesting(isPresented)
 
-                    drawer(width: drawerWidth, bottomInset: geometry.safeAreaInsets.bottom)
-                        .transition(.move(edge: .leading))
-                        .gesture(closeDrag)
-                        .zIndex(1)
+                if allowsEdgeOpen && !isPresented {
+                    // Starts below the navigation bar so it never sits on the
+                    // shortcuts button; thin so row taps keep their edge.
+                    Color.clear
+                        .frame(width: 16)
+                        .frame(maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                        .padding(.top, geometry.safeAreaInsets.top + 60)
+                        .ignoresSafeArea(edges: .bottom)
+                        .gesture(drawerDrag(width: drawerWidth))
                 }
+
+                drawer(width: drawerWidth,
+                       topInset: geometry.safeAreaInsets.top,
+                       bottomInset: geometry.safeAreaInsets.bottom)
+                    .offset(x: offset)
+                    // Simultaneous: as a plain `.gesture` the shortcut list's
+                    // scroll view claims the touch, and the drawer only
+                    // jumped at release instead of following the finger.
+                    // The axis lock in `drawerDrag` keeps scrolling apart.
+                    .simultaneousGesture(drawerDrag(width: drawerWidth))
             }
-            .animation(.spring(response: 0.42, dampingFraction: 0.86), value: isPresented)
+            .animation(AMUXAnimation.drawer, value: isPresented)
+            .accessibilityHidden(!isPresented)
+        }
+        .task {
+            await store.reload()
+            await appsStore?.reload()
+        }
+        .task(id: isPresented) {
+            guard isPresented else { return }
+            // Past the open slide (`AMUXAnimation.drawer`, ~0.42s response).
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            await store.reload()
+            await appsStore?.reload()
         }
         .fullScreenCover(item: $presentedLink) { link in
             ShortcutWebScreen(title: link.title, url: link.url) {
@@ -67,9 +114,15 @@ public struct ShortcutsDrawer: View {
     /// deliberately ignores the bottom safe area so its ground runs to the
     /// screen edge, which would otherwise put the pinned footer under the
     /// home indicator.
-    private func drawer(width: CGFloat, bottomInset: CGFloat) -> some View {
+    ///
+    /// The top inset is handed in for the same reason: the drawer runs up
+    /// under the status bar so it covers the navigation bar of the page
+    /// below without that bar having to hide (and the page re-lay out)
+    /// while the drawer slides.
+    private func drawer(width: CGFloat, topInset: CGFloat, bottomInset: CGFloat) -> some View {
         VStack(spacing: 0) {
             profileHeader
+                .padding(.top, topInset)
             shortcutList
             // Pinned, not the last row of the scroll view: it is the drawer's
             // one destination outside shortcuts, and a team with enough of
@@ -79,7 +132,7 @@ public struct ShortcutsDrawer: View {
         .frame(width: width)
         .frame(maxHeight: .infinity, alignment: .top)
         .background(Color.amux.mist)
-        .ignoresSafeArea(edges: [.leading, .bottom])
+        .ignoresSafeArea()
     }
 
     // MARK: - Profile header
@@ -203,9 +256,6 @@ public struct ShortcutsDrawer: View {
         .refreshable {
             await store.reload()
         }
-        .task {
-            await store.reload()
-        }
         .overlay {
             if store.isLoading && allRootNodesAreEmpty {
                 ProgressView().tint(Color.amux.basalt)
@@ -244,7 +294,6 @@ public struct ShortcutsDrawer: View {
                 .padding(.bottom, bottomInset + 10)
             }
             .background(Color.amux.mist)
-            .task { await appsStore.reload() }
         }
     }
 
@@ -370,11 +419,43 @@ public struct ShortcutsDrawer: View {
 
     // MARK: - Gestures
 
-    private var closeDrag: some Gesture {
-        DragGesture(minimumDistance: 16)
+    /// Where the drawer sits: open at 0, parked past the leading edge by a
+    /// little more than its width (so no sliver shows), or under the finger.
+    private func drawerOffset(width: CGFloat) -> CGFloat {
+        guard let t = dragTranslation else { return isPresented ? 0 : -(width + 8) }
+        return isPresented ? min(0, t) : min(0, -width + max(0, t))
+    }
+
+    /// One gesture for both directions: on the open drawer it drags it shut,
+    /// on the edge strip it pulls it out. The drawer follows the finger and,
+    /// on release, settles open or closed by where it is and how fast it was
+    /// thrown — the same spring as a tap, so the two feel alike.
+    private func drawerDrag(width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 10)
+            .onChanged { value in
+                if dragIsHorizontal == nil {
+                    dragIsHorizontal = abs(value.translation.width) > abs(value.translation.height)
+                }
+                guard dragIsHorizontal == true else { return }
+                dragTranslation = value.translation.width
+            }
             .onEnded { value in
-                if value.translation.width < -56 || value.predictedEndTranslation.width < -120 {
-                    close()
+                defer { dragIsHorizontal = nil }
+                guard dragIsHorizontal == true, dragTranslation != nil else {
+                    dragTranslation = nil
+                    return
+                }
+                let travel = value.translation.width
+                let thrown = value.predictedEndTranslation.width
+                let open: Bool
+                if isPresented {
+                    open = !(travel < -width * 0.35 || thrown < -width * 0.5)
+                } else {
+                    open = travel > width * 0.35 || thrown > width * 0.5
+                }
+                withAnimation(AMUXAnimation.drawer) {
+                    isPresented = open
+                    dragTranslation = nil
                 }
             }
     }

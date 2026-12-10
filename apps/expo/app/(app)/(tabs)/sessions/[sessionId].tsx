@@ -256,8 +256,20 @@ export default function SessionDetailRoute() {
       }
     })();
 
+    const leavingActorId = state.currentMemberActorId;
     return () => {
       owned.release();
+      // Leaving reads what landed while the screen was up. The per-message
+      // marks in the controller are fire-and-forget and skip anything that
+      // did not come through a committed message, so the list could still
+      // find a marker older than the last message on the way back.
+      if (leavingActorId) {
+        void createConfiguredSessionsApi(cloudAuth)
+          .markSessionRead(sessionId, leavingActorId, null)
+          .catch(() => {
+            // best-effort
+          });
+      }
     };
   }, [currentTeam, outboxRuntime, sessionId, state.currentMemberActorId, state.route, teamMqtt]);
 
