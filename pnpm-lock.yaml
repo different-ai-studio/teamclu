@@ -48,7 +48,7 @@ importers:
         version: link:../../packages/app
       aliyun-react-native-push:
         specifier: 1.1.1
-        version: 1.1.1(react-native@0.86.3(@babel/core@7.29.16(supports-color@8.1.1))(@react-native/metro-config@0.85.3(@babel/core@7.29.16(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.2.18)(react@19.2.9)(supports-color@8.1.1))(react@19.2.9)
+        version: 1.1.1(react-native@0.86.3(@babel/core@7.29.16(supports-color@8.1.1))(@react-native/metro-config@0.86.3(@babel/core@7.29.16(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.2.18)(react@19.2.9)(supports-color@8.1.1))(react@19.2.9)
       buffer:
         specifier: ^6.0.3
         version: 6.0.3
@@ -11157,10 +11157,10 @@ snapshots:
       json-schema-traverse: 1.0.0
       require-from-string: 2.0.2
 
-  aliyun-react-native-push@1.1.1(react-native@0.86.3(@babel/core@7.29.16(supports-color@8.1.1))(@react-native/metro-config@0.85.3(@babel/core@7.29.16(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.2.18)(react@19.2.9)(supports-color@8.1.1))(react@19.2.9):
+  aliyun-react-native-push@1.1.1(react-native@0.86.3(@babel/core@7.29.16(supports-color@8.1.1))(@react-native/metro-config@0.86.3(@babel/core@7.29.16(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.2.18)(react@19.2.9)(supports-color@8.1.1))(react@19.2.9):
     dependencies:
       react: 19.2.9
-      react-native: 0.86.3(@babel/core@7.29.16(supports-color@8.1.1))(@react-native/metro-config@0.85.3(@babel/core@7.29.16(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.2.18)(react@19.2.9)(supports-color@8.1.1)
+      react-native: 0.86.3(@babel/core@7.29.16(supports-color@8.1.1))(@react-native/metro-config@0.86.3(@babel/core@7.29.16(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.2.18)(react@19.2.9)(supports-color@8.1.1)
 
   anser@1.4.10: {}
 
