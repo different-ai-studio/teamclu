@@ -1,6 +1,6 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useTranslation } from "react-i18next";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { impactLight } from "../../../lib/haptics";
@@ -10,6 +10,7 @@ import {
   ComposerAgentButton,
   type ComposerAgent,
 } from "./ComposerAgentButton";
+import { PressableScale } from "../../../ui/atoms/PressableScale";
 
 export type HomeComposerBarProps = {
   /** The default agent's name for the placeholder; null when there is none yet. */
@@ -53,24 +54,26 @@ export function HomeComposerBar({
     >
       <View style={styles.pill}>
         {onPlus ? (
-          <Pressable
+          <PressableScale
             accessibilityLabel={t("Attach")}
             accessibilityRole="button"
-            onPress={onPlus}
-            style={({ pressed }) => [styles.pillButton, pressed ? styles.pressed : null]}
+            onPress={() => {
+              impactLight();
+              onPlus();
+            }}
+            style={styles.pillButton}
             testID="sessions.plusButton"
           >
             <Ionicons color={colors.onyx} name="add" size={26} />
-          </Pressable>
+          </PressableScale>
         ) : null}
-        <Pressable
+        <PressableScale
           accessibilityLabel={t("New Session")}
           accessibilityRole="button"
           onPress={onCompose}
-          style={({ pressed }) => [
+          style={[
             styles.field,
             onPlus ? null : styles.fieldLeading,
-            pressed ? styles.pressed : null,
           ]}
           testID="sessions.composerField"
         >
@@ -78,20 +81,20 @@ export function HomeComposerBar({
             {placeholder ??
               (agentName ? t("Message {{value}}…", { value: agentName }) : t("Message"))}
           </Text>
-        </Pressable>
+        </PressableScale>
         {onVoice ? (
-          <Pressable
+          <PressableScale
             accessibilityLabel={t("Voice")}
             accessibilityRole="button"
             onPress={() => {
               impactLight();
               onVoice();
             }}
-            style={({ pressed }) => [styles.pillButton, pressed ? styles.pressed : null]}
+            style={styles.pillButton}
             testID="sessions.voiceButton"
           >
             <Ionicons color={colors.onyx} name="mic-outline" size={24} />
-          </Pressable>
+          </PressableScale>
         ) : null}
       </View>
       {onPickAgent ? (
@@ -145,8 +148,5 @@ const styles = StyleSheet.create({
   placeholder: {
     color: colors.slate,
     ...typography.body,
-  },
-  pressed: {
-    opacity: 0.7,
   },
 });

@@ -1,8 +1,10 @@
 import { Ionicons } from "@expo/vector-icons";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 
 import { colors, hai, shadows } from "../../../ui/theme";
 import { SessionAvatar } from "./SessionAvatar";
+import { PressableScale } from "../../../ui/atoms/PressableScale";
+import { impactLight } from "../../../lib/haptics";
 
 /** The agent a composer bar shows on its far right. */
 export type ComposerAgent = {
@@ -36,12 +38,19 @@ export function ComposerAgentButton({
   testID?: string;
 }) {
   return (
-    <Pressable
+    <PressableScale
       accessibilityLabel={accessibilityLabel}
       accessibilityRole="button"
       disabled={disabled || !onPress}
-      onPress={onPress}
-      style={({ pressed }) => [styles.button, pressed ? styles.pressed : null]}
+      onPress={
+        onPress
+          ? () => {
+              impactLight();
+              onPress();
+            }
+          : undefined
+      }
+      style={styles.button}
       testID={testID}
     >
       {agent ? (
@@ -68,7 +77,7 @@ export function ComposerAgentButton({
           <Text style={styles.badgeText}>{count}</Text>
         </View>
       ) : null}
-    </Pressable>
+    </PressableScale>
   );
 }
 
@@ -103,8 +112,5 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     width: COMPOSER_BAR_HEIGHT,
     ...shadows.composer,
-  },
-  pressed: {
-    opacity: 0.8,
   },
 });

@@ -233,7 +233,7 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
   pressed: {
-    backgroundColor: "rgba(34,32,29,0.03)",
+    backgroundColor: "rgba(34,32,29,0.07)",
   },
   row: {
     alignItems: "center",

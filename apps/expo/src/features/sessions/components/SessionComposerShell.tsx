@@ -2,7 +2,7 @@ import { Ionicons } from "@expo/vector-icons";
 import type { ComponentProps } from "react";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { colors, hai, radii, shadows, spacing, typography } from "../../../ui/theme";
 import {
@@ -24,6 +24,8 @@ import {
   ComposerAgentButton,
   type ComposerAgent,
 } from "./ComposerAgentButton";
+import { PressableScale } from "../../../ui/atoms/PressableScale";
+import type { UploadingAttachment } from "../pending-attachments";
 
 type SessionComposerShellProps = {
   composerText: string;
@@ -34,6 +36,8 @@ type SessionComposerShellProps = {
   onRemovePendingAttachment?: (path: string) => void;
   onSend: () => void;
   pendingAttachments?: readonly UploadedAttachment[];
+  /** Picked files still uploading: spinner tiles, and send waits for them. */
+  uploadingAttachments?: readonly UploadingAttachment[];
   sendErrorMessage: string | null;
   /** The agents currently addressed, in chip order. */
   selectedAgents?: ReadonlyArray<ComposerAgent>;
@@ -55,6 +59,7 @@ export function SessionComposerShell({
   onOpenAgents,
   onPasteImage,
   pendingAttachments = [],
+  uploadingAttachments = [],
   selectedAgents = [],
   sendErrorMessage,
 }: SessionComposerShellProps) {
@@ -74,7 +79,8 @@ export function SessionComposerShell({
   const [inputFocused, setInputFocused] = useState(false);
   const clipboardHasImage = useClipboardHasImage(Boolean(onPasteImage) && inputFocused);
   const [recordError, setRecordError] = useState<string | null>(null);
-  const hasPendingAttachments = pendingAttachments.length > 0;
+  const hasPendingAttachments = pendingAttachments.length > 0 || uploadingAttachments.length > 0;
+  const isUploadingAttachments = uploadingAttachments.length > 0;
   const rightButton = composerRightButton({
     hasText: composerText.trim().length > 0 || hasPendingAttachments,
     isRecording: recorder.isRecording,
@@ -111,6 +117,16 @@ export function SessionComposerShell({
           style={styles.attachmentTray}
           contentContainerStyle={styles.attachmentTrayContent}
         >
+          {uploadingAttachments.map((upload) => (
+            <View key={upload.id} style={styles.attachmentTile} testID="composer.uploadingTile">
+              {upload.mime?.startsWith("image/") !== false ? (
+                <Image source={{ uri: upload.localUri }} style={styles.attachmentPreviewImage} />
+              ) : null}
+              <View style={styles.uploadingOverlay}>
+                <ActivityIndicator color={colors.paper} size="small" />
+              </View>
+            </View>
+          ))}
           {pendingAttachments.map((attachment) => (
             <PendingAttachmentTile
               attachment={attachment}
@@ -135,16 +151,23 @@ export function SessionComposerShell({
           onPress={() => inputRef.current?.focus()}
           style={styles.pill}
         >
-          <Pressable
+          <PressableScale
             accessibilityLabel={t("Attach")}
             accessibilityRole="button"
             disabled={!onAttach}
-            onPress={onAttach}
-            style={({ pressed }) => [styles.pillButton, pressed ? styles.pressed : null]}
+            onPress={
+              onAttach
+                ? () => {
+                    impactLight();
+                    onAttach();
+                  }
+                : undefined
+            }
+            style={styles.pillButton}
             testID="composer.plusButton"
           >
             <Ionicons color={onAttach ? colors.onyx : colors.slate} name="add" size={26} />
-          </Pressable>
+          </PressableScale>
           <View style={styles.pillField}>
             {inputMode === "waveform" ? (
               <RecordingWaveform level={recorder.level} />
@@ -166,35 +189,34 @@ export function SessionComposerShell({
             )}
           </View>
           {rightButton === "send" ? (
-            <Pressable
+            <PressableScale
               accessibilityLabel={t("Send")}
               accessibilityRole="button"
-              accessibilityState={{ disabled: presentation.isDisabled }}
-              disabled={presentation.isDisabled}
+              accessibilityState={{ disabled: presentation.isDisabled || isUploadingAttachments }}
+              disabled={presentation.isDisabled || isUploadingAttachments}
               onPress={onSend}
-              style={({ pressed }) => [
+              style={[
                 styles.pillButton,
-                pressed && !presentation.isDisabled ? styles.pressed : null,
               ]}
               testID="composer.sendButton"
             >
               <View
                 style={[
                   styles.sendDisc,
-                  presentation.isDisabled ? styles.sendButtonDisabled : null,
+                  presentation.isDisabled || isUploadingAttachments ? styles.sendButtonDisabled : null,
                 ]}
               >
                 <Ionicons color="#FFFFFF" name="arrow-up" size={20} />
               </View>
-            </Pressable>
+            </PressableScale>
           ) : (
-            <Pressable
+            <PressableScale
               accessibilityLabel={
                 rightButton === "stopRecording" ? t("Stop recording") : t("Voice input")
               }
               accessibilityRole="button"
               onPress={handleMicToggle}
-              style={({ pressed }) => [styles.pillButton, pressed ? styles.pressed : null]}
+              style={styles.pillButton}
               testID={rightButton === "stopRecording" ? "composer.stopRecordingButton" : "composer.micButton"}
             >
               {rightButton === "stopRecording" ? (
@@ -204,7 +226,7 @@ export function SessionComposerShell({
               ) : (
                 <Ionicons color={colors.onyx} name="mic-outline" size={24} />
               )}
-            </Pressable>
+            </PressableScale>
           )}
         </Pressable>
 
@@ -257,7 +279,7 @@ function PendingAttachmentTile({
         </View>
       )}
       {onRemove ? (
-        <Pressable
+        <PressableScale
           accessibilityLabel={t("Remove {{value}}", { value: label })}
           accessibilityRole="button"
           hitSlop={6}
@@ -265,7 +287,7 @@ function PendingAttachmentTile({
           style={styles.attachmentRemoveButton}
         >
           <Ionicons color={colors.paper} name="close" size={12} />
-        </Pressable>
+        </PressableScale>
       ) : null}
     </View>
   );
@@ -275,6 +297,16 @@ function PendingAttachmentTile({
 const PILL_BUTTON_SIZE = 44;
 
 const styles = StyleSheet.create({
+  uploadingOverlay: {
+    bottom: 0,
+    left: 0,
+    position: "absolute",
+    right: 0,
+    top: 0,
+    alignItems: "center",
+    backgroundColor: "rgba(34,32,29,0.35)",
+    justifyContent: "center",
+  },
   bar: {
     alignItems: "flex-end",
     flexDirection: "row",
@@ -308,9 +340,6 @@ const styles = StyleSheet.create({
     minHeight: COMPOSER_BAR_HEIGHT,
     paddingHorizontal: 4,
     paddingVertical: 15,
-  },
-  pressed: {
-    opacity: 0.8,
   },
   sendDisc: {
     alignItems: "center",

@@ -412,32 +412,23 @@ export default function SessionsIndexRoute() {
   const defaultComposerAgent =
     composerAgents.find((agent) => agent.actorId === defaultAgentId) ?? null;
   const [agentPickerOpen, setAgentPickerOpen] = useState(false);
-  const [savingDefaultAgentId, setSavingDefaultAgentId] = useState<string | null>(null);
-  const [defaultAgentError, setDefaultAgentError] = useState<string | null>(null);
+  // Optimistic: the tick, the close and the new face happen at once; the
+  // write runs behind it and puts the old default back if it fails.
   const pickDefaultAgent = useCallback(
-    async (agentId: string) => {
-      if (!activeTeamId) return;
-      if (agentId === defaultAgentId) {
-        setAgentPickerOpen(false);
-        return;
-      }
-      setSavingDefaultAgentId(agentId);
-      setDefaultAgentError(null);
-      try {
-        await createActorsApi({ getAccessToken: cloudAccessToken(cloudAuth) }).setMemberDefaultAgent(
-          activeTeamId,
-          agentId,
-        );
-        setDefaultAgentId(agentId);
-        selectionTick();
-        setAgentPickerOpen(false);
-      } catch (err) {
-        setDefaultAgentError(err instanceof Error ? err.message : t("Couldn't set the default agent."));
-      } finally {
-        setSavingDefaultAgentId(null);
-      }
+    (agentId: string) => {
+      setAgentPickerOpen(false);
+      if (!activeTeamId || agentId === defaultAgentId) return;
+      selectionTick();
+      const previous = defaultAgentId;
+      setDefaultAgentId(agentId);
+      void createActorsApi({ getAccessToken: cloudAccessToken(cloudAuth) })
+        .setMemberDefaultAgent(activeTeamId, agentId)
+        .catch((err: unknown) => {
+          setDefaultAgentId(previous);
+          showToast("error", err instanceof Error ? err.message : t("Couldn't set the default agent."));
+        });
     },
-    [activeTeamId, defaultAgentId],
+    [activeTeamId, defaultAgentId, t],
   );
 
   const searchMessageContent = useCallback(
@@ -490,6 +481,7 @@ export default function SessionsIndexRoute() {
         void controller.load();
       }}
       onMarkBatchRead={async (sessionIds) => {
+        selectionTick();
         const actorId = state.currentMemberActorId;
         if (!actorId) return;
         const api = createConfiguredSessionsApi(cloudAuth);
@@ -503,6 +495,7 @@ export default function SessionsIndexRoute() {
         await controller.refresh();
       }}
       onMarkBatchUnread={async (sessionIds) => {
+        selectionTick();
         const actorId = state.currentMemberActorId;
         if (!actorId) return;
         const api = createConfiguredSessionsApi(cloudAuth);
@@ -571,10 +564,7 @@ export default function SessionsIndexRoute() {
       agent={defaultComposerAgent}
       agentName={defaultAgentName}
       onCompose={() => router.push("/(app)/new-session")}
-      onPickAgent={() => {
-        setDefaultAgentError(null);
-        setAgentPickerOpen(true);
-      }}
+      onPickAgent={() => setAgentPickerOpen(true)}
       onPlus={() => router.push("/(app)/attach?target=new-session")}
       onVoice={() => router.push("/(app)/voice-capture")}
     />
@@ -585,12 +575,8 @@ export default function SessionsIndexRoute() {
     >
       <DefaultAgentPickerSheet
         agents={composerAgents}
-        errorMessage={defaultAgentError}
         onClose={() => setAgentPickerOpen(false)}
-        onPick={(agentId) => {
-          void pickDefaultAgent(agentId);
-        }}
-        savingAgentId={savingDefaultAgentId}
+        onPick={pickDefaultAgent}
         selectedAgentId={defaultAgentId}
       />
     </SheetModal>

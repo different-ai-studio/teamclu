@@ -36,6 +36,7 @@ import { MemberPickerSheet } from "./MemberPickerSheet";
 import { SheetModal } from "../../../ui/SheetModal";
 import type { TranslateWithOptions } from "../../../lib/i18n";
 import { showActionSheet, type SheetAction } from "../../../ui/action-sheet";
+import { impactLight } from "../../../lib/haptics";
 
 export type AgentWorkspaceChoice = {
   id: string;
@@ -325,6 +326,7 @@ export function NewSessionScreen({
 
   const handleStart = () => {
     if (!canSubmit) return;
+    impactLight();
     void onCreate({
       firstMessage: firstMessage.trim(),
       collaboratorActorIds: collaborators.map((actor) => actor.actorId),

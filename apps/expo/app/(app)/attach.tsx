@@ -8,7 +8,13 @@ import { useOnboarding } from "../_layout";
 import { uploadAttachment } from "../../src/features/sessions/attachment-upload";
 import { useAppsFeatureEnabled } from "../../src/features/apps/use-apps-feature";
 import { setNewSessionDraftFiles } from "../../src/features/sessions/new-session-draft-files";
-import { appendPendingAttachment } from "../../src/features/sessions/pending-attachments";
+import {
+  appendPendingAttachment,
+  beginAttachmentUpload,
+  endAttachmentUpload,
+} from "../../src/features/sessions/pending-attachments";
+import { selectionTick } from "../../src/lib/haptics";
+import { showToast } from "../../src/ui/Toast";
 import { loadRecentPhotos } from "../../src/features/sessions/recent-photos";
 import { toUploadableJpeg } from "../../src/features/sessions/recent-photo-jpeg";
 import {
@@ -85,9 +91,17 @@ export default function AttachRoute() {
       setErrorMessage(t("Open a session before attaching files."));
       return;
     }
+    // Close at once, like 灵光: the files upload behind the sheet, shown as
+    // spinner tiles in the composer's tray until each one lands.
+    if (isUploading) return;
     setIsUploading(true);
-    try {
-      for (const asset of assets) {
+    const uploads = assets.map((asset) => ({
+      asset,
+      id: beginAttachmentUpload(teamId, sessionId, asset.uri, asset.mime),
+    }));
+    router.back();
+    for (const { asset, id } of uploads) {
+      try {
         const uploaded = await uploadAttachment({
           getAccessToken: cloudAccessToken(cloudAuth),
           teamId,
@@ -96,12 +110,11 @@ export default function AttachRoute() {
           fallbackMime: asset.mime ?? "application/octet-stream",
         });
         appendPendingAttachment(teamId, sessionId, uploaded);
+      } catch (err) {
+        showToast("error", err instanceof Error ? err.message : t("Couldn't upload the file."));
+      } finally {
+        endAttachmentUpload(teamId, sessionId, id);
       }
-      router.back();
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : t("Couldn't upload the file."));
-    } finally {
-      setIsUploading(false);
     }
   };
 
@@ -181,8 +194,11 @@ export default function AttachRoute() {
   return (
     <>
       <AttachmentDrawerSheet
-        errorMessage={errorMessage ?? (isUploading ? t("Uploading…") : null)}
+        busy={isUploading}
+        errorMessage={errorMessage}
         onPickRecentPhoto={(photo) => {
+          if (isUploading) return;
+          selectionTick();
           setErrorMessage(null);
           // The row hands over the library original (HEIC on iPhone); the
           // camera and album tiles already get JPEG from the image picker.

@@ -60,6 +60,7 @@ import {
 } from "../outbox-store";
 import {
   getPendingAttachmentSnapshot,
+  getUploadingAttachmentSnapshot,
   removePendingAttachment,
   subscribePendingAttachments,
 } from "../pending-attachments";
@@ -106,7 +107,7 @@ import {
   type ReadPositionRow,
 } from "../session-read-position";
 import type { SessionMessage, SessionSummary } from "../session-types";
-import { impactLight, selectionTick, successTone } from "../../../lib/haptics";
+import { errorTone, impactLight, impactMedium, selectionTick, successTone } from "../../../lib/haptics";
 import { showActionSheet, type SheetAction } from "../../../ui/action-sheet";
 import { showToast } from "../../../ui/Toast";
 import { propsEqualIgnoringFunctions } from "../../../lib/memo-props";
@@ -126,6 +127,7 @@ import type { PendingAcpQuestion } from "../pending-questions";
 import { AcpQuestionCard } from "../components/AcpQuestionCard";
 import { SheetModal } from "../../../ui/SheetModal";
 import { t } from "../../../lib/i18n";
+import { PressableScale } from "../../../ui/atoms/PressableScale";
 
 type SessionDetailRenderableState = SessionDetailControllerState & {
   status: "empty" | "ready" | "error";
@@ -282,9 +284,9 @@ function SessionHeader({
 
   return (
     <GlassHeader>
-      <Pressable hitSlop={8} onPress={onBack} style={styles.headerSlot}>
+      <PressableScale hitSlop={8} onPress={onBack} style={styles.headerSlot}>
           <Ionicons name="chevron-back" size={26} color={colors.onyx} />
-        </Pressable>
+        </PressableScale>
         {headerAvatars && headerAvatars.length > 0 ? (
           <View style={styles.headerAvatars}>
             {headerAvatars.slice(0, 3).map((avatar, index) => (
@@ -320,7 +322,7 @@ function SessionHeader({
           </View>
         </View>
         {onTogglePlans ? (
-          <Pressable
+          <PressableScale
             accessibilityLabel={plansPanelOpen ? tHook("Hide plans") : tHook("Show plans")}
             accessibilityRole="button"
             hitSlop={8}
@@ -332,12 +334,12 @@ function SessionHeader({
               name="list-outline"
               size={20}
             />
-          </Pressable>
+          </PressableScale>
         ) : null}
         {onShare || onSearch ? (
           // Search and share share one "…" menu, as on iOS, so the header
           // keeps room for the title.
-          <Pressable
+          <PressableScale
             accessibilityLabel={tHook("Conversation options")}
             accessibilityRole="button"
             hitSlop={8}
@@ -351,17 +353,17 @@ function SessionHeader({
             testID="session.optionsMenu"
           >
             <Ionicons color={colors.onyx} name="ellipsis-horizontal" size={20} />
-          </Pressable>
+          </PressableScale>
         ) : null}
-        <Pressable hitSlop={8} onPress={onOpenMembers} style={styles.headerSlot}>
+        <PressableScale hitSlop={8} onPress={onOpenMembers} style={styles.headerSlot}>
           <Ionicons
             name="people-outline"
             size={22}
             color={onOpenMembers ? colors.onyx : colors.slate}
           />
-        </Pressable>
+        </PressableScale>
         {onToggleMute ? (
-          <Pressable
+          <PressableScale
             accessibilityLabel={isMuted ? tHook("Unmute notifications") : tHook("Mute notifications")}
             accessibilityRole="button"
             hitSlop={8}
@@ -373,10 +375,10 @@ function SessionHeader({
               name={isMuted ? "notifications-off-outline" : "notifications-outline"}
               size={20}
             />
-          </Pressable>
+          </PressableScale>
         ) : null}
         {onToggleAutoApprove ? (
-          <Pressable
+          <PressableScale
             accessibilityLabel={
               autoApprove ? tHook("Stop auto-approving permissions") : tHook("Auto-approve permissions")
             }
@@ -391,7 +393,7 @@ function SessionHeader({
               name={autoApprove ? "shield-checkmark" : "shield-checkmark-outline"}
               size={20}
             />
-          </Pressable>
+          </PressableScale>
       ) : null}
     </GlassHeader>
   );
@@ -482,7 +484,7 @@ function ActiveStreamLine({
       ) : null}
       <Text style={styles.turnLiveElapsed}>{formatElapsed(elapsedSeconds)}</Text>
       {onStop ? (
-        <Pressable
+        <PressableScale
           accessibilityLabel={stopLabel}
           accessibilityRole="button"
           hitSlop={10}
@@ -490,7 +492,7 @@ function ActiveStreamLine({
           style={styles.turnStopButton}
         >
           <Ionicons color={colors.cinnabarDeep} name="stop" size={10} />
-        </Pressable>
+        </PressableScale>
       ) : null}
     </View>
   );
@@ -670,7 +672,7 @@ function AgentTurnCard({
                     const icon = kind === "positive" ? "thumbs-up" : "thumbs-down";
                     const messageId = turn.finalMessage!.messageId;
                     return (
-                      <Pressable
+                      <PressableScale
                         accessibilityLabel={kind === "positive" ? tHook("Helpful") : tHook("Not Helpful")}
                         accessibilityRole="button"
                         accessibilityState={{ selected: active }}
@@ -683,7 +685,7 @@ function AgentTurnCard({
                           name={active ? icon : `${icon}-outline`}
                           size={13}
                         />
-                      </Pressable>
+                      </PressableScale>
                     );
                   })}
                 </View>
@@ -817,6 +819,23 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
     () => foldToolResults(state.messages),
     [state.messages],
   );
+
+  // The last running reply here finishing is felt, as 灵光 does when an
+  // answer lands — only on the edge from "replying" to "done".
+  let liveStreamCount = 0;
+  for (const buffer of state.streamingByAgent.values()) {
+    if (!buffer.isComplete) liveStreamCount += 1;
+  }
+  const previousLiveStreamCount = useRef(liveStreamCount);
+  useEffect(() => {
+    if (previousLiveStreamCount.current > 0 && liveStreamCount === 0) successTone();
+    previousLiveStreamCount.current = liveStreamCount;
+  }, [liveStreamCount]);
+
+  // A send that fails is felt, not only shown under the composer.
+  useEffect(() => {
+    if (sendErrorMessage) errorTone();
+  }, [sendErrorMessage]);
 
   // A reply's quoted message, by id — each row used to search every message.
   const messageById = useMemo(
@@ -991,6 +1010,11 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
     subscribePendingAttachments,
     () => getPendingAttachmentSnapshot(state.session.teamId, state.session.sessionId),
     () => getPendingAttachmentSnapshot(state.session.teamId, state.session.sessionId),
+  );
+  const uploadingAttachments = useSyncExternalStore(
+    subscribePendingAttachments,
+    () => getUploadingAttachmentSnapshot(state.session.teamId, state.session.sessionId),
+    () => getUploadingAttachmentSnapshot(state.session.teamId, state.session.sessionId),
   );
 
   const planSnapshots = useMemo<AgentPlanSnapshot[]>(
@@ -1258,6 +1282,7 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
   const showTurnActions = (key: string, turn: AgentTurnFeedItem) => {
     const final = turn.finalMessage;
     if (!final || turn.isActive) return;
+    impactMedium();
     const actions: SheetAction[] = [
       {
         label: tHook("Copy"),
@@ -1656,7 +1681,7 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
           </View>
         ) : null}
         {hasMessages && !isAtBottom ? (
-          <Pressable
+          <PressableScale
             accessibilityLabel={
               newBelowCount > 0
                 ? tHook("{{value}} new messages", { value: newBelowCount })
@@ -1673,7 +1698,7 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
                 <Text style={styles.jumpBadgeText}>{formatNewMessageCount(newBelowCount)}</Text>
               </View>
             ) : null}
-          </Pressable>
+          </PressableScale>
         ) : null}
       </View>
 
@@ -1687,9 +1712,9 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
             </Text>
           </View>
           {onClearReply ? (
-            <Pressable hitSlop={6} onPress={onClearReply} style={styles.replyBarClose}>
+            <PressableScale hitSlop={6} onPress={onClearReply} style={styles.replyBarClose}>
               <Ionicons color={colors.slate} name="close" size={16} />
-            </Pressable>
+            </PressableScale>
           ) : null}
         </View>
       ) : null}
@@ -1721,6 +1746,7 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
           <SlashCommandsPopup
             candidates={candidates}
             onSelect={(command) => {
+              selectionTick();
               onChangeComposerText(`/${command.name} `);
             }}
           />
@@ -1735,7 +1761,10 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
         return (
           <MentionsPopup
             candidates={candidates}
-            onSelect={(target) => onChangeComposerText(applyMention(composerText, target))}
+            onSelect={(target) => {
+              selectionTick();
+              onChangeComposerText(applyMention(composerText, target));
+            }}
           />
         );
       })()}
@@ -1825,6 +1854,7 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
               }}
               onSend={onSend}
               pendingAttachments={pendingAttachments}
+              uploadingAttachments={uploadingAttachments}
               sendErrorMessage={sendErrorMessage}
             />
           )}

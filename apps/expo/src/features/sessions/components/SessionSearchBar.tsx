@@ -1,8 +1,9 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useTranslation } from "react-i18next";
-import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { StyleSheet, Text, TextInput, View } from "react-native";
 
 import { colors, hai, spacing } from "../../../ui/theme";
+import { PressableScale } from "../../../ui/atoms/PressableScale";
 
 /**
  * Find in this session (iOS #1709 `SessionSearchBar`): the query, "n/m",
@@ -52,7 +53,7 @@ export function SessionSearchBar({
           </Text>
         ) : null}
       </View>
-      <Pressable
+      <PressableScale
         accessibilityLabel={t("Previous match")}
         disabled={!canOlder}
         hitSlop={6}
@@ -60,8 +61,8 @@ export function SessionSearchBar({
         style={styles.navButton}
       >
         <Ionicons color={canOlder ? hai.onyx : colors.slate} name="chevron-up" size={18} />
-      </Pressable>
-      <Pressable
+      </PressableScale>
+      <PressableScale
         accessibilityLabel={t("Next match")}
         disabled={!canNewer}
         hitSlop={6}
@@ -69,10 +70,10 @@ export function SessionSearchBar({
         style={styles.navButton}
       >
         <Ionicons color={canNewer ? hai.onyx : colors.slate} name="chevron-down" size={18} />
-      </Pressable>
-      <Pressable hitSlop={6} onPress={onDone} testID="session.searchDone">
+      </PressableScale>
+      <PressableScale hitSlop={6} onPress={onDone} testID="session.searchDone">
         <Text style={styles.done}>{t("Done")}</Text>
-      </Pressable>
+      </PressableScale>
     </View>
   );
 }

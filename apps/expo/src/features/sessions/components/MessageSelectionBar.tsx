@@ -1,8 +1,9 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useTranslation } from "react-i18next";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 
 import { colors, hai, spacing } from "../../../ui/theme";
+import { PressableScale } from "../../../ui/atoms/PressableScale";
 
 /**
  * Takes the composer's place while messages are being selected (iOS #1709
@@ -32,7 +33,7 @@ export function MessageSelectionBar({
     enabled: boolean,
     destructive = false,
   ) => (
-    <Pressable
+    <PressableScale
       accessibilityLabel={label}
       accessibilityRole="button"
       disabled={!enabled}
@@ -46,7 +47,7 @@ export function MessageSelectionBar({
         size={20}
       />
       <Text style={[styles.actionLabel, !enabled ? styles.disabled : null]}>{label}</Text>
-    </Pressable>
+    </PressableScale>
   );
   return (
     <View style={styles.bar} testID="session.selectionBar">
@@ -55,9 +56,9 @@ export function MessageSelectionBar({
         {action(t("Copy"), "copy-outline", onCopy, hasSelection)}
         {action(t("Forward"), "arrow-redo-outline", onForward, hasSelection)}
         {action(t("Delete"), "trash-outline", onDelete, hasSelection && canDelete, true)}
-        <Pressable hitSlop={6} onPress={onCancel} style={styles.cancel}>
+        <PressableScale hitSlop={6} onPress={onCancel} style={styles.cancel}>
           <Text style={styles.cancelLabel}>{t("Cancel")}</Text>
-        </Pressable>
+        </PressableScale>
       </View>
     </View>
   );

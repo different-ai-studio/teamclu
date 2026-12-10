@@ -6,6 +6,7 @@ import { Hairline } from "../../../ui/atoms/Hairline";
 import { colors, hai, radii, spacing, typography } from "../../../ui/theme";
 import type { ComposerAgent } from "./ComposerAgentButton";
 import { SessionAvatar } from "./SessionAvatar";
+import { PressableScale } from "../../../ui/atoms/PressableScale";
 
 export type DefaultAgentPickerSheetProps = {
   agents: ReadonlyArray<ComposerAgent>;
@@ -37,7 +38,7 @@ export function DefaultAgentPickerSheet({
       <View style={styles.header}>
         <View style={styles.headerSlot} />
         <Text style={styles.title}>{t("Choose Default Agent")}</Text>
-        <Pressable
+        <PressableScale
           accessibilityLabel={t("Close")}
           accessibilityRole="button"
           hitSlop={8}
@@ -45,7 +46,7 @@ export function DefaultAgentPickerSheet({
           style={styles.headerSlot}
         >
           <Ionicons color={colors.onyx} name="close" size={24} />
-        </Pressable>
+        </PressableScale>
       </View>
       <ScrollView contentContainerStyle={styles.body}>
         {agents.length === 0 ? (

@@ -30,7 +30,7 @@ import { PermissionBanner } from "./PermissionBanner";
 import { ToolCallLine } from "./ToolCallLine";
 import { mentionPlainText } from "../mention-display";
 import { toolCallPresentation, type ToolResult } from "../tool-display";
-import { successTone } from "../../../lib/haptics";
+import { impactMedium, successTone } from "../../../lib/haptics";
 
 const HIDDEN_MESSAGE_KINDS = new Set<string>([]);
 
@@ -183,6 +183,8 @@ export function SessionMessageRow({
   const timestamp = formatTimestamp(message.createdAt);
 
   const handleLongPress = () => {
+    // The long-press itself, felt the moment it fires (as iOS context menus do).
+    impactMedium();
     type Action = {
       label: string;
       style?: "default" | "cancel" | "destructive";

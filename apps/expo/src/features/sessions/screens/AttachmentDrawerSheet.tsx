@@ -6,6 +6,7 @@ import { Image, Pressable, ScrollView, StyleSheet, Text, View } from "react-nati
 
 import { Hairline } from "../../../ui/atoms/Hairline";
 import { colors, hai, radii, spacing, typography } from "../../../ui/theme";
+import { PressableScale } from "../../../ui/atoms/PressableScale";
 
 type IconName = ComponentProps<typeof Ionicons>["name"];
 
@@ -30,6 +31,8 @@ export type PlusSheetQuickAction = {
 
 export type AttachmentDrawerSheetProps = {
   errorMessage?: string | null;
+  /** A pick is being handed off; tiles stop taking taps so nothing doubles. */
+  busy?: boolean;
   onPickSource?: (source: AttachmentSource) => void;
   /** Most recent first. Empty without photo library access. */
   recentPhotos?: ReadonlyArray<RecentPhoto>;
@@ -59,6 +62,7 @@ export const PLUS_SHEET_TILE_SIZE = 84;
  */
 export function AttachmentDrawerSheet({
   errorMessage,
+  busy = false,
   onPickSource,
   recentPhotos = [],
   onPickRecentPhoto,
@@ -74,31 +78,31 @@ export function AttachmentDrawerSheet({
         style={styles.rowScroll}
       >
         {SOURCES.map((tile) => (
-          <Pressable
+          <PressableScale
             accessibilityLabel={t(tile.labelKey)}
             accessibilityRole="button"
-            disabled={!onPickSource}
+            disabled={busy || !onPickSource}
             key={tile.source}
             onPress={() => onPickSource?.(tile.source)}
-            style={({ pressed }) => [styles.tile, styles.sourceTile, pressed ? styles.pressed : null]}
+            style={[styles.tile, styles.sourceTile]}
             testID={`plusSheet.source.${tile.source}`}
           >
             <Ionicons color={colors.onyx} name={tile.iconName} size={24} />
             <Text style={styles.sourceLabel}>{t(tile.labelKey)}</Text>
-          </Pressable>
+          </PressableScale>
         ))}
         {recentPhotos.map((photo) => (
-          <Pressable
+          <PressableScale
             accessibilityLabel={t("Photos")}
             accessibilityRole="button"
-            disabled={!onPickRecentPhoto}
+            disabled={busy || !onPickRecentPhoto}
             key={photo.id}
             onPress={() => onPickRecentPhoto?.(photo)}
-            style={({ pressed }) => [styles.tile, pressed ? styles.pressed : null]}
+            style={styles.tile}
             testID="plusSheet.recentPhoto"
           >
             <Image resizeMode="cover" source={{ uri: photo.uri }} style={styles.photo} />
-          </Pressable>
+          </PressableScale>
         ))}
       </ScrollView>
 
@@ -126,15 +130,15 @@ export function AttachmentDrawerSheet({
         <View style={styles.errorBlock}>
           <Text style={styles.errorText}>{errorMessage}</Text>
           {/permission/i.test(errorMessage) ? (
-            <Pressable
+            <PressableScale
               accessibilityRole="button"
               onPress={() => {
                 void Linking.openSettings();
               }}
-              style={({ pressed }) => [styles.openSettings, pressed ? styles.pressed : null]}
+              style={styles.openSettings}
             >
               <Text style={styles.openSettingsText}>{t("Open Settings")}</Text>
-            </Pressable>
+            </PressableScale>
           ) : null}
         </View>
       ) : null}
@@ -190,9 +194,6 @@ const styles = StyleSheet.create({
   photo: {
     height: "100%",
     width: "100%",
-  },
-  pressed: {
-    opacity: 0.75,
   },
   row: {
     gap: spacing.sm,
