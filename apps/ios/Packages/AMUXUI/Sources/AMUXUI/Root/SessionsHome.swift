@@ -161,7 +161,8 @@ public struct SessionsHome: View {
                                 activeTeam: activeTeam,
                                 onOpenSettings: { showSettings = true },
                                 appsStore: teamAppsStore,
-                                onOpenApps: { showApps = true })
+                                onOpenApps: { showApps = true },
+                                allowsEdgeOpen: navigationPath.isEmpty && !isEditing)
             }
         }
         // Actor and app pages present their own "new session" sheet from
@@ -183,13 +184,9 @@ public struct SessionsHome: View {
             guard show, navigationPath.last != "members" else { return }
             navigationPath = ["members"]
         }
-        // Hide the navbar (shortcuts button, title, menu) while the drawer is
-        // open. Otherwise the leading grid icon peeks out above the drawer's
-        // top edge, competing with its immersive content.
-        .toolbarVisibility(
-            showShortcuts ? .hidden : .automatic,
-            for: .navigationBar
-        )
+        // The navbar stays put while the drawer is open: the drawer runs up
+        // under the status bar and covers it. Hiding it instead re-laid the
+        // large-title list out during the slide, which read as a stutter.
         .overlay(alignment: .top) {
             if navigationPath.isEmpty {
                 ConnectionBannerOverlay(mqtt: mqtt, onReconnect: onReconnect)
@@ -235,9 +232,10 @@ public struct SessionsHome: View {
             ChatMetrics.shared.end(.coldStart)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            // Stays while the shortcuts panel is open (it sits under the
-            // panel's scrim). Removing it changed the list's bottom inset,
-            // and the list jumped back to the top when the panel closed.
+            // Stays in the layout while the shortcuts panel is open, faded
+            // out under its scrim. Removing it changed the list's bottom
+            // inset: the list re-laid out mid-slide and jumped back to the
+            // top when the panel closed. Opacity keeps the layout as it is.
             if !isEditing {
                 HomeComposerBar(
                     agentName: defaultAgentName,
@@ -257,6 +255,9 @@ public struct SessionsHome: View {
                     },
                     onAgentTap: connectedAgentsStore == nil ? nil : { showDefaultAgentPicker = true }
                 )
+                .opacity(showShortcuts ? 0 : 1)
+                .allowsHitTesting(!showShortcuts)
+                .animation(AMUXAnimation.drawer, value: showShortcuts)
             }
         }
         .toolbar {

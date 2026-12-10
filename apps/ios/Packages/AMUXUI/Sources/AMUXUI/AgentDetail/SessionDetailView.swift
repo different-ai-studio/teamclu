@@ -936,6 +936,10 @@ public struct SessionDetailView: View {
                CurrentSessionFocus.sessionID == sid {
                 CurrentSessionFocus.sessionID = nil
             }
+            // Everything that landed while the screen was up has been seen.
+            // Without this the list shows those messages as unread on the
+            // way back (the open-time marker is older than them).
+            viewModel.markSessionViewed()
         }
         // Keep Plans as an overlay, not a top safe-area inset. Changing the
         // inset resizes ScrollView's viewport and makes the message list jump
@@ -1219,6 +1223,12 @@ public struct SessionDetailView: View {
                 viewModel.flushStreamingForBackground()
             case .active:
                 viewModel.discardBackgroundSnapshot()
+                // Back from the background onto this screen: what arrived
+                // meanwhile is on screen now.
+                if let sid = viewModel.session?.sessionId,
+                   CurrentSessionFocus.sessionID == sid {
+                    viewModel.markSessionViewed()
+                }
             case .inactive:
                 break
             @unknown default:
