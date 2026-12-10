@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { AccessibilityInfo, Animated, Easing, Image, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Animated, Easing, StyleSheet, Text, View } from "react-native";
+import { Image } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
 
 import { StatusDot } from "../../../ui/atoms/StatusDot";
@@ -116,7 +117,13 @@ function Tile({ face, fontSize }: { face: SessionAvatarFace; fontSize: number })
   return (
     <View style={[styles.tile, { backgroundColor: bg }]}>
       {face.avatarUrl ? (
-        <Image source={{ uri: face.avatarUrl }} style={StyleSheet.absoluteFill} />
+        <Image
+          cachePolicy="memory-disk"
+          recyclingKey={face.avatarUrl}
+          source={{ uri: face.avatarUrl }}
+          style={StyleSheet.absoluteFill}
+          transition={150}
+        />
       ) : (
         <Text
           adjustsFontSizeToFit

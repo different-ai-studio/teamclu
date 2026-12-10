@@ -28,7 +28,7 @@ import { matchesAnyField } from "../../search/search-matcher";
 import type { SessionAvatarActor } from "../components/SessionAvatar";
 import {
   SESSION_ROW_TEXT_INDENT,
-  SessionRow,
+  SessionRowMemo,
   type SessionRowRuntime,
 } from "../components/SessionRow";
 import { endChatMetric, markChatMetric } from "../../../lib/telemetry/chat-metrics";
@@ -42,6 +42,7 @@ import type { SessionLiveActivity } from "../live-activity";
 import type { SessionContext } from "../session-context-names";
 import type { SessionGroup, SessionSummary, SessionsListState } from "../session-types";
 import { animateNextLayout, listSignature } from "../../../ui/layout-animation";
+import { SwipeableRow, type SwipeableRowAction } from "../../../ui/SwipeableRow";
 
 type SessionsListScreenProps = {
   /** Extra bottom inset so content clears the floating tab bar. */
@@ -179,6 +180,13 @@ type SessionListRowProps = {
   selectedSessionId: string | null;
   selection: ReadonlySet<string>;
   selectionMode: boolean;
+  /** Swipe actions for a row (leading, trailing); none when left out. */
+  swipeActionsFor?: (session: SessionSummary) => SessionSwipeActions;
+};
+
+type SessionSwipeActions = {
+  leading: SwipeableRowAction[];
+  trailing: SwipeableRowAction[];
 };
 
 /**
@@ -204,10 +212,12 @@ function renderSessionListRow(
     selectedSessionId,
     selection,
     selectionMode,
+    swipeActionsFor,
   }: SessionListRowProps,
 ) {
   const checked = selection.has(session.sessionId);
-  return (
+  const swipe = !selectionMode && swipeActionsFor ? swipeActionsFor(session) : null;
+  const row = (
     <View
       key={session.sessionId}
       style={[styles.sessionRowOuter, checked ? styles.sessionRowChecked : null]}
@@ -221,7 +231,7 @@ function renderSessionListRow(
           </View>
         ) : null}
         <View style={{ flex: 1 }}>
-          <SessionRow
+          <SessionRowMemo
             actorsById={actorsById}
             currentActorId={currentActorId}
             onOpenApp={selectionMode ? undefined : onOpenApp}
@@ -246,6 +256,16 @@ function renderSessionListRow(
         <Hairline style={styles.rowDivider} />
       ) : null}
     </View>
+  );
+  if (!swipe) return row;
+  return (
+    <SwipeableRow
+      key={session.sessionId}
+      leadingActions={swipe.leading}
+      trailingActions={swipe.trailing}
+    >
+      {row}
+    </SwipeableRow>
   );
 }
 
@@ -535,35 +555,151 @@ export function SessionsListScreen({
     previousListShape.current = { rows: rowSignature, selecting: selectionMode };
   }
 
-  const rowProps: SessionListRowProps = {
-    actorsById,
-    currentActorId,
-    onOpenApp,
-    activityBySessionId,
-    contextBySessionId,
-    draftBySessionId,
-    mutedSessionIds,
-    onLongPressSession: (id) => {
-      if (selectionMode) {
-        toggleSelection(id);
-      } else {
-        showRowContextMenu(id);
-      }
-    },
-    onSelectSession: (id) => {
-      if (selectionMode) {
-        toggleSelection(id);
-      } else {
-        dismissSearchKeyboard();
-        onSelectSession(id);
-      }
-    },
-    pinnedSessionIds,
-    runtimeBySessionId,
-    selectedSessionId: selectedSessionId ?? null,
-    selection,
+  // Row handlers read the newest callbacks through a ref, so they keep one
+  // identity across renders and the memoized rows (SessionRowMemo) neither
+  // re-render nor call a stale handler when unrelated state changes.
+  const rowHandlersRef = useRef({
     selectionMode,
+    toggleSelection,
+    showRowContextMenu,
+    dismissSearchKeyboard,
+    onSelectSession,
+    onOpenApp,
+  });
+  rowHandlersRef.current = {
+    selectionMode,
+    toggleSelection,
+    showRowContextMenu,
+    dismissSearchKeyboard,
+    onSelectSession,
+    onOpenApp,
   };
+  const handleRowLongPress = useCallback((id: string) => {
+    const h = rowHandlersRef.current;
+    if (h.selectionMode) h.toggleSelection(id);
+    else h.showRowContextMenu(id);
+  }, []);
+  const handleRowPress = useCallback((id: string) => {
+    const h = rowHandlersRef.current;
+    if (h.selectionMode) {
+      h.toggleSelection(id);
+    } else {
+      h.dismissSearchKeyboard();
+      h.onSelectSession(id);
+    }
+  }, []);
+  const handleOpenApp = useCallback((appId: string) => {
+    rowHandlersRef.current.onOpenApp?.(appId);
+  }, []);
+
+  // Swipe right: pin and read state; swipe left: mute and archive. The
+  // same handlers as the long-press menu.
+  const swipeActionsFor = useCallback(
+    (session: SessionSummary): SessionSwipeActions => {
+      const id = session.sessionId;
+      const isPinned = pinnedSessionIds?.has(id) ?? false;
+      const isMuted = mutedSessionIds?.has(id) ?? false;
+      const isUnread = (session.unreadCount ?? 0) > 0;
+      const leading: SwipeableRowAction[] = [];
+      if (onTogglePin) {
+        leading.push({
+          label: isPinned ? t("Unpin") : t("Pin"),
+          iconName: isPinned ? "pin-outline" : "pin",
+          onPress: () => {
+            animateNextLayout();
+            void onTogglePin(id);
+          },
+        });
+      }
+      if (isUnread ? onMarkBatchRead : onMarkBatchUnread) {
+        leading.push({
+          label: isUnread ? t("Mark as read") : t("Mark as unread"),
+          iconName: isUnread ? "mail-open-outline" : "mail-unread-outline",
+          onPress: () => void (isUnread ? onMarkBatchRead : onMarkBatchUnread)?.([id]),
+        });
+      }
+      const trailing: SwipeableRowAction[] = [];
+      if (onToggleMute) {
+        trailing.push({
+          label: isMuted ? t("Unmute notifications") : t("Mute notifications"),
+          iconName: isMuted ? "notifications-outline" : "notifications-off-outline",
+          onPress: () => void onToggleMute(id, !isMuted),
+        });
+      }
+      if (onArchiveBatch) {
+        trailing.push({
+          label: t("Archive"),
+          iconName: "archive-outline",
+          destructive: true,
+          onPress: () => {
+            animateNextLayout();
+            void onArchiveBatch([id]);
+          },
+        });
+      }
+      return { leading, trailing };
+    },
+    [
+      pinnedSessionIds,
+      mutedSessionIds,
+      onTogglePin,
+      onMarkBatchRead,
+      onMarkBatchUnread,
+      onToggleMute,
+      onArchiveBatch,
+      t,
+    ],
+  );
+
+  const rowProps = useMemo<SessionListRowProps>(
+    () => ({
+      actorsById,
+      currentActorId,
+      onOpenApp: onOpenApp ? handleOpenApp : undefined,
+      activityBySessionId,
+      contextBySessionId,
+      draftBySessionId,
+      mutedSessionIds,
+      onLongPressSession: handleRowLongPress,
+      onSelectSession: handleRowPress,
+      pinnedSessionIds,
+      runtimeBySessionId,
+      selectedSessionId: selectedSessionId ?? null,
+      selection,
+      selectionMode,
+      swipeActionsFor,
+    }),
+    [
+      actorsById,
+      currentActorId,
+      onOpenApp,
+      handleOpenApp,
+      activityBySessionId,
+      contextBySessionId,
+      draftBySessionId,
+      mutedSessionIds,
+      handleRowLongPress,
+      handleRowPress,
+      pinnedSessionIds,
+      runtimeBySessionId,
+      selectedSessionId,
+      selection,
+      selectionMode,
+      swipeActionsFor,
+    ],
+  );
+
+  const renderListItem = useCallback(
+    ({ item }: { item: SessionListItem }) =>
+      item.kind === "header" ? (
+        <SectionEyebrow label={t(item.label)} style={styles.listGroupLabel} />
+      ) : (
+        <View onTouchStart={dismissSearchKeyboard}>
+          {renderSessionListRow(item.session, item.isLastInGroup, rowProps)}
+        </View>
+      ),
+    [dismissSearchKeyboard, rowProps, t],
+  );
 
   const handleShortcuts = () => {
     if (onShortcuts) {
@@ -718,15 +854,7 @@ export function SessionsListScreen({
           tintColor={colors.slate}
         />
       }
-      renderItem={({ item }) =>
-        item.kind === "header" ? (
-          <SectionEyebrow label={t(item.label)} style={styles.listGroupLabel} />
-        ) : (
-          <View onTouchStart={dismissSearchKeyboard}>
-            {renderSessionListRow(item.session, item.isLastInGroup, rowProps)}
-          </View>
-        )
-      }
+      renderItem={renderListItem}
       style={{ flex: 1 }}
     />
 

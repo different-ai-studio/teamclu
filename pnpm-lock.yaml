@@ -79,6 +79,9 @@ importers:
       expo-haptics:
         specifier: ^57.0.3
         version: 57.0.3(expo@57.0.34)
+      expo-image:
+        specifier: ~57.0.5
+        version: 57.0.5(expo@57.0.34)(react-native@0.86.3(@babel/core@7.29.16(supports-color@8.1.1))(@react-native/metro-config@0.86.3(@babel/core@7.29.16(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.2.18)(react@19.2.9)(supports-color@8.1.1))(react@19.2.9)
       expo-image-manipulator:
         specifier: ~57.0.23
         version: 57.0.23(expo@57.0.34)
@@ -4728,6 +4731,17 @@ packages:
     resolution: {integrity: sha512-MSc6fK3V+1JXyricu/bbd5yfydiV8KApP1Zn2XUI+OqbPp28l9DNkqcrNkmD78ZmFBSQcCU0nPh8hqpcVOUgRQ==}
     peerDependencies:
       expo: '*'
+
+  expo-image@57.0.5:
+    resolution: {integrity: sha512-jOm5lofaIKXhQ7i0Hz3I5JuNULw/aghmpIPZXddwQcEtw8+wUhlozq3M7LbsOrcsBEapcG4jFs85DsfuFoz1tQ==}
+    peerDependencies:
+      expo: '*'
+      react: '*'
+      react-native: '*'
+      react-native-web: '*'
+    peerDependenciesMeta:
+      react-native-web:
+        optional: true
 
   expo-intent-launcher@57.0.1:
     resolution: {integrity: sha512-BYiPEOUeW3AkW/uxEESbS2UBw9LasJ8Heb6A8kF9Ueh6pqrXQHMNJFHzfrOP8qZfv9G2e8CTzrtzpN5p0vH5fA==}
@@ -12241,6 +12255,13 @@ snapshots:
     dependencies:
       expo: 57.0.34(4a9393b3c90fb4a1f043f41cde5e3608)
       expo-image-loader: 57.0.1(expo@57.0.34)
+
+  expo-image@57.0.5(expo@57.0.34)(react-native@0.86.3(@babel/core@7.29.16(supports-color@8.1.1))(@react-native/metro-config@0.86.3(@babel/core@7.29.16(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.2.18)(react@19.2.9)(supports-color@8.1.1))(react@19.2.9):
+    dependencies:
+      expo: 57.0.34(4a9393b3c90fb4a1f043f41cde5e3608)
+      react: 19.2.9
+      react-native: 0.86.3(@babel/core@7.29.16(supports-color@8.1.1))(@react-native/metro-config@0.86.3(@babel/core@7.29.16(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.2.18)(react@19.2.9)(supports-color@8.1.1)
+      sf-symbols-typescript: 2.2.0
 
   expo-intent-launcher@57.0.1(expo@57.0.34):
     dependencies:

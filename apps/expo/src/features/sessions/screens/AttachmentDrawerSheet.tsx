@@ -2,7 +2,8 @@ import { Ionicons } from "@expo/vector-icons";
 import * as Linking from "expo-linking";
 import type { ComponentProps } from "react";
 import { useTranslation } from "react-i18next";
-import { Image, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Image } from "expo-image";
 
 import { Hairline } from "../../../ui/atoms/Hairline";
 import { colors, hai, radii, spacing, typography } from "../../../ui/theme";
@@ -101,7 +102,14 @@ export function AttachmentDrawerSheet({
             style={styles.tile}
             testID="plusSheet.recentPhoto"
           >
-            <Image resizeMode="cover" source={{ uri: photo.uri }} style={styles.photo} />
+            <Image
+              cachePolicy="memory"
+              contentFit="cover"
+              recyclingKey={photo.id}
+              source={{ uri: photo.uri }}
+              style={styles.photo}
+              transition={120}
+            />
           </PressableScale>
         ))}
       </ScrollView>

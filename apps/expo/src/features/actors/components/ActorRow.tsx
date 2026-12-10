@@ -1,4 +1,5 @@
-import { Image, StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
+import { Image } from "expo-image";
 
 import { StatusDot } from "../../../ui/atoms/StatusDot";
 import { colors, hai, iosType, radii, spacing } from "../../../ui/theme";
@@ -152,7 +153,10 @@ export function ActorRow({ actor, isMe = false }: ActorRowProps) {
           {actor.avatarUrl ? (
             <Image
               accessibilityRole="image"
+              cachePolicy="memory-disk"
+              recyclingKey={actor.avatarUrl}
               source={{ uri: actor.avatarUrl }}
+              transition={150}
               style={[styles.avatarImage, { borderRadius: avatar.isSquare ? 10 : 999 }]}
             />
           ) : (

@@ -2,7 +2,8 @@ import { Ionicons } from "@expo/vector-icons";
 import type { ComponentProps } from "react";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Image } from "expo-image";
 
 import { colors, hai, radii, shadows, spacing, typography } from "../../../ui/theme";
 import {
@@ -133,7 +134,11 @@ export function SessionComposerShell({
               testID="composer.uploadingTile"
             >
               {upload.mime?.startsWith("image/") !== false ? (
-                <Image source={{ uri: upload.localUri }} style={styles.attachmentPreviewImage} />
+                <Image
+                  contentFit="cover"
+                  source={{ uri: upload.localUri }}
+                  style={styles.attachmentPreviewImage}
+                />
               ) : null}
               <View style={styles.uploadingOverlay}>
                 <ActivityIndicator color={colors.paper} size="small" />
@@ -287,8 +292,11 @@ function PendingAttachmentTile({
       {isImage && attachment.publicUrl ? (
         <Image
           accessibilityLabel={label}
-          resizeMode="cover"
+          cachePolicy="memory-disk"
+          contentFit="cover"
+          recyclingKey={attachment.path}
           source={{ uri: attachment.publicUrl }}
+          transition={150}
           style={styles.attachmentPreviewImage}
         />
       ) : (

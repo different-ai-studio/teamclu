@@ -21,6 +21,8 @@ vi.mock("expo-haptics", () => ({
 }));
 
 vi.mock("../ui/action-sheet", () => ({ showActionSheet: vi.fn() }));
+vi.mock("expo-image", () => ({ Image: "Image" }));
+vi.mock("../ui/SwipeableRow", () => ({ SwipeableRow: "SwipeableRow" }));
 
 // Native animation libraries have no Node build; the layout under test
 // doesn't depend on them.

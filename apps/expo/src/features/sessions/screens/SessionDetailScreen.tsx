@@ -514,6 +514,31 @@ function ActiveStreamLine({
 }
 
 /** Three dots that fade in turn, the IM "typing" mark. */
+const PERMISSION_GRANTED = { granted: true } as const;
+const PERMISSION_DENIED = { granted: false } as const;
+
+/**
+ * The decision already made on a permission-request row, or null. Returns
+ * shared objects so a row's prop keeps its identity between renders.
+ */
+function resolvedPermissionFor(
+  msg: { kind: string; metadata?: unknown; messageId: string },
+  decisions: ReadonlyMap<string, boolean> | undefined,
+): { granted: boolean } | null {
+  if (!decisions || msg.kind.trim().toLowerCase() !== "permission_request") return null;
+  const meta =
+    msg.metadata && typeof msg.metadata === "object"
+      ? (msg.metadata as Record<string, unknown>)
+      : {};
+  const requestId =
+    (typeof meta.tool_id === "string" && meta.tool_id) ||
+    (typeof meta.request_id === "string" && meta.request_id) ||
+    msg.messageId;
+  const decision = decisions.get(requestId);
+  if (decision === undefined) return null;
+  return decision ? PERMISSION_GRANTED : PERMISSION_DENIED;
+}
+
 /**
  * Three dots that pulse in turn on the UI thread (reanimated), instead of a
  * JS timer stepping their opacity every 400 ms.
@@ -1657,21 +1682,7 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
                       ? (requestId, m) => live().onDenyPermission?.(requestId, m)
                       : undefined
                   }
-                  resolvedPermission={(() => {
-                    if (msg.kind.trim().toLowerCase() !== "permission_request")
-                      return null;
-                    const meta =
-                      msg.metadata && typeof msg.metadata === "object"
-                        ? (msg.metadata as Record<string, unknown>)
-                        : {};
-                    const requestId =
-                      (typeof meta.tool_id === "string" && (meta.tool_id as string)) ||
-                      (typeof meta.request_id === "string" &&
-                        (meta.request_id as string)) ||
-                      msg.messageId;
-                    const decision = resolvedPermissionsByRequestId?.get(requestId);
-                    return decision === undefined ? null : { granted: decision };
-                  })()}
+                  resolvedPermission={resolvedPermissionFor(msg, resolvedPermissionsByRequestId)}
                   replyToMessage={replyToMessage}
                   senderName={
                     !isOwn ? senderNames?.get(msg.senderActorId) ?? undefined : undefined

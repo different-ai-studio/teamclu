@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { Ionicons } from "@expo/vector-icons";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
@@ -278,3 +279,33 @@ const styles = StyleSheet.create({
     color: colors.basalt,
   },
 });
+
+/**
+ * Props whose change should redraw a row. Callbacks are left out: the list
+ * passes ones that stay current through a ref (SessionsListScreen), and
+ * comparing them would re-render every row on every list render. A
+ * runtime and a context are compared by what the row shows of them.
+ */
+export function sessionRowPropsEqual(prev: SessionRowProps, next: SessionRowProps): boolean {
+  return (
+    prev.session === next.session &&
+    prev.actorsById === next.actorsById &&
+    prev.currentActorId === next.currentActorId &&
+    prev.isActive === next.isActive &&
+    prev.isMuted === next.isMuted &&
+    prev.isPinned === next.isPinned &&
+    prev.activity === next.activity &&
+    prev.draft === next.draft &&
+    prev.unreadCount === next.unreadCount &&
+    (prev.runtime?.status ?? null) === (next.runtime?.status ?? null) &&
+    (prev.context?.kind ?? null) === (next.context?.kind ?? null) &&
+    (prev.context?.name ?? null) === (next.context?.name ?? null) &&
+    Boolean(prev.onPress) === Boolean(next.onPress) &&
+    Boolean(prev.onLongPress) === Boolean(next.onLongPress) &&
+    Boolean(prev.onOpenApp) === Boolean(next.onOpenApp)
+  );
+}
+
+/** `SessionRow` that skips redraws when nothing it shows has changed. */
+export const SessionRowMemo = memo(SessionRow, sessionRowPropsEqual);
+

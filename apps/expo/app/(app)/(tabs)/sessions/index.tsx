@@ -443,15 +443,21 @@ export default function SessionsIndexRoute() {
     return <Redirect href={href ?? "/"} />;
   }
 
+  // Rebuilt only when sessions or agent presence change, not on every render
+  // of this screen (the rows compare what they show of it).
+  const { runtimeBySessionId } = useMemo(
+    () =>
+      buildSessionRuntimeMaps({
+        sessions: listState.sessions,
+        presenceByAgentId: agentsState.presenceByAgentId,
+        agentActorIds: new Set(agentsState.agents.map((agent) => agent.agentId)),
+      }),
+    [listState.sessions, agentsState.presenceByAgentId, agentsState.agents],
+  );
+
   if (state.currentTeam === null) {
     return <Redirect href="/" />;
   }
-
-  const { runtimeBySessionId } = buildSessionRuntimeMaps({
-    sessions: listState.sessions,
-    presenceByAgentId: agentsState.presenceByAgentId,
-    agentActorIds: new Set(agentsState.agents.map((agent) => agent.agentId)),
-  });
 
   return (
     <View style={styles.home}>

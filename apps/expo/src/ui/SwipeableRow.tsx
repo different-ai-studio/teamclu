@@ -1,7 +1,11 @@
 import { Ionicons } from "@expo/vector-icons";
 import type { ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
-import { Swipeable } from "react-native-gesture-handler";
+import ReanimatedSwipeable, {
+  type SwipeableMethods,
+} from "react-native-gesture-handler/ReanimatedSwipeable";
+
+import { impactMedium } from "../lib/haptics";
 
 import { colors, spacing, typography } from "./theme";
 
@@ -18,70 +22,82 @@ export type SwipeableRowAction = {
 
 export type SwipeableRowProps = {
   children: ReactNode;
-  /** Trailing-edge actions (revealed by swiping left-to-right out from the right edge). */
+  /** Leading-edge actions (revealed by swiping right). */
+  leadingActions?: SwipeableRowAction[];
+  /** Trailing-edge actions (revealed by swiping left). */
   trailingActions?: SwipeableRowAction[];
   /** Whether the row should react to swipes. Default true. */
   enabled?: boolean;
 };
 
 /**
- * Thin wrapper over `react-native-gesture-handler` Swipeable that produces
- * the same "swipe row to reveal action buttons" interaction iOS gets for
- * free via `.swipeActions`. Keeps the row visual untouched — actions are
- * styled with Hai tokens.
+ * Swipe a row to reveal action buttons, like iOS `.swipeActions`. Built on
+ * gesture-handler's ReanimatedSwipeable, so the drag runs on the UI thread;
+ * a firm tap when the actions snap open, and the row closes again once an
+ * action is chosen. Actions are styled with Hai tokens.
  *
  * Requires `GestureHandlerRootView` to be mounted at the app root.
  */
 export function SwipeableRow({
   children,
+  leadingActions = [],
   trailingActions = [],
   enabled = true,
 }: SwipeableRowProps) {
-  if (!enabled || trailingActions.length === 0) {
+  if (!enabled || (leadingActions.length === 0 && trailingActions.length === 0)) {
     return <View>{children}</View>;
   }
 
-  const renderRightActions = () => (
-    <View style={styles.actionGroup}>
-      {trailingActions.map((action) => (
-        <Pressable
-          accessibilityLabel={action.label}
-          accessibilityRole="button"
-          key={action.label}
-          onPress={action.onPress}
-          style={({ pressed }) => [
-            styles.action,
-            action.destructive ? styles.actionDestructive : styles.actionNeutral,
-            pressed ? styles.actionPressed : null,
-          ]}
-        >
-          <Ionicons
-            color={action.destructive ? colors.paper : colors.basalt}
-            name={action.iconName}
-            size={20}
-          />
-          <Text
-            style={[
-              styles.actionLabel,
-              action.destructive ? styles.actionLabelDestructive : null,
+  const renderActions =
+    (actions: SwipeableRowAction[]) =>
+    (_progress: unknown, _translation: unknown, methods: SwipeableMethods) => (
+      <View style={styles.actionGroup}>
+        {actions.map((action) => (
+          <Pressable
+            accessibilityLabel={action.label}
+            accessibilityRole="button"
+            key={action.label}
+            onPress={() => {
+              methods.close();
+              action.onPress();
+            }}
+            style={({ pressed }) => [
+              styles.action,
+              action.destructive ? styles.actionDestructive : styles.actionNeutral,
+              pressed ? styles.actionPressed : null,
             ]}
           >
-            {action.label}
-          </Text>
-        </Pressable>
-      ))}
-    </View>
-  );
+            <Ionicons
+              color={action.destructive ? colors.paper : colors.basalt}
+              name={action.iconName}
+              size={20}
+            />
+            <Text
+              style={[
+                styles.actionLabel,
+                action.destructive ? styles.actionLabelDestructive : null,
+              ]}
+            >
+              {action.label}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+    );
 
   return (
-    <Swipeable
+    <ReanimatedSwipeable
       friction={2}
+      leftThreshold={40}
+      onSwipeableWillOpen={() => impactMedium()}
+      overshootLeft={false}
       overshootRight={false}
-      renderRightActions={renderRightActions}
-      rightThreshold={32}
+      renderLeftActions={leadingActions.length > 0 ? renderActions(leadingActions) : undefined}
+      renderRightActions={trailingActions.length > 0 ? renderActions(trailingActions) : undefined}
+      rightThreshold={40}
     >
       {children}
-    </Swipeable>
+    </ReanimatedSwipeable>
   );
 }
 
