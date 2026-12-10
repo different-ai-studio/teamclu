@@ -166,9 +166,33 @@ export async function updateDaemonWorkspace(input: {
   return workspace
 }
 
-export async function setAgentDefaultWorkspace(agentId: string, workspaceId: string): Promise<void> {
+export async function setAgentDefaultWorkspace(
+  agentId: string,
+  workspaceId: string,
+  opts?: { workspacePath?: string | null },
+): Promise<void> {
   await getBackend().actors.updateAgentDefaults({
     agentId,
     defaultWorkspaceId: workspaceId,
   })
+  // Draft catalog / readiness read the cached daemon default. Switching the
+  // cloud default without refreshing that cache left new-chat showing the old
+  // folder's models while the first send bound the new seat.
+  const path = opts?.workspacePath?.trim() || ''
+  const { rememberEffectiveWorkspacePath, invalidateEffectiveWorkspacePath } = await import(
+    '@/lib/workspace/effective-workspace'
+  )
+  if (path) {
+    rememberEffectiveWorkspacePath(path)
+    const { ensureLocalDaemonCatalog } = await import('@/stores/local-daemon-catalog-store')
+    ensureLocalDaemonCatalog(path, undefined, { force: true })
+  } else {
+    invalidateEffectiveWorkspacePath()
+  }
+  // Drop draft-scoped picks so the pill re-pins against the new catalog
+  // (MRU-if-offered, else available[0]) instead of carrying an old-folder pick.
+  const { useAgentModelPickStore, DRAFT_SESSION_PICK_KEY } = await import(
+    '@/stores/agent-model-pick-store'
+  )
+  useAgentModelPickStore.getState().clearSession(DRAFT_SESSION_PICK_KEY)
 }

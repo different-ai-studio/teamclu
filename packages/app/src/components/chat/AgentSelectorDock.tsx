@@ -7,7 +7,7 @@ import { ModelPickerCommand } from '@/components/model/ModelPickerCommand'
 import { useRuntimeStateStore } from '@/stores/runtime-state-store'
 import { useLocalDaemonCatalogStore } from '@/stores/local-daemon-catalog-store'
 import { resolveAutoPersistModelId } from '@/lib/agent/agent-model-auto-persist'
-import { useWorkspaceStore } from '@/stores/workspace'
+import { useLocalDaemonCatalogWorkspacePath } from '@/lib/workspace/effective-workspace'
 import {
   resolveAgentCatalogModels,
   localRecentModelFallback,
@@ -197,10 +197,11 @@ function AgentPill({
   const { color: dotColor, pulse } = resolveAgentPillDot(effectiveUiState, liveRuntimeInfo)
 
   // Loopback catalog for THIS device. Only ever consulted for the local agent —
-  // a remote agent's models can only come from its own retain.
-  const workspacePath = useWorkspaceStore((s) => s.workspacePath)?.trim() || ''
+  // a remote agent's models can only come from its own retain. Draft chats have
+  // no session seat (ADR-0017); fall back to the daemon default path.
+  const catalogWorkspacePath = useLocalDaemonCatalogWorkspacePath()
   const localCatalog = useLocalDaemonCatalogStore((s) =>
-    isSelf && workspacePath ? s.byWorkspacePath[workspacePath] : undefined,
+    isSelf && catalogWorkspacePath ? s.byWorkspacePath[catalogWorkspacePath] : undefined,
   )
   const remoteDefaultCatalog = useRuntimeStateStore(
     (s) => s.defaultCatalogByActorId?.[agent.id],

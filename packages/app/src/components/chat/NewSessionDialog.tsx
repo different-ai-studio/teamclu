@@ -295,7 +295,9 @@ export function NewSessionDialog() {
     if (!localAgentId || !selectedRegisteredWorkspace) return
     setWorkspaceBusy(true)
     try {
-      await setAgentDefaultWorkspace(localAgentId, selectedRegisteredWorkspace.id)
+      await setAgentDefaultWorkspace(localAgentId, selectedRegisteredWorkspace.id, {
+        workspacePath: selectedRegisteredWorkspace.path,
+      })
       rememberDefaultWorkspaceId([localAgentId], selectedRegisteredWorkspace.id)
       refetch()
       const { toast } = await import('sonner')

@@ -326,7 +326,9 @@ describe('NewSessionDialog', () => {
       fireEvent.click(await screen.findByRole('button', { name: /设为默认/ }))
 
       await waitFor(() => {
-        expect(mocks.setAgentDefaultWorkspace).toHaveBeenCalledWith('agent-1', 'ws-other')
+        expect(mocks.setAgentDefaultWorkspace).toHaveBeenCalledWith('agent-1', 'ws-other', {
+          workspacePath: '/tmp/other',
+        })
         expect(mocks.rememberDefaultWorkspaceId).toHaveBeenCalledWith(['agent-1'], 'ws-other')
       })
     })
