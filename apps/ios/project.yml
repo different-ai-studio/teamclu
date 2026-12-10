@@ -66,7 +66,7 @@ targets:
         SKIP_INSTALL: YES
 
   # Rewrites message pushes before display: readable body, sender avatar.
-  # Links nothing of ours — the two text helpers are compiled in directly.
+  # Links nothing of ours — the text and payload helpers are compiled in directly.
   AMUXNotificationService:
     type: app-extension
     platform: iOS
@@ -74,6 +74,7 @@ targets:
       - path: AMUXNotificationService
       - path: Packages/AMUXCore/Sources/AMUXCore/Mentions/MentionDisplayText.swift
       - path: Packages/AMUXCore/Sources/AMUXCore/Notifications/NotificationPreview.swift
+      - path: Packages/AMUXCore/Sources/AMUXCore/Notifications/PushPayload.swift
     settings:
       base:
         INFOPLIST_FILE: AMUXNotificationService/Info.plist

@@ -26,15 +26,33 @@ public enum AppIconBadge {
         return delivered.filter { $0.threadID == sessionID }.map(\.id)
     }
 
-    /// Set the icon badge. At zero nothing is unread, so every notification
-    /// still sitting in Notification Center is stale too.
+    /// Set the icon badge.
+    ///
+    /// Deliberately leaves Notification Center alone: `count` comes from the
+    /// local cache, which at launch or after a reconnect is older than the
+    /// pushes on screen — clearing on a stale zero swept away notifications
+    /// for messages the list had not heard of yet. `clearDeliveredIfNothingUnread`
+    /// does that, and only after a server refresh.
     @MainActor
     public static func apply(count: Int) async {
+        try? await UNUserNotificationCenter.current().setBadgeCount(count)
+    }
+
+    /// After the session list was just refreshed from the server: when it
+    /// confirms nothing is unread, every notification still in Notification
+    /// Center is stale.
+    @MainActor
+    public static func clearDeliveredIfNothingUnread(confirmedCount: Int) {
+        guard confirmedCount == 0 else { return }
+        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+    }
+
+    /// Sign-out: nothing on this device belongs to the next account.
+    @MainActor
+    public static func reset() async {
         let center = UNUserNotificationCenter.current()
-        try? await center.setBadgeCount(count)
-        if count == 0 {
-            center.removeAllDeliveredNotifications()
-        }
+        try? await center.setBadgeCount(0)
+        center.removeAllDeliveredNotifications()
     }
 
     /// Opening a session reads it: drop its pushes from Notification Center.

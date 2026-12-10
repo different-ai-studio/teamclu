@@ -135,7 +135,7 @@ export function DaemonWorkspacesSection() {
       ? undefined
       : t('settings.daemonWorkspaces.noDaemonDevice', 'No local daemon agent is connected.')
 
-    await setAgentDefaultWorkspace(agentId, workspaceId)
+    await setAgentDefaultWorkspace(agentId, workspaceId, { workspacePath })
 
     const refreshed = await getCurrentDaemonWorkspaceAgent(teamId)
     if (refreshed?.defaultWorkspaceId !== workspaceId) {

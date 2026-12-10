@@ -2,6 +2,7 @@ import { clearCachedMqttUrl } from "../../lib/mqtt/config";
 import { loadPendingInviteToken } from "./pending-invite";
 import { clearComposerDrafts } from "../sessions/composer-drafts";
 import { clearReadPositions } from "../sessions/session-read-position";
+import { defaultAccountCleanup, type AccountCleanup } from "./account-cleanup";
 import {
   initialOnboardingState,
   onboardingReducer,
@@ -61,6 +62,8 @@ export function createOnboardingController(
   /** An invite waiting to be claimed must be claimed before a team is chosen. */
   hasPendingInvite: () => Promise<boolean> = async () =>
     (await loadPendingInviteToken().catch(() => null)) !== null,
+  /** Device state sign-out has to undo besides the auth session. */
+  accountCleanup: AccountCleanup = defaultAccountCleanup,
 ) {
   let state: OnboardingState = initialOnboardingState;
   let activeOperationToken = 0;
@@ -748,7 +751,13 @@ export function createOnboardingController(
 
   const signOut = async () => {
     const token = beginOperation();
+    // Needs the outgoing bearer, so before the session is cleared. Bounded
+    // and swallowed: a slow or failing server must not block sign-out.
+    await accountCleanup.beforeSignOut().catch(() => {});
     await api.signOut();
+    // Cached messages, the outbox, pins, delivered pushes and the badge all
+    // belong to the outgoing account.
+    await accountCleanup.afterSignOut().catch(() => {});
     // The next user must not inherit this one's team.
     await rememberedTeam.clear();
     // The cached broker was fetched with the outgoing user's token and belongs

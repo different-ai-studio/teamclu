@@ -23,10 +23,7 @@ public enum NotificationReply {
     /// Nil unless the payload names both the session and its team — a push
     /// from an FC older than this feature carries no team.
     public static func target(from userInfo: [AnyHashable: Any]) -> Target? {
-        func string(_ key: String) -> String? {
-            guard let value = userInfo[key] as? String, !value.isEmpty else { return nil }
-            return value
-        }
+        func string(_ key: String) -> String? { PushPayload.string(key, in: userInfo) }
         guard let sessionID = string("session_id"), let teamID = string("team_id") else { return nil }
         return Target(
             sessionID: sessionID,

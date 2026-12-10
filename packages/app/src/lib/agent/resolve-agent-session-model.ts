@@ -10,7 +10,7 @@ import {
 } from "@/lib/agent/runtime-state-resolve";
 import { useRuntimeStateStore } from "@/stores/runtime-state-store";
 import { useLocalDaemonCatalogStore } from "@/stores/local-daemon-catalog-store";
-import { useWorkspaceStore } from "@/stores/workspace";
+import { resolveLocalDaemonCatalogWorkspacePath } from "@/lib/workspace/effective-workspace";
 
 /**
  * Which model an agent runs this session's next prompt on.
@@ -43,9 +43,12 @@ export function resolveAgentSessionModel(args: {
   sessionEstablishedModel?: string | null;
 }): { selected: SelectedAgentModel; available: AgentModelOption[] } {
   const byRuntimeId = useRuntimeStateStore.getState().byRuntimeId;
-  const workspacePath = useWorkspaceStore.getState().workspacePath?.trim() || "";
-  const localCatalog = workspacePath
-    ? useLocalDaemonCatalogStore.getState().byWorkspacePath[workspacePath]
+  // Same path the agent pill uses (session seat, else cached daemon default).
+  // Window-only workspacePath left first-send on a draft reading an empty
+  // catalog while the pill already showed the default-workspace models.
+  const catalogWorkspacePath = resolveLocalDaemonCatalogWorkspacePath();
+  const localCatalog = catalogWorkspacePath
+    ? useLocalDaemonCatalogStore.getState().byWorkspacePath[catalogWorkspacePath]
     : undefined;
 
   // Wider than the live retain on purpose: on a cold start no runtime has

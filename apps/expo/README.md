@@ -94,6 +94,27 @@ does not need an app release. `EXPO_PUBLIC_MQTT_URL` overrides the fetch; with
 neither an override nor a cached address the app simply does not connect. The
 native Android bridge is used when available.
 
+### Android push (Aliyun EMAS, #2234)
+
+Android push goes through Aliyun EMAS Mobile Push and its vendor channels
+(`plugins/withAliyunPush.js`), not FCM. The keys are written into the
+AndroidManifest **at prebuild time** from these variables (EAS secrets for
+cloud builds, your shell for local ones). They are never committed; an unset
+one is left out, and that vendor stays off:
+
+- `EMAS_APP_KEY`, `EMAS_APP_SECRET` — the EMAS Android app (required for any
+  push; the AppKey is the same value FC has as `ALIYUN_PUSH_APP_KEY`)
+- `EMAS_HUAWEI_APP_ID`, `EMAS_HONOR_APP_ID`
+- `EMAS_XIAOMI_APP_ID`, `EMAS_XIAOMI_APP_KEY`
+- `EMAS_OPPO_APP_KEY`, `EMAS_OPPO_APP_SECRET`
+- `EMAS_VIVO_APP_ID`, `EMAS_VIVO_API_KEY`
+- `EMAS_MEIZU_APP_ID`, `EMAS_MEIZU_APP_KEY`
+- `EMAS_FCM_SENDER_ID`, `EMAS_FCM_APPLICATION_ID`, `EMAS_FCM_PROJECT_ID`,
+  `EMAS_FCM_API_KEY` (phones abroad)
+
+The plugin pins the EMAS SDK and vendor adapters to one matched set; re-run a
+prebuild after every Expo SDK upgrade.
+
 ## Install
 
 From the repo root:

@@ -31,6 +31,7 @@
 		65085082F4465D5B43C99A9A /* DesktopGuideView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3E733A6BFCE193CA325C33B /* DesktopGuideView.swift */; };
 		6D7C607A8E4F961DF0CEE0ED /* OnboardingNavigation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93B9C49BF75FC26DA4EBA5C5 /* OnboardingNavigation.swift */; };
 		70245B4A62E76BFBC234FE03 /* PushBootstrap.swift in Sources */ = {isa = PBXBuildFile; fileRef = 933101253D0E0056ED286BFB /* PushBootstrap.swift */; };
+		72EC7E3DD294D10126ADDA03 /* PushPayload.swift in Sources */ = {isa = PBXBuildFile; fileRef = F322C2C3725176E5EB6D1618 /* PushPayload.swift */; };
 		770B07D7DCA6D5A3D19E114E /* ServerSettingsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B1DDBE39CD8A28D7D0F9354 /* ServerSettingsSheet.swift */; };
 		78A1361E560B51F7D82BF469 /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D334C7B4938B68897BDF0D95 /* WidgetKit.framework */; };
 		7F0F4EEF70AA892BCD0E3A95 /* AMUXLiveActivityBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4983C2F57F55AD1B1CA1A31 /* AMUXLiveActivityBundle.swift */; };
@@ -148,6 +149,7 @@
 		E16412C0DABEF538623C6257 /* AMUXAuthUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AMUXAuthUITests.swift; sourceTree = "<group>"; };
 		E22D691967D8CFCEC9C7CECF /* NoTeamView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoTeamView.swift; sourceTree = "<group>"; };
 		F057D3FFE11C88B9CF11D13A /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
+		F322C2C3725176E5EB6D1618 /* PushPayload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushPayload.swift; sourceTree = "<group>"; };
 		F467BD534BE686B6EACBD702 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		FDEFC0BF7C8A215582AF7257 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -189,6 +191,7 @@
 			isa = PBXGroup;
 			children = (
 				657D4CAAA0B1D13860E2BF66 /* NotificationPreview.swift */,
+				F322C2C3725176E5EB6D1618 /* PushPayload.swift */,
 			);
 			name = Notifications;
 			path = Packages/AMUXCore/Sources/AMUXCore/Notifications;
@@ -527,6 +530,7 @@
 				46E3922D1525F0049E20C082 /* MentionDisplayText.swift in Sources */,
 				00C46D24ECCAC12B127496CF /* NotificationPreview.swift in Sources */,
 				8E5688662310CB19A74579C6 /* NotificationService.swift in Sources */,
+				72EC7E3DD294D10126ADDA03 /* PushPayload.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

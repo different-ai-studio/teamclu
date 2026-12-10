@@ -7,7 +7,7 @@ import {
 } from '../use-engaged-agent-ui-states'
 
 const mocks = vi.hoisted(() => ({
-  byRuntimeId: {} as Record<string, { info: unknown }>,
+  byRuntimeId: {} as Record<string, { info: unknown; daemonActorId?: string; lastUpdated?: number }>,
   defaultCatalogByActorId: {} as Record<
     string,
     {
@@ -21,6 +21,11 @@ const mocks = vi.hoisted(() => ({
   probeResult: 'reachable' as 'reachable' | 'unreachable',
   localDaemonActorId: 'local-agent' as string | null,
   daemonMqttConnected: true as boolean | null,
+  catalogWorkspacePath: '' as string,
+  localCatalogByPath: {} as Record<
+    string,
+    { status: 'pending' | 'ready' | 'empty' | 'error' | 'unknown'; models: Array<{ id: string; displayName: string }>; fetchedAt: number }
+  >,
 }))
 
 vi.mock('@/stores/runtime-state-store', async (importOriginal) => {
@@ -64,6 +69,19 @@ vi.mock('@/stores/daemon-mqtt-status', () => ({
   useDaemonMqttConnected: () => mocks.daemonMqttConnected,
 }))
 
+vi.mock('@/lib/workspace/effective-workspace', () => ({
+  useLocalDaemonCatalogWorkspacePath: () => mocks.catalogWorkspacePath,
+  useEffectiveWorkspacePath: () => mocks.catalogWorkspacePath || null,
+  effectiveWorkspacePath: async () => mocks.catalogWorkspacePath || null,
+}))
+
+vi.mock('@/stores/local-daemon-catalog-store', () => ({
+  useLocalDaemonCatalogStore: (
+    selector: (s: { byWorkspacePath: typeof mocks.localCatalogByPath }) => unknown,
+  ) => selector({ byWorkspacePath: mocks.localCatalogByPath }),
+  ensureLocalDaemonCatalog: vi.fn(),
+}))
+
 describe('hasAnyNonReadyEngaged', () => {
   it('returns true when any engaged agent is not ready', () => {
     expect(
@@ -92,6 +110,8 @@ describe('useEngagedAgentUiStates', () => {
     mocks.probeResult = 'reachable'
     mocks.localDaemonActorId = 'local-agent'
     mocks.daemonMqttConnected = true
+    mocks.catalogWorkspacePath = ''
+    mocks.localCatalogByPath = {}
   })
 
   it('marks agent offline when presence is false despite active runtime retain', () => {
@@ -311,6 +331,34 @@ describe('useEngagedAgentUiStates', () => {
     )
 
     expect(result.current[0]?.uiState).toBe('ready')
+  })
+
+  it('shows the local agent ready on a draft with no session seat when the daemon default catalog is warm', async () => {
+    // ADR-0017: draft clears the window folder. Catalog must come from the
+    // daemon default path, not useWorkspaceStore.workspacePath.
+    mocks.catalogWorkspacePath = '/Users/me/.amuxd/teams/t1/default'
+    mocks.localCatalogByPath[mocks.catalogWorkspacePath] = {
+      status: 'ready',
+      models: [{ id: 'm1', displayName: 'Model' }],
+      fetchedAt: Date.now(),
+    }
+    // Stale actor-presence LWT must not override /v1/info.mqtt_connected.
+    mocks.presenceByActor['local-agent'] = { online: false }
+    mocks.daemonMqttConnected = true
+    mocks.probeResult = 'reachable'
+
+    const { result } = renderHook(() =>
+      useEngagedAgentUiStates(
+        [{ id: 'local-agent', displayName: 'HGBot-win' }],
+        new Map(),
+        new Set(),
+        { kind: 'draft' },
+      ),
+    )
+
+    await waitFor(() => {
+      expect(result.current[0]?.uiState).toBe('ready')
+    })
   })
 
   it('does not keep a remote draft connecting only because its machine advertises no models', () => {

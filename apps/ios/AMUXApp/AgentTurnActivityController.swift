@@ -38,6 +38,13 @@ final class AgentTurnActivityController: TurnActivitySink {
     private var tokenWatchers: [String: Task<Void, Never>] = [:]
     /// The token last reported for each session, retired when it ends.
     private var reportedTokens: [String: String] = [:]
+    /// The agent each session's activity follows, sent with its token.
+    private var agentBySession: [String: String] = [:]
+    /// Token upload attempts before giving up on the server-side end.
+    private let tokenReportAttempts = 3
+    /// An activity left over from an earlier launch with no update for this
+    /// long belongs to a turn nothing here is following any more.
+    private let leftoverActivityAge: TimeInterval = 2 * 60 * 60
 
     private func activity(for sessionID: String) -> Activity<AgentTurnAttributes>? {
         Self.live(sessionID)
@@ -63,6 +70,7 @@ final class AgentTurnActivityController: TurnActivitySink {
             if samePhase, Date.now.timeIntervalSince(previous.at) < minimumUpdateInterval { return }
         }
         lastUpdate[snapshot.sessionID] = (state, .now)
+        if let agent = snapshot.agentActorID { agentBySession[snapshot.sessionID] = agent }
         let content = ActivityContent(state: state, staleDate: .now.addingTimeInterval(staleAfter))
 
         if activity(for: snapshot.sessionID) != nil {
@@ -111,21 +119,68 @@ final class AgentTurnActivityController: TurnActivitySink {
     private func watchPushToken(sessionID: String) {
         guard let reporter = tokenReporter else { return }
         tokenWatchers.removeValue(forKey: sessionID)?.cancel()
+        let agentActorID = agentBySession[sessionID]
+        let attempts = tokenReportAttempts
         tokenWatchers[sessionID] = Task.detached { [weak self] in
             guard let activity = Self.live(sessionID) else { return }
             for await data in activity.pushTokenUpdates {
                 if Task.isCancelled { return }
                 let token = apnsTokenHex(data)
-                do {
-                    try await reporter.register(sessionID: sessionID, token: token)
-                    await self?.noteReported(token, sessionID: sessionID)
-                } catch {
-                    // The activity still ends locally or goes stale; a lost
-                    // token only costs the server-side end.
-                    NSLog("[live-activity] token report failed: \(error.localizedDescription)")
+                // A few tries, backing off: without the token the server
+                // cannot end the activity once the app is gone.
+                for attempt in 1...attempts {
+                    do {
+                        try await reporter.register(sessionID: sessionID, token: token, agentActorID: agentActorID)
+                        await self?.noteReported(token, sessionID: sessionID)
+                        break
+                    } catch {
+                        NSLog("[live-activity] token report failed (try \(attempt)): \(error.localizedDescription)")
+                        guard attempt < attempts else { break }
+                        try? await Task.sleep(for: .seconds(Double(1 << attempt)))
+                        if Task.isCancelled { return }
+                    }
                 }
             }
         }
+    }
+
+    /// Launch: end activities an earlier run left behind that have gone
+    /// quiet for hours — their turn is long over, and nothing in this run
+    /// will end them (the token watcher died with the old process).
+    func endLeftoverActivities() {
+        let cutoff = Date.now.addingTimeInterval(-leftoverActivityAge)
+        for activity in Activity<AgentTurnAttributes>.activities
+        where activity.activityState == .active && lastUpdate[activity.attributes.sessionID] == nil {
+            let state = activity.content.state
+            guard state.phase == .done || state.updatedAt < cutoff else { continue }
+            let sessionID = activity.attributes.sessionID
+            Task.detached {
+                await Self.live(sessionID)?.end(nil, dismissalPolicy: .immediate)
+            }
+        }
+    }
+
+    /// Sign-out: every activity on the lock screen is the old account's.
+    func endAll() async {
+        for task in deferredEnds.values { task.cancel() }
+        deferredEnds.removeAll()
+        for task in tokenWatchers.values { task.cancel() }
+        tokenWatchers.removeAll()
+        if let reporter = tokenReporter {
+            // Best effort while the bearer still works; the server prunes
+            // whatever this misses.
+            for (sessionID, token) in reportedTokens {
+                Task.detached { try? await reporter.unregister(sessionID: sessionID, token: token) }
+            }
+        }
+        reportedTokens.removeAll()
+        lastUpdate.removeAll()
+        agentBySession.removeAll()
+        await Task.detached {
+            for activity in Activity<AgentTurnAttributes>.activities {
+                await activity.end(nil, dismissalPolicy: .immediate)
+            }
+        }.value
     }
 
     private func noteReported(_ token: String, sessionID: String) {
@@ -141,6 +196,7 @@ final class AgentTurnActivityController: TurnActivitySink {
             Task.detached { try? await reporter.unregister(sessionID: sessionID, token: token) }
         }
         let previous = lastUpdate.removeValue(forKey: sessionID)
+        agentBySession.removeValue(forKey: sessionID)
         guard let activity = activity(for: sessionID) else { return }
         let state = AgentTurnAttributes.ContentState(
             phase: .done,

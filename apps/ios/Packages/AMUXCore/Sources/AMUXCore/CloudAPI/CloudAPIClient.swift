@@ -19,28 +19,46 @@ public enum CloudAPIError: LocalizedError, Sendable {
 
 public typealias CloudAPISend = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
 
+/// Given the bearer a request was refused with (401), returns the bearer to
+/// retry it with — normally after a token refresh.
+public typealias CloudAPIUnauthorizedHandler = @Sendable (_ staleToken: String) async throws -> String
+
 public struct CloudAPIClient: Sendable {
     public let baseURL: URL
     private let accessToken: @Sendable () async throws -> String
     private let send: CloudAPISend
+    private let onUnauthorized: CloudAPIUnauthorizedHandler?
 
+    /// `onUnauthorized`: how a 401 is recovered from — one refresh, then the
+    /// request is sent once more. By default the app's shared `SessionStore`
+    /// for this server does the refresh (`CloudAccessToken`); with no store
+    /// registered for it the 401 is returned as is.
     public init(
         configuration: CloudAPIConfiguration,
         accessToken: @escaping @Sendable () async throws -> String,
-        send: @escaping CloudAPISend = CloudAPIClient.urlSessionSend
+        send: @escaping CloudAPISend = CloudAPIClient.urlSessionSend,
+        onUnauthorized: CloudAPIUnauthorizedHandler? = nil
     ) {
-        self.baseURL = configuration.baseURL
+        let baseURL = configuration.baseURL
+        self.init(baseURL: baseURL, accessToken: accessToken, send: send,
+                  onUnauthorized: onUnauthorized ?? { stale in
+                      try await CloudAccessToken.refreshAfterUnauthorized(baseURL: baseURL, staleToken: stale)
+                  })
+    }
+
+    private init(baseURL: URL, accessToken: @escaping @Sendable () async throws -> String,
+                 send: @escaping CloudAPISend, onUnauthorized: CloudAPIUnauthorizedHandler?) {
+        self.baseURL = baseURL
         self.accessToken = accessToken
         self.send = send
+        self.onUnauthorized = onUnauthorized
     }
 
     /// Same bearer and transport, different Cloud API origin (join-link redeem).
+    /// The bearer still belongs to the original server's session, so a 401
+    /// is refreshed there too.
     public func withBaseURL(_ url: URL) -> CloudAPIClient {
-        CloudAPIClient(
-            configuration: CloudAPIConfiguration(baseURL: url),
-            accessToken: accessToken,
-            send: send
-        )
+        CloudAPIClient(baseURL: url, accessToken: accessToken, send: send, onUnauthorized: onUnauthorized)
     }
 
     public func get<T: Decodable & Sendable>(_ path: String, as type: T.Type = T.self) async throws -> T {
@@ -139,7 +157,7 @@ public struct CloudAPIClient: Sendable {
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue(Self.requestID(), forHTTPHeaderField: "X-Request-Id")
 
-        let (data, response) = try await send(request)
+        let (data, response) = try await sendRetryingUnauthorized(request, token: token)
         guard (200..<300).contains(response.statusCode) else {
             let envelope = try? JSONDecoder().decode(CloudAPIErrorEnvelope.self, from: data)
             throw CloudAPIError.requestFailed(
@@ -189,7 +207,7 @@ public struct CloudAPIClient: Sendable {
             request.setValue(contentType, forHTTPHeaderField: "Content-Type")
         }
 
-        let (data, response) = try await send(request)
+        let (data, response) = try await sendRetryingUnauthorized(request, token: token)
         guard (200..<300).contains(response.statusCode) else {
             let envelope = try? JSONDecoder().decode(CloudAPIErrorEnvelope.self, from: data)
             throw CloudAPIError.requestFailed(
@@ -227,7 +245,7 @@ public struct CloudAPIClient: Sendable {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
 
-        let (data, response) = try await send(request)
+        let (data, response) = try await sendRetryingUnauthorized(request, token: token)
         guard (200..<300).contains(response.statusCode) else {
             let envelope = try? JSONDecoder().decode(CloudAPIErrorEnvelope.self, from: data)
             throw CloudAPIError.requestFailed(
@@ -236,6 +254,23 @@ public struct CloudAPIClient: Sendable {
                 message: envelope?.error.message ?? HTTPURLResponse.localizedString(forStatusCode: response.statusCode)
             )
         }
+    }
+
+    /// Sends `request`; on a 401 refreshes the bearer once (`onUnauthorized`)
+    /// and sends it again with the new one. A failed refresh returns the
+    /// original 401 for the caller to handle — a revoked session surfaces
+    /// through `SessionStore.sessionRevocations`, not here. A request built
+    /// with a fixed token gets the same token back and is not resent.
+    private func sendRetryingUnauthorized(_ request: URLRequest, token: String) async throws -> (Data, HTTPURLResponse) {
+        let first = try await send(request)
+        guard first.1.statusCode == 401, let onUnauthorized else { return first }
+        guard let fresh = try? await onUnauthorized(token),
+              !fresh.isEmpty, fresh != token
+        else { return first }
+        var retry = request
+        retry.setValue("Bearer \(fresh)", forHTTPHeaderField: "Authorization")
+        retry.setValue(Self.requestID(), forHTTPHeaderField: "X-Request-Id")
+        return try await send(retry)
     }
 
     public static let urlSessionSend: CloudAPISend = { request in

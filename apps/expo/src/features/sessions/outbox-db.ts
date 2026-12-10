@@ -32,9 +32,26 @@ export type OutboxSqliteDb = {
   getFirstAsync: (sql: string, ...params: unknown[]) => Promise<Record<string, unknown> | null>;
 };
 
+/**
+ * Whose rows a sender may touch. The outbox table is device-wide; without a
+ * scope, the sender running for one account would send rows another account
+ * (or another team) left behind — with the wrong bearer token.
+ */
+export type OutboxScope = { teamId: string; senderActorId: string };
+
 export type OutboxDao = {
   enqueue: (row: NewOutboxRow) => Promise<void>;
-  fetchDue: (now: number) => Promise<OutboxRow[]>;
+  fetchDue: (now: number, scope?: OutboxScope) => Promise<OutboxRow[]>;
+  /**
+   * Rows left `inFlight` by a process that died mid-send are invisible to
+   * `fetchDue`. Put them back to `pending` on start; the replay is safe
+   * because the insert is idempotent on the message id.
+   */
+  resetStaleInFlight: (scope?: OutboxScope) => Promise<void>;
+  /** Drop `delivered` rows created before `before` (epoch ms). */
+  pruneDelivered: (before: number) => Promise<void>;
+  /** Rows of one session not yet on the server — the screen re-shows them. */
+  listUndelivered: (sessionId: string, scope: OutboxScope) => Promise<OutboxRow[]>;
   markInFlight: (messageId: string, now: number) => Promise<void>;
   markDelivered: (messageId: string) => Promise<void>;
   markFailedRetry: (messageId: string, attemptCount: number, nextAttemptAt: number, error: string) => Promise<void>;
@@ -79,12 +96,48 @@ export function createOutboxDao(db: OutboxSqliteDb): OutboxDao {
         row.createdAt,
       );
     },
-    async fetchDue(now) {
+    async fetchDue(now, scope) {
+      const rows = scope
+        ? await db.getAllAsync(
+            `SELECT * FROM outbox WHERE state = 'pending'
+             AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+             AND team_id = ? AND sender_actor_id = ?
+             ORDER BY created_at ASC`,
+            now, scope.teamId, scope.senderActorId,
+          )
+        : await db.getAllAsync(
+            `SELECT * FROM outbox WHERE state = 'pending'
+             AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+             ORDER BY created_at ASC`,
+            now,
+          );
+      return rows.map(mapRow);
+    },
+    async resetStaleInFlight(scope) {
+      if (scope) {
+        await db.runAsync(
+          `UPDATE outbox SET state = 'pending', next_attempt_at = NULL
+           WHERE state = 'inFlight' AND team_id = ? AND sender_actor_id = ?`,
+          scope.teamId, scope.senderActorId,
+        );
+      } else {
+        await db.runAsync(
+          `UPDATE outbox SET state = 'pending', next_attempt_at = NULL WHERE state = 'inFlight'`,
+        );
+      }
+    },
+    async pruneDelivered(before) {
+      await db.runAsync(
+        `DELETE FROM outbox WHERE state = 'delivered' AND created_at < ?`,
+        before,
+      );
+    },
+    async listUndelivered(sessionId, scope) {
       const rows = await db.getAllAsync(
-        `SELECT * FROM outbox WHERE state = 'pending'
-         AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+        `SELECT * FROM outbox WHERE state != 'delivered'
+         AND session_id = ? AND team_id = ? AND sender_actor_id = ?
          ORDER BY created_at ASC`,
-        now,
+        sessionId, scope.teamId, scope.senderActorId,
       );
       return rows.map(mapRow);
     },

@@ -276,7 +276,7 @@ export function NavRail() {
           }}
         />
         <ContactsNavEntry />
-        <TeamShareNavSection sections={['skills']} />
+        <TeamShareNavSection sections={['skills', 'packs']} />
         {features.apps && <AppsNavSection />}
         {/* The rail has no room to unfold a group in place. 更多 is one more
             tile; resting on it opens the folded destinations beside the rail,

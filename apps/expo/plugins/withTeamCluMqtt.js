@@ -65,7 +65,7 @@ class TeamCluMqttModule(
       ?: "teamclu-expo-\${UUID.randomUUID().toString().substring(0, 8)}"
     val username = options.getString("username")
     val password = options.getString("password")
-    val keepalive = if (options.hasKey("keepalive")) options.getDouble("keepalive").toInt() else 90
+    val keepalive = if (options.hasKey("keepalive")) options.getDouble("keepalive").toInt() else 30
 
     emitConnectionState("connecting")
     var built: Mqtt3AsyncClient? = null
@@ -268,7 +268,7 @@ class TeamCluMqtt: RCTEventEmitter, CocoaMQTTDelegate {
     let clientId = options["clientId"] as? String ?? "teamclu-expo-\\(UUID().uuidString.prefix(8))"
     let username = options["username"] as? String
     let password = options["password"] as? String
-    let keepalive = UInt16(options["keepalive"] as? Int ?? 90)
+    let keepalive = UInt16(options["keepalive"] as? Int ?? 30)
 
     sendConnectionState("connecting")
     let client = CocoaMQTT(clientID: clientId, host: host, port: UInt16(port))

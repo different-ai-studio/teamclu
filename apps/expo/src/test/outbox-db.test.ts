@@ -149,3 +149,71 @@ describe("OutboxDao", () => {
     expect(row?.attemptCount).toBe(0);
   });
 });
+
+describe("OutboxDao against SQLite", () => {
+  const NOW = 1_700_000_000_000;
+
+  async function realDao() {
+    const { createMemoryCacheDb } = await import("./helpers/memory-db");
+    const db = createMemoryCacheDb();
+    return { db, dao: createOutboxDao(db as unknown as Parameters<typeof createOutboxDao>[0]) };
+  }
+
+  function newRow(messageId: string, overrides: Record<string, unknown> = {}) {
+    return {
+      messageId, sessionId: "s", teamId: "t", senderActorId: "a",
+      content: "hi", mentionActorIds: [], replyToMessageId: null,
+      attachments: [], createdAt: NOW, ...overrides,
+    };
+  }
+
+  it("fetchDue only returns the scoped team + sender's rows", async () => {
+    const { dao } = await realDao();
+    await dao.enqueue(newRow("mine"));
+    await dao.enqueue(newRow("other-account", { senderActorId: "b" }));
+    await dao.enqueue(newRow("other-team", { teamId: "t2" }));
+
+    const due = await dao.fetchDue(NOW + 1, { teamId: "t", senderActorId: "a" });
+
+    expect(due.map((r) => r.messageId)).toEqual(["mine"]);
+  });
+
+  it("resetStaleInFlight returns rows a dead process left inFlight to pending", async () => {
+    const { dao } = await realDao();
+    await dao.enqueue(newRow("m1"));
+    await dao.markInFlight("m1", NOW);
+    expect(await dao.fetchDue(NOW + 1)).toEqual([]);
+
+    await dao.resetStaleInFlight({ teamId: "t", senderActorId: "a" });
+
+    expect((await dao.fetchDue(NOW + 1)).map((r) => r.messageId)).toEqual(["m1"]);
+  });
+
+  it("pruneDelivered drops old delivered rows only", async () => {
+    const { db, dao } = await realDao();
+    await dao.enqueue(newRow("old-delivered", { createdAt: NOW - 10_000 }));
+    await dao.enqueue(newRow("new-delivered", { createdAt: NOW }));
+    await dao.enqueue(newRow("old-pending", { createdAt: NOW - 10_000 }));
+    await dao.markDelivered("old-delivered");
+    await dao.markDelivered("new-delivered");
+
+    await dao.pruneDelivered(NOW - 1);
+
+    const ids = (await db.getAllAsync("SELECT message_id FROM outbox ORDER BY message_id")).map((r) => r.message_id);
+    expect(ids).toEqual(["new-delivered", "old-pending"]);
+  });
+
+  it("listUndelivered keeps attachments and skips delivered rows", async () => {
+    const { dao } = await realDao();
+    const attachments = [{ url: "https://x/p.png", path: "t/s/p.png", mime: "image/png", size: 1 }];
+    await dao.enqueue(newRow("failed", { attachments }));
+    await dao.enqueue(newRow("done"));
+    await dao.markFailedExhausted("failed", 20, "boom");
+    await dao.markDelivered("done");
+
+    const rows = await dao.listUndelivered("s", { teamId: "t", senderActorId: "a" });
+
+    expect(rows.map((r) => [r.messageId, r.state])).toEqual([["failed", "failed"]]);
+    expect(rows[0]?.attachments).toEqual(attachments);
+  });
+});

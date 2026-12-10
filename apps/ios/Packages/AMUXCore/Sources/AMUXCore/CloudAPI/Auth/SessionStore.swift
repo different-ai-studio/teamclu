@@ -127,6 +127,17 @@ public actor SessionStore {
         _ = try await refreshLocked()
     }
 
+    /// A request carrying `staleToken` came back 401. Refresh — unless the
+    /// token has already moved on (another caller's refresh finished while
+    /// that request was in flight), in which case the current one is the
+    /// answer. Concurrent callers share the one refresh in flight
+    /// (`refreshLocked`), so a burst of 401s spends the refresh token once.
+    public func refreshAfterUnauthorized(staleToken: String) async throws -> String {
+        guard let s = session else { throw AuthRequired.notAuthenticated }
+        if s.accessToken != staleToken { return s.accessToken }
+        return try await refreshLocked().accessToken
+    }
+
     public nonisolated func tokenRefreshes() -> AsyncStream<Void> {
         AsyncStream { continuation in
             let id = UUID()
@@ -184,19 +195,50 @@ public actor SessionStore {
             emitRefresh()
             return updated
         } catch let apiError as CloudAPIError {
-            if case let .requestFailed(status, _, _) = apiError, (400..<500).contains(status) {
+            if Self.isRefreshTokenRejected(apiError) {
                 // Token is invalid/expired — clear session to force re-login.
                 clear()
                 emitRevocation()
                 throw AuthRequired.notAuthenticated
             }
-            // Network or server error — keep the session alive so the next
-            // launch can retry instead of forcing a full re-login.
+            // Rate limit, timeout, server or gateway error — keep the session
+            // alive so a later attempt can retry instead of forcing a full
+            // re-login.
             throw apiError
         } catch {
             // URLError, decoding failure, etc. — preserve the session.
             throw error
         }
+    }
+
+    /// Whether a failed `/v1/auth/refresh` means the refresh token itself is
+    /// dead (revoked, already used, expired, unknown) rather than that the
+    /// refresh could not be done right now.
+    ///
+    /// Only 400 and 401 qualify: FC answers 400 for a missing token and 401
+    /// for anything GoTrue refused. But FC wraps *every* non-2xx GoTrue answer
+    /// as 401 `missing_auth`, with GoTrue's body in the message — so a 401
+    /// whose embedded upstream status is 429 or 5xx (or names the rate limit)
+    /// is a transient failure, not a revocation. 403, 408, 429, 5xx and
+    /// anything else keep the session.
+    static func isRefreshTokenRejected(_ error: CloudAPIError) -> Bool {
+        guard case let .requestFailed(status, _, message) = error, status == 400 || status == 401 else {
+            return false
+        }
+        if message.contains("over_request_rate_limit") || message.contains("over_email_send_rate_limit") {
+            return false
+        }
+        if let upstream = upstreamStatus(in: message), upstream == 429 || upstream >= 500 {
+            return false
+        }
+        return true
+    }
+
+    /// GoTrue's status as embedded in FC's "Token refresh failed: {…}" text:
+    /// its JSON body carries `"code": <status>`.
+    private static func upstreamStatus(in message: String) -> Int? {
+        guard let match = message.firstMatch(of: /"code"\s*:\s*(\d{3})/) else { return nil }
+        return Int(match.1)
     }
 
     private func scheduleProactiveRefresh() {

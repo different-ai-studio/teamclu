@@ -29,3 +29,16 @@ notification after applying the batch.
 Run `sh deploy/db-migrate-psql/tests/bundle.sh` for bundle selection checks.
 Run `bash deploy/db-migrate-psql/tests/integration.sh` with PostgreSQL 17 on
 `PATH` for the transaction, failure recovery, and target checks.
+
+## Hangzhou dev automatic releases
+
+The image workflow builds Cloud API and the migration image from the same dev
+commit when either input changes. The release job compares the published SQL
+inventory with the verified dev ledger in GitOps. With an empty migration plan,
+it carries forward the ledger and proceeds to the Cloud API and heartbeat
+image update. With pending SQL, it waits for preflight, apply, and final ledger
+verification before updating either workload.
+
+For a new attempt after a failed run, use GitHub Actions **Re-run all jobs**.
+Both image artifacts carry the run attempt number. The workflow summary
+records the GitOps pull requests and the rollout verification.

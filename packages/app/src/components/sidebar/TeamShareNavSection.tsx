@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { Sparkles, Plug, Box, Bookmark } from 'lucide-react'
+import { Sparkles, Plug, Box, Bookmark, Package } from 'lucide-react'
 import { useUIStore } from '@/stores/ui'
 import { useTeamConflictsStore } from '@/stores/team-conflicts'
 import { TEAM_SYNCED_EVENT } from '@/lib/config/build-config'
@@ -20,12 +20,13 @@ interface SectionDef {
 
 const SECTION_DEFS: Record<TeamShareSection, SectionDef> = {
   skills: { section: 'skills', icon: Sparkles, labelKey: 'teamShare.skills', fallback: 'Skills' },
+  packs: { section: 'packs', icon: Package, labelKey: 'teamShare.packs', fallback: 'Capability packs' },
   mcp: { section: 'mcp', icon: Plug, labelKey: 'teamShare.mcp', fallback: 'MCP' },
   env: { section: 'env', icon: Box, labelKey: 'teamShare.env', fallback: 'Team Env' },
   knowledge: { section: 'knowledge', icon: Bookmark, labelKey: 'teamShare.knowledge', fallback: 'Docs' },
 }
 
-const ALL_SECTIONS: TeamShareSection[] = ['skills', 'mcp', 'env', 'knowledge']
+const ALL_SECTIONS: TeamShareSection[] = ['skills', 'packs', 'mcp', 'env', 'knowledge']
 
 /**
  * Prefetches every team-share catalog once. Split out of the rows because the

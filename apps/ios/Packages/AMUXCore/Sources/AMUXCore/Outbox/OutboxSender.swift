@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import Synchronization
 import os
 
 private let outboxLogger = Logger(subsystem: "com.teamclu.mobile", category: "Outbox")
@@ -18,16 +19,28 @@ private actor OutboxAttemptLeases {
     func release(_ messageID: String) {
         activeMessageIDs.remove(messageID)
     }
+
+    func isLeased(_ messageID: String) -> Bool {
+        activeMessageIDs.contains(messageID)
+    }
 }
 
 /// Background sender that drains `OutboxMessage` rows from SwiftData,
 /// attempting MQTT publish + Supabase persist via `TeamcluService.sendMessage`
 /// and bumping `attemptCount` + `nextAttemptAt` on each failure.
 ///
-/// Lifecycle: scoped to a chat detail view today. `start()` spawns a
-/// loop task; `stop()` cancels it. When idle the loop sleeps until the
-/// earliest backed-off row is due (capped at `idleCeiling`), or until a row
-/// is enqueued or re-armed, and drains all due rows in a single pass.
+/// Lifecycle: one app-wide sender (`appWide`), started once the user is
+/// signed in and stopped on sign-out, so queued messages go out whether or
+/// not their session is open. `start()` spawns a loop task; `stop()` cancels
+/// it. When idle the loop sleeps until the earliest backed-off row is due
+/// (capped at `idleCeiling`), or until a row is enqueued or re-armed, or the
+/// network comes back, and drains all due rows in a single pass.
+///
+/// Starting first returns rows left `inFlight` by a killed process to
+/// `pending`. While the device is offline nothing is attempted, and a send
+/// that fails for lack of network does not count against `maxAttempts`. A
+/// request the server refuses outright (400/403/404/422) fails at once
+/// rather than being retried twenty times.
 ///
 /// Concurrency model: this is an `actor` so all SwiftData mutations
 /// (insert, save, fetch) happen on a single isolation domain. Each
@@ -53,11 +66,53 @@ public actor OutboxSender {
     private var task: Task<Void, Never>?
     /// The idle loop's current nap; cancelled to wake it early.
     private var nap: Task<Void, Never>?
-    private var onDelivered: (@Sendable (String) async -> Void)?
+    private var deliveryHandlers: [UUID: @Sendable (String) async -> Void] = [:]
+    /// Network path watcher; `isReachable` mirrors it.
+    private var reachabilityTask: Task<Void, Never>?
+    private var isReachable = true
+    private let reachability: @Sendable () -> AsyncStream<Bool>
 
-    public init(teamclu: TeamcluService, modelContainer: ModelContainer) {
+    private nonisolated let teamcluID: ObjectIdentifier
+    private nonisolated let containerID: ObjectIdentifier
+
+    public init(teamclu: TeamcluService, modelContainer: ModelContainer,
+                reachability: @escaping @Sendable () -> AsyncStream<Bool> = { NetworkPathUpdates.statuses() }) {
         self.teamclu = teamclu
         self.modelContainer = modelContainer
+        self.reachability = reachability
+        self.teamcluID = ObjectIdentifier(teamclu)
+        self.containerID = ObjectIdentifier(modelContainer)
+    }
+
+    // MARK: - App-wide instance
+
+    private static let appWideInstance = Mutex<OutboxSender?>(nil)
+
+    /// The one sender for the app. Every session screen enqueues through it
+    /// and the loop runs whether or not any of them is open; a loop per
+    /// opened session used to pile up, one per screen ever visited.
+    public static func appWide(teamclu: TeamcluService, modelContainer: ModelContainer) -> OutboxSender {
+        let (sender, replaced) = appWideInstance.withLock { current -> (OutboxSender, OutboxSender?) in
+            if let current, current.teamcluID == ObjectIdentifier(teamclu),
+               current.containerID == ObjectIdentifier(modelContainer) {
+                return (current, nil)
+            }
+            let fresh = OutboxSender(teamclu: teamclu, modelContainer: modelContainer)
+            let old = current
+            current = fresh
+            return (fresh, old)
+        }
+        if let replaced { Task { await replaced.stop() } }
+        return sender
+    }
+
+    /// Sign-out: stop the app-wide loop. The next `appWide` builds a new one.
+    public static func stopAppWide() async {
+        let sender = appWideInstance.withLock { current -> OutboxSender? in
+            defer { current = nil }
+            return current
+        }
+        await sender?.stop()
     }
 
     /// Called with the message id each time a row reaches `.delivered`.
@@ -69,20 +124,70 @@ public actor OutboxSender {
     /// above a message whose own status dot still read "sending".
     ///
     /// Fires for every session this sender drains, so a handler must check
-    /// the id is one of its own.
-    public func setOnDelivered(_ handler: (@Sendable (String) async -> Void)?) {
-        onDelivered = handler
+    /// the id is one of its own. One handler per `owner`; nil removes it.
+    public func setOnDelivered(_ handler: (@Sendable (String) async -> Void)?, owner: UUID) {
+        deliveryHandlers[owner] = handler
+    }
+
+    private func notifyDelivered(_ messageID: String) async {
+        for handler in deliveryHandlers.values { await handler(messageID) }
     }
 
     public func start() {
         guard task == nil else { return }
-        task = Task { [weak self] in await self?.loop() }
+        let updates = reachability()
+        reachabilityTask = Task { [weak self] in
+            for await reachable in updates {
+                await self?.setReachable(reachable)
+            }
+        }
+        task = Task { [weak self] in
+            await self?.recoverStaleInFlight()
+            await self?.loop()
+        }
     }
 
     public func stop() {
         task?.cancel()
         task = nil
+        reachabilityTask?.cancel()
+        reachabilityTask = nil
         nap?.cancel()
+    }
+
+    private func setReachable(_ reachable: Bool) {
+        let regained = reachable && !isReachable
+        isReachable = reachable
+        guard regained else { return }
+        // Rows parked while offline are due the moment the network is back.
+        let ctx = ModelContext(modelContainer)
+        let pendingRaw = OutboxState.pending.rawValue
+        let rows = (try? ctx.fetch(FetchDescriptor<OutboxMessage>(
+            predicate: #Predicate { $0.stateRaw == pendingRaw }
+        ))) ?? []
+        for row in rows { row.nextAttemptAt = nil }
+        try? ctx.save()
+        wake()
+    }
+
+    /// Rows a killed process left `inFlight` would never be picked up again:
+    /// the loop only takes `pending`. Nothing is in flight in this process
+    /// unless it holds a lease, so every unleased one goes back to `pending`.
+    func recoverStaleInFlight() async {
+        let ctx = ModelContext(modelContainer)
+        let inFlightRaw = OutboxState.inFlight.rawValue
+        let rows = (try? ctx.fetch(FetchDescriptor<OutboxMessage>(
+            predicate: #Predicate { $0.stateRaw == inFlightRaw }
+        ))) ?? []
+        var recovered = 0
+        for row in rows where await !OutboxAttemptLeases.shared.isLeased(row.messageID) {
+            row.state = .pending
+            row.nextAttemptAt = nil
+            recovered += 1
+        }
+        guard recovered > 0 else { return }
+        try? ctx.save()
+        outboxLogger.notice("outbox recovered \(recovered, privacy: .public) stale inFlight row(s)")
     }
 
     private func wake() {
@@ -118,16 +223,20 @@ public actor OutboxSender {
         }
     }
 
-    /// Bring a `failed` row back into rotation. Resets attemptCount /
+    /// Bring a `failed` row — or one stuck `inFlight` with no attempt
+    /// actually running — back into rotation. Resets attemptCount /
     /// nextAttemptAt so the next loop tick picks it up immediately.
-    /// No-op when the row is missing or already pending/inFlight/delivered.
+    /// No-op when the row is missing, pending, delivered, or really in flight.
     public func retry(messageID: String) async {
         let ctx = ModelContext(modelContainer)
         guard let row = fetchRow(messageID: messageID, in: ctx) else {
             outboxLogger.warning("outbox retry: msgId=\(String(messageID.prefix(8)), privacy: .public) not found")
             return
         }
-        guard row.state == .failed else {
+        let stuck = row.state == .inFlight
+            ? await !OutboxAttemptLeases.shared.isLeased(messageID)
+            : false
+        guard row.state == .failed || stuck else {
             outboxLogger.notice("outbox retry: msgId=\(String(messageID.prefix(8)), privacy: .public) already in state=\(row.stateRaw, privacy: .public), no-op")
             return
         }
@@ -146,7 +255,9 @@ public actor OutboxSender {
         outboxLogger.notice("outbox loop started")
         defer { outboxLogger.notice("outbox loop stopped") }
         while !Task.isCancelled {
-            let (due, nextAttemptAt) = fetchDue()
+            // Offline: attempting would only burn the retry budget. Nap until
+            // the path watcher reports the network back (it wakes the nap).
+            let (due, nextAttemptAt) = isReachable ? fetchDue() : ([], nil)
             for row in due {
                 if Task.isCancelled { return }
                 await attempt(rowID: row.persistentModelID, messageID: row.messageID)
@@ -353,7 +464,7 @@ public actor OutboxSender {
             try? ctx.save()
             outboxLogger.notice("outbox delivered msgId=\(msgPrefix, privacy: .public) attempts=\(row.attemptCount + 1, privacy: .public)")
             ChatMetrics.shared.end(.send, key: messageID)
-            await onDelivered?(row.messageID)
+            await notifyDelivered(row.messageID)
         } catch {
             // 409 Conflict: the server already persisted this message (idempotent
             // duplicate from a retry). Treat as delivered.
@@ -364,11 +475,30 @@ public actor OutboxSender {
                 outboxLogger.notice("outbox delivered (409 conflict, idempotent) msgId=\(msgPrefix, privacy: .public)")
                 ChatMetrics.shared.tag(.send, key: messageID, "conflict", "true")
                 ChatMetrics.shared.end(.send, key: messageID)
-                await onDelivered?(row.messageID)
+                await notifyDelivered(row.messageID)
+                return
+            }
+            row.lastError = String(describing: error)
+            if NetworkErrorClassifier.isUnreachable(error) {
+                // No network, not a refusal: park the row without spending an
+                // attempt. Regaining the path clears `nextAttemptAt`.
+                row.state = .pending
+                row.nextAttemptAt = Date().addingTimeInterval(Self.idleCeiling)
+                try? ctx.save()
+                outboxLogger.notice("outbox offline, parked msgId=\(msgPrefix, privacy: .public) err=\(row.lastError ?? "", privacy: .public)")
                 return
             }
             row.attemptCount += 1
-            row.lastError = String(describing: error)
+            if Self.isPermanentFailure(error) {
+                // The server understood and refused; sending the same request
+                // again gets the same answer.
+                row.state = .failed
+                row.nextAttemptAt = nil
+                try? ctx.save()
+                ChatMetrics.shared.end(.send, key: messageID, outcome: .failed)
+                outboxLogger.error("outbox FAILED (refused) msgId=\(msgPrefix, privacy: .public) err=\(row.lastError ?? "", privacy: .public)")
+                return
+            }
             if row.attemptCount >= Self.maxAttempts {
                 row.state = .failed
                 row.nextAttemptAt = nil
@@ -390,6 +520,15 @@ public actor OutboxSender {
     static func isConflictError(_ error: Error) -> Bool {
         guard case let .requestFailed(status, _, _) = error as? CloudAPIError else { return false }
         return status == 409
+    }
+
+    /// 4xx answers that mean "this request will never succeed": malformed,
+    /// forbidden, gone, unprocessable. 409 is handled before this (already
+    /// stored). 401 (token refresh), 408 and 429 are worth retrying, as is
+    /// every 5xx and every transport error.
+    static func isPermanentFailure(_ error: Error) -> Bool {
+        guard case let .requestFailed(status, _, _) = error as? CloudAPIError else { return false }
+        return [400, 403, 404, 422].contains(status)
     }
 
     /// Schedule: 0.5, 1, 2, 4, 8, 16, then 30 capped.

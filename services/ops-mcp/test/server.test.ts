@@ -134,6 +134,11 @@ test('configuration reads a private Studio endpoint from the environment', () =>
   assert.equal(loadConfig(env).studioUrl.href, prodStudioUrl);
   assert.equal(loadConfig(env).cimdProxy, codexMetadataProxy);
   assert.equal(loadConfig(env).sls, undefined);
+  assert.equal(loadConfig(env).oauthDatabaseUrl, undefined);
+  const databaseUrl = 'postgresql://ops_mcp:fixture-password@postgres.example.test:5432/teamclu_platform?sslmode=require';
+  assert.equal(loadConfig({ ...env, OPS_MCP_OAUTH_DATABASE_URL: databaseUrl }).oauthDatabaseUrl, databaseUrl);
+  assert.throws(() => loadConfig({ ...env, OPS_MCP_OAUTH_DATABASE_URL: 'https://fixture-password@example.test' }),
+    { message: 'invalid OPS_MCP_OAUTH_DATABASE_URL' });
   const devStudio = 'http://studio-replica.teamclu-dev.svc.cluster.local:8080/api/mcp';
   const dev = { ...env, OPS_MCP_RESOURCE: 'https://ops-mcp.dev.teamclu.cn/mcp' };
   assert.equal(loadConfig({ ...dev, OPS_MCP_STUDIO_URL: devStudio }).studioUrl.href, devStudio);

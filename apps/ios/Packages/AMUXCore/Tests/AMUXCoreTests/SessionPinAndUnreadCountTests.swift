@@ -73,6 +73,22 @@ final class SessionPinAndUnreadCountTests: XCTestCase {
         XCTAssertFalse(b.isPinned)
     }
 
+    /// An older FC set has_unread when the newest message was the caller's
+    /// own, with nothing to read (count 0): the count wins.
+    func test_unreadCountDecidesTheDotWhenPresent() throws {
+        let ctx = try makeContext()
+        defaults.set(true, forKey: SessionListViewModel.localPinsUploadedKey(teamID: "t"))
+        _ = SessionListViewModel().syncSessionRecords([
+            record("own-last", state: SessionCallerState(unreadCount: 0), hasUnread: true),
+            record("counted", state: SessionCallerState(unreadCount: 2), hasUnread: false),
+            record("legacy", state: nil, hasUnread: true),
+        ], modelContext: ctx, defaults: defaults)
+
+        XCTAssertFalse(try session("own-last", in: ctx).hasUnread)
+        XCTAssertTrue(try session("counted", in: ctx).hasUnread)
+        XCTAssertTrue(try session("legacy", in: ctx).hasUnread)
+    }
+
     func test_olderServerLeavesLocalStateAlone() throws {
         let ctx = try makeContext()
         let local = Session(sessionId: "a", teamId: "t", isPinned: true)

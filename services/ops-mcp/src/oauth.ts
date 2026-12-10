@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { Provider, errors, type Configuration } from 'oidc-provider';
 import { createWeCom, type WeComConfig } from './wecom.js';
-import { createOAuthState } from './oauth-state.js';
+import { createMemoryOAuthState, type OAuthState } from './oauth-state.js';
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { OpsIdentity, OpsPolicy } from './policy.js';
@@ -17,6 +17,7 @@ interface OAuthDependencies {
   loadPolicy(): Promise<OpsPolicy>;
   wecom?: ReturnType<typeof createWeCom>;
   fetchMetadata?: typeof fetch;
+  state?: OAuthState;
 }
 
 const scope = 'ops:read';
@@ -64,13 +65,12 @@ export function wecomIdentity(corpId: string, userId: string): Omit<OpsIdentity,
 }
 
 export function createOAuth(config: OAuthConfig, {
-  loadPolicy, wecom = createWeCom(config), fetchMetadata,
+  loadPolicy, wecom = createWeCom(config), fetchMetadata, state: store = createMemoryOAuthState(),
 }: OAuthDependencies) {
-  const states = new Map<string, { uid: string; expires: number }>();
   const clientIds = new Set(config.cimdClientIds);
   const provider = new Provider(config.issuer, {
     ...(fetchMetadata ? { fetch: fetchMetadata } : {}),
-    adapter: createOAuthState(),
+    adapter: store.adapter,
     clients: registeredClients,
     jwks: config.jwks,
     cookies: {
@@ -171,25 +171,20 @@ export function createOAuth(config: OAuthConfig, {
       return provider.interactionFinished(req, res, { error: 'access_denied' });
     }
     if (url.searchParams.size === 0) {
-      const now = Date.now();
-      for (const [key, value] of states) if (value.expires <= now) states.delete(key);
-      if (states.size >= 256) { res.writeHead(503).end(); return; }
       const state = randomBytes(32).toString('base64url');
-      states.set(state, { uid: details.uid, expires: now + 300_000 });
+      if (!await store.issueWeComState(state, details.uid)) { res.writeHead(503).end(); return; }
       res.writeHead(303, { Location: wecom.loginUrl(state) }).end();
       return;
     }
     const state = url.searchParams.get('state');
     const code = url.searchParams.get('code');
-    const entry = state ? states.get(state) : undefined;
-    if (!state || !entry || entry.expires <= Date.now() || entry.uid !== details.uid ||
+    if (!state || !/^[A-Za-z0-9_-]{43}$/.test(state) ||
         url.searchParams.getAll('state').length !== 1 ||
         url.searchParams.getAll('code').length !== 1 ||
-        !code || Buffer.byteLength(code) > 512) {
+        !code || Buffer.byteLength(code) > 512 || !await store.consumeWeComState(state, details.uid)) {
       res.writeHead(400).end('Invalid WeCom callback');
       return;
     }
-    states.delete(state);
     const userId = await wecom.identify(code);
     const identity = await enrollment(userId);
     if (!identity) {

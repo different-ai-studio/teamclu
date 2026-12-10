@@ -330,6 +330,23 @@ impl CloudApiBackend {
         Ok(())
     }
 
+    pub(super) async fn end_live_activities_impl(
+        &self,
+        session_id: &str,
+        agent_actor_id: &str,
+    ) -> BackendResult<()> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Body<'a> {
+            agent_actor_id: &'a str,
+        }
+        self.post_no_content(
+            &format!("/v1/sessions/{session_id}/live-activity/end"),
+            &Body { agent_actor_id },
+        )
+        .await
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn insert_message_impl(
         &self,

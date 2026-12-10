@@ -435,7 +435,7 @@ export function AppSidebar({
   useCloseDrawerOnNavigate(onPickSection)
   const sessionActivityMap = useSessionListActivityMap(activeSessionId)
   const teamId = useCurrentTeamStore((s) => s.team?.id ?? null)
-  const { open, isMobile } = useSidebar()
+  const { open, isMobile, toggleSidebar } = useSidebar()
   // Pinning open is a wide-window affordance: on a medium window the full list
   // would leave the chat too little room, so it stays a rail there.
   const canPin = useLayoutBreakpoint() === "wide"
@@ -443,6 +443,7 @@ export function AppSidebar({
   // icon over label — so every destination is readable without hovering.
   const rail = !isMobile && !open
   const mode: NavRailMode = rail ? "rail" : "list"
+  const pinLabel = t("navigation.pinSidebar", "Keep sidebar open")
 
   const [detailSessionId, setDetailSessionId] = React.useState<string | null>(null)
   const [detailHints, setDetailHints] = React.useState<SessionDetailListHints | null>(null)
@@ -488,11 +489,11 @@ export function AppSidebar({
           data-tauri-drag-region
         >
           <TrafficLights />
-          {/* Left-aligned so the control stays in the same spot when the
-              sidebar collapses to the icon rail (Windows has no traffic-light
-              spacer; macOS sits it just after the lights). */}
-          {(canPin || isMobile) ? <SidebarCollapseToggle /> : null}
+          {/* Flexible drag region */}
           <div className="flex-1" data-tauri-drag-region />
+          {/* The traffic lights fill the collapsed rail's header, so the pin
+              control only shows once the rail has widened. */}
+          {!rail && (canPin || isMobile) ? <SidebarCollapseToggle /> : null}
         </SidebarHeader>
 
         <SidebarContent className="overflow-hidden">
@@ -503,8 +504,19 @@ export function AppSidebar({
           <SidebarFooter className="gap-0.5 px-1.5 pb-3 pt-1">
             {/* Icons only down here, stacked tight: settings and the account
                 are found by their glyphs, and the room goes to the
-                destinations above. Expand/collapse lives in the header so it
-                keeps the same left spot as the open sidebar. */}
+                destinations above. The traffic lights fill the rail's header,
+                so the control that pins the full sidebar open lives here. */}
+            {canPin ? (
+              <button
+                type="button"
+                onClick={toggleSidebar}
+                title={pinLabel}
+                aria-label={pinLabel}
+                className="flex h-8 w-full items-center justify-center rounded-lg text-muted-foreground transition-colors duration-150 hover:bg-black/[0.04] hover:text-foreground"
+              >
+                <PanelLeftIcon className="h-4 w-4" />
+              </button>
+            ) : null}
             {/* The team card has no room on the rail; its agent sits here and
                 opens the card on click. */}
             <RailLocalDaemonEntry />

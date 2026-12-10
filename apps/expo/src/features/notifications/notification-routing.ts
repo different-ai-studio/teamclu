@@ -42,12 +42,54 @@ export function notificationResponseDedupeKey(response: unknown): string | null 
   return identifier ? `${identifier}:${href}` : href;
 }
 
-function notificationResponseData(response: unknown): unknown {
-  const request = notificationRequest(response);
+/**
+ * Everything a notification carries about its message, flattened to one
+ * record — whichever shape it arrived in.
+ *
+ * - expo-notifications puts a *remote* push's `content.data` = the payload's
+ *   `body` key (the Expo push service format). FC sends raw APNs, which has no
+ *   `body`, so there `content.data` is empty and the payload is only under
+ *   `request.trigger.payload` (iOS; `aps` included). Local notifications keep
+ *   their data in `content.data`. Android FCM: `trigger.remoteMessage.data`.
+ * - FC puts its keys under `data: {...}` and, from the batch that added
+ *   `topic`/`environment`, also at the payload's top level. Top-level wins,
+ *   `data.*` is the fallback for an older FC.
+ */
+export function notificationRequestPayload(request: unknown): UnknownRecord | null {
   if (!isRecord(request)) return null;
-  const content = request.content;
-  if (!isRecord(content)) return null;
-  return content.data;
+  const sources: unknown[] = [];
+  if (isRecord(request.content)) sources.push(request.content.data);
+  if (isRecord(request.trigger)) {
+    sources.push(request.trigger.payload);
+    if (isRecord(request.trigger.remoteMessage)) sources.push(request.trigger.remoteMessage.data);
+  }
+  const out: UnknownRecord = {};
+  let found = false;
+  for (const source of sources) {
+    if (!isRecord(source)) continue;
+    for (const layer of [source, source.data]) {
+      if (!isRecord(layer)) continue;
+      for (const [key, value] of Object.entries(layer)) {
+        if (key === "aps" || key === "data") continue;
+        if (out[key] === undefined) {
+          out[key] = value;
+          found = true;
+        }
+      }
+    }
+  }
+  return found ? out : null;
+}
+
+/** The team the push belongs to, so the app can switch to it before routing. */
+export function notificationResponseTeamId(response: unknown): string | null {
+  const data = notificationResponseData(response);
+  if (!isRecord(data)) return null;
+  return normalizeSessionId(data.team_id) ?? normalizeSessionId(data.teamId);
+}
+
+export function notificationResponseData(response: unknown): UnknownRecord | null {
+  return notificationRequestPayload(notificationRequest(response));
 }
 
 function notificationRequest(response: unknown): unknown {

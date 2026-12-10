@@ -1,9 +1,5 @@
-import { create, toBinary } from "@bufbuild/protobuf";
 import {
-  LiveEventEnvelopeSchema,
   MessageKind,
-  MessageSchema,
-  SessionMessageEnvelopeSchema,
   type Message,
   type LiveEventEnvelope,
 } from "@teamclu/app/proto/teamclu_pb";
@@ -17,11 +13,15 @@ import { decodeLiveEvent } from "../../lib/teamclu/live-events";
 import type { TeamMqttClient } from "../../lib/mqtt/team-mqtt";
 import { uuidV4 } from "../../lib/uuid";
 import type { Actor } from "../actors/actor-types";
-import { setOutboxStatus, syncOutboxFromDao } from "./outbox-store";
+import { getOutboxSnapshot, setOutboxStatus, syncOutboxFromDao } from "./outbox-store";
+import { fetchPagesUntilOverlap, newestHeldServerMessage } from "./gap-fill";
 import type { OutboxDao } from "./outbox-db";
 import type { OutboxSender } from "./outbox-sender";
-import { attachmentMetadata, attachmentUrlsForAgent } from "./message-attachments";
-import { peekPendingAttachments, takePendingAttachments } from "./pending-attachments";
+import {
+  appendPendingAttachment,
+  peekPendingAttachments,
+  takePendingAttachments,
+} from "./pending-attachments";
 import {
   decodePendingQuestion,
   decodeQuestionRequestId,
@@ -49,7 +49,7 @@ import {
 } from "./timeline-reducer";
 import type { createCloudSessionsApi } from "./cloud-api";
 import { endChatMetric, markChatMetric, startChatMetric } from "../../lib/telemetry/chat-metrics";
-import { publishOutboxRowViaMqtt } from "./session-outbox-publish";
+import { outboxRowMetadata, sendOutboxRowViaRest } from "./session-outbox-publish";
 
 export type SessionDetailConnectionState = "connecting" | "connected" | "disconnected";
 
@@ -784,6 +784,45 @@ export function createSessionDetailController(
     return true;
   }
 
+  async function withUndeliveredOutboxRows(current: TimelineState): Promise<TimelineState> {
+    const senderActorId = deps.currentMemberActorId;
+    if (!deps.outbox || !senderActorId) return current;
+    let rows: Awaited<ReturnType<OutboxDao["listUndelivered"]>>;
+    try {
+      rows = await deps.outbox.dao.listUndelivered(deps.sessionId, {
+        teamId: deps.teamId,
+        senderActorId,
+      });
+    } catch {
+      return current;
+    }
+    if (rows.length === 0) return current;
+    let next = current;
+    const held = new Set(current.messages.map((m) => m.messageId));
+    for (const row of rows) {
+      if (held.has(row.messageId)) continue;
+      next = reduceTimeline(next, {
+        kind: "messageCommitted",
+        message: {
+          content: row.content,
+          createdAt: new Date(row.createdAt).toISOString(),
+          kind: "text",
+          messageId: row.messageId,
+          metadata: outboxRowMetadata(row),
+          model: "",
+          replyToMessageId: row.replyToMessageId ?? "",
+          senderActorId: row.senderActorId,
+          sessionId: row.sessionId,
+          teamId: row.teamId,
+          turnId: "",
+          attachments: row.attachments.length > 0 ? row.attachments : undefined,
+        },
+      });
+    }
+    void syncOutboxFromDao(deps.outbox.dao, rows.map((row) => row.messageId)).catch(() => {});
+    return next;
+  }
+
   async function connectRealtime(_session: SessionSummary, currentToken: number) {
     if (disposed || currentToken !== loadToken) {
       return;
@@ -960,8 +999,6 @@ export function createSessionDetailController(
         });
       }
 
-      deps.outbox?.sender.start();
-
       // A snapshot only exists if the process was killed while streaming.
       // Restore before the timeline hydrate so a partial bubble is on screen
       // from the first paint, then let the daemon's real message replace it.
@@ -1077,15 +1114,42 @@ export function createSessionDetailController(
         return;
       }
 
+      // A reconnect or a cold start over a cached transcript: if more than a
+      // page arrived meanwhile, the newest page does not reach what is held,
+      // and the rows in between would never be fetched. Walk back to overlap.
+      const outboxSnapshot = getOutboxSnapshot();
+      const gap = await fetchPagesUntilOverlap({
+        firstPage: messagesResult.value,
+        held: newestHeldServerMessage(timeline.messages, (id) => {
+          const status = outboxSnapshot.get(id);
+          return status === "sending" || status === "failed";
+        }),
+        fetchOlder: (cursor) => deps.api.listMessagesPage(deps.teamId, deps.sessionId, { cursor }),
+      });
+      if (disposed || currentToken !== loadToken) {
+        return;
+      }
+
       // The fetch above asks for the newest page only, so it cannot speak for
       // anything older — a page the user scrolled back to, or a longer
       // transcript hydrated from disk. Fold it in over that instead of
       // replacing it.
       timeline = mergeNewestPage(timeline, messagesResult.value.items);
-      // A refresh reports the cursor sitting just behind the newest page. That
-      // is only news if the user has not already walked past it.
+      for (const message of gap.items) {
+        timeline = reduceTimeline(timeline, { kind: "messageCommitted", message });
+      }
+      // Messages written here but not yet on the server (offline, failed):
+      // the page merge drops them from its window, and after a relaunch they
+      // exist only in the outbox. Show them, with their sending/failed dot.
+      timeline = await withUndeliveredOutboxRows(timeline);
+      if (disposed || currentToken !== loadToken) {
+        return;
+      }
+      // A refresh reports the cursor sitting just behind the newest page (or
+      // behind the last gap page walked). That is only news if the user has
+      // not already walked past it.
       if (!hasWalkedBack) {
-        olderCursor = messagesResult.value.nextCursor;
+        olderCursor = gap.pagesFetched > 0 ? gap.nextCursor : messagesResult.value.nextCursor;
       }
       const detailState = buildSessionDetailState(session, timeline.messages);
       setState({
@@ -1216,40 +1280,26 @@ export function createSessionDetailController(
         return;
       }
 
-      if (state.connectionState !== "connected") {
-        setState({
-          ...state,
-          sendErrorMessage:
-            state.connectionState === "connecting"
-              ? "实时连接准备中，请稍后再试。"
-              : "实时连接暂时不可用，仍可稍后重试发送。",
-        });
-        return;
-      }
-
+      // No realtime gate: the send is a REST insert (FC fans it out over
+      // MQTT), so it works whenever HTTP does. Offline, the outbox holds the
+      // row and replays it.
       setState({
         ...state,
         isSending: true,
         sendErrorMessage: null,
       });
 
-      let outboxMessageId: string | null = null;
+      let messageId: string | null = null;
+      let takenAttachments: ReturnType<typeof takePendingAttachments> = [];
       try {
-        const auth = await deps.getAuth();
-        if (!auth.accessToken) {
-          throw new Error("实时连接暂时不可用，仍可稍后重试发送。");
-        }
-
         const actorId = await resolveSenderActorId();
         const createdAt = new Date().toISOString();
-        const createdAtSeconds = BigInt(Math.floor(Date.parse(createdAt) / 1000));
-        const messageId = uuidV4();
-        outboxMessageId = messageId;
-        // M3: ends when the outbox has published it (see the route's send).
+        messageId = uuidV4();
+        // M3: ends when the insert has landed.
         startChatMetric("chat.send", messageId);
         setOutboxStatus(messageId, "sending");
 
-        const pendingAttachments = outgoing ? [] : takePendingAttachments(deps.teamId, deps.sessionId);
+        takenAttachments = outgoing ? [] : takePendingAttachments(deps.teamId, deps.sessionId);
 
         const replyTo = outgoing ? outgoing.replyToMessageId : state.replyTarget?.messageId ?? null;
         const mentionActorIds = outgoing
@@ -1260,32 +1310,25 @@ export function createSessionDetailController(
               teamActors: deps.getTeamActors?.() ?? [],
             });
 
-        const attachmentsPayload: MessageAttachment[] | undefined = pendingAttachments.length > 0
-          ? pendingAttachments.map((row) => ({
-              url: row.publicUrl || row.path,
-              path: row.path,
-              mime: row.mime,
-              size: row.size,
-            }))
-          : undefined;
-        // Files ride in `metadata` (iOS + desktop keys) — FC drops a top-level
-        // `attachments`, which left every Expo upload off the stored row.
-        const outgoingMetadata = {
-          mention_actor_ids: mentionActorIds,
-          ...attachmentMetadata(attachmentsPayload),
-        };
-
-        await deps.api.insertOutgoingMessage({
-          id: messageId,
-          teamId: deps.teamId,
+        const attachments: MessageAttachment[] = takenAttachments.map((row) => ({
+          url: row.publicUrl || row.path,
+          path: row.path,
+          mime: row.mime,
+          size: row.size,
+        }));
+        const attachmentsPayload = attachments.length > 0 ? attachments : undefined;
+        const outboxRow = {
+          messageId,
           sessionId: deps.sessionId,
+          teamId: deps.teamId,
           senderActorId: actorId,
           content,
-          createdAt,
-          metadata: outgoingMetadata,
+          mentionActorIds,
           replyToMessageId: replyTo,
-        });
-        markChatMetric("chat.send", messageId, "persisted");
+          attachments,
+          createdAt: Date.parse(createdAt),
+        };
+        const outgoingMetadata = outboxRowMetadata(outboxRow);
 
         const optimisticMessage: SessionMessage = {
           content,
@@ -1302,95 +1345,67 @@ export function createSessionDetailController(
           attachments: attachmentsPayload,
         };
 
-        const optimisticNext = reduceTimeline(timeline, { kind: "messageCommitted", message: optimisticMessage });
-        timeline = optimisticNext;
-        const mergedMessages = optimisticNext.messages;
-        setState({
-          ...state,
-          composerText: outgoing ? state.composerText : "",
-          messages: mergedMessages,
-          streamingByAgent: optimisticNext.streamingByAgent,
-          replyTarget: outgoing ? state.replyTarget : null,
-          status: nextStatusForMessages(session, mergedMessages, state.status),
-        });
-
         if (deps.outbox) {
-          await deps.outbox.sender.enqueue({
-            messageId,
-            sessionId: deps.sessionId,
-            teamId: deps.teamId,
-            senderActorId: actorId,
-            content,
-            mentionActorIds,
-            replyToMessageId: replyTo,
-            attachments: attachmentsPayload ?? [],
-            createdAt: Date.parse(createdAt),
-          });
+          // Durable first: once the row is in SQLite — attachments included —
+          // nothing below can lose the message. The app-wide sender performs
+          // the insert and retries it with backoff; a failure shows on the row
+          // with a retry action.
+          await deps.outbox.sender.enqueue(outboxRow);
           markChatMetric("chat.send", messageId, "enqueued");
+          const optimisticNext = reduceTimeline(timeline, { kind: "messageCommitted", message: optimisticMessage });
+          timeline = optimisticNext;
+          setState({
+            ...state,
+            composerText: outgoing ? state.composerText : "",
+            messages: optimisticNext.messages,
+            streamingByAgent: optimisticNext.streamingByAgent,
+            replyTarget: outgoing ? state.replyTarget : null,
+            status: nextStatusForMessages(session, optimisticNext.messages, state.status),
+            isSending: false,
+            sendErrorMessage: null,
+          });
+          scheduleTimelinePersist();
           await syncOutboxFromDao(deps.outbox.dao, [messageId]);
-        } else {
-          // Fallback path (existing inline publish)
-          const protoMessage = create(MessageSchema, {
-            messageId,
-            sessionId: deps.sessionId,
-            senderActorId: actorId,
-            kind: MessageKind.TEXT,
-            content,
-            createdAt: createdAtSeconds,
-            replyToMessageId: replyTo ?? "",
-            attachmentUrls: attachmentUrlsForAgent(attachmentsPayload),
-          });
-          const sessionMessage = create(SessionMessageEnvelopeSchema, {
-            message: protoMessage,
-            mentionActorIds,
-          });
-          const envelope = create(LiveEventEnvelopeSchema, {
-            eventId: uuidV4(),
-            eventType: "message.created",
-            sessionId: deps.sessionId,
-            actorId,
-            sentAt: createdAtSeconds,
-            body: toBinary(SessionMessageEnvelopeSchema, sessionMessage),
-          });
-
-          try {
-            await deps.mqtt.publish(
-              `amux/${deps.teamId}/session/${deps.sessionId}/live`,
-              toBinary(LiveEventEnvelopeSchema, envelope),
-              false,
-            );
-            markChatMetric("chat.send", messageId, "published");
-            endChatMetric("chat.send", messageId);
-          } catch {
-            setOutboxStatus(messageId, "failed");
-            endChatMetric("chat.send", messageId, "failed");
-            setState({
-              ...state,
-              messages: mergedMessages,
-              streamingByAgent: optimisticNext.streamingByAgent,
-              status: nextStatusForMessages(session, mergedMessages, state.status),
-              composerText: outgoing ? state.composerText : "",
-              isSending: false,
-              sendErrorMessage: "消息已写入，但实时分发失败，请稍后刷新确认。",
-            });
-            return;
-          }
+          return;
         }
 
+        // No outbox (tests, or SQLite unavailable): insert inline.
+        await sendOutboxRowViaRest(
+          {
+            ...outboxRow,
+            state: "inFlight",
+            attemptCount: 0,
+            lastError: null,
+            lastAttemptAt: null,
+            nextAttemptAt: null,
+          },
+          deps.api,
+        );
+        markChatMetric("chat.send", messageId, "persisted");
+        endChatMetric("chat.send", messageId);
+
+        const optimisticNext = reduceTimeline(timeline, { kind: "messageCommitted", message: optimisticMessage });
+        timeline = optimisticNext;
         setOutboxStatus(messageId, "sent");
         setState({
           ...state,
-          messages: mergedMessages,
+          messages: optimisticNext.messages,
           streamingByAgent: optimisticNext.streamingByAgent,
-          status: nextStatusForMessages(session, mergedMessages, state.status),
+          status: nextStatusForMessages(session, optimisticNext.messages, state.status),
           composerText: outgoing ? state.composerText : "",
+          replyTarget: outgoing ? state.replyTarget : null,
           isSending: false,
           sendErrorMessage: null,
         });
       } catch (error) {
-        if (outboxMessageId) {
-          setOutboxStatus(outboxMessageId, "failed");
-          endChatMetric("chat.send", outboxMessageId, "failed");
+        if (messageId) {
+          setOutboxStatus(messageId, "failed");
+          endChatMetric("chat.send", messageId, "failed");
+        }
+        // The message did not make it anywhere durable: hand the files back to
+        // the composer instead of dropping uploads the user still wants sent.
+        for (const attachment of takenAttachments) {
+          appendPendingAttachment(deps.teamId, deps.sessionId, attachment);
         }
         setState({
           ...state,
@@ -1405,6 +1420,8 @@ export function createSessionDetailController(
       const actorId = await resolveSenderActorId();
       const messageId = uuidV4();
       const createdAt = Date.now();
+      // FC publishes the stored row to that session's live topic (#2127), so
+      // open clients there see it without a client-side publish.
       await deps.api.insertOutgoingMessage({
         id: messageId,
         teamId: deps.teamId,
@@ -1415,27 +1432,6 @@ export function createSessionDetailController(
         metadata: { mention_actor_ids: [] },
         replyToMessageId: null,
       });
-      // Best effort: the row is written, and open clients pick it up on
-      // their next load if the live publish is lost.
-      await publishOutboxRowViaMqtt(
-        {
-          messageId,
-          sessionId: targetSessionId,
-          teamId: deps.teamId,
-          senderActorId: actorId,
-          content,
-          mentionActorIds: [],
-          replyToMessageId: null,
-          attachments: [],
-          state: "pending",
-          attemptCount: 0,
-          lastError: null,
-          lastAttemptAt: null,
-          nextAttemptAt: null,
-          createdAt,
-        },
-        deps.mqtt,
-      ).catch(() => {});
     },
     async dispose() {
       disposed = true;
@@ -1443,7 +1439,8 @@ export function createSessionDetailController(
       staleStreamTimers.clear();
       // Last chance to keep whatever the coalescing window still holds.
       flushTimelinePersist();
-      deps.outbox?.sender.stop();
+      // The outbox sender is app-wide (outbox-runtime); leaving the screen
+      // must not stop delivery of what was just sent.
       disconnectRealtime();
       setState({
         ...state,

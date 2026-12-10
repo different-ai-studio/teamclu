@@ -554,6 +554,23 @@ public final class AppOnboardingCoordinator {
         await selectTeam(teamID: teamID)
     }
 
+    /// A tapped notification for a session in another team: make that team
+    /// current first, so the session opens with its own team's runtime.
+    /// Only a team the user belongs to (per the membership list) is switched
+    /// to; a failed switch returns to the team they were on rather than
+    /// leaving them on the picker. Returns whether `teamID` is now current.
+    public func switchTeamForNotification(_ teamID: String) async -> Bool {
+        guard let current = currentContext, route == .ready else { return false }
+        if current.team.id == teamID { return true }
+        guard let teams = try? await store.listAllMyTeams(),
+              teams.contains(where: { $0.id == teamID })
+        else { return false }
+        await switchTeam(to: teamID, choices: teams)
+        if currentContext?.team.id == teamID, route == .ready { return true }
+        cancelTeamSwitch()
+        return false
+    }
+
     /// Backs the picker's Cancel button when it was reached from a failed
     /// Settings switch rather than login: the previous team context is still intact, so
     /// returning to `.ready` is a pure route flip.
@@ -795,6 +812,10 @@ public final class AppOnboardingCoordinator {
             try modelContext.delete(model: SessionMessage.self)
             try modelContext.delete(model: SessionIdea.self)
             try modelContext.delete(model: CachedShortcut.self)
+            // Unsent messages and their uploads were composed by this
+            // account; the next one must not send them in its name.
+            try modelContext.delete(model: OutboxMessage.self)
+            try modelContext.delete(model: AttachmentUpload.self)
             try modelContext.save()
         } catch {
             // Sign-out path; surface only via errorMessage on the
@@ -802,6 +823,8 @@ public final class AppOnboardingCoordinator {
         }
         // Downloaded turn traces are this account's session content too.
         await TurnTraceCache.shared.removeAll()
+        // Its notifications and badge too.
+        await AppIconBadge.reset()
     }
 
     public func bootstrap(preferringTeamID: String? = nil) async {

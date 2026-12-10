@@ -60,6 +60,20 @@ export function cloudAccessToken(
   };
 }
 
+/**
+ * Forces a token refresh after a 401 and returns the token to retry with
+ * (null: nothing newer, do not retry). Registered once by the auth layer
+ * (`lib/auth/cloud-auth`) so every feature client — each built with its own
+ * `getAccessToken` closure — gets the same single-flight refresh + retry.
+ */
+export type UnauthorizedHandler = (staleAccessToken: string) => Promise<string | null>;
+
+let unauthorizedHandler: UnauthorizedHandler | null = null;
+
+export function setCloudApiUnauthorizedHandler(handler: UnauthorizedHandler | null): void {
+  unauthorizedHandler = handler;
+}
+
 function createRequestId(): string {
   return `req_${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
 }
@@ -68,6 +82,8 @@ export function createCloudApiClient(args: {
   baseUrl: string;
   getAccessToken: () => Promise<string | null>;
   fetchImpl?: typeof fetch;
+  /** Overrides the registered handler (tests, or a client with its own auth). */
+  onUnauthorized?: UnauthorizedHandler | null;
 }): CloudApiClient {
   const baseUrl = args.baseUrl.replace(/\/+$/, "");
   const fetchImpl = args.fetchImpl ?? fetch;
@@ -80,20 +96,39 @@ export function createCloudApiClient(args: {
   ): Promise<T> {
     const token = await args.getAccessToken();
     if (!token) throw new Error("Missing auth session access token.");
-    const headers: Record<string, string> = {
-      Authorization: `Bearer ${token}`,
-      "X-Request-Id": createRequestId(),
+    const send = (bearer: string) => {
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${bearer}`,
+        "X-Request-Id": createRequestId(),
+      };
+      if (body !== undefined) headers["Content-Type"] = "application/json";
+      if (options.idempotencyKey) headers["Idempotency-Key"] = options.idempotencyKey;
+      return fetchImpl(`${baseUrl}${path}`, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
     };
-    if (body !== undefined) headers["Content-Type"] = "application/json";
-    if (options.idempotencyKey) headers["Idempotency-Key"] = options.idempotencyKey;
 
-    const response = await fetchImpl(`${baseUrl}${path}`, {
-      method,
-      headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
+    let response = await send(token);
+    if (response.status === 401) {
+      // The access token was refused before its recorded expiry. Refresh once
+      // (shared with any refresh already running) and retry once; a second
+      // 401 is reported as-is.
+      const handler = args.onUnauthorized === undefined ? unauthorizedHandler : args.onUnauthorized;
+      const retryToken = handler ? await handler(token).catch(() => null) : null;
+      if (retryToken && retryToken !== token) {
+        response = await send(retryToken);
+      }
+    }
     const text = await response.text();
-    const payload = text ? JSON.parse(text) : null;
+    let payload: { error?: { message?: string; code?: unknown } } | null = null;
+    try {
+      payload = text ? JSON.parse(text) : null;
+    } catch {
+      if (response.ok) throw new Error("Cloud API returned a non-JSON response.");
+      payload = null;
+    }
     if (!response.ok) {
       throw new CloudApiError(
         response.status,

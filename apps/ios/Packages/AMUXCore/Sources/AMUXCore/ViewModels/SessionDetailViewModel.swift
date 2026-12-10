@@ -349,6 +349,8 @@ public final class SessionDetailViewModel {
     /// `outboxSender` is assigned, since the view wires it after init.
     private func registerOutboxDeliveryHook() {
         guard let outboxSender else { return }
+        deliveryHookSender = outboxSender
+        let owner = outboxDeliveryOwner
         // Built outside the Task so the handler captures `self` weakly and
         // the Task itself captures no `self` at all — the sender holds this
         // closure for its whole life, and a strong capture would keep the VM
@@ -356,8 +358,14 @@ public final class SessionDetailViewModel {
         let handler: @Sendable (String) async -> Void = { [weak self] messageID in
             await self?.handleOutboxDelivered(messageID)
         }
-        Task { await outboxSender.setOnDelivered(handler) }
+        Task { await outboxSender.setOnDelivered(handler, owner: owner) }
     }
+
+    /// This VM's slot among the app-wide sender's delivery handlers.
+    private nonisolated let outboxDeliveryOwner = UUID()
+    /// The sender holding that slot, for the deinit to clear it. Written
+    /// only on the main actor; read in deinit after the last reference.
+    nonisolated(unsafe) private var deliveryHookSender: OutboxSender?
 
     /// One of our sends reached the broker. Now — and not before — is the
     /// moment the agent can be said to be starting.
@@ -1804,6 +1812,10 @@ public final class SessionDetailViewModel {
         task?.cancel()
         reconnectCatchUpTask?.cancel()
         spawningPollTask?.cancel()
+        if let sender = deliveryHookSender {
+            let owner = outboxDeliveryOwner
+            Task { await sender.setOnDelivered(nil, owner: owner) }
+        }
     }
 
     public func stop() {
@@ -2495,14 +2507,29 @@ public final class SessionDetailViewModel {
             metrics.end(.historySeed, key: seedKey, outcome: .failed)
             return
         }
-        let messages = page.messages
-        // The newest page's cursor is where scrolling back starts. Only the
-        // first seed sets it: a reseed on reconnect must not rewind a reader
-        // who has already paged back past it.
+        // After time away (a reconnect, a relaunch over a cached feed) more
+        // may have arrived than one page holds. Page back until the fetch
+        // meets a message already on screen, so the middle is not missing.
+        let knownIDs = Set(events.compactMap(\.supabaseMessageId))
+        let sessionID = session.sessionId
+        let fill = await Self.fetchNewestUntilOverlap(
+            first: page, knownIDs: knownIDs, maxPages: Self.gapFillMaxPages
+        ) { cursor in
+            try await repo.listPage(sessionID: sessionID, limit: nil, cursor: cursor)
+        }
+        let messages = fill.records
+        // Where scrolling back starts: just past the oldest page fetched. The
+        // first seed sets it; a reseed must not rewind a reader who has
+        // already paged back past it — unless it hit the page cap without
+        // reaching known messages, in which case the gap below what it fetched
+        // is exactly what scrolling back has to load next.
         if !hasResolvedOlderHistoryCursor {
             hasResolvedOlderHistoryCursor = true
-            olderHistoryCursor = page.nextCursor
-            hasOlderHistory = page.nextCursor != nil
+            olderHistoryCursor = fill.nextCursor
+            hasOlderHistory = fill.nextCursor != nil
+        } else if !fill.overlapped, let cursor = fill.nextCursor {
+            olderHistoryCursor = cursor
+            hasOlderHistory = true
         }
         metrics.mark(.historySeed, key: seedKey, "fetched")
         metrics.set(.historySeed, key: seedKey, "rows", Double(messages.count))
@@ -2570,6 +2597,45 @@ public final class SessionDetailViewModel {
         // 200-row seed used to sort and diff the whole feed 200 times, on
         // the main actor, on every open and every reconnect.
         return applyTimelineInputs(inputs, modelContext: modelContext)
+    }
+
+    /// Pages the gap fill may fetch past the newest before giving up.
+    static let gapFillMaxPages = 10
+
+    struct GapFill {
+        let records: [MessageRecord]
+        /// Reached a known message, or the start of the session.
+        let overlapped: Bool
+        /// Cursor of the page before the oldest one fetched.
+        let nextCursor: String?
+    }
+
+    /// Starting from the newest page, keeps fetching older pages until one
+    /// contains a message in `knownIDs` (or history runs out), at most
+    /// `maxPages` pages in all. With nothing known locally there is nothing
+    /// to bridge to, so only the first page is used. A failed fetch stops
+    /// early and reports the gap like the cap does.
+    static func fetchNewestUntilOverlap(
+        first: MessagePage,
+        knownIDs: Set<String>,
+        maxPages: Int,
+        fetchPage: (String) async throws -> MessagePage
+    ) async -> GapFill {
+        var records = first.messages
+        var cursor = first.nextCursor
+        guard !knownIDs.isEmpty else {
+            return GapFill(records: records, overlapped: true, nextCursor: cursor)
+        }
+        var overlapped = first.messages.contains { knownIDs.contains($0.id) }
+        var pages = 1
+        while !overlapped, let next = cursor, pages < maxPages {
+            guard let page = try? await fetchPage(next) else { break }
+            records.append(contentsOf: page.messages)
+            cursor = page.nextCursor
+            pages += 1
+            overlapped = page.messages.contains { knownIDs.contains($0.id) }
+        }
+        return GapFill(records: records, overlapped: overlapped || cursor == nil, nextCursor: cursor)
     }
 
     /// Whether the server holds rows older than the oldest page loaded.
@@ -3207,7 +3273,8 @@ public final class SessionDetailViewModel {
                 sessionTitle: session.title,
                 agentName: name,
                 phase: waiting ? .waitingApproval : .running,
-                latestLine: TurnActivityCenter.lastLine(of: bucket.flatMap { streamingTextByAgent[$0] })
+                latestLine: TurnActivityCenter.lastLine(of: bucket.flatMap { streamingTextByAgent[$0] }),
+                agentActorID: bucket
             ))
             turnActivityOpen = true
         } else if turnActivityOpen {

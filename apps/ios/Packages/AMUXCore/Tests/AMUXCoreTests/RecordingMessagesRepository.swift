@@ -8,8 +8,18 @@ actor RecordingMessagesRepository: MessagesRepository {
     private(set) var inserted: [MessageInsertInput] = []
     private(set) var insertedAt: [ContinuousClock.Instant] = []
 
+    /// When set, every insert throws this instead of being recorded.
+    private var insertError: (any Error)?
+    private(set) var failedInserts = 0
+
+    func failInserts(with error: (any Error)?) { insertError = error }
+
     func listForSession(sessionID: String) async throws -> [MessageRecord] { [] }
     func insert(_ input: MessageInsertInput) async throws {
+        if let insertError {
+            failedInserts += 1
+            throw insertError
+        }
         inserted.append(input)
         insertedAt.append(.now)
     }

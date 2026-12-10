@@ -20,12 +20,14 @@ import {
   RefreshCw,
   ChevronRight,
   Store,
+  Package,
   Bot,
   ChevronDown,
   Trash2,
   Download,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { useTeamPermissions } from '@/lib/team/team-permissions'
 import { Input } from '@/components/ui/input'
 import {
   Dialog,
@@ -135,6 +137,7 @@ const SECTION_META: Record<
   { icon: React.ComponentType<{ className?: string }>; titleKey: string; titleFallback: string }
 > = {
   skills: { icon: Sparkles, titleKey: 'teamShare.skills', titleFallback: 'Skills' },
+  packs: { icon: Package, titleKey: 'teamShare.packs', titleFallback: 'Capability packs' },
   mcp: { icon: Plug, titleKey: 'teamShare.mcp', titleFallback: 'MCP' },
   env: { icon: Box, titleKey: 'teamShare.env', titleFallback: 'Team Env' },
   knowledge: { icon: Bookmark, titleKey: 'teamShare.knowledge', titleFallback: 'Docs' },
@@ -416,6 +419,8 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
   const [manageableAgents, setManageableAgents] = React.useState<ConnectedAgentRow[]>([])
   const localState = useTeamShareBrowserStore((s) => s.skillLocalState)
   const mcp = useTeamShareBrowserStore((s) => s.mcp)
+  const packs = useTeamShareBrowserStore((s) => s.packs)
+  const { canManageTeam } = useTeamPermissions()
   const knowledge = useTeamShareBrowserStore((s) => s.knowledge)
   const teamSecrets = useEnvVarsStore((s) => s.teamSecrets)
   const syncRoot = useTeamShareBrowserStore((s) => s.syncRoot)
@@ -664,18 +669,22 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
       ? skills.loading
       : section === 'mcp'
         ? mcp.loading
-        : section === 'knowledge'
-          ? knowledge.loading
-          : false
+        : section === 'packs'
+          ? packs.loading
+          : section === 'knowledge'
+            ? knowledge.loading
+            : false
 
   const count =
     section === 'skills'
       ? skills.items.length
       : section === 'mcp'
         ? mcp.items.length
-        : section === 'knowledge'
-          ? knowledge.items.length
-          : teamSecrets.length + personalEnv.length
+        : section === 'packs'
+          ? packs.items.length
+          : section === 'knowledge'
+            ? knowledge.items.length
+            : teamSecrets.length + personalEnv.length
 
   const q = query.trim().toLowerCase()
 
@@ -1108,7 +1117,7 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
             would never sync. 资料库's own tab row has Upload file and New
             folder; 知识库 still creates from a folder menu or the empty pane.
           */}
-          {(section === 'mcp' || section === 'env') && (
+          {(section === 'mcp' || section === 'env' || (section === 'packs' && canManageTeam)) && (
             <Button
               type="button"
               variant="ghost"
@@ -1118,7 +1127,9 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
               title={
                 section === 'mcp'
                   ? t('teamShare.mcpAdd', 'Add MCP server')
-                  : t('teamShare.envAdd', 'Add team env key')
+                  : section === 'packs'
+                    ? t('teamShare.packsAdd', 'Add a capability pack')
+                    : t('teamShare.envAdd', 'Add team env key')
               }
             >
               <Plus className="h-4 w-4" />
@@ -1257,10 +1268,28 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
             <Loader2 className="h-4 w-4 animate-spin" />
             {t('common.loading', 'Loading…')}
           </div>
-        ) : (section === 'skills' ? skills.error : section === 'mcp' ? mcp.error : null) ? (
+        ) : (section === 'skills' ? skills.error : section === 'mcp' ? mcp.error : section === 'packs' ? packs.error : null) ? (
           <div className="px-6 py-10 text-center text-[13px] text-muted-foreground">
-            {section === 'skills' ? skills.error : mcp.error}
+            {section === 'skills' ? skills.error : section === 'mcp' ? mcp.error : packs.error}
           </div>
+        ) : section === 'packs' ? (
+          packs.items.length === 0 ? (
+            <div className="px-6 py-10 text-center text-[13px] text-muted-foreground">
+              {t('teamShare.packsEmpty', 'No capability packs in this team yet.')}
+            </div>
+          ) : (
+            packs.items.map((pack) => (
+              <ItemRow
+                key={pack.slug}
+                active={selected === pack.slug}
+                icon={Package}
+                title={pack.displayName}
+                subtitle={pack.summary || undefined}
+                badge={pack.installed ? t('teamShare.packsInstalled', 'Installed on this machine') : undefined}
+                onClick={() => select(section, pack.slug)}
+              />
+            ))
+          )
         ) : section === 'skills' ? (
           skillRows.length === 0 ? (
             <div className="px-6 py-10 text-center text-[13px] text-muted-foreground">

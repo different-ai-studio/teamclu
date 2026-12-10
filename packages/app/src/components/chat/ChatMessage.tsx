@@ -112,6 +112,7 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
   showStarRating = false,
   suppressThreadBadge = false,
   allowStartThread = true,
+  actionsAlwaysVisible = false,
   tokenGroupInfo,
   replyToMessage,
 }: {
@@ -124,6 +125,8 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
   suppressThreadBadge?: boolean;
   /** Hide fork affordance when anchor is outside the newest message window. */
   allowStartThread?: boolean;
+  /** Keep copy / feedback / fork actions visible without hover (latest agent reply). */
+  actionsAlwaysVisible?: boolean;
   tokenGroupInfo?: {
     hideTokenUsage: boolean;
     groupSummary?: { steps: number; totalInput: number; totalOutput: number; totalCost: number };
@@ -845,7 +848,7 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
           message={latestMessage}
           hideThread={suppressThreadBadge}
           allowStartThread={allowStartThread}
-          actionsRevealed={copied}
+          actionsRevealed={copied || actionsAlwaysVisible}
           copySlot={
             shouldShowAssistantCopyAction ? (
               <MessageActionIconButton

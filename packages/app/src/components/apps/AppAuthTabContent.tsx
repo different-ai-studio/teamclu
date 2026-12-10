@@ -39,12 +39,36 @@ import { isDeployInFlight } from '@/lib/apps/app-list-helpers'
  * The top row is the baseline — every path no rule mentions.
  */
 
+// Base layout also works in webviews without container queries. The header and
+// every rule share the same column tracks when the pane is wide enough.
+const ruleGrid = 'grid-cols-[minmax(0,1fr)_36px] gap-2 px-3 @min-[21rem]/auth-rules:grid-cols-[112px_minmax(0,1fr)_36px] @min-[34rem]/auth-rules:grid-cols-[minmax(0,1fr)_128px_220px_36px] @min-[34rem]/auth-rules:items-center'
+const pathField = 'col-span-full @min-[34rem]/auth-rules:col-span-1'
+const loginField = 'col-span-full @min-[21rem]/auth-rules:col-span-1'
+const ruleSelect = 'h-auto min-h-9 min-w-0 gap-1.5 rounded-[7px] py-1.5 text-start [&>span]:line-clamp-none [&>svg]:shrink-0'
+
+function RuleField({ label, className = '', children }: {
+  label: string
+  className?: string
+  children: React.ReactNode
+}) {
+  return (
+    <div className={`min-w-0 space-y-1 ${className}`}>
+      <span aria-hidden="true" className="block text-[11px] font-semibold text-muted-foreground @min-[34rem]/auth-rules:hidden">
+        {label}
+      </span>
+      {children}
+    </div>
+  )
+}
+
 function LoginSelect({
+  label,
   value,
   onChange,
   disabled,
   testId,
 }: {
+  label: string
   value: boolean
   onChange: (next: boolean) => void
   disabled?: boolean
@@ -58,7 +82,8 @@ function LoginSelect({
       disabled={disabled}
     >
       <SelectTrigger
-        className="h-9 w-[128px] shrink-0 rounded-[7px] text-[13px]"
+        aria-label={label}
+        className={`${ruleSelect} text-[13px]`}
         data-testid={testId}
       >
         <SelectValue />
@@ -107,7 +132,7 @@ function RolesMultiSelect({
           variant="outline"
           disabled={disabled}
           data-testid={testId}
-          className="h-9 min-w-[140px] max-w-[220px] shrink-0 justify-between gap-1 rounded-[7px] px-2.5 text-[12.5px] font-normal"
+          className="h-9 w-full min-w-0 justify-between gap-1 rounded-[7px] px-2.5 text-[12.5px] font-normal"
         >
           <span className="truncate">{label}</span>
           <ChevronDown className="h-3.5 w-3.5 shrink-0 text-faint" />
@@ -230,11 +255,17 @@ function AuthBody({ app }: { app: AppRow }) {
     finally { if (active.current) setSaving(false) }
   }
 
+  const pathLabel = t('apps.auth.col.path', '页面地址')
+  const loginLabel = t('apps.auth.col.login', '是否需要登录')
+  const rolesLabel = t('apps.auth.col.roles', '角色')
+
   const audienceControl = (row: AppAuthRowState, testId: string, onChange: (patch: Partial<AppAuthRowState>) => void) => (
-    <div className="space-y-1">
+    <RuleField label={rolesLabel}>
       <Select value={row.audienceMode} onValueChange={value => { onChange({ audienceMode: value as AppAuthRowState['audienceMode'], roleCodes: [] }); setDefaultConfirmed(false) }}
         disabled={saving || !row.requiresLogin || !rolesLoaded || rolesError}>
-        <SelectTrigger data-testid={testId} className="h-9 rounded-[7px] text-[12.5px]"><SelectValue /></SelectTrigger>
+        <SelectTrigger aria-label={rolesLabel} data-testid={testId} className={`${ruleSelect} text-[12.5px]`}>
+          <SelectValue />
+        </SelectTrigger>
         <SelectContent>
           <SelectItem value="any_authenticated">{t('apps.auth.audience.any', '任意已登录用户')}</SelectItem>
           <SelectItem value="any_org_role" disabled={!organization}>{t('apps.auth.audience.org', '组织内任意有效角色')}</SelectItem>
@@ -244,7 +275,7 @@ function AuthBody({ app }: { app: AppRow }) {
       </Select>
       {row.requiresLogin && row.audienceMode === 'org_roles' && <RolesMultiSelect roleCodes={row.roleCodes} options={orgRoles}
         disabled={saving || !organization || !rolesLoaded || rolesError} testId={`${testId}-codes`} onChange={roleCodes => onChange({ roleCodes })} />}
-    </div>
+    </RuleField>
   )
 
   const setRule = (index: number, patch: Partial<AppAuthRowState>) =>
@@ -287,7 +318,7 @@ function AuthBody({ app }: { app: AppRow }) {
             disabled={saving || !rolesLoaded || rolesError}
           >
             <SelectTrigger
-              className="h-9 w-[220px] rounded-[7px] text-[13px]"
+              className="h-9 w-[220px] max-w-full rounded-[7px] text-[13px]"
               data-testid="app-auth-mode"
             >
               <SelectValue />
@@ -317,29 +348,35 @@ function AuthBody({ app }: { app: AppRow }) {
             {t('apps.auth.pages', '页面')}
           </h2>
 
-          <div className="overflow-hidden rounded-lg border border-border-soft">
-            <div className="grid grid-cols-[minmax(0,1fr)_128px_minmax(140px,220px)_36px] items-center gap-2 border-b border-border-soft bg-surface-2/40 px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint">
-              <span>{t('apps.auth.col.path', '页面地址')}</span>
-              <span>{t('apps.auth.col.login', '是否需要登录')}</span>
-              <span>{t('apps.auth.col.roles', '角色')}</span>
-              <span aria-hidden />
+          <div className="@container/auth-rules rounded-lg border border-border-soft">
+            <div
+              aria-hidden="true"
+              className={`hidden ${ruleGrid} rounded-t-lg border-b border-border-soft bg-surface-2/40 py-2 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-faint @min-[34rem]/auth-rules:grid`}
+            >
+              <span>{pathLabel}</span>
+              <span>{loginLabel}</span>
+              <span>{rolesLabel}</span>
             </div>
 
             <div
-              className="grid grid-cols-[minmax(0,1fr)_128px_minmax(140px,220px)_36px] items-center gap-2 border-b border-border-soft px-3 py-2.5"
+              className={`grid ${ruleGrid} border-b border-border-soft py-2.5`}
               data-testid="app-auth-baseline"
             >
-              <span className="min-w-0 text-[13px] text-foreground">
-                {t('apps.auth.baseline', '其余所有页面')}
-              </span>
-              <LoginSelect
-                value={baseline.requiresLogin}
-                onChange={setBaselineLogin}
-                disabled={saving || !rolesLoaded || rolesError}
-                testId="app-auth-baseline-login"
-              />
+              <RuleField label={pathLabel} className={pathField}>
+                <p className="text-[13px] text-foreground">
+                  {t('apps.auth.baseline', '其余所有页面')}
+                </p>
+              </RuleField>
+              <RuleField label={loginLabel} className={loginField}>
+                <LoginSelect
+                  label={loginLabel}
+                  value={baseline.requiresLogin}
+                  onChange={setBaselineLogin}
+                  disabled={saving || !rolesLoaded || rolesError}
+                  testId="app-auth-baseline-login"
+                />
+              </RuleField>
               {audienceControl(baseline, 'app-auth-baseline-roles', patch => setBaseline(b => ({ ...b, ...patch })))}
-              <span className="w-9 shrink-0" aria-hidden />
             </div>
 
             {rules.length === 0 ? (
@@ -351,29 +388,35 @@ function AuthBody({ app }: { app: AppRow }) {
                 {rules.map((rule, i) => (
                   <li
                     key={i}
-                    className="grid grid-cols-[minmax(0,1fr)_128px_minmax(140px,220px)_36px] items-center gap-2 px-3 py-2.5"
+                    className={`grid ${ruleGrid} py-2.5`}
                   >
-                    <Input
-                      value={rule.path}
-                      onChange={(e) => setRule(i, { path: e.target.value })}
-                      placeholder="/admin"
-                      disabled={saving || !rolesLoaded || rolesError}
-                      className="h-9 min-w-0 rounded-[7px] font-mono text-[12.5px]"
-                      data-testid={`app-auth-rule-path-${i}`}
-                    />
-                    <LoginSelect
-                      value={rule.requiresLogin}
-                      onChange={(requiresLogin) => setRule(i, { requiresLogin })}
-                      disabled={saving || !rolesLoaded || rolesError}
-                      testId={`app-auth-rule-login-${i}`}
-                    />
+                    <RuleField label={pathLabel} className={pathField}>
+                      <Input
+                        aria-label={pathLabel}
+                        value={rule.path}
+                        onChange={(e) => setRule(i, { path: e.target.value })}
+                        placeholder="/admin"
+                        disabled={saving || !rolesLoaded || rolesError}
+                        className="h-9 min-w-0 rounded-[7px] font-mono text-[12.5px]"
+                        data-testid={`app-auth-rule-path-${i}`}
+                      />
+                    </RuleField>
+                    <RuleField label={loginLabel} className={loginField}>
+                      <LoginSelect
+                        label={loginLabel}
+                        value={rule.requiresLogin}
+                        onChange={(requiresLogin) => setRule(i, { requiresLogin })}
+                        disabled={saving || !rolesLoaded || rolesError}
+                        testId={`app-auth-rule-login-${i}`}
+                      />
+                    </RuleField>
                     {audienceControl(rule, `app-auth-rule-roles-${i}`, patch => setRule(i, patch))}
                     <Button
                       type="button"
                       size="icon"
                       variant="ghost"
                       disabled={saving || !rolesLoaded || rolesError}
-                      className="h-9 w-9 shrink-0 text-muted-foreground"
+                      className="h-9 w-9 self-end text-muted-foreground @min-[34rem]/auth-rules:self-center"
                       onClick={() => setRules((rs) => rs.filter((_, j) => j !== i))}
                       aria-label={t('common.remove', 'Remove')}
                     >
