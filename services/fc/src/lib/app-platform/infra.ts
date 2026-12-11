@@ -69,6 +69,10 @@ export const INFRA_PROFILE_KEYS = [
   // database
   "APPS_DB_ADMIN_URL",
   "APPS_DB_APP_URL",
+  "APPS_RDS_INSTANCE_ID",
+  "APPS_RDS_REGION",
+  "APPS_RDS_ACCESS_KEY_ID",
+  "APPS_RDS_ACCESS_KEY_SECRET",
 ] as const;
 
 const KEY_SET: ReadonlySet<string> = new Set(INFRA_PROFILE_KEYS);

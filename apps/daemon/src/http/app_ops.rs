@@ -412,6 +412,7 @@ const READ_ACTIONS: [&str; 25] = [
     "data_tables",
     "data_rows",
 ];
+const RDS_READ_ACTIONS: &[&str] = &["data_rds", "data_explain"];
 const WRITE_ACTIONS: [&str; 38] = [
     "agent_enable",
     "agent_disable",
@@ -670,14 +671,16 @@ async fn app_ops_checked(
     let action = body.action.trim().to_string();
     if is_write(&action) {
         require_scope(&principal, "workspace:write")?;
-    } else if READ_ACTIONS.contains(&action.as_str()) {
+    } else if READ_ACTIONS.contains(&action.as_str()) || RDS_READ_ACTIONS.contains(&action.as_str())
+    {
         require_scope(&principal, "workspace:read")?;
     } else {
         return Ok(Json(envelope(Err(OpError::invalid(
             "unknown_action",
             format!(
-                "unknown action {action:?} (expected one of: {}, {})",
+                "unknown action {action:?} (expected one of: {}, {}, {})",
                 READ_ACTIONS.join(", "),
+                RDS_READ_ACTIONS.join(", "),
                 WRITE_ACTIONS.join(", ")
             ),
         )
@@ -1168,6 +1171,12 @@ async fn resource(
         }
         "domain_verify" => ops.domain_verify(row).await,
         "domain_remove" => ops.domain_remove(row).await,
+        "data_rds" => {
+            let from = need_str(args, "from", "a UTC start timestamp")?;
+            let to = need_str(args, "to", "a UTC end timestamp")?;
+            ops.data_rds(row, &from, &to).await
+        }
+        "data_explain" => ops.data_explain(row, args).await,
         "data_tables" => ops.data_tables(row).await,
         "data_rows" => {
             let table = need_str(args, "table", "a table name")?;

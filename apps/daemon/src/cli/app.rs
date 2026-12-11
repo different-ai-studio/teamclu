@@ -807,6 +807,29 @@ pub enum DomainCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum DataCmd {
+    /// Shared RDS metrics and database evidence attributable to this app.
+    /// Example: amuxd app data rds --from 2026-12-11T09:00Z --to 2026-12-11T10:00Z
+    Rds {
+        /// Inclusive UTC start (minute precision).
+        #[arg(long)]
+        from: String,
+        /// Exclusive UTC end (minute precision).
+        #[arg(long)]
+        to: String,
+    },
+    /// Estimated plan, indexes and statistics for a single-table SELECT.
+    /// Example: amuxd app data explain banana_cache --column cache_key --value inventory
+    Explain {
+        /// Table in this App's schema.
+        table: String,
+        /// Equality filter column.
+        #[arg(long, requires = "value")]
+        column: Option<String>,
+        /// Equality filter value.
+        #[arg(long, requires = "column")]
+        value: Option<String>,
+    },
+
     /// The tables, with their primary keys.
     ///
     /// Example: amuxd app data tables
@@ -1312,6 +1335,19 @@ fn group_body(action: &AppAction) -> Result<Option<(&'static str, Value)>, Usage
             }
         },
         AppAction::Data(g) => match &g.cmd {
+            DataCmd::Rds { from, to } => ("data_rds", json!({ "from": from, "to": to })),
+            DataCmd::Explain {
+                table,
+                column,
+                value,
+            } => {
+                let mut args = json!({ "table": table });
+                if let (Some(column), Some(value)) = (column, value) {
+                    args["column"] = json!(column);
+                    args["value"] = json!(value);
+                }
+                ("data_explain", args)
+            }
             DataCmd::Tables => ("data_tables", json!({})),
             DataCmd::Rows {
                 table,
@@ -3024,6 +3060,40 @@ mod tests {
         ]);
         assert_eq!(secret["args"]["value"], "sk_live");
         assert_eq!(secret["args"]["isSecret"], true);
+    }
+
+    #[test]
+    fn data_rds_and_explain_forward_diagnostics_arguments() {
+        let rds = body_of(&[
+            "data",
+            "rds",
+            "--from",
+            "2026-12-11T09:00:00Z",
+            "--to",
+            "2026-12-11T10:00:00Z",
+        ]);
+        assert_eq!(rds["action"], "data_rds");
+        assert_eq!(rds["args"]["from"], "2026-12-11T09:00:00Z");
+        let explain = body_of(&[
+            "data",
+            "explain",
+            "banana_cache",
+            "--column",
+            "cache_key",
+            "--value",
+            "inventory",
+        ]);
+        assert_eq!(explain["action"], "data_explain");
+        assert_eq!(explain["args"]["value"], "inventory");
+        assert!(Harness::try_parse_from([
+            "app",
+            "data",
+            "explain",
+            "banana_cache",
+            "--column",
+            "cache_key",
+        ])
+        .is_err());
     }
 
     #[test]

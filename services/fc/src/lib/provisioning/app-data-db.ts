@@ -722,6 +722,78 @@ function assertExactlyOne(count: number, op: "update" | "delete"): void {
 }
 
 
+export interface AppExplainInput {
+  table: string;
+  column?: string;
+  value?: string;
+}
+
+export function parseAppExplain(input: unknown): AppExplainInput {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new ApiError(400, "validation_failed", "a table and optional equality filter are required");
+  }
+  const { table, column, value } = input as Record<string, unknown>;
+  const name = (part: unknown): part is string =>
+    typeof part === "string" && part.length > 0 && Buffer.byteLength(part) <= 63;
+  if (Object.keys(input).some(key => !["table", "column", "value"].includes(key))
+      || !name(table) || ((column !== undefined || value !== undefined)
+        && (!name(column) || typeof value !== "string" || value.length > 2048))) {
+    throw new ApiError(400, "validation_failed", "specify a table and optionally both column and value");
+  }
+  return { table, column: column as string | undefined, value: value as string | undefined };
+}
+
+export async function explainAppSelect(
+  target: AppDataTarget,
+  opts: Omit<RunAppQueryOptions, "readOnly">,
+  input: AppExplainInput,
+) {
+  return runAppQuery(target, { ...opts, readOnly: true, statementTimeoutMs: 2_000 }, async (tx, schema) => {
+    await tx.unsafe("set local lock_timeout = 500");
+    await tx.unsafe("set local search_path = pg_catalog");
+    const info = await requireTable(tx, schema, input.table);
+    const qualified = `${quoteIdent(schema)}.${quoteIdent(info.name)}`;
+    const filter = input.column === undefined ? "" : ` where ${quoteIdent(requireColumns(info, [input.column])[0])} = $1`;
+
+    const [stats] = await tx.unsafe<{ estimatedRows: number | null; lastAnalyzedAt: string | null }>(
+      `select case when c.reltuples >= 0 then c.reltuples end as "estimatedRows",
+              greatest(s.last_analyze, s.last_autoanalyze) as "lastAnalyzedAt"
+         from pg_class c join pg_namespace n on n.oid = c.relnamespace
+         left join pg_stat_user_tables s on s.relid = c.oid
+        where n.nspname = $1 and c.relname = $2 and c.relkind in ('r', 'p')`,
+      [schema, info.name],
+    );
+    if (!stats) throw new ApiError(404, "table_not_found", "no such table in this app");
+    const indexes = await tx.unsafe<{ name: string; definition: string }>(
+      `select indexname as name, indexdef as definition from pg_indexes
+        where schemaname = $1 and tablename = $2 order by indexname`,
+      [schema, info.name],
+    );
+    const columns = await tx.unsafe<{
+      name: string; nullFraction: number; estimatedDistinct: number; averageWidth: number;
+    }>(
+      `select attname as name, null_frac as "nullFraction", n_distinct as "estimatedDistinct",
+              avg_width as "averageWidth"
+         from pg_stats where schemaname = $1 and tablename = $2 and not inherited order by attname`,
+      [schema, info.name],
+    );
+    const plan = await tx.unsafe<{ "QUERY PLAN": unknown[] }>(
+      `explain (format json, analyze false) select * from ${qualified}${filter}`,
+      input.column === undefined ? [] : [input.value],
+    );
+    return {
+      scope: "app_schema",
+      source: "postgres:EXPLAIN",
+      observedAt: new Date().toISOString(),
+      mode: "estimated",
+      table: info.name,
+      plan: plan[0]["QUERY PLAN"],
+      indexes,
+      statistics: { ...stats, columns },
+    };
+  });
+}
+
 // --- Bound facade ----------------------------------------------------------
 
 /**
@@ -732,6 +804,7 @@ function assertExactlyOne(count: number, op: "update" | "delete"): void {
  * has to know that an admin connection is involved at all.
  */
 export interface AppDataOps {
+  explainSelect(target: AppDataTarget, input: AppExplainInput): ReturnType<typeof explainAppSelect>;
   listTables(target: AppDataTarget): Promise<AppDataTableInfo[]>;
   readRows(target: AppDataTarget, input: ReadRowsInput): Promise<ReadRowsResult>;
   insertRow(target: AppDataTarget, input: InsertRowInput): Promise<Record<string, unknown>>;
@@ -742,6 +815,7 @@ export interface AppDataOps {
 export function makeAppDataOps(adminUrl: string, connect?: ConnectOrgDb): AppDataOps {
   const opts = { adminUrl, connect };
   return {
+    explainSelect: (target, input) => explainAppSelect(target, opts, input),
     listTables: (target) => listTables(target, opts),
     readRows: (target, input) => readRows(target, opts, input),
     insertRow: (target, input) => insertRow(target, opts, input),

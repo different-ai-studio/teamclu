@@ -367,6 +367,21 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     return { body: out };
   });
 
+  router.get("/v1/apps/:appId/diagnostics/rds", { noStore: true }, async (ctx) => {
+    const out = await ctx.repository.getAppRdsDiagnostics(decodeURIComponent(ctx.params.appId), {
+      from: ctx.query.get("from"),
+      to: ctx.query.get("to"),
+    });
+    if (!out) throw new ApiError(404, "not_found", "app not found");
+    return { body: out };
+  });
+
+  router.post("/v1/apps/:appId/diagnostics/rds/explain", { noStore: true }, async (ctx) => {
+    const out = await ctx.repository.explainAppRdsQuery(decodeURIComponent(ctx.params.appId), ctx.json);
+    if (!out) throw new ApiError(404, "not_found", "app not found");
+    return { body: out };
+  });
+
   router.get("/v1/apps/:appId/membership", async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const out = await ctx.repository.getAppMembership(appId);
