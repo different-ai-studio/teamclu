@@ -171,6 +171,21 @@ pub struct TeamSkillRow {
     pub installed: bool,
     #[serde(default)]
     pub installed_version: Option<i64>,
+    /// Who published the row (`createdBy`). Used to resume a first share that
+    /// stored the registry row and then failed before the local install.
+    #[serde(default)]
+    pub created_by: Option<String>,
+}
+
+/// `POST /v1/teams/:id/skill-blobs/prepare`.
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamSkillBlobPrepare {
+    pub content_hash: String,
+    pub size: u64,
+    pub requires_upload: bool,
+    #[serde(default)]
+    pub presigned_put: Option<String>,
 }
 
 /// A short-lived signed URL for one version's package
@@ -500,6 +515,46 @@ pub trait Backend: Send + Sync {
     ) -> BackendResult<serde_json::Value> {
         Err(BackendError::NotFound(
             "marketplace unavailable on this backend".to_string(),
+        ))
+    }
+
+    /// Reserve a content-addressed package blob
+    /// (`POST /v1/teams/:id/skill-blobs/prepare`). The cloud API returns 403
+    /// when the caller is not a member of the team — the same gate desktop
+    /// Share hits before it uploads.
+    async fn prepare_team_skill_blob(
+        &self,
+        _team_id: &str,
+        _content_hash: &str,
+        _size: u64,
+    ) -> BackendResult<TeamSkillBlobPrepare> {
+        Err(BackendError::NotFound(
+            "team skill publish unavailable on this backend".to_string(),
+        ))
+    }
+
+    /// Mark a package blob verified (`POST /v1/teams/:id/skill-blobs/complete`).
+    async fn complete_team_skill_blob(
+        &self,
+        _team_id: &str,
+        _content_hash: &str,
+        _size: u64,
+    ) -> BackendResult<()> {
+        Err(BackendError::NotFound(
+            "team skill publish unavailable on this backend".to_string(),
+        ))
+    }
+
+    /// First publish (`POST /v1/teams/:id/skills`). `body` is the desktop Share
+    /// payload: slug, displayName, summary, category, guidance, changelog,
+    /// contentHash, size, requires.
+    async fn create_team_skill(
+        &self,
+        _team_id: &str,
+        _body: &serde_json::Value,
+    ) -> BackendResult<TeamSkillRow> {
+        Err(BackendError::NotFound(
+            "team skill publish unavailable on this backend".to_string(),
         ))
     }
 

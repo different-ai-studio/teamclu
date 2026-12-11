@@ -28,7 +28,8 @@ use super::records::{
 };
 use super::{
     AgentDefaults, AppGitCredential, Backend, BackendError, BackendResult, BootstrapMqttOverride,
-    CloudAuthSnapshot, ManagedLlmConfig, TeamEnvSecretRow, TeamSkillDownload, TeamSkillRow,
+    CloudAuthSnapshot, ManagedLlmConfig, TeamEnvSecretRow, TeamSkillBlobPrepare, TeamSkillDownload,
+    TeamSkillRow,
 };
 
 /// Error returned by every business call before onboarding completes.
@@ -250,6 +251,36 @@ impl Backend for DeferredBackend {
 
     async fn remove_team_skill_install(&self, team_id: &str, slug: &str) -> BackendResult<()> {
         self.inner()?.remove_team_skill_install(team_id, slug).await
+    }
+
+    async fn prepare_team_skill_blob(
+        &self,
+        team_id: &str,
+        content_hash: &str,
+        size: u64,
+    ) -> BackendResult<TeamSkillBlobPrepare> {
+        self.inner()?
+            .prepare_team_skill_blob(team_id, content_hash, size)
+            .await
+    }
+
+    async fn complete_team_skill_blob(
+        &self,
+        team_id: &str,
+        content_hash: &str,
+        size: u64,
+    ) -> BackendResult<()> {
+        self.inner()?
+            .complete_team_skill_blob(team_id, content_hash, size)
+            .await
+    }
+
+    async fn create_team_skill(
+        &self,
+        team_id: &str,
+        body: &serde_json::Value,
+    ) -> BackendResult<TeamSkillRow> {
+        self.inner()?.create_team_skill(team_id, body).await
     }
 
     async fn verify_agent_management_grant(

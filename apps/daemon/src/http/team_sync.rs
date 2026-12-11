@@ -359,6 +359,85 @@ pub struct TeamSkillReconcileResponse {
     pub outcome: crate::runtime::team_skills::TeamSkillReconcileOutcome,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishTeamSkillRequest {
+    pub slug: String,
+    pub from_dir: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub when_to_use: String,
+    #[serde(default)]
+    pub when_not_to_use: String,
+    #[serde(default)]
+    pub changelog: String,
+    #[serde(default)]
+    pub requires: Option<Vec<String>>,
+}
+
+/// `POST /v1/team/skills/publish` — first-time publish of a personal skill.
+///
+/// Packaging, the duplicate check, and the cloud membership check are the
+/// same ones desktop Share uses. The registry row is created as this daemon's
+/// agent, which is the caller the cloud API authorizes.
+pub async fn publish_team_skill(
+    principal: Principal,
+    State(state): State<HttpState>,
+    Json(body): Json<PublishTeamSkillRequest>,
+) -> Result<Json<crate::runtime::team_skill_publish::PublishOutcome>, HttpError> {
+    require_scope(&principal, "workspace:write")?;
+    let (backend, team_id) = daemon_backend_and_team(&state)?;
+    let home = dirs::home_dir().ok_or_else(|| HttpError::internal("home directory not found"))?;
+    let outcome = crate::runtime::team_skill_publish::publish_personal_skill(
+        backend.as_ref(),
+        &team_id,
+        crate::runtime::team_skill_publish::PublishRequest {
+            slug: body.slug,
+            from_dir: std::path::PathBuf::from(body.from_dir),
+            display_name: body.display_name,
+            summary: body.summary,
+            category: body.category,
+            when_to_use: body.when_to_use,
+            when_not_to_use: body.when_not_to_use,
+            changelog: body.changelog,
+            requires: body.requires,
+        },
+        crate::runtime::team_skill_publish::PublishLayout {
+            skills_root: home.join(".agents").join("skills"),
+            cache_root: crate::runtime::team_skills::team_cloud_skills_dir(&team_id),
+            home,
+        },
+    )
+    .await
+    .map_err(publish_error)?;
+    crate::runtime::team_skills::notify_team_skill_draft_changed(
+        &team_id,
+        state.backend.as_ref(),
+        state.runtime_refresh.as_ref(),
+        state.refresh_watch_registry.as_ref(),
+    )
+    .await;
+    Ok(Json(outcome))
+}
+
+fn publish_error(err: crate::runtime::team_skill_publish::PublishError) -> HttpError {
+    use crate::http::errors::ErrorCode;
+    use crate::runtime::team_skill_publish::PublishError;
+    match err {
+        PublishError::Invalid(message) => HttpError::validation(message),
+        PublishError::Forbidden(message) => HttpError::forbidden(message),
+        PublishError::Auth(message) => HttpError::unauthorized(message),
+        PublishError::Conflict(message) => HttpError::new(ErrorCode::Conflict, message),
+        PublishError::Incomplete(message) => HttpError::runtime_unavailable(message),
+        PublishError::Upstream(message) => HttpError::internal(message),
+    }
+}
+
 /// `PUT /v1/team/skills/:slug/install` — assign a published skill to this
 /// daemon actor and materialise the resulting desired set immediately.
 pub async fn install_team_skill(
@@ -447,7 +526,11 @@ async fn lookup_team_skill_row(
         .map_err(|e| HttpError::internal(e.to_string()))?
         .into_iter()
         .find(|row| row.slug == slug)
-        .ok_or_else(|| HttpError::not_found(format!("team skill {slug} not found in registry")))
+        .ok_or_else(|| {
+            HttpError::not_found(
+                crate::runtime::team_skill_publish::unpublished_team_skill_message(slug),
+            )
+        })
 }
 
 fn managed_skill_error(err: crate::config::ManagedSkillError) -> HttpError {
