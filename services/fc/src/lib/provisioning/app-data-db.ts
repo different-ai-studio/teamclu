@@ -3,6 +3,9 @@ import { appRoleName, appSchemaName, orgDatabaseName } from "./pg-name.js";
 import { withDatabaseName } from "./app-postgres.js";
 import { logPgNotice } from "./pg-notice.js";
 import { ApiError } from "../http-utils.js";
+import type { AppDataSqlInput, AppDataSqlResult } from "./app-data-sql-contract.js";
+import { cancelAppSqlOperation, withAppSqlOperation } from "./app-data-sql-coordination.js";
+import { executeWorkbenchSql, workbenchUnavailable } from "./app-data-sql.js";
 
 /**
  * Read/write one app's own Postgres data on behalf of the control panel.
@@ -191,6 +194,41 @@ export interface AppDataTableInfo {
   editable: boolean;
 }
 
+export interface AppDataIndex {
+  name: string;
+  definition: string;
+}
+
+async function tableIndexes(tx: AppDataTx, schema: string, table: string): Promise<AppDataIndex[]> {
+  const indexes = await tx.unsafe<AppDataIndex>(
+    `select indexname as name, left(indexdef, 8193) as definition from pg_indexes
+      where schemaname = $1 and tablename = $2 order by indexname limit 201`,
+    [schema, table],
+  );
+  if (indexes.length > 200 || indexes.some(index => index.definition.length > 8192)) {
+    throw new ApiError(422, "query_result_too_large", "the result exceeds the workbench size limit");
+  }
+  return indexes;
+}
+
+export async function readAppDataTableDetails(
+  target: AppDataTarget,
+  opts: Omit<RunAppQueryOptions, "readOnly">,
+  table: string,
+) {
+  return runAppQuery(target, { ...opts, readOnly: true, statementTimeoutMs: 2000 }, async (tx, schema) => {
+    await tx.unsafe("set local lock_timeout = 500");
+    await tx.unsafe("set local search_path = pg_catalog");
+    const info = await requireTable(tx, schema, table);
+    const indexes = await tableIndexes(tx, schema, info.name);
+    const details = { table: info, indexes };
+    if (Buffer.byteLength(JSON.stringify(details)) > 512 * 1024) {
+      throw new ApiError(422, "query_result_too_large", "the result exceeds the workbench size limit");
+    }
+    return details;
+  });
+}
+
 /**
  * Every base table in the app's schema, with columns and primary key.
  *
@@ -207,13 +245,15 @@ export async function listTables(
   });
 }
 
-async function introspect(tx: AppDataTx, schema: string): Promise<AppDataTableInfo[]> {
+async function introspect(tx: AppDataTx, schema: string, table?: string): Promise<AppDataTableInfo[]> {
+  const params = table === undefined ? [schema] : [schema, table];
+  const nameFilter = table === undefined ? "" : " and table_name = $2";
   const tables = await tx.unsafe<{ table_name: string }>(
     `select table_name
        from information_schema.tables
-      where table_schema = $1 and table_type = 'BASE TABLE'
+      where table_schema = $1 and table_type = 'BASE TABLE'${nameFilter}
       order by table_name`,
-    [schema],
+    params,
   );
   if (tables.length === 0) return [];
 
@@ -225,9 +265,9 @@ async function introspect(tx: AppDataTx, schema: string): Promise<AppDataTableIn
   }>(
     `select table_name, column_name, data_type, is_nullable
        from information_schema.columns
-      where table_schema = $1
+      where table_schema = $1${nameFilter}
       order by table_name, ordinal_position`,
-    [schema],
+    params,
   );
 
   const pks = await tx.unsafe<{ table_name: string; column_name: string }>(
@@ -236,10 +276,11 @@ async function introspect(tx: AppDataTx, schema: string): Promise<AppDataTableIn
        join information_schema.key_column_usage kcu
          on kcu.constraint_name = tc.constraint_name
         and kcu.constraint_schema = tc.constraint_schema
+        and kcu.table_name = tc.table_name
       where tc.constraint_type = 'PRIMARY KEY'
-        and tc.table_schema = $1
+        and tc.table_schema = $1${table === undefined ? "" : " and tc.table_name = $2"}
       order by tc.table_name, kcu.ordinal_position`,
-    [schema],
+    params,
   );
 
   const byTable = new Map<string, AppDataTableInfo>();
@@ -268,7 +309,7 @@ async function requireTable(tx: AppDataTx, schema: string, table: unknown): Prom
   if (typeof table !== "string" || !table) {
     throw new ApiError(400, "validation_failed", "table is required");
   }
-  const info = (await introspect(tx, schema)).find((t) => t.name === table);
+  const [info] = await introspect(tx, schema, table);
   if (!info) throw new ApiError(404, "table_not_found", "no such table in this app");
   return info;
 }
@@ -732,6 +773,9 @@ function assertExactlyOne(count: number, op: "update" | "delete"): void {
  * has to know that an admin connection is involved at all.
  */
 export interface AppDataOps {
+  readTableDetails(target: AppDataTarget, table: string): ReturnType<typeof readAppDataTableDetails>;
+  runSql(target: AppDataTarget, callerUserId: string, input: AppDataSqlInput): Promise<AppDataSqlResult>;
+  cancelSql(target: AppDataTarget, callerUserId: string, operationId: string): Promise<void>;
   listTables(target: AppDataTarget): Promise<AppDataTableInfo[]>;
   readRows(target: AppDataTarget, input: ReadRowsInput): Promise<ReadRowsResult>;
   insertRow(target: AppDataTarget, input: InsertRowInput): Promise<Record<string, unknown>>;
@@ -739,9 +783,45 @@ export interface AppDataOps {
   deleteRow(target: AppDataTarget, input: DeleteRowInput): Promise<void>;
 }
 
-export function makeAppDataOps(adminUrl: string, connect?: ConnectOrgDb): AppDataOps {
+interface AppSqlWorkbenchConfig {
+  controlUrl: string;
+  coordinationKey: string;
+  passwords: Record<string, unknown>;
+}
+
+export function appSqlWorkbenchConfig(env: NodeJS.ProcessEnv): AppSqlWorkbenchConfig | undefined {
+  const controlUrl = env.APPS_SQL_WORKBENCH_CONTROL_URL?.trim();
+  const coordinationKey = env.APPS_SQL_WORKBENCH_COORDINATION_KEY;
+  if (env.APPS_SQL_WORKBENCH_LOGGING_VERIFIED !== "1" || !controlUrl || !coordinationKey) return undefined;
+  try {
+    const passwords: unknown = JSON.parse(env.APPS_SQL_WORKBENCH_ROLE_PASSWORDS ?? "{}");
+    if (!passwords || typeof passwords !== "object" || Array.isArray(passwords)) return undefined;
+    return { controlUrl, coordinationKey, passwords: passwords as Record<string, unknown> };
+  } catch {
+    return undefined;
+  }
+}
+
+export function makeAppDataOps(
+  adminUrl: string, connect?: ConnectOrgDb, workbench?: AppSqlWorkbenchConfig,
+): AppDataOps {
   const opts = { adminUrl, connect };
+  function workbenchTarget(target: AppDataTarget) {
+    const password = workbench?.passwords[target.appId];
+    if (!workbench || typeof password !== "string" || !password) throw workbenchUnavailable();
+    return { ...workbench, password };
+  }
   return {
+    readTableDetails: (target, table) => readAppDataTableDetails(target, opts, table),
+    async runSql(target, callerUserId, input) {
+      const { controlUrl, coordinationKey, password } = workbenchTarget(target);
+      return withAppSqlOperation(controlUrl, coordinationKey, { appId: target.appId, callerUserId, operationId: input.operationId },
+        signal => executeWorkbenchSql(adminUrl, target, password, input, signal));
+    },
+    async cancelSql(target, callerUserId, operationId) {
+      const { controlUrl, coordinationKey } = workbenchTarget(target);
+      await cancelAppSqlOperation(controlUrl, coordinationKey, { appId: target.appId, callerUserId, operationId });
+    },
     listTables: (target) => listTables(target, opts),
     readRows: (target, input) => readRows(target, opts, input),
     insertRow: (target, input) => insertRow(target, opts, input),

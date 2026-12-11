@@ -1565,6 +1565,27 @@ export interface AppDataTable {
   editable: boolean;
 }
 
+export interface AppDataTableDetails {
+  table: AppDataTable;
+  indexes: Array<{ name: string; definition: string }>;
+}
+
+export interface AppDataSqlInput {
+  operationId: string;
+  mode: "query" | "estimate";
+  sql: string;
+}
+
+export type AppDataSqlResult =
+  | {
+    mode: "query";
+    columns: string[];
+    rows: Array<Array<string | null>>;
+    truncated: boolean;
+    elapsedMs: number;
+  }
+  | { mode: "estimate"; plan: unknown[]; elapsedMs: number };
+
 export interface AppDataRowsPage {
   table: string;
   columns: AppDataColumn[];
@@ -1779,6 +1800,9 @@ export interface AppsBackend {
 
   /** Tables in the app's own database, or why there are none. Null on 404. */
   listAppDataTables(appId: string): Promise<AppDataTablesResult | null>;
+  getAppDataTableDetails(appId: string, table: string): Promise<AppDataTableDetails>;
+  runAppDataSql(appId: string, input: AppDataSqlInput): Promise<AppDataSqlResult>;
+  cancelAppDataSql(appId: string, operationId: string): Promise<{ accepted: true }>;
   /** One page of rows, keyset-paged over the primary key. */
   readAppDataRows(appId: string, table: string, query?: AppDataRowsQuery): Promise<AppDataRowsPage>;
   /** Update one row by key; returns the row **re-read after the write**, so

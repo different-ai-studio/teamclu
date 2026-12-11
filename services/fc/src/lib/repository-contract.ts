@@ -1,3 +1,12 @@
+import type { AppDataSqlResult, AppDataTableDetails } from "./provisioning/app-data-sql-contract.js";
+
+/** App-scoped workbench methods served by the caller's business repository. */
+export interface AppDataSqlRepository {
+  runAppDataSql(appId: string, input: unknown): Promise<AppDataSqlResult | null>;
+  cancelAppDataSql(appId: string, operationId: string): Promise<{ accepted: true } | null>;
+  getAppDataTableDetails(appId: string, table: string): Promise<AppDataTableDetails | null>;
+}
+
 /**
  * Behavioural contract the business repository must satisfy.
  *

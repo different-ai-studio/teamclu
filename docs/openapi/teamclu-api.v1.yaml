@@ -10900,6 +10900,128 @@ paths:
           $ref: "#/components/responses/Error"
         "503":
           $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/data/sql:
+    post:
+      operationId: runAppDataSql
+      summary: Run or estimate a single read-only SELECT for this app
+      description: Requires App write or admin access. SQL is limited to 16 KiB UTF-8. Estimate only plans the statement. Query output is capped at 200 rows and 512 KiB.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operationId, mode, sql]
+              properties:
+                operationId: { type: string, format: uuid }
+                mode: { type: string, enum: [query, estimate] }
+                sql: { type: string, minLength: 1, maxLength: 16384 }
+      responses:
+        "200":
+          description: A bounded result grid or estimated plan.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [mode, columns, rows, truncated, elapsedMs]
+                    properties:
+                      mode: { type: string, enum: [query] }
+                      columns:
+                        type: array
+                        items: { type: string }
+                      rows:
+                        type: array
+                        maxItems: 200
+                        items:
+                          type: array
+                          items: { type: [string, "null"] }
+                      truncated: { type: boolean }
+                      elapsedMs: { type: integer, minimum: 0 }
+                  - type: object
+                    required: [mode, plan, elapsedMs]
+                    properties:
+                      mode: { type: string, enum: [estimate] }
+                      plan:
+                        type: array
+                        items: { type: object, additionalProperties: true }
+                      elapsedMs: { type: integer, minimum: 0 }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+        "504": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/data/sql/{operationId}/cancel:
+    post:
+      operationId: cancelAppDataSql
+      summary: Request cancellation of the caller's active operation
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - name: operationId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "202":
+          description: Cancellation requested. The original request reports the terminal outcome.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accepted]
+                properties:
+                  accepted: { type: boolean, enum: [true] }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/data/tables/{table}/details:
+    get:
+      operationId: getAppDataTableDetails
+      summary: Read the current table structure and indexes
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - $ref: "#/components/parameters/AppDataTable"
+      responses:
+        "200":
+          description: Table metadata with index definitions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [table, indexes]
+                properties:
+                  table:
+                    $ref: "#/components/schemas/AppDataTable"
+                  indexes:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, definition]
+                      properties:
+                        name: { type: string }
+                        definition: { type: string }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+        "504": { $ref: "#/components/responses/Error" }
   /v1/apps/{appId}/data/tables/{table}/rows:
     get:
       operationId: readAppDataRows
