@@ -105,7 +105,7 @@ export interface FeatureFlags {
  * Selected by `APP_FEATURES_PROFILE`. One profile per RUNNING Cloud API, not
  * per brand — though today each deployment happens to serve one brand:
  *
- *   self-host   api.teamclu-dev.ucar.cc     official TeamClu
+ *   self-host   deploy/self-host Compose    official TeamClu
  *                                            (build.config.production.json)
  *   belayo      teamclaw-api.ucar.cc        betly
  *                                            (branding repo brands/betly)
@@ -113,7 +113,8 @@ export interface FeatureFlags {
  *                                            (branding repo brands/copilot361)
  *
  * Self-host defaults the name to `self-host`; each hosted container deployment
- * sets its own profile explicitly. Unset means "no overrides".
+ * sets its own profile explicitly (TeamClu dev/prod on Hangzhou ACK set
+ * APP_FEATURES_JSON in teamclu-k8s instead). Unset means "no overrides".
  *
  * Each profile below RESTATES what that brand's build config already bakes, so
  * turning this on changes nothing: the server tells every client exactly what

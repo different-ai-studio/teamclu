@@ -48,7 +48,7 @@ feature diff against pinned main. Keep source integration separate from rollout.
 ### Task 1: Merge and verify the integrated app-code feature
 
 **Files:** Resolve the 17 conflicts listed in
-`docs/testing/app-public-code-dev-deployment.md`, and any related semantic/type/test
+the (since deleted) `docs/testing/app-public-code-dev-deployment.md`, and any related semantic/type/test
 integration errors. Auto-merged main files stay included. Update the deployment
 preparation and acceptance documents only with fresh observed integration evidence.
 

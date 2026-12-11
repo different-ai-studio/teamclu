@@ -4,19 +4,16 @@
 **Status:** Living document — 以仓库内脚本与 `deploy/self-host/` 为准  
 **API 契约:** [`docs/openapi/teamclu-api.v1.yaml`](../openapi/teamclu-api.v1.yaml)
 
-> **本文主体是 self-host 测试环境。** 全栈跑在一台自建 ECS（`47.112.210.217`）上，由
-> `deploy/self-host/docker-compose.yml` 编排。以下 self-host 子域指向这台机器：
+> **本文讲 `deploy/self-host/` 这套 Docker Compose 全栈**：本地开发栈，也是自建实例的
+> 部署方式。团队自己的环境不再跑在 Compose 上（原 self-host 测试 ECS 已于 2026-12 释放）：
 >
-> | 用途 | 地址 |
-> |---|---|
-> | Cloud API (`/v1`) | `https://api.teamclu-dev.ucar.cc` |
-> | Supabase 网关 | `https://supabase.teamclu-dev.ucar.cc` |
-> | Studio | `https://studio.teamclu-dev.ucar.cc`（经 Kong basic-auth，账号见机器上 `.env` 的 `DASHBOARD_*`） |
-> | EMQX Dashboard | `https://emqx.teamclu-dev.ucar.cc` |
-> | MQTT over WSS | `wss://mqtt.teamclu-dev.ucar.cc/mqtt`（443）；明文 `47.112.210.217:1883` |
+> | 环境 | Cloud API | 部署方式 |
+> |---|---|---|
+> | TeamClu dev | `https://api.dev.teamclu.cn` | 杭州 ACK，GitOps（`teamclu-k8s`） |
+> | TeamClu prod | `https://api.teamclu.cn` | 杭州 ACK，见 [`docs/release/hangzhou-production.md`](../release/hangzhou-production.md) |
+> | Belayo | `https://teamclaw-api.ucar.cc` | Dokploy，见 [`deploy/belayo/README.md`](../../deploy/belayo/README.md) |
 >
-> 域名里的 `-dev` 是历史遗留命名。Belayo 是另一套生产环境，使用 Dokploy + Traefik，
-> 其运行架构见 [`2026-09-11-belayo-dokploy-target-architecture.md`](../specs/2026-09-11-belayo-dokploy-target-architecture.md)。
+> Belayo 的运行架构见 [`2026-09-11-belayo-dokploy-target-architecture.md`](../specs/2026-09-11-belayo-dokploy-target-architecture.md)。
 >
 > **命名提示：** `services/fc/` 目录名同样是历史遗留 —— 它**不是**阿里云函数计算，而是
 > Cloud API 服务。self-host 由 Compose 构建，Belayo 由 Dokploy 运行不可变镜像；
@@ -84,13 +81,6 @@ cp .env.example .env
 ```
 
 **Podman 本地访问：** Caddy `http://api.example.com:8080`，Cloud API 直连 `http://127.0.0.1:9000`。
-
-### CI 部署（夜间定时 + 手动）
-
-`.github/workflows/self-host-deploy.yml` 每天 00:00 Asia/Shanghai（`cron:
-0 16 * * *` UTC）跑一次，也可 `workflow_dispatch` 手动触发。合入 `main`
-不再自动部署。流程：SSH 到 ECS → `git pull` → `docker compose build fc
-ai-gateway` → `up -d` → 等健康 → 跑 `run-e2e.sh`。
 
 ---
 
@@ -183,7 +173,7 @@ docker compose build fc && docker compose up -d fc
 | `MQTT_BROKER_URL` | 发布 MQTT ping |
 | `MQTT_USERNAME` / `MQTT_PASSWORD` | 服务账号 |
 | `DATABASE_URL` | Cloud API 直连 Postgres 的旁路：cron 任务、Apps 每应用库。`/v1` 业务 API 不用它 |
-| `AUTH_BASE_URL` | Apps 平台登录所签 JWT 的 issuer/audience；**应显式设为 `https://api.teamclu-dev.ucar.cc`** |
+| `AUTH_BASE_URL` | Apps 平台登录所签 JWT 的 issuer/audience；**应显式设为本部署的 Cloud API origin**（如 `https://${FC_DOMAIN}`） |
 
 > ⚠️ `services/fc/src/auth/base-url.ts` 对 `AUTH_BASE_URL` 是 fail-closed 的：留空
 > 会直接抛错而不是回落到默认值。self-host 和 Belayo Dokploy 都必须显式配置。
@@ -201,7 +191,7 @@ docker compose build fc && docker compose up -d fc
 
 | profile | 部署 | 服务的品牌 |
 |---|---|---|
-| `self-host` | `api.teamclu-dev.ucar.cc` | 官方 TeamClu（`build.config.production.json`） |
+| `self-host` | `deploy/self-host` Compose 栈 | 官方 TeamClu（`build.config.production.json`） |
 | `belayo` | `teamclaw-api.ucar.cc` | betly（品牌私仓 `brands/betly`） |
 | `copilot361` | `copilot.accounting.i.test.shopee.io` | Copilot 361（品牌私仓 `brands/copilot361`） |
 
@@ -209,8 +199,9 @@ docker compose build fc && docker compose up -d fc
 环境变量只选择 profile 或提供应急逐键覆盖；持久配置跟随不可变镜像，因而可 review、
 有 git 历史，也不会因为某次部署遗漏变量而静默改变品牌能力。
 
-改一个开关 = 改 `feature-profiles.ts` 提 PR：self-host 等夜间部署（或手动
-`workflow_dispatch`）生效，Belayo 跟随下一次 Dokploy 镜像发布生效。
+改一个开关 = 改 `feature-profiles.ts` 提 PR：Compose 栈重新 build `fc` 后生效，
+Belayo 跟随下一次 Dokploy 镜像发布生效。杭州 ACK 的 TeamClu dev/prod 不选 profile，
+开关写在 `teamclu-k8s` 清单的 `APP_FEATURES_JSON` 里。
 
 两条不下发的规则，别绕：
 
@@ -222,7 +213,7 @@ docker compose build fc && docker compose up -d fc
 验证（两个环境都要；Belayo 发布 workflow 自带 config smoke）：
 
 ```bash
-curl -s https://api.teamclu-dev.ucar.cc/v1/config/public | jq   # self-host
+curl -s https://${FC_DOMAIN}/v1/config/public | jq             # 自建 Compose 栈
 curl -s https://teamclaw-api.ucar.cc/v1/config/public | jq      # belayo
 ```
 
@@ -296,17 +287,18 @@ Daemon 需要：
 
 ```json
 {
-  "cloudApiUrl": "https://api.teamclu-dev.ucar.cc"
+  "cloudApiUrl": "https://api.teamclu.cn"
 }
 ```
 
 | 场景 | URL |
 |------|-----|
-| Self-host 测试环境 | `https://api.teamclu-dev.ucar.cc` |
+| TeamClu prod | `https://api.teamclu.cn` |
+| TeamClu dev | `https://api.dev.teamclu.cn` |
 | Belayo 生产环境 | `https://teamclaw-api.ucar.cc` |
-| 自建的其他实例 | `https://${FC_DOMAIN}` |
+| 自建 Compose 实例 | `https://${FC_DOMAIN}` |
 
-**发布桌面版前：** 若 Cloud API 有 breaking 变更，需先让 Cloud API + migration 部署完成（夜间 self-host 部署或手动 `workflow_dispatch`），再发客户端。见 [`docs/release/desktop.md`](../release/desktop.md)。
+**发布桌面版前：** 若 Cloud API 有 breaking 变更，需先让目标环境的 Cloud API + migration 部署完成，再发客户端。见 [`docs/release/desktop.md`](../release/desktop.md)。
 
 Web 开发可覆盖：`VITE_CLOUD_API_URL=...`
 
@@ -314,7 +306,7 @@ Web 开发可覆盖：`VITE_CLOUD_API_URL=...`
 
 ## 6. 推荐部署顺序
 
-日常改动由 CI 自动完成（见 §2）。以下顺序适用于**从零搭建一台新机器**：
+以下顺序适用于**从零搭建一台新机器**：
 
 ```
 1. Postgres + 跑 migration（baseline 或 incremental）
@@ -353,7 +345,7 @@ cd services/fc && sh ../../deploy/self-host/smoke/run-e2e.sh
 ```
 
 **健康巡检（GitHub Actions）：** `.github/workflows/prod-canary.yml` 每 30 分钟探测
-`https://api.teamclu-dev.ucar.cc`（可用仓库变量 `PROD_API_URL` 覆盖），失败时告警企微：
+TeamClu prod `https://api.teamclu.cn`（可用仓库变量 `PROD_API_URL` 覆盖），失败时告警企微：
 
 - `GET /v1/config/bootstrap` → 401
 - `GET /v1/config/public` → 200
@@ -399,13 +391,13 @@ cd services/supabase && npm test   # pgTAP（若已配置）
 | Cloud API 启动即报 `LITELLM_URL is not set` | 绕过了 compose 的默认值；显式设 `http://litellm:4000` |
 | OSS sync 失败 | RAM 角色、`ROLE_ARN`、Bucket 权限 |
 | Agent 不在线 | amuxd 未运行 / 未 claim invite / 需重启 daemon 重新 advertise |
-| 部署成功但 API 异常 | 参考 prod-canary；检查容器是否健康、env 是否完整 |
+| 部署成功但 API 异常 | 检查容器是否健康、env 是否完整 |
 
 **日志：** `docker compose logs -f fc`（或 `emqx` / `auth` / `migrate`）。
 
 **回滚：**
 
-- Self-host 服务：在目标机恢复已验证 commit，再执行 `docker compose up -d --build fc`；发布只由夜间或手动 workflow 触发
+- Compose 栈：在目标机恢复已验证 commit，再执行 `docker compose up -d --build fc`
 - Belayo 服务：通过 Cloud API workflow/Dokploy 恢复上一不可变镜像，不恢复已删除的 Cloud API FC
 - 停栈：`docker compose down`（加 `-v` 会**清库**）
 - Schema：无自动回滚 —— 迁移只前滚，需要撤销就补一个新的 migration 文件
@@ -419,7 +411,6 @@ cd services/supabase && npm test   # pgTAP（若已配置）
 | [`deploy/self-host/README.md`](../../deploy/self-host/README.md) | Self-host 完整操作手册 |
 | [`deploy/self-host/docker-compose.yml`](../../deploy/self-host/docker-compose.yml) | 服务编排 + 环境变量权威来源 |
 | [`deploy/self-host/.env.example`](../../deploy/self-host/.env.example) | 可配置项清单 |
-| [`.github/workflows/self-host-deploy.yml`](../../.github/workflows/self-host-deploy.yml) | Self-host 夜间 / 手动部署流水线 |
 | [`services/supabase/migrations/README.md`](../../services/supabase/migrations/README.md) | Migration 策略 |
 | [`docs/architecture/v2.md`](../architecture/v2.md) | 架构总览 |
 | [`docs/openapi/teamclu-api.v1.yaml`](../openapi/teamclu-api.v1.yaml) | API 契约 |

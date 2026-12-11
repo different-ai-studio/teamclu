@@ -3,7 +3,7 @@
 **现象:** 用户点击 Composer 停止按钮后，agent 仍在输出；偶发，无 toast。  
 **调查日期:** 2026-07-02  
 **状态:** 已修复（分支 `fix/stale-runtime-interrupt`）  
-**环境:** `teamclu-dev`（`api.teamclu-dev.ucar.cc`），本地 MACPRO daemon（`01fbb592-8e52-4505-8e13-9ae86d2bc4d4`）
+**环境:** 原 self-host 测试环境（已下线），本地 MACPRO daemon（`01fbb592-8e52-4505-8e13-9ae86d2bc4d4`）
 
 ---
 

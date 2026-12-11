@@ -556,7 +556,7 @@ visibility could not be inspected, so no stale-notification claim is made.
 ## Live dev migration addendum — 2026-10-20
 
 Applied and verified at approximately 20:33 Asia/Shanghai, after the user explicitly
-requested review and application. Target: self-hosted dev ECS `47.112.210.217`,
+requested review and application. Target: the former self-hosted dev ECS (released 2026-12),
 bundled `postgres` database, `amux.apps`. The running FC uses bundled Kong;
 Studio uses the same API target and pg-meta points to `db` / `postgres`.
 Remote checkout observed during connection setup: `e4525dd780595641bc7591d65e352e9bdfc0e36f`;

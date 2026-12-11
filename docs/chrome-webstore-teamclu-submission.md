@@ -94,7 +94,7 @@ Username field: `chrome-review@teamclaw-dev.ucar.cc` · Password field: `<PASSWO
 
 Additional instructions:
 ```
-Backend: https://api.teamclu-dev.ucar.cc (production TeamClu service; "-dev" is a historical name). It is online 24/7 and reachable worldwide.
+Backend: https://api.teamclu.cn (production TeamClu service). It is online 24/7 and reachable worldwide.
 
 Test account — email + password, no email code and no 2FA needed:
   Email:    chrome-review@teamclaw-dev.ucar.cc
@@ -125,7 +125,9 @@ Fixed the issues from the previous reviews: (1) sign-in — a working email+pass
       would default to opencode "Claude Fable 5", which fails with a provider 401).
 - [ ] Walk through §4 once in a fresh Chrome profile from outside mainland China (record a screen
       capture) — especially the link button in step 4, which needs Chrome's site-access prompt.
-- [ ] Keep the reviewer accounts, the `teamclaw-self-host-amuxd-1` container and the agent online for
-      the whole review (3–14 days); no destructive deploys to the self-host stack meanwhile.
+- [ ] ⚠️ The 2026-10-21 reviewer accounts, team and demo daemon lived on the self-host box, which was
+      released in 2026-12. Recreate them on TeamClu prod (`api.teamclu.cn`) and re-run the check above
+      before the next submission.
+- [ ] Keep the reviewer accounts and the demo agent's daemon online for the whole review (3–14 days).
 - [ ] Google OAuth consent screen (client `319909871659-…`) is “In production”, not “Testing”;
       otherwise hide Google sign-in for the review.

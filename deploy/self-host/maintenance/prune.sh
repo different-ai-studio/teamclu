@@ -1,6 +1,6 @@
 #!/bin/sh
-# Keeps the self-host box's disk from filling up. Run from deploy/self-host
-# (the nightly self-host-deploy.yml does, before it builds).
+# Keeps a self-host box's disk from filling up. Run from deploy/self-host,
+# e.g. from cron or before each `docker compose build`.
 #
 # On 2026-11-24 the 40G root disk hit 100%: Postgres could not write
 # postmaster.pid, EMQX could not write its config, both crash-looped, and the

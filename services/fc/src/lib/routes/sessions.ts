@@ -11,7 +11,7 @@ export function registerSessions(router) {
   // asking — and it is also the only thing that lets this query use
   // `sessions_team_active_last_message_idx`. The un-scoped fallback that used to
   // serve callers omitting it was O(N) in the caller's session count: measured
-  // on 47.112.210.217, 6k sessions took 4.5s and anything past ~13k blew the
+  // on the former self-host box, 6k sessions took 4.5s and anything past ~13k blew the
   // `authenticated` role's 8s statement_timeout and came back as a 500. A
   // released build that omits teamId now gets an honest 400 instead of a list
   // that degrades into timeouts as its history grows.

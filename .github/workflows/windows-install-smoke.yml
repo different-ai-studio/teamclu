@@ -5,17 +5,17 @@ name: Windows install smoke
 # imports the VC++ runtime (the installer does not ship it — #1905), the
 # sidecars run, the desktop app stays up with a webview, and a silent uninstall
 # removes the sidecars. With a test account configured it then drives the
-# installed daemon through one real agent turn against the self-host test
-# environment (scripts/ci/windows-agent-smoke.ps1): password login, agent
+# installed daemon through one real agent turn against the Cloud API in the
+# WINDOWS_SMOKE_CLOUD_API_URL variable (scripts/ci/windows-agent-smoke.ps1): password login, agent
 # invite, `amuxd init`, pi install, a mention, a reply, and a second turn the
 # agent can only answer by running a shell command. The image ships Git for
 # Windows, so the script hides Git Bash first: a user's machine often has no
 # Git, and that is where the agent used to end up with no shell at all.
 #
-# Secrets (both optional — without them the agent turn is skipped with a
-# warning):
-#   WINDOWS_SMOKE_EMAIL / WINDOWS_SMOKE_PASSWORD   self-host test account with
-#                                                  password login enabled
+# Optional — without all three the agent turn is skipped with a warning:
+#   vars.WINDOWS_SMOKE_CLOUD_API_URL               target Cloud API
+#   secrets.WINDOWS_SMOKE_EMAIL / _PASSWORD        test account on that target
+#                                                  with password login enabled
 #
 # Runs after every OSS release (release-oss.yml calls it with the installer it
 # just uploaded) and on demand. Manual runs default to the current TeamClu Beta.
@@ -65,9 +65,9 @@ jobs:
       - name: Install and check
         shell: pwsh
         env:
-          SMOKE_EMAIL: ${{ secrets.WINDOWS_SMOKE_EMAIL }}
-          SMOKE_PASSWORD: ${{ secrets.WINDOWS_SMOKE_PASSWORD }}
-          SMOKE_CLOUD_API_URL: https://api.teamclu-test.ucar.cc
+          SMOKE_EMAIL: ${{ vars.WINDOWS_SMOKE_CLOUD_API_URL && secrets.WINDOWS_SMOKE_EMAIL || '' }}
+          SMOKE_PASSWORD: ${{ vars.WINDOWS_SMOKE_CLOUD_API_URL && secrets.WINDOWS_SMOKE_PASSWORD || '' }}
+          SMOKE_CLOUD_API_URL: ${{ vars.WINDOWS_SMOKE_CLOUD_API_URL }}
         run: ./scripts/ci/windows-install-smoke.ps1 -Installer "$env:RUNNER_TEMP\setup.exe" -OutDir "$env:RUNNER_TEMP\smoke"
 
       - name: Upload screenshot and logs

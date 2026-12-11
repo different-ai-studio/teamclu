@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-shot bootstrap for amuxd on the self-host ECS box.
+# One-shot bootstrap for amuxd on a self-host box.
 #
 # - Mints a daemon invite when AMUXD_JOIN_TOKEN is empty and no identity exists
 # - Writes AMUXD_JOIN_TOKEN (+ optional AMUXD_TEAM_ID) into deploy/self-host/.env
@@ -65,4 +65,4 @@ for key in OPENCODE_BASE_URL OPENCODE_API_KEY OPENCODE_MODEL OPENCODE_PROVIDER_I
 done
 
 echo "=== done ==="
-echo "Next: trigger .github/workflows/daemon-deploy.yml (or docker compose pull/up amuxd)."
+echo "Next: docker compose --profile daemon up -d amuxd"

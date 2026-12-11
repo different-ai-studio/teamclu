@@ -1,12 +1,13 @@
 # syntax=docker/dockerfile:1
-# Multi-stage build of the TeamClu daemon (amuxd) for the self-host stack.
+# Multi-stage build of the TeamClu daemon (amuxd). Used by the self-host stack
+# and by prod-images.yml (Hangzhou ACR).
 # Build context MUST be the repo root (needs the Cargo workspace: crates/ +
 # apps/daemon + Cargo.lock).
 #
 # Dependencies are compiled in their own layer with cargo-chef, keyed only on
-# the workspace manifests + Cargo.lock (recipe.json). With `cache-to:
-# type=gha,mode=max` in daemon-deploy.yml, a push that touches only amuxd's
-# own sources reuses that layer instead of cold-building every crate (~11 min).
+# the workspace manifests + Cargo.lock (recipe.json). With a persistent build
+# cache, a change that touches only amuxd's own sources reuses that layer
+# instead of cold-building every crate (~11 min).
 FROM rust:1-bookworm AS chef
 WORKDIR /src
 RUN apt-get update && apt-get install -y --no-install-recommends \

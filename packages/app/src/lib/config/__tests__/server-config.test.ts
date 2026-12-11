@@ -171,18 +171,18 @@ describe("server config", () => {
   });
 
   it("VITE_MQTT_WS_URL without a port defaults to 443 for wss (reverse proxy)", async () => {
-    vi.stubEnv("VITE_MQTT_WS_URL", "wss://mqtt.teamclu-dev.ucar.cc/mqtt");
+    vi.stubEnv("VITE_MQTT_WS_URL", "wss://mqtt.example.com/mqtt");
 
     localStorage.setItem(
       "teamclu.serverConfig",
-      JSON.stringify({ mqttHost: "mqtt.teamclu-dev.ucar.cc", mqttPort: 1883, mqttUseTls: false }),
+      JSON.stringify({ mqttHost: "mqtt.example.com", mqttPort: 1883, mqttUseTls: false }),
     );
 
     const { getEffectiveServerConfigSync } = await import("@/lib/config/server-config");
     const config = getEffectiveServerConfigSync();
 
     // Must NOT inherit the bootstrap TCP port (1883); a portless wss URL means 443.
-    expect(config.mqttHost).toBe("mqtt.teamclu-dev.ucar.cc");
+    expect(config.mqttHost).toBe("mqtt.example.com");
     expect(config.mqttPort).toBe(443);
     expect(config.mqttUseTls).toBe(true);
   });
