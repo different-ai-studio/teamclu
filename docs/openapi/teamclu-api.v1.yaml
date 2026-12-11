@@ -12818,7 +12818,7 @@ components:
       required: [kind, ts, instanceId, eventType]
       properties:
         kind: { const: instance-events }
-        ts: { type: string, format: date-time }
+        ts: { type: string, format: date-time, description: FC event occurrence time or the SLS row time if unavailable. }
         instanceId: { type: string }
         eventType: { type: string }
         reason: { type: string }
