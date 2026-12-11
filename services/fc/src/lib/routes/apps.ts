@@ -1,4 +1,5 @@
 import { APP_FC_QUERY_KEYS } from "../provisioning/app-fc-observability.js";
+import { MAX_APP_SQL_BODY_BYTES } from "../provisioning/app-data-sql-contract.js";
 import { makeUndeployStore, runAppUndeployTick } from "../app-undeploy-runner.js";
 import { makeAppUndeployDeps } from "../provisioning/app-undeploy-config.js";
 import { ApiError } from "../http-utils.js";
@@ -322,6 +323,39 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
   router.get("/v1/apps/:appId/data/tables", async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const out = await ctx.repository.listAppDataTables(appId);
+    if (!out) throw new ApiError(404, "not_found", "app not found");
+    return { body: out };
+  });
+
+  router.post("/v1/apps/:appId/data/sql", {
+    noStore: true, rawBody: true, maxBodyBytes: MAX_APP_SQL_BODY_BYTES,
+  }, async (ctx) => {
+    let input: unknown;
+    try {
+      input = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(ctx.rawBody));
+    } catch {
+      throw new ApiError(400, "invalid_json", "Request body must be valid UTF-8 JSON");
+    }
+    const appId = decodeURIComponent(ctx.params.appId);
+    const out = await ctx.repository.runAppDataSql(appId, input);
+    if (!out) throw new ApiError(404, "not_found", "app not found");
+    return { body: out };
+  });
+
+  router.post("/v1/apps/:appId/data/sql/:operationId/cancel", {
+    noStore: true, rawBody: true, maxBodyBytes: 1024,
+  }, async (ctx) => {
+    const out = await ctx.repository.cancelAppDataSql(
+      decodeURIComponent(ctx.params.appId), decodeURIComponent(ctx.params.operationId),
+    );
+    if (!out) throw new ApiError(404, "not_found", "app not found");
+    return { statusCode: 202, body: out };
+  });
+
+  router.get("/v1/apps/:appId/data/tables/:table/details", { noStore: true }, async (ctx) => {
+    const out = await ctx.repository.getAppDataTableDetails(
+      decodeURIComponent(ctx.params.appId), decodeURIComponent(ctx.params.table),
+    );
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
   });

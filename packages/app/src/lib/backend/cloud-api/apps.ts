@@ -9,6 +9,8 @@ import type {
   AppDataRowsPage,
   AppDataRowsQuery,
   AppDataTable,
+  AppDataTableDetails,
+  AppDataSqlResult,
   AppLogEntry,
   AppLogsQuery,
   AppLogsResult,
@@ -311,6 +313,22 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
         }
         throw e;
       }
+    },
+
+    async getAppDataTableDetails(appId, table) {
+      return client.get<AppDataTableDetails>(
+        `/v1/apps/${encodeURIComponent(appId)}/data/tables/${encodeURIComponent(table)}/details`,
+      );
+    },
+
+    async runAppDataSql(appId, input) {
+      return client.post<AppDataSqlResult>(`/v1/apps/${encodeURIComponent(appId)}/data/sql`, input);
+    },
+
+    async cancelAppDataSql(appId, operationId) {
+      return client.post<{ accepted: true }>(
+        `/v1/apps/${encodeURIComponent(appId)}/data/sql/${encodeURIComponent(operationId)}/cancel`, {},
+      );
     },
 
     async readAppDataRows(appId, table, query: AppDataRowsQuery = {}) {

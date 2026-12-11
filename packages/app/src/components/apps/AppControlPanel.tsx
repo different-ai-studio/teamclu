@@ -16,6 +16,7 @@ import {
   openAppAccess,
   openAppAuth,
   openAppCron,
+  openAppData,
   openAppDataTable,
   openAppEnv,
   openAppFiles,
@@ -432,10 +433,9 @@ export function AppControlPanel({ app }: AppControlPanelProps) {
     // a request that is still in flight.
     if (summaryLoading.tables) return
     const tables = summary.tables
-    // "The first table" is as good a start as any — the browser switches from
-    // there. With nothing to open, say why rather than opening an empty tab.
-    if (tables && !('reason' in tables) && tables.first) {
-      openAppDataTable(app, tables.first)
+    if (tables && !('reason' in tables)) {
+      if (tables.first) openAppDataTable(app, tables.first)
+      else openAppData(app, t('apps.data.title', '线上数据'))
       return
     }
     toast.info(tablesValue)
@@ -550,7 +550,7 @@ export function AppControlPanel({ app }: AppControlPanelProps) {
             value={tablesValue}
             loading={summaryLoading.tables}
             testId="app-control-open-data"
-            disabled={!summary.tables || 'reason' in summary.tables || !summary.tables.first}
+            disabled={!summary.tables || 'reason' in summary.tables}
             onOpen={openData}
           />
           <SummaryRow

@@ -24,6 +24,7 @@
     "@supabase/supabase-js": "^2.119.2",
     "hono": "^4.13.23",
     "jose": "^6.2.18",
+    "libpg-query": "17.8.3",
     "mqtt": "^5.16.1",
     "postgres": "^3.4.10",
     "stripe": "^22.6.0",

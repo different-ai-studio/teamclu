@@ -20,6 +20,7 @@ const tabMocks = vi.hoisted(() => ({
   openAppAccess: vi.fn(),
   openAppAuth: vi.fn(),
   openAppCron: vi.fn(),
+  openAppData: vi.fn(),
   openAppDataTable: vi.fn(),
   openAppEnv: vi.fn(),
   openAppFiles: vi.fn(),
@@ -317,6 +318,17 @@ describe('AppControlPanel', () => {
 
     expect(tabMocks.openAppDataTable).toHaveBeenCalledWith(baseApp, 'orders')
     expect(backendMocks.listAppDataTables).not.toHaveBeenCalled()
+  })
+
+  it('opens the SQL workbench when the app database has no tables', async () => {
+    backendMocks.listAppDataTables.mockResolvedValue({ status: 'ok', tables: [] })
+    render(<AppControlPanel app={baseApp} />)
+
+    await waitFor(() =>
+      expect(screen.getByTestId('app-control-open-data').textContent).toContain('0 张表'),
+    )
+    await userEvent.setup().click(screen.getByTestId('app-control-open-data'))
+    expect(tabMocks.openAppData).toHaveBeenCalledWith(baseApp, '线上数据')
   })
 
   it('does not claim the data is unreadable while it is still loading', async () => {

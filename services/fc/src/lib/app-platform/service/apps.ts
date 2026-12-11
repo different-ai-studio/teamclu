@@ -83,6 +83,13 @@ import {
   parsePageLimit,
 } from "../../provisioning/app-data-db.js";
 import {
+  type AppDataSqlResult,
+  type AppDataTableDetails,
+  parseAppDataSql,
+  parseAppDataSqlOperationId,
+} from "../../provisioning/app-data-sql-contract.js";
+import type { AppDataSqlRepository } from "../../repository-contract.js";
+import {
   type TeardownAppDeps,
   teardownAppResources,
 } from "../../provisioning/app-delete.js";
@@ -287,6 +294,57 @@ async function runAppData<T>(fn: () => Promise<T>): Promise<T> {
     if (constraint) throw new ApiError(constraint.status, constraint.code, constraint.message);
     console.warn(`[apps] app data query failed (sqlstate ${sqlstate ?? "unknown"})`);
     throw new ApiError(502, "app_data_query_failed", `the app database rejected the query${sqlstate ? ` (${sqlstate})` : ""}`);
+  }
+}
+
+// Workbench errors traverse the HTTP adapter and operational logs. Even an
+// ApiError from the engine must use a fixed message and omit its cause/details.
+const APP_SQL_ERRORS = {
+  app_data_query_failed: [502, "the app database rejected the operation"],
+  app_data_unavailable: [503, "the app database is not configured"],
+  app_database_not_provisioned: [409, "the app database is not provisioned"],
+  app_sql_unavailable: [503, "the SQL workbench is not configured for this app"],
+  app_sql_busy: [409, "the SQL workbench is busy"],
+  sql_rejected: [400, "this SQL is outside the supported read-only syntax"],
+  query_rejected: [422, "the app database could not run this query"],
+  query_result_too_large: [422, "the query result exceeds the workbench size limit"],
+  query_cancelled: [409, "the query was cancelled"],
+  query_timeout: [504, "the query exceeded the time limit"],
+  operation_not_running: [404, "the operation is not running"],
+  table_not_found: [404, "no such table in this app"],
+} as const;
+
+function safeAppSqlError(error: unknown): ApiError {
+  const knownCode = error instanceof ApiError && typeof error.code === "string"
+    && Object.hasOwn(APP_SQL_ERRORS, error.code);
+  const timeout = describeDbError(error).sqlstate === "57014";
+  const code = knownCode ? error.code as keyof typeof APP_SQL_ERRORS
+    : timeout ? "query_timeout" : "app_data_query_failed";
+  const [statusCode, message] = APP_SQL_ERRORS[code];
+  return new ApiError(statusCode, code, message);
+}
+
+async function runAuditedAppSql<T>(
+  callerUserId: string,
+  appId: string,
+  operation: "query" | "estimate" | "cancel" | "table_details",
+  execute: () => Promise<T>,
+  resultCounts?: (result: T) => { rowCount: number; truncated: boolean } | undefined,
+): Promise<T> {
+  const started = performance.now();
+  const audit = (status: string, counts?: { rowCount: number; truncated: boolean }) => {
+    console.info("[app-sql] audit", {
+      callerUserId, appId, operation, status, elapsedMs: Math.round(performance.now() - started), ...counts,
+    });
+  };
+  try {
+    const result = await execute();
+    audit(operation === "cancel" ? "requested" : "ok", resultCounts?.(result));
+    return result;
+  } catch (error) {
+    const safe = safeAppSqlError(error);
+    audit(safe.code);
+    throw safe;
   }
 }
 
@@ -576,7 +634,7 @@ export function makeAppsRepo(host: any) {
     return out;
   }
 
-  return {
+  const repository = {
     // --- Apps domain (production passthrough) ---
     //
     // With the caller's bearer forwarded, RLS already enforces visibility on
@@ -1642,7 +1700,7 @@ export function makeAppsRepo(host: any) {
     async resolveAppDataTarget(
       appId: string,
       required: "write" | "admin",
-    ): Promise<{ target: AppDataTarget; infraProfile: string | null } | null> {
+    ): Promise<{ target: AppDataTarget; infraProfile: string | null; callerUserId: string } | null> {
       const { data: app, error } = await supabase
         .from("apps")
         .select("id, slug, org_id, type, fc_endpoint, infra_profile")
@@ -1674,7 +1732,11 @@ export function makeAppsRepo(host: any) {
         throw new ApiError(409, "app_org_unknown", "this app is not associated with an org database");
       }
 
-      return { target: { orgId, appId: app.id, slug: app.slug }, infraProfile: app.infra_profile ?? null };
+      return {
+        target: { orgId, appId: app.id, slug: app.slug },
+        infraProfile: app.infra_profile ?? null,
+        callerUserId: permission.callerUserId,
+      };
     },
 
     /** Shared guard: the ops facade is only present when FC has an admin URL. */
@@ -1703,6 +1765,39 @@ export function makeAppsRepo(host: any) {
       if (!resolved) return null;
       const ops = this.requireAppData(resolved.infraProfile);
       return { items: await runAppData(() => ops.listTables(resolved.target)) };
+    },
+
+    async runAppDataSql(appId: string, body: unknown): Promise<AppDataSqlResult | null> {
+      const resolved = await this.resolveAppDataTarget(appId, "write");
+      if (!resolved) return null;
+      const input = parseAppDataSql(body);
+      return runAuditedAppSql<AppDataSqlResult>(
+        resolved.callerUserId, resolved.target.appId, input.mode,
+        () => this.requireAppData(resolved.infraProfile).runSql(resolved.target, resolved.callerUserId, input),
+        (result) => result.mode === "query" ? { rowCount: result.rows.length, truncated: result.truncated } : undefined,
+      );
+    },
+
+    async cancelAppDataSql(appId: string, operationId: string) {
+      const resolved = await this.resolveAppDataTarget(appId, "write");
+      if (!resolved) return null;
+      const id = parseAppDataSqlOperationId(operationId);
+      return runAuditedAppSql(resolved.callerUserId, resolved.target.appId, "cancel", async () => {
+        await this.requireAppData(resolved.infraProfile).cancelSql(resolved.target, resolved.callerUserId, id);
+        return { accepted: true } as const;
+      });
+    },
+
+    async getAppDataTableDetails(appId: string, table: string): Promise<AppDataTableDetails | null> {
+      const resolved = await this.resolveAppDataTarget(appId, "write");
+      if (!resolved) return null;
+      if (typeof table !== "string" || !table.length || Buffer.byteLength(table) > 63 || table.includes("\0")) {
+        throw new ApiError(400, "validation_failed", "table must be a PostgreSQL table name");
+      }
+      return runAuditedAppSql<AppDataTableDetails>(
+        resolved.callerUserId, resolved.target.appId, "table_details",
+        () => this.requireAppData(resolved.infraProfile).readTableDetails(resolved.target, table),
+      );
     },
 
     async readAppDataRows(appId: string, table: string, query: any = {}) {
@@ -2804,4 +2899,5 @@ export function makeAppsRepo(host: any) {
       }
     },
   };
+  return repository satisfies AppDataSqlRepository;
 }
