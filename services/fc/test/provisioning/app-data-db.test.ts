@@ -5,8 +5,6 @@ import { ensureAppSchema } from "../../src/lib/provisioning/app-postgres.js";
 import { appRoleName, appSchemaName } from "../../src/lib/provisioning/pg-name.js";
 import {
   runAppQuery,
-  explainAppSelect,
-  parseAppExplain,
   listTables,
   readRows,
   insertRow,
@@ -612,31 +610,4 @@ test("the app role cannot reach the neighbouring schema even if a name slipped t
       ),
     /permission denied/i,
   );
-});
-
-test("estimates the inventory cache lookup and returns catalog stats without reading rows", async () => {
-  const pg = await seedApp();
-  try {
-    await pg.exec(`
-      create table ${SCHEMA}.banana_cache (cache_key text primary key, payload jsonb not null);
-      grant select on ${SCHEMA}.banana_cache to ${ROLE};
-      insert into ${SCHEMA}.banana_cache values ('inventory', '{"private":"sample payload"}');
-      analyze ${SCHEMA}.banana_cache;
-      create schema another_app;
-      create table another_app.secret (id int);
-    `);
-    const result = await explainAppSelect(TARGET, opts(pg), parseAppExplain({
-      table: "banana_cache", column: "cache_key", value: "inventory",
-    }));
-    assert.equal(result.mode, "estimated");
-    assert.equal(result.statistics.estimatedRows, 1);
-    assert.ok(result.indexes.some(index => index.name === "banana_cache_pkey"));
-    assert.ok(result.statistics.columns.some(column => column.name === "cache_key"));
-    assert.ok(!JSON.stringify(result).includes("sample payload"));
-    assert.ok(!JSON.stringify(result.plan).includes("Actual Rows"));
-    assert.throws(() => parseAppExplain({ table: "banana_cache", analyze: true }), /specify a table/);
-    await assert.rejects(explainAppSelect(TARGET, opts(pg), { table: "secret" }), /no such table/);
-  } finally {
-    await pg.close();
-  }
 });

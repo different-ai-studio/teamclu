@@ -58,18 +58,6 @@ function atInWindow(value: unknown, window: RdsWindow): string | null {
   return new Date(time).toISOString().replace(".000Z", "Z");
 }
 
-function classifyError(value: unknown): string {
-  // ErrorInfo can contain statements, parameters, hostnames and arbitrary
-  // RAISE text. Only return fixed reason codes, and inspect the first line.
-  const message = typeof value === "string" ? value.split(/\r?\n/, 1)[0] : "";
-  if (message.includes("canceling statement due to statement timeout")) return "statement_timeout";
-  if (message.includes("canceling statement due to lock timeout")) return "lock_timeout";
-  if (message.includes("canceling statement due to user request")) return "query_canceled";
-  if (message.includes("terminating connection due to idle-in-transaction timeout")) return "idle_transaction_timeout";
-  if (message.includes("deadlock detected")) return "deadlock";
-  return "database_error";
-}
-
 const PAGE_SIZE = 100;
 const MAX_PAGES = 3;
 
@@ -118,7 +106,7 @@ export async function readRdsEvidence(target: RdsTarget, window: RdsWindow, call
     StartTime: window.from.replace(/:00Z$/, "Z"),
     EndTime: window.to.replace(/:00Z$/, "Z"),
   };
-  const [performance, slow, errors] = await Promise.all([
+  const [performance, slow] = await Promise.all([
     call("DescribeDBInstancePerformance", { ...rdsTime, Key: METRICS.map(([, key]) => key).join(",") }).catch(() => null),
     readPages(async PageNumber => {
       const reply = await call("DescribeSlowLogRecords", {
@@ -146,14 +134,6 @@ export async function readRdsEvidence(target: RdsTarget, window: RdsWindow, call
         sql: typeof row.SQLText === "string" ? row.SQLText.slice(0, 8_192) : null,
         durationMs: seconds === null ? null : seconds * 1_000,
       };
-    }),
-    readPages(async PageNumber => {
-      const reply = await call("DescribeErrorLogs", { ...rdsTime, PageNumber, PageSize: String(PAGE_SIZE) });
-      return { rows: reply.Items?.ErrorLog, total: reply.TotalRecordCount };
-    }, row => {
-      if (row.Database !== target.database || row.User !== target.role) return null;
-      const at = atInWindow(row.CreateTime, window);
-      return at ? { at, reason: classifyError(row.ErrorInfo) } : null;
     }),
   ]);
 
@@ -195,7 +175,6 @@ export async function readRdsEvidence(target: RdsTarget, window: RdsWindow, call
       max: finite(instance.ServerlessConfig?.ScaleMax),
     },
     slow: { scope: "app_database_role", source: "das:DescribeSlowLogRecords", status: slow.status, samples: slow.items },
-    errors: { scope: "app_database_role", source: "rds:DescribeErrorLogs", ...errors },
   };
 }
 
