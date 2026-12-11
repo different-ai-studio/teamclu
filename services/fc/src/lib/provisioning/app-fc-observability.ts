@@ -102,31 +102,73 @@ function numericFields<K extends string>(row: SlsRow, keys: readonly K[]) {
   return Object.fromEntries(fields.filter(([, value]) => value !== undefined)) as Partial<Record<K, number>>;
 }
 
+interface InstanceEvent {
+  kind: "instance-events";
+  ts: string;
+  instanceId: string;
+  eventType: string;
+  reason?: string;
+}
+
+function instanceEvents(row: SlsRow, instanceId: string, logTime: string): InstanceEvent[] {
+  const events: InstanceEvent[] = [];
+  let envelope: unknown;
+  if (row.events) {
+    try {
+      envelope = JSON.parse(row.events);
+    } catch {
+      // Older records may still have the event fields at the top level.
+    }
+  }
+
+  const pending: unknown[] = Array.isArray(envelope) ? envelope.reverse() : [];
+  while (pending.length) {
+    const value = pending.pop();
+    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+    const event = value as Record<string, unknown>;
+    if (typeof event.type === "string" && event.type) {
+      const timestamp = typeof event.time === "number" ? iso(event.time) : undefined;
+      const reason = typeof event.message === "string" ? event.message.trim() : "";
+      events.push({
+        kind: "instance-events", instanceId, eventType: event.type, ts: timestamp ?? logTime,
+        ...(reason ? { reason } : {}),
+      });
+    }
+    if (Array.isArray(event.children)) {
+      for (let child = event.children.length - 1; child >= 0; child--) {
+        pending.push(event.children[child]);
+      }
+    }
+  }
+  if (events.length) return events;
+  const eventType = row.eventType || row.eventName || row.event || row.instanceEvent;
+  if (!eventType) return [];
+  const reason = row.reason || row.eventReason;
+  return [{
+    kind: "instance-events", instanceId, eventType,
+    ts: iso(readNumber(row.eventTimestamp ?? row.timestamp)) ?? logTime,
+    ...(reason ? { reason } : {}),
+  }];
+}
+
 function normalize(row: SlsRow, kind: Kind) {
   const seconds = readNumber(row.__time__);
   const ts = iso(seconds === undefined ? undefined : seconds * 1000);
-  if (!ts) return null;
+  if (!ts) return [];
   const instanceId = row.instanceID || row.instanceId;
   if (kind === "instance-metrics") {
     const metricInstance = instanceId || row.hostname;
-    if (!metricInstance) return null;
-    return {
+    if (!metricInstance) return [];
+    return [{
       kind, ts, instanceId: metricInstance,
       ...numericFields(row, [
         "agePeriodSeconds", "cpuPercent", "cpuQuotaPercent", "memoryUsageMB", "memoryLimitMB",
         "concurrentRequests", "rxBytes", "txBytes", "rxTotalBytes", "txTotalBytes",
       ]),
-    };
+    }];
   }
-  if (kind === "instance-events") {
-    const eventType = row.eventType || row.eventName || row.event || row.instanceEvent;
-    if (!eventType || !instanceId) return null;
-    return {
-      kind, ts: iso(readNumber(row.eventTimestamp ?? row.timestamp)) ?? ts, instanceId, eventType,
-      ...(row.reason || row.eventReason ? { reason: row.reason || row.eventReason } : {}),
-    };
-  }
-  if (!row.requestId) return null;
+  if (kind === "instance-events") return instanceId ? instanceEvents(row, instanceId, ts) : [];
+  if (!row.requestId) return [];
 
   const start = readNumber(row.invocationStartTimestamp);
   const started = readNumber(row.invokeFunctionStartTimestamp);
@@ -137,7 +179,7 @@ function normalize(row: SlsRow, kind: Kind) {
   const estimatedEnd = started !== undefined && invokeLatency !== undefined ? started + invokeLatency : undefined;
   const route = safeRequestPath(row.requestURI)?.split("?")[0];
   const path = route?.startsWith("/") ? route : undefined;
-  return {
+  return [{
     kind, ts, requestId: row.requestId, instanceId: instanceId || undefined,
     startedAt: iso(start ?? started), executionStartedAt: iso(started),
     endedAt: iso(end ?? estimatedEnd), endEstimated: end === undefined && estimatedEnd !== undefined ? true : undefined,
@@ -149,10 +191,10 @@ function normalize(row: SlsRow, kind: Kind) {
     qualifier: row.qualifier || undefined, versionId: row.versionId || undefined,
     invocationType: row.invocationType || undefined, retryCount: readNumber(row.retryCount),
     ...numericFields(row, ["memoryUsageMB", "memoryMB"]),
-  };
+  }];
 }
 
-type Entry = NonNullable<ReturnType<typeof normalize>>;
+type Entry = ReturnType<typeof normalize>[number];
 type Status = "ok" | "no_data" | "not_collected" | "partial";
 
 function matches(item: Entry, filter: AppFcQuery["filters"]) {
@@ -189,14 +231,18 @@ export function makeAppFcObservabilityReader(ops: Pick<LogsOps, "fetchLogPage">)
       : `${kind === "instance-events" ? "FCInstanceEvents" : "FCInstanceMetrics"}:/${functionName}`;
     const fingerprint = createHash("sha256").update(JSON.stringify([topic, from, to, filters])).digest("base64url");
     let offset = 0;
+    let entryIndex = 0;
     if (cursor !== null) {
-      const match = /^([0-9]{1,9})\.([\w-]{43})$/.exec(cursor);
-      if (!match || match[2] !== fingerprint) return invalid("cursor does not match this window and filters");
+      const match = /^([0-9]{1,9})(?:~([1-9][0-9]{0,8}))?\.([\w-]{43})$/.exec(cursor);
+      if (!match || match[3] !== fingerprint || (match[2] && kind !== "instance-events")) {
+        return invalid("cursor does not match this window and filters");
+      }
       offset = Number(match[1]);
+      entryIndex = Number(match[2] ?? 0);
     }
     const items: Entry[] = [];
     const scanEnd = offset + SCAN_BUDGET;
-    const next = () => `${offset}.${fingerprint}`;
+    const next = () => `${offset}${entryIndex ? `~${entryIndex}` : ""}.${fingerprint}`;
     while (offset < scanEnd) {
       const line = Math.min(SLS_PAGE_SIZE, scanEnd - offset);
       const request = { topic, from, to, offset, line };
@@ -207,12 +253,15 @@ export function makeAppFcObservabilityReader(ops: Pick<LogsOps, "fetchLogPage">)
       const nextProviderOffset = offset + line;
       for (const row of page.rows) {
         // Never return another app's row, even if an upstream query is misconfigured.
-        const item = row.__topic__ === topic ? normalize(row, kind) : null;
-        if (item && matches(item, filters)) {
+        const entries = row.__topic__ === topic ? normalize(row, kind) : [];
+        for (; entryIndex < entries.length; entryIndex++) {
+          const item = entries[entryIndex];
+          if (!matches(item, filters)) continue;
           if (items.length === limit) return appFcPage(query, "ok", items, next());
           items.push(item);
         }
         offset++;
+        entryIndex = 0;
       }
       // SLS search pages advance by the requested line count, even when short.
       offset = nextProviderOffset;

@@ -120,3 +120,42 @@ test("validates the historical window and rejects filters for other topics", () 
   assert.throws(() => parseAppFcQuery({ ...metrics, requestId: "req-inventory" }), /require kind=invocations/);
   assert.throws(() => parseAppFcQuery({ ...window, kind: "invocations", path: "/report?token=secret" }), /omit query/);
 });
+
+test("decodes FC instance event envelopes and continues within a row", async () => {
+  const topic = `FCInstanceEvents:/${fn}`;
+  const events = JSON.stringify([
+    {
+      type: "fc:Instance:Creating", time: 1796982099987, message: "Starting an instance",
+      children: [{ type: "fc:Instance:PrepareCodeSuccess", time: 1796982100001, children: [] }],
+    },
+    { type: "fc:Instance:CreateSuccess", time: 1796982100009, children: null },
+  ]);
+  const rows = [
+    { __topic__: topic, __time__, instanceID, events },
+    { __topic__: topic, __time__, instanceID, events: "{invalid" },
+  ];
+  const read = makeAppFcObservabilityReader({
+    fetchLogPage: async ({ offset, line }) => ({ complete: true, rows: rows.slice(offset, offset + line) }),
+  });
+  const query = { ...window, kind: "instance-events", instanceId: instanceID, limit: "1" };
+  const page1 = await read(fn, parseAppFcQuery(query));
+  assert.deepEqual(page1.items, [{
+    kind: "instance-events", instanceId: instanceID, eventType: "fc:Instance:Creating",
+    ts: "2026-12-11T09:41:39.987Z", reason: "Starting an instance",
+  }]);
+  assert.ok(page1.nextCursor);
+  const page2 = await read(fn, parseAppFcQuery({ ...query, cursor: page1.nextCursor }));
+  assert.deepEqual(page2.items, [{
+    kind: "instance-events", instanceId: instanceID, eventType: "fc:Instance:PrepareCodeSuccess",
+    ts: "2026-12-11T09:41:40.001Z",
+  }]);
+  assert.ok(page2.nextCursor);
+  const page3 = await read(fn, parseAppFcQuery({ ...query, cursor: page2.nextCursor }));
+  assert.deepEqual(page3.items, [{
+    kind: "instance-events", instanceId: instanceID, eventType: "fc:Instance:CreateSuccess",
+    ts: "2026-12-11T09:41:40.009Z",
+  }]);
+  assert.equal(page3.nextCursor, null);
+  const filtered = await read(fn, parseAppFcQuery({ ...query, eventType: "fc:Instance:CreateSuccess" }));
+  assert.deepEqual(filtered.items, page3.items);
+});
