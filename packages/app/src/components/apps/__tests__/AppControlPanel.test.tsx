@@ -23,7 +23,7 @@ const tabMocks = vi.hoisted(() => ({
   openAppDataTable: vi.fn(),
   openAppEnv: vi.fn(),
   openAppFiles: vi.fn(),
-  openAppLogs: vi.fn(),
+  openAppObservability: vi.fn(),
 }))
 
 const storeMocks = vi.hoisted(() => ({
@@ -374,17 +374,17 @@ describe('AppControlPanel', () => {
     await user.click(screen.getByTestId('app-control-open-env'))
     expect(tabMocks.openAppEnv).toHaveBeenCalledWith(baseApp, '变量与密钥')
 
-    await user.click(screen.getByTestId('app-control-open-logs'))
-    expect(tabMocks.openAppLogs).toHaveBeenCalledWith(baseApp, '日志')
+    await user.click(screen.getByTestId('app-control-open-observability'))
+    expect(tabMocks.openAppObservability).toHaveBeenCalledWith(baseApp, 'Observability')
   })
 
-  it('does not open a logs tab for an app that was never deployed', async () => {
+  it('does not open an observability tab for an app that was never deployed', async () => {
     render(<AppControlPanel app={{ ...baseApp, fcStatus: null } as AppRow} />)
     const user = userEvent.setup()
-    await user.click(screen.getByTestId('app-control-open-logs'))
-    expect(tabMocks.openAppLogs).not.toHaveBeenCalled()
-    expect(screen.getByTestId('app-control-open-logs').textContent).toContain('未部署')
-    expect((screen.getByTestId('app-control-open-logs') as HTMLButtonElement).disabled).toBe(true)
+    await user.click(screen.getByTestId('app-control-open-observability'))
+    expect(tabMocks.openAppObservability).not.toHaveBeenCalled()
+    expect(screen.getByTestId('app-control-open-observability').textContent).toContain('Not deployed')
+    expect((screen.getByTestId('app-control-open-observability') as HTMLButtonElement).disabled).toBe(true)
   })
 
   it('renames on Enter and discards the draft on Escape', async () => {
