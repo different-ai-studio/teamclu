@@ -2190,9 +2190,6 @@
       "returnInvocation": "Return to invocation"
     },
     "logs": {
-      "section": "Runtime logs",
-      "open": "View logs",
-      "tabLabel": "logs",
       "title": "Runtime logs",
       "subtitle": "What {{name}} printed while running live.",
       "kindApp": "App output",

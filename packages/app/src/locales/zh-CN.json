@@ -2190,9 +2190,6 @@
       "events": "实例事件"
     },
     "logs": {
-      "section": "运行日志",
-      "open": "查看日志",
-      "tabLabel": "日志",
       "title": "运行日志",
       "subtitle": "{{name}} 线上运行时打印的内容。",
       "kindApp": "应用输出",
