@@ -38,6 +38,7 @@ import {
   imageBelongsToApp,
   resolveAppsRegistry,
 } from "../provisioning/apps-registry.js";
+import { makeAppFcObservabilityReader } from "../provisioning/app-fc-observability.js";
 import { makeAppLogsReader } from "../provisioning/app-logs.js";
 import { resolveAppPlatform, type LogsOps } from "./index.js";
 import { infraEnv, InfraProfileError, normalizeInfraProfile, type InfraProfile } from "./infra.js";
@@ -131,7 +132,11 @@ export function makeAppLogsDeps(profile?: InfraProfile) {
   if (!provisioner.ops) {
     return { appLogsUnavailableReason: provisioner.unavailableReason };
   }
-  return { appLogs: makeAppLogsReader(provisioner.ops) };
+  return {
+    appLogs: makeAppLogsReader(provisioner.ops),
+    appFcObservability: makeAppFcObservabilityReader(provisioner.ops),
+    appLogDestination: provisioner.config(),
+  };
 }
 
 export function makeDeployDeps(profile?: InfraProfile) {

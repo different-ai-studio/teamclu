@@ -110,6 +110,8 @@ export interface ObjectStoreDriver {
 export interface LogsOps {
   /** Create the project, logstore and index if absent. */
   ensureLogStore(): Promise<void>;
+  fetchLogPage(args: { topic: string; from: number; to: number; line: number; offset: number }):
+    Promise<{ rows: SlsRow[]; complete: boolean }>;
   fetchWindow(args: { topic: string; from: number; to: number; maxRows: number }): Promise<SlsRow[]>;
 }
 

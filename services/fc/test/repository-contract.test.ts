@@ -165,6 +165,11 @@ function contractRepo() {
       wikiMaintainerStore[teamId] = saved;
       return saved;
     },
+    async getAppFcObservability(appId: string, query: { kind: string; from: string; to: string }) {
+      if (appId !== "app-1") return null;
+      const { kind, from, to } = query;
+      return { kind, from, to, status: "not_collected", items: [], truncated: false, nextCursor: null };
+    },
     async listApps({ teamId, limit }: any) {
       assert.equal(teamId, "team-1");
       return [
