@@ -71,7 +71,16 @@ export function AttachmentDrawerSheet({
 }: AttachmentDrawerSheetProps) {
   const { t } = useTranslation();
   return (
-    <View style={styles.screen} testID="plusSheet">
+    // The root is a vertical scroll view on purpose. In the `attach` form
+    // sheet (react-native-screens 4.26, iOS), with the horizontal row below as
+    // the sheet's first scroll view, that row was laid out but never drawn —
+    // Camera / Album / Files and the recent photos left an empty band. With a
+    // vertical scroll view first, the row draws and still scrolls sideways.
+    <ScrollView
+      contentContainerStyle={styles.screenContent}
+      style={styles.screen}
+      testID="plusSheet"
+    >
       <ScrollView
         contentContainerStyle={styles.row}
         horizontal
@@ -150,7 +159,7 @@ export function AttachmentDrawerSheet({
           ) : null}
         </View>
       ) : null}
-    </View>
+    </ScrollView>
   );
 }
 
@@ -213,6 +222,8 @@ const styles = StyleSheet.create({
   screen: {
     backgroundColor: colors.mist,
     flex: 1,
+  },
+  screenContent: {
     gap: spacing.lg,
     paddingTop: spacing.xl,
   },

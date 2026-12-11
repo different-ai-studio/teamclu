@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Modal, StyleSheet, View } from "react-native";
+import { Modal, Platform, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { colors } from "./theme";
@@ -24,6 +24,10 @@ export type SheetModalProps = {
  * Android is where it bites hardest: `pageSheet` is iOS-only, so a modal there
  * is always full-screen and always starts at y=0.
  *
+ * The top inset is Android-only. An iOS page/form sheet already starts below
+ * the status bar, and `useSafeAreaInsets` still reports the window's ~60pt
+ * there, so padding by it left an empty band above every sheet's header.
+ *
  * The inset lives here rather than in each sheet so a new modal cannot forget
  * it. `useSafeAreaInsets` is used instead of a nested `SafeAreaView` because
  * the padding is then explicit and does not depend on how edge resolution
@@ -46,7 +50,7 @@ export function SheetModal({
       <View
         style={[
           styles.container,
-          { paddingBottom: insets.bottom, paddingTop: insets.top },
+          { paddingBottom: insets.bottom, paddingTop: Platform.OS === "ios" ? 0 : insets.top },
         ]}
       >
         {children}
