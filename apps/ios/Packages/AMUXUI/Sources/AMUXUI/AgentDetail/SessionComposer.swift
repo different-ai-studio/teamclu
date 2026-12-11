@@ -470,11 +470,8 @@ struct SessionComposer: View {
     private func addImageAttachment(_ data: Data) {
         Task {
             // Decode + re-encode off the main actor.
-            let url = await Task.detached(priority: .userInitiated) { () -> URL? in
-                let compressed = AttachmentDrawerSheet.compressedJPEGData(from: data)
-                let url = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("pasted-\(UUID().uuidString).jpg")
-                return (try? compressed.write(to: url)) != nil ? url : nil
+            let url = await Task.detached(priority: .userInitiated) {
+                ChatImagePreparation.writeTemporary(data, prefix: "pasted")
             }.value
             guard let url else { return }
             addAttachment(url)

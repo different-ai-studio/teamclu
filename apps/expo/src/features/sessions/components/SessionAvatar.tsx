@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { AccessibilityInfo, Animated, Easing, StyleSheet, Text, View } from "react-native";
-import { Image } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
 
 import { StatusDot } from "../../../ui/atoms/StatusDot";
 import { colors, hai } from "../../../ui/theme";
 import { t } from "../../../lib/i18n";
 import type { SessionLiveActivity } from "../live-activity";
+import { AvatarImage } from "../../../ui/atoms/AvatarImage";
 
 /**
  * The leading avatar of a session row, after Telegram's chat list. Port of
@@ -117,13 +117,7 @@ function Tile({ face, fontSize }: { face: SessionAvatarFace; fontSize: number })
   return (
     <View style={[styles.tile, { backgroundColor: bg }]}>
       {face.avatarUrl ? (
-        <Image
-          cachePolicy="memory-disk"
-          recyclingKey={face.avatarUrl}
-          source={{ uri: face.avatarUrl }}
-          style={StyleSheet.absoluteFill}
-          transition={150}
-        />
+        <AvatarImage size={SESSION_AVATAR_SIZE} style={StyleSheet.absoluteFill} uri={face.avatarUrl} />
       ) : (
         <Text
           adjustsFontSizeToFit

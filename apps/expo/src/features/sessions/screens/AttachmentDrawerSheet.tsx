@@ -71,7 +71,18 @@ export function AttachmentDrawerSheet({
 }: AttachmentDrawerSheetProps) {
   const { t } = useTranslation();
   return (
-    <View style={styles.screen} testID="plusSheet">
+    // The root is a scroll view on purpose. An iOS form sheet
+    // (react-native-screens 4.26) looks for a scroll view among the screen's
+    // first two subviews ("FormSheet with ScrollView expects at most 2
+    // subviews"); with a plain View root holding a horizontal ScrollView and
+    // the action card, the row was laid out but never drawn — Camera / Album /
+    // Files and the recent photos left an empty band. A vertical root scroll
+    // view is the one it finds, and the row inside still scrolls sideways.
+    <ScrollView
+      contentContainerStyle={styles.screenContent}
+      style={styles.screen}
+      testID="plusSheet"
+    >
       <ScrollView
         contentContainerStyle={styles.row}
         horizontal
@@ -150,7 +161,7 @@ export function AttachmentDrawerSheet({
           ) : null}
         </View>
       ) : null}
-    </View>
+    </ScrollView>
   );
 }
 
@@ -213,6 +224,8 @@ const styles = StyleSheet.create({
   screen: {
     backgroundColor: colors.mist,
     flex: 1,
+  },
+  screenContent: {
     gap: spacing.lg,
     paddingTop: spacing.xl,
   },

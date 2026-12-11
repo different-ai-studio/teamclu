@@ -73,8 +73,9 @@ export function InviteJoinSheet({
           accessibilityRole="button"
           hitSlop={8}
           onPress={onCancel}
+          style={styles.closeSlot}
         >
-          <Ionicons color={colors.onyx} name="close" size={24} />
+          <Ionicons color={colors.onyx} name="close" size={26} />
         </Pressable>
       </View>
       <Hairline />
@@ -151,12 +152,19 @@ const styles = StyleSheet.create({
     flex: 1,
     ...typography.caption,
   },
+  closeSlot: {
+    alignItems: "center",
+    justifyContent: "center",
+    minHeight: 40,
+    minWidth: 40,
+  },
   header: {
     alignItems: "center",
     flexDirection: "row",
     justifyContent: "space-between",
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.md,
+    paddingLeft: spacing.lg,
+    paddingRight: spacing.md,
+    paddingVertical: spacing.xs,
   },
   input: {
     backgroundColor: colors.pebble,

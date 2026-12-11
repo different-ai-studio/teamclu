@@ -462,18 +462,17 @@ export default function SessionMembersRoute() {
   };
 
   return (
-    <>
-      <SessionMemberSheet
-        agents={agents}
-        humans={humans}
-        isLoading={isLoading}
-        onAddAgent={() => setAddMode("agents")}
-        onAddMember={() => setAddMode("members")}
-        onChangeAgentModel={handleChangeModel}
-        onClose={() => router.back()}
-        onRemoveActor={handleRemove}
-        onRestartAgentRuntime={handleRestart}
-      />
+    <SessionMemberSheet
+      agents={agents}
+      humans={humans}
+      isLoading={isLoading}
+      onAddAgent={() => setAddMode("agents")}
+      onAddMember={() => setAddMode("members")}
+      onChangeAgentModel={handleChangeModel}
+      onClose={() => router.back()}
+      onRemoveActor={handleRemove}
+      onRestartAgentRuntime={handleRestart}
+    >
       <SheetModal
         onRequestClose={() => setAddMode(null)}
         visible={addMode !== null}
@@ -501,6 +500,6 @@ export default function SessionMembersRoute() {
           />
         ) : null}
       </SheetModal>
-    </>
+    </SessionMemberSheet>
   );
 }

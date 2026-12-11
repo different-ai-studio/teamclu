@@ -55,6 +55,11 @@ public struct SessionDetailView: View {
     @State private var unseenCount = 0
     /// Feed rows at least partly on screen, for saving where the reader left.
     @State private var visibleRows = VisibleRows()
+    /// Opened with unread rows the cache didn't hold yet: the screen showed
+    /// what it had instead of waiting, and moves to the first unread row once
+    /// the history page lands — unless the reader has scrolled by then.
+    @State private var pendingUnreadRowCount: Int = 0
+    @State private var hasScrolledSinceOpen = false
     /// "N unread ↑": the first row that arrived since the reader last left.
     /// Find-in-conversation: open, its query, the matching rows (feed order)
     /// and which one is current.
@@ -293,23 +298,7 @@ public struct SessionDetailView: View {
                 guard viewModel.hasLoadedInitialFeed, !isInitialFeedVisible else { return }
                 await Task.yield()
                 if let anchorID = await firstUnreadOnOpen() {
-                    // Not at the bottom, before scrolling: the at-bottom
-                    // re-pin would otherwise drag the view back down as the
-                    // lazy rows settle their heights.
-                    isAtBottom = false
-                    // A jump into rows the lazy stack has never laid out
-                    // lands on estimated heights, short of the anchor. Each
-                    // retry measures the rows it passes, so repeat until
-                    // the anchor is the top visible row.
-                    for _ in 0..<6 {
-                        proxy.scrollTo(anchorID, anchor: .top)
-                        try? await Task.sleep(for: .milliseconds(40))
-                        if topVisibleFeedID() == anchorID { break }
-                    }
-                    // A short session fits on screen: landing on its first
-                    // unread row is landing at the bottom, so no "jump to
-                    // latest" button.
-                    isAtBottom = visibleRows.distanceFromBottom < nearBottomThreshold
+                    await scrollToFirstUnread(anchorID, proxy: proxy)
                 } else {
                     proxy.scrollTo("session-detail-bottom", anchor: .bottom)
                 }
@@ -319,7 +308,17 @@ public struct SessionDetailView: View {
                 let metricKey = viewModel.session?.sessionId ?? ""
                 ChatMetrics.shared.mark(.openSession, key: metricKey, "first_frame")
                 ChatMetrics.shared.endWhenMarked(.openSession, key: metricKey, SessionDetailViewModel.openSessionEndPhases)
+                await ensureRowsOnScreen(proxy: proxy)
                 await focusMessageFromPush()
+            }
+            // The history page landed after the screen was already showing.
+            .onChange(of: viewModel.hasFinishedInitialSeed) { _, finished in
+                guard finished, isInitialFeedVisible else { return }
+                Task { @MainActor in
+                    await Task.yield()
+                    await moveToLateFirstUnread(proxy: proxy)
+                    await ensureRowsOnScreen(proxy: proxy)
+                }
             }
             // Store the proxy so the composer's onSend callback (inside
             // safeAreaInset, outside this ScrollViewReader scope) can
@@ -372,6 +371,15 @@ public struct SessionDetailView: View {
                     proxy.scrollTo("session-detail-bottom", anchor: .bottom)
                     return
                 }
+                // Content shrank under the offset (lazy rows trading an
+                // estimated height for a smaller real one, a reply collapsing)
+                // and left the viewport past the end: nothing but paper until
+                // a finger moved the list. Snap back onto the last row.
+                if new.contentHeight < old.contentHeight,
+                   new.distanceFromBottom < -1, !isUserScrolling {
+                    proxy.scrollTo("session-detail-bottom", anchor: .bottom)
+                    return
+                }
                 isAtBottom = new.distanceFromBottom < nearBottomThreshold
             }
             // Any scroll on the chat surface dismisses the keyboard.
@@ -390,6 +398,9 @@ public struct SessionDetailView: View {
             // follows an incoming message never steals focus mid-typing.
             .onScrollPhaseChange { _, phase in
                 isUserScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
+                if isInitialFeedVisible, phase == .tracking || phase == .interacting {
+                    hasScrolledSinceOpen = true
+                }
                 guard composerFocused, phase == .tracking || phase == .interacting else { return }
                 composerFocused = false
             }
@@ -688,16 +699,75 @@ public struct SessionDetailView: View {
         guard let session = viewModel.session else { return nil }
         let rowCount = SessionOpenUnreadCounts.shared.take(for: session.sessionId)
         if rowCount > 0 {
-            for _ in 0..<40 where !viewModel.hasFinishedInitialSeed {
+            // A short grace for a fast network only. The screen stays hidden
+            // while this waits, so it must never be long: waiting up to 2s
+            // here was the blank screen on open. A slower page is handled
+            // when it lands (`moveToLateFirstUnread`).
+            for _ in 0..<6 where !viewModel.hasFinishedInitialSeed {
                 try? await Task.sleep(for: .milliseconds(50))
             }
+            if !viewModel.hasFinishedInitialSeed {
+                pendingUnreadRowCount = rowCount
+            }
         }
+        return firstUnreadID(rowCount: rowCount)
+    }
+
+    /// The first unread row in the feed as loaded now. With no read marker
+    /// the row's unread count says how many of the last rows to back up
+    /// over — only meaningful once the history page is in, since the cache
+    /// usually stops before the new rows.
+    private func firstUnreadID(rowCount: Int) -> String? {
+        guard let session = viewModel.session else { return nil }
         let me = viewModel.currentHumanActorIDRef
         let saved = SessionReadPositionStore.shared.position(for: session.sessionId)
         if let readUpTo = [saved?.lastSeenAt, session.lastReadAt].compactMap({ $0 }).max() {
             return firstUnread(in: viewModel.feedItems, after: readUpTo, excludingSender: me)?.id
         }
+        guard viewModel.hasFinishedInitialSeed else { return nil }
         return firstUnread(in: viewModel.feedItems, lastCount: rowCount, excludingSender: me)
+    }
+
+    private func scrollToFirstUnread(_ anchorID: String, proxy: ScrollViewProxy) async {
+        // Not at the bottom, before scrolling: the at-bottom re-pin would
+        // otherwise drag the view back down as the lazy rows settle.
+        isAtBottom = false
+        // A jump into rows the lazy stack has never laid out lands on
+        // estimated heights, short of the anchor. Each retry measures the
+        // rows it passes, so repeat until the anchor is the top visible row.
+        for _ in 0..<6 {
+            proxy.scrollTo(anchorID, anchor: .top)
+            try? await Task.sleep(for: .milliseconds(40))
+            if topVisibleFeedID() == anchorID { break }
+        }
+        // A short session fits on screen: landing on its first unread row
+        // is landing at the bottom, so no "jump to latest" button.
+        isAtBottom = visibleRows.distanceFromBottom < nearBottomThreshold
+    }
+
+    /// The open didn't wait for the history page; now that it's here, go to
+    /// the first unread row — if the reader hasn't started scrolling.
+    private func moveToLateFirstUnread(proxy: ScrollViewProxy) async {
+        let rowCount = pendingUnreadRowCount
+        guard rowCount > 0 else { return }
+        pendingUnreadRowCount = 0
+        guard !hasScrolledSinceOpen, let anchorID = firstUnreadID(rowCount: rowCount) else { return }
+        await scrollToFirstUnread(anchorID, proxy: proxy)
+    }
+
+    /// Belt for the blank screen: there are rows, yet none is on screen and
+    /// the reader didn't put it there. Re-pin to the newest row. Only for a
+    /// reader placed at the bottom, where re-pinning is a no-op if all is
+    /// well — a row taller than the screen can read as "not visible" at the
+    /// 0.3 threshold, and a first-unread landing must not be undone for it.
+    private func ensureRowsOnScreen(proxy: ScrollViewProxy) async {
+        for _ in 0..<3 {
+            try? await Task.sleep(for: .milliseconds(120))
+            guard isAtBottom, !viewModel.feedItems.isEmpty,
+                  !isUserScrolling, !hasScrolledSinceOpen else { return }
+            if viewModel.feedItems.contains(where: { visibleRows.ids.contains($0.id) }) { return }
+            proxy.scrollTo("session-detail-bottom", anchor: .bottom)
+        }
     }
 
     /// Sits above the oldest loaded row while the server has more; reaching

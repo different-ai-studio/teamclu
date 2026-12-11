@@ -45,7 +45,7 @@ export function DefaultAgentPickerSheet({
           onPress={onClose}
           style={styles.headerSlot}
         >
-          <Ionicons color={colors.onyx} name="close" size={24} />
+          <Ionicons color={colors.onyx} name="close" size={26} />
         </PressableScale>
       </View>
       <ScrollView contentContainerStyle={styles.body}>

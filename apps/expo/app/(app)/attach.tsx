@@ -33,6 +33,21 @@ type PickedAsset = {
 };
 
 /**
+ * The picker's quality setting re-encodes but keeps every pixel, so a camera
+ * frame still went up at 12MP. The picker hands over the original (quality 1,
+ * no double encode) and `toUploadableJpeg` makes the one send copy.
+ */
+function toPickedImage(asset: ImagePicker.ImagePickerAsset): Promise<PickedAsset> {
+  if (asset.type === "video") return Promise.resolve({ uri: asset.uri, mime: asset.mimeType ?? undefined });
+  return toUploadableJpeg({
+    uri: asset.uri,
+    width: asset.width,
+    height: asset.height,
+    mime: asset.mimeType ?? undefined,
+  });
+}
+
+/**
  * The composer's `+` sheet. From a session (`?sessionId=`) a picked file
  * uploads into that session's tray; from the home bar (`?target=new-session`)
  * there is no session yet, so the picked files ride along to New Session,
@@ -127,12 +142,10 @@ export default function AttachRoute() {
       }
       const result = await ImagePicker.launchCameraAsync({
         allowsEditing: false,
-        quality: 0.85,
+        quality: 1,
       });
       if (result.canceled || result.assets.length === 0) return;
-      await persist(
-        result.assets.map((asset) => ({ uri: asset.uri, mime: asset.mimeType ?? undefined })),
-      );
+      await persist(await Promise.all(result.assets.map(toPickedImage)));
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : t("Couldn't open the camera."));
     }
@@ -149,12 +162,10 @@ export default function AttachRoute() {
         allowsEditing: false,
         allowsMultipleSelection: true,
         selectionLimit: 5,
-        quality: 0.85,
+        quality: 1,
       });
       if (result.canceled || result.assets.length === 0) return;
-      await persist(
-        result.assets.map((asset) => ({ uri: asset.uri, mime: asset.mimeType ?? undefined })),
-      );
+      await persist(await Promise.all(result.assets.map(toPickedImage)));
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : t("Couldn't open the picker."));
     }
@@ -169,8 +180,13 @@ export default function AttachRoute() {
           multiple: false,
         });
         if (result.canceled || result.assets.length === 0) return;
+        // An image picked as a file is shrunk like a photo; others go as is.
         await persist(
-          result.assets.map((asset) => ({ uri: asset.uri, mime: asset.mimeType ?? undefined })),
+          await Promise.all(
+            result.assets.map((asset) =>
+              toUploadableJpeg({ uri: asset.uri, mime: asset.mimeType ?? undefined }),
+            ),
+          ),
         );
       } catch (err) {
         setErrorMessage(err instanceof Error ? err.message : t("Couldn't open the picker."));
@@ -200,8 +216,7 @@ export default function AttachRoute() {
           if (isUploading) return;
           selectionTick();
           setErrorMessage(null);
-          // The row hands over the library original (HEIC on iPhone); the
-          // camera and album tiles already get JPEG from the image picker.
+          // The row hands over the library original (HEIC on iPhone).
           void toUploadableJpeg(photo).then((asset) => persist([asset]));
         }}
         onPickSource={handlePick}
