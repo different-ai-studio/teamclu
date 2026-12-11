@@ -30,7 +30,7 @@ export type GlassHeaderProps = {
 
 export function GlassHeader({ children, style }: GlassHeaderProps) {
   return (
-    <View style={[styles.header, style]}>
+    <View collapsable={false} style={[styles.header, style]}>
       {/* Mist at 85%, the tint iOS puts on the bar — heavier than the tab
           bar's 14% because a title has to stay readable over any content. */}
       <GlassSurface tint={colors.mist} tintOpacity={0.85} />

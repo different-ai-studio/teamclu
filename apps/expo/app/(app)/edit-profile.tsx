@@ -139,8 +139,10 @@ export default function EditProfileRoute() {
     }
   };
 
+  // A fragment, not a View: an iOS form sheet takes the header and the
+  // scroll view as its direct children, or it draws nothing.
   return (
-    <View style={styles.screen}>
+    <>
       <GlassHeader>
         <View style={styles.headerSlot} />
         <Text style={styles.headerTitle}>{t("Edit Profile")}</Text>
@@ -240,7 +242,7 @@ export default function EditProfileRoute() {
           </>
         )}
       </ScrollView>
-    </View>
+    </>
   );
 }
 
