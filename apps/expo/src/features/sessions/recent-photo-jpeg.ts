@@ -27,6 +27,8 @@ function keepsOriginal(mime: string | undefined): boolean {
  */
 export async function toUploadableJpeg(
   image: UploadableImage,
+  /** Longest edge; avatars pass a smaller cap than chat pictures. */
+  maxDimension?: number,
 ): Promise<{ uri: string; mime?: string }> {
   if (keepsOriginal(image.mime)) return { uri: image.uri, mime: image.mime };
   try {
@@ -37,7 +39,7 @@ export async function toUploadableJpeg(
     let rendered = width && height ? null : await ImageManipulator.manipulate(image.uri).renderAsync();
     width ??= rendered?.width;
     height ??= rendered?.height;
-    const resize = fitWithin(width, height);
+    const resize = fitWithin(width, height, maxDimension);
     if (resize || !rendered) {
       const context = ImageManipulator.manipulate(image.uri);
       if (resize) context.resize(resize);

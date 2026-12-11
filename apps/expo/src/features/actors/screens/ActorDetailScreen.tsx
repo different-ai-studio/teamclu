@@ -31,6 +31,8 @@ import {
   type TeamResourceCounts,
   type TeamResourceKind,
 } from "../team-resources-api";
+import { AvatarImage } from "../../../ui/atoms/AvatarImage";
+import { ImageLightbox } from "../../sessions/components/ImageLightbox";
 
 export type AgentWorkspaceChoice = {
   id: string;
@@ -180,6 +182,8 @@ export function ActorDetailScreen({
   onOpenMemberIdeas,
 }: ActorDetailScreenProps) {
   const { t: tHook } = useTranslation();
+  // Lists load a small copy; only opening the avatar fetches the original.
+  const [avatarViewerUrl, setAvatarViewerUrl] = useState<string | null>(null);
   return (
     <View style={styles.screen}>
       <GlassHeader>
@@ -216,7 +220,7 @@ export function ActorDetailScreen({
           </View>
         ) : (
           <>
-            <HeroCard actor={actor} isMe={isMe} />
+            <HeroCard actor={actor} isMe={isMe} onOpenAvatar={setAvatarViewerUrl} />
 
             {onStartSession ? (
               <PrimaryButton
@@ -504,28 +508,47 @@ export function ActorDetailScreen({
           </>
         )}
       </ScrollView>
+      <ImageLightbox onClose={() => setAvatarViewerUrl(null)} url={avatarViewerUrl} />
     </View>
   );
 }
 
-function HeroCard({ actor, isMe }: { actor: Actor; isMe: boolean }) {
+function HeroCard({
+  actor,
+  isMe,
+  onOpenAvatar,
+}: {
+  actor: Actor;
+  isMe: boolean;
+  onOpenAvatar: (url: string) => void;
+}) {
   const { t } = useTranslation();
   const style = deriveHeroStyle(actor, isMe);
   const initials = avatarInitials(actor.displayName);
   const online = isActorOnline(actor);
+  const radius = style.isSquare ? 16 : 999;
   return (
     <View style={styles.hero}>
-      <View
-        style={[
-          styles.heroAvatar,
-          {
-            backgroundColor: style.background,
-            borderRadius: style.isSquare ? 16 : 999,
-          },
-        ]}
+      <Pressable
+        accessibilityRole={actor.avatarUrl ? "imagebutton" : undefined}
+        disabled={!actor.avatarUrl}
+        onPress={() => {
+          if (actor.avatarUrl) onOpenAvatar(actor.avatarUrl);
+        }}
+        style={[styles.heroAvatar, { backgroundColor: style.background, borderRadius: radius }]}
+        testID="actorDetail.heroAvatar"
       >
-        <Text style={[styles.heroAvatarText, { color: style.foreground }]}>{initials}</Text>
-      </View>
+        {actor.avatarUrl ? (
+          <AvatarImage
+            size={72}
+            style={{ borderRadius: radius, height: 72, width: 72 }}
+            uri={actor.avatarUrl}
+          />
+        ) : (
+          <Text style={[styles.heroAvatarText, { color: style.foreground }]}>{initials}</Text>
+        )}
+      </Pressable>
+
       <View style={styles.heroBody}>
         <Text numberOfLines={1} style={styles.heroName}>
           {actor.displayName}

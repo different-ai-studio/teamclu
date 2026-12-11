@@ -425,16 +425,11 @@ private struct ActorRow: View {
             .frame(width: 40, height: 40)
             .overlay {
                 if let urlString = actor.avatarURL, let url = URL(string: urlString) {
-                    AsyncImage(url: url) { phase in
-                        switch phase {
-                        case .success(let image):
-                            image.resizable().scaledToFill()
-                        default:
-                            Text(avatarInitials)
-                                .font(.system(size: 14, weight: .bold))
-                                .tracking(-0.3)
-                                .foregroundStyle(style.foreground)
-                        }
+                    RemoteAvatarImage(url: url, pointSize: 40) {
+                        Text(avatarInitials)
+                            .font(.system(size: 14, weight: .bold))
+                            .tracking(-0.3)
+                            .foregroundStyle(style.foreground)
                     }
                     .clipShape(actor.isAgent
                         ? AnyShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -483,6 +478,8 @@ struct ActorDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.newSessionSheet) private var newSessionSheet
     @State private var newSessionIntent: NewSessionIntent?
+    /// The full-size avatar, opened from the hero; lists only load thumbnails.
+    @State private var avatarViewerURL: URL?
     @Environment(AppOnboardingCoordinator.self) private var onboarding: AppOnboardingCoordinator?
     /// Nil until the first fetch lands, so the stat row can tell "loading"
     /// from a genuine zero. Agents only — a person installs none of these.
@@ -991,6 +988,20 @@ struct ActorDetailView: View {
         Section {
             VStack(spacing: 10) {
                 heroAvatar
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if let string = actor.avatarURL, let url = URL(string: string) {
+                            avatarViewerURL = url
+                        }
+                    }
+                    .fullScreenCover(isPresented: Binding(
+                        get: { avatarViewerURL != nil },
+                        set: { if !$0 { avatarViewerURL = nil } }
+                    )) {
+                        if let avatarViewerURL {
+                            IdeaImageViewer(urls: [avatarViewerURL], index: 0)
+                        }
+                    }
                 Text(actor.displayName)
                     .font(.system(size: 24, weight: .bold))
                     .foregroundStyle(.primary)

@@ -5,7 +5,6 @@ import { useTranslation } from "react-i18next";
 import {
   ActivityIndicator,
   AppState,
-  Image,
   NativeScrollEvent,
   NativeSyntheticEvent,
   Platform,
@@ -143,6 +142,7 @@ import Reanimated, {
   ZoomOut,
 } from "react-native-reanimated";
 import { SkeletonRow } from "../../../ui/atoms/SkeletonRow";
+import { AvatarImage } from "../../../ui/atoms/AvatarImage";
 
 type SessionDetailRenderableState = SessionDetailControllerState & {
   status: "empty" | "ready" | "error";
@@ -310,11 +310,7 @@ function SessionHeader({
                 style={[styles.headerAvatarTile, { marginLeft: index === 0 ? 0 : -8 }]}
               >
                 {avatar.avatarUrl ? (
-                  <Image
-                    accessibilityRole="image"
-                    source={{ uri: avatar.avatarUrl }}
-                    style={styles.headerAvatarImage}
-                  />
+                  <AvatarImage size={22} style={styles.headerAvatarImage} uri={avatar.avatarUrl} />
                 ) : (
                   <Text style={styles.headerAvatarInitial}>{avatar.initial}</Text>
                 )}

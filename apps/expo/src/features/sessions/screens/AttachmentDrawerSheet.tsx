@@ -71,11 +71,13 @@ export function AttachmentDrawerSheet({
 }: AttachmentDrawerSheetProps) {
   const { t } = useTranslation();
   return (
-    // The root is a vertical scroll view on purpose. In the `attach` form
-    // sheet (react-native-screens 4.26, iOS), with the horizontal row below as
-    // the sheet's first scroll view, that row was laid out but never drawn —
-    // Camera / Album / Files and the recent photos left an empty band. With a
-    // vertical scroll view first, the row draws and still scrolls sideways.
+    // The root is a scroll view on purpose. An iOS form sheet
+    // (react-native-screens 4.26) looks for a scroll view among the screen's
+    // first two subviews ("FormSheet with ScrollView expects at most 2
+    // subviews"); with a plain View root holding a horizontal ScrollView and
+    // the action card, the row was laid out but never drawn — Camera / Album /
+    // Files and the recent photos left an empty band. A vertical root scroll
+    // view is the one it finds, and the row inside still scrolls sideways.
     <ScrollView
       contentContainerStyle={styles.screenContent}
       style={styles.screen}
