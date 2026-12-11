@@ -2664,6 +2664,12 @@ public final class SessionDetailViewModel {
     /// so they land in the local cache and are there next time offline. A
     /// failed fetch keeps the cursor, so the next scroll to the top retries.
     public func loadOlderHistory(modelContext: ModelContext) async {
+        #if DEBUG
+        if let session, let spec = PerfFixtures.spec(for: session.sessionId), spec.olderPageTurns > 0 {
+            await _loadOlderPerfPage(spec, modelContext: modelContext)
+            return
+        }
+        #endif
         guard let session, let repo = messagesRepository,
               let cursor = olderHistoryCursor, !isLoadingOlderHistory else { return }
         isLoadingOlderHistory = true
@@ -4210,8 +4216,11 @@ extension SessionDetailViewModel {
     #if DEBUG
     /// Fills this session with `PerfFixtures.history` through the reducer, so
     /// the rows are the ones a real seed leaves behind.
-    public func _installPerfFixture(turns: Int, cachedTurns: Int? = nil, modelContext: ModelContext) {
-        let rows = PerfFixtures.history(turns: turns).prefix((cachedTurns ?? turns) * 2)
+    public func _installPerfFixture(turns: Int, cachedTurns: Int? = nil, cachedNewest: Bool = false,
+                                    modelContext: ModelContext) {
+        let history = PerfFixtures.history(turns: turns)
+        let count = (cachedTurns ?? turns) * 2
+        let rows = cachedNewest ? Array(history.suffix(count)) : Array(history.prefix(count))
         _ = applyTimelineInputs(rows.map { .historyMessage($0) },
                                 modelContext: modelContext)
         try? modelContext.save()
@@ -4221,6 +4230,13 @@ extension SessionDetailViewModel {
     /// The network seed of a seeded fixture: its full history, after the
     /// spec's delay, through the same apply as a real page.
     private func _seedPerfFixture(_ spec: PerfFixtures.Spec, modelContext: ModelContext) async {
+        if spec.olderPageTurns > 0, !hasResolvedOlderHistoryCursor {
+            // The cursor is the oldest loaded turn's index.
+            hasResolvedOlderHistoryCursor = true
+            let oldestLoaded = spec.turns - spec.cachedTurns
+            olderHistoryCursor = oldestLoaded > 0 ? String(oldestLoaded) : nil
+            hasOlderHistory = oldestLoaded > 0
+        }
         guard let delay = spec.seedDelay else { return }
         try? await Task.sleep(for: delay)
         if Task.isCancelled { return }
@@ -4230,6 +4246,21 @@ extension SessionDetailViewModel {
         }
         let inputs = PerfFixtures.history(turns: spec.turns).map { TimelineInput.historyMessage($0) }
         if applyTimelineInputs(inputs, modelContext: modelContext) { recomputeGroups() }
+    }
+
+    /// An older-history page of a paged fixture: the `olderPageTurns` turns
+    /// before the cursor, a moment later, through the same apply as a page.
+    private func _loadOlderPerfPage(_ spec: PerfFixtures.Spec, modelContext: ModelContext) async {
+        guard let cursor = olderHistoryCursor, let end = Int(cursor), !isLoadingOlderHistory else { return }
+        isLoadingOlderHistory = true
+        defer { isLoadingOlderHistory = false }
+        // Long enough for a UI test to note where the rows sit first.
+        try? await Task.sleep(for: .seconds(3))
+        let start = max(0, end - spec.olderPageTurns)
+        let page = PerfFixtures.history(turns: spec.turns)[(start * 2)..<(end * 2)]
+        if applyTimelineInputs(page.map { .historyMessage($0) }, modelContext: modelContext) { recomputeGroups() }
+        olderHistoryCursor = start > 0 ? String(start) : nil
+        hasOlderHistory = start > 0
     }
 
     /// Plays `PerfFixtures.streamedTurn` through the live-envelope path —
