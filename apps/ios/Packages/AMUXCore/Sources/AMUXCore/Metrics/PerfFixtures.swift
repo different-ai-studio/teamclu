@@ -16,6 +16,9 @@ public enum PerfFixtures {
     public static let partialSeedSessionID = "perf-fixture-partial-seed"
     /// As `partialSeed`, with unread rows the screen opens at.
     public static let unreadSeedSessionID = "perf-fixture-unread-seed"
+    /// The newest turns cached; scrolling up pages older ones in, as the
+    /// Cloud API's older-history pages would.
+    public static let pagedSessionID = "perf-fixture-paged"
     /// The agent the fixture turns are attributed to.
     public static let agentID = "perf-fixture-agent"
 
@@ -32,15 +35,20 @@ public enum PerfFixtures {
         public let seedDelay: Duration?
         /// Unread rows the list row shows, so opening lands on the first one.
         public let unread: Int
+        /// Non-zero: the cache holds the *newest* `cachedTurns` turns and the
+        /// rest comes in pages of this many turns as the reader scrolls up.
+        public let olderPageTurns: Int
 
         public init(sessionID: String, title: String, turns: Int,
-                    cachedTurns: Int? = nil, seedDelay: Duration? = nil, unread: Int = 0) {
+                    cachedTurns: Int? = nil, seedDelay: Duration? = nil, unread: Int = 0,
+                    olderPageTurns: Int = 0) {
             self.sessionID = sessionID
             self.title = title
             self.turns = turns
             self.cachedTurns = cachedTurns ?? turns
             self.seedDelay = seedDelay
             self.unread = unread
+            self.olderPageTurns = olderPageTurns
         }
     }
 
@@ -55,6 +63,8 @@ public enum PerfFixtures {
              cachedTurns: 20, seedDelay: .milliseconds(500)),
         Spec(sessionID: unreadSeedSessionID, title: "Perf · unread (220)", turns: 110,
              cachedTurns: 20, seedDelay: .milliseconds(1500), unread: 9),
+        Spec(sessionID: pagedSessionID, title: "Perf · paged (220)", turns: 110,
+             cachedTurns: 6, olderPageTurns: 20),
     ]
 
     public static func spec(for sessionID: String) -> Spec? {

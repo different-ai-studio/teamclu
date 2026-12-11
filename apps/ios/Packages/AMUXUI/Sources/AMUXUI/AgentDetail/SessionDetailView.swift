@@ -822,12 +822,28 @@ public struct SessionDetailView: View {
 
     /// Older rows go in above the reader; without re-anchoring, the content
     /// they were reading would slide down out of view.
+    ///
+    /// Keeps the top visible row exactly where it sits, not merely its top at
+    /// the screen's top: that alignment moved the reader by up to a row's
+    /// height on every page.
     private func loadOlderHistoryKeepingPosition() async {
-        let anchor = topVisibleFeedID()
+        let countBefore = viewModel.feedItems.count
         await viewModel.loadOlderHistory(modelContext: modelContext)
-        guard let anchor else { return }
-        await Task.yield()
-        scrollProxy?.scrollTo(anchor, anchor: .top)
+        // Read where the reader is now, not before the fetch: they may have
+        // kept scrolling while it was out. The new rows aren't laid out yet,
+        // so the recorded frames are still the old layout's.
+        guard viewModel.feedItems.count != countBefore, let proxy = scrollProxy,
+              let anchor = topVisibleFeedID(), let frame = visibleRows.frames[anchor] else { return }
+        let span = visibleRows.viewportHeight - frame.height
+        // In the same update as the insert, so no frame shows the shift.
+        if abs(span) > 1 {
+            proxy.scrollTo(anchor, anchor: UnitPoint(x: 0.5, y: frame.minY / span))
+        } else {
+            proxy.scrollTo(anchor, anchor: .top)
+        }
+        // The rows around it settle their real heights afterwards.
+        try? await Task.sleep(for: .milliseconds(40))
+        await restoreOffset(of: anchor, to: frame.minY, proxy: proxy)
     }
 
     /// A push names a message; bring it into view. It may not be on screen

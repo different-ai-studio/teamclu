@@ -12,6 +12,7 @@ import XCTest
 final class AMUXSessionScrollUITests: XCTestCase {
     private let largeSessionTitle = "Perf · large (220)"
     private let newestHeading = "Turn 109: findings"
+    private let pagedSessionTitle = "Perf · paged (220)"
     private var app: XCUIApplication!
 
     override func setUpWithError() throws {
@@ -27,8 +28,10 @@ final class AMUXSessionScrollUITests: XCTestCase {
     private var composer: XCUIElement { app.descendants(matching: .any)["composer.textField"] }
     private var jumpButton: XCUIElement { app.buttons["session.jumpToBottom"] }
 
-    private func openLargeSession() {
-        let row = app.staticTexts[largeSessionTitle]
+    private func openLargeSession() { openSession(largeSessionTitle) }
+
+    private func openSession(_ title: String) {
+        let row = app.staticTexts[title]
         XCTAssertTrue(row.waitForExistence(timeout: 30), "Perf fixture session missing")
         for _ in 0..<3 {
             row.tap()
@@ -85,7 +88,48 @@ final class AMUXSessionScrollUITests: XCTestCase {
         return seen
     }
 
+    /// The bubble holding `heading`'s text, if on screen.
+    private func bubble(_ heading: String) -> XCUIElement? {
+        app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@", heading))
+            .allElementsBoundByIndex
+            .filter { !$0.frame.isEmpty }
+            .min { $0.frame.height < $1.frame.height }
+    }
+
     // MARK: - Tests
+
+    /// Scrolling up to the top of what is loaded pages the older history in
+    /// above the reader. The rows they were reading must not move.
+    func testOlderHistoryPagesInWithoutMovingTheReader() {
+        // Cached: turns 104–109. Older turns come in pages of 20, each held
+        // 3s by the fixture. Drag a little, note where a row sits, keep
+        // still past a page's delay: whatever landed meanwhile must not have
+        // moved it. Repeat until well into the paged turns.
+        openSession(pagedSessionTitle)
+        let top = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+        let bottom = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
+        let turnNumber = /Turn ([0-9]+): findings/
+        func oldestVisibleTurn() -> Int? {
+            visibleTurnHeadings().compactMap { $0.firstMatch(of: turnNumber).flatMap { Int($0.output.1) } }.min()
+        }
+        var stillWindows = 0
+        for _ in 0..<40 {
+            if let oldest = oldestVisibleTurn(), oldest <= 100 { break }
+            top.press(forDuration: 0.05, thenDragTo: bottom, withVelocity: .slow, thenHoldForDuration: 0.05)
+            guard let heading = visibleTurnHeadings().last, let before = bubble(heading)?.frame else { continue }
+            Thread.sleep(forTimeInterval: 4.0)
+            guard let after = bubble(heading)?.frame else {
+                return XCTFail("\(heading) left the screen while the list was still")
+            }
+            XCTAssertEqual(after.minY, before.minY, accuracy: 4,
+                           "\(heading) moved from \(before.minY) to \(after.minY) while the list was still")
+            stillWindows += 1
+        }
+        let oldest = oldestVisibleTurn() ?? 999
+        XCTAssertLessThanOrEqual(oldest, 100, "Older pages never came in (oldest on screen: Turn \(oldest))")
+        XCTAssertGreaterThan(stillWindows, 3)
+    }
 
     func testReopenReturnsToWhereTheReaderLeft() {
         openLargeSession()

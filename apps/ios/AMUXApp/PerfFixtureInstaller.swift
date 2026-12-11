@@ -45,6 +45,7 @@ enum PerfFixtureInstaller {
                 session: session
             )
             viewModel._installPerfFixture(turns: spec.turns, cachedTurns: spec.cachedTurns,
+                                          cachedNewest: spec.olderPageTurns > 0,
                                           modelContext: modelContext)
         }
         try? modelContext.save()
