@@ -200,39 +200,47 @@ pub enum AppAction {
     },
     /// Read FC invocations, instance metrics, or lifecycle events.
     ///
-    /// Find a request with --request-id, then use its instance ID for metrics and events.
-    /// Repeat the same window and filters with --cursor to continue.
+    /// Example: amuxd app fc --kind invocations --from 2026-12-11T09:00:00Z --to 2026-12-11T09:05:00Z
     Fc {
         #[command(flatten)]
         target: AppTarget,
-        #[arg(long, value_parser = ["invocations", "instance-metrics", "instance-events"])]
+        /// invocations, instance-metrics, or instance-events.
+        #[arg(long, value_parser = ["invocations", "instance-metrics", "instance-events"], hide_possible_values = true)]
         kind: String,
         /// Inclusive RFC 3339 start, at whole-second precision.
         #[arg(long)]
         from: String,
-        /// Exclusive RFC 3339 end, no more than 14 days after start.
+        /// Exclusive RFC 3339 end, up to 14 days after start.
         #[arg(long)]
         to: String,
         /// Per-page result limit (1–100, default 50).
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..=100))]
         limit: Option<u64>,
+        /// Continue with the same window and filters.
         #[arg(long)]
         cursor: Option<String>,
+        /// Exact FC instance ID.
         #[arg(long)]
         instance_id: Option<String>,
+        /// Exact FC request ID (invocations).
         #[arg(long)]
         request_id: Option<String>,
         /// Exact invocation path without query or fragment.
         #[arg(long, value_name = "ROUTE")]
         path: Option<String>,
+        /// Exact HTTP response status (invocations).
         #[arg(long, value_parser = clap::value_parser!(u64).range(100..=599))]
         status_code: Option<u64>,
-        #[arg(long, value_parser = ["true", "false"])]
+        /// Match cold starts (true or false).
+        #[arg(long, value_parser = ["true", "false"], hide_possible_values = true)]
         cold_start: Option<String>,
+        /// Minimum execution duration in milliseconds.
         #[arg(long, value_name = "MILLISECONDS")]
         min_execution_ms: Option<String>,
+        /// Exact FC version or alias (invocations).
         #[arg(long)]
         qualifier: Option<String>,
+        /// Exact FC lifecycle event type.
         #[arg(long)]
         event_type: Option<String>,
     },
