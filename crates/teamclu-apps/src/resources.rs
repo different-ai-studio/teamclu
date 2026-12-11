@@ -668,22 +668,6 @@ impl AppOps<'_> {
         .await
     }
 
-    pub async fn data_explain(&self, row: &Value, args: &Value) -> Result<Value, OpError> {
-        let app_id = row_id(row)?;
-        let mut body = json!({ "table": args.get("table") });
-        for key in ["column", "value"] {
-            if let Some(value) = args.get(key) {
-                body[key] = value.clone();
-            }
-        }
-        self.post(
-            &app_path(&app_id, "/diagnostics/rds/explain"),
-            &body,
-            "Estimating an app database query plan (needs write on the app)",
-        )
-        .await
-    }
-
     fn rows_path(app_id: &str, table: &str) -> String {
         app_path(
             app_id,

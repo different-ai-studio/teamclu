@@ -15,7 +15,6 @@ test("RDS diagnostics bounds provider windows", () => {
 test("shared RCU uses catalog units and SQL samples require both app identities", async () => {
   const calls: string[] = [];
   const own = { DBName: "tc_org_a", AccountName: "app_1", QueryStartTime: "2026-12-11 09:00:00", SqlId: "sample", Psql: "select ?", SQLText: "select 1", QueryTimeSeconds: 2 };
-  const error = { Database: "tc_org_a", User: "app_1", CreateTime: window.from, ErrorInfo: "canceling statement due to statement timeout\nprivate" };
   const read = await readRdsEvidence(target, window, async (action, params) => {
     calls.push(action);
     switch (action) {
@@ -28,20 +27,18 @@ test("shared RCU uses catalog units and SQL samples require both app identities"
       case "DescribeSlowLogRecords":
         assert.equal(params["Filters.1.Value"], "tc_org_a");
         return { Code: "200", Data: { TotalRecords: 4, Logs: [own, { ...own, AccountName: "" }, { ...own, DBName: "other", SQLText: "private" }, { ...own, AccountName: "app_2", SQLText: "private" }] } };
-      case "DescribeErrorLogs":
-        return { TotalRecordCount: 2, Items: { ErrorLog: [error, { ...error, User: "app_2" }] } };
       default:
         assert.fail(action);
     }
   });
-  assert.equal(calls.length, 4);
+  assert.deepEqual(calls, ["DescribeDBInstanceAttribute", "DescribeDBInstancePerformance", "DescribeSlowLogRecords"]);
   assert.equal(read.metrics.scope, "shared_rds_instance");
   const actual = read.metrics.series.find(series => series.name === "actual_rcu")!;
   assert.equal(actual.unit, "RCU");
   assert.equal(actual.granularitySeconds, 5);
   assert.equal(read.capacity.max, 2);
   assert.deepEqual(read.slow.samples.map(row => row.sql), ["select 1"]);
-  assert.deepEqual(read.errors.items, [{ at: window.from, reason: "statement_timeout" }]);
+  assert.equal("errors" in read, false);
   assert.ok(!JSON.stringify(read).includes("private"));
 });
 
@@ -54,24 +51,21 @@ test("mismatched instance endpoint stops the provider before any log read", asyn
   assert.deepEqual(calls, ["DescribeDBInstanceAttribute"]);
 });
 
-test("RDS routes use bearer auth and disable caching for diagnostic payloads", async () => {
+test("RDS metrics use bearer auth and disable caching", async () => {
   const handlers = new Map<string, { options: any; handle: any }>();
   const router = Object.fromEntries(["get", "post", "patch", "put", "delete"].map(method => [
     method, (path: string, options: any, handle: any) => handlers.set(`${method} ${path}`, { options, handle }),
   ]));
   registerApps(router);
   const get = handlers.get("get /v1/apps/:appId/diagnostics/rds")!;
-  const post = handlers.get("post /v1/apps/:appId/diagnostics/rds/explain")!;
-  for (const route of [get, post]) assert.deepEqual(route.options, { noStore: true });
+  assert.equal(handlers.has("post /v1/apps/:appId/diagnostics/rds/explain"), false);
+  assert.deepEqual(get.options, { noStore: true });
 
-  const ctx = { params: { appId: "app%2Did" }, query: new URLSearchParams(window), json: { table: "banana_cache" } };
+  const ctx = { params: { appId: "app%2Did" }, query: new URLSearchParams(window) };
   const getResponse = await get.handle({
     ...ctx, repository: { getAppRdsDiagnostics: async (id: string, input: unknown) => ({ id, input }) },
   });
   assert.deepEqual(getResponse.body, { id: "app-id", input: window });
-  await assert.rejects(post.handle({
-    ...ctx, repository: { explainAppRdsQuery: async () => null },
-  }), (error: any) => error.statusCode === 404);
 });
 
 test("RDS diagnostics use the opt-in App RRSA profile or a complete dedicated key pair", () => {
