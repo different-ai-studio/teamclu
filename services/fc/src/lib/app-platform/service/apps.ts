@@ -1,3 +1,4 @@
+import { getAppRdsEvidence, parseRdsWindow } from "../aliyun/rds-diagnostics.js";
 /**
  * The app platform's business operations: create, read, update and delete
  * apps; who may do what to them; deploy, environment, cron, storage, logs and
@@ -78,6 +79,7 @@ import {
   type FilterOp,
   decodeRowKey,
   describeDbError,
+  parseAppExplain,
   parsePageLimit,
 } from "../../provisioning/app-data-db.js";
 import {
@@ -1669,6 +1671,19 @@ export function makeAppsRepo(host: any) {
         );
       }
       return appData;
+    },
+
+    async getAppRdsDiagnostics(appId: string, query: { from: unknown; to: unknown }) {
+      const resolved = await this.resolveAppDataTarget(appId, "write");
+      if (!resolved) return null;
+      return getAppRdsEvidence(resolved.target, envFor({ infra_profile: resolved.infraProfile }), parseRdsWindow(query));
+    },
+
+    async explainAppRdsQuery(appId: string, body: unknown) {
+      const resolved = await this.resolveAppDataTarget(appId, "write");
+      if (!resolved) return null;
+      const ops = this.requireAppData(resolved.infraProfile);
+      return runAppData(() => ops.explainSelect(resolved.target, parseAppExplain(body)));
     },
 
     async listAppDataTables(appId: string) {

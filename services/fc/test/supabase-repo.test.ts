@@ -5933,6 +5933,28 @@ function dataRepo(appRow: any, { level, actorId = "actor-app-1", appData = fakeA
   );
 }
 
+test("app RDS diagnostics use the existing data permission and target the app org", async () => {
+  const view = dataRepo(DEPLOYED_DATA_APP, { level: "view", actorId: "member-other" });
+  assert.equal(await view.getAppRdsDiagnostics("app-1", { from: null, to: null }), null);
+  assert.equal(await view.explainAppRdsQuery("app-1", { table: "items" }), null);
+
+  let resolved: unknown;
+  const write = dataRepo(DEPLOYED_DATA_APP, {
+    level: "prompt",
+    actorId: "member-other",
+    appData: fakeAppData({
+      explainSelect: async (target: unknown, input: unknown) => {
+        resolved = target;
+        return input;
+      },
+    }),
+  });
+  assert.deepEqual(await write.explainAppRdsQuery("app-1", { table: "items" }), {
+    table: "items", column: undefined, value: undefined,
+  });
+  assert.deepEqual(resolved, { orgId: "org-1", appId: "app-1", slug: DEPLOYED_DATA_APP.slug });
+});
+
 test("app data: the creator (admin) can read and write", async () => {
   const repo = dataRepo(DEPLOYED_DATA_APP);
   assert.deepEqual(((await repo.listAppDataTables("app-1")) as any).items[0].name, "items");

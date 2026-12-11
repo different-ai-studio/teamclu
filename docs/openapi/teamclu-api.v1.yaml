@@ -10667,6 +10667,201 @@ paths:
             who has access or deletes the app.
         "404":
           $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/diagnostics/rds:
+    get:
+      operationId: getAppRdsDiagnostics
+      summary: Read shared RDS metrics and App-attributed database evidence
+      description: |
+        Requires write or admin on the App. Only slow samples and error reason
+        codes whose database and login role both match the App are returned.
+        Capacity bounds are current configuration at observedAt. Time-series
+        values are shared-instance observations. Logs cover the bounded pages
+        read from their sources and may omit records without role attribution.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - name: from
+          in: query
+          required: true
+          description: Inclusive UTC start aligned to a minute.
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          required: true
+          description: Exclusive UTC end, two minutes to six hours after from.
+          schema: { type: string, format: date-time }
+      responses:
+        "200":
+          description: Evidence window with provenance and per-source status.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [window, observedAt, metrics, capacity, slow, errors]
+                properties:
+                  window:
+                    type: object
+                    required: [from, to]
+                    properties:
+                      from: { type: string, format: date-time }
+                      to: { type: string, format: date-time }
+                  observedAt: { type: string, format: date-time }
+                  metrics:
+                    type: object
+                    required: [scope, source, status, instanceId, series, unavailable]
+                    properties:
+                      scope: { type: string, enum: [shared_rds_instance] }
+                      source: { type: string }
+                      status: { type: string, enum: [available, unavailable] }
+                      instanceId: { type: string }
+                      unavailable: { type: array, items: { type: string } }
+                      series:
+                        type: array
+                        items:
+                          type: object
+                          required: [name, sourceKey, unit, granularitySeconds, points]
+                          properties:
+                            name: { type: string }
+                            sourceKey: { type: string }
+                            unit: { type: string }
+                            granularitySeconds: { type: [number, "null"] }
+                            points:
+                              type: array
+                              items:
+                                type: object
+                                required: [at, value]
+                                properties:
+                                  at: { type: string, format: date-time }
+                                  value: { type: number }
+                  capacity:
+                    type: object
+                    required: [scope, source, min, max]
+                    properties:
+                      scope: { type: string, enum: [shared_rds_instance] }
+                      source: { type: string }
+                      min: { type: [number, "null"] }
+                      max: { type: [number, "null"] }
+                  slow:
+                    type: object
+                    required: [scope, source, status, samples]
+                    properties:
+                      scope: { type: string, enum: [app_database_role] }
+                      source: { type: string }
+                      status: { type: string, enum: [available, partial, unavailable] }
+                      samples:
+                        type: array
+                        items:
+                          type: object
+                          required: [at, templateId, template, sql, durationMs]
+                          properties:
+                            at: { type: string, format: date-time }
+                            templateId: { type: [string, "null"] }
+                            template: { type: [string, "null"] }
+                            sql: { type: [string, "null"] }
+                            durationMs: { type: [number, "null"] }
+                  errors:
+                    type: object
+                    required: [scope, source, status, items]
+                    properties:
+                      scope: { type: string, enum: [app_database_role] }
+                      source: { type: string }
+                      status: { type: string, enum: [available, partial, unavailable] }
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          required: [at, reason]
+                          properties:
+                            at: { type: string, format: date-time }
+                            reason:
+                              type: string
+                              enum: [statement_timeout, lock_timeout, query_canceled, idle_transaction_timeout, deadlock, database_error]
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/diagnostics/rds/explain:
+    post:
+      operationId: explainAppRdsQuery
+      summary: Estimate a single-table SELECT in the App database
+      description: |
+        Requires write or admin on the App. Builds a schema-qualified SELECT
+        from catalog-verified identifiers and an optional bound equality value.
+        PostgreSQL returns an estimated plan and catalog metadata inside a
+        time-limited, read-only transaction as the App role.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [table]
+              dependentRequired:
+                column: [value]
+                value: [column]
+              properties:
+                table: { type: string, minLength: 1, maxLength: 63 }
+                column: { type: string, minLength: 1, maxLength: 63 }
+                value: { type: string, maxLength: 2048 }
+      responses:
+        "200":
+          description: Estimated plan with indexes and row or column statistics.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [scope, source, observedAt, mode, table, plan, indexes, statistics]
+                properties:
+                  scope: { type: string, enum: [app_schema] }
+                  source: { type: string }
+                  observedAt: { type: string, format: date-time }
+                  mode: { type: string, enum: [estimated] }
+                  table: { type: string }
+                  plan: { type: array, items: { type: object, additionalProperties: true } }
+                  indexes:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, definition]
+                      properties:
+                        name: { type: string }
+                        definition: { type: string }
+                  statistics:
+                    type: object
+                    required: [estimatedRows, lastAnalyzedAt, columns]
+                    properties:
+                      estimatedRows: { type: [number, "null"] }
+                      lastAnalyzedAt: { type: [string, "null"], format: date-time }
+                      columns:
+                        type: array
+                        items:
+                          type: object
+                          required: [name, nullFraction, estimatedDistinct, averageWidth]
+                          properties:
+                            name: { type: string }
+                            nullFraction: { type: number }
+                            estimatedDistinct: { type: number }
+                            averageWidth: { type: number }
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
   /v1/apps/{appId}/data/tables:
     get:
       operationId: listAppDataTables
