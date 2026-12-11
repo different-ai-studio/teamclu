@@ -762,6 +762,7 @@ pub enum DomainCmd {
 #[derive(Subcommand, Debug)]
 pub enum DataCmd {
     /// Shared RDS metrics and database evidence attributable to this app.
+    /// Example: amuxd app data rds --from 2026-12-11T09:00Z --to 2026-12-11T10:00Z
     Rds {
         /// Inclusive UTC start (minute precision).
         #[arg(long)]
@@ -771,7 +772,9 @@ pub enum DataCmd {
         to: String,
     },
     /// Estimated plan, indexes and statistics for a single-table SELECT.
+    /// Example: amuxd app data explain banana_cache --column cache_key --value inventory
     Explain {
+        /// Table in this App's schema.
         table: String,
         /// Equality filter column.
         #[arg(long, requires = "value")]
