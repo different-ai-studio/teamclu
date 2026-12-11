@@ -19,7 +19,7 @@ import {
   openAppDataTable,
   openAppEnv,
   openAppFiles,
-  openAppLogs,
+  openAppObservability,
 } from '@/lib/tabs/app-tabs'
 import { isGiteaManaged, useAppsStore } from '@/stores/apps-store'
 import { AppStatusDot } from './AppStatusDot'
@@ -403,9 +403,6 @@ export function AppControlPanel({ app }: AppControlPanelProps) {
   })()
 
   const deployed = Boolean(app.fcStatus) && app.fcStatus !== 'not_deployed'
-  const logsValue = deployed
-    ? t('apps.logs.open', '查看日志')
-    : t('apps.controlPanel.summaryNotDeployed', '未部署')
 
   const cronValue =
     summary.cronJobs === null
@@ -557,19 +554,13 @@ export function AppControlPanel({ app }: AppControlPanelProps) {
             onOpen={openData}
           />
           <SummaryRow
-            label={t('apps.logs.section', '运行日志')}
-            value={logsValue}
-            testId="app-control-open-logs"
+            label={t('apps.observability.title', 'Observability')}
+            value={deployed
+              ? t('apps.observability.open', 'View metrics and logs')
+              : t('apps.controlPanel.summaryNotDeployed', 'Not deployed')}
+            testId="app-control-open-observability"
             disabled={!deployed}
-            onOpen={() => {
-              if (!deployed) {
-                toast.info(
-                  t('apps.logs.notDeployed', '这个应用还没有部署过，部署之后才会有日志。'),
-                )
-                return
-              }
-              openAppLogs(app, t('apps.logs.tabLabel', '日志'))
-            }}
+            onOpen={() => openAppObservability(app, t('apps.observability.title', 'Observability'))}
           />
           <SummaryRow
             label={t('apps.files.tabTitle', '应用附件')}
