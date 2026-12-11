@@ -12,6 +12,7 @@ import type {
   AppLogEntry,
   AppLogsQuery,
   AppLogsResult,
+  AppFcPage,
   AppSessionRow,
   AppMainSessionRow,
   AppGitCredential,
@@ -571,6 +572,14 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
         if (e instanceof CloudApiError && e.status === 404) return null;
         throw e;
       }
+    },
+
+    async readAppFcObservability(appId, query) {
+      const params = new URLSearchParams();
+      for (const [field, value] of Object.entries(query)) {
+        if (value !== undefined) params.set(field, String(value));
+      }
+      return client.get<AppFcPage>(`/v1/apps/${encodeURIComponent(appId)}/fc-observability?${params}`);
     },
 
     async readAppLogs(appId, query: AppLogsQuery = {}): Promise<AppLogsResult | null> {
