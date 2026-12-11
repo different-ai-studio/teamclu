@@ -60,8 +60,8 @@ teamclu marketplace publish ./skill --slug my-skill --changelog "…" --no-creat
 Examples:
 
 ```bash
-# self-host
-export MARKETPLACE_API_BASE=https://api.teamclu-test.ucar.cc
+# TeamClu dev
+export MARKETPLACE_API_BASE=https://api.dev.teamclu.cn
 export MARKETPLACE_ADMIN_SECRET=…
 
 # belayo / betly (when that deploy has marketplace)

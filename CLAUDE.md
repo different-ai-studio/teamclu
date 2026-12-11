@@ -352,14 +352,18 @@ it still releases as before.
 - **Belayo (Banana)** is a separate private production deployment on Dokploy.
   It has its own database, configuration, release window, and smoke tests.
   [Belayo deployment contract](deploy/belayo/README.md)
-- **Legacy self-host** is the ECS Compose environment being retired from this
-  workflow. Use TeamClu dev for integration testing. Keep shared build inputs
-  such as `deploy/self-host/amuxd/Dockerfile` while they have active consumers.
+- **`deploy/self-host/`** is the Docker Compose stack for local development and
+  third-party self-hosting. No team environment runs on it any more: the old
+  self-host test ECS was released in 2026-12, along with its deploy, daemon
+  rollout and canary workflows. Use TeamClu dev for integration testing.
+  `prod-images.yml` still builds `deploy/self-host/amuxd/Dockerfile` and CI
+  still runs `deploy/self-host/init/apply-migrations.sh`; move those before
+  removing the stack.
 
 When adding a Cloud API environment variable, update the affected deployment
 configuration and the Belayo key manifest where applicable. Keep the existing
-`services/fc/test/deploy-env-parity.test.ts` contract in mind while the legacy
-Compose stack remains in use.
+`services/fc/test/deploy-env-parity.test.ts` contract in mind while the
+Compose stack remains in the repo.
 
 ### Deploy TeamClu dev
 
@@ -456,9 +460,9 @@ The Actions and deployment configuration need a separate rollout.
 2. Use `dev` for feature PRs. Its CI, ACR publication, and GitOps handoff
    are covered by the [verified dev release](#verified-dev-release--2026-12-06).
 3. Validate production promotion separately with a small compatible release
-   requiring no SQL. After dev traffic and monitoring have moved, disable
-   the legacy ECS deploy, daemon rollout, and canary jobs. Check for active
-   consumers before removing Compose files or shared build inputs.
+   requiring no SQL. The legacy ECS deploy, daemon rollout and canary jobs
+   are gone (the canary now probes TeamClu prod). Check for active consumers
+   before removing Compose files or shared build inputs.
 
 Cloud API endpoints: see `docs/openapi/teamclu-api.v1.yaml` (the contract) —
 `/v1/teams`, `/v1/sessions`, `/v1/messages`, `/v1/invites`, plus `/ai/*`.

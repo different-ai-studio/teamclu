@@ -40,9 +40,9 @@ sync，每次 sync 内含 manifest/upload/download 多次调用）。
 - **重场景 / 多文件多步**（10/11/12/13、三节点冲突 16）**默认 skip**，仅
   `RUN_HEAVY=1` / `RUN_THREE_NODE=1` opt-in。
 - 这个 skip 是为**已下线的阿里云 FC**（`cloud.ucar.cc`）设的：那套 serverless
-  部署限流非常激进，会把单场景拖到数分钟而超时——不是 daemon bug。默认后端换成
-  self-host（`api.teamclu-dev.ucar.cc`，ECS 上的容器）后，**这个限流约束是否仍然
-  存在尚未验证**，所以 skip 暂时保留，别把它当成 self-host 也限流的证据。
+  部署限流非常激进，会把单场景拖到数分钟而超时——不是 daemon bug。换到杭州 ACK
+  上的 TeamClu dev（`api.dev.teamclu.cn`）后，**这个限流约束是否仍然存在尚未验证**，
+  所以 skip 暂时保留。
 - 要可靠跑重场景，仍可对**本地栈**：`deploy/self-host/docker-compose.yml` 起一套
   （Supabase 数据面 + minio + FC），把 `CLOUD_API_URL` 指向它。重场景代码本身是对的
   （与轻量场景同机制）。
@@ -52,7 +52,7 @@ sync，每次 sync 内含 manifest/upload/download 多次调用）。
 - **cloud FC 无删除 team 端点**：临时 team（和 throwaway owner 账号）会残留（按时间戳命名便于识别）；blob 按 team 前缀隔离，可定期手动清理。
 
 ## 已知风险 / 注意
-- 打的是真实 Cloud API（默认 self-host 测试环境）：有真实写入，故不在 PR CI 里。`.github/workflows/oss-e2e.yml` 每晚跑一次默认场景，也可手动触发（可选目标地址、重场景、三节点）。它需要 `OSS_E2E_OWNER_EMAIL` / `OSS_E2E_OWNER_PASSWORD` 两个 secret。
+- 打的是真实 Cloud API（本地默认 TeamClu dev）：有真实写入，故不在 PR CI 里。`.github/workflows/oss-e2e.yml` 只手动触发（目标地址取输入或 `OSS_E2E_CLOUD_API_URL` 变量，没有内置默认；可选重场景、三节点）。它需要目标环境上的 `OSS_E2E_OWNER_EMAIL` / `OSS_E2E_OWNER_PASSWORD` 两个 secret。
 - Knowledge 同步是**明文**（ADR-0008）：team secret 不是前置条件。`provisionTwoNodeTeam` 默认不设 secret；需要时传 `{ withSecret: true }`。场景 18 断言「无 secret 也能收敛」。
 - Harness 默认关掉 `team_share.auto_sync`，显式 `sync()` 带 `forceSync: true`。否则 MQTT/fs-watch 会在 `settle()` 窗口里先把远端拉到 B，冲突场景退化成「B 在已同步基础上再推」，断言永远红。
 - 场景 03（并发改）/05（远端删除）是 daemon 两个 bug 修复的回归守卫，断言"修复后正确行为"（改动保留为 sidecar / 删除传播）。

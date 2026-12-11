@@ -59,7 +59,7 @@ function sql(statement, { asServiceRole = false } = {}) {
   const out = execFileSync(
     "docker",
     ["compose", "exec", "-T", "db", "psql", "-U", "postgres", "-d", "postgres", "-qAt", "-c", statement],
-    { cwd: "/opt/teamclaw/deploy/self-host", encoding: "utf8" },
+    { cwd: new URL("..", import.meta.url).pathname, encoding: "utf8" },
   );
   const lines = out.split("\n").map((l) => l.trim()).filter(Boolean);
   return lines.length ? lines[lines.length - 1] : "";

@@ -36,7 +36,7 @@ node packages/cli/bin/teamclu.js marketplace publish …
 | Variable | Role |
 |----------|------|
 | `MARKETPLACE_ADMIN_SECRET` or `TEAMCLU_ADMIN_SECRET` | Required (`x-webhook-secret`) |
-| `MARKETPLACE_API_BASE` or `TEAMCLU_API_BASE` | Optional; default `https://api.teamclu-dev.ucar.cc` |
+| `MARKETPLACE_API_BASE` or `TEAMCLU_API_BASE` | Optional; default `https://api.teamclu.cn` |
 
 ## Publish to npm (GitHub Actions)
 

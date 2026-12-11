@@ -7,7 +7,7 @@ does not reach**. Nothing here is applied automatically.
 
 `deploy/self-host/init/apply-migrations.sh` applies **every** `.sql` file in
 `../migrations/` in lexical order and records it in `_selfhost.schema_migrations`.
-A script dropped in there gets run against the self-host box whether or not that
+A script dropped in there gets run against every database that runner targets whether or not that
 was the intent. Keep manual scripts here so the runner never sees them.
 
 The flip side: nothing here is tracked, so a script in this directory tells you

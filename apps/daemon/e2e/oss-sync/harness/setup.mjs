@@ -36,7 +36,7 @@ async function ownerTokenFor(base, stamp) {
  * Pass `{ withSecret: true }` only when a scenario explicitly needs one.
  */
 export async function provisionTwoNodeTeam({ threeNode = false, withSecret = false } = {}) {
-  const base = env("CLOUD_API_URL", "https://api.teamclu-dev.ucar.cc");
+  const base = env("CLOUD_API_URL", "https://api.dev.teamclu.cn");
   const stamp = `${Date.now()}-${randomUUID().slice(0, 8)}`;
   const ownerToken = await ownerTokenFor(base, stamp);
 

@@ -56,22 +56,23 @@ amuxd daemon 的 HTTP API 只绑定 `127.0.0.1` + 文件 root token，浏览器�
 └───────────────────────────────────────────────────────────┘
             │ HTTPS Cloud API + MQTT(wss)
             ▼
-   Cloud API (api.teamclu-dev.ucar.cc) ──► 远端 amuxd daemon
+   Cloud API (api.dev.teamclu.cn) ──► 远端 amuxd daemon
 ```
 
 ### 2.4 实测环境拓扑
 
-本节只记录扩展的 self-host 测试环境（一台 ECS，以下子域全部指向它）。Belayo 生产
-环境由 Dokploy 承载，不是这组扩展测试构建的目标。
+扩展测试构建（`.env.web.test`）指向杭州 ACK 上的 TeamClu dev。6.5 的实测做在当时的
+self-host 测试 ECS 上，该机器已于 2026-12 释放。Belayo 生产环境由 Dokploy 承载，不是这组
+扩展测试构建的目标。
 
 | 角色 | 地址 | 说明 |
 |---|---|---|
-| Cloud API | `https://api.teamclu-dev.ucar.cc` | bearer token；`/v1/config/bootstrap` 需登录态，下发 broker URL + 凭证 |
-| MQTT broker | `wss://mqtt.teamclu-dev.ucar.cc/mqtt` | EMQX，经反代在 **443** 提供 wss（扩展 secure context 可用，见 6.5 实测）；另有明文 MQTT `47.112.210.217:1883` |
+| Cloud API | `https://api.dev.teamclu.cn` | bearer token；`/v1/config/bootstrap` 需登录态，下发 broker URL + 凭证 |
+| MQTT broker | `wss://mqtt.dev.teamclu.cn/mqtt` | EMQX over wss（扩展 secure context 要求 wss） |
 
 > **历史**：本文 6.3 / 6.5 之前的调试记录针对的是旧的 `ai.ucar.cc` broker（ws=8083、
 > wss 8084 关闭），该主机**已下线**。相关段落保留为历史记录，其结论不适用于上表的
-> self-host broker。
+> TeamClu dev broker。
 
 ---
 
@@ -141,7 +142,7 @@ URL query `?embed=chat` → 启动时把 Zustand `useUIStore.embedMode` 置真 �
   从 build config 取 `cloudApiUrl` / `mqttWsUrl`（`resolveExtensionBackend`），以真实
   env var 传给 vite——vite 的优先级里 process env 高于 `.env.*` 文件，所以 brand 的配置
   才是烘进包里的值。brand 没声明 `cloudApiUrl` 时构建**直接失败**，不再静默回退到
-  TeamClu 后端。`EXT_ENV=test` 是唯一例外：那条路径就是为了指向 self-host 测试环境，
+  TeamClu 后端。`EXT_ENV=test` 是唯一例外：那条路径就是为了指向 TeamClu dev，
   仍由 `.env.web.test` 说了算。
 
 ### 4.4 浏览器 broker 覆盖（dev 专用）
@@ -153,8 +154,8 @@ TCP 客户端，服务端下发的是 TCP broker（`mqtt://...:1883` / `mqtts://
 为本地跑通，新增**仅 web 生效、覆盖 bootstrap** 的 `VITE_MQTT_WS_URL`：
 
 ```
-# packages/app/.env.web.test —— 指向 self-host 的 wss 端点
-VITE_MQTT_WS_URL=wss://mqtt.teamclu-dev.ucar.cc/mqtt
+# packages/app/.env.web.test —— 指向 TeamClu dev 的 wss 端点
+VITE_MQTT_WS_URL=wss://mqtt.dev.teamclu.cn/mqtt
 ```
 
 它硬覆盖 broker 的 host/port/tls，但 `mqttUsername/mqttPassword` 仍来自 bootstrap。
@@ -250,9 +251,9 @@ app 侧消息形状（`embed-page-context.ts` 的 `PageContext`）与扩展侧�
 > **历史**：这一度是最高优先级的阻塞项 —— 当时 dev 用的 `ai.ucar.cc` broker 无可用 wss
 > （8084 直连关闭、`/mqtt` 404）。该 broker 已下线，此阻塞随之消失。
 
-**现状**：self-host 通过 Caddy 在 443 反代提供 `wss://mqtt.teamclu-dev.ucar.cc/mqtt`，
-扩展 build 经 `.env.web.test` 指向它，已在真实 Chrome 中验证 wss 连接 + 订阅成功
-（见 6.5）。即上述历史方案里的「域名 443 反代 → broker」形态已落地。
+**现状**：扩展 build 经 `.env.web.test` 指向 TeamClu dev 的 `wss://mqtt.dev.teamclu.cn/mqtt`。
+「域名 443 反代 → broker」形态曾在当时的 self-host 测试环境上于真实 Chrome 中验证
+wss 连接 + 订阅成功（见 6.5）。
 
 遗留的长期改进项：
 
@@ -270,10 +271,10 @@ app 侧消息形状（`embed-page-context.ts` 的 `PageContext`）与扩展侧�
 
 ### 6.5 真实 Chrome live 验证（2026-06-24）+ 测试中发现并修复的两个 bug
 
-把 `pnpm build:test` 产物（`apps/extension/dist`，指向 self-host）加载进真实
+把 `pnpm build:test` 产物（`apps/extension/dist`，当时指向 self-host 测试环境，现已下线）加载进真实
 Chrome（用 Playwright + Chrome for Testing —— stable Chrome 149 已禁 `--load-extension`），
 注入一个真实 GoTrue session 到 side panel 的 `localStorage["teamclu.session.v1"]`，观测到完整
-链路：**扩展加载 → 登录 → 自动建队 → MQTT over wss 连接（`wss://mqtt.teamclu-dev.ucar.cc/mqtt`）
+链路：**扩展加载 → 登录 → 自动建队 → MQTT over wss 连接（self-host broker 的 443 wss 端点）
 → `receiver wired: subscribed to team session/live wildcard`，零错误**。side panel 渲染出 embed
 精简布局 + 「抓取当前页」按钮。
 
@@ -295,10 +296,10 @@ Chrome（用 Playwright + Chrome for Testing —— stable Chrome 149 已禁 `--
 
 ### 6.6 构建配置（`.env.web.test` / mode `web.test`）
 
-指向 self-host 测试环境的独立 env：
+指向 TeamClu dev 的独立 env：
 
-- `packages/app/.env.web.test`：`VITE_CLOUD_API_URL=https://api.teamclu-dev.ucar.cc` +
-  `VITE_MQTT_WS_URL=wss://mqtt.teamclu-dev.ucar.cc/mqtt`。
+- `packages/app/.env.web.test`：`VITE_CLOUD_API_URL=https://api.dev.teamclu.cn` +
+  `VITE_MQTT_WS_URL=wss://mqtt.dev.teamclu.cn/mqtt`。
 - `packages/app` 脚本：`dev:web:test` / `build:web:test`（`vite --mode web.test`）。
 - 扩展：`apps/extension` 加 `build:test`（`EXT_ENV=test node build.mjs`），`build.mjs` 在
   `EXT_ENV=test` 时改跑 `build:web:test`。
@@ -350,7 +351,7 @@ token，不碰 daemon root token。首登在 side panel 页面内完成；token 
 | **子工程 2 · 抓取触发按钮 + 请求/响应注入闭环** | ✅ 完成（最终评审修复） |
 | **构建配置 `.env.web.test` + 扩展 `build:test`** | ✅ 完成 |
 | **扩展真实 Chrome 加载 + live 聊天链路（登录/建队/wss 连接/订阅 wired）** | ✅ 已验证（6.5） |
-| **wss MQTT 端点基建** | ✅ self-host 已提供（`wss://mqtt.teamclu-dev.ucar.cc/mqtt`） |
+| **wss MQTT 端点基建** | ✅ TeamClu dev 提供（`wss://mqtt.dev.teamclu.cn/mqtt`） |
 | 扩展手动加载 e2e（页面抓取按钮→注入，需第二个真实 tab 点击） | ⏳ 待手动验证 |
 | desktop init 噪音静音（web 下 isTauri 守卫） | ⏳ 待办（可选） |
 | bootstrap 按客户端类型下发 wss（去掉本地覆盖 hack） | ⏳ 待开发（最终形态） |
@@ -359,8 +360,8 @@ token，不碰 daemon root token。首登在 side panel 页面内完成；token 
 
 ## 10. 关键风险与遗留项
 
-1. ~~**wss 基建**（最高优先）~~ **✅ 已解决**：self-host 提供
-   `wss://mqtt.teamclu-dev.ucar.cc/mqtt`，扩展已对其完成 live 聊天链路验证（见 6.5）。
+1. ~~**wss 基建**（最高优先）~~ **✅ 已解决**：TeamClu dev 提供
+   `wss://mqtt.dev.teamclu.cn/mqtt`；live 聊天链路曾在当时的 self-host 测试环境上验证（见 6.5）。
    （原阻塞源于已下线的 `ai.ucar.cc` broker 无 wss。）
 2. **bootstrap 客户端区分**（最终形态）：理想方案是 FC 按客户端类型下发 wss broker URL，
    去掉客户端本地 `VITE_MQTT_WS_URL` 覆盖的 hack。当前靠 `.env.web.test` 本地覆盖。

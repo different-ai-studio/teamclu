@@ -17,12 +17,12 @@
 # That is how a clean machine got an agent that could not run `winget` or
 # `python` at all; the host now gives Windows sessions pi's powershell tool.
 #
-# Targets the self-host test environment by default, never production. Each
-# run creates one agent actor and one session and deletes both at the end.
+# Targets the Cloud API in SMOKE_CLOUD_API_URL (required; point it at a test
+# environment, never production). Each run creates one agent actor and one session and deletes both at the end.
 #
 # Usage: windows-agent-smoke.ps1 -Amuxd <path> -OutDir <dir>
 # Env:   SMOKE_EMAIL, SMOKE_PASSWORD   test account (password login enabled)
-#        SMOKE_CLOUD_API_URL           default https://api.teamclu-test.ucar.cc
+#        SMOKE_CLOUD_API_URL           target Cloud API (required)
 
 param(
   [Parameter(Mandatory = $true)][string]$Amuxd,
@@ -32,7 +32,8 @@ param(
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
-$api = if ($env:SMOKE_CLOUD_API_URL) { $env:SMOKE_CLOUD_API_URL.TrimEnd('/') } else { 'https://api.teamclu-test.ucar.cc' }
+if (-not $env:SMOKE_CLOUD_API_URL) { throw 'SMOKE_CLOUD_API_URL is not set' }
+$api = $env:SMOKE_CLOUD_API_URL.TrimEnd('/')
 $runTag = "win-smoke-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
 $replyTimeoutSec = 300
 

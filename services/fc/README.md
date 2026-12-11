@@ -1,7 +1,8 @@
 # teamclu-fc
 
-The TeamClu Cloud API (Hono). It runs as a standalone Docker container in the
-self-host test environment and in Belayo Dokploy. Alibaba Function Compute is
+The TeamClu Cloud API (Hono). It runs as a standalone Docker container: on
+Hangzhou ACK (TeamClu dev/prod), in Belayo Dokploy, and in the
+`deploy/self-host` Compose stack. Alibaba Function Compute is
 still used for user-deployed Apps, but no longer hosts the Belayo Cloud API.
 
 ## Run in Docker (self-host)

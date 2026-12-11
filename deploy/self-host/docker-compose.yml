@@ -854,7 +854,7 @@ services:
       context: ../..
       dockerfile: deploy/self-host/amuxd/Dockerfile
     # Local dev: `docker compose build amuxd` → teamclu-amuxd:self-host.
-    # CI/ECS: daemon-deploy.yml sets AMUXD_IMAGE to a GHCR tag and pulls it.
+    # Set AMUXD_IMAGE to pull a prebuilt image instead.
     image: ${AMUXD_IMAGE:-teamclu-amuxd:self-host}
     restart: unless-stopped
     profiles: ["daemon"]

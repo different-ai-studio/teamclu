@@ -265,7 +265,7 @@ runtime 生成 MCP 子进程时的 cwd 就是 worktree。留在工作区的代�
 kind = "cloud_api"
 
 [cloud_api]
-url = "https://api.teamclu-dev.ucar.cc"
+url = "https://api.dev.teamclu.cn"
 refresh_token = "…"
 team_id = "<team_id>"
 actor_id = "<actor_id>"
