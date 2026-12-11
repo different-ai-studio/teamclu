@@ -4,7 +4,7 @@ name: Android Beta Release
 #   <CDN>/beta/android/<versionName>-<versionCode>/TeamClu_<…>.apk
 #   <CDN>/beta/android/latest.json   ← the release page's Android tab reads this
 #
-# Runs on every push to main that touches apps/expo, and on manual dispatch.
+# Runs on every push to dev that touches apps/expo, and on manual dispatch.
 # A newer push cancels the in-flight run, so a burst of merges ships one APK.
 #
 # The build is `eas build --local` on this runner, not on EAS's queue, but it
@@ -21,7 +21,7 @@ name: Android Beta Release
 on:
   push:
     branches:
-      - main
+      - dev
     paths:
       - "apps/expo/**"
       - ".github/workflows/release-android.yml"
