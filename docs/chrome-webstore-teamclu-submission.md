@@ -89,7 +89,7 @@ October 21, 2026”).
 
 ## 4. Test instructions
 
-Username field: `chrome-review@teamclaw-dev.ucar.cc` · Password field: `<PASSWORD>`
+Username field: `chrome-review@teamclu.cn` · Password field: `<PASSWORD>`
 (the password is entered only in the dashboard, nowhere else).
 
 Additional instructions:
@@ -97,15 +97,15 @@ Additional instructions:
 Backend: https://api.teamclu.cn (production TeamClu service). It is online 24/7 and reachable worldwide.
 
 Test account — email + password, no email code and no 2FA needed:
-  Email:    chrome-review@teamclaw-dev.ucar.cc
+  Email:    chrome-review@teamclu.cn
   Password: <PASSWORD>
-  Backup:   chrome-review-backup@teamclaw-dev.ucar.cc (same password)
+  Backup:   chrome-review-backup@teamclu.cn (same password)
 (The addresses are login IDs only; no mailbox access is needed.)
 
 Steps:
 1. Click the TeamClu toolbar icon. The side panel opens on the sign-in screen.
 2. Select the "Password" tab (not "Email"), enter the credentials above and click "Sign in".
-3. You are in the team "Chrome Review Demo" with its agent "Chrome Review Daemon", which runs on our server 24/7. Click "New Chat" and send "Hello" — the agent replies within about 10-20 seconds. The model selector at the bottom of the chat box should show "deepseek-v4-pro"; if it shows anything else, open it, scroll to the end of the list and choose "deepseek-v4-pro" (the team's model).
+3. You are in the team "chrome-review" with its agent "Chrome Review Daemon", which runs on our server 24/7. Click "New Chat" and send "Hello" — the agent replies within about 10-30 seconds. The model selector at the bottom of the chat box should show one of the team models "标准", "高级" or "旗舰" (Standard / Advanced / Flagship); if it shows anything else, open it and choose "标准".
 4. Link button: open Settings (gear icon) → General → "Page quick-open button", add "wikipedia.org" and click "Allow" in Chrome's site-access prompt (only that site is requested). Open https://en.wikipedia.org/wiki/Collaborative_software, hover any link in the article and click the small TeamClu button next to it. The side panel opens a new chat for that link with the link in the chat box; add e.g. "Summarize this link" and press Send — the agent replies.
 5. No site access is granted at install, and nothing from a page is sent before you click the link button and press Send. Settings → General → Privacy lets you switch error reports on/off (off by default).
 
@@ -120,14 +120,16 @@ Fixed the issues from the previous reviews: (1) sign-in — a working email+pass
 
 ## 6. Before you press Submit
 
-- [x] Reviewer accounts sign in (API and side panel, 2026-10-21); "Hello" answered in ~10 s with
-      team/deepseek-v4-pro. The account's remembered model is deepseek-v4-pro (a brand-new account
-      would default to opencode "Claude Fable 5", which fails with a provider 401).
+- [x] 2026-12-11: reviewer accounts recreated on TeamClu prod (`api.teamclu.cn`): both sign in with a
+      password and are members of team `chrome-review` (`15e077c3-…`). The team is named
+      `chrome-review`, not "Chrome Review Demo", because team rename is currently broken
+      (`amux.rename_team` still reads the dropped `members.user_id`).
+- [ ] Demo agent "Chrome Review Daemon": an isolated amuxd on the always-on armbian box
+      (`AMUXD_HOME=/root/.amuxd-chrome-review`, systemd unit `amuxd-chrome-review`). Then sign in
+      to the side panel and check "Hello" gets a reply with a team model; a brand-new account may
+      default to a model that is not on the prod gateway.
 - [ ] Walk through §4 once in a fresh Chrome profile from outside mainland China (record a screen
       capture) — especially the link button in step 4, which needs Chrome's site-access prompt.
-- [ ] ⚠️ The 2026-10-21 reviewer accounts, team and demo daemon lived on the self-host box, which was
-      released in 2026-12. Recreate them on TeamClu prod (`api.teamclu.cn`) and re-run the check above
-      before the next submission.
 - [ ] Keep the reviewer accounts and the demo agent's daemon online for the whole review (3–14 days).
 - [ ] Google OAuth consent screen (client `319909871659-…`) is “In production”, not “Testing”;
       otherwise hide Google sign-in for the review.
