@@ -391,11 +391,12 @@ pub const CLI_LINE: &str = "Manage these with the `amuxd` CLI (each has `--help`
 scheduled jobs `amuxd cron`, agent roles `amuxd role`, chat channels `amuxd channel show|set`, \
 and syncing the team's shared folder `amuxd team sync`.";
 
-/// The whole of what a session is told about apps up front (P2.5 exit
-/// criterion 1); the rest is `amuxd app --help` and the `deploy-app` skill,
-/// read when needed.
-pub const APPS_LINE: &str = "Apps: create, deploy and manage TeamClu apps with `amuxd app` \
-(start with `amuxd app --help`); the flow is in the `deploy-app` skill.";
+/// App management and troubleshooting entry points. Leave arguments to CLI help.
+pub const APPS_LINE: &str =
+    "Use `amuxd app` to create apps, inspect app status, deploy when the user asks, \
+manage app settings, or investigate runtime issues (see `amuxd app --help`). \
+For errors, timeouts, or slow requests, start with `amuxd app fc --help` and use `amuxd app logs` \
+for application output. For deployment steps, read the `deploy-app` skill.";
 
 #[cfg(test)]
 mod tests {
@@ -454,6 +455,10 @@ mod tests {
         assert!(text.contains("- 港爷 (member)"));
         assert!(text.contains("- MDC (agent, you)"));
         assert!(text.ends_with(APPS_LINE));
+        assert!(text.contains("deploy when the user asks"));
+        assert!(text.contains("`amuxd app --help`"));
+        assert!(text.contains("`amuxd app fc --help`"));
+        assert!(text.contains("`amuxd app logs`"));
         assert!(!text.contains("manage_app"));
     }
 
