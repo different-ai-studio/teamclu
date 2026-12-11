@@ -1,0 +1,71 @@
+name: Close issues on dev merge
+
+# GitHub closes an issue from `Fixes #123` only when the PR merges into the
+# default branch (`main`). Day-to-day PRs merge into `dev`, so their closing
+# keywords were silently ignored and issues stayed open after the fix landed.
+# This job applies GitHub's own closing rules to PRs merged into `dev`.
+#
+# Closes an issue when the merged PR's title or body says
+#   close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved  (any case,
+#   optional colon) followed by `#123`, `<this repo>#123` or this repo's issue
+#   URL. `Refs #123` and references to other repos are left alone, as are
+#   numbers that turn out to be PRs and issues that are already closed.
+#
+# `pull_request_target` so PRs from forks and dependabot also get a token that
+# can close issues. It never checks out or runs PR code; untrusted fields
+# (title, body) reach the script only through `env:`.
+
+on:
+  pull_request_target:
+    types: [closed]
+    branches: [dev]
+
+permissions:
+  issues: write
+  pull-requests: read
+
+jobs:
+  close-issues:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Close the issues the PR fixes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+
+          text=$(printf '%s\n%s' "$TITLE" "$BODY")
+          repo_re=$(printf '%s' "$REPO" | sed 's/[.]/\\./g')
+          kw='(close[sd]?|fix(e[sd])?|resolve[sd]?):?'
+          ref="(#|${repo_re}#|https://github\.com/${repo_re}/issues/)[0-9]+"
+
+          numbers=$(printf '%s' "$text" \
+            | grep -ioE "(^|[^A-Za-z0-9_])${kw}[[:space:]]+${ref}" \
+            | grep -oE '[0-9]+$' | sort -un || true)
+
+          if [ -z "$numbers" ]; then
+            echo "no closing references"; exit 0
+          fi
+
+          for n in $numbers; do
+            [ "$n" = "$PR" ] && continue
+            if ! info=$(gh api "repos/$REPO/issues/$n" \
+                  -q '(if .pull_request then "pr" else "issue" end) + " " + .state' 2>/dev/null); then
+              echo "#$n: not found, skipped"; continue
+            fi
+            case "$info" in
+              "issue open")
+                gh issue close "$n" -R "$REPO" --reason completed \
+                  --comment "Closed by #$PR, merged into \`dev\` as $MERGE_SHA."
+                echo "#$n: closed" ;;
+              "issue closed") echo "#$n: already closed" ;;
+              *)              echo "#$n: is a PR, skipped" ;;
+            esac
+          done
