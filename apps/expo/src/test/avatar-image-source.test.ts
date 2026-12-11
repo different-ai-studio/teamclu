@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  avatarImageSource,
+  avatarImageSources,
   avatarPixelSize,
   storageLocation,
 } from "../ui/atoms/avatar-image-source";
@@ -29,27 +29,28 @@ describe("storageLocation", () => {
   });
 });
 
-describe("avatarImageSource", () => {
-  it("asks for a resized copy, cached by object and size", () => {
-    const source = avatarImageSource({ url: AVATAR, pixels: 128, baseUrl: `${BASE}/`, token: "t" });
-    expect(source?.uri).toBe(
+describe("avatarImageSources", () => {
+  it("tries the resized copy, then the object through the API, then the URL", () => {
+    const sources = avatarImageSources({ url: AVATAR, pixels: 128, baseUrl: `${BASE}/`, token: "t" });
+    expect(sources.map((s) => s.uri)).toEqual([
       `${BASE}/v1/attachments/thumbnail?path=actor-1%2Favatar+one.jpg&bucket=avatars&width=128`,
-    );
-    expect(source?.cacheKey).toBe(`${AVATAR}@128`);
-    expect(source?.headers).toEqual({ Authorization: "Bearer t" });
+      `${BASE}/v1/attachments/actor-1%2Favatar%20one.jpg?bucket=avatars`,
+      AVATAR,
+    ]);
+    expect(sources.map((s) => s.cacheKey)).toEqual([`${AVATAR}@128`, `${AVATAR}@original`, AVATAR]);
+    expect(sources[0].headers).toEqual({ Authorization: "Bearer t" });
+    expect(sources[1].headers).toEqual({ Authorization: "Bearer t" });
   });
-  it("waits for the token rather than fetching the original", () => {
-    expect(avatarImageSource({ url: AVATAR, pixels: 128, baseUrl: BASE, token: undefined })).toBeNull();
+  it("waits for the token rather than fetching anything", () => {
+    expect(avatarImageSources({ url: AVATAR, pixels: 128, baseUrl: BASE, token: undefined })).toEqual([]);
   });
-  it("uses the object itself when signed out or not in storage", () => {
-    expect(avatarImageSource({ url: AVATAR, pixels: 128, baseUrl: BASE, token: null })).toEqual({
-      uri: AVATAR,
-      cacheKey: AVATAR,
-    });
+  it("uses the URL as it is when signed out or not in storage", () => {
+    expect(avatarImageSources({ url: AVATAR, pixels: 128, baseUrl: BASE, token: null })).toEqual([
+      { uri: AVATAR, cacheKey: AVATAR },
+    ]);
     const other = "https://wework.qpic.cn/abc/0";
-    expect(avatarImageSource({ url: other, pixels: 64, baseUrl: BASE, token: "t" })).toEqual({
-      uri: other,
-      cacheKey: other,
-    });
+    expect(avatarImageSources({ url: other, pixels: 64, baseUrl: BASE, token: "t" })).toEqual([
+      { uri: other, cacheKey: other },
+    ]);
   });
 });

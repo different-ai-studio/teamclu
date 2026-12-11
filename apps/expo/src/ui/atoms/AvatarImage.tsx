@@ -4,7 +4,7 @@ import { PixelRatio, type StyleProp } from "react-native";
 
 import { cloudAuth } from "../../lib/auth/cloud-auth";
 import { cloudAccessToken, cloudApiBaseUrl } from "../../lib/cloud-api/client";
-import { avatarImageSource, avatarPixelSize } from "./avatar-image-source";
+import { avatarImageSources, avatarPixelSize } from "./avatar-image-source";
 
 const getAccessToken = cloudAccessToken(cloudAuth);
 
@@ -50,11 +50,12 @@ export type AvatarImageProps = {
  */
 export function AvatarImage({ uri, size, style, accessibilityLabel }: AvatarImageProps) {
   const [token, setToken] = useState<string | null | undefined>(cachedToken);
-  const [useOriginal, setUseOriginal] = useState(false);
+  // Which of the sources is being tried; moves on when one fails.
+  const [attempt, setAttempt] = useState(0);
   const pixels = avatarPixelSize(size, PixelRatio.get());
 
   useEffect(() => {
-    setUseOriginal(false);
+    setAttempt(0);
     if (token !== undefined) return;
     let live = true;
     void readToken().then((value) => {
@@ -65,13 +66,11 @@ export function AvatarImage({ uri, size, style, accessibilityLabel }: AvatarImag
     };
   }, [uri, token]);
 
-  const source = useMemo(
-    () =>
-      useOriginal
-        ? { uri, cacheKey: uri }
-        : avatarImageSource({ url: uri, pixels, baseUrl: baseUrlOrNull(), token }),
-    [uri, pixels, token, useOriginal],
+  const sources = useMemo(
+    () => avatarImageSources({ url: uri, pixels, baseUrl: baseUrlOrNull(), token }),
+    [uri, pixels, token],
   );
+  const source = sources[attempt];
   if (!source) return null;
   return (
     <Image
@@ -79,9 +78,7 @@ export function AvatarImage({ uri, size, style, accessibilityLabel }: AvatarImag
       accessibilityRole="image"
       cachePolicy="memory-disk"
       contentFit="cover"
-      onError={() => {
-        if (!useOriginal && source.uri !== uri) setUseOriginal(true);
-      }}
+      onError={() => setAttempt((n) => n + 1)}
       recyclingKey={`${uri}@${pixels}`}
       source={source}
       style={style}

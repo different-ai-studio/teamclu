@@ -48,32 +48,49 @@ export type AvatarSource = {
 };
 
 /**
- * The resized copy when the URL is an avatar in storage and a token is at
- * hand; otherwise the object itself (expo-image still decodes it down to the
- * view). `null` only while the token is still being read for a resizable URL,
- * so the original is never fetched just to be replaced a moment later.
+ * What to try, in order, for one avatar:
+ * 1. the resized copy (`/v1/attachments/thumbnail`), cached per size;
+ * 2. the stored object through the API (`/v1/attachments/:path?bucket=`),
+ *    for when the resize is unavailable — expo-image still decodes it down
+ *    to the view, and it is cached once, not per size;
+ * 3. the public object URL.
+ * The second step exists because the public URL is not always reachable: on
+ * Hangzhou prod its host has no `/storage` route (503) while the API answers.
+ *
+ * Empty only while the token is still being read for a URL in storage, so
+ * nothing is fetched just to be replaced a moment later. Anything outside the
+ * avatars bucket, or a signed-out viewer, gets the URL as it is.
  */
-export function avatarImageSource(args: {
+export function avatarImageSources(args: {
   url: string;
   pixels: number;
   baseUrl: string | null;
   token: string | null | undefined;
-}): AvatarSource | null {
+}): AvatarSource[] {
   const { url, pixels, baseUrl, token } = args;
+  const plain: AvatarSource = { uri: url, cacheKey: url };
   const location = storageLocation(url);
-  if (!location || location.bucket !== "avatars" || !baseUrl) {
-    return { uri: url, cacheKey: url };
-  }
-  if (token === undefined) return null;
-  if (token === null) return { uri: url, cacheKey: url };
+  if (!location || location.bucket !== "avatars" || !baseUrl) return [plain];
+  if (token === undefined) return [];
+  if (token === null) return [plain];
+  const base = baseUrl.replace(/\/+$/, "");
+  const headers = { Authorization: `Bearer ${token}` };
   const query = new URLSearchParams({
     path: location.path,
     bucket: location.bucket,
     width: String(pixels),
   });
-  return {
-    uri: `${baseUrl.replace(/\/+$/, "")}/v1/attachments/thumbnail?${query.toString()}`,
-    cacheKey: `${url}@${pixels}`,
-    headers: { Authorization: `Bearer ${token}` },
-  };
+  return [
+    {
+      uri: `${base}/v1/attachments/thumbnail?${query.toString()}`,
+      cacheKey: `${url}@${pixels}`,
+      headers,
+    },
+    {
+      uri: `${base}/v1/attachments/${encodeURIComponent(location.path)}?bucket=${encodeURIComponent(location.bucket)}`,
+      cacheKey: `${url}@original`,
+      headers,
+    },
+    plain,
+  ];
 }

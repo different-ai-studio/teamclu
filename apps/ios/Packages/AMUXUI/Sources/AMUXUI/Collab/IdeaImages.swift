@@ -113,7 +113,10 @@ actor IdeaThumbnailLoader {
             // non-async autoclosure and cannot be awaited in.
             var bytes = await Self.resizedBytes(for: url, width: maxPixel)
             if bytes == nil {
-                bytes = (try? await URLSession.shared.data(from: url))?.0
+                bytes = await Self.objectBytesThroughAPI(for: url)
+            }
+            if bytes == nil {
+                bytes = Self.usableImageBytes(try? await URLSession.shared.data(from: url))
             }
             guard let data = bytes,
                   let source = CGImageSourceCreateWithData(data as CFData, nil),
@@ -200,6 +203,25 @@ extension IdeaThumbnailLoader {
         ]
         guard let query = components.percentEncodedQuery else { return nil }
         return try? await client.getRawBytes("/v1/attachments/thumbnail?\(query)").data
+    }
+
+    /// The stored object through `GET /v1/attachments/:path?bucket=`, for when
+    /// the resize is unavailable. Not the public URL first: on Hangzhou prod
+    /// that host has no `/storage` route at all (503), while this answers.
+    private static func objectBytesThroughAPI(for url: URL) async -> Data? {
+        guard let (bucket, path) = storageLocation(of: url),
+              let client = client()
+        else { return nil }
+        let encodedPath = path.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? path
+        let encodedBucket = bucket.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? bucket
+        return try? await client.getRawBytes("/v1/attachments/\(encodedPath)?bucket=\(encodedBucket)").data
+    }
+
+    /// An error page is not a picture: only a 2xx body is worth decoding.
+    private static func usableImageBytes(_ result: (Data, URLResponse)?) -> Data? {
+        guard let (data, response) = result else { return nil }
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { return nil }
+        return data
     }
 
     /// Built the way `AttachmentUploadManager.fromMainBundle` builds one.
