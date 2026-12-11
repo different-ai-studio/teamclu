@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Activity, RotateCcw } from 'lucide-react'
+import { RotateCcw } from 'lucide-react'
 import { Tabs } from 'radix-ui'
 import { Button } from '@/components/ui/button'
 import type { AppFcInvocation } from '@/lib/backend/types'
@@ -63,11 +63,6 @@ export function AppFcObservabilityTabContent({ appId }: { appId: string }) {
   return (
     <div className="@container flex h-full min-h-0 flex-col overflow-auto bg-background text-foreground" data-testid="app-fc-observability">
       <header className="shrink-0 space-y-3 border-b border-border-soft p-3.5">
-        <h2 className="flex items-center gap-2 text-[15px] font-semibold">
-          <Activity className="size-4" aria-hidden="true" />
-          {t('apps.observability.title', 'Observability')}
-          <span className="ml-auto font-mono text-xs font-medium text-muted-foreground">FC</span>
-        </h2>
         <div className="flex flex-wrap items-center gap-2">
           <select aria-label={t('apps.observability.window', 'Time window')} className={field} value={preset} onChange={(event) => {
             const value = event.target.value

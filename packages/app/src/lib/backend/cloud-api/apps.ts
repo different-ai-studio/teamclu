@@ -15,6 +15,7 @@ import type {
   AppLogsQuery,
   AppLogsResult,
   AppFcPage,
+  AppRdsObservability,
   AppSessionRow,
   AppMainSessionRow,
   AppGitCredential,
@@ -598,6 +599,11 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
         if (value !== undefined) params.set(field, String(value));
       }
       return client.get<AppFcPage>(`/v1/apps/${encodeURIComponent(appId)}/fc-observability?${params}`);
+    },
+
+    async readAppRdsObservability(appId, { from, to }) {
+      const params = new URLSearchParams({ from, to });
+      return client.get<AppRdsObservability>(`/v1/apps/${encodeURIComponent(appId)}/diagnostics/rds?${params}`);
     },
 
     async readAppLogs(appId, query: AppLogsQuery = {}): Promise<AppLogsResult | null> {
