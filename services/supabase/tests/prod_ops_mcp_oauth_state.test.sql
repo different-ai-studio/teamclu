@@ -1,22 +1,25 @@
 begin;
 
-select plan(8);
-select * from skip('Requires the Hangzhou platform migration fixture', 8)
-where not (current_database() = 'teamclu_platform'
+create temp table test_prod_ops_mcp_oauth_target as
+select current_database() = 'teamclu_platform'
   and (current_setting('application_name') = 'teamclu-db-migrate-psql'
-       or to_regrole('teamclu_prod_ops_mcp') is not null));
+       or to_regrole('teamclu_prod_ops_mcp') is not null)
+  and not (session_user = 'teamclu_dev_migration_runner'
+           and current_user = 'teamclu_dev_migration_owner') as enabled;
+
+select plan(8);
+select * from skip('Requires the Hangzhou production OAuth migration fixture', 8)
+where not (select enabled from test_prod_ops_mcp_oauth_target);
 
 select ok(
   exists (
     select 1 from pg_roles r
-    where rolname = 'teamclu_prod_ops_mcp' and rolcanlogin and not rolinherit
+    where rolname = 'teamclu_prod_ops_mcp' and rolcanlogin
       and not (rolsuper or rolcreatedb or rolcreaterole or rolreplication or rolbypassrls)
-      and not exists (select 1 from pg_auth_members where member = r.oid)
+      and not exists (select 1 from pg_auth_members where r.oid in (member, roleid))
   ),
   'The OAuth service login cannot assume other roles'
-) where current_database() = 'teamclu_platform'
-  and (current_setting('application_name') = 'teamclu-db-migrate-psql'
-       or to_regrole('teamclu_prod_ops_mcp') is not null);
+) where (select enabled from test_prod_ops_mcp_oauth_target);
 
 select ok(
   exists (
@@ -24,9 +27,7 @@ select ok(
     where nspname = 'ops_mcp' and pg_get_userbyid(nspowner) = 'teamclu_platform_admin'
   ),
   'The approved migration owner owns the private OAuth schema'
-) where current_database() = 'teamclu_platform'
-  and (current_setting('application_name') = 'teamclu-db-migrate-psql'
-       or to_regrole('teamclu_prod_ops_mcp') is not null);
+) where (select enabled from test_prod_ops_mcp_oauth_target);
 
 select ok(
   has_schema_privilege(to_regrole('teamclu_prod_ops_mcp')::oid, to_regnamespace('ops_mcp')::oid, 'USAGE')
@@ -34,9 +35,7 @@ select ok(
     and not has_schema_privilege(to_regrole('teamclu_prod_ops_mcp')::oid, to_regnamespace('ops_mcp')::oid,
         'USAGE WITH GRANT OPTION, CREATE WITH GRANT OPTION'),
   'The login can fully use the OAuth schema without delegating its privileges'
-) where current_database() = 'teamclu_platform'
-  and (current_setting('application_name') = 'teamclu-db-migrate-psql'
-       or to_regrole('teamclu_prod_ops_mcp') is not null);
+) where (select enabled from test_prod_ops_mcp_oauth_target);
 
 select ok(
   (
@@ -45,9 +44,7 @@ select ok(
     where n.nspname = 'ops_mcp' and c.relname in ('oauth_records', 'oauth_wecom_states') and c.relkind = 'r'
   ),
   'The OAuth store has both migration-owned tables'
-) where current_database() = 'teamclu_platform'
-  and (current_setting('application_name') = 'teamclu-db-migrate-psql'
-       or to_regrole('teamclu_prod_ops_mcp') is not null);
+) where (select enabled from test_prod_ops_mcp_oauth_target);
 
 select ok(
   (
@@ -59,9 +56,7 @@ select ok(
     cross join unnest(array['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER','MAINTAIN']) p(privilege)
   ),
   'Existing OAuth tables grant full nondelegable privileges to the runtime'
-) where current_database() = 'teamclu_platform'
-  and (current_setting('application_name') = 'teamclu-db-migrate-psql'
-       or to_regrole('teamclu_prod_ops_mcp') is not null);
+) where (select enabled from test_prod_ops_mcp_oauth_target);
 
 select ok(
   (
@@ -73,18 +68,14 @@ select ok(
       and a.grantee = to_regrole('teamclu_prod_ops_mcp')::oid
   ),
   'Only the approved creator sets matching schema-local default ACLs'
-) where current_database() = 'teamclu_platform'
-  and (current_setting('application_name') = 'teamclu-db-migrate-psql'
-       or to_regrole('teamclu_prod_ops_mcp') is not null);
+) where (select enabled from test_prod_ops_mcp_oauth_target);
 
 select ok(
   not has_schema_privilege(to_regrole('teamclu_prod_ops_mcp')::oid, to_regnamespace('net')::oid, 'USAGE')
     and not has_schema_privilege(to_regrole('teamclu_prod_ops_mcp')::oid, to_regnamespace('_selfhost')::oid, 'USAGE')
     and not has_database_privilege(to_regrole('teamclu_prod_ops_mcp')::oid, current_database(), 'CREATE'),
   'The OAuth login cannot enter net or the platform ledger schema or create schemas'
-) where current_database() = 'teamclu_platform'
-  and (current_setting('application_name') = 'teamclu-db-migrate-psql'
-       or to_regrole('teamclu_prod_ops_mcp') is not null);
+) where (select enabled from test_prod_ops_mcp_oauth_target);
 
 select ok(
   not has_schema_privilege(to_regrole('teamclu_studio_reader')::oid, to_regnamespace('ops_mcp')::oid, 'USAGE')
@@ -93,9 +84,7 @@ select ok(
       where n.nspname = 'ops_mcp' and a.grantee = 0
     ),
   'Studio and PUBLIC have no access to the OAuth schema'
-) where current_database() = 'teamclu_platform'
-  and (current_setting('application_name') = 'teamclu-db-migrate-psql'
-       or to_regrole('teamclu_prod_ops_mcp') is not null);
+) where (select enabled from test_prod_ops_mcp_oauth_target);
 
 select * from finish();
 rollback;

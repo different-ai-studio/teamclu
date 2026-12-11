@@ -1,14 +1,19 @@
 -- Hangzhou platform OAuth store, based on services/ops-mcp/sql/oauth-state.sql
 -- from source 95cded4badb2707ce2da41a39d3f9fbd92fc5406.
--- The credential custodian provisions the password through the separate ACK handoff.
+-- The credential custodian provisions a dedicated Normal RDS account before this Job.
 DO $prod_ops_mcp_oauth_state$
 DECLARE
     runtime_role oid;
 BEGIN
-    -- The production ACK Job sets this application name. Other release paths
-    -- use the same database name. The Job must also pass the identity checks.
+    -- Both Hangzhou migration Jobs use the same database and application names.
+    -- The Dev Job has a separate login and effective migration owner.
     IF current_database() <> 'teamclu_platform'
        OR current_setting('application_name') <> 'teamclu-db-migrate-psql' THEN
+        RETURN;
+    END IF;
+
+    IF session_user = 'teamclu_dev_migration_runner'
+       AND current_user = 'teamclu_dev_migration_owner' THEN
         RETURN;
     END IF;
 
@@ -18,12 +23,26 @@ BEGIN
         RAISE EXCEPTION 'OAuth state migration requires the platform administrator on the platform primary';
     END IF;
 
-    IF to_regnamespace('ops_mcp') IS NOT NULL OR to_regrole('teamclu_prod_ops_mcp') IS NOT NULL THEN
-        RAISE EXCEPTION 'OAuth schema or login already exists; reconcile the state before release';
+    IF to_regnamespace('ops_mcp') IS NOT NULL THEN
+        RAISE EXCEPTION 'OAuth schema already exists; reconcile the state before release';
     END IF;
 
-    CREATE ROLE teamclu_prod_ops_mcp LOGIN NOINHERIT NOSUPERUSER NOCREATEDB
-        NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD NULL;
+    SELECT r.oid INTO runtime_role
+    FROM pg_roles r
+    WHERE r.rolname = 'teamclu_prod_ops_mcp'
+      AND r.rolcanlogin
+      AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
+      AND NOT EXISTS (
+          SELECT 1 FROM pg_auth_members a WHERE r.oid IN (a.member, a.roleid)
+      )
+      AND NOT EXISTS (
+          SELECT 1 FROM pg_shdepend d
+          WHERE d.refclassid = 'pg_authid'::regclass AND d.refobjid = r.oid
+      );
+    IF runtime_role IS NULL THEN
+        RAISE EXCEPTION 'OAuth state migration requires the dedicated unprivileged RDS login with no existing grants or ownership';
+    END IF;
+
     CREATE SCHEMA ops_mcp AUTHORIZATION teamclu_platform_admin;
 
     create table if not exists ops_mcp.oauth_records (
@@ -63,8 +82,6 @@ BEGIN
         GRANT ALL PRIVILEGES ON SEQUENCES TO teamclu_prod_ops_mcp;
     ALTER DEFAULT PRIVILEGES FOR ROLE teamclu_platform_admin IN SCHEMA ops_mcp
         GRANT ALL PRIVILEGES ON ROUTINES TO teamclu_prod_ops_mcp;
-
-    runtime_role := to_regrole('teamclu_prod_ops_mcp');
 
     IF has_schema_privilege('teamclu_studio_reader', 'ops_mcp', 'USAGE')
        OR has_database_privilege(runtime_role, current_database(), 'CREATE')
