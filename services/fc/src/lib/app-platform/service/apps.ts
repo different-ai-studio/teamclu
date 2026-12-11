@@ -63,6 +63,7 @@ import {
 import {
   invalidateAppHosts,
 } from "../../apps-vanity.js";
+import { appFcPage, parseAppFcQuery } from "../../provisioning/app-fc-observability.js";
 import {
   ApiError,
 } from "../../http-utils.js";
@@ -343,6 +344,7 @@ export function makeAppsRepo(host: any) {
     supabase, serviceRoleClient, getCurrentUser, forge, appView,
     startDeploy, finalizeDeploy, deployUnavailableReason, gotrue, gotrueUnavailableReason,
     appData, appDataUnavailableReason, appStorage, appStorageUnavailableReason, appLogs, appLogsUnavailableReason,
+    appFcObservability, appLogDestination,
     readRuntimeCatalog, readAppFunction, validateAppOrigin, readAppOriginSecurity,
     applyKeysetCursor, appEnvSecretKind, tenant: tenantFactory, appPlatformFor,
   } = host;
@@ -354,6 +356,7 @@ export function makeAppsRepo(host: any) {
   const defaultPlatform = {
     startDeploy, finalizeDeploy, deployUnavailableReason,
     appData, appDataUnavailableReason, appStorage, appStorageUnavailableReason, appLogs, appLogsUnavailableReason,
+    appFcObservability, appLogDestination,
   };
   function platformFor(app: { infra_profile?: string | null } | null | undefined): typeof defaultPlatform {
     const profile = normalizeInfraProfile(app?.infra_profile);
@@ -365,6 +368,23 @@ export function makeAppsRepo(host: any) {
       appStorageUnavailableReason: reason, appLogsUnavailableReason: reason,
     } as typeof defaultPlatform;
   }
+  async function appLogTargetRow(appId: string) {
+    const { data, error } = await supabase
+      .from("apps")
+      .select("id, infra_profile, slug, app_code, function_naming_mode, type, fc_status, fc_endpoint, fc_function_name")
+      .eq("id", appId)
+      .maybeSingle();
+    if (error) throw error;
+    return data;
+  }
+
+  function logFunctionName(app: any) {
+    validateAllocatedAppIdentity(app);
+    const target = appFunctionTargetFromRow(app);
+    appDeploymentOriginHost(target, app.fc_endpoint, envFor(app));
+    return resolveAppFunctionName({ ...target, fcFunctionName: app.fc_function_name, legacyFallback: "uuid" });
+  }
+
   /** The app's infra environment — its route domain and region — for origin checks. */
   function envFor(app: { infra_profile?: string | null } | null | undefined): NodeJS.ProcessEnv {
     try {
@@ -1832,13 +1852,58 @@ export function makeAppsRepo(host: any) {
       };
     },
 
+    async getAppFcObservability(appId: string, rawQuery: Parameters<typeof parseAppFcQuery>[0]) {
+      const app = await appLogTargetRow(appId);
+      if (!app) return null;
+      const permission = await this.resolveAppCallerPermissionForApp(app);
+      if (!permission) return null;
+      if (permission.level === "read") {
+        throw new ApiError(403, "app_fc_forbidden", "reading FC telemetry requires write access to this app");
+      }
+
+      const query = parseAppFcQuery(rawQuery);
+      if (!app.fc_status || app.fc_status === "not_deployed") return appFcPage(query, "not_collected");
+      const { appFcObservability, appLogDestination } = platformFor(app);
+      if (!appFcObservability) {
+        throw new ApiError(503, "app_fc_unavailable", "the app's SLS destination is unavailable");
+      }
+      const functionName = logFunctionName(app);
+      try {
+        const page = await appFcObservability(functionName, query);
+        if (page.status !== "no_data" || query.cursor) return page;
+        const provider = await readAppFunction(functionName, appsRegion(envFor(app)), app.infra_profile)
+          .catch((error: unknown) => {
+            // An uninstalled function can still have retained SLS records.
+            if (providerErrorCode(error) === "function_missing") return null;
+            throw error;
+          });
+        if (!provider) return page;
+        const config = provider.logConfig;
+        const enabled = query.kind === "invocations"
+          ? config?.enableRequestMetrics !== false : config?.enableInstanceMetrics === true;
+        if (!config?.project || !config.logstore || !enabled ||
+            (appLogDestination && (config.project !== appLogDestination.project || config.logstore !== appLogDestination.logstore))) {
+          return appFcPage(query, "not_collected");
+        }
+        return page;
+      } catch (e: any) {
+        if (e instanceof ApiError) throw e;
+        const code = String(e?.code ?? "");
+        const status = Number(e?.statusCode ?? e?.data?.statusCode);
+        if (status === 401 || status === 403 || /Unauthorized|Forbidden|AccessDenied|NoPermission/i.test(code)) {
+          throw new ApiError(403, "app_fc_provider_forbidden", "the provider denied access to FC telemetry");
+        }
+        if (/LogStoreNotExist|ProjectNotExist/i.test(code)) return appFcPage(query, "not_collected");
+        if (/IndexConfigNotExist/i.test(code)) {
+          throw new ApiError(503, "app_fc_unavailable", "the app's SLS logstore has no search index");
+        }
+        console.warn("[apps] FC telemetry read failed", code);
+        throw new ApiError(502, "app_fc_failed", "could not read FC telemetry");
+      }
+    },
+
     async getAppLogs(appId: string, query: any = {}) {
-      const { data: app, error } = await supabase
-        .from("apps")
-        .select("id, infra_profile, slug, app_code, function_naming_mode, type, fc_status, fc_endpoint, fc_function_name")
-        .eq("id", appId)
-        .maybeSingle();
-      if (error) throw error;
+      const app = await appLogTargetRow(appId);
       if (!app) return null;
 
       const permission = await this.resolveAppCallerPermissionForApp(app);
@@ -1864,12 +1929,10 @@ export function makeAppsRepo(host: any) {
         );
       }
 
-      validateAllocatedAppIdentity(app);
-      const target = appFunctionTargetFromRow(app);
-      appDeploymentOriginHost(target, app.fc_endpoint, envFor(app));
+      const functionName = logFunctionName(app);
       try {
         return await appLogs({
-          functionName: resolveAppFunctionName({ ...target, fcFunctionName: app.fc_function_name, legacyFallback: "uuid" }),
+          functionName,
           sinceMinutes: parseLogMinutes(query.sinceMinutes),
           limit: parseLogLimit(query.limit),
           kind: parseLogKind(query.kind),

@@ -1038,6 +1038,15 @@ export function runBusinessRepositoryContract({ test, assert, createRepository }
     }
   });
 
+  test("repository contract: FC observability reports uncollected data for an undeployed app", async () => {
+    const repo = createRepository();
+    const query = { kind: "instance-events", from: "2026-12-11T09:40:00.000Z", to: "2026-12-11T09:45:00.000Z" };
+    assert.deepEqual(await repo.getAppFcObservability("app-1", query), {
+      ...query, status: "not_collected", items: [], truncated: false, nextCursor: null,
+    });
+    assert.equal(await repo.getAppFcObservability("missing", query), null);
+  });
+
   test("repository contract: getWorkspaceConfig returns an empty llm block for a fresh team", async () => {
     const repo = createRepository();
     const out = await repo.getWorkspaceConfig("team-share-fresh-2");

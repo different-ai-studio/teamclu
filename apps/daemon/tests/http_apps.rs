@@ -545,6 +545,21 @@ async fn fake_cloud() -> String {
                     serde_json::json!({ "items": [{ "message": "listening on :9000" }], "truncated": false }),
                 ))
             }),
+        )
+        .route(
+            "/v1/apps/:id/fc-observability",
+            get(|headers: HeaderMap, axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>| async move {
+                authed(&headers)?;
+                assert_eq!(query["kind"], "invocations");
+                assert_eq!(query["from"], "2026-12-11T17:40:00+08:00");
+                assert_eq!(query["requestId"], "req-1");
+                assert_eq!(query["path"], "/inventory stock");
+                assert!(!query.contains_key("functionName"));
+                Ok::<_, StatusCode>(Json(serde_json::json!({
+                    "status": "partial", "truncated": true, "nextCursor": "next-page",
+                    "items": [{ "requestId": "req-1", "instanceId": "c-1" }]
+                })))
+            }),
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -763,6 +778,29 @@ async fn app_ops_resource_groups() {
     )
     .await;
     assert_eq!(data_of(status, &body)["action"], "delete_row");
+}
+
+#[tokio::test]
+async fn app_ops_fc_preserves_filters_and_pagination() {
+    let backend = backend::mock::MockBackend::new();
+    backend.state().cloud_base_url = Some(fake_cloud().await);
+    let (app, _dir) = test_app_inner(Some(Arc::new(backend))).await;
+    let (status, body) = app_ops(
+        &app,
+        serde_json::json!({
+            "action": "fc", "appId": "a1",
+            "args": {
+                "kind": "invocations", "from": "2026-12-11T17:40:00+08:00", "to": "2026-12-11T17:45:00+08:00",
+                "requestId": "req-1", "path": "/inventory stock", "functionName": "other-app"
+            }
+        }),
+    )
+    .await;
+    let data = data_of(status, &body);
+    assert_eq!(data["items"][0]["instanceId"], "c-1");
+    assert_eq!(data["status"], "partial");
+    assert_eq!(data["truncated"], true);
+    assert_eq!(data["nextCursor"], "next-page");
 }
 
 /// Long operations run in the daemon: a quick one answers within the grace
