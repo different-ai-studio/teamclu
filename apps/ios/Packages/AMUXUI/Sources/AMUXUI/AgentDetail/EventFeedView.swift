@@ -320,7 +320,7 @@ public struct EventBubbleView: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
                         .liquidGlass(in: RoundedRectangle(cornerRadius: 18),
-                                     tint: Color.amux.slate,
+                                     tint: Color.amux.pebble,
                                      interactive: false)
                         .contextMenu {
                             if let onReply {
@@ -347,7 +347,7 @@ public struct EventBubbleView: View {
     /// A human message with the desktop's mention/skill tokens rewritten
     /// (`[Mentioned: X|instruction: …]` → `@X`). The tokens are set in
     /// semibold rather than a color: the bubble tint already carries color,
-    /// and weight reads on both the cinnabar and the slate glass.
+    /// and weight reads on both the cinnabar and the pebble glass.
     static func displayText(_ raw: String) -> AttributedString {
         var result = AttributedString()
         for segment in MentionDisplayText.segments(raw) {
