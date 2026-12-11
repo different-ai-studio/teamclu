@@ -1,9 +1,6 @@
 //! Copying and zipping a skill directory.
 
-use std::io::Write;
 use std::path::Path;
-use zip::write::SimpleFileOptions;
-use zip::ZipWriter;
 
 pub(super) fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dst)
@@ -27,39 +24,8 @@ pub(super) fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
 }
 
 pub(super) fn zip_skill_files(dir: &Path, included: &[String]) -> Result<Vec<u8>, String> {
-    let cursor = std::io::Cursor::new(Vec::new());
-    let mut writer = ZipWriter::new(cursor);
-    let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-
-    for rel in included {
-        let full = dir.join(if std::path::MAIN_SEPARATOR == '/' {
-            std::path::PathBuf::from(rel)
-        } else {
-            std::path::PathBuf::from(rel.replace('/', std::path::MAIN_SEPARATOR_STR))
-        });
-        let mut file_opts = opts;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if let Ok(meta) = std::fs::symlink_metadata(&full) {
-                if !meta.is_file() {
-                    continue;
-                }
-                file_opts = file_opts.unix_permissions(meta.permissions().mode() & 0o777);
-            }
-        }
-        writer
-            .start_file(rel, file_opts)
-            .map_err(|e| format!("zip start: {e}"))?;
-        let bytes =
-            std::fs::read(&full).map_err(|e| format!("Failed to read {}: {e}", full.display()))?;
-        writer
-            .write_all(&bytes)
-            .map_err(|e| format!("zip write: {e}"))?;
-    }
-
-    let finished = writer.finish().map_err(|e| format!("zip finish: {e}"))?;
-    Ok(finished.into_inner())
+    // One zip writer, shared with `amuxd skill team publish`.
+    teamclu_skillpack::zip_skill_files(dir, included)
 }
 
 #[cfg(test)]

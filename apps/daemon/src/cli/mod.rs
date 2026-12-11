@@ -104,10 +104,12 @@ pub enum Commands {
     /// Same JSON contract as `amuxd app`. Jobs live in this daemon, which
     /// runs them unattended. Needs `amuxd start` running.
     Cron(cron::CronArgs),
-    /// Personal skills (~/.agents/skills) and installed team Skill drafts.
+    /// Personal skills (~/.agents/skills) and this agent's team Skills.
     ///
     /// Same JSON contract as `amuxd app`. A skill is a folder: write it, then
-    /// `create`/`update --from-dir`. Needs `amuxd start` running.
+    /// `create`/`update --from-dir`. Publish one into the team with
+    /// `skill team publish`. `skills` is the same command. Needs `amuxd start` running.
+    #[command(visible_alias = "skills")]
     Skill(skill::SkillArgs),
     /// This workspace's agent roles: ls, set (create or replace from a
     /// ROLE.md), rm.

@@ -8943,6 +8943,7 @@ dependencies = [
  "teamclu-types",
  "tempfile",
  "unicode-normalization",
+ "zip",
 ]
 
 [[package]]

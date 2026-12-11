@@ -41,6 +41,7 @@ pub mod session_attach;
 pub mod session_prompt;
 pub mod supervisor;
 pub mod team_cloud_config;
+pub mod team_skill_publish;
 pub mod team_skills;
 #[cfg(test)]
 pub(crate) mod test_support;

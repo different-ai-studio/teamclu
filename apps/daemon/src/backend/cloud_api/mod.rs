@@ -6,8 +6,8 @@ use super::{
     AgentDefaults, AppGitCredential, Backend, BackendError, BackendResult,
     BackendSessionAndParticipants, BootstrapMqttOverride, CloudAuthSnapshot, CloudReply,
     GatewaySessionRow, ManagedLlmConfig, ManagedLlmModelInfo, StoredMessage, TeamEnvSecretRow,
-    TeamSkillDownload, TeamSkillRow, TurnTraceStatus, TurnTraceUpload, WorkspaceRow,
-    WorkspaceUpsert,
+    TeamSkillBlobPrepare, TeamSkillDownload, TeamSkillRow, TurnTraceStatus, TurnTraceUpload,
+    WorkspaceRow, WorkspaceUpsert,
 };
 use crate::provider_config::CloudApiConfig;
 use async_trait::async_trait;
@@ -1011,6 +1011,56 @@ impl Backend for CloudApiBackend {
         body: &serde_json::Value,
     ) -> BackendResult<serde_json::Value> {
         let path = format!("/v1/teams/{}/skills/adopt", urlencoding::encode(team_id));
+        self.post(&path, body, None).await
+    }
+
+    async fn prepare_team_skill_blob(
+        &self,
+        team_id: &str,
+        content_hash: &str,
+        size: u64,
+    ) -> BackendResult<TeamSkillBlobPrepare> {
+        let path = format!(
+            "/v1/teams/{}/skill-blobs/prepare",
+            urlencoding::encode(team_id)
+        );
+        self.post(
+            &path,
+            &serde_json::json!({
+                "contentHash": content_hash,
+                "size": size,
+            }),
+            None,
+        )
+        .await
+    }
+
+    async fn complete_team_skill_blob(
+        &self,
+        team_id: &str,
+        content_hash: &str,
+        size: u64,
+    ) -> BackendResult<()> {
+        let path = format!(
+            "/v1/teams/{}/skill-blobs/complete",
+            urlencoding::encode(team_id)
+        );
+        self.post_no_content(
+            &path,
+            &serde_json::json!({
+                "contentHash": content_hash,
+                "size": size,
+            }),
+        )
+        .await
+    }
+
+    async fn create_team_skill(
+        &self,
+        team_id: &str,
+        body: &serde_json::Value,
+    ) -> BackendResult<TeamSkillRow> {
+        let path = format!("/v1/teams/{}/skills", urlencoding::encode(team_id));
         self.post(&path, body, None).await
     }
 
