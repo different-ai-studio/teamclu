@@ -31,8 +31,9 @@ Set the values on the same infrastructure profile as the App database. Setting
 
 Give the diagnostics identity read access to `rds:DescribeDBInstanceAttribute`,
 `rds:DescribeDBInstancePerformance`, `rds:DescribeErrorLogs` and
-`das:DescribeSlowLogRecords`. Use the intended RDS resource whenever the
-action supports resource scoping. The diagnostics code matches the configured
+`hdm:DescribeSlowLogRecords`. Restrict the RDS actions to the intended
+instance ARN. DAS requires account-wide resource scope. Keep it disabled where
+that scope has not been granted. The diagnostics code matches the configured
 App connection hostname to the instance primary endpoint before querying logs.
 The planner uses the existing Cloud API App data connection and role switch.
 
