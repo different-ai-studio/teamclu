@@ -198,6 +198,44 @@ pub enum AppAction {
         #[arg(long = "contains", hide = true)]
         old_contains: Option<String>,
     },
+    /// Read FC invocations, instance metrics, or lifecycle events.
+    ///
+    /// Find a request with --request-id, then use its instance ID for metrics and events.
+    /// Repeat the same window and filters with --cursor to continue.
+    Fc {
+        #[command(flatten)]
+        target: AppTarget,
+        #[arg(long, value_parser = ["invocations", "instance-metrics", "instance-events"])]
+        kind: String,
+        /// Inclusive RFC 3339 start, at whole-second precision.
+        #[arg(long)]
+        from: String,
+        /// Exclusive RFC 3339 end, no more than 14 days after start.
+        #[arg(long)]
+        to: String,
+        /// Per-page result limit (1–100, default 50).
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=100))]
+        limit: Option<u64>,
+        #[arg(long)]
+        cursor: Option<String>,
+        #[arg(long)]
+        instance_id: Option<String>,
+        #[arg(long)]
+        request_id: Option<String>,
+        /// Exact invocation path without query or fragment.
+        #[arg(long, value_name = "ROUTE")]
+        path: Option<String>,
+        #[arg(long, value_parser = clap::value_parser!(u64).range(100..=599))]
+        status_code: Option<u64>,
+        #[arg(long, value_parser = ["true", "false"])]
+        cold_start: Option<String>,
+        #[arg(long, value_name = "MILLISECONDS")]
+        min_execution_ms: Option<String>,
+        #[arg(long)]
+        qualifier: Option<String>,
+        #[arg(long)]
+        event_type: Option<String>,
+    },
     /// Take the site offline; keep the app, code and data.
     ///
     /// Needs --id or --app, and admin. Waits like deploy.
@@ -1481,6 +1519,31 @@ fn request_body(action: &AppAction, cwd: Option<String>) -> Result<Value, Usage>
             body["useAppCodeDomain"] = json!(move_domain);
             body
         }
+        AppAction::Fc {
+            target: t,
+            kind,
+            from,
+            to,
+            limit,
+            cursor,
+            instance_id,
+            request_id,
+            path,
+            status_code,
+            cold_start,
+            min_execution_ms,
+            qualifier,
+            event_type,
+        } => {
+            let mut body = target(t);
+            body["args"] = json!({
+                "kind": kind, "from": from, "to": to, "limit": limit.map(|n| n.to_string()),
+                "cursor": cursor, "instanceId": instance_id, "requestId": request_id,
+                "path": path, "statusCode": status_code.map(|n| n.to_string()), "coldStart": cold_start,
+                "minExecutionMs": min_execution_ms, "qualifier": qualifier, "eventType": event_type,
+            });
+            body
+        }
         AppAction::Logs {
             target: t,
             since,
@@ -1526,6 +1589,7 @@ fn action_name(action: &AppAction) -> &'static str {
             OpCmd::List { .. } => "op_list",
         },
         AppAction::Logs { .. } => "logs",
+        AppAction::Fc { .. } => "fc",
         AppAction::Checkout(_)
         | AppAction::Files(_)
         | AppAction::Access(_)
@@ -1705,6 +1769,14 @@ fn bounded(mut envelope: Value) -> String {
     if line.len() <= MAX_OUTPUT_BYTES {
         return line;
     }
+    if envelope["ok"] == true && envelope["data"]["action"] == "fc" {
+        if let Some(page) = envelope["data"].as_object_mut() {
+            page.remove("items");
+        }
+        envelope["truncated"] = json!(true);
+        envelope["next"] = json!("rerun this page with -o file:<path> before following nextCursor");
+        return envelope.to_string();
+    }
     let mut preview = envelope["data"].to_string();
     let mut cut = MAX_OUTPUT_BYTES - 1024;
     while !preview.is_char_boundary(cut) {
@@ -1753,6 +1825,23 @@ fn table(envelope: &Value) -> String {
         return out;
     }
     let data = &envelope["data"];
+    // Provider strings can contain line breaks or terminal control characters.
+    let cell = |v: &Value| {
+        let value = cell(v);
+        if data["action"] == "fc" {
+            let mut escaped = String::new();
+            for ch in value.chars() {
+                if ch.is_control() {
+                    escaped.extend(ch.escape_default());
+                } else {
+                    escaped.push(ch);
+                }
+            }
+            escaped
+        } else {
+            value
+        }
+    };
     let rows = data.as_array().or_else(|| {
         data.as_object()
             .and_then(|m| m.values().find_map(Value::as_array))
@@ -1776,6 +1865,20 @@ fn table(envelope: &Value) -> String {
                     .collect::<Vec<_>>()
                     .join("\t"),
             );
+        }
+        if data["action"] == "fc" {
+            for field in [
+                "status",
+                "from",
+                "to",
+                "truncated",
+                "partialReason",
+                "nextCursor",
+            ] {
+                if !data[field].is_null() {
+                    out.push_str(&format!("\n{field}: {}", cell(&data[field])));
+                }
+            }
         }
         return out;
     }
@@ -2804,6 +2907,60 @@ mod tests {
             let u = refusal(&argv);
             assert_eq!(u.code, "renamed_argument", "{argv:?}");
             assert!(u.next.unwrap().contains(new), "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn fc_reads_a_fixed_window_with_request_and_instance_filters() {
+        let body = body_of(&[
+            "fc",
+            "--app",
+            "Inventory",
+            "--kind",
+            "invocations",
+            "--from",
+            "2026-12-11T09:40:00Z",
+            "--to",
+            "2026-12-11T09:45:00Z",
+            "--request-id",
+            "req-1",
+            "--instance-id",
+            "c-1",
+            "--cold-start",
+            "false",
+        ]);
+        assert_eq!(body["action"], "fc");
+        assert_eq!(body["args"]["kind"], "invocations");
+        assert_eq!(body["args"]["from"], "2026-12-11T09:40:00Z");
+        assert_eq!(body["args"]["requestId"], "req-1");
+        assert_eq!(body["args"]["instanceId"], "c-1");
+        assert_eq!(body["args"]["coldStart"], "false");
+    }
+
+    #[test]
+    fn oversized_fc_output_keeps_pagination_metadata() {
+        let data = json!({
+            "action": "fc", "kind": "invocations", "status": "ok",
+            "from": "start", "to": "end", "truncated": false, "nextCursor": "next",
+            "items": vec![json!({"path": "x".repeat(1024)}); 100],
+        });
+        let result: Value =
+            serde_json::from_str(&bounded(json!({"ok": true, "data": data}))).unwrap();
+        assert_eq!(result["truncated"], true);
+        assert_eq!(result["data"]["nextCursor"], "next");
+        assert_eq!(result["data"]["status"], "ok");
+        assert_eq!(result["data"]["from"], "start");
+        assert!(!result["next"].as_str().unwrap().contains("--since"));
+    }
+
+    #[test]
+    fn fc_table_retains_window_and_continuation() {
+        let result = table(&json!({"ok": true, "data": {
+            "action": "fc", "status": "partial", "from": "start", "to": "end",
+            "nextCursor": "cursor", "truncated": true, "items": [{"instanceId": "c-1"}]
+        }}));
+        for value in ["c-1", "partial", "start", "end", "cursor", "truncated"] {
+            assert!(result.contains(value), "{result}");
         }
     }
 
