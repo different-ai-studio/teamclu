@@ -59,7 +59,7 @@
 `static_web` 和 `slides` 也照样显示登录方式选择器，而它们连一个能跑登录逻辑的地方都没有
 （纯静态 `server.mjs`）。这个 UI 现在是纯粹的空承诺。
 
-### 1.2 线上两个硬堵点（2026-09-08 在 `47.112.210.217` 实测）
+### 1.2 线上两个硬堵点（2026-09-08 在 原 self-host ECS（已释放）上实测）
 
 1. **GoTrue 的 OAuth server 是关的。** 版本 v2.188.1，二进制里有
    `envconfig:"OAUTH_SERVER"`、`AllowDynamicRegistration`、`/oauth/clients/register`，

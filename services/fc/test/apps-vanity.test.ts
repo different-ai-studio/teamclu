@@ -20,7 +20,7 @@ import {
   invalidateAppHosts, invalidateVanityHost, __resetVanityCache,
 } from "../src/lib/apps-vanity.js";
 
-const DOMAIN = "apps.teamclu-dev.ucar.cc";
+const DOMAIN = "apps.example.com";
 const APP_ID = "18e4ecad-6189-495b-a873-7fe09179a5f5";
 const env = { APPS_PUBLIC_DOMAIN: DOMAIN } as NodeJS.ProcessEnv;
 
@@ -111,7 +111,7 @@ test("parses a vanity host into slug + id prefix, port and case included", () =>
 
 test("refuses everything that is not exactly one label under the apps domain", () => {
   const bad = [
-    "api.teamclu-dev.ucar.cc",             // the Cloud API's own name
+    "api.example.com",             // the Cloud API's own name
     DOMAIN,                                 // the bare apps domain
     `deep.website-18e4ecad.${DOMAIN}`,      // two levels: no wildcard covers it
     `website.${DOMAIN}`,                    // no id suffix
@@ -183,7 +183,7 @@ test("requests on the API's own host still reach the API", async () => {
   const app = createApp(deps(async () => { throw new Error("must not be consulted"); }));
   await withDomain(async () => {
     const res = await app.request("/v1/nope-nope", {
-      headers: { host: "api.teamclu-dev.ucar.cc", authorization: "Bearer abc" },
+      headers: { host: "api.example.com", authorization: "Bearer abc" },
     });
     assert.equal(res.status, 404);
     assert.equal((await res.json() as any).error.code, "not_found");
@@ -318,10 +318,10 @@ test("a non-app host is asked about once, then remembered", async () => {
 
   await withDomain(async () => {
     __resetVanityCache();
-    assert.equal(await lookup("api.teamclu-dev.ucar.cc"), null);
+    assert.equal(await lookup("api.example.com"), null);
     assert.equal(srBuilt, 1, "an unknown host has to be asked about once");
 
-    assert.equal(await lookup("api.teamclu-dev.ucar.cc"), null);
+    assert.equal(await lookup("api.example.com"), null);
     assert.equal(srBuilt, 1, "and not again while the miss is cached");
 
     assert.equal(await lookup(`ghost-18e4ecad.${DOMAIN}`), null);

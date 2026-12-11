@@ -146,7 +146,7 @@ commit;
 
 `services/supabase/migrations/20260718000000_fix_remove_team_actor_amux.sql`
 
-然后在桌面端再点 Remove。合并进 `main` 后 `self-host-deploy` 也会自动 apply。
+然后在桌面端再点 Remove。
 
 ## 正式修复方向
 

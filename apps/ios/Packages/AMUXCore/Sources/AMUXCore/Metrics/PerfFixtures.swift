@@ -9,13 +9,39 @@ import Foundation
 public enum PerfFixtures {
     public static let smallSessionID = "perf-fixture-small"
     public static let largeSessionID = "perf-fixture-large"
+    /// Opens with nothing cached; the whole history arrives as a network
+    /// seed would, a moment after the screen is pushed.
+    public static let coldSeedSessionID = "perf-fixture-cold-seed"
+    /// A few old turns cached, the newest page arriving by seed.
+    public static let partialSeedSessionID = "perf-fixture-partial-seed"
+    /// As `partialSeed`, with unread rows the screen opens at.
+    public static let unreadSeedSessionID = "perf-fixture-unread-seed"
     /// The agent the fixture turns are attributed to.
     public static let agentID = "perf-fixture-agent"
 
     public struct Spec: Sendable {
         public let sessionID: String
         public let title: String
+        /// The whole history, in turns.
         public let turns: Int
+        /// The oldest turns put in the local store at launch. `turns` for a
+        /// fully cached session.
+        public let cachedTurns: Int
+        /// When the rest arrives, as the Cloud API seed would deliver it.
+        /// nil: never — the session is cache-only.
+        public let seedDelay: Duration?
+        /// Unread rows the list row shows, so opening lands on the first one.
+        public let unread: Int
+
+        public init(sessionID: String, title: String, turns: Int,
+                    cachedTurns: Int? = nil, seedDelay: Duration? = nil, unread: Int = 0) {
+            self.sessionID = sessionID
+            self.title = title
+            self.turns = turns
+            self.cachedTurns = cachedTurns ?? turns
+            self.seedDelay = seedDelay
+            self.unread = unread
+        }
     }
 
     /// Turns, not messages: each turn is one prompt and one reply, so the
@@ -23,19 +49,33 @@ public enum PerfFixtures {
     public static let specs: [Spec] = [
         Spec(sessionID: smallSessionID, title: "Perf · small (20)", turns: 10),
         Spec(sessionID: largeSessionID, title: "Perf · large (220)", turns: 110),
+        Spec(sessionID: coldSeedSessionID, title: "Perf · cold seed (220)", turns: 110,
+             cachedTurns: 0, seedDelay: .milliseconds(700)),
+        Spec(sessionID: partialSeedSessionID, title: "Perf · cache + seed (220)", turns: 110,
+             cachedTurns: 20, seedDelay: .milliseconds(500)),
+        Spec(sessionID: unreadSeedSessionID, title: "Perf · unread (220)", turns: 110,
+             cachedTurns: 20, seedDelay: .milliseconds(1500), unread: 9),
     ]
+
+    public static func spec(for sessionID: String) -> Spec? {
+        specs.first { $0.sessionID == sessionID }
+    }
+
+    /// Fixed for the process, so the cached rows and the seeded copies of
+    /// them carry the same timestamps.
+    public static let historyEnd = Date()
 
     /// The streamed reply's last line, and only it: a UI test waits for
     /// this to know the whole turn has arrived, not just its first chunk.
     public static let streamedTurnEnding = "Live replay finished."
 
     public static func isFixture(_ sessionID: String) -> Bool {
-        sessionID == smallSessionID || sessionID == largeSessionID
+        spec(for: sessionID) != nil
     }
 
     /// The prompt / reply pair of turn `index`, oldest first, two minutes
     /// apart and ending `now`.
-    public static func history(turns: Int, now: Date = Date()) -> [HistoryInput] {
+    public static func history(turns: Int, now: Date = historyEnd) -> [HistoryInput] {
         (0..<turns).flatMap { turn -> [HistoryInput] in
             let at = now.addingTimeInterval(Double(turn - turns) * 120)
             return [

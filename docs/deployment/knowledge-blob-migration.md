@@ -27,7 +27,7 @@ object path 现在指向 Supabase Storage。
 select id, name, public from storage.buckets where id = 'team-blobs';
 ```
 
-- **self-host**（`api.teamclu-dev.ucar.cc`）：push 到 main 自动跑 migration。
+- **TeamClu dev / prod**（杭州 ACK）：按各自的迁移流程先打迁移，再发依赖它的镜像。
 - **belayo**：迁移是手工 + `_selfhost.schema_migrations` 账本，与 Cloud API 发布
   workflow 分离 —— 必须手动确认并先于依赖它的镜像发布。
 - **copilot361**：同样手动确认。
@@ -91,9 +91,9 @@ docker compose exec fc env -u ACCESS_KEY_ID -u ACCESS_KEY_SECRET node -e '...'
 
 ### 6. 磁盘阈值 —— 不是"以后再说"
 
-self-host 的 Supabase Storage 是 `STORAGE_BACKEND: file` +
+Compose 栈的 Supabase Storage 是 `STORAGE_BACKEND: file` +
 `FILE_STORAGE_BACKEND_PATH: /var/lib/storage`
-（`deploy/self-host/supabase/docker-compose.yml`），落在 ECS 本地盘，**和 Postgres
+（`deploy/self-host/supabase/docker-compose.yml`），落在本机磁盘，**和 Postgres
 同一块盘**。CAS 只增不减：`cron.ts` 的 GC 只清 7 天前的**孤儿** blob，被引用的
 历史版本永久保留。
 

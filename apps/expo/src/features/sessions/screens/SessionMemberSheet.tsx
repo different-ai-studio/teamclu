@@ -1,5 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
-import { useCallback } from "react";
+import { useCallback, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ActionSheetIOS,
@@ -45,6 +45,13 @@ export type MemberSheetAgent = {
 };
 
 export type SessionMemberSheetProps = {
+  /**
+   * Modals the route presents from here (add member, pick model). They are
+   * rendered inside the scroll view, not beside the sheet: an iOS form sheet
+   * takes at most a header and a scroll view as its direct children, and a
+   * third sibling left the whole sheet blank.
+   */
+  children?: ReactNode;
   agents: ReadonlyArray<MemberSheetAgent>;
   humans: ReadonlyArray<MemberSheetHuman>;
   isLoading: boolean;
@@ -85,6 +92,7 @@ function ToolbarButton({
 }
 
 export function SessionMemberSheet({
+  children,
   agents,
   humans,
   isLoading,
@@ -123,8 +131,10 @@ export function SessionMemberSheet({
     [onRemoveActor, t],
   );
 
+  // A fragment, not a View: the form sheet needs the header and the scroll
+  // view as its own children (see `children`).
   return (
-    <View style={styles.screen}>
+    <>
       <GlassHeader>
         <PressableScale hitSlop={8} onPress={onClose} style={styles.headerSlot}>
           <Ionicons color={colors.onyx} name="close" size={26} />
@@ -218,8 +228,9 @@ export function SessionMemberSheet({
             </View>
           </View>
         )}
+        {children}
       </ScrollView>
-    </View>
+    </>
   );
 }
 

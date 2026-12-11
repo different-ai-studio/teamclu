@@ -29,7 +29,12 @@ enum PerfFixtureInstaller {
             session.teamId = teamID
             session.title = spec.title
             session.lastMessagePreview = "Want me to open a PR with this change?"
-            session.lastMessageAt = Date()
+            session.lastMessageAt = PerfFixtures.historyEnd
+            session.unreadCount = spec.unread
+            // Read up to just before the last `unread` rows.
+            session.lastReadAt = spec.unread > 0
+                ? PerfFixtures.history(turns: spec.turns).dropLast(spec.unread).last?.createdAt
+                : nil
 
             let mqtt = MQTTService()
             let viewModel = SessionDetailViewModel(
@@ -39,7 +44,8 @@ enum PerfFixtureInstaller {
                 peerId: "perf-fixture",
                 session: session
             )
-            viewModel._installPerfFixture(turns: spec.turns, modelContext: modelContext)
+            viewModel._installPerfFixture(turns: spec.turns, cachedTurns: spec.cachedTurns,
+                                          modelContext: modelContext)
         }
         try? modelContext.save()
     }

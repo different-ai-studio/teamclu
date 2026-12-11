@@ -1002,8 +1002,10 @@ private struct EditProfileSheet: View {
         guard let item else { return }
         do {
             guard let data = try await item.loadTransferable(type: Data.self),
-                  let image = UIImage(data: data),
-                  let jpeg = image.jpegData(compressionQuality: 0.82) else {
+                  // Uploaded at 1024px, not the camera's 12MP: every avatar
+                  // anyone draws starts from this file.
+                  let jpeg = AvatarImagePreparation.uploadJPEG(from: data),
+                  let image = UIImage(data: jpeg) else {
                 errorMessage = String(localized: "Could not load that image.")
                 return
             }
@@ -1069,13 +1071,8 @@ struct ProfileAvatarView: View {
         ZStack {
             Circle().fill(Color.amux.cinnabar)
             if let avatarURL, let url = URL(string: avatarURL) {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image.resizable().scaledToFill()
-                    default:
-                        initialsText
-                    }
+                RemoteAvatarImage(url: url, pointSize: size) {
+                    initialsText
                 }
             } else {
                 initialsText

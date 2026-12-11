@@ -930,13 +930,8 @@ struct AgentAvatar: View {
                 Circle().fill(style.bg)
             }
             if let urlString = actor.avatarURL, let url = URL(string: urlString) {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image.resizable().scaledToFill()
-                    default:
-                        initialsLabel
-                    }
+                RemoteAvatarImage(url: url, pointSize: size) {
+                    initialsLabel
                 }
             } else {
                 initialsLabel

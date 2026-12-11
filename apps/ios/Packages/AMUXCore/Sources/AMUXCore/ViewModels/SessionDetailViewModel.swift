@@ -2500,8 +2500,14 @@ public final class SessionDetailViewModel {
     public func seedFromSupabaseMessages(modelContext: ModelContext) async {
         guard let session else { return }
         // Fixture sessions are local only; a fetch would 404 and add network
-        // noise to exactly the numbers they exist to measure.
-        guard !PerfFixtures.isFixture(session.sessionId) else { return }
+        // noise to exactly the numbers they exist to measure. The seeded ones
+        // stand in for the network with their own history, late.
+        if let spec = PerfFixtures.spec(for: session.sessionId) {
+            #if DEBUG
+            await _seedPerfFixture(spec, modelContext: modelContext)
+            #endif
+            return
+        }
         guard let repo = messagesRepository else { return }
         // Own key per run: the open-time seed and the subscribe-time seed
         // can overlap, and must not end each other's interval.
@@ -4204,11 +4210,26 @@ extension SessionDetailViewModel {
     #if DEBUG
     /// Fills this session with `PerfFixtures.history` through the reducer, so
     /// the rows are the ones a real seed leaves behind.
-    public func _installPerfFixture(turns: Int, modelContext: ModelContext) {
-        _ = applyTimelineInputs(PerfFixtures.history(turns: turns).map { .historyMessage($0) },
+    public func _installPerfFixture(turns: Int, cachedTurns: Int? = nil, modelContext: ModelContext) {
+        let rows = PerfFixtures.history(turns: turns).prefix((cachedTurns ?? turns) * 2)
+        _ = applyTimelineInputs(rows.map { .historyMessage($0) },
                                 modelContext: modelContext)
         try? modelContext.save()
         recomputeGroups()
+    }
+
+    /// The network seed of a seeded fixture: its full history, after the
+    /// spec's delay, through the same apply as a real page.
+    private func _seedPerfFixture(_ spec: PerfFixtures.Spec, modelContext: ModelContext) async {
+        guard let delay = spec.seedDelay else { return }
+        try? await Task.sleep(for: delay)
+        if Task.isCancelled { return }
+        if !hasResolvedOlderHistoryCursor {
+            hasResolvedOlderHistoryCursor = true
+            hasOlderHistory = false
+        }
+        let inputs = PerfFixtures.history(turns: spec.turns).map { TimelineInput.historyMessage($0) }
+        if applyTimelineInputs(inputs, modelContext: modelContext) { recomputeGroups() }
     }
 
     /// Plays `PerfFixtures.streamedTurn` through the live-envelope path —

@@ -5,7 +5,6 @@ import { useTranslation } from "react-i18next";
 import {
   ActivityIndicator,
   AppState,
-  Image,
   NativeScrollEvent,
   NativeSyntheticEvent,
   Platform,
@@ -143,6 +142,7 @@ import Reanimated, {
   ZoomOut,
 } from "react-native-reanimated";
 import { SkeletonRow } from "../../../ui/atoms/SkeletonRow";
+import { AvatarImage } from "../../../ui/atoms/AvatarImage";
 
 type SessionDetailRenderableState = SessionDetailControllerState & {
   status: "empty" | "ready" | "error";
@@ -310,11 +310,7 @@ function SessionHeader({
                 style={[styles.headerAvatarTile, { marginLeft: index === 0 ? 0 : -8 }]}
               >
                 {avatar.avatarUrl ? (
-                  <Image
-                    accessibilityRole="image"
-                    source={{ uri: avatar.avatarUrl }}
-                    style={styles.headerAvatarImage}
-                  />
+                  <AvatarImage size={22} style={styles.headerAvatarImage} uri={avatar.avatarUrl} />
                 ) : (
                   <Text style={styles.headerAvatarInitial}>{avatar.initial}</Text>
                 )}
@@ -1062,6 +1058,30 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
     };
   }, []);
   const shouldStickToFeedBottom = useRef(!openedOnTarget.current);
+  // Opening on the first unread row waits for the network page, since the
+  // cache may stop short of it — but only briefly, while the feed is hidden.
+  // Waiting for the page (up to FEED_SETTLE_MS) was a blank screen, then the
+  // oldest cached rows, then a jump. Past the grace the cache shows at its
+  // end, settling there like a plain open, and the page still moves the
+  // reader to the first unread row when it lands (unless they dragged).
+  const unreadShownAtEnd = useRef(false);
+  useEffect(() => {
+    if (pendingTarget.current?.mode !== "unread") return;
+    const timer = setTimeout(() => {
+      if (pendingTarget.current?.mode !== "unread") return;
+      unreadShownAtEnd.current = true;
+      feedSettling.current = true;
+      setTimeout(() => {
+        feedSettling.current = false;
+      }, FEED_SETTLE_MS);
+      // Not laid out yet (or nothing cached): the first content-size change
+      // settles it instead.
+      if (hasMeasuredFeedLayout.current) settleFeedAtEnd();
+    }, UNREAD_PAGE_GRACE_MS);
+    return () => clearTimeout(timer);
+    // Once, on open.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const targetSettleUntil = useRef(0);
   const [isAtBottom, setIsAtBottom] = useState(true);
   const [newBelowCount, setNewBelowCount] = useState(0);
@@ -1187,6 +1207,9 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
           : null;
     if (key) {
       pendingTarget.current = null;
+      // Shown at the cache's end meanwhile: stop returning there.
+      unreadShownAtEnd.current = false;
+      feedSettling.current = false;
       targetSettleUntil.current = Date.now() + 1500;
       // Scroll events are ignored while settling, so say "not at the bottom"
       // here; the reader's next scroll corrects it if the target was the end.
@@ -1548,8 +1571,10 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
               }
               const isInitialLayout = !hasMeasuredFeedLayout.current && !openedOnTarget.current;
               hasMeasuredFeedLayout.current = true;
-              // Opening on a pushed message or a saved position, not the end.
-              if (pendingTarget.current) return;
+              // Opening on a pushed message or a saved position, not the end
+              // — unless the unread wait ran out and the cache is showing at
+              // its end until the page lands.
+              if (pendingTarget.current && !unreadShownAtEnd.current) return;
               if (feedSettling.current) {
                 settleFeedAtEnd();
                 return;
@@ -1945,6 +1970,11 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
  */
 /** How long an opened feed keeps returning to its end while rows settle. */
 const FEED_SETTLE_MS = 1500;
+/**
+ * How long a hidden feed waits for the network page before showing the
+ * cache, when it opens on the first unread row. A fast page lands inside it.
+ */
+const UNREAD_PAGE_GRACE_MS = 300;
 /**
  * How long the feed's height must hold still before it is shown. Measured on
  * a moto g35: FlashList keeps measuring rows above the end for up to ~0.8s

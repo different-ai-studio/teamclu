@@ -79,7 +79,7 @@ docker compose down -v
 Supabase Analytics（Logflare）把日志写进 `_supabase` 库的
 `_analytics.log_events_*` 表，自身从不删除；每次 `docker compose build` 也会留下悬空镜像。
 `maintenance/prune.sh` 删掉超过 `LOG_RETENTION_DAYS`（默认 14）天的日志行，并清理悬空镜像和
-7 天前的 build cache。nightly 的 `self-host-deploy.yml` 在构建前自动运行；自托管的机器请用 cron 定期跑：
+7 天前的 build cache。自托管的机器请用 cron 定期跑：
 
 ```bash
 cd deploy/self-host && sh maintenance/prune.sh
@@ -312,10 +312,6 @@ GOOGLE_CLIENT_SECRET=<web client secret>
 ADDITIONAL_REDIRECT_URLS=http://127.0.0.1:*/callback,teamclu://auth-callback
 docker compose up -d --no-deps auth
 ```
-
-线上 ECS 不用手改 `.env`：把 `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` 设成
-GitHub Actions secret，`self-host-deploy.yml` 会同步进 `.env` 并按两者是否都存在
-自动开关 `ENABLE_GOOGLE_SIGNUP`；删掉 secret 即关闭。
 
 **如果机器在墙内，还需要一个出网代理。** GoTrue 每次 authorize 都要拉
 `accounts.google.com` 的 OIDC discovery；拉不到就挂到网关超时（现象是 504

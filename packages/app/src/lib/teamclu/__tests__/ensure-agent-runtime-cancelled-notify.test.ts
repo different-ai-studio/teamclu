@@ -113,7 +113,7 @@ describe("notifyRuntimeStartFailures", () => {
           agentActorId: "agent-1",
           code: "runtime_rpc_failed",
           reason:
-            "fetch_session_with_participants failed: cloud_api provider error: None: error sending request for url (https://api.teamclu-dev.ucar.cc/v1/auth/refresh)",
+            "fetch_session_with_participants failed: cloud_api provider error: None: error sending request for url (https://api.example.com/v1/auth/refresh)",
         },
       ],
       { trigger: "session_runtime_retry" },
