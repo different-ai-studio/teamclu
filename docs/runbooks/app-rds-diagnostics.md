@@ -18,13 +18,15 @@ statistical estimates. Column statistics omit sampled values and histograms.
 
 ## Cloud API configuration
 
-Set the values on the same infrastructure profile as the App database.
+Set the values on the same infrastructure profile as the App database. Setting
+`APPS_RDS_INSTANCE_ID` opts that profile into shared diagnostics.
 
 | Variable | Value |
 | --- | --- |
 | `APPS_RDS_INSTANCE_ID` | PostgreSQL Serverless RDS ID |
 | `APPS_RDS_REGION` | RDS region, defaults to `APPS_REGION` when omitted |
-| `APPS_RDS_ACCESS_KEY_ID`, `APPS_RDS_ACCESS_KEY_SECRET` | Dedicated diagnostics RAM credentials managed as server secrets |
+| `APPS_ALIYUN_CREDENTIAL_MODE=rrsa` | Reuse the App infrastructure workload identity with the required read grants |
+| `APPS_RDS_ACCESS_KEY_ID`, `APPS_RDS_ACCESS_KEY_SECRET` | Alternative dedicated RAM credentials managed as server secrets |
 | `APPS_DB_APP_URL`, `APPS_DB_ADMIN_URL` | Existing App runtime endpoint and App data connection |
 
 Give the diagnostics identity read access to `rds:DescribeDBInstanceAttribute`,

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { registerApps } from "../src/lib/routes/apps.js";
-import { parseRdsWindow, readRdsEvidence } from "../src/lib/app-platform/aliyun/rds-diagnostics.js";
+import { parseRdsWindow, readRdsEvidence, resolveRdsCredentials } from "../src/lib/app-platform/aliyun/rds-diagnostics.js";
 
 const window = { from: "2026-12-11T09:00:00Z", to: "2026-12-11T10:00:00Z" };
 const target = { database: "tc_org_a", role: "app_1", instanceId: "pgm-example", host: "db.example.com" };
@@ -72,4 +72,22 @@ test("RDS routes use bearer auth and disable caching for diagnostic payloads", a
   await assert.rejects(post.handle({
     ...ctx, repository: { explainAppRdsQuery: async () => null },
   }), (error: any) => error.statusCode === 404);
+});
+
+test("RDS diagnostics use the opt-in App RRSA profile or a complete dedicated key pair", () => {
+  const rrsa = {
+    APPS_ALIYUN_CREDENTIAL_MODE: "rrsa",
+    APPS_REGION: "cn-hangzhou",
+    APPS_OSS_BUCKET: "test-bucket",
+    ALIBABA_CLOUD_ROLE_ARN: "acs:ram::123:role/test",
+    ALIBABA_CLOUD_OIDC_PROVIDER_ARN: "acs:ram::123:oidc-provider/test",
+    ALIBABA_CLOUD_OIDC_TOKEN_FILE: "/tmp/example-oidc-token",
+  };
+  assert.deepEqual(Object.keys(resolveRdsCredentials(rrsa) ?? {}), ["credential"]);
+  assert.equal(resolveRdsCredentials({ ...rrsa, APPS_RDS_ACCESS_KEY_ID: "incomplete" }), null);
+  assert.equal(resolveRdsCredentials({ APPS_ACCESS_KEY_ID: "unrelated", APPS_ACCESS_KEY_SECRET: "unrelated" }), null);
+  assert.deepEqual(resolveRdsCredentials({ APPS_RDS_ACCESS_KEY_ID: "fixture", APPS_RDS_ACCESS_KEY_SECRET: "fixture-secret" }), {
+    accessKeyId: "fixture",
+    accessKeySecret: "fixture-secret",
+  });
 });

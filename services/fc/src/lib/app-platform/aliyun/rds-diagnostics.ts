@@ -3,6 +3,7 @@ import { RuntimeOptions } from "@alicloud/tea-util";
 import { ApiError } from "../../http-utils.js";
 import { appRoleName, orgDatabaseName } from "../../provisioning/pg-name.js";
 import type { AppDataTarget } from "../../provisioning/app-data-db.js";
+import { appsOpenApiCredentials, resolveAppsOss } from "./oss.js";
 
 type RdsCall = (action: string, query: Record<string, string>) => Promise<any>;
 interface RdsWindow { from: string; to: string }
@@ -198,13 +199,23 @@ export async function readRdsEvidence(target: RdsTarget, window: RdsWindow, call
   };
 }
 
+export function resolveRdsCredentials(env: NodeJS.ProcessEnv) {
+  const accessKeyId = env.APPS_RDS_ACCESS_KEY_ID?.trim();
+  const accessKeySecret = env.APPS_RDS_ACCESS_KEY_SECRET?.trim();
+  if (accessKeyId || accessKeySecret) {
+    return accessKeyId && accessKeySecret ? { accessKeyId, accessKeySecret } : null;
+  }
+  if (env.APPS_ALIYUN_CREDENTIAL_MODE?.trim() !== "rrsa") return null;
+  const { profile } = resolveAppsOss(env);
+  return profile?.rrsa ? appsOpenApiCredentials(profile) : null;
+}
+
 export async function getAppRdsEvidence(target: AppDataTarget, env: NodeJS.ProcessEnv, window: RdsWindow) {
   const instanceId = env.APPS_RDS_INSTANCE_ID?.trim();
   const regionId = env.APPS_RDS_REGION?.trim() || env.APPS_REGION?.trim();
-  const accessKeyId = env.APPS_RDS_ACCESS_KEY_ID?.trim();
-  const accessKeySecret = env.APPS_RDS_ACCESS_KEY_SECRET?.trim();
   const dbUrl = env.APPS_DB_APP_URL || env.APPS_DB_ADMIN_URL;
-  if (!instanceId || !regionId || !accessKeyId || !accessKeySecret || !dbUrl) {
+  const credentials = instanceId && resolveRdsCredentials(env);
+  if (!instanceId || !regionId || !credentials || !dbUrl) {
     throw new ApiError(503, "rds_diagnostics_unavailable", "shared RDS diagnostics are not configured for this App infrastructure profile");
   }
   let host: string;
@@ -214,7 +225,7 @@ export async function getAppRdsEvidence(target: AppDataTarget, env: NodeJS.Proce
     throw new ApiError(503, "rds_diagnostics_unavailable", "invalid App database endpoint configuration");
   }
   const makeClient = (endpoint: string, region: string) => new OpenApi.default(new Config({
-    endpoint, regionId: region, accessKeyId, accessKeySecret, connectTimeout: 2_000, readTimeout: 4_000,
+    endpoint, regionId: region, ...credentials, connectTimeout: 2_000, readTimeout: 4_000,
   }));
   const rds = makeClient("rds.aliyuncs.com", regionId);
   const das = makeClient("das.cn-shanghai.aliyuncs.com", "cn-shanghai");
