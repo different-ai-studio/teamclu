@@ -2090,7 +2090,6 @@
       "noDatabaseShort": "没有数据库",
       "noDatabase": "这个类型的应用没有数据库。",
       "notDeployed": "首次部署后就能在这里查看线上数据。",
-      "noTables": "还没有表 —— 应用首次被访问时创建。",
       "noTablesShort": "暂无数据表",
       "tables": "数据表",
       "rowsView": "数据",
