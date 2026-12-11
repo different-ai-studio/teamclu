@@ -23,8 +23,10 @@ struct CameraImagePicker: UIViewControllerRepresentable {
 
         func imagePickerController(_ picker: UIImagePickerController,
                                    didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            // The send copy, not the 12MP original: a full frame is
+            // 3–5MB and is what timed out on mobile links.
             guard let image = info[.originalImage] as? UIImage,
-                  let data = image.jpegData(compressionQuality: 0.8) else {
+                  let data = ChatImagePreparation.jpegData(from: image) else {
                 parent.onCancel()
                 return
             }

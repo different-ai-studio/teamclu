@@ -63,7 +63,11 @@ import { createSessionMutesApi } from "../../../../src/features/sessions/session
 import { cloudAccessToken } from "../../../../src/lib/cloud-api/client";
 import { SessionDetailScreen } from "../../../../src/features/sessions/screens/SessionDetailScreen";
 import { ModelPickerSheet } from "../../../../src/features/sessions/screens/ModelPickerSheet";
-import { uploadPastedImage } from "../../../../src/features/sessions/attachment-upload";
+import { uploadAttachment } from "../../../../src/features/sessions/attachment-upload";
+import {
+  pastedImageToFile,
+  toUploadableJpeg,
+} from "../../../../src/features/sessions/recent-photo-jpeg";
 import { appendPendingAttachment } from "../../../../src/features/sessions/pending-attachments";
 import { ForwardTargetSheet } from "../../../../src/features/sessions/screens/ForwardTargetSheet";
 import type { SessionSummary } from "../../../../src/features/sessions/session-types";
@@ -1040,12 +1044,18 @@ export default function SessionDetailRoute() {
             if (!sessionId || !currentTeam?.id) return;
             const teamId = currentTeam.id;
             impactLight();
-            void uploadPastedImage({
-              getAccessToken: cloudAccessToken(cloudAuth),
-              teamId,
-              sessionId,
-              data,
-            })
+            // Shrunk like a picked photo before it goes up.
+            void pastedImageToFile(data)
+              .then(toUploadableJpeg)
+              .then((image) =>
+                uploadAttachment({
+                  getAccessToken: cloudAccessToken(cloudAuth),
+                  teamId,
+                  sessionId,
+                  localUri: image.uri,
+                  fallbackMime: image.mime ?? "image/jpeg",
+                }),
+              )
               .then((uploaded) => appendPendingAttachment(teamId, sessionId, uploaded))
               .catch((err) => {
                 showToast(
