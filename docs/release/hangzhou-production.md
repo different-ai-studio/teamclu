@@ -3,9 +3,11 @@
 Hangzhou production uses TeamClu GitHub Actions to publish images and
 `different-ai-studio/teamclu-k8s` to release them on ACK. This runbook covers
 Cloud API and the existing private platform RDS database (`teamclu_platform`).
-Atlas stays dormant. The Belayo Dokploy and legacy dev Compose workflows continue
-to run independently. Coordinate shared changes so each environment's Cloud API
-remains compatible with its database at deployment time.
+Atlas stays dormant. Use the shared [Git workflow](git-workflow.md) for source
+promotion. [Belayo](../../deploy/belayo/README.md) and
+[Desktop](desktop.md) have their own release procedures. For a Desktop
+release that depends on a backend change, verify that change in the target
+environment before publishing the client.
 
 ## Inspect production with ops-mcp
 
