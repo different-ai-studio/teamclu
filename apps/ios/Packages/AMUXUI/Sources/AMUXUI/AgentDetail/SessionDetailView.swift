@@ -501,23 +501,17 @@ public struct SessionDetailView: View {
                             )
                         }
                     }
-                    if let session = viewModel.session {
-                        // Session-level "full access": the client answers
-                        // permission requests on the user's behalf
-                        // (allow-once each time). Local to this device,
-                        // mirroring the desktop's per-session mode.
+                    if viewModel.session != nil {
+                        // Session-level permission mode, same switch as the
+                        // agents sheet: sent to every agent's daemon.
+                        let isFull = viewModel.displayedPermissionMode == .fullAccess
                         Button {
                             Haptics.impact()
-                            session.autoApprovePermissions.toggle()
-                            try? modelContext.save()
+                            viewModel.setPermissionMode(isFull ? .ask : .fullAccess)
                         } label: {
                             Label(
-                                session.autoApprovePermissions
-                                    ? "Ask before running tools"
-                                    : "Auto-approve permissions",
-                                systemImage: session.autoApprovePermissions
-                                    ? "hand.raised"
-                                    : "checkmark.shield"
+                                isFull ? "Ask before running tools" : "Auto-approve permissions",
+                                systemImage: isFull ? "hand.raised" : "checkmark.shield"
                             )
                         }
                     }
@@ -605,6 +599,8 @@ public struct SessionDetailView: View {
                     onApplyModelForAgent: { agent, modelID in
                         viewModel.setModel(forAgent: agent.id, model: modelID)
                     },
+                    permissionMode: viewModel.displayedPermissionMode,
+                    onSetPermissionMode: { viewModel.setPermissionMode($0) },
                     onSend: { attachmentURLs in
                         let text = promptText
                         let modelId = resolvedModelId
