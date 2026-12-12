@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { useUIStore } from '@/stores/ui'
 import { withSentry } from './capture'
+import { ipcTimingSnapshot, type IpcTimingSnapshot } from './ipc-timing'
 
 /**
  * Heartbeat for the Rust-side UI watchdog (`apps/desktop/src/ui_watchdog.rs`).
@@ -29,7 +30,13 @@ export function currentUiRoute(): string {
 }
 
 /** @internal exported for tests */
-export function buildBeat(now: number, visible: boolean, route: string, tasks: LongTaskSample[]) {
+export function buildBeat(
+  now: number,
+  visible: boolean,
+  route: string,
+  tasks: LongTaskSample[],
+  ipc: IpcTimingSnapshot = { pendingInvokes: [], slowInvokes: [] },
+) {
   const inWindow = tasks.filter((t) => now - t.at <= LONG_TASK_WINDOW_MS)
   const last = inWindow[inWindow.length - 1]
   return {
@@ -37,6 +44,10 @@ export function buildBeat(now: number, visible: boolean, route: string, tasks: L
     route,
     lastLongTask: last ? { durationMs: Math.round(last.durationMs), agoMs: Math.round(now - last.at) } : null,
     longTasksLastMinute: inWindow.length,
+    // IPC calls still waiting, and recent slow ones — plugin commands included,
+    // which the Rust side cannot see (see ipc-timing.ts).
+    pendingInvokes: ipc.pendingInvokes,
+    slowInvokes: ipc.slowInvokes,
   }
 }
 
@@ -69,7 +80,14 @@ function observeLongTasks(): void {
 }
 
 function sendBeat(): void {
-  const beat = buildBeat(Date.now(), document.visibilityState === 'visible', currentUiRoute(), recentLongTasks)
+  const now = Date.now()
+  const beat = buildBeat(
+    now,
+    document.visibilityState === 'visible',
+    currentUiRoute(),
+    recentLongTasks,
+    ipcTimingSnapshot(now),
+  )
   invoke('ui_heartbeat', { beat }).catch(() => {
     // An older desktop without the command, or the app is quitting.
   })
