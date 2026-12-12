@@ -1645,3 +1645,15 @@ fn moderation_blocks_reach_the_channel_as_a_readable_notice() {
         gw_i18n::t(GwMsgKey::ContentModerationBlocked, gw_i18n::locale())
     );
 }
+
+/// #2378: prod serves public attachment URLs only for
+/// `<uuid>/<uuid>/<uuid>/<name>`; a `<uuid>-<name>` key is a 404 there.
+#[test]
+fn attachment_keys_put_the_filename_in_its_own_segment() {
+    let key = super::attachment_object_key("team-1", "sess-1", "诗 一首.jpg");
+    let parts: Vec<&str> = key.split('/').collect();
+    assert_eq!(parts.len(), 4, "{key}");
+    assert_eq!(&parts[..2], &["team-1", "sess-1"]);
+    assert!(uuid::Uuid::parse_str(parts[2]).is_ok(), "{key}");
+    assert_eq!(parts[3], super::safe_object_name("诗 一首.jpg"));
+}

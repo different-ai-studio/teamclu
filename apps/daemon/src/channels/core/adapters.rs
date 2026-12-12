@@ -208,13 +208,7 @@ impl SessionWriter for StoreWriter {
         upload: &PendingUpload,
     ) -> Result<SessionAttachment, CoreError> {
         // Team- and session-scoped, so both directions land in one place.
-        let bucket_path = format!(
-            "{}/{}/{}-{}",
-            self.team_id,
-            session_id,
-            uuid::Uuid::new_v4(),
-            super::safe_object_name(&upload.filename)
-        );
+        let bucket_path = super::attachment_object_key(&self.team_id, session_id, &upload.filename);
         let stored = self
             .store
             .upload_attachment(&bucket_path, upload.bytes.clone(), &upload.mime)
