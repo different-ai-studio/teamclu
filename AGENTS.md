@@ -17,17 +17,12 @@ It came from the Claude Design handoff at
 `https://api.anthropic.com/v1/design/h/OLWqffBkDMYRHp_p7cFRNg` (Direction B).
 The prototype is not checked in; fetch it from that handoff URL if you need it.
 
-> **Git workflow:** Start normal work on a task branch from `dev` and target
-> `dev` with the PR. The team convention
-> requires PRs for `dev` and `main` and prohibits direct pushes and
-> force-pushes to either branch. Promote `dev` → `main` with a release PR and
-> a merge commit. See [Git Workflow](CLAUDE.md#git-workflow) for review and
-> cutover details. Read `SDLC.md` before editing if it exists in the checkout.
+> Follow the shared [Git workflow](docs/release/git-workflow.md), including the
+> authorization rule for pushing and opening PRs. Read `SDLC.md` before editing
+> when it exists in the checkout.
 >
-> **PR rule:** Do **not** push the branch or run `gh pr create` on your own
-> initiative. Until the user explicitly says "open the PR" / "ship it" /
-> "提 PR", stop after committing and report back — even if everything looks
-> "done", tests pass, and the user previously approved the diff.
+> Follow the [Hangzhou dev guide](docs/release/hangzhou-dev.md) or
+> [Hangzhou production runbook](docs/release/hangzhou-production.md) for releases.
 
 ---
 
