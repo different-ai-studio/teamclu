@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import { Alert, Share } from "react-native";
 
 import { useConnectedAgentsStore, useOnboarding, useTeamMqtt } from "../_layout";
-import { createActorsApi } from "../../src/features/actors/actor-api";
+import { createActorsApi, type ActorClientVersion } from "../../src/features/actors/actor-api";
 import { createAgentAccessApi } from "../../src/features/actors/agent-access-api";
 import {
   canManageAuthorizedHumans,
@@ -13,6 +13,10 @@ import {
 } from "../../src/features/actors/actor-management";
 import type { Actor } from "../../src/features/actors/actor-types";
 import type { AgentAuthorizedHuman } from "../../src/features/actors/connected-agent-types";
+import {
+  daemonClientVersions,
+  requestDaemonUpdate,
+} from "../../src/features/actors/daemon-update";
 import { createLeaderboardApi } from "../../src/features/actors/leaderboard-api";
 import {
   loadMemberActivityStats,
@@ -55,12 +59,18 @@ export default function ActorDetailRoute() {
   // Agents the viewer can reach — the new-session screen can only seat one of
   // those, so the "start a chat" button hides for the rest.
   const [reachableAgentIds, setReachableAgentIds] = useState<ReadonlySet<string>>(new Set());
+  // `isOwner` from `GET /v1/teams/:id/agents/connected` — the same owner bit
+  // FC checks before minting a `daemon:update` grant.
+  const [ownedAgentIds, setOwnedAgentIds] = useState<ReadonlySet<string>>(new Set());
   useEffect(() => {
     if (!connectedAgentsStore) return;
-    const read = () =>
-      setReachableAgentIds(
-        new Set(connectedAgentsStore.getState().agents.map((agent) => agent.agentId)),
+    const read = () => {
+      const agents = connectedAgentsStore.getState().agents;
+      setReachableAgentIds(new Set(agents.map((agent) => agent.agentId)));
+      setOwnedAgentIds(
+        new Set(agents.filter((agent) => agent.isOwner).map((agent) => agent.agentId)),
       );
+    };
     read();
     return connectedAgentsStore.subscribe(read);
   }, [connectedAgentsStore]);
@@ -104,6 +114,7 @@ export default function ActorDetailRoute() {
   const [resourceCounts, setResourceCounts] = useState<TeamResourceCounts | null>(null);
   const [myDefaultAgentId, setMyDefaultAgentId] = useState<string | null>(null);
   const [isSavingMyDefaultAgent, setIsSavingMyDefaultAgent] = useState(false);
+  const [daemonVersions, setDaemonVersions] = useState<ActorClientVersion[] | null>(null);
   const canRemove = canRemoveActor({
     actorId,
     currentMemberActorId: state.currentMemberActorId,
@@ -141,6 +152,60 @@ export default function ActorDetailRoute() {
       cancelled = true;
     };
   }, [actor?.actorType, actorId, teamId, teamResourcesApi]);
+
+  // The agent's daemon version(s), for everyone who can open the page.
+  const reloadDaemonVersions = useCallback(async () => {
+    if (!actorId) return;
+    try {
+      setDaemonVersions(daemonClientVersions(await actorsApi.getActorClientVersions(actorId)));
+    } catch {
+      setDaemonVersions([]);
+    }
+  }, [actorId, actorsApi]);
+
+  useEffect(() => {
+    setDaemonVersions(null);
+    if (!actorId || actor?.actorType !== "agent") return;
+    let cancelled = false;
+    void actorsApi
+      .getActorClientVersions(actorId)
+      .then((rows) => {
+        if (!cancelled) setDaemonVersions(daemonClientVersions(rows));
+      })
+      .catch(() => {
+        if (!cancelled) setDaemonVersions([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [actor?.actorType, actorId, actorsApi]);
+
+  const ownsAgent =
+    actor?.actorType === "agent" &&
+    (agentIsOwner || (actorId !== null && ownedAgentIds.has(actorId)));
+
+  const runDaemonUpdate = useCallback(
+    async (install: boolean) => {
+      if (!actorId || !teamId || !teamMqtt || !state.currentMemberActorId) {
+        throw new Error(t("Daemon routing is unavailable."));
+      }
+      const rpc = createRuntimeRpcClient({
+        mqtt: teamMqtt,
+        teamId,
+        requesterActorId: state.currentMemberActorId,
+      });
+      // Each call mints its own grant: they are single-use and bound to one
+      // request id, so the install after a check cannot reuse the check's.
+      return requestDaemonUpdate({
+        agentId: actorId,
+        teamId,
+        install,
+        mintGrant: agentAccessApi.mintManagementGrant,
+        rpc,
+      });
+    },
+    [actorId, agentAccessApi, state.currentMemberActorId, t, teamId, teamMqtt],
+  );
 
   // A person's equivalent: tokens this month and ideas still on the board
   // (iOS #1568). Null until loaded, so the row shows "—", not a fake zero.
@@ -624,6 +689,8 @@ export default function ActorDetailRoute() {
       isSavingAgentDefaults={isSavingAgentDefaults}
       isSavingMyDefaultAgent={isSavingMyDefaultAgent}
       isUpdatingAgentVisibility={isUpdatingAgentVisibility}
+      daemonVersions={actor?.actorType === "agent" ? daemonVersions : null}
+      onDaemonUpdate={ownsAgent && teamMqtt ? runDaemonUpdate : undefined}
       onClose={() => router.back()}
       onAddAgentWorkspace={canManageWorkspaces ? addAgentWorkspace : undefined}
       onCreateReinvite={canRemove ? createReinvite : undefined}
@@ -634,7 +701,7 @@ export default function ActorDetailRoute() {
           : undefined
       }
       onRefresh={() => {
-        void Promise.all([refresh(), reloadAuthorizedHumans()]);
+        void Promise.all([refresh(), reloadAuthorizedHumans(), reloadDaemonVersions()]);
       }}
       onRemoveActor={canRemove ? removeActor : undefined}
       onRemoveAgentWorkspace={canManageWorkspaces ? removeAgentWorkspace : undefined}

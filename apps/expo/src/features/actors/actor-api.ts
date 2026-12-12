@@ -32,6 +32,36 @@ type CloudActor = {
   createdAt?: string | null;
 };
 
+/** One client's last reported version (`GET /v1/actors/:id` `clientVersions[]`). */
+export type ActorClientVersion = {
+  /** "daemon" for an agent's amuxd; also "ios", "desktop", … for members. */
+  clientType: string;
+  version: string;
+  deviceId: string;
+  build: string | null;
+  lastReportedAt: string | null;
+};
+
+type CloudClientVersion = {
+  clientType?: string | null;
+  version?: string | null;
+  deviceId?: string | null;
+  build?: string | null;
+  lastReportedAt?: string | null;
+};
+
+function toClientVersion(row: CloudClientVersion): ActorClientVersion | null {
+  const version = row.version?.trim();
+  if (!row.clientType || !version) return null;
+  return {
+    clientType: row.clientType,
+    version,
+    deviceId: row.deviceId ?? "",
+    build: row.build ?? null,
+    lastReportedAt: row.lastReportedAt ?? null,
+  };
+}
+
 export type ActorInviteResult = {
   token: string;
   deeplink: string;
@@ -84,6 +114,11 @@ function buildInviteDeeplink(token: string): string {
 export type ActorsApi = {
   listActors: (teamId: string) => Promise<Actor[]>;
   listActorSessionIds: (actorId: string) => Promise<string[]>;
+  /**
+   * The versions the actor's clients last reported (`GET /v1/actors/:id`
+   * `clientVersions`). An agent's daemons are the `clientType: "daemon"` rows.
+   */
+  getActorClientVersions: (actorId: string) => Promise<ActorClientVersion[]>;
   removeActor: (actorId: string) => Promise<void>;
   updateAgentDefaults: (
     agentId: string,
@@ -155,6 +190,16 @@ export function createActorsApi(args: {
         `/v1/actors/${encodeURIComponent(actorId)}/sessions`,
       );
       return result.items ?? [];
+    },
+
+    async getActorClientVersions(actorId) {
+      if (!actorId) return [];
+      const row = await client.get<{ clientVersions?: CloudClientVersion[] | null }>(
+        `/v1/actors/${encodeURIComponent(actorId)}`,
+      );
+      return (row?.clientVersions ?? [])
+        .map(toClientVersion)
+        .filter((v): v is ActorClientVersion => v !== null);
     },
 
     async removeActor(actorId) {

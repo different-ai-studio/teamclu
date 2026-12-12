@@ -1048,7 +1048,7 @@ export function createSupabaseBusinessRepository(options) {
       if (target.is_owner !== true && target.permission_level !== "admin") {
         throw new ApiError(403, "forbidden", "agent owner or admin access required");
       }
-      return { teamId, requesterActorId };
+      return { teamId, requesterActorId, isOwner: target.is_owner === true };
     },
 
     async listTeams({ limit = 50 } = {}) {

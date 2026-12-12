@@ -803,6 +803,14 @@ public nonisolated struct Teamclu_RpcRequest: Sendable {
     set {method = .ping(newValue)}
   }
 
+  public var daemonUpdate: Teamclu_DaemonUpdateRequest {
+    get {
+      if case .daemonUpdate(let v)? = method {return v}
+      return Teamclu_DaemonUpdateRequest()
+    }
+    set {method = .daemonUpdate(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Method: Equatable, Sendable {
@@ -834,6 +842,7 @@ public nonisolated struct Teamclu_RpcRequest: Sendable {
     /// Liveness only. Answered with `success = true` and no result. See
     /// `ActorPresence.fast_liveness` for when a client may rely on it.
     case ping(Teamclu_PingRequest)
+    case daemonUpdate(Teamclu_DaemonUpdateRequest)
 
   }
 
@@ -844,6 +853,48 @@ public nonisolated struct Teamclu_PingRequest: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// Ask the Agent's daemon about, or for, a self-update. Owner only: the grant is
+/// one Cloud API mints for scope "daemon:update" (POST
+/// /v1/agents/{id}/management-grants), and this RpcRequest's request_id must be
+/// its nonce. Only a standalone install (`<amuxd home>/bin/amuxd`) updates itself;
+/// a desktop sidecar or container answers status "unsupported".
+public nonisolated struct Teamclu_DaemonUpdateRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var managementGrant: String = String()
+
+  /// false: report the running and the channel's version. true: also install the
+  /// channel's newer build and restart into it once no turn is running.
+  public var install: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Teamclu_DaemonUpdateResult: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var currentVersion: String = String()
+
+  /// The release channel's version; empty when it could not be read.
+  public var latestVersion: String = String()
+
+  /// "up_to_date" | "update_available" | "started" | "in_progress" | "unsupported"
+  public var status: String = String()
+
+  /// Why, for "unsupported"; otherwise empty.
+  public var detail: String = String()
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -1108,6 +1159,14 @@ public nonisolated struct Teamclu_RpcResponse: @unchecked Sendable {
     set {_uniqueStorage()._result = .sessionPermissionModeResult(newValue)}
   }
 
+  public var daemonUpdateResult: Teamclu_DaemonUpdateResult {
+    get {
+      if case .daemonUpdateResult(let v)? = _storage._result {return v}
+      return Teamclu_DaemonUpdateResult()
+    }
+    set {_uniqueStorage()._result = .daemonUpdateResult(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Result: Equatable, Sendable {
@@ -1131,6 +1190,7 @@ public nonisolated struct Teamclu_RpcResponse: @unchecked Sendable {
     case runtimeCommandResult(Teamclu_RuntimeCommandResult)
     case agentCapabilityManagementResult(Teamclu_AgentCapabilityManagementResult)
     case sessionPermissionModeResult(Teamclu_SessionPermissionModeResult)
+    case daemonUpdateResult(Teamclu_DaemonUpdateResult)
 
   }
 
@@ -2615,7 +2675,7 @@ nonisolated extension Teamclu_LiveEventEnvelope: SwiftProtobuf.Message, SwiftPro
 
 nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".RpcRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}request_id\0\u{4}\u{2}requester_client_id\0\u{3}requester_actor_id\0\u{4}\u{6}create_session\0\u{3}join_session\0\u{3}fetch_session\0\u{3}add_participant\0\u{3}remove_participant\0\u{3}create_idea\0\u{3}claim_idea\0\u{3}submit_idea\0\u{3}update_idea\0\u{4}\u{2}fetch_session_messages\0\u{4}\u{a}runtime_start\0\u{3}runtime_stop\0\u{3}set_model\0\u{4}\u{8}announce_peer\0\u{3}disconnect_peer\0\u{3}remove_member\0\u{3}add_workspace\0\u{3}remove_workspace\0\u{3}fetch_peers\0\u{3}fetch_workspaces\0\u{3}remote_tool_invoke\0\u{3}runtime_command\0\u{3}agent_capability_management\0\u{3}session_permission_mode\0\u{1}ping\0\u{c}\u{2}\u{1}\u{c}\u{5}\u{1}")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}request_id\0\u{4}\u{2}requester_client_id\0\u{3}requester_actor_id\0\u{4}\u{6}create_session\0\u{3}join_session\0\u{3}fetch_session\0\u{3}add_participant\0\u{3}remove_participant\0\u{3}create_idea\0\u{3}claim_idea\0\u{3}submit_idea\0\u{3}update_idea\0\u{4}\u{2}fetch_session_messages\0\u{4}\u{a}runtime_start\0\u{3}runtime_stop\0\u{3}set_model\0\u{4}\u{8}announce_peer\0\u{3}disconnect_peer\0\u{3}remove_member\0\u{3}add_workspace\0\u{3}remove_workspace\0\u{3}fetch_peers\0\u{3}fetch_workspaces\0\u{3}remote_tool_invoke\0\u{3}runtime_command\0\u{3}agent_capability_management\0\u{3}session_permission_mode\0\u{1}ping\0\u{3}daemon_update\0\u{c}\u{2}\u{1}\u{c}\u{5}\u{1}")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2951,6 +3011,19 @@ nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._
           self.method = .ping(v)
         }
       }()
+      case 52: try {
+        var v: Teamclu_DaemonUpdateRequest?
+        var hadOneofValue = false
+        if let current = self.method {
+          hadOneofValue = true
+          if case .daemonUpdate(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.method = .daemonUpdate(v)
+        }
+      }()
       default: break
       }
     }
@@ -3071,6 +3144,10 @@ nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._
       guard case .ping(let v)? = self.method else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 51)
     }()
+    case .daemonUpdate?: try {
+      guard case .daemonUpdate(let v)? = self.method else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 52)
+    }()
     case nil: break
     }
     try unknownFields.traverse(visitor: &visitor)
@@ -3100,6 +3177,86 @@ nonisolated extension Teamclu_PingRequest: SwiftProtobuf.Message, SwiftProtobuf.
   }
 
   public static func ==(lhs: Teamclu_PingRequest, rhs: Teamclu_PingRequest) -> Bool {
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Teamclu_DaemonUpdateRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".DaemonUpdateRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}management_grant\0\u{1}install\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.managementGrant) }()
+      case 2: try { try decoder.decodeSingularBoolField(value: &self.install) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.managementGrant.isEmpty {
+      try visitor.visitSingularStringField(value: self.managementGrant, fieldNumber: 1)
+    }
+    if self.install != false {
+      try visitor.visitSingularBoolField(value: self.install, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Teamclu_DaemonUpdateRequest, rhs: Teamclu_DaemonUpdateRequest) -> Bool {
+    if lhs.managementGrant != rhs.managementGrant {return false}
+    if lhs.install != rhs.install {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Teamclu_DaemonUpdateResult: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".DaemonUpdateResult"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}current_version\0\u{3}latest_version\0\u{1}status\0\u{1}detail\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.currentVersion) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.latestVersion) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.status) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self.detail) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.currentVersion.isEmpty {
+      try visitor.visitSingularStringField(value: self.currentVersion, fieldNumber: 1)
+    }
+    if !self.latestVersion.isEmpty {
+      try visitor.visitSingularStringField(value: self.latestVersion, fieldNumber: 2)
+    }
+    if !self.status.isEmpty {
+      try visitor.visitSingularStringField(value: self.status, fieldNumber: 3)
+    }
+    if !self.detail.isEmpty {
+      try visitor.visitSingularStringField(value: self.detail, fieldNumber: 4)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Teamclu_DaemonUpdateResult, rhs: Teamclu_DaemonUpdateResult) -> Bool {
+    if lhs.currentVersion != rhs.currentVersion {return false}
+    if lhs.latestVersion != rhs.latestVersion {return false}
+    if lhs.status != rhs.status {return false}
+    if lhs.detail != rhs.detail {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -3216,7 +3373,7 @@ nonisolated extension Teamclu_RemoteToolInvokeRequest: SwiftProtobuf.Message, Sw
 
 nonisolated extension Teamclu_RpcResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".RpcResponse"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}request_id\0\u{1}success\0\u{1}error\0\u{3}requester_client_id\0\u{3}requester_actor_id\0\u{4}\u{5}session_info\0\u{1}idea\0\u{1}claim\0\u{1}submission\0\u{3}session_message_page\0\u{4}\u{6}runtime_start_result\0\u{3}runtime_stop_result\0\u{3}set_model_result\0\u{4}\u{8}announce_peer_result\0\u{3}disconnect_peer_result\0\u{3}remove_member_result\0\u{3}add_workspace_result\0\u{3}remove_workspace_result\0\u{3}fetch_peers_result\0\u{3}fetch_workspaces_result\0\u{3}remote_tool_invoke_result\0\u{3}runtime_command_result\0\u{3}agent_capability_management_result\0\u{4}\u{b}session_permission_mode_result\0\u{c}\u{6}\u{1}")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}request_id\0\u{1}success\0\u{1}error\0\u{3}requester_client_id\0\u{3}requester_actor_id\0\u{4}\u{5}session_info\0\u{1}idea\0\u{1}claim\0\u{1}submission\0\u{3}session_message_page\0\u{4}\u{6}runtime_start_result\0\u{3}runtime_stop_result\0\u{3}set_model_result\0\u{4}\u{8}announce_peer_result\0\u{3}disconnect_peer_result\0\u{3}remove_member_result\0\u{3}add_workspace_result\0\u{3}remove_workspace_result\0\u{3}fetch_peers_result\0\u{3}fetch_workspaces_result\0\u{3}remote_tool_invoke_result\0\u{3}runtime_command_result\0\u{3}agent_capability_management_result\0\u{4}\u{b}session_permission_mode_result\0\u{3}daemon_update_result\0\u{c}\u{6}\u{1}")
 
   fileprivate class _StorageClass {
     var _requestID: String = String()
@@ -3511,6 +3668,19 @@ nonisolated extension Teamclu_RpcResponse: SwiftProtobuf.Message, SwiftProtobuf.
             _storage._result = .sessionPermissionModeResult(v)
           }
         }()
+        case 51: try {
+          var v: Teamclu_DaemonUpdateResult?
+          var hadOneofValue = false
+          if let current = _storage._result {
+            hadOneofValue = true
+            if case .daemonUpdateResult(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._result = .daemonUpdateResult(v)
+          }
+        }()
         default: break
         }
       }
@@ -3614,6 +3784,10 @@ nonisolated extension Teamclu_RpcResponse: SwiftProtobuf.Message, SwiftProtobuf.
       case .sessionPermissionModeResult?: try {
         guard case .sessionPermissionModeResult(let v)? = _storage._result else { preconditionFailure() }
         try visitor.visitSingularMessageField(value: v, fieldNumber: 50)
+      }()
+      case .daemonUpdateResult?: try {
+        guard case .daemonUpdateResult(let v)? = _storage._result else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 51)
       }()
       case nil: break
       }
