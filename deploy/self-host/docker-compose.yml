@@ -417,6 +417,14 @@ services:
       # Region of BOTH the function and its code bucket — FC can only load code
       # from a bucket in its own region. Defaults to REGION, which is wrong here
       # (it labels the MinIO client), so set it alongside the profile above.
+      APPS_RDS_ACCESS_KEY_ID: "${APPS_RDS_ACCESS_KEY_ID:-}"
+      APPS_RDS_ACCESS_KEY_SECRET: "${APPS_RDS_ACCESS_KEY_SECRET:-}"
+      APPS_RDS_INSTANCE_ID: "${APPS_RDS_INSTANCE_ID:-}"
+      APPS_RDS_REGION: "${APPS_RDS_REGION:-}"
+      APPS_SQL_WORKBENCH_CONTROL_URL: "${APPS_SQL_WORKBENCH_CONTROL_URL:-}"
+      APPS_SQL_WORKBENCH_COORDINATION_KEY: "${APPS_SQL_WORKBENCH_COORDINATION_KEY:-}"
+      APPS_SQL_WORKBENCH_LOGGING_VERIFIED: "${APPS_SQL_WORKBENCH_LOGGING_VERIFIED:-}"
+      APPS_SQL_WORKBENCH_ROLE_PASSWORDS: "${APPS_SQL_WORKBENCH_ROLE_PASSWORDS:-}"
       APPS_REGION: "${APPS_REGION:-}"
       # Defaults to https://oss-<APPS_REGION>.aliyuncs.com; override only for a
       # VPC/internal OSS endpoint.

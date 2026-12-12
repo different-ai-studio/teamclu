@@ -11,15 +11,21 @@ function encodeAppDataTarget(appId: string, table: string): string {
 
 export function decodeAppDataTarget(
   target: string,
-): { appId: string; table: string } | null {
+): { appId: string; table: string | null } | null {
   if (!target.startsWith(APP_DATA_PREFIX)) return null
   const body = target.slice(APP_DATA_PREFIX.length)
   const slash = body.indexOf('/')
   if (slash <= 0) return null
   const appId = body.slice(0, slash)
-  const table = body.slice(slash + 1)
-  if (!appId || !table) return null
-  return { appId, table }
+  return { appId, table: body.slice(slash + 1) || null }
+}
+
+export function openAppData(app: AppRow, label: string): void {
+  useTabsStore.getState().openTab({
+    type: 'native',
+    target: encodeAppDataTarget(app.id, ''),
+    label: `${app.name} · ${label}`,
+  })
 }
 
 export function openAppDataTable(app: AppRow, table: string): void {

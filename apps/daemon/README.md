@@ -121,7 +121,22 @@ echo '{"enabled":false}' | amuxd channel set wecom --config-file -
 amuxd channel test <platform>     # configured, enabled, which credentials are stored
 amuxd channel rm <platform>       # settings and stored credentials
 amuxd channel reload              # make a running daemon re-read channel config
+
+# Push on the WeCom long connection. The desktop app does not have to be running.
+amuxd channel bots wecom          # which bots are up
+amuxd channel chats wecom         # conversations; each row's `to` is a --to value
+amuxd channel send wecom --to single:zhangsan --message "hello"
+amuxd channel send wecom --to group:wr123 --message-file ./note.md --bot <bot_id>
+amuxd channel send wecom --to user:zhangsan --file ./report.pdf --bot <bot_id>
 ```
+
+`amuxd channel send wecom` exits 0 only when WeCom acked the message
+(`data.delivery` is `sent`). If the long connection is down, text is parked in
+an in-memory outbox and the command exits 8 with `error.code` `queued`: it has
+not been delivered, a daemon restart drops it, and sending it again duplicates
+it after reconnect. A file is not queued; that send fails while disconnected.
+More than one running bot requires `--bot`. `--to` accepts `single:<userid>`,
+`group:<chatid>`, `user:<id>`, `chat:<id>`, or a raw userid (single chat).
 
 `list`, `bind` and `unbind` still parse (`bind`'s per-platform flags become a
 `set`), but put secrets on the command line; prefer `set --config-file -`.

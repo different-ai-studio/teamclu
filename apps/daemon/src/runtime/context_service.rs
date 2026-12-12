@@ -266,6 +266,38 @@ impl RuntimeContextService {
         )
     }
 
+    /// The host generation a bearer token speaks for — the Windows
+    /// cloud-token check. amuxd mints one token per generation, so the token
+    /// alone names its host: `backend_kind` and `host_generation_id` are
+    /// optional hints that must match the token's own when given and are taken
+    /// from it when empty. Returns `(backend_kind, host_generation_id)`.
+    ///
+    /// Requiring them turned every body a shell had mangled (PowerShell does
+    /// not take `\"` as an escape) into an empty generation and a
+    /// `stale_host_generation` 409, which agents read as "the daemon
+    /// restarted" and told users to restart TeamClu.
+    pub fn generation_for_bearer(
+        &self,
+        bearer_token: &str,
+        backend_kind: &str,
+        host_generation_id: &str,
+    ) -> Result<(String, String), ResolveError> {
+        let (kind, generation) = self
+            .inner
+            .read()
+            .tokens
+            .generation_of(bearer_token)
+            .ok_or(ResolveError::InvalidRuntimeContextToken)?;
+        let backend_kind = backend_kind.trim();
+        let host_generation_id = host_generation_id.trim();
+        if (!backend_kind.is_empty() && backend_kind != kind)
+            || (!host_generation_id.is_empty() && host_generation_id != generation)
+        {
+            return Err(ResolveError::InvalidRuntimeContextToken);
+        }
+        Ok((kind, generation))
+    }
+
     pub fn env_for_generation(
         &self,
         agent_type: amux::AgentType,

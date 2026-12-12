@@ -1,4 +1,13 @@
-import type { AuthBackend, AuthClaimResult, AuthSession, MyIdentity, PendingInvite, Unsubscribe } from "@/lib/backend/types";
+import type {
+  AuthBackend,
+  AuthClaimResult,
+  AuthSession,
+  DeviceLoginState,
+  DeviceLoginTicket,
+  MyIdentity,
+  PendingInvite,
+  Unsubscribe,
+} from "@/lib/backend/types";
 import { BackendError } from "@/lib/backend/errors";
 import type { CloudApiClient } from "@/lib/backend/cloud-api/http";
 import { isChromeExtension } from "@/lib/config/platform";
@@ -114,6 +123,39 @@ export function createAuthModule(
     async webHandoffUrl(url: string): Promise<string | null> {
       const out = await client.post<{ url: string | null }>("/v1/auth/web-handoff", { url });
       return typeof out?.url === "string" && out.url ? out.url : null;
+    },
+    async startDeviceLogin(): Promise<DeviceLoginTicket> {
+      const out = await client.post<DeviceLoginTicket>("/v1/auth/device-login", {});
+      if (!out?.id || !out.qr) {
+        throw new BackendError({
+          category: "Unknown",
+          operation: "auth.startDeviceLogin",
+          message: "Device login returned no QR code.",
+        });
+      }
+      return out;
+    },
+    async getDeviceLogin(id: string): Promise<DeviceLoginState> {
+      const out = await client.get<DeviceLoginState>(`/v1/auth/device-login/${encodeURIComponent(id)}`);
+      if (!out?.status) {
+        throw new BackendError({
+          category: "Unknown",
+          operation: "auth.getDeviceLogin",
+          message: "Device login returned no status.",
+        });
+      }
+      return { status: out.status, deviceLabel: out.deviceLabel ?? null, expiresAt: out.expiresAt };
+    },
+    async decideDeviceLogin(
+      id: string,
+      approve: boolean,
+      matchCode?: string,
+    ): Promise<{ status: string; mismatch: boolean }> {
+      const out = await client.post<{ status: string; mismatch?: boolean }>(
+        `/v1/auth/device-login/${encodeURIComponent(id)}/decision`,
+        approve ? { approve, matchCode } : { approve },
+      );
+      return { status: out?.status ?? (approve ? "approved" : "denied"), mismatch: out?.mismatch === true };
     },
     async claimInvite(token: string): Promise<AuthClaimResult> {
       const claim = await client.post<AuthClaimResult>("/v1/invites/claim", { token });

@@ -8243,6 +8243,174 @@ paths:
           $ref: "#/components/responses/Error"
         "409":
           $ref: "#/components/responses/Error"
+  /v1/auth/device-login:
+    post:
+      operationId: startDeviceLogin
+      summary: Open a QR-code sign-in for another device of the caller
+      description: |
+        The signed-in desktop opens a two-minute device login and shows
+        `qr` as a QR code. A phone scans it (POST /v1/auth/device-login/claim),
+        the desktop confirms (POST /v1/auth/device-login/{id}/decision), and
+        the phone collects a session (POST /v1/auth/device-login/redeem).
+        The QR code alone never yields a session. Starting again replaces the
+        caller's earlier pending login. 403 for a support account.
+      tags: [Auth]
+      responses:
+        "200":
+          description: The login to show and poll
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, qr, expiresAt]
+                properties:
+                  id: { type: string, format: uuid }
+                  qr:
+                    type: string
+                    description: |
+                      QR payload, `<api origin>/device-login?code=<one-time code>`
+                      (`teamclu://device-login?code=…` when the request carries no
+                      usable origin). The mobile apps read `code` from either form;
+                      any other scanner (WeChat, the system camera) opens the
+                      landing page at `GET /device-login`, which explains how to
+                      sign in with the app and never claims the code.
+                  expiresAt: { type: string, format: date-time }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/auth/device-login/{id}:
+    get:
+      operationId: getDeviceLogin
+      summary: Where one of the caller's device logins stands
+      description: |
+        `claimed` means a phone scanned the code and is waiting for the
+        desktop to confirm; `deviceLabel` names it. 404 when the login is
+        not the caller's or no longer exists.
+      tags: [Auth]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeviceLoginStatus"
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/auth/device-login/{id}/decision:
+    post:
+      operationId: decideDeviceLogin
+      summary: Approve or deny the phone that claimed a device login
+      description: |
+        Approving takes `matchCode`, the 2-digit number the claiming phone
+        shows (400 without one). A wrong number denies the login and answers
+        `status: denied, mismatch: true`; there is one guess. This binds the
+        approval to the phone the user is holding rather than to whoever
+        claimed the code first.
+      tags: [Auth]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [approve]
+              properties:
+                approve: { type: boolean }
+                matchCode: { type: string, pattern: "^[0-9]{2}$", description: Required when approve is true }
+      responses:
+        "200":
+          description: The new status
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, mismatch]
+                properties:
+                  status: { type: string, enum: [approved, denied] }
+                  mismatch: { type: boolean, description: True when an approval was refused for a wrong matchCode }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/auth/device-login/claim:
+    post:
+      operationId: claimDeviceLogin
+      summary: Phone side — claim a scanned device-login QR code
+      description: |
+        Each code is claimed once. Returns a claim token for polling
+        /v1/auth/device-login/redeem and the account the phone will sign in
+        as. 404 for an unknown, used or expired code.
+      tags: [Auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string, description: The `code` parameter of the QR payload }
+                deviceLabel: { type: string, description: Shown to the desktop, e.g. "iPhone" }
+      responses:
+        "200":
+          description: Claimed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [claimToken, expiresAt, matchCode]
+                properties:
+                  claimToken: { type: string }
+                  matchCode:
+                    type: string
+                    pattern: "^[1-9][0-9]$"
+                    description: Show this on the phone; the desktop types it to approve
+                  displayName: { type: [string, "null"] }
+                  orgName: { type: [string, "null"] }
+                  expiresAt: { type: string, format: date-time }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/auth/device-login/redeem:
+    post:
+      operationId: redeemDeviceLogin
+      summary: Phone side — poll a claimed device login for its session
+      description: |
+        Until the desktop approves, answers the status with no token. Once
+        approved, the first call answers `consumed` with a refresh token to
+        exchange through POST /v1/auth/refresh; later calls get no token.
+        404 for an unknown claim token.
+      tags: [Auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [claimToken]
+              properties:
+                claimToken: { type: string }
+      responses:
+        "200":
+          description: Status, with the refresh token once
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [claimed, denied, consumed, expired] }
+                  refreshToken: { type: [string, "null"] }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /v1/auth/signin-idtoken:
     post:
       operationId: signInWithIdToken
@@ -10756,6 +10924,108 @@ paths:
             who has access or deletes the app.
         "404":
           $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/diagnostics/rds:
+    get:
+      operationId: getAppRdsDiagnostics
+      summary: Read shared RDS metrics and App-attributed slow queries
+      description: |
+        Requires write or admin on the App. Slow samples are returned when both
+        the database and login role match the App.
+        Capacity bounds are current configuration at observedAt. Time-series
+        values are shared-instance observations. Logs cover the bounded pages
+        read from their sources and may omit records without role attribution.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - name: from
+          in: query
+          required: true
+          description: Inclusive UTC start aligned to a minute.
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          required: true
+          description: Exclusive UTC end, two minutes to six hours after from.
+          schema: { type: string, format: date-time }
+      responses:
+        "200":
+          description: Evidence window with provenance and per-source status.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [window, observedAt, metrics, capacity, slow]
+                properties:
+                  window:
+                    type: object
+                    required: [from, to]
+                    properties:
+                      from: { type: string, format: date-time }
+                      to: { type: string, format: date-time }
+                  observedAt: { type: string, format: date-time }
+                  metrics:
+                    type: object
+                    required: [scope, source, status, instanceId, series, unavailable]
+                    properties:
+                      scope: { type: string, enum: [shared_rds_instance] }
+                      source: { type: string }
+                      status: { type: string, enum: [available, unavailable] }
+                      instanceId: { type: string }
+                      unavailable: { type: array, items: { type: string } }
+                      series:
+                        type: array
+                        items:
+                          type: object
+                          required: [name, sourceKey, unit, granularitySeconds, points]
+                          properties:
+                            name: { type: string }
+                            sourceKey: { type: string }
+                            unit: { type: string }
+                            granularitySeconds: { type: [number, "null"] }
+                            points:
+                              type: array
+                              items:
+                                type: object
+                                required: [at, value]
+                                properties:
+                                  at: { type: string, format: date-time }
+                                  value: { type: number }
+                  capacity:
+                    type: object
+                    required: [scope, source, min, max]
+                    properties:
+                      scope: { type: string, enum: [shared_rds_instance] }
+                      source: { type: string }
+                      min: { type: [number, "null"] }
+                      max: { type: [number, "null"] }
+                  slow:
+                    type: object
+                    required: [scope, source, status, samples]
+                    properties:
+                      scope: { type: string, enum: [app_database_role] }
+                      source: { type: string }
+                      status: { type: string, enum: [available, partial, unavailable] }
+                      samples:
+                        type: array
+                        items:
+                          type: object
+                          required: [at, templateId, template, sql, durationMs]
+                          properties:
+                            at: { type: string, format: date-time }
+                            templateId: { type: [string, "null"] }
+                            template: { type: [string, "null"] }
+                            sql: { type: [string, "null"] }
+                            durationMs: { type: [number, "null"] }
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
   /v1/apps/{appId}/data/tables:
     get:
       operationId: listAppDataTables
@@ -10798,6 +11068,128 @@ paths:
           $ref: "#/components/responses/Error"
         "503":
           $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/data/sql:
+    post:
+      operationId: runAppDataSql
+      summary: Run or estimate a single read-only SELECT for this app
+      description: Requires App write or admin access. SQL is limited to 16 KiB UTF-8. Estimate only plans the statement. Query output is capped at 200 rows and 512 KiB.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operationId, mode, sql]
+              properties:
+                operationId: { type: string, format: uuid }
+                mode: { type: string, enum: [query, estimate] }
+                sql: { type: string, minLength: 1, maxLength: 16384 }
+      responses:
+        "200":
+          description: A bounded result grid or estimated plan.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [mode, columns, rows, truncated, elapsedMs]
+                    properties:
+                      mode: { type: string, enum: [query] }
+                      columns:
+                        type: array
+                        items: { type: string }
+                      rows:
+                        type: array
+                        maxItems: 200
+                        items:
+                          type: array
+                          items: { type: [string, "null"] }
+                      truncated: { type: boolean }
+                      elapsedMs: { type: integer, minimum: 0 }
+                  - type: object
+                    required: [mode, plan, elapsedMs]
+                    properties:
+                      mode: { type: string, enum: [estimate] }
+                      plan:
+                        type: array
+                        items: { type: object, additionalProperties: true }
+                      elapsedMs: { type: integer, minimum: 0 }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+        "504": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/data/sql/{operationId}/cancel:
+    post:
+      operationId: cancelAppDataSql
+      summary: Request cancellation of the caller's active operation
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - name: operationId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "202":
+          description: Cancellation requested. The original request reports the terminal outcome.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accepted]
+                properties:
+                  accepted: { type: boolean, enum: [true] }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/data/tables/{table}/details:
+    get:
+      operationId: getAppDataTableDetails
+      summary: Read the current table structure and indexes
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - $ref: "#/components/parameters/AppDataTable"
+      responses:
+        "200":
+          description: Table metadata with index definitions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [table, indexes]
+                properties:
+                  table:
+                    $ref: "#/components/schemas/AppDataTable"
+                  indexes:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, definition]
+                      properties:
+                        name: { type: string }
+                        definition: { type: string }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+        "504": { $ref: "#/components/responses/Error" }
   /v1/apps/{appId}/data/tables/{table}/rows:
     get:
       operationId: readAppDataRows
@@ -11583,6 +11975,13 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorEnvelope"
   schemas:
+    DeviceLoginStatus:
+      type: object
+      required: [status, expiresAt]
+      properties:
+        status: { type: string, enum: [pending, claimed, approved, denied, consumed, expired] }
+        deviceLabel: { type: [string, "null"] }
+        expiresAt: { type: string, format: date-time }
     AppMainSession:
       type: object
       required: [appId, sessionId, agentActorId, enabled, dailyActionCap, createdAt, updatedAt]

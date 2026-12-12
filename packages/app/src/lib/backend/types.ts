@@ -136,6 +136,30 @@ export interface AuthBackend {
   /** A one-time sign-in URL for `url` when it is on a partner web console this
    *  deployment hands sessions to (POST /v1/auth/web-handoff); null otherwise. */
   webHandoffUrl(url: string): Promise<string | null>;
+  /** Device login (#2322): open a QR code another device of this account can
+   *  scan (POST /v1/auth/device-login). */
+  startDeviceLogin(): Promise<DeviceLoginTicket>;
+  /** Where a device login stands (GET /v1/auth/device-login/:id). */
+  getDeviceLogin(id: string): Promise<DeviceLoginState>;
+  /** Approve (with the 2-digit number the scanning phone shows) or deny the
+   *  device that scanned it. A wrong number denies the login: mismatch true. */
+  decideDeviceLogin(id: string, approve: boolean, matchCode?: string): Promise<{ status: string; mismatch: boolean }>;
+}
+
+export interface DeviceLoginTicket {
+  id: string;
+  /** The QR payload, `teamclu://device-login?code=…`. */
+  qr: string;
+  expiresAt: string;
+}
+
+export type DeviceLoginStatus = "pending" | "claimed" | "approved" | "denied" | "consumed" | "expired";
+
+export interface DeviceLoginState {
+  status: DeviceLoginStatus;
+  /** The phone that scanned it, e.g. "iPhone"; set once claimed. */
+  deviceLabel: string | null;
+  expiresAt: string;
 }
 
 export interface SessionListEntry {
@@ -1565,6 +1589,27 @@ export interface AppDataTable {
   editable: boolean;
 }
 
+export interface AppDataTableDetails {
+  table: AppDataTable;
+  indexes: Array<{ name: string; definition: string }>;
+}
+
+export interface AppDataSqlInput {
+  operationId: string;
+  mode: "query" | "estimate";
+  sql: string;
+}
+
+export type AppDataSqlResult =
+  | {
+    mode: "query";
+    columns: string[];
+    rows: Array<Array<string | null>>;
+    truncated: boolean;
+    elapsedMs: number;
+  }
+  | { mode: "estimate"; plan: unknown[]; elapsedMs: number };
+
 export interface AppDataRowsPage {
   table: string;
   columns: AppDataColumn[];
@@ -1605,6 +1650,44 @@ export interface AppLogEntry {
   method?: string | null;
   path?: string | null;
   coldStart?: boolean | null;
+}
+
+export interface AppRdsWindow {
+  from: string;
+  to: string;
+}
+
+export interface AppRdsSeries {
+  name: string;
+  sourceKey: string;
+  unit: string;
+  granularitySeconds: number | null;
+  points: { at: string; value: number }[];
+}
+
+export interface AppRdsSlowSample {
+  at: string;
+  templateId: string | null;
+  template: string | null;
+  sql: string | null;
+  durationMs: number | null;
+}
+
+export interface AppRdsObservability {
+  window: AppRdsWindow;
+  observedAt: string;
+  metrics: {
+    scope: "shared_rds_instance";
+    instanceId: string;
+    status: "available" | "unavailable";
+    series: AppRdsSeries[];
+    unavailable: string[];
+  };
+  capacity: { min: number | null; max: number | null };
+  slow: {
+    status: "available" | "partial" | "unavailable";
+    samples: AppRdsSlowSample[];
+  };
 }
 
 export interface AppFcQuery {
@@ -1859,6 +1942,9 @@ export interface AppsBackend {
 
   /** Tables in the app's own database, or why there are none. Null on 404. */
   listAppDataTables(appId: string): Promise<AppDataTablesResult | null>;
+  getAppDataTableDetails(appId: string, table: string): Promise<AppDataTableDetails>;
+  runAppDataSql(appId: string, input: AppDataSqlInput): Promise<AppDataSqlResult>;
+  cancelAppDataSql(appId: string, operationId: string): Promise<{ accepted: true }>;
   /** One page of rows, keyset-paged over the primary key. */
   readAppDataRows(appId: string, table: string, query?: AppDataRowsQuery): Promise<AppDataRowsPage>;
   /** Update one row by key; returns the row **re-read after the write**, so
@@ -1948,6 +2034,7 @@ export interface AppsBackend {
    * to print, which is its users' data.
    */
   readAppFcObservability(appId: string, query: AppFcQuery): Promise<AppFcPage>;
+  readAppRdsObservability(appId: string, query: AppRdsWindow): Promise<AppRdsObservability>;
   readAppLogs(appId: string, query?: AppLogsQuery): Promise<AppLogsResult | null>;
 }
 

@@ -671,8 +671,14 @@ impl DaemonServer {
     ///
     /// Kept separate from `mcp-send` rather than relaxing that path: a token is
     /// exactly what stops an agent from addressing a chat it was never part of,
-    /// and the two callers have opposite trust stories — one is a model, the
-    /// other is the application that owns this daemon.
+    /// and the callers have opposite trust stories — one is a model, the other
+    /// is this machine (`amuxd channel send`, cron delivery, the desktop).
+    ///
+    /// `delivery` is `sent` when the channel acked the message, or `queued`
+    /// when WeCom parked the text in its in-memory outbox. `ok: true` covers
+    /// both so cron, which exists to survive a disconnect, keeps its current
+    /// behaviour. A caller that must not treat the queue as a delivery reads
+    /// `delivery`.
     ///
     /// #933: `media_base64` exists so the desktop stopped calling
     /// `teamclu_gateway::wecom::*` straight from `introspect_api.rs`. That path
@@ -721,11 +727,15 @@ impl DaemonServer {
             .ok_or_else(|| anyhow::anyhow!("channel manager not running"))?;
         let media_sent = media.is_some();
         let text = (!message.trim().is_empty()).then_some(message);
-        mgr.dispatch_send(channel, target, text, media).await?;
+        let outcome = mgr
+            .dispatch_send_outcome(channel, target, text, media)
+            .await?;
         Ok(serde_json::json!({
             "channel": channel,
             "target": target,
             "media_sent": media_sent,
+            "delivery": outcome.delivery,
+            "botId": outcome.bot_id,
         }))
     }
 

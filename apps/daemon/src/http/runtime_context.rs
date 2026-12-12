@@ -155,9 +155,9 @@ pub async fn verify_runtime_caller(
 
 /// Body of `/internal/runtime-context/cloud-token`.
 ///
-/// Both fields are optional. Over the Unix socket the caller is identified by
-/// its process tree and the body is only echoed into the audit line; on the
-/// Windows TCP route they name the host whose bearer token is being checked.
+/// Both fields are optional, and so is the body. Over the Unix socket the
+/// caller is identified by its process tree. On the Windows TCP route the
+/// bearer token alone names its host; the fields, when sent, must match it.
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 pub struct CloudTokenRequest {
     #[serde(rename = "hostGenerationId", default)]
@@ -216,7 +216,7 @@ pub async fn cloud_token(
     State(state): State<HttpState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    body: Option<Json<CloudTokenRequest>>,
+    body: axum::body::Bytes,
 ) -> Response {
     if !runtime_context_peer_allowed(peer) {
         return problem(
@@ -234,8 +234,29 @@ pub async fn cloud_token(
              spawned; no bearer token unlocks it over TCP",
         );
     }
-    let body = body.map(|Json(b)| b).unwrap_or_default();
+    let body = match parse_cloud_token_body(&body) {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
     cloud_token_with_bearer(state, headers, body).await
+}
+
+/// An empty body is the whole request; a body that is not the JSON object it
+/// claims to be is a 400 that says so. It used to fall back to an empty
+/// request, whose empty generation came back as a misleading
+/// `stale_host_generation` 409.
+fn parse_cloud_token_body(body: &[u8]) -> Result<CloudTokenRequest, Response> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(CloudTokenRequest::default());
+    }
+    serde_json::from_slice(body).map_err(|_| {
+        problem(
+            StatusCode::BAD_REQUEST,
+            "invalid_body",
+            "The body is not valid JSON. Send no body at all: the bearer token \
+             alone identifies the agent host",
+        )
+    })
 }
 
 /// Issue the cloud token to the holder of a live host's runtime-context token.
@@ -258,26 +279,31 @@ pub(crate) async fn cloud_token_with_bearer(
         .and_then(|v| v.strip_prefix("Bearer "))
         .unwrap_or("")
         .trim();
-    if let Err(err) = service.verify_token(bearer, &body.backend_kind, &body.host_generation_id) {
-        warn!(
-            event = "runtime_context_cloud_token",
-            via = CloudTokenVia::BearerToken.as_str(),
-            backend_kind = %body.backend_kind,
-            host_generation_id = %body.host_generation_id,
-            result = err.code(),
-            "cloud token refused"
-        );
-        return problem(
-            StatusCode::from_u16(err.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-            err.code(),
-            session_context_error_message(&err),
-        );
-    }
+    let (backend_kind, host_generation_id) =
+        match service.generation_for_bearer(bearer, &body.backend_kind, &body.host_generation_id) {
+            Ok(caller) => caller,
+            Err(err) => {
+                warn!(
+                    event = "runtime_context_cloud_token",
+                    via = CloudTokenVia::BearerToken.as_str(),
+                    backend_kind = %body.backend_kind,
+                    host_generation_id = %body.host_generation_id,
+                    result = err.code(),
+                    "cloud token refused"
+                );
+                return problem(
+                    StatusCode::from_u16(err.http_status())
+                        .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                    err.code(),
+                    session_context_error_message(&err),
+                );
+            }
+        };
     issue_cloud_token(
         &state,
         &headers,
-        &body.backend_kind,
-        &body.host_generation_id,
+        &backend_kind,
+        &host_generation_id,
         CloudTokenVia::BearerToken,
         None,
     )
@@ -809,6 +835,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_bearer_alone_names_its_host() {
+        use crate::runtime::context_service::RuntimeContextService;
+        use std::sync::Arc;
+        use teamclu_runtime_env::session_context::TEAMCLU_RUNTIME_CONTEXT_TOKEN_ENV;
+
+        let service = Arc::new(RuntimeContextService::new());
+        let token = service
+            .env_for_generation(crate::proto::amux::AgentType::Pi, "pi-gen-1")
+            .get(TEAMCLU_RUNTIME_CONTEXT_TOKEN_ENV)
+            .cloned()
+            .expect("token");
+        let dir = tempfile::tempdir().unwrap();
+        let state = state_with(service.clone(), dir.path()).with_backend(Some(mock_backend()));
+
+        // No generation, no backend kind: the token says which host it is.
+        let (status, body) = bearer_call(&state, &token, "", "", Some("text/plain")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body, "mock-token");
+        // Either hint alone still has to match.
+        assert_eq!(
+            bearer_call(&state, &token, "", "pi", None).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            bearer_call(&state, &token, "pi-gen-2", "", None).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        // No token at all is not a generation problem.
+        assert_eq!(
+            bearer_call(&state, "", "", "", None).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        // A revoked generation's token speaks for nothing.
+        service.clear_generation(crate::proto::amux::AgentType::Pi, "pi-gen-1");
+        assert_eq!(
+            bearer_call(&state, &token, "", "", None).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[test]
+    fn a_cloud_token_body_is_optional_but_must_be_json_when_sent() {
+        let parsed = |body: &[u8]| parse_cloud_token_body(body).map_err(|r| r.status());
+
+        let empty = parsed(b"").unwrap();
+        assert!(empty.host_generation_id.is_empty() && empty.backend_kind.is_empty());
+        assert!(parsed(b"  \r\n").is_ok());
+        assert!(parsed(b"{}").is_ok());
+        let full = parsed(br#"{"hostGenerationId":"pi-gen-1","backendKind":"pi"}"#).unwrap();
+        assert_eq!(full.host_generation_id, "pi-gen-1");
+        assert_eq!(full.backend_kind, "pi");
+
+        // What PowerShell hands curl for `-d "{\"hostGenerationId\":...}"`:
+        // `\"` is no escape there, so the string ends at the first quote. This
+        // used to come back as `stale_host_generation`.
+        assert_eq!(parsed(br"{\").unwrap_err(), StatusCode::BAD_REQUEST);
+        assert_eq!(parsed(b"not json").unwrap_err(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
     async fn the_tcp_route_is_loopback_only_and_issues_nothing_on_unix() {
         use crate::runtime::context_service::RuntimeContextService;
         use std::sync::Arc;
@@ -832,12 +918,10 @@ mod tests {
                     format!("Bearer {token}").parse().unwrap(),
                 );
                 headers.insert(header::ACCEPT, "text/plain".parse().unwrap());
-                let body = CloudTokenRequest {
-                    host_generation_id: "pi-gen-1".into(),
-                    backend_kind: "pi".into(),
-                };
-                let response =
-                    cloud_token(State(state), ConnectInfo(peer), headers, Some(Json(body))).await;
+                let body = axum::body::Bytes::from_static(
+                    br#"{"hostGenerationId":"pi-gen-1","backendKind":"pi"}"#,
+                );
+                let response = cloud_token(State(state), ConnectInfo(peer), headers, body).await;
                 let status = response.status();
                 let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
                     .await

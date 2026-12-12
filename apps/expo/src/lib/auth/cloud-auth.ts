@@ -324,17 +324,32 @@ export const cloudAuth: CloudAuthClient = {
           throw new Error("Authentication response did not include a session.");
         }
         const previous = store().current();
+        // The refresh response carries no user, so identity fields come from
+        // the new access token's claims, falling back to the session being
+        // replaced. The claims matter when there is no previous session (扫码登录
+        // #2322 adopts a refresh token on a signed-out phone) or when the
+        // token belongs to another account (identity switch).
+        const claims = decodeJwt(body.accessToken);
+        const claimedUserId = typeof claims.sub === "string" ? claims.sub : null;
+        const sameUser = claimedUserId === null || claimedUserId === previous?.userId;
         await store().setSession(
           {
             accessToken: body.accessToken,
             refreshToken: body.refreshToken,
             expiresAt: body.expiresAt ?? nowSeconds() + 3600,
-            // The refresh response carries no user, so identity fields come
-            // from the session being replaced — this swaps tokens, not
-            // accounts.
-            isAnonymous: previous?.isAnonymous ?? false,
-            email: previous?.email ?? null,
-            userId: previous?.userId ?? null,
+            isAnonymous:
+              typeof claims.is_anonymous === "boolean"
+                ? claims.is_anonymous
+                : sameUser
+                  ? (previous?.isAnonymous ?? false)
+                  : false,
+            email:
+              typeof claims.email === "string" && claims.email
+                ? claims.email
+                : sameUser
+                  ? (previous?.email ?? null)
+                  : null,
+            userId: claimedUserId ?? previous?.userId ?? null,
           },
           // Silent because `loadBootstrap` calls this mid-bootstrap: notifying
           // re-enters `bootstrap()`, which invalidates the in-flight run and
