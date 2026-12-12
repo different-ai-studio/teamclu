@@ -1523,6 +1523,25 @@
       "revealAcpLogMac": "Reveal ACP log in Finder"
     }
   },
+  "deviceLogin": {
+    "entry": "Sign in on your phone",
+    "title": "Sign in on your phone",
+    "description": "In the mobile app, tap “Scan to sign in” on the sign-in screen and scan this code to sign in to this account.",
+    "qrHint": "The code is valid for 2 minutes. You confirm here after it is scanned.",
+    "unknownDevice": "Phone",
+    "confirmTitle": "{{device}} wants to sign in to your account",
+    "matchHint": "Type the two-digit number shown on the phone. If the phone shows no number, it isn't you scanning — deny.",
+    "matchLabel": "Number on the phone",
+    "mismatch": "Wrong number, so this sign-in was cancelled. Make a new QR code and scan again.",
+    "approve": "Confirm sign-in",
+    "deny": "Deny",
+    "approved": "Confirmed. Signing in on {{device}}…",
+    "done": "Signed in on {{device}}",
+    "denied": "You denied this sign-in.",
+    "expired": "The QR code has expired.",
+    "error": "Something went wrong: {{message}}",
+    "refresh": "New QR code"
+  },
   "sidebar": {
     "apps": "Apps",
     "searchSessions": "Search Sessions",

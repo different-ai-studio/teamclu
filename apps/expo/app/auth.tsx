@@ -63,6 +63,7 @@ export default function AuthRoute() {
       }}
       onDismissPhoneAccounts={controller.dismissPhoneAccounts}
       onRequestOtp={controller.requestOtp}
+      onScanDeviceLogin={() => router.push("/device-login")}
       onRequestPhoneOtp={controller.requestPhoneOtp}
       onResetPendingEmail={controller.resetPendingEmail}
       onResetPendingPhone={controller.resetPendingPhone}
