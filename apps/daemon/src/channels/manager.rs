@@ -24,6 +24,15 @@ use crate::config::{
     WeChatChannel, WeChatPadChannel, WeComChannel,
 };
 
+/// What a proactive send actually did. `delivery` is `sent` when the channel
+/// acked the message, or `queued` when WeCom parked the text in its in-memory
+/// outbox because the long connection was down.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SendOutcome {
+    pub delivery: &'static str,
+    pub bot_id: Option<String>,
+}
+
 #[derive(Default)]
 struct RunningChannels {
     discord: Option<DiscordGateway>,
@@ -291,6 +300,11 @@ impl ChannelManager {
     /// session attachment. Now the only way to get an `OutboundMedia` is to
     /// have gone through the session write first, so the ordering is a
     /// property of the signature rather than of the caller remembering.
+    ///
+    /// `Ok` means the adapter accepted the send. For WeCom that includes a
+    /// message parked in the in-memory outbox; [`SendOutcome::delivery`] says
+    /// which. Callers that must not treat a queue as a delivery use
+    /// [`Self::dispatch_send_outcome`].
     pub async fn dispatch_send(
         &self,
         channel: &str,
@@ -298,6 +312,21 @@ impl ChannelManager {
         message: Option<&str>,
         media: Option<OutboundMedia>,
     ) -> anyhow::Result<()> {
+        self.dispatch_send_outcome(channel, target, message, media)
+            .await
+            .map(|_| ())
+    }
+
+    /// [`Self::dispatch_send`], plus whether WeCom acked the text or only
+    /// queued it. SeaTalk has no outbox, so a successful SeaTalk send is
+    /// `sent`.
+    pub async fn dispatch_send_outcome(
+        &self,
+        channel: &str,
+        target: &str,
+        message: Option<&str>,
+        media: Option<OutboundMedia>,
+    ) -> anyhow::Result<SendOutcome> {
         let running = self.running.lock().await;
         match channel {
             "wecom" => {
@@ -318,6 +347,7 @@ impl ChannelManager {
                     }
                     None => &running.wecom[0],
                 };
+                let bot_id = g.bot_id().await;
                 let (kind, id) = parse_send_target(target)?;
                 let media: Option<(Vec<u8>, String)> = media.map(|m| (m.bytes, m.filename));
                 let text = message.unwrap_or("");
@@ -326,7 +356,11 @@ impl ChannelManager {
                     "chat" => g.send_to_chat_with_optional_media(id, text, media).await,
                     other => anyhow::bail!("unknown target kind: {other}"),
                 };
-                result.map_err(|e| anyhow::anyhow!("wecom send: {e}"))
+                let delivery = result.map_err(|e| anyhow::anyhow!("wecom send: {e}"))?;
+                Ok(SendOutcome {
+                    delivery: delivery.as_str(),
+                    bot_id: (!bot_id.is_empty()).then_some(bot_id),
+                })
             }
             "seatalk" => {
                 if running.seatalk.is_empty() {
@@ -360,7 +394,11 @@ impl ChannelManager {
                     "chat" => g.send_to_chat(id, text).await,
                     other => anyhow::bail!("unknown target kind: {other}"),
                 };
-                result.map_err(|e| anyhow::anyhow!("seatalk send: {e}"))
+                result.map_err(|e| anyhow::anyhow!("seatalk send: {e}"))?;
+                Ok(SendOutcome {
+                    delivery: "sent",
+                    bot_id: want_app.map(str::to_string),
+                })
             }
             "feishu" | "discord" | "kook" | "wechat" | "wechatpad" | "email" => {
                 anyhow::bail!(

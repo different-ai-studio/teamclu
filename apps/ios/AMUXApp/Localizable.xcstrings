@@ -6300,6 +6300,196 @@
           }
         }
       }
+    },
+    "Scan to sign in": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扫码登录"
+          }
+        }
+      }
+    },
+    "On your computer, open the avatar menu and click the QR code next to your name, then scan it with this phone.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在电脑端点击头像菜单里名字右侧的二维码，用手机扫描"
+          }
+        }
+      }
+    },
+    "Connecting…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在连接…"
+          }
+        }
+      }
+    },
+    "Confirm the sign-in on your computer": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在电脑上确认登录"
+          }
+        }
+      }
+    },
+    "Signing in…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在登录…"
+          }
+        }
+      }
+    },
+    "Scan again": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新扫描"
+          }
+        }
+      }
+    },
+    "That isn't a sign-in QR code.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这不是登录二维码"
+          }
+        }
+      }
+    },
+    "This QR code is invalid or has already been used. Open it again on your computer.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "二维码无效或已被使用，请在电脑上重新打开"
+          }
+        }
+      }
+    },
+    "Declined on your computer": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑端已拒绝"
+          }
+        }
+      }
+    },
+    "This QR code has expired. Open it again on your computer.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "二维码已过期，请在电脑上重新打开"
+          }
+        }
+      }
+    },
+    "Sign-in failed: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录失败：%@"
+          }
+        }
+      }
+    },
+    "Camera access is off. Allow it in Settings to scan the code.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未开启相机权限，请在设置中允许后再扫码"
+          }
+        }
+      }
+    },
+    "No camera is available on this device.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此设备没有可用的相机"
+          }
+        }
+      }
+    },
+    "Open Settings": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开设置"
+          }
+        }
+      }
+    },
+    "Already signed in": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已登录"
+          }
+        }
+      }
+    },
+    "To sign in with a different account on this phone, sign out first.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如需在这台手机上换账号登录，请先退出登录。"
+          }
+        }
+      }
+    },
+    "Sign in with a link?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用链接登录？"
+          }
+        }
+      }
+    },
+    "Only continue if you opened the “Sign in on phone” QR code on your computer yourself.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只有当你自己在电脑上打开了「在手机上登录」二维码时才继续。"
+          }
+        }
+      }
+    },
+    "Enter this number on your computer to confirm the sign-in.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在电脑上输入这个数字以确认登录"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

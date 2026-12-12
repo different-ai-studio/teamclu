@@ -1143,5 +1143,21 @@
   "Add App": "Add App",
   "Choose Default Agent": "Choose Default Agent",
   "Couldn't set the default agent.": "Couldn't set the default agent.",
-  "Pick an agent": "Pick an agent"
+  "Pick an agent": "Pick an agent",
+  "Scan to sign in": "Scan to sign in",
+  "On your computer, click the QR code next to your name in the avatar menu, then scan it with your phone.": "On your computer, click the QR code next to your name in the avatar menu, then scan it with your phone.",
+  "This isn't a TeamClu sign-in code.": "This isn't a TeamClu sign-in code.",
+  "The desktop declined this sign-in.": "The desktop declined this sign-in.",
+  "The QR code has expired. Open it again on your computer.": "The QR code has expired. Open it again on your computer.",
+  "Sign-in failed. Please try again.": "Sign-in failed. Please try again.",
+  "Camera access is off. Turn it on in Settings to scan the QR code.": "Camera access is off. Turn it on in Settings to scan the QR code.",
+  "TeamClu needs the camera to scan the QR code.": "TeamClu needs the camera to scan the QR code.",
+  "Allow camera": "Allow camera",
+  "Checking the QR code…": "Checking the QR code…",
+  "Signing in…": "Signing in…",
+  "Confirm the sign-in on your computer": "Confirm the sign-in on your computer",
+  "Scan again": "Scan again",
+  "Enter this number on your computer to confirm the sign-in": "Enter this number on your computer to confirm the sign-in",
+  "Sign in with a link?": "Sign in with a link?",
+  "Only continue if you opened the \"Sign in on your phone\" QR code on your own computer.": "Only continue if you opened the \"Sign in on your phone\" QR code on your own computer."
 }

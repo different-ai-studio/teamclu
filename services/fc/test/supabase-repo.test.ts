@@ -5933,6 +5933,111 @@ function dataRepo(appRow: any, { level, actorId = "actor-app-1", appData = fakeA
   );
 }
 
+test("app RDS diagnostics use the existing data permission", async () => {
+  const view = dataRepo(DEPLOYED_DATA_APP, { level: "view", actorId: "member-other" });
+  assert.equal(await view.getAppRdsDiagnostics("app-1", { from: null, to: null }), null);
+});
+
+const APP_SQL_INPUT = {
+  operationId: "f69646da-c1b6-4bdb-b6e5-2dce01886f29", mode: "query", sql: "select 'private literal'",
+};
+
+test("app SQL workbench uses the resolved App profile and authenticated account", async (t) => {
+  const run = t.mock.fn(async () => ({
+    mode: "query", columns: ["title", "title"], rows: [["private result", null]], truncated: true, elapsedMs: 4,
+  }));
+  const cancel = t.mock.fn(async () => {});
+  const details = t.mock.fn(async () => ({
+    table: { name: "items", columns: [], primaryKey: [], editable: false }, indexes: [],
+  }));
+  const fallback = t.mock.fn(async () => { throw new Error("default profile must not be used"); });
+  const accountId = "user-app-1";
+  const profile = "regional";
+  const db = appsSupabase({ seed: { apps: [{ ...DEPLOYED_DATA_APP, infra_profile: profile }] } });
+  const repo = appsRepo(db, {
+    appData: fakeAppData({ runSql: fallback }),
+    appPlatformFor: (resolvedProfile: string) => {
+      assert.equal(resolvedProfile, profile);
+      return { appData: fakeAppData({ runSql: run, cancelSql: cancel, readTableDetails: details }) };
+    },
+  });
+  const logs = t.mock.method(console, "info", () => {});
+  const target = { orgId: "org-1", appId: "app-1", slug: DEPLOYED_DATA_APP.slug };
+
+  const result = await repo.runAppDataSql("app-1", APP_SQL_INPUT);
+  assert.ok(result?.mode === "query");
+  assert.deepEqual(result.rows, [["private result", null]]);
+  assert.deepEqual(run.mock.calls[0].arguments, [target, accountId, APP_SQL_INPUT]);
+  assert.deepEqual(await repo.cancelAppDataSql("app-1", APP_SQL_INPUT.operationId), { accepted: true });
+  assert.deepEqual(cancel.mock.calls[0].arguments, [target, accountId, APP_SQL_INPUT.operationId]);
+  assert.deepEqual((await repo.getAppDataTableDetails("app-1", "items")).indexes, []);
+  assert.deepEqual(details.mock.calls[0].arguments, [target, "items"]);
+  assert.equal(fallback.mock.callCount(), 0);
+  const audit = JSON.stringify(logs.mock.calls.map((call) => call.arguments));
+  assert.match(audit, /app-1/);
+  assert.match(audit, /user-app-1/);
+  assert.match(audit, /"rowCount":1/);
+  assert.match(audit, /"truncated":true/);
+  assert.doesNotMatch(audit, /private literal|private result/);
+});
+
+test("app SQL workbench hides App data from read-tier and ungranted accounts", async (t) => {
+  const unreachable = t.mock.fn();
+  const appData = fakeAppData({ runSql: unreachable, cancelSql: unreachable, readTableDetails: unreachable });
+  for (const level of ["view", undefined]) {
+    const repo = dataRepo(DEPLOYED_DATA_APP, { level, actorId: "member-other", appData });
+    assert.equal(await repo.runAppDataSql("app-1", {}), null);
+    assert.equal(await repo.cancelAppDataSql("app-1", "invalid-operation"), null);
+    assert.equal(await repo.getAppDataTableDetails("app-1", "items"), null);
+  }
+  assert.equal(unreachable.mock.callCount(), 0);
+});
+
+test("app SQL workbench validates modes, UUIDs, UTF-8 bytes and target overrides before DB access", async (t) => {
+  const runSql = t.mock.fn();
+  const cancelSql = t.mock.fn();
+  const repo = dataRepo(DEPLOYED_DATA_APP, { appData: fakeAppData({ runSql, cancelSql }) });
+  for (const input of [
+    { ...APP_SQL_INPUT, mode: "analyze" },
+    { ...APP_SQL_INPUT, operationId: "not-a-uuid" },
+    { ...APP_SQL_INPUT, sql: "" },
+    { ...APP_SQL_INPUT, sql: "界".repeat(5462) },
+    { ...APP_SQL_INPUT, database: "another" },
+  ]) {
+    await assert.rejects(() => repo.runAppDataSql("app-1", input), {
+      statusCode: 400, code: "validation_failed",
+    });
+  }
+  await assert.rejects(() => repo.cancelAppDataSql("app-1", ""), {
+    statusCode: 400, code: "validation_failed",
+  });
+  assert.equal(runSql.mock.callCount(), 0);
+  assert.equal(cancelSql.mock.callCount(), 0);
+});
+
+test("app SQL workbench redacts driver and facade error payloads", async (t) => {
+  const repo = dataRepo(DEPLOYED_DATA_APP, {
+    appData: fakeAppData({
+      runSql: async () => {
+        throw new ApiError(409, "query_cancelled", "private query", { details: "private details" });
+      },
+      cancelSql: async () => {
+        throw Object.assign(new Error("private driver message"), { detail: "private data" });
+      },
+    }),
+  });
+  const logs = t.mock.method(console, "info", () => {});
+  await assert.rejects(() => repo.runAppDataSql("app-1", APP_SQL_INPUT), (error: ApiError) =>
+    error.statusCode === 409 && error.code === "query_cancelled"
+      && !error.message.includes("private") && error.details === undefined && error.cause === undefined,
+  );
+  await assert.rejects(() => repo.cancelAppDataSql("app-1", APP_SQL_INPUT.operationId), (error: ApiError) =>
+    error.statusCode === 502 && !error.message.includes("private")
+      && error.details === undefined && error.cause === undefined,
+  );
+  assert.doesNotMatch(JSON.stringify(logs.mock.calls.map((call) => call.arguments)), /private/);
+});
+
 test("app data: the creator (admin) can read and write", async () => {
   const repo = dataRepo(DEPLOYED_DATA_APP);
   assert.deepEqual(((await repo.listAppDataTables("app-1")) as any).items[0].name, "items");

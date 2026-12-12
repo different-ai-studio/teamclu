@@ -79,6 +79,15 @@ test("readWecomSsoConfig: off when unset, off when half-set, on when complete", 
   assert.equal(cfg?.suite.suiteId, "s");
   assert.equal(cfg?.loginSuite, undefined);
   assert.equal(cfg?.installTestMode, true);
+  assert.equal(cfg?.loginTicketRelayUrls, undefined);
+});
+
+test("readWecomSsoConfig: login ticket relay keeps only https URLs", () => {
+  const cfg = readWecomSsoConfig({
+    WECOM_SUITE_ID: "s", WECOM_SUITE_SECRET: "x", WECOM_CALLBACK_TOKEN: "t", WECOM_CALLBACK_AES_KEY: AES_KEY,
+    WECOM_LOGIN_TICKET_RELAY_URLS: " https://api.dev.example.test/v1/auth/sso/wecom/suite-callback , http://plain.test/x, nope ",
+  });
+  assert.deepEqual(cfg?.loginTicketRelayUrls, ["https://api.dev.example.test/v1/auth/sso/wecom/suite-callback"]);
 });
 
 // ── service with an in-memory store ───────────────────────────────────────
@@ -478,6 +487,61 @@ test("suite callback: suite_ticket is stored, cancel_auth unbinds", async () => 
   forged.query.set("msg_signature", wecomSignature("someone-elses-token", "1", "n", forged.encrypt));
   assert.equal((await svc.handleSuiteCallback({ method: "POST", query: forged.query, body: forged.body })).status, 403);
   assert.equal(mem.tickets.has("wecom:wwforged"), false);
+});
+
+test("suite callback: the login suite's ticket is relayed as received, and the receiver accepts it", async () => {
+  const LOGIN_CB = { token: "login-token", encodingAesKey: "b".repeat(43) };
+  const LOGIN_SUITE = { suiteId: "wwloginsuite", suiteSecret: "loginsecret" };
+  const RELAY = "https://api.dev.example.test/v1/auth/sso/wecom/suite-callback";
+  const sent: { url: string; body: string }[] = [];
+  const pending: Promise<unknown>[] = [];
+  const mem = memoryStore();
+  const prod = createSsoService({
+    background: (_label, task) => { pending.push(task()); },
+    relayFetch: (async (url: string, init: any) => { sent.push({ url, body: init.body }); return new Response("success"); }) as any,
+    store: mem.store,
+    wecom: {
+      config: { suite: SUITE, loginSuite: LOGIN_SUITE, callback: CB, loginCallback: LOGIN_CB, loginTicketRelayUrls: [RELAY] },
+      client: createWecomClient({ fetchImpl: fakeWecomFetch([]) as any, loadSuiteTicket: (s) => mem.store.loadSuiteTicket("wecom", s) }),
+    },
+    refreshSession: async () => ({}),
+  });
+  const sign = (xml: string, key: typeof CB, receiveId: string) => {
+    const encrypt = encryptWecomMessage(key, xml, receiveId);
+    return {
+      query: new URLSearchParams({ timestamp: "7", nonce: "nn", msg_signature: wecomSignature(key.token, "7", "nn", encrypt) }),
+      body: `<xml><ToUserName><![CDATA[${receiveId}]]></ToUserName><Encrypt><![CDATA[${encrypt}]]></Encrypt></xml>`,
+    };
+  };
+
+  // The app's own ticket and other events stay on this deployment.
+  const appTicket = sign("<xml><SuiteId>wwsuite</SuiteId><InfoType>suite_ticket</InfoType><SuiteTicket>APP</SuiteTicket></xml>", CB, "wwsuite");
+  await prod.handleSuiteCallback({ method: "POST", query: appTicket.query, body: appTicket.body });
+  await Promise.all(pending);
+  assert.equal(sent.length, 0);
+
+  const loginTicket = sign("<xml><SuiteId>wwloginsuite</SuiteId><InfoType>suite_ticket</InfoType><SuiteTicket>LT</SuiteTicket></xml>", LOGIN_CB, "wwloginsuite");
+  assert.equal((await prod.handleSuiteCallback({ method: "POST", query: loginTicket.query, body: loginTicket.body })).text, "success");
+  await Promise.all(pending);
+  assert.equal(mem.tickets.get("wecom:wwloginsuite"), "LT");
+  assert.equal(sent.length, 1);
+  const forwarded = new URL(sent[0].url);
+  assert.equal(forwarded.origin + forwarded.pathname, RELAY);
+  assert.equal(sent[0].body, loginTicket.body);
+
+  // A deployment with its own app but the same login key pair stores it.
+  const devMem = memoryStore();
+  const dev = createSsoService({
+    store: devMem.store,
+    wecom: {
+      config: { suite: { suiteId: "wwdevsuite", suiteSecret: "d" }, loginSuite: LOGIN_SUITE, callback: { token: "dev-token", encodingAesKey: "c".repeat(43) }, loginCallback: LOGIN_CB },
+      client: createWecomClient({ fetchImpl: fakeWecomFetch([]) as any, loadSuiteTicket: (s) => devMem.store.loadSuiteTicket("wecom", s) }),
+    },
+    refreshSession: async () => ({}),
+  });
+  const res = await dev.handleSuiteCallback({ method: "POST", query: forwarded.searchParams, body: sent[0].body });
+  assert.equal(res.text, "success");
+  assert.equal(devMem.tickets.get("wecom:wwloginsuite"), "LT");
 });
 
 test("no suite_ticket yet → 503 naming the callback", async () => {

@@ -31,7 +31,11 @@ convention independently of GitHub branch protection. Link the relevant issue
 or issues on every PR, including a release PR.
 
 1. For normal work, branch from `dev`. Open the PR against `dev` and link the
-   issue with `Refs #123`. Follow the existing
+   issue with `Fixes #123` when the PR completes it, or `Refs #123` when it
+   only contributes. GitHub honours closing keywords only on PRs into `main`
+   (the default branch), so `close-issues-on-dev-merge.yml` closes the
+   `Fixes` / `Closes` / `Resolves` issues when the PR merges into `dev`.
+   Follow the existing
    [code review process](CONTRIBUTING.md#code-review-process) and squash-merge
    the task PR.
 2. Keep unfinished work on its task branch. If it needs early integration,
@@ -334,11 +338,13 @@ so the upload went out as 53. Setting it by hand cannot fix a rejected upload.
 
 **Tag format must be `ios-v*`** — other formats (e.g. `ios-1.1.5-4`) do not trigger the workflow.
 
-`testflight.yml` also runs on pushes to `main` touching `apps/ios/**`, so the normal
-release flow (merge, then tag) fires it twice for the same commit. A `guard` job
+`testflight.yml` also runs on pushes to `dev` (not `main`) touching `apps/ios/**`,
+so every iOS merge into `dev` reaches TestFlight after a 5-minute debounce. Tagging a
+commit the push already covers fires it twice for the same commit. A `guard` job
 handles that: after the debounce it checks whether HEAD carries an `ios-v*` tag and
-stands down if so, leaving the tag's run to publish. A main push with no tag behind
-it still releases as before.
+stands down if so, leaving the tag's run to publish. A dev push with no tag behind
+it still releases as before. The Expo Android beta APK (`release-android.yml`)
+follows the same branch: pushes to `dev` touching `apps/expo/**`.
 
 ## Deployment
 

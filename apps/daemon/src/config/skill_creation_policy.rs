@@ -4,7 +4,7 @@ use std::path::Path;
 
 use super::workspace_control::WorkspaceControlError;
 
-pub const SKILL_CREATION_POLICY_VERSION: &str = "2026-11-27-v2";
+pub const SKILL_CREATION_POLICY_VERSION: &str = "2026-12-11-v3";
 
 pub const SKILL_CREATION_POLICY: &str = r#"TeamClu skill creation policy:
 - Skills are managed with `amuxd skill` (start with `amuxd skill --help`).
@@ -15,8 +15,12 @@ pub const SKILL_CREATION_POLICY: &str = r#"TeamClu skill creation policy:
 - Do not overwrite an existing or built-in skill.
 - To find a marketplace skill, use `amuxd skill market search <query>`. To add one to the team,
   use `amuxd skill market adopt <slug> --install` (or `adopt`, then `amuxd skill team install <slug> --version <n>`).
+- To publish a personal skill into the team registry for the first time, run
+  `amuxd skill team publish <slug> --from-dir <folder> --summary <text>`.
+  `amuxd skills` is the same command as `amuxd skill`. If a team skill is not in the
+  registry yet, publish it this way — `draft` only edits a skill that is already there.
 - To edit an installed team Skill, use `amuxd skill team draft show|push`.
-  Draft edits stay on this machine until published from the team Skills page.
+  Draft edits stay on this machine until a new version is published from the team Skills page.
   Tell the user: new sessions use the draft; other members are unaffected until publish.
 - Role-specific skills must continue through the role-management workflow."#;
 
@@ -54,6 +58,7 @@ mod tests {
     fn append_policy_is_idempotent() {
         let once = append_policy_to_prompt("Hello");
         assert!(once.contains("amuxd skill create"));
+        assert!(once.contains("amuxd skill team publish"));
         assert_eq!(once, append_policy_to_prompt(&once));
     }
 

@@ -1143,5 +1143,21 @@
   "Add App": "添加应用",
   "Choose Default Agent": "选择默认 Agent",
   "Couldn't set the default agent.": "无法设置默认 Agent。",
-  "Pick an agent": "选择 Agent"
+  "Pick an agent": "选择 Agent",
+  "Scan to sign in": "扫码登录",
+  "On your computer, click the QR code next to your name in the avatar menu, then scan it with your phone.": "在电脑端点击头像菜单里名字右侧的二维码，用手机扫描",
+  "This isn't a TeamClu sign-in code.": "这不是 TeamClu 的登录二维码。",
+  "The desktop declined this sign-in.": "电脑端已拒绝",
+  "The QR code has expired. Open it again on your computer.": "二维码已过期，请在电脑上重新打开",
+  "Sign-in failed. Please try again.": "登录失败，请重试。",
+  "Camera access is off. Turn it on in Settings to scan the QR code.": "相机权限已关闭，请在设置中开启后扫码。",
+  "TeamClu needs the camera to scan the QR code.": "扫码需要使用相机。",
+  "Allow camera": "允许使用相机",
+  "Checking the QR code…": "正在验证二维码…",
+  "Signing in…": "正在登录…",
+  "Confirm the sign-in on your computer": "请在电脑上确认登录",
+  "Scan again": "重新扫码",
+  "Enter this number on your computer to confirm the sign-in": "在电脑上输入这个数字以确认登录",
+  "Sign in with a link?": "用链接登录？",
+  "Only continue if you opened the \"Sign in on your phone\" QR code on your own computer.": "只有当你自己在电脑上打开了「在手机上登录」二维码时才继续。"
 }

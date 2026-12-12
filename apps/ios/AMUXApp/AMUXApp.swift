@@ -104,6 +104,14 @@ struct AMUXApp: App {
     }
 
     private func handle(_ url: URL) {
+        // 扫码登录 deep link (the system camera opens the desktop's QR).
+        // Checked before the scheme list: branded builds use their own scheme.
+        if let code = DeviceLoginQRCode.code(from: url) {
+            NotificationCenter.default.post(
+                name: .amuxDeviceLoginCodeReceived, object: nil, userInfo: ["code": code]
+            )
+            return
+        }
         guard let scheme = url.scheme, ["teamclu", "teamclaw", "amux"].contains(scheme) else { return }
 
         switch url.host {

@@ -130,7 +130,13 @@ Confirmed against real WeCom on self-host (2026-11-26).
   `name`, and the old `get_login_info` stopped returning real names in 2020.
   The desktop asks for a display name on first sign-in instead. Real names
   would need a 代开发自建应用 that each customer admin authorizes.
-- Desktop only. The browser extension and iOS (custom scheme `teamclu://`
-  already passes the redirect check) can follow.
+- Desktop only. Phones cannot use this flow: on a phone the WeCom login page
+  shows only a QR code, and WeCom's mobile SDK login is for a company's
+  self-built app only ("不允许跨企业使用"), with nothing equivalent for
+  third-party or 代开发 apps (checked 2026-12-12). iOS and Expo sign in
+  instead by scanning a QR code from the signed-in desktop, which then
+  confirms (#2322; `/v1/auth/device-login*`, migration
+  `20261212090000_device_login.sql`). That works for any account, WeCom or
+  not.
 - DingTalk and Feishu: add a provider adapter plus env; the provider column
   check already allows them.

@@ -385,7 +385,7 @@ pub struct AppOpsBody {
     pub args: Value,
 }
 
-const READ_ACTIONS: [&str; 25] = [
+const READ_ACTIONS: [&str; 26] = [
     "whoami",
     "agent_show",
     "action_ls",
@@ -409,6 +409,7 @@ const READ_ACTIONS: [&str; 25] = [
     "cron_list",
     "cron_runs",
     "domain_show",
+    "data_rds",
     "data_tables",
     "data_rows",
 ];
@@ -1168,6 +1169,11 @@ async fn resource(
         }
         "domain_verify" => ops.domain_verify(row).await,
         "domain_remove" => ops.domain_remove(row).await,
+        "data_rds" => {
+            let from = need_str(args, "from", "a UTC start timestamp")?;
+            let to = need_str(args, "to", "a UTC end timestamp")?;
+            ops.data_rds(row, &from, &to).await
+        }
         "data_tables" => ops.data_tables(row).await,
         "data_rows" => {
             let table = need_str(args, "table", "a table name")?;

@@ -5,7 +5,7 @@ on:
     tags:
       - "ios-v*"
     branches:
-      - main
+      - dev
     paths:
       - "apps/ios/**"
   workflow_dispatch:
@@ -37,7 +37,7 @@ jobs:
       # in-progress run (concurrency above) and restarts this timer. Tag pushes
       # and workflow_dispatch skip the wait.
       - name: Debounce (batch consecutive iOS merges)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
         run: sleep 300
 
       # The release flow is "merge the iOS PR, then push an ios-v* tag", so both
@@ -49,12 +49,12 @@ jobs:
       #
       # Resolved by deferring to the tag: after the debounce, if this commit now
       # carries an ios-v* tag, that tag's own run is publishing it, so this one
-      # stands down. A main push with no tag behind it still releases as before.
+      # stands down. A dev push with no tag behind it still releases as before.
       - name: Decide whether to publish
         id: decide
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/dev" ]; then
             git fetch --tags --force --quiet
             tags=$(git tag --points-at HEAD | grep '^ios-v' || true)
             if [ -n "$tags" ]; then

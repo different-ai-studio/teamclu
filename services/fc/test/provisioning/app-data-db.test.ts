@@ -5,6 +5,7 @@ import { ensureAppSchema } from "../../src/lib/provisioning/app-postgres.js";
 import { appRoleName, appSchemaName } from "../../src/lib/provisioning/pg-name.js";
 import {
   runAppQuery,
+  makeAppDataOps,
   listTables,
   readRows,
   insertRow,
@@ -610,4 +611,24 @@ test("the app role cannot reach the neighbouring schema even if a name slipped t
       ),
     /permission denied/i,
   );
+});
+
+test("table details load catalog columns and indexes independently of SQL execution", async () => {
+  const pg = await seedApp();
+  try {
+    await pg.exec(`create table ${SCHEMA}.items (id int primary key, name text);
+      grant select on ${SCHEMA}.items to ${ROLE};
+      create index items_name_idx on ${SCHEMA}.items (name)`);
+    const ops = makeAppDataOps(ADMIN_URL, opts(pg).connect);
+    const details = await ops.readTableDetails(TARGET, "items");
+    assert.equal(details.table.name, "items");
+    assert.ok(details.table.columns.some(column => column.name === "name"));
+    assert.ok(details.indexes.some(index => index.name === "items_name_idx"));
+    await assert.rejects(ops.readTableDetails(TARGET, "missing"), { code: "table_not_found" });
+    await assert.rejects(ops.runSql(TARGET, "account", {
+      operationId: "00000000-0000-4000-8000-000000000000", mode: "query", sql: "select 1",
+    }), { code: "app_sql_unavailable" });
+  } finally {
+    await pg.close();
+  }
 });
