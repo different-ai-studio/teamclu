@@ -385,7 +385,7 @@ pub struct AppOpsBody {
     pub args: Value,
 }
 
-const READ_ACTIONS: [&str; 24] = [
+const READ_ACTIONS: [&str; 25] = [
     "whoami",
     "agent_show",
     "action_ls",
@@ -404,6 +404,7 @@ const READ_ACTIONS: [&str; 24] = [
     "list",
     "status",
     "logs",
+    "fc",
     "env_list",
     "cron_list",
     "cron_runs",
@@ -948,6 +949,7 @@ async fn resource(
     args: &Value,
 ) -> Result<Value, OpError> {
     match action {
+        "fc" => ops.fc_observability(row, args).await,
         // An app's main session and its visitor actions (spec 2026-11-29).
         "agent_show" => ops.agent_show(row).await,
         "agent_enable" => {

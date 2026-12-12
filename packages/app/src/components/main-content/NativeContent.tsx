@@ -19,6 +19,7 @@ import {
   decodeAppSettingsTarget,
   decodeAppFilesTarget,
   decodeAppLogsTarget,
+  decodeAppObservabilityTarget,
   isAppCreateTarget,
   isAppLibraryTarget,
 } from "@/lib/tabs/app-tabs"
@@ -53,6 +54,10 @@ const TeamShareTabContent = lazyNamed(
 const AppDataTabContent = lazyNamed(
   () => import("@/components/apps/AppDataTabContent"),
   "AppDataTabContent",
+)
+const AppFcObservabilityTabContent = lazyNamed(
+  () => import("@/components/apps/AppFcObservabilityTabContent"),
+  "AppFcObservabilityTabContent",
 )
 const AppLogsTabContent = lazyNamed(
   () => import("@/components/apps/AppLogsTabContent"),
@@ -126,6 +131,9 @@ function resolveNativeBody(target: string) {
 
   const appData = decodeAppDataTarget(target)
   if (appData) return <AppDataTabContent target={target} />
+
+  const observability = decodeAppObservabilityTarget(target)
+  if (observability) return <AppFcObservabilityTabContent key={observability.appId} appId={observability.appId} />
 
   const appLogs = decodeAppLogsTarget(target)
   if (appLogs) return <AppLogsTabContent appId={appLogs.appId} />

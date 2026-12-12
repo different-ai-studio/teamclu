@@ -10,6 +10,9 @@ import type { AppLogEntry, AppLogsResult } from '@/lib/backend/types'
 
 interface AppLogsTabContentProps {
   appId: string
+  appOutputOnly?: boolean
+  initialRequestId?: string
+  initialSinceMinutes?: number
 }
 
 type Kind = 'app' | 'request' | 'all'
@@ -18,8 +21,8 @@ type Kind = 'app' | 'request' | 'all'
 const WINDOWS = [15, 60, 6 * 60, 24 * 60, 7 * 24 * 60] as const
 
 function windowLabel(minutes: number): string {
-  if (minutes < 60) return `${minutes}m`
-  if (minutes < 24 * 60) return `${minutes / 60}h`
+  if (minutes < 60 || minutes % 60 !== 0) return `${minutes}m`
+  if (minutes < 24 * 60 || minutes % (24 * 60) !== 0) return `${minutes / 60}h`
   return `${minutes / (24 * 60)}d`
 }
 
@@ -46,15 +49,17 @@ const LEVEL_CLASS: Record<AppLogEntry['level'], string> = {
  * reconstructs it from Function Compute's framing, and this is what makes that
  * reachable: click it and the view narrows to that one request.
  */
-export function AppLogsTabContent({ appId }: AppLogsTabContentProps) {
+export function AppLogsTabContent({ appId, appOutputOnly, initialRequestId, initialSinceMinutes = 60 }: AppLogsTabContentProps) {
   const { t } = useTranslation()
   const app = useAppsStore((s) => s.items.find((a) => a.id === appId) ?? null)
 
   const [kind, setKind] = React.useState<Kind>('app')
-  const [sinceMinutes, setSinceMinutes] = React.useState<number>(60)
+  const [sinceMinutes, setSinceMinutes] = React.useState<number>(initialSinceMinutes)
+  const windows = appOutputOnly && !WINDOWS.some((value) => value === initialSinceMinutes)
+    ? [...WINDOWS, initialSinceMinutes].sort((a, b) => a - b) : WINDOWS
   const [search, setSearch] = React.useState('')
   const [contains, setContains] = React.useState('')
-  const [requestId, setRequestId] = React.useState<string | null>(null)
+  const [requestId, setRequestId] = React.useState<string | null>(initialRequestId ?? null)
   const [result, setResult] = React.useState<AppLogsResult | null | 'loading'>('loading')
   const [error, setError] = React.useState<string | null>(null)
 
@@ -85,7 +90,7 @@ export function AppLogsTabContent({ appId }: AppLogsTabContentProps) {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      <header className="shrink-0 border-b border-border-soft px-4 py-3">
+      {!appOutputOnly && <header className="shrink-0 border-b border-border-soft px-4 py-3">
         <h2 className="flex items-center gap-2 text-[13px] font-semibold text-foreground">
           <ScrollText className="h-4 w-4" />
           {t('apps.logs.title', '运行日志')}
@@ -95,10 +100,10 @@ export function AppLogsTabContent({ appId }: AppLogsTabContentProps) {
             name: app?.name ?? appId,
           })}
         </p>
-      </header>
+      </header>}
 
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border-soft px-3 py-2">
-        <div className="flex items-center gap-0.5 rounded-[7px] bg-paper p-0.5">
+        {!appOutputOnly && <div className="flex items-center gap-0.5 rounded-[7px] bg-paper p-0.5">
           {(['app', 'request', 'all'] as const).map((k) => (
             <button
               key={k}
@@ -119,10 +124,10 @@ export function AppLogsTabContent({ appId }: AppLogsTabContentProps) {
                   : t('apps.logs.kindAll', '全部')}
             </button>
           ))}
-        </div>
+        </div>}
 
         <div className="flex items-center gap-0.5 rounded-[7px] bg-paper p-0.5">
-          {WINDOWS.map((m) => (
+          {windows.map((m) => (
             <button
               key={m}
               type="button"

@@ -1607,6 +1607,86 @@ export interface AppLogEntry {
   coldStart?: boolean | null;
 }
 
+export interface AppFcQuery {
+  kind: AppFcEntry["kind"];
+  from: string;
+  to: string;
+  limit?: number;
+  cursor?: string;
+  instanceId?: string;
+  requestId?: string;
+  path?: string;
+  statusCode?: number;
+  coldStart?: boolean;
+  minExecutionMs?: number;
+  qualifier?: string;
+  eventType?: string;
+}
+
+export interface AppFcInvocation {
+  kind: "invocations";
+  ts: string;
+  requestId: string;
+  instanceId?: string;
+  startedAt?: string;
+  executionStartedAt?: string;
+  endedAt?: string;
+  endEstimated?: boolean;
+  scheduleMs?: number;
+  executionMs?: number;
+  durationMs?: number;
+  path?: string;
+  method?: string;
+  statusCode?: number;
+  coldStart?: boolean;
+  coldStartMs?: number;
+  functionError?: boolean;
+  errorType?: string;
+  qualifier?: string;
+  versionId?: string;
+  invocationType?: string;
+  retryCount?: number;
+  memoryUsageMB?: number;
+  memoryMB?: number;
+}
+
+export interface AppFcInstanceMetric {
+  kind: "instance-metrics";
+  ts: string;
+  instanceId: string;
+  agePeriodSeconds?: number;
+  cpuPercent?: number;
+  cpuQuotaPercent?: number;
+  memoryUsageMB?: number;
+  memoryLimitMB?: number;
+  concurrentRequests?: number;
+  rxBytes?: number;
+  txBytes?: number;
+  rxTotalBytes?: number;
+  txTotalBytes?: number;
+}
+
+export interface AppFcInstanceEvent {
+  kind: "instance-events";
+  ts: string;
+  instanceId: string;
+  eventType: string;
+  reason?: string;
+}
+
+export type AppFcEntry = AppFcInvocation | AppFcInstanceMetric | AppFcInstanceEvent;
+
+export interface AppFcPage {
+  kind: AppFcEntry["kind"];
+  from: string;
+  to: string;
+  status: "ok" | "no_data" | "not_collected" | "partial";
+  truncated: boolean;
+  partialReason?: "scan_budget" | "sls_incomplete";
+  nextCursor: string | null;
+  items: AppFcEntry[];
+}
+
 export interface AppLogsQuery {
   /** How far back to read. Server clamps to the retention period. */
   sinceMinutes?: number;
@@ -1867,6 +1947,7 @@ export interface AppsBackend {
    * Same tier as the data browser: a log line carries whatever the app decided
    * to print, which is its users' data.
    */
+  readAppFcObservability(appId: string, query: AppFcQuery): Promise<AppFcPage>;
   readAppLogs(appId: string, query?: AppLogsQuery): Promise<AppLogsResult | null>;
 }
 

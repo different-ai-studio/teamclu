@@ -6188,6 +6188,43 @@ test("runtime info reports changed provider health check", async () => {
   assert.deepEqual(info.currentDeployment.driftFields, ["healthCheckPath"]);
 });
 
+const FC_QUERY = { kind: "instance-metrics", from: "2026-12-11T09:40:00Z", to: "2026-12-11T09:45:00Z" };
+
+test("FC telemetry requires app write access before querying the provider", async () => {
+  const deps = { appFcObservability: async () => assert.fail("provider must not be called") };
+  const read = logsRepo(LIVE_APP, { level: "view", actorId: "member-other", ...deps });
+  await assert.rejects(() => read.getAppFcObservability("app-1", FC_QUERY), { statusCode: 403, code: "app_fc_forbidden" });
+  const stranger = logsRepo(LIVE_APP, { actorId: "member-other", ...deps });
+  assert.equal(await stranger.getAppFcObservability("app-1", FC_QUERY), null);
+  const undeployed = logsRepo({ ...APP_ROW, fc_status: "not_deployed" }, deps);
+  assert.equal((await undeployed.getAppFcObservability("app-1", FC_QUERY))?.status, "not_collected");
+});
+
+test("FC telemetry distinguishes an empty window, disabled collection, and provider denial", async () => {
+  const app = { ...LIVE_APP, fc_function_name: "tc-app-legacy-name" };
+  const appLogDestination = { project: "project", logstore: "app-logs" };
+  const emptyReader = async (functionName: string) => {
+    assert.equal(functionName, "tc-app-legacy-name");
+    return { status: "no_data", items: [] };
+  };
+  for (const enabled of [true, false]) {
+    const repo = logsRepo(app, {
+      appFcObservability: emptyReader, appLogDestination,
+      readAppFunction: async (name: string) => {
+        assert.equal(name, "tc-app-legacy-name");
+        return { logConfig: { ...appLogDestination, enableInstanceMetrics: enabled } };
+      },
+    });
+    assert.equal((await repo.getAppFcObservability("app-1", FC_QUERY))?.status, enabled ? "no_data" : "not_collected");
+  }
+  const denied = logsRepo(app, {
+    appFcObservability: async () => { throw Object.assign(new Error("provider says forbidden"), { code: "Unauthorized" }); },
+  });
+  await assert.rejects(() => denied.getAppFcObservability("app-1", FC_QUERY), {
+    statusCode: 403, code: "app_fc_provider_forbidden",
+  });
+});
+
 test("app logs: the function name comes off the row, and the query is clamped", async () => {
   // Clamped here rather than trusted: `limit` decides how much text lands in
   // the caller's context, and the window is bounded by what SLS still holds.

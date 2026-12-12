@@ -10077,6 +10077,95 @@ paths:
           $ref: "#/components/responses/Error"
         "503":
           $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/fc-observability:
+    get:
+      operationId: readAppFcObservability
+      summary: Read Function Compute telemetry for an app
+      description: |
+        Requires write or admin on the app. Callers with read access receive
+        403; callers who cannot see the app receive 404. The server resolves
+        the function and logstore. Results follow SLS log time, newest first,
+        using a fixed whole-second UTC window of at most 14 days.
+        Continue while nextCursor is present, even if items is empty. Repeat
+        the same window and filters on subsequent requests. For sls_incomplete,
+        retry the request or narrow the window. Late ingestion can shift SLS
+        offsets; rerun the window to include late arrivals.
+        Look up an invocation by requestId, then use its instanceId with
+        instance-metrics and instance-events.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - name: kind
+          in: query
+          required: true
+          schema: { type: string, enum: [invocations, instance-metrics, instance-events] }
+        - name: from
+          in: query
+          required: true
+          description: Inclusive whole-second RFC 3339 start.
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          required: true
+          description: Exclusive whole-second RFC 3339 end.
+          schema: { type: string, format: date-time }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+        - name: cursor
+          in: query
+          description: Continuation from a previous page.
+          schema: { type: string, maxLength: 128 }
+        - name: instanceId
+          in: query
+          description: Exact instance ID.
+          schema: { type: string, maxLength: 1024 }
+        - name: requestId
+          in: query
+          description: Exact request ID. Invocations only.
+          schema: { type: string, maxLength: 1024 }
+        - name: path
+          in: query
+          description: Exact path without query or fragment. Invocations only.
+          schema: { type: string, maxLength: 1024 }
+        - name: statusCode
+          in: query
+          description: Exact HTTP status code. Invocations only.
+          schema: { type: integer, minimum: 100, maximum: 599 }
+        - name: coldStart
+          in: query
+          description: Filter by cold-start flag. Invocations only.
+          schema: { type: boolean }
+        - name: minExecutionMs
+          in: query
+          description: Inclusive lower bound on FC execution latency. Invocations only.
+          schema: { type: number, minimum: 0 }
+        - name: qualifier
+          in: query
+          description: Exact version or alias qualifier. Invocations only.
+          schema: { type: string, maxLength: 1024 }
+        - name: eventType
+          in: query
+          description: Exact event type. Instance events only.
+          schema: { type: string, maxLength: 1024 }
+      responses:
+        "200":
+          description: A page of raw, unaggregated app telemetry.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppFcObservabilityPage" }
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "502":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
   /v1/apps/{appId}/membership:
     get:
       operationId: getAppMembership
@@ -12650,6 +12739,89 @@ components:
         to:
           type: [string, "null"]
           format: date-time
+    AppFcObservabilityPage:
+      type: object
+      required: [kind, from, to, status, truncated, nextCursor, items]
+      properties:
+        kind: { type: string, enum: [invocations, instance-metrics, instance-events] }
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        status:
+          type: string
+          enum: [ok, no_data, not_collected, partial]
+          description: >-
+            no_data means no matching rows on a complete page; not_collected
+            means no rows and the app or its configured destination lacks
+            collection. This is based on current configuration; old data may
+            still exist. partial means the scan budget or SLS incomplete
+            response limited this page. Client or provider permission errors use 403.
+        truncated: { type: boolean, description: True when the scan budget or SLS incomplete response limited the page. }
+        partialReason:
+          type: string
+          enum: [scan_budget, sls_incomplete]
+          description: A scan budget cutoff has a continuation. A persistently incomplete SLS page requires a retry or a narrower window.
+        nextCursor: { type: [string, "null"], description: Repeat the window and filters with this cursor to continue. }
+        items:
+          type: array
+          items:
+            oneOf:
+              - $ref: "#/components/schemas/AppFcInvocation"
+              - $ref: "#/components/schemas/AppFcInstanceMetric"
+              - $ref: "#/components/schemas/AppFcInstanceEvent"
+    AppFcInvocation:
+      type: object
+      required: [kind, ts, requestId]
+      properties:
+        kind: { const: invocations }
+        ts: { type: string, format: date-time, description: SLS log time. }
+        requestId: { type: string }
+        instanceId: { type: string }
+        startedAt: { type: string, format: date-time }
+        executionStartedAt: { type: string, format: date-time }
+        endedAt: { type: string, format: date-time }
+        endEstimated: { type: boolean, description: True if calculated from execution start and FC execution latency. }
+        scheduleMs: { type: number }
+        executionMs: { type: number }
+        durationMs: { type: number, description: FC durationMs field. }
+        path: { type: string, description: Request path with query and fragment removed. }
+        method: { type: string }
+        coldStart: { type: boolean }
+        coldStartMs: { type: number }
+        statusCode: { type: integer }
+        functionError: { type: boolean }
+        errorType: { type: string }
+        qualifier: { type: string }
+        versionId: { type: string }
+        invocationType: { type: string }
+        retryCount: { type: integer }
+        memoryUsageMB: { type: number }
+        memoryMB: { type: number }
+    AppFcInstanceMetric:
+      type: object
+      required: [kind, ts, instanceId]
+      properties:
+        kind: { const: instance-metrics }
+        ts: { type: string, format: date-time, description: Original sample time. Samples are returned at FC's native cadence. }
+        instanceId: { type: string }
+        agePeriodSeconds: { type: number, description: Native collection interval in seconds when reported by FC. }
+        cpuPercent: { type: number, description: Percent of vCPU. }
+        cpuQuotaPercent: { type: number, description: Percent of vCPU. }
+        memoryUsageMB: { type: number, description: MB as reported by FC. }
+        memoryLimitMB: { type: number, description: MB as reported by FC. }
+        concurrentRequests: { type: integer, description: Request count at sample time. }
+        rxBytes: { type: number, description: Inbound bytes during this sample interval. }
+        txBytes: { type: number, description: Outbound bytes during this sample interval. }
+        rxTotalBytes: { type: number, description: Cumulative inbound bytes since instance start. }
+        txTotalBytes: { type: number, description: Cumulative outbound bytes since instance start. }
+    AppFcInstanceEvent:
+      type: object
+      required: [kind, ts, instanceId, eventType]
+      properties:
+        kind: { const: instance-events }
+        ts: { type: string, format: date-time, description: FC event occurrence time or the SLS row time if unavailable. }
+        instanceId: { type: string }
+        eventType: { type: string }
+        reason: { type: string }
     AppGitHead:
       type: object
       required: [sha, branch, deployedSha, undeployedCommits]

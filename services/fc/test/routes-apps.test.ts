@@ -530,6 +530,27 @@ test("GET /v1/apps/:id/logs forwards the query and 404s on null", async () => {
   );
 });
 
+test("FC observability route forwards the window and filters without accepting a function target", async () => {
+  const { router, routes } = makeRouter();
+  registerApps(router);
+  const handler = routes.find((r) => r[0] === "GET" && r[1] === "/v1/apps/:appId/fc-observability")[2];
+  const query = new URLSearchParams("kind=invocations&from=2026-12-11T09:40:00Z&to=2026-12-11T09:45:00Z&requestId=req-1&functionName=another-app");
+  const reply = await handler({
+    params: { appId: "app-1" }, query,
+    repository: {
+      getAppFcObservability: async (id: string, args: Record<string, string>) => {
+        assert.equal(id, "app-1");
+        assert.equal(args.from, query.get("from"));
+        assert.equal(args.to, query.get("to"));
+        assert.equal(args.requestId, "req-1");
+        assert.equal(args.functionName, undefined);
+        return { status: "no_data", items: [] };
+      },
+    },
+  });
+  assert.deepEqual(reply.body, { status: "no_data", items: [] });
+});
+
 // --- App data browser routes ------------------------------------------------
 
 test("GET /v1/apps/:id/data/tables forwards the app id and 404s on null", async () => {

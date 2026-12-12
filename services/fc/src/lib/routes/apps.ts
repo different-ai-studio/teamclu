@@ -1,3 +1,4 @@
+import { APP_FC_QUERY_KEYS } from "../provisioning/app-fc-observability.js";
 import { makeUndeployStore, runAppUndeployTick } from "../app-undeploy-runner.js";
 import { makeAppUndeployDeps } from "../provisioning/app-undeploy-config.js";
 import { ApiError } from "../http-utils.js";
@@ -298,6 +299,14 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
       contains: ctx.query.get("contains"),
       requestId: ctx.query.get("requestId"),
     });
+    if (!out) throw new ApiError(404, "not_found", "app not found");
+    return { body: out };
+  });
+
+  router.get("/v1/apps/:appId/fc-observability", async (ctx) => {
+    const appId = decodeURIComponent(ctx.params.appId);
+    const query = Object.fromEntries(APP_FC_QUERY_KEYS.map((key) => [key, ctx.query.get(key)]));
+    const out = await ctx.repository.getAppFcObservability(appId, query);
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
   });
