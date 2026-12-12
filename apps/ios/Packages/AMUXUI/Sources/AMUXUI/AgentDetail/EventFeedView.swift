@@ -893,10 +893,14 @@ struct ErrorBlockView: View {
             if plain {
                 content.padding(.vertical, 4)
             } else {
+                // Pebble glass, like other people's bubbles: the icon and
+                // text carry the error colour. A cinnabarDeep tint renders
+                // as a solid block on iOS 26 glass and swallows the
+                // same-coloured text.
                 content
                     .padding(12)
                     .liquidGlass(in: RoundedRectangle(cornerRadius: 12),
-                                 tint: Color.amux.cinnabarDeep,
+                                 tint: Color.amux.pebble,
                                  interactive: false)
             }
         }
