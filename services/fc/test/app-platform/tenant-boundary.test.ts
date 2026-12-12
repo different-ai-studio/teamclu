@@ -71,7 +71,7 @@ function scan(): Map<string, string[]> {
       const tokens = offendingTokens(stripComments(readFileSync(path, "utf8")))
         // PostgreSQL's role catalog verifies the dedicated SQL login has no
         // database role grants. This is separate from TeamClu membership.
-        .filter(token => rel !== "lib/provisioning/app-data-sql.ts"
+        .filter(token => rel !== "lib/provisioning/app-sql-reader-catalog.ts"
           || (token !== "pg_auth_members" && token !== "member"));
       if (tokens.length) found.set(rel, tokens);
     }

@@ -11,14 +11,30 @@ Configure each participating Cloud API replica with the following values in the 
 | `APPS_DB_ADMIN_URL` | Existing App database endpoint and catalog guard login. The guard takes short, App-local table locks using fixed SQL. |
 | `APPS_SQL_WORKBENCH_CONTROL_URL` | Direct or session-capable PostgreSQL connection to a dedicated control database. Replicas sharing an admission limit use the same database and login. Keep that database inaccessible to App runtime and reader roles. The control login needs `track_activities=on` so it can locate its own operations. |
 | `APPS_SQL_WORKBENCH_COORDINATION_KEY` | Random secret of at least 32 bytes, identical across participating replicas. |
-| `APPS_SQL_WORKBENCH_ROLE_PASSWORDS` | JSON object whose keys are enabled App UUIDs and whose values are their separate SQL reader passwords. A missing key disables query and estimate for that App. |
+| `APPS_SQL_WORKBENCH_READER_KEY` | Optional, stable 32-byte random key encoded as 64 hex digits. Enables automatic reader provisioning for the profile. Store it as a secret shared across Cloud API replicas and the backfill command. Keep it separate from the coordination key. |
+| `APPS_SQL_WORKBENCH_ROLE_PASSWORDS` | Existing App UUID to reader password map. When configured, its entries take precedence over derived credentials and keep their current passwords. |
 | `APPS_SQL_WORKBENCH_LOGGING_VERIFIED` | Set to `1` after verifying that provider and gateway query capture are disabled for the reader connections. |
 
-Use PostgreSQL 17 for the reader backend. Derive the reader login as `app_sql_<app UUID with underscores instead of hyphens>`. The workbench uses the App's existing organization database and App schema names. Provision a distinct `LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS` role with a connection limit of 1 or 2. Grant `USAGE` on the App schema and `SELECT` on the intended App tables, and no role membership, object ownership or grant options. Apply the same grants to new tables during migrations if they should be queryable. The workbench verifies the effective grants in each transaction. Validate that privileges inherited from `PUBLIC` meet those checks before configuring the App.
+Use PostgreSQL 17 for the reader backend. The login is `app_sql_<app UUID with underscores instead of hyphens>`. Readers use the App's organization database and schema. Give each reader `LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`, a connection limit of 1 or 2, `USAGE` on the App schema and `SELECT` on eligible tables. The workbench verifies the effective grants in each transaction, including privileges inherited from `PUBLIC`.
 
 For the reader role verify `temp_file_limit` is at most 64 MiB. Verify `log_statement=none`, `log_duration=off`, `log_min_duration_sample=-1`, `log_transaction_sample_rate=0`, and `log_min_messages=panic` on a fresh reader connection. The `panic` threshold filters routine slow-statement, error-statement and lock-wait messages from the PostgreSQL server log. Where loaded, disable `auto_explain`, pgAudit statement and object auditing, and `pg_stat_statements` capture for this login. Before marking logging verified, use disposable queries with distinctive synthetic markers to check database, gateway and provider capture, including slow and failed queries. The Cloud API audit event contains caller and App IDs, operation kind, elapsed time, outcome, and result counts. It excludes the literal and the result contents.
 
 Keep DDL privileges with the authorized App migration and provisioning roles. The engine allows ordinary App tables and a bounded subset of scalar expressions and built-ins. Tables with row security, expression or partial indexes, custom indexed operators, custom column types, partitions, rules or other unsupported dependencies can still be inspected with the table browser. Query and plan requests referencing them are rejected.
+
+## Automatic reader provisioning
+
+Enable `APPS_SQL_WORKBENCH_READER_KEY` for a profile after verifying its shared control database, PostgreSQL and provider/gateway logging configuration. The profile's provisioner must be able to create and configure reader roles, grant schema usage, and grant table privileges directly or through the App's runtime role. Check these capabilities on a synthetic App before enabling the profile. The key must remain stable: rotating it by itself makes automatic reader logins fail. Preserve an existing manual entry in `APPS_SQL_WORKBENCH_ROLE_PASSWORDS` if it should keep using its existing login.
+
+Data App database initialization provisions the reader and App runtime login together. Deploy finalization reconciles the grants after the App migrations have run. It grants only eligible tables in that App's schema, excludes `_teamclu_` tables, and never configures broad default privileges. Existing manual readers keep their login settings and password. Apps without an initialized reader cannot run queries or estimates, and all queries still pass the live role and logging checks.
+
+For existing data Apps, prepare a trusted inventory from the platform App records, containing `orgId`, `appId`, and `slug` for the Apps on a single profile. From the built Cloud API, load only that profile's existing environment and run:
+
+```bash
+node dist/ops/backfill-app-sql-readers.js --check inventory.json
+node dist/ops/backfill-app-sql-readers.js --apply inventory.json
+```
+
+`--check` reports whether each reader exists without creating it. `--apply` provisions or reconciles each App in its own transaction, then verifies a synthetic query on its actual reader login. Re-running keeps working passwords intact. The command exits nonzero if any App fails and emits only App IDs and statuses. The manifest contains no credentials.
 
 ## Verify an enabled App
 

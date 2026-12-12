@@ -1,6 +1,7 @@
 import postgres from "postgres";
 import { ApiError } from "../http-utils.js";
-import { appRoleName, appSchemaName, orgDatabaseName } from "./pg-name.js";
+import { appSchemaName, orgDatabaseName, workbenchReaderRole } from "./pg-name.js";
+import { workbenchRolePredicate, workbenchTablePredicate } from "./app-sql-reader-catalog.js";
 import { withDatabaseName } from "./app-postgres.js";
 import type { AppDataTarget } from "./app-data-db.js";
 import type { AppDataSqlInput, AppDataSqlResult } from "./app-data-sql-contract.js";
@@ -16,9 +17,7 @@ const MAX_INLINE_JSONB_BYTES = 16 * 1024;
 const MAX_INLINE_BINARY_BYTES = (MAX_CELL_CHARS - 2) / 2;
 type Select = Awaited<ReturnType<typeof compileWorkbenchSelect>>;
 
-export function workbenchReaderRole(appId: string): string {
-  return appRoleName(appId).replace(/^app_/, "app_sql_");
-}
+export { workbenchReaderRole } from "./pg-name.js";
 
 export function workbenchUnavailable(): ApiError {
   return new ApiError(503, "app_sql_unavailable", "the SQL workbench is not configured for this app");
@@ -140,10 +139,7 @@ async function verifyReader(tx: postgres.TransactionSql, database: string, schem
       and case when current_setting('temp_file_limit') = '-1' then false
         else pg_size_bytes(current_setting('temp_file_limit')) <= 64 * 1024 * 1024 end
       and exists (
-        select 1 from pg_roles r where r.rolname = current_user and r.rolcanlogin and not r.rolsuper
-          and not r.rolinherit and not r.rolcreatedb and not r.rolcreaterole and not r.rolreplication
-          and not r.rolbypassrls and r.rolconnlimit between 1 and 2
-          and not exists (select 1 from pg_auth_members m where m.member = r.oid)
+        select 1 from pg_roles r where r.rolname = current_user and ${workbenchRolePredicate(tx)}
       )
       and not has_database_privilege(current_database(), 'CREATE')
       and exists (select 1 from pg_namespace n where n.nspname = ${schema} and has_schema_privilege(n.oid, 'USAGE'))
@@ -193,29 +189,7 @@ async function verifyTables(tx: postgres.TransactionSql, schema: string, select:
       '[]'::json
     ) as columns from pg_class c join pg_namespace n on n.oid = c.relnamespace
     where n.nspname = ${schema} and c.relname::text in (select jsonb_array_elements_text(${tx.json(select.tables)}))
-      and c.relkind = 'r' and c.relpersistence in ('p', 'u') and not c.relispartition
-      and not c.relrowsecurity and not c.relhasrules
-      and c.relam = (select oid from pg_am where amname = 'heap')
-      and has_table_privilege(c.oid, 'SELECT')
-      and not exists (
-        select 1 from pg_attribute a left join pg_collation co on co.oid = a.attcollation
-        where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
-          and (a.atttypid not in (select v::oid from jsonb_array_elements_text(${tx.json([...WORKBENCH_TYPES.keys()])}) v) or
-            (co.oid is not null and co.collnamespace <> 'pg_catalog'::regnamespace))
-      )
-      and not exists (
-        select 1 from pg_index i join pg_class ic on ic.oid = i.indexrelid
-        where i.indrelid = c.oid and (
-          i.indexprs is not null or i.indpred is not null
-          or not exists (select 1 from pg_am am where am.oid = ic.relam and am.oid < 16384)
-          or exists (
-            select 1 from pg_opclass oc where oc.oid = any(i.indclass) and oc.oid >= 16384
-          ) or exists (
-            select 1 from pg_collation co where co.oid = any(i.indcollation) and co.collnamespace <> 'pg_catalog'::regnamespace
-          )
-        )
-      )
-      and not exists (select 1 from pg_statistic_ext s where s.stxrelid = c.oid and s.stxexprs is not null)`;
+      and has_table_privilege(c.oid, 'SELECT') and ${workbenchTablePredicate(tx)}`;
   const safe: { relname: string; columns: string[] }[] = select.tables.length
     ? await cancellable(query, query, signal)
     : [];

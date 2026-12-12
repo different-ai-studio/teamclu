@@ -1,3 +1,4 @@
+import { provisionWorkbenchReader, type WorkbenchReaderProvision } from "./app-sql-reader-provision.js";
 import postgres from "postgres";
 import { appSchemaName, appRoleName, orgDatabaseName } from "./pg-name.js";
 import { logPgNotice, withoutStatementContext } from "./pg-notice.js";
@@ -161,6 +162,7 @@ export interface ProvisionAppPostgresParams {
   appId: string;
   slug: string;
   password: string;
+  workbenchReader?: WorkbenchReaderProvision;
   /** See {@link ProvisionParams.preserveExistingPassword}. */
   preserveExistingPassword?: boolean;
 }
@@ -181,15 +183,21 @@ export async function provisionAppPostgres(
   const orgDbUrl = withDatabaseName(adminUrl, database);
   const sql = connect(orgDbUrl);
   try {
-    const exec: SqlExecutor = async (statement) => {
-      await sql.unsafe(statement).catch((err) => { throw withoutStatementContext(err); });
-    };
-    return await ensureAppSchema(exec, {
+    const ensure = (db: ReturnType<typeof postgres> | postgres.TransactionSql) => ensureAppSchema(async statement => {
+      await db.unsafe(statement).catch((err) => { throw withoutStatementContext(err); });
+    }, {
       appId: params.appId,
       slug: params.slug,
       password: params.password,
       baseUrl: orgDbUrl,
       preserveExistingPassword: params.preserveExistingPassword,
+    });
+    const reader = params.workbenchReader;
+    if (!reader) return await ensure(sql);
+    return await sql.begin(async tx => {
+      const conn = await ensure(tx);
+      await provisionWorkbenchReader(tx, params, reader);
+      return conn;
     });
   } finally {
     await sql.end({ timeout: 5 }).catch(() => {});
