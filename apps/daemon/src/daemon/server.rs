@@ -274,6 +274,54 @@ pub struct DaemonServer {
     offline_restart_watermark: Arc<std::sync::Mutex<Option<String>>>,
 }
 
+/// The folder to register as this agent's default at startup, or `None` when
+/// nothing should happen: not onboarded, a default already set, or the
+/// defaults read failed (a Cloud API blip is not "no default" — guessing
+/// would promote `~/<product name>` over the agent's real default for good).
+pub(crate) async fn startup_default_workspace_path(backend: &dyn Backend) -> Option<PathBuf> {
+    if backend.team_id().trim().is_empty() || backend.actor_id().trim().is_empty() {
+        return None;
+    }
+    match backend.get_agent_defaults(backend.actor_id()).await {
+        Ok(defaults) if defaults.default_workspace_id.is_none() => {
+            crate::http::workspaces::default_user_workspace_path()
+        }
+        Ok(_) => None,
+        Err(e) => {
+            warn!("startup default workspace: could not read agent defaults: {e}");
+            None
+        }
+    }
+}
+
+/// Create and register [`startup_default_workspace_path`] through the command
+/// loop's `AddWorkspace`, which promotes the first workspace of an agent with
+/// no default — the same pass `POST /v1/workspaces/ensure-default` runs.
+async fn ensure_startup_default_workspace(
+    backend: Arc<dyn Backend>,
+    tx: mpsc::Sender<SockCommand>,
+) {
+    let Some(path) = startup_default_workspace_path(backend.as_ref()).await else {
+        return;
+    };
+    if let Err(e) = std::fs::create_dir_all(&path) {
+        warn!(path = %path.display(), "startup default workspace: create dir failed: {e}");
+        return;
+    }
+    let (reply_tx, reply_rx) = oneshot::channel::<String>();
+    let add = SockCommand::AddWorkspace {
+        path: path.to_string_lossy().into_owned(),
+        reply_tx,
+    };
+    if tx.send(add).await.is_err() {
+        return;
+    }
+    match reply_rx.await {
+        Ok(reply) => info!(path = %path.display(), "startup default workspace: {reply}"),
+        Err(_) => warn!("startup default workspace: command loop dropped the request"),
+    }
+}
+
 /// Single control command parsed off `amuxd.sock`. Variants correspond to the
 /// `cmd` strings written by `cli::process::send_control`.
 #[derive(Debug)]
@@ -1396,6 +1444,16 @@ impl DaemonServer {
                     }
                 }
             });
+        }
+
+        // Give an agent with no default workspace one. The desktop asks for
+        // this (`POST /v1/workspaces/ensure-default`) after onboarding, but a
+        // daemon that joined by invite link (`amuxd init <url>`) has no desktop
+        // to ask, so it ran with no default and no registered folder at all.
+        {
+            let backend = self.backend.clone();
+            let tx = sock_tx.clone();
+            tokio::spawn(async move { ensure_startup_default_workspace(backend, tx).await });
         }
 
         // Forward HTTP `/v1/rpc` dispatches into the command loop, where they
@@ -3079,6 +3137,36 @@ pub(crate) mod tests {
     use rumqttc::{AsyncClient, MqttOptions};
     use std::io;
     use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn startup_default_workspace_only_when_the_agent_has_none() {
+        use crate::backend::mock::MockBackend;
+        use crate::backend::AgentDefaults;
+
+        // Joined by invite: onboarded, no default → register one.
+        let fresh = MockBackend::with_identity("team-x", "agent-invited");
+        assert!(startup_default_workspace_path(&fresh).await.is_some());
+
+        // Already has a default → leave it alone.
+        let set = MockBackend::with_identity("team-x", "agent-desktop");
+        set.state().agent_defaults.insert(
+            "agent-desktop".into(),
+            AgentDefaults {
+                default_agent_type: None,
+                default_workspace_id: Some("ws-1".into()),
+            },
+        );
+        assert!(startup_default_workspace_path(&set).await.is_none());
+
+        // A failed read is not "no default".
+        let blip = MockBackend::with_identity("team-x", "agent-invited");
+        blip.state().agent_defaults_error = Some("503".into());
+        assert!(startup_default_workspace_path(&blip).await.is_none());
+
+        // Not onboarded → nothing to register against.
+        let unclaimed = MockBackend::with_identity("", "agent-invited");
+        assert!(startup_default_workspace_path(&unclaimed).await.is_none());
+    }
 
     #[test]
     pub(crate) fn cloud_rows_to_local_linkable_paths_filters_missing_fs_paths() {

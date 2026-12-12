@@ -258,7 +258,15 @@ impl WorkspaceResolver {
 
         rows.iter().find_map(|row| {
             let path = row.path.as_deref()?.trim();
+            // Another agent's row names a folder on *its* machine; an agent with
+            // no default of its own (a daemon that joined by invite) used to
+            // land in a teammate's `/Users/...` path here.
+            let foreign = row
+                .agent_id
+                .as_deref()
+                .is_some_and(|owner| owner != actor_id);
             if path.is_empty()
+                || foreign
                 || row.archived
                 || conflicting_ids.contains(&row.id)
                 || !super::workspace_path::is_linkable_workspace_path(path)
@@ -862,6 +870,21 @@ mod tests {
             .await
             .expect("the fallback finds this agent's live row");
         assert_eq!(identity.workspace_id, "ws-here");
+    }
+
+    #[tokio::test]
+    async fn default_workspace_fallback_never_picks_another_agents_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().to_string_lossy();
+        let mock = MockBackend::with_identity("team-x", "agent-invited");
+        seed_row(&mock, "ws-teammate", &path, false, Some("agent-teammate"));
+        let backend: Arc<dyn Backend> = Arc::new(mock);
+        let resolver = WorkspaceResolver::new(backend);
+
+        assert!(resolver
+            .resolve_default_workspace(Some("team-x"), "agent-invited")
+            .await
+            .is_none());
     }
 
     #[tokio::test]
