@@ -349,6 +349,19 @@ export function wecomLoginUrl(args: { appId: string; redirectUri: string; state:
   return u.toString();
 }
 
+export function wecomSilentLoginUrl(args: { appId: string; redirectUri: string; state: string }): string {
+  const url = new URL("https://open.weixin.qq.com/connect/oauth2/authorize");
+  url.search = new URLSearchParams({
+    appid: args.appId,
+    redirect_uri: args.redirectUri,
+    response_type: "code",
+    scope: "snsapi_base",
+    state: args.state,
+  }).toString();
+  url.hash = "wechat_redirect";
+  return url.toString();
+}
+
 export function wecomInstallUrl(args: { suiteId: string; preAuthCode: string; redirectUri: string; state: string }): string {
   const u = new URL("https://open.work.weixin.qq.com/3rdapp/install");
   u.searchParams.set("suite_id", args.suiteId);

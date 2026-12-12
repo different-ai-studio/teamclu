@@ -5,6 +5,7 @@ import {
   APP_TTL_SECONDS,
   clearSessionCookie,
   consumeAuthCode,
+  type ConsumeWecomAppCode,
   mintAppSession,
   readCookie,
   serializeSessionCookie,
@@ -55,6 +56,7 @@ export type GateApp = {
 };
 
 export type GateDeps = {
+  consumeWecomAppCode?: ConsumeWecomAppCode;
   /**
    * Live `public.users.id` rows for this auth account with active role bindings
    * in the app org. The row's default `org_id` can differ: team creation and
@@ -175,6 +177,7 @@ async function handleCallback(
   origin: string,
   env: NodeJS.ProcessEnv,
   secure: boolean,
+  consumeWecomCode?: ConsumeWecomAppCode,
 ): Promise<Response> {
   const next = safeNext(url.searchParams.get("next"));
 
@@ -187,7 +190,8 @@ async function handleCallback(
   const claims = await consumeAuthCode(url.searchParams.get("code") ?? "", {
     appId: app.id,
     redirect: origin,
-  });
+    orgId: app.orgId,
+  }, consumeWecomCode);
   if (!claims) {
     // Deliberately a page with a link, not an automatic bounce back to the
     // login service. An expired or replayed code that redirected itself could
@@ -267,7 +271,7 @@ export async function applyAuthGate(
     }
     if (!needsLogin && !app.actionLogin) return answered(redirect(`${origin}/`));
     if (!loginDomain(env)) return answered(misconfigured("未配置登录域名"));
-    return answered(await handleCallback(url, req, app, origin, env, secure));
+    return answered(await handleCallback(url, req, app, origin, env, secure, deps.consumeWecomAppCode));
   }
 
   if (!needsLogin) return PROCEED_ANONYMOUS;

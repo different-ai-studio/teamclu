@@ -980,3 +980,35 @@ test("persisted PATCH/auth-info roundtrip and the same cookie follow current org
   assert.equal((await applyAuthGate(req("/reports",{cookie}),{...stored,createdBy:"user-1"} as GateApp,currentDeps)).response?.status,403,"creator metadata grants no site access");
  });
 });
+
+test("a WeCom app session remains subject to each protected route's role policy", async () => {
+  await withEnv({}, async () => {
+    const target = app({ authScope: "paths", authRules: [{ path: "/staff", auth: "required", roles: ["admin"] }] });
+    const { token } = await mintAuthCode({
+      sub: "wecom-member", email: "wecom-member@teamclu.wecom", appId: APP_ID, redirect: ORIGIN,
+      wecom: { orgId: ORG_A, tenantId: "bound-corp" },
+    });
+    const replayLedger = new Set<string>();
+    const gate = deps({
+      consumeWecomAppCode: async (jti) => !replayLedger.has(jti) && !!replayLedger.add(jti),
+    });
+    const callback = `${APP_AUTH_CALLBACK_PATH}?code=${encodeURIComponent(token)}&next=%2Fstaff`;
+    const existing = await sessionCookie();
+    const current = await applyAuthGate(req(callback + "&login=wecom", { cookie: existing }), target, gate);
+    assert.equal(current.response?.status, 302);
+    assert.equal(current.response?.headers.get("set-cookie"), null);
+    assert.equal(replayLedger.size, 0);
+    const signedIn = await applyAuthGate(req(callback), target, gate);
+    assert.equal(signedIn.response?.status, 302);
+    const cookie = signedIn.response!.headers.get("set-cookie")!.split(";")[0]!;
+    assert.equal((await applyAuthGate(req(callback), target, gate)).response?.status, 400);
+
+    const blocked = await applyAuthGate(req("/staff", { cookie }), target, gate);
+    assert.equal(blocked.response?.status, 403);
+    const allowed = await applyAuthGate(req("/staff", { cookie }), target, { ...gate, resolveVisitorRoles: async () => ["admin"] });
+    assert.equal(allowed.identity?.userId, "wecom-member");
+    const anonymous = await applyAuthGate(req("/public"), target, gate);
+    assert.equal(anonymous.response, null);
+    assert.equal(anonymous.identity, null);
+  });
+});

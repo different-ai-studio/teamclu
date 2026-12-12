@@ -9,7 +9,7 @@ import {
   wecomSignature,
   xmlField,
 } from "../src/lib/sso/wecom-crypto.js";
-import { createWecomClient } from "../src/lib/sso/wecom-client.js";
+import { createWecomClient, wecomSilentLoginUrl } from "../src/lib/sso/wecom-client.js";
 import {
   createSsoService,
   isAllowedClientRedirect,
@@ -131,9 +131,11 @@ function memoryStore(opts: { managerOrg?: string | null } = {}) {
       return f;
     },
     async sweepExpiredFlows() {},
-    async ensureIdentity({ provider, tenantId, subject }) {
+    async ensureIdentity({ provider, tenantId, subject, expectedOrgId }) {
       const b = bindings.get(`${provider}:${tenantId}`);
-      if (!b) throw new SsoTenantNotBoundError("not bound");
+      if (!b || (expectedOrgId !== undefined && b.orgId !== expectedOrgId)) {
+        throw new SsoTenantNotBoundError("not bound");
+      }
       const k = `${provider}:${tenantId}:${subject}:${b.orgId}`;
       if (!identities.has(k)) identities.set(k, `user-${identities.size + 1}`);
       return identities.get(k)!;
@@ -316,6 +318,57 @@ async function startLogin(svc: ReturnType<typeof service>["svc"]) {
   }));
   return url;
 }
+
+test("app WeCom QR and silent login resolve the existing desktop identity for the same member", async () => {
+  const { svc, mem } = service(memoryStore(), [], { loginSuite: { suiteId: "wwlogin", suiteSecret: "login-secret" } });
+  // Only the app suite has a ticket initially. QR must ask for the login
+  // suite's ticket while silent auth must continue to use the app suite.
+  await assert.rejects(() => svc.resolveWecomAppIdentity({ orgId: "org-1", mode: "qr", code: "qr-code" }), { statusCode: 503 });
+  mem.tickets.set("wecom:wwlogin", "TICKET");
+  await mem.store.saveBinding({
+    provider: "wecom", orgId: "org-1", tenantId: "wwCorp",
+    tenantName: null, permanentCode: "PERM", boundBy: null,
+  });
+  const expected = await mem.store.ensureIdentity({
+    provider: "wecom", tenantId: "wwCorp", subject: "open-1",
+  });
+  const qr = await svc.resolveWecomAppIdentity({ orgId: "org-1", mode: "qr", code: "qr-code" });
+  const silent = await svc.resolveWecomAppIdentity({ orgId: "org-1", mode: "silent", code: "silent-code" });
+  assert.equal(qr.sub, expected);
+  assert.deepEqual(silent, qr);
+  assert.equal(mem.identities.size, 1);
+});
+
+test("app WeCom identity resolution rejects visitors and stale or mismatched bindings", async () => {
+  const { svc, mem } = service();
+  const binding = {
+    provider: "wecom", orgId: "org-1", tenantId: "wwCorp",
+    tenantName: null, permanentCode: "PERM", boundBy: null,
+  };
+  await mem.store.saveBinding(binding);
+  await mem.store.saveBinding({ ...binding, orgId: "org-2", tenantId: "wwOther" });
+  const resolve = (code: string) => svc.resolveWecomAppIdentity({ orgId: "org-1", mode: "silent", code });
+  await assert.rejects(() => resolve("outsider"), { statusCode: 403 });
+  await assert.rejects(() => resolve("other-corp"), { statusCode: 403 });
+  await mem.store.deleteBinding("wecom", "wwCorp");
+  await assert.rejects(() => resolve("silent-code"), { statusCode: 403 });
+  await mem.store.saveBinding({ ...binding, orgId: "org-3" });
+  await assert.rejects(() => resolve("silent-code"), { statusCode: 403 });
+  assert.equal(mem.identities.size, 0);
+});
+
+test("app WeCom silent authorization pins the API callback and requests only base identity", () => {
+  const url = new URL(wecomSilentLoginUrl({
+    appId: SUITE.suiteId, state: "0123abcd", redirectUri: "https://api.example.test/v1/auth/sso/wecom/app-callback",
+  }));
+  assert.equal(url.origin + url.pathname, "https://open.weixin.qq.com/connect/oauth2/authorize");
+  assert.equal(url.searchParams.get("appid"), SUITE.suiteId);
+  assert.equal(url.searchParams.get("redirect_uri"), "https://api.example.test/v1/auth/sso/wecom/app-callback");
+  assert.equal(url.searchParams.get("response_type"), "code");
+  assert.equal(url.searchParams.get("scope"), "snsapi_base");
+  assert.equal(url.searchParams.get("state"), "0123abcd");
+  assert.equal(url.hash, "#wechat_redirect");
+});
 
 test("authorize builds the WeCom ServiceApp QR URL and stores a login flow", async () => {
   const { svc, mem } = service();
@@ -591,6 +644,28 @@ test("routes: authorize 302s to WeCom; exchange returns the session", async () =
   }, deps);
   assert.equal(ex.statusCode, 200);
   assert.equal(JSON.parse(ex.body).access_token, "at-for-rt-user-1");
+});
+
+test("routes: WeCom application callback goes to the configured login hostname", async () => {
+  const request = {
+    httpMethod: "GET", path: "/v1/auth/sso/wecom/app-callback",
+    queryParameters: { code: "provider-code", state: "app-state" },
+    headers: { host: "api.example.test" }, body: null,
+  };
+  const expected = "https://login.example.test/oauth/wecom/complete?handoff=opaque";
+  const result = await handleBusinessApiRequest(request, routeDeps({
+    wecomApps: {
+      async callback(state: string, code: string) {
+        assert.equal(state, "app-state");
+        assert.equal(code, "provider-code");
+        return expected;
+      },
+    },
+  }));
+  assert.equal(result.statusCode, 302);
+  assert.equal((result.headers as any).Location, expected);
+  const inactive = await handleBusinessApiRequest(request, routeDeps({ wecomApps: null }));
+  assert.equal(inactive.statusCode, 501);
 });
 
 test("routes: suite callback POST answers plain-text success", async () => {

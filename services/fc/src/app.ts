@@ -1,3 +1,4 @@
+import type { WecomAppFlow } from "./lib/sso/wecom-app-flow.js";
 import { wecomDomainVerifyBody } from "./lib/sso/domain-verify.js";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
@@ -33,6 +34,7 @@ export type AppDeps = {
   lookupVanityApp?: LookupVanityApp;
   /** Resolves an app id for the central login service; same injection reason. */
   lookupLoginApp?: LookupLoginApp;
+  wecomApps?: () => WecomAppFlow | null;
   /**
    * Resolves the visitor's identity row in the app's tenant org, for role /
    * legacy-org checks.
@@ -133,6 +135,7 @@ export function createApp(deps: AppDeps): Hono {
       if (!isLoginHost(vanityRequestHost(c))) return next();
       const res = await handleLoginRequest(c.req.raw, {
         lookupApp,
+        wecomApps: deps.wecomApps?.(),
         createAuthRepository: deps.createAuthRepository,
         resolveTenantIdentity: deps.resolveTenantIdentity,
         secureCookies: forwardedProto(c) === "https",
@@ -235,6 +238,8 @@ export function createApp(deps: AppDeps): Hono {
       // on a plain-HTTP response, and the redirect is what guarantees the
       // login round trip happens over TLS.
       const gate = await applyAuthGate(c.req.raw, target, {
+        consumeWecomAppCode: async (jti, expiresAt, scope) =>
+          (await deps.wecomApps?.()?.consumeAppCode(jti, expiresAt, scope)) ?? false,
         resolveRoleIdentities: deps.resolveRoleIdentities ?? (async () => []),
         resolveVisitorRoles: deps.resolveVisitorRoles ?? (async () => []),
         secureCookies: forwardedProto(c) === "https",

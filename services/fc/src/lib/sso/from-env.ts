@@ -19,6 +19,11 @@
 //                                         — names are on only with all three
 //   WECOM_REDIRECT_BASE_URL               public origin registered as the trusted
 //                                         domain (optional; else the request's)
+//   WECOM_APPS_LOGIN_ENABLED              "1" after the app login migrations and
+//                                         the third-party suite's trusted API
+//                                         origin are configured
+//   LOGIN_DOMAIN                          central login hostname, required for
+//                                         app login with WeCom
 //   WECOM_INSTALL_TEST_MODE               "1" while the app is unpublished
 //   WECOM_LOGIN_TICKET_RELAY_URLS         other deployments' suite-callback URLs
 //                                         (comma-separated https) that get the
@@ -106,7 +111,11 @@ export function ssoServiceFromEnv(args: {
   const { env, supabaseUrl, publishableKey } = args;
   const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY || "";
   const wecomConfig = readWecomSsoConfig(env);
-  const key = JSON.stringify([supabaseUrl, publishableKey, !!serviceRoleKey, wecomConfig]);
+  const loginDomain = env.LOGIN_DOMAIN?.trim().toLowerCase();
+  const wecomAppLoginOrigin = env.WECOM_APPS_LOGIN_ENABLED === "1" && loginDomain && /^[a-z0-9.-]+$/.test(loginDomain)
+    ? `https://${loginDomain}`
+    : undefined;
+  const key = JSON.stringify([supabaseUrl, publishableKey, !!serviceRoleKey, wecomConfig, wecomAppLoginOrigin]);
   if (cached?.key === key) return cached.service;
 
   let service: SsoService | null = null;
@@ -120,6 +129,7 @@ export function ssoServiceFromEnv(args: {
     });
     service = createSsoService({
       store,
+      wecomAppLoginOrigin,
       wecom: {
         config: wecomConfig,
         client: createWecomClient({ fetchImpl, loadSuiteTicket: (suiteId) => store.loadSuiteTicket("wecom", suiteId) }),

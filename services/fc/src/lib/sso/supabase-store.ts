@@ -2,6 +2,7 @@
 // service_role: the sso_* tables and RPCs grant nothing to clients
 // (20261126120000_enterprise_sso.sql). resolveOrgManager runs as the caller so
 // RLS decides whether they can see the team at all.
+import { createWecomAppFlowStore } from "./wecom-app-flow-store.js";
 import { ApiError } from "../http-utils.js";
 import { REALTIME_TRANSPORT_OPTS } from "../supabase-repo/shared.js";
 import { SsoTenantNotBoundError, type SsoBinding, type SsoDirectoryApp, type SsoFlow, type SsoStore } from "./sso-service.js";
@@ -82,6 +83,8 @@ export function createSupabaseSsoStore(options: SupabaseSsoStoreOptions): SsoSto
   const DIRECTORY_COLS = "provider, tenant_id, auth_corp_id, permanent_code, names_granted, last_checked_at, last_error, created_at";
 
   return {
+    wecomAppFlows: createWecomAppFlowStore(admin),
+
     async saveSuiteTicket(provider, suiteId, ticket) {
       const { error } = await admin
         .from("sso_suite_tickets")
@@ -161,12 +164,13 @@ export function createSupabaseSsoStore(options: SupabaseSsoStoreOptions): SsoSto
       if (error) fail("sweep flows", error);
     },
 
-    async ensureIdentity({ provider, tenantId, subject, nickname }) {
-      const { data, error } = await admin.rpc("ensure_sso_identity", {
+    async ensureIdentity({ provider, tenantId, subject, nickname, expectedOrgId }) {
+      const { data, error } = await admin.rpc(expectedOrgId === undefined ? "ensure_sso_identity" : "ensure_sso_identity_for_org", {
         p_provider: provider,
         p_tenant_id: tenantId,
         p_subject: subject,
         p_nickname: nickname ?? null,
+        ...(expectedOrgId === undefined ? {} : { p_org_id: expectedOrgId }),
       });
       if (error) {
         if (error.code === "P0002") throw new SsoTenantNotBoundError(error.message);

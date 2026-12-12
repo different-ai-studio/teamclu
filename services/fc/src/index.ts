@@ -206,6 +206,14 @@ export function visitorRolesLookup() {
 // needs no environment.
 // ---------------------------------------------------------------------------
 
+export function configuredSsoService() {
+  return ssoServiceFromEnv({
+    env: process.env,
+    supabaseUrl: SUPABASE_URL_FN(),
+    publishableKey: SUPABASE_PUBLISHABLE_KEY(),
+  });
+}
+
 export function makeAuthRepoFactory() {
   return () =>
     createSupabaseAuthRepository({
@@ -224,12 +232,7 @@ export function makeAuthRepoFactory() {
       // which is being retired (docs/plans/2026-10-08-staff-only-identity-model.md).
       smsConfigOrgId: process.env.SMS_CONFIG_ORG_ID || undefined,
       syncTeamToGitea: makeTeamForgeSync(),
-      ssoService: () =>
-        ssoServiceFromEnv({
-          env: process.env,
-          supabaseUrl: SUPABASE_URL_FN(),
-          publishableKey: SUPABASE_PUBLISHABLE_KEY(),
-        }),
+      ssoService: configuredSsoService,
     });
 }
 

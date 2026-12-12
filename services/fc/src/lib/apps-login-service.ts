@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 
+import { WECOM_APP_COMPLETE, WECOM_APP_FLOW_TTL_SECONDS, type WecomAppFlow, type WecomAppMode } from "./sso/wecom-app-flow.js";
 import { appOrigins } from "./apps-public-host.js";
 import { esc, mark, page, redirect, safeNext, statusIcon, type PageApp } from "./apps-auth-page.js";
 import {
@@ -16,6 +17,7 @@ import {
   serializeSessionCookie,
   verifyLoginState,
   verifySsoSession,
+  type SsoSessionClaims,
 } from "./apps-auth-session.js";
 import { appAdmitsAnyAudience } from "./apps-auth-paths.js";
 import type { TenantIdentity, TenantVisitor } from "./apps-tenant-identity.js";
@@ -41,8 +43,8 @@ import { resolveFeatures } from "./routes/config.js";
  * Which methods the page offers is not decided here: it is the same
  * `features.auth` block `/v1/config/public` hands the desktop login screen, so
  * turning Google off or phone on changes both at once. Email has no flag on
- * either side and is always offered. Web SSO is not offered at all — it is a
- * desktop sign-in path, not one for an app's visitors.
+ * either side and is always offered. Enterprise WeCom is available for apps
+ * whose organization has a binding when app WeCom login is enabled.
  *
  * Every step is a plain `<form>` POST or a redirect.
  */
@@ -166,6 +168,7 @@ async function readTeamName(client: any, appId: string): Promise<string | null> 
 
 export type LoginServiceDeps = {
   lookupApp: LookupLoginApp;
+  wecomApps?: WecomAppFlow | null;
   /** The same auth repository used by /v1/auth/*, needed for phone login. */
   createAuthRepository?: () => unknown | Promise<unknown>;
   fetchImpl?: typeof fetch;
@@ -187,6 +190,9 @@ const PHONE_OTP_RATE_LIMIT = 3;
 /** Password attempts per IP+email per minute. GoTrue limits behind this too. */
 const PASSWORD_RATE_LIMIT = 10;
 const OAUTH_CALLBACK_PATH = "/oauth/callback";
+const WECOM_APP_START = "/oauth/wecom";
+const WECOM_APP_NONCE_COOKIE = "__teamclu_wecom_nonce";
+const isWecomBrowser = (request: Request) => /\bwxwork\//i.test(request.headers.get("user-agent") ?? "");
 
 type OAuthProvider = "google" | "wechat";
 /** Methods filled in on this page, as opposed to handed off to a provider. */
@@ -225,6 +231,7 @@ type LoginContext = {
   origin: string;
   /** Path inside the app to land on. Always starts with a single `/`. */
   next: string;
+  wecomTenantId?: string;
 };
 
 /**
@@ -289,7 +296,10 @@ async function loadContext(
   const resolved = resolveOrigin(app, params.get("r"), env);
   if ("error" in resolved) return { error: resolved.error, status: 400 };
 
-  return { app, origin: resolved.origin, next: safeNext(params.get("next")) };
+  const binding = app.authMode === "platform" && app.orgId && deps.wecomApps
+    ? await deps.wecomApps.bindingForOrg(app.orgId).catch(() => null)
+    : null;
+  return { app, origin: resolved.origin, next: safeNext(params.get("next")), wecomTenantId: binding?.tenantId };
 }
 
 // ---------------------------------------------------------------------------
@@ -507,6 +517,9 @@ const WECHAT_ICON =
 
 function providerButtons(ctx: LoginContext, env: NodeJS.ProcessEnv): string {
   const buttons: string[] = [];
+  if (ctx.wecomTenantId) {
+    buttons.push(`<a class="btn btn-outline" href="${esc(flowUrl(WECOM_APP_START, ctx))}">${WECHAT_ICON}<span>企业微信登录</span></a>`);
+  }
   if (authMethodEnabled("google", env)) {
     buttons.push(
       `<a class="btn btn-outline" href="${esc(flowUrl("/oauth/google", ctx))}">${GOOGLE_ICON}<span>使用 Google 登录</span></a>`,
@@ -788,7 +801,7 @@ async function asTenant(ctx: LoginContext, user: TenantVisitor, deps: LoginServi
 
 async function bounceWithSso(
   ctx: LoginContext,
-  user: { sub: string; email: string },
+  user: SsoSessionClaims,
   secure: boolean,
   cookies: string[] = [],
 ): Promise<Response> {
@@ -997,7 +1010,7 @@ async function handleOAuthCallback(
 /** Hand the visitor back to the app with a code it can exchange for a session. */
 async function bounceWithCode(
   ctx: LoginContext,
-  user: { sub: string; email: string },
+  user: SsoSessionClaims,
   cookies: string[] = [],
 ): Promise<Response> {
   const { token } = await mintAuthCode({
@@ -1005,11 +1018,49 @@ async function bounceWithCode(
     email: user.email,
     appId: ctx.app.id,
     redirect: ctx.origin,
+    wecom: user.wecom,
   });
   const target =
     `${ctx.origin}${APP_AUTH_CALLBACK_PATH}` +
     `?code=${encodeURIComponent(token)}&next=${encodeURIComponent(ctx.next)}`;
   return redirect(target, cookies);
+}
+
+async function startWecom(ctx: LoginContext, deps: LoginServiceDeps, mode: WecomAppMode): Promise<Response> {
+  if (!ctx.app.orgId || !ctx.wecomTenantId || !deps.wecomApps) {
+    return noticePage("该应用未配置企业微信登录。", 404);
+  }
+  const nonce = randomBytes(32).toString("hex");
+  try {
+    const location = await deps.wecomApps.start({
+      appId: ctx.app.id, orgId: ctx.app.orgId, origin: ctx.origin, next: ctx.next,
+      mode, browserNonce: nonce,
+    });
+    return redirect(location, [serializeSessionCookie(WECOM_APP_NONCE_COOKIE, nonce, WECOM_APP_FLOW_TTL_SECONDS, deps.secureCookies ?? true)]);
+  } catch {
+    return redirect(flowUrl("/", ctx, { wecom_failed: "1" }));
+  }
+}
+
+async function completeWecom(url: URL, req: Request, deps: LoginServiceDeps, env: NodeJS.ProcessEnv, secure: boolean) {
+  if (!deps.wecomApps) return noticePage("企业微信应用登录未启用。", 404);
+  const nonce = readCookie(req.headers.get("cookie"), WECOM_APP_NONCE_COOKIE) ?? "";
+  const handoff = url.searchParams.get("handoff") ?? "";
+  const flow = await deps.wecomApps.handoff(handoff, nonce);
+  if (!flow) return noticePage("企业微信登录已失效，请从应用重新发起。", 400);
+
+  const ctx = await loadContext(new URLSearchParams({ app: flow.appId, r: flow.origin, next: flow.next }), deps, env);
+  if ("error" in ctx) return noticePage(ctx.error, ctx.status);
+  if (ctx.app.authMode !== "platform" || ctx.app.orgId !== flow.orgId || ctx.wecomTenantId !== flow.tenantId ||
+      ctx.origin !== flow.origin || ctx.next !== flow.next || !(await deps.wecomApps.consume(handoff, nonce))) {
+    return noticePage("企业微信登录已失效，请从应用重新发起。", 400);
+  }
+  const clear = clearSessionCookie(WECOM_APP_NONCE_COOKIE, secure);
+  if (!flow.userId) return redirect(flowUrl("/", ctx, { wecom_failed: "1" }), [clear]);
+  return bounceWithSso(ctx, {
+    sub: flow.userId, email: `${flow.userId}@teamclu.wecom`,
+    wecom: { orgId: flow.orgId, tenantId: flow.tenantId },
+  }, secure, [clear]);
 }
 
 async function handleRoot(
@@ -1040,7 +1091,16 @@ async function handleRoot(
   // service: the second app a visitor opens costs them two redirects and no
   // typing.
   const session = await verifySsoSession(readCookie(req.headers.get("cookie"), SSO_COOKIE) ?? "");
-  if (session) {
+  const silent = !!ctx.wecomTenantId && isWecomBrowser(req);
+  const wecomFailed = url.searchParams.get("wecom_failed") === "1";
+  if (!wecomFailed && session?.wecom?.orgId === ctx.app.orgId &&
+      session?.wecom?.tenantId === ctx.wecomTenantId && ctx.wecomTenantId) {
+    return bounceWithCode(ctx, session);
+  }
+  if (silent && !wecomFailed && !url.searchParams.has("method")) {
+    return startWecom(ctx, deps, "silent");
+  }
+  if (session && !session.wecom && !silent && !wecomFailed) {
     // The previous app may have been another org's, where this person is a
     // different account. Carry them over as their identity here; if they have
     // none and this app requires one, let them sign in as someone who does
@@ -1054,7 +1114,7 @@ async function handleRoot(
   const method = url.searchParams.get("method");
   if (method === "phone" && authMethodEnabled("phone", env)) return phonePage(ctx, env);
   if (method === "password" && authMethodEnabled("password", env)) return passwordPage(ctx, env);
-  return emailPage(ctx, env);
+  return emailPage(ctx, env, "", wecomFailed ? "企业微信登录未完成，请重试或选择其他登录方式。" : "");
 }
 
 async function handleOtp(
@@ -1209,6 +1269,15 @@ export async function handleLoginRequest(
   const path = url.pathname.replace(/\/+$/, "") || "/";
 
   if (req.method === "GET" && path === "/") return handleRoot(url, req, deps, env);
+
+  if (req.method === "GET" && path === WECOM_APP_START) {
+    const ctx = await loadContext(url.searchParams, deps, env);
+    if ("error" in ctx) return noticePage(ctx.error, ctx.status);
+    return startWecom(ctx, deps, "qr");
+  }
+  if (req.method === "GET" && path === WECOM_APP_COMPLETE) {
+    return completeWecom(url, req, deps, env, secure);
+  }
 
   if (req.method === "GET" && (path === "/oauth/google" || path === "/oauth/wechat")) {
     return handleOAuthStart(path.slice("/oauth/".length) as OAuthProvider, url, req, deps, env, secure);

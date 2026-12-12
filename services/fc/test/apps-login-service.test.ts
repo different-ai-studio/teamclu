@@ -991,3 +991,106 @@ test("the login service accepts code return addresses only after activation", as
     }
   });
 });
+
+test("WeCom apps use silent login only in WeCom and expose QR to regular browsers", async () => {
+  await withEnv({}, async () => {
+    const { wecomApps, starts } = wecomTestFlow();
+    const d = { ...deps(), wecomApps };
+    const path = `/?app=${APP_ID}&next=%2Freports%3Fweek%3D1`;
+    const regular = (await handleLoginRequest(get(path), d))!;
+    assert.match(await regular.text(), /企业微信登录/);
+
+    const mobile = (await handleLoginRequest(get(path, { "user-agent": "Mozilla/5.0 wxwork/5.0.0" }), d))!;
+    assert.equal(mobile.status, 302);
+    assert.equal(new URL(mobile.headers.get("location")!).hostname, "open.weixin.qq.com");
+    assert.equal(starts.at(-1)?.mode, "silent");
+    assert.equal(starts.at(-1)?.next, "/reports?week=1");
+    assert.match(mobile.headers.get("set-cookie") ?? "", /HttpOnly/);
+
+    const qr = (await handleLoginRequest(get(`/oauth/wecom?app=${APP_ID}`), d))!;
+    assert.equal(qr.status, 302);
+    assert.equal(starts.at(-1)?.mode, "qr");
+    const fallback = (await handleLoginRequest(get(path + "&wecom_failed=1", { "user-agent": "wxwork/5.0" }), d))!;
+    assert.equal(fallback.status, 200);
+    assert.match(await fallback.text(), /企业微信登录/);
+
+    const unbound = (await handleLoginRequest(get(path), { ...d, wecomApps: { ...wecomApps, bindingForOrg: async () => null } }))!;
+    assert.doesNotMatch(await unbound.text(), /企业微信登录/);
+  });
+});
+
+function wecomTestFlow() {
+  const starts: Parameters<NonNullable<LoginServiceDeps["wecomApps"]>["start"]>[0][] = [];
+  const wecomApps: NonNullable<LoginServiceDeps["wecomApps"]> = {
+    async bindingForOrg() { return { tenantId: "bound-corp" }; },
+    async start(args) { starts.push(args); return "https://open.weixin.qq.com/connect/oauth2/authorize"; },
+    async callback() { throw new Error("not used"); },
+    async handoff() { return null; },
+    async consume() { return false; },
+    async consumeAppCode() { return false; },
+  };
+  return { wecomApps, starts };
+}
+
+test("WeCom handoff redeems on the initiating browser, restores either registered domain and scopes central SSO", async () => {
+  await withEnv({}, async () => {
+    const customOrigin = "https://reports.example.org";
+    const app = { ...APP, customDomain: "reports.example.org", customDomainVerifiedAt: "2026-12-12T00:00:00Z" };
+    const secondAppId = "22222222-3333-4444-5555-666666666666";
+    const outsideAppId = "33333333-4444-5555-6666-777777777777";
+    const next = "/reports?week=1&from=wecom";
+    const { wecomApps } = wecomTestFlow();
+    const readApps = async (id: string) => {
+      if (id === APP_ID) return app;
+      if (id === secondAppId) return { ...APP, id };
+      if (id === outsideAppId) return { ...APP, id, orgId: "other-org" };
+      return null;
+    };
+    for (const origin of [ORIGIN, customOrigin]) {
+      let consumed = false;
+      const d = {
+        ...deps({ lookupApp: readApps }),
+        wecomApps: {
+          ...wecomApps,
+          async handoff(_handoff: string, nonce: string) {
+            if (nonce !== "valid-browser" || consumed) return null;
+            return {
+              appId: APP_ID, orgId: ORG_ID, tenantId: "bound-corp", origin, next,
+              userId: "established-member", mode: "silent" as const, state: "state",
+              browserHash: "hash", expiresAt: "", callbackAt: "", consumedAt: null, handoffHash: "hash",
+            };
+          },
+          async consume() { consumed = true; return true; },
+        },
+      };
+      const path = "/oauth/wecom/complete?handoff=local-test";
+      const fromWrongBrowser = await handleLoginRequest(get(path), d);
+      assert.equal(fromWrongBrowser?.status, 400);
+      assert.equal(consumed, false);
+      const result = (await handleLoginRequest(get(path, { cookie: "__teamclu_wecom_nonce=valid-browser" }), d))!;
+      assert.equal(result.status, 302);
+      const bounce = new URL(result.headers.get("location")!);
+      assert.equal(bounce.origin, origin);
+      assert.equal(bounce.pathname, APP_AUTH_CALLBACK_PATH);
+      assert.equal(bounce.searchParams.get("next"), next);
+      const code = bounce.searchParams.get("code")!;
+      assert.equal(await consumeAuthCode(code, { appId: APP_ID, redirect: origin, orgId: ORG_ID }), null);
+      const ledger = new Set<string>();
+      const spend = async (jti: string) => !ledger.has(jti) && !!ledger.add(jti);
+      assert.equal(await consumeAuthCode(code, { appId: APP_ID, redirect: "https://wrong.test", orgId: ORG_ID }, spend), null);
+      assert.equal(await consumeAuthCode(code, { appId: APP_ID, redirect: origin, orgId: "wrong-org" }, spend), null);
+      assert.equal(ledger.size, 0);
+      assert.equal((await consumeAuthCode(code, { appId: APP_ID, redirect: origin, orgId: ORG_ID }, spend))?.sub, "established-member");
+      __resetSpentCodes();
+      assert.equal(await consumeAuthCode(code, { appId: APP_ID, redirect: origin, orgId: ORG_ID }, spend), null);
+      const cookies = result.headers.getSetCookie();
+      const sessionCookie = cookies.find((cookie) => cookie.startsWith(SSO_COOKIE + "="))!.split(";")[0]!;
+      const session = { cookie: sessionCookie, "user-agent": "wxwork/5.0.0" };
+      const nextApp = (await handleLoginRequest(get(`/?app=${secondAppId}`, session), d))!;
+      assert.equal(new URL(nextApp.headers.get("location")!).pathname, APP_AUTH_CALLBACK_PATH);
+      const outside = (await handleLoginRequest(get(`/?app=${outsideAppId}`, { cookie: sessionCookie }), d))!;
+      assert.equal(outside.status, 200);
+      assert.equal((await handleLoginRequest(get(path, { cookie: "__teamclu_wecom_nonce=valid-browser" }), d))?.status, 400);
+    }
+  });
+});

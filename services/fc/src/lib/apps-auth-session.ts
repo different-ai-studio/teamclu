@@ -64,7 +64,8 @@ export const LOGIN_STATE_TTL_SECONDS = 10 * 60;
 export const APP_AUTH_CALLBACK_PATH = "/__teamclu/auth/callback";
 export const APP_AUTH_LOGOUT_PATH = "/__teamclu/auth/logout";
 
-export type SsoSessionClaims = { sub: string; email: string };
+export type WecomSessionScope = { orgId: string; tenantId: string };
+export type SsoSessionClaims = { sub: string; email: string; wecom?: WecomSessionScope };
 export type AppSessionClaims = {
   sub: string;
   email: string;
@@ -79,6 +80,7 @@ export type AuthCodeClaims = {
   /** Origin the code may be redeemed on, pinned when the code was minted. */
   redirect: string;
   jti: string;
+  wecom?: WecomSessionScope;
 };
 
 /**
@@ -173,7 +175,7 @@ export function mintSsoSession(
   claims: SsoSessionClaims,
   ttlSeconds = SSO_TTL_SECONDS,
 ): Promise<{ token: string; expiresAt: number }> {
-  return mint(AUD_SSO, { sub: claims.sub, email: claims.email }, ttlSeconds);
+  return mint(AUD_SSO, { sub: claims.sub, email: claims.email, ...(claims.wecom ? { wecom: claims.wecom } : {}) }, ttlSeconds);
 }
 
 export function mintAppSession(
@@ -200,6 +202,7 @@ export function mintAuthCode(
       aid: claims.appId,
       redirect: claims.redirect,
       jti: randomUUID(),
+      ...(claims.wecom ? { wecom: claims.wecom } : {}),
     },
     ttlSeconds,
   );
@@ -248,10 +251,25 @@ async function verify(token: string, audience: string): Promise<Record<string, u
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 
+function parseWecomScope(value: unknown): WecomSessionScope | null {
+  if (!value || typeof value !== "object") return null;
+  const { orgId, tenantId } = value as Record<string, unknown>;
+  return typeof orgId === "string" && orgId && typeof tenantId === "string" && tenantId
+    ? { orgId, tenantId }
+    : null;
+}
+
+export type ConsumeWecomAppCode = (jti: string, expiresAt: number, scope: WecomSessionScope) => Promise<boolean>;
+
 export async function verifySsoSession(token: string): Promise<SsoSessionClaims | null> {
   const payload = await verify(token, AUD_SSO);
   if (!payload) return null;
-  const claims = { sub: str(payload.sub), email: str(payload.email) };
+  const claims: SsoSessionClaims = { sub: str(payload.sub), email: str(payload.email) };
+  if (payload.wecom !== undefined) {
+    const scope = parseWecomScope(payload.wecom);
+    if (!scope) return null;
+    claims.wecom = scope;
+  }
   return claims.sub && claims.email ? claims : null;
 }
 
@@ -301,7 +319,8 @@ function sweepSpentCodes(now = Date.now()): void {
  */
 export async function consumeAuthCode(
   token: string,
-  expected: { appId: string; redirect: string },
+  expected: { appId: string; redirect: string; orgId?: string | null },
+  consumeWecomCode?: ConsumeWecomAppCode,
 ): Promise<AuthCodeClaims | null> {
   const payload = await verify(token, AUD_CODE);
   if (!payload) return null;
@@ -316,6 +335,12 @@ export async function consumeAuthCode(
   if (!claims.sub || !claims.email || !claims.appId || !claims.redirect || !claims.jti) return null;
   if (claims.appId !== expected.appId) return null;
   if (claims.redirect !== expected.redirect) return null;
+  if (payload.wecom !== undefined) {
+    const scope = parseWecomScope(payload.wecom);
+    if (!scope || scope.orgId !== expected.orgId || !consumeWecomCode ||
+        typeof payload.exp !== "number" || !(await consumeWecomCode(claims.jti, payload.exp, scope))) return null;
+    return { ...claims, wecom: scope };
+  }
 
   const now = Date.now();
   sweepSpentCodes(now);
