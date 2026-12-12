@@ -44,7 +44,8 @@ pub enum CronAction {
     /// The job runs the message as a prompt, unattended with full access.
     /// To post each result to the chat you are in, pass this run's reply
     /// token as --to (stored as a stable chat id). Without --to, results
-    /// stay in the job's run history.
+    /// stay in the job's run history. To push a WeCom message now, use
+    /// `amuxd channel send wecom` instead of a job.
     ///
     /// Example: amuxd cron create 日报 --cron "0 9 * * 1-5" --tz Asia/Shanghai --message "汇总昨天的进展" --to <reply_token>
     #[command(name = "create", alias = "add")]
