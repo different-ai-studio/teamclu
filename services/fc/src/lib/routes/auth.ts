@@ -1,6 +1,7 @@
 import { ApiError, extractBearerToken, optionalBearerToken } from "../http-utils.js";
 import { buildWebHandoffUrl, resolveWebHandoffTarget, webHandoffHosts } from "../web-handoff.js";
 import { isDeviceLoginSecret } from "../device-login.js";
+import { requestOrigin } from "../team-llm-defaults.js";
 
 export function registerAuth(router) {
   router.post("/v1/auth/refresh", { auth: "none" }, async (ctx) => {
@@ -51,7 +52,8 @@ export function registerAuth(router) {
   // lib/device-login.ts and amux.device_login_*.
   router.post("/v1/auth/device-login", { auth: "none", noStore: true }, async (ctx) => {
     const accessToken = extractBearerToken(ctx.headers);
-    const out = await ctx.repository.startDeviceLogin({ accessToken });
+    const origin = requestOrigin((name) => ctx.getHeader(name));
+    const out = await ctx.repository.startDeviceLogin({ accessToken, origin });
     return { body: out };
   });
 

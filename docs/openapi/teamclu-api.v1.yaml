@@ -8267,7 +8267,13 @@ paths:
                   id: { type: string, format: uuid }
                   qr:
                     type: string
-                    description: QR payload, `teamclu://device-login?code=<one-time code>`
+                    description: |
+                      QR payload, `<api origin>/device-login?code=<one-time code>`
+                      (`teamclu://device-login?code=…` when the request carries no
+                      usable origin). The mobile apps read `code` from either form;
+                      any other scanner (WeChat, the system camera) opens the
+                      landing page at `GET /device-login`, which explains how to
+                      sign in with the app and never claims the code.
                   expiresAt: { type: string, format: date-time }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }

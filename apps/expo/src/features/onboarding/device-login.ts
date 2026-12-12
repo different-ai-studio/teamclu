@@ -28,9 +28,12 @@ export function parseDeviceLoginCode(raw: string | null | undefined): string | n
   const value = (raw ?? "").trim();
   if (!value) return null;
 
+  // The desktop's QR code is `https://<api host>/device-login?…` (so WeChat /
+  // the system camera land on a web page). App links are
   // `scheme://device-login?…`, `scheme:///device-login?…`, `scheme:device-login?…`
   // or a bare `device-login?…` / `/device-login?…`.
-  const match = /^(?:[a-z][a-z0-9+.-]*:(?:\/\/)?)?\/*device-login\/?(\?[^#]*)?(?:#.*)?$/i.exec(value);
+  const match =
+    /^(?:https?:\/\/[^/?#]+\/|[a-z][a-z0-9+.-]*:(?:\/\/)?)?\/*device-login\/?(\?[^#]*)?(?:#.*)?$/i.exec(value);
   if (!match || !match[1]) return null;
 
   for (const pair of match[1].slice(1).split("&")) {

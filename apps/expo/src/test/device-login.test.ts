@@ -35,6 +35,12 @@ describe("parseDeviceLoginCode", () => {
     expect(parseDeviceLoginCode(`teamclu://device-login/?foo=1&code=${CODE}#x`)).toBe(CODE);
   });
 
+  it("reads the code from the desktop's web QR payload", () => {
+    expect(parseDeviceLoginCode(`https://api.teamclu.cn/device-login?code=${CODE}`)).toBe(CODE);
+    expect(parseDeviceLoginCode(`http://localhost:9000/device-login/?code=${CODE}`)).toBe(CODE);
+    expect(parseDeviceLoginCode(`https://api.teamclu.cn/join/device-login?code=${CODE}`)).toBeNull();
+  });
+
   it("accepts the bare path expo-router passes to redirectSystemPath", () => {
     expect(parseDeviceLoginCode(`device-login?code=${CODE}`)).toBe(CODE);
     expect(parseDeviceLoginCode(`/device-login?code=${CODE}`)).toBe(CODE);

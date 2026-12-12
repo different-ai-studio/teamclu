@@ -18,7 +18,14 @@ export function sha256Hex(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
 
-export function deviceLoginQr(code: string): string {
+/**
+ * The QR payload. With the API's public origin it is a web URL, so a scanner
+ * other than the mobile app (WeChat, the system camera) lands on the page in
+ * lib/device-login-page.ts instead of showing a bare string; the apps read
+ * the `code` parameter from either form. Without an origin, the app scheme.
+ */
+export function deviceLoginQr(code: string, origin?: string | null): string {
+  if (origin) return `${origin}/device-login?code=${code}`;
   return `${DEVICE_LOGIN_QR_PREFIX}${code}`;
 }
 

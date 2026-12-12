@@ -31,7 +31,15 @@ final class DeviceLoginQRCodeTests: XCTestCase {
         XCTAssertNil(DeviceLoginQRCode.code(from: "hello world"))
         XCTAssertNil(DeviceLoginQRCode.code(from: code))
         XCTAssertNil(DeviceLoginQRCode.code(from: "teamclu://invite?code=\(code)"))
-        XCTAssertNil(DeviceLoginQRCode.code(from: "https://example.com/device-login?code=\(code)"))
+        XCTAssertNil(DeviceLoginQRCode.code(from: "https://example.com/?code=\(code)"))
+        XCTAssertNil(DeviceLoginQRCode.code(from: "https://example.com/join/device-login?code=\(code)"))
+        XCTAssertNil(DeviceLoginQRCode.code(from: "https:///device-login?code=\(code)"))
+    }
+
+    func testParsesWebPayload() {
+        // The desktop's QR code is a web URL so WeChat / the system camera land on a page.
+        XCTAssertEqual(DeviceLoginQRCode.code(from: "https://api.teamclu.cn/device-login?code=\(code)"), code)
+        XCTAssertEqual(DeviceLoginQRCode.code(from: "http://localhost:9000/device-login/?code=\(code)"), code)
     }
 }
 

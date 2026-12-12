@@ -27,7 +27,13 @@ public enum DeviceLoginQRCode {
               let scheme = components.scheme, !scheme.isEmpty else { return nil }
         let host = components.host?.lowercased()
         let path = components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
-        let isDeviceLogin = host == "device-login" || ((host ?? "").isEmpty && path == "device-login")
+        let isWeb = scheme.lowercased() == "https" || scheme.lowercased() == "http"
+        // The desktop's QR code is `https://<api host>/device-login?code=…` (so
+        // WeChat / the system camera land on a web page); app links use
+        // `<scheme>://device-login?code=…`.
+        let isDeviceLogin = isWeb
+            ? (!(host ?? "").isEmpty && path == "device-login")
+            : host == "device-login" || ((host ?? "").isEmpty && path == "device-login")
         guard isDeviceLogin else { return nil }
         guard let code = components.queryItems?.first(where: { $0.name == "code" })?.value?
             .trimmingCharacters(in: .whitespacesAndNewlines),

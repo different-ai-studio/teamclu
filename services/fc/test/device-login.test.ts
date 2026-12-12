@@ -2,7 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { handleBusinessApiRequest } from "../src/lib/business-api.js";
 import { createSupabaseAuthRepository } from "../src/lib/supabase-repo.js";
-import { DEVICE_LOGIN_QR_PREFIX, sha256Hex } from "../src/lib/device-login.js";
+import { DEVICE_LOGIN_QR_PREFIX, deviceLoginQr, sha256Hex } from "../src/lib/device-login.js";
+import { renderDeviceLoginPage } from "../src/lib/device-login-page.js";
+import { createApp } from "../src/app.js";
 
 // Route wiring + repository mapping for the desktop-to-phone QR sign-in. The
 // state machine itself is tested in services/supabase/tests/069_device_login.sql.
@@ -33,10 +35,16 @@ test("POST /v1/auth/device-login forwards the bearer", async () => {
       return { id: "l1", qr: `${DEVICE_LOGIN_QR_PREFIX}x`, expiresAt: "2026-12-12T00:02:00Z" };
     },
   };
-  const res = await call("POST", "/v1/auth/device-login", {}, { authorization: "Bearer jwt" }, repo);
+  const res = await call(
+    "POST",
+    "/v1/auth/device-login",
+    {},
+    { authorization: "Bearer jwt", host: "api.teamclu.cn", "x-forwarded-proto": "https" },
+    repo,
+  );
   assert.equal(res.statusCode, 200);
   assert.equal(JSON.parse(res.body).id, "l1");
-  assert.deepEqual(seen, [{ accessToken: "jwt" }]);
+  assert.deepEqual(seen, [{ accessToken: "jwt", origin: "https://api.teamclu.cn" }]);
 });
 
 test("desktop routes need a bearer", async () => {
@@ -103,9 +111,10 @@ test("start stores only the hash of the code it puts in the QR payload", async (
     seen.push({ fn, args });
     return { data: [{ id: "l1", expires_at: "2026-12-12T00:02:00Z" }], error: null };
   });
-  const out = await repo.startDeviceLogin({ accessToken: "jwt" });
-  assert.ok(out.qr.startsWith(DEVICE_LOGIN_QR_PREFIX));
-  const code = out.qr.slice(DEVICE_LOGIN_QR_PREFIX.length);
+  const out = await repo.startDeviceLogin({ accessToken: "jwt", origin: "https://api.teamclu.cn" });
+  const url = new URL(out.qr);
+  assert.equal(`${url.origin}${url.pathname}`, "https://api.teamclu.cn/device-login");
+  const code = url.searchParams.get("code") ?? "";
   assert.match(code, /^[A-Za-z0-9_-]{43}$/);
   assert.equal(seen[0].fn, "device_login_start");
   assert.equal(seen[0].args.p_code_hash, sha256Hex(code));
@@ -150,4 +159,41 @@ test("redeem maps status and refresh token", async () => {
     },
   );
   assert.deepEqual(await repo.redeemDeviceLogin(SECRET), { status: "consumed", refreshToken: "rt" });
+});
+
+test("without a public origin the QR payload falls back to the app scheme", () => {
+  assert.equal(deviceLoginQr(SECRET, null), `${DEVICE_LOGIN_QR_PREFIX}${SECRET}`);
+});
+
+test("landing page: browsers get an open-app link, WeChat gets instructions only", () => {
+  const safari = renderDeviceLoginPage({ code: SECRET, userAgent: "Mozilla/5.0 (iPhone) Safari/604.1" });
+  assert.equal(safari.status, 200);
+  assert.ok(safari.html.includes(`href="${DEVICE_LOGIN_QR_PREFIX}${SECRET}"`));
+
+  const wechat = renderDeviceLoginPage({ code: SECRET, userAgent: "Mozilla/5.0 (iPhone) MicroMessenger/8.0.50" });
+  assert.equal(wechat.status, 200);
+  assert.ok(!wechat.html.includes(DEVICE_LOGIN_QR_PREFIX), "no custom-scheme link inside WeChat");
+  assert.ok(wechat.html.includes("扫码登录"));
+
+  const wecom = renderDeviceLoginPage({ code: SECRET, userAgent: "Mozilla/5.0 wxwork/4.1.30 MicroMessenger/7.0.1" });
+  assert.ok(!wecom.html.includes(DEVICE_LOGIN_QR_PREFIX));
+
+  const bad = renderDeviceLoginPage({ code: "<script>", userAgent: "Safari" });
+  assert.equal(bad.status, 404);
+  assert.ok(!bad.html.includes("<script>"));
+});
+
+test("GET /device-login serves the landing page without touching any repository", async () => {
+  const app = createApp({
+    createRepository: () => {
+      throw new Error("no repository for the landing page");
+    },
+    createAuthRepository: () => {
+      throw new Error("no repository for the landing page");
+    },
+  } as any);
+  const res = await app.request(`/device-login?code=${SECRET}`, { headers: { "user-agent": "Safari" } });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("cache-control"), "no-store");
+  assert.ok((await res.text()).includes(`${DEVICE_LOGIN_QR_PREFIX}${SECRET}`));
 });

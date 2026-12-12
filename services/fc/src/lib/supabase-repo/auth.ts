@@ -329,7 +329,7 @@ export function createSupabaseAuthRepository(options) {
     // start / status / decide run as the desktop (bearer → auth.uid());
     // claim / redeem run as service_role because the phone has no session.
 
-    async startDeviceLogin(ctx: { accessToken?: string } = {}) {
+    async startDeviceLogin(ctx: { accessToken?: string; origin?: string | null } = {}) {
       if (!ctx.accessToken) throw new ApiError(401, "missing_auth", "access token required");
       const code = newDeviceLoginSecret();
       const { data, error } = await clientForToken(ctx.accessToken).rpc("device_login_start", {
@@ -342,7 +342,7 @@ export function createSupabaseAuthRepository(options) {
       const row = requiredRow(data, "auth.startDeviceLogin");
       return {
         id: requiredString(row.id, "auth.startDeviceLogin", "id"),
-        qr: deviceLoginQr(code),
+        qr: deviceLoginQr(code, ctx.origin),
         expiresAt: requiredString(row.expires_at, "auth.startDeviceLogin", "expires_at"),
       };
     },
