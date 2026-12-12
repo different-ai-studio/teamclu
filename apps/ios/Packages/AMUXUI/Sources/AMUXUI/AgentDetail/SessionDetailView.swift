@@ -1086,6 +1086,9 @@ public struct SessionDetailView: View {
             considerAutoOpeningPlans(count: newCount)
         }
         .onDisappear {
+            // Drop the keyboard with the screen so it doesn't outlive the
+            // pop and leave the list laid out around it.
+            composerFocused = false
             if let sid = viewModel.session?.sessionId,
                CurrentSessionFocus.sessionID == sid {
                 CurrentSessionFocus.sessionID = nil

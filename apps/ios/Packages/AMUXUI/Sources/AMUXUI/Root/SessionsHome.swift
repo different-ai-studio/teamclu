@@ -224,6 +224,12 @@ public struct SessionsHome: View {
         )
         .navigationTitle("Sessions")
         .navigationBarTitleDisplayMode(.large)
+        // Nothing on this page types: the bottom composer is a button that
+        // opens NewSessionSheet. Without this the bar rides the keyboard's
+        // safe area, and popping back from a session with its keyboard up
+        // could leave that area stale — the bar parked mid-screen at the
+        // keyboard's height. Only the list root; pushed pages keep theirs.
+        .ignoresSafeArea(.keyboard, edges: .bottom)
         .onChange(of: viewModel.sessions.isEmpty, initial: true) { _, isEmpty in
             // M4 ends when the list first shows rows. No-op once
             // ended, and on every later launch-less change.
