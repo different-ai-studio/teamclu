@@ -12,6 +12,14 @@
 -->
 Fixes #
 
+## Deployment Dependencies
+
+<!-- Required for PRs targeting dev. Write "None" if there are no deployment dependencies.
+For each dependency, link the teamclu-infra or teamclu-k8s PR or tracking issue, or list the exact migration filename.
+Name the RAM permission, environment variable, or Secret reference as applicable. Never include secret values.
+Record dev and prod status separately, plus the owner, rollout order, verification, and any feature enablement condition.
+See docs/release/hangzhou-dev.md for the agent checklist. -->
+
 ## Type of Change
 
 <!-- Mark with an `x` all the checkboxes that apply -->
@@ -33,7 +41,7 @@ Fixes #
 - [ ] My changes generate no new warnings
 - [ ] I have added tests that prove my fix is effective or that my feature works
 - [ ] New and existing unit tests pass locally with my changes
-- [ ] Any dependent changes have been merged and published
+- [ ] Deployment dependencies and their status are recorded above
 
 ## Screenshots (if applicable)
 
