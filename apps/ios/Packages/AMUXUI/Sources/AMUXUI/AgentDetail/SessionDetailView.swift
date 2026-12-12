@@ -1197,14 +1197,17 @@ public struct SessionDetailView: View {
                     candidates: viewModel.candidatesForAddAgent(),
                     teamID: viewModel.teamIDRef,
                     workspacesRepository: workspacesRepository,
-                    agentPresenceStore: agentPresenceStore
-                ) { actorID, workspaceID, workspacePath, agentType in
+                    agentPresenceStore: agentPresenceStore,
+                    permissionMode: viewModel.displayedPermissionMode
+                ) { selection in
                     Task {
                         await viewModel.addAgent(
-                            actorID: actorID,
-                            workspaceID: workspaceID,
-                            worktreePath: workspacePath,
-                            agentType: agentType.asAmuxAgentType
+                            actorID: selection.actorID,
+                            workspaceID: selection.workspaceID,
+                            worktreePath: selection.workspacePath,
+                            agentType: selection.agentType.asAmuxAgentType,
+                            modelID: selection.modelID,
+                            permissionMode: selection.permissionMode
                         )
                     }
                 }

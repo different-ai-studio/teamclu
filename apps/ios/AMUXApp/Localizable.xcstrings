@@ -6740,6 +6740,26 @@
           }
         }
       }
+    },
+    "Agent default": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent 默认"
+          }
+        }
+      }
+    },
+    "The agent isn't reporting models yet.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "agent 还没有上报可用模型。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

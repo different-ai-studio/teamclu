@@ -22,6 +22,14 @@ import type { SessionParticipantRecord } from "../../src/features/sessions/cloud
 import { createWorkspacesApi } from "../../src/features/workspaces/workspace-api";
 import { MemberPickerSheet } from "../../src/features/sessions/screens/MemberPickerSheet";
 import {
+  AgentConfigSheet,
+  type AgentConfigSelection,
+} from "../../src/features/sessions/components/AgentConfigSheet";
+import {
+  agentConfigWorkspaceChoices,
+  normalizeStoredAgentType,
+} from "../../src/features/sessions/components/agent-config-helpers";
+import {
   SessionMemberSheet,
   type MemberSheetAgent,
   type MemberSheetHuman,
@@ -37,9 +45,22 @@ type AddMode = "all" | "members" | "agents";
 
 type WorkspaceRow = {
   id: string;
+  name?: string | null;
   path: string | null;
   agent_id: string | null;
 };
+
+/**
+ * Agents picked in "Add agent", configured one at a time (workspace, model,
+ * permission) before anything is written. Humans picked alongside ride along.
+ */
+type PendingAgentAdd = {
+  queue: Actor[];
+  humanIds: string[];
+  selections: Record<string, AgentConfigSelection>;
+};
+
+const NO_MODELS: ReadonlyArray<{ id: string; displayName: string }> = [];
 
 export default function SessionMembersRoute() {
   const { t } = useTranslation();
@@ -60,6 +81,14 @@ export default function SessionMembersRoute() {
   const [runtimeByAgentId, setRuntimeByAgentId] = useState<
     ReadonlyMap<string, RuntimeInfo>
   >(new Map());
+  const [pendingAgentAdd, setPendingAgentAdd] = useState<PendingAgentAdd | null>(null);
+  // Each configured agent's own workspaces: the team-wide list is one capped
+  // page, so an agent's rows can be missing from it.
+  const [agentWorkspaces, setAgentWorkspaces] = useState<Record<string, WorkspaceRow[]>>({});
+  const [loadingWorkspacesFor, setLoadingWorkspacesFor] = useState<string | null>(null);
+  const [catalogByAgentId, setCatalogByAgentId] = useState<
+    ReadonlyMap<string, ReadonlyArray<{ id: string; displayName: string }>>
+  >(new Map());
 
   // Live runtime facts — status, current model, the model list the picker
   // offers — arrive as retained `ActorPresence` over MQTT (ADR-0004). They used
@@ -68,9 +97,19 @@ export default function SessionMembersRoute() {
     if (!connectedAgentsStore) return;
     const read = () =>
       runtimeInfoByAgentForSession(connectedAgentsStore.getState().presenceByAgentId, sessionId ?? "");
+    // The device-level model catalog, for agents not yet in this session.
+    const readCatalog = () =>
+      new Map(
+        Array.from(connectedAgentsStore.getState().presenceByAgentId, ([agentId, presence]) => [
+          agentId,
+          presence.models,
+        ]),
+      );
     setRuntimeByAgentId(read());
+    setCatalogByAgentId(readCatalog());
     const unsubscribe = connectedAgentsStore.subscribe(() => {
       setRuntimeByAgentId(read());
+      setCatalogByAgentId(readCatalog());
     });
     void connectedAgentsStore.reload();
     return unsubscribe;
@@ -106,7 +145,7 @@ export default function SessionMembersRoute() {
         workspacesResult.value
           .filter((row) => !row.archived)
           .sort((a, b) => a.name.localeCompare(b.name))
-          .map((row) => ({ id: row.id, path: row.path, agent_id: row.agentId })),
+          .map((row) => ({ id: row.id, name: row.name, path: row.path, agent_id: row.agentId })),
       );
     }
     if (participantsResult.status === "rejected") {
@@ -239,12 +278,104 @@ export default function SessionMembersRoute() {
     void loadParticipants();
   };
 
-  const handleAdd = async (picked: string[]) => {
+  const configuringAgent = pendingAgentAdd?.queue[0] ?? null;
+
+  // Fetch the agent being configured's own workspaces.
+  useEffect(() => {
+    const agentId = configuringAgent?.actorId;
+    if (!agentId || !teamId || agentWorkspaces[agentId]) return;
+    let cancelled = false;
+    setLoadingWorkspacesFor(agentId);
+    createWorkspacesApi({ getAccessToken: cloudAccessToken(cloudAuth) })
+      .list(teamId, { agentId })
+      .then((rows) => {
+        if (cancelled) return;
+        setAgentWorkspaces((prev) => ({
+          ...prev,
+          [agentId]: rows
+            .filter((row) => !row.archived)
+            .map((row) => ({ id: row.id, name: row.name, path: row.path, agent_id: row.agentId })),
+        }));
+      })
+      .catch(() => {
+        // Fall back to the agent's rows in the team-wide page.
+        if (!cancelled) setAgentWorkspaces((prev) => ({ ...prev, [agentId]: [] }));
+      })
+      .finally(() => {
+        // Not gated on `cancelled`: storing the rows re-runs this effect, whose
+        // cleanup would otherwise leave the spinner on.
+        setLoadingWorkspacesFor((current) => (current === agentId ? null : current));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [agentWorkspaces, configuringAgent?.actorId, teamId]);
+
+  /** Team-wide rows plus every per-agent fetch, de-duplicated by id. */
+  const allWorkspaces = useMemo(() => {
+    const byId = new Map<string, WorkspaceRow>();
+    for (const row of workspaces) byId.set(row.id, row);
+    for (const rows of Object.values(agentWorkspaces)) {
+      for (const row of rows) byId.set(row.id, row);
+    }
+    return Array.from(byId.values());
+  }, [agentWorkspaces, workspaces]);
+
+  const configuringWorkspaceChoices = useMemo(() => {
+    if (!configuringAgent) return [];
+    return agentConfigWorkspaceChoices(
+      configuringAgent.actorId,
+      configuringAgent.defaultWorkspaceId ?? null,
+      allWorkspaces.map((row) => ({
+        id: row.id,
+        name: row.name ?? null,
+        path: row.path ?? "",
+        agentId: row.agent_id,
+      })),
+    );
+  }, [allWorkspaces, configuringAgent]);
+
+  const handleAdd = (picked: string[]) => {
+    const fresh = picked.filter((id) => !participantIds.includes(id));
+    const freshAgents = fresh
+      .map((id) => actorById.get(id))
+      .filter((actor): actor is Actor => Boolean(actor && isAgentActor(actor)));
+    if (freshAgents.length === 0) {
+      void commitAdd(fresh, {});
+      return;
+    }
+    // Each agent gets its workspace / model / permission picked before
+    // anything is written.
+    void connectedAgentsStore?.reload();
+    const agentIds = new Set(freshAgents.map((actor) => actor.actorId));
+    setPendingAgentAdd({
+      queue: freshAgents,
+      humanIds: fresh.filter((id) => !agentIds.has(id)),
+      selections: {},
+    });
+    setAddMode(null);
+  };
+
+  const handleAgentConfigured = (selection: AgentConfigSelection) => {
+    if (!pendingAgentAdd || !configuringAgent) return;
+    const selections = { ...pendingAgentAdd.selections, [configuringAgent.actorId]: selection };
+    const queue = pendingAgentAdd.queue.slice(1);
+    if (queue.length > 0) {
+      setPendingAgentAdd({ ...pendingAgentAdd, queue, selections });
+      return;
+    }
+    setPendingAgentAdd(null);
+    void commitAdd([...pendingAgentAdd.humanIds, ...Object.keys(selections)], selections);
+  };
+
+  const commitAdd = async (
+    fresh: string[],
+    selections: Readonly<Record<string, AgentConfigSelection>>,
+  ) => {
     if (!sessionId || !teamId) {
       setAddMode(null);
       return;
     }
-    const fresh = picked.filter((id) => !participantIds.includes(id));
     if (fresh.length === 0) {
       setAddMode(null);
       return;
@@ -279,11 +410,17 @@ export default function SessionMembersRoute() {
                 connectedAgentsStore?.getState().agents.map((agent) => ({
                   agentId: agent.agentId,
                 })) ?? [],
-              workspaces: workspaces.map((workspace) => ({
+              workspaces: allWorkspaces.map((workspace) => ({
                 id: workspace.id,
                 path: workspace.path ?? "",
                 agentId: workspace.agent_id,
               })),
+              selectionByAgentId: Object.fromEntries(
+                Object.entries(selections).map(([actorId, selection]) => [
+                  actorId,
+                  { workspaceId: selection.workspaceId, agentType: selection.agentType },
+                ]),
+              ),
             })
           : [];
       await createConfiguredSessionsApi(cloudAuth).addParticipants(sessionId, fresh);
@@ -297,6 +434,7 @@ export default function SessionMembersRoute() {
         for (const plan of runtimePlans) {
           const actorName =
             actorById.get(plan.agentActorId)?.displayName ?? t("Agent");
+          const selection = selections[plan.agentActorId];
           void runtimeRpc.runtimeStart({
             targetActorId: plan.targetActorId,
             workspaceId: plan.workspaceId,
@@ -304,6 +442,10 @@ export default function SessionMembersRoute() {
             sessionId,
             agentType: plan.agentType,
             initialPrompt: "",
+            modelId: selection?.modelId ?? undefined,
+            permissionMode: selection?.permissionMode,
+            // Picked for this session, so the daemon keeps it on the session.
+            rememberPermission: Boolean(selection?.permissionMode),
           }).catch((err) => {
             showToast(
               "error",
@@ -473,16 +615,36 @@ export default function SessionMembersRoute() {
       onRemoveActor={handleRemove}
       onRestartAgentRuntime={handleRestart}
     >
+      {/* One modal for both steps: swapping between two RN modals while one is
+          still dismissing drops the second on iOS. */}
       <SheetModal
-        onRequestClose={() => setAddMode(null)}
-        visible={addMode !== null}
+        onRequestClose={() => {
+          setAddMode(null);
+          setPendingAgentAdd(null);
+        }}
+        visible={addMode !== null || configuringAgent !== null}
       >
-        <MemberPickerSheet
-          actors={pickerCandidates}
-          excludeActorIds={participantIds}
-          onCancel={() => setAddMode(null)}
-          onConfirm={handleAdd}
-        />
+        {configuringAgent ? (
+          <AgentConfigSheet
+            actorDisplayName={configuringAgent.displayName}
+            agentTypes={configuringAgent.agentTypes}
+            defaultType={normalizeStoredAgentType(configuringAgent.defaultAgentType) ?? "pi"}
+            isLoadingWorkspaces={loadingWorkspacesFor === configuringAgent.actorId}
+            key={configuringAgent.actorId}
+            models={catalogByAgentId.get(configuringAgent.actorId) ?? NO_MODELS}
+            onCancel={() => setPendingAgentAdd(null)}
+            onConfirm={handleAgentConfigured}
+            showPermission
+            workspaces={configuringWorkspaceChoices}
+          />
+        ) : (
+          <MemberPickerSheet
+            actors={pickerCandidates}
+            excludeActorIds={participantIds}
+            onCancel={() => setAddMode(null)}
+            onConfirm={handleAdd}
+          />
+        )}
       </SheetModal>
       <SheetModal
         onRequestClose={() => setModelPickerActorId(null)}

@@ -72,4 +72,15 @@ final class AgentPresenceStoreTests: XCTestCase {
         store.clear()
         XCTAssertEqual(store.presence(forAgent: "ag-1"), .unknown)
     }
+
+    func testCatalogIsKeptPerAgentAndClearedWithPresence() {
+        let store = AgentPresenceStore()
+        XCTAssertEqual(store.catalogModels(forAgent: "ag-1"), [])
+        let models = [AvailableModel(id: "m1", displayName: "Model 1")]
+        store.recordCatalog(actorID: "ag-1", models: models)
+        XCTAssertEqual(store.catalogModels(forAgent: "ag-1"), models)
+        XCTAssertEqual(store.catalogModels(forAgent: "ag-2"), [])
+        store.clear()
+        XCTAssertEqual(store.catalogModels(forAgent: "ag-1"), [])
+    }
 }

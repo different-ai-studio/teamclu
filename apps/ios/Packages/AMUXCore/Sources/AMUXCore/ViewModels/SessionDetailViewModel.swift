@@ -1134,10 +1134,14 @@ public final class SessionDetailViewModel {
     /// Adds an agent to the session and starts a runtime for it on the agent's
     /// daemon. Order matches NewSessionSheet's flow: insert participant first,
     /// then RPC into the daemon to spawn its runtime, then refresh the sheet.
+    /// `modelID` nil = the agent's default. `permissionMode` is what was
+    /// picked when inviting this agent; nil falls back to the session's mode.
     public func addAgent(actorID: String,
                          workspaceID: String,
                          worktreePath: String,
-                         agentType: Amux_AgentType) async {
+                         agentType: Amux_AgentType,
+                         modelID: String? = nil,
+                         permissionMode: SessionPermissionMode? = nil) async {
         guard let session else { return }
         let sessionID = session.sessionId
         guard !sessionID.isEmpty else { return }
@@ -1188,7 +1192,8 @@ public final class SessionDetailViewModel {
                 worktree: worktreePath,
                 sessionId: sessionID,
                 initialPrompt: "",
-                permissionMode: permissionMode
+                permissionMode: permissionMode ?? self.permissionMode,
+                modelID: modelID ?? ""
             )
             if case .rejected(let reason, _) = outcome {
                 print("[SessionDetailVM] addAgent: runtimeStart rejected: \(reason)")

@@ -1173,5 +1173,12 @@
   "Updating — restarts when idle": "Updating — restarts when idle",
   "Updates with the desktop app or its installer": "Updates with the desktop app or its installer",
   "Couldn't check for daemon updates.": "Couldn't check for daemon updates.",
-  "Couldn't start the daemon update.": "Couldn't start the daemon update."
+  "Couldn't start the daemon update.": "Couldn't start the daemon update.",
+  "Agent default": "Agent default",
+  "The agent isn't reporting models yet.": "The agent isn't reporting models yet.",
+  "Permissions": "Permissions",
+  "Full access": "Full access",
+  "Ask": "Ask",
+  "Approve each tool request": "Approve each tool request",
+  "Agents run tools without asking": "Agents run tools without asking"
 }

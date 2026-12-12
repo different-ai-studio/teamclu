@@ -35,6 +35,11 @@ export type RuntimeStartArgs = {
   modelId?: string;
   resetBackendBinding?: boolean;
   permissionMode?: string;
+  /**
+   * True when `permissionMode` is this session's own choice (the daemon stores
+   * it on the session); false applies it to this start only.
+   */
+  rememberPermission?: boolean;
   timeoutMs?: number;
 };
 
@@ -248,6 +253,7 @@ export function createRuntimeRpcClient(deps: RuntimeRpcClientDeps): RuntimeRpcCl
         modelId: args.modelId ?? "",
         resetBackendBinding: args.resetBackendBinding ?? false,
         permissionMode: args.permissionMode ?? "",
+        rememberPermission: args.rememberPermission ?? false,
       });
       const request = create(RpcRequestSchema, {
         requestId,
