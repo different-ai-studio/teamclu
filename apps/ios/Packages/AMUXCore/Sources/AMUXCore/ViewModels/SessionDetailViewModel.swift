@@ -2064,11 +2064,23 @@ public final class SessionDetailViewModel {
     /// replay: no auto-approve, no "agent working" heartbeat, and the reducer
     /// drops a request it already holds. A later resolution arrives on the
     /// live topic this view is subscribed to.
-    public func restorePendingPermissions(from attachments: [AgentAttachment], modelContext: ModelContext) {
+    ///
+    /// The other direction too: a request this device holds as unanswered
+    /// that its agent's presence no longer lists was answered elsewhere,
+    /// timed out or cancelled while the resolution went by unseen (QoS0, app
+    /// in the background). It is closed with an unknown outcome; left open it
+    /// kept a dead Approve card in the chat and held the Live Activity at
+    /// "Needs your approval" for every later turn.
+    public func restorePendingPermissions(from attachments: [AgentAttachment],
+                                          modelContext: ModelContext,
+                                          now: Date = .now) {
         guard let sessionID = session?.sessionId else { return }
         var dirty = false
+        var pendingByAgent: [String: Set<String>] = [:]
         for attachment in attachments where attachment.sessionID == sessionID {
+            var pending = pendingByAgent[attachment.actorID] ?? []
             for record in attachment.pendingPermissions where !record.requestID.isEmpty {
+                pending.insert(record.requestID)
                 if handleAcpEvent(record.acpEvent,
                                   sequence: 0,
                                   runtimeID: attachment.actorID,
@@ -2077,12 +2089,38 @@ public final class SessionDetailViewModel {
                     dirty = true
                 }
             }
+            pendingByAgent[attachment.actorID] = pending
+        }
+        // Only agents whose presence this device holds, and only requests
+        // older than the grace: a live request can land a moment before the
+        // retained presence that lists it.
+        let stale = timelineState.entries.compactMap { entry -> String? in
+            guard entry.eventType == "permission_request", !entry.isComplete,
+                  let requestID = entry.toolID, !requestID.isEmpty,
+                  let agent = entry.senderActorID, let pending = pendingByAgent[agent],
+                  !pending.contains(requestID),
+                  now.timeIntervalSince(entry.timestamp) > Self.stalePermissionGrace
+            else { return nil }
+            return requestID
+        }
+        for requestID in stale {
+            permissionOptionsByRequestID[requestID] = nil
+            if applyTimelineInput(
+                .permissionResolution(PermissionResolutionInput(requestID: requestID, granted: nil)),
+                modelContext: modelContext
+            ) {
+                dirty = true
+            }
         }
         if dirty {
             try? modelContext.save()
             recomputeGroups()
         }
     }
+
+    /// How old an unanswered request must be before its absence from the
+    /// agent's presence counts as "no longer pending".
+    static let stalePermissionGrace: TimeInterval = 30
 
     /// Whether a live message's metadata marks it as an app page's action.
     nonisolated static func isAppActionMetadata(_ json: String) -> Bool {
