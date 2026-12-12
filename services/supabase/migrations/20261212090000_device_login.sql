@@ -26,10 +26,18 @@
 --
 -- start / status / decide run as the signed-in desktop (auth.uid()); claim and
 -- redeem run as service_role, since the phone has no session yet.
+--
+-- Only redeem touches the auth schema (auth._mint_session). The Hangzhou dev
+-- migration owner has no privileges there, so nothing else may: no foreign key
+-- to auth.users (a row lives two minutes, start clears the caller's old ones,
+-- and a deleted account cannot be minted), and claim names the account from
+-- public.users. On Hangzhou dev, device_login_redeem must be owned by
+-- teamclu_dev_platform_function_owner like the other session-minting
+-- functions; the migration owner cannot hand it over, so that is a DBA step.
 
 create table if not exists amux.device_logins (
   id           uuid primary key default gen_random_uuid(),
-  user_id      uuid not null references auth.users (id) on delete cascade,
+  user_id      uuid not null,
   code_hash    text not null unique,
   claim_hash   text unique,
   device_label text,
@@ -175,14 +183,13 @@ begin
     raise exception 'this QR code is invalid or has expired' using errcode = 'P0002';
   end if;
   return query
-    select coalesce(nullif(btrim(u.nickname), ''), nullif(btrim(u.email), ''), au.email::text),
+    select coalesce(nullif(btrim(u.nickname), ''), nullif(btrim(u.email), '')),
            o.name::text,
            v_exp,
            v_match
-      from auth.users au
-      left join public.users u on u.id = au.id
-      left join public.orgs o on o.id = u.org_id
-     where au.id = v_user;
+      from (select v_user as id) a
+      left join public.users u on u.id = a.id
+      left join public.orgs o on o.id = u.org_id;
 end;
 $function$;
 
