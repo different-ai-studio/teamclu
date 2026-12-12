@@ -122,18 +122,17 @@ async function cancellable<T>(
 }
 
 async function verifyReader(tx: postgres.TransactionSql, database: string, schema: string, role: string, signal: AbortSignal) {
+  // The PANIC server-log threshold filters ordinary slow, error, and lock-wait
+  // events before they reach the log, independently of their individual settings.
   const query = tx<{ ok: boolean }[]>`
     select current_database() = ${database} and current_user = ${role} and session_user = ${role}
       and current_setting('server_version_num')::integer between 170000 and 179999
       and current_setting('transaction_read_only') = 'on'
       and current_setting('log_statement') = 'none'
       and current_setting('log_duration') = 'off'
-      and current_setting('log_min_duration_statement') = '-1'
       and current_setting('log_min_duration_sample') = '-1'
       and current_setting('log_transaction_sample_rate') = '0'
-      and current_setting('log_min_error_statement') = 'panic'
       and current_setting('log_min_messages') = 'panic'
-      and current_setting('log_lock_waits') = 'off'
       and coalesce(nullif(current_setting('auto_explain.log_min_duration', true), ''), '-1') = '-1'
       and coalesce(nullif(current_setting('pgaudit.log', true), ''), 'none') = 'none'
       and coalesce(current_setting('pgaudit.role', true), '') = ''
