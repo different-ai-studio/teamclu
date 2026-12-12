@@ -3,9 +3,11 @@
 Hangzhou production uses TeamClu GitHub Actions to publish images and
 `different-ai-studio/teamclu-k8s` to release them on ACK. This runbook covers
 Cloud API and the existing private platform RDS database (`teamclu_platform`).
-Atlas stays dormant. The Belayo Dokploy and legacy dev Compose workflows continue
-to run independently. Coordinate shared changes so each environment's Cloud API
-remains compatible with its database at deployment time.
+Atlas stays dormant. Use the shared [Git workflow](git-workflow.md) for source
+promotion. [Belayo](../../deploy/belayo/README.md) and
+[Desktop](desktop.md) have their own release procedures. For a Desktop
+release that depends on a backend change, verify that change in the target
+environment before publishing the client.
 
 ## Inspect production with ops-mcp
 
@@ -15,6 +17,35 @@ the `prod_ops` role for Studio tools. Read the platform migration ledger through
 `execute_sql` against `_selfhost.schema_migrations`. Follow the database
 release steps below to apply migrations and verify the release with the DBA.
 
+## Plan a dev promotion
+
+Before opening a release PR, record the exact `dev` SHA to promote and the
+current `main` SHA. Review the dev PRs represented in the proposed source
+diff. Reconcile backports and production hotfixes against `main` so they
+are accounted for in the release tree. Read each PR's **Deployment
+Dependencies** section using the [dev release guide](hangzhou-dev.md).
+Follow the linked changes and verify their actual production status. If
+dependency information is missing, clarify it with the owner and record it on
+the dev PR or its linked issue before finalizing the release plan.
+
+Include these sections in the release plan and carry them into the source PR.
+
+1. **Production dependencies.** For each feature, state whether it is enabled in
+   this release or deferred. List the required Terraform/RAM, GitOps, environment
+   variables and Secret references as applicable. For each dependency, record the
+   production status, owner, PR or issue, required order and how to verify it.
+   For deferred enablement, record the setting that keeps the feature disabled
+   and who owns the follow-up. Keep secret values out of the plan.
+2. **Database migrations.** Record the target database, pending SQL filenames
+   and the expected ledger change, or state that no migration is planned. List
+   DBA steps such as function ownership changes, followed by their readback.
+   Reconcile the reviewed batch with the published image inventory and the live
+   predecessor ledger before apply, as described below.
+3. **Source promotion PR.** Open a TeamClu PR targeting `main` for the
+   recorded dev SHA, with the target environments, dependency order and rollout
+   verification. Recheck the plan if the selected source or production
+   prerequisites change before merge.
+
 ## Release from GitHub
 
 1. Merge the reviewed source PR in [TeamClu](https://github.com/different-ai-studio/teamclu)
@@ -23,8 +54,11 @@ release steps below to apply migrations and verify the release with the DBA.
    schema checks with the DBA. In [teamclu-k8s](https://github.com/different-ai-studio/teamclu-k8s),
    merge the reviewed preflight and apply PRs separately. Wait for each Job's
    GitHub result before proceeding.
-3. Merge the reviewed Cloud API image PR in `teamclu-k8s`. With auto-sync on,
-   wait for the workflow to report `Synced` and `Healthy`.
+3. Verify that required production dependencies are live in the order recorded
+   in the plan. Apply any GitOps settings that must change with the image in the
+   same reviewed rollout PR. Merge the reviewed Cloud API image PR in
+   `teamclu-k8s` only after applicable migration readback and earlier dependencies
+   are verified. With auto-sync on, wait for `Synced` and `Healthy`.
 
 Release operators perform these steps in GitHub. The DBA supplies database
 verification. Platform operators handle one-time enrollment and troubleshoot

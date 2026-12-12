@@ -1,0 +1,70 @@
+name: Dev PR format
+
+on:
+  pull_request_target:
+    branches: [dev]
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+
+# Read the PR metadata only. Never check out or execute PR code in this workflow.
+permissions: {}
+
+jobs:
+  pr-format:
+    name: PR format
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Validate deployment dependencies
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+          body = event["pull_request"].get("body") or ""
+          body = re.sub(r"<!--.*?-->", "", body, flags=re.DOTALL)
+          body = re.sub(r"^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?^[ \t]*\1[ \t]*$", "",
+                        body, flags=re.MULTILINE | re.DOTALL)
+          sections = re.findall(
+              r"^##[ \t]+Deployment Dependencies[ \t]*$\n([\s\S]*?)(?=^#{1,2}[ \t]|\Z)",
+              body, flags=re.MULTILINE | re.IGNORECASE,
+          )
+          if len(sections) != 1 or not sections[0].strip():
+              raise SystemExit("Fill in the Deployment Dependencies section, or write None.")
+
+          section = sections[0].strip()
+          if section == "None":
+              raise SystemExit(0)
+
+          reference = re.compile(
+              r"https://github\.com/different-ai-studio/teamclu-(?:infra|k8s)/(?:pull|issues)/[1-9]\d*(?![\w/])"
+              r"|\b\d{14}_[\w.-]+\.sql\b"
+          )
+          fields = re.compile(
+              r"^\s*[-*][ \t]+(Reference|Dev|Prod|Rollout):[ \t]*(.*)$",
+              flags=re.IGNORECASE,
+          )
+          values = {}
+          expected = ("reference", "dev", "prod", "rollout")
+          for line in section.splitlines():
+              if not line.strip():
+                  continue
+              match = fields.fullmatch(line)
+              if not match:
+                  raise SystemExit("Use the Reference, Dev, Prod and Rollout lines from the PR template.")
+              field, value = match[1].lower(), match[2].strip()
+              if field == "reference" and tuple(values) == expected:
+                  values = {}
+              if len(values) == len(expected) or field != expected[len(values)]:
+                  raise SystemExit("Add Reference, Dev, Prod and Rollout in order for each dependency.")
+              if not value or value.startswith("<") or value.lower() in {"todo", "tbd", "n/a", "pending"}:
+                  raise SystemExit("Fill in each dependency field with its actual reference or status.")
+              if field == "reference" and not reference.search(value):
+                  raise SystemExit("Reference a TeamClu Infra or GitOps PR/issue URL or an exact migration filename.")
+              values[field] = value
+
+          if tuple(values) != expected:
+              raise SystemExit("Add Reference, Dev, Prod and Rollout for each dependency.")
+          PY

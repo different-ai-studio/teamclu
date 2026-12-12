@@ -1,0 +1,107 @@
+# Hangzhou dev releases
+
+Use this guide alongside the [Git workflow](git-workflow.md) when preparing
+a TeamClu PR targeting `dev` or checking its Hangzhou ACK rollout. Dev shares
+ACK and Argo CD with prod and uses dedicated namespaces, databases, object
+storage, and logs.
+
+## Before opening the dev PR
+
+Fill in **Deployment Dependencies** in the [PR template](../../.github/PULL_REQUEST_TEMPLATE.md).
+Write `None` if the change has no deployment dependencies. Otherwise, add
+one `Reference` block per dependency with separate `Dev` and `Prod` status
+lines and a `Rollout` line. The **PR format** check re-runs when you edit
+the PR description.
+
+- Link each related `teamclu-infra` or `teamclu-k8s` PR or tracking issue.
+  Describe the specific dependency, such as a RAM permission, RRSA binding,
+  environment variable, feature flag or Secret reference. Record names and
+  references only for Secrets. For a Cloud API variable, update each affected
+  deployment configuration and the Belayo key manifest where applicable.
+  Check the existing [environment parity test](../../services/fc/test/deploy-env-parity.test.ts)
+  for shared Compose configuration.
+- List the exact SQL filenames and target database for migrations. Identify
+  any required DBA step outside the migration runner and how to verify it.
+- Record dev and prod status separately. For each dependency, include the
+  owner, rollout order and expected verification. Mark production work that
+  still needs a PR or apply, even when the dependency is already live in dev.
+- Before merging to `dev`, verify the dependencies needed by the automatic
+  rollout are live. If enablement is intentionally deferred, document the
+  setting that keeps the merged code compatible and who owns enablement.
+
+## After merge
+
+Open **Publish production images** in [TeamClu Actions](https://github.com/different-ai-studio/teamclu/actions/workflows/prod-images.yml)
+for the exact dev SHA. Check the image selections and record each relevant
+`dev-release-*` artifact's source SHA and ACR digest from `image.json`.
+Changes without matching image inputs do not need a workload rollout.
+
+### Cloud API and Platform DB
+
+When Cloud API or Platform migration inputs change, **Release Hangzhou dev**
+in the same workflow consumes both image artifacts from the same commit.
+It releases on a protected `dev` push when
+`HANGZHOU_DEV_GITOPS_RELEASE_ENABLED=true`. The job opens and merges the dev
+GitOps PRs after their checks. Pending SQL goes through preflight, apply
+and ledger verification before the Cloud API and heartbeat image update.
+With no pending SQL, it carries forward the verified ledger and updates
+the workloads.
+
+Check the run summary for the GitOps PRs and rollout verification. If the run
+fails, check current Argo and ledger state before retrying. Use **Re-run all
+jobs** so both artifacts match the new run attempt. For read-only validation
+of the plan, dispatch from `dev` with `hangzhou_dev_dry_run` enabled.
+See the [migration runner contract](../../deploy/db-migrate-psql/README.md).
+
+### Other dev workloads and configuration
+
+AI Gateway, Ops MCP and amuxd image builds do not use the Cloud API/DB
+automatic rollout. For an affected service, follow its reviewed dev GitOps
+rollout through `teamclu-k8s` and pin the image by digest. Apply standalone
+RAM, K8s configuration and Secret changes through the relevant owner and PR.
+Check that rendered changes target the intended dev workload and namespace.
+
+### Verify and record
+
+Record the source SHA, image digest, GitOps merge SHA and relevant migration
+receipt. Verify Argo CD is Synced and Healthy, and confirm the Ready workload
+runs the reviewed image. Use the workflow evidence and workload readback,
+then run the affected service's smoke checks. Update the PR or linked issue
+if the actual dependency or rollout order differs from the plan. The
+[production runbook](hangzhou-production.md#plan-a-dev-promotion) uses those
+records to plan promotion to `main`.
+
+## Ops MCP dev smoke
+
+- Use `https://ops-mcp.dev.teamclu.cn`. Over TLS,
+  `/.well-known/oauth-protected-resource/mcp` and
+  `/.well-known/oauth-authorization-server` return HTTP 200 and identify the
+  dev resource and issuer. Anonymous `GET` and `POST /mcp` return 401 with
+  the dev `WWW-Authenticate` challenge.
+- Use the approved dev WeCom OAuth connection. List the MCP tools, call
+  `get_service_health`, and query dev SLS for the probe's audit entry.
+  Match its request ID and Pod name to the new Pod. For Studio, verify the
+  connection is read-only using connection metadata.
+- Ops MCP keeps opaque access-token records and OAuth grant state in
+  Pod-local memory. After a Pod replacement, an old token receives the
+  401 challenge. Start a fresh dev WeCom login before retrying the
+  authenticated smoke.
+
+### Example release receipt (2026-12-06)
+
+The source revision `526a77ee8f085592031927c02c8df117dd1864cf` passed
+[branch CI](https://github.com/different-ai-studio/teamclu/actions/runs/47658675251).
+[ACR publication](https://github.com/different-ai-studio/teamclu/actions/runs/47658675369)
+produced the Ops MCP digest
+`sha256:f3901f7e826a81a296236cb0ca329fa945a799fc0ef8c32e4f9f79fbc921f3b3`.
+[GitOps PR #207](https://github.com/different-ai-studio/teamclu-k8s/pull/207)
+pinned it in dev and merged as `e94bf6f334f4b6a9af53c224808d4ebd748eaec3`.
+Argo was Synced and Healthy, and the Ready Pod `ops-mcp-84896cc4dd-2ljc8`
+reported the same `imageID` with zero restarts. Ops MCP source and migration
+inputs matched the previous deployment.
+
+Public OAuth smoke passed. After a new WeCom login, the dev session listed
+12 tools and health returned `ok`. Dev SLS recorded request
+`99a995f5-21ba-4880-9658-8bfe0570e731` on the new Pod. Studio returned
+`teamclu_dev_studio_reader` with `transaction_read_only=on`.
+This receipt covers the separate Ops MCP GitOps rollout.
