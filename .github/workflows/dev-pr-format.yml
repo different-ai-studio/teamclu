@@ -1,7 +1,7 @@
 name: Dev PR format
 
 on:
-  pull_request_target:
+  pull_request:
     branches: [dev]
     types: [opened, edited, reopened, synchronize, ready_for_review]
 

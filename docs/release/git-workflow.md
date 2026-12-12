@@ -40,10 +40,9 @@ where `origin` is upstream, fetch and branch from `origin/dev`.
   handles closing keywords when a PR merges into `dev`.
 - Fill in **Deployment Dependencies** for PRs into `dev`. Report required
   checks and how you tested the change. Follow the [contribution checklist](../../CONTRIBUTING.md#pull-request-checklist).
-- For `main`, require approval by at least one reviewer other than the PR
-  author. Code changes invalidate stale approvals. Keep the candidate up to
-  date with `main` and pass its required checks. Follow GitHub's effective
-  rules for the destination branch.
+- Keep `main` PRs up to date and pass their required checks. Follow GitHub's
+  effective rules for the destination branch. The current `main` ruleset has
+  no minimum approval count.
 - Coding agents wait for explicit user authorization before pushing a task
   branch or opening a PR. Without it, commit locally and report back. Ask
   before using the `no-issue` label.
