@@ -1652,6 +1652,44 @@ export interface AppLogEntry {
   coldStart?: boolean | null;
 }
 
+export interface AppRdsWindow {
+  from: string;
+  to: string;
+}
+
+export interface AppRdsSeries {
+  name: string;
+  sourceKey: string;
+  unit: string;
+  granularitySeconds: number | null;
+  points: { at: string; value: number }[];
+}
+
+export interface AppRdsSlowSample {
+  at: string;
+  templateId: string | null;
+  template: string | null;
+  sql: string | null;
+  durationMs: number | null;
+}
+
+export interface AppRdsObservability {
+  window: AppRdsWindow;
+  observedAt: string;
+  metrics: {
+    scope: "shared_rds_instance";
+    instanceId: string;
+    status: "available" | "unavailable";
+    series: AppRdsSeries[];
+    unavailable: string[];
+  };
+  capacity: { min: number | null; max: number | null };
+  slow: {
+    status: "available" | "partial" | "unavailable";
+    samples: AppRdsSlowSample[];
+  };
+}
+
 export interface AppFcQuery {
   kind: AppFcEntry["kind"];
   from: string;
@@ -1996,6 +2034,7 @@ export interface AppsBackend {
    * to print, which is its users' data.
    */
   readAppFcObservability(appId: string, query: AppFcQuery): Promise<AppFcPage>;
+  readAppRdsObservability(appId: string, query: AppRdsWindow): Promise<AppRdsObservability>;
   readAppLogs(appId: string, query?: AppLogsQuery): Promise<AppLogsResult | null>;
 }
 

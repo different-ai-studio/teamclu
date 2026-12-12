@@ -11,12 +11,13 @@ export interface ChartSeries {
 const WIDTH = 420, HEIGHT = 136, LEFT = 54, RIGHT = 406, TOP = 12, BOTTOM = 111
 const STROKE = { primary: 'var(--chart-2)', secondary: 'var(--chart-4)', error: 'var(--destructive)' }
 
-export function FcChart({ label, window, series, marker, format = String }: {
+export function FcChart({ label, window, series, marker, format = String, showPointMarkers = true }: {
   label: string
   window: FcWindow
   series: ChartSeries[]
   marker?: { ts: string; label: string }
   format?: (value: number) => string
+  showPointMarkers?: boolean
 }) {
   const title = useId()
   const clock = windowClock(window)
@@ -56,7 +57,7 @@ export function FcChart({ label, window, series, marker, format = String }: {
         return (
           <g key={line.label}>
             <path d={path} fill="none" stroke={stroke} strokeWidth={1.5} />
-            {line.points.map(({ ts, value }, i) => value === undefined ? null : (
+            {showPointMarkers && line.points.map(({ ts, value }, i) => value === undefined ? null : (
               <circle key={i} cx={x(ts)} cy={y(value)} r={line.points.length > 100 ? 0.9 : 1.8} fill={stroke}>
                 <title>{clock(ts)} · {line.label} · {format(value)}</title>
               </circle>
