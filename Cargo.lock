@@ -287,7 +287,7 @@ dependencies = [
 
 [[package]]
 name = "amuxd"
-version = "0.4.1-beta.135"
+version = "0.4.1-beta.136"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -8749,7 +8749,7 @@ dependencies = [
 
 [[package]]
 name = "teamclu"
-version = "0.4.1-beta.135"
+version = "0.4.1-beta.136"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -8943,6 +8943,7 @@ dependencies = [
  "teamclu-types",
  "tempfile",
  "unicode-normalization",
+ "zip",
 ]
 
 [[package]]

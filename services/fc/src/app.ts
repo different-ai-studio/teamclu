@@ -23,6 +23,7 @@ import {
 } from "./lib/apps-action-gateway.js";
 import { makeTraefikDynamicEndpoint, type ListTraefikCustomDomains } from "./lib/apps-traefik-provider.js";
 import { renderJoinLinkPage } from "./lib/join-link-page.js";
+import { renderDeviceLoginPage } from "./lib/device-login-page.js";
 
 export type AppDeps = {
   createRepository: (args: { accessToken: string }) => unknown;
@@ -323,6 +324,13 @@ export function createApp(deps: AppDeps): Hono {
       }
       throw err;
     }
+  });
+
+  // Device-login QR landing page (#2322): what WeChat / the system camera open
+  // when they scan the desktop's sign-in QR code. Never claims the code.
+  app.get("/device-login", (c) => {
+    const page = renderDeviceLoginPage({ code: c.req.query("code") ?? null, userAgent: c.req.header("user-agent") });
+    return c.html(page.html, page.status as 200 | 404, { "Cache-Control": "no-store" });
   });
 
   // Rate limit everything that is NOT /v1 (mirrors old index.ts). /sync/* is

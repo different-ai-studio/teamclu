@@ -1,4 +1,4 @@
 {
-  "ios": { "CFBundleDisplayName": "群策", "CFBundleName": "群策" },
+  "ios": { "CFBundleDisplayName": "群策", "CFBundleName": "群策", "NSCameraUsageDescription": "群策使用相机扫描电脑上的二维码登录，以及拍摄要发送的照片。" },
   "android": { "app_name": "群策" }
 }

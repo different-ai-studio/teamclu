@@ -72,6 +72,7 @@
 | `member` | `ls [--kind] [--name]` `show <who>` `whoami` | daemon `/v1/team/members*` → Cloud API |
 | `workspace` | `ls` `show` `reload` `diagnose` `models` `mcp`（只读） | daemon `/v1/workspaces*` |
 | `knowledge` | `search` `read` `inbox ls/show/propose/publish/rm` | daemon 控制 socket `cmd: knowledge`（和 MCP 工具共用同一个处理函数） |
+| `channel` | `send wecom` `chats wecom` `bots wecom`（另有既有的 `ls` `show` `set` `rm` `test` `reload`） | daemon 控制 socket `channel-send` / `wecom-chat-list` / `wecom-bots-status`。`send` 的 `data.delivery` 为 `sent` 才是长连接已确认；断线文本进内存 outbox 时退出码 8、`error.code` 为 `queued`，不是已送达 |
 
 `/v1/team/sessions*` 和 `/v1/team/members*` 的每条路由只调用一个 Cloud API 接口，路径由路由自己拼，调用方传不进任意路径，所以这不是开放代理。拒绝时原样保留状态码（403 仍是 403，404 仍是 404），CLI 才能给出对应的退出码。
 

@@ -29,6 +29,14 @@ final class SessionReadPositionTests: XCTestCase {
         XCTAssertNil(SessionReadPositionStore(defaults: defaults).position(for: "s2"))
     }
 
+    /// Positions stored before `anchorOffset` existed still decode.
+    func testPositionWithoutOffsetDecodes() throws {
+        let json = #"{"lastSeenAt": 100, "anchorItemID": "row-3"}"#
+        let position = try JSONDecoder().decode(SessionReadPosition.self, from: Data(json.utf8))
+        XCTAssertEqual(position.anchorItemID, "row-3")
+        XCTAssertNil(position.anchorOffset)
+    }
+
     func testRemoveAllForgetsEverything() {
         let store = SessionReadPositionStore(defaults: defaults)
         store.save(SessionReadPosition(lastSeenAt: .now), for: "s1")
@@ -72,5 +80,107 @@ final class SessionReadPositionTests: XCTestCase {
         counts.record(3, for: "s1")
         XCTAssertEqual(counts.take(for: "s1"), 3)
         XCTAssertEqual(counts.take(for: "s1"), 0)
+    }
+
+    // MARK: - Where a session opens
+
+    private func feed(_ count: Int) -> [FeedItem] {
+        (0..<count).map { message(Double($0 + 1) * 100, from: $0 % 3 == 0 ? "me" : "other") }
+    }
+
+    private func date(_ seconds: TimeInterval) -> Date { Date(timeIntervalSince1970: seconds) }
+
+    func testOpensAtBottomWithNothingSaved() {
+        XCTAssertEqual(
+            sessionOpenTarget(in: feed(10), saved: nil, serverLastReadAt: nil, unreadRowCount: 0, excludingSender: "me"),
+            .bottom
+        )
+    }
+
+    func testLeftMidHistoryReturnsThere() {
+        let items = feed(30)
+        let saved = SessionReadPosition(lastSeenAt: date(3000), anchorItemID: items[12].id)
+        XCTAssertEqual(
+            sessionOpenTarget(in: items, saved: saved, serverLastReadAt: date(3000), unreadRowCount: 0, excludingSender: "me"),
+            .restore(items[12].id)
+        )
+    }
+
+    /// The reported bug: reading down to the newest, scrolling back up, and
+    /// leaving used to store the mid rows as "last seen", so everything below
+    /// read as unread and the reopen jumped. With no unread on the row, the
+    /// date is never used to pick a row.
+    func testStaleDeviceMarkWithoutUnreadNeverJumps() {
+        let items = feed(30)
+        let saved = SessionReadPosition(lastSeenAt: date(50), anchorItemID: nil)
+        XCTAssertEqual(
+            sessionOpenTarget(in: items, saved: saved, serverLastReadAt: nil, unreadRowCount: 0, excludingSender: "me"),
+            .bottom
+        )
+    }
+
+    func testLeftAtBottomOpensAtBottom() {
+        let items = feed(30)
+        let saved = SessionReadPosition(lastSeenAt: date(3000), anchorItemID: nil)
+        XCTAssertEqual(
+            sessionOpenTarget(in: items, saved: saved, serverLastReadAt: nil, unreadRowCount: 0, excludingSender: "me"),
+            .bottom
+        )
+    }
+
+    func testAnchorNoLongerInFeedOpensAtBottom() {
+        let saved = SessionReadPosition(lastSeenAt: date(3000), anchorItemID: "gone")
+        XCTAssertEqual(
+            sessionOpenTarget(in: feed(30), saved: saved, serverLastReadAt: nil, unreadRowCount: 0, excludingSender: "me"),
+            .bottom
+        )
+    }
+
+    func testUnreadWinsOverSavedAnchor() {
+        let items = feed(30) // rows at 100…3000
+        let saved = SessionReadPosition(lastSeenAt: date(2650), anchorItemID: items[5].id)
+        // Others' rows after 2650: 2700 (index 26), 2900, 3000 — index 27 (2800) is "me".
+        XCTAssertEqual(
+            sessionOpenTarget(in: items, saved: saved, serverLastReadAt: nil, unreadRowCount: 3, excludingSender: "me"),
+            .firstUnread(items[26].id)
+        )
+    }
+
+    func testServerMarkCoversReadingOnAnotherDevice() {
+        let items = feed(30)
+        let saved = SessionReadPosition(lastSeenAt: date(500), anchorItemID: nil)
+        // Read elsewhere up to 2850: only 2900 and 3000 are new.
+        XCTAssertEqual(
+            sessionOpenTarget(in: items, saved: saved, serverLastReadAt: date(2850), unreadRowCount: 2, excludingSender: "me"),
+            .firstUnread(items[28].id)
+        )
+    }
+
+    /// A device mark older than every loaded row would call the whole feed
+    /// unread and open at its top; the row's count keeps it near the end.
+    func testMarkOlderThanLoadedRowsDefersToTheCount() {
+        let items = feed(30)
+        let saved = SessionReadPosition(lastSeenAt: date(1), anchorItemID: nil)
+        XCTAssertEqual(
+            sessionOpenTarget(in: items, saved: saved, serverLastReadAt: nil, unreadRowCount: 2, excludingSender: "me"),
+            .firstUnread(items[28].id)
+        )
+    }
+
+    func testNeverOpenedAnywhereBacksUpByCount() {
+        let items = feed(30)
+        XCTAssertEqual(
+            sessionOpenTarget(in: items, saved: nil, serverLastReadAt: nil, unreadRowCount: 1, excludingSender: "me"),
+            .firstUnread(items[29].id)
+        )
+    }
+
+    func testUnreadCountButNothingNewerFallsBackToAnchor() {
+        let items = feed(30)
+        let saved = SessionReadPosition(lastSeenAt: date(9000), anchorItemID: items[4].id)
+        XCTAssertEqual(
+            sessionOpenTarget(in: items, saved: saved, serverLastReadAt: nil, unreadRowCount: 40, excludingSender: "me"),
+            .restore(items[4].id)
+        )
     }
 }

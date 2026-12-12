@@ -1,5 +1,6 @@
 pub mod app;
 pub mod channel;
+pub mod channel_send;
 pub mod clear;
 pub mod config_cmd;
 pub mod cron;
@@ -104,10 +105,12 @@ pub enum Commands {
     /// Same JSON contract as `amuxd app`. Jobs live in this daemon, which
     /// runs them unattended. Needs `amuxd start` running.
     Cron(cron::CronArgs),
-    /// Personal skills (~/.agents/skills) and installed team Skill drafts.
+    /// Personal skills (~/.agents/skills) and this agent's team Skills.
     ///
     /// Same JSON contract as `amuxd app`. A skill is a folder: write it, then
-    /// `create`/`update --from-dir`. Needs `amuxd start` running.
+    /// `create`/`update --from-dir`. Publish one into the team with
+    /// `skill team publish`. `skills` is the same command. Needs `amuxd start` running.
+    #[command(visible_alias = "skills")]
     Skill(skill::SkillArgs),
     /// This workspace's agent roles: ls, set (create or replace from a
     /// ROLE.md), rm.
@@ -347,6 +350,43 @@ pub enum ChannelAction {
         /// discord, wecom, feishu, kook, wechat, wechatpad, email, seatalk.
         platform: Option<String>,
     },
+    /// Push a message through a running channel long connection. WeCom only.
+    ///
+    /// The desktop app does not have to be running, and this is not a cron
+    /// job. Exit 0 and `data.delivery` `sent` mean WeCom acked the message.
+    /// When the long connection is down, text is parked in an in-memory
+    /// outbox: the command exits 8 with error code `queued` and the text was
+    /// not delivered. Do not send that text again; a daemon restart drops it.
+    /// A file is not queued — a file send while disconnected fails.
+    ///
+    /// `--to` is `single:<userid>`, `group:<chatid>`, `user:<id>`, or
+    /// `chat:<id>` (a raw userid is a single chat). With more than one WeCom
+    /// bot, pass `--bot` (`amuxd channel bots wecom`). Chat ids come from
+    /// `amuxd channel chats wecom`.
+    ///
+    /// Example: amuxd channel send wecom --to single:zhangsan --message "hello"
+    Send {
+        #[command(subcommand)]
+        platform: ChannelSendPlatform,
+    },
+    /// Conversations a WeCom bot can be addressed in. Read-only.
+    ///
+    /// Each row's `to` is a value for `amuxd channel send wecom --to`. The
+    /// list comes from the bot's API key, not the long connection. A bot
+    /// without a key is skipped.
+    ///
+    /// Example: amuxd channel chats wecom
+    Chats {
+        #[command(subcommand)]
+        platform: ChannelChatsPlatform,
+    },
+    /// WeCom bots this daemon is running, and whether each long connection is up.
+    ///
+    /// Example: amuxd channel bots wecom
+    Bots {
+        #[command(subcommand)]
+        platform: ChannelBotsPlatform,
+    },
     /// Change a channel's settings: a JSON object of fields is merged over
     /// the current ones and saved by the running daemon, which reloads it.
     ///
@@ -380,6 +420,55 @@ pub enum ChannelAction {
     /// line). Use `set --config-file -`.
     #[command(hide = true)]
     Bind(ChannelBindArgs),
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ChannelSendPlatform {
+    /// Push through this machine's WeCom long connection.
+    Wecom(WecomSendArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct WecomSendArgs {
+    /// `single:<userid>`, `group:<chatid>`, `user:<id>`, or `chat:<id>`.
+    ///
+    /// A raw userid is a single chat. `amuxd channel chats wecom` prints a
+    /// `to` you can pass here.
+    #[arg(long)]
+    pub to: String,
+    /// Message text. Omit when `--message-file` or a caption-less `--file` is set.
+    #[arg(long, conflicts_with = "message_file")]
+    pub message: Option<String>,
+    /// UTF-8 text file (`-` for stdin).
+    #[arg(long)]
+    pub message_file: Option<String>,
+    /// One file to upload (image, voice, video, or any other file).
+    ///
+    /// Not queued when the long connection is down: that send fails instead
+    /// of reporting success.
+    #[arg(long)]
+    pub file: Option<PathBuf>,
+    /// Which WeCom bot sends. Required when more than one bot is running.
+    ///
+    /// Bot ids: `amuxd channel bots wecom`.
+    #[arg(long)]
+    pub bot: Option<String>,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ChannelChatsPlatform {
+    /// WeCom conversations this bot can be addressed in.
+    Wecom {
+        /// Only this bot's chats.
+        #[arg(long)]
+        bot: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ChannelBotsPlatform {
+    /// Running WeCom bots.
+    Wecom,
 }
 
 #[derive(Args, Debug)]

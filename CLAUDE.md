@@ -31,7 +31,11 @@ convention independently of GitHub branch protection. Link the relevant issue
 or issues on every PR, including a release PR.
 
 1. For normal work, branch from `dev`. Open the PR against `dev` and link the
-   issue with `Refs #123`. Follow the existing
+   issue with `Fixes #123` when the PR completes it, or `Refs #123` when it
+   only contributes. GitHub honours closing keywords only on PRs into `main`
+   (the default branch), so `close-issues-on-dev-merge.yml` closes the
+   `Fixes` / `Closes` / `Resolves` issues when the PR merges into `dev`.
+   Follow the existing
    [code review process](CONTRIBUTING.md#code-review-process) and squash-merge
    the task PR.
 2. Keep unfinished work on its task branch. If it needs early integration,

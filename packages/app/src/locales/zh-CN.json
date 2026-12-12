@@ -1523,6 +1523,25 @@
       "revealAcpLogMac": "在 Finder 中显示 ACP 日志"
     }
   },
+  "deviceLogin": {
+    "entry": "在手机上登录",
+    "title": "在手机上登录",
+    "description": "用手机 App 登录页的「扫码登录」扫描二维码，登录当前账号。",
+    "qrHint": "二维码 2 分钟内有效，扫码后需在这里确认。",
+    "unknownDevice": "手机",
+    "confirmTitle": "{{device}} 请求登录你的账号",
+    "matchHint": "输入手机上显示的两位数字。手机上没有数字，就不是你在扫码，请拒绝。",
+    "matchLabel": "手机上的数字",
+    "mismatch": "数字不对，这次登录已取消。请重新生成二维码再扫。",
+    "approve": "确认登录",
+    "deny": "拒绝",
+    "approved": "已确认，正在 {{device}} 上登录…",
+    "done": "已在 {{device}} 上登录",
+    "denied": "已拒绝这次登录。",
+    "expired": "二维码已过期。",
+    "error": "出错了：{{message}}",
+    "refresh": "重新生成二维码"
+  },
   "sidebar": {
     "apps": "应用",
     "searchSessions": "搜索会话",

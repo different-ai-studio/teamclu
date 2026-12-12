@@ -1209,7 +1209,8 @@ impl driver::ChannelDriver for WeComDriver {
             {
                 return Ok(driver::DeliveryId(format!("notice-on-stream:{chatid}")));
             }
-            self.gateway
+            let _ = self
+                .gateway
                 .send_chat_message(chatid, chat_type, &msg.text)
                 .await
                 .map_err(driver::DriverError::Transport)?;
@@ -1221,7 +1222,8 @@ impl driver::ChannelDriver for WeComDriver {
         // A finished one-shot reply (a command answer, an error). Sent as
         // markdown so a reply containing a list or a code block renders as one.
         if !msg.text.trim().is_empty() {
-            self.gateway
+            let _ = self
+                .gateway
                 .send_chat_message(chatid, chat_type, &msg.text)
                 .await
                 .map_err(driver::DriverError::Transport)?;
@@ -1565,7 +1567,7 @@ impl WeComDriver {
                     .send_chat_message(chatid, chat_type, wecom_delivery::FALLBACK_SEE_SESSION)
                     .await
                 {
-                    Ok(()) => Ok(()),
+                    Ok(_) => Ok(()),
                     Err(fb) => {
                         eprintln!("[WeCom] fallback notice also failed: {fb}");
                         // Session already has the reply; do not fail the turn.
@@ -1813,6 +1815,45 @@ fn slash_token_start(text: &str) -> Option<usize> {
         }
     }
     None
+}
+
+/// Whether a proactive WeCom send reached the long connection.
+///
+/// `Queued` is an accepted outbox item, not an acknowledgement. Callers that
+/// only check `Ok` will report a message as delivered while it is still
+/// waiting for reconnect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProactiveDelivery {
+    Sent,
+    Queued,
+}
+
+impl ProactiveDelivery {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sent => "sent",
+            Self::Queued => "queued",
+        }
+    }
+}
+
+/// Transport, timeout, and conflict go to the outbox. A rejection or a rate
+/// limit that already exhausted its in-attempt retry does not: those are
+/// answers from WeCom, not a dead socket.
+fn is_outbox_failure(err: &SendError) -> bool {
+    matches!(
+        err,
+        SendError::Transport(_) | SendError::Timeout | SendError::Conflict
+    )
+}
+
+#[cfg(test)]
+fn proactive_delivery_after(result: Result<(), SendError>) -> Result<ProactiveDelivery, SendError> {
+    match result {
+        Ok(()) => Ok(ProactiveDelivery::Sent),
+        Err(e) if is_outbox_failure(&e) => Ok(ProactiveDelivery::Queued),
+        Err(e) => Err(e),
+    }
 }
 
 impl WeComGateway {
@@ -2455,19 +2496,22 @@ impl WeComGateway {
     /// Requires the gateway to be connected and the target user to have
     /// previously messaged the bot in that conversation.
     ///
-    /// Transport / timeout failures are queued and flushed after the next
-    /// subscribe so a disconnect during a long turn does not drop the answer.
+    /// Transport / timeout / conflict failures are queued and flushed after
+    /// the next subscribe so a disconnect during a long turn does not drop
+    /// the answer. That queue is not a delivery: [`ProactiveDelivery::Queued`]
+    /// means the text is waiting in memory, and [`ProactiveDelivery::Sent`]
+    /// means WeCom acked it (or it rode an open stream). A rejection is `Err`.
     pub async fn send_chat_message(
         &self,
         chatid: &str,
         chat_type: u32,
         text: &str,
-    ) -> Result<(), String> {
+    ) -> Result<ProactiveDelivery, String> {
         if !text.trim().is_empty() {
             let driver = self.live_driver.read().await.upgrade();
             if let Some(driver) = driver {
                 match driver.piggyback_notice(chatid, text).await {
-                    Ok(true) => return Ok(()),
+                    Ok(true) => return Ok(ProactiveDelivery::Sent),
                     Ok(false) => {}
                     Err(e) => {
                         eprintln!("[WeCom] mid-turn piggyback failed: {e}");
@@ -2479,8 +2523,8 @@ impl WeComGateway {
             .send_chat_message_attempt(chatid, chat_type, text)
             .await
         {
-            Ok(()) => Ok(()),
-            Err(e @ (SendError::Transport(_) | SendError::Timeout | SendError::Conflict)) => {
+            Ok(()) => Ok(ProactiveDelivery::Sent),
+            Err(e) if is_outbox_failure(&e) => {
                 self.outbox.enqueue(PendingSend {
                     chatid: chatid.to_string(),
                     chat_type,
@@ -2488,7 +2532,7 @@ impl WeComGateway {
                     retry_count: 0,
                 });
                 eprintln!("[WeCom] queued proactive send to {chatid} after {e}");
-                Ok(())
+                Ok(ProactiveDelivery::Queued)
             }
             Err(e) => Err(e.to_string()),
         }
@@ -2680,7 +2724,7 @@ impl WeComGateway {
             if i > 0 {
                 tokio::time::sleep(wecom_delivery::QUOTA_SAFE_GAP).await;
             }
-            self.send_chat_message(chatid, chat_type, seg).await?;
+            let _ = self.send_chat_message(chatid, chat_type, seg).await?;
         }
         Ok(())
     }
@@ -2964,7 +3008,7 @@ impl WeComGateway {
         user_id: &str,
         text: &str,
         media: Option<(Vec<u8>, String)>,
-    ) -> Result<(), String> {
+    ) -> Result<ProactiveDelivery, String> {
         if let Some((bytes, filename)) = media {
             let ws_sink = self
                 .shared_ws_sink
@@ -2980,9 +3024,9 @@ impl WeComGateway {
                 .await?;
         }
         if !text.is_empty() {
-            self.send_chat_message(user_id, 1, text).await?;
+            return self.send_chat_message(user_id, 1, text).await;
         }
-        Ok(())
+        Ok(ProactiveDelivery::Sent)
     }
 
     /// Proactive send wrapper for the `amuxd mcp-server` MCP `send` tool.
@@ -2993,7 +3037,7 @@ impl WeComGateway {
         chat_id: &str,
         text: &str,
         media: Option<(Vec<u8>, String)>,
-    ) -> Result<(), String> {
+    ) -> Result<ProactiveDelivery, String> {
         if let Some((bytes, filename)) = media {
             let ws_sink = self
                 .shared_ws_sink
@@ -3009,9 +3053,9 @@ impl WeComGateway {
                 .await?;
         }
         if !text.is_empty() {
-            self.send_chat_message(chat_id, 2, text).await?;
+            return self.send_chat_message(chat_id, 2, text).await;
         }
-        Ok(())
+        Ok(ProactiveDelivery::Sent)
     }
 
     /// Send a media message proactively to a chat (image/voice/video/file).
@@ -3844,5 +3888,226 @@ mod normalize_tests {
             .conversation
             .bot_id
             .is_none());
+    }
+}
+
+#[cfg(test)]
+mod proactive_delivery_tests {
+    use super::{proactive_delivery_after, ProactiveDelivery, WeComGateway};
+    use crate::agent::{AgentError, AgentHandle, AmuxSessionId, TurnOutcome};
+    use crate::channel_store::{AttachmentRecord, ChannelStore, EnsureSessionOutcome, StoreError};
+    use crate::wecom_delivery::SendError;
+    use async_trait::async_trait;
+    use std::sync::Arc;
+
+    struct Nop;
+
+    #[async_trait]
+    impl AgentHandle for Nop {
+        async fn create_session(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<AmuxSessionId, AgentError> {
+            unreachable!()
+        }
+        async fn send_prompt(
+            &self,
+            _: &AmuxSessionId,
+            _: &str,
+            _: &str,
+            _: &[String],
+            _: std::time::Duration,
+        ) -> Result<TurnOutcome, AgentError> {
+            unreachable!()
+        }
+        async fn inject_context(
+            &self,
+            _: &AmuxSessionId,
+            _: &str,
+            _: &str,
+        ) -> Result<(), AgentError> {
+            unreachable!()
+        }
+        async fn cancel(&self, _: &AmuxSessionId) -> Result<(), AgentError> {
+            unreachable!()
+        }
+        async fn reset_session(&self, _: &AmuxSessionId) -> Result<(), AgentError> {
+            unreachable!()
+        }
+        async fn list_models(
+            &self,
+            _: &AmuxSessionId,
+        ) -> Result<Vec<crate::agent::ModelInfo>, AgentError> {
+            unreachable!()
+        }
+        async fn set_model(&self, _: &AmuxSessionId, _: &str, _: &str) -> Result<(), AgentError> {
+            unreachable!()
+        }
+        async fn available_commands(
+            &self,
+            _: &AmuxSessionId,
+        ) -> Result<Vec<crate::agent::AgentCommand>, AgentError> {
+            unreachable!()
+        }
+        async fn send_slash_command(
+            &self,
+            _: &AmuxSessionId,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<TurnOutcome, AgentError> {
+            unreachable!()
+        }
+        async fn list_sessions(
+            &self,
+            _: &AmuxSessionId,
+        ) -> Result<Vec<crate::agent::SessionInfo>, AgentError> {
+            unreachable!()
+        }
+        async fn list_workspaces(
+            &self,
+            _: &AmuxSessionId,
+        ) -> Result<Vec<crate::agent::WorkspaceInfo>, AgentError> {
+            unreachable!()
+        }
+        async fn set_workspace(&self, _: &AmuxSessionId, _: &str) -> Result<(), AgentError> {
+            unreachable!()
+        }
+        async fn list_skills(
+            &self,
+            _: &AmuxSessionId,
+        ) -> Result<Vec<(String, String)>, AgentError> {
+            unreachable!()
+        }
+    }
+
+    #[async_trait]
+    impl ChannelStore for Nop {
+        async fn ensure_external_actor(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<String, StoreError> {
+            unreachable!()
+        }
+        async fn ensure_session(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &[String],
+            _: &[String],
+        ) -> Result<EnsureSessionOutcome, StoreError> {
+            unreachable!()
+        }
+        async fn record_message(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<String, StoreError> {
+            unreachable!()
+        }
+        async fn record_agent_reply(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<String, StoreError> {
+            unreachable!()
+        }
+        async fn record_message_with_attachments(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+            _: Vec<AttachmentRecord>,
+        ) -> Result<String, StoreError> {
+            unreachable!()
+        }
+        async fn upload_attachment(
+            &self,
+            _: &str,
+            _: Vec<u8>,
+            _: &str,
+        ) -> Result<String, StoreError> {
+            unreachable!()
+        }
+        async fn add_participant(&self, _: &str, _: &str) -> Result<(), StoreError> {
+            unreachable!()
+        }
+    }
+
+    fn gateway() -> WeComGateway {
+        WeComGateway::new(
+            Arc::new(Nop),
+            Arc::new(Nop),
+            "team".into(),
+            "agent".into(),
+            Vec::new(),
+            "/tmp".into(),
+        )
+    }
+
+    #[test]
+    fn a_rejection_is_not_queued() {
+        assert_eq!(
+            proactive_delivery_after(Ok(())).unwrap(),
+            ProactiveDelivery::Sent
+        );
+        assert_eq!(
+            proactive_delivery_after(Err(SendError::Transport("down".into()))).unwrap(),
+            ProactiveDelivery::Queued
+        );
+        assert_eq!(
+            proactive_delivery_after(Err(SendError::Timeout)).unwrap(),
+            ProactiveDelivery::Queued
+        );
+        assert_eq!(
+            proactive_delivery_after(Err(SendError::Conflict)).unwrap(),
+            ProactiveDelivery::Queued
+        );
+        assert!(proactive_delivery_after(Err(SendError::Rejected("no".into()))).is_err());
+        assert!(proactive_delivery_after(Err(SendError::RateLimited {
+            retry_after_ms: None
+        }))
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn text_without_a_socket_is_queued_and_not_reported_as_sent() {
+        let gw = gateway();
+        let outcome = gw.send_chat_message("alice", 1, "hello").await.unwrap();
+        assert_eq!(outcome, ProactiveDelivery::Queued);
+        assert_eq!(outcome.as_str(), "queued");
+        let pending = gw.outbox.drain();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].chatid, "alice");
+        assert_eq!(pending[0].chat_type, 1);
+        assert_eq!(pending[0].text, "hello");
+
+        let via_dispatch = gw
+            .send_to_user_with_optional_media("bob", "ping", None)
+            .await
+            .unwrap();
+        assert_eq!(via_dispatch, ProactiveDelivery::Queued);
+    }
+
+    #[tokio::test]
+    async fn a_file_is_not_queued_when_the_socket_is_down() {
+        let gw = gateway();
+        let err = gw
+            .send_to_user_with_optional_media("alice", "hi", Some((b"hi".to_vec(), "a.txt".into())))
+            .await
+            .unwrap_err();
+        assert!(err.contains("not connected"), "{err}");
+        assert!(gw.outbox.drain().is_empty());
     }
 }

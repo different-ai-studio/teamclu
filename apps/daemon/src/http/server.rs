@@ -1545,6 +1545,7 @@ mod tests {
                     latest_version: 2,
                     installed: false,
                     installed_version: None,
+                    created_by: None,
                 }],
             );
         }

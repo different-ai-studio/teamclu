@@ -956,7 +956,10 @@ fn reply_channel_note(token: &str) -> String {
 Pass it as `reply_token` to attach a FILE to your reply, e.g. \
 `send_channel_message(reply_token=\"{token}\", file_path=\"/tmp/report.pdf\")`. \
 Your text reply needs no tool — it is delivered on its own.\n\
-To schedule a job that delivers back here, pass this same token: \
+To push a WeCom message now, without a scheduled job and without the desktop app, \
+run `amuxd channel send wecom --help`. Exit 0 means WeCom acked it; exit 8 with \
+`queued` means it is waiting for the long connection and was not delivered.\n\
+To schedule a job that delivers back here later, pass this same token: \
 `amuxd cron create … --to {token}`. An empty `--to` is not this chat."
     )
 }
@@ -3021,6 +3024,15 @@ pub(crate) mod tests {
         assert!(p.contains("你是法务助手"));
         assert!(p.contains("[Alice] 你好"));
         assert!(p.contains("amuxd-send"), "keeps the send-tool note");
+    }
+
+    #[test]
+    fn a_wecom_turn_is_told_it_can_push_without_a_cron_job() {
+        let note = super::reply_channel_note("tok-1");
+        assert!(note.contains("amuxd channel send wecom"));
+        assert!(note.contains("queued"));
+        assert!(note.contains("amuxd cron create"));
+        assert!(note.contains("tok-1"));
     }
 
     #[test]

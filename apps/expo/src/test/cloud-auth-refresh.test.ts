@@ -102,4 +102,34 @@ describe("setRefreshSession", () => {
 
     expect(result.error?.message).toMatch(/did not include a session/i);
   });
+
+  /**
+   * 扫码登录 (#2322) adopts a refresh token on a phone with no session at all.
+   * The refresh answer carries no user, so the identity has to come from the
+   * new access token — otherwise the session has no user id and bootstrap
+   * treats the phone as having no team.
+   */
+  it("takes the identity from the new access token when nothing was signed in", async () => {
+    const b64 = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+    const accessToken = `${b64({ alg: "none" })}.${b64({
+      sub: "user-from-desktop",
+      email: "m@example.test",
+      is_anonymous: false,
+    })}.sig`;
+    vi.stubGlobal(
+      "fetch",
+      mockFetchOnce({ ...CAMEL_CASE_REFRESH_RESPONSE, accessToken }),
+    );
+    const { cloudAuth } = await import("../lib/auth/cloud-auth");
+
+    const result = await cloudAuth.auth.setRefreshSession("device-login-refresh-token");
+
+    expect(result.error).toBeNull();
+    const { data } = await cloudAuth.auth.getSession();
+    expect(data.session?.user).toEqual({
+      id: "user-from-desktop",
+      email: "m@example.test",
+      is_anonymous: false,
+    });
+  });
 });

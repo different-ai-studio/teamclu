@@ -149,10 +149,45 @@ pub enum TeamSkillAction {
     ///
     /// Example: amuxd skill team uninstall review-checklist
     Uninstall { slug: String },
+    /// Publish a personal skill into the team registry for the first time,
+    /// and install it for this agent.
+    ///
+    /// Same checks as desktop Share. The slug is the install folder. A name
+    /// the team already has is refused before upload. The daemon's agent must
+    /// be a member of the team. Summary is required. Category defaults to
+    /// general. Changelog defaults to "v1: shared from personal skill".
+    ///
+    /// Example: amuxd skill team publish wecomapi-customer --from-dir ~/.agents/skills/wecomapi-customer --summary "Look up WeCom customers"
+    Publish {
+        slug: String,
+        /// Personal skill folder that contains SKILL.md.
+        #[arg(long)]
+        from_dir: PathBuf,
+        /// Title stored beside the slug. Defaults to the SKILL.md name.
+        #[arg(long)]
+        display_name: Option<String>,
+        /// One line, at most 200 characters.
+        #[arg(long)]
+        summary: String,
+        /// general, coding, devops, data, research, writing, communication, or integration.
+        #[arg(long, default_value = "general")]
+        category: String,
+        #[arg(long)]
+        when_to_use: Option<String>,
+        #[arg(long)]
+        when_not_to_use: Option<String>,
+        /// Defaults to "v1: shared from personal skill".
+        #[arg(long, default_value = "v1: shared from personal skill")]
+        changelog: String,
+        /// Repeat, or pass a comma-separated list.
+        #[arg(long = "requires")]
+        requires: Vec<String>,
+    },
     /// This machine's working copy of an installed team Skill.
     ///
-    /// Draft edits stay on this machine until published from the team Skills
-    /// page: new sessions here use the draft; other members are unaffected.
+    /// Draft edits stay on this machine until a new version is published from
+    /// the team Skills page. A skill that is not in the registry yet is
+    /// published with `skill team publish`, not `draft`.
     #[command(subcommand)]
     Draft(DraftAction),
 }
@@ -482,6 +517,93 @@ fn build(action: &SkillAction, workspace: &Path) -> Result<Request, Usage> {
             format!("/v1/team/skills/{}/install", urlencode(slug)),
             None,
         ),
+        SkillAction::Team(TeamSkillAction::Publish {
+            slug,
+            from_dir,
+            display_name,
+            summary,
+            category,
+            when_to_use,
+            when_not_to_use,
+            changelog,
+            requires,
+        }) => {
+            let slug = teamclu_skillpack::canonical_publish_slug(slug);
+            if slug.is_empty() {
+                return Err(usage(
+                    "missing_slug",
+                    "the skill slug must not be empty",
+                    Some("amuxd skill team publish --help"),
+                ));
+            }
+            if let Err(message) = teamclu_skillpack::assert_publishable_slug(&slug) {
+                return Err(usage(
+                    "invalid_slug",
+                    message,
+                    Some("amuxd skill team publish --help"),
+                ));
+            }
+            let summary = summary.trim();
+            if summary.is_empty() {
+                return Err(usage(
+                    "missing_summary",
+                    "summary is required",
+                    Some("amuxd skill team publish --help"),
+                ));
+            }
+            if summary.chars().count() > 200 {
+                return Err(usage(
+                    "invalid_summary",
+                    "summary must be 200 characters or fewer",
+                    None,
+                ));
+            }
+            let category = category.trim().to_ascii_lowercase();
+            if !MARKET_CATEGORIES.contains(&category.as_str()) {
+                return Err(usage(
+                    "invalid_category",
+                    format!("category must be one of: {}", MARKET_CATEGORIES.join(", ")),
+                    None,
+                ));
+            }
+            let from_dir = std::fs::canonicalize(from_dir).map_err(|_| {
+                usage(
+                    "not_a_folder",
+                    format!("{} is not a folder", from_dir.display()),
+                    Some("amuxd skill team publish --help"),
+                )
+            })?;
+            if !from_dir.join("SKILL.md").is_file() {
+                return Err(usage(
+                    "missing_skill_md",
+                    "Skill directory must contain SKILL.md",
+                    Some("amuxd skill team publish --help"),
+                ));
+            }
+            let requires = split_requires(requires);
+            let mut body = json!({
+                "slug": slug,
+                "fromDir": from_dir.display().to_string(),
+                "summary": summary,
+                "category": category,
+                "whenToUse": when_to_use.as_deref().unwrap_or("").trim(),
+                "whenNotToUse": when_not_to_use.as_deref().unwrap_or("").trim(),
+                "changelog": changelog.trim(),
+                "requires": if requires.is_empty() { Value::Null } else { json!(requires) },
+            });
+            if let Some(name) = display_name
+                .as_ref()
+                .map(|n| n.trim())
+                .filter(|n| !n.is_empty())
+            {
+                body["displayName"] = json!(name);
+            }
+            http(
+                reqwest::Method::POST,
+                "/v1/team/skills/publish".into(),
+                Some(body),
+            )
+        }
         SkillAction::Team(TeamSkillAction::Draft(DraftAction::Show { slug })) => http(
             reqwest::Method::GET,
             format!("/v1/team/skills/{}/draft", urlencode(slug)),
@@ -600,11 +722,18 @@ fn http_envelope(path: &str, outcome: anyhow::Result<Result<Value, (u16, String)
             false,
         ),
         Ok(Err((status, detail))) => {
+            let missing = missing_skill_next(path, &detail);
+            let incomplete = detail.contains("is in the team registry but");
             let (code, exit, retryable, next) = match status {
                 400 | 422 => ("invalid", 2, false, None),
                 401 => ("daemon_unauthorized", 3, false, None),
                 403 => ("forbidden", 4, false, None),
-                404 => ("not_found", 5, false, Some("amuxd skill team ls")),
+                404 => (
+                    "not_found",
+                    5,
+                    false,
+                    missing.as_deref().or(Some("amuxd skill team ls")),
+                ),
                 // Only a draft write is refused for a stale digest; any other
                 // 409 (a slug already in the team, say) is a plain conflict.
                 409 if path.split('?').next().unwrap_or(path).ends_with("/draft") => (
@@ -614,6 +743,12 @@ fn http_envelope(path: &str, outcome: anyhow::Result<Result<Value, (u16, String)
                     Some("amuxd skill team draft show <slug>, then retry with its digest"),
                 ),
                 409 => ("conflict", 6, false, Some("amuxd skill team ls")),
+                503 if incomplete => (
+                    "publish_incomplete",
+                    7,
+                    true,
+                    Some("retry the same amuxd skill team publish command"),
+                ),
                 503 => ("daemon_unavailable", 7, true, None),
                 _ => ("daemon_error", 7, false, None),
             };
@@ -621,6 +756,35 @@ fn http_envelope(path: &str, outcome: anyhow::Result<Result<Value, (u16, String)
         }
         Err(e) => unreachable_envelope(e),
     }
+}
+
+/// `next` for a skill that was never published. Install/draft 404s that are
+/// only "not installed" keep pointing at `skill team ls`.
+fn missing_skill_next(path: &str, detail: &str) -> Option<String> {
+    if !detail.contains("not found in registry") {
+        return None;
+    }
+    let path = path.split('?').next().unwrap_or(path);
+    let rest = path.strip_prefix("/v1/team/skills/")?;
+    let raw = rest.split('/').next().unwrap_or("");
+    if raw.is_empty() || raw == "reconcile" || raw == "publish" {
+        return None;
+    }
+    let slug = urlencoding::decode(raw)
+        .map(|s| s.into_owned())
+        .unwrap_or_else(|_| raw.to_string());
+    Some(format!(
+        "amuxd skill team publish {slug} --from-dir <personal skill directory> --summary <text>"
+    ))
+}
+
+fn split_requires(raw: &[String]) -> Vec<String> {
+    raw.iter()
+        .flat_map(|item| item.split(','))
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 fn unreachable_envelope(e: impl std::fmt::Display) -> Value {
@@ -956,5 +1120,140 @@ mod tests {
         assert_eq!(adopt["error"]["code"], "conflict");
         assert_eq!(adopt["error"]["exit"], 6);
         assert_eq!(adopt["error"]["next"], "amuxd skill team ls");
+    }
+
+    #[test]
+    fn skills_is_an_alias_of_skill() {
+        let action = parse(&["amuxd", "skills", "team", "ls"]);
+        assert!(matches!(action, SkillAction::Team(TeamSkillAction::Ls)));
+    }
+
+    #[test]
+    fn publish_sends_the_share_form_fields() {
+        let dir = pack_dir();
+        let action = parse(&[
+            "amuxd",
+            "skill",
+            "team",
+            "publish",
+            "Deploy-Check",
+            "--from-dir",
+            dir.path().to_str().unwrap(),
+            "--summary",
+            "Ship checklist",
+            "--category",
+            "Coding",
+            "--display-name",
+            "Deploy check",
+            "--when-to-use",
+            "before release",
+            "--requires",
+            "git, jq",
+        ]);
+        let Request::Http { method, path, body } = build(&action, Path::new("/ws")).unwrap() else {
+            panic!("publish goes over HTTP")
+        };
+        assert_eq!(method, reqwest::Method::POST);
+        assert_eq!(path, "/v1/team/skills/publish");
+        let body = body.unwrap();
+        assert_eq!(body["slug"], "deploy-check");
+        assert_eq!(body["summary"], "Ship checklist");
+        assert_eq!(body["category"], "coding");
+        assert_eq!(body["displayName"], "Deploy check");
+        assert_eq!(body["whenToUse"], "before release");
+        assert_eq!(body["whenNotToUse"], "");
+        assert_eq!(body["changelog"], "v1: shared from personal skill");
+        assert_eq!(body["requires"], json!(["git", "jq"]));
+        assert_eq!(
+            body["fromDir"].as_str().unwrap(),
+            std::fs::canonicalize(dir.path()).unwrap().to_str().unwrap()
+        );
+    }
+
+    #[test]
+    fn publish_refuses_a_bad_slug_summary_or_folder_before_calling_the_daemon() {
+        let dir = pack_dir();
+        let reserved = parse(&[
+            "amuxd",
+            "skill",
+            "team",
+            "publish",
+            "con",
+            "--from-dir",
+            dir.path().to_str().unwrap(),
+            "--summary",
+            "nope",
+        ]);
+        assert_eq!(
+            build(&reserved, Path::new("/ws")).unwrap_err().code,
+            "invalid_slug"
+        );
+        let summary = "x".repeat(201);
+        let long = parse(&[
+            "amuxd",
+            "skill",
+            "team",
+            "publish",
+            "deploy-check",
+            "--from-dir",
+            dir.path().to_str().unwrap(),
+            "--summary",
+            &summary,
+        ]);
+        assert_eq!(
+            build(&long, Path::new("/ws")).unwrap_err().code,
+            "invalid_summary"
+        );
+        let missing = tempfile::tempdir().unwrap();
+        let no_skill = parse(&[
+            "amuxd",
+            "skill",
+            "team",
+            "publish",
+            "deploy-check",
+            "--from-dir",
+            missing.path().to_str().unwrap(),
+            "--summary",
+            "nope",
+        ]);
+        assert_eq!(
+            build(&no_skill, Path::new("/ws")).unwrap_err().code,
+            "missing_skill_md"
+        );
+    }
+
+    #[test]
+    fn a_missing_registry_skill_says_how_to_publish() {
+        let reply = http_envelope(
+            "/v1/team/skills/wecomapi-customer/draft",
+            Ok(Err((
+                404,
+                "team skill wecomapi-customer not found in registry. Publish a personal skill into the team for the first time with `amuxd skill team publish wecomapi-customer --from-dir <personal skill directory> --summary <text>`".into(),
+            ))),
+        );
+        assert_eq!(reply["error"]["code"], "not_found");
+        assert_eq!(reply["error"]["exit"], 5);
+        assert_eq!(
+            reply["error"]["next"],
+            "amuxd skill team publish wecomapi-customer --from-dir <personal skill directory> --summary <text>"
+        );
+        let installed = http_envelope(
+            "/v1/team/skills/wecomapi-customer/draft",
+            Ok(Err((
+                404,
+                "team skill wecomapi-customer is not installed for this agent".into(),
+            ))),
+        );
+        assert_eq!(installed["error"]["next"], "amuxd skill team ls");
+        let incomplete = http_envelope(
+            "/v1/team/skills/publish",
+            Ok(Err((
+                503,
+                "skill wecomapi-customer is in the team registry but the local install did not finish: disk full".into(),
+            ))),
+        );
+        assert_eq!(incomplete["error"]["code"], "publish_incomplete");
+        assert_eq!(incomplete["error"]["retryable"], true);
+        assert_eq!(incomplete["error"]["exit"], 7);
     }
 }
