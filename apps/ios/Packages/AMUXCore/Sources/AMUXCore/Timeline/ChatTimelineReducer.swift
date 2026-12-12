@@ -488,7 +488,7 @@ public enum ChatTimelineReducer {
 
         state.entries.append(TimelineEntry(
             id: input.messageID,
-            eventType: "user_prompt",
+            eventType: input.isSystemNotice ? "error" : "user_prompt",
             text: input.content,
             isComplete: true,
             senderActorID: input.senderActorID,
@@ -623,7 +623,7 @@ public enum ChatTimelineReducer {
             adoptAttachments(idx)
             return .entriesChanged
         }
-        let eventType: String = input.kind == .output ? "output" : "user_prompt"
+        let eventType = input.kind.eventType
 
         // Local outbox merge: iOS uses the Supabase message id as the
         // outbox message id for the optimistic prompt row. When the

@@ -548,6 +548,60 @@ struct ReducerLocalEchoMergeTests {
     }
 }
 
+@Suite("ChatTimelineReducer — system notices")
+struct ReducerSystemNoticeTests {
+    @Test("a live system notice is drawn as an error row, not a bubble")
+    func liveNoticeIsErrorRow() {
+        var state = TimelineState()
+        ChatTimelineReducer.apply(
+            .liveMessage(LiveMessageInput(messageID: "notice-1",
+                                          senderActorID: "agent-1",
+                                          content: "agent 收到了提及，但没能处理这条消息",
+                                          createdAt: Date(),
+                                          isSystemNotice: true)),
+            to: &state
+        )
+        #expect(state.entries.count == 1)
+        #expect(state.entries[0].eventType == "error")
+    }
+
+    @Test("a history system row becomes an error row and merges with its live copy")
+    func historyNoticeMergesWithLive() {
+        var state = TimelineState()
+        let createdAt = Date(timeIntervalSince1970: 1_000)
+        ChatTimelineReducer.apply(
+            .liveMessage(LiveMessageInput(messageID: "notice-1",
+                                          senderActorID: "agent-1",
+                                          content: "undelivered",
+                                          createdAt: createdAt,
+                                          isSystemNotice: true)),
+            to: &state
+        )
+        ChatTimelineReducer.apply(
+            .historyMessage(HistoryInput(supabaseMessageID: "notice-1",
+                                         kind: .systemNotice,
+                                         senderActorID: "agent-1",
+                                         content: "undelivered",
+                                         createdAt: createdAt)),
+            to: &state
+        )
+        #expect(state.entries.count == 1)
+        #expect(state.entries[0].eventType == "error")
+        #expect(state.entries[0].supabaseMessageID == "notice-1")
+
+        var fresh = TimelineState()
+        ChatTimelineReducer.apply(
+            .historyMessage(HistoryInput(supabaseMessageID: "notice-2",
+                                         kind: .systemNotice,
+                                         senderActorID: "agent-1",
+                                         content: "undelivered",
+                                         createdAt: createdAt)),
+            to: &fresh
+        )
+        #expect(fresh.entries.map(\.eventType) == ["error"])
+    }
+}
+
 @Suite("ChatTimelineReducer — history + live cross-dedupe (case 7)")
 struct ReducerHistoryCrossDedupeTests {
     @Test("history seed backfills supabaseMessageID onto a matching live entry")

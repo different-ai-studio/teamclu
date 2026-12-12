@@ -2018,7 +2018,11 @@ public final class SessionDetailViewModel {
             if dirty { recomputeGroups() }
             return
         }
-        guard message.kind == .text else { return }
+        // A `system` message is a daemon notice (a mention it could not
+        // deliver, an approval nobody answered). Dropping it left the sender
+        // with no reply at all while the session list showed the notice.
+        let isSystemNotice = message.kind == .system
+        guard message.kind == .text || isSystemNotice else { return }
         // An app page's action (kind `app_action` in the database) reaches
         // live as text with no sender, which would draw as the reader's own
         // bubble. History skips the kind, so live does too until it has a
@@ -2051,7 +2055,8 @@ public final class SessionDetailViewModel {
                 createdAt: message.createdAt > 0
                     ? Date(timeIntervalSince1970: TimeInterval(message.createdAt))
                     : .now,
-                replyToMessageID: message.replyToMessageID.isEmpty ? nil : message.replyToMessageID
+                replyToMessageID: message.replyToMessageID.isEmpty ? nil : message.replyToMessageID,
+                isSystemNotice: isSystemNotice
             )),
             modelContext: modelContext
         )
@@ -2623,6 +2628,7 @@ public final class SessionDetailViewModel {
             // to "user_message" still rehydrate. Drop once those rows
             // age out.
             case "user_message", "user_prompt", "text": kind = .userPrompt
+            case "system": kind = .systemNotice
             // Everything else, `app_action` included, has no view here.
             default: continue
             }
