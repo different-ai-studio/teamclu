@@ -1173,5 +1173,12 @@
   "Updating — restarts when idle": "正在更新 — 空闲后重启",
   "Updates with the desktop app or its installer": "随桌面端或其安装包更新",
   "Couldn't check for daemon updates.": "无法检查守护进程更新。",
-  "Couldn't start the daemon update.": "无法开始更新守护进程。"
+  "Couldn't start the daemon update.": "无法开始更新守护进程。",
+  "Agent default": "Agent 默认",
+  "The agent isn't reporting models yet.": "agent 还没有上报可用模型。",
+  "Permissions": "权限",
+  "Full access": "完全访问权限",
+  "Ask": "询问",
+  "Approve each tool request": "每次调用工具前请你批准",
+  "Agents run tools without asking": "agent 直接调用工具，不再询问"
 }

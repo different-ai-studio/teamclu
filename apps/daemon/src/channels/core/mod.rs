@@ -116,6 +116,21 @@ pub trait SessionWriter: Send + Sync {
     ) -> Result<SessionAttachment, CoreError>;
 }
 
+/// The bucket key for a file a channel moves in either direction:
+/// `<team>/<session>/<attachment uuid>/<safe name>`.
+///
+/// The same shape desktop and iOS upload with. Hangzhou prod only serves public
+/// attachment URLs of this shape (Services Kong), and the `<uuid>-<name>` form
+/// gateways used to write came back 404 there — the agent could not read an
+/// image the chat had just sent it (#2378).
+pub fn attachment_object_key(team_id: &str, session_id: &str, filename: &str) -> String {
+    format!(
+        "{team_id}/{session_id}/{}/{}",
+        uuid::Uuid::new_v4(),
+        safe_object_name(filename)
+    )
+}
+
 /// An object-store-safe form of `filename`, for use inside a bucket key.
 ///
 /// The attachment store rejects keys with non-ASCII bytes — a reply carrying

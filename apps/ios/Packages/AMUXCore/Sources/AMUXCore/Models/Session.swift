@@ -49,10 +49,16 @@ public final class Session {
     /// all agents on the daemon side).
     public var selectedAgentIds: [String] = []
     /// Session-level "full access": incoming ACP permission requests are
-    /// auto-granted (allow-once) instead of waiting on a tap. Local-only,
-    /// mirroring the desktop's per-session permission mode — the daemon is
-    /// never told; the client just answers on the user's behalf.
+    /// auto-granted (allow-once) instead of waiting on a tap. A client-side
+    /// fallback kept in step with `permissionMode` — it covers daemons that
+    /// have not applied the mode yet, while this session is open.
     public var autoApprovePermissions: Bool = false
+    /// The permission mode the user chose for this session, as a daemon wire
+    /// value (`default` | `full_access`); empty when never chosen here, in
+    /// which case the daemon decides (its session record, then the device
+    /// default). Sent live via `SessionPermissionModeRequest` and again on
+    /// every runtime start, so a cold session resumes with it.
+    public var permissionMode: String = ""
     /// How the session was created: `user` | `cron` | `gateway` (empty on
     /// rows synced before the column existed). The list hides `cron`
     /// sessions unless the scheduled-sessions view is toggled on,

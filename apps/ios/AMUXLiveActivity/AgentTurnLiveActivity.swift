@@ -18,7 +18,7 @@ struct AgentTurnLiveActivity: Widget {
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    PhaseDot(phase: context.state.phase)
+                    PhaseDot(phase: context.state.phase, isStale: context.isStale)
                         .padding(.leading, 4)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
@@ -36,7 +36,7 @@ struct AgentTurnLiveActivity: Widget {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(PhaseText.label(context.state.phase, isStale: context.isStale))
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(PhaseDot.color(context.state.phase))
+                            .foregroundStyle(PhaseDot.color(context.state.phase, isStale: context.isStale))
                         if !context.state.line.isEmpty {
                             Text(context.state.line)
                                 .font(.caption)
@@ -46,16 +46,16 @@ struct AgentTurnLiveActivity: Widget {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             } compactLeading: {
-                PhaseDot(phase: context.state.phase)
+                PhaseDot(phase: context.state.phase, isStale: context.isStale)
             } compactTrailing: {
-                Text(PhaseText.short(context.state.phase))
+                Text(PhaseText.short(context.state.phase, isStale: context.isStale))
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(PhaseDot.color(context.state.phase))
+                    .foregroundStyle(PhaseDot.color(context.state.phase, isStale: context.isStale))
             } minimal: {
-                PhaseDot(phase: context.state.phase)
+                PhaseDot(phase: context.state.phase, isStale: context.isStale)
             }
             .widgetURL(context.attributes.sessionURL)
-            .keylineTint(PhaseDot.color(context.state.phase))
+            .keylineTint(PhaseDot.color(context.state.phase, isStale: context.isStale))
         }
     }
 }
@@ -68,13 +68,13 @@ private struct LockScreenView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                PhaseDot(phase: state.phase)
+                PhaseDot(phase: state.phase, isStale: isStale)
                 Text(attributes.agentName)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
                 Text(PhaseText.label(state.phase, isStale: isStale))
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(PhaseDot.color(state.phase))
+                    .foregroundStyle(PhaseDot.color(state.phase, isStale: isStale))
                 Spacer(minLength: 4)
                 Text(state.updatedAt, style: .relative)
                     .font(.caption2.monospacedDigit())
@@ -97,12 +97,17 @@ private struct LockScreenView: View {
 
 private struct PhaseDot: View {
     let phase: AgentTurnAttributes.ContentState.Phase
+    let isStale: Bool
 
-    static func color(_ phase: AgentTurnAttributes.ContentState.Phase) -> Color {
+    /// Stale (no update past `staleDate`): whatever the last phase said is no
+    /// longer known to hold — the turn may have ended or the approval been
+    /// answered while nothing could tell us — so it loses its colour.
+    static func color(_ phase: AgentTurnAttributes.ContentState.Phase, isStale: Bool) -> Color {
+        if isStale && phase != .done { return .secondary }
         switch phase {
-        case .running: Color.amux.sage
-        case .waitingApproval: Color.amux.cinnabar
-        case .done: Color.amux.sage
+        case .running: return Color.amux.sage
+        case .waitingApproval: return Color.amux.cinnabar
+        case .done: return Color.amux.sage
         }
     }
 
@@ -115,24 +120,30 @@ private struct PhaseDot: View {
                 Circle().frame(width: 8, height: 8)
             }
         }
-        .foregroundStyle(Self.color(phase))
+        .foregroundStyle(Self.color(phase, isStale: isStale))
     }
 }
 
 private enum PhaseText {
+    /// A stale approval says "No recent updates" like a stale run: an hour
+    /// on, "Needs your approval" was almost always false (the daemon times
+    /// approvals out after 30 minutes) and sent people to a session with
+    /// nothing to approve.
     static func label(_ phase: AgentTurnAttributes.ContentState.Phase, isStale: Bool) -> String {
+        if isStale && phase != .done { return String(localized: "No recent updates") }
         switch phase {
-        case .running: isStale ? String(localized: "No recent updates") : String(localized: "Working")
-        case .waitingApproval: String(localized: "Needs your approval")
-        case .done: String(localized: "Done")
+        case .running: return String(localized: "Working")
+        case .waitingApproval: return String(localized: "Needs your approval")
+        case .done: return String(localized: "Done")
         }
     }
 
-    static func short(_ phase: AgentTurnAttributes.ContentState.Phase) -> String {
+    static func short(_ phase: AgentTurnAttributes.ContentState.Phase, isStale: Bool) -> String {
+        if isStale && phase != .done { return String(localized: "No updates") }
         switch phase {
-        case .running: String(localized: "Working")
-        case .waitingApproval: String(localized: "Approve")
-        case .done: String(localized: "Done")
+        case .running: return String(localized: "Working")
+        case .waitingApproval: return String(localized: "Approve")
+        case .done: return String(localized: "Done")
         }
     }
 }

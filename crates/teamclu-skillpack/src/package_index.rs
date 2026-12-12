@@ -7,7 +7,8 @@
 //!
 //! Ignore sources, later overriding earlier:
 //!
-//! 1. Built-in OS junk (`.DS_Store`, `Thumbs.db`, …).
+//! 1. Built-in litter: OS junk (`.DS_Store`, `Thumbs.db`, …) and files a
+//!    skill's own scripts generate when they run (Python's `__pycache__/`).
 //! 2. The skill's own `.teamcluignore`, gitignore syntax, paths relative to
 //!    the skill root. Only the root file is read — nested copies are ordinary
 //!    pack files.
@@ -36,9 +37,21 @@ pub const IGNORE_FILE: &str = ".teamcluignore";
 
 pub const SKILL_MD: &str = "SKILL.md";
 
-/// System litter that is never a skill file, on any machine.
-pub const BUILTIN_IGNORE_RULES: &[&str] =
-    &[".DS_Store", "._*", "Thumbs.db", "desktop.ini", "__MACOSX/"];
+/// Litter that is never a skill file, on any machine.
+///
+/// The Python entries are bytecode the interpreter writes next to a script the
+/// first time an agent runs it. Counted as pack files, that one run marked the
+/// pack "locally modified", paused auto-follow, and offered to publish the
+/// `.pyc` as a new version (a Windows customer's WecomApi skill, 12/12).
+pub const BUILTIN_IGNORE_RULES: &[&str] = &[
+    ".DS_Store",
+    "._*",
+    "Thumbs.db",
+    "desktop.ini",
+    "__MACOSX/",
+    "__pycache__/",
+    "*.py[co]",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PackagePathErrorKind {

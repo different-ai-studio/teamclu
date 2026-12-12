@@ -2,6 +2,7 @@ import postgres from "postgres";
 import { createHash, randomBytes } from "node:crypto";
 import { ApiError } from "../http-utils.js";
 import { provisionAppPostgres, withDatabaseName } from "./app-postgres.js";
+import { APP_MIGRATION_ADVISORY_NAMESPACE } from "./pg-name.js";
 
 /**
  * Deploy-time database migrations for a data app.
@@ -59,8 +60,6 @@ export const LEDGER_TABLE = "_teamclu_migrations";
 const STATEMENT_TIMEOUT = "120s";
 /** A migration waiting on a lock the live app holds should fail, not hang the deploy. */
 const LOCK_TIMEOUT = "15s";
-/** First key of the advisory lock; the second is the schema's hash. */
-const ADVISORY_NAMESPACE = 0x7c11;
 /**
  * How long one file's transaction may take before its connection is cut.
  *
@@ -305,7 +304,7 @@ async function enter(tx: MigrationTx, target: MigrationTarget): Promise<void> {
   await tx.query(`set local search_path = ${target.schema}`);
   await tx.query(`set local statement_timeout = '${STATEMENT_TIMEOUT}'`);
   await tx.query(`set local lock_timeout = '${LOCK_TIMEOUT}'`);
-  await tx.query(`select pg_advisory_xact_lock(${ADVISORY_NAMESPACE}, hashtext($1))`, [target.schema]);
+  await tx.query(`select pg_advisory_xact_lock(${APP_MIGRATION_ADVISORY_NAMESPACE}, hashtext($1))`, [target.schema]);
 }
 
 async function readLedger(tx: MigrationTx): Promise<Map<string, string>> {
@@ -402,6 +401,7 @@ export interface RunAppMigrationsParams {
   slug: string;
   migrations: AppMigration[];
   gitCommitSha?: string | null;
+  workbenchReaderPassword?: string;
 }
 
 type Connect = (url: string) => ReturnType<typeof postgres>;
@@ -469,6 +469,7 @@ export async function runAppMigrations(
     slug: params.slug,
     password: randomBytes(18).toString("base64url"),
     preserveExistingPassword: true,
+    workbenchReaderPassword: params.workbenchReaderPassword,
   }, connect);
   assertSafe(conn.role);
   assertSafe(conn.schema);

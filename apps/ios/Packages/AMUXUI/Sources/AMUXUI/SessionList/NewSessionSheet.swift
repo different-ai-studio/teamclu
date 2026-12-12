@@ -530,10 +530,10 @@ public struct NewSessionSheet: View {
         return notes
     }
 
+    /// The full path, not the folder name: two checkouts ending in the same
+    /// folder (`~/a/app`, `~/b/app`) are otherwise indistinguishable.
     private static func workspaceName(_ workspace: WorkspaceRecord) -> String {
-        if !workspace.displayName.isEmpty { return workspace.displayName }
-        let last = (workspace.path as NSString).lastPathComponent
-        return last.isEmpty ? workspace.path : last
+        workspace.path.isEmpty ? workspace.displayName : workspace.path
     }
 
     private var selectedApp: TeamAppRecord? {

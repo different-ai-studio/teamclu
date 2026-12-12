@@ -58,7 +58,7 @@ struct AMUXApp: App {
             modelContainer = try AMUXModelContainerFactory.make()
             NotificationReplySender.modelContainer = modelContainer
             TurnActivityCenter.sink = AgentTurnActivityController.shared
-            AgentTurnActivityController.shared.endLeftoverActivities()
+            AgentTurnActivityController.shared.endStaleActivities()
         } catch {
             fatalError("Failed to initialise ModelContainer: \(error)")
         }
@@ -97,6 +97,7 @@ struct AMUXApp: App {
             switch newPhase {
             case .active:
                 PushBootstrap.shared.heartbeat?.enterForeground()
+                AgentTurnActivityController.shared.endStaleActivities()
             case .background: PushBootstrap.shared.heartbeat?.enterBackground()
             default: break
             }

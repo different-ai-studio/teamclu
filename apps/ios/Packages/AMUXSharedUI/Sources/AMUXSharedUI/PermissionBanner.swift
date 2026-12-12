@@ -42,12 +42,17 @@ public struct PermissionBannerView: View {
                 .foregroundStyle(Color.amux.basalt)
 
             if isResolved {
+                // nil: closed because the agent stopped waiting on it, with
+                // the answer never seen here — neither Allowed nor Denied.
+                let tint = wasGranted == true ? Color.amux.sage
+                    : wasGranted == false ? Color.amux.cinnabarDeep : Color.amux.basalt
                 HStack(spacing: 6) {
-                    Image(systemName: wasGranted == true ? "checkmark.circle.fill" : "xmark.circle.fill")
-                        .foregroundStyle(wasGranted == true ? Color.amux.sage : Color.amux.cinnabarDeep)
-                    Text(wasGranted == true ? "Allowed" : "Denied")
+                    Image(systemName: wasGranted == true ? "checkmark.circle.fill"
+                          : wasGranted == false ? "xmark.circle.fill" : "minus.circle.fill")
+                        .foregroundStyle(tint)
+                    Text(wasGranted == true ? "Allowed" : wasGranted == false ? "Denied" : "No longer pending")
                         .font(.subheadline).fontWeight(.medium)
-                        .foregroundStyle(wasGranted == true ? Color.amux.sage : Color.amux.cinnabarDeep)
+                        .foregroundStyle(tint)
                 }
             } else if !options.isEmpty, let onSelect {
                 // Allow variants lead, reject sits last — matches the

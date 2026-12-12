@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'fs'
 import { createRequire } from 'node:module'
 import path from 'path'
-import { defineConfig } from 'vite'
+import { defineConfig, type PluginOption } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { visualizer } from 'rollup-plugin-visualizer'
@@ -172,12 +172,37 @@ function webCspMeta(isDevServer: boolean): string {
   return `<meta http-equiv="Content-Security-Policy" content="${policy}" />`
 }
 
+const tauriCoreShim = path.resolve(__dirname, 'src/lib/telemetry/tauri-core-shim.ts')
+
+/**
+ * Routes every import of `@tauri-apps/api/core` — including the ones inside
+ * the plugin packages — through `tauri-core-shim.ts`, which times each
+ * `invoke` for the UI watchdog's freeze reports (`lib/telemetry/ipc-timing.ts`
+ * says why). `window.__TAURI_INTERNALS__.invoke` is non-writable, so this
+ * cannot be done at runtime.
+ *
+ * Build only: in dev, Vite pre-bundles the plugin packages with esbuild,
+ * which never asks this hook, so only the app's own imports would be timed.
+ * Off under Vitest, where tests mock `@tauri-apps/api/core` directly.
+ */
+const timeTauriInvokes: PluginOption = {
+  name: 'time-tauri-invokes',
+  apply: 'build',
+  enforce: 'pre',
+  resolveId(source, importer) {
+    if (source !== '@tauri-apps/api/core' || !importer) return null
+    if (path.resolve(importer) === tauriCoreShim) return null
+    return tauriCoreShim
+  },
+}
+
 // https://vitejs.dev/config/
 export default defineConfig({
   base: process.env.VITE_APP_PLATFORM === 'web' ? './' : '/',
   plugins: [
     react(),
     tailwindcss(),
+    process.env.VITE_APP_PLATFORM !== 'web' && timeTauriInvokes,
     // Inject build-config values into index.html (skeleton theme script)
     {
       name: 'inject-app-short-name',

@@ -28,6 +28,7 @@ import { newestDaemonVersion, type DaemonUpdateOutcome } from "../daemon-update"
 import type { AgentAuthorizedHuman } from "../connected-agent-types";
 import type { MemberActivityStats } from "../member-activity-stats";
 import { formatTokens } from "../team-stats";
+import { workspacePathLabel } from "../../sessions/components/agent-config-helpers";
 import {
   isActorScopedResource,
   resourceCount,
@@ -1013,14 +1014,16 @@ function AgentDefaultsSection({
                       isSaving ? styles.optionChipDisabled : null,
                     ]}
                   >
+                    {/* Full path, not the folder name: two checkouts ending
+                        in the same folder are otherwise indistinguishable. */}
                     <Text
-                      numberOfLines={1}
+                      numberOfLines={3}
                       style={[
                         styles.optionChipText,
                         selected ? styles.optionChipTextSelected : null,
                       ]}
                     >
-                      {workspaceLabel(workspace)}
+                      {workspacePathLabel(workspace)}
                     </Text>
                   </Pressable>
                 );
