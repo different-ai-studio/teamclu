@@ -136,6 +136,10 @@ public struct LiveMessageInput: Sendable {
     /// the history path uses.
     public let turnID: String?
     public let replyToMessageID: String?
+    /// A `system` message: a notice the daemon writes into the session
+    /// (a mention it could not deliver, an approval nobody answered). Drawn
+    /// as an error row, not as somebody's bubble.
+    public let isSystemNotice: Bool
 
     public init(messageID: String,
                 clientLocalID: String? = nil,
@@ -143,7 +147,9 @@ public struct LiveMessageInput: Sendable {
                 content: String,
                 createdAt: Date,
                 turnID: String? = nil,
-                replyToMessageID: String? = nil) {
+                replyToMessageID: String? = nil,
+                isSystemNotice: Bool = false) {
+        self.isSystemNotice = isSystemNotice
         self.messageID = messageID
         self.clientLocalID = clientLocalID
         self.senderActorID = senderActorID
@@ -159,6 +165,18 @@ public enum HistoryKind: Sendable {
     case output
     /// Past human message.
     case userPrompt
+    /// Past `system` message — a daemon notice such as an undelivered
+    /// mention. Drawn as an error row.
+    case systemNotice
+
+    /// The timeline `eventType` a row of this kind becomes.
+    var eventType: String {
+        switch self {
+        case .output: return "output"
+        case .userPrompt: return "user_prompt"
+        case .systemNotice: return "error"
+        }
+    }
 }
 
 /// Past message rehydrated from Supabase. The history seed runs once
