@@ -34,7 +34,9 @@ the PR description.
 Open **Publish production images** in [TeamClu Actions](https://github.com/different-ai-studio/teamclu/actions/workflows/prod-images.yml)
 for the exact dev SHA. Check the image selections and record each relevant
 `dev-release-*` artifact's source SHA and ACR digest from `image.json`.
-Changes without matching image inputs do not need a workload rollout.
+If the build or rollout was skipped, inspect the plan and job summaries for
+the reason and use the [release receipt rules](#when-the-candidate-has-no-new-rollout)
+below before marking the candidate verified.
 
 ### Cloud API and Platform DB
 
@@ -49,8 +51,15 @@ the workloads.
 
 Check the run summary for the GitOps PRs and rollout verification. If the run
 fails, check current Argo and ledger state before retrying. Use **Re-run all
-jobs** so both artifacts match the new run attempt. For read-only validation
-of the plan, dispatch from `dev` with `hangzhou_dev_dry_run` enabled.
+jobs** so both artifacts match the new run attempt.
+
+To preview the Cloud API and Platform DB release plan, dispatch from `dev`
+with `hangzhou_dev_dry_run` enabled and select `cloud-api` or `db-migrate`.
+The build still publishes selected images to ACR. Dry-run applies only to
+the GitOps release step. For a read-only review, inspect existing Actions
+runs, artifacts, and GitOps state without dispatching a workflow. Image
+selection is path-based, so even a README change under
+`deploy/db-migrate-psql/` selects the migration image.
 See the [migration runner contract](../../deploy/db-migrate-psql/README.md).
 
 ### Other dev workloads and configuration
@@ -60,6 +69,23 @@ automatic rollout. For an affected service, follow its reviewed dev GitOps
 rollout through `teamclu-k8s` and pin the image by digest. Apply standalone
 RAM, K8s configuration and Secret changes through the relevant owner and PR.
 Check that rendered changes target the intended dev workload and namespace.
+
+### When the candidate has no new rollout
+
+1. Confirm the plan skipped the workload because its image inputs did not
+   change. If a changed workload failed to deploy, was disabled, or is still
+   pending, resolve that state before reusing a receipt.
+2. Start from the digest actually running in dev. Trace it to the GitOps merge
+   and the build artifact's source SHA. Compare that deployed SHA with the
+   candidate SHA for the affected workload's build inputs and migrations.
+   Verify that the configuration, dependency state, and ledger relevant to the
+   intended release still match the receipt. An equivalent source tree alone
+   cannot show a workload is Ready.
+3. Record both SHAs, the running digest, GitOps merge, and any relevant ledger
+   evidence. Attach the smoke result needed for this candidate. Reuse an
+   earlier smoke result only when its scope and verified inputs still match,
+   and explain that in the receipt. Run any missing smoke checks before
+   marking the candidate ready.
 
 ### Verify and record
 
