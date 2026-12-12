@@ -133,6 +133,12 @@ test('configuration reads a private Studio endpoint from the environment', () =>
   assert.equal(loadConfig(env).issuer, 'https://mcp.example.test');
   assert.equal(loadConfig(env).studioUrl.href, prodStudioUrl);
   assert.equal(loadConfig(env).cimdProxy, codexMetadataProxy);
+  assert.equal(loadConfig(env).workloadImages, false);
+  assert.throws(() => loadConfig({ ...env, OPS_MCP_WORKLOAD_IMAGES_ENABLED: 'true' }), /Hangzhou Prod/);
+  const production = { ...env, OPS_MCP_RESOURCE: 'https://ops-mcp.teamclu.cn/mcp' };
+  assert.equal(loadConfig({ ...production, OPS_MCP_WORKLOAD_IMAGES_ENABLED: 'true' }).workloadImages, true);
+  assert.throws(() => loadConfig({ ...production, OPS_MCP_WORKLOAD_IMAGES_ENABLED: 'yes' }),
+    /OPS_MCP_WORKLOAD_IMAGES_ENABLED/);
   assert.equal(loadConfig(env).sls, undefined);
   assert.equal(loadConfig(env).oauthDatabaseUrl, undefined);
   const databaseUrl = 'postgresql://ops_mcp:fixture-password@postgres.example.test:5432/teamclu_platform?sslmode=require';

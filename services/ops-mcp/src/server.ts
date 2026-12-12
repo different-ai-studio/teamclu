@@ -10,9 +10,12 @@ import { createOAuth, type OAuthConfig } from './oauth.js';
 import { codexMetadataProxy, createCimdFetch } from './cimd.js';
 import { loadPolicy, type OpsIdentity, type OpsPolicy } from './policy.js';
 import { createToolRouter } from './tools.js';
+import { createKubernetesRead } from './kubernetes-read.js';
+import { createWorkloadImageTool } from './workload-image.js';
 import { createSlsTool, isSlsService } from './sls.js';
 import { connectToStudio, studioFailureAudit } from './studio.js';
 
+const prodMcpResource = 'https://ops-mcp.teamclu.cn/mcp';
 const devMcpResource = 'https://ops-mcp.dev.teamclu.cn/mcp';
 const prodSlsProject = 'teamclu-prod-logs-1664167993086068';
 const studioServiceHostname = /^[a-z0-9-]+\.[a-z0-9-]+\.svc\.cluster\.local$/;
@@ -71,6 +74,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   }
   const slsEnabled = env.OPS_MCP_SLS_ENABLED ?? 'false';
   if (slsEnabled !== 'true' && slsEnabled !== 'false') throw new Error('invalid OPS_MCP_SLS_ENABLED');
+  const workloadImages = env.OPS_MCP_WORKLOAD_IMAGES_ENABLED ?? 'false';
+  if (workloadImages !== 'true' && workloadImages !== 'false') {
+    throw new Error('invalid OPS_MCP_WORKLOAD_IMAGES_ENABLED');
+  }
+  if (workloadImages === 'true' && resource.href !== prodMcpResource) {
+    throw new Error('workload image verification requires the Hangzhou Prod resource');
+  }
   let sls: { project: string; namespace: typeof namespace } | undefined;
   if (slsEnabled === 'true') {
     const project = env.OPS_MCP_SLS_PROJECT ?? (isDev ? '' : prodSlsProject);
@@ -94,6 +104,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     port: Number(env.PORT ?? 3000),
     studioUrl: studio,
     sls,
+    workloadImages: workloadImages === 'true',
   };
 }
 
@@ -216,7 +227,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const sls = config.sls
     ? createSlsTool((await import('./sls-client.js')).createSlsQuery(config.sls.project), Date.now, config.sls.namespace)
     : undefined;
-  const tools = createToolRouter(connectToStudio(config.studioUrl), sls);
+  const workloadImage = config.workloadImages ? createWorkloadImageTool(createKubernetesRead()) : undefined;
+  const tools = createToolRouter(connectToStudio(config.studioUrl), sls, workloadImage);
   const jwks: OAuthConfig['jwks'] = JSON.parse(await readFile(config.jwksPath, 'utf8'));
   const load = () => loadPolicy(config.policyPath);
   await load();

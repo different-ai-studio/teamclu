@@ -31,3 +31,23 @@ claude mcp add --transport http --client-id teamclu-claude-code --callback-port 
 ```
 
 Open `/mcp` in Claude Code and authenticate with WeCom.
+
+## Verify the Cloud API image after a rollout
+
+Once enabled in Hangzhou Prod, call `verify_workload_image` as a `prod_ops`
+member with namespace `teamclu-prod`, workload `cloud-api`, and the approved
+`expected_image` as a SHA-256 digest or an immutable image reference. A
+`match` means the pinned Deployment image and actual ready Pod imageIDs match
+that digest and the Deployment has converged. The response distinguishes
+`mismatch`, `not_converged`, `unverifiable` and `unavailable`. For an
+index-pinned Deployment, pass the index in `expected_image` and the approved
+runtime platform manifest digest in `expected_pod_digest`.
+
+The tool is off by default. To enable it in Hangzhou Prod, deploy its source
+image together with `OPS_MCP_WORKLOAD_IMAGES_ENABLED=true`. Keep service
+account automount disabled and project an API-audience token and namespace CA
+into the ops-mcp container at `/var/run/secrets/ops-mcp-kubernetes/{token,ca.crt}`.
+The namespace Role needs Deployment `get` on `cloud-api`, Pod `list` and
+ReplicaSet `get`. Kubernetes RBAC does not scope Pod lists by label. The tool
+uses a fixed selector and checks the owner chain before returning release
+metadata.

@@ -53,9 +53,11 @@ async function studioCatalog(studio: StudioSession, localTools: ReadonlyMap<stri
   return catalog;
 }
 
-export function createToolRouter(withStudio?: WithStudio, slsTool?: LocalTool) {
+export function createToolRouter(withStudio?: WithStudio, ...registered: (LocalTool | undefined)[]) {
   const localTools = new Map(baseTools);
-  if (slsTool) localTools.set(slsTool.definition.name, slsTool);
+  for (const tool of registered) {
+    if (tool) localTools.set(tool.definition.name, tool);
+  }
   return {
     async list(identity: OpsIdentity, policy: OpsPolicy, onStudioUnavailable: (error: unknown) => void = () => {}): Promise<Tool[]> {
       const local = [...localTools.values()]
