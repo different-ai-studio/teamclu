@@ -671,6 +671,68 @@ public final class SessionDetailViewModel {
         }
     }
 
+    // MARK: - Permission mode
+
+    /// The mode the user chose for this session; nil when never chosen on
+    /// this device (the daemon then decides — its record, then its default).
+    public var permissionMode: SessionPermissionMode? {
+        guard let session else { return nil }
+        if let mode = SessionPermissionMode(wire: session.permissionMode) { return mode }
+        // Rows from before `permissionMode`: the old local toggle was the
+        // only way to pick full access.
+        return session.autoApprovePermissions ? .fullAccess : nil
+    }
+
+    /// The mode the agents sheet shows: the chosen one, else ask.
+    public var displayedPermissionMode: SessionPermissionMode { permissionMode ?? .ask }
+
+    /// Applies `mode` to every agent of this session. Stored on the session
+    /// first so the sheet reflects it at once and the next runtime start
+    /// carries it; then sent live to each agent's daemon. A daemon that holds
+    /// no runtime for the session (cold) rejects it — that is not a failure,
+    /// the start path delivers it. A daemon whose own rules force another
+    /// mode (channel sessions are always full access) wins.
+    public func setPermissionMode(_ mode: SessionPermissionMode) {
+        guard let binding = sessionBinding else { return }
+        let session = binding.session
+        storePermissionMode(mode, on: session, context: binding.modelContext)
+
+        let sessionID = session.sessionId
+        let actorIDs = Array(Set(memberSheetAgents.map(\.id) + agentChipParticipants.map(\.id)))
+            .filter { !$0.isEmpty }
+        guard let teamcluService, !sessionID.isEmpty, !actorIDs.isEmpty else { return }
+
+        Task { [weak self] in
+            var effective: SessionPermissionMode?
+            await withTaskGroup(of: (Bool, SessionPermissionMode?, String).self) { group in
+                for actorID in actorIDs {
+                    group.addTask {
+                        await teamcluService.sessionPermissionModeRpc(
+                            targetActorID: actorID, sessionID: sessionID, mode: mode)
+                    }
+                }
+                for await (accepted, applied, error) in group {
+                    if accepted, let applied, applied != mode { effective = applied }
+                    if !accepted {
+                        print("[SessionDetailVM] setPermissionMode not applied live: \(error)")
+                    }
+                }
+            }
+            guard let self else { return }
+            if let effective, let binding = self.sessionBinding, binding.session.sessionId == sessionID {
+                self.storePermissionMode(effective, on: binding.session, context: binding.modelContext)
+            }
+        }
+    }
+
+    private func storePermissionMode(_ mode: SessionPermissionMode, on session: Session, context: ModelContext) {
+        session.permissionMode = mode.wireValue
+        // The client-side fallback: answers requests from a daemon that has
+        // not applied the mode, while this session is open.
+        session.autoApprovePermissions = mode == .fullAccess
+        try? context.save()
+    }
+
     /// Session agents named inline as `@Name` in `text` — the desktop's
     /// send-time resolution. An `@Name` typed without the picker (a CJK IME
     /// often never surfaces it) used to leave the chip unlit and
@@ -1125,7 +1187,8 @@ public final class SessionDetailViewModel {
                 workspaceId: workspaceID,
                 worktree: worktreePath,
                 sessionId: sessionID,
-                initialPrompt: ""
+                initialPrompt: "",
+                permissionMode: permissionMode
             )
             if case .rejected(let reason, _) = outcome {
                 print("[SessionDetailVM] addAgent: runtimeStart rejected: \(reason)")
@@ -1225,7 +1288,8 @@ public final class SessionDetailViewModel {
                 worktree: worktreePath,
                 sessionId: sessionID,
                 initialPrompt: "",
-                resetBackendBinding: true
+                resetBackendBinding: true,
+                permissionMode: self.permissionMode
             )
             if case .rejected(let reason, _) = outcome {
                 print("[SessionDetailVM] restartAgent: runtimeStart rejected: \(reason)")

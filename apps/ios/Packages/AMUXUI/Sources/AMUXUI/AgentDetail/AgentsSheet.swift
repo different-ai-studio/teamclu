@@ -6,8 +6,8 @@ import AMUXSharedUI
 
 /// Sheet presented from the composer's [@] button. Shows all agents
 /// participating in the current session, lets the user toggle which agents
-/// receive the next send, and surfaces per-agent model pickers and interrupt
-/// controls.
+/// receive the next send, and surfaces per-agent model pickers, interrupt
+/// controls, and the session's permission mode (ask / full access).
 ///
 /// `AgentsSheetSubtitleFormatter` (pure, in AMUXCore) drives the section
 /// header so the formatting logic stays unit-testable.
@@ -27,6 +27,10 @@ struct AgentsSheet: View {
     let onApplyModel: (MemberSheetAgent, String) -> Void
     /// Called when the user confirms they want to interrupt an agent's reply.
     let onInterrupt: (MemberSheetAgent) -> Void
+    /// The session's permission mode, shown in the Permissions section.
+    let permissionMode: SessionPermissionMode
+    /// Called when the user picks a different permission mode.
+    let onSetPermissionMode: (SessionPermissionMode) -> Void
 
     @State private var pendingTerminate: MemberSheetAgent?
 
@@ -41,6 +45,9 @@ struct AgentsSheet: View {
                             agentRow(for: agent)
                         }
                     }
+                }
+                if !agents.isEmpty {
+                    permissionSection
                 }
             }
             .scrollContentBackground(.hidden)
@@ -83,6 +90,46 @@ struct AgentsSheet: View {
         .foregroundStyle(.secondary)
     }
 
+    /// Session-level, like the desktop composer's dropdown: one choice for
+    /// every agent here, applied by each agent's daemon.
+    private var permissionSection: some View {
+        Section {
+            ForEach(SessionPermissionMode.allCases) { mode in
+                Button {
+                    guard mode != permissionMode else { return }
+                    Haptics.selection()
+                    onSetPermissionMode(mode)
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: mode.symbolName)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 20)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(mode.title)
+                                .foregroundStyle(.primary)
+                            Text(mode.detail)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if mode == permissionMode {
+                            Image(systemName: "checkmark")
+                                .foregroundStyle(Color.amux.cinnabar)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(mode == permissionMode ? .isSelected : [])
+                .accessibilityIdentifier("agentsSheet.permission.\(mode.rawValue)")
+            }
+        } header: {
+            Text("Permissions")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+
     private var emptyState: some View {
         Text("No agents in this session yet. Add one from session settings.")
             .font(.callout)
@@ -110,31 +157,35 @@ struct AgentsSheet: View {
 
             Spacer()
 
-            // Model picker — available when the runtime has model options
-            if let runtime, !runtime.availableModels.isEmpty {
+            // Model picker — from the live runtime's catalog, else the
+            // member row's (a cold agent still has one to pick from).
+            let options = modelOptions(agent: agent, runtime: runtime)
+            if !options.isEmpty {
+                let currentID = currentModelID(agent: agent, runtime: runtime)
                 Menu {
-                    ForEach(runtime.availableModels) { model in
+                    ForEach(options, id: \.id) { model in
                         Button {
                             onApplyModel(agent, model.id)
                         } label: {
-                            HStack {
-                                Text(model.displayName)
-                                if model.id == runtime.currentModel {
-                                    Spacer()
-                                    Image(systemName: "checkmark")
-                                }
+                            if model.id == currentID {
+                                Label(model.name, systemImage: "checkmark")
+                            } else {
+                                Text(model.name)
                             }
                         }
                     }
                 } label: {
                     HStack(spacing: 2) {
-                        Text(currentModelLabel(runtime))
+                        Text(options.first(where: { $0.id == currentID })?.name
+                             ?? currentID ?? String(localized: "Model"))
                             .font(.caption)
+                            .lineLimit(1)
                         Image(systemName: "chevron.down")
                             .font(.caption2)
                     }
                     .foregroundStyle(.secondary)
                 }
+                .accessibilityIdentifier("agentsSheet.model.\(agent.id)")
             }
 
             // Running / idle indicator + interrupt button
@@ -173,11 +224,18 @@ struct AgentsSheet: View {
 
     // MARK: - Helpers
 
-    private func currentModelLabel(_ runtime: AgentAttachment) -> String {
-        guard let currentID = runtime.currentModel, !currentID.isEmpty else {
-            return String(localized: "Model")
+    private func modelOptions(agent: MemberSheetAgent, runtime: AgentAttachment?) -> [(id: String, name: String)] {
+        if let runtime, !runtime.availableModels.isEmpty {
+            return runtime.availableModels.map { ($0.id, $0.displayName) }
         }
-        return runtime.availableModels.first(where: { $0.id == currentID })?.displayName ?? currentID
+        return agent.availableModels.map { ($0, $0) }
+    }
+
+    private func currentModelID(agent: MemberSheetAgent, runtime: AgentAttachment?) -> String? {
+        for candidate in [runtime?.currentModel, agent.currentModel] {
+            if let id = candidate, !id.isEmpty { return id }
+        }
+        return nil
     }
 
     private func toggleSelection(_ agent: MemberSheetAgent) {
@@ -194,5 +252,28 @@ struct AgentsSheet: View {
         parts.append(isSelected ? String(localized: "selected") : String(localized: "unselected"))
         parts.append(isRunning ? String(localized: "running") : String(localized: "idle"))
         return parts.joined(separator: ", ")
+    }
+}
+
+private extension SessionPermissionMode {
+    var title: LocalizedStringKey {
+        switch self {
+        case .ask: return "Ask"
+        case .fullAccess: return "Full access"
+        }
+    }
+
+    var detail: LocalizedStringKey {
+        switch self {
+        case .ask: return "Approve each tool request"
+        case .fullAccess: return "Agents run tools without asking"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .ask: return "hand.raised"
+        case .fullAccess: return "checkmark.shield"
+        }
     }
 }

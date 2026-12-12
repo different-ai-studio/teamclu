@@ -1175,6 +1175,48 @@ public final class TeamcluService {
         return (response.success, response.error)
     }
 
+    /// Changes how the agent on `targetActorID` handles tool permission
+    /// requests in `sessionID` (`SessionPermissionModeRequest`). Applies to
+    /// the live runtime without restarting it, resolves pending requests the
+    /// new mode covers, and — with `remember` — stores the mode on the
+    /// daemon's session record. The daemon rejects it when it holds no
+    /// runtime for the session (cold); the caller then carries the mode on
+    /// the next runtime start.
+    ///
+    /// `effectiveMode` is the daemon's answer after its own rules (a channel
+    /// session is always full access); nil when it did not say.
+    public func sessionPermissionModeRpc(
+        targetActorID: String,
+        sessionID: String,
+        mode: SessionPermissionMode,
+        remember: Bool = true
+    ) async -> (accepted: Bool, effectiveMode: SessionPermissionMode?, error: String) {
+        guard let rpcClient else { return (false, nil, "mqtt not configured") }
+        guard !targetActorID.isEmpty else { return (false, nil, "no target actor id") }
+        guard !sessionID.isEmpty else { return (false, nil, "no session id") }
+
+        var body = Teamclu_SessionPermissionModeRequest()
+        body.sessionID = sessionID
+        body.permissionMode = mode.wireValue
+        body.remember = remember
+
+        var rpcReq = Teamclu_RpcRequest()
+        rpcReq.requestID = String(UUID().uuidString.prefix(8)).lowercased()
+        rpcReq.requesterActorID = requesterActorID
+        rpcReq.method = .sessionPermissionMode(body)
+
+        await ensureOwnRpcResSubscribed()
+
+        guard let response = await rpcClient.invoke(request: rpcReq, teamID: teamId, targetActorID: targetActorID) else {
+            return (false, nil, "timeout")
+        }
+        if case .sessionPermissionModeResult(let result)? = response.result {
+            let reason = result.rejectedReason.isEmpty ? response.error : result.rejectedReason
+            return (result.accepted, SessionPermissionMode(wire: result.effectiveMode), reason)
+        }
+        return (response.success, nil, response.error)
+    }
+
     /// Sends an ACP command addressed by `(actor, session)` over the RPC
     /// channel (ADR-0003). Replaces publishing on the retired
     /// `runtime/{rid}/commands` topic, which had no reply path — a command
@@ -1278,7 +1320,8 @@ public final class TeamcluService {
         worktree: String,
         sessionId: String,
         initialPrompt: String,
-        resetBackendBinding: Bool = false
+        resetBackendBinding: Bool = false,
+        permissionMode: SessionPermissionMode? = nil
     ) async -> RuntimeStartOutcome {
         guard let rpcClient else { return .rejected(reason: "mqtt not configured") }
         guard !targetActorID.isEmpty else { return .rejected(reason: "no target actor id") }
@@ -1290,6 +1333,12 @@ public final class TeamcluService {
         start.sessionID = sessionId
         start.initialPrompt = initialPrompt
         start.resetBackendBinding = resetBackendBinding
+        // A mode chosen on this session is its own choice: the daemon stores
+        // it on the session record. Nil leaves the choice to the daemon.
+        if let permissionMode {
+            start.permissionMode = permissionMode.wireValue
+            start.rememberPermission = true
+        }
 
         var rpcReq = Teamclu_RpcRequest()
         rpcReq.requestID = String(UUID().uuidString.prefix(8)).lowercased()

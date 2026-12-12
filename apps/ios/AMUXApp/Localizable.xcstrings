@@ -61,6 +61,16 @@
         }
       }
     },
+    "Agents run tools without asking": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "agent 直接调用工具，不再询问"
+          }
+        }
+      }
+    },
     "Album": {
       "localizations": {
         "zh-Hans": {
@@ -71,12 +81,42 @@
         }
       }
     },
+    "Approve each tool request": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每次调用工具前请你批准"
+          }
+        }
+      }
+    },
+    "Ask": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "询问"
+          }
+        }
+      }
+    },
     "Check for Updates": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "检查更新"
+          }
+        }
+      }
+    },
+    "Full access": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完全访问权限"
           }
         }
       }
@@ -147,6 +187,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "未连接到消息服务。"
+          }
+        }
+      }
+    },
+    "Permissions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "权限"
           }
         }
       }
