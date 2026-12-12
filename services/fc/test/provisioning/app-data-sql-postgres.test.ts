@@ -22,8 +22,10 @@ test("isolated PostgreSQL enforces reader identity, catalog scope, plan mode and
   try {
     await admin.unsafe(`create database ${database}`);
     await admin.unsafe(`create role ${role} login noinherit connection limit 1 password '${password}'`);
-    await admin.unsafe(`alter role ${role} set log_min_messages = panic`);
-    await admin.unsafe(`alter role ${role} set log_min_error_statement = panic`);
+    await admin.unsafe(`alter role ${role} set log_min_messages = warning`);
+    await admin.unsafe(`alter role ${role} set log_lock_waits = on`);
+    await admin.unsafe(`alter role ${role} set log_min_duration_statement = '1s'`);
+    await admin.unsafe(`alter role ${role} set log_min_error_statement = error`);
     await admin.unsafe(`alter role ${role} set temp_file_limit = '64MB'`);
 
     await tenant.unsafe(`create schema ${schema}; create schema other_app;
@@ -36,6 +38,8 @@ test("isolated PostgreSQL enforces reader identity, catalog scope, plan mode and
       grant usage on schema ${schema} to ${role};
       grant select on ${schema}.items, ${schema}.documents to ${role};`);
 
+    await assert.rejects(run("select 1"), { code: "app_sql_unavailable" });
+    await admin.unsafe(`alter role ${role} set log_min_messages = panic`);
     const result = await run("select id as same, id+1 as same from items order by id desc");
     assert.equal(result.mode, "query");
     assert.deepEqual(result.columns, ["same", "same"]);
