@@ -16,6 +16,8 @@ import { CloudApiError } from "../../lib/cloud-api/client";
 
 /** The one-time code is 32 random bytes in base64url (FC `isDeviceLoginSecret`). */
 const CODE_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+/** The number-matching code the claim answers with: "10"–"99". */
+const MATCH_CODE_PATTERN = /^[1-9][0-9]$/;
 
 /**
  * The `code` of a device-login QR payload or deep link, or null when `raw` is
@@ -61,6 +63,11 @@ export function deviceLoginRouteForLink(link: string | null | undefined): string
 
 export type DeviceLoginClaim = {
   claimToken: string;
+  /**
+   * Two digits ("10"–"99") the user types on the desktop to approve, so a
+   * desktop cannot approve a phone it is not looking at (number matching).
+   */
+  matchCode: string;
   displayName: string | null;
   orgName: string | null;
   expiresAt: string;
@@ -123,8 +130,13 @@ export function createDeviceLoginClient(args: {
       if (typeof body.claimToken !== "string") {
         throw new Error("Device login claim returned no claim token.");
       }
+      // Fail closed: without the number the desktop cannot be asked to match it.
+      if (typeof body.matchCode !== "string" || !MATCH_CODE_PATTERN.test(body.matchCode)) {
+        throw new Error("Device login claim returned no match code.");
+      }
       return {
         claimToken: body.claimToken,
+        matchCode: body.matchCode,
         displayName: body.displayName ?? null,
         orgName: body.orgName ?? null,
         expiresAt: body.expiresAt ?? "",
@@ -241,4 +253,125 @@ export async function runDeviceLogin(args: {
         continue;
     }
   }
+}
+
+// ── Screen flow ──────────────────────────────────────────────────────────────
+
+export type DeviceLoginEndedOutcome = Exclude<DeviceLoginOutcome, { kind: "signedIn" | "cancelled" }>;
+
+export type DeviceLoginPhase =
+  /**
+   * Opened by a link rather than the in-app scanner. A link can be planted by
+   * someone else (login CSRF: their desktop's code would sign this phone into
+   * *their* account), so nothing is claimed until the user says this is their
+   * own computer's code.
+   */
+  | { kind: "confirmLink"; code: string }
+  | { kind: "scanning"; notice: "notDeviceLoginCode" | null }
+  | { kind: "claiming" }
+  | { kind: "waiting"; claim: DeviceLoginClaim }
+  | { kind: "signingIn" }
+  | { kind: "ended"; outcome: DeviceLoginEndedOutcome };
+
+export type DeviceLoginFlow = {
+  getPhase: () => DeviceLoginPhase;
+  subscribe: (listener: () => void) => () => void;
+  /** The in-app scanner read `data`. A device-login code is claimed at once. */
+  scanned: (data: string) => void;
+  /** The user confirmed a linked code is theirs: claim it. */
+  confirmLink: () => void;
+  /** Back to the scanner from an ended run (or a declined link). */
+  scanAgain: () => void;
+  /** Leaving the screen: stop polling, adopt nothing. */
+  dispose: () => void;
+};
+
+/**
+ * The scanner screen's state machine, kept free of React so it can be tested.
+ * `initialCode` (from a deep link or the landing page's 打开 App button) starts
+ * at `confirmLink`; a scanned code claims immediately.
+ */
+export function createDeviceLoginFlow(args: {
+  client: DeviceLoginClient;
+  deviceLabel: string;
+  adopt: (refreshToken: string) => Promise<void>;
+  initialCode?: string | null;
+  sleep?: (ms: number) => Promise<void>;
+  intervalMs?: number;
+}): DeviceLoginFlow {
+  let phase: DeviceLoginPhase = args.initialCode
+    ? { kind: "confirmLink", code: args.initialCode }
+    : { kind: "scanning", notice: null };
+  // Bumped on every start, scan-again and dispose, so a superseded run goes quiet.
+  let run = 0;
+  let lastRejected: string | null = null;
+  const listeners = new Set<() => void>();
+
+  const set = (next: DeviceLoginPhase) => {
+    phase = next;
+    for (const listener of listeners) listener();
+  };
+
+  const start = (code: string) => {
+    const mine = ++run;
+    const isCancelled = () => run !== mine;
+    set({ kind: "claiming" });
+    void runDeviceLogin({
+      client: args.client,
+      code,
+      deviceLabel: args.deviceLabel,
+      isCancelled,
+      sleep: args.sleep,
+      intervalMs: args.intervalMs,
+      onClaimed: (claim) => {
+        if (!isCancelled()) set({ kind: "waiting", claim });
+      },
+      adopt: async (refreshToken) => {
+        if (!isCancelled()) set({ kind: "signingIn" });
+        // On success the onboarding route leaves `needsAuth` and the route
+        // file redirects away from the screen.
+        await args.adopt(refreshToken);
+      },
+    }).then((outcome) => {
+      if (isCancelled() || outcome.kind === "signedIn" || outcome.kind === "cancelled") return;
+      set({ kind: "ended", outcome });
+    });
+  };
+
+  return {
+    getPhase: () => phase,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    scanned(data) {
+      // The scanner reports the same code many times a second; a one-time
+      // code must be claimed once.
+      if (phase.kind !== "scanning") return;
+      const code = parseDeviceLoginCode(data);
+      if (code) {
+        start(code);
+        return;
+      }
+      if (lastRejected === data) return;
+      lastRejected = data;
+      set({ kind: "scanning", notice: "notDeviceLoginCode" });
+    },
+    confirmLink() {
+      if (phase.kind !== "confirmLink") return;
+      start(phase.code);
+    },
+    scanAgain() {
+      run += 1;
+      lastRejected = null;
+      set({ kind: "scanning", notice: null });
+    },
+    dispose() {
+      // Only silences the run in flight; subscriptions are the store's own
+      // business (StrictMode re-runs effects after a dispose).
+      run += 1;
+    },
+  };
 }

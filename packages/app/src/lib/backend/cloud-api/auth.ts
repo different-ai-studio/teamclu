@@ -146,8 +146,16 @@ export function createAuthModule(
       }
       return { status: out.status, deviceLabel: out.deviceLabel ?? null, expiresAt: out.expiresAt };
     },
-    async decideDeviceLogin(id: string, approve: boolean): Promise<void> {
-      await client.post(`/v1/auth/device-login/${encodeURIComponent(id)}/decision`, { approve });
+    async decideDeviceLogin(
+      id: string,
+      approve: boolean,
+      matchCode?: string,
+    ): Promise<{ status: string; mismatch: boolean }> {
+      const out = await client.post<{ status: string; mismatch?: boolean }>(
+        `/v1/auth/device-login/${encodeURIComponent(id)}/decision`,
+        approve ? { approve, matchCode } : { approve },
+      );
+      return { status: out?.status ?? (approve ? "approved" : "denied"), mismatch: out?.mismatch === true };
     },
     async claimInvite(token: string): Promise<AuthClaimResult> {
       const claim = await client.post<AuthClaimResult>("/v1/invites/claim", { token });

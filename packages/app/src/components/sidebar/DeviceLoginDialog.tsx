@@ -6,6 +6,7 @@ import { CheckCircle2, Loader2, Smartphone } from "lucide-react"
 import { getBackend } from "@/lib/backend"
 import type { DeviceLoginState, DeviceLoginTicket } from "@/lib/backend/types"
 import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
 import {
   Dialog,
   DialogContent,
@@ -27,7 +28,7 @@ export type DeviceLoginView =
   | { kind: "confirm"; ticket: DeviceLoginTicket; deviceLabel: string | null }
   | { kind: "approved"; deviceLabel: string | null }
   | { kind: "done"; deviceLabel: string | null }
-  | { kind: "denied" }
+  | { kind: "denied"; mismatch?: boolean }
   | { kind: "expired" }
   | { kind: "error"; message: string }
 
@@ -41,7 +42,9 @@ export function nextDeviceLoginView(
     case "pending":
       return view.kind === "qr" ? view : { kind: "qr", ticket }
     case "claimed":
-      return { kind: "confirm", ticket, deviceLabel: state.deviceLabel }
+      // Keep the same object while waiting, so the poll does not re-render
+      // the number being typed.
+      return view.kind === "confirm" ? view : { kind: "confirm", ticket, deviceLabel: state.deviceLabel }
     case "approved":
       return { kind: "approved", deviceLabel: state.deviceLabel }
     case "consumed":
@@ -71,6 +74,9 @@ export function DeviceLoginDialog({ open, onOpenChange }: { open: boolean; onOpe
   const { t } = useTranslation()
   const [view, setView] = React.useState<DeviceLoginView>({ kind: "loading" })
   const [busy, setBusy] = React.useState(false)
+  // The 2-digit number the phone shows after it scans; approving needs it, so
+  // the desktop approves that phone and not one that raced it to the code.
+  const [matchInput, setMatchInput] = React.useState("")
   const ticketRef = React.useRef<DeviceLoginTicket | null>(null)
   // Bumped on every new QR code, so a poll answered for an old one is dropped.
   const generation = React.useRef(0)
@@ -78,6 +84,7 @@ export function DeviceLoginDialog({ open, onOpenChange }: { open: boolean; onOpe
   const start = React.useCallback(async () => {
     const gen = ++generation.current
     ticketRef.current = null
+    setMatchInput("")
     setView({ kind: "loading" })
     try {
       const ticket = await getBackend().auth.startDeviceLogin()
@@ -125,8 +132,12 @@ export function DeviceLoginDialog({ open, onOpenChange }: { open: boolean; onOpe
     if (!ticket) return
     setBusy(true)
     try {
-      await getBackend().auth.decideDeviceLogin(ticket.id, approve)
-      setView(approve ? { kind: "approved", deviceLabel: view.kind === "confirm" ? view.deviceLabel : null } : { kind: "denied" })
+      const out = await getBackend().auth.decideDeviceLogin(ticket.id, approve, approve ? matchInput : undefined)
+      if (out.mismatch) {
+        setView({ kind: "denied", mismatch: true })
+      } else {
+        setView(approve ? { kind: "approved", deviceLabel: view.kind === "confirm" ? view.deviceLabel : null } : { kind: "denied" })
+      }
     } catch (error) {
       setView(isNotFound(error) ? { kind: "expired" } : { kind: "error", message: error instanceof Error ? error.message : String(error) })
     } finally {
@@ -167,13 +178,31 @@ export function DeviceLoginDialog({ open, onOpenChange }: { open: boolean; onOpe
                 {t("deviceLogin.confirmTitle", "{{device}} 请求登录你的账号", { device: device(view.deviceLabel) })}
               </p>
               <p className="text-[12px] text-muted-foreground">
-                {t("deviceLogin.confirmHint", "只有在你本人扫码时才确认。")}
+                {t("deviceLogin.matchHint", "输入手机上显示的两位数字。手机上没有数字，就不是你在扫码，请拒绝。")}
               </p>
+              <Input
+                value={matchInput}
+                onChange={(e) => setMatchInput(e.target.value.replace(/[^0-9]/g, "").slice(0, 2))}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && /^[0-9]{2}$/.test(matchInput) && !busy) void decide(true)
+                }}
+                inputMode="numeric"
+                autoComplete="off"
+                autoFocus
+                maxLength={2}
+                aria-label={t("deviceLogin.matchLabel", "手机上的数字")}
+                data-testid="device-login-match"
+                className="h-12 w-24 text-center font-mono text-2xl tracking-[0.3em]"
+              />
               <div className="mt-1 flex gap-2">
                 <Button variant="outline" disabled={busy} onClick={() => void decide(false)}>
                   {t("deviceLogin.deny", "拒绝")}
                 </Button>
-                <Button disabled={busy} onClick={() => void decide(true)} data-testid="device-login-approve">
+                <Button
+                  disabled={busy || !/^[0-9]{2}$/.test(matchInput)}
+                  onClick={() => void decide(true)}
+                  data-testid="device-login-approve"
+                >
                   {t("deviceLogin.approve", "确认登录")}
                 </Button>
               </div>
@@ -205,7 +234,9 @@ export function DeviceLoginDialog({ open, onOpenChange }: { open: boolean; onOpe
             <>
               <p className="text-[13px] text-muted-foreground">
                 {view.kind === "denied"
-                  ? t("deviceLogin.denied", "已拒绝这次登录。")
+                  ? view.mismatch
+                    ? t("deviceLogin.mismatch", "数字不对，这次登录已取消。请重新生成二维码再扫。")
+                    : t("deviceLogin.denied", "已拒绝这次登录。")
                   : view.kind === "expired"
                     ? t("deviceLogin.expired", "二维码已过期。")
                     : t("deviceLogin.error", "出错了：{{message}}", { message: view.message })}

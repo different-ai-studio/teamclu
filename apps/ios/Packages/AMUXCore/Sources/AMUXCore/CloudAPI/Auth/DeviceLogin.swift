@@ -53,12 +53,16 @@ public struct DeviceLoginClaim: Decodable, Equatable, Sendable {
     public let displayName: String?
     public let orgName: String?
     public let expiresAt: String
+    /// Two digits ("10"–"99") the user types on the desktop to approve —
+    /// number matching, so a stray approval cannot sign in someone else.
+    public let matchCode: String
 
-    public init(claimToken: String, displayName: String?, orgName: String?, expiresAt: String) {
+    public init(claimToken: String, displayName: String?, orgName: String?, expiresAt: String, matchCode: String) {
         self.claimToken = claimToken
         self.displayName = displayName
         self.orgName = orgName
         self.expiresAt = expiresAt
+        self.matchCode = matchCode
     }
 }
 
@@ -142,9 +146,15 @@ public enum DeviceLoginFailure: Equatable, Sendable {
 public enum DeviceLoginPhase: Equatable, Sendable {
     /// Waiting for a scan.
     case idle
+    /// Opened from a link (not the in-app scanner): nothing is claimed until
+    /// the user confirms they started this themselves. Guards against login
+    /// CSRF — a link someone else sent would sign this phone into their
+    /// account.
+    case confirmingLink(code: String)
     case claiming
-    /// Claimed; waiting for the desktop to confirm.
-    case awaitingConfirmation(DeviceLoginAccount)
+    /// Claimed; waiting for the desktop to confirm. `matchCode` is shown big
+    /// and typed on the desktop.
+    case awaitingConfirmation(DeviceLoginAccount, matchCode: String)
     /// Desktop confirmed; installing the session.
     case signingIn
     case signedIn
@@ -207,12 +217,28 @@ public final class DeviceLoginFlow {
     @discardableResult
     public func submit(scanned payload: String) -> Bool {
         guard !isBusy, phase != .signedIn else { return false }
+        if case .confirmingLink = phase { return false }
         guard let code = DeviceLoginQRCode.code(from: payload) else { return false }
         start(code: code)
         return true
     }
 
-    /// Start a login for an already-parsed code, replacing any run in flight.
+    /// A code that arrived by link: ask before claiming (see `confirmingLink`).
+    public func startFromLink(code: String) {
+        task?.cancel()
+        task = nil
+        generation += 1
+        phase = .confirmingLink(code: code)
+    }
+
+    /// The user confirmed the link step: claim now.
+    public func confirmLink() {
+        guard case let .confirmingLink(code) = phase else { return }
+        start(code: code)
+    }
+
+    /// Start a login for an already-parsed (scanned) code, replacing any run
+    /// in flight.
     public func start(code: String) {
         task?.cancel()
         generation += 1
@@ -252,7 +278,10 @@ public final class DeviceLoginFlow {
             return
         }
         guard gen == generation, !Task.isCancelled else { return }
-        phase = .awaitingConfirmation(DeviceLoginAccount(displayName: claim.displayName, orgName: claim.orgName))
+        phase = .awaitingConfirmation(
+            DeviceLoginAccount(displayName: claim.displayName, orgName: claim.orgName),
+            matchCode: claim.matchCode
+        )
 
         // Server holds the claim ≤2 min; stop a little after its own deadline
         // so a lost "expired" answer cannot keep us polling forever.

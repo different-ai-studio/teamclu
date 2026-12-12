@@ -141,8 +141,9 @@ export interface AuthBackend {
   startDeviceLogin(): Promise<DeviceLoginTicket>;
   /** Where a device login stands (GET /v1/auth/device-login/:id). */
   getDeviceLogin(id: string): Promise<DeviceLoginState>;
-  /** Approve or deny the device that scanned it. */
-  decideDeviceLogin(id: string, approve: boolean): Promise<void>;
+  /** Approve (with the 2-digit number the scanning phone shows) or deny the
+   *  device that scanned it. A wrong number denies the login: mismatch true. */
+  decideDeviceLogin(id: string, approve: boolean, matchCode?: string): Promise<{ status: string; mismatch: boolean }>;
 }
 
 export interface DeviceLoginTicket {

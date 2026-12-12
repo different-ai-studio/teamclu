@@ -86,9 +86,18 @@ export function registerAuth(router) {
     const accessToken = extractBearerToken(ctx.headers);
     const body = ctx.json ?? {};
     if (typeof body.approve !== "boolean") throw new ApiError(400, "validation_failed", "approve must be a boolean");
-    const out = await ctx.repository.decideDeviceLogin(decodeURIComponent(ctx.params.id), body.approve, {
-      accessToken,
-    });
+    // Approving takes the 2-digit number the phone shows. A missing or
+    // malformed one is a client bug, not a guess, so it does not burn the login.
+    const matchCode = typeof body.matchCode === "string" ? body.matchCode.trim() : null;
+    if (body.approve && !(matchCode && /^[0-9]{2}$/.test(matchCode))) {
+      throw new ApiError(400, "validation_failed", "matchCode (the 2-digit number on the phone) is required to approve");
+    }
+    const out = await ctx.repository.decideDeviceLogin(
+      decodeURIComponent(ctx.params.id),
+      body.approve,
+      body.approve ? matchCode : null,
+      { accessToken },
+    );
     return { body: out };
   });
 

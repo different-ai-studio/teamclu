@@ -9,7 +9,8 @@ import AMUXSharedUI
 /// desktop to confirm, then adopt the session for that same account.
 ///
 /// `initialCode` skips the scanner (the `…://device-login?code=…` deep link
-/// the system camera opens). `adopt` installs the refresh token — the app
+/// the system camera opens). A linked code is never claimed straight away:
+/// the user first confirms they opened the QR themselves (login CSRF guard). `adopt` installs the refresh token — the app
 /// passes `AppOnboardingCoordinator.adoptDeviceLoginSession(refreshToken:)`.
 public struct DeviceLoginSheet: View {
     @State private var flow: DeviceLoginFlow
@@ -64,7 +65,7 @@ public struct DeviceLoginSheet: View {
         .interactiveDismissDisabled(flow.isBusy)
         .task {
             if let initialCode {
-                flow.start(code: initialCode)
+                flow.startFromLink(code: initialCode)
             } else {
                 await prepareCamera()
             }
@@ -82,14 +83,32 @@ public struct DeviceLoginSheet: View {
         switch flow.phase {
         case .idle:
             scanner
+        case .confirmingLink:
+            statusBlock(
+                title: "Sign in with a link?",
+                detail: nil,
+                showsProgress: false
+            )
+            Text("Only continue if you opened the “Sign in on phone” QR code on your computer yourself.")
+                .font(.body)
+                .foregroundStyle(Color.amux.basalt)
+                .fixedSize(horizontal: false, vertical: true)
+            primaryButton("Continue") { flow.confirmLink() }
+                .accessibilityIdentifier("deviceLogin.confirmLink")
+            secondaryButton("Cancel") {
+                flow.cancel()
+                dismiss()
+            }
         case .claiming:
-            statusBlock(title: "Connecting…", detail: nil, showsProgress: true)
-        case .awaitingConfirmation(let account):
+            statusBlock(title: "Connecting…", detail: nil, showsProgress: false)
+            ProgressView()
+        case .awaitingConfirmation(let account, let matchCode):
             statusBlock(
                 title: "Confirm the sign-in on your computer",
                 detail: account.label,
-                showsProgress: true
+                showsProgress: false
             )
+            matchCodeBlock(matchCode)
             secondaryButton("Cancel") {
                 flow.cancel()
                 dismiss()
@@ -249,6 +268,40 @@ public struct DeviceLoginSheet: View {
         }
         .padding(.top, 24)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Number matching: the two digits the user types on the desktop.
+    private func matchCodeBlock(_ code: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(code)
+                .font(.system(size: 64, weight: .semibold, design: .monospaced))
+                .tracking(8)
+                .foregroundStyle(Color.amux.onyx)
+                .accessibilityIdentifier("deviceLogin.matchCode")
+            Text("Enter this number on your computer to confirm the sign-in.")
+                .font(.footnote)
+                .foregroundStyle(Color.amux.basalt)
+                .fixedSize(horizontal: false, vertical: true)
+            ProgressView()
+                .padding(.top, 4)
+        }
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func primaryButton(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(Color.white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 15)
+                .background(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(Color.amux.cinnabar)
+                )
+        }
+        .buttonStyle(.plain)
     }
 
     private func secondaryButton(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {

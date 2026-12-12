@@ -1,6 +1,6 @@
 import { Ionicons } from "@expo/vector-icons";
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from "expo-camera";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ActivityIndicator,
@@ -14,11 +14,9 @@ import {
 
 import { colors, spacing, typography } from "../../../ui/theme";
 import {
-  parseDeviceLoginCode,
-  runDeviceLogin,
-  type DeviceLoginClaim,
+  createDeviceLoginFlow,
   type DeviceLoginClient,
-  type DeviceLoginOutcome,
+  type DeviceLoginEndedOutcome,
 } from "../device-login";
 
 /** Shown to the desktop when it asks the user to confirm ("iPhone", "Pixel 8"). */
@@ -31,16 +29,13 @@ export function deviceLoginLabel(): string {
   return "Phone";
 }
 
-type Phase =
-  | { kind: "scanning"; notice: string | null }
-  | { kind: "claiming" }
-  | { kind: "waiting"; claim: DeviceLoginClaim }
-  | { kind: "signingIn" }
-  | { kind: "ended"; outcome: Exclude<DeviceLoginOutcome, { kind: "signedIn" | "cancelled" }> };
-
 type DeviceLoginScreenProps = {
   client: DeviceLoginClient;
-  /** From a `…://device-login?code=…` deep link: skip the scanner. */
+  /**
+   * From a `…/device-login?code=…` link (deep link or the landing page's
+   * 打开 App button). Asks for confirmation before claiming — a link may have
+   * been planted by someone else.
+   */
   initialCode?: string | null;
   onBack: () => void;
   /** Adopts the approved session (onboarding controller `signInWithDeviceLogin`). */
@@ -48,84 +43,31 @@ type DeviceLoginScreenProps = {
 };
 
 /**
- * 扫码登录 (#2322). Scan the QR code the signed-in desktop shows, wait for the
- * desktop to confirm, and land signed in as the same account. Leaving the
- * screen (back / cancel) stops polling; nothing is adopted afterwards.
+ * 扫码登录 (#2322). Scan the QR code the signed-in desktop shows, type the
+ * shown number on the desktop, and land signed in as the same account.
+ * Leaving the screen (back / cancel) stops polling; nothing is adopted
+ * afterwards. The phases live in `createDeviceLoginFlow`.
  */
 export function DeviceLoginScreen({ client, initialCode = null, onBack, adopt }: DeviceLoginScreenProps) {
   const { t } = useTranslation();
   const [permission, requestPermission] = useCameraPermissions();
-  const [phase, setPhase] = useState<Phase>(
-    initialCode ? { kind: "claiming" } : { kind: "scanning", notice: null },
+  const [flow] = useState(() =>
+    createDeviceLoginFlow({ client, adopt, initialCode, deviceLabel: deviceLoginLabel() }),
   );
-  // Bumped on every start and on cancel, so a superseded run goes quiet.
-  const runRef = useRef(0);
-  const lastRejectedRef = useRef<string | null>(null);
-  // The scanner reports the same code many times a second; a one-time code
-  // must be claimed once, before the phase change has re-rendered.
-  const startedRef = useRef(false);
+  const phase = useSyncExternalStore(flow.subscribe, flow.getPhase, flow.getPhase);
 
-  const start = useCallback(
-    (code: string) => {
-      startedRef.current = true;
-      const run = ++runRef.current;
-      const isCancelled = () => runRef.current !== run;
-      setPhase({ kind: "claiming" });
-      void runDeviceLogin({
-        client,
-        code,
-        deviceLabel: deviceLoginLabel(),
-        isCancelled,
-        onClaimed: (claim) => {
-          if (!isCancelled()) setPhase({ kind: "waiting", claim });
-        },
-        adopt: async (refreshToken) => {
-          if (!isCancelled()) setPhase({ kind: "signingIn" });
-          // On success the onboarding route leaves `needsAuth` and the route
-          // file redirects away from this screen.
-          await adopt(refreshToken);
-        },
-      }).then((outcome) => {
-        if (isCancelled() || outcome.kind === "signedIn" || outcome.kind === "cancelled") return;
-        setPhase({ kind: "ended", outcome });
-      });
-    },
-    [adopt, client],
-  );
-
-  useEffect(() => {
-    if (initialCode) start(initialCode);
-    return () => {
-      runRef.current += 1;
-    };
-  }, [initialCode, start]);
+  useEffect(() => () => flow.dispose(), [flow]);
 
   const cancel = () => {
-    runRef.current += 1;
+    flow.dispose();
     onBack();
   };
 
-  const scanAgain = () => {
-    runRef.current += 1;
-    lastRejectedRef.current = null;
-    startedRef.current = false;
-    setPhase({ kind: "scanning", notice: null });
-  };
-
   const onBarcodeScanned = (result: BarcodeScanningResult) => {
-    if (phase.kind !== "scanning" || startedRef.current) return;
-    const code = parseDeviceLoginCode(result.data);
-    if (code) {
-      start(code);
-      return;
-    }
-    // Some other QR code: say so once, keep scanning.
-    if (lastRejectedRef.current === result.data) return;
-    lastRejectedRef.current = result.data;
-    setPhase({ kind: "scanning", notice: t("This isn't a TeamClu sign-in code.") });
+    flow.scanned(result.data);
   };
 
-  const outcomeMessage = (outcome: Extract<Phase, { kind: "ended" }>["outcome"]) => {
+  const outcomeMessage = (outcome: DeviceLoginEndedOutcome) => {
     switch (outcome.kind) {
       case "denied":
         return t("The desktop declined this sign-in.");
@@ -162,7 +104,7 @@ export function DeviceLoginScreen({ client, initialCode = null, onBack, adopt }:
               <CameraView
                 barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
                 facing="back"
-                onBarcodeScanned={startedRef.current ? undefined : onBarcodeScanned}
+                onBarcodeScanned={onBarcodeScanned}
                 style={StyleSheet.absoluteFill}
               />
             </View>
@@ -193,8 +135,33 @@ export function DeviceLoginScreen({ client, initialCode = null, onBack, adopt }:
           )
         ) : null}
 
-        {phase.kind === "scanning" && phase.notice ? (
-          <Text style={styles.error}>{phase.notice}</Text>
+        {phase.kind === "scanning" && phase.notice === "notDeviceLoginCode" ? (
+          <Text style={styles.error}>{t("This isn't a TeamClu sign-in code.")}</Text>
+        ) : null}
+
+        {phase.kind === "confirmLink" ? (
+          <View style={styles.card} testID="deviceLogin.confirmLink">
+            <Text style={styles.cardTitle}>{t("Sign in with a link?")}</Text>
+            <Text style={styles.body}>
+              {t("Only continue if you opened the \"Sign in on your phone\" QR code on your own computer.")}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={flow.confirmLink}
+              style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed]}
+              testID="deviceLogin.confirmLink.continue"
+            >
+              <Text style={styles.primaryButtonLabel}>{t("Continue")}</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={cancel}
+              style={({ pressed }) => [styles.linkButton, pressed && styles.pressed]}
+              testID="deviceLogin.confirmLink.cancel"
+            >
+              <Text style={styles.linkText}>{t("Cancel")}</Text>
+            </Pressable>
+          </View>
         ) : null}
 
         {phase.kind === "claiming" || phase.kind === "signingIn" ? (
@@ -210,6 +177,14 @@ export function DeviceLoginScreen({ client, initialCode = null, onBack, adopt }:
           <View style={styles.card} testID="deviceLogin.waiting">
             <ActivityIndicator color={colors.cinnabar} />
             <Text style={styles.cardTitle}>{t("Confirm the sign-in on your computer")}</Text>
+            <Text
+              accessibilityLabel={phase.claim.matchCode.split("").join(" ")}
+              style={styles.matchCode}
+              testID="deviceLogin.matchCode"
+            >
+              {phase.claim.matchCode}
+            </Text>
+            <Text style={styles.body}>{t("Enter this number on your computer to confirm the sign-in")}</Text>
             {[phase.claim.displayName, phase.claim.orgName].some(Boolean) ? (
               <Text style={styles.body}>
                 {[phase.claim.displayName, phase.claim.orgName].filter(Boolean).join(" · ")}
@@ -231,7 +206,7 @@ export function DeviceLoginScreen({ client, initialCode = null, onBack, adopt }:
             <Text style={styles.cardTitle}>{outcomeMessage(phase.outcome)}</Text>
             <Pressable
               accessibilityRole="button"
-              onPress={scanAgain}
+              onPress={flow.scanAgain}
               style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed]}
             >
               <Text style={styles.primaryButtonLabel}>{t("Scan again")}</Text>
@@ -298,6 +273,16 @@ const styles = StyleSheet.create({
     fontFamily: typography.sans.fontFamily,
     fontSize: 15,
     fontWeight: "500",
+  },
+  matchCode: {
+    color: colors.onyx,
+    fontFamily: typography.serif.fontFamily,
+    fontSize: 64,
+    fontVariant: ["tabular-nums"],
+    fontWeight: "400",
+    letterSpacing: 12,
+    lineHeight: 72,
+    textAlign: "center",
   },
   pressed: {
     opacity: 0.85,

@@ -10,12 +10,19 @@
 --
 --   desktop  device_login_start(code_hash)          → row 'pending', 2 minutes
 --   phone    device_login_claim(code_hash, claim_hash, label)
---                                                    → 'claimed', 2 more minutes
---   desktop  device_login_decide(id, approve)        → 'approved' | 'denied'
+--                                                    → 'claimed', 2 more minutes,
+--                                                      and a 2-digit match code
+--   desktop  device_login_decide(id, approve, match_code)
+--                                                    → 'approved' | 'denied' | 'mismatch'
 --   phone    device_login_redeem(claim_hash)         → 'consumed' + refresh token
 --
 -- The desktop confirmation is the point: the QR code alone never yields a
--- session, so a photo of someone's screen is not their account.
+-- session, so a photo of someone's screen is not their account. The desktop
+-- must type the number the claiming phone shows, so it approves that phone
+-- and not one that raced it to the code (the device label is the claimant's
+-- word, and every iPhone calls itself "iPhone"). One wrong number denies the
+-- login. It also stops the reverse: someone who sends a link to their own QR
+-- code cannot approve the victim's phone without the number on its screen.
 --
 -- start / status / decide run as the signed-in desktop (auth.uid()); claim and
 -- redeem run as service_role, since the phone has no session yet.
@@ -26,6 +33,7 @@ create table if not exists amux.device_logins (
   code_hash    text not null unique,
   claim_hash   text unique,
   device_label text,
+  match_code   text check (match_code ~ '^[1-9][0-9]$'),
   status       text not null default 'pending'
                check (status in ('pending', 'claimed', 'approved', 'denied', 'consumed')),
   created_at   timestamptz not null default now(),
@@ -99,46 +107,57 @@ $function$;
 comment on function amux.device_login_status(uuid) is
   'Desktop: status of one of the caller''s device logins (pending, claimed, approved, denied, consumed, expired). No row = not found.';
 
--- Desktop: approve or deny a claimed login. P0002 when it is not the caller's
--- or no longer waiting for a decision.
-create or replace function amux.device_login_decide(p_id uuid, p_approve boolean)
+-- Desktop: approve (with the number the phone shows) or deny a claimed login.
+-- Returns 'approved', 'denied', or 'mismatch' — a wrong number, which denies
+-- the login (one guess only). P0002 when it is not the caller's or no longer
+-- waiting for a decision.
+create or replace function amux.device_login_decide(p_id uuid, p_approve boolean, p_match_code text default null)
 returns text
 language plpgsql
 security definer
 set search_path to 'amux', 'public', 'auth', 'extensions'
 as $function$
 declare
-  v_status text;
+  v_match text;
+  v_ok    boolean;
 begin
-  update amux.device_logins d
-     set status = case when p_approve then 'approved' else 'denied' end,
-         decided_at = now()
+  select d.match_code into v_match
+    from amux.device_logins d
    where d.id = p_id and d.user_id = auth.uid()
      and d.status = 'claimed' and d.expires_at >= now()
-  returning d.status into v_status;
-  if v_status is null then
+   for update;
+  if not found then
     raise exception 'no device login waiting for a decision' using errcode = 'P0002';
   end if;
-  return v_status;
+  v_ok := p_approve and v_match is not null and btrim(coalesce(p_match_code, '')) = v_match;
+  update amux.device_logins d
+     set status = case when v_ok then 'approved' else 'denied' end,
+         decided_at = now()
+   where d.id = p_id;
+  if p_approve and not v_ok then
+    return 'mismatch';
+  end if;
+  return case when v_ok then 'approved' else 'denied' end;
 end;
 $function$;
 
-comment on function amux.device_login_decide(uuid, boolean) is
-  'Desktop: approve or deny a claimed device login of the caller. P0002 when none is waiting.';
+comment on function amux.device_login_decide(uuid, boolean, text) is
+  'Desktop: approve a claimed device login of the caller with the number its phone shows, or deny it. A wrong number denies it and returns mismatch. P0002 when none is waiting.';
 
 -- Phone (service_role): claim the QR code. Each code is claimed once; the
--- phone gets two minutes to see it confirmed. Returns who it will sign in as,
--- for the phone to show while it waits. P0002 for an unknown, used or expired
--- code.
+-- phone gets two minutes to see it confirmed. Returns who it will sign in as
+-- and the number the desktop must type, for the phone to show while it
+-- waits. P0002 for an unknown, used or expired code.
 create or replace function amux.device_login_claim(p_code_hash text, p_claim_hash text, p_device_label text)
-returns table (display_name text, org_name text, expires_at timestamptz)
+returns table (display_name text, org_name text, expires_at timestamptz, match_code text)
 language plpgsql
 security definer
 set search_path to 'amux', 'public', 'auth', 'extensions'
 as $function$
 declare
-  v_user uuid;
-  v_exp  timestamptz;
+  v_user  uuid;
+  v_exp   timestamptz;
+  v_match text := (10 + floor(random() * 90))::int::text;
 begin
   if coalesce(p_claim_hash, '') !~ '^[0-9a-f]{64}$' then
     raise exception 'claim_hash must be a SHA-256 hex digest' using errcode = '22023';
@@ -148,6 +167,7 @@ begin
          claim_hash = p_claim_hash,
          device_label = nullif(left(btrim(coalesce(p_device_label, '')), 64), ''),
          claimed_at = now(),
+         match_code = v_match,
          expires_at = now() + interval '2 minutes'
    where d.code_hash = p_code_hash and d.status = 'pending' and d.expires_at >= now()
   returning d.user_id, d.expires_at into v_user, v_exp;
@@ -157,7 +177,8 @@ begin
   return query
     select coalesce(nullif(btrim(u.nickname), ''), nullif(btrim(u.email), ''), au.email::text),
            o.name::text,
-           v_exp
+           v_exp,
+           v_match
       from auth.users au
       left join public.users u on u.id = au.id
       left join public.orgs o on o.id = u.org_id
@@ -208,12 +229,12 @@ comment on function amux.device_login_redeem(text) is
 
 revoke all on function amux.device_login_start(text) from public;
 revoke all on function amux.device_login_status(uuid) from public;
-revoke all on function amux.device_login_decide(uuid, boolean) from public;
+revoke all on function amux.device_login_decide(uuid, boolean, text) from public;
 revoke all on function amux.device_login_claim(text, text, text) from public;
 revoke all on function amux.device_login_redeem(text) from public;
 
 grant execute on function amux.device_login_start(text) to authenticated;
 grant execute on function amux.device_login_status(uuid) to authenticated;
-grant execute on function amux.device_login_decide(uuid, boolean) to authenticated;
+grant execute on function amux.device_login_decide(uuid, boolean, text) to authenticated;
 grant execute on function amux.device_login_claim(text, text, text) to service_role;
 grant execute on function amux.device_login_redeem(text) to service_role;

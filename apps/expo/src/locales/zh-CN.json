@@ -1156,5 +1156,8 @@
   "Checking the QR code…": "正在验证二维码…",
   "Signing in…": "正在登录…",
   "Confirm the sign-in on your computer": "请在电脑上确认登录",
-  "Scan again": "重新扫码"
+  "Scan again": "重新扫码",
+  "Enter this number on your computer to confirm the sign-in": "在电脑上输入这个数字以确认登录",
+  "Sign in with a link?": "用链接登录？",
+  "Only continue if you opened the \"Sign in on your phone\" QR code on your own computer.": "只有当你自己在电脑上打开了「在手机上登录」二维码时才继续。"
 }

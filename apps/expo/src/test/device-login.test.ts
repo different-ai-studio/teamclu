@@ -11,6 +11,7 @@ vi.mock("@react-native-async-storage/async-storage", () => ({
 import { CloudApiError } from "../lib/cloud-api/client";
 import {
   createDeviceLoginClient,
+  createDeviceLoginFlow,
   deviceLoginRouteForLink,
   parseDeviceLoginCode,
   runDeviceLogin,
@@ -87,6 +88,25 @@ describe("createDeviceLoginClient", () => {
     expect(JSON.parse(init.body as string)).toEqual({ code: CODE, deviceLabel: "iPhone" });
   });
 
+  it("returns the claim's match code", async () => {
+    const client = createDeviceLoginClient({
+      baseUrl: "https://api.example.test",
+      fetchImpl: jsonFetch({ claimToken: CLAIM_TOKEN, matchCode: "47", displayName: "Matt", orgName: null, expiresAt: "x" }),
+    });
+    await expect(client.claim(CODE, "iPhone")).resolves.toMatchObject({ matchCode: "47" });
+  });
+
+  it.each([undefined, "", "7", "09", "100", "4a", 47])(
+    "refuses a claim whose match code is %j",
+    async (matchCode) => {
+      const client = createDeviceLoginClient({
+        baseUrl: "https://api.example.test",
+        fetchImpl: jsonFetch({ claimToken: CLAIM_TOKEN, matchCode, expiresAt: "x" }),
+      });
+      await expect(client.claim(CODE, "iPhone")).rejects.toThrow(/match code/);
+    },
+  );
+
   it("reads redeem answers", async () => {
     const fetchImpl = vi.fn(async () => ({
       ok: true,
@@ -104,8 +124,17 @@ describe("createDeviceLoginClient", () => {
   });
 });
 
+function jsonFetch(body: unknown): typeof fetch {
+  return (async () => ({
+    ok: true,
+    status: 200,
+    text: async () => JSON.stringify(body),
+  })) as unknown as typeof fetch;
+}
+
 const CLAIM: DeviceLoginClaim = {
   claimToken: CLAIM_TOKEN,
+  matchCode: "47",
   displayName: "Matt",
   orgName: "Acme",
   expiresAt: "2999-01-01T00:00:00Z",
@@ -248,5 +277,97 @@ describe("runDeviceLogin", () => {
       sleep: noSleep,
     });
     expect(outcome).toEqual({ kind: "failed", message: "refresh rejected" });
+  });
+});
+
+/** Lets the flow's fire-and-forget run settle. */
+const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+describe("createDeviceLoginFlow", () => {
+  it("does not claim a deep-linked code until the user confirms it", async () => {
+    const client = stubClient([{ status: "consumed", refreshToken: "rt" }]);
+    const adopt = vi.fn(async () => {});
+    const flow = createDeviceLoginFlow({
+      client,
+      adopt,
+      deviceLabel: "iPhone",
+      initialCode: CODE,
+      sleep: noSleep,
+    });
+
+    expect(flow.getPhase()).toEqual({ kind: "confirmLink", code: CODE });
+    // A QR the camera happens to see does not bypass the question either.
+    flow.scanned(`teamclu://device-login?code=${"Y".repeat(43)}`);
+    await flush();
+    expect(client.claim).not.toHaveBeenCalled();
+    expect(adopt).not.toHaveBeenCalled();
+
+    flow.confirmLink();
+    await flush();
+    expect(client.claim).toHaveBeenCalledTimes(1);
+    expect(client.claim).toHaveBeenCalledWith(CODE, "iPhone");
+    expect(adopt).toHaveBeenCalledWith("rt");
+  });
+
+  it("never claims a deep-linked code the user backs out of", async () => {
+    const client = stubClient([{ status: "consumed", refreshToken: "rt" }]);
+    const flow = createDeviceLoginFlow({
+      client,
+      adopt: async () => {},
+      deviceLabel: "iPhone",
+      initialCode: CODE,
+      sleep: noSleep,
+    });
+    flow.dispose();
+    await flush();
+    expect(client.claim).not.toHaveBeenCalled();
+  });
+
+  it("claims a scanned code at once, once, and shows the match code while waiting", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const client = stubClient([{ status: "claimed", refreshToken: null }]);
+    const flow = createDeviceLoginFlow({
+      client,
+      adopt: async () => {},
+      deviceLabel: "iPhone",
+      sleep: () => gate,
+    });
+    expect(flow.getPhase()).toEqual({ kind: "scanning", notice: null });
+
+    const qr = `https://api.example.test/device-login?code=${CODE}`;
+    flow.scanned(qr);
+    flow.scanned(qr);
+    await flush();
+    expect(client.claim).toHaveBeenCalledTimes(1);
+    // CLAIM carries matchCode "47": the waiting phase hands it to the screen.
+    expect(flow.getPhase()).toEqual({ kind: "waiting", claim: CLAIM });
+    flow.dispose();
+    release();
+  });
+
+  it("flags a QR code that is not a sign-in code and keeps scanning", () => {
+    const client = stubClient([]);
+    const flow = createDeviceLoginFlow({ client, adopt: async () => {}, deviceLabel: "iPhone" });
+    flow.scanned("https://example.com/menu");
+    expect(flow.getPhase()).toEqual({ kind: "scanning", notice: "notDeviceLoginCode" });
+    expect(client.claim).not.toHaveBeenCalled();
+  });
+
+  it("ends on denied and can scan again", async () => {
+    const client = stubClient([{ status: "denied", refreshToken: null }]);
+    const flow = createDeviceLoginFlow({
+      client,
+      adopt: async () => {},
+      deviceLabel: "iPhone",
+      sleep: noSleep,
+    });
+    flow.scanned(`teamclu://device-login?code=${CODE}`);
+    await flush();
+    expect(flow.getPhase()).toEqual({ kind: "ended", outcome: { kind: "denied" } });
+    flow.scanAgain();
+    expect(flow.getPhase()).toEqual({ kind: "scanning", notice: null });
   });
 });

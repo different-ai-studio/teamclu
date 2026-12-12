@@ -61,16 +61,25 @@ test("desktop routes need a bearer", async () => {
 test("decision wants a boolean and passes it through", async () => {
   const seen: any[] = [];
   const repo = {
-    decideDeviceLogin: async (id: string, approve: boolean, ctx: any) => {
-      seen.push({ id, approve, ctx });
-      return { status: approve ? "approved" : "denied" };
+    decideDeviceLogin: async (id: string, approve: boolean, matchCode: string | null, ctx: any) => {
+      seen.push({ id, approve, matchCode, ctx });
+      return { status: approve ? "approved" : "denied", mismatch: false };
     },
   };
   const auth = { authorization: "Bearer jwt" };
-  assert.equal((await call("POST", "/v1/auth/device-login/l1/decision", { approve: "yes" }, auth, repo)).statusCode, 400);
-  const res = await call("POST", "/v1/auth/device-login/l1/decision", { approve: false }, auth, repo);
-  assert.equal(JSON.parse(res.body).status, "denied");
-  assert.deepEqual(seen, [{ id: "l1", approve: false, ctx: { accessToken: "jwt" } }]);
+  const decide = (body: unknown) => call("POST", "/v1/auth/device-login/l1/decision", body, auth, repo);
+  assert.equal((await decide({ approve: "yes" })).statusCode, 400);
+  // Approving needs the phone's 2-digit number; a missing one never reaches the DB.
+  assert.equal((await decide({ approve: true })).statusCode, 400);
+  assert.equal((await decide({ approve: true, matchCode: "4" })).statusCode, 400);
+  const denied = await decide({ approve: false, matchCode: "42" });
+  assert.equal(JSON.parse(denied.body).status, "denied");
+  const approved = await decide({ approve: true, matchCode: " 42 " });
+  assert.equal(JSON.parse(approved.body).status, "approved");
+  assert.deepEqual(seen, [
+    { id: "l1", approve: false, matchCode: null, ctx: { accessToken: "jwt" } },
+    { id: "l1", approve: true, matchCode: "42", ctx: { accessToken: "jwt" } },
+  ]);
 });
 
 test("claim and redeem take no bearer but validate their secrets", async () => {
@@ -78,7 +87,7 @@ test("claim and redeem take no bearer but validate their secrets", async () => {
   const repo = {
     claimDeviceLogin: async (code: string, label: string | null) => {
       seen.push({ code, label });
-      return { claimToken: SECRET, displayName: "丽姿", orgName: "百路驰", expiresAt: "t" };
+      return { claimToken: SECRET, displayName: "丽姿", orgName: "百路驰", expiresAt: "t", matchCode: "42" };
     },
     redeemDeviceLogin: async (token: string) => {
       seen.push({ token });
@@ -136,7 +145,7 @@ test("claim hashes the code, hands back the claim token, and maps a dead code to
     () => assert.fail("claim must use service_role"),
     (fn, args) => {
       seen.push({ fn, args });
-      return { data: [{ display_name: "丽姿", org_name: "百路驰", expires_at: "t" }], error: null };
+      return { data: [{ display_name: "丽姿", org_name: "百路驰", expires_at: "t", match_code: "42" }], error: null };
     },
   );
   const out = await ok.claimDeviceLogin(SECRET, "iPhone");
@@ -144,6 +153,7 @@ test("claim hashes the code, hands back the claim token, and maps a dead code to
   assert.equal(seen[0].args.p_claim_hash, sha256Hex(out.claimToken));
   assert.equal(seen[0].args.p_device_label, "iPhone");
   assert.equal(out.displayName, "丽姿");
+  assert.equal(out.matchCode, "42");
 
   const dead = repoWith(() => ({}), () => ({ data: null, error: { code: "P0002", message: "expired" } }));
   await assert.rejects(() => dead.claimDeviceLogin(SECRET, null), (e: any) => e.statusCode === 404);
@@ -196,4 +206,17 @@ test("GET /device-login serves the landing page without touching any repository"
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("cache-control"), "no-store");
   assert.ok((await res.text()).includes(`${DEVICE_LOGIN_QR_PREFIX}${SECRET}`));
+});
+
+test("a wrong number comes back as denied with mismatch", async () => {
+  const seen: any[] = [];
+  const repo = repoWith((fn, args) => {
+    seen.push({ fn, args });
+    return { data: "mismatch", error: null };
+  });
+  assert.deepEqual(await repo.decideDeviceLogin("l1", true, "42", { accessToken: "jwt" }), {
+    status: "denied",
+    mismatch: true,
+  });
+  assert.deepEqual(seen[0].args, { p_id: "l1", p_approve: true, p_match_code: "42" });
 });

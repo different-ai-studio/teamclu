@@ -2,7 +2,7 @@
 -- it, the desktop confirms, and only then does the phone get a session.
 begin;
 
-select plan(24);
+select plan(30);
 
 create or replace function pg_temp.as_user(p_user uuid)
 returns void language plpgsql as $$
@@ -43,7 +43,7 @@ select is(
   (select status from amux.device_login_status((select login from t))), 'pending',
   'a new login is pending');
 select throws_ok(
-  format($$ select amux.device_login_decide(%L, true) $$, (select login from t)),
+  format($$ select amux.device_login_decide(%L, true, '42') $$, (select login from t)),
   'P0002', null, 'nothing to decide before a phone claims it');
 
 -- Starting again replaces the pending one.
@@ -58,9 +58,11 @@ select set_config('request.jwt.claims', '', true);
 select throws_ok(
   format($$ select * from amux.device_login_claim(%L, %L, 'iPhone') $$, pg_temp.h('code-a'), pg_temp.h('claim-a')),
   'P0002', null, 'the replaced QR code no longer claims');
-select is(
-  (select display_name from amux.device_login_claim(pg_temp.h('code-b'), pg_temp.h('claim-b'), '  iPhone 16  ')),
-  '丽姿', 'a claim tells the phone whose account it is');
+create temp table c as
+  select * from amux.device_login_claim(pg_temp.h('code-b'), pg_temp.h('claim-b'), '  iPhone 16  ');
+grant select on c to anon, authenticated;
+select is((select display_name from c), '丽姿', 'a claim tells the phone whose account it is');
+select matches((select match_code from c), '^[1-9][0-9]$', 'a claim gives the phone a 2-digit number to show');
 select throws_ok(
   format($$ select * from amux.device_login_claim(%L, %L, 'Other phone') $$, pg_temp.h('code-b'), pg_temp.h('claim-x')),
   'P0002', null, 'a QR code is claimed once');
@@ -77,14 +79,16 @@ select is(
   (select count(*)::int from amux.device_login_status((select second from t))), 0,
   'another account cannot see the login');
 select throws_ok(
-  format($$ select amux.device_login_decide(%L, true) $$, (select second from t)),
+  format($$ select amux.device_login_decide(%L, true, %L) $$, (select second from t), (select match_code from c)),
   'P0002', null, 'another account cannot approve it');
 
 select pg_temp.as_user('69aa0001-0000-4000-8000-000000000001');
 select is(
   (select row(status, device_label)::text from amux.device_login_status((select second from t))),
   '(claimed,"iPhone 16")', 'the desktop sees the claim and the trimmed device name');
-select is(amux.device_login_decide((select second from t), true), 'approved', 'the desktop approves');
+select is(
+  amux.device_login_decide((select second from t), true, (select match_code from c)),
+  'approved', 'the desktop approves with the number the phone shows');
 
 -- ── redeem ───────────────────────────────────────────────────────────────
 reset role;
@@ -121,6 +125,37 @@ update amux.device_logins set expires_at = now() - interval '1 second' where cod
 select throws_ok(
   format($$ select * from amux.device_login_claim(%L, %L, 'Late') $$, pg_temp.h('code-d'), pg_temp.h('claim-d')),
   'P0002', null, 'an expired QR code does not claim');
+
+-- A wrong number denies the login outright: one guess only.
+select pg_temp.as_user('69aa0001-0000-4000-8000-000000000001');
+update t set login = (select id from amux.device_login_start(pg_temp.h('code-e')));
+reset role;
+select set_config('request.jwt.claims', '', true);
+create temp table ce as
+  select * from amux.device_login_claim(pg_temp.h('code-e'), pg_temp.h('claim-e'), 'iPhone');
+grant select on ce to anon, authenticated;
+select pg_temp.as_user('69aa0001-0000-4000-8000-000000000001');
+select is(
+  amux.device_login_decide((select login from t), true,
+    case (select match_code from ce) when '10' then '11' else '10' end),
+  'mismatch', 'approving with the wrong number is a mismatch');
+select is(
+  (select status from amux.device_login_status((select login from t))), 'denied',
+  'and the login is denied');
+select throws_ok(
+  format($$ select amux.device_login_decide(%L, true, %L) $$, (select login from t), (select match_code from ce)),
+  'P0002', null, 'the right number afterwards is too late');
+select pg_temp.as_user('69aa0001-0000-4000-8000-000000000001');
+update t set login = (select id from amux.device_login_start(pg_temp.h('code-f')));
+reset role;
+select set_config('request.jwt.claims', '', true);
+select lives_ok(
+  format($$ select * from amux.device_login_claim(%L, %L, 'iPhone') $$, pg_temp.h('code-f'), pg_temp.h('claim-f')),
+  'claim for the no-number case');
+select pg_temp.as_user('69aa0001-0000-4000-8000-000000000001');
+select is(amux.device_login_decide((select login from t), true), 'mismatch', 'approving without the number is a mismatch');
+reset role;
+select set_config('request.jwt.claims', '', true);
 
 -- ── grants ───────────────────────────────────────────────────────────────
 select ok(

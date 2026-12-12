@@ -52,7 +52,7 @@ describe("DeviceLoginDialog", () => {
     vi.useFakeTimers()
     startDeviceLogin.mockReset().mockResolvedValue(TICKET)
     getDeviceLogin.mockReset()
-    decideDeviceLogin.mockReset().mockResolvedValue(undefined)
+    decideDeviceLogin.mockReset().mockResolvedValue({ status: "approved", mismatch: false })
   })
   afterEach(() => {
     vi.useRealTimers()
@@ -68,14 +68,32 @@ describe("DeviceLoginDialog", () => {
     await tick()
     expect(screen.getByText(/iPhone/)).toBeTruthy()
 
-    fireEvent.click(screen.getByTestId("device-login-approve"))
+    const approve = screen.getByTestId("device-login-approve") as HTMLButtonElement
+    expect(approve.disabled).toBe(true)
+    fireEvent.change(screen.getByTestId("device-login-match"), { target: { value: "4a2" } })
+    expect((screen.getByTestId("device-login-match") as HTMLInputElement).value).toBe("42")
+    expect(approve.disabled).toBe(false)
+    fireEvent.click(approve)
     await flush()
-    expect(decideDeviceLogin).toHaveBeenCalledWith("l1", true)
+    expect(decideDeviceLogin).toHaveBeenCalledWith("l1", true, "42")
 
     getDeviceLogin.mockResolvedValue({ status: "consumed", deviceLabel: "iPhone", expiresAt: "t" })
     await tick()
     expect(screen.queryByTestId("device-login-approve")).toBeNull()
     expect(getDeviceLogin).toHaveBeenCalledWith("l1")
+  })
+
+  it("a wrong number cancels the login and offers a new code", async () => {
+    getDeviceLogin.mockResolvedValue({ status: "claimed", deviceLabel: "iPhone", expiresAt: "t" })
+    decideDeviceLogin.mockResolvedValue({ status: "denied", mismatch: true })
+    render(<DeviceLoginDialog open onOpenChange={() => {}} />)
+    await flush()
+    await tick()
+    fireEvent.change(screen.getByTestId("device-login-match"), { target: { value: "13" } })
+    fireEvent.click(screen.getByTestId("device-login-approve"))
+    await flush()
+    expect(screen.queryByTestId("device-login-approve")).toBeNull()
+    expect(screen.getByRole("button", { name: /重新生成二维码|New QR code|deviceLogin.refresh/ })).toBeTruthy()
   })
 
   it("offers a new code once the login has expired", async () => {

@@ -50,12 +50,12 @@ final class CloudAPIDeviceLoginAPITests: XCTestCase {
         let captured = LockedBox<URLRequest>()
         let send: CloudAPISend = { req in
             captured.set(req)
-            let body = #"{"claimToken":"ct","displayName":"Ada","orgName":null,"expiresAt":"2026-12-12T10:00:00.000Z"}"#
+            let body = #"{"claimToken":"ct","displayName":"Ada","orgName":null,"expiresAt":"2026-12-12T10:00:00.000Z","matchCode":"42"}"#
             return (Data(body.utf8), HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         }
         let api = CloudAPIDeviceLoginAPI(baseURL: URL(string: "https://cloud.example")!, send: send)
         let claim = try await api.claim(code: "c1", deviceLabel: "iPhone")
-        XCTAssertEqual(claim, DeviceLoginClaim(claimToken: "ct", displayName: "Ada", orgName: nil, expiresAt: "2026-12-12T10:00:00.000Z"))
+        XCTAssertEqual(claim, DeviceLoginClaim(claimToken: "ct", displayName: "Ada", orgName: nil, expiresAt: "2026-12-12T10:00:00.000Z", matchCode: "42"))
         let req = try XCTUnwrap(captured.get())
         XCTAssertEqual(req.url?.absoluteString, "https://cloud.example/v1/auth/device-login/claim")
         XCTAssertNil(req.value(forHTTPHeaderField: "Authorization"))
@@ -110,7 +110,8 @@ private final class AdoptRecorder {
 final class DeviceLoginFlowTests: XCTestCase {
     private let validClaim = DeviceLoginClaim(
         claimToken: "claim-1", displayName: "Ada", orgName: "Acme",
-        expiresAt: ISO8601DateFormatter().string(from: Date().addingTimeInterval(120))
+        expiresAt: ISO8601DateFormatter().string(from: Date().addingTimeInterval(120)),
+        matchCode: "37"
     )
 
     private func makeFlow(
@@ -241,7 +242,8 @@ final class DeviceLoginFlowTests: XCTestCase {
     func testClientDeadlineStopsPolling() async {
         let past = DeviceLoginClaim(
             claimToken: "ct", displayName: nil, orgName: nil,
-            expiresAt: ISO8601DateFormatter().string(from: Date().addingTimeInterval(-60))
+            expiresAt: ISO8601DateFormatter().string(from: Date().addingTimeInterval(-60)),
+            matchCode: "11"
         )
         let api = StubDeviceLoginAPI(claim: .success(past), redeems: [
             .success(.init(status: .claimed, refreshToken: nil)),
@@ -278,12 +280,58 @@ final class DeviceLoginFlowTests: XCTestCase {
             if case .awaitingConfirmation = flow.phase { break }
             await Task.yield()
         }
-        XCTAssertEqual(flow.phase, .awaitingConfirmation(.init(displayName: "Ada", orgName: "Acme")))
+        XCTAssertEqual(flow.phase, .awaitingConfirmation(.init(displayName: "Ada", orgName: "Acme"), matchCode: "37"))
         flow.cancel()
         XCTAssertEqual(flow.phase, .idle)
         try? await Task.sleep(for: .milliseconds(30))
         XCTAssertEqual(flow.phase, .idle)
         XCTAssertTrue(recorder.tokens.isEmpty)
+    }
+
+    func testClaimWithoutMatchCodeFailsToDecode() async {
+        let send: CloudAPISend = { req in
+            let body = #"{"claimToken":"ct","displayName":null,"orgName":null,"expiresAt":"2026-12-12T10:00:00.000Z"}"#
+            return (Data(body.utf8), HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        let api = CloudAPIDeviceLoginAPI(baseURL: URL(string: "https://cloud.example")!, send: send)
+        do { _ = try await api.claim(code: "c", deviceLabel: "iPhone"); XCTFail("matchCode is required") }
+        catch {}
+    }
+
+    func testLinkStartedFlowDoesNotClaimUntilConfirmed() async {
+        let api = StubDeviceLoginAPI(claim: .success(validClaim), redeems: [
+            .success(.init(status: .consumed, refreshToken: "rt-link")),
+        ])
+        let recorder = AdoptRecorder()
+        let flow = makeFlow(api, recorder: recorder)
+        flow.startFromLink(code: "link-code")
+        XCTAssertEqual(flow.phase, .confirmingLink(code: "link-code"))
+        XCTAssertFalse(flow.isBusy)
+        XCTAssertFalse(flow.submit(scanned: "teamclu://device-login?code=other"), "no scan while the link waits")
+        for _ in 0..<50 { await Task.yield() }
+        var codes = await api.claimedCodes
+        XCTAssertEqual(codes, [], "nothing is claimed before the user confirms")
+
+        flow.confirmLink()
+        for _ in 0..<200 where flow.phase != .signedIn { await Task.yield() }
+        XCTAssertEqual(flow.phase, .signedIn)
+        codes = await api.claimedCodes
+        XCTAssertEqual(codes, ["link-code"])
+        XCTAssertEqual(recorder.tokens, ["rt-link"])
+    }
+
+    func testLinkStartedFlowCancelledNeverClaims() async {
+        let api = StubDeviceLoginAPI(claim: .success(validClaim), redeems: [
+            .success(.init(status: .consumed, refreshToken: "rt")),
+        ])
+        let flow = makeFlow(api, recorder: AdoptRecorder())
+        flow.startFromLink(code: "link-code")
+        flow.cancel()
+        flow.confirmLink() // no-op once cancelled
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(flow.phase, .idle)
+        let codes = await api.claimedCodes
+        XCTAssertEqual(codes, [])
     }
 
     func testAccountLabel() {

@@ -8304,6 +8304,12 @@ paths:
     post:
       operationId: decideDeviceLogin
       summary: Approve or deny the phone that claimed a device login
+      description: |
+        Approving takes `matchCode`, the 2-digit number the claiming phone
+        shows (400 without one). A wrong number denies the login and answers
+        `status: denied, mismatch: true`; there is one guess. This binds the
+        approval to the phone the user is holding rather than to whoever
+        claimed the code first.
       tags: [Auth]
       parameters:
         - name: id
@@ -8319,6 +8325,7 @@ paths:
               required: [approve]
               properties:
                 approve: { type: boolean }
+                matchCode: { type: string, pattern: "^[0-9]{2}$", description: Required when approve is true }
       responses:
         "200":
           description: The new status
@@ -8326,9 +8333,10 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [status]
+                required: [status, mismatch]
                 properties:
                   status: { type: string, enum: [approved, denied] }
+                  mismatch: { type: boolean, description: True when an approval was refused for a wrong matchCode }
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
   /v1/auth/device-login/claim:
@@ -8358,9 +8366,13 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [claimToken, expiresAt]
+                required: [claimToken, expiresAt, matchCode]
                 properties:
                   claimToken: { type: string }
+                  matchCode:
+                    type: string
+                    pattern: "^[1-9][0-9]$"
+                    description: Show this on the phone; the desktop types it to approve
                   displayName: { type: [string, "null"] }
                   orgName: { type: [string, "null"] }
                   expiresAt: { type: string, format: date-time }

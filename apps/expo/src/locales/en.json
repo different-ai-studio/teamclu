@@ -1156,5 +1156,8 @@
   "Checking the QR code…": "Checking the QR code…",
   "Signing in…": "Signing in…",
   "Confirm the sign-in on your computer": "Confirm the sign-in on your computer",
-  "Scan again": "Scan again"
+  "Scan again": "Scan again",
+  "Enter this number on your computer to confirm the sign-in": "Enter this number on your computer to confirm the sign-in",
+  "Sign in with a link?": "Sign in with a link?",
+  "Only continue if you opened the \"Sign in on your phone\" QR code on your own computer.": "Only continue if you opened the \"Sign in on your phone\" QR code on your own computer."
 }

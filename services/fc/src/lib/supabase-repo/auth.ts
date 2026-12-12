@@ -363,11 +363,19 @@ export function createSupabaseAuthRepository(options) {
       };
     },
 
-    async decideDeviceLogin(id: string, approve: boolean, ctx: { accessToken?: string } = {}) {
+    // Approving needs the number the claiming phone shows; a wrong one denies
+    // the login (status "denied", mismatch true).
+    async decideDeviceLogin(
+      id: string,
+      approve: boolean,
+      matchCode: string | null,
+      ctx: { accessToken?: string } = {},
+    ) {
       if (!ctx.accessToken) throw new ApiError(401, "missing_auth", "access token required");
       const { data, error } = await clientForToken(ctx.accessToken).rpc("device_login_decide", {
         p_id: id,
         p_approve: approve,
+        p_match_code: matchCode,
       });
       if (error) {
         const code = error.code || "";
@@ -376,7 +384,9 @@ export function createSupabaseAuthRepository(options) {
         }
         throw new ApiError(400, "validation_failed", error.message ?? "device_login_decide failed");
       }
-      return { status: requiredString(data, "auth.decideDeviceLogin", "status") };
+      const status = requiredString(data, "auth.decideDeviceLogin", "status");
+      if (status === "mismatch") return { status: "denied", mismatch: true };
+      return { status, mismatch: false };
     },
 
     async claimDeviceLogin(code: string, deviceLabel: string | null) {
@@ -399,6 +409,7 @@ export function createSupabaseAuthRepository(options) {
         displayName: row.display_name ?? null,
         orgName: row.org_name ?? null,
         expiresAt: requiredString(row.expires_at, "auth.claimDeviceLogin", "expires_at"),
+        matchCode: requiredString(row.match_code, "auth.claimDeviceLogin", "match_code"),
       };
     },
 

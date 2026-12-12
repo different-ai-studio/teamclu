@@ -6460,6 +6460,36 @@
           }
         }
       }
+    },
+    "Sign in with a link?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用链接登录？"
+          }
+        }
+      }
+    },
+    "Only continue if you opened the “Sign in on phone” QR code on your computer yourself.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只有当你自己在电脑上打开了「在手机上登录」二维码时才继续。"
+          }
+        }
+      }
+    },
+    "Enter this number on your computer to confirm the sign-in.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在电脑上输入这个数字以确认登录"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
