@@ -8243,6 +8243,156 @@ paths:
           $ref: "#/components/responses/Error"
         "409":
           $ref: "#/components/responses/Error"
+  /v1/auth/device-login:
+    post:
+      operationId: startDeviceLogin
+      summary: Open a QR-code sign-in for another device of the caller
+      description: |
+        The signed-in desktop opens a two-minute device login and shows
+        `qr` as a QR code. A phone scans it (POST /v1/auth/device-login/claim),
+        the desktop confirms (POST /v1/auth/device-login/{id}/decision), and
+        the phone collects a session (POST /v1/auth/device-login/redeem).
+        The QR code alone never yields a session. Starting again replaces the
+        caller's earlier pending login. 403 for a support account.
+      tags: [Auth]
+      responses:
+        "200":
+          description: The login to show and poll
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, qr, expiresAt]
+                properties:
+                  id: { type: string, format: uuid }
+                  qr:
+                    type: string
+                    description: QR payload, `teamclu://device-login?code=<one-time code>`
+                  expiresAt: { type: string, format: date-time }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/auth/device-login/{id}:
+    get:
+      operationId: getDeviceLogin
+      summary: Where one of the caller's device logins stands
+      description: |
+        `claimed` means a phone scanned the code and is waiting for the
+        desktop to confirm; `deviceLabel` names it. 404 when the login is
+        not the caller's or no longer exists.
+      tags: [Auth]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeviceLoginStatus"
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/auth/device-login/{id}/decision:
+    post:
+      operationId: decideDeviceLogin
+      summary: Approve or deny the phone that claimed a device login
+      tags: [Auth]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [approve]
+              properties:
+                approve: { type: boolean }
+      responses:
+        "200":
+          description: The new status
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [approved, denied] }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/auth/device-login/claim:
+    post:
+      operationId: claimDeviceLogin
+      summary: Phone side — claim a scanned device-login QR code
+      description: |
+        Each code is claimed once. Returns a claim token for polling
+        /v1/auth/device-login/redeem and the account the phone will sign in
+        as. 404 for an unknown, used or expired code.
+      tags: [Auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string, description: The `code` parameter of the QR payload }
+                deviceLabel: { type: string, description: Shown to the desktop, e.g. "iPhone" }
+      responses:
+        "200":
+          description: Claimed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [claimToken, expiresAt]
+                properties:
+                  claimToken: { type: string }
+                  displayName: { type: [string, "null"] }
+                  orgName: { type: [string, "null"] }
+                  expiresAt: { type: string, format: date-time }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/auth/device-login/redeem:
+    post:
+      operationId: redeemDeviceLogin
+      summary: Phone side — poll a claimed device login for its session
+      description: |
+        Until the desktop approves, answers the status with no token. Once
+        approved, the first call answers `consumed` with a refresh token to
+        exchange through POST /v1/auth/refresh; later calls get no token.
+        404 for an unknown claim token.
+      tags: [Auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [claimToken]
+              properties:
+                claimToken: { type: string }
+      responses:
+        "200":
+          description: Status, with the refresh token once
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [claimed, denied, consumed, expired] }
+                  refreshToken: { type: [string, "null"] }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /v1/auth/signin-idtoken:
     post:
       operationId: signInWithIdToken
@@ -11807,6 +11957,13 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorEnvelope"
   schemas:
+    DeviceLoginStatus:
+      type: object
+      required: [status, expiresAt]
+      properties:
+        status: { type: string, enum: [pending, claimed, approved, denied, consumed, expired] }
+        deviceLabel: { type: [string, "null"] }
+        expiresAt: { type: string, format: date-time }
     AppMainSession:
       type: object
       required: [appId, sessionId, agentActorId, enabled, dailyActionCap, createdAt, updatedAt]

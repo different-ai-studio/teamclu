@@ -33,6 +33,14 @@ struct ContentView: View {
     /// Presents the server sheet from the `.failed` route — the rescue hatch
     /// when the configured server is mistyped or gone.
     @State private var showServerSettings = false
+    /// A `…://device-login?code=…` deep link held until onboarding knows
+    /// whether anyone is signed in (cold launch lands on `.loading`).
+    @State private var pendingDeviceLoginCode: String?
+    /// Drives the 扫码登录 sheet opened by that deep link.
+    @State private var deviceLoginLink: DeviceLoginLink?
+    /// Shown when a device-login link arrives while already signed in: we
+    /// never switch accounts silently.
+    @State private var showDeviceLoginSignedInNotice = false
     /// A tapped notification for another team, held until onboarding is
     /// `.ready` (cold launch) so the team can be switched before the
     /// session opens.
@@ -108,6 +116,22 @@ struct ContentView: View {
         activeCloudBaseURL = newBaseURL
         onboarding = Self.makeOnboardingCoordinator()
         backendEpoch += 1
+    }
+
+    /// Open the 扫码登录 sheet for a deep-linked code once we know the user
+    /// is signed out; when someone is already signed in, say so and drop it.
+    private func routePendingDeviceLogin() {
+        guard let code = pendingDeviceLoginCode else { return }
+        switch onboarding.route {
+        case .loading, .failed:
+            return // decide once bootstrap settles
+        case .needsAuth:
+            pendingDeviceLoginCode = nil
+            deviceLoginLink = DeviceLoginLink(code: code)
+        default:
+            pendingDeviceLoginCode = nil
+            showDeviceLoginSignedInNotice = true
+        }
     }
 
     @ViewBuilder
@@ -220,6 +244,23 @@ struct ContentView: View {
         .sheet(isPresented: $showServerSettings) {
             ServerSettingsSheet(onSaved: { rebuildCloudBackend() })
         }
+        .sheet(item: $deviceLoginLink) { link in
+            if let base = CloudAPIConfigurationStore.configuration()?.baseURL {
+                DeviceLoginSheet(baseURL: base, initialCode: link.code) { refreshToken in
+                    try await onboarding.adoptDeviceLoginSession(refreshToken: refreshToken)
+                }
+            }
+        }
+        .alert("Already signed in", isPresented: $showDeviceLoginSignedInNotice) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("To sign in with a different account on this phone, sign out first.")
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .amuxDeviceLoginCodeReceived)) { note in
+            guard let code = note.userInfo?["code"] as? String else { return }
+            pendingDeviceLoginCode = code
+            routePendingDeviceLogin()
+        }
         .task(id: backendEpoch) {
             // Seed the Cloud API SessionStore from any pre-existing Supabase
             // session exactly once, BEFORE the first bootstrap, so existing
@@ -267,6 +308,7 @@ struct ContentView: View {
             }
         }
         .onChange(of: onboarding.route) { _, route in
+            routePendingDeviceLogin()
             // Anyone who has made it into the app — including people upgrading
             // from a build without the intro — never needs the intro cards.
             if route == .ready {
@@ -586,4 +628,10 @@ private struct PushOpenIntent: Equatable {
     let sessionID: String
     let messageID: String?
     let teamID: String?
+}
+
+/// Sheet item for a deep-linked device-login code.
+private struct DeviceLoginLink: Identifiable {
+    let code: String
+    var id: String { code }
 }

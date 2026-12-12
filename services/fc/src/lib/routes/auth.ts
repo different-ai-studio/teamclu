@@ -1,5 +1,6 @@
 import { ApiError, extractBearerToken, optionalBearerToken } from "../http-utils.js";
 import { buildWebHandoffUrl, resolveWebHandoffTarget, webHandoffHosts } from "../web-handoff.js";
+import { isDeviceLoginSecret } from "../device-login.js";
 
 export function registerAuth(router) {
   router.post("/v1/auth/refresh", { auth: "none" }, async (ctx) => {
@@ -43,6 +44,50 @@ export function registerAuth(router) {
     if (!target) return { body: { url: null } };
     const { tokenHash } = await ctx.repository.createWebHandoffToken({ accessToken });
     return { body: { url: buildWebHandoffUrl(target, tokenHash) } };
+  });
+
+  // Device login (#2322): the signed-in desktop shows a QR code, a phone
+  // claims it, the desktop confirms, the phone redeems a refresh token. See
+  // lib/device-login.ts and amux.device_login_*.
+  router.post("/v1/auth/device-login", { auth: "none", noStore: true }, async (ctx) => {
+    const accessToken = extractBearerToken(ctx.headers);
+    const out = await ctx.repository.startDeviceLogin({ accessToken });
+    return { body: out };
+  });
+
+  router.post("/v1/auth/device-login/claim", { auth: "none", noStore: true }, async (ctx) => {
+    const body = ctx.json ?? {};
+    if (!isDeviceLoginSecret(body.code)) {
+      throw new ApiError(400, "validation_failed", "code must be the code from a device-login QR code");
+    }
+    const label = typeof body.deviceLabel === "string" ? body.deviceLabel : null;
+    const out = await ctx.repository.claimDeviceLogin(body.code, label);
+    return { body: out };
+  });
+
+  router.post("/v1/auth/device-login/redeem", { auth: "none", noStore: true }, async (ctx) => {
+    const body = ctx.json ?? {};
+    if (!isDeviceLoginSecret(body.claimToken)) {
+      throw new ApiError(400, "validation_failed", "claimToken is required");
+    }
+    const out = await ctx.repository.redeemDeviceLogin(body.claimToken);
+    return { body: out };
+  });
+
+  router.get("/v1/auth/device-login/:id", { auth: "none", noStore: true }, async (ctx) => {
+    const accessToken = extractBearerToken(ctx.headers);
+    const out = await ctx.repository.getDeviceLogin(decodeURIComponent(ctx.params.id), { accessToken });
+    return { body: out };
+  });
+
+  router.post("/v1/auth/device-login/:id/decision", { auth: "none", noStore: true }, async (ctx) => {
+    const accessToken = extractBearerToken(ctx.headers);
+    const body = ctx.json ?? {};
+    if (typeof body.approve !== "boolean") throw new ApiError(400, "validation_failed", "approve must be a boolean");
+    const out = await ctx.repository.decideDeviceLogin(decodeURIComponent(ctx.params.id), body.approve, {
+      accessToken,
+    });
+    return { body: out };
   });
 
   // Anonymous / quick-trial sign-in has been removed from the product. Kept as

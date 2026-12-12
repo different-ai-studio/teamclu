@@ -1463,6 +1463,19 @@ public final class AppOnboardingCoordinator {
         }
     }
 
+    /// Device login (扫码登录): the signed-in desktop approved this phone and
+    /// handed over a refresh token for its own account. Installed through the
+    /// same `setSession(refreshToken:)` an identity switch uses, then the
+    /// normal team bootstrap. No identity picker — the desktop already chose.
+    public func adoptDeviceLoginSession(refreshToken: String) async throws {
+        try await store.setSession(refreshToken: refreshToken)
+        pendingEmailOTPEmail = nil
+        pendingPhoneOTPPhone = nil
+        upgradeCollision = nil
+        errorMessage = nil
+        await bootstrap()
+    }
+
     private func performAuth(_ action: @escaping () async throws -> Void) async {
         guard !isBusy else { return }
         isBusy = true

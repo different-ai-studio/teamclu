@@ -9,6 +9,7 @@ import { makeDysmsSender } from "../sms.js";
 
 import { REALTIME_TRANSPORT_OPTS, requiredRow, requiredString, requiredInteger } from "./shared.js";
 import { assignSystemOrgRole } from "./org-roles.js";
+import { deviceLoginQr, newDeviceLoginSecret, sha256Hex } from "../device-login.js";
 
 /** GoTrue refresh budget; past it the client gets 503, not a sign-out. */
 const REFRESH_TIMEOUT_MS = 10_000;
@@ -322,6 +323,99 @@ export function createSupabaseAuthRepository(options) {
         throw new ApiError(500, "internal", `generateLink failed: ${error?.message ?? "no hashed_token"}`);
       }
       return { tokenHash };
+    },
+
+    // ── Device login (QR code from a signed-in desktop; lib/device-login.ts) ──
+    // start / status / decide run as the desktop (bearer → auth.uid());
+    // claim / redeem run as service_role because the phone has no session.
+
+    async startDeviceLogin(ctx: { accessToken?: string } = {}) {
+      if (!ctx.accessToken) throw new ApiError(401, "missing_auth", "access token required");
+      const code = newDeviceLoginSecret();
+      const { data, error } = await clientForToken(ctx.accessToken).rpc("device_login_start", {
+        p_code_hash: sha256Hex(code),
+      });
+      if (error) {
+        if ((error.code || "") === "42501") throw new ApiError(403, "forbidden", error.message ?? "not allowed");
+        throw new ApiError(400, "validation_failed", error.message ?? "device_login_start failed");
+      }
+      const row = requiredRow(data, "auth.startDeviceLogin");
+      return {
+        id: requiredString(row.id, "auth.startDeviceLogin", "id"),
+        qr: deviceLoginQr(code),
+        expiresAt: requiredString(row.expires_at, "auth.startDeviceLogin", "expires_at"),
+      };
+    },
+
+    async getDeviceLogin(id: string, ctx: { accessToken?: string } = {}) {
+      if (!ctx.accessToken) throw new ApiError(401, "missing_auth", "access token required");
+      const { data, error } = await clientForToken(ctx.accessToken).rpc("device_login_status", { p_id: id });
+      if (error) {
+        if ((error.code || "") === "22P02") throw new ApiError(404, "not_found", "device login not found");
+        throw new ApiError(400, "validation_failed", error.message ?? "device_login_status failed");
+      }
+      const row = Array.isArray(data) ? data[0] : data;
+      if (!row) throw new ApiError(404, "not_found", "device login not found");
+      return {
+        status: requiredString(row.status, "auth.getDeviceLogin", "status"),
+        deviceLabel: row.device_label ?? null,
+        expiresAt: requiredString(row.expires_at, "auth.getDeviceLogin", "expires_at"),
+      };
+    },
+
+    async decideDeviceLogin(id: string, approve: boolean, ctx: { accessToken?: string } = {}) {
+      if (!ctx.accessToken) throw new ApiError(401, "missing_auth", "access token required");
+      const { data, error } = await clientForToken(ctx.accessToken).rpc("device_login_decide", {
+        p_id: id,
+        p_approve: approve,
+      });
+      if (error) {
+        const code = error.code || "";
+        if (code === "P0002" || code === "22P02") {
+          throw new ApiError(404, "not_found", "no device login waiting for a decision");
+        }
+        throw new ApiError(400, "validation_failed", error.message ?? "device_login_decide failed");
+      }
+      return { status: requiredString(data, "auth.decideDeviceLogin", "status") };
+    },
+
+    async claimDeviceLogin(code: string, deviceLabel: string | null) {
+      const claimToken = newDeviceLoginSecret();
+      const admin = serviceRoleClient("claim a device login");
+      const { data, error } = await admin.rpc("device_login_claim", {
+        p_code_hash: sha256Hex(code),
+        p_claim_hash: sha256Hex(claimToken),
+        p_device_label: deviceLabel ?? "",
+      });
+      if (error) {
+        if ((error.code || "") === "P0002") {
+          throw new ApiError(404, "not_found", "this QR code is invalid or has expired");
+        }
+        throw new ApiError(400, "validation_failed", error.message ?? "device_login_claim failed");
+      }
+      const row = requiredRow(data, "auth.claimDeviceLogin");
+      return {
+        claimToken,
+        displayName: row.display_name ?? null,
+        orgName: row.org_name ?? null,
+        expiresAt: requiredString(row.expires_at, "auth.claimDeviceLogin", "expires_at"),
+      };
+    },
+
+    async redeemDeviceLogin(claimToken: string) {
+      const admin = serviceRoleClient("redeem a device login");
+      const { data, error } = await admin.rpc("device_login_redeem", { p_claim_hash: sha256Hex(claimToken) });
+      if (error) {
+        const code = error.code || "";
+        if (code === "P0002") throw new ApiError(404, "not_found", "unknown device login");
+        if (code === "42501") throw new ApiError(403, "forbidden", error.message ?? "not allowed");
+        throw new ApiError(400, "validation_failed", error.message ?? "device_login_redeem failed");
+      }
+      const row = requiredRow(data, "auth.redeemDeviceLogin");
+      return {
+        status: requiredString(row.status, "auth.redeemDeviceLogin", "status"),
+        refreshToken: row.refresh_token ?? null,
+      };
     },
 
     async acceptPendingInvite(inviteId, ctx: { accessToken?: string } = {}) {

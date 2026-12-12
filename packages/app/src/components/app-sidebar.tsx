@@ -1,6 +1,6 @@
 import * as React from "react"
 import { useTranslation } from "react-i18next"
-import { Search, SquarePen, PanelLeftIcon, Settings, ChevronUp, Mail, CalendarDays, LogOut, Users, Trophy } from "lucide-react"
+import { Search, SquarePen, PanelLeftIcon, Settings, ChevronUp, Mail, CalendarDays, LogOut, Users, Trophy, QrCode } from "lucide-react"
 
 import { useSessionStore } from "@/stores/session-store"
 import { useUIStore } from "@/stores/ui"
@@ -31,6 +31,7 @@ import {
 import { TrafficLights } from "@/components/ui/traffic-lights"
 import { useSessionListActivityMap } from "@/hooks/use-session-list-activity-map"
 import { SessionSearchDialog } from "@/components/sidebar/session-search-dialog"
+import { DeviceLoginDialog } from "@/components/sidebar/DeviceLoginDialog"
 import { SessionDetailDialog, type SessionDetailListHints } from "@/components/sidebar/SessionDetailDialog"
 import { NavRail } from "@/components/sidebar/NavRail"
 import { LocalDaemonCard } from "@/components/sidebar/LocalDaemonCard"
@@ -231,6 +232,8 @@ function SidebarUserAccountMenu() {
   const appMqttDown = appMqttConnected === false
   const { actors: directoryActors } = useActorDirectory()
   const [failedAvatarUrls, setFailedAvatarUrls] = React.useState<string[]>([])
+  const [menuOpen, setMenuOpen] = React.useState(false)
+  const [deviceLoginOpen, setDeviceLoginOpen] = React.useState(false)
   const rail = isRailMode(useNavRailMode())
 
   if (!authSession) return null
@@ -267,7 +270,8 @@ function SidebarUserAccountMenu() {
   })()
 
   return (
-    <DropdownMenu>
+    <>
+    <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
       <DropdownMenuTrigger asChild>
         <Button
           variant="ghost"
@@ -318,7 +322,23 @@ function SidebarUserAccountMenu() {
         className="w-72 p-2"
       >
         <DropdownMenuLabel className="px-2 py-1">
-          <div className="truncate text-[13px] font-semibold text-foreground">{userName}</div>
+          <div className="flex items-center gap-2">
+            <div className="min-w-0 flex-1 truncate text-[13px] font-semibold text-foreground">{userName}</div>
+            {/* Sign this account in on a phone by QR code (#2322). */}
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false)
+                setDeviceLoginOpen(true)
+              }}
+              title={t("deviceLogin.entry", "Sign in on your phone")}
+              aria-label={t("deviceLogin.entry", "Sign in on your phone")}
+              data-testid="sidebar-device-login-trigger"
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground"
+            >
+              <QrCode className="h-4 w-4" />
+            </button>
+          </div>
           {currentMember?.role && (
             <div className="mt-0.5 font-mono text-[11px] font-normal text-muted-foreground">
               {currentMember.role}
@@ -394,6 +414,8 @@ function SidebarUserAccountMenu() {
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+    <DeviceLoginDialog open={deviceLoginOpen} onOpenChange={setDeviceLoginOpen} />
+    </>
   )
 }
 

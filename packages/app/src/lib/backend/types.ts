@@ -136,6 +136,29 @@ export interface AuthBackend {
   /** A one-time sign-in URL for `url` when it is on a partner web console this
    *  deployment hands sessions to (POST /v1/auth/web-handoff); null otherwise. */
   webHandoffUrl(url: string): Promise<string | null>;
+  /** Device login (#2322): open a QR code another device of this account can
+   *  scan (POST /v1/auth/device-login). */
+  startDeviceLogin(): Promise<DeviceLoginTicket>;
+  /** Where a device login stands (GET /v1/auth/device-login/:id). */
+  getDeviceLogin(id: string): Promise<DeviceLoginState>;
+  /** Approve or deny the device that scanned it. */
+  decideDeviceLogin(id: string, approve: boolean): Promise<void>;
+}
+
+export interface DeviceLoginTicket {
+  id: string;
+  /** The QR payload, `teamclu://device-login?code=…`. */
+  qr: string;
+  expiresAt: string;
+}
+
+export type DeviceLoginStatus = "pending" | "claimed" | "approved" | "denied" | "consumed" | "expired";
+
+export interface DeviceLoginState {
+  status: DeviceLoginStatus;
+  /** The phone that scanned it, e.g. "iPhone"; set once claimed. */
+  deviceLabel: string | null;
+  expiresAt: string;
 }
 
 export interface SessionListEntry {
