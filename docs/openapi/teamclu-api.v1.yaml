@@ -8361,7 +8361,7 @@ paths:
               required: [code]
               properties:
                 code: { type: string, description: The `code` parameter of the QR payload }
-                deviceLabel: { type: string, description: Shown to the desktop, e.g. "iPhone" }
+                deviceLabel: { type: string, description: 'Shown to the desktop, e.g. "iPhone"' }
       responses:
         "200":
           description: Claimed
@@ -8589,6 +8589,23 @@ paths:
         "302": { description: Redirect to the provider's QR login page }
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+  /v1/auth/sso/wecom/app-callback:
+    get:
+      operationId: ssoWecomAppCallback
+      summary: Return from WeCom authorization for a TeamClu app
+      description: |
+        Exchanges the WeCom authorization code for the enterprise member's
+        identity. Redirects to the configured login hostname with an opaque,
+        browser-bound, single-use handoff.
+      tags: [Auth]
+      security: []
+      parameters:
+        - { name: state, in: query, required: true, schema: { type: string } }
+        - { name: code, in: query, required: false, schema: { type: string } }
+      responses:
+        "302": { description: Continue on the configured login hostname }
+        "400": { $ref: "#/components/responses/Error" }
         "501": { $ref: "#/components/responses/Error" }
   /v1/auth/sso/{provider}/callback:
     get:

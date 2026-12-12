@@ -3,6 +3,7 @@
 // so ctx.repository is the auth repository, which carries the SSO service;
 // the admin routes check the bearer themselves (an org owner/admin of the
 // team's org).
+import { WECOM_APP_CALLBACK } from "../sso/wecom-app-flow.js";
 import { ApiError, extractBearerToken } from "../http-utils.js";
 import { requestOrigin } from "../team-llm-defaults.js";
 
@@ -83,6 +84,12 @@ export function registerSso(router) {
     const body = ctx.rawBody ? Buffer.from(ctx.rawBody).toString("utf8") : "";
     const out = await sso(ctx).handleDataCallback({ method: "POST", query: ctx.query, body });
     return text(out.status, out.text);
+  });
+
+  router.get(WECOM_APP_CALLBACK, { auth: "none", noStore: true }, async (ctx) => {
+    const appFlow = sso(ctx).wecomApps;
+    if (!appFlow) throw new ApiError(501, "not_implemented", "WeCom app login is not enabled");
+    return { redirect: await appFlow.callback(ctx.query.get("state"), ctx.query.get("code")) };
   });
 
   router.get("/v1/auth/sso/:provider/callback", { auth: "none", noStore: true }, async (ctx) => {

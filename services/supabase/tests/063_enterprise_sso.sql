@@ -2,7 +2,7 @@
 -- a member identity of the bound org, minted once and reused after.
 begin;
 
-select plan(16);
+select plan(22);
 
 create or replace function pg_temp.raises_sqlstate(p_sql text, p_expected_sqlstate text)
 returns boolean language plpgsql as $$
@@ -61,10 +61,32 @@ select ok(
   pg_temp.raises_sqlstate($$select amux.ensure_sso_identity('wecom', 'wwcorpA', '  ')$$, '22023'),
   'a blank subject is refused');
 
+select is(
+  amux.ensure_sso_identity_for_org('wecom', 'wwcorpA', 'open_u1', '63aa0000-0000-4000-8000-000000000001'),
+  (select first from t),
+  'the expected-org RPC reuses the established desktop identity');
+select ok(pg_temp.raises_sqlstate($$
+  select amux.ensure_sso_identity_for_org('wecom', 'wwUnbound', 'open_unbound', '63aa0000-0000-4000-8000-000000000001')
+$$, 'P0002'), 'an unbound company is refused before identity creation');
+select ok(pg_temp.raises_sqlstate($$
+  select amux.ensure_sso_identity_for_org('wecom', 'wwcorpA', 'open_wrong_org', '63aa0000-0000-4000-8000-000000000002')
+$$, 'P0002'), 'the company must match the requested organization');
+select is(
+  (select count(*) from amux.sso_identities where subject in ('open_unbound', 'open_wrong_org')),
+  0::bigint, 'refused login requests create no identities');
+select ok(
+  has_function_privilege('service_role', 'amux.ensure_sso_identity_for_org(text,text,text,uuid,text)', 'execute')
+  and not has_function_privilege('authenticated', 'amux.ensure_sso_identity_for_org(text,text,text,uuid,text)', 'execute')
+  and not has_function_privilege('anon', 'amux.ensure_sso_identity_for_org(text,text,text,uuid,text)', 'execute'),
+  'only the service role can call the expected-org RPC');
+
 -- Rebinding the corp to another org gives the person a new identity there and
 -- leaves the old one alone.
 update amux.sso_org_bindings set org_id = '63aa0000-0000-4000-8000-000000000002'
  where provider = 'wecom' and tenant_id = 'wwcorpA';
+select ok(pg_temp.raises_sqlstate($$
+  select amux.ensure_sso_identity_for_org('wecom', 'wwcorpA', 'open_u1', '63aa0000-0000-4000-8000-000000000001')
+$$, 'P0002'), 'a rebind cannot complete app login for the original organization');
 select isnt(
   amux.ensure_sso_identity('wecom', 'wwcorpA', 'open_u1', 'Alice'),
   (select first from t),
