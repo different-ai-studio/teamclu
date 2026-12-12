@@ -26,7 +26,10 @@ are accounted for in the release tree. Read each PR's **Deployment
 Dependencies** section using the [dev release guide](hangzhou-dev.md).
 Follow the linked changes and verify their actual production status. If
 dependency information is missing, clarify it with the owner and record it on
-the dev PR or its linked issue before finalizing the release plan.
+the dev PR or its linked issue before finalizing the release plan. Record the
+candidate's dev rollout and smoke evidence. When the candidate did not publish
+new workload images, follow the dev guide's
+[release receipt rules](hangzhou-dev.md#when-the-candidate-has-no-new-rollout).
 
 Include these sections in the release plan and carry them into the source PR.
 
@@ -51,14 +54,16 @@ Include these sections in the release plan and carry them into the source PR.
 1. Merge the reviewed source PR in [TeamClu](https://github.com/different-ai-studio/teamclu)
    and download the successful production image artifacts.
 2. If the release has pending database migrations, coordinate the ledger and
-   schema checks with the DBA. In [teamclu-k8s](https://github.com/different-ai-studio/teamclu-k8s),
-   merge the reviewed preflight and apply PRs separately. Wait for each Job's
-   GitHub result before proceeding.
-3. Verify that required production dependencies are live in the order recorded
-   in the plan. Apply any GitOps settings that must change with the image in the
-   same reviewed rollout PR. Merge the reviewed Cloud API image PR in
-   `teamclu-k8s` only after applicable migration readback and earlier dependencies
-   are verified. With auto-sync on, wait for `Synced` and `Healthy`.
+   schema checks with the DBA. Verify the RAM/RRSA, network, Secret references
+   and configuration that each migration Job requires before merging that
+   Job's PR. In [teamclu-k8s](https://github.com/different-ai-studio/teamclu-k8s),
+   merge the reviewed preflight PR, verify its result, then merge the reviewed
+   apply PR and verify the apply and ledger readback.
+3. Verify the remaining production dependencies before the Cloud API rollout
+   in the order recorded in the plan. Apply any GitOps settings that must
+   change with the image in the same reviewed rollout PR. Merge it only after
+   any applicable migration readback and earlier dependencies are verified.
+   With auto-sync on, wait for `Synced` and `Healthy`.
 
 Release operators perform these steps in GitHub. The DBA supplies database
 verification. Platform operators handle one-time enrollment and troubleshoot
