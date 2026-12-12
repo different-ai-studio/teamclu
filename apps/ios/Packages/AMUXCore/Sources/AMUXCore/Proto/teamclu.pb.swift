@@ -2532,7 +2532,7 @@ nonisolated extension Teamclu_IdeaEvent: SwiftProtobuf.Message, SwiftProtobuf._M
         var hadOneofValue = false
         if let current = self.event {
           hadOneofValue = true
-          if case .created(let m) = current {v = m}
+          if case .created(let m) = current {v = m; self.event = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2545,7 +2545,7 @@ nonisolated extension Teamclu_IdeaEvent: SwiftProtobuf.Message, SwiftProtobuf._M
         var hadOneofValue = false
         if let current = self.event {
           hadOneofValue = true
-          if case .updated(let m) = current {v = m}
+          if case .updated(let m) = current {v = m; self.event = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2558,7 +2558,7 @@ nonisolated extension Teamclu_IdeaEvent: SwiftProtobuf.Message, SwiftProtobuf._M
         var hadOneofValue = false
         if let current = self.event {
           hadOneofValue = true
-          if case .claimed(let m) = current {v = m}
+          if case .claimed(let m) = current {v = m; self.event = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2571,7 +2571,7 @@ nonisolated extension Teamclu_IdeaEvent: SwiftProtobuf.Message, SwiftProtobuf._M
         var hadOneofValue = false
         if let current = self.event {
           hadOneofValue = true
-          if case .submitted(let m) = current {v = m}
+          if case .submitted(let m) = current {v = m; self.event = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2691,7 +2691,7 @@ nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._
         var hadOneofValue = false
         if let current = self.method {
           hadOneofValue = true
-          if case .createSession(let m) = current {v = m}
+          if case .createSession(let m) = current {v = m; self.method = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2704,7 +2704,7 @@ nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._
         var hadOneofValue = false
         if let current = self.method {
           hadOneofValue = true
-          if case .joinSession(let m) = current {v = m}
+          if case .joinSession(let m) = current {v = m; self.method = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2717,7 +2717,7 @@ nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._
         var hadOneofValue = false
         if let current = self.method {
           hadOneofValue = true
-          if case .fetchSession(let m) = current {v = m}
+          if case .fetchSession(let m) = current {v = m; self.method = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2730,7 +2730,7 @@ nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._
         var hadOneofValue = false
         if let current = self.method {
           hadOneofValue = true
-          if case .addParticipant(let m) = current {v = m}
+          if case .addParticipant(let m) = current {v = m; self.method = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2743,7 +2743,7 @@ nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._
         var hadOneofValue = false
         if let current = self.method {
           hadOneofValue = true
-          if case .removeParticipant(let m) = current {v = m}
+          if case .removeParticipant(let m) = current {v = m; self.method = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2756,7 +2756,7 @@ nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._
         var hadOneofValue = false
         if let current = self.method {
           hadOneofValue = true
-          if case .createIdea(let m) = current {v = m}
+          if case .createIdea(let m) = current {v = m; self.method = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2769,7 +2769,7 @@ nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._
         var hadOneofValue = false
         if let current = self.method {
           hadOneofValue = true
-          if case .claimIdea(let m) = current {v = m}
+          if case .claimIdea(let m) = current {v = m; self.method = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2782,7 +2782,7 @@ nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._
         var hadOneofValue = false
         if let current = self.method {
           hadOneofValue = true
-          if case .submitIdea(let m) = current {v = m}
+          if case .submitIdea(let m) = current {v = m; self.method = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2795,7 +2795,7 @@ nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._
         var hadOneofValue = false
         if let current = self.method {
           hadOneofValue = true
-          if case .updateIdea(let m) = current {v = m}
+          if case .updateIdea(let m) = current {v = m; self.method = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2808,7 +2808,7 @@ nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._
         var hadOneofValue = false
         if let current = self.method {
           hadOneofValue = true
-          if case .fetchSessionMessages(let m) = current {v = m}
+          if case .fetchSessionMessages(let m) = current {v = m; self.method = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2821,7 +2821,7 @@ nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._
         var hadOneofValue = false
         if let current = self.method {
           hadOneofValue = true
-          if case .runtimeStart(let m) = current {v = m}
+          if case .runtimeStart(let m) = current {v = m; self.method = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2834,7 +2834,7 @@ nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._
         var hadOneofValue = false
         if let current = self.method {
           hadOneofValue = true
-          if case .runtimeStop(let m) = current {v = m}
+          if case .runtimeStop(let m) = current {v = m; self.method = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2847,7 +2847,7 @@ nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._
         var hadOneofValue = false
         if let current = self.method {
           hadOneofValue = true
-          if case .setModel(let m) = current {v = m}
+          if case .setModel(let m) = current {v = m; self.method = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2860,7 +2860,7 @@ nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._
         var hadOneofValue = false
         if let current = self.method {
           hadOneofValue = true
-          if case .announcePeer(let m) = current {v = m}
+          if case .announcePeer(let m) = current {v = m; self.method = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2873,7 +2873,7 @@ nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._
         var hadOneofValue = false
         if let current = self.method {
           hadOneofValue = true
-          if case .disconnectPeer(let m) = current {v = m}
+          if case .disconnectPeer(let m) = current {v = m; self.method = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2886,7 +2886,7 @@ nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._
         var hadOneofValue = false
         if let current = self.method {
           hadOneofValue = true
-          if case .removeMember(let m) = current {v = m}
+          if case .removeMember(let m) = current {v = m; self.method = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2899,7 +2899,7 @@ nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._
         var hadOneofValue = false
         if let current = self.method {
           hadOneofValue = true
-          if case .addWorkspace(let m) = current {v = m}
+          if case .addWorkspace(let m) = current {v = m; self.method = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2912,7 +2912,7 @@ nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._
         var hadOneofValue = false
         if let current = self.method {
           hadOneofValue = true
-          if case .removeWorkspace(let m) = current {v = m}
+          if case .removeWorkspace(let m) = current {v = m; self.method = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2925,7 +2925,7 @@ nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._
         var hadOneofValue = false
         if let current = self.method {
           hadOneofValue = true
-          if case .fetchPeers(let m) = current {v = m}
+          if case .fetchPeers(let m) = current {v = m; self.method = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2938,7 +2938,7 @@ nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._
         var hadOneofValue = false
         if let current = self.method {
           hadOneofValue = true
-          if case .fetchWorkspaces(let m) = current {v = m}
+          if case .fetchWorkspaces(let m) = current {v = m; self.method = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2951,7 +2951,7 @@ nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._
         var hadOneofValue = false
         if let current = self.method {
           hadOneofValue = true
-          if case .remoteToolInvoke(let m) = current {v = m}
+          if case .remoteToolInvoke(let m) = current {v = m; self.method = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2964,7 +2964,7 @@ nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._
         var hadOneofValue = false
         if let current = self.method {
           hadOneofValue = true
-          if case .runtimeCommand(let m) = current {v = m}
+          if case .runtimeCommand(let m) = current {v = m; self.method = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2977,7 +2977,7 @@ nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._
         var hadOneofValue = false
         if let current = self.method {
           hadOneofValue = true
-          if case .agentCapabilityManagement(let m) = current {v = m}
+          if case .agentCapabilityManagement(let m) = current {v = m; self.method = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2990,7 +2990,7 @@ nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._
         var hadOneofValue = false
         if let current = self.method {
           hadOneofValue = true
-          if case .sessionPermissionMode(let m) = current {v = m}
+          if case .sessionPermissionMode(let m) = current {v = m; self.method = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3003,7 +3003,7 @@ nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._
         var hadOneofValue = false
         if let current = self.method {
           hadOneofValue = true
-          if case .ping(let m) = current {v = m}
+          if case .ping(let m) = current {v = m; self.method = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3016,7 +3016,7 @@ nonisolated extension Teamclu_RpcRequest: SwiftProtobuf.Message, SwiftProtobuf._
         var hadOneofValue = false
         if let current = self.method {
           hadOneofValue = true
-          if case .daemonUpdate(let m) = current {v = m}
+          if case .daemonUpdate(let m) = current {v = m; self.method = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3426,7 +3426,7 @@ nonisolated extension Teamclu_RpcResponse: SwiftProtobuf.Message, SwiftProtobuf.
           var hadOneofValue = false
           if let current = _storage._result {
             hadOneofValue = true
-            if case .sessionInfo(let m) = current {v = m}
+            if case .sessionInfo(let m) = current {v = m; _storage._result = nil}
           }
           try decoder.decodeSingularMessageField(value: &v)
           if let v = v {
@@ -3439,7 +3439,7 @@ nonisolated extension Teamclu_RpcResponse: SwiftProtobuf.Message, SwiftProtobuf.
           var hadOneofValue = false
           if let current = _storage._result {
             hadOneofValue = true
-            if case .idea(let m) = current {v = m}
+            if case .idea(let m) = current {v = m; _storage._result = nil}
           }
           try decoder.decodeSingularMessageField(value: &v)
           if let v = v {
@@ -3452,7 +3452,7 @@ nonisolated extension Teamclu_RpcResponse: SwiftProtobuf.Message, SwiftProtobuf.
           var hadOneofValue = false
           if let current = _storage._result {
             hadOneofValue = true
-            if case .claim(let m) = current {v = m}
+            if case .claim(let m) = current {v = m; _storage._result = nil}
           }
           try decoder.decodeSingularMessageField(value: &v)
           if let v = v {
@@ -3465,7 +3465,7 @@ nonisolated extension Teamclu_RpcResponse: SwiftProtobuf.Message, SwiftProtobuf.
           var hadOneofValue = false
           if let current = _storage._result {
             hadOneofValue = true
-            if case .submission(let m) = current {v = m}
+            if case .submission(let m) = current {v = m; _storage._result = nil}
           }
           try decoder.decodeSingularMessageField(value: &v)
           if let v = v {
@@ -3478,7 +3478,7 @@ nonisolated extension Teamclu_RpcResponse: SwiftProtobuf.Message, SwiftProtobuf.
           var hadOneofValue = false
           if let current = _storage._result {
             hadOneofValue = true
-            if case .sessionMessagePage(let m) = current {v = m}
+            if case .sessionMessagePage(let m) = current {v = m; _storage._result = nil}
           }
           try decoder.decodeSingularMessageField(value: &v)
           if let v = v {
@@ -3491,7 +3491,7 @@ nonisolated extension Teamclu_RpcResponse: SwiftProtobuf.Message, SwiftProtobuf.
           var hadOneofValue = false
           if let current = _storage._result {
             hadOneofValue = true
-            if case .runtimeStartResult(let m) = current {v = m}
+            if case .runtimeStartResult(let m) = current {v = m; _storage._result = nil}
           }
           try decoder.decodeSingularMessageField(value: &v)
           if let v = v {
@@ -3504,7 +3504,7 @@ nonisolated extension Teamclu_RpcResponse: SwiftProtobuf.Message, SwiftProtobuf.
           var hadOneofValue = false
           if let current = _storage._result {
             hadOneofValue = true
-            if case .runtimeStopResult(let m) = current {v = m}
+            if case .runtimeStopResult(let m) = current {v = m; _storage._result = nil}
           }
           try decoder.decodeSingularMessageField(value: &v)
           if let v = v {
@@ -3517,7 +3517,7 @@ nonisolated extension Teamclu_RpcResponse: SwiftProtobuf.Message, SwiftProtobuf.
           var hadOneofValue = false
           if let current = _storage._result {
             hadOneofValue = true
-            if case .setModelResult(let m) = current {v = m}
+            if case .setModelResult(let m) = current {v = m; _storage._result = nil}
           }
           try decoder.decodeSingularMessageField(value: &v)
           if let v = v {
@@ -3530,7 +3530,7 @@ nonisolated extension Teamclu_RpcResponse: SwiftProtobuf.Message, SwiftProtobuf.
           var hadOneofValue = false
           if let current = _storage._result {
             hadOneofValue = true
-            if case .announcePeerResult(let m) = current {v = m}
+            if case .announcePeerResult(let m) = current {v = m; _storage._result = nil}
           }
           try decoder.decodeSingularMessageField(value: &v)
           if let v = v {
@@ -3543,7 +3543,7 @@ nonisolated extension Teamclu_RpcResponse: SwiftProtobuf.Message, SwiftProtobuf.
           var hadOneofValue = false
           if let current = _storage._result {
             hadOneofValue = true
-            if case .disconnectPeerResult(let m) = current {v = m}
+            if case .disconnectPeerResult(let m) = current {v = m; _storage._result = nil}
           }
           try decoder.decodeSingularMessageField(value: &v)
           if let v = v {
@@ -3556,7 +3556,7 @@ nonisolated extension Teamclu_RpcResponse: SwiftProtobuf.Message, SwiftProtobuf.
           var hadOneofValue = false
           if let current = _storage._result {
             hadOneofValue = true
-            if case .removeMemberResult(let m) = current {v = m}
+            if case .removeMemberResult(let m) = current {v = m; _storage._result = nil}
           }
           try decoder.decodeSingularMessageField(value: &v)
           if let v = v {
@@ -3569,7 +3569,7 @@ nonisolated extension Teamclu_RpcResponse: SwiftProtobuf.Message, SwiftProtobuf.
           var hadOneofValue = false
           if let current = _storage._result {
             hadOneofValue = true
-            if case .addWorkspaceResult(let m) = current {v = m}
+            if case .addWorkspaceResult(let m) = current {v = m; _storage._result = nil}
           }
           try decoder.decodeSingularMessageField(value: &v)
           if let v = v {
@@ -3582,7 +3582,7 @@ nonisolated extension Teamclu_RpcResponse: SwiftProtobuf.Message, SwiftProtobuf.
           var hadOneofValue = false
           if let current = _storage._result {
             hadOneofValue = true
-            if case .removeWorkspaceResult(let m) = current {v = m}
+            if case .removeWorkspaceResult(let m) = current {v = m; _storage._result = nil}
           }
           try decoder.decodeSingularMessageField(value: &v)
           if let v = v {
@@ -3595,7 +3595,7 @@ nonisolated extension Teamclu_RpcResponse: SwiftProtobuf.Message, SwiftProtobuf.
           var hadOneofValue = false
           if let current = _storage._result {
             hadOneofValue = true
-            if case .fetchPeersResult(let m) = current {v = m}
+            if case .fetchPeersResult(let m) = current {v = m; _storage._result = nil}
           }
           try decoder.decodeSingularMessageField(value: &v)
           if let v = v {
@@ -3608,7 +3608,7 @@ nonisolated extension Teamclu_RpcResponse: SwiftProtobuf.Message, SwiftProtobuf.
           var hadOneofValue = false
           if let current = _storage._result {
             hadOneofValue = true
-            if case .fetchWorkspacesResult(let m) = current {v = m}
+            if case .fetchWorkspacesResult(let m) = current {v = m; _storage._result = nil}
           }
           try decoder.decodeSingularMessageField(value: &v)
           if let v = v {
@@ -3621,7 +3621,7 @@ nonisolated extension Teamclu_RpcResponse: SwiftProtobuf.Message, SwiftProtobuf.
           var hadOneofValue = false
           if let current = _storage._result {
             hadOneofValue = true
-            if case .remoteToolInvokeResult(let m) = current {v = m}
+            if case .remoteToolInvokeResult(let m) = current {v = m; _storage._result = nil}
           }
           try decoder.decodeSingularMessageField(value: &v)
           if let v = v {
@@ -3634,7 +3634,7 @@ nonisolated extension Teamclu_RpcResponse: SwiftProtobuf.Message, SwiftProtobuf.
           var hadOneofValue = false
           if let current = _storage._result {
             hadOneofValue = true
-            if case .runtimeCommandResult(let m) = current {v = m}
+            if case .runtimeCommandResult(let m) = current {v = m; _storage._result = nil}
           }
           try decoder.decodeSingularMessageField(value: &v)
           if let v = v {
@@ -3647,7 +3647,7 @@ nonisolated extension Teamclu_RpcResponse: SwiftProtobuf.Message, SwiftProtobuf.
           var hadOneofValue = false
           if let current = _storage._result {
             hadOneofValue = true
-            if case .agentCapabilityManagementResult(let m) = current {v = m}
+            if case .agentCapabilityManagementResult(let m) = current {v = m; _storage._result = nil}
           }
           try decoder.decodeSingularMessageField(value: &v)
           if let v = v {
@@ -3660,7 +3660,7 @@ nonisolated extension Teamclu_RpcResponse: SwiftProtobuf.Message, SwiftProtobuf.
           var hadOneofValue = false
           if let current = _storage._result {
             hadOneofValue = true
-            if case .sessionPermissionModeResult(let m) = current {v = m}
+            if case .sessionPermissionModeResult(let m) = current {v = m; _storage._result = nil}
           }
           try decoder.decodeSingularMessageField(value: &v)
           if let v = v {
@@ -3673,7 +3673,7 @@ nonisolated extension Teamclu_RpcResponse: SwiftProtobuf.Message, SwiftProtobuf.
           var hadOneofValue = false
           if let current = _storage._result {
             hadOneofValue = true
-            if case .daemonUpdateResult(let m) = current {v = m}
+            if case .daemonUpdateResult(let m) = current {v = m; _storage._result = nil}
           }
           try decoder.decodeSingularMessageField(value: &v)
           if let v = v {
