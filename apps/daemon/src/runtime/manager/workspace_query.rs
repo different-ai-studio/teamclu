@@ -72,6 +72,11 @@ impl RuntimeManager {
         })
     }
 
+    /// True when a runtime for this TeamClu session is attached here.
+    pub fn has_session_runtime(&self, teamclu_session_id: &str) -> bool {
+        self.agents.contains_key(teamclu_session_id)
+    }
+
     /// True while any runtime at all is executing a turn. A self-update waits
     /// for this to clear before restarting the daemon.
     pub fn has_any_active_turn(&self) -> bool {

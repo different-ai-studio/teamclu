@@ -998,6 +998,78 @@ mod tests {
         assert_eq!(only_permission(&captures), PermissionPolicy::Full);
     }
 
+    fn permission_request(
+        mode: &str,
+        remember: bool,
+    ) -> (
+        crate::proto::teamclu::RpcRequest,
+        crate::proto::teamclu::SessionPermissionModeRequest,
+    ) {
+        (
+            crate::proto::teamclu::RpcRequest {
+                request_id: "perm-cold".into(),
+                requester_client_id: String::new(),
+                requester_actor_id: "human-actor".into(),
+                method: None,
+            },
+            crate::proto::teamclu::SessionPermissionModeRequest {
+                session_id: "chat-session".into(),
+                permission_mode: mode.into(),
+                remember,
+                set_device_default: false,
+            },
+        )
+    }
+
+    /// A phone picks full access while the session is cold, then the daemon
+    /// resumes it on its own (no mode on the start). The choice must stick.
+    #[tokio::test]
+    async fn a_remembered_mode_set_while_cold_is_what_the_next_resume_uses() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
+        let (mut fixture, captures, workspace) = stored_binding_fixture(None).await;
+
+        let (request, body) = permission_request("full_access", true);
+        let response = fixture
+            .server
+            .handle_session_permission_mode(&request, &body)
+            .await;
+        assert!(response.success, "{}", response.error);
+        match response.result {
+            Some(crate::proto::teamclu::rpc_response::Result::SessionPermissionModeResult(r)) => {
+                assert!(r.accepted);
+                assert_eq!(r.effective_mode, "full_access");
+            }
+            other => panic!("unexpected result: {other:?}"),
+        }
+        assert_eq!(
+            fixture.server.sessions.permission_mode("chat-session"),
+            Some("full_access")
+        );
+
+        cold_runtime_start(&mut fixture, &workspace, "").await;
+        assert_eq!(only_permission(&captures), PermissionPolicy::Full);
+    }
+
+    /// Without `remember` there is nothing to keep and nothing live to change.
+    #[tokio::test]
+    async fn an_unremembered_mode_on_a_cold_session_is_rejected_and_not_stored() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
+        let (mut fixture, _captures, _workspace) = stored_binding_fixture(None).await;
+
+        let (request, body) = permission_request("full_access", false);
+        let response = fixture
+            .server
+            .handle_session_permission_mode(&request, &body)
+            .await;
+        assert!(!response.success);
+        assert_eq!(
+            fixture.server.sessions.permission_mode("chat-session"),
+            None
+        );
+    }
+
     #[tokio::test]
     async fn toggling_full_access_is_kept_across_a_restart() {
         let home = tempfile::tempdir().unwrap();

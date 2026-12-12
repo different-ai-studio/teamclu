@@ -1260,6 +1260,30 @@ impl DaemonServer {
         );
         let effective_mode = permission.as_wire_str().to_string();
 
+        // No runtime here for this session (cold): nothing to apply live, but
+        // a remembered choice is still the session's — store it so the next
+        // start, including a daemon-owned resume that carries no mode, runs
+        // with it. Without this the choice was dropped and the session came
+        // back with whatever it had before.
+        let is_live = self.agents.lock().await.has_session_runtime(session_id);
+        if !is_live && body.remember {
+            self.remember_permission_mode(session_id, permission);
+            return RpcResponse {
+                request_id: request.request_id.clone(),
+                success: true,
+                error: String::new(),
+                requester_client_id: request.requester_client_id.clone(),
+                requester_actor_id: request.requester_actor_id.clone(),
+                result: Some(rpc_response::Result::SessionPermissionModeResult(
+                    SessionPermissionModeResult {
+                        accepted: true,
+                        effective_mode,
+                        rejected_reason: String::new(),
+                    },
+                )),
+            };
+        }
+
         let sync_result = {
             let mut agents = self.agents.lock().await;
             agents
