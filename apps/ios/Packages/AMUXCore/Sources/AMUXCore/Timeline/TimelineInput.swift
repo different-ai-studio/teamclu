@@ -250,9 +250,12 @@ public struct LocalPromptInput: Sendable {
 /// exists (out-of-order arrival), the resolution is dropped silently.
 public struct PermissionResolutionInput: Sendable {
     public let requestID: String
-    public let granted: Bool
+    /// nil: the agent is no longer waiting on it, outcome unknown — the
+    /// daemon's retained presence stopped listing it (answered elsewhere,
+    /// timed out or cancelled) and this device never saw the resolution.
+    public let granted: Bool?
 
-    public init(requestID: String, granted: Bool) {
+    public init(requestID: String, granted: Bool?) {
         self.requestID = requestID
         self.granted = granted
     }

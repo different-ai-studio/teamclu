@@ -42,9 +42,6 @@ final class AgentTurnActivityController: TurnActivitySink {
     private var agentBySession: [String: String] = [:]
     /// Token upload attempts before giving up on the server-side end.
     private let tokenReportAttempts = 3
-    /// An activity left over from an earlier launch with no update for this
-    /// long belongs to a turn nothing here is following any more.
-    private let leftoverActivityAge: TimeInterval = 2 * 60 * 60
 
     private func activity(for sessionID: String) -> Activity<AgentTurnAttributes>? {
         Self.live(sessionID)
@@ -144,16 +141,22 @@ final class AgentTurnActivityController: TurnActivitySink {
         }
     }
 
-    /// Launch: end activities an earlier run left behind that have gone
-    /// quiet for hours — their turn is long over, and nothing in this run
-    /// will end them (the token watcher died with the old process).
-    func endLeftoverActivities() {
-        let cutoff = Date.now.addingTimeInterval(-leftoverActivityAge)
-        for activity in Activity<AgentTurnAttributes>.activities
-        where activity.activityState == .active && lastUpdate[activity.attributes.sessionID] == nil {
+    /// Launch and every return to the foreground: end activities that have
+    /// gone stale — no update for `staleAfter`. While the app is in front
+    /// an active turn updates its activity far more often than that, so one
+    /// this quiet was left behind: its turn ended (or its approval was
+    /// answered) while the app was away and the server's `end` never came —
+    /// no push token, or no APNs on that deployment. Left up, it kept
+    /// claiming "Needs your approval" for hours. A turn that is in fact
+    /// still running gets a fresh activity on its next update.
+    func endStaleActivities() {
+        let cutoff = Date.now.addingTimeInterval(-staleAfter)
+        for activity in Activity<AgentTurnAttributes>.activities where activity.activityState == .active {
             let state = activity.content.state
             guard state.phase == .done || state.updatedAt < cutoff else { continue }
             let sessionID = activity.attributes.sessionID
+            deferredEnds.removeValue(forKey: sessionID)?.cancel()
+            forget(sessionID: sessionID)
             Task.detached {
                 await Self.live(sessionID)?.end(nil, dismissalPolicy: .immediate)
             }
@@ -187,7 +190,10 @@ final class AgentTurnActivityController: TurnActivitySink {
         reportedTokens[sessionID] = token
     }
 
-    private func end(sessionID: String, finalLine: String?) {
+    /// Drops what this run tracks for a session's activity and retires its
+    /// push token with the server.
+    @discardableResult
+    private func forget(sessionID: String) -> (state: AgentTurnAttributes.ContentState, at: Date)? {
         tokenWatchers.removeValue(forKey: sessionID)?.cancel()
         if let reporter = tokenReporter, let token = reportedTokens.removeValue(forKey: sessionID) {
             // The server drops the row itself after its own `end`; this covers
@@ -195,8 +201,12 @@ final class AgentTurnActivityController: TurnActivitySink {
             // late DELETE from removing the next turn's activity.
             Task.detached { try? await reporter.unregister(sessionID: sessionID, token: token) }
         }
-        let previous = lastUpdate.removeValue(forKey: sessionID)
         agentBySession.removeValue(forKey: sessionID)
+        return lastUpdate.removeValue(forKey: sessionID)
+    }
+
+    private func end(sessionID: String, finalLine: String?) {
+        let previous = forget(sessionID: sessionID)
         guard let activity = activity(for: sessionID) else { return }
         let state = AgentTurnAttributes.ContentState(
             phase: .done,

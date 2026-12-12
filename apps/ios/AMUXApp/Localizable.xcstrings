@@ -2816,6 +2816,16 @@
         }
       }
     },
+    "No longer pending": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已失效"
+          }
+        }
+      }
+    },
     "No open ideas": {
       "localizations": {
         "zh-Hans": {

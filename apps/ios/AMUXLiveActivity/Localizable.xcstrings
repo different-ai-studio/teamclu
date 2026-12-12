@@ -21,6 +21,16 @@
         }
       }
     },
+    "No updates": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无更新"
+          }
+        }
+      }
+    },
     "Needs your approval": {
       "localizations": {
         "zh-Hans": {
