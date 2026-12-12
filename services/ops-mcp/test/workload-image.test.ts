@@ -75,7 +75,7 @@ function setup(options: {
       metadata: options.truncated ? { continue: 'cursor' } : {},
       items: options.pods ?? [pod('foreign', 'foreign'), pod('expected', 'current', 'docker-pullable://' + image)],
     };
-  });
+  }, 'prod');
   return { tool, calls };
 }
 
@@ -147,4 +147,18 @@ test('discovery and direct invocation require the current prod_ops policy', asyn
   assert.equal(calls.length, 0);
   assert.ok((await router.list(identity, operator)).some(entry => entry.name === tool.definition.name));
   assert.equal((await router.call(identity, tool.definition.name, args, async () => operator)).result.structuredContent?.status, 'match');
+});
+
+test('Dev tool advertises and queries only teamclu-dev, rejecting a Prod target before any read', async () => {
+  const calls: string[] = [];
+  const tool = createWorkloadImageTool(async (path) => {
+    calls.push(path);
+    throw new Error('test reads stop at the Deployment');
+  }, 'dev');
+  assert.deepEqual(tool.definition.inputSchema.properties?.namespace, { type: 'string', const: 'teamclu-dev' });
+  await assert.rejects(async () => tool.call(args), /invalid_arguments/);
+  assert.deepEqual(calls, []);
+  const result = await tool.call({ ...args, namespace: 'teamclu-dev' });
+  assert.equal(result.structuredContent?.status, 'unavailable');
+  assert.deepEqual(calls, ['/apis/apps/v1/namespaces/teamclu-dev/deployments/cloud-api']);
 });

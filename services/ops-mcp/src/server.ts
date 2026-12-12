@@ -78,8 +78,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   if (workloadImages !== 'true' && workloadImages !== 'false') {
     throw new Error('invalid OPS_MCP_WORKLOAD_IMAGES_ENABLED');
   }
-  if (workloadImages === 'true' && resource.href !== prodMcpResource) {
-    throw new Error('workload image verification requires the Hangzhou Prod resource');
+  if (workloadImages === 'true' && !isDev && resource.href !== prodMcpResource) {
+    throw new Error('workload image verification requires a Hangzhou Dev or Prod resource');
   }
   let sls: { project: string; namespace: typeof namespace } | undefined;
   if (slsEnabled === 'true') {
@@ -104,7 +104,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     port: Number(env.PORT ?? 3000),
     studioUrl: studio,
     sls,
-    workloadImages: workloadImages === 'true',
+    workloadImages: workloadImages === 'true' ? (isDev ? 'dev' as const : 'prod' as const) : undefined,
   };
 }
 
@@ -227,7 +227,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const sls = config.sls
     ? createSlsTool((await import('./sls-client.js')).createSlsQuery(config.sls.project), Date.now, config.sls.namespace)
     : undefined;
-  const workloadImage = config.workloadImages ? createWorkloadImageTool(createKubernetesRead()) : undefined;
+  const workloadImage = config.workloadImages
+    ? createWorkloadImageTool(createKubernetesRead(), config.workloadImages)
+    : undefined;
   const tools = createToolRouter(connectToStudio(config.studioUrl), sls, workloadImage);
   const jwks: OAuthConfig['jwks'] = JSON.parse(await readFile(config.jwksPath, 'utf8'));
   const load = () => loadPolicy(config.policyPath);

@@ -1,17 +1,10 @@
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { LocalTool } from './tools.js';
 
-const namespace = 'teamclu-prod';
 const workload = 'cloud-api';
 const container = 'cloud-api';
 const selectorKey = 'app.kubernetes.io/name';
-const appsPath = '/apis/apps/v1/namespaces/' + namespace;
-const deploymentPath = appsPath + '/deployments/' + workload;
 const podLimit = 50;
-const podPath = '/api/v1/namespaces/' + namespace + '/pods?' + new URLSearchParams({
-  labelSelector: selectorKey + '=' + workload,
-  limit: String(podLimit),
-});
 const workloadName = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/;
 const digest = /^sha256:[a-f0-9]{64}$/;
 const pinnedImage = /^[a-zA-Z0-9][a-zA-Z0-9./:_-]*@(sha256:[a-f0-9]{64})$/;
@@ -79,11 +72,18 @@ function response(result: Record<string, unknown>, failed = false): CallToolResu
   };
 }
 
-export function createWorkloadImageTool(read: ReadKubernetes): LocalTool {
+export function createWorkloadImageTool(read: ReadKubernetes, environment: 'dev' | 'prod'): LocalTool {
+  const namespace = environment === 'dev' ? 'teamclu-dev' : 'teamclu-prod';
+  const appsPath = '/apis/apps/v1/namespaces/' + namespace;
+  const deploymentPath = appsPath + '/deployments/' + workload;
+  const podPath = '/api/v1/namespaces/' + namespace + '/pods?' + new URLSearchParams({
+    labelSelector: selectorKey + '=' + workload,
+    limit: String(podLimit),
+  });
   return {
     definition: {
       name: 'verify_workload_image',
-      description: 'Verify the running Cloud API Pod imageIDs against an expected digest in Hangzhou Prod.',
+      description: `Verify the running Cloud API Pod imageIDs against an expected digest in ${namespace}.`,
       annotations: { readOnlyHint: true },
       inputSchema: {
         type: 'object',
