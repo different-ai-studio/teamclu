@@ -2,6 +2,7 @@ import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { AgentType } from "@teamclu/app/proto/amux_pb";
 import {
   AddWorkspaceResultSchema,
+  DaemonUpdateResultSchema,
   RemoveWorkspaceResultSchema,
   RpcRequestSchema,
   RpcResponseSchema,
@@ -310,5 +311,147 @@ describe("runtime rpc client · remove_participant", () => {
       ),
     );
     await expect(promise).rejects.toThrow("not a participant");
+  });
+});
+
+describe("runtime rpc client daemonUpdate", () => {
+  function client(mqtt: ReturnType<typeof createFakeMqtt>) {
+    return createRuntimeRpcClient({
+      mqtt,
+      teamId: "team-1",
+      requesterActorId: "member-1",
+      // Must not be used: the grant's nonce is the request id.
+      requestId: () => "generated-id",
+    });
+  }
+
+  function reply(
+    mqtt: ReturnType<typeof createFakeMqtt>,
+    fields: Parameters<typeof create<typeof RpcResponseSchema>>[1],
+    topic = "amux/team-1/grant-member/rpc/res",
+  ) {
+    mqtt.emit(topic, toBinary(RpcResponseSchema, create(RpcResponseSchema, fields)));
+  }
+
+  it("sends the grant with the nonce as request id and the grant's requester", async () => {
+    const mqtt = createFakeMqtt();
+    const promise = client(mqtt).daemonUpdate({
+      targetActorId: "agent-1",
+      grant: "grant-token",
+      requestId: "nonce-1",
+      requesterActorId: "grant-member",
+      install: true,
+    });
+
+    expect(mqtt.subscribe).toHaveBeenCalledWith(
+      "amux/team-1/grant-member/rpc/res",
+      expect.any(Function),
+    );
+    const [topic, bytes, retain] = mqtt.publish.mock.calls[0] as [string, Uint8Array, boolean];
+    expect(topic).toBe("amux/team-1/agent-1/rpc/req");
+    expect(retain).toBe(false);
+    const request = fromBinary(RpcRequestSchema, bytes);
+    expect(request.requestId).toBe("nonce-1");
+    expect(request.requesterActorId).toBe("grant-member");
+    expect(request.method.case).toBe("daemonUpdate");
+    if (request.method.case !== "daemonUpdate") throw new Error("wrong method");
+    expect(request.method.value.managementGrant).toBe("grant-token");
+    expect(request.method.value.install).toBe(true);
+
+    // Another request's reply is ignored.
+    reply(mqtt, { requestId: "other", success: false, error: "nope" });
+    reply(mqtt, {
+      requestId: "nonce-1",
+      success: true,
+      result: {
+        case: "daemonUpdateResult",
+        value: create(DaemonUpdateResultSchema, {
+          currentVersion: "0.9.0",
+          latestVersion: "0.9.1",
+          status: "started",
+          detail: "",
+        }),
+      },
+    });
+    await expect(promise).resolves.toMatchObject({
+      currentVersion: "0.9.0",
+      latestVersion: "0.9.1",
+      status: "started",
+    });
+  });
+
+  it("defaults the requester to the client's actor", async () => {
+    const mqtt = createFakeMqtt();
+    void client(mqtt)
+      .daemonUpdate({ targetActorId: "agent-1", grant: "g", requestId: "nonce-2", install: false })
+      .catch(() => {});
+    const request = fromBinary(
+      RpcRequestSchema,
+      (mqtt.publish.mock.calls[0] as [string, Uint8Array])[1],
+    );
+    expect(request.requesterActorId).toBe("member-1");
+    if (request.method.case !== "daemonUpdate") throw new Error("wrong method");
+    expect(request.method.value.install).toBe(false);
+    expect(mqtt.subscribe).toHaveBeenCalledWith(
+      "amux/team-1/member-1/rpc/res",
+      expect.any(Function),
+    );
+  });
+
+  it("rejects with the daemon's error when success is false", async () => {
+    const mqtt = createFakeMqtt();
+    const promise = client(mqtt).daemonUpdate({
+      targetActorId: "agent-1",
+      grant: "g",
+      requestId: "nonce-3",
+      requesterActorId: "grant-member",
+      install: false,
+    });
+    reply(mqtt, { requestId: "nonce-3", success: false, error: "grant expired" });
+    await expect(promise).rejects.toThrow("grant expired");
+  });
+
+  it("rejects an unexpected result variant", async () => {
+    const mqtt = createFakeMqtt();
+    const promise = client(mqtt).daemonUpdate({
+      targetActorId: "agent-1",
+      grant: "g",
+      requestId: "nonce-4",
+      requesterActorId: "grant-member",
+      install: false,
+    });
+    reply(mqtt, { requestId: "nonce-4", success: true });
+    await expect(promise).rejects.toThrow("unexpected result variant");
+  });
+
+  it("times out after 30s by default", async () => {
+    vi.useFakeTimers();
+    try {
+      const mqtt = createFakeMqtt();
+      const promise = client(mqtt).daemonUpdate({
+        targetActorId: "agent-1",
+        grant: "g",
+        requestId: "nonce-5",
+        install: false,
+      });
+      const assertion = expect(promise).rejects.toThrow("daemon_update timeout after 30000ms");
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(mqtt.subscribe).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await assertion;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("refuses without a grant or request id", async () => {
+    const mqtt = createFakeMqtt();
+    await expect(
+      client(mqtt).daemonUpdate({ targetActorId: "agent-1", grant: "", requestId: "n", install: false }),
+    ).rejects.toThrow("management grant is required");
+    await expect(
+      client(mqtt).daemonUpdate({ targetActorId: "agent-1", grant: "g", requestId: " ", install: false }),
+    ).rejects.toThrow("request id is required");
+    expect(mqtt.publish).not.toHaveBeenCalled();
   });
 });

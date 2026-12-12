@@ -272,6 +272,10 @@ pub struct DaemonServer {
     /// Persisting it would mean a restart trusts a watermark written by a
     /// process that may have died mid-scan.
     offline_restart_watermark: Arc<std::sync::Mutex<Option<String>>>,
+    /// How a `DaemonUpdate` RPC restarts into what it installed. Set in
+    /// `run` once the command channel exists; `None` before that (and in
+    /// tests), where the RPC still reports versions but cannot install.
+    update_restart_hook: Option<crate::self_update::RestartHook>,
 }
 
 /// The folder to register as this agent's default at startup, or `None` when
@@ -809,6 +813,7 @@ impl DaemonServer {
             cold_attach_tx,
             cold_attach_rx: Some(cold_attach_rx),
             offline_restart_watermark: Arc::new(std::sync::Mutex::new(None)),
+            update_restart_hook: None,
         })
     }
 
@@ -1391,18 +1396,29 @@ impl DaemonServer {
             let agents = self.agents.clone();
             let cron_service = self.cron_service.clone();
             let shutdown_tx = sock_tx.clone();
-            crate::self_update::spawn_background(
-                update_plan,
-                move || {
+            let hook = crate::self_update::RestartHook {
+                is_busy: Arc::new(move || {
                     let agents = agents.clone();
                     // A cron run is busy between turns too (session setup,
                     // delivery), where no agent turn is active.
                     let cron_busy = cron_service.is_running();
-                    async move { cron_busy || agents.lock().await.has_any_active_turn() }
+                    Box::pin(async move { cron_busy || agents.lock().await.has_any_active_turn() })
+                }),
+                request_shutdown: Arc::new(move || {
+                    let shutdown_tx = shutdown_tx.clone();
+                    Box::pin(async move {
+                        let _ = shutdown_tx.send(SockCommand::Shutdown).await;
+                    })
+                }),
+            };
+            self.update_restart_hook = Some(hook.clone());
+            crate::self_update::spawn_background(
+                update_plan,
+                {
+                    let is_busy = hook.is_busy.clone();
+                    move || is_busy()
                 },
-                move || async move {
-                    let _ = shutdown_tx.send(SockCommand::Shutdown).await;
-                },
+                move || (hook.request_shutdown)(),
             );
         }
 
@@ -3647,6 +3663,7 @@ pub(crate) mod tests {
                 cold_attach_tx,
                 cold_attach_rx: Some(cold_attach_rx),
                 offline_restart_watermark: Arc::new(std::sync::Mutex::new(None)),
+                update_restart_hook: None,
             },
             _tmp: tmp,
             _mqtt_eventloop: mqtt.eventloop,

@@ -202,4 +202,37 @@ describe("createActorsApi", () => {
       targetActorId: "agent-1",
     });
   });
+
+  it("getActorClientVersions reads clientVersions off GET /v1/actors/:id", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          id: "agent-1",
+          kind: "agent",
+          clientVersions: [
+            {
+              clientType: "daemon",
+              version: "0.9.1",
+              deviceId: "dev-a",
+              build: null,
+              lastReportedAt: "2026-12-12T09:00:00.000Z",
+            },
+            { clientType: "daemon", version: "", deviceId: "dev-b" },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+    const rows = await api(fetchImpl).getActorClientVersions("agent-1");
+    expect(fetchImpl.mock.calls[0][0]).toBe("https://cloud.test/v1/actors/agent-1");
+    expect(rows).toEqual([
+      {
+        clientType: "daemon",
+        version: "0.9.1",
+        deviceId: "dev-a",
+        build: null,
+        lastReportedAt: "2026-12-12T09:00:00.000Z",
+      },
+    ]);
+  });
 });

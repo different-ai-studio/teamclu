@@ -131,4 +131,59 @@ describe("createAgentAccessApi", () => {
     );
     await expect(api(deniedFetch).agentAccessRole("agent-1", "m1")).resolves.toBeNull();
   });
+
+  it("mintManagementGrant POSTs team + scopes and returns the grant", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          grant: "grant-token",
+          expiresAt: "2026-12-12T10:01:00.000Z",
+          nonce: "nonce-1",
+          requesterActorId: "m1",
+          targetAgentId: "agent-1",
+          scopes: ["daemon:update"],
+        }),
+        { status: 200 },
+      ),
+    );
+    const grant = await api(fetchImpl).mintManagementGrant("agent-1", {
+      teamId: "team-1",
+      scopes: ["daemon:update"],
+    });
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe("https://cloud.test/v1/agents/agent-1/management-grants");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body)).toEqual({ teamId: "team-1", scopes: ["daemon:update"] });
+    expect(grant).toEqual({
+      grant: "grant-token",
+      expiresAt: "2026-12-12T10:01:00.000Z",
+      nonce: "nonce-1",
+      requesterActorId: "m1",
+      targetAgentId: "agent-1",
+      scopes: ["daemon:update"],
+    });
+  });
+
+  it("mintManagementGrant surfaces the owner-only 403", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          error: { code: "forbidden", message: "only the agent's owner can update its daemon" },
+        }),
+        { status: 403 },
+      ),
+    );
+    await expect(
+      api(fetchImpl).mintManagementGrant("agent-1", { teamId: "team-1", scopes: ["daemon:update"] }),
+    ).rejects.toMatchObject({ status: 403, message: "only the agent's owner can update its daemon" });
+  });
+
+  it("mintManagementGrant rejects a response without a nonce", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ grant: "g", requesterActorId: "m1" }), { status: 200 }),
+    );
+    await expect(
+      api(fetchImpl).mintManagementGrant("agent-1", { teamId: "team-1", scopes: ["daemon:update"] }),
+    ).rejects.toThrow("incomplete");
+  });
 });

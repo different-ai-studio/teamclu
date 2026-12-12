@@ -49,6 +49,17 @@ function toConnectedAgent(row: CloudConnectedAgent): ConnectedAgent {
   };
 }
 
+/** `POST /v1/agents/:id/management-grants` response. */
+export type AgentManagementGrant = {
+  grant: string;
+  expiresAt: string | null;
+  /** The RPC request id the grant may be spent on — send it as `requestId`. */
+  nonce: string;
+  requesterActorId: string;
+  targetAgentId: string;
+  scopes: string[];
+};
+
 export type AgentAccessApi = {
   listConnectedAgents: (teamId: string) => Promise<ConnectedAgent[]>;
   shareAgentToTeam: (agentId: string) => Promise<void>;
@@ -65,6 +76,15 @@ export type AgentAccessApi = {
   canManageAgent: (agentId: string, memberActorId: string) => Promise<boolean>;
   /** The member's access role on the agent (`owner` / `admin` / …), or null. */
   agentAccessRole: (agentId: string, memberActorId: string) => Promise<string | null>;
+  /**
+   * Mints a short-lived, single-use grant for an agent RPC. Each RPC needs its
+   * own: the grant is bound to one request id (its `nonce`). `daemon:update`
+   * is owner-only (403 otherwise).
+   */
+  mintManagementGrant: (
+    agentId: string,
+    input: { teamId: string; scopes: string[] },
+  ) => Promise<AgentManagementGrant>;
 };
 
 export function createAgentAccessApi(args: {
@@ -122,6 +142,24 @@ export function createAgentAccessApi(args: {
       await client.del(
         `/v1/agents/${encodeURIComponent(agentId)}/access/${encodeURIComponent(memberId)}`,
       );
+    },
+
+    async mintManagementGrant(agentId, { teamId, scopes }) {
+      const row = await client.post<Partial<AgentManagementGrant> | null>(
+        `/v1/agents/${encodeURIComponent(agentId)}/management-grants`,
+        { teamId, scopes },
+      );
+      if (!row?.grant || !row.nonce || !row.requesterActorId) {
+        throw new Error("Management grant response was incomplete.");
+      }
+      return {
+        grant: row.grant,
+        expiresAt: row.expiresAt ?? null,
+        nonce: row.nonce,
+        requesterActorId: row.requesterActorId,
+        targetAgentId: row.targetAgentId ?? agentId,
+        scopes: Array.isArray(row.scopes) ? row.scopes : scopes,
+      };
     },
 
     async canManageAgent(agentId, memberActorId) {

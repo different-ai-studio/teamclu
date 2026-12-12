@@ -29,6 +29,9 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context};
@@ -720,6 +723,125 @@ where
     }
 }
 
+/// One install at a time: the background check and an owner's request share
+/// the binary they swap.
+static INSTALLING: AtomicBool = AtomicBool::new(false);
+
+struct InstallingGuard;
+
+impl InstallingGuard {
+    fn acquire() -> Option<Self> {
+        INSTALLING
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for InstallingGuard {
+    fn drop(&mut self) {
+        INSTALLING.store(false, Ordering::Release);
+    }
+}
+
+type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
+/// How the daemon restarts into an installed update: whether a turn is
+/// running, and how to ask it to exit. Cloned into each requested update.
+#[derive(Clone)]
+pub struct RestartHook {
+    pub is_busy: Arc<dyn Fn() -> BoxFuture<bool> + Send + Sync>,
+    pub request_shutdown: Arc<dyn Fn() -> BoxFuture<()> + Send + Sync>,
+}
+
+/// What [`requested_update`] found or did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Requested {
+    /// This daemon does not update itself (desktop sidecar, container, source
+    /// build); the reason says what does.
+    Unsupported {
+        current: String,
+        reason: String,
+    },
+    UpToDate {
+        current: String,
+        latest: String,
+    },
+    Available {
+        current: String,
+        latest: String,
+    },
+    /// The install runs in the background; the daemon restarts once idle.
+    Started {
+        current: String,
+        latest: String,
+    },
+    /// Another install is already running.
+    InProgress {
+        current: String,
+        latest: String,
+    },
+}
+
+/// The `DaemonUpdate` RPC: report the channel's version and, with `install`,
+/// install it and restart into it once no turn is running. Unlike the
+/// background check this ignores a version the machine rolled back — the owner
+/// asked for it — and needs no `[update] auto`.
+pub async fn requested_update(
+    install: bool,
+    hook: Option<RestartHook>,
+) -> anyhow::Result<Requested> {
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let Some(base) = channel_base() else {
+        return Ok(Requested::Unsupported {
+            current,
+            reason: "this build has no release channel".into(),
+        });
+    };
+    let target = match managed_binary() {
+        Ok(target) => target,
+        Err(reason) => return Ok(Requested::Unsupported { current, reason }),
+    };
+    let (_, manifest) = fetch_manifest(&base).await?;
+    let latest = manifest.version.trim().trim_start_matches('v').to_string();
+    if !is_newer(&latest, &current) {
+        return Ok(Requested::UpToDate { current, latest });
+    }
+    if !install {
+        return Ok(Requested::Available { current, latest });
+    }
+    let Some(hook) = hook else {
+        return Ok(Requested::Unsupported {
+            current,
+            reason: "the daemon is still starting; try again in a moment".into(),
+        });
+    };
+    let Some(guard) = InstallingGuard::acquire() else {
+        return Ok(Requested::InProgress { current, latest });
+    };
+    tokio::spawn(async move {
+        let _guard = guard;
+        let options = Options {
+            force: false,
+            respect_skip: false,
+        };
+        match update_installed(&target, &base, options).await {
+            Ok(Outcome::Installed { from, to }) => {
+                info!(%from, %to, "amuxd update installed on request");
+                let RestartHook {
+                    is_busy,
+                    request_shutdown,
+                } = hook;
+                restart_when_idle(&target, &to, move || is_busy(), move || request_shutdown())
+                    .await;
+            }
+            Ok(other) => debug!(?other, "requested amuxd update had nothing to install"),
+            Err(e) => warn!(error = %format!("{e:#}"), "requested amuxd update failed"),
+        }
+    });
+    Ok(Requested::Started { current, latest })
+}
+
 async fn run_background<B, BF, S, SF>(plan: Plan, is_busy: B, request_shutdown: S)
 where
     B: Fn() -> BF + Send + Sync + 'static,
@@ -733,9 +855,19 @@ where
         respect_skip: true,
     };
     loop {
-        match update_installed(&plan.target, &plan.base, options).await {
+        // An owner-requested install is running; it restarts the daemon itself.
+        let Some(guard) = InstallingGuard::acquire() else {
+            tokio::time::sleep(plan.interval).await;
+            continue;
+        };
+        let mut guard = Some(guard);
+        let checked = update_installed(&plan.target, &plan.base, options).await;
+        match checked {
             Ok(Outcome::Installed { from, to }) => {
                 info!(%from, %to, "amuxd update installed");
+                // Held until the restart: the binary on disk is already the
+                // new one, so a request now would only reinstall it.
+                let _guard = guard.take();
                 restart_when_idle(&plan.target, &to, is_busy, request_shutdown).await;
                 return;
             }
@@ -747,6 +879,7 @@ where
             }
             Err(e) => warn!(error = %format!("{e:#}"), "amuxd update check failed"),
         }
+        drop(guard);
         tokio::time::sleep(plan.interval).await;
     }
 }

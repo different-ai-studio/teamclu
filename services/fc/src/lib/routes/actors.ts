@@ -14,7 +14,13 @@ const AGENT_MANAGEMENT_SCOPES = new Set([
   "mcp:install",
   "mcp:uninstall",
   "mcp:retry",
+  "daemon:update",
 ]);
+
+// Scopes only the Agent's owner may be granted. Updating swaps the binary and
+// restarts the machine's daemon, so an admin grant someone handed out for
+// skills and MCP does not stretch to it.
+const OWNER_ONLY_AGENT_MANAGEMENT_SCOPES = new Set(["daemon:update"]);
 
 const DEFAULT_ACTOR_LIMIT = 200;
 const MAX_ACTOR_LIMIT = 500;
@@ -257,6 +263,9 @@ export function registerActors(router) {
       throw new ApiError(400, "validation_failed", "unsupported agent management scope");
     }
     const principal = await ctx.repository.authorizeAgentManagement(targetAgentId, teamId);
+    if (principal.isOwner !== true && scopes.some((scope) => OWNER_ONLY_AGENT_MANAGEMENT_SCOPES.has(scope))) {
+      throw new ApiError(403, "forbidden", "only the agent's owner can update its daemon");
+    }
     const result = await mintAgentManagementGrant({
       teamId: principal.teamId,
       requesterActorId: principal.requesterActorId,

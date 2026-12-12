@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ActivityIndicator,
+  Alert,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -21,7 +22,9 @@ import { GlassHeader, GLASS_HEADER_HEIGHT } from "../../../ui/GlassHeader";
 import { colors, hai, radii, spacing, typography } from "../../../ui/theme";
 import { PrimaryButton } from "../../../ui/button";
 import { actorKindLabelFor, actorStatusIcon } from "../actor-kind";
+import type { ActorClientVersion } from "../actor-api";
 import { isActorOnline, type Actor } from "../actor-types";
+import { newestDaemonVersion, type DaemonUpdateOutcome } from "../daemon-update";
 import type { AgentAuthorizedHuman } from "../connected-agent-types";
 import type { MemberActivityStats } from "../member-activity-stats";
 import { formatTokens } from "../team-stats";
@@ -99,6 +102,16 @@ export type ActorDetailScreenProps = {
   isMyDefaultAgent?: boolean;
   isSavingMyDefaultAgent?: boolean;
   onSetMyDefaultAgent?: (makeDefault: boolean) => void;
+  /**
+   * The agent's daemon rows (`clientType: "daemon"`), most recently reported
+   * first. Null until loaded. Shown to everyone who can open the page.
+   */
+  daemonVersions?: ReadonlyArray<ActorClientVersion> | null;
+  /**
+   * Owner only: one `DaemonUpdate` RPC with a fresh grant. `install: false`
+   * checks, `install: true` installs. Omitted hides the update controls.
+   */
+  onDaemonUpdate?: (install: boolean) => Promise<DaemonUpdateOutcome>;
 };
 
 const HUMAN_PALETTE = [hai.basalt, hai.slate, hai.sage, hai.onyx];
@@ -180,6 +193,8 @@ export function ActorDetailScreen({
   resourceCounts,
   memberStats,
   onOpenMemberIdeas,
+  daemonVersions,
+  onDaemonUpdate,
 }: ActorDetailScreenProps) {
   const { t: tHook } = useTranslation();
   // Lists load a small copy; only opening the avatar fetches the original.
@@ -368,6 +383,15 @@ export function ActorDetailScreen({
                 <DetailRow label={tHook("Joined")} value={formatJoined(actor.createdAt)} />
               </View>
             </View>
+
+            {actor.actorType === "agent" ? (
+              <AgentDaemonSection
+                // A fresh actor starts with no stale check result.
+                key={actor.actorId}
+                onDaemonUpdate={onDaemonUpdate}
+                versions={daemonVersions ?? null}
+              />
+            ) : null}
 
             {actor.actorType === "agent" && onSetMyDefaultAgent ? (
               <View style={styles.section}>
@@ -692,6 +716,211 @@ function StatusRow({ label, status }: { label: string; status: string | null | u
       ) : (
         <Text style={styles.detailValue}>—</Text>
       )}
+    </View>
+  );
+}
+
+function versionLabel(version: string): string {
+  return /^v/i.test(version) ? version : `v${version}`;
+}
+
+function shortDeviceId(deviceId: string): string {
+  return deviceId.length > 8 ? deviceId.slice(0, 8) : deviceId || "—";
+}
+
+type DaemonUpdatePhase = "idle" | "checking" | "installing";
+
+/**
+ * The agent's daemon version(s) for everyone; for the owner, a check and an
+ * install. Each press spends its own grant (they are single-use), so the
+ * install after a check mints again rather than reusing the check's.
+ */
+function AgentDaemonSection({
+  onDaemonUpdate,
+  versions,
+}: {
+  onDaemonUpdate?: (install: boolean) => Promise<DaemonUpdateOutcome>;
+  versions: ReadonlyArray<ActorClientVersion> | null;
+}) {
+  const { t: tHook } = useTranslation();
+  const [phase, setPhase] = useState<DaemonUpdatePhase>("idle");
+  const [outcome, setOutcome] = useState<DaemonUpdateOutcome | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const busy = phase !== "idle";
+  const newest = versions ? newestDaemonVersion(versions) : null;
+
+  const run = (install: boolean) => {
+    if (!onDaemonUpdate || busy) return;
+    setPhase(install ? "installing" : "checking");
+    setError(null);
+    void onDaemonUpdate(install)
+      .then((next) => setOutcome(next))
+      .catch((err) => {
+        setError(
+          err instanceof Error && err.message
+            ? err.message
+            : install
+              ? tHook("Couldn't start the daemon update.")
+              : tHook("Couldn't check for daemon updates."),
+        );
+      })
+      .finally(() => setPhase("idle"));
+  };
+
+  const confirmInstall = (latestVersion: string) => {
+    Alert.alert(
+      tHook("Update daemon?"),
+      tHook(
+        "The daemon installs {{version}} and restarts once no turn is running.",
+        { version: versionLabel(latestVersion) },
+      ),
+      [
+        { text: tHook("Cancel"), style: "cancel" },
+        { text: tHook("Update"), onPress: () => run(true) },
+      ],
+    );
+  };
+
+  return (
+    <View style={styles.section}>
+      <SectionEyebrow label={tHook("DAEMON")} style={styles.sectionEyebrow} />
+      <View style={styles.card}>
+        {versions === null ? (
+          <View style={styles.detailRow}>
+            <Text style={styles.detailLabel}>{tHook("Version")}</Text>
+            <ActivityIndicator color={colors.slate} />
+          </View>
+        ) : versions.length === 0 ? (
+          <View style={styles.detailRow}>
+            <Text style={styles.detailLabel}>{tHook("Version")}</Text>
+            <Text style={styles.detailValue}>{tHook("Not reported")}</Text>
+          </View>
+        ) : versions.length === 1 ? (
+          <View style={styles.detailRow}>
+            <Text style={styles.detailLabel}>{tHook("Version")}</Text>
+            <Text numberOfLines={1} selectable style={styles.detailValue}>
+              {versionLabel(versions[0].version)}
+              {versions[0].lastReportedAt ? (
+                <Text style={styles.daemonReportedAt}>
+                  {`  ${formatRelativeTime(versions[0].lastReportedAt)}`}
+                </Text>
+              ) : null}
+            </Text>
+          </View>
+        ) : (
+          <>
+            <DetailRow
+              label={tHook("Newest version")}
+              selectable
+              value={newest ? versionLabel(newest) : "—"}
+            />
+            {versions.map((row) => (
+              <View key={`${row.deviceId}-${row.version}`}>
+                <Hairline />
+                <View style={styles.detailRow}>
+                  <Text style={styles.detailLabel}>
+                    {tHook("Device {{id}}", { id: shortDeviceId(row.deviceId) })}
+                  </Text>
+                  <Text numberOfLines={1} selectable style={styles.detailValue}>
+                    {versionLabel(row.version)}
+                    {row.lastReportedAt ? (
+                      <Text style={styles.daemonReportedAt}>
+                        {`  ${formatRelativeTime(row.lastReportedAt)}`}
+                      </Text>
+                    ) : null}
+                  </Text>
+                </View>
+              </View>
+            ))}
+          </>
+        )}
+
+        {onDaemonUpdate ? (
+          <>
+            <Hairline />
+            <Pressable
+              accessibilityRole="button"
+              disabled={busy}
+              onPress={() => run(false)}
+              style={({ pressed }) => [
+                styles.managementRow,
+                pressed && !busy ? styles.managementRowPressed : null,
+                busy ? styles.managementRowDisabled : null,
+              ]}
+              testID="actorDetail.daemonCheckUpdate"
+            >
+              <Ionicons color={hai.slate} name="refresh" size={18} />
+              <View style={styles.managementBody}>
+                <Text style={styles.neutralActionTitle}>{tHook("Check for updates")}</Text>
+              </View>
+              {phase === "checking" ? <ActivityIndicator color={colors.slate} /> : null}
+            </Pressable>
+
+            {outcome?.status === "up_to_date" ? (
+              <Text style={styles.daemonStatus}>
+                {tHook("Up to date ({{version}})", {
+                  version: versionLabel(outcome.currentVersion),
+                })}
+              </Text>
+            ) : null}
+
+            {outcome?.status === "update_available" ? (
+              <>
+                <Hairline />
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={busy}
+                  onPress={() => confirmInstall(outcome.latestVersion)}
+                  style={({ pressed }) => [
+                    styles.managementRow,
+                    pressed && !busy ? styles.managementRowPressed : null,
+                    busy ? styles.managementRowDisabled : null,
+                  ]}
+                  testID="actorDetail.daemonInstallUpdate"
+                >
+                  <Ionicons color={hai.cinnabar} name="arrow-up-circle-outline" size={18} />
+                  <View style={styles.managementBody}>
+                    <Text style={styles.neutralActionTitle}>
+                      {tHook("Update to {{version}}", {
+                        version: versionLabel(outcome.latestVersion),
+                      })}
+                    </Text>
+                    <Text style={styles.managementHelper}>
+                      {tHook("Running {{version}}. The daemon restarts once idle.", {
+                        version: versionLabel(outcome.currentVersion),
+                      })}
+                    </Text>
+                  </View>
+                  {phase === "installing" ? <ActivityIndicator color={colors.slate} /> : null}
+                </Pressable>
+              </>
+            ) : null}
+
+            {outcome?.status === "started" || outcome?.status === "in_progress" ? (
+              <Text style={styles.daemonStatus}>
+                {tHook("Updating — restarts when idle")}
+              </Text>
+            ) : null}
+
+            {outcome?.status === "unsupported" ? (
+              <View style={styles.daemonStatusBlock}>
+                <Text style={styles.daemonStatusTitle}>
+                  {tHook("Updates with the desktop app or its installer")}
+                </Text>
+                {outcome.detail ? (
+                  <Text style={styles.managementHelper}>{outcome.detail}</Text>
+                ) : null}
+              </View>
+            ) : null}
+
+            {error ? (
+              <Text style={styles.daemonError} testID="actorDetail.daemonUpdateError">
+                {error}
+              </Text>
+            ) : null}
+          </>
+        ) : null}
+      </View>
     </View>
   );
 }
@@ -1131,6 +1360,32 @@ const styles = StyleSheet.create({
   detailLabel: {
     color: colors.basalt,
     ...typography.body,
+  },
+  daemonError: {
+    color: hai.cinnabar,
+    paddingBottom: spacing.md,
+    paddingHorizontal: spacing.md,
+    ...typography.caption,
+  },
+  daemonReportedAt: {
+    color: colors.slate,
+    ...typography.caption,
+  },
+  daemonStatus: {
+    color: colors.basalt,
+    paddingBottom: spacing.md,
+    paddingHorizontal: spacing.md,
+    ...typography.caption,
+  },
+  daemonStatusBlock: {
+    gap: 2,
+    paddingBottom: spacing.md,
+    paddingHorizontal: spacing.md,
+  },
+  daemonStatusTitle: {
+    color: colors.basalt,
+    ...typography.caption,
+    fontWeight: "600",
   },
   detailRow: {
     alignItems: "center",

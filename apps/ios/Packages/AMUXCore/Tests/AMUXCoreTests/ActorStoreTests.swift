@@ -23,6 +23,18 @@ final class ActorStoreTests: XCTestCase {
         )
     }
 
+    func testDaemonUpdateGrantUsesStoreTeamAndDaemonUpdateScope() async throws {
+        let ctx = try makeContext()
+        let repo = MockActorRepository()
+        let store = ActorStore(teamID: "t-1", repository: repo, modelContext: ctx)
+        let grant = try await store.daemonUpdateGrant(agentID: "agent-9")
+        XCTAssertEqual(grant.targetAgentID, "agent-9")
+        let sent = await repo.lastGrantRequest
+        XCTAssertEqual(sent?.agentID, "agent-9")
+        XCTAssertEqual(sent?.teamID, "t-1")
+        XCTAssertEqual(sent?.scopes, ["daemon:update"])
+    }
+
     func testReloadPopulates() async throws {
         let ctx = try makeContext()
         let repo = MockActorRepository()
@@ -322,5 +334,16 @@ private actor MockActorRepository: ActorRepository {
     func getEffectiveDefaultAgent(teamID: String) async throws -> String? {
         if let e = nextError { nextError = nil; throw e }
         return effectiveDefaultAgentID
+    }
+    func listClientVersions(actorID: String) async throws -> [ActorClientVersion] {
+        if let e = nextError { nextError = nil; throw e }
+        return []
+    }
+    private(set) var lastGrantRequest: (agentID: String, teamID: String, scopes: [String])?
+    func createManagementGrant(agentID: String, teamID: String, scopes: [String]) async throws -> AgentManagementGrant {
+        lastGrantRequest = (agentID, teamID, scopes)
+        if let e = nextError { nextError = nil; throw e }
+        return AgentManagementGrant(grant: "g", expiresAt: nil, nonce: "n",
+                                    requesterActorID: "me", targetAgentID: agentID, scopes: scopes)
     }
 }

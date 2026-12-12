@@ -1082,6 +1082,69 @@ public final class TeamcluService {
         return (response.success, response.error)
     }
 
+    /// Builds the `DaemonUpdate` RPC. `requestID` MUST be the grant's `nonce`
+    /// — the daemon verifies the grant against this exact request id — and
+    /// the requester is the grant's (server-authoritative) requester actor.
+    nonisolated static func makeDaemonUpdateRequest(grant: AgentManagementGrant,
+                                                    fallbackRequesterActorID: String,
+                                                    install: Bool) -> Teamclu_RpcRequest {
+        var update = Teamclu_DaemonUpdateRequest()
+        update.managementGrant = grant.grant
+        update.install = install
+
+        var rpcReq = Teamclu_RpcRequest()
+        rpcReq.requestID = grant.nonce
+        rpcReq.requesterActorID = grant.requesterActorID.isEmpty
+            ? fallbackRequesterActorID
+            : grant.requesterActorID
+        rpcReq.method = .daemonUpdate(update)
+        return rpcReq
+    }
+
+    /// Extracts the `DaemonUpdateResult` from a response, throwing the
+    /// daemon's error on `success == false`.
+    nonisolated static func daemonUpdateResult(from response: Teamclu_RpcResponse?) throws -> Teamclu_DaemonUpdateResult {
+        guard let response else { throw DaemonUpdateRPCError.timeout }
+        guard response.success else {
+            throw DaemonUpdateRPCError.failed(response.error.isEmpty ? "daemon update failed" : response.error)
+        }
+        guard case .daemonUpdateResult(let result)? = response.result else {
+            throw DaemonUpdateRPCError.missingResult
+        }
+        return result
+    }
+
+    /// Asks the agent's daemon to check for (`install == false`) or install
+    /// (`install == true`) a newer amuxd, spending one `daemon:update` grant.
+    /// The timeout is generous because the daemon fetches the release
+    /// manifest before it answers.
+    public func daemonUpdateRpc(targetActorID: String,
+                                grant: AgentManagementGrant,
+                                install: Bool,
+                                timeout: TimeInterval = 30) async throws -> Teamclu_DaemonUpdateResult {
+        guard let rpcClient, let mqtt else { throw DaemonUpdateRPCError.notConfigured }
+        guard !targetActorID.isEmpty else { throw DaemonUpdateRPCError.failed("no target actor id") }
+
+        let rpcReq = Self.makeDaemonUpdateRequest(grant: grant,
+                                                  fallbackRequesterActorID: requesterActorID,
+                                                  install: install)
+        await ensureOwnRpcResSubscribed()
+        if rpcReq.requesterActorID != localMemberId {
+            // The reply goes to the grant's requester; make sure its
+            // response topic is subscribed even if PeerList has not yet
+            // resolved our own actor id. Never unsubscribed — same shared
+            // standing-sub rule as `ensureOwnRpcResSubscribed`.
+            try? await mqtt.subscribe(MQTTTopics.actorRpcResponse(teamID: teamId,
+                                                                  actorID: rpcReq.requesterActorID))
+        }
+
+        let response = await rpcClient.invoke(request: rpcReq,
+                                               teamID: teamId,
+                                               targetActorID: targetActorID,
+                                               timeout: timeout)
+        return try Self.daemonUpdateResult(from: response)
+    }
+
     /// Sets the runtime's ACP session model. The daemon mirrors the choice
     /// into its `current_model_per_agent` map and re-publishes the retained
     /// `{actor}/state` snapshot, so subscribers see the model flip without

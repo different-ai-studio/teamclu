@@ -284,4 +284,21 @@ public final class ActorStore {
             return nil
         }
     }
+
+    /// Client builds `actorID` has reported. Throws instead of setting
+    /// `errorMessage`: the caller shows the failure in its own section, and a
+    /// version lookup failing must not paint the store-wide error.
+    public func clientVersions(actorID: String) async throws -> [ActorClientVersion] {
+        try await repository.listClientVersions(actorID: actorID)
+    }
+
+    /// A single-use `daemon:update` grant for `agentID` in this store's team.
+    /// Owner only — the server answers 403 otherwise.
+    public func daemonUpdateGrant(agentID: String) async throws -> AgentManagementGrant {
+        try await repository.createManagementGrant(
+            agentID: agentID,
+            teamID: teamID,
+            scopes: [AgentManagementGrant.daemonUpdateScope]
+        )
+    }
 }

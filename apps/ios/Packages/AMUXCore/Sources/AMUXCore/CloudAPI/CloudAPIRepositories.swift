@@ -591,6 +591,27 @@ public actor CloudAPIActorRepository: ActorRepository {
         try await client.postVoid("/v1/heartbeat", body: CloudEmptyBody())
     }
 
+    public func listClientVersions(actorID: String) async throws -> [ActorClientVersion] {
+        let row: CloudActor = try await client.get("/v1/actors/\(Self.enc(actorID))")
+        return row.clientVersionRecords
+    }
+
+    public func createManagementGrant(agentID: String, teamID: String, scopes: [String]) async throws -> AgentManagementGrant {
+        let body = CloudManagementGrantRequest(teamId: teamID, scopes: scopes)
+        let row: CloudManagementGrant = try await client.post(
+            "/v1/agents/\(Self.enc(agentID))/management-grants",
+            body: body
+        )
+        return AgentManagementGrant(
+            grant: row.grant,
+            expiresAt: parseCloudDate(row.expiresAt),
+            nonce: row.nonce,
+            requesterActorID: row.requesterActorId,
+            targetAgentID: row.targetAgentId,
+            scopes: row.scopes ?? []
+        )
+    }
+
     public func removeActor(actorID: String) async throws {
         try await client.deleteVoid("/v1/actors/\(Self.enc(actorID))")
     }
@@ -1175,6 +1196,20 @@ private struct CloudActor: Decodable, Sendable {
     let lastActiveAt: String?
     let createdAt: String?
     let updatedAt: String?
+    /// Only on `GET /v1/actors/{id}`; absent from list rows.
+    let clientVersions: [CloudClientVersion]?
+
+    var clientVersionRecords: [ActorClientVersion] {
+        (clientVersions ?? []).map {
+            ActorClientVersion(
+                clientType: $0.clientType,
+                version: $0.version,
+                deviceID: $0.deviceId ?? "",
+                build: $0.build,
+                lastReportedAt: parseCloudDate($0.lastReportedAt)
+            )
+        }
+    }
 
     var record: ActorRecord {
         ActorRecord(
@@ -1200,6 +1235,28 @@ private struct CloudActor: Decodable, Sendable {
             phone: phone
         )
     }
+}
+
+private struct CloudClientVersion: Decodable, Sendable {
+    let clientType: String
+    let version: String
+    let deviceId: String?
+    let build: String?
+    let lastReportedAt: String?
+}
+
+private struct CloudManagementGrantRequest: Encodable, Sendable {
+    let teamId: String
+    let scopes: [String]
+}
+
+private struct CloudManagementGrant: Decodable, Sendable {
+    let grant: String
+    let expiresAt: String?
+    let nonce: String
+    let requesterActorId: String
+    let targetAgentId: String
+    let scopes: [String]?
 }
 
 private struct CloudInviteCreated: Decodable, Sendable {
