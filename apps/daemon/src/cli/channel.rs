@@ -1,8 +1,9 @@
 //! `amuxd channel …` — the team's channel bindings (WeCom, Feishu, …), for
-//! agents first and people second. One set of commands, one source:
-//! everything reads the team's team.toml and writes through the running
-//! daemon's `channel-set`, which stores credentials encrypted and reloads the
-//! channel. Output: the `amuxd app` contract.
+//! agents first and people second. `send` pushes through the running daemon's
+//! long connection (`channel-send`). Everything else reads the team's
+//! team.toml and writes through the running daemon's `channel-set`, which
+//! stores credentials encrypted and reloads the channel. Output: the `amuxd
+//! app` contract.
 //!
 //! `bind` / `unbind` / `list` were a second, offline set that wrote the file
 //! directly and printed text. `list` and `unbind` are now aliases of `ls` and
@@ -24,6 +25,9 @@ pub fn run(args: ChannelArgs) -> anyhow::Result<i32> {
         ChannelAction::Rm { platform } => remove(&platform),
         ChannelAction::Test { platform } => test_channel(&platform),
         ChannelAction::Reload => reload(),
+        ChannelAction::Send { platform } => super::channel_send::send(platform),
+        ChannelAction::Chats { platform } => super::channel_send::chats(platform),
+        ChannelAction::Bots { platform } => super::channel_send::bots(platform),
         ChannelAction::Bind(b) => {
             let (platform, patch) = bind_patch(b.platform);
             set_patch(platform, patch)

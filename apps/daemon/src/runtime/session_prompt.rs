@@ -389,6 +389,10 @@ they usually use this name or a close variant.\n\nParticipants:\n",
 /// skill-creation policy.)
 pub const CLI_LINE: &str = "Manage these with the `amuxd` CLI (each has `--help`): \
 scheduled jobs `amuxd cron`, agent roles `amuxd role`, chat channels `amuxd channel show|set`, \
+push a WeCom message now with `amuxd channel send wecom` (no cron job and no desktop app; \
+exit 0 and `data.delivery` `sent` means WeCom acked it, exit 8 with error code `queued` means \
+the text is waiting for the long connection and was not delivered), \
+list chats with `amuxd channel chats wecom`, \
 and syncing the team's shared folder `amuxd team sync`.";
 
 /// App management and troubleshooting entry points. Leave arguments to CLI help.
@@ -459,6 +463,8 @@ mod tests {
         assert!(text.contains("`amuxd app --help`"));
         assert!(text.contains("`amuxd app fc --help`"));
         assert!(text.contains("`amuxd app logs`"));
+        assert!(text.contains("`amuxd channel send wecom`"));
+        assert!(text.contains("`queued`"));
         assert!(!text.contains("manage_app"));
     }
 
