@@ -516,6 +516,28 @@ mod tests {
     }
 
     #[test]
+    fn python_bytecode_from_running_a_script_is_not_a_local_edit() {
+        let (_tmp, dir) = fixture();
+        write(&dir, "scripts/wecomapi.py", "print('hi')");
+        let m = build_manifest(&dir).unwrap();
+        write(
+            &dir,
+            "scripts/__pycache__/wecomapi.cpython-312.pyc",
+            "bytecode",
+        );
+        write(&dir, "scripts/legacy.pyc", "bytecode");
+        let paths = list_managed_paths(&dir).unwrap();
+        assert!(
+            !paths
+                .iter()
+                .any(|p| p.contains("pycache") || p.ends_with(".pyc")),
+            "{paths:?}"
+        );
+        assert!(paths.contains(&"scripts/wecomapi.py".to_string()));
+        assert_eq!(inspect(&dir, Some(&m)), DirtyState::Clean);
+    }
+
+    #[test]
     fn ds_store_is_never_managed_or_dirty() {
         let (_tmp, dir) = fixture();
         let m = build_manifest(&dir).unwrap();

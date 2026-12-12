@@ -17,6 +17,8 @@ describe('buildBeat', () => {
       route: 'chat/skills/task',
       lastLongTask: { durationMs: 2401, agoMs: 1500 },
       longTasksLastMinute: 2,
+      pendingInvokes: [],
+      slowInvokes: [],
     })
   })
 
