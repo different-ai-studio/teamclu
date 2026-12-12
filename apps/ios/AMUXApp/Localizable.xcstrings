@@ -81,6 +81,36 @@
         }
       }
     },
+    "Make personal": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设为个人"
+          }
+        }
+      }
+    },
+    "Make this agent personal?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "把这个 Agent 设为个人？"
+          }
+        }
+      }
+    },
+    "My agents": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "我的 Agent"
+          }
+        }
+      }
+    },
     "No agents yet": {
       "localizations": {
         "zh-Hans": {
@@ -97,6 +127,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "照片"
+          }
+        }
+      }
+    },
+    "Teammates lose access to this agent. You can share it again later.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "团队成员将无法再使用这个 Agent，之后可以重新共享给团队。"
           }
         }
       }
