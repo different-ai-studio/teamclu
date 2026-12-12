@@ -167,6 +167,15 @@ export interface WecomSsoConfig {
    * that get_customized_auth_url needs (with providerCorpId). Optional.
    */
   directory?: { template: WecomSuite; providerSecret: string };
+  /**
+   * Full suite-callback URLs of other deployments (TeamClu dev) that share
+   * this provider's single 登录授权 suite. The console takes one 指令回调 URL
+   * per provider, so only this deployment receives the login suite's
+   * suite_ticket; each one is forwarded as received — still signed and
+   * encrypted — and the receiver checks it with the same login key pair.
+   * Only the login suite's tickets go out: install and 代开发 events stay here.
+   */
+  loginTicketRelayUrls?: string[];
 }
 
 export interface SsoServiceDeps {
@@ -184,6 +193,8 @@ export interface SsoServiceDeps {
    * fire-and-forget with the error logged; tests collect and await it.
    */
   background?: (label: string, task: () => Promise<unknown>) => void;
+  /** HTTP for loginTicketRelayUrls. Defaults to globalThis.fetch. */
+  relayFetch?: typeof fetch;
 }
 
 /** WeCom's limit for get_customized_auth_url's state: 1–32 letters / digits. */
@@ -270,6 +281,22 @@ export function createSsoService(deps: SsoServiceDeps) {
     ((label: string, task: () => Promise<unknown>) => {
       void task().catch((e) => console.error(`sso: ${label} failed:`, e?.message ?? e));
     });
+  const relayFetch = deps.relayFetch ?? ((...a: Parameters<typeof fetch>) => globalThis.fetch(...a));
+
+  /** Forward one login-suite ticket callback, unchanged, to each relay URL. */
+  async function relayLoginTicket(urls: string[], query: URLSearchParams, body: string): Promise<void> {
+    await Promise.all(urls.map(async (raw) => {
+      const target = new URL(raw);
+      for (const [k, v] of query) target.searchParams.set(k, v);
+      const res = await relayFetch(target.toString(), {
+        method: "POST",
+        headers: { "Content-Type": "text/xml; charset=utf-8" },
+        body,
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res.ok) throw new Error(`login ticket relay to ${target.host} answered HTTP ${res.status}`);
+    }));
+  }
 
   /**
    * One log line per WeCom callback event, so an event that changes nothing
@@ -769,6 +796,11 @@ export function createSsoService(deps: SsoServiceDeps) {
           const ticket = xmlField(xml, "SuiteTicket");
           if (suiteId && ticket) {
             await store.saveSuiteTicket("wecom", suiteId, ticket);
+          }
+          const relayUrls = config.loginTicketRelayUrls ?? [];
+          if (suiteId && relayUrls.length && suiteId === config.loginSuite?.suiteId) {
+            const { query, body } = args;
+            background("login ticket relay", () => relayLoginTicket(relayUrls, query, body));
           }
         } else if (infoType === "cancel_auth") {
           // The company uninstalled the app: it no longer signs in anywhere.
