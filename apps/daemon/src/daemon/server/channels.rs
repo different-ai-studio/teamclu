@@ -886,13 +886,8 @@ impl DaemonServer {
             .unwrap_or("file")
             .to_string();
         let mime = teamclu_gateway::wecom::resolve_mime(&bytes, Some(&filename));
-        let bucket_path = format!(
-            "{}/{}/{}-{}",
-            mgr.team_id(),
-            session_id,
-            uuid::Uuid::new_v4(),
-            crate::channels::core::safe_object_name(&filename)
-        );
+        let bucket_path =
+            crate::channels::core::attachment_object_key(mgr.team_id(), &session_id, &filename);
         let stored = mgr
             .store()
             .upload_attachment(&bucket_path, bytes, &mime)
@@ -1002,13 +997,8 @@ impl DaemonServer {
         let size = bytes.len();
         // Same team/session-scoped layout the inbound path uses, so both
         // directions land in one place.
-        let bucket_path = format!(
-            "{}/{}/{}-{}",
-            mgr.team_id(),
-            session_id,
-            uuid::Uuid::new_v4(),
-            crate::channels::core::safe_object_name(&filename)
-        );
+        let bucket_path =
+            crate::channels::core::attachment_object_key(mgr.team_id(), &session_id, &filename);
         let uploaded = store
             .upload_attachment(&bucket_path, bytes, &mime)
             .await
