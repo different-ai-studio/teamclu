@@ -1,10 +1,8 @@
 name: CI
 
-# Docs-only changes skip CI. The ignore list is deliberately narrow: only
-# docs/ and the root-level Markdown files, which no build or test reads.
-# Markdown elsewhere is NOT ignored — the daemon include_str!s SKILL.md and
-# knowledge templates, so those files are inputs. No check is required on main
-# today; if one becomes required, a skipped run would leave it pending.
+# Branch pushes skip documentation-only changes. PRs always start CI so the
+# required Cloud API and database checks can report a result on dev.
+# Markdown outside docs/ or the repository root can be a build input.
 on:
   push:
     branches: [main, dev]
@@ -13,9 +11,6 @@ on:
       - '*.md'
   pull_request:
     branches: [main, dev]
-    paths-ignore:
-      - 'docs/**'
-      - '*.md'
 
 # A new push to a PR supersedes the run in flight. Branch pushes each keep
 # their own result.

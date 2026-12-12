@@ -8,7 +8,10 @@ storage, and logs.
 ## Before opening the dev PR
 
 Fill in **Deployment Dependencies** in the [PR template](../../.github/PULL_REQUEST_TEMPLATE.md).
-Write `None` if the change has no deployment dependencies.
+Write `None` if the change has no deployment dependencies. Otherwise, add
+one `Reference` block per dependency with separate `Dev` and `Prod` status
+lines and a `Rollout` line. The **PR format** check re-runs when you edit
+the PR description.
 
 - Link each related `teamclu-infra` or `teamclu-k8s` PR or tracking issue.
   Describe the specific dependency, such as a RAM permission, RRSA binding,
