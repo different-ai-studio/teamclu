@@ -1159,5 +1159,19 @@
   "Scan again": "Scan again",
   "Enter this number on your computer to confirm the sign-in": "Enter this number on your computer to confirm the sign-in",
   "Sign in with a link?": "Sign in with a link?",
-  "Only continue if you opened the \"Sign in on your phone\" QR code on your own computer.": "Only continue if you opened the \"Sign in on your phone\" QR code on your own computer."
+  "Only continue if you opened the \"Sign in on your phone\" QR code on your own computer.": "Only continue if you opened the \"Sign in on your phone\" QR code on your own computer.",
+  "DAEMON": "DAEMON",
+  "Not reported": "Not reported",
+  "Newest version": "Newest version",
+  "Device {{id}}": "Device {{id}}",
+  "Up to date ({{version}})": "Up to date ({{version}})",
+  "Update to {{version}}": "Update to {{version}}",
+  "Running {{version}}. The daemon restarts once idle.": "Running {{version}}. The daemon restarts once idle.",
+  "Update daemon?": "Update daemon?",
+  "The daemon installs {{version}} and restarts once no turn is running.": "The daemon installs {{version}} and restarts once no turn is running.",
+  "Update": "Update",
+  "Updating — restarts when idle": "Updating — restarts when idle",
+  "Updates with the desktop app or its installer": "Updates with the desktop app or its installer",
+  "Couldn't check for daemon updates.": "Couldn't check for daemon updates.",
+  "Couldn't start the daemon update.": "Couldn't start the daemon update."
 }

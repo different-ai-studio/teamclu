@@ -120,6 +120,34 @@ test("management grant route authorizes the caller and binds the target", async 
   }
 });
 
+test("daemon:update is granted to the agent's owner only", async () => {
+  const previous = process.env.AGENT_MANAGEMENT_GRANT_SECRET;
+  process.env.AGENT_MANAGEMENT_GRANT_SECRET = SECRET;
+  try {
+    const handler = managementRoute("POST", "/v1/agents/:agentActorId/management-grants");
+    const call = (isOwner: boolean, scopes: string[]) =>
+      handler({
+        params: { agentActorId: "agent-1" },
+        json: { teamId: "team-1", scopes },
+        repository: {
+          authorizeAgentManagement: async () => ({ teamId: "team-1", requesterActorId: "member-1", isOwner }),
+        },
+      });
+
+    // An admin grant (not the owner) covers skills but not the daemon update.
+    await assert.rejects(call(false, ["daemon:update"]), (err: any) => err.statusCode === 403);
+    await assert.rejects(call(false, ["skills:list", "daemon:update"]), (err: any) => err.statusCode === 403);
+    const admin = await call(false, ["skills:list"]);
+    assert.deepEqual((await verifyAgentManagementGrant(admin.body.grant)).scopes, ["skills:list"]);
+
+    const owner = await call(true, ["daemon:update"]);
+    assert.deepEqual((await verifyAgentManagementGrant(owner.body.grant)).scopes, ["daemon:update"]);
+  } finally {
+    if (previous === undefined) delete process.env.AGENT_MANAGEMENT_GRANT_SECRET;
+    else process.env.AGENT_MANAGEMENT_GRANT_SECRET = previous;
+  }
+});
+
 test("target Agent is the only caller allowed to verify a management grant", async () => {
   const previous = process.env.AGENT_MANAGEMENT_GRANT_SECRET;
   process.env.AGENT_MANAGEMENT_GRANT_SECRET = SECRET;

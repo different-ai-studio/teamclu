@@ -189,10 +189,33 @@ message RpcRequest {
     // Liveness only. Answered with `success = true` and no result. See
     // `ActorPresence.fast_liveness` for when a client may rely on it.
     PingRequest ping = 51;
+    DaemonUpdateRequest daemon_update = 52;
   }
 }
 
 message PingRequest {}
+
+// Ask the Agent's daemon about, or for, a self-update. Owner only: the grant is
+// one Cloud API mints for scope "daemon:update" (POST
+// /v1/agents/{id}/management-grants), and this RpcRequest's request_id must be
+// its nonce. Only a standalone install (`<amuxd home>/bin/amuxd`) updates itself;
+// a desktop sidecar or container answers status "unsupported".
+message DaemonUpdateRequest {
+  string management_grant = 1;
+  // false: report the running and the channel's version. true: also install the
+  // channel's newer build and restart into it once no turn is running.
+  bool install = 2;
+}
+
+message DaemonUpdateResult {
+  string current_version = 1;
+  // The release channel's version; empty when it could not be read.
+  string latest_version = 2;
+  // "up_to_date" | "update_available" | "started" | "in_progress" | "unsupported"
+  string status = 3;
+  // Why, for "unsupported"; otherwise empty.
+  string detail = 4;
+}
 
 // An AcpCommand addressed by (actor, session) instead of by a spawn id.
 //
@@ -257,6 +280,7 @@ message RpcResponse {
     RuntimeCommandResult runtime_command_result = 38;
     AgentCapabilityManagementResult agent_capability_management_result = 39;
     SessionPermissionModeResult session_permission_mode_result = 50;
+    DaemonUpdateResult daemon_update_result = 51;
   }
 }
 

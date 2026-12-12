@@ -527,7 +527,15 @@ struct ActorDetailView: View {
         return agent.id.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var canManageWorkspaces: Bool {
+    /// Whether the signed-in user owns this agent (`ConnectedAgent.isOwner`).
+    /// Gates the daemon update controls; the server enforces it again when
+    /// minting the `daemon:update` grant.
+    private var isAgentOwner: Bool {
+        guard actor.isAgent else { return false }
+        return connectedAgentsStore?.agents.first(where: { $0.id == actor.actorId })?.isOwner ?? false
+    }
+
+        private var canManageWorkspaces: Bool {
         !routeActorID.isEmpty &&
         mqtt.connectionState == .connected
     }
@@ -580,6 +588,16 @@ struct ActorDetailView: View {
                                    value: actor.createdAt.formatted(date: .abbreviated, time: .shortened))
                 }
                 .listRowBackground(Color.amux.paper)
+            }
+            if actor.isAgent {
+                AgentDaemonSection(
+                    agentID: actor.actorId,
+                    store: store,
+                    teamcluService: teamcluService,
+                    isOwner: isAgentOwner,
+                    isOnline: actor.isOnline(currentActorID: currentActorID,
+                                             devicePresence: heroDevicePresence)
+                )
             }
             if !actor.isMember, let store = authorizedHumansStore {
                 Section("Authorized Members") {

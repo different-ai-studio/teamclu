@@ -274,6 +274,87 @@ pub(crate) struct AgentManagementCtx {
         Arc<AsyncMutex<HashMap<String, (std::time::Instant, crate::proto::teamclu::RpcResponse)>>>,
 }
 
+/// The `DaemonUpdate` RPC. Owner only, through a Cloud API grant for scope
+/// `daemon:update` bound to this request id (the requester field alone is an
+/// unauthenticated payload value). Checking needs the grant too: an Agent's
+/// version and update state are its owner's business.
+pub(crate) async fn handle_daemon_update(
+    backend: Arc<dyn Backend>,
+    hook: Option<crate::self_update::RestartHook>,
+    request: &crate::proto::teamclu::RpcRequest,
+    update: crate::proto::teamclu::DaemonUpdateRequest,
+) -> crate::proto::teamclu::RpcResponse {
+    use crate::proto::teamclu::{rpc_response, DaemonUpdateResult, RpcResponse};
+    use crate::self_update::Requested;
+
+    let fail = |error: String| RpcResponse {
+        request_id: request.request_id.clone(),
+        success: false,
+        error,
+        requester_client_id: request.requester_client_id.clone(),
+        requester_actor_id: request.requester_actor_id.clone(),
+        result: None,
+    };
+    let request_id = request.request_id.trim();
+    if request_id.is_empty() {
+        return fail("invalid_request: request_id is required".into());
+    }
+    if let Err(e) = backend
+        .verify_agent_management_grant(
+            &update.management_grant,
+            "daemon:update",
+            &request.requester_actor_id,
+            request_id,
+        )
+        .await
+    {
+        warn!(
+            requester_actor_id = %request.requester_actor_id,
+            "daemon update refused: {e}"
+        );
+        return fail(format!("management_forbidden: {e}"));
+    }
+
+    let outcome = match crate::self_update::requested_update(update.install, hook).await {
+        Ok(outcome) => outcome,
+        Err(e) => return fail(format!("update_check_failed: {e:#}")),
+    };
+    let (current_version, latest_version, status, detail) = match outcome {
+        Requested::Unsupported { current, reason } => {
+            (current, String::new(), "unsupported", reason)
+        }
+        Requested::UpToDate { current, latest } => (current, latest, "up_to_date", String::new()),
+        Requested::Available { current, latest } => {
+            (current, latest, "update_available", String::new())
+        }
+        Requested::Started { current, latest } => (current, latest, "started", String::new()),
+        Requested::InProgress { current, latest } => {
+            (current, latest, "in_progress", String::new())
+        }
+    };
+    info!(
+        requester_actor_id = %request.requester_actor_id,
+        install = update.install,
+        %status,
+        "daemon update RPC"
+    );
+    RpcResponse {
+        request_id: request.request_id.clone(),
+        success: true,
+        error: String::new(),
+        requester_client_id: request.requester_client_id.clone(),
+        requester_actor_id: request.requester_actor_id.clone(),
+        result: Some(rpc_response::Result::DaemonUpdateResult(
+            DaemonUpdateResult {
+                current_version,
+                latest_version,
+                status: status.into(),
+                detail,
+            },
+        )),
+    }
+}
+
 fn management_failure(
     request: &crate::proto::teamclu::RpcRequest,
     code: &str,
@@ -399,6 +480,20 @@ impl DaemonServer {
             tokio::spawn(async move {
                 let response =
                     Self::handle_agent_capability_management(&ctx, &request, management).await;
+                publish_rpc_response(publisher.as_ref(), &res_topic, &response).await;
+            });
+            return;
+        }
+
+        // Same reason: the version check fetches the release manifest.
+        if let Some(crate::proto::teamclu::rpc_request::Method::DaemonUpdate(update)) =
+            request.method.clone()
+        {
+            let backend = self.backend.clone();
+            let hook = self.update_restart_hook.clone();
+            let publisher = self.publisher_handle.clone();
+            tokio::spawn(async move {
+                let response = handle_daemon_update(backend, hook, &request, update).await;
                 publish_rpc_response(publisher.as_ref(), &res_topic, &response).await;
             });
             return;
@@ -577,6 +672,15 @@ impl DaemonServer {
             // (mqtt/fast_liveness.rs). It lands here over local HTTP, and from
             // the broker in support mode, where `handle_rpc_request` has
             // already refused it.
+            Some(Method::DaemonUpdate(update)) => {
+                handle_daemon_update(
+                    self.backend.clone(),
+                    self.update_restart_hook.clone(),
+                    &request,
+                    update.clone(),
+                )
+                .await
+            }
             Some(Method::Ping(_)) => RpcResponse {
                 request_id: request.request_id.clone(),
                 success: true,
@@ -2003,5 +2107,74 @@ mod agent_management_tests {
             .expect("workspace server must reach the inventory");
         assert_eq!(own.source, "personal");
         assert!(!own.read_only);
+    }
+}
+
+#[cfg(test)]
+mod daemon_update_tests {
+    use super::handle_daemon_update;
+    use crate::backend::mock::MockBackend;
+    use crate::backend::Backend;
+    use crate::proto::teamclu::{rpc_response, DaemonUpdateRequest, RpcRequest};
+    use std::sync::Arc;
+
+    fn request(grant: &str) -> (RpcRequest, DaemonUpdateRequest) {
+        let update = DaemonUpdateRequest {
+            management_grant: grant.into(),
+            install: true,
+        };
+        let request = RpcRequest {
+            request_id: "nonce-1".into(),
+            requester_actor_id: "owner-1".into(),
+            ..Default::default()
+        };
+        (request, update)
+    }
+
+    #[tokio::test]
+    async fn refuses_without_a_daemon_update_grant() {
+        let mock = Arc::new(MockBackend::with_identity("team-x", "agent-1"));
+        mock.state().agent_management_grant_error = Some("grant expired".into());
+        let backend: Arc<dyn Backend> = mock.clone();
+        let (req, update) = request("bad-grant");
+
+        let response = handle_daemon_update(backend, None, &req, update).await;
+
+        assert!(!response.success);
+        assert!(
+            response.error.starts_with("management_forbidden"),
+            "{}",
+            response.error
+        );
+        // Checked against the owner-only scope, bound to this request id.
+        let verifications = mock.state().agent_management_verifications.clone();
+        assert_eq!(
+            verifications,
+            vec![(
+                "bad-grant".to_string(),
+                "daemon:update".to_string(),
+                "owner-1".to_string(),
+                "nonce-1".to_string()
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_daemon_that_does_not_update_itself_says_so() {
+        // A test binary is not the standalone install under <amuxd home>/bin,
+        // which is exactly the desktop-sidecar case.
+        let mock = Arc::new(MockBackend::with_identity("team-x", "agent-1"));
+        let backend: Arc<dyn Backend> = mock;
+        let (req, update) = request("good-grant");
+
+        let response = handle_daemon_update(backend, None, &req, update).await;
+
+        assert!(response.success, "{}", response.error);
+        let Some(rpc_response::Result::DaemonUpdateResult(result)) = response.result else {
+            panic!("expected a DaemonUpdateResult");
+        };
+        assert_eq!(result.status, "unsupported");
+        assert_eq!(result.current_version, env!("CARGO_PKG_VERSION"));
+        assert!(!result.detail.is_empty());
     }
 }

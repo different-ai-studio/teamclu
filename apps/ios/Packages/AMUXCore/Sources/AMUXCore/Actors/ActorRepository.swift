@@ -189,4 +189,11 @@ public protocol ActorRepository: Sendable {
     func setTeamDefaultAgent(teamID: String, agentID: String?) async throws -> String?
     /// The calling member's effective default (member default, else team default, else nil).
     func getEffectiveDefaultAgent(teamID: String) async throws -> String?
+    /// Client builds the actor has reported (`GET /v1/actors/{id}` → `clientVersions`).
+    /// Empty when the server sends none.
+    func listClientVersions(actorID: String) async throws -> [ActorClientVersion]
+    /// Mint a single-use management grant for `agentID` in `teamID`
+    /// (`POST /v1/agents/{id}/management-grants`). 403 unless the caller may
+    /// manage the agent for these scopes (`daemon:update` is owner-only).
+    func createManagementGrant(agentID: String, teamID: String, scopes: [String]) async throws -> AgentManagementGrant
 }

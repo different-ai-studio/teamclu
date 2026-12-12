@@ -1,6 +1,7 @@
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import {
   AddWorkspaceRequestSchema,
+  DaemonUpdateRequestSchema,
   RpcRequestSchema,
   RpcResponseSchema,
   RemoveParticipantRequestSchema,
@@ -10,6 +11,7 @@ import {
   RuntimeStopRequestSchema,
   SetModelRequestSchema,
   type AddWorkspaceResult,
+  type DaemonUpdateResult,
   type RemoveWorkspaceResult,
   type RpcResponse,
   type RuntimeStartResult,
@@ -70,6 +72,25 @@ export type SetModelArgs = {
   timeoutMs?: number;
 };
 
+export type DaemonUpdateArgs = {
+  targetActorId: string;
+  /** The `daemon:update` management grant (`POST /v1/agents/{id}/management-grants`). */
+  grant: string;
+  /**
+   * The grant's `nonce`. The daemon verifies the grant against this exact
+   * request id, so it is not generated here.
+   */
+  requestId: string;
+  /**
+   * The grant response's `requesterActorId` — what the grant is bound to.
+   * Defaults to the client's requester actor.
+   */
+  requesterActorId?: string;
+  /** false: only report versions. true: install the newer build too. */
+  install: boolean;
+  timeoutMs?: number;
+};
+
 type RuntimeRpcClientDeps = {
   mqtt: RuntimeRpcMqtt;
   teamId: string;
@@ -109,6 +130,13 @@ export type RuntimeRpcClient = {
    * session — the command went nowhere and must not be reported as sent.
    */
   runtimeCommand: (args: RuntimeCommandArgs) => Promise<{ dispatched: boolean }>;
+  /**
+   * Asks the agent's daemon for its running and its channel's latest version,
+   * and with `install: true` to update itself (it restarts once idle). Owner
+   * only: spends a single-use `daemon:update` grant whose nonce is the
+   * request id. Rejects with the daemon's error when `success` is false.
+   */
+  daemonUpdate: (args: DaemonUpdateArgs) => Promise<DaemonUpdateResult>;
 };
 
 export type RuntimeCommandArgs = {
@@ -119,6 +147,8 @@ export type RuntimeCommandArgs = {
 };
 
 const DEFAULT_TIMEOUT_MS = 15_000;
+/** The daemon reads the release manifest before it answers. */
+const DAEMON_UPDATE_TIMEOUT_MS = 30_000;
 
 function defaultRequesterClientId(actorId: string, requestId: string): string {
   const actorPart = actorId.trim().slice(0, 8) || "mobile";
@@ -723,6 +753,76 @@ export function createRuntimeRpcClient(deps: RuntimeRpcClientDeps): RuntimeRpcCl
         });
         timer = setTimeout(() => {
           finish(() => reject(new Error(`runtime_command timeout after ${timeoutMs}ms`)));
+        }, timeoutMs);
+        deps.mqtt
+          .publish(requestTopic, toBinary(RpcRequestSchema, request), false)
+          .catch((err) => {
+            finish(() => reject(err instanceof Error ? err : new Error(String(err))));
+          });
+      });
+    },
+    daemonUpdate(args) {
+      const teamId = deps.teamId.trim();
+      const targetActorId = args.targetActorId.trim();
+      const requestId = args.requestId.trim();
+      const requesterActorId = (args.requesterActorId ?? deps.requesterActorId).trim();
+      if (!teamId) return Promise.reject(new Error("team id is required"));
+      if (!targetActorId) return Promise.reject(new Error("target actor id is required"));
+      if (!args.grant) return Promise.reject(new Error("management grant is required"));
+      if (!requestId) return Promise.reject(new Error("request id is required"));
+
+      const request = create(RpcRequestSchema, {
+        requestId,
+        requesterClientId:
+          deps.requesterClientId?.(requestId) ??
+          defaultRequesterClientId(requesterActorId, requestId),
+        requesterActorId,
+        method: {
+          case: "daemonUpdate",
+          value: create(DaemonUpdateRequestSchema, {
+            managementGrant: args.grant,
+            install: args.install,
+          }),
+        },
+      });
+      const requestTopic = `amux/${teamId}/${targetActorId}/rpc/req`;
+      // Daemon replies on the requester's actor namespace (rpc.rs:50-53).
+      const responseTopic = `amux/${teamId}/${requesterActorId || targetActorId}/rpc/res`;
+      const timeoutMs = args.timeoutMs ?? DAEMON_UPDATE_TIMEOUT_MS;
+
+      return new Promise<DaemonUpdateResult>((resolve, reject) => {
+        let settled = false;
+        let unsubscribe = () => {};
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        const finish = (fn: () => void) => {
+          if (settled) return;
+          settled = true;
+          if (timer) clearTimeout(timer);
+          unsubscribe();
+          fn();
+        };
+        unsubscribe = deps.mqtt.subscribe(responseTopic, (payload) => {
+          let response: RpcResponse;
+          try {
+            response = fromBinary(RpcResponseSchema, payload);
+          } catch {
+            return;
+          }
+          if (response.requestId !== requestId) return;
+          if (!response.success) {
+            finish(() => reject(new Error(response.error || "daemon_update rejected")));
+            return;
+          }
+          if (response.result.case !== "daemonUpdateResult") {
+            const unexpected = response.result.case;
+            finish(() => reject(new Error(`unexpected result variant: ${unexpected}`)));
+            return;
+          }
+          const result = response.result.value;
+          finish(() => resolve(result));
+        });
+        timer = setTimeout(() => {
+          finish(() => reject(new Error(`daemon_update timeout after ${timeoutMs}ms`)));
         }, timeoutMs);
         deps.mqtt
           .publish(requestTopic, toBinary(RpcRequestSchema, request), false)

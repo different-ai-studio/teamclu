@@ -5828,7 +5828,9 @@ paths:
         requester, the target Agent, the requested scopes, a short expiry, and
         one RPC request id (returned as `nonce`), which the requester must send
         as the `request_id` of the call it spends the grant on. User bearer
-        tokens are never forwarded to the target Agent.
+        tokens are never forwarded to the target Agent. `daemon:update`
+        (the `DaemonUpdate` RPC: check for and install a newer amuxd) is
+        granted to the Agent's owner only; an admin asking for it gets 403.
       tags: [Actors]
       parameters:
         - name: agentActorId
@@ -5861,6 +5863,7 @@ paths:
                       - mcp:install
                       - mcp:uninstall
                       - mcp:retry
+                      - daemon:update
       responses:
         "200":
           description: Short-lived management grant.

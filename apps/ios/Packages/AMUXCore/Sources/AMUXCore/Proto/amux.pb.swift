@@ -1782,7 +1782,7 @@ nonisolated extension Amux_Envelope: SwiftProtobuf.Message, SwiftProtobuf._Messa
           var hadOneofValue = false
           if let current = _storage._payload {
             hadOneofValue = true
-            if case .acpEvent(let m) = current {v = m}
+            if case .acpEvent(let m) = current {v = m; _storage._payload = nil}
           }
           try decoder.decodeSingularMessageField(value: &v)
           if let v = v {
@@ -1795,7 +1795,7 @@ nonisolated extension Amux_Envelope: SwiftProtobuf.Message, SwiftProtobuf._Messa
           var hadOneofValue = false
           if let current = _storage._payload {
             hadOneofValue = true
-            if case .sessionEvent(let m) = current {v = m}
+            if case .sessionEvent(let m) = current {v = m; _storage._payload = nil}
           }
           try decoder.decodeSingularMessageField(value: &v)
           if let v = v {
@@ -1957,7 +1957,7 @@ nonisolated extension Amux_AcpEvent: SwiftProtobuf.Message, SwiftProtobuf._Messa
         var hadOneofValue = false
         if let current = self.event {
           hadOneofValue = true
-          if case .thinking(let m) = current {v = m}
+          if case .thinking(let m) = current {v = m; self.event = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -1970,7 +1970,7 @@ nonisolated extension Amux_AcpEvent: SwiftProtobuf.Message, SwiftProtobuf._Messa
         var hadOneofValue = false
         if let current = self.event {
           hadOneofValue = true
-          if case .output(let m) = current {v = m}
+          if case .output(let m) = current {v = m; self.event = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -1983,7 +1983,7 @@ nonisolated extension Amux_AcpEvent: SwiftProtobuf.Message, SwiftProtobuf._Messa
         var hadOneofValue = false
         if let current = self.event {
           hadOneofValue = true
-          if case .toolUse(let m) = current {v = m}
+          if case .toolUse(let m) = current {v = m; self.event = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -1996,7 +1996,7 @@ nonisolated extension Amux_AcpEvent: SwiftProtobuf.Message, SwiftProtobuf._Messa
         var hadOneofValue = false
         if let current = self.event {
           hadOneofValue = true
-          if case .toolResult(let m) = current {v = m}
+          if case .toolResult(let m) = current {v = m; self.event = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2009,7 +2009,7 @@ nonisolated extension Amux_AcpEvent: SwiftProtobuf.Message, SwiftProtobuf._Messa
         var hadOneofValue = false
         if let current = self.event {
           hadOneofValue = true
-          if case .error(let m) = current {v = m}
+          if case .error(let m) = current {v = m; self.event = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2022,7 +2022,7 @@ nonisolated extension Amux_AcpEvent: SwiftProtobuf.Message, SwiftProtobuf._Messa
         var hadOneofValue = false
         if let current = self.event {
           hadOneofValue = true
-          if case .permissionRequest(let m) = current {v = m}
+          if case .permissionRequest(let m) = current {v = m; self.event = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2035,7 +2035,7 @@ nonisolated extension Amux_AcpEvent: SwiftProtobuf.Message, SwiftProtobuf._Messa
         var hadOneofValue = false
         if let current = self.event {
           hadOneofValue = true
-          if case .statusChange(let m) = current {v = m}
+          if case .statusChange(let m) = current {v = m; self.event = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2048,7 +2048,7 @@ nonisolated extension Amux_AcpEvent: SwiftProtobuf.Message, SwiftProtobuf._Messa
         var hadOneofValue = false
         if let current = self.event {
           hadOneofValue = true
-          if case .availableCommands(let m) = current {v = m}
+          if case .availableCommands(let m) = current {v = m; self.event = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2061,7 +2061,7 @@ nonisolated extension Amux_AcpEvent: SwiftProtobuf.Message, SwiftProtobuf._Messa
         var hadOneofValue = false
         if let current = self.event {
           hadOneofValue = true
-          if case .planUpdate(let m) = current {v = m}
+          if case .planUpdate(let m) = current {v = m; self.event = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2074,7 +2074,7 @@ nonisolated extension Amux_AcpEvent: SwiftProtobuf.Message, SwiftProtobuf._Messa
         var hadOneofValue = false
         if let current = self.event {
           hadOneofValue = true
-          if case .raw(let m) = current {v = m}
+          if case .raw(let m) = current {v = m; self.event = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2373,7 +2373,7 @@ nonisolated extension Amux_AcpToolCallContent: SwiftProtobuf.Message, SwiftProto
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .text(let m) = current {v = m}
+          if case .text(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2386,7 +2386,7 @@ nonisolated extension Amux_AcpToolCallContent: SwiftProtobuf.Message, SwiftProto
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .diff(let m) = current {v = m}
+          if case .diff(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2399,7 +2399,7 @@ nonisolated extension Amux_AcpToolCallContent: SwiftProtobuf.Message, SwiftProto
         var hadOneofValue = false
         if let current = self.payload {
           hadOneofValue = true
-          if case .terminal(let m) = current {v = m}
+          if case .terminal(let m) = current {v = m; self.payload = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2917,7 +2917,7 @@ nonisolated extension Amux_AcpCommand: SwiftProtobuf.Message, SwiftProtobuf._Mes
         var hadOneofValue = false
         if let current = self.command {
           hadOneofValue = true
-          if case .sendPrompt(let m) = current {v = m}
+          if case .sendPrompt(let m) = current {v = m; self.command = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2930,7 +2930,7 @@ nonisolated extension Amux_AcpCommand: SwiftProtobuf.Message, SwiftProtobuf._Mes
         var hadOneofValue = false
         if let current = self.command {
           hadOneofValue = true
-          if case .cancel(let m) = current {v = m}
+          if case .cancel(let m) = current {v = m; self.command = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2943,7 +2943,7 @@ nonisolated extension Amux_AcpCommand: SwiftProtobuf.Message, SwiftProtobuf._Mes
         var hadOneofValue = false
         if let current = self.command {
           hadOneofValue = true
-          if case .grantPermission(let m) = current {v = m}
+          if case .grantPermission(let m) = current {v = m; self.command = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2956,7 +2956,7 @@ nonisolated extension Amux_AcpCommand: SwiftProtobuf.Message, SwiftProtobuf._Mes
         var hadOneofValue = false
         if let current = self.command {
           hadOneofValue = true
-          if case .denyPermission(let m) = current {v = m}
+          if case .denyPermission(let m) = current {v = m; self.command = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2969,7 +2969,7 @@ nonisolated extension Amux_AcpCommand: SwiftProtobuf.Message, SwiftProtobuf._Mes
         var hadOneofValue = false
         if let current = self.command {
           hadOneofValue = true
-          if case .startAgent(let m) = current {v = m}
+          if case .startAgent(let m) = current {v = m; self.command = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2982,7 +2982,7 @@ nonisolated extension Amux_AcpCommand: SwiftProtobuf.Message, SwiftProtobuf._Mes
         var hadOneofValue = false
         if let current = self.command {
           hadOneofValue = true
-          if case .stopAgent(let m) = current {v = m}
+          if case .stopAgent(let m) = current {v = m; self.command = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -2995,7 +2995,7 @@ nonisolated extension Amux_AcpCommand: SwiftProtobuf.Message, SwiftProtobuf._Mes
         var hadOneofValue = false
         if let current = self.command {
           hadOneofValue = true
-          if case .requestHistory(let m) = current {v = m}
+          if case .requestHistory(let m) = current {v = m; self.command = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3008,7 +3008,7 @@ nonisolated extension Amux_AcpCommand: SwiftProtobuf.Message, SwiftProtobuf._Mes
         var hadOneofValue = false
         if let current = self.command {
           hadOneofValue = true
-          if case .requestTurnHistory(let m) = current {v = m}
+          if case .requestTurnHistory(let m) = current {v = m; self.command = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3021,7 +3021,7 @@ nonisolated extension Amux_AcpCommand: SwiftProtobuf.Message, SwiftProtobuf._Mes
         var hadOneofValue = false
         if let current = self.command {
           hadOneofValue = true
-          if case .answerQuestion(let m) = current {v = m}
+          if case .answerQuestion(let m) = current {v = m; self.command = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3411,7 +3411,7 @@ nonisolated extension Amux_SessionEvent: SwiftProtobuf.Message, SwiftProtobuf._M
         var hadOneofValue = false
         if let current = self.event {
           hadOneofValue = true
-          if case .promptAccepted(let m) = current {v = m}
+          if case .promptAccepted(let m) = current {v = m; self.event = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3424,7 +3424,7 @@ nonisolated extension Amux_SessionEvent: SwiftProtobuf.Message, SwiftProtobuf._M
         var hadOneofValue = false
         if let current = self.event {
           hadOneofValue = true
-          if case .promptRejected(let m) = current {v = m}
+          if case .promptRejected(let m) = current {v = m; self.event = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3437,7 +3437,7 @@ nonisolated extension Amux_SessionEvent: SwiftProtobuf.Message, SwiftProtobuf._M
         var hadOneofValue = false
         if let current = self.event {
           hadOneofValue = true
-          if case .permissionResolved(let m) = current {v = m}
+          if case .permissionResolved(let m) = current {v = m; self.event = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {
@@ -3450,7 +3450,7 @@ nonisolated extension Amux_SessionEvent: SwiftProtobuf.Message, SwiftProtobuf._M
         var hadOneofValue = false
         if let current = self.event {
           hadOneofValue = true
-          if case .historyBatch(let m) = current {v = m}
+          if case .historyBatch(let m) = current {v = m; self.event = nil}
         }
         try decoder.decodeSingularMessageField(value: &v)
         if let v = v {

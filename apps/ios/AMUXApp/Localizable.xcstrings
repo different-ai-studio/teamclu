@@ -81,6 +81,46 @@
         }
       }
     },
+    "Loading version…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在读取版本…"
+          }
+        }
+      }
+    },
+    "Make personal": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设为个人"
+          }
+        }
+      }
+    },
+    "Make this agent personal?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "把这个 Agent 设为个人？"
+          }
+        }
+      }
+    },
+    "My agents": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "我的 Agent"
+          }
+        }
+      }
+    },
     "No agents yet": {
       "localizations": {
         "zh-Hans": {
@@ -91,12 +131,92 @@
         }
       }
     },
+    "No version reported yet.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未上报版本。"
+          }
+        }
+      }
+    },
+    "Not connected to the message broker.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未连接到消息服务。"
+          }
+        }
+      }
+    },
     "Photo": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "照片"
+          }
+        }
+      }
+    },
+    "Running %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前版本 %@"
+          }
+        }
+      }
+    },
+    "Teammates lose access to this agent. You can share it again later.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "团队成员将无法再使用这个 Agent，之后可以重新共享给团队。"
+          }
+        }
+      }
+    },
+    "The agent did not answer in time.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent 未及时响应。"
+          }
+        }
+      }
+    },
+    "The agent is offline. Updates can be checked once it is back online.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent 离线，上线后才能检查更新。"
+          }
+        }
+      }
+    },
+    "The agent returned no update result.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent 没有返回更新结果。"
+          }
+        }
+      }
+    },
+    "The daemon restarts once it is idle.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "daemon 会在空闲时重启。"
           }
         }
       }
@@ -4837,6 +4957,16 @@
         }
       }
     },
+    "Unexpected status: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未知状态：%@"
+          }
+        }
+      }
+    },
     "Unknown": {
       "localizations": {
         "zh-Hans": {
@@ -4933,6 +5063,66 @@
           "stringUnit": {
             "state": "translated",
             "value": "未命名会话"
+          }
+        }
+      }
+    },
+    "Up to date (%@)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已是最新（%@）"
+          }
+        }
+      }
+    },
+    "Update": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新"
+          }
+        }
+      }
+    },
+    "Update the daemon to %@?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将 daemon 更新到 %@？"
+          }
+        }
+      }
+    },
+    "Update to %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新到 %@"
+          }
+        }
+      }
+    },
+    "Updates with the desktop app or however it was installed.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "随桌面端或其安装方式更新。"
+          }
+        }
+      }
+    },
+    "Updating — the daemon restarts automatically once it is idle.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在更新，空闲时会自动重启。"
           }
         }
       }

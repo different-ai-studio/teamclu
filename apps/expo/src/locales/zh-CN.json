@@ -1159,5 +1159,19 @@
   "Scan again": "重新扫码",
   "Enter this number on your computer to confirm the sign-in": "在电脑上输入这个数字以确认登录",
   "Sign in with a link?": "用链接登录？",
-  "Only continue if you opened the \"Sign in on your phone\" QR code on your own computer.": "只有当你自己在电脑上打开了「在手机上登录」二维码时才继续。"
+  "Only continue if you opened the \"Sign in on your phone\" QR code on your own computer.": "只有当你自己在电脑上打开了「在手机上登录」二维码时才继续。",
+  "DAEMON": "守护进程",
+  "Not reported": "未上报",
+  "Newest version": "最新版本",
+  "Device {{id}}": "设备 {{id}}",
+  "Up to date ({{version}})": "已是最新（{{version}}）",
+  "Update to {{version}}": "更新到 {{version}}",
+  "Running {{version}}. The daemon restarts once idle.": "当前 {{version}}。守护进程会在空闲后重启。",
+  "Update daemon?": "更新守护进程？",
+  "The daemon installs {{version}} and restarts once no turn is running.": "守护进程会安装 {{version}}，并在没有进行中的对话后重启。",
+  "Update": "更新",
+  "Updating — restarts when idle": "正在更新 — 空闲后重启",
+  "Updates with the desktop app or its installer": "随桌面端或其安装包更新",
+  "Couldn't check for daemon updates.": "无法检查守护进程更新。",
+  "Couldn't start the daemon update.": "无法开始更新守护进程。"
 }
