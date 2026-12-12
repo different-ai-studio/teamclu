@@ -1321,7 +1321,8 @@ public final class TeamcluService {
         sessionId: String,
         initialPrompt: String,
         resetBackendBinding: Bool = false,
-        permissionMode: SessionPermissionMode? = nil
+        permissionMode: SessionPermissionMode? = nil,
+        modelID: String = ""
     ) async -> RuntimeStartOutcome {
         guard let rpcClient else { return .rejected(reason: "mqtt not configured") }
         guard !targetActorID.isEmpty else { return .rejected(reason: "no target actor id") }
@@ -1339,6 +1340,8 @@ public final class TeamcluService {
             start.permissionMode = permissionMode.wireValue
             start.rememberPermission = true
         }
+        // Empty = the agent's default model.
+        start.modelID = modelID
 
         var rpcReq = Teamclu_RpcRequest()
         rpcReq.requestID = String(UUID().uuidString.prefix(8)).lowercased()

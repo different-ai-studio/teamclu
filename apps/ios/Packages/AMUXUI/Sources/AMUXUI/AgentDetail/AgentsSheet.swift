@@ -255,7 +255,8 @@ struct AgentsSheet: View {
     }
 }
 
-private extension SessionPermissionMode {
+/// Shared with `AddAgentConfigView`.
+extension SessionPermissionMode {
     var title: LocalizedStringKey {
         switch self {
         case .ask: return "Ask"

@@ -39,6 +39,11 @@ public final class AgentPresenceStore {
 
     public private(set) var byActorID: [String: Entry] = [:]
 
+    /// Each agent's device-level model catalog (`ActorPresence.catalog_models`).
+    /// Attachments carry the same list, but only for sessions the agent is
+    /// already in; inviting it into a new one needs the list beforehand.
+    public private(set) var catalogByActorID: [String: [AvailableModel]] = [:]
+
     public init() {}
 
     /// Record what a retained publish said. Callers pass `presence.online`
@@ -50,6 +55,17 @@ public final class AgentPresenceStore {
         byActorID[id] = Entry(online: online, updatedAt: at)
     }
 
+    /// Record the model catalog a non-empty retained publish carried.
+    public func recordCatalog(actorID: String, models: [AvailableModel]) {
+        let id = actorID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty else { return }
+        if catalogByActorID[id] != models { catalogByActorID[id] = models }
+    }
+
+    public func catalogModels(forAgent actorID: String) -> [AvailableModel] {
+        catalogByActorID[actorID] ?? []
+    }
+
     public func presence(forAgent actorID: String) -> AgentDevicePresence {
         guard let entry = byActorID[actorID] else { return .unknown }
         return entry.online ? .online : .offline
@@ -59,5 +75,6 @@ public final class AgentPresenceStore {
     /// entry would outlive the subscription that produced it.
     public func clear() {
         byActorID.removeAll()
+        catalogByActorID.removeAll()
     }
 }
