@@ -1,4 +1,4 @@
-import { provisionWorkbenchReader, type WorkbenchReaderProvision } from "./app-sql-reader-provision.js";
+import { provisionWorkbenchReader } from "./app-sql-reader-provision.js";
 import postgres from "postgres";
 import { appSchemaName, appRoleName, orgDatabaseName } from "./pg-name.js";
 import { logPgNotice, withoutStatementContext } from "./pg-notice.js";
@@ -162,7 +162,7 @@ export interface ProvisionAppPostgresParams {
   appId: string;
   slug: string;
   password: string;
-  workbenchReader?: WorkbenchReaderProvision;
+  workbenchReaderPassword?: string;
   /** See {@link ProvisionParams.preserveExistingPassword}. */
   preserveExistingPassword?: boolean;
 }
@@ -192,7 +192,7 @@ export async function provisionAppPostgres(
       baseUrl: orgDbUrl,
       preserveExistingPassword: params.preserveExistingPassword,
     });
-    const reader = params.workbenchReader;
+    const reader = params.workbenchReaderPassword;
     if (!reader) return await ensure(sql);
     return await sql.begin(async tx => {
       const conn = await ensure(tx);

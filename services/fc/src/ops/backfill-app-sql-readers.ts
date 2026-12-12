@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { executeWorkbenchSql } from "../lib/provisioning/app-data-sql.js";
 import {
-  appSqlWorkbenchConfig, workbenchReaderProvision,
+  appSqlWorkbenchConfig, automaticWorkbenchPassword,
 } from "../lib/provisioning/app-sql-reader-config.js";
 import { connectForProvisioning, readAppsAdminUrl, withDatabaseName } from "../lib/provisioning/app-postgres.js";
 import { provisionWorkbenchReader, type WorkbenchReaderTarget } from "../lib/provisioning/app-sql-reader-provision.js";
@@ -31,20 +31,18 @@ async function main(args: string[]) {
   }
 
   for (const target of targets) {
-    const reader = workbenchReaderProvision(config, target);
-    if (!reader) {
-      console.error(`${target.appId}: invalid SQL workbench reader configuration`);
-      process.exitCode = 1;
+    const password = automaticWorkbenchPassword(config, target);
+    if (!password) {
+      console.log(`${target.appId}: existing manual reader configuration unchanged`);
       continue;
     }
     const sql = connectForProvisioning(withDatabaseName(adminUrl, orgDatabaseName(target.orgId)));
     try {
       if (mode === "--apply") {
-        const verify = () => executeWorkbenchSql(adminUrl, target, reader.password, {
+        const verify = () => executeWorkbenchSql(adminUrl, target, password, {
           mode: "query", sql: "select 1", operationId: randomUUID(),
         }, new AbortController().signal);
-        if (reader.existing) await verify();
-        await sql.begin(tx => provisionWorkbenchReader(tx, target, reader));
+        await sql.begin(tx => provisionWorkbenchReader(tx, target, password));
         await verify();
         console.log(`${target.appId}: reader provisioned and verified`);
       } else {

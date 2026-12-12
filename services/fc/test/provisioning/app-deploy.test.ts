@@ -873,13 +873,12 @@ test("finalizeDeploy runs migrations before rotating the password or touching th
         assert.deepEqual(params.migrations, migrations);
         assert.equal(params.gitCommitSha, "a".repeat(40));
         assert.equal(params.orgId, "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
-        assert.match(params.workbenchReader?.password ?? "", /^[A-Za-z0-9_-]{43}$/);
+        assert.match(params.workbenchReaderPassword ?? "", /^[A-Za-z0-9_-]{43}$/);
         return { applied: ["0001_tasks.sql"] };
       },
       provisionDb: async (_adminUrl, params) => {
         calls.push("provisionDb");
-        assert.equal(params.workbenchReader?.existing, false);
-        assert.match(params.workbenchReader?.password ?? "", /^[A-Za-z0-9_-]{43}$/);
+        assert.match(params.workbenchReaderPassword ?? "", /^[A-Za-z0-9_-]{43}$/);
         return { schema: "app_demo", role: "app_role", database: "tc_org_x", connectionString: "postgres://app_role:pw@host:5432/tc_org_x" };
       },
       fcOps: {

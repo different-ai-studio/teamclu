@@ -2,7 +2,6 @@ import postgres from "postgres";
 import { createHash, randomBytes } from "node:crypto";
 import { ApiError } from "../http-utils.js";
 import { provisionAppPostgres, withDatabaseName } from "./app-postgres.js";
-import type { WorkbenchReaderProvision } from "./app-sql-reader-provision.js";
 import { APP_MIGRATION_ADVISORY_NAMESPACE } from "./pg-name.js";
 
 /**
@@ -402,7 +401,7 @@ export interface RunAppMigrationsParams {
   slug: string;
   migrations: AppMigration[];
   gitCommitSha?: string | null;
-  workbenchReader?: WorkbenchReaderProvision;
+  workbenchReaderPassword?: string;
 }
 
 type Connect = (url: string) => ReturnType<typeof postgres>;
@@ -470,7 +469,7 @@ export async function runAppMigrations(
     slug: params.slug,
     password: randomBytes(18).toString("base64url"),
     preserveExistingPassword: true,
-    workbenchReader: params.workbenchReader,
+    workbenchReaderPassword: params.workbenchReaderPassword,
   }, connect);
   assertSafe(conn.role);
   assertSafe(conn.schema);

@@ -15,12 +15,11 @@ export function appSqlWorkbenchConfig(env: NodeJS.ProcessEnv): AppSqlWorkbenchCo
     const passwords: unknown = JSON.parse(env.APPS_SQL_WORKBENCH_ROLE_PASSWORDS ?? "{}");
     if (!passwords || typeof passwords !== "object" || Array.isArray(passwords)) return undefined;
     const encodedKey = env.APPS_SQL_WORKBENCH_READER_KEY;
-    if (encodedKey && !/^[a-f0-9]{64}$/i.test(encodedKey)) return undefined;
     return {
       controlUrl,
       coordinationKey,
       passwords: passwords as Record<string, unknown>,
-      readerKey: encodedKey ? Buffer.from(encodedKey, "hex") : undefined,
+      readerKey: encodedKey && /^[a-f0-9]{64}$/i.test(encodedKey) ? Buffer.from(encodedKey, "hex") : undefined,
     };
   } catch {
     return undefined;
@@ -38,10 +37,4 @@ export function automaticWorkbenchPassword(config: AppSqlWorkbenchConfig | undef
 export function workbenchPassword(config: AppSqlWorkbenchConfig | undefined, target: { orgId: string; appId: string }): string | undefined {
   const password = config?.passwords[target.appId];
   return typeof password === "string" && password ? password : automaticWorkbenchPassword(config, target);
-}
-
-export function workbenchReaderProvision(config: AppSqlWorkbenchConfig | undefined, target: { orgId: string; appId: string }) {
-  if (!config?.readerKey) return undefined;
-  const password = workbenchPassword(config, target);
-  return password ? { password, existing: Object.hasOwn(config.passwords, target.appId) } : undefined;
 }
