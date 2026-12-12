@@ -1,3 +1,5 @@
+import { workbenchPassword, type AppSqlWorkbenchConfig } from "./app-sql-reader-config.js";
+export { appSqlWorkbenchConfig } from "./app-sql-reader-config.js";
 import postgres from "postgres";
 import { appRoleName, appSchemaName, orgDatabaseName } from "./pg-name.js";
 import { withDatabaseName } from "./app-postgres.js";
@@ -783,31 +785,12 @@ export interface AppDataOps {
   deleteRow(target: AppDataTarget, input: DeleteRowInput): Promise<void>;
 }
 
-interface AppSqlWorkbenchConfig {
-  controlUrl: string;
-  coordinationKey: string;
-  passwords: Record<string, unknown>;
-}
-
-export function appSqlWorkbenchConfig(env: NodeJS.ProcessEnv): AppSqlWorkbenchConfig | undefined {
-  const controlUrl = env.APPS_SQL_WORKBENCH_CONTROL_URL?.trim();
-  const coordinationKey = env.APPS_SQL_WORKBENCH_COORDINATION_KEY;
-  if (env.APPS_SQL_WORKBENCH_LOGGING_VERIFIED !== "1" || !controlUrl || !coordinationKey) return undefined;
-  try {
-    const passwords: unknown = JSON.parse(env.APPS_SQL_WORKBENCH_ROLE_PASSWORDS ?? "{}");
-    if (!passwords || typeof passwords !== "object" || Array.isArray(passwords)) return undefined;
-    return { controlUrl, coordinationKey, passwords: passwords as Record<string, unknown> };
-  } catch {
-    return undefined;
-  }
-}
-
 export function makeAppDataOps(
   adminUrl: string, connect?: ConnectOrgDb, workbench?: AppSqlWorkbenchConfig,
 ): AppDataOps {
   const opts = { adminUrl, connect };
   function workbenchTarget(target: AppDataTarget) {
-    const password = workbench?.passwords[target.appId];
+    const password = workbenchPassword(workbench, target);
     if (!workbench || typeof password !== "string" || !password) throw workbenchUnavailable();
     return { ...workbench, password };
   }

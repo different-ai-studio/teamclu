@@ -861,16 +861,24 @@ test("finalizeDeploy runs migrations before rotating the password or touching th
   await finalizeDeploy(
     {
       appsAdminUrl: "postgres://host:5432/postgres",
+      env: {
+        APPS_SQL_WORKBENCH_LOGGING_VERIFIED: "1",
+        APPS_SQL_WORKBENCH_CONTROL_URL: "postgres://host/control",
+        APPS_SQL_WORKBENCH_COORDINATION_KEY: "test-coordination-key",
+        APPS_SQL_WORKBENCH_READER_KEY: "12".repeat(32),
+      },
       runMigrations: async (adminUrl, params) => {
         calls.push("runMigrations");
         assert.equal(adminUrl, "postgres://host:5432/postgres");
         assert.deepEqual(params.migrations, migrations);
         assert.equal(params.gitCommitSha, "a".repeat(40));
         assert.equal(params.orgId, "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+        assert.match(params.workbenchReaderPassword ?? "", /^[A-Za-z0-9_-]{43}$/);
         return { applied: ["0001_tasks.sql"] };
       },
-      provisionDb: async () => {
+      provisionDb: async (_adminUrl, params) => {
         calls.push("provisionDb");
+        assert.match(params.workbenchReaderPassword ?? "", /^[A-Za-z0-9_-]{43}$/);
         return { schema: "app_demo", role: "app_role", database: "tc_org_x", connectionString: "postgres://app_role:pw@host:5432/tc_org_x" };
       },
       fcOps: {
