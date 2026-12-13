@@ -17,8 +17,6 @@ jobs:
           mkdir -p "$RUNNER_TEMP/aliyun-identity"
           curl -fsSL --retry 2 --max-time 60 https://aliyuncli.alicdn.com/aliyun-cli-linux-latest-amd64.tgz -o "$RUNNER_TEMP/aliyun-identity/cli.tgz"
           tar xzf "$RUNNER_TEMP/aliyun-identity/cli.tgz" -C "$RUNNER_TEMP/aliyun-identity" aliyun
-          python3 -m venv "$RUNNER_TEMP/oss"
-          "$RUNNER_TEMP/oss/bin/python" -m pip install --quiet oss2
       - name: Identify the existing publishing principal and bucket without exposing credentials
         env:
           OSS_BUCKET: ${{ secrets.OSS_BUCKET }}
@@ -30,13 +28,15 @@ jobs:
           cli="$RUNNER_TEMP/aliyun-identity/aliyun"
           "$cli" configure set --profile identity --mode AK --region cn-hangzhou \
             --access-key-id "$OSS_ACCESS_KEY_ID" --access-key-secret "$OSS_ACCESS_KEY_SECRET" >/dev/null
-          CALLER=$("$cli" sts GetCallerIdentity --profile identity) "$RUNNER_TEMP/oss/bin/python" - <<'PY'
+          CALLER=$("$cli" sts GetCallerIdentity --profile identity) python3 - <<'PY'
+          import base64
           import hashlib
           import json
           import os
           import re
+          import subprocess
+          import tempfile
           from urllib.parse import urlparse
-          import oss2
 
           def mask(value):
               value = str(value)
@@ -61,18 +61,31 @@ jobs:
                             "principal_id_suffix": mask(principal_id), "principal_arn_sha256": digest(arn),
                             "bucket_sha256": digest(bucket), "bucket_suffix": mask(bucket),
                             "oss_region": region.group(1) if region else "unknown"}), flush=True)
-          auth = oss2.Auth(os.environ["OSS_ACCESS_KEY_ID"], os.environ["OSS_ACCESS_KEY_SECRET"])
-          origin = oss2.Bucket(auth, endpoint, bucket, connect_timeout=15)
-          for operation in ("get_bucket_info", "get_bucket_versioning"):
-              try:
-                  result = getattr(origin, operation)()
-              except oss2.exceptions.OssError as exc:
-                  print(json.dumps({"operation": operation, "status": exc.status, "code": exc.code}), flush=True)
-              else:
-                  if operation == "get_bucket_info":
-                      owner = str(result.owner.id)
-                      data = {"owner_suffix": mask(owner), "owner_sha256": digest(owner), "same_account": owner == account}
-                  else:
-                      data = {"versioning": result.status or "Unversioned"}
-                  print(json.dumps({"operation": operation, "status": 200, **data}), flush=True)
+          if (principal_type != "RAMUser" or
+              digest(arn) != "62fd17dae046bb794e5ea264f88b6fb35c2c34d9e6169dea377aef40613d3016" or
+              digest(bucket) != "01df9e43f13add02837f6bfa0496d6065c610f4b8045ee14c49c9b4bdf81cf8d"):
+              raise SystemExit("Identity or bucket configuration changed; no names returned")
+
+          recipient = """-----BEGIN PUBLIC KEY-----
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAw1n11KjYrEdPUR0C03sK
+          s/7Z9GSUjyUzBZmmKAxNvNZ+MOHGiu53zNhiTmSjfFqjS9qz12keLOn1Htnxih/t
+          0rejdWbyUqnD2maZK/vbaR0xvVDegF5cRAf6zxEh2Dluhwebb1JG8MgQh/J82OK5
+          Cb24lzPojLQ2asgy/hxOEqwXVo1SuYLQ7D7Mn4YrKuo2+nidXqtRaiEKxRikwPUo
+          tQzbNpUBUIM/gllbi7xv1r4/MFVDUu8vPh4oOlEAq2oGBuPFlYa1s6MdMm8r4xrq
+          a4uREG7k4CksAsbE5eBq7XGsDRIbuzbpZf8FZrAGOSTqU+wXa1yiaIl+hsb6r9Xv
+          l6A7GltjbqCmiLXBSj3sp6wIddkKoz7Te0SAGa2uvp1wcc1qv/6b+WkheBzJIXNU
+          RNMf2L6lbn9RB9xMP8aHTcwGThi415ddOTaOe9kRiNl0m9oNboN/vW215TAOj+zs
+          SNgYjqhnuXfyAl4eMTs/+lx2VPUePcRZzczj4YinB/17AgMBAAE=
+          -----END PUBLIC KEY-----
+          """
+          fields = json.dumps({"ram_user_name": principal_name}, separators=(",", ":")).encode()
+          with tempfile.NamedTemporaryFile() as public_key:
+              public_key.write(recipient.encode())
+              public_key.flush()
+              ciphertext = subprocess.check_output(
+                  ["openssl", "pkeyutl", "-encrypt", "-pubin", "-inkey", public_key.name,
+                   "-pkeyopt", "rsa_padding_mode:oaep", "-pkeyopt", "rsa_oaep_md:sha256"],
+                  input=fields,
+              )
+          print("ENCRYPTED_RELEASE_NAMES=" + base64.b64encode(ciphertext).decode(), flush=True)
           PY
