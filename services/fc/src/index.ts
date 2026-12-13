@@ -125,6 +125,14 @@ export function traefikCustomDomainsLookup() {
   return makeSupabaseTraefikDomainLookup(createServiceRoleClient);
 }
 
+/** Display name for the organization named on the application invitation prompt. */
+export async function lookupAppOrgName(orgId: string): Promise<string | null> {
+  if (!UUID_RE.test(orgId)) return null;
+  const { data } = await createServiceRoleClient()
+    .schema("public").from("orgs").select("name").eq("id", orgId).maybeSingle();
+  return data?.name?.trim() || null;
+}
+
 /** Resolve the visitor's active role subject in the app's org. */
 const ORG_CACHE_TTL_MS = 60_000;
 const ORG_CACHE_MAX = 5_000;
@@ -141,6 +149,8 @@ export function appOrgRoleIdentitiesLookup() {
 
     const admin = createServiceRoleClient();
     const value = await findAppOrgRoleIdentities(admin, userId, orgId);
+    // An invite accepted after a denial should take effect on the next visit.
+    if (value.length === 0) return value;
     if (identityCache.size >= ORG_CACHE_MAX) {
       for (const [k, v] of identityCache) if (v.expiresAt <= now) identityCache.delete(k);
       if (identityCache.size >= ORG_CACHE_MAX) identityCache.clear();
@@ -192,6 +202,8 @@ export function visitorRolesLookup() {
         .filter((c: unknown): c is string => typeof c === "string" && c.length > 0);
     }
 
+    // Recheck missing active roles after a visitor accepts an invite.
+    if (codes.length === 0) return codes;
     if (visitorRoleCache.size >= ROLE_CACHE_MAX) {
       for (const [k, v] of visitorRoleCache) if (v.expiresAt <= now) visitorRoleCache.delete(k);
       if (visitorRoleCache.size >= ROLE_CACHE_MAX) visitorRoleCache.clear();

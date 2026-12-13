@@ -58,6 +58,7 @@ export type GateApp = {
 
 export type GateDeps = {
   consumeWecomAppCode?: ConsumeWecomAppCode;
+  lookupOrgName?: (orgId: string) => Promise<string | null>;
   checkWecomLink?: (userId: string, scope: NonNullable<AppSessionClaims["wecom"]>) => Promise<boolean>;
   /**
    * Live `public.users.id` rows for this auth account with active role bindings
@@ -245,6 +246,19 @@ function accessDeniedPage(email: string, missingRole: boolean): Response {
   );
 }
 
+function joinOrganizationPage(orgName: string | null, returnUrl: string): Response {
+  const org = orgName ? `「${esc(orgName)}」` : "此应用所属组织";
+  return page(
+    "加入组织后访问",
+    `${statusIcon("lock")}<h1>加入组织后访问</h1>` +
+      `<p class="sub">请使用当前企微身份接受${org}的 TeamClu 邀请。没有邀请时，请联系组织管理员。</p>` +
+      `<a class="btn btn-primary" href="${esc(returnUrl)}">已加入，继续访问</a>` +
+      `<form method="post" action="${esc(APP_AUTH_LOGOUT_PATH)}">` +
+      `<button class="btn" type="submit">换一个账号</button></form>`,
+    403,
+  );
+}
+
 /**
  * Decide what happens to one request for a deployed app.
  *
@@ -321,6 +335,10 @@ export async function applyAuthGate(
   }
   if (admission.denial === "no_app_org") {
     return answered(misconfigured("该应用所属团队未关联组织"));
+  }
+  if (admission.denial === "wrong_org" && app.orgId && session.wecom?.orgId === app.orgId) {
+    const orgName = await deps.lookupOrgName?.(app.orgId).catch(() => null);
+    return answered(joinOrganizationPage(orgName ?? null, `${origin}${url.pathname}${url.search}`));
   }
   if (admission.denial === "wrong_org" || admission.denial === "missing_role") {
     return answered(accessDeniedPage(session.email, admission.denial === "missing_role"));

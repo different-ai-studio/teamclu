@@ -1038,3 +1038,43 @@ test("revoked WeCom binding rejects both a pending App exchange and a previously
     assert.equal(callback.response?.headers.get("set-cookie"), null);
   });
 });
+
+test("WeCom visitors without membership can return to the exact protected URL after joining", async () => {
+  await withEnv({}, async () => {
+    const { token } = await mintAppSession({
+      sub: "member", email: "member@teamclu.wecom", appId: APP_ID,
+      wecom: { orgId: ORG_A, tenantId: "bound-corp" },
+    });
+    const target = { ...app({ authAudience: "org" }), customDomain: "invite.example.com", customDomainVerifiedAt: "2026-12-13" };
+    const next = "/reports/day?filter=a%2Bb&repeat=a&repeat=b";
+    const request = () => new Request("https://invite.example.com" + next, { headers: { cookie: APP_COOKIE + "=" + token } });
+    let joined = false;
+    const gate = deps({
+      resolveRoleIdentities: async () => joined ? [IDENTITY_IN_ORG_A] : [],
+      lookupOrgName: async (orgId) => {
+        assert.equal(orgId, ORG_A);
+        return "财务 & 运营";
+      },
+    });
+
+    const denied = await applyAuthGate(request(), target, gate);
+    assert.equal(denied.response?.status, 403);
+    assert.equal(denied.identity, null);
+    const html = await denied.response!.text();
+    assert.match(html, /加入组织后访问/);
+    assert.match(html, /财务 &amp; 运营/);
+    assert.match(html, /href="https:\/\/invite\.example\.com\/reports\/day\?filter=a%2Bb&amp;repeat=a&amp;repeat=b"/);
+    assert.doesNotMatch(html, /member@teamclu\.wecom/);
+
+    joined = true;
+    const allowed = await applyAuthGate(request(), target, gate);
+    assert.equal(allowed.response, null);
+    assert.equal(allowed.identity?.userId, "member");
+
+    const restricted = await applyAuthGate(request(), { ...target,
+      authScope: "paths", authRules: [{ path: "/reports", auth: "required", roles: ["admin"] }],
+    }, gate);
+    assert.equal(restricted.response?.status, 403);
+    assert.doesNotMatch(await restricted.response!.text(), /加入组织后访问/);
+  });
+});
