@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { handleBusinessApiRequest } from "../src/lib/business-api.js";
 import {
+  deriveLoginMode,
   readCapabilityPackConnector,
   readCapabilityPackWrite,
 } from "../src/lib/validation/capability-pack.js";
@@ -183,6 +184,64 @@ test("a pack needs a skill or a connector, and cannot list a skill twice", () =>
         { partial: false },
       ),
     (err: any) => err.statusCode === 400 && /twice/.test(err.message),
+  );
+});
+
+test("a connector without loginMode is read the way its argv says", () => {
+  assert.equal(readCapabilityPackConnector(wecomConnector).loginMode, "qrcode");
+  assert.equal(
+    readCapabilityPackConnector({ ...wecomConnector, loginArgs: ["login"] }).loginMode,
+    "browser",
+  );
+  assert.equal(
+    readCapabilityPackConnector({ ...wecomConnector, loginArgs: [] }).loginMode,
+    "token",
+  );
+  assert.equal(
+    readCapabilityPackConnector({ ...wecomConnector, loginArgs: [], loginCheckArgs: [] }).loginMode,
+    "none",
+  );
+  assert.equal(deriveLoginMode([], []), "none");
+});
+
+test("loginMode must agree with the login argv", () => {
+  const bad = (patch: Record<string, unknown>, pattern: RegExp) =>
+    assert.throws(
+      () => readCapabilityPackConnector({ ...wecomConnector, ...patch }),
+      (err: any) => err.statusCode === 400 && pattern.test(err.message),
+    );
+  bad({ loginMode: "magic" }, /loginMode must be one of/);
+  bad({ loginMode: "qrcode", loginArgs: ["login"] }, /--output-qrcode/);
+  bad({ loginMode: "browser" }, /use loginMode qrcode/);
+  bad({ loginMode: "device_code", loginArgs: [] }, /needs loginArgs/);
+  bad({ loginMode: "token" }, /loginArgs must be empty/);
+  bad({ loginMode: "none", loginArgs: [] }, /must be empty/);
+  bad({ loginMode: "browser", loginArgs: ["login"], loginCheckArgs: [] }, /needs loginCheckArgs/);
+
+  const wrangler = readCapabilityPackConnector({
+    ...wecomConnector,
+    key: "wrangler",
+    npmPackage: "wrangler",
+    detectBin: "wrangler",
+    loginMode: "browser",
+    loginCheckArgs: ["whoami"],
+    loginArgs: ["login"],
+  });
+  assert.equal(wrangler.loginMode, "browser");
+  const token = readCapabilityPackConnector({
+    ...wecomConnector,
+    loginMode: "token",
+    loginArgs: [],
+    loginCheckArgs: [],
+  });
+  assert.equal(token.loginMode, "token");
+  assert.equal(
+    readCapabilityPackConnector({
+      ...wecomConnector,
+      loginMode: "device_code",
+      loginArgs: ["auth", "login", "--device"],
+    }).loginMode,
+    "device_code",
   );
 });
 

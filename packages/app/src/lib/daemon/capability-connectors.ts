@@ -1,4 +1,4 @@
-import type { CapabilityPackConnector } from "@/lib/backend/cloud-api/capability-packs";
+import type { CapabilityPackConnector, CapabilityPackLoginMode } from "@/lib/backend/cloud-api/capability-packs";
 import { daemonRequest } from "@/lib/daemon/daemon-local-client";
 
 export type ConnectorRuntimeStatus = "not_installed" | "version_too_low" | "not_logged_in" | "available";
@@ -12,8 +12,10 @@ export interface ConnectorProbe {
 
 export interface ConnectorLogin {
   id: string;
+  loginMode: CapabilityPackLoginMode;
   state: "running" | "exited";
   exitCode: number | null;
+  /** stdout + stderr so far, cleaned of terminal escapes. Grows while running. */
   output: string;
   qrPngBase64: string | null;
 }
@@ -28,6 +30,7 @@ function bodyOf(connector: CapabilityPackConnector) {
     minVersion: connector.minVersion,
     loginCheckArgs: connector.loginCheckArgs,
     loginArgs: connector.loginArgs,
+    loginMode: connector.loginMode,
     registryUrl: connector.registryUrl,
   };
 }
@@ -63,4 +66,11 @@ export async function startManagedConnectorLogin(connector: CapabilityPackConnec
 
 export function readManagedConnectorLogin(id: string) {
   return daemonRequest<ConnectorLogin>(`/v1/tools/connectors/login/${encodeURIComponent(id)}`);
+}
+
+export function cancelManagedConnectorLogin(id: string) {
+  return daemonRequest<{ cancelled: boolean }>(
+    `/v1/tools/connectors/login/${encodeURIComponent(id)}/cancel`,
+    { method: "POST" },
+  );
 }

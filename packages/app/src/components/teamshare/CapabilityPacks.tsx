@@ -1,16 +1,33 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { Package, QrCode } from 'lucide-react'
+import { Copy, ExternalLink, LogIn, Package, QrCode } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
-import type { CapabilityPack, CapabilityPackConnector, CapabilityPackWrite } from '@/lib/backend/cloud-api/capability-packs'
 import {
+  CAPABILITY_PACK_LOGIN_MODES,
+  isInteractiveLoginMode,
+  type CapabilityPack,
+  type CapabilityPackConnector,
+  type CapabilityPackLoginMode,
+  type CapabilityPackWrite,
+} from '@/lib/backend/cloud-api/capability-packs'
+import {
+  cancelManagedConnectorLogin,
   probeManagedConnector,
   readManagedConnectorLogin,
   startManagedConnectorLogin,
+  type ConnectorLogin,
   type ConnectorProbe,
 } from '@/lib/daemon/capability-connectors'
+import {
+  extractDeviceCode,
+  extractLoginLinks,
+  loginFieldsFor,
+  normalizeLoginArgs,
+  splitArgv,
+} from '@/lib/capability-packs/login'
 import { resolveWecomCapabilityPack, WECOM_SKILL_SLUGS } from '@/lib/capability-packs/wecom'
+import { openExternalUrl } from '@/lib/utils'
 import { useTeamPermissions } from '@/lib/team/team-permissions'
 import { useTeamShareBrowserStore } from '@/stores/team-share-browser'
 
@@ -29,20 +46,243 @@ function statusText(status: ConnectorProbe['status'] | 'unknown'): { key: string
   }
 }
 
+function loginModeLabel(mode: CapabilityPackLoginMode): { key: string; fallback: string } {
+  switch (mode) {
+    case 'qrcode':
+      return { key: 'teamShare.packsLoginModeQrcode', fallback: 'QR code' }
+    case 'browser':
+      return { key: 'teamShare.packsLoginModeBrowser', fallback: 'Browser' }
+    case 'device_code':
+      return { key: 'teamShare.packsLoginModeDevice', fallback: 'Device code' }
+    case 'token':
+      return { key: 'teamShare.packsLoginModeToken', fallback: 'Token in an environment variable' }
+    default:
+      return { key: 'teamShare.packsLoginModeNone', fallback: 'No sign-in' }
+  }
+}
+
+function loginModeHint(mode: CapabilityPackLoginMode): { key: string; fallback: string } {
+  switch (mode) {
+    case 'qrcode':
+      return {
+        key: 'teamShare.packsLoginModeQrcodeHint',
+        fallback: 'The CLI writes a QR code image. The arguments end in --output-qrcode; it is added if missing.',
+      }
+    case 'browser':
+      return {
+        key: 'teamShare.packsLoginModeBrowserHint',
+        fallback: 'The CLI opens a browser on the member’s machine and waits for the callback, e.g. wrangler login.',
+      }
+    case 'device_code':
+      return {
+        key: 'teamShare.packsLoginModeDeviceHint',
+        fallback: 'The CLI prints a link and a one-time code. Members see both while it waits.',
+      }
+    case 'token':
+      return {
+        key: 'teamShare.packsLoginModeTokenHint',
+        fallback: 'Members put the token in the key vault; there is no sign-in command. A check is optional.',
+      }
+    default:
+      return { key: 'teamShare.packsLoginModeNoneHint', fallback: 'The CLI works without signing in.' }
+  }
+}
+
+const LOGIN_POLL_MS = 1000
+const LOGIN_WATCH_MS = 5 * 60 * 1000
+
+function loginCopy(mode: CapabilityPackLoginMode): {
+  hint: { key: string; fallback: string }
+  action: { key: string; fallback: string }
+} {
+  switch (mode) {
+    case 'browser':
+      return {
+        hint: {
+          key: 'teamShare.packsLoginHintBrowser',
+          fallback: 'Sign-in opens a browser on this machine. If it does not, use a link below. The credential stays in the CLI’s own file.',
+        },
+        action: { key: 'teamShare.packsLoginBrowser', fallback: 'Sign in with browser' },
+      }
+    case 'device_code':
+      return {
+        hint: {
+          key: 'teamShare.packsLoginHintDevice',
+          fallback: 'Open the link and enter the code shown below. The credential stays in the CLI’s own file.',
+        },
+        action: { key: 'teamShare.packsLoginDevice', fallback: 'Get a sign-in code' },
+      }
+    case 'token':
+      return {
+        hint: {
+          key: 'teamShare.packsLoginHintToken',
+          fallback: 'This CLI signs in with a token from an environment variable. Add it in the key vault, then check again.',
+        },
+        action: { key: 'teamShare.packsCheckAgain', fallback: 'Check again' },
+      }
+    default:
+      return {
+        hint: {
+          key: 'teamShare.packsLoginHint',
+          fallback: 'Scan the QR code. The credential stays in the CLI’s own file on this machine.',
+        },
+        action: { key: 'teamShare.packsLogin', fallback: 'Scan to sign in' },
+      }
+  }
+}
+
+/**
+ * One login run on the local daemon. The process is killed when the card
+ * unmounts or the user cancels: a browser login holds a local callback port,
+ * so a forgotten one makes the next attempt fail.
+ */
+function useConnectorLogin(connector: CapabilityPackConnector, onFinished: () => void) {
+  const [view, setView] = React.useState<ConnectorLogin | null>(null)
+  const [starting, setStarting] = React.useState(false)
+  const runningId = React.useRef<string | null>(null)
+  const onFinishedRef = React.useRef(onFinished)
+  onFinishedRef.current = onFinished
+
+  React.useEffect(
+    () => () => {
+      const id = runningId.current
+      runningId.current = null
+      if (id) void cancelManagedConnectorLogin(id).catch(() => {})
+    },
+    [],
+  )
+
+  const start = React.useCallback(async () => {
+    const previous = runningId.current
+    runningId.current = null
+    if (previous) await cancelManagedConnectorLogin(previous).catch(() => {})
+    setStarting(true)
+    setView(null)
+    let id: string
+    try {
+      id = await startManagedConnectorLogin(connector)
+    } catch (err) {
+      setStarting(false)
+      toast.error(err instanceof Error ? err.message : String(err))
+      return
+    }
+    runningId.current = id
+    setStarting(false)
+    const started = Date.now()
+    let last: ConnectorLogin | null = null
+    try {
+      while (runningId.current === id && Date.now() - started < LOGIN_WATCH_MS) {
+        const next = await readManagedConnectorLogin(id)
+        if (runningId.current !== id) return
+        last = next
+        setView(next)
+        if (next.state === 'exited') break
+        await new Promise((resolve) => setTimeout(resolve, LOGIN_POLL_MS))
+      }
+    } catch (err) {
+      if (runningId.current === id) toast.error(err instanceof Error ? err.message : String(err))
+    }
+    if (runningId.current !== id) return
+    runningId.current = null
+    if (last?.state !== 'exited') {
+      await cancelManagedConnectorLogin(id).catch(() => {})
+      setView(null)
+    } else if (last.exitCode === 0) {
+      setView(null)
+    }
+    onFinishedRef.current()
+  }, [connector])
+
+  const cancel = React.useCallback(async () => {
+    const id = runningId.current
+    runningId.current = null
+    setView(null)
+    if (id) await cancelManagedConnectorLogin(id).catch(() => {})
+  }, [])
+
+  const running = starting || view?.state === 'running'
+  return { view, running, start, cancel }
+}
+
+function LoginOutput({ view }: { view: ConnectorLogin }) {
+  const { t } = useTranslation()
+  const links = extractLoginLinks(view.output)
+  const code = view.loginMode === 'device_code' ? extractDeviceCode(view.output) : null
+  const failed = view.state === 'exited' && view.exitCode !== 0
+  const showOutput = view.output.trim() && (view.loginMode !== 'qrcode' || failed)
+  return (
+    <div className="space-y-2">
+      {code ? (
+        <div className="flex items-center gap-2">
+          <span className="text-[12px] text-muted-foreground">
+            {t('teamShare.packsDeviceCode', 'Code')}
+          </span>
+          <span className="rounded-[4px] border border-border bg-paper px-2 py-0.5 font-mono text-[15px] font-semibold tracking-wider text-foreground">
+            {code}
+          </span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              void navigator.clipboard
+                .writeText(code)
+                .then(() => toast.success(t('teamShare.packsDeviceCodeCopied', 'Code copied')))
+                .catch(() => {})
+            }}
+          >
+            <Copy className="h-3.5 w-3.5" />
+          </Button>
+        </div>
+      ) : null}
+      {view.loginMode !== 'qrcode' && links.length ? (
+        <ul className="space-y-1">
+          {links.map((url) => (
+            <li key={url} className="min-w-0">
+              <button
+                type="button"
+                onClick={() => void openExternalUrl(url)}
+                className="flex max-w-full items-center gap-1 text-left font-mono text-[11.5px] text-ink-2 underline decoration-border underline-offset-2 hover:text-foreground"
+              >
+                <ExternalLink className="h-3 w-3 shrink-0" />
+                <span className="truncate">{url}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {failed ? (
+        <p className="text-[12.5px] text-destructive">
+          {view.exitCode === null
+            ? t('teamShare.packsLoginStopped', 'Sign-in stopped before it finished.')
+            : t('teamShare.packsLoginFailed', 'Sign-in exited with code {{code}}.', { code: view.exitCode })}
+        </p>
+      ) : null}
+      {showOutput ? (
+        <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-border-soft bg-background px-2.5 py-2 font-mono text-[11px] leading-relaxed text-muted-foreground">
+          {view.output.trim()}
+        </pre>
+      ) : null}
+    </div>
+  )
+}
+
 function ConnectorCard({
   connector,
   probe,
-  onLogin,
-  login,
+  onRefresh,
 }: {
   connector: CapabilityPackConnector
   probe: ConnectorProbe | null
-  onLogin: () => void
-  login: { qr: string | null; waiting: boolean } | null
+  onRefresh: () => Promise<void>
 }) {
   const { t } = useTranslation()
   const status = probe?.status ?? 'unknown'
   const label = statusText(status)
+  const login = useConnectorLogin(connector, () => void onRefresh())
+  const copy = loginCopy(connector.loginMode)
+  const interactive = isInteractiveLoginMode(connector.loginMode)
+  const [checking, setChecking] = React.useState(false)
   return (
     <div className="rounded-lg border border-border bg-paper p-3.5">
       <div className="flex items-baseline justify-between gap-3">
@@ -62,30 +302,63 @@ function ConnectorCard({
           bin: connector.detectBin,
           args: connector.detectArgs.join(' '),
         })}
+        {' · '}
+        {t(loginModeLabel(connector.loginMode).key, loginModeLabel(connector.loginMode).fallback)}
       </div>
       {probe?.updateAvailable ? (
         <div className="mt-2 text-[12.5px] text-ink-2">
           {t('teamShare.packsUpdateAvailable', 'A newer locked version is in the catalog. Upgrade only when you choose to.')}
         </div>
       ) : null}
-      {status === 'not_logged_in' ? (
+      {status === 'not_logged_in' || login.view ? (
         <div className="mt-3 space-y-2">
-          <p className="text-[12.5px] text-muted-foreground">
-            {t('teamShare.packsLoginHint', 'Scan with WeCom. The credential stays in the CLI’s own file on this machine.')}
-          </p>
-          <Button type="button" variant="outline" size="sm" onClick={onLogin} disabled={login?.waiting}>
-            <QrCode className="mr-1.5 h-3.5 w-3.5" />
-            {login?.waiting
-              ? t('teamShare.packsLoginWaiting', 'Waiting for the scan…')
-              : t('teamShare.packsLogin', 'Scan to sign in')}
-          </Button>
-          {login?.qr ? (
+          <p className="text-[12.5px] text-muted-foreground">{t(copy.hint.key, copy.hint.fallback)}</p>
+          <div className="flex flex-wrap gap-2">
+            {interactive ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void login.start()}
+                disabled={login.running}
+              >
+                {connector.loginMode === 'qrcode' ? (
+                  <QrCode className="mr-1.5 h-3.5 w-3.5" />
+                ) : (
+                  <LogIn className="mr-1.5 h-3.5 w-3.5" />
+                )}
+                {login.running
+                  ? t('teamShare.packsLoginWaiting', 'Waiting for sign-in…')
+                  : t(copy.action.key, copy.action.fallback)}
+              </Button>
+            ) : connector.loginMode === 'token' ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={checking}
+                onClick={() => {
+                  setChecking(true)
+                  void onRefresh().finally(() => setChecking(false))
+                }}
+              >
+                {t(copy.action.key, copy.action.fallback)}
+              </Button>
+            ) : null}
+            {login.running ? (
+              <Button type="button" variant="ghost" size="sm" onClick={() => void login.cancel()}>
+                {t('common.cancel', 'Cancel')}
+              </Button>
+            ) : null}
+          </div>
+          {login.view?.qrPngBase64 && login.view.state === 'running' ? (
             <img
               alt={t('teamShare.packsQrCaption', 'Sign-in QR code')}
-              src={`data:image/png;base64,${login.qr}`}
+              src={`data:image/png;base64,${login.view.qrPngBase64}`}
               className="h-40 w-40 rounded-md border border-border bg-paper"
             />
           ) : null}
+          {login.view ? <LoginOutput view={login.view} /> : null}
         </div>
       ) : null}
     </div>
@@ -104,7 +377,6 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
   const { canManageTeam } = useTeamPermissions()
   const [probes, setProbes] = React.useState<Record<string, ConnectorProbe>>({})
   const [busy, setBusy] = React.useState(false)
-  const [login, setLogin] = React.useState<Record<string, { qr: string | null; waiting: boolean }>>({})
 
   const refresh = React.useCallback(async (connectors: CapabilityPackConnector[]) => {
     const next: Record<string, ConnectorProbe> = {}
@@ -145,27 +417,6 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
       if (pack) await refresh(pack.connectors)
     } finally {
       setBusy(false)
-    }
-  }
-
-  async function onLogin(connector: CapabilityPackConnector) {
-    setLogin((prev) => ({ ...prev, [connector.key]: { qr: null, waiting: true } }))
-    try {
-      const id = await startManagedConnectorLogin(connector)
-      const started = Date.now()
-      while (Date.now() - started < 5 * 60 * 1000) {
-        const view = await readManagedConnectorLogin(id)
-        setLogin((prev) => ({
-          ...prev,
-          [connector.key]: { qr: view.qrPngBase64, waiting: view.state === 'running' },
-        }))
-        if (view.state === 'exited') break
-        await new Promise((resolve) => setTimeout(resolve, 1000))
-      }
-      if (pack) await refresh(pack.connectors)
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err))
-      setLogin((prev) => ({ ...prev, [connector.key]: { qr: prev[connector.key]?.qr ?? null, waiting: false } }))
     }
   }
 
@@ -255,8 +506,7 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
                 key={connector.key}
                 connector={connector}
                 probe={probes[connector.key] ?? null}
-                login={login[connector.key] ?? null}
-                onLogin={() => void onLogin(connector)}
+                onRefresh={() => refresh(pack.connectors)}
               />
             ))
           )}
@@ -350,7 +600,13 @@ export function CapabilityPackCreate() {
   const [lockedVersion, setLockedVersion] = React.useState('')
   const [detectBin, setDetectBin] = React.useState('')
   const [minVersion, setMinVersion] = React.useState('')
+  const [detectArgs, setDetectArgs] = React.useState('--version')
+  const [loginMode, setLoginMode] = React.useState<CapabilityPackLoginMode>('none')
+  const [loginArgs, setLoginArgs] = React.useState('')
+  const [loginCheckArgs, setLoginCheckArgs] = React.useState('')
   const [busy, setBusy] = React.useState(false)
+  const loginFields = loginFieldsFor(loginMode)
+  const modeHint = loginModeHint(loginMode)
 
   React.useEffect(() => {
     void loadSection('skills', { force: true })
@@ -396,10 +652,11 @@ export function CapabilityPackCreate() {
                   npmPackage: npmPackage.trim(),
                   lockedVersion: lockedVersion.trim(),
                   detectBin: detectBin.trim(),
-                  detectArgs: ['--version'],
+                  detectArgs: splitArgv(detectArgs).length ? splitArgv(detectArgs) : ['--version'],
                   minVersion: minVersion.trim() || lockedVersion.trim(),
-                  loginCheckArgs: [],
-                  loginArgs: [],
+                  loginCheckArgs: loginFields.allowsLoginCheck ? splitArgv(loginCheckArgs) : [],
+                  loginArgs: normalizeLoginArgs(loginMode, splitArgv(loginArgs)),
+                  loginMode,
                   source: 'npm',
                   registryUrl: null,
                 },
@@ -455,9 +712,68 @@ export function CapabilityPackCreate() {
         <Field label={t('teamShare.packsDetect', 'Command')}>
           <input value={detectBin} onChange={(e) => setDetectBin(e.target.value)} className={fieldClass} />
         </Field>
+        <Field label={t('teamShare.packsDetectArgs', 'Version arguments')}>
+          <input
+            value={detectArgs}
+            onChange={(e) => setDetectArgs(e.target.value)}
+            className={`${fieldClass} font-mono`}
+            placeholder="--version"
+          />
+        </Field>
         <Field label={t('teamShare.packsMinVersion', 'Minimum version')}>
           <input value={minVersion} onChange={(e) => setMinVersion(e.target.value)} className={fieldClass} />
         </Field>
+        <Field label={t('teamShare.packsLoginMode', 'Sign-in method')}>
+          <select
+            value={loginMode}
+            onChange={(e) => setLoginMode(e.target.value as CapabilityPackLoginMode)}
+            className={fieldClass}
+          >
+            {CAPABILITY_PACK_LOGIN_MODES.map((mode) => {
+              const label = loginModeLabel(mode)
+              return (
+                <option key={mode} value={mode}>
+                  {t(label.key, label.fallback)}
+                </option>
+              )
+            })}
+          </select>
+        </Field>
+        <p className="-mt-2 text-[12px] text-muted-foreground">{t(modeHint.key, modeHint.fallback)}</p>
+        {loginFields.needsLoginArgs ? (
+          <Field label={t('teamShare.packsLoginArgs', 'Sign-in arguments')}>
+            <input
+              value={loginArgs}
+              onChange={(e) => setLoginArgs(e.target.value)}
+              className={`${fieldClass} font-mono`}
+              placeholder={loginMode === 'qrcode' ? 'auth init --noninteractive --output-qrcode' : 'login'}
+            />
+          </Field>
+        ) : null}
+        {loginFields.allowsLoginCheck ? (
+          <Field
+            label={
+              loginFields.needsLoginCheck
+                ? t('teamShare.packsLoginCheckArgs', 'Sign-in check arguments')
+                : t('teamShare.packsLoginCheckArgsOptional', 'Sign-in check arguments (optional)')
+            }
+          >
+            <input
+              value={loginCheckArgs}
+              onChange={(e) => setLoginCheckArgs(e.target.value)}
+              className={`${fieldClass} font-mono`}
+              placeholder="whoami"
+            />
+          </Field>
+        ) : null}
+        {loginFields.allowsLoginCheck ? (
+          <p className="-mt-2 text-[12px] text-muted-foreground">
+            {t(
+              'teamShare.packsLoginCheckHint',
+              'Arguments only, without the command name; quote an argument that contains spaces. The check counts as signed in when it exits 0 and its first line is not “unauthorized”.',
+            )}
+          </p>
+        ) : null}
         <div className="flex gap-2">
           <Button type="submit" disabled={busy}>
             {t('teamShare.packsSave', 'Add to team')}
