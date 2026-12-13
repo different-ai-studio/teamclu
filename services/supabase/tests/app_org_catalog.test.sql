@@ -1,4 +1,4 @@
--- 20261213160000_app_org_catalog: amux.app_org_catalog(app_id) gives the
+-- 20261213170000_app_org_catalog: amux.app_org_catalog(app_id) gives the
 -- app's org and role catalog to whoever sees the app, independently of the
 -- RLS on public.orgs / public.roles (#2404: on Belayo those carry saas-mono's
 -- admin-only policies).

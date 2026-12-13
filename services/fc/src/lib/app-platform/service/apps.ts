@@ -410,7 +410,7 @@ type AppOrgCatalog = {
  * (`caller_apps()`), not on the RLS of `public.orgs` / `public.roles`: on
  * Belayo those tables carry saas-mono's admin-only policies, so a non-admin
  * caller (an agent) read no org and an empty catalog. Before migration
- * 20261213160000 the function does not exist and the caller-scoped reads are
+ * 20261213170000 the function does not exist and the caller-scoped reads are
  * used as before.
  */
 async function readAppOrgCatalog(supabase: any, appId: string, orgId: string): Promise<AppOrgCatalog> {
