@@ -29,6 +29,7 @@ psql -v ON_ERROR_STOP=1 -c \
 RUN_AS="
 20260706000000_add_auth_mint_session.sql=supabase_auth_admin
 20261213115000_wecom_email_auth_boundary.sql=supabase_auth_admin
+20261213224000_wecom_auth_session_liveness.sql=supabase_auth_admin
 "
 role_for() { # $1=filename -> role to apply it as, or empty for the default
   printf '%s\n' "$RUN_AS" | sed -n "s/^$1=//p"
