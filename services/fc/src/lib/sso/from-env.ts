@@ -33,6 +33,7 @@
 import { createClient as defaultCreateClient } from "@supabase/supabase-js";
 
 import { ApiError } from "../http-utils.js";
+import { REALTIME_TRANSPORT_OPTS } from "../supabase-repo/shared.js";
 import { createSsoService, type SsoService, type WecomSsoConfig } from "./sso-service.js";
 import { createSupabaseSsoStore } from "./supabase-store.js";
 import { createWecomClient } from "./wecom-client.js";
@@ -156,7 +157,7 @@ export function ssoServiceFromEnv(args: {
     const wecomLink = smtp && /^[a-fA-F0-9]{64}$/.test(otpKey) && origin && /^https:\/\/[a-zA-Z0-9.-]+$/.test(origin)
       ? createWecomLinkManagement({
           store: createWecomLinkManagementStore((args.createClient ?? defaultCreateClient)(supabaseUrl, serviceRoleKey,
-            { auth: { persistSession: false, autoRefreshToken: false } })),
+            { auth: { persistSession: false, autoRefreshToken: false }, realtime: REALTIME_TRANSPORT_OPTS })),
           client, apiOrigin: origin, challengeKey: Buffer.from(otpKey, "hex"), deliverCode: smtp,
           directoryAgents: readDirectoryAgents(env.WECOM_EMAIL_DIRECTORY_AGENTS),
         })
