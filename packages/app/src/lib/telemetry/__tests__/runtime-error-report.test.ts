@@ -97,6 +97,22 @@ describe('classifyRuntimeFailureReason', () => {
     expect(isTransientRuntimeNetworkFailure('auth error: invalid_grant')).toBe(false)
     expect(isTransientRuntimeNetworkFailure('not found: session not found')).toBe(false)
   })
+
+  it('treats a browser fetch rejection as a recoverable cloud network error (#2202)', () => {
+    for (const reason of [
+      'Failed to fetch',
+      'Load failed',
+      'NetworkError when attempting to fetch resource.',
+      'NetworkError when attempting to fetch resource',
+    ]) {
+      expect(classifyRuntimeFailureReason(reason)).toBe('cloud_network_error')
+      expect(isTransientRuntimeNetworkFailure(reason)).toBe(true)
+    }
+    // A substring of "load failed" is a real failure, not a fetch rejection.
+    expect(classifyRuntimeFailureReason('Skill load failed: missing SKILL.md')).toBe('unknown')
+    expect(isTransientRuntimeNetworkFailure('Skill load failed: missing SKILL.md')).toBe(false)
+    expect(isTransientRuntimeNetworkFailure('Cloud API request failed.')).toBe(false)
+  })
 })
 
 describe('reportRuntimeStartFailure', () => {

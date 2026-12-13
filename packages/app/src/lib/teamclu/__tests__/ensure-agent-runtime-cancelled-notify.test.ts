@@ -104,6 +104,41 @@ describe("notifyRuntimeStartFailures", () => {
     expect(mocks.toastError).not.toHaveBeenCalled();
   });
 
+  it("does not toast a browser fetch failure while adding a participant (#2202)", async () => {
+    const { notifyRuntimeStartFailures } = await import("@/lib/teamclu/ensure-agent-runtime");
+
+    notifyRuntimeStartFailures(
+      [
+        {
+          agentActorId: "ee118a3f-2e7c-4f92-97fe-a49b24f53a15",
+          code: "session_participant_failed",
+          reason: "Failed to fetch",
+        },
+      ],
+      { trigger: "session_runtime_retry" },
+    );
+    await flush();
+
+    expect(mocks.reportRuntimeStartFailure).toHaveBeenCalledTimes(1);
+    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(mocks.toastWarning).not.toHaveBeenCalled();
+  });
+
+  it("still toasts a participant failure that is not a fetch rejection", async () => {
+    const { notifyRuntimeStartFailures } = await import("@/lib/teamclu/ensure-agent-runtime");
+
+    notifyRuntimeStartFailures([
+      {
+        agentActorId: "ee118a3f-2e7c-4f92-97fe-a49b24f53a15",
+        code: "session_participant_failed",
+        reason: "Skill load failed: missing SKILL.md",
+      },
+    ]);
+    await flush();
+
+    expect(mocks.toastError).toHaveBeenCalledTimes(1);
+  });
+
   it("does not toast a transient Cloud API network failure", async () => {
     const { notifyRuntimeStartFailures } = await import("@/lib/teamclu/ensure-agent-runtime");
 
