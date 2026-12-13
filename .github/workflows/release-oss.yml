@@ -115,6 +115,7 @@ jobs:
           branding-repo-pat: ${{ secrets.ENTERPRISE_BRANDING_REPO_PAT }}
           oss-bucket-default: ${{ env.OSS_BUCKET_DEFAULT }}
           oss-endpoint-default: ${{ env.OSS_ENDPOINT_DEFAULT }}
+          oss-upload-endpoint-default: ${{ vars.OSS_UPLOAD_ENDPOINT }}
           cdn-base-default: ${{ env.CDN_BASE_DEFAULT }}
           cdn-refresh-region-default: ${{ env.CDN_REFRESH_REGION_DEFAULT }}
 
@@ -389,11 +390,9 @@ jobs:
           arch = 'aarch64' if target.startswith('aarch64') else 'x86_64'
           plat_key = f'darwin-{arch}'
 
-          auth = oss2.Auth(os.environ['OSS_ACCESS_KEY_ID'], os.environ['OSS_ACCESS_KEY_SECRET'])
-          endpoint = os.environ['OSS_ENDPOINT']
-          if not endpoint.startswith('http'):
-              endpoint = 'https://' + endpoint
-          bucket = oss2.Bucket(auth, endpoint, os.environ['OSS_BUCKET'])
+          sys.path.insert(0, 'scripts')
+          from oss_upload import upload_bucket, put_file
+          bucket = upload_bucket()
 
           # tauri-action bundles into the cargo workspace target dir (repo-root
           # target/), not apps/desktop/target/. Accept either to be safe.
@@ -405,7 +404,7 @@ jobs:
           def upload(local, name):
               key = f'{prefix}/{tag}/{name}'
               print(f'Uploading {name} -> oss://{os.environ["OSS_BUCKET"]}/{key}')
-              bucket.put_object_from_file(key, local)
+              put_file(bucket, key, local)
               url = f'{cdn}/{key}'
               print(f'✅ {url}')
               return url
@@ -525,6 +524,7 @@ jobs:
           branding-repo-pat: ${{ secrets.ENTERPRISE_BRANDING_REPO_PAT }}
           oss-bucket-default: ${{ env.OSS_BUCKET_DEFAULT }}
           oss-endpoint-default: ${{ env.OSS_ENDPOINT_DEFAULT }}
+          oss-upload-endpoint-default: ${{ vars.OSS_UPLOAD_ENDPOINT }}
           cdn-base-default: ${{ env.CDN_BASE_DEFAULT }}
           cdn-refresh-region-default: ${{ env.CDN_REFRESH_REGION_DEFAULT }}
 
@@ -739,11 +739,9 @@ jobs:
           cdn = os.environ['CDN_BASE'].rstrip('/')
           plat_key = 'windows-x86_64'
 
-          auth = oss2.Auth(os.environ['OSS_ACCESS_KEY_ID'], os.environ['OSS_ACCESS_KEY_SECRET'])
-          endpoint = os.environ['OSS_ENDPOINT']
-          if not endpoint.startswith('http'):
-              endpoint = 'https://' + endpoint
-          bucket = oss2.Bucket(auth, endpoint, os.environ['OSS_BUCKET'])
+          sys.path.insert(0, 'scripts')
+          from oss_upload import upload_bucket, put_file
+          bucket = upload_bucket()
 
           # tauri-action bundles into the cargo workspace target dir (repo-root
           # target/), not apps/desktop/target/. Accept either to be safe.
@@ -754,7 +752,7 @@ jobs:
           def upload(local, name):
               key = f'{prefix}/{tag}/{name}'
               print(f'Uploading {name} -> oss://{os.environ["OSS_BUCKET"]}/{key}')
-              bucket.put_object_from_file(key, local)
+              put_file(bucket, key, local)
               url = f'{cdn}/{key}'
               print(f'✅ {url}')
               return url
@@ -867,6 +865,7 @@ jobs:
           branding-repo-pat: ${{ secrets.ENTERPRISE_BRANDING_REPO_PAT }}
           oss-bucket-default: ${{ env.OSS_BUCKET_DEFAULT }}
           oss-endpoint-default: ${{ env.OSS_ENDPOINT_DEFAULT }}
+          oss-upload-endpoint-default: ${{ vars.OSS_UPLOAD_ENDPOINT }}
           cdn-base-default: ${{ env.CDN_BASE_DEFAULT }}
           cdn-refresh-region-default: ${{ env.CDN_REFRESH_REGION_DEFAULT }}
 
@@ -1017,6 +1016,7 @@ jobs:
           branding-repo-pat: ${{ secrets.ENTERPRISE_BRANDING_REPO_PAT }}
           oss-bucket-default: ${{ env.OSS_BUCKET_DEFAULT }}
           oss-endpoint-default: ${{ env.OSS_ENDPOINT_DEFAULT }}
+          oss-upload-endpoint-default: ${{ vars.OSS_UPLOAD_ENDPOINT }}
           cdn-base-default: ${{ env.CDN_BASE_DEFAULT }}
           cdn-refresh-region-default: ${{ env.CDN_REFRESH_REGION_DEFAULT }}
 
