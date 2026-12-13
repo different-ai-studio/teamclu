@@ -10,7 +10,8 @@ const args = {
   expectedSubject: "provider-member",
 };
 
-function clientFor(details: Record<string, unknown>, userId = args.expectedSubject, ticket: string | null = "member-ticket") {
+function clientFor(details: Record<string, unknown>, userId = args.expectedSubject, ticket: string | null = "member-ticket",
+  mappedUserId?: string) {
   const calls: string[] = [];
   const client = createWecomClient({
     loadSuiteTicket: async () => null,
@@ -26,6 +27,14 @@ function clientFor(details: Record<string, unknown>, userId = args.expectedSubje
       if (url.pathname === "/cgi-bin/auth/getuserinfo") {
         assert.equal(url.searchParams.get("code"), args.code);
         return Response.json({ errcode: 0, userid: userId, user_ticket: ticket });
+      }
+      if (url.pathname === "/cgi-bin/batch/userid_to_openuserid") {
+        assert.equal(init?.method, "POST");
+        assert.deepEqual(JSON.parse(String(init?.body)), { userid_list: [userId] });
+        return Response.json({
+          errcode: 0,
+          open_userid_list: mappedUserId ? [{ userid: userId, open_userid: mappedUserId }] : [],
+        });
       }
       assert.equal(url.pathname, "/cgi-bin/auth/getuserdetail");
       assert.equal(init?.method, "POST");
@@ -70,11 +79,21 @@ test("missing ticket and wrong member never request sensitive details", async ()
     clientFor({}, args.expectedSubject, null),
   ]) {
     assert.deepEqual(await fixture.client.readBusinessEmail(args), { bizMail: null });
-    assert.deepEqual(fixture.calls, ["/cgi-bin/gettoken", "/cgi-bin/auth/getuserinfo"]);
+    assert.ok(!fixture.calls.includes("/cgi-bin/auth/getuserdetail"));
   }
   assert.deepEqual(await clientFor({
     userid: "somebody-else", biz_mail: "other@example.test",
   }).client.readBusinessEmail(args), { bizMail: null });
+});
+
+test("legacy employee ID must resolve to the original provider subject before reading business email", async () => {
+  const details = { biz_mail: "employee@example.test" };
+  const valid = clientFor(details, "company-member", "member-ticket", args.expectedSubject);
+  assert.deepEqual(await valid.client.readBusinessEmail(args), { bizMail: "employee@example.test" });
+  assert.deepEqual(valid.calls.slice(-2), ["/cgi-bin/batch/userid_to_openuserid", "/cgi-bin/auth/getuserdetail"]);
+  const mismatch = clientFor(details, "another-member", "member-ticket", "different-provider-member");
+  assert.deepEqual(await mismatch.client.readBusinessEmail(args), { bizMail: null });
+  assert.ok(!mismatch.calls.includes("/cgi-bin/auth/getuserdetail"));
 });
 
 test("employee OAuth errors retain no provider response, email or credentials", async () => {

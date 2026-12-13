@@ -346,9 +346,24 @@ export function createWecomClient(deps: WecomClientDeps) {
         const member = await call(fetchImpl, who.toString(), {
           redirect: "error", signal: AbortSignal.timeout(8_000),
         }, "auth/getuserinfo");
+        const memberId = member.userid;
         const ticket = member.user_ticket;
-        if (member.userid !== args.expectedSubject || typeof ticket !== "string" ||
+        if (typeof memberId !== "string" || !memberId || memberId.length > 256 || typeof ticket !== "string" ||
             !ticket || ticket.length > 512) return { bizMail: null };
+        if (memberId !== args.expectedSubject) {
+          // A legacy customer-developed app can return the company's plain ID.
+          // Ask WeCom to resolve it under this app's provider before reading PII.
+          const convert = new URL(`${API}/batch/userid_to_openuserid`);
+          convert.searchParams.set("access_token", token);
+          const mapped = await call(fetchImpl, convert.toString(), {
+            method: "POST", redirect: "error", signal: AbortSignal.timeout(8_000),
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ userid_list: [memberId] }),
+          }, "batch/userid_to_openuserid");
+          const matches = mapped.open_userid_list;
+          if (!Array.isArray(matches) || matches.length !== 1 || matches[0]?.userid !== memberId ||
+              matches[0]?.open_userid !== args.expectedSubject) return { bizMail: null };
+        }
 
         const details = new URL(`${API}/auth/getuserdetail`);
         details.searchParams.set("access_token", token);
@@ -359,7 +374,7 @@ export function createWecomClient(deps: WecomClientDeps) {
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ user_ticket: ticket }),
         }, "auth/getuserdetail");
-        if (body.userid !== args.expectedSubject || typeof body.biz_mail !== "string") {
+        if ((body.userid !== memberId && body.userid !== args.expectedSubject) || typeof body.biz_mail !== "string") {
           return { bizMail: null };
         }
         return { bizMail: normalizeWecomLinkEmail(body.biz_mail) };
