@@ -25,6 +25,11 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const nodeModules =
   process.env.TEAMCLU_PI_NODE_MODULES ?? path.join(os.homedir(), ".amuxd/cache/pi/node_modules");
 
+function copyExtension(dir) {
+  fs.copyFileSync(path.join(here, "teamclu.ts"), path.join(dir, "teamclu.ts"));
+  fs.copyFileSync(path.join(here, "readonly-allow.mjs"), path.join(dir, "readonly-allow.mjs"));
+}
+
 function findJiti() {
   for (const from of [
     path.join(nodeModules, "@earendil-works/pi-coding-agent/package.json"),
@@ -61,7 +66,7 @@ test(
     // runs from a temp dir with pi's node_modules linked in beside it.
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "teamclu-mcp-reconnect-"));
     fs.symlinkSync(nodeModules, path.join(dir, "node_modules"), "dir");
-    fs.copyFileSync(path.join(here, "teamclu.ts"), path.join(dir, "teamclu.ts"));
+    copyExtension(dir);
     fs.writeFileSync(path.join(dir, "stub.mjs"), STUB_SERVER);
 
     process.env.TEAMCLU_MCP_SERVERS = JSON.stringify({
@@ -110,7 +115,7 @@ test(
   async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "teamclu-mcp-effective-"));
     fs.symlinkSync(nodeModules, path.join(dir, "node_modules"), "dir");
-    fs.copyFileSync(path.join(here, "teamclu.ts"), path.join(dir, "teamclu.ts"));
+    copyExtension(dir);
     fs.writeFileSync(path.join(dir, "stub.mjs"), STUB_SERVER);
 
     const stub = { type: "local", command: [process.execPath, path.join(dir, "stub.mjs")] };
@@ -175,7 +180,7 @@ test(
     // must see the file's list; the spawn-time env would drop `added-later`.
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "teamclu-mcp-session-"));
     fs.symlinkSync(nodeModules, path.join(dir, "node_modules"), "dir");
-    fs.copyFileSync(path.join(here, "teamclu.ts"), path.join(dir, "teamclu.ts"));
+    copyExtension(dir);
     fs.writeFileSync(path.join(dir, "stub.mjs"), STUB_SERVER);
 
     const stub = { type: "local", command: [process.execPath, path.join(dir, "stub.mjs")] };

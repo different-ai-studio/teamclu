@@ -3,6 +3,8 @@
  *
  * Shipped inside amuxd (include_str!), materialized to
  * `~/.amuxd/pi/extensions/teamclu.ts` at pi spawn and loaded via `-e <path>`.
+ * `readonly-allow.mjs` is materialized beside it; this file imports that
+ * allowlist, so the two files must stay in the same directory.
  *
  * ## Env contract (set by amuxd `pi_rpc/process.rs` at spawn)
  *
@@ -47,7 +49,10 @@
  *
  * ## Permission flow
  *
- * `tool_call` hook: on "ask" the extension calls `ctx.ui.confirm(title, message, { signal })`.
+ * `tool_call` hook: on "ask" a built-in read-only allowlist
+ * (`readonly-allow.mjs`) auto-allows workspace `read` and a fixed set of
+ * bash / powershell commands. Everything else calls
+ * `ctx.ui.confirm(title, message, { signal })`.
  * The turn abort signal must be wired through so a user interrupt can dismiss the
  * dialog; otherwise `session.abort()` waits forever on this await (#1331).
  * In `pi --mode rpc` that surfaces as `extension_ui_request{method:"confirm"}`
@@ -60,6 +65,7 @@
 import * as fs from "node:fs";
 import * as http from "node:http";
 import * as path from "node:path";
+import { isReadonlyAutoAllowed } from "./readonly-allow.mjs";
 
 // Loose ExtensionAPI typing: the real types live in
 // @earendil-works/pi-coding-agent, which is not a dependency of this directory
@@ -2273,6 +2279,15 @@ export default async function (pi: ExtensionAPI) {
 
       const rules = loadRules(); // re-read per call: daemon appends "always" grants
       if (rules.defaultAction === "allow") return undefined;
+
+      // Ask mode still runs read-only commands. A throw fails closed (ask).
+      let readonly = false;
+      try {
+        readonly = isReadonlyAutoAllowed(event.toolName, event.input ?? {}, process.cwd());
+      } catch (err) {
+        console.error(`[teamclu] read-only allowlist failed closed: ${err}`);
+      }
+      if (readonly) return undefined;
 
       const key = matchKey(event.toolName, event.input ?? {});
       if (rules.alwaysAllowed.some((p) => patternMatches(p, key))) return undefined;
