@@ -1,8 +1,8 @@
 //! One-shot loopback HTTP listener that captures the OAuth redirect `code`.
 //!
 //! `oauth_loopback_start` binds 127.0.0.1 on a random port and spawns a task
-//! that accepts a single connection, parses `?code=` (or `?error=`) from the
-//! request line, replies with a small HTML page, and hands the result back via
+//! that waits for the first valid callback, parses `?code=` (or `?error=`)
+//! from the request line, replies with a small HTML page, and hands the result back via
 //! a oneshot channel. The listener owns its timeout, and `oauth_loopback_await`
 //! awaits its result.
 //!
@@ -16,9 +16,10 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use tauri::State;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 
 /// The one page a user sees outside the app, so it matches the other
@@ -254,7 +255,7 @@ fn listener_lifetime(wecom: bool) -> Duration {
 }
 
 async fn run_listener(listener: TcpListener, lifetime: Duration) -> Result<String, String> {
-    match tokio::time::timeout(lifetime, accept_one(listener)).await {
+    match tokio::time::timeout(lifetime, accept_callback(listener)).await {
         Ok(result) => result,
         Err(_) => Err("oauth_timeout".to_string()),
     }
@@ -321,41 +322,83 @@ pub async fn oauth_loopback_cancel(state: State<'_, OAuthLoopbackState>) -> Resu
     Ok(())
 }
 
-async fn accept_one(listener: TcpListener) -> Result<String, String> {
-    let (mut socket, _) = listener
-        .accept()
-        .await
-        .map_err(|e| format!("oauth_accept_failed: {e}"))?;
-    let mut buf = vec![0u8; 8192];
-    let n = socket
-        .read(&mut buf)
-        .await
-        .map_err(|e| format!("oauth_read_failed: {e}"))?;
-    let req = String::from_utf8_lossy(&buf[..n]);
-    let target = req
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .unwrap_or("");
-    let result = parse_callback_target(target);
+const MAX_PENDING_CONNECTIONS: usize = 8;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
+
+async fn accept_callback(listener: TcpListener) -> Result<String, String> {
+    let mut pending = FuturesUnordered::new();
+    let (mut socket, result) = loop {
+        tokio::select! {
+            Some(candidate) = pending.next(), if !pending.is_empty() => {
+                if let Some(callback) = candidate {
+                    break callback;
+                }
+            }
+            accepted = listener.accept(), if pending.len() < MAX_PENDING_CONNECTIONS => {
+                let (mut socket, _) = accepted.map_err(|e| format!("oauth_accept_failed: {e}"))?;
+                pending.push(async move {
+                    // A browser may preconnect without sending an HTTP request.
+                    // Keep waiting for a real navigation while that socket is idle.
+                    let result = tokio::time::timeout(REQUEST_TIMEOUT, read_callback(&mut socket))
+                        .await
+                        .ok()
+                        .flatten()?;
+                    Some((socket, result))
+                });
+            }
+        }
+    };
+    drop(listener);
+    drop(pending);
 
     let (status, body) = match &result {
         Ok(_) => ("200 OK", success_html()),
         Err(_) => ("400 Bad Request", error_html()),
     };
     let resp = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
-    let _ = socket.write_all(resp.as_bytes()).await;
-    let _ = socket.flush().await;
+    let _ = tokio::time::timeout(Duration::from_secs(1), socket.write_all(resp.as_bytes())).await;
     result
+}
+
+async fn read_callback(socket: &mut TcpStream) -> Option<Result<String, String>> {
+    let mut buf = [0u8; 8192];
+    let mut used = 0;
+    while used < buf.len() {
+        let n = socket.read(&mut buf[used..]).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        let start = used.saturating_sub(3);
+        used += n;
+        if buf[start..used]
+            .windows(4)
+            .any(|bytes| bytes == b"\r\n\r\n")
+        {
+            let request = String::from_utf8_lossy(&buf[..used]);
+            let mut line = request.lines().next()?.split_whitespace();
+            if line.next()? != "GET" {
+                return None;
+            }
+            let target = line.next()?;
+            if !matches!(line.next(), Some("HTTP/1.0" | "HTTP/1.1")) || line.next().is_some() {
+                return None;
+            }
+            return parse_callback_target(target);
+        }
+    }
+    None
 }
 
 /// Extract `code` (success) or `error`/`error_description` (failure) from a
 /// request target like `/callback?code=abc&state=xyz`.
-fn parse_callback_target(target: &str) -> Result<String, String> {
-    let query = target.split_once('?').map(|(_, q)| q).unwrap_or("");
+fn parse_callback_target(target: &str) -> Option<Result<String, String>> {
+    let (path, query) = target.split_once('?')?;
+    if path != "/callback" {
+        return None;
+    }
     let mut code: Option<String> = None;
     let mut err: Option<String> = None;
     for pair in query.split('&') {
@@ -363,6 +406,9 @@ fn parse_callback_target(target: &str) -> Result<String, String> {
             continue;
         }
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        if v.is_empty() {
+            continue;
+        }
         let value = urldecode(v);
         match k {
             "code" => code = Some(value),
@@ -371,10 +417,7 @@ fn parse_callback_target(target: &str) -> Result<String, String> {
             _ => {}
         }
     }
-    match code {
-        Some(c) if !c.is_empty() => Ok(c),
-        _ => Err(err.unwrap_or_else(|| "oauth_no_code".to_string())),
-    }
+    code.map(Ok).or_else(|| err.map(Err))
 }
 
 /// Minimal percent-decoder for query values (`%XX` and `+` → space).
@@ -411,7 +454,7 @@ mod tests {
     fn parses_code_from_target() {
         assert_eq!(
             parse_callback_target("/callback?code=abc123&state=xyz"),
-            Ok("abc123".to_string())
+            Some(Ok("abc123".to_string()))
         );
     }
 
@@ -419,7 +462,7 @@ mod tests {
     fn url_decodes_code_value() {
         assert_eq!(
             parse_callback_target("/callback?code=a%2Bb%2Fc"),
-            Ok("a+b/c".to_string())
+            Some(Ok("a+b/c".to_string()))
         );
     }
 
@@ -429,16 +472,64 @@ mod tests {
             parse_callback_target(
                 "/callback?error=access_denied&error_description=user%20cancelled"
             ),
-            Err("user cancelled".to_string())
+            Some(Err("user cancelled".to_string()))
         );
     }
 
     #[test]
-    fn returns_default_error_for_empty_query() {
-        assert_eq!(
-            parse_callback_target("/callback"),
-            Err("oauth_no_code".to_string())
-        );
+    fn ignores_unrelated_targets_and_empty_values() {
+        assert_eq!(parse_callback_target("/callback"), None);
+        assert_eq!(parse_callback_target("/callback?code=&error="), None);
+        assert_eq!(parse_callback_target("/favicon.ico?code=value"), None);
+    }
+
+    #[tokio::test]
+    async fn preconnected_browser_socket_does_not_block_the_real_callback() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(run_listener(listener, Duration::from_secs(10)));
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let mut idle = TcpStream::connect(addr).await.unwrap();
+            let mut unrelated = TcpStream::connect(addr).await.unwrap();
+            unrelated
+                .write_all(b"GET /favicon.ico?code=wrong HTTP/1.1\r\n\r\n")
+                .await
+                .unwrap();
+            assert_eq!(unrelated.read(&mut [0]).await.unwrap(), 0);
+
+            let mut browser = TcpStream::connect(addr).await.unwrap();
+            browser.write_all(b"GET /callback?code=real").await.unwrap();
+            tokio::task::yield_now().await;
+            browser
+                .write_all(b"%2Bcode HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .await
+                .unwrap();
+            let mut response = Vec::new();
+            browser.read_to_end(&mut response).await.unwrap();
+            assert!(response.starts_with(b"HTTP/1.1 200 OK\r\n"));
+            assert_eq!(task.await.unwrap(), Ok("real+code".to_string()));
+            assert_eq!(idle.read(&mut [0]).await.unwrap(), 0);
+            assert!(TcpStream::connect(addr).await.is_err());
+        })
+        .await
+        .expect("the callback must finish before the idle socket's timeout");
+    }
+
+    #[tokio::test]
+    async fn provider_error_completes_the_attempt_without_a_code() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(run_listener(listener, Duration::from_secs(3)));
+        let mut browser = TcpStream::connect(addr).await.unwrap();
+        browser
+            .write_all(b"GET /callback?error=access_denied HTTP/1.1\r\n\r\n")
+            .await
+            .unwrap();
+        let mut response = Vec::new();
+        browser.read_to_end(&mut response).await.unwrap();
+        assert!(response.starts_with(b"HTTP/1.1 400 Bad Request\r\n"));
+        assert_eq!(task.await.unwrap(), Err("access_denied".to_string()));
     }
 
     #[tokio::test(start_paused = true)]
