@@ -28,7 +28,7 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/oss"
           "$RUNNER_TEMP/oss/bin/python" -m pip install --quiet oss2
-      - name: Read public manifest fingerprints and bucket versioning
+      - name: Read public fingerprints, verify bucket ownership and query versioning
         env:
           OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
           OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}

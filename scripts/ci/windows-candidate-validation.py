@@ -15,6 +15,10 @@ TARGET_SHA = "82bb700506d7c3fd52a0042523b64a022765509ea4446f440f6122c01419b350"
 PUBLIC = f"{gate.DOMESTIC_CDN}/{gate.PUBLIC_MANIFEST}"
 EVIDENCE = Path("public-evidence")
 CANDIDATE = Path("candidate")
+OWNER_SHA = "7d129439521f7afc017baebe50690a902ab87ed727bb602da0f0e6d1da9e46fa"
+BUCKET_SHA = "01df9e43f13add02837f6bfa0496d6065c610f4b8045ee14c49c9b4bdf81cf8d"
+PROOF = {"get_bucket_info": "allowed", "owner_and_bucket_match": True,
+         "get_bucket_versioning": "allowed", "status": "Unversioned"}
 
 
 def https_bytes(url):
@@ -42,16 +46,27 @@ def store(name, metadata):
     print(json.dumps(metadata), flush=True)
 
 
+def inspect_bucket(origin):
+    info = origin.get_bucket_info()
+    matched = (gate.digest(str(info.owner.id).encode()) == OWNER_SHA
+               and gate.digest(info.name.encode()) == BUCKET_SHA)
+    proof = {"get_bucket_info": "allowed", "owner_and_bucket_match": matched}
+    store("bucket-identity", proof)
+    if not matched:
+        raise ValueError("Bucket reported by OSS does not match the authorized owner and bucket")
+    status = origin.get_bucket_versioning().status or "Unversioned"
+    return {**proof, "get_bucket_versioning": "allowed", "status": status}
+
+
 def preflight():
     from oss_upload import origin_bucket
 
     origin = origin_bucket()
     baseline = origin_snapshot(origin)
     store("before", baseline)
-    config = origin.get_bucket_versioning()
-    result = {"get_bucket_versioning": "allowed", "status": config.status or "Unversioned"}
+    result = inspect_bucket(origin)
     store("permissions", result)
-    if config.status:
+    if result != PROOF:
         raise ValueError("Isolated writes require an unversioned OSS bucket")
     try:
         cdn = cdn_snapshot()
@@ -109,11 +124,11 @@ def prepare(use_cdn):
 
         proof = json.loads((EVIDENCE / "permissions.json").read_bytes())
         baseline = json.loads((EVIDENCE / "before.json").read_bytes())
-        if proof != {"get_bucket_versioning": "allowed", "status": "Unversioned"}:
+        if proof != PROOF:
             raise ValueError("Isolated writes require successful read-only permission proof")
         origin = origin_bucket()
         now = origin_snapshot(origin)
-        if any(baseline[key] != value for key, value in now.items()) or origin.get_bucket_versioning().status:
+        if any(baseline[key] != value for key, value in now.items()) or inspect_bucket(origin) != PROOF:
             raise ValueError("Scope changed after read-only preflight")
         if not (key.startswith("beta/candidates/validation/") and manifest_key.startswith("beta/candidates/")):
             raise ValueError("Write rejected outside the isolated candidate prefix")
