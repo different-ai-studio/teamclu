@@ -12,8 +12,11 @@
 //!   (`LiveSession.pending_permissions`), so a client that opens the session
 //!   later shows the approval again;
 //! * after [`PERMISSION_TIMEOUT`] the daemon denies the request through the
-//!   same first-come gate a person's answer goes through, says so in the
-//!   session, and the turn moves on.
+//!   same first-come gate a person's answer goes through, and the turn moves on.
+//!
+//! The deny, and a question skipped the same way, are not written into the
+//! session. A system line from this agent while the turn is still live is
+//! finalized as the reply and leaves the composer on "replying".
 
 use tracing::{info, warn};
 
@@ -23,32 +26,6 @@ use crate::proto::amux;
 
 /// The peer id a timeout resolves as, so clients can tell it from a person.
 pub(crate) const TIMEOUT_PEER_ID: &str = "amuxd:timeout";
-
-fn what(request: &amux::AcpPermissionRequest) -> String {
-    let tool = request.tool_name.trim();
-    let detail: String = request.description.trim().chars().take(160).collect();
-    match (tool.is_empty(), detail.is_empty()) {
-        (false, false) => format!("{tool}（{detail}）"),
-        (false, true) => tool.to_string(),
-        (true, false) => detail,
-        (true, true) => "一个工具调用".to_string(),
-    }
-}
-
-pub(crate) fn timeout_notice(request: &amux::AcpPermissionRequest) -> String {
-    format!(
-        "等了 {} 分钟没人处理，已自动拒绝：{}。需要的话重新发一次指令。",
-        PERMISSION_TIMEOUT.as_secs() / 60,
-        what(request)
-    )
-}
-
-pub(crate) fn question_timeout_notice() -> String {
-    format!(
-        "agent 的提问等了 {} 小时没人回答，已自动跳过。需要的话直接在会话里回复。",
-        QUESTION_TIMEOUT.as_secs() / 3600
-    )
-}
 
 impl DaemonServer {
     /// Called from the housekeeping tick (throttled by the caller).
@@ -111,8 +88,6 @@ impl DaemonServer {
             },
         )
         .await;
-        self.post_permission_notice(due, "timed_out", &timeout_notice(&due.request))
-            .await;
     }
 
     /// Dismiss a question nobody answered, as a person's skip would, so the
@@ -145,9 +120,8 @@ impl DaemonServer {
         // comes, the entry would keep the idle sweep off this attachment.
         self.permissions.remove_question(&request_id);
         if !dismissed {
-            // The dialog was not reached, so the session must not be told it
-            // was skipped. The gate goes back in case the dialog is still
-            // open for a later answer; the row is already gone.
+            // The dialog was not reached. The gate goes back in case it is
+            // still open for a later answer; the row is already gone.
             self.permissions.release_resolved(&request_id);
             return;
         }
@@ -157,49 +131,6 @@ impl DaemonServer {
             session_id = %due.session_id,
             "question timed out; dismissed"
         );
-        let metadata = serde_json::json!({
-            "source": "daemon",
-            "question": { "requestId": request_id, "state": "timed_out" },
-        });
-        self.post_system_notice(&due.session_id, &question_timeout_notice(), &metadata, "")
-            .await;
-    }
-
-    async fn post_permission_notice(&self, due: &PendingRequest, state: &str, content: &str) {
-        let metadata = serde_json::json!({
-            "source": "daemon",
-            "permission": {
-                "requestId": due.request.request_id,
-                "toolName": due.request.tool_name,
-                "state": state,
-            },
-        });
-        self.post_system_notice(&due.session_id, content, &metadata, "")
-            .await;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn req(tool: &str, description: &str) -> amux::AcpPermissionRequest {
-        amux::AcpPermissionRequest {
-            request_id: "r1".into(),
-            tool_name: tool.into(),
-            description: description.into(),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn the_timeout_notice_names_the_tool_and_the_deadline() {
-        let n = timeout_notice(&req("bash", "git push origin main"));
-        assert!(n.contains("bash（git push origin main）"), "{n}");
-        assert!(n.contains("30 分钟"), "{n}");
-        assert!(timeout_notice(&req("", "")).contains("一个工具调用"));
-        let long = "x".repeat(400);
-        assert!(timeout_notice(&req("bash", &long)).chars().count() < 260);
     }
 }
 
@@ -222,8 +153,8 @@ mod sweep_tests {
         }
     }
 
-    /// An approval nobody answers stays quiet until the timeout, then the
-    /// daemon denies it and says so once. It is gone from the ledger only then.
+    /// An approval nobody answers stays pending until the timeout, then the
+    /// daemon denies it without writing a session message.
     #[tokio::test]
     async fn an_unanswered_approval_is_denied_after_the_timeout() {
         let home = tempfile::tempdir().unwrap();
@@ -261,15 +192,13 @@ mod sweep_tests {
             now - PERMISSION_TIMEOUT - Duration::from_secs(1),
         );
         fixture.server.sweep_pending_permissions().await;
-        let st = mock.state();
-        let timed_out: Vec<_> = st
-            .messages_inserted
-            .iter()
-            .filter(|m| m.metadata_json.contains("\"timed_out\""))
-            .collect();
-        assert_eq!(timed_out.len(), 1);
-        assert!(timed_out[0].content.contains("已自动拒绝"));
-        drop(st);
+        assert!(
+            mock.state()
+                .messages_inserted
+                .iter()
+                .all(|m| !m.content.contains("已自动拒绝")),
+            "a timeout denies the tool without a session message"
+        );
         let left: Vec<_> = fixture
             .server
             .permissions
@@ -341,8 +270,8 @@ mod sweep_tests {
         );
     }
 
-    /// A question left past the timeout is dismissed once, announced once,
-    /// and no longer holds the attachment against the idle sweep.
+    /// A question left past the timeout is dismissed once, without a session
+    /// message, and no longer holds the attachment against the idle sweep.
     #[tokio::test]
     async fn an_unanswered_question_is_dismissed_after_the_timeout() {
         let home = tempfile::tempdir().unwrap();
@@ -371,20 +300,13 @@ mod sweep_tests {
             .map(|q| q.request_id)
             .collect();
         assert_eq!(pending, ["ui_new"], "only the overdue one is dismissed");
-        let st = mock.state();
-        let notices: Vec<_> = st
-            .messages_inserted
-            .iter()
-            .filter(|m| m.metadata_json.contains("\"question\""))
-            .collect();
-        assert_eq!(notices.len(), 1, "announced once");
-        assert_eq!(notices[0].kind, "system");
         assert!(
-            notices[0].content.contains("已自动跳过"),
-            "{}",
-            notices[0].content
+            mock.state()
+                .messages_inserted
+                .iter()
+                .all(|m| !m.content.contains("已自动跳过")),
+            "a skipped question is not written into the session"
         );
-        drop(st);
         // A person answering it now finds it already settled.
         assert!(!fixture.server.permissions.try_resolve_permission("ui_old"));
     }
