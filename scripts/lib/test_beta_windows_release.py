@@ -155,9 +155,11 @@ class ReleaseGateTest(unittest.TestCase):
 
             def do_GET(self):
                 requested.append((self.headers["Host"], self.path))
+                body = b"changed by edge"
                 self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
-                self.wfile.write(b"changed by edge")
+                self.wfile.write(body)
 
         with tempfile.TemporaryDirectory() as work, ThreadingHTTPServer(("127.0.0.1", 0), CDNFixture) as server:
             cert = Path(work) / "test-ca.pem"
