@@ -281,6 +281,10 @@ function fakeWecomFetch(calls: string[] = []) {
       const code = u.searchParams.get("code");
       if (code === "outsider") return json({ errcode: 0, openid: "o1" });
       if (code === "bad") return json({ errcode: 40029, errmsg: "invalid code" });
+      if (code === "extra-email") return json({
+        errcode: 0, corpid: "wwCorp", userid: "enc", open_userid: "open-1",
+        email: "personal@example.test", biz_mail: "employee@example.test",
+      });
       return json({ errcode: 0, corpid: code === "other-corp" ? "wwOther" : "wwCorp", userid: "enc", open_userid: "open-1" });
     }
     if (u.pathname.endsWith("/service/get_pre_auth_code")) return json({ errcode: 0, pre_auth_code: "PRE", expires_in: 1200 });
@@ -319,8 +323,14 @@ async function startLogin(svc: ReturnType<typeof service>["svc"]) {
   return url;
 }
 
-test("app WeCom QR and silent login resolve the existing desktop identity for the same member", async () => {
+test("desktop, app QR and silent login share the provider identity and ignore extra email fields", async () => {
   const { svc, mem } = service(memoryStore(), [], { loginSuite: { suiteId: "wwlogin", suiteSecret: "login-secret" } });
+  const identityRequests: Parameters<SsoStore["ensureIdentity"]>[0][] = [];
+  const ensureIdentity = mem.store.ensureIdentity;
+  mem.store.ensureIdentity = async (args) => {
+    identityRequests.push(args);
+    return ensureIdentity(args);
+  };
   // Only the app suite has a ticket initially. QR must ask for the login
   // suite's ticket while silent auth must continue to use the app suite.
   await assert.rejects(() => svc.resolveWecomAppIdentity({ orgId: "org-1", mode: "qr", code: "qr-code" }), { statusCode: 503 });
@@ -329,14 +339,22 @@ test("app WeCom QR and silent login resolve the existing desktop identity for th
     provider: "wecom", orgId: "org-1", tenantId: "wwCorp",
     tenantName: null, permanentCode: "PERM", boundBy: null,
   });
-  const expected = await mem.store.ensureIdentity({
-    provider: "wecom", tenantId: "wwCorp", subject: "open-1",
-  });
-  const qr = await svc.resolveWecomAppIdentity({ orgId: "org-1", mode: "qr", code: "qr-code" });
+  const state = (await startLogin(svc)).searchParams.get("state")!;
+  const desktop = await svc.handleLoginCallback({ provider: "wecom", code: "extra-email", state });
+  assert.ok("redirect" in desktop);
+  const code = new URL(desktop.redirect).searchParams.get("code");
+  assert.ok(code);
+  await svc.exchange({ code, codeVerifier: VERIFIER });
+
+  const qr = await svc.resolveWecomAppIdentity({ orgId: "org-1", mode: "qr", code: "extra-email" });
   const silent = await svc.resolveWecomAppIdentity({ orgId: "org-1", mode: "silent", code: "silent-code" });
-  assert.equal(qr.sub, expected);
+  assert.deepEqual(mem.minted, [qr.sub]);
+  assert.equal(qr.email, `${qr.sub}@teamclu.wecom`);
   assert.deepEqual(silent, qr);
   assert.equal(mem.identities.size, 1);
+  const providerIdentity = { provider: "wecom", tenantId: "wwCorp", subject: "open-1" };
+  const appIdentity = { ...providerIdentity, expectedOrgId: "org-1" };
+  assert.deepEqual(identityRequests, [providerIdentity, appIdentity, appIdentity]);
 });
 
 test("app WeCom identity resolution rejects visitors and stale or mismatched bindings", async () => {
