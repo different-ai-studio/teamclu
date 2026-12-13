@@ -40,6 +40,7 @@ export function createSupabaseWecomEmailLinkStore(client: SupabaseClient): Wecom
         case "binding_changed":
         case "account_unavailable":
         case "account_changed":
+        case "account_already_linked":
         case "identity_conflict":
           return { result };
         default:

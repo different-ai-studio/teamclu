@@ -4,7 +4,8 @@ import { normalizeWecomLinkEmail } from "./wecom-client.js";
 
 export type WecomEmailLinkCompletion =
   | { result: "created" | "linked" | "resolved"; userId: string }
-  | { result: "invalid_proof" | "binding_changed" | "account_unavailable" | "account_changed" | "identity_conflict" };
+  | { result: "invalid_proof" | "binding_changed" | "account_unavailable" | "account_changed" |
+      "account_already_linked" | "identity_conflict" };
 
 export interface WecomEmailLinkStore {
   reserveChallenge(args: {

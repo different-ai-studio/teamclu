@@ -168,11 +168,13 @@ test("PostgREST adapter exposes only structured results and sanitized errors", a
   } as unknown as Parameters<typeof createSupabaseWecomEmailLinkStore>[0]);
   const args = { flowId: "flow", proofHash: "proof-hash" };
   assert.deepEqual(await store.completeLink(args), { result: "linked", userId: "member" });
+  reply = { data: [{ result: "account_already_linked", user_id: null }], error: null };
+  assert.deepEqual(await store.completeLink(args), { result: "account_already_linked" });
   reply = { data: null, error: { code: "22023", message: "private proof details" } };
   assert.deepEqual(await store.completeLink(args), { result: "invalid_proof" });
   reply = { data: null, error: { code: "42501", message: "database identity and sensitive input" } };
   await assert.rejects(() => store.completeLink(args), {
     message: "WeCom email verification is temporarily unavailable",
   });
-  assert.deepEqual(rpcCalls, ["complete_wecom_email_link", "complete_wecom_email_link", "complete_wecom_email_link"]);
+  assert.deepEqual(rpcCalls, Array(4).fill("complete_wecom_email_link"));
 });

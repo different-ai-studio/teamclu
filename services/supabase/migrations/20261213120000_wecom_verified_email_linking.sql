@@ -18,11 +18,14 @@ create table amux.wecom_email_link_flows (
     )
   ),
   proof_hash text check (proof_hash ~ '^[a-f0-9]{64}$'),
+  -- Set only for a flow started in the authenticated account settings.
+  initiated_by uuid references auth.users(id) on delete cascade,
   expected_user_id uuid references auth.users(id) on delete cascade,
   completed_user_id uuid references auth.users(id) on delete cascade,
   completed_at timestamptz,
   check ((verified_email is null) = (proof_hash is null)),
   check (expected_user_id is null or proof_hash is not null),
+  check (initiated_by is null or expected_user_id is null or initiated_by = expected_user_id),
   check ((completed_user_id is null) = (completed_at is null))
 );
 create index wecom_email_link_flows_expires_idx on amux.wecom_email_link_flows(expires_at);
@@ -33,9 +36,9 @@ grant select, insert, delete on amux.wecom_email_link_flows to service_role;
 grant update (verified_email, proof_hash, expected_user_id) on amux.wecom_email_link_flows to service_role;
 
 alter table amux.sso_identities add column verified_email_linked_at timestamptz;
-create unique index sso_verified_email_one_subject_per_user_idx
-  on amux.sso_identities(provider, tenant_id, user_id)
-  where verified_email_linked_at is not null;
+create unique index sso_verified_email_one_wecom_per_user_idx
+  on amux.sso_identities(user_id)
+  where provider = 'wecom' and verified_email_linked_at is not null;
 
 -- For verified-email sign-ins, treat roles other than the built-in ordinary
 -- member role as ineligible. Check both the collaboration and partner grants
@@ -147,6 +150,7 @@ begin
      and i.subject = v_flow.subject and i.org_id = v_flow.org_id;
   if found then
     if v_mapping.verified_email_linked_at is null
+       or (v_flow.initiated_by is not null and v_flow.initiated_by <> v_mapping.user_id)
        or (v_flow.expected_user_id is not null and v_flow.expected_user_id <> v_mapping.user_id)
        or (v_flow.completed_user_id is not null and v_flow.completed_user_id <> v_mapping.user_id)
        or not exists (
@@ -177,6 +181,10 @@ begin
   end if;
 
   v_account := v_accounts[1];
+  if v_flow.initiated_by is not null and v_flow.initiated_by is distinct from v_account then
+    return query select 'account_changed'::text, null::uuid;
+    return;
+  end if;
   -- The legacy aliases contain only a mailbox string. A matching alias that
   -- points at another Auth account is a conflict, including a recycled mailbox.
   -- Reauthenticating a legacy alias is a separate, explicit recovery flow.
@@ -240,7 +248,7 @@ begin
     v_result := 'linked';
   end if;
 
-  perform pg_advisory_xact_lock(hashtextextended('wecom-link-user:' || v_flow.tenant_id || ':' || v_account::text, 0));
+  perform pg_advisory_xact_lock(hashtextextended('wecom-link-user:' || v_account::text, 0));
   if v_flow.expires_at <= clock_timestamp() then
     -- This can occur after inserting a new Auth user. Raise to roll back all
     -- writes in this transaction instead of leaving an account without a link.
@@ -248,9 +256,9 @@ begin
   end if;
   if exists (
     select 1 from amux.sso_identities i
-    where i.provider = 'wecom' and i.tenant_id = v_flow.tenant_id and i.user_id = v_account
+    where i.provider = 'wecom' and i.user_id = v_account
   ) then
-    return query select 'identity_conflict'::text, null::uuid;
+    return query select 'account_already_linked'::text, null::uuid;
     return;
   end if;
 

@@ -1,5 +1,5 @@
 begin;
-select plan(21);
+select plan(24);
 
 insert into public.orgs(id, name) values
  ('b1b10000-0000-4000-8000-000000000001', 'Email link test'),
@@ -68,7 +68,41 @@ select is(
 select is(
   (select result from amux.complete_wecom_email_link(
     pg_temp.start_flow('second-member-subject', 'member@example.test', 'b1b10000-0000-4000-8000-000000000011'), repeat('a', 64))),
-  'identity_conflict', 'another subject cannot claim the linked account');
+  'account_already_linked', 'another subject cannot claim the linked account');
+
+insert into amux.sso_org_bindings(provider, tenant_id, org_id)
+values ('wecom', 'ww-other-link-tenant', 'b1b10000-0000-4000-8000-000000000001');
+create temp table other_tenant_flow as
+with start_flow as (
+  insert into amux.wecom_email_link_flows
+    (tenant_id, subject, org_id, binding_created_at, expires_at, verified_email, proof_hash, expected_user_id)
+  select tenant_id, 'other-tenant-subject', org_id, created_at, now() + interval '10 min',
+         'member@example.test', repeat('a', 64), 'b1b10000-0000-4000-8000-000000000011'
+  from amux.sso_org_bindings where provider = 'wecom' and tenant_id = 'ww-other-link-tenant'
+  returning id
+)
+select id from start_flow;
+select is(
+  (select result from amux.complete_wecom_email_link((select id from other_tenant_flow), repeat('a', 64))),
+  'account_already_linked', 'a second WeCom tenant cannot bind an account with an existing link');
+
+create temp table desktop_flows(id uuid);
+with start_flow as (
+  insert into amux.wecom_email_link_flows
+    (tenant_id, subject, org_id, binding_created_at, expires_at, verified_email, proof_hash, initiated_by)
+  select tenant_id, 'desktop-mismatch', org_id, created_at, now() + interval '10 min',
+         address, repeat('a', 64), 'b1b10000-0000-4000-8000-000000000011'
+  from amux.sso_org_bindings cross join (values ('other@example.test'), ('unused@example.test')) emails(address)
+  where provider = 'wecom' and tenant_id = 'ww-email-link-test'
+  returning id
+)
+insert into desktop_flows select id from start_flow;
+select results_eq(
+  $$select result from desktop_flows d cross join lateral amux.complete_wecom_email_link(d.id, repeat('a', 64))$$,
+  $$values ('account_changed'::text), ('account_changed'::text)$$,
+  'authenticated settings cannot switch accounts or register a different address');
+select is((select count(*) from auth.users where email = 'unused@example.test'), 0::bigint,
+  'settings verification did not create an alternate account');
 select is(
   (select result from amux.complete_wecom_email_link(
     pg_temp.start_flow('privileged', 'admin@example.test', 'b1b10000-0000-4000-8000-000000000012'), repeat('a', 64))),
