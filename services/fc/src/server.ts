@@ -11,7 +11,6 @@ import {
   traefikCustomDomainsLookup,
   appOrgRoleIdentitiesLookup,
   visitorRolesLookup,
-  lookupAppOrgName,
   appActionsHook,
 } from "./index.js";
 
@@ -30,7 +29,6 @@ const app = createApp({
   // APPS_TRAEFIK_PROVIDER_TOKEN is set, which only belayo does.
   listTraefikCustomDomains: traefikCustomDomainsLookup(),
   resolveRoleIdentities: appOrgRoleIdentitiesLookup(),
-  lookupAppOrgName,
   resolveVisitorRoles: visitorRolesLookup(),
   // /__teamclu/action on app hosts → the app's main session.
   appActions: appActionsHook(),

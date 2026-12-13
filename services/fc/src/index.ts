@@ -125,14 +125,6 @@ export function traefikCustomDomainsLookup() {
   return makeSupabaseTraefikDomainLookup(createServiceRoleClient);
 }
 
-/** Display name for the organization named on the application invitation prompt. */
-export async function lookupAppOrgName(orgId: string): Promise<string | null> {
-  if (!UUID_RE.test(orgId)) return null;
-  const { data } = await createServiceRoleClient()
-    .schema("public").from("orgs").select("name").eq("id", orgId).maybeSingle();
-  return data?.name?.trim() || null;
-}
-
 /** Resolve the visitor's active role subject in the app's org. */
 const ORG_CACHE_TTL_MS = 60_000;
 const ORG_CACHE_MAX = 5_000;
