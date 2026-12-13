@@ -10,8 +10,8 @@ import {
   loadChannelConfig,
   saveChannelConfig,
   reloadChannels,
-  AmuxdUnreachableError,
 } from '@/lib/daemon/amuxd-channels'
+import { describeChannelError as describe } from './describe-error'
 
 type ChannelsSet = (fn: ((state: ChannelsState) => Partial<ChannelsState>) | Partial<ChannelsState>) => void
 
@@ -22,11 +22,6 @@ function statusFor(list: Awaited<ReturnType<typeof listChannels>>): SeaTalkGatew
   if (entry.connected) return { status: 'connected' }
   if (entry.enabled) return { status: 'connecting' }
   return { status: 'disconnected' }
-}
-
-function describe(e: unknown): string {
-  if (e instanceof AmuxdUnreachableError) return '本机服务没在运行。请重启 TeamClu 后再试。'
-  return e instanceof Error ? e.message : String(e)
 }
 
 export function createSeaTalkActions(set: ChannelsSet) {

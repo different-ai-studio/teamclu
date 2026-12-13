@@ -9,8 +9,8 @@ import {
   loadChannelConfig,
   saveChannelConfig,
   reloadChannels,
-  AmuxdUnreachableError,
 } from '@/lib/daemon/amuxd-channels'
+import { describeChannelError as describe } from './describe-error'
 
 type ChannelsSet = (fn: ((state: ChannelsState) => Partial<ChannelsState>) | Partial<ChannelsState>) => void
 
@@ -34,11 +34,6 @@ function statusFor(list: Awaited<ReturnType<typeof listChannels>>): GatewayStatu
     return { status: 'connecting', discordConnected: false, connectedGuilds: [] }
   }
   return { status: 'disconnected', discordConnected: false, connectedGuilds: [] }
-}
-
-function describe(e: unknown): string {
-  if (e instanceof AmuxdUnreachableError) return '本机服务没在运行。请重启 TeamClu 后再试。'
-  return e instanceof Error ? e.message : String(e)
 }
 
 export function createDiscordActions(set: ChannelsSet) {

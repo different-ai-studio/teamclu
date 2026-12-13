@@ -38,14 +38,9 @@ import { createSeaTalkActions } from './channels/seatalk'
 import {
   listChannels,
   loadChannelConfig,
-  AmuxdUnreachableError,
   type ChannelStatus as AmuxdChannelStatus,
 } from '@/lib/daemon/amuxd-channels'
-
-function describe(e: unknown): string {
-  if (e instanceof AmuxdUnreachableError) return '本机服务没在运行。请重启 TeamClu 后再试。'
-  return e instanceof Error ? e.message : String(e)
-}
+import { describeChannelError as describe } from './channels/describe-error'
 
 function discordStatus(list: AmuxdChannelStatus[]): GatewayStatusResponse {
   const entry = list.find((c) => c.platform === 'discord')

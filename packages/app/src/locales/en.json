@@ -4584,6 +4584,7 @@
       "portFileMissing": "The local service is not connected ({{path}} does not exist). Restart TeamClu.",
       "tokenExchangeFailed": "The local service started, but sign-in failed. Restart TeamClu and try again.",
       "healthCheckFailed": "The local service is not responding. Make sure TeamClu is still running, then retry.",
+      "notRunning": "The local service is not running. Restart TeamClu and try again.",
       "notConnected": "The local service is not connected. Restart TeamClu and try again."
     }
   },

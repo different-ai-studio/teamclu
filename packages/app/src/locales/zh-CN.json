@@ -4584,6 +4584,7 @@
       "portFileMissing": "本机服务未连接（{{path}} 不存在）。请重启 TeamClu。",
       "tokenExchangeFailed": "本机服务已启动，但登录校验失败。请重启 TeamClu 后再试。",
       "healthCheckFailed": "本机服务没有响应。请确认 TeamClu 仍在运行后重试。",
+      "notRunning": "本机服务没在运行。请重启 TeamClu 后再试。",
       "notConnected": "本机服务未连接。请确认 TeamClu 已启动后再试。"
     }
   },
