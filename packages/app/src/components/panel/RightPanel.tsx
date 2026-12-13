@@ -106,7 +106,7 @@ function WorkspaceFilesPane() {
               <div className="mt-1 text-[12px] text-faint">
                 {agentName
                   ? t('fileExplorer.pickWorkspaceHint', '为 {{agent}} 选择一个工作目录', { agent: agentName })
-                  : t('fileExplorer.pickWorkspaceHintNoName', '为本机 Agent 选择一个工作目录')}
+                  : t('fileExplorer.pickWorkspaceHintNoName', '为本机智能体选择一个工作目录')}
               </div>
               <SessionWorkspacePicker agentId={agentId} />
             </>

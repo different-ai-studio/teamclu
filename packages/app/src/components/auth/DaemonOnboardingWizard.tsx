@@ -301,7 +301,7 @@ export function DaemonOnboardingWizard({ onDone }: { onDone: () => void }) {
         title={t('settings.daemonOnboarding.startingTitle', "Setting up this machine's agent…")}
         subtitle={t(
           'settings.daemonOnboarding.startingSubtitle',
-          'Connecting this machine to the current team and starting the local daemon.',
+          'Connecting this machine to the current team and starting the local service.',
         )}
       >
         <StepList current={step} completed={completedSteps} failed={failedStep} />
@@ -369,13 +369,13 @@ export function DaemonOnboardingWizard({ onDone }: { onDone: () => void }) {
           daemonOutdated
             ? t(
                 'settings.daemonOnboarding.recovery.daemon-outdated',
-                'The daemon on this machine is older than the app and cannot report the runtime. Restarting the app with a matching daemon is the fix — a retry against the same one will not help.',
+                'The local service on this machine is older than the app and cannot report whether it is ready. Reinstall TeamClu so the versions match — retrying the same copy will not help.',
               )
             : failedStep === 'await-daemon' &&
                 error ===
                   t(
                     'settings.daemonOnboarding.tokenRejected',
-                    'The local daemon is running, but it rejected the credential for this machine. Retry restarts it; if that keeps failing, reset and re-initialize.',
+                    'The local service is running, but it rejected the credential for this machine. Retry restarts it; if that keeps failing, reset and set it up again.',
                   )
               ? t('settings.daemonOnboarding.recovery.await-daemon-token', {
                   path: daemonManagedLogDisplayPath,

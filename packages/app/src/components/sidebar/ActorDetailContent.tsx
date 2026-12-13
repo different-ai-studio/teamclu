@@ -703,7 +703,7 @@ export function ActorDetailContent({ actor, teamId, onRemoved, onClose, extraSec
                 {t('actors.reinvite.title', 'Re-invite')}
               </div>
               <p className="mb-4 text-[12px] leading-5 text-muted-foreground">
-                {t('actors.reinvite.agentHint', 'Use this if the daemon was wiped and needs to re-pair.')}
+                {t('actors.reinvite.agentHint', 'Use this if the local service was wiped and needs to pair again.')}
               </p>
               {reinvite ? (
                 <div className="flex flex-col gap-2">

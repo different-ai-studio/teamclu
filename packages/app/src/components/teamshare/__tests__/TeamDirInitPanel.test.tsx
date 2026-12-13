@@ -98,7 +98,7 @@ describe('TeamDirInitPanel', () => {
 
     expect(
       await screen.findByText(
-        'Rebuilt, but the team folder is still not here. The local daemon is probably out of date — restart or update it, then try again.',
+        'Rebuilt, but the team folder is still not here. The local service is probably out of date — restart or update TeamClu, then try again.',
       ),
     ).toBeTruthy()
     expect(onRebuilt).not.toHaveBeenCalled()
@@ -123,7 +123,7 @@ describe('TeamDirInitPanel', () => {
 
     expect(
       await screen.findByText(
-        'The local daemon is too old to create the team folder on its own. Restart or update it, then try again.',
+        'The local service is too old to create the team folder on its own. Restart or update TeamClu, then try again.',
       ),
     ).toBeTruthy()
   })

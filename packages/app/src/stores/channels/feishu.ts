@@ -9,8 +9,8 @@ import {
   loadChannelConfig,
   saveChannelConfig,
   reloadChannels,
-  AmuxdUnreachableError,
 } from '@/lib/daemon/amuxd-channels'
+import { describeChannelError as describe } from './describe-error'
 
 type ChannelsSet = (fn: ((state: ChannelsState) => Partial<ChannelsState>) | Partial<ChannelsState>) => void
 
@@ -21,11 +21,6 @@ function statusFor(list: Awaited<ReturnType<typeof listChannels>>): FeishuGatewa
   if (entry.connected) return { status: 'connected' }
   if (entry.enabled) return { status: 'connecting' }
   return { status: 'disconnected' }
-}
-
-function describe(e: unknown): string {
-  if (e instanceof AmuxdUnreachableError) return 'amuxd not running. Start amuxd and try again.'
-  return e instanceof Error ? e.message : String(e)
 }
 
 export function createFeishuActions(set: ChannelsSet) {
@@ -141,7 +136,7 @@ export function createFeishuActions(set: ChannelsSet) {
         feishuIsTesting: false,
         feishuTestResult: {
           success: false,
-          message: 'Credential test is unavailable. Save the config — amuxd will validate it when the gateway starts.',
+          message: '暂时不能测试凭证。请先保存，本机服务会在通道启动时检查。',
         },
       })
       return false

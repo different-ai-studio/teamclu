@@ -143,10 +143,10 @@ export function AgentModelDefaults() {
       case 'no-default-workspace':
         return t(
           'settings.modelDefaults.noDefaultWorkspace',
-          'Set a default workspace in Daemon settings first.',
+          'Set a default workspace in Local Agent settings first.',
         )
       case 'daemon-unavailable':
-        return t('settings.modelDefaults.daemonUnavailable', 'Daemon is not ready yet.')
+        return t('settings.modelDefaults.daemonUnavailable', 'The local service is not ready yet.')
       case 'no-models':
         return t(
           'settings.modelDefaults.noModels',

@@ -470,7 +470,7 @@ export function AppSettingsPanel({ app }: { app: AppRow }) {
         setMoveDest('')
         toast.success(t('apps.controlPanel.moveDirectoryDone', '目录已移动'))
       } else if (result.outcome === 'unreachable') {
-        toast.error(t('apps.controlPanel.moveDirectoryUnreachable', '无法连接本机 daemon'))
+        toast.error(t('apps.controlPanel.moveDirectoryUnreachable', '无法连接本机服务'))
       } else {
         toast.error(t('apps.controlPanel.moveDirectoryError', '移动目录失败'), {
           description: result.error ?? undefined,
@@ -854,7 +854,7 @@ export function AppSettingsPanel({ app }: { app: AppRow }) {
             <Absent>
               {t(
                 'apps.controlPanel.localPathUnavailable',
-                '本机 daemon 未就绪，或此应用尚未在本机初始化目录。',
+                '本机服务未就绪，或此应用尚未在本机初始化目录。',
               )}
             </Absent>
           )}

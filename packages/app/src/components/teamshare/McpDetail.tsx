@@ -485,7 +485,7 @@ export function McpDetail({ name }: { name: string }) {
               className="ml-1 flex items-center"
               title={
                 enabled
-                  ? t('teamShare.mcpDetail.disableHint', 'Disable — the daemon stops offering this server')
+                  ? t('teamShare.mcpDetail.disableHint', 'Disable — the local service stops offering this server')
                   : t('teamShare.mcpDetail.enableHint', 'Enable this server for this workspace')
               }
             >

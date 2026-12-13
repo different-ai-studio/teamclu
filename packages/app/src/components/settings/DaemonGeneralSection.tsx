@@ -269,12 +269,12 @@ function DaemonGeneralSectionBody() {
         <SectionHeader
           icon={Bot}
           title={t('settings.daemonGeneral.title', 'General')}
-          description={t('settings.daemonGeneral.description', 'Maintain this machine daemon agent and access')}
+          description={t('settings.daemonGeneral.description', 'Maintain the agent run by the local service on this machine, and its access')}
           iconColor="text-slate-500"
         />
         <SettingCard>
           <p className="text-[13px] text-muted-foreground">
-            {t('settings.daemonGeneral.noTeam', 'Join or create a team before configuring daemon agent settings.')}
+            {t('settings.daemonGeneral.noTeam', 'Join or create a team before configuring the local agent.')}
           </p>
         </SettingCard>
       </div>
@@ -288,7 +288,7 @@ function DaemonGeneralSectionBody() {
         <SectionHeader
           icon={Bot}
           title={t('settings.daemonGeneral.title', 'General')}
-          description={t('settings.daemonGeneral.description', 'Maintain this machine daemon agent and access')}
+          description={t('settings.daemonGeneral.description', 'Maintain the agent run by the local service on this machine, and its access')}
           iconColor="text-slate-500"
         />
         <Button variant="ghost" size="sm" className="h-8 gap-1.5 text-xs text-muted-foreground" onClick={load} disabled={loading}>
@@ -341,7 +341,7 @@ function DaemonGeneralSectionBody() {
               <p className="text-[12px] leading-5 text-muted-foreground">
                 {t(
                   'settings.daemonGeneral.quickChatBlockedDesc',
-                  '本机 Agent 尚未加入当前团队。完成下方绑定后，即可使用侧边栏的「新聊天」与本机 Agent 开聊。',
+                  '本机智能体尚未加入当前团队。完成下方绑定后，即可使用侧边栏的「新聊天」与本机智能体开聊。',
                 )}
               </p>
               <div className="pt-1">
@@ -354,7 +354,7 @@ function DaemonGeneralSectionBody() {
                   }}
                 >
                   <Bot className="h-3.5 w-3.5" />
-                  {t('settings.daemonGeneral.bindLocalAgent', '绑定本机 Agent')}
+                  {t('settings.daemonGeneral.bindLocalAgent', '绑定本机智能体')}
                 </Button>
               </div>
             </div>
@@ -368,17 +368,17 @@ function DaemonGeneralSectionBody() {
             <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400" />
             <div className="min-w-0 space-y-1.5">
               <p className="text-[13px] font-medium text-amber-700 dark:text-amber-400">
-                {t('settings.daemonGeneral.teamMismatchTitle', '本机 Daemon 与当前团队不一致')}
+                {t('settings.daemonGeneral.teamMismatchTitle', '本机服务与当前团队不一致')}
               </p>
               <p className="text-[12px] leading-5 text-amber-700/80 dark:text-amber-400/80">
                 {t(
                   'settings.daemonGeneral.teamMismatchDesc',
-                  'Daemon 绑定的团队与 App 当前选中的团队不同。团队共享内容会同步并软链到 Daemon 的团队，而非当前团队。如需让本机参与当前团队的共享，请用当前团队的邀请重新初始化 Daemon。',
+                  '本机服务绑定的团队与应用当前选中的团队不同。团队共享会同步到本机服务所属的团队，而不是当前团队。如需让这台电脑参与当前团队的共享，请用当前团队的邀请重新初始化本机服务。',
                 )}
               </p>
               <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-0.5 pt-0.5 text-[11px]">
                 <dt className="text-amber-700/70 dark:text-amber-400/70">
-                  {t('settings.daemonGeneral.daemonTeam', 'Daemon 团队')}
+                  {t('settings.daemonGeneral.daemonTeam', '本机服务的团队')}
                 </dt>
                 <dd className="truncate font-mono text-amber-800 dark:text-amber-300">{daemonTeamId}</dd>
                 <dt className="text-amber-700/70 dark:text-amber-400/70">
@@ -413,19 +413,19 @@ function DaemonGeneralSectionBody() {
             )}
             <div className="min-w-0 space-y-1.5">
               <p className="text-[13px] font-medium text-amber-700 dark:text-amber-400">
-                {t('settings.daemonGeneral.cloudExpiredTitle', '本机 Daemon 云端会话已过期')}
+                {t('settings.daemonGeneral.cloudExpiredTitle', '本机服务的云端登录已过期')}
               </p>
               <p className="text-[12px] leading-5 text-amber-700/80 dark:text-amber-400/80">
                 {healing
                   ? t(
                       'settings.daemonGeneral.cloudExpiredReconnecting',
-                      '正在自动重新连接 Daemon（重新签发凭证并重启）…',
+                      '正在自动重新连接本机服务（重新签发凭证并重启）…',
                     )
                   : healError
                     ? healError
                     : t(
                         'settings.daemonGeneral.cloudExpiredDesc',
-                        'Daemon 的登录凭证已失效，无法上报后端类型或同步。正在尝试自动重新连接。',
+                        '本机服务的登录凭证已失效，无法同步或上报状态。正在尝试自动重新连接。',
                       )}
               </p>
               {!healing && (
@@ -477,7 +477,7 @@ function DaemonGeneralSectionBody() {
       ) : offline && !agent ? null : !agent ? (
         <SettingCard>
           <p className="text-[13px] text-muted-foreground">
-            {t('settings.daemonGeneral.noAgent', 'No daemon agent is associated with this machine yet.')}
+            {t('settings.daemonGeneral.noAgent', 'No local agent is associated with this machine yet.')}
           </p>
           {daemonGeneralPrompt !== 'quick_chat' && (
             <div className="mt-3">
@@ -488,7 +488,7 @@ function DaemonGeneralSectionBody() {
                 onClick={() => setRebinding(true)}
               >
                 <Bot className="h-3.5 w-3.5" />
-                {t('settings.daemonGeneral.bindLocalAgent', '绑定本机 Agent')}
+                {t('settings.daemonGeneral.bindLocalAgent', '绑定本机智能体')}
               </Button>
             </div>
           )}
@@ -517,7 +517,7 @@ function DaemonGeneralSectionBody() {
             <div className="space-y-5">
               <div>
                 <p className="text-[13px] font-semibold">{t('settings.daemonGeneral.basicInfo', 'Agent info')}</p>
-                <p className="mt-0.5 text-[12px] text-muted-foreground">{t('settings.daemonGeneral.basicInfoDesc', 'This is the daemon agent running on this machine.')}</p>
+                <p className="mt-0.5 text-[12px] text-muted-foreground">{t('settings.daemonGeneral.basicInfoDesc', 'This is the agent running on the local service on this machine.')}</p>
               </div>
 
               <div className="grid gap-4 sm:grid-cols-2">
@@ -545,7 +545,7 @@ function DaemonGeneralSectionBody() {
                 <dd className="truncate font-mono text-foreground">{agent.id}</dd>
                 <dt className="text-muted-foreground">{t('settings.daemonGeneral.lastActive', 'Last active')}</dt>
                 <dd className="font-mono text-ink-2">{formatRelative(agent.lastActiveAt)}</dd>
-                <dt className="text-muted-foreground">{t('settings.daemonGeneral.daemonVersion', 'Daemon version')}</dt>
+                <dt className="text-muted-foreground">{t('settings.daemonGeneral.daemonVersion', 'Local service version')}</dt>
                 <dd className="font-mono text-ink-2">{daemonVersion ? `v${daemonVersion}` : '—'}</dd>
               </dl>
 
@@ -567,7 +567,7 @@ function DaemonGeneralSectionBody() {
             <div className="space-y-5">
               <div>
                 <p className="text-[13px] font-semibold">{t('settings.daemonGeneral.accessTitle', 'Member access')}</p>
-                <p className="mt-0.5 text-[12px] text-muted-foreground">{t('settings.daemonGeneral.accessDesc', 'Rows are read from agent_member_access for this daemon agent.')}</p>
+                <p className="mt-0.5 text-[12px] text-muted-foreground">{t('settings.daemonGeneral.accessDesc', 'Rows come from the access settings of this local agent.')}</p>
               </div>
 
               <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_140px_auto]">
@@ -655,12 +655,12 @@ function DaemonGeneralSectionBody() {
           <div className="space-y-4">
             <div>
               <p className="text-[13px] font-semibold">
-                {t('settings.daemonGeneral.endpointTitle', 'Local daemon service')}
+                {t('settings.daemonGeneral.endpointTitle', 'Local service')}
               </p>
               <p className="mt-0.5 text-[12px] text-muted-foreground">
                 {t(
                   'settings.daemonGeneral.endpointDesc',
-                  'Where amuxd listens on this machine. The system assigns the port, so it changes every time the daemon restarts.',
+                  'Where the local service listens on this machine. The system assigns the port, so it changes every time the service restarts.',
                 )}
               </p>
             </div>
@@ -710,7 +710,7 @@ function DaemonGeneralSectionBody() {
                       // had one to use.
                       if (!(await openDaemonSetupConsole())) {
                         toast.error(
-                          t('settings.daemonGeneral.endpointOpenFailed', 'Could not reach the local daemon.'),
+                          t('settings.daemonGeneral.endpointOpenFailed', 'Could not reach the local service.'),
                         )
                       }
                     }}
@@ -724,7 +724,7 @@ function DaemonGeneralSectionBody() {
               <p className="text-[12px] text-muted-foreground">
                 {t(
                   'settings.daemonGeneral.endpointUnavailable',
-                  'The local daemon is not running, so it has no port yet.',
+                  'The local service is not running, so it has no port yet.',
                 )}
               </p>
             )}
@@ -816,7 +816,7 @@ function DaemonGeneralSectionBody() {
                       toast.error(t('settings.daemonGeneral.forceReloadFailed', '重载失败'), {
                         description: t(
                           'settings.daemonGeneral.forceReloadDaemonUnavailable',
-                          '本地 amuxd 不可用。',
+                          '本机服务不可用。',
                         ),
                       })
                       return

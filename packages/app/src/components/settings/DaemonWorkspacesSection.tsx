@@ -149,7 +149,7 @@ export function DaemonWorkspacesSection() {
 
   const notifyDaemonRegistrationWarning = (daemonError: string) => {
     toast.warning(t('settings.daemonWorkspaces.defaultSavedDaemonPending', 'Default workspace saved'), {
-      description: t('settings.daemonWorkspaces.daemonRegisterFailed', 'Daemon registration failed: {{message}}', { message: daemonError }),
+      description: t('settings.daemonWorkspaces.daemonRegisterFailed', 'Local service registration failed: {{message}}', { message: daemonError }),
       duration: 10_000,
     })
   }
@@ -268,12 +268,12 @@ export function DaemonWorkspacesSection() {
         <SectionHeader
           icon={FolderOpen}
           title={t('settings.daemonWorkspaces.title', 'Workspace')}
-          description={t('settings.daemonWorkspaces.description', 'Manage workspaces that daemon agents can use')}
+          description={t('settings.daemonWorkspaces.description', 'Manage workspaces the local agent can use')}
           iconColor="text-slate-500"
         />
         <SettingCard>
           <p className="text-[13px] text-muted-foreground">
-            {t('settings.daemonWorkspaces.noTeam', 'Join or create a team before configuring daemon workspaces.')}
+            {t('settings.daemonWorkspaces.noTeam', 'Join or create a team before configuring local service workspaces.')}
           </p>
         </SettingCard>
       </div>
@@ -286,7 +286,7 @@ export function DaemonWorkspacesSection() {
         <SectionHeader
           icon={FolderOpen}
           title={t('settings.daemonWorkspaces.title', 'Workspace')}
-          description={t('settings.daemonWorkspaces.description', 'Manage workspaces that daemon agents can use')}
+          description={t('settings.daemonWorkspaces.description', 'Manage workspaces the local agent can use')}
           iconColor="text-slate-500"
         />
         <Button variant="ghost" size="sm" className="h-8 gap-1.5 text-xs text-muted-foreground" onClick={load} disabled={loading}>
@@ -310,7 +310,7 @@ export function DaemonWorkspacesSection() {
       {!agent && !loading && (
         <SettingCard>
           <p className="text-[13px] text-muted-foreground">
-            {t('settings.daemonWorkspaces.noCurrentAgent', 'No daemon agent is associated with this machine yet.')}
+            {t('settings.daemonWorkspaces.noCurrentAgent', 'No local agent is associated with this machine yet.')}
           </p>
         </SettingCard>
       )}
@@ -319,7 +319,7 @@ export function DaemonWorkspacesSection() {
         <div className="space-y-4">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
-              <p className="text-[13px] font-medium">{t('settings.daemonWorkspaces.availableTitle', 'Daemon workspaces')}</p>
+              <p className="text-[13px] font-medium">{t('settings.daemonWorkspaces.availableTitle', 'Local service workspaces')}</p>
               <p className="mt-1 text-xs text-muted-foreground">
                 {t('settings.daemonWorkspaces.availableDesc', 'Rows are read from public.workspaces. Default workspace updates public.agents.default_workspace_id.')}
               </p>
@@ -346,7 +346,7 @@ export function DaemonWorkspacesSection() {
               <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
             </div>
           ) : activeWorkspaces.length === 0 ? (
-            <p className="text-[13px] text-muted-foreground">{t('settings.daemonWorkspaces.empty', 'No daemon workspaces configured yet.')}</p>
+            <p className="text-[13px] text-muted-foreground">{t('settings.daemonWorkspaces.empty', 'No local service workspaces configured yet.')}</p>
           ) : (
             <div className="space-y-5">
               <div className="space-y-2">

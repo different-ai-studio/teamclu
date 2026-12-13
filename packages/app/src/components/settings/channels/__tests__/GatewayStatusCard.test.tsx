@@ -67,7 +67,7 @@ describe('GatewayStatusCard', () => {
   it("does not show the global 'amuxd not running' banner inside a card", () => {
     vi.mocked(api.listChannels).mockRejectedValue(new api.AmuxdUnreachableError())
     render(<GatewayStatusCard {...baseProps} />)
-    expect(screen.queryByText(/amuxd not running/i)).toBeNull()
+    expect(screen.queryByText(/本机服务没在运行/)).toBeNull()
     expect(api.listChannels).not.toHaveBeenCalled()
   })
 
@@ -77,7 +77,7 @@ describe('GatewayStatusCard', () => {
     ])
     render(<GatewayStatusCard {...baseProps} title="Discord Gateway" />)
     expect(screen.getByText('Discord Gateway')).toBeTruthy()
-    expect(screen.queryByText(/amuxd not running/i)).toBeNull()
+    expect(screen.queryByText(/本机服务没在运行/)).toBeNull()
     expect(api.listChannels).not.toHaveBeenCalled()
   })
 })

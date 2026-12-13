@@ -130,7 +130,7 @@ vi.mock('@/components/ui/alert-dialog', () => {
   }
 })
 
-const NO_AGENT = 'No daemon agent is associated with this machine yet.'
+const NO_AGENT = 'No local agent is associated with this machine yet.'
 
 describe('DaemonGeneralSection without a network', () => {
   beforeEach(() => {

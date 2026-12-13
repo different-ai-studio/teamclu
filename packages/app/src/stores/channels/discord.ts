@@ -9,8 +9,8 @@ import {
   loadChannelConfig,
   saveChannelConfig,
   reloadChannels,
-  AmuxdUnreachableError,
 } from '@/lib/daemon/amuxd-channels'
+import { describeChannelError as describe } from './describe-error'
 
 type ChannelsSet = (fn: ((state: ChannelsState) => Partial<ChannelsState>) | Partial<ChannelsState>) => void
 
@@ -34,11 +34,6 @@ function statusFor(list: Awaited<ReturnType<typeof listChannels>>): GatewayStatu
     return { status: 'connecting', discordConnected: false, connectedGuilds: [] }
   }
   return { status: 'disconnected', discordConnected: false, connectedGuilds: [] }
-}
-
-function describe(e: unknown): string {
-  if (e instanceof AmuxdUnreachableError) return 'amuxd not running. Start amuxd and try again.'
-  return e instanceof Error ? e.message : String(e)
 }
 
 export function createDiscordActions(set: ChannelsSet) {
@@ -160,7 +155,7 @@ export function createDiscordActions(set: ChannelsSet) {
         isTesting: false,
         testResult: {
           success: false,
-          message: 'Token test is unavailable. Save the config — amuxd will validate it when the gateway starts.',
+          message: '暂时不能测试令牌。请先保存，本机服务会在通道启动时检查。',
         },
       })
       return false

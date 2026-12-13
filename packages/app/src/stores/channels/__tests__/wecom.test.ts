@@ -112,7 +112,7 @@ describe('createWecomActions', () => {
     const errorPayload = set.mock.calls.find(
       (c) => (c[0] as { error?: string }).error
     )?.[0] as { error?: string } | undefined
-    expect(errorPayload?.error).toMatch(/amuxd not running/i)
+    expect(errorPayload?.error).toMatch(/本机服务没在运行/)
   })
 
   it('refreshWecomStatus reloads every bot, not only the channel flag', async () => {

@@ -177,16 +177,16 @@ export async function runSkillsDiagnostics(workspacePath: string): Promise<Skill
         daemonSkillCount = daemonState.skills.length
         checks.push({
           id: 'daemon',
-          label: 'Daemon scan',
+          label: '本机服务扫描',
           status: 'ok',
           detail: `${daemonSkillCount} skill(s)`,
         })
       } else {
         checks.push({
           id: 'daemon',
-          label: 'Daemon scan',
+          label: '本机服务扫描',
           status: 'warn',
-          hint: 'amuxd did not return a skills inventory. The UI falls back to a local filesystem scan.',
+          hint: '本机服务没有返回技能清单。界面会改从本机文件夹扫描。',
         })
       }
 
@@ -230,16 +230,16 @@ export async function runSkillsDiagnostics(workspacePath: string): Promise<Skill
     } catch (err) {
       checks.push({
         id: 'daemon',
-        label: 'Daemon scan',
+        label: '本机服务扫描',
         status: 'warn',
         detail: err instanceof Error ? err.message : String(err),
-        hint: 'Ensure amuxd is running. Skills may still load from the local filesystem.',
+        hint: '请确认本机服务正在运行。技能仍可能从本机文件夹加载。',
       })
     }
   } else {
     checks.push({
       id: 'daemon',
-      label: 'Daemon scan',
+      label: '本机服务扫描',
       status: 'warn',
       detail: 'Not available in browser mode',
     })

@@ -434,7 +434,7 @@ export function useChatSend({
         toast.warning(t("chat.toast.mentionRouteFailedTitle", "已 @Agent 但无法路由消息"), {
           description: t(
             "chat.toast.mentionRouteFailedBody",
-            "消息未包含可解析的 Agent @-mention，daemon 不会回复。请确认 Agent 已加入此会话。",
+            "消息未包含可解析的 Agent @-mention，本机服务不会回复。请确认 Agent 已加入此会话。",
           ),
         });
       });

@@ -318,7 +318,7 @@ export function mapDeployErrorReason(raw: string): string {
   ) {
     return i18n.t(
       "apps.deployErrorReason.daemonNotConnected",
-      "The local amuxd is not connected, so nothing can build. Make sure the daemon is running, then retry.",
+      "The local service is not connected, so nothing can build. Make sure it is running, then retry.",
     );
   }
   return raw;
