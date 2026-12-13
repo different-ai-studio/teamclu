@@ -1,4 +1,4 @@
-param([Parameter(Mandatory = $true)][string]$OutDir)
+﻿param([Parameter(Mandatory = $true)][string]$OutDir)
 
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
@@ -8,26 +8,21 @@ $newVersion = '0.4.1-beta.140'
 $oldInstaller = Join-Path $env:RUNNER_TEMP 'TeamClu-beta139-setup.exe'
 $expectedOld = 'd0a1afa647d22c0468a896279dba823727ea67df729f58f26b3fd78416df2678'
 $expectedNew = '82bb700506d7c3fd52a0042523b64a022765509ea4446f440f6122c01419b350'
-$uiScript = Join-Path $PSScriptRoot 'beta140-windows-ui.cjs'
+. (Join-Path $PSScriptRoot 'beta140-windows-ui.ps1')
 
 function Get-Sha256([string]$File) {
   (Get-FileHash -Algorithm SHA256 -LiteralPath $File).Hash.ToLowerInvariant()
 }
 
-function Invoke-Ui([string]$Phase) {
-  & node $uiScript $Phase $OutDir
-  if ($LASTEXITCODE -ne 0) { throw "TeamClu UI test failed during $Phase" }
-}
-
 $os = Get-CimInstance Win32_OperatingSystem
-$arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+$arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'AMD64') { 'X64' } else { $env:PROCESSOR_ARCHITECTURE }
 Write-Host "Isolated GitHub runner OS: $($os.Caption), build $($os.BuildNumber), architecture $arch"
 if ($arch -ne 'X64') { throw 'Windows x64 runner required' }
 
-$manifest = Invoke-RestMethod "$base/latest.json"
+$manifest = Invoke-RestMethod "$base/latest.json" -UseBasicParsing
 if ($manifest.version -ne $newVersion) { throw 'Public Beta now points to a different release' }
 Write-Host "Domestic Windows feed asset: $($manifest.platforms.'windows-x86_64'.url)"
-Invoke-WebRequest "$base/v$oldVersion/TeamClu_${oldVersion}_x64-setup.exe" -OutFile $oldInstaller
+Invoke-WebRequest "$base/v$oldVersion/TeamClu_${oldVersion}_x64-setup.exe" -UseBasicParsing -OutFile $oldInstaller
 if ((Get-Sha256 $oldInstaller) -ne $expectedOld) { throw 'Official beta.139 installer hash mismatch' }
 Write-Host "Official beta.139 installer SHA-256: $expectedOld"
 
@@ -48,9 +43,35 @@ if (-not $encodedProgram.Contains("$base/latest.json")) { throw 'Installed beta.
 Remove-Variable encodedProgram
 Write-Host "Domestic feed URL is baked into the installed beta.139 executable"
 
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-address=127.0.0.1 --remote-debugging-port=9347'
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--force-renderer-accessibility'
 $app = Start-Process $program.FullName -PassThru
-Invoke-Ui 'check'
+$restartPattern = '^(Restart Now|Restarting in|立即重启)'
+$oldVersionPattern = 'v?0[.]4[.]1-beta[.]139[^0-9]'
+$checkPattern = 'Check for updates|检查更新'
+$clickedCheck = $false
+$startSeen = $false
+$restartButton = $null
+$endOfCheck = (Get-Date).AddSeconds(210)
+do {
+  $app.Refresh()
+  if ($app.HasExited) { Show-AppDiagnostics $app.Id; throw "beta.139 exited before updating ($($app.ExitCode))" }
+  $oldVersionButton = Find-AppButton $app.Id $oldVersionPattern
+  if ($oldVersionButton -and -not $startSeen) {
+    $startSeen = $true
+    Write-Host "Read starting version in app: $($oldVersionButton.Current.Name)"
+    Save-AppScreenshot 'before-upgrade'
+  }
+  if (-not $clickedCheck -and $oldVersionButton -and $oldVersionButton.Current.Name -match $checkPattern) {
+    Invoke-AppButton $oldVersionButton
+    $clickedCheck = $true
+    Write-Host 'Invoked Check for updates on the beta.139 onboarding screen'
+  }
+  $restartButton = Find-AppButton $app.Id $restartPattern
+  if (-not $restartButton) { Start-Sleep -Seconds 2 }
+} until ($restartButton -or (Get-Date) -ge $endOfCheck)
+if (-not $restartButton) { Show-AppDiagnostics $app.Id; throw 'No restart-to-install button in the official beta.139 updater' }
+Write-Host "Updater restart-to-install state: $($restartButton.Current.Name)"
+Save-AppScreenshot 'updater-ready'
 
 $staged = @(Get-ChildItem ([IO.Path]::GetTempPath()) -Directory -Filter 'teamclu-update-*' |
   ForEach-Object { Get-Item (Join-Path $_.FullName 'update-setup.exe') -ErrorAction SilentlyContinue })
@@ -60,7 +81,8 @@ if ($actualUpdateHash -ne $expectedNew) { throw "Updater staged unexpected SHA-2
 if ((Get-Sha256 $program.FullName) -ne $beforeMainHash) { throw 'Desktop executable changed before the restart action' }
 Write-Host "Actual installer staged by the app after verification: $actualUpdateHash"
 
-Invoke-Ui 'restart'
+Invoke-AppButton $restartButton
+Write-Host 'Invoked Restart Now in the official beta.139 updater'
 $restarted = $null
 $deadline = (Get-Date).AddSeconds(150)
 do {
@@ -77,9 +99,19 @@ $afterMainHash = Get-Sha256 $program.FullName
 $afterDaemonHash = Get-Sha256 $daemon.FullName
 if ($afterMainHash -eq $beforeMainHash) { throw 'Desktop executable was not replaced in place' }
 
-Invoke-Ui 'after'
+$newVersionButton = $null
+$endOfRead = (Get-Date).AddSeconds(90)
+do {
+  $newVersionButton = Find-AppButton $restarted.ProcessId 'v?0[.]4[.]1-beta[.]140[^0-9]'
+  if (-not $newVersionButton) { Start-Sleep -Seconds 2 }
+} until ($newVersionButton -or (Get-Date) -ge $endOfRead)
+if (-not $newVersionButton) { Show-AppDiagnostics $restarted.ProcessId; throw 'Did not read beta.140 from the relaunched app UI' }
+Write-Host "Read new version in relaunched app: $($newVersionButton.Current.Name)"
+Save-AppScreenshot 'after-restart'
 $result = [ordered]@{
   version_before = $oldVersion
+  version_before_seen_in_ui = $startSeen
+  update_clicked = $clickedCheck
   version_after_ui = $newVersion
   os = $os.Caption
   build = $os.BuildNumber

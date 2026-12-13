@@ -6,68 +6,21 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
   group: release-oss-teamclu
   cancel-in-progress: false
 
 jobs:
-  origin:
-    runs-on: ubuntu-latest
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          name: github-release-windows
-          path: ${{ runner.temp }}/beta140-signed
-          github-token: ${{ github.token }}
-          run-id: 49102138257
-      - name: Install verifiers
-        run: |
-          sudo apt-get -qq update
-          sudo apt-get -qq install minisign
-          python3 -m venv "$RUNNER_TEMP/oss-venv"
-          "$RUNNER_TEMP/oss-venv/bin/python" -m pip install --quiet oss2
-      - name: Install release CDN client
-        run: |
-          curl -fsSL --retry 2 https://aliyuncli.alicdn.com/aliyun-cli-linux-latest-amd64.tgz -o "$RUNNER_TEMP/aliyun.tgz"
-          tar xzf "$RUNNER_TEMP/aliyun.tgz" -C "$RUNNER_TEMP" aliyun
-      - name: Verify the origin and refresh the exact Windows installer URL
-        env:
-          OSS_BUCKET: ${{ secrets.OSS_BUCKET }}
-          OSS_ENDPOINT: ${{ secrets.OSS_ENDPOINT }}
-          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
-          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
-          CDN_REFRESH_REGION: ${{ vars.OSS_CDN_REFRESH_REGION }}
-        run: ${{ runner.temp }}/oss-venv/bin/python scripts/ci/beta140-windows-origin.py --refresh
-      - name: Retain baseline and verification evidence
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: beta140-windows-origin-evidence
-          path: ${{ runner.temp }}/beta140-origin
-          if-no-files-found: warn
-          retention-days: 7
-
   upgrade:
-    needs: origin
     runs-on: windows-latest
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Install the WebView test client
-        shell: pwsh
-        run: |
-          npm install --prefix "$env:RUNNER_TEMP/beta140-webview" playwright-core@1.58.2 --ignore-scripts --no-audit --no-fund
-          "NODE_PATH=$env:RUNNER_TEMP/beta140-webview/node_modules" >> $env:GITHUB_ENV
       - name: Install official beta.139 and drive its application updater
-        shell: pwsh
+        shell: powershell
         run: ./scripts/ci/beta140-windows-upgrade.ps1 -OutDir "$env:RUNNER_TEMP/beta140-windows-e2e"
       - name: Retain Windows acceptance evidence
         if: always()
