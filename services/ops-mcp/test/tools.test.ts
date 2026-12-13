@@ -109,3 +109,30 @@ test('the SLS tool uses current prod_ops policy even when Studio is unavailable'
   assert.deepEqual(routes, [{ tool: 'query_sls_logs', backend: 'sls' }]);
   assert.deepEqual((await createToolRouter().list(operator, policy)).map(({ name }) => name), ['get_service_health']);
 });
+
+test('direct SQL uses the same ACL and hides the Studio SQL route', async () => {
+  const forwarded: string[] = [];
+  const direct: unknown[] = [];
+  const router = createToolRouter(async (use) => use({
+    listTools: async () => [studioTool, { ...studioTool, name: 'list_tables' }],
+    callTool: async (name) => {
+      forwarded.push(name);
+      return { content: [] };
+    },
+  }), {
+    definition: studioTool,
+    role: 'prod_ops',
+    call: async (args) => {
+      direct.push(args);
+      return { content: [] };
+    },
+  });
+  assert.deepEqual((await router.list(operator, policy)).map(({ name }) => name),
+    ['get_service_health', 'execute_sql', 'list_tables']);
+  await assert.rejects(router.call(maintainer, 'execute_sql', {}, async () => policy), /forbidden/);
+  await assert.rejects(router.call(operator, 'studio.execute_sql', {}, async () => policy), /forbidden/);
+  await router.call(operator, 'execute_sql', { query: 'select 1' }, async () => policy);
+  await router.call(operator, 'list_tables', {}, async () => policy);
+  assert.deepEqual(direct, [{ query: 'select 1' }]);
+  assert.deepEqual(forwarded, ['list_tables']);
+});
