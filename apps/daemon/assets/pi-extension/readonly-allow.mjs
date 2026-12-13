@@ -256,7 +256,33 @@ function allowGit(tokens, cwd) {
   };
   const spec = table[sub];
   if (!spec) return false;
+  // `git diff` and `git show <rev>` print every changed file, including ones
+  // `read` refuses. Secret names are only checked on arguments, so an unscoped
+  // diff or show is an ask unless a summary flag omits the file body.
+  if ((sub === "diff" || sub === "show") && !gitOmitsFileBody(tokens)) return false;
   return walk(tokens, 2, spec, cwd, "git");
+}
+
+/** Flags that list names or stats and do not print file contents. */
+const GIT_NO_BODY = flags(
+  "--stat",
+  "--name-only",
+  "--name-status",
+  "--numstat",
+  "--shortstat",
+  "--oneline",
+  "--no-patch",
+);
+
+function gitOmitsFileBody(tokens) {
+  for (let i = 2; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (token === "--") break;
+    if (!token.startsWith("--")) continue;
+    const name = token.includes("=") ? token.slice(0, token.indexOf("=")) : token;
+    if (GIT_NO_BODY.has(name)) return true;
+  }
+  return false;
 }
 
 /**

@@ -30,6 +30,16 @@ describe("agent reply transcript", () => {
         "[Skill created in unsupported directory] A skill pack was written",
       ),
     ).toBe(true);
+    expect(
+      isAgentFacingStatusNotice(
+        "[Permission approval timed out] The runtime was detached after waiting too long.",
+      ),
+    ).toBe(true);
+    expect(
+      isAgentFacingStatusNotice(
+        "[Runtime idle timeout] The runtime was detached after prolonged inactivity.",
+      ),
+    ).toBe(true);
     const pending = [
       createMessage(MessageSchema, {
         messageId: "nfr-1",
@@ -44,6 +54,22 @@ describe("agent reply transcript", () => {
     expect(deriveAgentReplyContent([{ type: "tool-call", toolCall: { id: "t1" } }], pending)).toBe(
       "",
     );
+    expect(
+      deriveAgentReplyContent(
+        [{ type: "text", text: "已经查完。" }],
+        [
+          createMessage(MessageSchema, {
+            messageId: "timeout-1",
+            sessionId: "s1",
+            senderActorId: "a1",
+            kind: MessageKind.AGENT_REPLY,
+            content:
+              "[Permission approval timed out] The runtime was detached after waiting too long.",
+            metadataJson: JSON.stringify({ turn_status: "approval_timeout" }),
+          }),
+        ],
+      ),
+    ).toBe("已经查完。");
   });
 
   it("derives content from parts for ef30ac98 sandwich tools", () => {
