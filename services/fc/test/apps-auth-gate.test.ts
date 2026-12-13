@@ -447,7 +447,7 @@ test("role denial explains permission for page and API without claiming wrong or
         const body = await out.response!.text();
         assert.match(body, codes.length ? /当前账号没有访问此页面所需的组织角色/ : /当前账号在应用所属组织中没有有效角色/);
         assert.doesNotMatch(body, /不属于这个应用所在的组织/);
-        assert.match(body, /联系管理员/);
+        assert.match(body, codes.length ? /联系管理员/ : /联系组织管理员获取邀请/);
         assert.match(body, /method="post"/);
         assert.match(body, /换一个账号/);
       }
@@ -1039,43 +1039,49 @@ test("revoked WeCom binding rejects both a pending App exchange and a previously
   });
 });
 
-test("WeCom visitors without membership can return to the exact protected URL after joining", async () => {
+test("WeCom sign-in returns to the original URL and uses the standard permission page", async () => {
   await withEnv({}, async () => {
-    const { token } = await mintAppSession({
-      sub: "member", email: "member@teamclu.wecom", appId: APP_ID,
-      wecom: { orgId: ORG_A, tenantId: "bound-corp" },
-    });
     const target = { ...app({ authAudience: "org" }), customDomain: "invite.example.com", customDomainVerifiedAt: "2026-12-13" };
     const next = "/reports/day?filter=a%2Bb&repeat=a&repeat=b";
-    const request = () => new Request("https://invite.example.com" + next, { headers: { cookie: APP_COOKIE + "=" + token } });
     let joined = false;
     const gate = deps({
+      consumeWecomAppCode: async () => true,
       resolveRoleIdentities: async () => joined ? [IDENTITY_IN_ORG_A] : [],
-      lookupOrgName: async (orgId) => {
-        assert.equal(orgId, ORG_A);
-        return "财务 & 运营";
-      },
     });
-
-    const denied = await applyAuthGate(request(), target, gate);
-    assert.equal(denied.response?.status, 403);
-    assert.equal(denied.identity, null);
-    const html = await denied.response!.text();
-    assert.match(html, /加入组织后访问/);
-    assert.match(html, /href="https:\/\/teamclu\.ai\/"[^>]*>下载 TeamClu/);
-    assert.match(html, /财务 &amp; 运营/);
-    assert.match(html, /href="https:\/\/invite\.example\.com\/reports\/day\?filter=a%2Bb&amp;repeat=a&amp;repeat=b"/);
-    assert.doesNotMatch(html, /member@teamclu\.wecom/);
-
-    joined = true;
-    const allowed = await applyAuthGate(request(), target, gate);
-    assert.equal(allowed.response, null);
-    assert.equal(allowed.identity?.userId, "member");
-
-    const restricted = await applyAuthGate(request(), { ...target,
+    const restrictedTarget = { ...target,
       authScope: "paths", authRules: [{ path: "/reports", auth: "required", roles: ["admin"] }],
-    }, gate);
-    assert.equal(restricted.response?.status, 403);
-    assert.doesNotMatch(await restricted.response!.text(), /加入组织后访问/);
+    };
+
+    for (const origin of [ORIGIN, "https://invite.example.com"]) {
+      joined = false;
+      const { token } = await mintAuthCode({
+        sub: "member", email: "member@teamclu.wecom", appId: APP_ID, redirect: origin,
+        wecom: { orgId: ORG_A, tenantId: "bound-corp" },
+      });
+      const query = new URLSearchParams({ code: token, next });
+      const callback = await applyAuthGate(new Request(origin + APP_AUTH_CALLBACK_PATH + "?" + query), target, gate);
+      assert.equal(callback.response?.status, 302);
+      assert.equal(callback.response?.headers.get("location"), origin + next);
+      const cookie = callback.response!.headers.get("set-cookie")!.split(";")[0]!;
+      const request = () => new Request(origin + next, { headers: { cookie } });
+
+      const denied = await applyAuthGate(request(), target, gate);
+      assert.equal(denied.response?.status, 403);
+      assert.equal(denied.identity, null);
+      const html = await denied.response!.text();
+      assert.match(html, /<h1>无权访问<\/h1>/);
+      assert.match(html, /请联系组织管理员获取邀请/);
+      assert.doesNotMatch(html, /加入组织后访问|已加入，继续访问/);
+
+      joined = true;
+      const allowed = await applyAuthGate(request(), target, gate);
+      assert.equal(allowed.response, null);
+      assert.equal(allowed.identity?.userId, "member");
+
+      const restricted = await applyAuthGate(request(), restrictedTarget, gate);
+      assert.equal(restricted.response?.status, 403);
+      assert.equal(restricted.identity, null);
+      assert.match(await restricted.response!.text(), /当前账号没有访问此页面所需的组织角色/);
+    }
   });
 });
