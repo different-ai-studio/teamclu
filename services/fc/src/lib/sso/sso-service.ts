@@ -27,6 +27,7 @@
 // schemes. With an arbitrary redirect, anyone could start a flow with their own
 // PKCE challenge, send the authorize link to a victim, and receive the code for
 // the victim's scan.
+import { createWecomAppFlow, type WecomAppFlowStore } from "./wecom-app-flow.js";
 import crypto from "crypto";
 
 import { ApiError } from "../http-utils.js";
@@ -94,6 +95,7 @@ export interface SsoDirectoryApp {
 export class SsoTenantNotBoundError extends Error {}
 
 export interface SsoStore {
+  wecomAppFlows?: WecomAppFlowStore;
   saveSuiteTicket(provider: string, suiteId: string, ticket: string): Promise<void>;
   loadSuiteTicket(provider: string, suiteId: string): Promise<string | null>;
   createFlow(flow: Omit<SsoFlow, "userId" | "consumedAt">): Promise<void>;
@@ -108,7 +110,7 @@ export interface SsoStore {
   consumeDirectoryFlow(state: string): Promise<SsoFlow | null>;
   sweepExpiredFlows(): Promise<void>;
   /** Throws SsoTenantNotBoundError when the company is not bound. */
-  ensureIdentity(args: { provider: string; tenantId: string; subject: string; nickname?: string | null }): Promise<string>;
+  ensureIdentity(args: { provider: string; tenantId: string; subject: string; nickname?: string | null; expectedOrgId?: string }): Promise<string>;
   mintSession(userId: string): Promise<string>;
   bindingForOrg(provider: string, orgId: string): Promise<SsoBinding | null>;
   bindingForTenant(provider: string, tenantId: string): Promise<SsoBinding | null>;
@@ -179,6 +181,8 @@ export interface WecomSsoConfig {
 }
 
 export interface SsoServiceDeps {
+  /** Explicit opt-in; the callback always returns to this configured origin. */
+  wecomAppLoginOrigin?: string;
   store: SsoStore;
   wecom?: { config: WecomSsoConfig; client: WecomClient };
   /** Turn a refresh token into a GoTrue session (FC's /v1/auth/refresh path). */
@@ -269,6 +273,16 @@ export function ssoResultPage(title: string, detail: string, ok: boolean): strin
 main{max-width:420px;padding:32px 24px;text-align:center}h1{font-size:20px;color:${accent};margin:0 0 12px}p{line-height:1.6;margin:0;color:#5c5a55}
 @media(prefers-color-scheme:dark){body{background:#1d1c1a;color:#ece9e2}p{color:#b3afa6}}</style></head>
 <body><main><h1>${escapeHtml(title)}</h1><p>${escapeHtml(detail)}</p></main></body></html>`;
+}
+
+function httpsOrigin(value: string | undefined): string | null {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && value.replace(/\/$/, "") === url.origin ? url.origin : null;
+  } catch {
+    return null;
+  }
 }
 
 export function createSsoService(deps: SsoServiceDeps) {
@@ -502,7 +516,53 @@ export function createSsoService(deps: SsoServiceDeps) {
       : null;
   }
 
+  async function resolveWecomAppIdentity(args: {
+    orgId: string;
+    mode: "qr" | "silent";
+    code: string;
+    tenantId?: string;
+  }): Promise<{ sub: string; email: string }> {
+    const { config, client } = wecom();
+    const suite = args.mode === "qr" ? config.loginSuite ?? config.suite : config.suite;
+    const who = await client.loginIdentity(suite, args.code);
+    if (!who || (args.tenantId && who.corpId !== args.tenantId)) {
+      throw new ApiError(403, "forbidden", "Only members of the connected WeCom company can sign in");
+    }
+    try {
+      const sub = await store.ensureIdentity({
+        provider: "wecom",
+        tenantId: who.corpId,
+        subject: who.openUserId,
+        expectedOrgId: args.orgId,
+      });
+      return { sub, email: `${sub}@teamclu.wecom` };
+    } catch (error) {
+      if (error instanceof SsoTenantNotBoundError) {
+        throw new ApiError(403, "forbidden", "This WeCom company is not connected to the app organization");
+      }
+      throw error;
+    }
+  }
+
+  const apiOrigin = httpsOrigin(deps.wecom?.config.redirectBaseUrl);
+  const loginOrigin = httpsOrigin(deps.wecomAppLoginOrigin);
+  const wecomApps = deps.wecom && store.wecomAppFlows && apiOrigin && loginOrigin
+    ? createWecomAppFlow({
+        silentSuiteId: deps.wecom.config.suite.suiteId,
+        qrSuiteId: (deps.wecom.config.loginSuite ?? deps.wecom.config.suite).suiteId,
+        store: store.wecomAppFlows,
+        apiOrigin,
+        loginOrigin,
+        bindingForOrg: (orgId) => store.bindingForOrg("wecom", orgId),
+        resolveIdentity: resolveWecomAppIdentity,
+        now: nowMs,
+      })
+    : null;
+
   return {
+    resolveWecomAppIdentity,
+    wecomApps,
+
     async loginAuthorizeUrl(args: {
       provider: string;
       redirect: string;

@@ -15,6 +15,7 @@ import { getSkillDirectories, loadAllSkills } from "@/lib/skills/loader";
 import { daemonPortFileDisplayPath } from "@/lib/daemon/daemon-paths";
 import { markStartup } from "@/lib/telemetry/startup-perf";
 import { SKILLS_CHANGED_EVENT } from "@/lib/skills/changed-event";
+import { resolveWatchableDirs } from "@/lib/skills/watch-dirs";
 
 const DAEMON_HTTP_PROBE_ATTEMPTS = 12;
 const DAEMON_HTTP_PROBE_INTERVAL_MS = 500;
@@ -184,21 +185,7 @@ export function useWorkspaceInit() {
 
         skillDirs = await getSkillDirectories(workspacePath);
         lastSkillSignature = await buildSkillSignature();
-        const watchableDirs = new Set<string>();
-
-        for (const dir of skillDirs) {
-          if (await exists(dir)) {
-            watchableDirs.add(dir);
-            continue;
-          }
-
-          const parentDir = dir.replace(/\/[^/]+$/, "");
-          if (parentDir && await exists(parentDir)) {
-            watchableDirs.add(parentDir);
-          }
-        }
-
-        watchedDirs = Array.from(watchableDirs);
+        watchedDirs = await resolveWatchableDirs(skillDirs, exists);
         await Promise.all(
           watchedDirs.map((path) =>
             invoke("watch_directory", { path }).catch((error) => {

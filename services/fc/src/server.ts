@@ -2,6 +2,7 @@ import { serve } from "@hono/node-server";
 import { createApp } from "./app.js";
 import {
   makeBusinessRepoFactory,
+  configuredSsoService,
   makeAuthRepoFactory,
   makeSystemRepoFactory,
   vanityLookup,
@@ -22,6 +23,7 @@ const app = createApp({
   // Serves apps on their own hostnames.
   lookupVanityApp: vanityLookup(),
   lookupLoginApp: loginAppLookup(),
+  wecomApps: () => configuredSsoService()?.wecomApps ?? null,
   resolveTenantIdentity: tenantIdentityLookup(),
   // Registers /internal/traefik/dynamic; it answers 404 until
   // APPS_TRAEFIK_PROVIDER_TOKEN is set, which only belayo does.
