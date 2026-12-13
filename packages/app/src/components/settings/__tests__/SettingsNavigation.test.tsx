@@ -80,7 +80,7 @@ describe('Settings navigation', () => {
     render(<Settings />)
 
     const clientButton = screen.getByRole('button', { name: 'Desktop' })
-    const daemonButton = screen.getByRole('button', { name: 'Daemon' })
+    const daemonButton = screen.getByRole('button', { name: 'Local service' })
     const localAgentButton = screen.getByRole('button', { name: 'Local Agent' })
     const topLevelButtons = screen.getAllByRole('button')
     expect(topLevelButtons.indexOf(clientButton)).toBeLessThan(topLevelButtons.indexOf(daemonButton))
@@ -157,7 +157,7 @@ describe('Settings navigation', () => {
     render(<Settings />)
 
     expect(screen.getByRole('button', { name: 'Desktop' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Daemon' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Local service' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Local Agent' })).toBeInTheDocument()
 
     // Daemon group expanded (active section is daemonGeneral).
@@ -239,7 +239,7 @@ describe('Settings navigation', () => {
       const { Settings } = await import('../Settings')
       render(<Settings />)
 
-      expect(screen.queryByRole('button', { name: 'Daemon' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Local service' })).toBeNull()
       expect(screen.queryByRole('button', { name: 'Local Agent' })).toBeNull()
       expect(screen.getByRole('button', { name: 'Desktop' })).toBeInTheDocument()
       expect(screen.getByText('Local agent is not installed')).toBeInTheDocument()

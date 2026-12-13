@@ -53,7 +53,7 @@ const sampleReport: DiagnosticReport = {
       symptom: 'realtime',
       status: 'ok',
       title: '实时通道',
-      message: '桌面与 daemon MQTT 正常',
+      message: '桌面和本机服务的实时通道正常',
     }),
     finding({
       code: 'auth.session_invalid',
@@ -79,9 +79,9 @@ const sampleReport: DiagnosticReport = {
   checks: [
     {
       id: 'daemon_http',
-      title: '本地 Daemon',
+      title: '本机服务',
       status: 'ok',
-      message: '本地 amuxd 运行正常',
+      message: '本机服务运行正常',
     },
   ],
   details: {} as DiagnosticReport['details'],

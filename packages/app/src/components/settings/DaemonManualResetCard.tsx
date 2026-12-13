@@ -61,7 +61,7 @@ export function DaemonManualResetCard({
               {t('settings.daemonGeneral.manualReset.description', {
                 path: daemonTeamsDisplayPath,
                 defaultValue:
-                  'If the local daemon is in a bad state and other recovery steps fail, you can clear the local binding and re-initialize. Team shared directories ({{path}}) are not deleted.',
+                  'If the local service is in a bad state and other recovery steps fail, you can clear the local binding and set it up again. Team shared directories ({{path}}) are not deleted.',
               })}
             </p>
           </div>
@@ -85,7 +85,7 @@ export function DaemonManualResetCard({
             ) : (
               <RotateCcw className="h-4 w-4" />
             )}
-            {t('settings.daemonGeneral.manualReset.action', '重置本地 daemon')}
+            {t('settings.daemonGeneral.manualReset.action', '重置本机服务')}
           </Button>
         </div>
       </SettingCard>
@@ -100,12 +100,12 @@ export function DaemonManualResetCard({
         <DialogContent showCloseButton={false}>
           <DialogHeader>
             <DialogTitle>
-              {t('settings.daemonGeneral.manualReset.confirmTitle', '重置本地 daemon？')}
+              {t('settings.daemonGeneral.manualReset.confirmTitle', '重置本机服务？')}
             </DialogTitle>
             <DialogDescription>
               {t(
                 'settings.daemonGeneral.manualReset.confirmDescription',
-                '将删除本机 daemon 的身份与配置文件（daemon.toml、backend.toml 等），之后需要重新绑定 agent。请输入 RESET 确认。',
+                '将删除本机服务的身份与配置文件（daemon.toml、backend.toml 等），之后需要重新绑定本机 Agent。请输入 RESET 确认。',
               )}
             </DialogDescription>
           </DialogHeader>

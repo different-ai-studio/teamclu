@@ -238,7 +238,7 @@ describe('DaemonGeneralSection daemon endpoint', () => {
     await waitFor(() => expect(mockGetDaemonHttpEndpoint).toHaveBeenCalled())
     expect(screen.queryByTestId('daemon-endpoint-url')).toBeNull()
     expect(
-      screen.getByText('The local daemon is not running, so it has no port yet.'),
+      screen.getByText('The local service is not running, so it has no port yet.'),
     ).toBeInTheDocument()
   })
 

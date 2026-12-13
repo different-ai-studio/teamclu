@@ -24,7 +24,7 @@ function statusFor(list: Awaited<ReturnType<typeof listChannels>>): EmailGateway
 }
 
 function describe(e: unknown): string {
-  if (e instanceof AmuxdUnreachableError) return 'amuxd not running. Start amuxd and try again.'
+  if (e instanceof AmuxdUnreachableError) return '本机服务没在运行。请重启 TeamClu 后再试。'
   return e instanceof Error ? e.message : String(e)
 }
 
@@ -141,7 +141,7 @@ export function createEmailActions(set: ChannelsSet) {
         emailIsTesting: false,
         emailTestResult: {
           success: false,
-          message: 'Connection test is unavailable. Save the config — amuxd will validate it when the gateway starts.',
+          message: '暂时不能测试连接。请先保存，本机服务会在通道启动时检查。',
         },
       })
       return false
@@ -153,7 +153,7 @@ export function createEmailActions(set: ChannelsSet) {
         gmailAuthUrl: null,
         emailTestResult: {
           success: false,
-          message: 'Gmail authorization is no longer driven by the desktop app. Run the OAuth flow via amuxd (see daemon docs).',
+          message: 'Gmail 授权不再由桌面端发起。请重启 TeamClu，再到通道设置里完成授权。',
         },
       })
       return false

@@ -266,7 +266,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "daemon 会在空闲时重启。"
+            "value": "本机服务会在空闲时重启。"
           }
         }
       }
@@ -788,7 +788,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "某个 Agent 的 daemon 离线，请等待其重连。"
+            "value": "某个 Agent 的本机服务离线了，请等它重新连上。"
           }
         }
       }
@@ -1158,7 +1158,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "命令被 Agent 的 daemon 拒绝。"
+            "value": "命令被该 Agent 的本机服务拒绝。"
           }
         }
       }
@@ -1198,7 +1198,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请先连接 daemon 再添加工作目录。"
+            "value": "请先连接本机服务，再添加工作目录。"
           }
         }
       }
@@ -1443,13 +1443,32 @@
         }
       }
     },
-    "Daemon": {},
+    "Local agent": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本机 Agent"
+          }
+        }
+      }
+    },
+    "Daemon": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本机服务"
+          }
+        }
+      }
+    },
     "Daemon offline": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Daemon 离线"
+            "value": "本机服务离线"
           }
         }
       }
@@ -1459,7 +1478,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "daemon 路由不可用。请先在设置中配置 daemon 设备 ID。"
+            "value": "本机服务路由不可用。请先在设置里填好本机服务的设备 ID，再添加工作目录。"
           }
         }
       }
@@ -3801,7 +3820,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "缺少运行时 ID——daemon 尚未发布运行状态。"
+            "value": "缺少运行时 ID——本机服务还没有报出运行状态。"
           }
         }
       }
@@ -4822,7 +4841,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "该 Agent 的账号身份、daemon 凭证与成员授权都将被删除。"
+            "value": "该 Agent 的账号身份、本机服务凭证和成员授权都会被删除。"
           }
         }
       }
@@ -5152,7 +5171,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "将 daemon 更新到 %@？"
+            "value": "把本机服务更新到 %@？"
           }
         }
       }
@@ -5262,7 +5281,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "daemon 被清空需要重新配对时使用。"
+            "value": "本机服务被清空、需要重新配对时使用。"
           }
         }
       }

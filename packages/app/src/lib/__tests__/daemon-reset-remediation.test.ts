@@ -9,9 +9,9 @@ describe('collectDaemonResetRemediation', () => {
     const checks: DiagnosticCheck[] = [
       {
         id: 'daemon_http',
-        title: '本地 Daemon',
+        title: '本机服务',
         status: 'fail',
-        message: 'daemon 令牌无效，需重启应用',
+        message: '本机服务的登录信息无效，请重启 TeamClu',
         resetTrigger: 'daemon_http_token_invalid',
       },
     ]
@@ -27,9 +27,9 @@ describe('collectDaemonResetRemediation', () => {
     const checks: DiagnosticCheck[] = [
       {
         id: 'daemon_http',
-        title: '本地 Daemon',
+        title: '本机服务',
         status: 'fail',
-        message: 'amuxd 未运行或无法访问',
+        message: '本机服务没在运行，或暂时访问不了',
       },
     ]
 
@@ -43,9 +43,9 @@ describe('collectDaemonResetRemediation', () => {
     const checks: DiagnosticCheck[] = [
       {
         id: 'daemon_http',
-        title: '本地 Daemon',
+        title: '本机服务',
         status: 'fail',
-        message: '未找到 daemon 配置（可能尚未初始化）',
+        message: '还没有本机服务的配置（可能还没完成初始化）',
         resetTrigger: 'daemon_http_port_missing',
       },
     ]
@@ -60,9 +60,9 @@ describe('collectDaemonResetRemediation', () => {
     const checks: DiagnosticCheck[] = [
       {
         id: 'daemon_info',
-        title: 'Daemon 云同步',
+        title: '本机服务云同步',
         status: 'warn',
-        message: '无法读取 daemon 详情',
+        message: '无法读取本机服务的详情',
         resetTrigger: 'daemon_info_unreadable',
       },
     ]
@@ -74,9 +74,9 @@ describe('collectDaemonResetRemediation', () => {
     const checks: DiagnosticCheck[] = [
       {
         id: 'daemon_info',
-        title: 'Daemon 云同步',
+        title: '本机服务云同步',
         status: 'fail',
-        message: 'daemon 云认证已过期，需重新 onboarding',
+        message: '本机服务的云端登录已过期，需要重新绑定',
         resetTrigger: 'daemon_cloud_auth_expired',
       },
     ]

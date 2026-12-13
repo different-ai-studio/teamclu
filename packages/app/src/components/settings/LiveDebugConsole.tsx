@@ -432,7 +432,7 @@ export const LiveDebugConsole = React.memo(function LiveDebugConsole({
             </Button>
             <Button variant="outline" size="sm" onClick={() => void revealLogDir('daemon')} className="gap-1.5 h-7">
               <FolderOpen className="h-3.5 w-3.5" />
-              {t('settings.diagnostics.liveConsole.openDaemonLogs', 'Daemon 日志')}
+              {t('settings.diagnostics.liveConsole.openDaemonLogs', '本机服务日志')}
             </Button>
             <Button variant="outline" size="sm" onClick={() => void revealLogDir('acp')} className="gap-1.5 h-7">
               <FolderOpen className="h-3.5 w-3.5" />
@@ -446,17 +446,17 @@ export const LiveDebugConsole = React.memo(function LiveDebugConsole({
               emptyLabel={t('settings.diagnostics.liveConsole.noLog', '暂无日志或文件不存在')}
             />
             <DiskLogPanel
-              title={t('settings.diagnostics.liveConsole.daemonManagedLog', 'Daemon (managed)')}
+              title={t('settings.diagnostics.liveConsole.daemonManagedLog', 'Local service (managed)')}
               content={diskLogs?.amuxdManaged ?? null}
               emptyLabel={t('settings.diagnostics.liveConsole.noLog', '暂无日志或文件不存在')}
             />
             <DiskLogPanel
-              title={t('settings.diagnostics.liveConsole.daemonOutLog', 'Daemon stdout (legacy)')}
+              title={t('settings.diagnostics.liveConsole.daemonOutLog', '本机服务输出 (legacy)')}
               content={diskLogs?.amuxdOut ?? null}
               emptyLabel={t('settings.diagnostics.liveConsole.noLog', '暂无日志或文件不存在')}
             />
             <DiskLogPanel
-              title={t('settings.diagnostics.liveConsole.daemonErrLog', 'Daemon stderr (legacy)')}
+              title={t('settings.diagnostics.liveConsole.daemonErrLog', '本机服务错误输出 (legacy)')}
               content={diskLogs?.amuxdErr ?? null}
               emptyLabel={t('settings.diagnostics.liveConsole.noLog', '暂无日志或文件不存在')}
             />

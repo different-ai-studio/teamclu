@@ -61,7 +61,7 @@ describe('DaemonManualResetCard', () => {
     const { DaemonManualResetCard } = await import('../DaemonManualResetCard')
     render(<DaemonManualResetCard onResetComplete={onResetComplete} />)
 
-    fireEvent.click(screen.getByRole('button', { name: '重置本地 daemon' }))
+    fireEvent.click(screen.getByRole('button', { name: '重置本机服务' }))
     const confirmButton = screen.getByRole('button', { name: '确认重置' })
     expect(confirmButton).toBeDisabled()
 

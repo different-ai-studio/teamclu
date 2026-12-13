@@ -196,7 +196,7 @@ export function Settings(_props?: SettingsProps) {
     sections: filteredTeamManagementSections,
     testid: 'team-management-subnav',
   }
-  const daemonGroup = { id: 'daemon' as const, label: 'Daemon', labelKey: 'settings.nav.daemon', icon: Server, sections: filteredDaemonSections, testid: 'daemon-subnav' }
+  const daemonGroup = { id: 'daemon' as const, label: 'Local service', labelKey: 'settings.nav.daemon', icon: Server, sections: filteredDaemonSections, testid: 'daemon-subnav' }
   const localAgentGroup = { id: 'localAgent' as const, label: 'Local Agent', labelKey: 'settings.nav.localAgent', icon: SlidersHorizontal, sections: filteredLocalAgentSections, testid: 'local-agent-subnav' }
   const operatorGroup = {
     id: 'operator' as const,

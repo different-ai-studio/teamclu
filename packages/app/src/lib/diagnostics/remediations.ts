@@ -17,7 +17,7 @@ export interface RemediationAction {
 const ACTION: Record<RemediationId, RemediationAction> = {
   relogin: { id: 'relogin', label: '重新登录', tone: 'danger' },
   reconnect_mqtt: { id: 'reconnect_mqtt', label: '重连 MQTT', tone: 'default' },
-  reset_daemon: { id: 'reset_daemon', label: '重置 daemon', tone: 'danger' },
+  reset_daemon: { id: 'reset_daemon', label: '重置本机服务', tone: 'danger' },
   open_llm: { id: 'open_llm', label: '重新连接 Provider', tone: 'default' },
   reselect_model: { id: 'reselect_model', label: '重新选择模型', tone: 'default' },
   retry_diagnose: { id: 'retry_diagnose', label: '重新诊断', tone: 'default' },

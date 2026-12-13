@@ -298,7 +298,7 @@ describe('CreateAppView', () => {
     chooseLocalSource()
     fireEvent.click(screen.getByRole('button', { name: /选择一个 git 目录/ }))
 
-    await waitFor(() => expect(screen.getByText(/amuxd 未连接/)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/本机服务未连接/)).toBeInTheDocument())
     expect(createMock).not.toHaveBeenCalled()
   })
 

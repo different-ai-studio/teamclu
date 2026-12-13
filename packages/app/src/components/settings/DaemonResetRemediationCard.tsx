@@ -74,13 +74,13 @@ export function DaemonResetRemediationCard({
           <div className="min-w-0 flex-1 space-y-3">
             <div>
               <h4 className="text-[13px] font-semibold text-foreground">
-                {t('settings.diagnostics.resetRemediation.title', '建议重置本地 daemon')}
+                {t('settings.diagnostics.resetRemediation.title', '建议重置本机服务')}
               </h4>
               <p className="mt-1 text-[12.5px] leading-relaxed text-muted-foreground">
                 {t('settings.diagnostics.resetRemediation.description', {
                   path: daemonTeamsDisplayPath,
                   defaultValue:
-                    'The issues below are often resolved by clearing the local daemon binding and re-initializing. Team shared directories ({{path}}) are not affected.',
+                    'The issues below are often resolved by clearing the local service binding and setting it up again. Team shared directories ({{path}}) are not affected.',
                 })}
               </p>
             </div>
@@ -108,7 +108,7 @@ export function DaemonResetRemediationCard({
               ) : (
                 <RotateCcw className="h-4 w-4" />
               )}
-              {t('settings.diagnostics.resetRemediation.action', '重置本地 daemon')}
+              {t('settings.diagnostics.resetRemediation.action', '重置本机服务')}
             </Button>
           </div>
         </div>
@@ -118,12 +118,12 @@ export function DaemonResetRemediationCard({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {t('settings.diagnostics.resetRemediation.confirmTitle', '重置本地 daemon？')}
+              {t('settings.diagnostics.resetRemediation.confirmTitle', '重置本机服务？')}
             </AlertDialogTitle>
             <AlertDialogDescription>
               {t(
                 'settings.diagnostics.resetRemediation.confirmDescription',
-                '将清除本机 daemon 的身份与配置文件，之后需要重新绑定 agent。团队共享文件不会删除。',
+                '将清除本机服务的身份与配置文件，之后需要重新绑定本机 Agent。团队共享文件不会删除。',
               )}
             </AlertDialogDescription>
           </AlertDialogHeader>

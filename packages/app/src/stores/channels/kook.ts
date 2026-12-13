@@ -24,7 +24,7 @@ function statusFor(list: Awaited<ReturnType<typeof listChannels>>): KookGatewayS
 }
 
 function describe(e: unknown): string {
-  if (e instanceof AmuxdUnreachableError) return 'amuxd not running. Start amuxd and try again.'
+  if (e instanceof AmuxdUnreachableError) return '本机服务没在运行。请重启 TeamClu 后再试。'
   return e instanceof Error ? e.message : String(e)
 }
 
@@ -145,7 +145,7 @@ export function createKookActions(set: ChannelsSet) {
         kookIsTesting: false,
         kookTestResult: {
           success: false,
-          message: 'Token test is unavailable. Save the config — amuxd will validate it when the gateway starts.',
+          message: '暂时不能测试令牌。请先保存，本机服务会在通道启动时检查。',
         },
       })
       return false

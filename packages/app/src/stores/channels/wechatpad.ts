@@ -22,7 +22,7 @@ export function wechatpadStatus(
 }
 
 function describe(e: unknown): string {
-  if (e instanceof AmuxdUnreachableError) return 'amuxd not running. Start amuxd and try again.'
+  if (e instanceof AmuxdUnreachableError) return '本机服务没在运行。请重启 TeamClu 后再试。'
   return e instanceof Error ? e.message : String(e)
 }
 

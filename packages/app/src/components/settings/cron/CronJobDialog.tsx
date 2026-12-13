@@ -265,7 +265,7 @@ export function CronJobDialog({
           ),
           globalNoDefault: t(
             'settings.cron.globalModelsNoDefault',
-            'Set a default workspace in Daemon settings.',
+            'Set a default workspace in Local service settings.',
           ),
           globalNoDefaultPath: t(
             'settings.cron.globalModelsNoDefaultPath',
@@ -277,7 +277,7 @@ export function CronJobDialog({
           ),
           noConfiguredModels: t(
             'settings.cron.modelsNoConfigured',
-            'No configured models for this workspace. Add a provider in LLM settings, or use global cron with the daemon default workspace.',
+            'No configured models for this workspace. Add a provider in LLM settings, or use global tasks with the local service default workspace.',
           ),
           loadFailed: t('settings.cron.modelsLoadFailed', 'Failed to load models.'),
         },
