@@ -12,10 +12,10 @@ environment before publishing the client.
 ## Inspect production with ops-mcp
 
 [TeamClu ops-mcp](../../services/ops-mcp/README.md) gives authorized AI agents
-read-only access to Hangzhou Prod through Studio. Sign in with WeCom and use
-the `prod_ops` role for Studio tools. Read the platform migration ledger through
-`execute_sql` against `_selfhost.schema_migrations`. Follow the database
-release steps below to apply migrations and verify the release with the DBA.
+read-only access to Hangzhou Prod. Sign in with WeCom and use the `prod_ops`
+role to query business tables with `execute_sql` and access Studio tools.
+Use the approved DBA connection to read `_selfhost.schema_migrations` and
+follow the database release steps below to apply and verify migrations.
 
 ## Plan a dev promotion
 
