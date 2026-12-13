@@ -252,6 +252,7 @@ function joinOrganizationPage(orgName: string | null, returnUrl: string): Respon
     "加入组织后访问",
     `${statusIcon("lock")}<h1>加入组织后访问</h1>` +
       `<p class="sub">请使用当前企微身份接受${org}的 TeamClu 邀请。没有邀请时，请联系组织管理员。</p>` +
+      `<p class="sub">还没安装 TeamClu？<a href="https://teamclu.ai/" target="_blank" rel="noopener noreferrer">下载 TeamClu</a>。</p>` +
       `<a class="btn btn-primary" href="${esc(returnUrl)}">已加入，继续访问</a>` +
       `<form method="post" action="${esc(APP_AUTH_LOGOUT_PATH)}">` +
       `<button class="btn" type="submit">换一个账号</button></form>`,

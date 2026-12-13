@@ -7,6 +7,7 @@ type EmailLinkPage = {
 } & (
   | { step: "email"; prefill?: string; canFetchWecomEmail: boolean; authorizationUrl?: string }
   | { step: "code"; email: string; challenge: string }
+  | { step: "register"; email: string; proof: string }
 );
 
 const errorMessages = {
@@ -37,6 +38,18 @@ export function renderWecomEmailLinkPage(state: EmailLinkPage): Response {
   const title = "关联 TeamClu 账号";
   const csrf = `<input type="hidden" name="csrf" value="${esc(state.csrfToken)}">`;
   const message = state.error ? `<p class="err" role="alert">${errorMessages[state.error]}</p>` : "";
+  if (state.step === "register") {
+    const title = "注册 TeamClu 账号";
+    return page(title,
+      `<h1>${title}</h1><p class="sub">邮箱 <strong>${esc(state.email)}</strong> 已验证。注册后，此账号会关联到当前企业微信身份。</p>` +
+      `<p class="sub">如果应用需要组织成员身份，请在 TeamClu 中接受组织邀请。还没安装？` +
+      `<a href="https://teamclu.ai/" target="_blank" rel="noopener noreferrer">前往官网下载 TeamClu</a>。</p>` +
+      `<form method="post" action="/v1/auth/sso/wecom/email/create">${csrf}` +
+      `<input type="hidden" name="proof" value="${esc(state.proof)}">` +
+      `<button class="btn btn-primary" type="submit">确认注册</button></form>` +
+      `<a class="link" href="/v1/auth/sso/wecom/email">更换邮箱</a>`,
+      200, { app: state.app });
+  }
   const form = state.step === "email"
     ? `<form method="post" action="/v1/auth/sso/wecom/email/send">${csrf}` +
       `<label class="field"><span>邮箱</span><input name="email" type="email" autocomplete="email" ` +

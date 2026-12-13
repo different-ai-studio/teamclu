@@ -96,6 +96,14 @@ export function createWecomLinkManagementStore(client: SupabaseClient): WecomLin
       if (error) throw unavailable();
       return data === true;
     },
+    async readConfirmedCandidate(id, proofHash) {
+      // Read the candidate already pinned for this verified proof. Completion
+      // rechecks the account under the existing transaction locks.
+      const { data, error } = await rows().select("expected_user_id")
+        .eq("id", id).eq("proof_hash", proofHash).gt("expires_at", valid()).is("completed_at", null).maybeSingle();
+      if (error) throw unavailable();
+      return data ? (data.expected_user_id ? "existing" : "new") : null;
+    },
     async readChallenge(id, challengeId) {
       const { data, error } = await admin.from("wecom_email_link_challenges").select("email")
         .eq("flow_id", id).eq("id", challengeId).maybeSingle();

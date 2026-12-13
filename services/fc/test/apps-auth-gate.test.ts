@@ -1062,6 +1062,7 @@ test("WeCom visitors without membership can return to the exact protected URL af
     assert.equal(denied.identity, null);
     const html = await denied.response!.text();
     assert.match(html, /加入组织后访问/);
+    assert.match(html, /href="https:\/\/teamclu\.ai\/"[^>]*>下载 TeamClu/);
     assert.match(html, /财务 &amp; 运营/);
     assert.match(html, /href="https:\/\/invite\.example\.com\/reports\/day\?filter=a%2Bb&amp;repeat=a&amp;repeat=b"/);
     assert.doesNotMatch(html, /member@teamclu\.wecom/);
