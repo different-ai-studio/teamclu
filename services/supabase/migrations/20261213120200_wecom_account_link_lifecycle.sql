@@ -16,7 +16,7 @@ begin
   return new;
 end
 $$;
-revoke all on function amux.reject_wecom_legacy_relink() from public;
+revoke all on function amux.reject_wecom_legacy_relink() from public, anon, authenticated, service_role;
 create trigger reject_wecom_legacy_relink before insert on amux.sso_identities
 for each row execute function amux.reject_wecom_legacy_relink();
 
@@ -35,6 +35,7 @@ as $$
 declare
   v_link amux.sso_identities%rowtype;
   v_token text;
+  v_session_id uuid;
 begin
   perform pg_advisory_xact_lock(hashtextextended('wecom-link-user:' || p_user_id::text, 0));
   select i.* into v_link from amux.sso_identities i
@@ -55,12 +56,12 @@ begin
   end if;
   v_token := auth._mint_session(p_user_id);
   if v_link.verified_email_linked_at is not null then
-    insert into amux.wecom_account_sessions (session_id, user_id, linked_at)
-    select r.session_id, p_user_id, v_link.verified_email_linked_at
-    from auth.refresh_tokens r where r.token = v_token;
-    if not found then
+    v_session_id := auth._wecom_minted_session_id(p_user_id, v_token);
+    if v_session_id is null then
       raise exception 'WeCom session could not be tracked';
     end if;
+    insert into amux.wecom_account_sessions (session_id, user_id, linked_at)
+    values (v_session_id, p_user_id, v_link.verified_email_linked_at);
   end if;
   return v_token;
 end
@@ -90,10 +91,8 @@ begin
   perform pg_advisory_xact_lock(hashtextextended(
     'sso:wecom:' || v_flow.tenant_id || ':' || v_flow.subject || ':' || v_flow.org_id::text, 0));
   perform pg_advisory_xact_lock(hashtextextended('wecom-link-user:' || p_user_id::text, 0));
-  if v_flow.expires_at <= clock_timestamp() or not exists (
-    select 1 from auth.users u where u.id = p_user_id and u.email_confirmed_at is not null
-      and u.deleted_at is null and not u.is_sso_user and lower(btrim(u.email)) = v_flow.verified_email
-  ) then
+  if v_flow.expires_at <= clock_timestamp()
+     or not auth._wecom_confirmed_email_matches(p_user_id, v_flow.verified_email) then
     return false;
   end if;
 
@@ -108,15 +107,10 @@ begin
   values (v_link.tenant_id, v_link.subject, v_link.org_id, clock_timestamp())
   on conflict (tenant_id, subject, org_id) do update set revoked_at = clock_timestamp();
 
-  update auth.refresh_tokens r set revoked = true
-   where r.session_id in (
-     select w.session_id from amux.wecom_account_sessions w
-     where w.user_id = p_user_id and w.linked_at = v_link.verified_email_linked_at
-   );
-  delete from auth.sessions a where a.id in (
+  perform auth._wecom_revoke_sessions(p_user_id, array(
     select w.session_id from amux.wecom_account_sessions w
     where w.user_id = p_user_id and w.linked_at = v_link.verified_email_linked_at
-  );
+  ));
 
   update amux.wecom_email_link_flows set completed_user_id = p_user_id, completed_at = clock_timestamp()
    where id = p_flow_id;
@@ -140,8 +134,7 @@ begin
      and f.proof_hash = p_proof_hash and f.expires_at > clock_timestamp()
    for update;
   if not found then return false; end if;
-  select array(select u.id from auth.users u
-    where lower(btrim(u.email)) = v_flow.verified_email limit 2) into v_users;
+  v_users := auth._wecom_email_candidates(v_flow.verified_email, false);
   if cardinality(v_users) > 1
      or (v_flow.initiated_by is not null and v_flow.initiated_by is distinct from v_users[1]) then
     return false;

@@ -1,5 +1,5 @@
 begin;
-select plan(10);
+select plan(13);
 
 insert into public.orgs(id,name) values ('b1b40000-0000-4000-8000-000000000001','WeCom lifecycle');
 insert into amux.sso_org_bindings(provider,tenant_id,org_id)
@@ -24,6 +24,10 @@ create temp table sessions as select
 select ok(
   exists (select 1 from amux.wecom_account_sessions),
   'WeCom exchange records the GoTrue session as WeCom-originated');
+select throws_ok(
+  format('select amux.sso_mint_session(%L)', (select user_id from test_account)),
+  '42501', 'not an eligible SSO identity',
+  'a legacy caller cannot mint an untracked verified WeCom session');
 
 create temp table flows as select
   pg_temp.start_lifecycle('link') as old_flow,
@@ -56,5 +60,30 @@ select throws_ok(
 select ok(
   not has_function_privilege('authenticated','amux.unlink_wecom_account(uuid,uuid,text)','execute'),
   'clients cannot invoke the unlink transaction directly');
+select ok((
+  select count(*) = 6 and bool_and(
+    p.prosecdef and
+    not has_function_privilege('anon', p.oid, 'execute') and
+    not has_function_privilege('authenticated', p.oid, 'execute') and
+    not has_function_privilege('service_role', p.oid, 'execute') and
+    not exists (
+      select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) acl
+      where acl.grantee = 0 and acl.privilege_type = 'EXECUTE'
+    )
+  )
+  from pg_proc p
+  where p.pronamespace = 'auth'::regnamespace and left(p.proname, 7) = '_wecom_'
+), 'the private WeCom Auth boundary is inaccessible to API and PUBLIC roles');
+select ok(
+  not exists (
+    select 1 from pg_roles r
+    cross join unnest(array[
+      'amux.wecom_email_link_flows'::regclass, 'amux.wecom_email_link_challenges'::regclass,
+      'amux.wecom_revoked_subjects'::regclass, 'amux.wecom_account_sessions'::regclass
+    ]) as private_relation(oid)
+    where r.rolname in ('teamclu_dev_ops_mcp_reader', 'teamclu_prod_ops_mcp_reader')
+      and has_any_column_privilege(r.oid, private_relation.oid, 'select')
+  ),
+  'a configured Ops business reader cannot read WeCom verification state');
 select * from finish();
 rollback;

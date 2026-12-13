@@ -41,12 +41,23 @@ create table amux.wecom_email_link_flows (
 create index wecom_email_link_flows_expires_idx on amux.wecom_email_link_flows(expires_at);
 
 alter table amux.wecom_email_link_flows enable row level security;
-revoke all on amux.wecom_email_link_flows from public, anon, authenticated;
+revoke all on amux.wecom_email_link_flows from public, anon, authenticated, service_role;
 grant select, insert, delete on amux.wecom_email_link_flows to service_role;
 grant update (verified_email, proof_hash, expected_user_id, prefill_state_hash, prefill_email)
   on amux.wecom_email_link_flows to service_role;
 
 alter table amux.sso_identities add column verified_email_linked_at timestamptz;
+-- Preserve the existing Ops business reader columns when its reconciler is
+-- installed. The release runs the reconciler before recording this migration.
+do $$
+begin
+  if to_regclass('ops_mcp_reader_admin.business_scope') is not null then
+    update ops_mcp_reader_admin.business_scope
+    set approved_columns = array['provider','tenant_id','subject','org_id','user_id','created_at','last_login_at']::name[]
+    where schema_name = 'amux' and relation_name = 'sso_identities' and approved_columns is null;
+  end if;
+end
+$$;
 create unique index sso_verified_email_one_wecom_per_user_idx
   on amux.sso_identities(user_id)
   where provider = 'wecom' and verified_email_linked_at is not null;
@@ -69,15 +80,7 @@ returns boolean
 language sql stable security definer
 set search_path = ''
 as $$
-  select exists (
-    select 1 from auth.users u where u.id = p_user_id and u.deleted_at is null
-      and (u.banned_until is null or u.banned_until <= now())
-      and not u.is_sso_user
-      and coalesce(u.raw_app_meta_data ->> 'org_id', p_org_id::text) = p_org_id::text
-  )
-  and not exists (
-    select 1 from auth.mfa_factors factor where factor.user_id = p_user_id and factor.status = 'verified'
-  )
+  select auth._wecom_auth_account_is_eligible(p_user_id, p_org_id)
   and exists (
     select 1 from public.users u
     where coalesce(u.auth_user_id, u.id) = p_user_id
@@ -132,7 +135,6 @@ declare
   v_mapping amux.sso_identities%rowtype;
   v_accounts uuid[];
   v_account uuid;
-  v_email_confirmed boolean;
   v_target_identity uuid;
   v_result text;
   v_now timestamptz := clock_timestamp();
@@ -184,10 +186,7 @@ begin
        or (v_flow.initiated_by is not null and v_flow.initiated_by <> v_mapping.user_id)
        or (v_flow.expected_user_id is not null and v_flow.expected_user_id <> v_mapping.user_id)
        or (v_flow.completed_user_id is not null and v_flow.completed_user_id <> v_mapping.user_id)
-       or not exists (
-         select 1 from auth.users u where u.id = v_mapping.user_id
-         and lower(btrim(u.email)) = v_flow.verified_email and u.email_confirmed_at is not null
-       )
+       or not auth._wecom_confirmed_email_matches(v_mapping.user_id, v_flow.verified_email)
        or not amux.wecom_email_account_is_eligible(v_mapping.user_id, v_flow.org_id) then
       return query select 'identity_conflict'::text, null::uuid;
       return;
@@ -203,9 +202,7 @@ begin
     return;
   end if;
 
-  select array(select u.id from auth.users u
-                where lower(btrim(u.email)) = v_flow.verified_email
-                order by u.id limit 2 for update) into v_accounts;
+  v_accounts := auth._wecom_email_candidates(v_flow.verified_email, true);
   if cardinality(v_accounts) > 1 then
     return query select 'account_unavailable'::text, null::uuid;
     return;
@@ -233,24 +230,13 @@ begin
       return query select 'account_changed'::text, null::uuid;
       return;
     end if;
-    insert into auth.users (
-      id, email, email_confirmed_at, encrypted_password, confirmation_token, recovery_token,
-      email_change_token_new, email_change, raw_app_meta_data, aud, role, created_at, updated_at, instance_id
-    ) values (
-      gen_random_uuid(), v_flow.verified_email, v_now, '', '', '', '', '',
-      jsonb_build_object('org_id', v_flow.org_id, 'provider', 'email', 'providers', jsonb_build_array('email')),
-      'authenticated', 'authenticated', v_now, v_now, '00000000-0000-0000-0000-000000000000'
-    ) on conflict do nothing returning id into v_account;
+    v_account := auth._wecom_create_verified_email_user(v_flow.verified_email, v_flow.org_id);
     if v_account is null then
       -- GoTrue may have registered the same address independently. Require a
       -- fresh account check/confirmation before binding to that account.
       return query select 'account_changed'::text, null::uuid;
       return;
     end if;
-    insert into auth.identities (id, provider_id, user_id, identity_data, provider, created_at, updated_at)
-    values (gen_random_uuid(), v_account::text, v_account,
-      jsonb_build_object('sub', v_account::text, 'email', v_flow.verified_email, 'email_verified', true),
-      'email', v_now, v_now);
     insert into public.users (id, auth_user_id, org_id, mobile, admin_type, nickname, email)
     values (v_account, v_account, v_flow.org_id, '', 2,
       '企业微信用户 ' || left(md5(v_flow.subject), 4), v_flow.verified_email);
@@ -258,8 +244,8 @@ begin
     values (v_flow.verified_email, v_account, v_flow.org_id);
     v_result := 'created';
   else
-    select u.email_confirmed_at is not null into v_email_confirmed from auth.users u where u.id = v_account;
-    if not v_email_confirmed or not amux.wecom_email_account_is_eligible(v_account, v_flow.org_id) then
+    if not auth._wecom_confirmed_email_matches(v_account, v_flow.verified_email)
+       or not amux.wecom_email_account_is_eligible(v_account, v_flow.org_id) then
       return query select 'account_unavailable'::text, null::uuid;
       return;
     end if;
