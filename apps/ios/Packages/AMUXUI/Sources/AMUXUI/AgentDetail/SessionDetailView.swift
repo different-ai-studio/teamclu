@@ -1739,15 +1739,17 @@ public struct SessionDetailView: View {
     }
 
     private func mentionTargets() -> [MentionTarget] {
+        let avatars = Dictionary(
+            cachedActors.map { ($0.actorId, $0.avatarURL) },
+            uniquingKeysWith: { first, _ in first }
+        )
         let members = viewModel.memberSheetHumans.map { h in
-            MentionTarget(id: h.id, displayName: h.displayName, subtitle: "Member", kind: .member)
+            MentionTarget(id: h.id, displayName: h.displayName,
+                          avatarURL: avatars[h.id] ?? nil, kind: .member)
         }
         let agents = viewModel.memberSheetAgents.map { a in
-            // Subtitle shows the agent type only. The chip bar above the
-            // composer carries the live lifecycle state, which arrives on the
-            // actor retain; repeating it here would show a value captured at
-            // sheet-open time and go stale within seconds.
-            MentionTarget(id: a.id, displayName: a.displayName, subtitle: a.agentType, kind: .agent)
+            MentionTarget(id: a.id, displayName: a.displayName,
+                          avatarURL: avatars[a.id] ?? nil, kind: .agent)
         }
         return agents + members
     }
