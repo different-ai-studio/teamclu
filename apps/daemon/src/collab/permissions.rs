@@ -2,10 +2,6 @@ use crate::proto::amux;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-/// How long a tool approval may wait before the session is told about it.
-/// The live `permission_request` reaches only clients that had the session
-/// open; after this the daemon writes a system message every client sees.
-pub const PERMISSION_NOTICE_AFTER: Duration = Duration::from_secs(60);
 /// How long a tool approval may wait before the daemon denies it, so a turn
 /// nobody is watching does not hang forever.
 pub const PERMISSION_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -26,14 +22,13 @@ pub struct DueQuestion {
 }
 
 /// A tool approval the agent is waiting on, as a client needs it to show the
-/// approval again and the sweep needs it to tell the session or time it out.
+/// approval again and the sweep needs it to time it out.
 #[derive(Debug, Clone)]
 pub struct PendingRequest {
     pub agent_id: String,
     pub session_id: String,
     pub request: amux::AcpPermissionRequest,
     pub registered_at: Instant,
-    pub noticed: bool,
 }
 
 pub struct PermissionManager {
@@ -138,7 +133,6 @@ impl PermissionManager {
                 session_id: session_id.to_string(),
                 request: request.clone(),
                 registered_at: now,
-                noticed: false,
             },
         );
         self.dirty = true;
@@ -161,23 +155,6 @@ impl PermissionManager {
     /// Whether the pending set changed since the last call.
     pub fn take_dirty(&mut self) -> bool {
         std::mem::take(&mut self.dirty)
-    }
-
-    /// Approvals that have waited `after` and have not been announced yet.
-    /// Each is returned once: it is marked as announced here.
-    pub fn take_due_notices(&mut self, now: Instant, after: Duration) -> Vec<PendingRequest> {
-        let mut out = Vec::new();
-        for d in self.details.values_mut() {
-            if !d.noticed
-                && self.pending.contains(&d.request.request_id)
-                && now.saturating_duration_since(d.registered_at) >= after
-            {
-                d.noticed = true;
-                out.push(d.clone());
-            }
-        }
-        out.sort_by_key(|d| d.registered_at);
-        out
     }
 
     /// Approvals that have waited `after`. The caller denies them through the
@@ -504,22 +481,6 @@ mod tests {
         assert_eq!(pm.take_pending_for_session("s2"), vec!["r3".to_string()]);
         assert!(pm.take_dirty());
         assert!(pm.pending_requests_for_session("s2").is_empty());
-    }
-
-    #[test]
-    fn a_request_is_announced_once_after_the_notice_delay() {
-        let mut pm = PermissionManager::new();
-        let t0 = Instant::now();
-        pm.register_pending_request(&request("r1"), "agent-1", "s1", t0);
-        assert!(pm
-            .take_due_notices(t0 + Duration::from_secs(59), PERMISSION_NOTICE_AFTER)
-            .is_empty());
-        let due = pm.take_due_notices(t0 + Duration::from_secs(60), PERMISSION_NOTICE_AFTER);
-        assert_eq!(due.len(), 1);
-        assert_eq!(due[0].agent_id, "agent-1");
-        assert!(pm
-            .take_due_notices(t0 + Duration::from_secs(120), PERMISSION_NOTICE_AFTER)
-            .is_empty());
     }
 
     #[test]

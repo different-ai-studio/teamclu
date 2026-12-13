@@ -6,13 +6,11 @@
 //! or cold-started in a session nobody is looking at, would wait forever with
 //! nothing in the session to say so (found in the 2026-11-29 self-host E2E).
 //!
-//! Three things close that gap:
+//! Two things close that gap:
 //!
 //! * the retained actor snapshot carries each session's pending approvals
 //!   (`LiveSession.pending_permissions`), so a client that opens the session
 //!   later shows the approval again;
-//! * after [`PERMISSION_NOTICE_AFTER`] the daemon writes a system message in
-//!   the session, which every client and every later reader sees;
 //! * after [`PERMISSION_TIMEOUT`] the daemon denies the request through the
 //!   same first-come gate a person's answer goes through, says so in the
 //!   session, and the turn moves on.
@@ -20,9 +18,7 @@
 use tracing::{info, warn};
 
 use super::DaemonServer;
-use crate::collab::{
-    DueQuestion, PendingRequest, PERMISSION_NOTICE_AFTER, PERMISSION_TIMEOUT, QUESTION_TIMEOUT,
-};
+use crate::collab::{DueQuestion, PendingRequest, PERMISSION_TIMEOUT, QUESTION_TIMEOUT};
 use crate::proto::amux;
 
 /// The peer id a timeout resolves as, so clients can tell it from a person.
@@ -37,14 +33,6 @@ fn what(request: &amux::AcpPermissionRequest) -> String {
         (true, false) => detail,
         (true, true) => "一个工具调用".to_string(),
     }
-}
-
-pub(crate) fn waiting_notice(request: &amux::AcpPermissionRequest) -> String {
-    format!(
-        "agent 在等你批准：{}。打开这个会话批准或拒绝，也可以把会话切到完全访问。{} 分钟内没人处理会自动拒绝。",
-        what(request),
-        PERMISSION_TIMEOUT.as_secs() / 60
-    )
 }
 
 pub(crate) fn timeout_notice(request: &amux::AcpPermissionRequest) -> String {
@@ -66,13 +54,6 @@ impl DaemonServer {
     /// Called from the housekeeping tick (throttled by the caller).
     pub(crate) async fn sweep_pending_permissions(&mut self) {
         let now = std::time::Instant::now();
-        for due in self
-            .permissions
-            .take_due_notices(now, PERMISSION_NOTICE_AFTER)
-        {
-            self.post_permission_notice(&due, "waiting", &waiting_notice(&due.request))
-                .await;
-        }
         for due in self.permissions.due_timeouts(now, PERMISSION_TIMEOUT) {
             self.time_out_permission(&due).await;
         }
@@ -212,13 +193,13 @@ mod tests {
     }
 
     #[test]
-    fn the_notices_name_the_tool_and_the_deadline() {
-        let n = waiting_notice(&req("bash", "git push origin main"));
+    fn the_timeout_notice_names_the_tool_and_the_deadline() {
+        let n = timeout_notice(&req("bash", "git push origin main"));
         assert!(n.contains("bash（git push origin main）"), "{n}");
         assert!(n.contains("30 分钟"), "{n}");
         assert!(timeout_notice(&req("", "")).contains("一个工具调用"));
         let long = "x".repeat(400);
-        assert!(waiting_notice(&req("bash", &long)).chars().count() < 260);
+        assert!(timeout_notice(&req("bash", &long)).chars().count() < 260);
     }
 }
 
@@ -228,7 +209,7 @@ mod sweep_tests {
     use std::time::{Duration, Instant};
 
     use crate::backend::mock::MockBackend;
-    use crate::collab::{PERMISSION_NOTICE_AFTER, PERMISSION_TIMEOUT, QUESTION_TIMEOUT};
+    use crate::collab::{PERMISSION_TIMEOUT, QUESTION_TIMEOUT};
     use crate::daemon::server::tests::test_server_with_cloud_api;
     use crate::proto::amux;
 
@@ -241,11 +222,10 @@ mod sweep_tests {
         }
     }
 
-    /// The 2026-11-29 E2E: an approval nobody is there to answer is
-    /// announced once in the session, then denied after the timeout, and the
-    /// denial is announced too. Only then is it gone from the ledger.
+    /// An approval nobody answers stays quiet until the timeout, then the
+    /// daemon denies it and says so once. It is gone from the ledger only then.
     #[tokio::test]
-    async fn an_unanswered_approval_is_announced_then_denied() {
+    async fn an_unanswered_approval_is_denied_after_the_timeout() {
         let home = tempfile::tempdir().unwrap();
         let _home = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
         let mock = MockBackend::with_identity("team-test", "agent-actor");
@@ -256,26 +236,14 @@ mod sweep_tests {
             &request("r1"),
             "sess-1",
             "sess-1",
-            now - PERMISSION_NOTICE_AFTER - Duration::from_secs(1),
+            now - Duration::from_secs(61),
         );
         fixture.server.sweep_pending_permissions().await;
         fixture.server.sweep_pending_permissions().await;
-        {
-            let st = mock.state();
-            assert_eq!(st.messages_inserted.len(), 1, "announced once");
-            let m = &st.messages_inserted[0];
-            assert_eq!(m.kind, "system");
-            assert_eq!(m.sender_actor_id, "agent-actor");
-            assert_eq!(m.session_id, "sess-1");
-            assert!(
-                m.content.contains("bash（git push origin main）"),
-                "{}",
-                m.content
-            );
-            let meta: serde_json::Value = serde_json::from_str(&m.metadata_json).unwrap();
-            assert_eq!(meta["permission"]["state"], "waiting");
-            assert_eq!(meta["permission"]["requestId"], "r1");
-        }
+        assert!(
+            mock.state().messages_inserted.is_empty(),
+            "waiting past a minute does not write a session message"
+        );
         assert_eq!(
             fixture
                 .server
@@ -283,7 +251,7 @@ mod sweep_tests {
                 .pending_requests_for_session("sess-1")
                 .len(),
             1,
-            "still pending after the notice"
+            "still pending"
         );
 
         fixture.server.permissions.register_pending_request(
