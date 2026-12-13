@@ -370,11 +370,12 @@ function acceptPositional(token, kind, cwd) {
   return false;
 }
 
-/** A program plus a single help flag and no other flags. `rm -rf --help` still asks. */
+/** A program plus a single help flag and no other flags. `rm -rf --help` still asks.
+ * `-h` is not help: GNU `shutdown -h` halt/hibernate. `--help` and PowerShell `-?` stay. */
 function isHelpOnly(tokens) {
   if (tokens.length < 2) return false;
   const last = tokens[tokens.length - 1].toLowerCase();
-  if (last !== "--help" && last !== "-h" && last !== "-?") return false;
+  if (last !== "--help" && last !== "-?") return false;
   for (let i = 0; i < tokens.length - 1; i++) {
     if (tokens[i].startsWith("-")) return false;
   }
@@ -393,7 +394,7 @@ function isSecretName(candidate) {
   const base = candidate.split(/[\\/]/).pop()?.toLowerCase() ?? "";
   if (!base) return false;
   if (base === ".env" || base.startsWith(".env.") || base.endsWith(".env")) return true;
-  if (base === "id_rsa" || base.startsWith("id_rsa")) return true;
+  if (/^id_(rsa|ed25519|ecdsa|dsa)/.test(base)) return true;
   if (base.endsWith(".pem") || base.endsWith(".key") || base.endsWith(".pfx") || base.endsWith(".p12")) return true;
   if (base.includes("secret") || base.includes("credential")) return true;
   return false;
@@ -406,11 +407,27 @@ function isProviderOrUnc(candidate) {
   return false;
 }
 
+/** Shells expand a leading `~` to a home directory before the command runs. */
+function looksLikeHomePath(raw) {
+  return raw === "~" || raw.startsWith("~/") || raw.startsWith("~\\") || /^~[^/\\]/.test(raw);
+}
+
+/** bash `.*` matches `.` and `..`; `..*` matches `..`. Quoted tokens already lost their quotes. */
+function globEscapesWorkspace(raw) {
+  if (!/[*?\[]/.test(raw)) return false;
+  for (const part of raw.split(/[\\/]/)) {
+    if (!part) continue;
+    if (part === ".*" || part.startsWith(".*") || part.includes("..")) return true;
+  }
+  return false;
+}
+
 function isInsideWorkspace(candidate, cwd, allowGlob) {
   if (typeof candidate !== "string") return false;
   const raw = candidate.trim();
-  if (!raw || isProviderOrUnc(raw) || isSecretName(raw)) return false;
+  if (!raw || isProviderOrUnc(raw) || isSecretName(raw) || looksLikeHomePath(raw)) return false;
   if (!allowGlob && /[*?\[]/.test(raw)) return false;
+  if (allowGlob && globEscapesWorkspace(raw)) return false;
   const root = path.resolve(cwd);
   const resolved = path.resolve(root, raw);
   let finalPath = resolved;

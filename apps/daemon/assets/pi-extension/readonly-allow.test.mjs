@@ -11,6 +11,7 @@ function workspace() {
   fs.writeFileSync(path.join(cwd, "notes.txt"), "hello");
   fs.writeFileSync(path.join(cwd, ".env"), "TOKEN=1");
   fs.writeFileSync(path.join(cwd, "id_rsa"), "key");
+  fs.writeFileSync(path.join(cwd, "id_ed25519"), "key");
   return cwd;
 }
 
@@ -78,6 +79,7 @@ test("ask mode auto-allows the built-in read-only set and nothing past it", () =
   const denied = [
     ["read", path.join(cwd, ".env")],
     ["read", "id_rsa"],
+    ["read", "id_ed25519"],
     ["read", outside],
     ["read", "../notes.txt"],
     ["bash", "date -s 010100002026"],
@@ -90,6 +92,12 @@ test("ask mode auto-allows the built-in read-only set and nothing past it", () =
     ["bash", "date | cat"],
     ["bash", "echo $(date)"],
     ["bash", "ls ../"],
+    ["bash", "ls ~"],
+    ["bash", "ls ~/"],
+    ["bash", "ls ~/.ssh"],
+    ["bash", "ls .*"],
+    ["bash", "find .*"],
+    ["bash", "shutdown -h"],
     ["bash", "ls .env"],
     ["bash", "find . -delete"],
     ["bash", "find . -exec rm {} ;"],
@@ -103,6 +111,10 @@ test("ask mode auto-allows the built-in read-only set and nothing past it", () =
     ["powershell", "Get-Date | Out-Host"],
     ["powershell", "Get-Content .env"],
     ["powershell", "cat id_rsa"],
+    ["powershell", "cat id_ed25519"],
+    ["powershell", "Get-ChildItem ~"],
+    ["powershell", "Get-Content ~/.ssh/id_ed25519"],
+    ["powershell", "shutdown -h"],
     ["powershell", "Get-Content -Wait notes.txt"],
     ["powershell", "Get-Content -Credential x notes.txt"],
     ["powershell", "Get-Content *.txt"],
