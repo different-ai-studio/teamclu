@@ -21,6 +21,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 import oss2
+from oss_upload import upload_bucket
 
 DEFAULT_ACCENT = "#ff8b7b"
 DEFAULT_ACCENT2 = "#ff6b5a"
@@ -511,11 +512,7 @@ if (-not $claimed) {
 Write-Host 'Done. amuxd is running as a background service. Check: amuxd status'
 '''.replace("__WIN_X64__", amuxd_url("windows", "x86_64")).replace("__SCHEME__", scheme)
 
-    auth = oss2.Auth(os.environ["OSS_ACCESS_KEY_ID"], os.environ["OSS_ACCESS_KEY_SECRET"])
-    endpoint = os.environ["OSS_ENDPOINT"]
-    if not endpoint.startswith("http"):
-        endpoint = "https://" + endpoint
-    bucket = oss2.Bucket(auth, endpoint, os.environ["OSS_BUCKET"])
+    bucket = upload_bucket()
 
     # --- release page (logo + size + truncated sha + copy + one-liners) ---
     accent, accent2 = resolve_accent(build_config)

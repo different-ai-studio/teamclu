@@ -20,7 +20,7 @@ import json
 import os
 import sys
 
-import oss2
+from oss_upload import put_file, upload_bucket
 
 
 def filemeta(p):
@@ -54,15 +54,11 @@ if amuxd_os == 'macos':
 else:
     label = f'{os_label} ({arch_label})'
 
-auth = oss2.Auth(os.environ['OSS_ACCESS_KEY_ID'], os.environ['OSS_ACCESS_KEY_SECRET'])
-endpoint = os.environ['OSS_ENDPOINT']
-if not endpoint.startswith('http'):
-    endpoint = 'https://' + endpoint
-bucket = oss2.Bucket(auth, endpoint, os.environ['OSS_BUCKET'])
+bucket = upload_bucket()
 
 key = f'{prefix}/amuxd/{version}/{name}'
 print(f'Uploading {name} -> oss://{os.environ["OSS_BUCKET"]}/{key}')
-bucket.put_object_from_file(key, bin_path)
+put_file(bucket, key, bin_path)
 url = f'{cdn}/{key}'
 size, sha = filemeta(bin_path)
 print(f'✅ {url}  ({size} bytes)')
