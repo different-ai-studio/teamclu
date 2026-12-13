@@ -72,6 +72,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     if (!db || !['postgresql:', 'postgres:'].includes(db.protocol) || !db.hostname || !db.username ||
         !db.pathname.slice(1) || db.hash) throw new Error('invalid OPS_MCP_OAUTH_DATABASE_URL');
   }
+  const readDatabaseUrl = env.OPS_MCP_READ_DATABASE_URL;
+  const readDatabaseRole = `teamclu_${isDev ? 'dev' : 'prod'}_ops_mcp_reader`;
+  if (readDatabaseUrl !== undefined) {
+    const db = URL.parse(readDatabaseUrl);
+    if ((!isDev && resource.href !== prodMcpResource) || !db ||
+        !['postgresql:', 'postgres:'].includes(db.protocol) || !db.hostname ||
+        db.username !== readDatabaseRole || db.pathname !== '/teamclu_platform' || db.hash) {
+      throw new Error('invalid OPS_MCP_READ_DATABASE_URL for the resource environment');
+    }
+  }
   const slsEnabled = env.OPS_MCP_SLS_ENABLED ?? 'false';
   if (slsEnabled !== 'true' && slsEnabled !== 'false') throw new Error('invalid OPS_MCP_SLS_ENABLED');
   const workloadImages = env.OPS_MCP_WORKLOAD_IMAGES_ENABLED ?? 'false';
@@ -100,6 +110,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     cimdClientIds,
     cimdProxy,
     oauthDatabaseUrl,
+    readDatabaseUrl,
+    readDatabaseRole,
     policyPath: required('OPS_MCP_POLICY_PATH'),
     port: Number(env.PORT ?? 3000),
     studioUrl: studio,
@@ -230,7 +242,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const workloadImage = config.workloadImages
     ? createWorkloadImageTool(createKubernetesRead(), config.workloadImages)
     : undefined;
-  const tools = createToolRouter(connectToStudio(config.studioUrl), sls, workloadImage);
+  const business = config.readDatabaseUrl
+    ? (await import('./postgres-business-read.js')).createPostgresBusinessRead(config.readDatabaseUrl, config.readDatabaseRole)
+    : undefined;
+  await business?.checkReady();
+  const tools = createToolRouter(connectToStudio(config.studioUrl), sls, workloadImage, business?.tool);
   const jwks: OAuthConfig['jwks'] = JSON.parse(await readFile(config.jwksPath, 'utf8'));
   const load = () => loadPolicy(config.policyPath);
   await load();
