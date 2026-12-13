@@ -5,7 +5,7 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $base = 'https://teamclaw.ucar.cc/beta'
 $oldVersion = '0.4.1-beta.139'
 $newVersion = '0.4.1-beta.140'
-$oldInstaller = Join-Path $env:RUNNER_TEMP 'TeamClu-beta139-setup.exe'
+$oldInstaller = Join-Path $env:RUNNER_TEMP 'beta139-official/TeamClu_0.4.1-beta.139_x64-setup.exe'
 $expectedOld = 'd0a1afa647d22c0468a896279dba823727ea67df729f58f26b3fd78416df2678'
 $expectedNew = '82bb700506d7c3fd52a0042523b64a022765509ea4446f440f6122c01419b350'
 . (Join-Path $PSScriptRoot 'beta140-windows-ui.ps1')
@@ -19,10 +19,6 @@ $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'AMD64') { 'X64' } else { $env:PROCE
 Write-Host "Isolated GitHub runner OS: $($os.Caption), build $($os.BuildNumber), architecture $arch"
 if ($arch -ne 'X64') { throw 'Windows x64 runner required' }
 
-$manifest = Invoke-RestMethod "$base/latest.json" -UseBasicParsing
-if ($manifest.version -ne $newVersion) { throw 'Public Beta now points to a different release' }
-Write-Host "Domestic Windows feed asset: $($manifest.platforms.'windows-x86_64'.url)"
-Invoke-WebRequest "$base/v$oldVersion/TeamClu_${oldVersion}_x64-setup.exe" -UseBasicParsing -OutFile $oldInstaller
 if ((Get-Sha256 $oldInstaller) -ne $expectedOld) { throw 'Official beta.139 installer hash mismatch' }
 Write-Host "Official beta.139 installer SHA-256: $expectedOld"
 

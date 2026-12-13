@@ -6,6 +6,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: release-oss-teamclu
@@ -19,6 +20,13 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Fetch the byte-matched official beta.139 Windows installer
+        uses: actions/download-artifact@v8
+        with:
+          name: github-release-windows
+          path: ${{ runner.temp }}/beta139-official
+          github-token: ${{ github.token }}
+          run-id: 48995026046
       - name: Install official beta.139 and drive its application updater
         shell: powershell
         run: ./scripts/ci/beta140-windows-upgrade.ps1 -OutDir "$env:RUNNER_TEMP/beta140-windows-e2e"
