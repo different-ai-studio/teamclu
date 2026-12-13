@@ -640,7 +640,8 @@
       "invalidCredentials": "Incorrect email or password.",
       "emailNotConfirmed": "This email address has not been verified yet.",
       "rateLimited": "Too many attempts. Please wait a minute and try again.",
-      "serverUnavailable": "The sign-in service is temporarily unavailable. Please try again."
+      "serverUnavailable": "The sign-in service is temporarily unavailable. Please try again.",
+      "wecomSignInTimeout": "WeCom sign-in timed out. Scan again to continue. If your email is already linked, you can sign in directly."
     },
     "tagline": "AI Ally · AI Teammate",
     "webview2": {

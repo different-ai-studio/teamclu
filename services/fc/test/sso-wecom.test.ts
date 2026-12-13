@@ -18,9 +18,11 @@ import {
   type SsoBinding,
   type SsoDirectoryApp,
   type SsoFlow,
+  type SsoServiceDeps,
   type SsoStore,
   type WecomSsoConfig,
 } from "../src/lib/sso/sso-service.js";
+import type { WecomLinkFlow } from "../src/lib/sso/wecom-email-link-management.js";
 import { readWecomSsoConfig, ssoServiceFromEnv } from "../src/lib/sso/from-env.js";
 import { handleBusinessApiRequest } from "../src/lib/business-api.js";
 import { ApiError } from "../src/lib/http-utils.js";
@@ -324,11 +326,15 @@ function fakeWecomFetch(calls: string[] = []) {
   };
 }
 
-function service(mem = memoryStore(), calls: string[] = [], extra: Partial<WecomSsoConfig> = {}, pending: Promise<unknown>[] = []) {
+function service(
+  mem = memoryStore(), calls: string[] = [], extra: Partial<WecomSsoConfig> = {}, pending: Promise<unknown>[] = [],
+  options: Pick<SsoServiceDeps, "nowMs" | "wecomLink"> = {},
+) {
   mem.tickets.set("wecom:wwsuite", "TICKET");
   mem.tickets.set("wecom:dktemplate", "TICKET");
   let n = 0;
   const svc = createSsoService({
+    ...options,
     background: (_label, task) => { pending.push(task()); },
     store: mem.store,
     wecom: {
@@ -350,6 +356,61 @@ async function startLogin(svc: ReturnType<typeof service>["svc"]) {
   }));
   return url;
 }
+
+test("slow first-time WeCom linking issues a usable Desktop callback or a successful binding recovery page", async () => {
+  const link = { tenantId: "wwCorp", orgId: "org-1", subject: "open-1", linkedAt: "2026-12-13T07:52:11Z", companyName: null };
+  let now = Date.parse(link.linkedAt);
+  const { svc, mem } = service(memoryStore(), [], {}, [], {
+    nowMs: () => now,
+    wecomLink: {
+      currentBinding: async () => link,
+      mappedUser: async () => ({ id: "user-1", linkedAt: link.linkedAt }),
+    } as unknown as SsoServiceDeps["wecomLink"],
+  });
+  const flow = (state: string): WecomLinkFlow => ({
+    id: "email-link", tenant_id: link.tenantId, org_id: link.orgId, subject: link.subject,
+    binding_created_at: link.linkedAt, expires_at: new Date(now + 15 * 60_000).toISOString(),
+    initiated_by: null, browser_hash: null, prefill_email: null, sso_login_state: state,
+    app_login_state: null, purpose: "link", target_linked_at: null,
+  });
+
+  const state = (await startLogin(svc)).searchParams.get("state")!;
+  now += 9 * 60_000;
+  const linked = await svc.finishWecomLink(flow(state), "user-1");
+  assert.equal(linked.status, 200);
+  assert.equal(linked.headers.get("cache-control"), "no-store");
+  const html = await linked.text();
+  assert.match(html, /企业微信已绑定/);
+  assert.match(html, /重新扫码/);
+  const href = html.match(/href="([^"]*)" target="_blank" rel="noopener noreferrer"/)?.[1];
+  assert.ok(href);
+  const callback = new URL(href.replaceAll("&amp;", "&"));
+  assert.equal(callback.origin, "http://127.0.0.1:5000");
+  assert.equal(callback.searchParams.get("state"), state);
+  const code = callback.searchParams.get("code")!;
+  await svc.exchange({ code, codeVerifier: VERIFIER });
+  assert.deepEqual(mem.minted, ["user-1"]);
+  await assert.rejects(() => svc.exchange({ code, codeVerifier: VERIFIER }), { statusCode: 400 });
+
+  const expiredState = (await startLogin(svc)).searchParams.get("state")!;
+  now += 10 * 60_000;
+  const expired = await svc.finishWecomLink(flow(expiredState), "user-1");
+  assert.equal(expired.status, 200);
+  const recovery = await expired.text();
+  assert.match(recovery, /企业微信已绑定/);
+  assert.match(recovery, /重新扫码。无需再次验证邮箱/);
+  assert.doesNotMatch(recovery, /127\.0\.0\.1|继续登录 Desktop/);
+  assert.equal(mem.flows.get(expiredState)?.codeHash, undefined);
+
+  await mem.store.saveBinding({
+    provider: "wecom", orgId: link.orgId, tenantId: link.tenantId,
+    tenantName: null, permanentCode: "PERM", boundBy: null,
+  });
+  const retryState = (await startLogin(svc)).searchParams.get("state")!;
+  const retried = await svc.handleLoginCallback({ provider: "wecom", code: "retry-scan", state: retryState });
+  assert.ok("redirect" in retried);
+  assert.ok(new URL(retried.redirect).searchParams.get("code"));
+});
 
 test("desktop, app QR and silent login share the provider identity and ignore extra email fields", async () => {
   const { svc, mem } = service(memoryStore(), [], { loginSuite: { suiteId: "wwlogin", suiteSecret: "login-secret" } });
