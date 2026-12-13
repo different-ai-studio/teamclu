@@ -103,6 +103,7 @@ jobs:
 
   isolated-windows-upgrade:
     needs: prepare-isolated-inputs
+    if: always() && !cancelled() && needs.prepare-isolated-inputs.result == 'success'
     runs-on: windows-latest
     timeout-minutes: 18
     steps:
