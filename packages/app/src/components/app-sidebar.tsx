@@ -334,9 +334,11 @@ function SidebarUserAccountMenu() {
               title={t("deviceLogin.entry", "Sign in on your phone")}
               aria-label={t("deviceLogin.entry", "Sign in on your phone")}
               data-testid="sidebar-device-login-trigger"
-              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground"
+              className="flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] font-normal text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground"
             >
               <QrCode className="h-4 w-4" />
+              {/* A bare QR icon gave no hint what it was for. */}
+              <span>{t("deviceLogin.entryShort", "Phone sign-in")}</span>
             </button>
           </div>
           {currentMember?.role && (
