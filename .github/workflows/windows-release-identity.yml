@@ -1,0 +1,78 @@
+name: Read-only Windows release identity
+
+on:
+  push:
+    branches: [codex/desktop-windows-release-identity]
+
+permissions:
+  contents: read
+
+jobs:
+  identity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Install read-only identity tools
+        run: |
+          mkdir -p "$RUNNER_TEMP/aliyun-identity"
+          curl -fsSL --retry 2 --max-time 60 https://aliyuncli.alicdn.com/aliyun-cli-linux-latest-amd64.tgz -o "$RUNNER_TEMP/aliyun-identity/cli.tgz"
+          tar xzf "$RUNNER_TEMP/aliyun-identity/cli.tgz" -C "$RUNNER_TEMP/aliyun-identity" aliyun
+          python3 -m venv "$RUNNER_TEMP/oss"
+          "$RUNNER_TEMP/oss/bin/python" -m pip install --quiet oss2
+      - name: Identify the existing publishing principal and bucket without exposing credentials
+        env:
+          OSS_BUCKET: ${{ secrets.OSS_BUCKET }}
+          OSS_ENDPOINT: ${{ secrets.OSS_ENDPOINT }}
+          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+        run: |
+          set -euo pipefail
+          cli="$RUNNER_TEMP/aliyun-identity/aliyun"
+          "$cli" configure set --profile identity --mode AK --region cn-hangzhou \
+            --access-key-id "$OSS_ACCESS_KEY_ID" --access-key-secret "$OSS_ACCESS_KEY_SECRET" >/dev/null
+          CALLER=$("$cli" sts GetCallerIdentity --profile identity) "$RUNNER_TEMP/oss/bin/python" - <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          from urllib.parse import urlparse
+          import oss2
+
+          def mask(value):
+              value = str(value)
+              return "*" * max(0, len(value) - 5) + value[-5:]
+
+          def digest(value):
+              return hashlib.sha256(value.encode()).hexdigest()
+
+          identity = json.loads(os.environ["CALLER"])
+          arn = identity["Arn"]
+          account = str(identity["AccountId"])
+          principal_type = identity.get("IdentityType", "unknown")
+          principal_id = str(identity.get("PrincipalId", ""))
+          principal_name = re.split(r"[:/]", arn)[-1]
+          bucket = os.environ["OSS_BUCKET"]
+          endpoint = os.environ["OSS_ENDPOINT"]
+          if not endpoint.startswith(("http://", "https://")):
+              endpoint = "https://" + endpoint
+          region = re.search(r"oss-(cn-[a-z]+)", urlparse(endpoint).hostname or "")
+          print(json.dumps({"identity_type": principal_type, "account_suffix": mask(account),
+                            "account_sha256": digest(account), "principal_hint": principal_name[:2] + "…" + principal_name[-3:],
+                            "principal_id_suffix": mask(principal_id), "principal_arn_sha256": digest(arn),
+                            "bucket_sha256": digest(bucket), "bucket_suffix": mask(bucket),
+                            "oss_region": region.group(1) if region else "unknown"}), flush=True)
+          auth = oss2.Auth(os.environ["OSS_ACCESS_KEY_ID"], os.environ["OSS_ACCESS_KEY_SECRET"])
+          origin = oss2.Bucket(auth, endpoint, bucket, connect_timeout=15)
+          for operation in ("get_bucket_info", "get_bucket_versioning"):
+              try:
+                  result = getattr(origin, operation)()
+              except oss2.exceptions.OssError as exc:
+                  print(json.dumps({"operation": operation, "status": exc.status, "code": exc.code}), flush=True)
+              else:
+                  if operation == "get_bucket_info":
+                      owner = str(result.owner.id)
+                      data = {"owner_suffix": mask(owner), "owner_sha256": digest(owner), "same_account": owner == account}
+                  else:
+                      data = {"versioning": result.status or "Unversioned"}
+                  print(json.dumps({"operation": operation, "status": 200, **data}), flush=True)
+          PY
