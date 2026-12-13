@@ -30,6 +30,7 @@
 import { createWecomAppFlow, type WecomAppFlowStore } from "./wecom-app-flow.js";
 import type { WecomLinkFlow, WecomLinkManagement } from "./wecom-email-link-management.js";
 import { page, redirect } from "../apps-auth-page.js";
+import { renderWecomDesktopLinkComplete } from "./wecom-email-link-page.js";
 import crypto from "crypto";
 
 import { ApiError } from "../http-utils.js";
@@ -567,13 +568,17 @@ export function createSsoService(deps: SsoServiceDeps) {
     });
   }
 
-  async function finishDesktopLogin(flow: SsoFlow, userId: string, linkedAt?: string | null) {
+  async function issueDesktopCallback(flow: SsoFlow, userId: string, linkedAt?: string | null) {
     const code = randomToken();
     const ok = await store.completeLoginFlow(flow.state, {
       userId, codeHash: hashCode(code), expiresAt: iso(nowMs() + EXCHANGE_TTL_MS), linkedAt,
     });
-    if (!ok) return withQuery(flow.redirect!, { error: "invalid_request", error_description: "这个登录链接已使用，请重新发起登录" });
-    return withQuery(flow.redirect!, { code, state: flow.state });
+    return ok ? withQuery(flow.redirect!, { code, state: flow.state }) : null;
+  }
+
+  async function finishDesktopLogin(flow: SsoFlow, userId: string, linkedAt?: string | null) {
+    return await issueDesktopCallback(flow, userId, linkedAt)
+      ?? withQuery(flow.redirect!, { error: "invalid_request", error_description: "这个登录链接已使用，请重新发起登录" });
   }
 
   const apiOrigin = httpsOrigin(deps.wecom?.config.redirectBaseUrl);
@@ -622,7 +627,13 @@ export function createSsoService(deps: SsoServiceDeps) {
       }
       const original = flow.sso_login_state && await store.getFlow(flow.sso_login_state);
       if (!original || !live(original, "login") || original.requestedBy || !original.redirect) {
-        throw new ApiError(400, "validation_failed", "WeCom sign-in is no longer valid");
+        return renderWecomDesktopLinkComplete();
+      }
+      if (new URL(original.redirect).protocol === "http:") {
+        const callback = await issueDesktopCallback(original, userId, link.linkedAt);
+        // Leave this confirmation tab open even if the native listener is
+        // already gone. The user can retry in Desktop without repeating OTP.
+        return renderWecomDesktopLinkComplete(callback ?? undefined);
       }
       return redirect(await finishDesktopLogin(original, userId, link.linkedAt));
     },

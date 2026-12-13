@@ -3,7 +3,8 @@
 //! `oauth_loopback_start` binds 127.0.0.1 on a random port and spawns a task
 //! that accepts a single connection, parses `?code=` (or `?error=`) from the
 //! request line, replies with a small HTML page, and hands the result back via
-//! a oneshot channel. `oauth_loopback_await` awaits that result with a timeout.
+//! a oneshot channel. The listener owns its timeout, and `oauth_loopback_await`
+//! awaits its result.
 //!
 //! `oauth_loopback_cancel` lets the UI abort an in-flight attempt (e.g. the user
 //! returned from a broken provider page) instead of being stuck behind the long
@@ -200,11 +201,12 @@ fn render_page(copy: PageCopy<'_>) -> String {
 
 fn success_html() -> String {
     render_page(PageCopy {
-        badge: "Signed in",
-        title_cn: "登录成功",
-        title_en: "Google account connected",
-        body_cn: "你可以关闭此页面，返回应用继续。",
-        body_en: "You can close this tab and return to the app.",
+        badge: "Sign-in",
+        title_cn: "登录请求已交回应用",
+        title_en: "Sign-in sent to the app",
+        body_cn: "请返回应用查看登录结果。如果登录未完成，请在应用中重试。",
+        body_en:
+            "Return to the app to check your sign-in. If it did not finish, try again in the app.",
         mark_svg: CHECK_SVG,
         mark_class: "ok",
     })
@@ -224,11 +226,15 @@ fn error_html() -> String {
 
 #[derive(Default)]
 pub struct OAuthLoopbackState {
+    attempt: Mutex<Option<LoopbackAttempt>>,
+}
+
+struct LoopbackAttempt {
     /// Result receiver for the current attempt. Taken by `await`.
-    pending: Mutex<Option<oneshot::Receiver<Result<String, String>>>>,
+    pending: Option<oneshot::Receiver<Result<String, String>>>,
     /// Abort handle for the parked accept() task. Kept here (not bundled into
     /// `pending`) so `cancel` can fire it while `await` holds the receiver.
-    accept_task: Mutex<Option<tokio::task::AbortHandle>>,
+    accept_task: tokio::task::AbortHandle,
 }
 
 #[derive(serde::Serialize)]
@@ -241,9 +247,23 @@ pub struct LoopbackCode {
     pub code: String,
 }
 
+fn listener_lifetime(wecom: bool) -> Duration {
+    // Cover the Cloud API's 10-minute WeCom login flow and 2-minute exchange
+    // window, with a minute for opening the system browser and network latency.
+    Duration::from_secs(if wecom { 13 * 60 } else { 5 * 60 })
+}
+
+async fn run_listener(listener: TcpListener, lifetime: Duration) -> Result<String, String> {
+    match tokio::time::timeout(lifetime, accept_one(listener)).await {
+        Ok(result) => result,
+        Err(_) => Err("oauth_timeout".to_string()),
+    }
+}
+
 #[tauri::command]
 pub async fn oauth_loopback_start(
     state: State<'_, OAuthLoopbackState>,
+    wecom: Option<bool>,
 ) -> Result<LoopbackStart, String> {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -253,19 +273,18 @@ pub async fn oauth_loopback_start(
         .map_err(|e| format!("oauth_addr_failed: {e}"))?
         .port();
     let (tx, rx) = oneshot::channel::<Result<String, String>>();
+    let lifetime = listener_lifetime(wecom.unwrap_or(false));
     let handle = tokio::spawn(async move {
-        let _ = tx.send(accept_one(listener).await);
+        let _ = tx.send(run_listener(listener, lifetime).await);
     });
     // Replace any in-flight listener (e.g. a prior cancelled attempt) and abort
     // its task so we don't leak a parked accept() / bound port across retries.
-    state.pending.lock().unwrap().replace(rx);
-    if let Some(prev) = state
-        .accept_task
-        .lock()
-        .unwrap()
-        .replace(handle.abort_handle())
-    {
-        prev.abort();
+    let attempt = LoopbackAttempt {
+        pending: Some(rx),
+        accept_task: handle.abort_handle(),
+    };
+    if let Some(prev) = state.attempt.lock().unwrap().replace(attempt) {
+        prev.accept_task.abort();
     }
     Ok(LoopbackStart { port })
 }
@@ -278,37 +297,27 @@ pub async fn oauth_loopback_await(
         // Drop the guard before awaiting — never hold a std Mutex across .await.
         // Leave `accept_task` in place so `cancel` can still abort us.
         state
-            .pending
+            .attempt
             .lock()
             .unwrap()
-            .take()
+            .as_mut()
+            .and_then(|attempt| attempt.pending.take())
             .ok_or_else(|| "oauth_no_pending".to_string())?
     };
-    let outcome = match tokio::time::timeout(Duration::from_secs(300), rx).await {
-        Err(_) => Err("oauth_timeout".to_string()),
-        // Sender dropped without a value — almost always `cancel`/`start` aborted
-        // the accept() task.
-        Ok(Err(_)) => Err("oauth_cancelled".to_string()),
-        Ok(Ok(Err(e))) => Err(e),
-        Ok(Ok(Ok(code))) => Ok(code),
-    };
-    // The attempt is over: abort the parked accept() task (if any) so the port is
-    // freed, and clear the handle so a later stray cancel can't hit a new flow.
-    if let Some(handle) = state.accept_task.lock().unwrap().take() {
-        handle.abort();
-    }
-    outcome.map(|code| LoopbackCode { code })
+    // The listener has already closed when it sends a result. An older await
+    // must not take or abort the handle for a replacement started in the meantime.
+    rx.await
+        .unwrap_or_else(|_| Err("oauth_cancelled".to_string()))
+        .map(|code| LoopbackCode { code })
 }
 
 /// Abort the in-flight OAuth attempt so a blocked `await` returns immediately as
 /// `oauth_cancelled`. Safe to call when nothing is pending (no-op).
 #[tauri::command]
 pub async fn oauth_loopback_cancel(state: State<'_, OAuthLoopbackState>) -> Result<(), String> {
-    if let Some(handle) = state.accept_task.lock().unwrap().take() {
-        handle.abort();
+    if let Some(attempt) = state.attempt.lock().unwrap().take() {
+        attempt.accept_task.abort();
     }
-    // Drop any not-yet-awaited receiver too, so a fresh start is clean.
-    state.pending.lock().unwrap().take();
     Ok(())
 }
 
@@ -396,6 +405,7 @@ fn urldecode(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     #[test]
     fn parses_code_from_target() {
@@ -429,6 +439,33 @@ mod tests {
             parse_callback_target("/callback"),
             Err("oauth_no_code".to_string())
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wecom_receives_a_callback_after_five_minutes() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(run_listener(listener, listener_lifetime(true)));
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(9 * 60)).await;
+        let mut browser = std::net::TcpStream::connect(addr).unwrap();
+        browser
+            .write_all(b"GET /callback?code=slow-link HTTP/1.1\r\n\r\n")
+            .unwrap();
+        assert_eq!(task.await.unwrap(), Ok("slow-link".to_string()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn listener_closes_its_port_when_the_attempt_expires() {
+        for wecom in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let task = tokio::spawn(run_listener(listener, listener_lifetime(wecom)));
+            tokio::task::yield_now().await;
+            tokio::time::advance(listener_lifetime(wecom)).await;
+            assert_eq!(task.await.unwrap(), Err("oauth_timeout".to_string()));
+            assert!(tokio::net::TcpStream::connect(addr).await.is_err());
+        }
     }
 
     // The cancel path relies on this invariant: aborting the accept() task drops

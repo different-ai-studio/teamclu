@@ -9,8 +9,11 @@ import { AuthError, type Session } from "@/lib/auth/types";
 
 export type OAuthProvider = "google" | "wechat" | "wecom";
 
-function friendlyError(raw: unknown): AuthError {
+function friendlyError(raw: unknown, provider: OAuthProvider): AuthError {
   const text = typeof raw === "string" ? raw : raw instanceof Error ? raw.message : String(raw);
+  if (text === "oauth_timeout" && provider === "wecom") {
+    return new AuthError("WeCom sign-in timed out. Scan again to continue.", 0, "wecom_sign_in_timeout");
+  }
   if (text.includes("oauth_cancelled") || text.includes("oauth_timeout")) {
     return new AuthError("Sign-in was cancelled.", 0, "oauth_cancelled");
   }
@@ -22,15 +25,20 @@ export async function runDesktopOAuth(
   provider: OAuthProvider,
 ): Promise<Session> {
   const pkce = await generatePkce();
-  const { port } = await invoke<{ port: number }>("oauth_loopback_start");
+  const { port } = await invoke<{ port: number }>("oauth_loopback_start", { wecom: provider === "wecom" });
   const redirect = `http://127.0.0.1:${port}/callback`;
   const authorizeUrl = authClient.oauthAuthorizeUrl(provider, redirect, pkce.challenge);
-  await shellOpen(authorizeUrl);
+  try {
+    await shellOpen(authorizeUrl);
+  } catch (err) {
+    await cancelDesktopOAuth();
+    throw err;
+  }
   let code: string;
   try {
     ({ code } = await invoke<{ code: string }>("oauth_loopback_await"));
   } catch (err) {
-    throw friendlyError(err);
+    throw friendlyError(err, provider);
   }
   return authClient.exchangeOAuthCode(code, pkce.verifier, provider);
 }

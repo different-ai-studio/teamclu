@@ -18,6 +18,21 @@ const errorMessages = {
   account_unavailable: "这个邮箱暂时无法关联，请检查账号所属组织后重试。",
 } as const;
 
+const COPY_AUTHORIZATION_LINK = `
+  const link = document.getElementById("wecom-authorization-link");
+  const button = document.getElementById("copy-wecom-authorization-link");
+  const status = document.getElementById("copy-wecom-authorization-status");
+  button.hidden = false;
+  button.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(link.href);
+      status.textContent = "已复制";
+    } catch {
+      status.textContent = "无法自动复制，请右键授权链接并选择复制链接地址。";
+    }
+  });
+`;
+
 export function renderWecomEmailLinkPage(state: EmailLinkPage): Response {
   const title = "关联 TeamClu 账号";
   const csrf = `<input type="hidden" name="csrf" value="${esc(state.csrfToken)}">`;
@@ -42,7 +57,21 @@ export function renderWecomEmailLinkPage(state: EmailLinkPage): Response {
       `<input type="hidden" name="email" value="${esc(state.email)}">` +
       `<button class="link" type="submit">重新发送</button></form></div>`;
   const handoff = state.step === "email" && state.authorizationUrl
-    ? `<p class="note"><a href="${esc(state.authorizationUrl)}" rel="noreferrer">在手机企业微信打开授权链接</a>，授权后返回此页刷新。</p>`
+    ? `<div class="note"><p>把<a id="wecom-authorization-link" href="${esc(state.authorizationUrl)}" rel="noreferrer">授权链接</a>发给自己，在手机企业微信打开。授权后回到电脑<a href="/v1/auth/sso/wecom/email">刷新邮箱</a>。</p>` +
+      `<button id="copy-wecom-authorization-link" class="link" type="button" hidden>复制授权链接</button> ` +
+      `<span id="copy-wecom-authorization-status" role="status"></span></div>` +
+      `<script>${COPY_AUTHORIZATION_LINK}</script>`
     : "";
   return page(title, `<h1>${title}</h1>${message}${handoff}${form}`, 200, { app: state.app });
+}
+
+export function renderWecomDesktopLinkComplete(callback?: string): Response {
+  const button = callback
+    ? `<a class="btn btn-primary" href="${esc(callback)}" target="_blank" rel="noopener noreferrer">继续登录 Desktop</a>`
+    : "";
+  const next = callback
+    ? "如果 Desktop 没有登录成功，请回到 Desktop 重新扫码。"
+    : "本次登录已结束，请回到 Desktop 重新扫码。";
+  return page("企业微信已绑定",
+    `<h1>企业微信已绑定</h1><p class="sub">${next}无需再次验证邮箱。</p>${button}`);
 }
