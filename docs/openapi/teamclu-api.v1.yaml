@@ -14389,6 +14389,10 @@ components:
           type: string
         content:
           type: string
+          description: >-
+            Must not be blank, except that a message carrying files
+            (non-empty `metadata.attachment_urls` or `metadata.attachments`)
+            may send an empty string, as a picture sent on its own does.
         kind:
           type: string
           default: text
