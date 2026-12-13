@@ -42,6 +42,24 @@ function Find-AppButton([int]$AppId, [string]$Pattern) {
   } catch [System.Windows.Automation.ElementNotAvailableException] { return }
 }
 
+function Find-AppVersion([int]$AppId, [string]$Version) {
+  try {
+    $window = Get-AppWindow $AppId
+    if (-not $window) { return }
+    $pattern = '(^|[^0-9])v?' + [regex]::Escape($Version) + '([^0-9]|$)'
+    $conditions = [System.Windows.Automation.Condition[]] @(
+      $buttonCondition,
+      [System.Windows.Automation.PropertyCondition]::new(
+        $automationElement::ControlTypeProperty, $controlType::Text
+      )
+    )
+    $versionCondition = [System.Windows.Automation.OrCondition]::new($conditions)
+    foreach ($element in $window.FindAll($treeScope::Descendants, $versionCondition)) {
+      if ($element.Current.Name -match $pattern) { return $element.Current.Name }
+    }
+  } catch [System.Windows.Automation.ElementNotAvailableException] { return }
+}
+
 function Invoke-AppButton($Button) {
   $invokePattern = [System.Windows.Automation.InvokePattern]::Pattern
   $Button.GetCurrentPattern($invokePattern).Invoke()

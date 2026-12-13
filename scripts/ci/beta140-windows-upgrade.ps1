@@ -49,18 +49,30 @@ $restartPattern = '^(Restart Now|Restarting in|立即重启)'
 $oldVersionPattern = 'v?0[.]4[.]1-beta[.]139[^0-9]'
 $checkPattern = 'Check for updates|检查更新'
 $clickedCheck = $false
+$languageSelected = $false
 $startSeen = $false
 $restartButton = $null
 $endOfCheck = (Get-Date).AddSeconds(210)
 do {
   $app.Refresh()
   if ($app.HasExited) { Show-AppDiagnostics $app.Id; throw "beta.139 exited before updating ($($app.ExitCode))" }
-  $oldVersionButton = Find-AppButton $app.Id $oldVersionPattern
-  if ($oldVersionButton -and -not $startSeen) {
-    $startSeen = $true
-    Write-Host "Read starting version in app: $($oldVersionButton.Current.Name)"
-    Save-AppScreenshot 'before-upgrade'
+  if (-not $startSeen) {
+    $visibleVersion = Find-AppVersion $app.Id $oldVersion
+    if ($visibleVersion) {
+      $startSeen = $true
+      Write-Host "Read starting version in app: $visibleVersion"
+      Save-AppScreenshot 'before-upgrade'
+    }
   }
+  if (-not $languageSelected) {
+    $english = Find-AppButton $app.Id '^English$'
+    if ($english) {
+      Invoke-AppButton $english
+      $languageSelected = $true
+      Write-Host 'Completed the fresh-install language selection'
+    }
+  }
+  $oldVersionButton = Find-AppButton $app.Id $oldVersionPattern
   if (-not $clickedCheck -and $oldVersionButton -and $oldVersionButton.Current.Name -match $checkPattern) {
     Invoke-AppButton $oldVersionButton
     $clickedCheck = $true
@@ -99,14 +111,14 @@ $afterMainHash = Get-Sha256 $program.FullName
 $afterDaemonHash = Get-Sha256 $daemon.FullName
 if ($afterMainHash -eq $beforeMainHash) { throw 'Desktop executable was not replaced in place' }
 
-$newVersionButton = $null
+$newVersionLabel = $null
 $endOfRead = (Get-Date).AddSeconds(90)
 do {
-  $newVersionButton = Find-AppButton $restarted.ProcessId 'v?0[.]4[.]1-beta[.]140[^0-9]'
-  if (-not $newVersionButton) { Start-Sleep -Seconds 2 }
-} until ($newVersionButton -or (Get-Date) -ge $endOfRead)
-if (-not $newVersionButton) { Show-AppDiagnostics $restarted.ProcessId; throw 'Did not read beta.140 from the relaunched app UI' }
-Write-Host "Read new version in relaunched app: $($newVersionButton.Current.Name)"
+  $newVersionLabel = Find-AppVersion $restarted.ProcessId $newVersion
+  if (-not $newVersionLabel) { Start-Sleep -Seconds 2 }
+} until ($newVersionLabel -or (Get-Date) -ge $endOfRead)
+if (-not $newVersionLabel) { Show-AppDiagnostics $restarted.ProcessId; throw 'Did not read beta.140 from the relaunched app UI' }
+Write-Host "Read new version in relaunched app: $newVersionLabel"
 Save-AppScreenshot 'after-restart'
 $result = [ordered]@{
   version_before = $oldVersion
