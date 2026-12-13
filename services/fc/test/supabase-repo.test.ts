@@ -7153,10 +7153,18 @@ test("getHomeOrgId is null when there is no users row", async () => {
 });
 
 
-function authInfoRepo({appOrg="org-1", teamOrg="org-1", member=true, rolesError=null, appVisible=true, authRules: authRules = [{path:"/staff",auth:"required",audience:"org"}]}={}) {
- const calls=[];
- const repo=createRepo(fakeSupabase({tableCalls:calls, auth:{getUser:async()=>({data:{user:{id:"user"}},error:null})}, tableData:{apps:appVisible?[{app_code:"a-k7m2q9vx4n8p",id:"app",team_id:"team",org_id:appOrg,auth_mode:"platform",auth_scope:"paths",auth_audience:"org",auth_rules:authRules}]:[], teams:[{id:"team",oid:teamOrg}],app_links:[{app_id:"app",team_id:"team",workspace_id:null,created_by_actor_id:null}],actors:member?[{id:"actor",user_id:"user",team_id:"team"}]:[],orgs:[{id:"org-1",name:"Organization"}],roles:[{id:"review",org_id:"org-1",code:"reviewer",name:"Reviewer",status:"active"},{id:"old",code:"old",status:"inactive"}]}, tableErrors:{roles:rolesError}}));
- return {repo,calls};
+const authInfoCatalog={organization:{id:"org-1",name:"Organization"},roles:[{id:"review",code:"reviewer",name:"Reviewer",status:"active",is_system:false,sort:1},{id:"old",code:"old",name:"Old",status:"inactive",is_system:false,sort:2}]};
+function authInfoRepo({appOrg="org-1", teamOrg="org-1", member=true, rolesError=null, appVisible=true, authRules: authRules = [{path:"/staff",auth:"required",audience:"org"}], catalog=authInfoCatalog as any, catalogError=null as any, orgRows=[{id:"org-1",name:"Organization"}], roleRows=[{id:"review",org_id:"org-1",code:"reviewer",name:"Reviewer",status:"active"},{id:"old",code:"old",status:"inactive"}]}={}) {
+ const calls=[]; const rpcCalls=[];
+ const client=fakeSupabase({tableCalls:calls, rpcCalls, rpcData:{caller_app_access:[{level:"admin",delegated:false,is_creator:true}]}, auth:{getUser:async()=>({data:{user:{id:"user"}},error:null})}, tableData:{apps:appVisible?[{app_code:"a-k7m2q9vx4n8p",id:"app",team_id:"team",org_id:appOrg,auth_mode:"platform",auth_scope:"paths",auth_audience:"org",auth_rules:authRules}]:[], teams:[{id:"team",oid:teamOrg}],app_links:[{app_id:"app",team_id:"team",workspace_id:null,created_by_actor_id:null}],actors:member?[{id:"actor",user_id:"user",team_id:"team"}]:[],orgs:orgRows,roles:roleRows}, tableErrors:{roles:rolesError}});
+ const rpc=client.rpc.bind(client);
+ client.rpc=async(name,args)=>{
+  if(name!=="app_org_catalog") return rpc(name,args);
+  rpcCalls.push({name,args});
+  return catalogError?{data:null,error:catalogError}:{data:catalog,error:null};
+ };
+ const repo=createRepo(client);
+ return {repo,calls,rpcCalls};
 }
 test("auth_info_checks_app_and_catalog_visibility",async()=>{
  // Seeing the app is the gate (RLS: amux.caller_apps(), which requires
@@ -7166,23 +7174,47 @@ test("auth_info_checks_app_and_catalog_visibility",async()=>{
  assert.deepEqual((await repo.getAppAuthInfo("app")).organization,{id:"org-1",name:"Organization"});
  const hidden=authInfoRepo({appVisible:false});
  await assert.rejects(hidden.repo.getAppAuthInfo("app"),(e: any)=>e.statusCode===404);
+ assert.equal(hidden.rpcCalls.some(c=>c.name==="app_org_catalog"),false);
  assert.equal(hidden.calls.some(c=>c.table==="roles"),false);
 });
 test("auth info aggregates only the active application organization catalog",async()=>{
- const {repo,calls}=authInfoRepo();
+ const {repo,calls,rpcCalls}=authInfoRepo();
  const info=await repo.getAppAuthInfo("app");
  assert.deepEqual(info.organization,{id:"org-1",name:"Organization"});
  assert.deepEqual(info.roles,[{id:"review",code:"reviewer",name:"Reviewer",status:"active"}]);
  assert.deepEqual(info.authRules,[{path:"/staff",auth:"required",audience:"org"}]);
  assert.equal(calls.some(c=>c.table==="org_roles_users"),false);
+ assert.deepEqual(rpcCalls.filter(c=>c.name==="app_org_catalog").map(c=>c.args),[{p_app_id:"app"}]);
+});
+test("auth info does not depend on the RLS of public.orgs/roles (#2404)",async()=>{
+ // Belayo: saas-mono's policies hide both tables from a non-admin caller.
+ const {repo,calls}=authInfoRepo({orgRows:[],roleRows:[]});
+ const info=await repo.getAppAuthInfo("app");
+ assert.deepEqual(info.organization,{id:"org-1",name:"Organization"});
+ assert.deepEqual(info.roles.map(r=>r.code),["reviewer"]);
+ assert.equal(calls.some(c=>c.table==="orgs"||c.table==="roles"),false);
+});
+test("auth info is not found when the catalog function says the caller does not see the app",async()=>{
+ const {repo}=authInfoRepo({catalog:null});
+ await assert.rejects(repo.getAppAuthInfo("app"),(e: any)=>e.statusCode===404);
+});
+test("auth info falls back to caller-scoped reads before the catalog migration",async()=>{
+ const missing={code:"PGRST202",message:"Could not find the function amux.app_org_catalog"};
+ const {repo,calls}=authInfoRepo({catalogError:missing});
+ const info=await repo.getAppAuthInfo("app");
+ assert.deepEqual(info.organization,{id:"org-1",name:"Organization"});
+ assert.deepEqual(info.roles.map(r=>r.code),["reviewer"]);
  assert.ok(calls.some(c=>c.table==="roles" && c.op==="eq" && c.column==="org_id" && c.value==="org-1"));
+ const hiddenOrg=authInfoRepo({catalogError:missing,orgRows:[]});
+ await assert.rejects(hiddenOrg.repo.getAppAuthInfo("app"),(e: any)=>e.statusCode===503 && e.code==="app_org_unavailable");
 });
 test("auth info reads the app's org, not its team's, and propagates directory failures",async()=>{
  const moved=authInfoRepo({appOrg:"org-1",teamOrg:"other"});
  assert.equal((await moved.repo.getAppAuthInfo("app")).organization.id,"org-1");
- assert.equal(moved.calls.some(c=>c.table==="roles" && c.op==="eq" && c.column==="org_id" && c.value==="other"),false);
  const error=Object.assign(new Error("catalog unavailable"),{code:"upstream"});
- await assert.rejects(authInfoRepo({rolesError:error}).repo.getAppAuthInfo("app"),e=>e===error);
+ await assert.rejects(authInfoRepo({catalogError:error}).repo.getAppAuthInfo("app"),e=>e===error);
+ const missing={code:"42883",message:"function does not exist"};
+ await assert.rejects(authInfoRepo({catalogError:missing,rolesError:error}).repo.getAppAuthInfo("app"),e=>e===error);
 });
 test("auth info with no org on the app is unconfigured (never derived from the team)",async()=>{
  const {repo,calls}=authInfoRepo({appOrg:null,teamOrg:"org-1"});
@@ -7895,4 +7927,12 @@ test("insertMessage: a duplicate id from another session or sender is still a co
       (err: any) => err?.code === "23505" || err?.statusCode === 409,
     );
   }
+});
+test("auth rule role codes are checked against the app org catalog, not public.roles RLS (#2404)",async()=>{
+ const rules=(codes:string[])=>[{path:"/staff",auth:"required",roles:codes}];
+ const {repo,calls}=authInfoRepo({orgRows:[],roleRows:[]});
+ await assert.rejects(repo.updateApp("app",{authScope:"paths",authRules:rules(["old","ghost"])}),(e: any)=>e.statusCode===400 && /unknown auth rule role codes: old, ghost/.test(e.message));
+ assert.equal(calls.some(c=>c.table==="roles"),false);
+ await repo.updateApp("app",{authScope:"paths",authRules:rules(["reviewer"])}).catch((e: any)=>assert.doesNotMatch(String(e?.message),/unknown auth rule role codes/));
+ assert.ok(calls.some(c=>c.table==="apps" && c.op==="update"));
 });

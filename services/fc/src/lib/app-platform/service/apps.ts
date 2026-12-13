@@ -398,6 +398,42 @@ function assertNoUnexpectedOriginEntries(summary: { driftFields: string[] }): vo
 }
 
 
+type AppOrgCatalog = {
+  organization: { id: string; name: string } | null;
+  roles: Array<{ id: string; code: string; name: string; status: string; is_system?: boolean; sort?: number }>;
+};
+
+/**
+ * The app's org and its role catalog, for a caller who sees the app (#2404).
+ *
+ * Read through `amux.app_org_catalog`, which is gated on the app itself
+ * (`caller_apps()`), not on the RLS of `public.orgs` / `public.roles`: on
+ * Belayo those tables carry saas-mono's admin-only policies, so a non-admin
+ * caller (an agent) read no org and an empty catalog. Before migration
+ * 20261213160000 the function does not exist and the caller-scoped reads are
+ * used as before.
+ */
+async function readAppOrgCatalog(supabase: any, appId: string, orgId: string): Promise<AppOrgCatalog> {
+  const { data, error } = await supabase.rpc("app_org_catalog", { p_app_id: appId });
+  if (!error) {
+    if (data == null) throw new ApiError(404, "not_found", "app not found");
+    return {
+      organization: data.organization ?? null,
+      roles: Array.isArray(data.roles) ? data.roles : [],
+    };
+  }
+  if (error.code !== "PGRST202" && error.code !== "42883") throw error;
+  const publicClient = typeof supabase?.schema === "function" ? supabase.schema("public") : supabase;
+  const { data: catalog, error: catalogError } = await publicClient
+    .from("roles").select("id, code, name, status, is_system, sort")
+    .eq("org_id", orgId).order("sort", { ascending: true });
+  if (catalogError) throw catalogError;
+  const { data: org, error: orgError } = await publicClient
+    .from("orgs").select("id, name").eq("id", orgId).maybeSingle();
+  if (orgError) throw orgError;
+  return { organization: org ? { id: org.id, name: org.name } : null, roles: catalog ?? [] };
+}
+
 export function makeAppsRepo(host: any) {
   const {
     supabase, serviceRoleClient, getCurrentUser, forge, appView,
@@ -712,25 +748,18 @@ export function makeAppsRepo(host: any) {
       if (error) throw error;
       if (!raw) throw new ApiError(404, "not_found", "app not found");
       // The app's own org is the catalog (P2.3): seeing the app already means
-      // being a member of that org (amux.caller_apps()), which is also what
-      // `roles_select_org_member` asks — so the caller's token reads it, from
-      // whichever team of the org they are in. `org_id` has been NOT NULL
-      // since 20260924100000.
+      // being a member of that org (amux.caller_apps()), and app_org_catalog
+      // is gated on exactly that — from whichever team of the org the caller
+      // is in. `org_id` has been NOT NULL since 20260924100000.
       const orgId = raw.org_id ?? null;
       let organization: AppAuthInfo["organization"] = null;
       let roles: AppAuthInfo["roles"] = [];
       if (orgId) {
-        const { data: catalog, error: catalogError } = await supabase.schema("public")
-          .from("roles").select("id, code, name, status, is_system, sort")
-          .eq("org_id", orgId).order("sort", { ascending: true });
-        if (catalogError) throw catalogError;
-        const { data: org, error: orgError } = await supabase.schema("public")
-          .from("orgs").select("id, name").eq("id", orgId).maybeSingle();
-        if (orgError) throw orgError;
+        const { organization: org, roles: catalog } = await readAppOrgCatalog(supabase, appId, orgId);
         if (!org) throw new ApiError(503, "app_org_unavailable", "application organization metadata unavailable");
         organization = { id: orgId, name: org.name };
         // System roles first, each group still in sort order, as listOrgRoles.
-        roles = (catalog ?? [])
+        roles = catalog
           .filter((role: any) => role.status === "active")
           .sort((a: any, b: any) => Number(Boolean(b.is_system)) - Number(Boolean(a.is_system)))
           .map(({ id, code, name, status }: any) => ({ id, code, name, status }));
@@ -1035,17 +1064,8 @@ export function makeAppsRepo(host: any) {
             // The app's org (P2.3); NOT NULL since 20260924100000.
             const orgId = cur.org_id ?? null;
             if (orgId) {
-              const rolesClient =
-                typeof supabase?.schema === "function"
-                  ? supabase.schema("public")
-                  : supabase;
-              const { data: catalog, error: catalogErr } = await rolesClient
-                .from("roles")
-                .select("code")
-                .eq("org_id", orgId)
-                .eq("status", "active");
-              if (catalogErr) throw catalogErr;
-              const known = new Set((catalog ?? []).map((r: { code: string }) => r.code));
+              const { roles: catalog } = await readAppOrgCatalog(supabase, appId, orgId);
+              const known = new Set(catalog.filter((r) => r.status === "active").map((r) => r.code));
               const unknown = wanted.filter((c) => !known.has(c));
               if (unknown.length > 0) {
                 throw new ApiError(
