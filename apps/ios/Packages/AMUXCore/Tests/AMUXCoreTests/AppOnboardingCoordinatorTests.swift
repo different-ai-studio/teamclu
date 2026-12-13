@@ -795,6 +795,26 @@ struct AppOnboardingCoordinatorTests {
     }
 
     @MainActor
+    @Test("device login still enters the app when the scan sheet cancels its task")
+    func deviceLoginSurvivesSheetCancellation() async throws {
+        // bootstrap() flips the route to .loading, the login screen and its
+        // scan sheet go away, and the sheet's onDisappear cancels the task
+        // that called adopt. Bootstrap must not be cancelled with it.
+        let team = TeamSummary(id: "team-1", name: "Alpha", slug: "alpha", role: "owner")
+        let store = InMemoryOnboardingStore(bootstrap: AppBootstrap(memberActorID: "member-1", teams: [team]))
+        await store.setFailsWhenCancelled(true)
+        let coordinator = AppOnboardingCoordinator(store: store, defaults: ephemeralDefaults())
+
+        let adopt = Task { try await coordinator.adoptDeviceLoginSession(refreshToken: "rt-desktop") }
+        adopt.cancel()
+        try await adopt.value
+
+        #expect(await store.recordedSetSessionTokens().contains("rt-desktop"))
+        #expect(coordinator.route == .ready)
+        #expect(coordinator.errorMessage == nil)
+    }
+
+    @MainActor
     @Test("offline launch with no cached team still fails")
     func offlineLaunchWithoutCacheFails() async throws {
         let store = InMemoryOnboardingStore(
@@ -1082,7 +1102,13 @@ private actor InMemoryOnboardingStore: AppOnboardingStore {
         return joinResult
     }
 
+    /// Act like URLSession: a request made from a cancelled task fails with
+    /// `URLError(.cancelled)`.
+    var failsWhenCancelled = false
+    func setFailsWhenCancelled(_ value: Bool) { failsWhenCancelled = value }
+
     func loadBootstrap() async throws -> AppBootstrap {
+        if failsWhenCancelled, Task.isCancelled { throw URLError(.cancelled) }
         if let loadBootstrapError { throw loadBootstrapError }
         if didClaim, let after = bootstrapAfterClaimResult { return after }
         return bootstrapResult
