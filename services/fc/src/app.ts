@@ -44,6 +44,7 @@ export type AppDeps = {
    * marked as staff-only to whoever asks.
    */
   resolveRoleIdentities?: GateDeps["resolveRoleIdentities"];
+  lookupAppOrgName?: GateDeps["lookupOrgName"];
   /** The visitor's identity in an app's org, for the login service. */
   resolveTenantIdentity?: LoginServiceDeps["resolveTenantIdentity"];
   /**
@@ -239,6 +240,7 @@ export function createApp(deps: AppDeps): Hono {
       // on a plain-HTTP response, and the redirect is what guarantees the
       // login round trip happens over TLS.
       const gate = await applyAuthGate(c.req.raw, target, {
+        lookupOrgName: deps.lookupAppOrgName,
         consumeWecomAppCode: async (jti, expiresAt, scope) =>
           (await deps.wecomApps?.()?.consumeAppCode(jti, expiresAt, scope)) ?? false,
         checkWecomLink: async (userId, scope) => (await deps.wecomApps?.()?.checkLink?.(userId, scope)) ?? false,

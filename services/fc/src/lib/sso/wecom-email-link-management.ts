@@ -42,6 +42,7 @@ export interface WecomLinkManagementStore {
   claimPrefillState(stateHash: string): Promise<WecomLinkFlow | null>;
   setPrefill(id: string, bizMail: string | null): Promise<void>;
   confirmCandidate(id: string, proofHash: string): Promise<boolean>;
+  readConfirmedCandidate(id: string, proofHash: string): Promise<"new" | "existing" | null>;
   readChallenge(id: string, challengeId: string): Promise<string | null>;
   account(token: string): Promise<{ id: string; email: string | null; orgId: string | null }>;
   currentBinding(id: string): Promise<{
@@ -153,6 +154,20 @@ export function createWecomLinkManagement(deps: {
         if (!challenge) return emailPage("retry_send", email);
         return renderWecomEmailLinkPage({ step: "code", csrfToken, email, challenge });
       }
+      const appRegistration = !!flow.app_login_state && !flow.initiated_by;
+      const complete = async (proof: string) => {
+        const result = await otp.completeEmailLink({ flowId: flow.id, proof });
+        if ("userId" in result) return flow.initiated_by ? closed() : args.finish(flow, result.userId);
+        return emailPage(result.result === "account_already_linked" ? "account_already_linked" : "account_unavailable");
+      };
+      if (args.action === "create" && appRegistration) {
+        const proof = form.get("proof") ?? "";
+        if (!/^[a-f0-9]{64}$/.test(proof) ||
+            await store.readConfirmedCandidate(flow.id, digest(proof)) !== "new") {
+          return emailPage("account_unavailable");
+        }
+        return complete(proof);
+      }
       if (args.action === "verify") {
         const challenge = form.get("challenge") ?? "";
         if (!/^[0-9a-f-]{36}$/.test(challenge)) throw expired();
@@ -160,10 +175,16 @@ export function createWecomLinkManagement(deps: {
         if (!email) throw expired();
         const proof = await otp.verifyEmailCode({ flowId: flow.id, challengeId: challenge, code: form.get("code") ?? "" });
         if (!proof) return renderWecomEmailLinkPage({ step: "code", csrfToken, email, challenge, error: "invalid_code" });
-        if (!(await store.confirmCandidate(flow.id, digest(proof)))) return emailPage("account_unavailable");
-        const result = await otp.completeEmailLink({ flowId: flow.id, proof });
-        if ("userId" in result) return flow.initiated_by ? closed() : args.finish(flow, result.userId);
-        return emailPage(result.result === "account_already_linked" ? "account_already_linked" : "account_unavailable");
+        const proofHash = digest(proof);
+        if (!(await store.confirmCandidate(flow.id, proofHash))) return emailPage("account_unavailable");
+        if (appRegistration) {
+          const candidate = await store.readConfirmedCandidate(flow.id, proofHash);
+          if (!candidate) return emailPage("account_unavailable");
+          if (candidate === "new") {
+            return renderWecomEmailLinkPage({ step: "register", csrfToken, email, proof });
+          }
+        }
+        return complete(proof);
       }
       throw expired();
     },

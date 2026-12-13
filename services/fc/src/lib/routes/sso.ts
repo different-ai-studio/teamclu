@@ -157,7 +157,7 @@ export function registerSso(router) {
       finish: (flow, userId) => sso(ctx).finishWecomLink(flow, userId),
     }));
   });
-  for (const action of ["send", "verify", "prefill"]) {
+  for (const action of ["send", "verify", "prefill", "create"]) {
     router.post(`${emailPath}/${action}`, { auth: "none", noStore: true, rawBody: true, maxBodyBytes: 4096 }, browser("POST", action));
   }
 

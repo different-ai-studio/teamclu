@@ -17,9 +17,10 @@ const challengeId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const origin = "https://api.example.test";
 const path = "/v1/auth/sso/wecom/email";
 
-function fixture(options: { conflicting?: boolean } = {}) {
+function fixture(options: { conflicting?: boolean; newAccount?: boolean; app?: boolean } = {}) {
   const deliveries: { email: string; code: string }[] = [];
   const finishes: string[] = [];
+  const completions: string[] = [];
   let flow: WecomLinkFlow | undefined;
   let prefillHash: string | null = null;
   let challenge: { email: string; challengeHash: string } | undefined;
@@ -33,6 +34,7 @@ function fixture(options: { conflicting?: boolean } = {}) {
   const store: WecomLinkManagementStore = {
     otpStore: {
       async reserveChallenge(input) {
+        proof = null;
         challenge = input;
         return challengeId;
       },
@@ -44,6 +46,7 @@ function fixture(options: { conflicting?: boolean } = {}) {
       },
       async completeLink(input) {
         assert.equal(input.proofHash, proof);
+        completions.push(input.flowId);
         return options.conflicting ? { result: "account_already_linked" } : { result: "linked", userId: "account" };
       },
     },
@@ -59,6 +62,9 @@ function fixture(options: { conflicting?: boolean } = {}) {
     },
     async setPrefill(_id, mail) { if (flow) flow.prefill_email = mail; },
     async confirmCandidate(_id, hash) { return hash === proof; },
+    async readConfirmedCandidate(id, hash) {
+      return id !== flow?.id || hash !== proof ? null : options.newAccount ? "new" : "existing";
+    },
     async readChallenge(id, key) { return id === flow?.id && key === challengeId ? challenge?.email ?? null : null; },
     async account(token) {
       return { id: token, email: "owner@example.test", orgId: "org" };
@@ -103,7 +109,8 @@ function fixture(options: { conflicting?: boolean } = {}) {
     });
   const start = () => service.beginBrowser({
     tenantId: binding.tenantId, orgId: binding.orgId, subject: binding.subject,
-    bindingCreatedAt: binding.linkedAt, ssoState: "desktop-state",
+    bindingCreatedAt: binding.linkedAt,
+    ...(options.app ? { appState: "app-state" } : { ssoState: "desktop-state" }),
   });
   async function browser() {
     const headers = (await start()).headers;
@@ -121,7 +128,7 @@ function fixture(options: { conflicting?: boolean } = {}) {
       request(action, { cookie, form: { csrf, ...payload } });
     return { body, cookie, submit };
   }
-  return { service, request, browser, deliveries, finishes, binding, start };
+  return { service, request, browser, deliveries, finishes, completions, binding, start };
 }
 
 test("scan starts empty; employee consent only prefills and OTP proves the submitted address", async () => {
@@ -161,6 +168,44 @@ test("successful OTP cannot complete a sign-in when the account belongs to anoth
   assert.deepEqual(finishes, []);
 });
 
+test("App registration waits for confirmation after mailbox verification", async () => {
+  const { browser, deliveries, finishes, completions } = fixture({ app: true, newAccount: true });
+  const { submit } = await browser();
+  await submit("send", { email: "new@example.test" });
+  const verify = () => submit("verify", { challenge: challengeId, code: deliveries.at(-1)!.code });
+  const first = await verify();
+  assert.equal(first.headers.get("cache-control"), "no-store");
+  const registration = await first.text();
+  assert.match(registration, /注册 TeamClu 账号/);
+  assert.match(registration, /new@example.test/);
+  assert.match(registration, /https:\/\/teamclu\.ai\//);
+  assert.deepEqual(completions, []);
+  assert.deepEqual(finishes, []);
+  const oldProof = registration.match(/name="proof" value="([a-f0-9]{64})"/)?.[1];
+  assert.ok(oldProof);
+
+  await submit("send", { email: "changed@example.test" });
+  const stale = await submit("create", { proof: oldProof });
+  assert.match(await stale.text(), /暂时无法关联/);
+  assert.deepEqual(completions, []);
+  const updated = await (await verify()).text();
+  const proof = updated.match(/name="proof" value="([a-f0-9]{64})"/)?.[1];
+  assert.ok(proof);
+  const created = await submit("create", { proof });
+  assert.deepEqual(await created.json(), { userId: "account" });
+  assert.deepEqual(completions, [flowId]);
+  assert.deepEqual(finishes, ["account"]);
+});
+
+test("App login with an existing verified account proceeds through the existing association", async () => {
+  const { browser, deliveries, completions } = fixture({ app: true });
+  const { submit } = await browser();
+  await submit("send", { email: "existing@example.test" });
+  const result = await submit("verify", { challenge: challengeId, code: deliveries[0]!.code });
+  assert.deepEqual(await result.json(), { userId: "account" });
+  assert.deepEqual(completions, [flowId]);
+});
+
 test("unlink verifies the signed-in account's email and invalidates its previously linked App scope", async () => {
   const { service, deliveries, binding } = fixture();
   const { tenantId, orgId, linkedAt } = binding;
@@ -177,12 +222,13 @@ test("unlink verifies the signed-in account's email and invalidates its previous
   assert.equal(await service.checkAppLink("account", scope), false);
 });
 
-test("Cloud API preserves the browser cookie and accepts the normal HTML form body", async () => {
-  const { service, start, deliveries } = fixture();
+test("Cloud API accepts registration confirmation only through the browser form", async () => {
+  const { service, start, deliveries, completions } = fixture({ app: true, newAccount: true });
   const app = new Hono();
   const sso = {
     wecomLink: service,
     handleLoginCallback: start,
+    finishWecomLink: async (_flow: WecomLinkFlow, userId: string) => Response.json({ userId }),
   };
   registerSso(createHonoRouterAdapter(app, {
     createRepository: () => ({}),
@@ -203,4 +249,19 @@ test("Cloud API preserves the browser cookie and accepts the normal HTML form bo
   assert.equal(response.status, 200);
   assert.match(await response.text(), /name="challenge"/);
   assert.equal(deliveries[0]?.email, "route@example.test");
+
+  const post = (action: string, values: Record<string, string>) => app.request(origin + path + "/" + action, {
+    method: "POST",
+    headers: { cookie },
+    body: new URLSearchParams(values),
+  });
+  const verified = await post("verify", { csrf, challenge: challengeId, code: deliveries[0]!.code });
+  const proof = (await verified.text()).match(/name="proof" value="([a-f0-9]{64})"/)?.[1];
+  assert.ok(proof);
+  assert.deepEqual(completions, []);
+  assert.equal((await post("create", { csrf: "invalid", proof })).status, 400);
+  assert.deepEqual(completions, []);
+  const created = await post("create", { csrf, proof });
+  assert.deepEqual(await created.json(), { userId: "account" });
+  assert.deepEqual(completions, [flowId]);
 });
