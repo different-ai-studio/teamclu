@@ -13,8 +13,23 @@
  * that dragged in `@/lib/i18n` (which runs `initReactI18next` on load) would
  * break every test of every component that uses it.
  */
+
+/** The three engine-specific `fetch` rejections, matched as the whole message. */
+const BROWSER_FETCH_FAILURE_MESSAGE =
+  /^(failed to fetch|load failed|networkerror when attempting to fetch resource\.?)$/i
+
+/**
+ * True only when `message` is exactly a browser `fetch` rejection.
+ * Does not consult `navigator.onLine` — callers that classify a stored reason
+ * string must not treat every error as a network failure just because the
+ * machine reports itself offline.
+ */
+export function isBrowserFetchFailureMessage(message: string): boolean {
+  return BROWSER_FETCH_FAILURE_MESSAGE.test(message.trim())
+}
+
 export function isNetworkError(err: unknown): boolean {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return true
-  const raw = (err instanceof Error ? err.message : String(err)).trim()
-  return /^(failed to fetch|load failed|networkerror when attempting to fetch resource\.?)$/i.test(raw)
+  const raw = err instanceof Error ? err.message : String(err)
+  return isBrowserFetchFailureMessage(raw)
 }

@@ -1,3 +1,4 @@
+import { isBrowserFetchFailureMessage } from '@/lib/network-error'
 import type { RuntimeStartFailure, RuntimeStartFailureCode } from '@/lib/session/session-create'
 import {
   captureTelemetry,
@@ -74,9 +75,14 @@ export function classifyRuntimeFailureReason(reason: string | undefined): Runtim
     return 'mqtt_disconnected'
   }
   if (lower.includes('device offline')) return 'device_offline'
+  // Daemon reqwest ("error sending request for url") and a browser fetch that
+  // never left the machine. The browser phrases are the whole message —
+  // "Failed to fetch", "Load failed", Firefox's "NetworkError…" — so
+  // "Skill load failed" stays a real error (#2202).
   if (
     lower.includes('error sending request for url') ||
-    lower.includes('token refresh timed out')
+    lower.includes('token refresh timed out') ||
+    isBrowserFetchFailureMessage(lower)
   ) {
     return 'cloud_network_error'
   }
@@ -132,7 +138,7 @@ export function isRuntimeRpcTimeout(reason: string | undefined): boolean {
   return kind === 'rpc_timeout' || kind === 'local_rpc_timeout'
 }
 
-/** A daemon → Cloud API transport failure that the runtime retry loop can recover. */
+/** A Cloud API transport failure the runtime retry loop can recover (daemon reqwest, or a browser fetch rejection). */
 export function isTransientRuntimeNetworkFailure(reason: string | undefined): boolean {
   return classifyRuntimeFailureReason(reason) === 'cloud_network_error'
 }
