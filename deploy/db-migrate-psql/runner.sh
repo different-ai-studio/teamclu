@@ -128,6 +128,9 @@ SET LOCAL ROLE :"migration_role";
 DO \$teamclu\$
 BEGIN
     EXECUTE convert_from(decode('$encoded_sql', 'base64'), 'UTF8');
+    IF to_regprocedure('ops_mcp_reader_admin.reconcile_business_reads()') IS NOT NULL THEN
+        PERFORM ops_mcp_reader_admin.reconcile_business_reads();
+    END IF;
 END;
 \$teamclu\$;
 SET LOCAL ROLE NONE;

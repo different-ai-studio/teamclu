@@ -153,6 +153,13 @@ test('configuration reads a private Studio endpoint from the environment', () =>
   const dev = { ...env, OPS_MCP_RESOURCE: 'https://ops-mcp.dev.teamclu.cn/mcp' };
   assert.equal(loadConfig({ ...dev, OPS_MCP_STUDIO_URL: devStudio }).studioUrl.href, devStudio);
   assert.throws(() => loadConfig(dev), /teamclu-dev/);
+  const devRead = 'postgresql://teamclu_dev_ops_mcp_reader@dev.example.test/teamclu_platform';
+  const prodRead = 'postgresql://teamclu_prod_ops_mcp_reader@prod.example.test/teamclu_platform';
+  const devConfig = { ...dev, OPS_MCP_STUDIO_URL: devStudio };
+  assert.equal(loadConfig({ ...devConfig, OPS_MCP_READ_DATABASE_URL: devRead }).readDatabaseUrl, devRead);
+  assert.equal(loadConfig({ ...production, OPS_MCP_READ_DATABASE_URL: prodRead }).readDatabaseUrl, prodRead);
+  assert.throws(() => loadConfig({ ...devConfig, OPS_MCP_READ_DATABASE_URL: prodRead }), /OPS_MCP_READ_DATABASE_URL/);
+  assert.throws(() => loadConfig({ ...production, OPS_MCP_READ_DATABASE_URL: devRead }), /OPS_MCP_READ_DATABASE_URL/);
   const devWithSls = { ...dev, OPS_MCP_STUDIO_URL: devStudio, OPS_MCP_SLS_ENABLED: 'true' };
   assert.throws(() => loadConfig(devWithSls), /OPS_MCP_SLS_PROJECT/);
   assert.throws(() => loadConfig({ ...devWithSls, OPS_MCP_SLS_PROJECT: 'teamclu-prod-logs-1664167993086068' }),
