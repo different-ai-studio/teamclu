@@ -1161,7 +1161,7 @@ jobs:
           python3 -m pip install oss2 --quiet --break-system-packages 2>/dev/null || pip3 install oss2 --quiet --break-system-packages
           python3 scripts/publish-oss-release.py
 
-      - name: Refresh CDN cache for mutable manifest files
+      - name: Refresh CDN cache for the release directory and manifest files
         # Empty when the bucket is served straight from its OSS endpoint (no CDN
         # in front) — there is no edge cache to purge, and the region would be
         # wrong anyway.
@@ -1169,12 +1169,17 @@ jobs:
         env:
           OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
           OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+          TAG: ${{ inputs.tag }}
         run: |
           # The mutable root files (latest.json / latest.txt / index.html /
           # install.*) are written with max-age=60, but the OSS CDN edge caches
           # them ~30 days regardless — so a fresh release is invisible to the
           # updater until the edge copy is purged. Invalidate them explicitly.
-          # Version-pinned installers are immutable and never need refreshing.
+          # Version-pinned installers are normally immutable, but a re-run of
+          # the same tag uploads rebuilt (re-signed) packages to the same
+          # paths. A stale edge copy then fails the updater's signature check
+          # against the new latest.json (beta.140), so purge the whole version
+          # directory too, before the manifests.
           if [ -z "$OSS_ACCESS_KEY_ID" ]; then
             echo "::warning::OSS/CDN creds not configured — skipping CDN refresh"
             exit 0
@@ -1183,6 +1188,13 @@ jobs:
             bash scripts/ci/oss-release-cdn.sh setup
           fi
           BASE="${CDN_BASE%/}/${OSS_PREFIX}"
+          VERSION_DIR="$BASE/$TAG/"
+          echo "Refreshing CDN directory: $VERSION_DIR"
+          if [ "$BRAND" = teamclu ]; then
+            bash scripts/ci/oss-release-cdn.sh refresh "$VERSION_DIR" "$VERSION_DIR" Directory
+          else
+            bash scripts/ci/oss-release-cdn.sh refresh "$VERSION_DIR" "" Directory
+          fi
           PATHS="$BASE/latest.json
           $BASE/latest.txt
           $BASE/index.html
