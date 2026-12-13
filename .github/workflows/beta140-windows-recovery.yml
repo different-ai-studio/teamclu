@@ -1,0 +1,49 @@
+name: Beta 140 Windows recovery
+
+on:
+  push:
+    branches: [codex/beta140-windows-recovery]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: release-oss-teamclu
+  cancel-in-progress: false
+
+jobs:
+  origin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: github-release-windows
+          path: ${{ runner.temp }}/beta140-signed
+          github-token: ${{ github.token }}
+          run-id: 49102138257
+      - name: Install verifiers
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install minisign
+          python3 -m venv "$RUNNER_TEMP/oss-venv"
+          "$RUNNER_TEMP/oss-venv/bin/python" -m pip install --quiet oss2
+      - name: Back up and verify the OSS origin
+        env:
+          OSS_BUCKET: ${{ secrets.OSS_BUCKET }}
+          OSS_ENDPOINT: ${{ secrets.OSS_ENDPOINT }}
+          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+        run: ${{ runner.temp }}/oss-venv/bin/python scripts/ci/beta140-windows-origin.py
+      - name: Retain baseline and verification evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: beta140-windows-origin-evidence
+          path: ${{ runner.temp }}/beta140-origin
+          if-no-files-found: warn
+          retention-days: 7
