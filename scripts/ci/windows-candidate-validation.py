@@ -3,6 +3,7 @@ import argparse
 import json
 from pathlib import Path
 import sys
+import subprocess
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import beta_windows_release as gate
@@ -16,15 +17,24 @@ EVIDENCE = Path("public-evidence")
 CANDIDATE = Path("candidate")
 
 
-def origins():
-    from oss_upload import origin_bucket
-    origin = origin_bucket()
-    data = gate.remote_bytes(origin, gate.PUBLIC_MANIFEST)
-    cdn = gate.https_bytes(PUBLIC)
-    metadata = {"origin_sha256": gate.digest(data), "cdn_sha256": gate.digest(cdn),
-                "origin_version": json.loads(data)["version"], "cdn_version": json.loads(cdn)["version"]}
-    return origin, metadata
+def https_bytes(url):
+    # The overseas runner occasionally cannot reach the CDN's selected edge.
+    # IPv4 preserves the normal DNS answer, certificate and HTTPS hostname.
+    return subprocess.check_output([
+        "curl", "--ipv4", "--fail", "--silent", "--show-error", "--proto", "=https",
+        "--connect-timeout", "18", "--max-time", "75", "--retry", "2",
+        "--retry-max-time", "90", url,
+    ])
 
+
+def origin_snapshot(origin):
+    raw = gate.remote_bytes(origin, gate.PUBLIC_MANIFEST)
+    return {"origin_sha256": gate.digest(raw), "origin_version": json.loads(raw)["version"]}
+
+
+def cdn_snapshot():
+    raw = https_bytes(PUBLIC)
+    return {"cdn_sha256": gate.digest(raw), "cdn_version": json.loads(raw)["version"]}
 
 def store(name, metadata):
     EVIDENCE.mkdir(exist_ok=True)
@@ -33,25 +43,42 @@ def store(name, metadata):
 
 
 def preflight():
-    origin, metadata = origins()
-    store("before", metadata)
+    from oss_upload import origin_bucket
+
+    origin = origin_bucket()
+    baseline = origin_snapshot(origin)
+    store("before", baseline)
     config = origin.get_bucket_versioning()
     result = {"get_bucket_versioning": "allowed", "status": config.status or "Unversioned"}
     store("permissions", result)
     if config.status:
         raise ValueError("Isolated writes require an unversioned OSS bucket")
-    if metadata["origin_sha256"] != metadata["cdn_sha256"]:
-        raise ValueError("Public OSS and CDN snapshots differ; isolated writes blocked")
+    try:
+        cdn = cdn_snapshot()
+    except subprocess.CalledProcessError:
+        print("::warning::Runner could not capture the public CDN baseline; OSS baseline was captured", flush=True)
+    else:
+        store("before", {**baseline, **cdn})
+        if baseline["origin_sha256"] != cdn["cdn_sha256"]:
+            raise ValueError("Public OSS and CDN snapshots differ; isolated writes blocked")
 
 
 def readback():
-    _, current = origins()
-    store("after", current)
-    before = json.loads((EVIDENCE / "before.json").read_bytes())
-    if before != current:
-        raise ValueError("Public snapshots changed during isolated acceptance")
-    print("Public origin and CDN snapshots are individually unchanged", flush=True)
+    from oss_upload import origin_bucket
 
+    origin = origin_snapshot(origin_bucket())
+    store("after", origin)
+    before = json.loads((EVIDENCE / "before.json").read_bytes())
+    if any(before[key] != value for key, value in origin.items()):
+        raise ValueError("Public OSS snapshot changed during isolated acceptance")
+    print("Public OSS snapshot unchanged", flush=True)
+    cdn = cdn_snapshot()
+    store("after", {**origin, **cdn})
+    if "cdn_sha256" in before and any(before[key] != value for key, value in cdn.items()):
+        raise ValueError("Public CDN snapshot changed during isolated acceptance")
+    if cdn["cdn_sha256"] != origin["origin_sha256"]:
+        raise ValueError("Public OSS and CDN snapshots differ after isolated acceptance")
+    print("Public CDN and OSS snapshots agree with the captured baseline", flush=True)
 
 def known_installer(directory, version, expected, public_key):
     path = Path(directory) / gate.installer_name(version)
@@ -78,24 +105,25 @@ def prepare(use_cdn):
     manifest_url = f"{gate.DOMESTIC_CDN}/{manifest_key}"
 
     if use_cdn:
-        from oss_upload import upload_bucket
+        from oss_upload import origin_bucket, upload_bucket
 
         proof = json.loads((EVIDENCE / "permissions.json").read_bytes())
         baseline = json.loads((EVIDENCE / "before.json").read_bytes())
         if proof != {"get_bucket_versioning": "allowed", "status": "Unversioned"}:
             raise ValueError("Isolated writes require successful read-only permission proof")
-        origin, now = origins()
-        if now != baseline or origin.get_bucket_versioning().status:
+        origin = origin_bucket()
+        now = origin_snapshot(origin)
+        if any(baseline[key] != value for key, value in now.items()) or origin.get_bucket_versioning().status:
             raise ValueError("Scope changed after read-only preflight")
         if not (key.startswith("beta/candidates/validation/") and manifest_key.startswith("beta/candidates/")):
             raise ValueError("Write rejected outside the isolated candidate prefix")
         upload = upload_bucket()
         gate.put_immutable(origin, upload, key, target, "application/octet-stream")
         gate.put_immutable(origin, upload, manifest_key, raw, "application/json; charset=utf-8")
-        if gate.https_bytes(manifest_url) != raw:
+        if https_bytes(manifest_url) != raw:
             raise ValueError("Isolated candidate manifest read-back failed")
 
-    actual = gate.https_bytes(installer_url)
+    actual = https_bytes(installer_url)
     if gate.digest(actual) != TARGET_SHA:
         raise ValueError("Actual HTTPS installer does not match the pinned official build")
     gate.verify_signature(actual, signature, public_key)
