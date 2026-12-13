@@ -98,6 +98,11 @@ export interface MyIdentity {
   isCurrent: boolean;
 }
 
+export type WecomAccountLinkStatus = {
+  enabled: boolean;
+  binding: { companyName: string | null; maskedMemberId: string; linkedAt: string } | null;
+};
+
 export interface AuthBackend {
   getSession(): Promise<AuthSession | null>;
   onAuthStateChange(listener: (session: AuthSession | null) => void): Unsubscribe;
@@ -120,6 +125,13 @@ export interface AuthBackend {
    * the proof; the previous password is not sent.
    */
   updatePassword(password: string): Promise<void>;
+  /** Current account only. The optional module is absent on older clients or backends. */
+  wecomLink?: {
+    status(): Promise<WecomAccountLinkStatus>;
+    authorize(): Promise<{ url: string }>;
+    sendUnlinkCode(): Promise<{ flowId: string; challengeId: string; maskedEmail: string }>;
+    unlink(input: { flowId: string; challengeId: string; code: string }): Promise<void>;
+  };
   claimInvite(token: string): Promise<AuthClaimResult>;
   /** Invites matched to the signed-in user's verified email/phone. */
   listPendingInvites(): Promise<PendingInvite[]>;

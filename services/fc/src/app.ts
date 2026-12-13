@@ -223,6 +223,7 @@ export function createApp(deps: AppDeps): Hono {
       const path = new URL(c.req.url).pathname;
       if (isActionGatewayPath(path)) {
         return handleActionGateway(c.req.raw, target, {
+          checkWecomLink: async (userId, scope) => (await deps.wecomApps?.()?.checkLink?.(userId, scope)) ?? false,
           resolveRoleIdentities: deps.resolveRoleIdentities ?? (async () => []),
           resolveVisitorRoles: deps.resolveVisitorRoles ?? (async () => []),
           secureCookies: forwardedProto(c) === "https",
@@ -240,6 +241,7 @@ export function createApp(deps: AppDeps): Hono {
       const gate = await applyAuthGate(c.req.raw, target, {
         consumeWecomAppCode: async (jti, expiresAt, scope) =>
           (await deps.wecomApps?.()?.consumeAppCode(jti, expiresAt, scope)) ?? false,
+        checkWecomLink: async (userId, scope) => (await deps.wecomApps?.()?.checkLink?.(userId, scope)) ?? false,
         resolveRoleIdentities: deps.resolveRoleIdentities ?? (async () => []),
         resolveVisitorRoles: deps.resolveVisitorRoles ?? (async () => []),
         secureCookies: forwardedProto(c) === "https",

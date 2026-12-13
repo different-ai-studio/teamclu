@@ -2673,6 +2673,17 @@
       "displayNameDesc": "队友看到的你的名字",
       "displayNamePlaceholder": "你的名字",
       "displayNameError": "无法更新显示名称",
+      "wecomAccount": {
+        "title": "第三方登录",
+        "provider": "企业微信",
+        "waiting": "请在企微扫码，然后在浏览器完成绑定。",
+        "unlinked": "未绑定",
+        "unlink": "解绑",
+        "link": "绑定企业微信",
+        "code": "发往 {{email}} 的验证码",
+        "confirmUnlink": "确认解绑",
+        "error": "无法更新企业微信绑定，请重试。"
+      },
       "passwordTitle": "密码",
       "passwordDesc": "设置或更改登录密码。保存后，可以用邮箱和这个密码登录。",
       "newPassword": "新密码",

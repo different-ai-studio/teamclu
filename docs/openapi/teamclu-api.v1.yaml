@@ -8590,14 +8590,195 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "501": { $ref: "#/components/responses/Error" }
+  /v1/auth/sso/wecom/link:
+    get:
+      operationId: getMyWecomBinding
+      summary: Read the current account's WeCom binding
+      tags: [Auth]
+      responses:
+        "200":
+          description: WeCom binding availability and masked linked-account information
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enabled, binding]
+                properties:
+                  enabled: { type: boolean }
+                  binding:
+                    type: [object, "null"]
+                    required: [companyName, maskedMemberId, linkedAt]
+                    properties:
+                      companyName: { type: [string, "null"] }
+                      maskedMemberId: { type: string }
+                      linkedAt: { type: string, format: date-time }
+        "401": { $ref: "#/components/responses/Error" }
+  /v1/auth/sso/wecom/link/authorize:
+    post:
+      operationId: authorizeMyWecomBinding
+      summary: Start WeCom QR authorization for the currently signed-in account
+      tags: [Auth]
+      responses:
+        "200":
+          description: Open the WeCom QR authorization URL in a browser
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url]
+                properties:
+                  url: { type: string, format: uri }
+        "401": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/auth/sso/wecom/link/unlink/send:
+    post:
+      operationId: sendMyWecomUnlinkCode
+      summary: Request an unlink verification code at the current account's mailbox
+      tags: [Auth]
+      responses:
+        "200":
+          description: Transaction and challenge for verifying the unlink
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [flowId, challengeId, maskedEmail]
+                properties:
+                  flowId: { type: string, format: uuid }
+                  challengeId: { type: string, format: uuid }
+                  maskedEmail: { type: string }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+  /v1/auth/sso/wecom/link/unlink:
+    post:
+      operationId: unlinkMyWecomAccount
+      summary: Verify the current account mailbox and remove its WeCom binding
+      tags: [Auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [flowId, challengeId, code]
+              properties:
+                flowId: { type: string, format: uuid }
+                challengeId: { type: string, format: uuid }
+                code: { type: string, pattern: '^[0-9]{6}$' }
+      responses:
+        "204": { description: WeCom disconnected }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+  /v1/auth/sso/wecom/email:
+    get:
+      operationId: getWecomEmailLinkPage
+      summary: Render the mailbox linking form for the browser's pending WeCom flow
+      tags: [Auth]
+      security: []
+      responses:
+        "200":
+          description: Email linking form
+          content:
+            text/html:
+              schema: { type: string }
+        "400": { $ref: "#/components/responses/Error" }
+  /v1/auth/sso/wecom/email/send:
+    post:
+      operationId: sendWecomLinkEmailCode
+      summary: Send a code to the chosen email address
+      tags: [Auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [csrf, email]
+              properties:
+                csrf: { type: string }
+                email: { type: string, format: email }
+      responses:
+        "200":
+          description: Verification code form
+          content:
+            text/html:
+              schema: { type: string }
+        "302": { description: Continue the authorization or the completed login }
+        "400": { $ref: "#/components/responses/Error" }
+  /v1/auth/sso/wecom/email/verify:
+    post:
+      operationId: verifyWecomLinkEmailCode
+      summary: Verify the code and link the mailbox to the previously authenticated WeCom identity
+      tags: [Auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [csrf, challenge, code]
+              properties:
+                csrf: { type: string }
+                challenge: { type: string, format: uuid }
+                code: { type: string, pattern: '^[0-9]{6}$' }
+      responses:
+        "200":
+          description: Link confirmation or retry form
+          content:
+            text/html:
+              schema: { type: string }
+        "302": { description: Continue the authorization or the completed login }
+        "400": { $ref: "#/components/responses/Error" }
+  /v1/auth/sso/wecom/email/prefill:
+    post:
+      operationId: authorizeWecomEmailPrefill
+      summary: Start optional WeCom business email autofill
+      tags: [Auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [csrf]
+              properties:
+                csrf: { type: string }
+      responses:
+        "200":
+          description: Phone authorization link or fallback form
+          content:
+            text/html:
+              schema: { type: string }
+        "302": { description: Continue the authorization or the completed login }
+        "400": { $ref: "#/components/responses/Error" }
+  /v1/auth/sso/wecom/email/prefill-callback:
+    get:
+      operationId: finishWecomEmailPrefill
+      summary: Save the authorized business email as a form suggestion
+      tags: [Auth]
+      security: []
+      parameters:
+        - { name: state, in: query, required: true, schema: { type: string } }
+        - { name: code, in: query, required: false, schema: { type: string } }
+      responses:
+        "200":
+          description: Return to the email linking form
+          content:
+            text/html:
+              schema: { type: string }
+        "400": { $ref: "#/components/responses/Error" }
   /v1/auth/sso/wecom/app-callback:
     get:
       operationId: ssoWecomAppCallback
       summary: Return from WeCom authorization for a TeamClu app
       description: |
         Exchanges the WeCom authorization code for the enterprise member's
-        identity. Redirects to the configured login hostname with an opaque,
-        browser-bound, single-use handoff.
+        identity. Redirects to the email linking form for an unlinked member
+        when mandatory linking is enabled. Otherwise returns a browser-bound
+        handoff to the configured login hostname.
       tags: [Auth]
       security: []
       parameters:
@@ -8613,9 +8794,9 @@ paths:
       summary: Provider redirect after a scan
       description: |
         Resolves the scanning user (WeCom `getuserinfo3rd`), signs them in as
-        their member identity in the org their company is bound to (created on
-        first sign-in, admin_type 2), and redirects to the client's `redirect`
-        with `code` and `state`. Failures redirect there with `error` and
+        their member identity in the org their company is bound to. When
+        mandatory email linking is enabled, an unlinked member must first verify
+        a TeamClu mailbox. The client redirect carries `code` and `state`. Failures redirect there with `error` and
         `error_description` (`org_not_connected` when the company is not bound,
         `access_denied` for a non-member or a cancelled scan). An unknown or
         expired `state` gets an HTML page instead, since there is no redirect to

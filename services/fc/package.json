@@ -26,6 +26,7 @@
     "jose": "^6.2.18",
     "libpg-query": "17.8.3",
     "mqtt": "^5.16.1",
+    "nodemailer": "10.6.6",
     "postgres": "^3.4.10",
     "stripe": "^22.6.0",
     "ws": "^8.23.0"
@@ -34,6 +35,7 @@
     "@electric-sql/pglite": "^0.6.0",
     "@redocly/cli": "^2.84.0",
     "@types/node": "^20.16.0",
+    "@types/nodemailer": "8.0.2",
     "openapi-typescript": "^7.13.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",

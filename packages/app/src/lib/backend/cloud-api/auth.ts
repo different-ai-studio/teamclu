@@ -7,6 +7,7 @@ import type {
   MyIdentity,
   PendingInvite,
   Unsubscribe,
+  WecomAccountLinkStatus,
 } from "@/lib/backend/types";
 import { BackendError } from "@/lib/backend/errors";
 import type { CloudApiClient } from "@/lib/backend/cloud-api/http";
@@ -97,6 +98,16 @@ export function createAuthModule(
     },
     async updatePassword(password: string): Promise<void> {
       await authClient.updateUser({ password });
+    },
+    wecomLink: {
+      status: () => client.get<WecomAccountLinkStatus>("/v1/auth/sso/wecom/link"),
+      authorize: () => client.post<{ url: string }>("/v1/auth/sso/wecom/link/authorize", {}),
+      sendUnlinkCode: () => client.post<{ flowId: string; challengeId: string; maskedEmail: string }>(
+        "/v1/auth/sso/wecom/link/unlink/send", {},
+      ),
+      async unlink(input) {
+        await client.post("/v1/auth/sso/wecom/link/unlink", input);
+      },
     },
     async adoptSession(refreshToken: string): Promise<AuthSession | null> {
       const next = await adoptRefreshToken(refreshToken);

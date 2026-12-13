@@ -24,6 +24,7 @@ function mapFlow(row: any): WecomAppFlowRow | null {
     consumedAt: row.consumed_at,
     handoffHash: row.handoff_hash,
     userId: row.user_id,
+    linkedAt: row.linked_at ?? null,
   };
 }
 
@@ -57,7 +58,9 @@ export function createWecomAppFlowStore(admin: any): WecomAppFlowStore {
     async finishCallback(state, result) {
       const { data, error } = await admin.from(FLOWS).update({
         handoff_hash: result.handoffHash, user_id: result.userId, expires_at: result.expiresAt,
-      }).eq("state", state).not("callback_at", "is", null).is("handoff_hash", null).select("state").maybeSingle();
+        ...(result.linkedAt ? { linked_at: result.linkedAt } : {}),
+      }).eq("state", state).gt("expires_at", new Date().toISOString())
+        .not("callback_at", "is", null).is("handoff_hash", null).select("state").maybeSingle();
       if (error || !data) fail("publish handoff");
     },
 

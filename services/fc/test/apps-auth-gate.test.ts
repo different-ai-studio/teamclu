@@ -1012,3 +1012,29 @@ test("a WeCom app session remains subject to each protected route's role policy"
     assert.equal(anonymous.identity, null);
   });
 });
+
+test("revoked WeCom binding rejects both a pending App exchange and a previously issued App cookie", async () => {
+  await withEnv({}, async () => {
+    const scope = { orgId: ORG_A, tenantId: "bound-corp", linkedAt: "2026-12-13T04:00:00Z" };
+    const claims = { sub: "member", email: "member@example.test", appId: APP_ID, wecom: scope };
+    const { token } = await mintAppSession(claims);
+    const cookie = `${APP_COOKIE}=${token}`;
+    let active = true;
+    const gate = deps({
+      consumeWecomAppCode: async () => true,
+      checkWecomLink: async (account, presented) => account === "member" && presented.linkedAt === scope.linkedAt && active,
+    });
+    const target = app();
+    assert.equal((await applyAuthGate(req("/", { cookie }), target, gate)).identity?.userId, "member");
+
+    active = false;
+    const revoked = await applyAuthGate(req("/", { cookie }), target, gate);
+    assert.equal(revoked.identity, null);
+    assert.equal(revoked.response?.status, 302);
+
+    const { token: code } = await mintAuthCode({ ...claims, redirect: ORIGIN });
+    const callback = await applyAuthGate(req(`${APP_AUTH_CALLBACK_PATH}?code=${encodeURIComponent(code)}`), target, gate);
+    assert.equal(callback.response?.status, 400);
+    assert.equal(callback.response?.headers.get("set-cookie"), null);
+  });
+});
