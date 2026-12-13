@@ -22,7 +22,7 @@ const FeedbackDialog = lazyNamed(
 )
 
 /**
- * Tray "本地 Agent 设置" surface — same Settings shell as the main app
+ * Tray "本机智能体设置" surface — same Settings shell as the main app
  * (sidebar + Daemon/Local Agent sections), sized as a standalone window.
  * Does not restore the main desktop window.
  */
@@ -59,7 +59,7 @@ export function LocalAgentPanelApp() {
         <TrafficLights />
         <div className="min-w-0 flex-1">
           <h1 className="truncate text-[15px] font-bold leading-normal text-foreground">
-            {t('closeToTray.panelTitle', '本地 Agent')}
+            {t('closeToTray.panelTitle', '本机智能体')}
           </h1>
         </div>
         <Button

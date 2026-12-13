@@ -454,7 +454,7 @@ export function LocalDaemonRow({
                       openSettings('daemonGeneral')
                     }}
                   >
-                    {t('sidebar.localDaemonDaemonSettings', 'Local service settings')}
+                    {t('sidebar.localDaemonDaemonSettings', 'Local Agent settings')}
                   </SheetMenuItem>
                   <SheetMenuItem
                     icon={<LifeBuoy className="h-3.5 w-3.5" />}
@@ -469,7 +469,7 @@ export function LocalDaemonRow({
               ) : (
                 <>
                   {/* Workspaces are listed, created, archived, defaulted and
-                      opened in Settings › Local service workspaces, and picked per
+                      opened in Settings › Local Agent workspaces, and picked per
                       session in the advanced new-session dialog. This sheet
                       listing them was a third place to change the same thing. */}
                   <SheetGroup label={t('sidebar.localDaemonGroupDevice', 'Device')}>
@@ -480,7 +480,7 @@ export function LocalDaemonRow({
                         openSettings('daemonGeneral')
                       }}
                     >
-                      {t('sidebar.localDaemonDaemonSettings', 'Local service settings')}
+                      {t('sidebar.localDaemonDaemonSettings', 'Local Agent settings')}
                     </SheetMenuItem>
                   </SheetGroup>
                 </>

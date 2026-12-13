@@ -123,7 +123,7 @@ export function DaemonResetRemediationCard({
             <AlertDialogDescription>
               {t(
                 'settings.diagnostics.resetRemediation.confirmDescription',
-                '将清除本机服务的身份与配置文件，之后需要重新绑定本机 Agent。团队共享文件不会删除。',
+                '将清除本机服务的身份与配置文件，之后需要重新绑定本机智能体。团队共享文件不会删除。',
               )}
             </AlertDialogDescription>
           </AlertDialogHeader>

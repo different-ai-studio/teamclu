@@ -341,7 +341,7 @@ function DaemonGeneralSectionBody() {
               <p className="text-[12px] leading-5 text-muted-foreground">
                 {t(
                   'settings.daemonGeneral.quickChatBlockedDesc',
-                  '本机 Agent 尚未加入当前团队。完成下方绑定后，即可使用侧边栏的「新聊天」与本机 Agent 开聊。',
+                  '本机智能体尚未加入当前团队。完成下方绑定后，即可使用侧边栏的「新聊天」与本机智能体开聊。',
                 )}
               </p>
               <div className="pt-1">
@@ -354,7 +354,7 @@ function DaemonGeneralSectionBody() {
                   }}
                 >
                   <Bot className="h-3.5 w-3.5" />
-                  {t('settings.daemonGeneral.bindLocalAgent', '绑定本机 Agent')}
+                  {t('settings.daemonGeneral.bindLocalAgent', '绑定本机智能体')}
                 </Button>
               </div>
             </div>
@@ -488,7 +488,7 @@ function DaemonGeneralSectionBody() {
                 onClick={() => setRebinding(true)}
               >
                 <Bot className="h-3.5 w-3.5" />
-                {t('settings.daemonGeneral.bindLocalAgent', '绑定本机 Agent')}
+                {t('settings.daemonGeneral.bindLocalAgent', '绑定本机智能体')}
               </Button>
             </div>
           )}

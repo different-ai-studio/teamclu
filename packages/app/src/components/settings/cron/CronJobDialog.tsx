@@ -265,7 +265,7 @@ export function CronJobDialog({
           ),
           globalNoDefault: t(
             'settings.cron.globalModelsNoDefault',
-            'Set a default workspace in Local service settings.',
+            'Set a default workspace in Local Agent settings.',
           ),
           globalNoDefaultPath: t(
             'settings.cron.globalModelsNoDefaultPath',

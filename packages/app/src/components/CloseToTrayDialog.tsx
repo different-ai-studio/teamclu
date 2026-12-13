@@ -84,7 +84,7 @@ export function CloseToTrayHost() {
           <DialogDescription className="text-[12.5px] leading-relaxed text-muted-foreground">
             {t(
               'closeToTray.description',
-              '本机 Agent 由这台电脑上的本机服务托管。你可以把它留在托盘继续跑任务，或一并退出。',
+              '本机智能体由这台电脑上的本机服务托管。你可以把它留在托盘继续跑任务，或一并退出。',
             )}
           </DialogDescription>
         </DialogHeader>
@@ -96,7 +96,7 @@ export function CloseToTrayHost() {
             title={t('closeToTray.trayTitle', '最小化到托盘')}
             desc={t(
               'closeToTray.trayDesc',
-              '隐藏窗口；本地 Agent 继续运行，可接跨设备消息与定时任务。',
+              '隐藏窗口；本机智能体继续运行，可接跨设备消息与定时任务。',
             )}
             testId="close-choice-tray"
           />

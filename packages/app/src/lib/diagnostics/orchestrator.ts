@@ -89,7 +89,7 @@ function diagnoseModel(ctx: DiagnosticContext): DiagnosticFinding[] {
         confidence: 'high',
         title: '本机服务',
         message: '本机服务连不上，无法检查模型目录',
-        nextAction: '设置 → 本机服务 → 通用，确认本机服务在运行',
+        nextAction: '设置 → 本机智能体 → 通用，确认本机服务在运行',
         hintSection: 'daemonGeneral',
         evidence: [
           {
@@ -522,7 +522,7 @@ function diagnoseRealtime(ctx: DiagnosticContext): DiagnosticFinding[] {
         confidence: 'high',
         title: 'MQTT 双端一致性',
         message: '桌面已连上实时通道，但本机服务没有连上',
-        nextAction: '设置 → 本机服务 → 通用，检查本机服务的实时连接',
+        nextAction: '设置 → 本机智能体 → 通用，检查本机服务的实时连接',
         hintSection: 'daemonGeneral',
         evidence: [{ source: 'mqtt.snapshot', summary: 'desktop connected, daemon disconnected' }],
       }),
@@ -620,7 +620,7 @@ function diagnoseAuthSync(ctx: DiagnosticContext): DiagnosticFinding[] {
         confidence: 'high',
         title: '本机服务云同步',
         message: '本机服务的云端登录已过期，需要重新绑定',
-        nextAction: '设置 → 本机服务 → 通用 → 重新绑定',
+        nextAction: '设置 → 本机智能体 → 通用 → 重新绑定',
         hintSection: 'daemonGeneral',
         evidence: [{ source: 'daemon.info', summary: 'cloud_auth expired' }],
       }),

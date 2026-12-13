@@ -578,7 +578,7 @@ export function NewSessionDialog() {
                 {t('chat.newSessionDialog.workspaceLabel', '工作目录')}
               </label>
               <span className="text-[11.5px] text-faint">
-                {t('chat.newSessionDialog.workspaceScope', '仅对本机 Agent 生效')}
+                {t('chat.newSessionDialog.workspaceScope', '仅对本机智能体生效')}
               </span>
             </div>
             {workspacesLoading ? (

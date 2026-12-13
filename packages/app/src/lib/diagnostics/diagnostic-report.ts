@@ -639,7 +639,7 @@ function buildMqttDaemonSyncCheck(
     message: app
       ? '桌面已连上实时通道，但本机服务没有连上'
       : '本机服务已连上实时通道，但桌面没有连上',
-    hint: '设置 → 本机服务 → 通用，检查本机服务的实时连接',
+    hint: '设置 → 本机智能体 → 通用，检查本机服务的实时连接',
     hintSection: 'daemonGeneral',
   }
 }
@@ -744,7 +744,7 @@ function buildDaemonHttpCheck(probe: DaemonHttpProbe): DiagnosticCheck {
     title: '本机服务',
     status: reason === 'not_tauri' ? 'warn' : 'fail',
     message: messages[reason as keyof typeof messages] ?? '本机服务不可用',
-    hint: '设置 → 本机服务 → 通用，检查初始设置',
+    hint: '设置 → 本机智能体 → 通用，检查初始设置',
     hintSection: 'daemonGeneral',
     resetTrigger,
   }
@@ -776,7 +776,7 @@ function buildDaemonInfoCheck(info: DaemonInfoBody | null, probeOk: boolean): Di
       title: '本机服务云同步',
       status: 'fail',
       message: '本机服务的云端登录已过期，需要重新绑定',
-      hint: '设置 → 本机服务 → 通用 → 重新绑定',
+      hint: '设置 → 本机智能体 → 通用 → 重新绑定',
       hintSection: 'daemonGeneral',
       resetTrigger: 'daemon_cloud_auth_expired',
     }
@@ -908,7 +908,7 @@ function buildLocalAgentCheck(doctor: unknown | null): DiagnosticCheck {
       id: 'local_agent',
       title: `${runtimeLabel} 运行时`,
       status: 'warn',
-      message: '无法读取本地 Agent 运行时状态',
+      message: '无法读取本机智能体运行时状态',
       hintSection: 'deps',
     }
   }

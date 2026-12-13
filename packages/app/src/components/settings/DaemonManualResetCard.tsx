@@ -105,7 +105,7 @@ export function DaemonManualResetCard({
             <DialogDescription>
               {t(
                 'settings.daemonGeneral.manualReset.confirmDescription',
-                '将删除本机服务的身份与配置文件（daemon.toml、backend.toml 等），之后需要重新绑定本机 Agent。请输入 RESET 确认。',
+                '将删除本机服务的身份与配置文件（daemon.toml、backend.toml 等），之后需要重新绑定本机智能体。请输入 RESET 确认。',
               )}
             </DialogDescription>
           </DialogHeader>

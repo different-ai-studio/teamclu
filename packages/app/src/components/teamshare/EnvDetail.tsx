@@ -45,7 +45,7 @@ function toastSaveError(
     toast.error(
       t(
         'teamShare.envDetail.secretMissing',
-        '本机缺少团队加密密钥，无法保存。请先在设置 → 本机服务 → 通用中配置。',
+        '本机缺少团队加密密钥，无法保存。请先在设置 → 本机智能体 → 通用中配置。',
       ),
     )
     return
