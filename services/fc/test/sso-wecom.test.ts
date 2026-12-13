@@ -21,7 +21,7 @@ import {
   type SsoStore,
   type WecomSsoConfig,
 } from "../src/lib/sso/sso-service.js";
-import { readWecomSsoConfig } from "../src/lib/sso/from-env.js";
+import { readWecomSsoConfig, ssoServiceFromEnv } from "../src/lib/sso/from-env.js";
 import { handleBusinessApiRequest } from "../src/lib/business-api.js";
 import { ApiError } from "../src/lib/http-utils.js";
 
@@ -88,6 +88,34 @@ test("readWecomSsoConfig: login ticket relay keeps only https URLs", () => {
     WECOM_LOGIN_TICKET_RELAY_URLS: " https://api.dev.example.test/v1/auth/sso/wecom/suite-callback , http://plain.test/x, nope ",
   });
   assert.deepEqual(cfg?.loginTicketRelayUrls, ["https://api.dev.example.test/v1/auth/sso/wecom/suite-callback"]);
+});
+
+test("the enabled WeCom email flow initializes without a native WebSocket", (t) => {
+  const nativeWebSocket = Object.getOwnPropertyDescriptor(globalThis, "WebSocket");
+  Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: undefined });
+  t.after(() => {
+    if (nativeWebSocket) Object.defineProperty(globalThis, "WebSocket", nativeWebSocket);
+    else Reflect.deleteProperty(globalThis, "WebSocket");
+  });
+
+  const service = ssoServiceFromEnv({
+    supabaseUrl: "https://supabase.example.test",
+    publishableKey: "test-publishable-key",
+    env: {
+      SUPABASE_SERVICE_ROLE_KEY: "test-service-role-key",
+      WECOM_SUITE_ID: SUITE.suiteId,
+      WECOM_SUITE_SECRET: SUITE.suiteSecret,
+      WECOM_CALLBACK_TOKEN: CB.token,
+      WECOM_CALLBACK_AES_KEY: CB.encodingAesKey,
+      WECOM_REDIRECT_BASE_URL: "https://api.dev.example.test",
+      WECOM_EMAIL_LINKING_ENABLED: "1",
+      WECOM_EMAIL_OTP_KEY: "ab".repeat(32),
+      WECOM_EMAIL_SMTP_HOST: "smtp.example.test",
+      WECOM_EMAIL_SMTP_USER: "teamclu@example.test",
+      WECOM_EMAIL_SMTP_PASSWORD: "test-smtp-password",
+    },
+  });
+  assert.ok(service?.wecomLink);
 });
 
 // ── service with an in-memory store ───────────────────────────────────────
