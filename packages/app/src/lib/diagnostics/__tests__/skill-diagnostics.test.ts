@@ -159,7 +159,7 @@ describe('formatSkillsDiagnosticsReport', () => {
       summary: 'warn',
       checks: [{
         id: 'daemon',
-        label: 'Daemon scan',
+        label: '本机服务扫描',
         status: 'warn',
         hint: 'offline',
       }],
@@ -171,7 +171,7 @@ describe('formatSkillsDiagnosticsReport', () => {
     })
 
     expect(text).toContain('Summary: warn')
-    expect(text).toContain('[warn] Daemon scan')
+    expect(text).toContain('[warn] 本机服务扫描')
     expect(text).toContain('hint: offline')
   })
 })

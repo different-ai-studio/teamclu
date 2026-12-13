@@ -33,6 +33,7 @@ export const WECOM_CONNECTOR: CapabilityPackConnector = {
   minVersion: "1.2.1",
   loginCheckArgs: ["auth", "show", "--status"],
   loginArgs: ["auth", "init", "--noninteractive", "--output-qrcode"],
+  loginMode: "qrcode",
   source: "npm",
   registryUrl: null,
 };

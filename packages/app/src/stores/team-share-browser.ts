@@ -124,7 +124,7 @@ function agentManagementError(error: unknown): string {
     return 'Agent 还没有回应，操作可能仍在进行。稍后刷新查看结果'
   }
   return /unexpected result variant|agent_management_unsupported/i.test(message)
-    ? '此 Agent 的 amuxd 不支持能力管理，请升级 Agent 后重试'
+    ? '此 Agent 的本机服务不支持能力管理，请把 TeamClu 更新到最新版本后重试'
     : message
 }
 

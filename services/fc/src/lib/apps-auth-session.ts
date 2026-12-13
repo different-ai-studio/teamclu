@@ -64,12 +64,13 @@ export const LOGIN_STATE_TTL_SECONDS = 10 * 60;
 export const APP_AUTH_CALLBACK_PATH = "/__teamclu/auth/callback";
 export const APP_AUTH_LOGOUT_PATH = "/__teamclu/auth/logout";
 
-export type WecomSessionScope = { orgId: string; tenantId: string };
+export type WecomSessionScope = { orgId: string; tenantId: string; linkedAt?: string };
 export type SsoSessionClaims = { sub: string; email: string; wecom?: WecomSessionScope };
 export type AppSessionClaims = {
   sub: string;
   email: string;
   appId: string;
+  wecom?: WecomSessionScope;
   /** Epoch seconds. Exposed so the gateway can decide on sliding renewal. */
   expiresAt: number;
 };
@@ -182,7 +183,7 @@ export function mintAppSession(
   claims: Omit<AppSessionClaims, "expiresAt">,
   ttlSeconds = APP_TTL_SECONDS,
 ): Promise<{ token: string; expiresAt: number }> {
-  return mint(AUD_APP, { sub: claims.sub, email: claims.email, aid: claims.appId }, ttlSeconds);
+  return mint(AUD_APP, { sub: claims.sub, email: claims.email, aid: claims.appId, ...(claims.wecom ? { wecom: claims.wecom } : {}) }, ttlSeconds);
 }
 
 /**
@@ -253,9 +254,10 @@ const str = (v: unknown): string => (typeof v === "string" ? v : "");
 
 function parseWecomScope(value: unknown): WecomSessionScope | null {
   if (!value || typeof value !== "object") return null;
-  const { orgId, tenantId } = value as Record<string, unknown>;
+  const { orgId, tenantId, linkedAt } = value as Record<string, unknown>;
+  if (linkedAt !== undefined && (typeof linkedAt !== "string" || !Number.isFinite(Date.parse(linkedAt)))) return null;
   return typeof orgId === "string" && orgId && typeof tenantId === "string" && tenantId
-    ? { orgId, tenantId }
+    ? { orgId, tenantId, ...(typeof linkedAt === "string" ? { linkedAt } : {}) }
     : null;
 }
 
@@ -287,7 +289,7 @@ export async function verifyAppSession(
 ): Promise<AppSessionClaims | null> {
   const payload = await verify(token, AUD_APP);
   if (!payload) return null;
-  const claims = {
+  const claims: AppSessionClaims = {
     sub: str(payload.sub),
     email: str(payload.email),
     appId: str(payload.aid),
@@ -295,6 +297,11 @@ export async function verifyAppSession(
   };
   if (!claims.sub || !claims.email || !claims.appId) return null;
   if (!expectedAppId || claims.appId !== expectedAppId) return null;
+  if (payload.wecom !== undefined) {
+    const scope = parseWecomScope(payload.wecom);
+    if (!scope) return null;
+    claims.wecom = scope;
+  }
   return claims;
 }
 

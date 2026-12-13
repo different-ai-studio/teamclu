@@ -27,6 +27,7 @@ function flowFromRow(r: any): SsoFlow {
     userId: r.user_id ?? null,
     expiresAt: r.expires_at,
     consumedAt: r.consumed_at ?? null,
+    linkedAt: r.linked_at ?? null,
   };
 }
 
@@ -65,7 +66,7 @@ export function createSupabaseSsoStore(options: SupabaseSsoStoreOptions): SsoSto
     db: { schema: "amux" },
     realtime: REALTIME_TRANSPORT_OPTS,
   });
-  const FLOW_COLS = "state, provider, kind, redirect, code_challenge, org_id, requested_by, user_id, expires_at, consumed_at";
+  const FLOW_COLS = "state, provider, kind, redirect, code_challenge, org_id, requested_by, user_id, expires_at, consumed_at, linked_at";
   const BINDING_COLS = "provider, tenant_id, org_id, tenant_name, created_at";
 
   async function consumeFlow(state: string, kind: "install" | "directory") {
@@ -123,10 +124,10 @@ export function createSupabaseSsoStore(options: SupabaseSsoStoreOptions): SsoSto
       return data ? flowFromRow(data) : null;
     },
 
-    async completeLoginFlow(state, { userId, codeHash, expiresAt }) {
+    async completeLoginFlow(state, { userId, codeHash, expiresAt, linkedAt }) {
       const { data, error } = await admin
         .from("sso_flows")
-        .update({ user_id: userId, exchange_code_hash: codeHash, expires_at: expiresAt })
+        .update({ user_id: userId, exchange_code_hash: codeHash, expires_at: expiresAt, ...(linkedAt ? { linked_at: linkedAt } : {}) })
         .eq("state", state)
         .eq("kind", "login")
         .is("user_id", null)
@@ -180,8 +181,10 @@ export function createSupabaseSsoStore(options: SupabaseSsoStoreOptions): SsoSto
       return data;
     },
 
-    async mintSession(userId) {
-      const { data, error } = await admin.rpc("sso_mint_session", { p_user_id: userId });
+    async mintSession(userId, linkedAt) {
+      const { data, error } = await admin.rpc(linkedAt ? "sso_mint_session_for_binding" : "sso_mint_session", {
+        p_user_id: userId, ...(linkedAt ? { p_linked_at: linkedAt } : {}),
+      });
       if (error) {
         if (error.code === "42501") throw new ApiError(403, "forbidden", error.message);
         fail("mint session", error);

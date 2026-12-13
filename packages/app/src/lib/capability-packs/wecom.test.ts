@@ -20,6 +20,7 @@ describe("wecom capability pack template", () => {
       lockedVersion: WECOM_CONNECTOR.lockedVersion,
       minVersion: "1.2.1",
       loginArgs: ["auth", "init", "--noninteractive", "--output-qrcode"],
+      loginMode: "qrcode",
     });
     expect(resolved.pack.connectors?.[0]?.lockedVersion).not.toMatch(/[\^~*]|latest/);
   });

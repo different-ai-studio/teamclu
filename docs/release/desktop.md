@@ -102,6 +102,11 @@ Sidecar 随 Desktop 一起编译打包：`teamclu-introspect`、`amuxd`。
 
 国内 Beta 由 `release-oss.yml` 发布：`publish-manifest` 把安装包与 `latest.json` 写到 `https://teamclaw.ucar.cc/beta/`（兼容旧 TeamClaw CDN 域名；前缀是 `beta`）。teamclu 同一次运行的 `publish-github-release` 再创建同版本的 GitHub Release。
 
+TeamClu 国内 Beta 的 Windows x64 安装器写入 `beta/v<version>/sha256-<installer-sha256>/TeamClu_<version>_x64-setup.exe`。下载页和更新清单使用同一个地址。发布先按清单内容的 SHA-256 写入独立候选地址，再通过真实 CDN 下载校验安装器的哈希和签名。隔离 Windows runner 安装上一官方国内 Beta，通过首启语言选择触发内置 updater，验证暂存包哈希、原路径覆盖安装、自动重启和新版界面读回。同版本重跑使用更早的官方国内 Beta 做升级测试。
+
+候选验收期间，只有 runner 启动的旧版进程信任临时回环代理的证书。代理将客户端请求的固定清单地址映射到候选地址，并从实际 HTTPS CDN 转发候选清单和安装器。客户端仍用原公钥验签。验收成功后才公开同一份 `latest.json`，并等待 CDN 刷新和读回。候选或验收失败时保留原公开清单。若发布后 CDN 刷新或读回失败，工作流确认源站仍指向本次候选后恢复并刷新旧清单。发布凭据需要 `oss:GetBucketVersioning` 和 `cdn:DescribeRefreshTasks`，OSS 版本控制须保持未启用，才能使用服务端的禁止覆盖条件。 首次启用前，用同一发布身份在授权的只读环境执行 `PYTHONPATH=scripts python3 -c 'from oss_upload import origin_bucket; print(origin_bucket().get_bucket_versioning().status or "Unversioned")'`，确认返回 `Unversioned`。同渠道 workflow 串行执行公开、刷新和回退。OSS 的 `PutObject` 没有公开的目标 ETag 比对参数，因此人工写入公开清单也需要在这个发布窗口之外协调。
+
+
 ### 5. 发布后验收
 
 **GitHub Release 资产（`release.yml`，每日 Beta 则由 `publish-github-release` 上传同一组文件）：**

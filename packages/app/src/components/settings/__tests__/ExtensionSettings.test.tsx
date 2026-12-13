@@ -54,7 +54,7 @@ describe('ExtensionSettings', () => {
     expect(screen.getByTestId('extension-subnav')).toBeInTheDocument()
     expect(screen.getByText('Extension settings for the browser side panel.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Client' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Daemon' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Local service' })).toBeNull()
   })
 
   it('collapses sidebar to icon-only when the container is narrow', async () => {

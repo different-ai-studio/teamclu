@@ -47,7 +47,7 @@ public struct MemberInviteSheet: View {
                         .accessibilityIdentifier("invite.nameField")
 
                     Picker("Agent kind", selection: $agentKind) {
-                        Text("Daemon").tag("daemon")
+                        Text("Local agent").tag("daemon")
                     }.disabled(invite != nil)
                 } header: {
                     Text("New agent")

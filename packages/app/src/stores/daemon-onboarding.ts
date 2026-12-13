@@ -74,12 +74,12 @@ function staleDaemonMessage(): string | null {
   return row.blockerFound && row.blockerRequired
     ? i18n.t(
         'settings.daemonOnboarding.daemonOutdated',
-        'The local daemon (amuxd {{found}}) is older than this app ({{required}}) and cannot report whether the runtime is ready. Reinstall the app — or, in a dev checkout, restart `pnpm tauri:dev` so the bundled daemon is rebuilt.',
+        'The local service ({{found}}) is older than this app ({{required}}) and cannot report whether it is ready. Reinstall TeamClu — or, in a dev checkout, restart `pnpm tauri:dev` so the bundled local service is rebuilt.',
         { found: row.blockerFound, required: row.blockerRequired },
       )
     : i18n.t(
         'settings.daemonOnboarding.daemonOutdatedUnknownVersion',
-        'The local daemon is older than this app and cannot report whether the runtime is ready. Reinstall the app — or, in a dev checkout, restart `pnpm tauri:dev` so the bundled daemon is rebuilt.',
+        'The local service is older than this app and cannot report whether it is ready. Reinstall TeamClu — or, in a dev checkout, restart `pnpm tauri:dev` so the bundled local service is rebuilt.',
       )
 }
 
@@ -507,7 +507,7 @@ async function requireDeviceId(): Promise<string> {
     throw new Error(
       i18n.t(
         'settings.daemonOnboarding.deviceIdUnavailable',
-        "Can't read this machine's id from the local daemon. Make sure amuxd is running, then retry.",
+        "Can't read this machine's id from the local service. Restart TeamClu, then retry.",
       ),
     )
   })
@@ -643,12 +643,12 @@ function describeHealthFailure(
   if (!probe.ok && probe.reason === 'token_invalid') {
     return i18n.t(
       'settings.daemonOnboarding.tokenRejected',
-      'The local daemon is running, but it rejected the credential for this machine. Retry restarts it; if that keeps failing, reset and re-initialize.',
+      'The local service is running, but it rejected the credential for this machine. Retry restarts it; if that keeps failing, reset and set it up again.',
     )
   }
   return i18n.t(
     'settings.daemonOnboarding.startFailed',
-    'Failed to start the local daemon. Make sure it can run on this machine, then retry.',
+    'Failed to start the local service. Make sure TeamClu can run on this machine, then retry.',
   )
 }
 

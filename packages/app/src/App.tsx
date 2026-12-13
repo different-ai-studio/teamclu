@@ -317,7 +317,7 @@ function AppContent() {
         description: t("workspace.daemonUnavailableHint", {
           path: daemonHomeDisplayPath,
           defaultValue:
-            "Start amuxd on this machine (e.g. pnpm daemon:run), confirm the HTTP port/token files exist under {{path}}, then retry.",
+            "The local service is not connected. Restart TeamClu, confirm the port and sign-in files exist under {{path}}, then retry.",
         }),
         action: {
           label: t("common.retry", "Retry"),

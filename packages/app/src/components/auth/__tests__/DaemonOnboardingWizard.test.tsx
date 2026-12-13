@@ -71,11 +71,11 @@ describe('DaemonOnboardingWizard', () => {
       status: 'error',
       failedStep: 'await-daemon',
       completedSteps: ['restart-daemon', 'cloud-auth'],
-      error: '本地 daemon 启动失败：请确认本机可运行后重试。',
+      error: '本机服务启动失败：请确认这台电脑可以运行 TeamClu 后重试。',
     })
     render(<DaemonOnboardingWizard onDone={() => {}} />)
     expect(screen.getByText(/卡在这一步：等待服务就绪/)).toBeInTheDocument()
-    expect(screen.getByText('重启本地服务').className).toContain('text-muted-foreground')
+    expect(screen.getByText('重启本机服务').className).toContain('text-muted-foreground')
     expect(screen.getByText('等待服务就绪').className).toContain('text-coral')
     expect(screen.getByText('检查云端连接').className).toContain('text-faint')
     expect(screen.getByText('检查云端连接').className).not.toContain('text-muted-foreground')
@@ -87,7 +87,7 @@ describe('DaemonOnboardingWizard', () => {
       failedStep: 'await-daemon',
       completedSteps: ['restart-daemon'],
       error:
-        '本地 daemon 已在运行，但没有接受这台机器的凭证。重试会重启它；若仍然失败，请重置并重新初始化。',
+        '本机服务已在运行，但没有接受这台机器的凭证。重试会重启它；若仍然失败，请重置并重新初始化。',
     })
     render(<DaemonOnboardingWizard onDone={() => {}} />)
     expect(screen.queryByText(/一直没响应/)).not.toBeInTheDocument()
@@ -110,7 +110,7 @@ describe('DaemonOnboardingWizard', () => {
       status: 'error',
       failedStep: 'install-runtime',
       daemonOutdated: true,
-      error: '本机 daemon（amuxd 0.4.1-beta.40）比这个应用（0.4.1-beta.44）旧',
+      error: '本机服务（0.4.1-beta.40）比这个应用（0.4.1-beta.44）旧',
     })
     render(<DaemonOnboardingWizard onDone={() => {}} />)
     expect(screen.queryByText(/检查网络/)).not.toBeInTheDocument()

@@ -53,7 +53,7 @@ export function exportTranscriptErrorMessage(err: unknown): string {
   if (/not connected|daemon/i.test(raw)) {
     return i18n.t(
       'chat.exportTranscriptNoDaemon',
-      'amuxd is not connected. Restart TeamClu and try again.',
+      'The local service is not connected. Restart TeamClu and try again.',
     )
   }
   return raw.trim() || i18n.t('chat.exportTranscriptFailed', 'Could not export the transcript')

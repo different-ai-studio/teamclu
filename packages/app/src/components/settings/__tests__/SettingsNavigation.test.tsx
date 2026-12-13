@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('react-i18next', () => ({
@@ -74,35 +74,30 @@ const settingsNavState = vi.hoisted(() => ({
 }))
 
 describe('Settings navigation', () => {
-  it('default entry shows Desktop + Daemon + Local Agent groups together', async () => {
+  it('shows Desktop, team management, and Local Agent sections without collapsing', async () => {
     const { Settings } = await import('../Settings')
 
     render(<Settings />)
 
-    const clientButton = screen.getByRole('button', { name: 'Desktop' })
-    const daemonButton = screen.getByRole('button', { name: 'Daemon' })
-    const localAgentButton = screen.getByRole('button', { name: 'Local Agent' })
-    const topLevelButtons = screen.getAllByRole('button')
-    expect(topLevelButtons.indexOf(clientButton)).toBeLessThan(topLevelButtons.indexOf(daemonButton))
-    expect(topLevelButtons.indexOf(daemonButton)).toBeLessThan(topLevelButtons.indexOf(localAgentButton))
-
-    // Desktop group expanded by default (active section is general).
-    expect(screen.getByTestId('client-subnav')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Shortcuts' })).toBeInTheDocument()
-    // Team Shared is gone: sync is always on, so there is nothing to enable and
-    // no mode to pick.
+    const desktop = screen.getByText('Desktop')
+    const localAgent = screen.getByText('Local Agent')
+    expect(desktop.compareDocumentPosition(localAgent) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // Group labels are headings, not collapsible buttons.
+    expect(screen.queryByRole('button', { name: 'Desktop' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Local Agent' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Local service' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Team Shared' })).toBeNull()
 
-    // Daemon / Local Agent present but collapsed until expanded.
-    fireEvent.click(daemonButton)
     expect(
-      within(screen.getByTestId('daemon-subnav')).getAllByRole('button').map((button) => button.textContent),
-    ).toEqual(['General', 'Workspace', 'Automation', 'Channels'])
-
-    fireEvent.click(localAgentButton)
+      within(screen.getByTestId('client-subnav')).getAllByRole('button').map((button) => button.textContent),
+    ).toEqual(['General', 'Shortcuts', 'Local Cache', 'Diagnostics'])
     expect(
       within(screen.getByTestId('local-agent-subnav')).getAllByRole('button').map((button) => button.textContent),
     ).toEqual([
+      'General',
+      'Workspace',
+      'Automation',
+      'Channels',
       'LLM Model',
       // 'Team LLM' is gone: the team gateway is now a pinned card inside the
       // LLM Model pane, not a section of its own.
@@ -126,6 +121,7 @@ describe('Settings navigation', () => {
     render(<Settings />)
 
     expect(screen.queryByRole('button', { name: '平台运营' })).toBeNull()
+    expect(screen.queryByText('平台运营')).toBeNull()
     vi.doUnmock('@/lib/admin/platform-operator')
   })
 
@@ -138,15 +134,14 @@ describe('Settings navigation', () => {
 
     render(<Settings />)
 
-    const group = screen.getByRole('button', { name: '平台运营' })
-    fireEvent.click(group)
+    expect(screen.getByText('平台运营')).toBeInTheDocument()
     expect(
       within(screen.getByTestId('operator-subnav')).getAllByRole('button').map((b) => b.textContent),
     ).toEqual(['Orgs', 'Credits', 'Provider Keys'])
     vi.doUnmock('@/lib/admin/platform-operator')
   })
 
-  it('daemonGeneral deep link expands Daemon while keeping Desktop + Local Agent visible', async () => {
+  it('daemonGeneral deep link keeps Desktop and Local Agent visible', async () => {
     vi.resetModules()
     vi.doMock('@/stores/ui', () => ({
       useUIStore: (selector: (state: unknown) => unknown) =>
@@ -156,15 +151,15 @@ describe('Settings navigation', () => {
 
     render(<Settings />)
 
-    expect(screen.getByRole('button', { name: 'Desktop' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Daemon' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Local Agent' })).toBeInTheDocument()
+    expect(screen.getByText('Desktop')).toBeInTheDocument()
+    expect(screen.getByText('Local Agent')).toBeInTheDocument()
+    expect(screen.queryByText('Local service')).toBeNull()
 
-    // Daemon group expanded (active section is daemonGeneral).
-    const daemonSubnav = screen.getByTestId('daemon-subnav')
+    const localAgentSubnav = screen.getByTestId('local-agent-subnav')
     expect(
-      within(daemonSubnav).getAllByRole('button').map((button) => button.textContent),
-    ).toEqual(['General', 'Workspace', 'Automation', 'Channels'])
+      within(localAgentSubnav).getAllByRole('button').map((button) => button.textContent),
+    ).toContain('General')
+    expect(within(localAgentSubnav).getByRole('button', { name: 'General' })).toHaveClass('bg-selected')
 
     expect(screen.getByTestId('settings-section')).toHaveTextContent('daemonGeneral')
     vi.doUnmock('@/stores/ui')
@@ -200,8 +195,7 @@ describe('Settings navigation', () => {
 
     render(<Settings />)
 
-    const teamMgmtButton = screen.getByRole('button', { name: '团队管理' })
-    expect(teamMgmtButton).toBeInTheDocument()
+    expect(screen.getByText('团队管理')).toBeInTheDocument()
 
     const clientSubnav = screen.getByTestId('client-subnav')
     const clientLabels = within(clientSubnav).getAllByRole('button').map((b) => b.textContent)
@@ -209,7 +203,6 @@ describe('Settings navigation', () => {
     expect(clientLabels).not.toContain('Token Usage')
     expect(clientLabels).not.toContain('组织角色')
 
-    fireEvent.click(teamMgmtButton)
     const teamSubnav = screen.getByTestId('team-management-subnav')
     expect(
       within(teamSubnav).getAllByRole('button').map((button) => button.textContent),
@@ -218,7 +211,7 @@ describe('Settings navigation', () => {
     vi.doUnmock('@/stores/ui')
   })
 
-  it('hides Daemon and Local Agent and puts the install card in the menu when no local agent is installed', async () => {
+  it('hides the Local Agent group and puts the install card in the menu when no local agent is installed', async () => {
     vi.resetModules()
     vi.doMock('@/stores/ui', () => ({
       useUIStore: (selector: (state: unknown) => unknown) =>
@@ -239,9 +232,9 @@ describe('Settings navigation', () => {
       const { Settings } = await import('../Settings')
       render(<Settings />)
 
-      expect(screen.queryByRole('button', { name: 'Daemon' })).toBeNull()
-      expect(screen.queryByRole('button', { name: 'Local Agent' })).toBeNull()
-      expect(screen.getByRole('button', { name: 'Desktop' })).toBeInTheDocument()
+      expect(screen.queryByText('Local service')).toBeNull()
+      expect(screen.queryByText('Local Agent')).toBeNull()
+      expect(screen.getByText('Desktop')).toBeInTheDocument()
       expect(screen.getByText('Local agent is not installed')).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Install' })).toBeInTheDocument()
       expect(screen.getByTestId('settings-section')).toHaveTextContent('general')

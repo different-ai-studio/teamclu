@@ -1160,7 +1160,7 @@
   "Enter this number on your computer to confirm the sign-in": "Enter this number on your computer to confirm the sign-in",
   "Sign in with a link?": "Sign in with a link?",
   "Only continue if you opened the \"Sign in on your phone\" QR code on your own computer.": "Only continue if you opened the \"Sign in on your phone\" QR code on your own computer.",
-  "DAEMON": "DAEMON",
+  "DAEMON": "Local service",
   "Not reported": "Not reported",
   "Newest version": "Newest version",
   "Device {{id}}": "Device {{id}}",

@@ -1473,7 +1473,11 @@ public final class AppOnboardingCoordinator {
         pendingPhoneOTPPhone = nil
         upgradeCollision = nil
         errorMessage = nil
-        await bootstrap()
+        // Runs in its own task: bootstrap() moves the route off .needsAuth,
+        // which tears down the scan sheet, and the sheet's onDisappear cancels
+        // the task that called us. Inheriting that cancellation would fail the
+        // bootstrap's requests with URLError.cancelled and land on Setup Failed.
+        await Task { await self.bootstrap() }.value
     }
 
     private func performAuth(_ action: @escaping () async throws -> Void) async {

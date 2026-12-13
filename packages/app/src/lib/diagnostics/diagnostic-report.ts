@@ -91,9 +91,9 @@ export function collectDaemonResetRemediation(
   if (context.teamMismatch) {
     triggers.push({
       id: 'daemon_team_mismatch',
-      title: 'Daemon 团队绑定',
+      title: '本机服务的团队绑定',
       status: 'fail',
-      message: '本机 daemon 绑定的团队与当前登录团队不一致',
+      message: '本机服务绑定的团队与当前登录的团队不一致',
       resetTrigger: 'daemon_team_mismatch',
     })
   }
@@ -271,7 +271,7 @@ function buildLivePathHint(input: {
   const cloudOk = input.cloudReachable
   const mqttBad = input.mqttProbeOk === false || input.mqttConnected === false
   if (!cloudOk || !mqttBad || !input.daemonLiveConnected) return null
-  return 'Cloud API 可达，但 MQTT 不可用；本地 daemon SSE 快路径仍在线，同机流式可能正常而跨设备同步失败'
+  return '云端接口正常，但实时通道不可用。本机服务的本地推送还在，所以这台电脑上的流式回复可能正常，跨设备同步会失败'
 }
 
 function buildMqttProbeCheck(probe: MqttProbeResult | null): DiagnosticCheck | null {
@@ -629,7 +629,7 @@ function buildMqttDaemonSyncCheck(
       id: 'mqtt_daemon_sync',
       title: 'MQTT 双端一致性',
       status: 'ok',
-      message: app ? '桌面与 daemon 均在线' : '桌面与 daemon 均未连接 MQTT',
+      message: app ? '桌面和本机服务都在线' : '桌面和本机服务都没连上实时通道',
     }
   }
   return {
@@ -637,9 +637,9 @@ function buildMqttDaemonSyncCheck(
     title: 'MQTT 双端一致性',
     status: 'warn',
     message: app
-      ? '桌面已连接 MQTT，但 daemon 侧未连接'
-      : 'daemon 已连接 MQTT，但桌面未连接',
-    hint: '设置 → Daemon → 通用，检查 daemon MQTT 状态',
+      ? '桌面已连上实时通道，但本机服务没有连上'
+      : '本机服务已连上实时通道，但桌面没有连上',
+    hint: '设置 → 本机智能体 → 通用，检查本机服务的实时连接',
     hintSection: 'daemonGeneral',
   }
 }
@@ -720,17 +720,17 @@ function buildDaemonHttpCheck(probe: DaemonHttpProbe): DiagnosticCheck {
   if (probe.ok) {
     return {
       id: 'daemon_http',
-      title: '本地 Daemon',
+      title: '本机服务',
       status: 'ok',
-      message: '本地 amuxd 运行正常',
+      message: '本机服务运行正常',
     }
   }
   const messages: Record<DaemonHttpProbe extends { ok: false; reason: infer R } ? R : never, string> = {
     not_tauri: '非 Desktop 环境',
-    port_file_missing: '未找到 daemon 配置（可能尚未初始化）',
-    not_running: 'amuxd 未运行或无法访问',
-    token_invalid: 'daemon 令牌无效，需重启应用',
-    ipc_error: '无法读取 daemon 连接信息',
+    port_file_missing: '还没有本机服务的配置（可能还没完成初始化）',
+    not_running: '本机服务没在运行，或暂时访问不了',
+    token_invalid: '本机服务的登录信息无效，请重启 TeamClu',
+    ipc_error: '无法读取本机服务的连接信息',
   }
   const reason = probe.ok ? 'not_running' : probe.reason
   const resetTrigger: DaemonResetTrigger | undefined =
@@ -741,10 +741,10 @@ function buildDaemonHttpCheck(probe: DaemonHttpProbe): DiagnosticCheck {
         : undefined
   return {
     id: 'daemon_http',
-    title: '本地 Daemon',
+    title: '本机服务',
     status: reason === 'not_tauri' ? 'warn' : 'fail',
-    message: messages[reason as keyof typeof messages] ?? 'daemon 不可用',
-    hint: '设置 → Daemon → 通用，检查 onboarding 状态',
+    message: messages[reason as keyof typeof messages] ?? '本机服务不可用',
+    hint: '设置 → 本机智能体 → 通用，检查初始设置',
     hintSection: 'daemonGeneral',
     resetTrigger,
   }
@@ -754,18 +754,18 @@ function buildDaemonInfoCheck(info: DaemonInfoBody | null, probeOk: boolean): Di
   if (!probeOk) {
     return {
       id: 'daemon_info',
-      title: 'Daemon 云同步',
+      title: '本机服务云同步',
       status: 'warn',
-      message: 'daemon 不可达，跳过云同步检查',
+      message: '本机服务连不上，已跳过云同步检查',
       hintSection: 'daemonGeneral',
     }
   }
   if (!info) {
     return {
       id: 'daemon_info',
-      title: 'Daemon 云同步',
+      title: '本机服务云同步',
       status: 'warn',
-      message: '无法读取 daemon 详情',
+      message: '无法读取本机服务的详情',
       hintSection: 'daemonGeneral',
       resetTrigger: 'daemon_info_unreadable',
     }
@@ -773,10 +773,10 @@ function buildDaemonInfoCheck(info: DaemonInfoBody | null, probeOk: boolean): Di
   if (info.cloud_auth?.status === 'expired') {
     return {
       id: 'daemon_info',
-      title: 'Daemon 云同步',
+      title: '本机服务云同步',
       status: 'fail',
-      message: 'daemon 云认证已过期，需重新 onboarding',
-      hint: '设置 → Daemon → 通用 → 重新绑定',
+      message: '本机服务的云端登录已过期，需要重新绑定',
+      hint: '设置 → 本机智能体 → 通用 → 重新绑定',
       hintSection: 'daemonGeneral',
       resetTrigger: 'daemon_cloud_auth_expired',
     }
@@ -785,7 +785,7 @@ function buildDaemonInfoCheck(info: DaemonInfoBody | null, probeOk: boolean): Di
   if (advertise?.advertised === false && advertise.lastError) {
     return {
       id: 'daemon_info',
-      title: 'Daemon 云同步',
+      title: '本机服务云同步',
       status: 'warn',
       message: `Agent 类型上报失败：${advertise.lastError}`,
       hintSection: 'daemonGeneral',
@@ -794,17 +794,17 @@ function buildDaemonInfoCheck(info: DaemonInfoBody | null, probeOk: boolean): Di
   if (info.mqtt_connected === false) {
     return {
       id: 'daemon_info',
-      title: 'Daemon 云同步',
+      title: '本机服务云同步',
       status: 'warn',
-      message: 'daemon 侧 MQTT 未连接',
+      message: '本机服务的实时通道未连接',
       hintSection: 'daemonGeneral',
     }
   }
   return {
     id: 'daemon_info',
-    title: 'Daemon 云同步',
+    title: '本机服务云同步',
     status: 'ok',
-    message: 'daemon 云认证与 MQTT 正常',
+    message: '本机服务的云端登录和实时通道正常',
   }
 }
 
@@ -882,8 +882,8 @@ function buildTeamEnvCheck(teamEnv: TeamEnvDiagnostics | null, teamId: string | 
       id: 'team_env',
       title: '团队环境同步',
       status: 'warn',
-      message: 'daemon 尚未拉取团队 env 云缓存',
-      hint: '确认 daemon 在跑；写入团队变量后会立即 reconcile，否则最长约 5 分钟',
+      message: '本机服务还没有同步团队变量的云端缓存',
+      hint: '确认本机服务在运行。写入团队变量后会马上同步，否则最长大约 5 分钟',
       hintSection: 'envVars',
     }
   }
@@ -908,7 +908,7 @@ function buildLocalAgentCheck(doctor: unknown | null): DiagnosticCheck {
       id: 'local_agent',
       title: `${runtimeLabel} 运行时`,
       status: 'warn',
-      message: '无法读取本地 Agent 运行时状态',
+      message: '无法读取本机智能体运行时状态',
       hintSection: 'deps',
     }
   }

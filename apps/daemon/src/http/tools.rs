@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 
 use super::auth::{require_scope, Principal};
 use super::errors::HttpError;
-use crate::tools_install::{self, ConnectorSpec, ConnectorStatus, InstallOutcome, LoginView};
+use crate::tools_install::{
+    self, ConnectorSpec, ConnectorStatus, InstallOutcome, LoginMode, LoginView,
+};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,6 +28,9 @@ pub struct ConnectorBody {
     pub login_check_args: Vec<String>,
     #[serde(default)]
     pub login_args: Vec<String>,
+    /// Omitted by clients older than `loginMode`; derived from the argv then.
+    #[serde(default)]
+    pub login_mode: Option<LoginMode>,
     #[serde(default)]
     pub registry_url: Option<String>,
 }
@@ -36,6 +41,9 @@ fn default_detect_args() -> Vec<String> {
 
 impl ConnectorBody {
     fn spec(self) -> ConnectorSpec {
+        let login_mode = self
+            .login_mode
+            .unwrap_or_else(|| LoginMode::derive(&self.login_check_args, &self.login_args));
         ConnectorSpec {
             key: self.connector_key,
             npm_package: self.npm_package,
@@ -45,6 +53,7 @@ impl ConnectorBody {
             min_version: self.min_version,
             login_check_args: self.login_check_args,
             login_args: self.login_args,
+            login_mode,
             registry_url: self.registry_url.filter(|url| !url.is_empty()),
         }
     }
@@ -131,4 +140,19 @@ pub async fn login_status(
     tools_install::login_view(&id)
         .map(Json)
         .ok_or_else(|| HttpError::not_found("login session not found"))
+}
+
+/// `POST /v1/tools/connectors/login/:id/cancel`
+///
+/// Kills the login process. A browser login binds a local callback port, so
+/// a second attempt fails until the first one is gone.
+pub async fn cancel_login(
+    principal: Principal,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, HttpError> {
+    require_scope(&principal, "workspace:write")?;
+    if !tools_install::cancel_login(&id) {
+        return Err(HttpError::not_found("login session not found"));
+    }
+    Ok(Json(serde_json::json!({ "cancelled": true })))
 }

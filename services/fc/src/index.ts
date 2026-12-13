@@ -141,6 +141,8 @@ export function appOrgRoleIdentitiesLookup() {
 
     const admin = createServiceRoleClient();
     const value = await findAppOrgRoleIdentities(admin, userId, orgId);
+    // An invite accepted after a denial should take effect on the next visit.
+    if (value.length === 0) return value;
     if (identityCache.size >= ORG_CACHE_MAX) {
       for (const [k, v] of identityCache) if (v.expiresAt <= now) identityCache.delete(k);
       if (identityCache.size >= ORG_CACHE_MAX) identityCache.clear();
@@ -192,6 +194,8 @@ export function visitorRolesLookup() {
         .filter((c: unknown): c is string => typeof c === "string" && c.length > 0);
     }
 
+    // Recheck missing active roles after a visitor accepts an invite.
+    if (codes.length === 0) return codes;
     if (visitorRoleCache.size >= ROLE_CACHE_MAX) {
       for (const [k, v] of visitorRoleCache) if (v.expiresAt <= now) visitorRoleCache.delete(k);
       if (visitorRoleCache.size >= ROLE_CACHE_MAX) visitorRoleCache.clear();

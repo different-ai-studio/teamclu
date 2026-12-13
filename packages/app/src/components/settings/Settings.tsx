@@ -10,15 +10,11 @@ import {
   Clock,
   Coins,
   Wallet,
-  SlidersHorizontal,
   Bookmark,
-  ChevronDown,
   Loader2,
   Database,
-  Server,
   FolderOpen,
   Bot,
-  Laptop,
   LifeBuoy,
   Users,
   Building2,
@@ -164,15 +160,6 @@ export function Settings(_props?: SettingsProps) {
   const { operator } = usePlatformOperator()
   const localAgentAbsent = useLocalAgentAbsent()
 
-  type AccordionGroup = 'client' | 'teamManagement' | 'daemon' | 'localAgent' | 'operator'
-  const groupForSection = (id: SettingsSection): AccordionGroup => {
-    if (operatorSections.some(s => s.id === id)) return 'operator'
-    if (filteredTeamManagementSections.some(s => s.id === id)) return 'teamManagement'
-    if (filteredDaemonSections.some(s => s.id === id)) return 'daemon'
-    if (filteredLocalAgentSections.some(s => s.id === id)) return 'localAgent'
-    return 'client'
-  }
-
   const [activeView, setActiveView] = React.useState<SettingsSection>(
     settingsInitialSection ?? 'general',
   )
@@ -185,49 +172,45 @@ export function Settings(_props?: SettingsProps) {
     }
   }, [settingsInitialSection])
 
-  // Single Settings dialog: Desktop + 团队管理 + Daemon + Local Agent.
-  // Deep links (e.g. openSettings('daemonGeneral')) still expand the matching group.
-  const clientGroup = { id: 'client' as const, label: 'Desktop', labelKey: 'settings.nav.client', icon: Laptop, sections: filteredPrimarySections, testid: 'client-subnav' }
+  // One flat group for this machine's agent. Section ids stay (daemonGeneral,
+  // llm, …) so deep links still land on the same page.
+  const localAgentNavSections = React.useMemo(
+    () => [...filteredDaemonSections, ...filteredLocalAgentSections],
+    [filteredDaemonSections, filteredLocalAgentSections],
+  )
+  const clientGroup = { id: 'client' as const, label: 'Desktop', labelKey: 'settings.nav.client', sections: filteredPrimarySections, testid: 'client-subnav' }
   const teamManagementGroup = {
     id: 'teamManagement' as const,
     label: '团队管理',
     labelKey: 'settings.navGroup.teamManagement',
-    icon: Building2,
     sections: filteredTeamManagementSections,
     testid: 'team-management-subnav',
   }
-  const daemonGroup = { id: 'daemon' as const, label: 'Daemon', labelKey: 'settings.nav.daemon', icon: Server, sections: filteredDaemonSections, testid: 'daemon-subnav' }
-  const localAgentGroup = { id: 'localAgent' as const, label: 'Local Agent', labelKey: 'settings.nav.localAgent', icon: SlidersHorizontal, sections: filteredLocalAgentSections, testid: 'local-agent-subnav' }
+  const localAgentGroup = {
+    id: 'localAgent' as const,
+    label: 'Local Agent',
+    labelKey: 'settings.nav.localAgent',
+    sections: localAgentNavSections,
+    testid: 'local-agent-subnav',
+  }
   const operatorGroup = {
     id: 'operator' as const,
     label: '平台运营',
     labelKey: 'settings.navGroup.operator',
-    icon: KeyRound,
     sections: operatorSections,
     testid: 'operator-subnav',
   }
   const navGroups = operator
-    ? [clientGroup, teamManagementGroup, daemonGroup, localAgentGroup, operatorGroup]
-    : [clientGroup, teamManagementGroup, daemonGroup, localAgentGroup]
+    ? [clientGroup, teamManagementGroup, localAgentGroup, operatorGroup]
+    : [clientGroup, teamManagementGroup, localAgentGroup]
   const visibleNavGroups = localAgentAbsent
-    ? navGroups.filter((group) => group.id !== 'daemon' && group.id !== 'localAgent')
+    ? navGroups.filter((group) => group.id !== 'localAgent')
     : navGroups
   const sectionsHiddenWithoutLocalAgent = React.useMemo(() => {
     const ids = new Set<SettingsSection>()
-    for (const section of filteredDaemonSections) ids.add(section.id)
-    for (const section of filteredLocalAgentSections) ids.add(section.id)
+    for (const section of localAgentNavSections) ids.add(section.id)
     return ids
-  }, [filteredDaemonSections, filteredLocalAgentSections])
-  const [expandedGroup, setExpandedGroup] = React.useState<AccordionGroup | null>(() => groupForSection(activeView))
-  const toggleGroup = (group: AccordionGroup) => {
-    setExpandedGroup(prev => (prev === group ? null : group))
-  }
-
-  // Keep accordion in sync when active section changes (e.g. via deep link)
-  React.useEffect(() => {
-    setExpandedGroup(groupForSection(activeView))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeView])
+  }, [localAgentNavSections])
 
   React.useEffect(() => {
     if (!localAgentAbsent) return
@@ -241,68 +224,36 @@ export function Settings(_props?: SettingsProps) {
       {/* Sidebar navigation */}
       <div className="flex w-60 flex-col border-r border-border bg-background">
         <ScrollArea className="flex-1 overflow-hidden py-3">
-          <div className="space-y-0.5 px-2">
-            {visibleNavGroups.map((group) => {
-              const GroupIcon = group.icon
-              const isExpanded = expandedGroup === group.id
-              return (
-                <React.Fragment key={group.id}>
-                  <button
-                    onClick={() => toggleGroup(group.id)}
-                    className={cn(
-                      'relative flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-[13px] transition-colors',
-                      isExpanded
-                        ? 'bg-selected text-foreground font-semibold'
-                        : 'text-muted-foreground hover:bg-selected/60 hover:text-foreground'
-                    )}
-                  >
-                    <GroupIcon className={cn(
-                      "h-4 w-4 transition-colors",
-                      isExpanded ? 'text-foreground' : 'text-muted-foreground'
-                    )} />
-                    {t(group.labelKey, group.label)}
-                    <ChevronDown className={cn(
-                      "h-4 w-4 ml-auto transition-transform duration-200",
-                      isExpanded ? "rotate-180" : ""
-                    )} />
-                  </button>
-                  <div
-                    className={cn(
-                      "grid transition-[grid-template-rows] duration-200 ease-out",
-                      isExpanded ? "grid-rows-[1fr]" : "grid-rows-[0fr]"
-                    )}
-                    aria-hidden={!isExpanded}
-                  >
-                    <div className="overflow-hidden">
-                      <div
-                        className={cn("mt-1 space-y-0.5 pl-6", !isExpanded && "pointer-events-none")}
-                        data-testid={group.testid}
+          <div className="px-2">
+            {visibleNavGroups.map((group, index) => (
+              <div key={group.id} className={cn(index > 0 && 'mt-4')}>
+                <div className="px-2.5 pb-1 text-[12px] text-muted-foreground">
+                  {t(group.labelKey, group.label)}
+                </div>
+                <div className="space-y-0.5" data-testid={group.testid}>
+                  {group.sections.map((section) => {
+                    const Icon = section.icon
+                    const isActive = activeView === section.id
+                    return (
+                      <button
+                        key={section.id}
+                        type="button"
+                        onClick={() => setActiveView(section.id)}
+                        className={cn(
+                          'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-[7px] text-[13px] transition-colors',
+                          isActive
+                            ? 'bg-selected text-foreground'
+                            : 'text-foreground hover:bg-selected/60'
+                        )}
                       >
-                        {group.sections.map((section) => {
-                          const Icon = section.icon
-                          const isActive = activeView === section.id
-                          return (
-                            <button
-                              key={section.id}
-                              onClick={() => setActiveView(section.id)}
-                              className={cn(
-                                'relative flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-[12px] transition-colors',
-                                isActive
-                                  ? 'bg-selected text-foreground font-semibold'
-                                  : 'text-muted-foreground hover:bg-selected/60 hover:text-foreground'
-                              )}
-                            >
-                              <Icon className={cn("h-3.5 w-3.5 transition-colors", isActive ? "text-foreground" : "text-muted-foreground")} />
-                              <span>{t(section.labelKey, section.label)}</span>
-                            </button>
-                          )
-                        })}
-                      </div>
-                    </div>
-                  </div>
-                </React.Fragment>
-              )
-            })}
+                        <Icon className={cn('h-4 w-4 shrink-0', isActive ? 'text-foreground' : 'text-muted-foreground')} />
+                        <span className="truncate">{t(section.labelKey, section.label)}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            ))}
             {localAgentAbsent ? <LocalAgentRequiredCard className="mt-1" /> : null}
           </div>
         </ScrollArea>
