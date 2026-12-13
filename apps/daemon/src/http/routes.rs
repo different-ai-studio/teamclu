@@ -418,6 +418,10 @@ pub fn build(state: HttpState) -> Router {
         .route("/v1/tools/connectors/login", post(tools::start_login))
         .route("/v1/tools/connectors/login/:id", get(tools::login_status))
         .route(
+            "/v1/tools/connectors/login/:id/cancel",
+            post(tools::cancel_login),
+        )
+        .route(
             "/v1/team/secrets",
             post(team_sync::set_secrets).get(team_sync::get_secrets),
         )

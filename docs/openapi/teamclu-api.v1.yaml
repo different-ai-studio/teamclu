@@ -12555,6 +12555,20 @@ components:
         loginArgs:
           type: array
           items: { type: string }
+        loginMode:
+          type: string
+          enum: [none, qrcode, browser, device_code, token]
+          description: >
+            How a member signs the CLI in. `qrcode` needs `loginArgs` ending in
+            `--output-qrcode`; `browser` and `device_code` need non-empty
+            `loginArgs`; `none` and `token` need empty `loginArgs` (a `token`
+            CLI reads its credential from an environment variable). The three
+            interactive modes need `loginCheckArgs`, since that check is what
+            tells a member they are signed out; `none` must have none, and
+            `token` may have one. Omitted on write, it is
+            derived: no `loginArgs` is `none`, or `token` when there is a
+            `loginCheckArgs`; a trailing `--output-qrcode` is `qrcode`;
+            anything else is `browser`. Always present on read.
         source: { type: string, enum: [npm] }
         registryUrl:
           type: [string, "null"]

@@ -7,6 +7,25 @@ export interface CapabilityPackSkill {
 }
 
 /**
+ * How a member signs a connector in. `qrcode` / `browser` / `device_code`
+ * run `loginArgs` on this machine; `token` reads a credential from an
+ * environment variable; `none` has no login.
+ */
+export type CapabilityPackLoginMode = "none" | "qrcode" | "browser" | "device_code" | "token";
+
+export const CAPABILITY_PACK_LOGIN_MODES: readonly CapabilityPackLoginMode[] = [
+  "none",
+  "qrcode",
+  "browser",
+  "device_code",
+  "token",
+];
+
+export function isInteractiveLoginMode(mode: CapabilityPackLoginMode): boolean {
+  return mode === "qrcode" || mode === "browser" || mode === "device_code";
+}
+
+/**
  * A CLI the member's daemon installs with its managed Node.
  * `lockedVersion` is exact. The daemon does not upgrade it on its own.
  */
@@ -20,6 +39,7 @@ export interface CapabilityPackConnector {
   minVersion: string;
   loginCheckArgs: string[];
   loginArgs: string[];
+  loginMode: CapabilityPackLoginMode;
   source: "npm";
   registryUrl: string | null;
 }

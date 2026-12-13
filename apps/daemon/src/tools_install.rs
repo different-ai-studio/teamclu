@@ -32,7 +32,49 @@ pub struct ConnectorSpec {
     pub min_version: String,
     pub login_check_args: Vec<String>,
     pub login_args: Vec<String>,
+    pub login_mode: LoginMode,
     pub registry_url: Option<String>,
+}
+
+const QR_FLAG: &str = "--output-qrcode";
+
+/// How a member signs a connector in. Mirrors the catalog's `loginMode`
+/// (`services/fc/src/lib/validation/capability-pack.ts`); the daemon checks
+/// the argv against it again because it is the one spawning the process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginMode {
+    None,
+    Qrcode,
+    Browser,
+    DeviceCode,
+    Token,
+}
+
+impl LoginMode {
+    /// The mode of a connector written before `loginMode` existed.
+    pub fn derive(login_check_args: &[String], login_args: &[String]) -> Self {
+        match login_args.last() {
+            None if login_check_args.is_empty() => Self::None,
+            None => Self::Token,
+            Some(last) if last == QR_FLAG => Self::Qrcode,
+            Some(_) => Self::Browser,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Qrcode => "qrcode",
+            Self::Browser => "browser",
+            Self::DeviceCode => "device_code",
+            Self::Token => "token",
+        }
+    }
+
+    fn is_interactive(self) -> bool {
+        matches!(self, Self::Qrcode | Self::Browser | Self::DeviceCode)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -107,8 +149,47 @@ pub fn validate_spec(spec: &ConnectorSpec) -> Result<(), String> {
     }
     validate_argv(&spec.login_check_args)?;
     validate_argv(&spec.login_args)?;
+    validate_login_mode(spec)?;
     if let Some(url) = &spec.registry_url {
         validate_registry(url)?;
+    }
+    Ok(())
+}
+
+fn validate_login_mode(spec: &ConnectorSpec) -> Result<(), String> {
+    let mode = spec.login_mode.as_str();
+    let ends_with_qr = spec.login_args.last().is_some_and(|arg| arg == QR_FLAG);
+    match spec.login_mode {
+        LoginMode::None => {
+            if !spec.login_args.is_empty() || !spec.login_check_args.is_empty() {
+                return Err("loginMode none must have empty loginArgs and loginCheckArgs".into());
+            }
+        }
+        LoginMode::Token => {
+            if !spec.login_args.is_empty() {
+                return Err("loginMode token must have empty loginArgs".into());
+            }
+        }
+        LoginMode::Qrcode => {
+            if !ends_with_qr {
+                return Err(format!(
+                    "loginMode qrcode must have loginArgs ending in {QR_FLAG}"
+                ));
+            }
+        }
+        LoginMode::Browser | LoginMode::DeviceCode => {
+            if spec.login_args.is_empty() {
+                return Err(format!("loginMode {mode} must have loginArgs"));
+            }
+            if ends_with_qr {
+                return Err(format!(
+                    "loginArgs ending in {QR_FLAG} must use loginMode qrcode"
+                ));
+            }
+        }
+    }
+    if spec.login_mode.is_interactive() && spec.login_check_args.is_empty() {
+        return Err(format!("loginMode {mode} must have loginCheckArgs"));
     }
     Ok(())
 }
@@ -226,11 +307,15 @@ pub fn npm_install_args(prefix: &Path, package: &str, version: &str) -> Vec<Stri
     ]
 }
 
-/// Args actually executed. A trailing `--output-qrcode` receives the managed
-/// PNG path, and a noninteractive login does not open a browser.
-pub fn login_command_args(declared: &[String], qr_path: &Path) -> Vec<String> {
+/// Args actually executed. A QR login's trailing `--output-qrcode` receives
+/// the managed PNG path, and a noninteractive QR login does not also open a
+/// browser. Browser and device-code logins run exactly as declared.
+pub fn login_command_args(mode: LoginMode, declared: &[String], qr_path: &Path) -> Vec<String> {
     let mut args = declared.to_vec();
-    if args.last().is_some_and(|arg| arg == "--output-qrcode") {
+    if mode != LoginMode::Qrcode {
+        return args;
+    }
+    if args.last().is_some_and(|arg| arg == QR_FLAG) {
         args.push(qr_path.display().to_string());
     }
     if args.iter().any(|arg| arg == "--noninteractive")
@@ -582,28 +667,80 @@ pub fn remove_in(root: &Path, key: &str) -> Result<(), String> {
 #[serde(rename_all = "camelCase")]
 pub struct LoginView {
     pub id: String,
+    pub login_mode: LoginMode,
     pub state: String,
     pub exit_code: Option<i32>,
+    /// stdout and stderr interleaved as they arrive, ANSI escapes removed and
+    /// `\r` redraws collapsed. Updated while the login is still running,
+    /// because a device-code login prints the code and then waits.
     pub output: String,
     pub qr_png_base64: Option<String>,
 }
 
+/// Login runs longer than this are killed.
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
+/// Bytes of login output kept; older output is dropped from the front.
+const LOGIN_OUTPUT_CAP: usize = 16 * 1024;
+/// Exited sessions are forgotten this long after they end.
+const LOGIN_SESSION_TTL: Duration = Duration::from_secs(600);
+/// How long to keep draining pipes after the login exits. A browser the CLI
+/// launched can inherit them and keep them open indefinitely.
+const LOGIN_DRAIN_GRACE: Duration = Duration::from_secs(2);
+
 struct LoginSession {
+    login_mode: LoginMode,
     qr_path: PathBuf,
     state: String,
     exit_code: Option<i32>,
-    output: String,
+    output: Vec<u8>,
+    cancel_requested: bool,
+    finished_at: Option<std::time::Instant>,
 }
 
-fn login_sessions() -> &'static std::sync::Mutex<std::collections::HashMap<String, LoginSession>> {
-    static SESSIONS: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<String, LoginSession>>,
-    > = std::sync::OnceLock::new();
+type LoginSessions = std::sync::Mutex<std::collections::HashMap<String, LoginSession>>;
+
+fn login_sessions() -> &'static LoginSessions {
+    static SESSIONS: std::sync::OnceLock<LoginSessions> = std::sync::OnceLock::new();
     SESSIONS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn append_login_output(id: &str, chunk: &[u8]) {
+    let Ok(mut map) = login_sessions().lock() else {
+        return;
+    };
+    let Some(session) = map.get_mut(id) else {
+        return;
+    };
+    session.output.extend_from_slice(chunk);
+    if session.output.len() > LOGIN_OUTPUT_CAP {
+        let excess = session.output.len() - LOGIN_OUTPUT_CAP;
+        session.output.drain(..excess);
+    }
+}
+
+fn spawn_login_reader(
+    id: String,
+    mut pipe: impl Read + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        loop {
+            match pipe.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => append_login_output(&id, &buf[..n]),
+            }
+        }
+    })
 }
 
 pub fn start_login_in(root: &Path, spec: &ConnectorSpec) -> Result<String, String> {
     validate_spec(spec)?;
+    if !spec.login_mode.is_interactive() {
+        return Err(format!(
+            "loginMode {} has no interactive login",
+            spec.login_mode.as_str()
+        ));
+    }
     let version =
         current_version(root, &spec.key).ok_or_else(|| "connector is not installed".to_string())?;
     let bin = installed_bin(root, &spec.key, &version, &spec.detect_bin)
@@ -612,7 +749,7 @@ pub fn start_login_in(root: &Path, spec: &ConnectorSpec) -> Result<String, Strin
     let qr_dir = root.join("login");
     fs::create_dir_all(&qr_dir).map_err(|e| e.to_string())?;
     let qr_path = qr_dir.join(format!("{id}.png"));
-    let args = login_command_args(&spec.login_args, &qr_path);
+    let args = login_command_args(spec.login_mode, &spec.login_args, &qr_path);
     let mut child = std::process::Command::new(&bin)
         .no_window()
         .args(&args)
@@ -624,23 +761,51 @@ pub fn start_login_in(root: &Path, spec: &ConnectorSpec) -> Result<String, Strin
         .map_err(|e| format!("failed to start login: {e}"))?;
     {
         let mut map = login_sessions().lock().map_err(|e| e.to_string())?;
+        map.retain(|_, session| {
+            session
+                .finished_at
+                .is_none_or(|at| at.elapsed() < LOGIN_SESSION_TTL)
+        });
         map.insert(
             id.clone(),
             LoginSession {
+                login_mode: spec.login_mode,
                 qr_path: qr_path.clone(),
                 state: "running".into(),
                 exit_code: None,
-                output: String::new(),
+                output: Vec::new(),
+                cancel_requested: false,
+                finished_at: None,
             },
         );
     }
+    let readers: Vec<_> = [
+        child
+            .stdout
+            .take()
+            .map(|pipe| spawn_login_reader(id.clone(), pipe)),
+        child
+            .stderr
+            .take()
+            .map(|pipe| spawn_login_reader(id.clone(), pipe)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     let id_for_thread = id.clone();
     std::thread::spawn(move || {
         let started = std::time::Instant::now();
+        let cancelled = || {
+            login_sessions()
+                .lock()
+                .ok()
+                .and_then(|map| map.get(&id_for_thread).map(|s| s.cancel_requested))
+                .unwrap_or(false)
+        };
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break Some(status),
-                Ok(None) if started.elapsed() > Duration::from_secs(300) => {
+                Ok(None) if started.elapsed() > LOGIN_TIMEOUT || cancelled() => {
                     let _ = child.kill();
                     let _ = child.wait();
                     break None;
@@ -649,38 +814,96 @@ pub fn start_login_in(root: &Path, spec: &ConnectorSpec) -> Result<String, Strin
                 Err(_) => break None,
             }
         };
-        let mut output = String::new();
-        if let Some(mut stdout) = child.stdout.take() {
-            let _ = stdout.read_to_string(&mut output);
-        }
-        if output.len() > 4000 {
-            output.truncate(4000);
+        let drain_until = std::time::Instant::now() + LOGIN_DRAIN_GRACE;
+        while readers.iter().any(|r| !r.is_finished()) && std::time::Instant::now() < drain_until {
+            std::thread::sleep(Duration::from_millis(20));
         }
         if let Ok(mut map) = login_sessions().lock() {
             if let Some(session) = map.get_mut(&id_for_thread) {
                 session.state = "exited".into();
                 session.exit_code = status.and_then(|s| s.code());
-                session.output = output;
+                session.finished_at = Some(std::time::Instant::now());
             }
         }
     });
     Ok(id)
 }
 
+/// Ask a running login to stop. Returns `false` for an unknown id.
+pub fn cancel_login(id: &str) -> bool {
+    let Ok(mut map) = login_sessions().lock() else {
+        return false;
+    };
+    match map.get_mut(id) {
+        Some(session) => {
+            session.cancel_requested = true;
+            true
+        }
+        None => false,
+    }
+}
+
 pub fn login_view(id: &str) -> Option<LoginView> {
     let map = login_sessions().lock().ok()?;
     let session = map.get(id)?;
-    let qr_png_base64 = fs::read(&session.qr_path)
-        .ok()
+    let qr_png_base64 = (session.login_mode == LoginMode::Qrcode)
+        .then(|| fs::read(&session.qr_path).ok())
+        .flatten()
         .filter(|bytes| bytes.starts_with(b"\x89PNG"))
         .map(base64_encode);
     Some(LoginView {
         id: id.to_string(),
+        login_mode: session.login_mode,
         state: session.state.clone(),
         exit_code: session.exit_code,
-        output: session.output.clone(),
+        output: clean_terminal_output(&String::from_utf8_lossy(&session.output)),
         qr_png_base64,
     })
+}
+
+/// Terminal output as a reader would see it: ANSI escape sequences removed,
+/// and a line redrawn with `\r` (spinners, progress) reduced to its last
+/// non-empty state.
+pub fn clean_terminal_output(raw: &str) -> String {
+    let mut text = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            text.push(c);
+            continue;
+        }
+        match chars.next() {
+            // CSI: parameters, then one final byte in @..~
+            Some('[') => {
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            // OSC: up to BEL or ESC \
+            Some(']') => {
+                while let Some(next) = chars.next() {
+                    if next == '\u{7}' {
+                        break;
+                    }
+                    if next == '\u{1b}' {
+                        chars.next_if_eq(&'\\');
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    text.split('\n')
+        .map(|line| {
+            line.split('\r')
+                .rfind(|segment| !segment.is_empty())
+                .unwrap_or("")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn base64_encode(bytes: Vec<u8>) -> String {
@@ -726,8 +949,158 @@ mod tests {
                 "--noninteractive".into(),
                 "--output-qrcode".into(),
             ],
+            login_mode: LoginMode::Qrcode,
             registry_url: None,
         }
+    }
+
+    fn argv(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn login_mode_is_derived_from_older_argv() {
+        let spec = wecom();
+        assert_eq!(
+            LoginMode::derive(&spec.login_check_args, &spec.login_args),
+            LoginMode::Qrcode
+        );
+        assert_eq!(
+            LoginMode::derive(&argv(&["whoami"]), &argv(&["login"])),
+            LoginMode::Browser
+        );
+        assert_eq!(LoginMode::derive(&argv(&["whoami"]), &[]), LoginMode::Token);
+        assert_eq!(LoginMode::derive(&[], &[]), LoginMode::None);
+    }
+
+    #[test]
+    fn login_mode_must_agree_with_the_argv() {
+        let mut spec = wecom();
+        spec.login_mode = LoginMode::Browser;
+        assert!(validate_spec(&spec).is_err());
+
+        spec.login_args = argv(&["login"]);
+        validate_spec(&spec).unwrap();
+        spec.login_check_args.clear();
+        assert!(validate_spec(&spec).is_err());
+
+        spec.login_mode = LoginMode::Token;
+        assert!(validate_spec(&spec).is_err());
+        spec.login_args.clear();
+        validate_spec(&spec).unwrap();
+
+        spec.login_mode = LoginMode::None;
+        validate_spec(&spec).unwrap();
+        spec.login_check_args = argv(&["whoami"]);
+        assert!(validate_spec(&spec).is_err());
+
+        spec.login_mode = LoginMode::DeviceCode;
+        assert!(validate_spec(&spec).is_err());
+        spec.login_args = argv(&["auth", "login", "--device"]);
+        validate_spec(&spec).unwrap();
+    }
+
+    #[test]
+    fn login_mode_reads_the_catalog_spelling() {
+        let mode: LoginMode = serde_json::from_str("\"device_code\"").unwrap();
+        assert_eq!(mode, LoginMode::DeviceCode);
+        let mode: LoginMode = serde_json::from_str("\"qrcode\"").unwrap();
+        assert_eq!(mode, LoginMode::Qrcode);
+        assert!(serde_json::from_str::<LoginMode>("\"magic\"").is_err());
+    }
+
+    #[test]
+    fn a_non_interactive_mode_has_no_login_to_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut spec = wecom();
+        spec.login_mode = LoginMode::Token;
+        spec.login_args.clear();
+        let err = start_login_in(dir.path(), &spec).unwrap_err();
+        assert!(err.contains("no interactive login"), "{err}");
+    }
+
+    #[test]
+    fn browser_and_device_code_logins_run_as_declared() {
+        let qr = Path::new("/cache/tools/login/abc.png");
+        let declared = argv(&["auth", "login", "--noninteractive"]);
+        assert_eq!(
+            login_command_args(LoginMode::Browser, &declared, qr),
+            declared
+        );
+        assert_eq!(
+            login_command_args(LoginMode::DeviceCode, &declared, qr),
+            declared
+        );
+    }
+
+    #[test]
+    fn terminal_output_drops_escapes_and_redraws() {
+        let raw = "\u{1b}[1mOpen\u{1b}[0m https://example.com/device\n\
+                   \u{1b}]8;;https://x\u{1b}\\link\u{1b}]8;;\u{7}\n\
+                   waiting |\rwaiting /\rwaiting -\n\
+                   code: ABCD-1234\r\n";
+        assert_eq!(
+            clean_terminal_output(raw),
+            "Open https://example.com/device\nlink\nwaiting -\ncode: ABCD-1234\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn login_output_streams_before_the_process_exits() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let prefix = prefix_dir(root, "fake-cli", "1.0.0");
+        let bin_dir = prefix.join("node_modules").join(".bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let bin = bin_dir.join("fake-cli");
+        fs::write(
+            &bin,
+            "#!/bin/sh\necho 'visit https://example.com/device'\necho 'code: WXYZ-0000' >&2\nsleep 30\n",
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::write(root.join("fake-cli").join("current"), "1.0.0").unwrap();
+        let spec = ConnectorSpec {
+            key: "fake-cli".into(),
+            npm_package: "fake-cli".into(),
+            locked_version: "1.0.0".into(),
+            detect_bin: "fake-cli".into(),
+            detect_args: argv(&["--version"]),
+            min_version: "1.0.0".into(),
+            login_check_args: argv(&["whoami"]),
+            login_args: argv(&["login"]),
+            login_mode: LoginMode::DeviceCode,
+            registry_url: None,
+        };
+        let id = start_login_in(root, &spec).unwrap();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let view = loop {
+            let view = login_view(&id).unwrap();
+            if view.output.contains("WXYZ-0000") && view.output.contains("example.com") {
+                break view;
+            }
+            assert!(std::time::Instant::now() < deadline, "no output: {view:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert_eq!(view.state, "running");
+        assert_eq!(view.login_mode, LoginMode::DeviceCode);
+        assert!(view.qr_png_base64.is_none());
+
+        assert!(cancel_login(&id));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while login_view(&id).unwrap().state != "exited" {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "cancel did not stop the login"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!cancel_login("missing"));
     }
 
     #[test]
@@ -773,7 +1146,11 @@ mod tests {
 
     #[test]
     fn login_argv_receives_the_managed_qr_path_and_skips_the_browser() {
-        let args = login_command_args(&wecom().login_args, Path::new("/cache/tools/login/abc.png"));
+        let args = login_command_args(
+            LoginMode::Qrcode,
+            &wecom().login_args,
+            Path::new("/cache/tools/login/abc.png"),
+        );
         assert_eq!(
             args,
             vec![
