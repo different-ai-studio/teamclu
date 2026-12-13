@@ -49,6 +49,7 @@ import { reportDevicePermissionDefault } from '@/lib/teamclu/sync-session-permis
 import { NOTIFICATION_LEVEL_KEY } from '@/lib/ui/notification-service'
 import { LanguageSettingCard } from './LanguageSettingCard'
 import { PasswordCard } from './PasswordCard'
+import { WecomAccountLinkCard } from './WecomAccountLinkCard'
 import { getEffectiveServerConfig, type ServerConfig } from '@/lib/config/server-config'
 import { fetchAndApplyBootstrap } from '@/lib/config/bootstrap'
 import { useAuthStore } from '@/stores/auth-store'
@@ -264,6 +265,7 @@ export const GeneralSection = React.memo(function GeneralSection() {
       ) : null}
 
       <PasswordCard />
+      {isTauri() && <WecomAccountLinkCard />}
 
       {currentTeamId ? (
         <SettingCard>

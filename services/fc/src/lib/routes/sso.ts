@@ -6,6 +6,7 @@
 import { WECOM_APP_CALLBACK } from "../sso/wecom-app-flow.js";
 import { ApiError, extractBearerToken } from "../http-utils.js";
 import { requestOrigin } from "../team-llm-defaults.js";
+import { resolveClientIp } from "../rate-limit.js";
 
 function sso(ctx) {
   const service = ctx.repository?.ssoService?.();
@@ -31,6 +32,22 @@ function text(status: number, body: string) {
 function origin(ctx): string | null {
   return requestOrigin((name) => ctx.getHeader(name));
 }
+
+async function browserResponse(response: Response) {
+  return {
+    statusCode: response.status,
+    headers: Object.fromEntries(response.headers),
+    binary: { bytes: Buffer.from(await response.arrayBuffer()), mime: "text/html; charset=utf-8" },
+  };
+}
+
+function linking(ctx) {
+  const service = sso(ctx).wecomLink;
+  if (!service) throw new ApiError(501, "not_implemented", "WeCom email linking is unavailable");
+  return service;
+}
+
+const source = (ctx) => resolveClientIp((name) => ctx.getHeader(name)).ip ?? "unknown";
 
 export function registerSso(router) {
   router.get("/v1/auth/sso/:provider/authorize", { auth: "none", noStore: true }, async (ctx) => {
@@ -89,7 +106,8 @@ export function registerSso(router) {
   router.get(WECOM_APP_CALLBACK, { auth: "none", noStore: true }, async (ctx) => {
     const appFlow = sso(ctx).wecomApps;
     if (!appFlow) throw new ApiError(501, "not_implemented", "WeCom app login is not enabled");
-    return { redirect: await appFlow.callback(ctx.query.get("state"), ctx.query.get("code")) };
+    const out = await appFlow.callback(ctx.query.get("state"), ctx.query.get("code"));
+    return out instanceof Response ? browserResponse(out) : { redirect: out };
   });
 
   router.get("/v1/auth/sso/:provider/callback", { auth: "none", noStore: true }, async (ctx) => {
@@ -99,9 +117,49 @@ export function registerSso(router) {
       code: ctx.query.get("code"),
       state: ctx.query.get("state"),
     });
+    if (out instanceof Response) return browserResponse(out);
     if ("redirect" in out) return { redirect: out.redirect };
     return html(out.status, out.html);
   });
+
+  router.get("/v1/auth/sso/wecom/link", { auth: "none", noStore: true }, async (ctx) => {
+    const service = ctx.repository?.ssoService?.()?.wecomLink;
+    if (!service) return { body: { enabled: false, binding: null } };
+    return { body: await service.status(extractBearerToken(ctx.headers)) };
+  });
+  router.post("/v1/auth/sso/wecom/link/authorize", { auth: "none", noStore: true }, async (ctx) => ({
+    body: { url: await sso(ctx).settingsWecomAuthorize(extractBearerToken(ctx.headers)) },
+  }));
+  router.post("/v1/auth/sso/wecom/link/unlink/send", { auth: "none", noStore: true }, async (ctx) => ({
+    body: await linking(ctx).sendUnlinkCode(extractBearerToken(ctx.headers), source(ctx)),
+  }));
+  router.post("/v1/auth/sso/wecom/link/unlink", { auth: "none", noStore: true }, async (ctx) => {
+    const { flowId, challengeId, code } = ctx.json ?? {};
+    if (typeof flowId !== "string" || !/^[a-f0-9-]{36}$/.test(flowId) ||
+        typeof challengeId !== "string" || !/^[a-f0-9-]{36}$/.test(challengeId) ||
+        typeof code !== "string" || !/^\d{6}$/.test(code)) throw new ApiError(400, "validation_failed", "Invalid verification");
+    await linking(ctx).unlink(extractBearerToken(ctx.headers), { flowId, challengeId, code });
+    return { statusCode: 204 };
+  });
+  const emailPath = "/v1/auth/sso/wecom/email";
+  const browser = (method: string, action: string) => async (ctx) => browserResponse(await linking(ctx).handleBrowser({
+    method, action, cookie: ctx.getHeader("cookie"), userAgent: ctx.getHeader("user-agent"),
+    url: new URL(ctx.event.rawPath ?? emailPath, "https://local.invalid"),
+    source: source(ctx), form: method === "POST" ? new URLSearchParams(ctx.rawBody?.toString("utf8") ?? "") : undefined,
+    finish: (flow, userId) => sso(ctx).finishWecomLink(flow, userId),
+  }));
+  router.get(emailPath, { auth: "none", noStore: true }, browser("GET", ""));
+  router.get(`${emailPath}/prefill-callback`, { auth: "none", noStore: true }, async (ctx) => {
+    const url = new URL(emailPath, "https://local.invalid");
+    url.search = ctx.query.toString();
+    return browserResponse(await linking(ctx).handleBrowser({
+      method: "GET", action: "prefill-callback", url, source: source(ctx),
+      finish: (flow, userId) => sso(ctx).finishWecomLink(flow, userId),
+    }));
+  });
+  for (const action of ["send", "verify", "prefill"]) {
+    router.post(`${emailPath}/${action}`, { auth: "none", noStore: true, rawBody: true, maxBodyBytes: 4096 }, browser("POST", action));
+  }
 
   router.post("/v1/auth/sso/exchange", { auth: "none", noStore: true }, async (ctx) => {
     const body = ctx.json ?? {};

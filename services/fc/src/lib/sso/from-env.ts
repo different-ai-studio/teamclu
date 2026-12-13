@@ -36,6 +36,9 @@ import { ApiError } from "../http-utils.js";
 import { createSsoService, type SsoService, type WecomSsoConfig } from "./sso-service.js";
 import { createSupabaseSsoStore } from "./supabase-store.js";
 import { createWecomClient } from "./wecom-client.js";
+import { createWecomEmailDelivery } from "./wecom-email-link-mail.js";
+import { createWecomLinkManagement } from "./wecom-email-link-management.js";
+import { createWecomLinkManagementStore } from "./wecom-email-link-store.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -101,6 +104,22 @@ function readRelayUrls(raw: string | undefined): string[] | undefined {
 
 let cached: { key: string; service: SsoService | null } | null = null;
 
+function readDirectoryAgents(raw: string | undefined) {
+  const agents: Record<string, { corpId: string; agentId: string }> = Object.create(null);
+  if (!raw) return agents;
+  try {
+    for (const [tenant, value] of Object.entries(JSON.parse(raw) as Record<string, any>)) {
+      if (/^(ww|wp)[A-Za-z0-9]+$/.test(tenant) && typeof value?.corpId === "string" &&
+          /^ww[A-Za-z0-9]+$/.test(value.corpId) && typeof value.agentId === "string" && /^\d+$/.test(value.agentId)) {
+        agents[tenant] = { corpId: value.corpId, agentId: value.agentId };
+      }
+    }
+  } catch {
+    console.error("WeCom optional directory OAuth app configuration could not be read");
+  }
+  return agents;
+}
+
 export function ssoServiceFromEnv(args: {
   env: Env;
   supabaseUrl: string;
@@ -115,7 +134,10 @@ export function ssoServiceFromEnv(args: {
   const wecomAppLoginOrigin = env.WECOM_APPS_LOGIN_ENABLED === "1" && loginDomain && /^[a-z0-9.-]+$/.test(loginDomain)
     ? `https://${loginDomain}`
     : undefined;
-  const key = JSON.stringify([supabaseUrl, publishableKey, !!serviceRoleKey, wecomConfig, wecomAppLoginOrigin]);
+  const wecomLinkRequired = env.WECOM_EMAIL_LINKING_ENABLED === "1";
+  const key = JSON.stringify([supabaseUrl, publishableKey, serviceRoleKey, wecomConfig, wecomAppLoginOrigin,
+    wecomLinkRequired, env.WECOM_EMAIL_OTP_KEY, env.WECOM_EMAIL_DIRECTORY_AGENTS, env.WECOM_EMAIL_SMTP_HOST,
+    env.WECOM_EMAIL_SMTP_PORT, env.WECOM_EMAIL_SMTP_FROM, env.WECOM_EMAIL_SMTP_USER, env.WECOM_EMAIL_SMTP_PASSWORD]);
   if (cached?.key === key) return cached.service;
 
   let service: SsoService | null = null;
@@ -127,12 +149,25 @@ export function ssoServiceFromEnv(args: {
       serviceRoleKey,
       createClient: args.createClient ?? defaultCreateClient,
     });
+    const client = createWecomClient({ fetchImpl, loadSuiteTicket: (suiteId) => store.loadSuiteTicket("wecom", suiteId) });
+    const smtp = wecomLinkRequired ? createWecomEmailDelivery(env) : null;
+    const otpKey = env.WECOM_EMAIL_OTP_KEY ?? "";
+    const origin = wecomConfig.redirectBaseUrl?.replace(/\/$/, "");
+    const wecomLink = smtp && /^[a-fA-F0-9]{64}$/.test(otpKey) && origin && /^https:\/\/[a-zA-Z0-9.-]+$/.test(origin)
+      ? createWecomLinkManagement({
+          store: createWecomLinkManagementStore((args.createClient ?? defaultCreateClient)(supabaseUrl, serviceRoleKey,
+            { auth: { persistSession: false, autoRefreshToken: false } })),
+          client, apiOrigin: origin, challengeKey: Buffer.from(otpKey, "hex"), deliverCode: smtp,
+          directoryAgents: readDirectoryAgents(env.WECOM_EMAIL_DIRECTORY_AGENTS),
+        })
+      : undefined;
     service = createSsoService({
       store,
       wecomAppLoginOrigin,
+      wecomLink, wecomLinkRequired,
       wecom: {
         config: wecomConfig,
-        client: createWecomClient({ fetchImpl, loadSuiteTicket: (suiteId) => store.loadSuiteTicket("wecom", suiteId) }),
+        client,
       },
       relayFetch: fetchImpl,
       allowedRedirectSchemes: (env.SSO_ALLOWED_REDIRECT_SCHEMES ?? "")

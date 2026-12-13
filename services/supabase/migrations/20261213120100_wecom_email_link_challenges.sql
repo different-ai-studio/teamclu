@@ -45,11 +45,13 @@ begin
     return null;
   end if;
 
-  perform 1 from amux.sso_org_bindings b
-   where b.provider = 'wecom' and b.tenant_id = v_flow.tenant_id
-     and b.org_id = v_flow.org_id and b.created_at = v_flow.binding_created_at
-   for share;
-  if not found then return null; end if;
+  if v_flow.purpose = 'link' then
+    perform 1 from amux.sso_org_bindings b
+     where b.provider = 'wecom' and b.tenant_id = v_flow.tenant_id
+       and b.org_id = v_flow.org_id and b.created_at = v_flow.binding_created_at
+     for share;
+    if not found then return null; end if;
+  end if;
 
   perform pg_advisory_xact_lock(hashtextextended('wecom-email-otp:source:' || p_source_hash, 0));
   perform pg_advisory_xact_lock(hashtextextended('wecom-email-otp:address:' || p_email, 0));
@@ -96,11 +98,13 @@ begin
    where f.id = p_flow_id and f.completed_at is null for update;
   if not found or v_flow.expires_at <= clock_timestamp() then return false; end if;
 
-  perform 1 from amux.sso_org_bindings b
-   where b.provider = 'wecom' and b.tenant_id = v_flow.tenant_id
-     and b.org_id = v_flow.org_id and b.created_at = v_flow.binding_created_at
-   for share;
-  if not found then return false; end if;
+  if v_flow.purpose = 'link' then
+    perform 1 from amux.sso_org_bindings b
+     where b.provider = 'wecom' and b.tenant_id = v_flow.tenant_id
+       and b.org_id = v_flow.org_id and b.created_at = v_flow.binding_created_at
+     for share;
+    if not found then return false; end if;
+  end if;
 
   select c.* into v_challenge from amux.wecom_email_link_challenges c
    where c.id = p_challenge_id and c.flow_id = p_flow_id for update;

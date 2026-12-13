@@ -20,6 +20,16 @@ create table amux.wecom_email_link_flows (
   proof_hash text check (proof_hash ~ '^[a-f0-9]{64}$'),
   -- Set only for a flow started in the authenticated account settings.
   initiated_by uuid references auth.users(id) on delete cascade,
+  purpose text not null default 'link' check (purpose in ('link', 'unlink')),
+  target_linked_at timestamptz,
+  check ((purpose = 'link' and target_linked_at is null)
+    or (purpose = 'unlink' and initiated_by is not null and target_linked_at is not null)),
+  browser_hash text check (browser_hash ~ '^[a-f0-9]{64}$'),
+  sso_login_state text unique references amux.sso_flows(state) on delete cascade,
+  app_login_state text unique references amux.wecom_app_login_flows(state) on delete cascade,
+  prefill_state_hash text unique check (prefill_state_hash ~ '^[a-f0-9]{64}$'),
+  prefill_email text,
+  check (sso_login_state is null or app_login_state is null),
   expected_user_id uuid references auth.users(id) on delete cascade,
   completed_user_id uuid references auth.users(id) on delete cascade,
   completed_at timestamptz,
@@ -33,12 +43,23 @@ create index wecom_email_link_flows_expires_idx on amux.wecom_email_link_flows(e
 alter table amux.wecom_email_link_flows enable row level security;
 revoke all on amux.wecom_email_link_flows from public, anon, authenticated;
 grant select, insert, delete on amux.wecom_email_link_flows to service_role;
-grant update (verified_email, proof_hash, expected_user_id) on amux.wecom_email_link_flows to service_role;
+grant update (verified_email, proof_hash, expected_user_id, prefill_state_hash, prefill_email)
+  on amux.wecom_email_link_flows to service_role;
 
 alter table amux.sso_identities add column verified_email_linked_at timestamptz;
 create unique index sso_verified_email_one_wecom_per_user_idx
   on amux.sso_identities(user_id)
   where provider = 'wecom' and verified_email_linked_at is not null;
+
+create table amux.wecom_revoked_subjects (
+  tenant_id text not null,
+  subject text not null,
+  org_id uuid not null references public.orgs(id) on delete cascade,
+  revoked_at timestamptz not null default now(),
+  primary key (tenant_id, subject, org_id)
+);
+alter table amux.wecom_revoked_subjects enable row level security;
+revoke all on amux.wecom_revoked_subjects from public, anon, authenticated, service_role;
 
 -- For verified-email sign-ins, treat roles other than the built-in ordinary
 -- member role as ineligible. Check both the collaboration and partner grants
@@ -117,7 +138,7 @@ declare
   v_now timestamptz := clock_timestamp();
 begin
   select f.* into v_flow from amux.wecom_email_link_flows f
-   where f.id = p_flow_id for update;
+   where f.id = p_flow_id and f.purpose = 'link' for update;
   if not found or v_flow.expires_at <= v_now or v_flow.proof_hash is null
      or v_flow.proof_hash is distinct from p_proof_hash then
     return query select 'invalid_proof'::text, null::uuid;
@@ -141,6 +162,16 @@ begin
     'sso:wecom:' || v_flow.tenant_id || ':' || v_flow.subject || ':' || v_flow.org_id::text, 0));
   v_now := clock_timestamp();
   if v_flow.expires_at <= v_now then
+    return query select 'invalid_proof'::text, null::uuid;
+    return;
+  end if;
+
+  -- A revoked link invalidates all older pending flows without taking
+  -- their row locks in the unlink transaction.
+  if exists (
+    select 1 from amux.wecom_revoked_subjects r where r.tenant_id = v_flow.tenant_id
+      and r.org_id = v_flow.org_id and r.subject = v_flow.subject and r.revoked_at >= v_flow.created_at
+  ) then
     return query select 'invalid_proof'::text, null::uuid;
     return;
   end if;

@@ -1057,9 +1057,12 @@ async function completeWecom(url: URL, req: Request, deps: LoginServiceDeps, env
   }
   const clear = clearSessionCookie(WECOM_APP_NONCE_COOKIE, secure);
   if (!flow.userId) return redirect(flowUrl("/", ctx, { wecom_failed: "1" }), [clear]);
+  if (flow.linkedAt && !(await deps.wecomApps.checkLink?.(flow.userId, {
+    orgId: flow.orgId, tenantId: flow.tenantId, linkedAt: flow.linkedAt,
+  }).catch(() => false))) return redirect(flowUrl("/", ctx, { wecom_failed: "1" }), [clear]);
   return bounceWithSso(ctx, {
     sub: flow.userId, email: `${flow.userId}@teamclu.wecom`,
-    wecom: { orgId: flow.orgId, tenantId: flow.tenantId },
+    wecom: { orgId: flow.orgId, tenantId: flow.tenantId, ...(flow.linkedAt ? { linkedAt: flow.linkedAt } : {}) },
   }, secure, [clear]);
 }
 
@@ -1094,7 +1097,8 @@ async function handleRoot(
   const silent = !!ctx.wecomTenantId && isWecomBrowser(req);
   const wecomFailed = url.searchParams.get("wecom_failed") === "1";
   if (!wecomFailed && session?.wecom?.orgId === ctx.app.orgId &&
-      session?.wecom?.tenantId === ctx.wecomTenantId && ctx.wecomTenantId) {
+      session.wecom.tenantId === ctx.wecomTenantId && ctx.wecomTenantId &&
+      (!session.wecom.linkedAt || await deps.wecomApps?.checkLink?.(session.sub, session.wecom).catch(() => false))) {
     return bounceWithCode(ctx, session);
   }
   if (silent && !wecomFailed && !url.searchParams.has("method")) {

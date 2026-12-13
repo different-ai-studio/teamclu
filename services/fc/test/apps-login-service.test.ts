@@ -1022,6 +1022,8 @@ test("WeCom apps use silent login only in WeCom and expose QR to regular browser
 function wecomTestFlow() {
   const starts: Parameters<NonNullable<LoginServiceDeps["wecomApps"]>["start"]>[0][] = [];
   const wecomApps: NonNullable<LoginServiceDeps["wecomApps"]> = {
+    checkLink: undefined,
+    async complete() { throw new Error("not used"); },
     async bindingForOrg() { return { tenantId: "bound-corp" }; },
     async start(args) { starts.push(args); return "https://open.weixin.qq.com/connect/oauth2/authorize"; },
     async callback() { throw new Error("not used"); },

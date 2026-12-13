@@ -2673,6 +2673,17 @@
       "displayNameDesc": "The name teammates see for you",
       "displayNamePlaceholder": "Your name",
       "displayNameError": "Could not update display name",
+      "wecomAccount": {
+        "title": "Third-party sign-in",
+        "provider": "WeCom",
+        "waiting": "Scan in WeCom and finish linking in your browser.",
+        "unlinked": "Not linked",
+        "unlink": "Unlink",
+        "link": "Link WeCom",
+        "code": "Verification code for {{email}}",
+        "confirmUnlink": "Confirm unlink",
+        "error": "Could not update WeCom linking. Try again."
+      },
       "passwordTitle": "Password",
       "passwordDesc": "Set or change the password for this account. After saving, you can sign in with your email and this password.",
       "newPassword": "New password",

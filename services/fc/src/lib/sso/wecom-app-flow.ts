@@ -25,9 +25,10 @@ export type WecomAppFlowRow = {
   consumedAt: string | null;
   handoffHash: string | null;
   userId: string | null;
+  linkedAt?: string | null;
 };
 
-type CallbackResult = Pick<WecomAppFlowRow, "handoffHash" | "userId" | "expiresAt">;
+type CallbackResult = Pick<WecomAppFlowRow, "handoffHash" | "userId" | "expiresAt" | "linkedAt">;
 
 export type WecomAppFlowStore = {
   create(row: WecomAppFlowRow): Promise<void>;
@@ -51,15 +52,27 @@ export function createWecomAppFlow(deps: {
   bindingForOrg(orgId: string): Promise<{ tenantId: string } | null>;
   resolveIdentity(args: {
     orgId: string; mode: WecomAppMode; code: string; tenantId: string;
-  }): Promise<{ sub: string; email: string }>;
+  }, state: string): Promise<{ sub: string; email: string; linkedAt?: string | null } | Response>;
+  checkLink?: (userId: string, scope: WecomSessionScope) => Promise<boolean>;
   now?: () => number;
 }) {
   const time = (offset = 0) => new Date((deps.now ?? Date.now)() + offset * 1000).toISOString();
   const invalid = () => new ApiError(400, "validation_failed", "This WeCom login is missing, expired or already used");
   const matchesBinding = async (orgId: string, tenantId: string) =>
     (await deps.bindingForOrg(orgId))?.tenantId === tenantId;
+  async function complete(state: string, userId: string | null, linkedAt?: string | null) {
+    const handoff = newToken();
+    await deps.store.finishCallback(state, {
+      handoffHash: hash(handoff), userId, expiresAt: time(HANDOFF_TTL_SECONDS), linkedAt,
+    });
+    const target = new URL(WECOM_APP_COMPLETE, deps.loginOrigin);
+    target.searchParams.set("handoff", handoff);
+    return target.href;
+  }
   return {
     bindingForOrg: deps.bindingForOrg,
+    checkLink: deps.checkLink,
+    complete,
 
     async start(args: {
       appId: string; orgId: string; origin: string; next: string; mode: WecomAppMode; browserNonce: string;
@@ -87,12 +100,15 @@ export function createWecomAppFlow(deps: {
       if (!flow) throw invalid();
 
       let userId: string | null = null;
+      let linkedAt: string | null | undefined;
       if (code && code.length <= 512) {
         try {
           const user = await deps.resolveIdentity({
             orgId: flow.orgId, mode: flow.mode, code, tenantId: flow.tenantId,
-          });
+          }, flow.state);
+          if (user instanceof Response) return user;
           userId = user.sub;
+          linkedAt = user.linkedAt;
         } catch (error) {
           // Provider codes and identity details must stay out of request logs.
           if (!(error instanceof ApiError && error.statusCode === 403)) {
@@ -101,13 +117,7 @@ export function createWecomAppFlow(deps: {
         }
       }
 
-      const handoff = newToken();
-      await deps.store.finishCallback(state, {
-        handoffHash: hash(handoff), userId, expiresAt: time(HANDOFF_TTL_SECONDS),
-      });
-      const target = new URL(WECOM_APP_COMPLETE, deps.loginOrigin);
-      target.searchParams.set("handoff", handoff);
-      return target.href;
+      return complete(state, userId, linkedAt);
     },
 
     async handoff(handoff: string, nonce: string) {

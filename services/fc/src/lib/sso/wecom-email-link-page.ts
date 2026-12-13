@@ -3,9 +3,9 @@ import { esc, page, type PageApp } from "../apps-auth-page.js";
 type EmailLinkPage = {
   csrfToken: string;
   app?: PageApp;
-  error?: "business_email_missing" | "account_already_linked" | "invalid_code" | "account_unavailable";
+  error?: keyof typeof errorMessages;
 } & (
-  | { step: "email"; prefill?: string; canFetchWecomEmail: boolean }
+  | { step: "email"; prefill?: string; canFetchWecomEmail: boolean; authorizationUrl?: string }
   | { step: "code"; email: string; challenge: string }
 );
 
@@ -13,6 +13,8 @@ const errorMessages = {
   business_email_missing: "没有从企业微信获取到企业邮箱，请填写你的邮箱。",
   account_already_linked: "这个 TeamClu 账号已经绑定了另一个企业微信。请先使用邮箱登录，在账号设置中管理原绑定。",
   invalid_code: "验证码无效或已过期，请重新输入或获取验证码。",
+  invalid_email: "请输入有效的邮箱地址。",
+  retry_send: "暂时无法发送验证码，请稍后重试。",
   account_unavailable: "这个邮箱暂时无法关联，请检查账号所属组织后重试。",
 } as const;
 
@@ -39,5 +41,8 @@ export function renderWecomEmailLinkPage(state: EmailLinkPage): Response {
       `<form method="post" action="/v1/auth/sso/wecom/email/send">${csrf}` +
       `<input type="hidden" name="email" value="${esc(state.email)}">` +
       `<button class="link" type="submit">重新发送</button></form></div>`;
-  return page(title, `<h1>${title}</h1>${message}${form}`, 200, { app: state.app });
+  const handoff = state.step === "email" && state.authorizationUrl
+    ? `<p class="note"><a href="${esc(state.authorizationUrl)}" rel="noreferrer">在手机企业微信打开授权链接</a>，授权后返回此页刷新。</p>`
+    : "";
+  return page(title, `<h1>${title}</h1>${message}${handoff}${form}`, 200, { app: state.app });
 }
