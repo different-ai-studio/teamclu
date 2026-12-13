@@ -41,6 +41,12 @@ def upload_bucket():
     return oss2.Bucket(auth, _with_scheme(endpoint), os.environ['OSS_BUCKET'])
 
 
+def origin_bucket():
+    """Read from the configured OSS origin rather than the upload accelerator."""
+    auth = oss2.Auth(os.environ['OSS_ACCESS_KEY_ID'], os.environ['OSS_ACCESS_KEY_SECRET'])
+    return oss2.Bucket(auth, _with_scheme(os.environ['OSS_ENDPOINT']), os.environ['OSS_BUCKET'])
+
+
 def put_file(bucket, key, path, headers=None):
     """Upload one file, retrying stalls and resuming multipart uploads."""
     store = oss2.ResumableStore(root=os.path.join(tempfile.gettempdir(), 'oss-resume'))

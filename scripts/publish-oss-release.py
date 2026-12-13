@@ -12,16 +12,20 @@ brand-specific wording from brand.json's `page` block. Brands do not get their
 own HTML — that would refork the maintenance we just merged.
 """
 
-import glob
 import hashlib
 import html
 import json
 import os
+from pathlib import Path
 import sys
 from datetime import datetime, timedelta, timezone
 
 import oss2
-from oss_upload import upload_bucket
+from oss_upload import origin_bucket, upload_bucket
+from beta_windows_release import (
+    DOMESTIC_CDN, PREFIX, accepted_manifest, assert_domestic, digest, ensure_public_baseline, json_bytes,
+    manifest_data, read_fragments,
+)
 
 DEFAULT_ACCENT = "#ff8b7b"
 DEFAULT_ACCENT2 = "#ff6b5a"
@@ -283,19 +287,7 @@ def main() -> int:
 
     scheme = (build_config.get("app") or {}).get("scheme") or "teamclu"
 
-    platforms = {}       # for latest.json (updater)
-    downloads = []       # desktop installers (user-facing)
-    amuxd_downloads = []  # standalone amuxd daemon binaries
-    for frag_file in glob.glob("frags/*.json"):
-        with open(frag_file) as f:
-            frag = json.load(f)
-        # Standalone-amuxd fragments carry an 'amuxd' key instead of the
-        # updater/platform shape the desktop fragments use.
-        if "amuxd" in frag:
-            amuxd_downloads.append(frag["amuxd"])
-            continue
-        platforms[frag["platform"]] = frag["updater"]
-        downloads.extend(frag.get("downloads", []))
+    platforms, downloads, amuxd_downloads = read_fragments()
     if not platforms:
         print("::error::No updater fragments found — nothing to publish")
         return 1
@@ -329,13 +321,16 @@ def main() -> int:
 
     pub_date = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
-    manifest = {
-        "version": version,
-        "notes": f"{app_name} {tag}",
-        "pub_date": pub_date,
-        "platforms": platforms,
-    }
-    manifest_str = json.dumps(manifest, indent=2) + "\n"
+    gated = os.environ.get("BRAND") == "teamclu" or (cdn == DOMESTIC_CDN and prefix == PREFIX)
+    if gated:
+        assert_domestic()
+        source = origin_bucket()
+        public_manifest, proof = accepted_manifest(
+            Path("candidate"), Path("upgrade-proof/upgrade-results.json"), source, tag, app_name, platforms, downloads,
+        )
+        pub_date = json.loads(public_manifest)["pub_date"]
+    else:
+        public_manifest = json_bytes(manifest_data(tag, app_name, platforms, pub_date))
 
     # The pointer a standalone amuxd polls: `amuxd update` and its background
     # check (apps/daemon/src/self_update.rs). Platform keys are "<os>-<arch>"
@@ -666,9 +661,10 @@ Write-Host 'Done. amuxd is running as a background service. Check: amuxd status'
     short_cache = {"Cache-Control": "max-age=60, must-revalidate"}
     json_ct = {"Content-Type": "application/json; charset=utf-8"}
 
-    # Mutable root pointer the installed app polls — must re-validate.
-    bucket.put_object(f"{prefix}/latest.json", manifest_str.encode(), headers={**short_cache, **json_ct})
-    bucket.put_object(f"{prefix}/{tag}/latest.json", manifest_str.encode(), headers=json_ct)
+    # First-party latest.json is the commit point, after the accepted release's other writes.
+    if not gated:
+        bucket.put_object(f"{prefix}/latest.json", public_manifest, headers={**short_cache, **json_ct})
+    bucket.put_object(f"{prefix}/{tag}/latest.json", public_manifest, headers=json_ct)
     bucket.put_object(f"{prefix}/latest.txt", version.encode(),
                       headers={**short_cache, "Content-Type": "text/plain; charset=utf-8"})
     bucket.put_object(f"{prefix}/index.html", page.encode(),
@@ -750,6 +746,14 @@ Write-Host 'Done. amuxd is running as a background service. Check: amuxd status'
         print("::warning::No logo found — the release page will render a broken image")
 
     print(f"✅ {cdn}/{prefix}/index.html  ({app_name}, accent {accent})")
+    if gated:
+        current = ensure_public_baseline(source, public_manifest, proof)
+        if current != public_manifest:
+            # Even a timed-out PUT can have committed. Rollback checks the exact
+            # digest at OSS before restoring this run's backed-up pointer.
+            Path("candidate/publication-attempt").write_text(digest(public_manifest))
+            bucket.put_object(f"{prefix}/latest.json", public_manifest, headers={**short_cache, **json_ct})
+
     print(f"✅ {cdn}/{prefix}/latest.json  |  latest.txt -> {version}")
     print(f"✅ {cdn}/{prefix}/install.sh  |  install.ps1  |  logo.png")
     print(f"✅ {cdn}/{prefix}/install-amuxd.sh  |  install-amuxd.ps1  ({len(amuxd_downloads)} amuxd binaries)")
