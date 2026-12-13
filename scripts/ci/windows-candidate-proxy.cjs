@@ -20,13 +20,21 @@ function validatedPaths(info) {
     assert.match(sha, /^[0-9a-f]{64}$/);
   }
   const candidate = `/beta/candidates/sha256-${info.candidate_sha256}/latest.json`;
-  const installer = `/beta/v${info.version}/sha256-${info.installer_sha256}/TeamClu_${info.version}_x64-setup.exe`;
+  const file = `TeamClu_${info.version}_x64-setup.exe`;
+  const immutable = `/beta/v${info.version}/sha256-${info.installer_sha256}/${file}`;
+  if (info.validation_mode !== undefined) {
+    assert.ok(["isolated-cdn", "isolated-local"].includes(info.validation_mode));
+  }
+  const installer = info.validation_mode === "isolated-cdn"
+    ? `/beta/candidates/validation/sha256-${info.installer_sha256}/${file}`
+    : info.validation_mode === "isolated-local" ? `/beta/v${info.version}/${file}` : immutable;
   assert.equal(info.candidate_url, `https://${host}${candidate}`);
   assert.equal(info.installer_url, `https://${host}${installer}`);
   return { candidate, installer };
 }
 
-function candidateHandler(info, audit, get = https.get) {
+function candidateHandler(info, audit, get = https.get, localManifest) {
+  assert.equal(Boolean(localManifest), info.validation_mode === "isolated-local");
   const { candidate, installer } = validatedPaths(info);
   return (req, res) => {
     const manifestRequest = req.url === "/beta/latest.json";
@@ -38,6 +46,17 @@ function candidateHandler(info, audit, get = https.get) {
     }
     const selected = manifestRequest ? candidate : installer;
     const upstreamUrl = `https://${host}${selected}`;
+    if (manifestRequest && localManifest) {
+      const sha256 = crypto.createHash("sha256").update(localManifest).digest("hex");
+      if (sha256 !== info.candidate_sha256) {
+        res.writeHead(502).end();
+        return;
+      }
+      audit({ kind: "candidate-manifest", sha256, upstreamUrl, source: "loopback-fixture" });
+      res.writeHead(200, { "Content-Type": "application/json", "Content-Length": localManifest.length });
+      res.end(localManifest);
+      return;
+    }
     const upstream = get(upstreamUrl, { timeout: 45_000, agent: false }, (response) => {
       if (response.statusCode !== 200 || response.headers["content-encoding"]) {
         response.resume();
@@ -60,7 +79,7 @@ function candidateHandler(info, audit, get = https.get) {
             res.writeHead(502).end();
             return;
           }
-          audit({ kind: "candidate-manifest", sha256, upstreamUrl });
+          audit({ kind: "candidate-manifest", sha256, upstreamUrl, source: "cdn" });
           res.writeHead(200, { "Content-Type": "application/json", "Content-Length": data.length });
           res.end(data);
         });
@@ -72,7 +91,7 @@ function candidateHandler(info, audit, get = https.get) {
       if (response.headers["content-length"]) headers["Content-Length"] = response.headers["content-length"];
       res.writeHead(200, headers);
       pipeline(response, res, (error) => {
-        if (!error) audit({ kind: "candidate-installer", sha256: sha.digest("hex"), upstreamUrl });
+        if (!error) audit({ kind: "candidate-installer", sha256: sha.digest("hex"), upstreamUrl, source: "cdn" });
       });
     });
     upstream.on("timeout", () => upstream.destroy(new Error("Candidate CDN request timed out")));
@@ -90,8 +109,8 @@ function listen(server) {
   });
 }
 
-async function startProxy(info, certificate, audit, get) {
-  const tlsServer = https.createServer(certificate, candidateHandler(info, audit, get));
+async function startProxy(info, certificate, audit, get, localManifest) {
+  const tlsServer = https.createServer(certificate, candidateHandler(info, audit, get, localManifest));
   const tlsPort = await listen(tlsServer);
   const proxy = http.createServer((_, res) => res.writeHead(405).end());
   proxy.on("connect", (req, client, head) => {
@@ -141,7 +160,9 @@ async function main() {
   const info = JSON.parse(fs.readFileSync(infoFile, "utf8"));
   const certificate = certificates(directory, openssl);
   const audit = (entry) => fs.appendFileSync(path.join(directory, "route.jsonl"), JSON.stringify(entry) + "\n");
-  const { url } = await startProxy(info, certificate, audit);
+  const localManifest = info.validation_mode === "isolated-local"
+    ? fs.readFileSync(path.join(path.dirname(infoFile), "latest.json")) : undefined;
+  const { url } = await startProxy(info, certificate, audit, undefined, localManifest);
   fs.writeFileSync(path.join(directory, "proxy-url.txt"), url);
 }
 

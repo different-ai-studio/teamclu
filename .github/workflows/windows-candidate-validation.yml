@@ -1,0 +1,167 @@
+name: Isolated TeamClu Windows candidate validation
+
+on:
+  push:
+    branches: [codex/desktop-windows-candidate-validation]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: teamclu-windows-isolated-candidate-validation
+  cancel-in-progress: false
+
+env:
+  OSS_BUCKET: ${{ secrets.OSS_BUCKET }}
+  OSS_ENDPOINT: ${{ secrets.OSS_ENDPOINT }}
+
+jobs:
+  read-only-preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install OSS read client
+        run: |
+          python3 -m venv "$RUNNER_TEMP/oss"
+          "$RUNNER_TEMP/oss/bin/python" -m pip install --quiet oss2
+      - name: Read public manifest fingerprints and bucket versioning
+        env:
+          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+        run: "$RUNNER_TEMP/oss/bin/python scripts/ci/windows-candidate-validation.py preflight"
+      - name: Retain the read-only baseline
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: isolated-public-before
+          path: public-evidence/
+          if-no-files-found: warn
+          retention-days: 7
+
+  prepare-isolated-inputs:
+    needs: read-only-preflight
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    outputs:
+      mode: ${{ steps.record-mode.outputs.mode }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: github-release-windows
+          path: official-old
+          github-token: ${{ github.token }}
+          run-id: 48995026046
+      - uses: actions/download-artifact@v8
+        with:
+          name: github-release-windows
+          path: official-target
+          github-token: ${{ github.token }}
+          run-id: 49102138257
+      - name: Install candidate tools
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install minisign
+          python3 -m venv "$RUNNER_TEMP/oss"
+          "$RUNNER_TEMP/oss/bin/python" -m pip install --quiet oss2
+      - name: Restore successful read-only proof
+        if: needs.read-only-preflight.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          name: isolated-public-before
+          path: public-evidence
+      - name: Create only content-addressed isolated candidate objects
+        id: candidate-cdn
+        if: needs.read-only-preflight.result == 'success'
+        continue-on-error: true
+        env:
+          OSS_UPLOAD_ENDPOINT: ${{ vars.OSS_UPLOAD_ENDPOINT }}
+          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+        run: "$RUNNER_TEMP/oss/bin/python scripts/ci/windows-candidate-validation.py cdn"
+      - name: Prepare read-only Windows fallback with a loopback candidate manifest
+        if: steps.candidate-cdn.outcome != 'success'
+        run: "$RUNNER_TEMP/oss/bin/python scripts/ci/windows-candidate-validation.py local"
+      - name: Record actual validation mode
+        id: record-mode
+        run: echo "mode=$(jq -er .validation_mode candidate/candidate.json)" >> "$GITHUB_OUTPUT"
+      - name: Retain verified candidate and official starting installer
+        uses: actions/upload-artifact@v7
+        with:
+          name: isolated-windows-candidate
+          path: candidate/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  isolated-windows-upgrade:
+    needs: prepare-isolated-inputs
+    runs-on: windows-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+      - uses: actions/download-artifact@v8
+        with:
+          name: isolated-windows-candidate
+          path: candidate
+      - name: Drive the previous official Windows Beta updater and confirm relaunch
+        shell: powershell
+        run: ./scripts/ci/windows-candidate-upgrade.ps1 -CandidateDir candidate -OutDir upgrade-proof
+      - name: Retain Windows acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: isolated-windows-upgrade-proof
+          path: upgrade-proof/
+          if-no-files-found: warn
+          retention-days: 7
+
+  read-only-public-readback:
+    needs: [read-only-preflight, prepare-isolated-inputs, isolated-windows-upgrade]
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Restore the initial public snapshots
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: isolated-public-before
+          path: public-evidence
+      - name: Install OSS read client
+        run: |
+          python3 -m venv "$RUNNER_TEMP/oss"
+          "$RUNNER_TEMP/oss/bin/python" -m pip install --quiet oss2
+      - name: Re-read public manifest from OSS and actual CDN
+        env:
+          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+        run: "$RUNNER_TEMP/oss/bin/python scripts/ci/windows-candidate-validation.py readback"
+      - name: Retain public read-back evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: isolated-public-after
+          path: public-evidence/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Require actual CDN candidate validation
+        if: needs.prepare-isolated-inputs.outputs.mode != 'isolated-cdn'
+        run: |
+          echo '::error::The CDN candidate gate did not pass. Any Windows fallback used a loopback manifest.'
+          exit 1

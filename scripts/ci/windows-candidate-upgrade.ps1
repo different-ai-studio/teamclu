@@ -135,13 +135,14 @@ try {
   $routeFile = Join-Path $proxyDir 'route.jsonl'
   if (-not (Test-Path $routeFile)) { throw 'The updater did not use the isolated candidate route' }
   $route = @(Get-Content $routeFile | ForEach-Object { $_ | ConvertFrom-Json })
+  $manifestSource = if ($info.validation_mode -eq 'isolated-local') { 'loopback-fixture' } else { 'cdn' }
   $manifestRoute = $route | Where-Object {
-    $_.kind -eq 'candidate-manifest' -and $_.sha256 -ceq $info.candidate_sha256 -and $_.upstreamUrl -ceq $info.candidate_url
+    $_.kind -eq 'candidate-manifest' -and $_.sha256 -ceq $info.candidate_sha256 -and $_.upstreamUrl -ceq $info.candidate_url -and $_.source -eq $manifestSource
   }
   $installerRoute = $route | Where-Object {
-    $_.kind -eq 'candidate-installer' -and $_.sha256 -ceq $expectedNew -and $_.upstreamUrl -ceq $info.installer_url
+    $_.kind -eq 'candidate-installer' -and $_.sha256 -ceq $expectedNew -and $_.upstreamUrl -ceq $info.installer_url -and $_.source -eq 'cdn'
   }
-  if (-not ($manifestRoute -and $installerRoute)) { throw 'The released updater did not download both HTTPS candidate objects' }
+  if (-not ($manifestRoute -and $installerRoute)) { throw 'The released updater did not use the verified HTTPS manifest and installer routes' }
   Write-Host "Actual installer staged by the app after verification: $actualUpdateHash"
 
   Invoke-AppButton $restartButton
@@ -183,6 +184,7 @@ try {
     candidate_sha256 = $info.candidate_sha256
     previous_installer_sha256 = $expectedOld
     candidate_route_observed = $true
+    candidate_manifest_source = $manifestSource
     staged_installer_sha256 = $actualUpdateHash
     desktop_sha256_before = $beforeMainHash
     desktop_sha256_after = $afterMainHash
