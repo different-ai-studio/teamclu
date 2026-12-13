@@ -788,17 +788,38 @@ public struct SessionDetailView: View {
     }
 
     /// Belt for the blank screen: there are rows, yet none is on screen and
-    /// the reader didn't put it there. Re-pin to the newest row. Only for a
-    /// reader placed at the bottom, where re-pinning is a no-op if all is
-    /// well — a row taller than the screen can read as "not visible" at the
-    /// 0.3 threshold, and a first-unread landing must not be undone for it.
+    /// the reader didn't put it there. Re-pin to the newest row.
+    ///
+    /// Covers every open placement, not only the bottom one. A restore or
+    /// first-unread landing that came to rest on empty paper (the anchor's
+    /// neighbours still on estimated heights) stayed blank — with the
+    /// "jump to latest" button showing — until a finger moved the list.
+    /// The newest row beats a blank screen.
     private func ensureRowsOnScreen(proxy: ScrollViewProxy) async {
         for _ in 0..<3 {
             try? await Task.sleep(for: .milliseconds(120))
-            guard isAtBottom, !viewModel.feedItems.isEmpty,
+            guard !viewModel.feedItems.isEmpty,
                   !isUserScrolling, !hasScrolledSinceOpen else { return }
-            if viewModel.feedItems.contains(where: { visibleRows.ids.contains($0.id) }) { return }
-            proxy.scrollTo(Self.bottomID, anchor: .bottom)
+            if hasFeedRowOnScreen() { return }
+            if isAtBottom {
+                proxy.scrollTo(Self.bottomID, anchor: .bottom)
+            } else {
+                pinToBottom(animated: false)
+            }
+        }
+    }
+
+    /// A feed row shows on screen. The visibility callback misses a row far
+    /// taller than the screen (under 30% of it can show), so a rendered row
+    /// that spans the viewport counts too.
+    private func hasFeedRowOnScreen() -> Bool {
+        let ids = visibleRows.ids
+        if viewModel.feedItems.contains(where: { ids.contains($0.id) }) { return true }
+        let viewport = visibleRows.viewportHeight
+        guard viewport > 0 else { return false }
+        return viewModel.feedItems.contains { item in
+            guard let frame = visibleRows.frames[item.id], frame.height > viewport else { return false }
+            return frame.minY < viewport && frame.maxY > 0
         }
     }
 
@@ -1008,12 +1029,19 @@ public struct SessionDetailView: View {
     /// point at `u` of its height lands on the viewport's point at `u` of its
     /// height, so its top lands at `u * (viewport - row)`; solve for `u`.
     /// Measured again after each step, since the rows around it settle.
+    ///
+    /// A row taller than the screen (negative span) only aligns for `u` in
+    /// 0...1 — its top between flush and its bottom at the screen's bottom.
+    /// Outside that `scrollTo` overshot, so the restored position crept up
+    /// by hundreds of points on every reopen; clamp to the nearest end.
     private func restoreOffset(of id: String, to offset: CGFloat, proxy: ScrollViewProxy) async {
         for _ in 0..<3 {
             guard let frame = visibleRows.frames[id] else { return }
             let span = visibleRows.viewportHeight - frame.height
-            guard abs(frame.minY - offset) > 2, abs(span) > 1 else { return }
-            proxy.scrollTo(id, anchor: UnitPoint(x: 0.5, y: offset / span))
+            guard abs(span) > 1 else { return }
+            let unit = span < 0 ? min(max(offset / span, 0), 1) : offset / span
+            guard abs(frame.minY - unit * span) > 2 else { return }
+            proxy.scrollTo(id, anchor: UnitPoint(x: 0.5, y: unit))
             try? await Task.sleep(for: .milliseconds(40))
         }
     }
