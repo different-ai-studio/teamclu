@@ -136,3 +136,38 @@ if bash "$runner" preflight >"$work/checksum.log" 2>&1; then
 fi
 grep -q 'checksum mismatch' "$work/checksum.log"
 echo 'PASS: wrong target, missing privileges, ledger drift, and modified SQL fail closed'
+
+# Install the optional reconciliation hook in a fixture and exercise it under the migration identity.
+sql <<'SQL'
+DELETE FROM _selfhost.schema_migrations WHERE filename = 'unexpected.sql';
+CREATE SCHEMA ops_mcp_reader_admin AUTHORIZATION migration_owner;
+SET ROLE migration_owner;
+CREATE TABLE release_data.reconcile_receipt (allow_reconcile boolean, ran boolean DEFAULT false);
+INSERT INTO release_data.reconcile_receipt VALUES (false);
+CREATE FUNCTION ops_mcp_reader_admin.reconcile_business_reads() RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF NOT (SELECT allow_reconcile FROM release_data.reconcile_receipt) THEN
+        RAISE EXCEPTION 'fixture reconciliation denied';
+    END IF;
+    IF to_regclass('release_data.new_business') IS NULL THEN
+        RAISE EXCEPTION 'reconciliation ran before the migration';
+    END IF;
+    UPDATE release_data.reconcile_receipt SET ran = true;
+END;
+$$;
+SQL
+printf 'CREATE TABLE release_data.new_business (id int);\n' >"$MIGRATIONS_DIR/20261126000003_business.sql"
+rm "$MIGRATIONS_DIR/20261126000003_unsafe.sql"
+(cd "$MIGRATIONS_DIR" && sha256sum ./*.sql | sed 's/  \.\//  /' >migrations.sha256)
+if bash "$runner" apply >"$work/reconcile.log" 2>&1; then
+  echo 'FAIL: reconciliation failure should roll back the file and ledger entry'
+  exit 1
+fi
+grep -q 'fixture reconciliation denied' "$work/reconcile.log"
+assert_sql 'reconciliation failure rolls back DDL before recording the ledger' \
+  "SELECT to_regclass('release_data.new_business') IS NULL AND (SELECT count(*) = 3 FROM _selfhost.schema_migrations)"
+sql -c 'UPDATE release_data.reconcile_receipt SET allow_reconcile = true'
+bash "$runner" apply
+assert_sql 'reconciliation and migration commit together' \
+  "SELECT (SELECT ran FROM release_data.reconcile_receipt) AND (SELECT count(*) = 4 FROM _selfhost.schema_migrations)"
