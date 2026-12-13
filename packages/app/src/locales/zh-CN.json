@@ -2647,7 +2647,6 @@
       "diagnostics": "诊断与支持",
       "client": "客户端",
       "extension": "插件",
-      "daemon": "本机服务",
       "daemonGeneral": "通用",
       "daemonWorkspaces": "工作区",
       "localAgent": "本机智能体",

@@ -2647,7 +2647,6 @@
       "diagnostics": "Diagnostics & Support",
       "client": "Desktop",
       "extension": "Extension",
-      "daemon": "Local service",
       "daemonGeneral": "General",
       "daemonWorkspaces": "Workspace",
       "localAgent": "Local Agent",
