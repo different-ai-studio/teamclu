@@ -133,6 +133,8 @@ export function mergePendingAgentReplies(
 const TURN_END_NOTICE_PREFIXES = [
   "[Turn completed with no final reply]",
   "[Turn interrupted by user]",
+  "[Permission approval timed out]",
+  "[Runtime idle timeout]",
 ];
 
 /** End-of-turn notice, not a blank or whitespace slice. */
@@ -143,8 +145,8 @@ function isTurnEndNotice(content: string | undefined): boolean {
 
 /**
  * Close the dock from the reply itself only when the daemon already ended the
- * turn and sent the no-final-reply or interrupt notice. Whitespace and other
- * blank slices stay parked until Idle.
+ * turn and sent the no-final-reply, interrupt, or timeout notice. Whitespace
+ * and other blank slices stay parked until Idle.
  */
 export function isToolOnlyTurnAnchor(
   pending: TeamcluMessage[],

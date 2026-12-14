@@ -958,6 +958,10 @@
       "sendFailed": "未能发送你的选择，请重试。",
       "retry": "重试"
     },
+    "permissionNotify": {
+      "waitingTitle": "本机智能体等你批准",
+      "fallbackTool": "一个工具调用"
+    },
     "todo": {
       "stackSummary": "{{count}} 项任务 · {{completed}} 已完成"
     },

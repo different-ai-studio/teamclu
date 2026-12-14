@@ -958,6 +958,10 @@
       "sendFailed": "Could not send your response. Try again.",
       "retry": "Retry"
     },
+    "permissionNotify": {
+      "waitingTitle": "The local agent is waiting for your approval",
+      "fallbackTool": "a tool call"
+    },
     "todo": {
       "stackSummary": "{{count}} tasks · {{completed}} done"
     },

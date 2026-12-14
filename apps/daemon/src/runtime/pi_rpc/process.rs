@@ -1034,6 +1034,11 @@ pub(crate) fn session_dir_for(worktree: &str) -> PathBuf {
 /// disk at spawn (loaded via `pi -e <path>` / host `--extension`).
 const TEAMCLU_EXTENSION_TS: &str = include_str!("../../../assets/pi-extension/teamclu.ts");
 
+/// Read-only allowlist imported by `teamclu.ts`. Materialized beside it so
+/// the relative import resolves in the pi process.
+const TEAMCLU_READONLY_ALLOW_MJS: &str =
+    include_str!("../../../assets/pi-extension/readonly-allow.mjs");
+
 /// The TeamClu multi-session host, embedded and materialized the same way.
 const TEAMCLU_HOST_MJS: &str = include_str!("../../../assets/pi-host/host.mjs");
 
@@ -1096,6 +1101,10 @@ fn materialize(path: PathBuf, content: &str) -> std::io::Result<PathBuf> {
 }
 
 fn materialize_extension() -> std::io::Result<PathBuf> {
+    materialize(
+        extension_dir().join("readonly-allow.mjs"),
+        TEAMCLU_READONLY_ALLOW_MJS,
+    )?;
     materialize(extension_path(), TEAMCLU_EXTENSION_TS)
 }
 

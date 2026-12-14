@@ -17,12 +17,6 @@ vi.mock("@tauri-apps/api/window", () => ({
   }),
 }));
 
-vi.mock("@/stores/session-list-store", () => ({
-  useSessionListStore: {
-    getState: () => ({ rows: [{ id: "sess-1", title: "Test session" }] }),
-  },
-}));
-
 vi.mock("@/stores/session-selection-store", () => ({
   useSessionSelectionStore: {
     getState: () => ({ setActiveSession: vi.fn(async () => {}) }),
@@ -82,7 +76,28 @@ describe("handleAcpPermissionRequest", () => {
       sampleRequest,
     );
     expect(mocks.replyAcpPermission).not.toHaveBeenCalled();
-    expect(mocks.notificationSend).toHaveBeenCalledOnce();
+    expect(mocks.notificationSend).toHaveBeenCalledWith(
+      "action_required",
+      "本机智能体等你批准",
+      "run ls",
+      "sess-1",
+      expect.any(Function),
+    );
+  });
+
+  it("abbreviates a command that does not fit the toast", async () => {
+    const command = `powershell -NoProfile -Command "${"Get-Process | ".repeat(12)}"`;
+    await handleAcpPermissionRequest({
+      sessionId: "sess-1",
+      agentActorId: "agent-1",
+      request: { ...sampleRequest, requestId: "perm-long", description: command },
+    });
+
+    const body = mocks.notificationSend.mock.calls[0][2] as string;
+    expect(body.length).toBe(80);
+    expect(body.endsWith("…")).toBe(true);
+    expect(body.startsWith("powershell -NoProfile -Command")).toBe(true);
+    expect(body).not.toContain(command);
   });
 
   it("ignores empty requestId", async () => {
