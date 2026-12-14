@@ -45,17 +45,20 @@ public enum NavDrawerDestination: String, CaseIterable, Sendable {
         }
     }
 
+    /// The SF Symbol closest to the lucide icon the desktop's `NavRail`
+    /// draws for the same row (named after each), so the two sidebars read
+    /// alike.
     var symbol: String {
         switch self {
-        case .sessions: "bubble.left.and.bubble.right"
-        case .contacts: "person.2"
-        case .skills: "sparkles"
-        case .documents: "folder"
-        case .apps: "square.grid.2x2"
-        case .ideas: "lightbulb"
-        case .shortcuts: "star"
-        case .mcp: "powerplug"
-        case .env: "key"
+        case .sessions: "tray"              // Inbox
+        case .contacts: "person.2"          // Users
+        case .skills: "sparkles"            // Sparkles
+        case .documents: "bookmark"         // Bookmark
+        case .apps: "macwindow"             // AppWindow
+        case .ideas: "lightbulb"            // Lightbulb
+        case .shortcuts: "keyboard"         // Keyboard
+        case .mcp: "powerplug"              // Plug
+        case .env: "cube"                   // Box
         }
     }
 }
@@ -82,8 +85,6 @@ public struct NavDrawer: View {
     /// back swipe.
     let allowsEdgeOpen: Bool
 
-    @Query private var cachedActors: [CachedActor]
-    @AppStorage("navDrawer.moreExpanded") private var moreExpanded = false
     /// Horizontal finger travel of the drag in progress, nil when none is.
     /// Set only once the drag reads as horizontal, so a vertical scroll of
     /// the list never nudges the drawer.
@@ -109,9 +110,6 @@ public struct NavDrawer: View {
         self.onNavigate = onNavigate
         self.allowsEdgeOpen = allowsEdgeOpen
     }
-
-    private static let primary: [NavDrawerDestination] = [.sessions, .contacts, .skills, .documents, .apps]
-    private static let more: [NavDrawerDestination] = [.ideas, .shortcuts, .mcp, .env]
 
     /// The drawer stays mounted and parks off screen while closed, so opening
     /// it animates one offset instead of building the header and every row in
@@ -176,6 +174,113 @@ public struct NavDrawer: View {
     /// drawer slides. The bottom inset likewise, since the ground runs to the
     /// screen edge.
     private func drawer(width: CGFloat, topInset: CGFloat, bottomInset: CGFloat) -> some View {
+        NavSidebarList(currentActorID: currentActorID,
+                       activeTeam: activeTeam,
+                       activeDestination: activeDestination,
+                       hiddenDestinations: hiddenDestinations,
+                       appsStore: appsStore,
+                       topInset: topInset,
+                       bottomInset: bottomInset,
+                       onSelect: handleTap,
+                       onOpenSettings: handleSettingsTap)
+            .frame(width: width)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .background(Color.amux.mist)
+            .ignoresSafeArea()
+    }
+
+    // MARK: - Gestures
+
+    /// Where the drawer sits: open at 0, parked past the leading edge by a
+    /// little more than its width (so no sliver shows), or under the finger.
+    private func drawerOffset(width: CGFloat) -> CGFloat {
+        guard let t = dragTranslation else { return isPresented ? 0 : -(width + 8) }
+        return isPresented ? min(0, t) : min(0, -width + max(0, t))
+    }
+
+    /// One gesture for both directions: on the open drawer it drags it shut,
+    /// on the edge strip it pulls it out. The drawer follows the finger and,
+    /// on release, settles open or closed by where it is and how fast it was
+    /// thrown — the same spring as a tap, so the two feel alike.
+    private func drawerDrag(width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 10)
+            .onChanged { value in
+                if dragIsHorizontal == nil {
+                    dragIsHorizontal = abs(value.translation.width) > abs(value.translation.height)
+                }
+                guard dragIsHorizontal == true else { return }
+                dragTranslation = value.translation.width
+            }
+            .onEnded { value in
+                defer { dragIsHorizontal = nil }
+                guard dragIsHorizontal == true, dragTranslation != nil else {
+                    dragTranslation = nil
+                    return
+                }
+                let travel = value.translation.width
+                let thrown = value.predictedEndTranslation.width
+                let open: Bool
+                if isPresented {
+                    open = !(travel < -width * 0.35 || thrown < -width * 0.5)
+                } else {
+                    open = travel > width * 0.35 || thrown > width * 0.5
+                }
+                withAnimation(AMUXAnimation.drawer) {
+                    isPresented = open
+                    dragTranslation = nil
+                }
+            }
+    }
+
+    private func close() {
+        isPresented = false
+    }
+
+    /// Close first, then hand the destination to the host on the next
+    /// runloop tick: pushing or presenting in the same transaction as the
+    /// close leaves the stack animating behind a drawer still on screen, and
+    /// a sheet presented from inside the drawer would be torn down with it.
+    private func handleTap(_ destination: NavDrawerDestination) {
+        close()
+        DispatchQueue.main.async {
+            onNavigate(destination)
+        }
+    }
+
+    private func handleSettingsTap() {
+        close()
+        DispatchQueue.main.async {
+            onOpenSettings()
+        }
+    }
+}
+
+/// The profile header and the destination rows: the drawer's contents on a
+/// phone, and the first column of the split layout on a wide screen.
+struct NavSidebarList: View {
+    let currentActorID: String?
+    let activeTeam: TeamSummary?
+    let activeDestination: NavDrawerDestination
+    let hiddenDestinations: Set<NavDrawerDestination>
+    let appsStore: TeamAppsStore?
+    /// The drawer runs under the status bar and pads by hand; the sidebar
+    /// column keeps its safe area and passes 0.
+    var topInset: CGFloat = 0
+    var bottomInset: CGFloat = 0
+    /// The sidebar column is narrower than the drawer: the settings button
+    /// shrinks to its gear so the name keeps its room.
+    var compactHeader = false
+    let onSelect: (NavDrawerDestination) -> Void
+    let onOpenSettings: () -> Void
+
+    @Query private var cachedActors: [CachedActor]
+    @AppStorage("navDrawer.moreExpanded") private var moreExpanded = false
+
+    // The desktop's order: 文档 sits first under 更多 there.
+    private static let primary: [NavDrawerDestination] = [.sessions, .contacts, .skills, .apps]
+    private static let more: [NavDrawerDestination] = [.documents, .ideas, .shortcuts, .mcp, .env]
+
+    var body: some View {
         VStack(spacing: 0) {
             profileHeader
                 .padding(.top, topInset)
@@ -196,10 +301,6 @@ public struct NavDrawer: View {
             }
             .scrollBounceBehavior(.basedOnSize)
         }
-        .frame(width: width)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .background(Color.amux.mist)
-        .ignoresSafeArea()
     }
 
     private func visible(_ rows: [NavDrawerDestination]) -> [NavDrawerDestination] {
@@ -210,7 +311,7 @@ public struct NavDrawer: View {
 
     private func row(_ destination: NavDrawerDestination) -> some View {
         let isActive = destination == activeDestination
-        return Button { handleTap(destination) } label: {
+        return Button { onSelect(destination) } label: {
             HStack(spacing: 12) {
                 Image(systemName: destination.symbol)
                     .font(.system(size: 15, weight: isActive ? .semibold : .regular))
@@ -345,17 +446,20 @@ public struct NavDrawer: View {
     }
 
     private var settingsHeaderButton: some View {
-        Button(action: handleSettingsTap) {
+        Button(action: onOpenSettings) {
             HStack(spacing: 6) {
                 Image(systemName: "gearshape")
                     .font(.system(size: 14, weight: .regular))
 
-                Text(appVersion)
-                    .font(.system(size: 12, weight: .regular, design: .monospaced))
+                if !compactHeader {
+                    Text(appVersion)
+                        .font(.system(size: 12, weight: .regular, design: .monospaced))
 
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                }
             }
+            .fixedSize()
             .foregroundStyle(Color.amux.slate)
             .padding(.horizontal, 8)
             .padding(.vertical, 7)
@@ -370,70 +474,6 @@ public struct NavDrawer: View {
         .accessibilityLabel("Settings")
     }
 
-    // MARK: - Gestures
-
-    /// Where the drawer sits: open at 0, parked past the leading edge by a
-    /// little more than its width (so no sliver shows), or under the finger.
-    private func drawerOffset(width: CGFloat) -> CGFloat {
-        guard let t = dragTranslation else { return isPresented ? 0 : -(width + 8) }
-        return isPresented ? min(0, t) : min(0, -width + max(0, t))
-    }
-
-    /// One gesture for both directions: on the open drawer it drags it shut,
-    /// on the edge strip it pulls it out. The drawer follows the finger and,
-    /// on release, settles open or closed by where it is and how fast it was
-    /// thrown — the same spring as a tap, so the two feel alike.
-    private func drawerDrag(width: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 10)
-            .onChanged { value in
-                if dragIsHorizontal == nil {
-                    dragIsHorizontal = abs(value.translation.width) > abs(value.translation.height)
-                }
-                guard dragIsHorizontal == true else { return }
-                dragTranslation = value.translation.width
-            }
-            .onEnded { value in
-                defer { dragIsHorizontal = nil }
-                guard dragIsHorizontal == true, dragTranslation != nil else {
-                    dragTranslation = nil
-                    return
-                }
-                let travel = value.translation.width
-                let thrown = value.predictedEndTranslation.width
-                let open: Bool
-                if isPresented {
-                    open = !(travel < -width * 0.35 || thrown < -width * 0.5)
-                } else {
-                    open = travel > width * 0.35 || thrown > width * 0.5
-                }
-                withAnimation(AMUXAnimation.drawer) {
-                    isPresented = open
-                    dragTranslation = nil
-                }
-            }
-    }
-
-    private func close() {
-        isPresented = false
-    }
-
-    /// Close first, then hand the destination to the host on the next
-    /// runloop tick: pushing or presenting in the same transaction as the
-    /// close leaves the stack animating behind a drawer still on screen, and
-    /// a sheet presented from inside the drawer would be torn down with it.
-    private func handleTap(_ destination: NavDrawerDestination) {
-        close()
-        DispatchQueue.main.async {
-            onNavigate(destination)
-        }
-    }
-
-    private func handleSettingsTap() {
-        close()
-        DispatchQueue.main.async {
-            onOpenSettings()
-        }
-    }
 }
 
 private struct DrawerRowButtonStyle: ButtonStyle {
