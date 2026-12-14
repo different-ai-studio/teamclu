@@ -23,6 +23,16 @@ export class CloudApiError extends Error {
   }
 }
 
+/**
+ * Asks the user to re-verify their mailbox when a session minted by WeCom
+ * sign-in attempts a privileged change. Resolves true once verified, false if
+ * the user cancels. Registered by the step-up dialog; absent in tests.
+ */
+let stepUpHandler: (() => Promise<boolean>) | null = null;
+export function setStepUpHandler(handler: (() => Promise<boolean>) | null) {
+  stepUpHandler = handler;
+}
+
 /** 401 / missing session -- not a transient blip the next tick will heal. */
 export function isCloudAuthError(error: unknown): boolean {
   return error instanceof CloudApiError && (error.status === 401 || error.code === "missing_auth")
@@ -60,6 +70,7 @@ export function createCloudApiClient(args: {
     body?: unknown,
     options: { idempotencyKey?: string } = {},
     retried = false,
+    steppedUp = false,
   ): Promise<T> {
     const accessToken = await resolveAccessToken();
 
@@ -82,12 +93,15 @@ export function createCloudApiClient(args: {
       if (response.status === 401 && !retried) {
         try {
           await refreshSession();
-          return request(method, path, body, options, true);
+          return request(method, path, body, options, true, steppedUp);
         } catch {
           // Fall through — surface the original 401 below.
         }
       }
       const error = data?.error;
+      if (response.status === 403 && error?.code === "step_up_required" && !steppedUp && stepUpHandler) {
+        if (await stepUpHandler()) return request(method, path, body, options, retried, true);
+      }
       throw new CloudApiError(
         response.status,
         typeof error?.code === "string" ? error.code : "internal",

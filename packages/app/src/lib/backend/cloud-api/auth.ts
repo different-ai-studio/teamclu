@@ -7,6 +7,7 @@ import type {
   MyIdentity,
   PendingInvite,
   Unsubscribe,
+  StepUpChallenge,
   WecomAccountLinkStatus,
 } from "@/lib/backend/types";
 import { BackendError } from "@/lib/backend/errors";
@@ -107,6 +108,12 @@ export function createAuthModule(
       ),
       async unlink(input) {
         await client.post("/v1/auth/sso/wecom/link/unlink", input);
+      },
+    },
+    stepUp: {
+      sendCode: () => client.post<StepUpChallenge>("/v1/auth/step-up/send", {}),
+      async verify(input) {
+        await client.post("/v1/auth/step-up/verify", input);
       },
     },
     async adoptSession(refreshToken: string): Promise<AuthSession | null> {

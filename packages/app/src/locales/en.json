@@ -632,6 +632,15 @@
     "quitAndStopAgent": "Quit and stop Agent"
   },
   "auth": {
+    "stepUp": {
+      "title": "Verify your email",
+      "description": "You signed in with WeCom. Verify your email before changing owner or admin roles or the organization's WeCom connection.",
+      "send": "Send code",
+      "code": "Verification code sent to {{email}}",
+      "verify": "Verify and continue",
+      "sendError": "Could not send a code. Wait a minute and try again.",
+      "error": "Could not verify. Check the code and try again."
+    },
     "gateHold": {
       "loading": "Opening your workspace…",
       "daemon": "Starting this machine's service for this account…"
@@ -2687,8 +2696,7 @@
         "link": "Link WeCom",
         "code": "Verification code for {{email}}",
         "confirmUnlink": "Confirm unlink",
-        "error": "Could not update WeCom linking. Try again.",
-        "ownerRestricted": "Organization owners can't link WeCom. Admins and members can."
+        "error": "Could not update WeCom linking. Try again."
       },
       "passwordTitle": "Password",
       "passwordDesc": "Set or change the password for this account. After saving, you can sign in with your email and this password.",

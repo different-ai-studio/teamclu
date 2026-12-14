@@ -184,6 +184,30 @@ export function createWecomLinkManagementStore(client: SupabaseClient): WecomLin
       if (error) throw unavailable();
       return data === true;
     },
+    async userEmail(userId) {
+      const { data, error } = await client.auth.admin.getUserById(userId);
+      if (error || !data?.user?.email_confirmed_at) return null;
+      return normalizeWecomLinkEmail(data.user.email ?? "");
+    },
+    async sessionNeedsStepUp(sessionId) {
+      const { data, error } = await admin.rpc("wecom_session_needs_step_up", { p_session_id: sessionId });
+      if (error) throw unavailable();
+      return data === true;
+    },
+    async openStepUp(userId, sessionId, expiresAt) {
+      const { data, error } = await admin.rpc("open_wecom_step_up_flow", {
+        p_user_id: userId, p_session_id: sessionId, p_expires_at: expiresAt,
+      });
+      if (error) throw unavailable();
+      return typeof data === "string" ? data : null;
+    },
+    async completeStepUp(userId, flowId, proofHash) {
+      const { data, error } = await admin.rpc("complete_wecom_step_up", {
+        p_user_id: userId, p_flow_id: flowId, p_proof_hash: proofHash,
+      });
+      if (error) throw unavailable();
+      return data === true;
+    },
     async unlink(userId, flowId, proofHash) {
       const { data, error } = await admin.rpc("unlink_wecom_account", {
         p_user_id: userId, p_flow_id: flowId, p_proof_hash: proofHash,

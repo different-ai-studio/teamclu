@@ -163,7 +163,7 @@ export function ssoServiceFromEnv(args: {
       ? createWecomLinkManagement({
           store: createWecomLinkManagementStore((args.createClient ?? defaultCreateClient)(supabaseUrl, serviceRoleKey,
             { auth: { persistSession: false, autoRefreshToken: false }, realtime: REALTIME_TRANSPORT_OPTS })),
-          client, apiOrigin: origin, challengeKey: Buffer.from(otpKey, "hex"), deliverCode: smtp,
+          client, apiOrigin: origin, challengeKey: Buffer.from(otpKey, "hex"), deliverCode: smtp, notify: smtp.notify,
           directoryAgents: readDirectoryAgents(env.WECOM_EMAIL_DIRECTORY_AGENTS),
         })
       : undefined;
