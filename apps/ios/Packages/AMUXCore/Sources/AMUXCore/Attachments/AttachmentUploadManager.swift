@@ -49,7 +49,7 @@ public class AttachmentUploadManager: NSObject, @unchecked Sendable {
         }
 
         // Create record
-        let attachmentID = UUID().uuidString.prefix(12).lowercased()
+        let attachmentID = Self.newAttachmentID()
         let fileName = filePath.lastPathComponent
         let upload = AttachmentUpload(
             attachmentID: String(attachmentID),
@@ -88,7 +88,7 @@ public class AttachmentUploadManager: NSObject, @unchecked Sendable {
         guard fileData.count <= maxSize else {
             throw UploadError.fileTooLarge(size: Int64(fileData.count), limit: maxSize)
         }
-        let attachmentID = UUID().uuidString.prefix(12).lowercased()
+        let attachmentID = Self.newAttachmentID()
         let fileName = fileURL.lastPathComponent
         let uploadPath = "\(teamID)/\(sessionID)/\(attachmentID)/\(fileName)"
         let encodedPath = uploadPath.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? uploadPath
@@ -228,6 +228,14 @@ public enum UploadError: LocalizedError {
 }
 
 public extension AttachmentUploadManager {
+    /// The storage key segment for one upload: a full lowercase UUID. The
+    /// public read route admits only UUID-shaped keys, and an agent fetches a
+    /// picture through that public URL, so a shorter id makes it unreadable
+    /// to everyone who doesn't download through the Cloud API.
+    static func newAttachmentID() -> String {
+        UUID().uuidString.lowercased()
+    }
+
     /// The MIME type this uploader sends for a file, exposed so the outbox
     /// can stamp the same value onto the `MessageAttachment` it persists — the
     /// upload record itself doesn't keep one, and two independent guesses

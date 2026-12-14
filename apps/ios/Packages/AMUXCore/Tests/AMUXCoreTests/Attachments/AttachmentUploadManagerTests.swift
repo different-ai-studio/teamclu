@@ -177,5 +177,14 @@ final class AttachmentUploadManagerTests: XCTestCase {
         addTeardownBlock { try? FileManager.default.removeItem(at: url) }
         return url
     }
-}
 
+    /// The public read route only admits `<uuid>/<uuid>/<uuid>/<name>` keys;
+    /// a shorter id 404s for agents and Expo, which read the public URL.
+    func testAttachmentIDIsAFullLowercaseUUID() {
+        let id = AttachmentUploadManager.newAttachmentID()
+        XCTAssertNotNil(id.range(
+            of: "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            options: .regularExpression
+        ))
+    }
+}
