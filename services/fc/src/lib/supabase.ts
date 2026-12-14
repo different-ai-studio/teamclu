@@ -25,7 +25,13 @@ export function createServiceRoleClient() {
   const url  = process.env.SUPABASE_URL            || '';
   const key  = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
   return createClient(url, key, {
-    auth: { persistSession: false },
+    // autoRefreshToken must be off. In Node, auth-js starts a 30-second
+    // refresh interval as soon as the client is built and never clears it, so
+    // every call left a whole client pinned in memory for the life of the
+    // process. Prod held ~1,600 of them after 80 minutes and hit the heap
+    // limit every few hours (#2446). A service-role client has no session to
+    // refresh anyway.
+    auth: { persistSession: false, autoRefreshToken: false },
     db: { schema: "amux" }, realtime: REALTIME_TRANSPORT_OPTS,
   });
 }

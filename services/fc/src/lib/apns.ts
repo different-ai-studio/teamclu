@@ -3,11 +3,24 @@
 // transport is built from node:http2 once per process.
 import http2 from 'node:http2';
 
-export function createHttp2Transport(host) {
+export function createHttp2Transport(host, connect = http2.connect) {
   let session = null;
   function ensure() {
     if (!session || session.closed || session.destroyed) {
-      session = http2.connect(`https://${host}:443`);
+      const s = connect(`https://${host}:443`);
+      // Without an 'error' listener, Apple resetting the long-lived connection
+      // (ECONNRESET) is an unhandled 'error' event and exits the process
+      // (#2446). Requests in flight still fail through their own stream
+      // errors; this only forgets the session so the next push reconnects.
+      const forget = () => { if (session === s) session = null; };
+      s.on('error', (err) => {
+        console.warn(`[apns] ${host} session error: ${err?.code ?? err?.message ?? err}`);
+        forget();
+      });
+      // GOAWAY: Apple is closing this connection; new streams must go elsewhere.
+      s.on('goaway', forget);
+      s.on('close', forget);
+      session = s;
     }
     return session;
   }
