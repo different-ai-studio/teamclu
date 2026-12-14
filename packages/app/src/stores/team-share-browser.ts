@@ -99,7 +99,7 @@ import { SKILLS_CHANGED_EVENT } from '@/lib/skills/changed-event';
 import { AgentCapabilityAction, AgentCapabilityKind } from '@/lib/proto/teamclu_pb'
 import { manageAgentCapability } from '@/lib/daemon/teamclu-rpc'
 import { resolveAgentDevicePresenceSync } from '@/lib/agent/agent-device-reachability'
-import { getKnownLocalDaemonActorId } from '@/lib/daemon/local-daemon-identity'
+import { getKnownLocalDaemonActorId, noteLocalDaemonActorId } from '@/lib/daemon/local-daemon-identity'
 import type { CapabilityPack, CapabilityPackWrite } from '@/lib/backend/cloud-api/capability-packs'
 import {
   installManagedConnector,
@@ -2423,12 +2423,17 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
   installCapabilityPack: async (slug) => {
     const teamId = currentTeamId()
     if (!teamId) throw new Error('no current team')
-    const subjectActorId = get().subjectActorId
-    const localActorId = getKnownLocalDaemonActorId()
-    if (!subjectActorId || !localActorId || subjectActorId !== localActorId) {
-      throw new Error(i18n.t('teamShare.packsNeedLocalAgent', 'Select this machine’s agent before installing a capability pack.'))
+    // Packs install only onto this machine. The skills column's agent picker
+    // is not on this page, and a remote agent selected there must not block
+    // the install or become its target. Ask the local daemon who it is.
+    const { getLocalDaemonActorId } = await import('@/lib/daemon/daemon-agent-admin')
+    const resolved = await getLocalDaemonActorId()
+    if (resolved) noteLocalDaemonActorId(resolved)
+    const localActorId = resolved ?? getKnownLocalDaemonActorId()
+    if (!localActorId) {
+      throw new Error(i18n.t('teamShare.packsNeedLocalAgent', 'This machine’s agent is not ready yet. Start amuxd, then try again.'))
     }
-    requireAgentOnline(subjectActorId)
+    if (!resolved) requireAgentOnline(localActorId)
     const listed = get().packs.items.find((pack) => pack.slug === slug)
     const pack = listed ?? (await getBackend().capabilityPacks.getCapabilityPack(teamId, slug))
     await getBackend().capabilityPacks.installCapabilityPack(teamId, slug)
@@ -2437,7 +2442,7 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
       try {
         await manageAgent({
           teamId,
-          actorId: subjectActorId,
+          actorId: localActorId,
           scope: 'skills:install',
           kind: AgentCapabilityKind.AGENT_SKILL,
           action: AgentCapabilityAction.INSTALL_TEAM_ITEM,
