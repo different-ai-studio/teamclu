@@ -57,6 +57,9 @@ function buildOutgoingMetadata(entry: OutboxEntry): Record<string, unknown> {
     ...(entry.attachmentUrls.length > 0
       ? { attachment_urls: entry.attachmentUrls }
       : {}),
+    ...(entry.attachments && entry.attachments.length > 0
+      ? { attachments: entry.attachments }
+      : {}),
   };
 }
 

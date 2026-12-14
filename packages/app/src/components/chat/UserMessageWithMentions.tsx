@@ -18,6 +18,8 @@ import {
 } from "@/components/chat/message-attachment-chip";
 import { parseSlashToken } from "@/lib/messages/slash-token";
 import { storagePathFromPublicAttachmentUrl } from "@/lib/attachments/download-remote-attachment";
+import type { AgentReplyAttachment } from "@/lib/attachments/agent-reply-attachments";
+import { userMessageExtraAttachments } from "@/lib/attachments/user-message-attachments";
 import { getBackend } from "@/lib/backend/provider";
 
 /** Max pixel height before the message is collapsed */
@@ -146,6 +148,8 @@ type UserMessagePart = {
   size?: string;
   fullPath?: string;
   remoteUrl?: string;
+  /** Object path in the `attachments` bucket (metadata attachments). */
+  storagePath?: string;
   pageContext?: PageContext;
   pageUrl?: string;
 };
@@ -224,7 +228,7 @@ function CloudMessageImage({
   surface,
 }: {
   filename: string;
-  url: string;
+  url?: string;
   storagePath: string;
   surface: "self" | "other";
 }) {
@@ -252,7 +256,12 @@ function CloudMessageImage({
   return previewUrl ? (
     <ClickableImage src={previewUrl} alt={filename} className={USER_MESSAGE_IMAGE_THUMB_CLASS} />
   ) : (
-    <MessageCloudAttachmentChip filename={filename} remoteUrl={url} surface={surface} />
+    <MessageCloudAttachmentChip
+      filename={filename}
+      remoteUrl={url}
+      bucketPath={url ? undefined : storagePath}
+      surface={surface}
+    />
   );
 }
 
@@ -262,8 +271,10 @@ function renderUserMessageImage(
   surface: "self" | "other",
 ) {
   if (part.type === "image") {
-    if (part.dataUrl) {
-      const storagePath = storagePathFromPublicAttachmentUrl(part.dataUrl);
+    if (part.dataUrl || part.storagePath) {
+      const storagePath =
+        part.storagePath ??
+        (part.dataUrl ? storagePathFromPublicAttachmentUrl(part.dataUrl) : undefined);
       if (storagePath) {
         return (
           <CloudMessageImage
@@ -277,7 +288,7 @@ function renderUserMessageImage(
       }
       return (
         <ClickableImage
-          src={part.dataUrl}
+          src={part.dataUrl!}
           alt={part.content}
           className={USER_MESSAGE_IMAGE_THUMB_CLASS}
         />
@@ -406,12 +417,15 @@ export function UserMessageWithMentions({
   basePath,
   leadingMentionActorIds = [],
   mentionDeliverySnapshot,
+  metadataAttachments,
   userBubble = "other",
 }: {
   content: string;
   basePath?: string;
   leadingMentionActorIds?: string[];
   mentionDeliverySnapshot?: Record<string, "ready" | "offline" | "stale">;
+  /** Files from message metadata; those no content token shows are appended. */
+  metadataAttachments?: AgentReplyAttachment[];
   /** Matches parent MessageContent skin — collapse fade only. */
   userBubble?: "self" | "other";
 }) {
@@ -447,6 +461,7 @@ export function UserMessageWithMentions({
       size?: string;
       fullPath?: string;
       remoteUrl?: string;
+      storagePath?: string;
       pageContext?: PageContext;
       pageUrl?: string;
     }> = [];
@@ -578,8 +593,28 @@ export function UserMessageWithMentions({
       }
     }
 
+    // iOS / Expo write files only to metadata; show each one no token covers.
+    const extras = userMessageExtraAttachments(displayContent, metadataAttachments);
+    for (const file of extras) {
+      if (file.isImage) {
+        result.push({
+          type: "image",
+          content: file.filename,
+          dataUrl: file.url || undefined,
+          storagePath: file.bucketPath,
+        });
+      } else {
+        result.push({
+          type: "attachment",
+          content: file.filename,
+          remoteUrl: file.url || undefined,
+          storagePath: file.bucketPath,
+        });
+      }
+    }
+
     return { parts: result, agentMentionNames: agentNames };
-  }, [displayContent, leadingMentionActorIds]);
+  }, [displayContent, leadingMentionActorIds, metadataAttachments]);
 
   const hasAgentHeader = agentMentionNames.length > 0;
 
@@ -618,12 +653,13 @@ export function UserMessageWithMentions({
             {segment.parts.map((part, attIndex) => {
               if (part.type !== "attachment") return null;
               const key = `${segment.index}-${attIndex}`;
-              if (part.remoteUrl) {
+              if (part.remoteUrl || part.storagePath) {
                 return (
                   <MessageCloudAttachmentChip
                     key={key}
                     filename={part.content}
                     remoteUrl={part.remoteUrl}
+                    bucketPath={part.storagePath}
                     surface={attachmentSurface}
                   />
                 );

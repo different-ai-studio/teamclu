@@ -50,6 +50,10 @@ import { toMentionDeliverySnapshot } from "@/lib/session/session-agent-ui-state"
 import { type MessageListHandle } from "./MessageList";
 import { useV2StreamingStore } from "@/stores/v2-streaming-store";
 import { attachmentUploadFailureDetail, uploadAttachment } from "@/lib/attachments/attachment-upload";
+import {
+  outgoingAttachmentMeta,
+  type OutgoingAttachmentMeta,
+} from "@/lib/attachments/user-message-attachments";
 import { localAttachmentToken } from "@/lib/attachments/composer-attachment";
 import {
   UNBOUND_COMPOSER_KEY,
@@ -303,6 +307,9 @@ export function useChatSend({
           })
         : Promise.resolve<string | null>(null);
 
+    // Structured `metadata.attachments` rows for the files uploaded below —
+    // iOS / Expo read these; the content tokens stay for older clients.
+    const structuredAttachments: OutgoingAttachmentMeta[] = [];
     const uploadPromise = (async (): Promise<string[]> => {
       const urls: string[] = collectSessionAttachmentUrlsFromText(text);
       const cloudFiles = currentPendingFiles.flatMap((item) =>
@@ -352,6 +359,8 @@ export function useChatSend({
             parts.push(`[Attachment: ${att.fileName}] (url: ${att.signedUrl})`);
           }
           urls.push(att.signedUrl);
+          const meta = outgoingAttachmentMeta(att);
+          if (meta) structuredAttachments.push(meta);
         }
         appendLocal();
         sessionFlowLog("send.attachments_upload.ok", {
@@ -511,6 +520,9 @@ export function useChatSend({
             ...(attachmentUrls.length > 0
               ? { attachment_urls: attachmentUrls }
               : {}),
+            ...(structuredAttachments.length > 0
+              ? { attachments: structuredAttachments }
+              : {}),
           };
           sessionFlowLog("send.proto_created", {
             sessionId: sid,
@@ -602,6 +614,9 @@ export function useChatSend({
             mentionActorIds,
             displayMentionActorIds,
             attachmentUrls,
+            ...(structuredAttachments.length > 0
+              ? { attachments: structuredAttachments }
+              : {}),
             workspaceIdHint: null,
           });
           sessionFlowLog("send.outbox_enqueue.ok", {

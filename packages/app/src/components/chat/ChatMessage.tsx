@@ -523,6 +523,7 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
               basePath={basePath}
               leadingMentionActorIds={latestMessage.mentionActorIds}
               mentionDeliverySnapshot={latestMessage.mentionDeliverySnapshot}
+              metadataAttachments={latestMessage.userAttachments}
               userBubble={isSelfUser ? "self" : "other"}
             />
           </MessageContent>
