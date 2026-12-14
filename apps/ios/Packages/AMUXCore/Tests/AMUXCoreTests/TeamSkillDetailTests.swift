@@ -51,4 +51,36 @@ struct TeamSkillDetailTests {
         #expect(request.url?.path == "/v1/teams/team-1/skills/整车成本")
         #expect(request.url?.query == "actorId=me")
     }
+
+    @Test("SKILL.md: signs the version, fetches without the bearer, checks the hash")
+    func skillMarkdownFlow() async throws {
+        let zip = SkillPackageReaderTests.deflated
+        let hash = SkillPackageReader.sha256Hex(zip)
+        let seen = Box()
+        let client = CloudAPIClient(
+            configuration: CloudAPIConfiguration(baseURL: URL(string: "https://fc.example.com")!),
+            accessToken: { "access-token" },
+            send: { request in
+                seen.set(request)
+                let http = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (Data(#"{"url":"https://oss.example.com/p.zip?sig=1","contentHash":"\#(hash)","size":\#(zip.count)}"#.utf8), http)
+            }
+        )
+        let repo = CloudAPITeamResourceRepository(client: client)
+        let fetched = Box()
+        let md = try await repo.skillMarkdown(teamID: "team-1", slug: "deploy-check", version: 3) { url in
+            fetched.set(URLRequest(url: url))
+            return (zip, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        #expect(md?.contains("# Deploy check") == true)
+        #expect(seen.get()?.url?.path == "/v1/teams/team-1/skills/deploy-check/versions/3/download")
+        #expect(fetched.get()?.url?.host == "oss.example.com")
+        #expect(fetched.get()?.value(forHTTPHeaderField: "Authorization") == nil)
+
+        await #expect(throws: TeamSkillPackageError.hashMismatch) {
+            _ = try await repo.skillMarkdown(teamID: "team-1", slug: "deploy-check", version: 3) { url in
+                (Data("tampered".utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+        }
+    }
 }

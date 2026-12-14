@@ -15,6 +15,19 @@ struct TeamSkillDetailView: View {
     @Query private var actors: [CachedActor]
     @State private var detail: TeamSkillDetail?
     @State private var loadFailed = false
+    /// The version whose SKILL.md is shown: the viewer's installed one, else
+    /// the latest; tapping a version row switches it.
+    @State private var shownVersion: Int?
+    @State private var markdown: SkillMarkdownState = .loading
+
+    private enum SkillMarkdownState: Equatable {
+        case loading
+        case loaded(String)
+        case missing
+        case failed(String)
+    }
+
+    private var defaultVersion: Int { skill.installedVersion ?? skill.latestVersion }
 
     var body: some View {
         ScrollView {
@@ -24,6 +37,7 @@ struct TeamSkillDetailView: View {
                                          subtitle: detail?.displayName == nil ? nil : skill.slug,
                                          summary: skill.summary)
                 usage
+                skillFile
                 infoCard
                 versionsSection
                 TeamResourceDetailFootnote(text: "安装与更新请在桌面端操作。")
@@ -36,6 +50,46 @@ struct TeamSkillDetailView: View {
         .toolbarBackground(Color.amux.mist, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .task(id: skill.id) { await load() }
+        .task(id: shownVersion ?? defaultVersion) { await loadMarkdown(version: shownVersion ?? defaultVersion) }
+    }
+
+    private var skillFile: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            // Not `HaiSectionLabel`: it uppercases, and this is a file name.
+            HStack(spacing: 6) {
+                Text(verbatim: "SKILL.md")
+                    .font(.system(size: 11, weight: .semibold))
+                    .tracking(0.6)
+                    .foregroundStyle(Color.amux.basalt.opacity(0.7))
+                Text(verbatim: "v\(shownVersion ?? defaultVersion)")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(Color.amux.slate)
+            }
+            .padding(.horizontal, 24)
+            HaiPaperCard {
+                Group {
+                    switch markdown {
+                    case .loading:
+                        ProgressView().tint(Color.amux.basalt)
+                            .frame(maxWidth: .infinity, minHeight: 80)
+                    case .loaded(let text):
+                        MarkdownRenderer(content: text)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                    case .missing:
+                        Text("这个版本的包里没有 SKILL.md。")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Color.amux.slate)
+                    case .failed(let message):
+                        Text(message)
+                            .font(.system(size: 13))
+                            .foregroundStyle(Color.amux.slate)
+                    }
+                }
+                .padding(14)
+            }
+            .accessibilityIdentifier("skills.detail.skillFile")
+        }
     }
 
     @ViewBuilder
@@ -93,7 +147,13 @@ struct TeamSkillDetailView: View {
             if let versions = detail?.versions, !versions.isEmpty {
                 HaiPaperCard {
                     ForEach(Array(versions.enumerated()), id: \.element.id) { index, version in
-                        versionRow(version)
+                        Button { shownVersion = version.version } label: {
+                            versionRow(version)
+                                .background(Color.amux.onyx.opacity(
+                                    version.version == (shownVersion ?? defaultVersion) ? 0.05 : 0))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                         if index < versions.count - 1 { TeamResourceDivider() }
                     }
                 }
@@ -162,6 +222,25 @@ struct TeamSkillDetailView: View {
 
     private func name(of actorID: String) -> String? {
         actors.first { $0.actorId == actorID }?.displayName
+    }
+
+    private func loadMarkdown(version: Int) async {
+        guard let repository, let teamID, !teamID.isEmpty else {
+            markdown = .failed("未加入团队。")
+            return
+        }
+        markdown = .loading
+        do {
+            if let text = try await repository.skillMarkdown(teamID: teamID, slug: skill.slug, version: version) {
+                let body = skillMarkdownBody(text)
+                markdown = body.isEmpty ? .missing : .loaded(body)
+            } else {
+                markdown = .missing
+            }
+        } catch is CancellationError {
+        } catch {
+            markdown = .failed(error.localizedDescription)
+        }
     }
 
     private func load() async {
