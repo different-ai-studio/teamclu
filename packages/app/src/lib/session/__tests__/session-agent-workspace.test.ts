@@ -9,8 +9,12 @@ const mocks = vi.hoisted(() => ({
   upsertSessionWorkspacesBatch: vi.fn(),
   invalidateViewerWorkspaceContext: vi.fn(),
   switchToSessionWorkspaceIfNeeded: vi.fn(),
+  resolveSessionWorkspacePath: vi.fn(),
   ensureAgentRuntimesForSession: vi.fn(),
+  ensureDaemonDefaultWorkspace: vi.fn(),
+  getLocalDaemonActorId: vi.fn(),
   currentSessionId: 'sess-1' as string | null,
+  workspacePath: null as string | null,
 }))
 
 vi.mock('@/lib/backend', () => ({
@@ -39,6 +43,25 @@ vi.mock('@/lib/session/session-viewer-workspace', () => ({
 
 vi.mock('@/lib/session/session-by-workspace', () => ({
   switchToSessionWorkspaceIfNeeded: mocks.switchToSessionWorkspaceIfNeeded,
+  resolveSessionWorkspacePath: mocks.resolveSessionWorkspacePath,
+}))
+
+vi.mock('@/stores/workspace', () => ({
+  useWorkspaceStore: { getState: () => ({ workspacePath: mocks.workspacePath }) },
+}))
+
+vi.mock('@/stores/current-team', () => ({
+  useCurrentTeamStore: {
+    getState: () => ({ team: { id: 'team-1' }, currentMember: { id: 'member-1' } }),
+  },
+}))
+
+vi.mock('@/lib/daemon/daemon-agent-admin', () => ({
+  getLocalDaemonActorId: (...args: unknown[]) => mocks.getLocalDaemonActorId(...args),
+}))
+
+vi.mock('@/lib/daemon/local-daemon-workspaces', () => ({
+  ensureDaemonDefaultWorkspace: (...args: unknown[]) => mocks.ensureDaemonDefaultWorkspace(...args),
 }))
 
 vi.mock('@/lib/teamclu/ensure-agent-runtime', () => ({
@@ -52,6 +75,7 @@ vi.mock('@/stores/session-selection-store', () => ({
 }))
 
 import {
+  adoptDefaultSessionWorkspace,
   bindSessionAgentWorkspace,
   ensureAgentWorkspaceForPath,
   localSeatNeedsWorkspace,
@@ -240,5 +264,62 @@ describe('bindSessionAgentWorkspace', () => {
     mocks.upsertSessionWorkspacesBatch.mockRejectedValue(new Error('libsql busy'))
     await expect(bindSessionAgentWorkspace(args)).resolves.toBeUndefined()
     expect(mocks.ensureAgentRuntimesForSession).toHaveBeenCalled()
+  })
+})
+
+describe('adoptDefaultSessionWorkspace', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.currentSessionId = 'sess-1'
+    mocks.workspacePath = null
+    mocks.resolveSessionWorkspacePath.mockResolvedValue(null)
+    mocks.getLocalDaemonActorId.mockResolvedValue('agent-local')
+    mocks.setParticipantWorkspace.mockResolvedValue(undefined)
+    mocks.upsertSessionWorkspacesBatch.mockResolvedValue(undefined)
+    mocks.switchToSessionWorkspaceIfNeeded.mockResolvedValue(undefined)
+    mocks.ensureAgentRuntimesForSession.mockResolvedValue(undefined)
+    mocks.ensureDaemonDefaultWorkspace.mockResolvedValue({
+      workspaceId: 'ws-default',
+      path: '/Users/me/TeamClu',
+      displayName: 'TeamClu',
+      isDefault: true,
+    })
+    mocks.getSessionParticipants.mockResolvedValue([
+      { session_id: 'sess-1', actor_id: 'agent-local', workspaceId: null },
+    ])
+  })
+
+  it('keeps the folder the window already has', async () => {
+    mocks.workspacePath = '/Users/me/already'
+    await expect(adoptDefaultSessionWorkspace()).resolves.toBe('/Users/me/already')
+    expect(mocks.ensureDaemonDefaultWorkspace).not.toHaveBeenCalled()
+    expect(mocks.setParticipantWorkspace).not.toHaveBeenCalled()
+  })
+
+  it('switches to the session folder instead of rebinding it', async () => {
+    mocks.resolveSessionWorkspacePath.mockResolvedValue('/Users/me/Work')
+    await expect(adoptDefaultSessionWorkspace()).resolves.toBe('/Users/me/Work')
+    expect(mocks.switchToSessionWorkspaceIfNeeded).toHaveBeenCalledWith('team-1', 'sess-1')
+    expect(mocks.ensureDaemonDefaultWorkspace).not.toHaveBeenCalled()
+    expect(mocks.setParticipantWorkspace).not.toHaveBeenCalled()
+  })
+
+  it('seats the local agent on the daemon default when the session has no folder', async () => {
+    await expect(adoptDefaultSessionWorkspace()).resolves.toBe('/Users/me/TeamClu')
+    expect(mocks.ensureDaemonDefaultWorkspace).toHaveBeenCalledTimes(1)
+    expect(mocks.setParticipantWorkspace).toHaveBeenCalledWith('sess-1', 'agent-local', 'ws-default')
+    expect(mocks.switchToSessionWorkspaceIfNeeded).toHaveBeenCalledWith('team-1', 'sess-1')
+  })
+
+  it('does not overwrite a seat that already has a workspace', async () => {
+    mocks.getSessionParticipants.mockResolvedValue([
+      { session_id: 'sess-1', actor_id: 'agent-local', workspaceId: 'ws-remote' },
+    ])
+    mocks.listWorkspacesByIds.mockResolvedValue([
+      { id: 'ws-remote', name: 'theirs', path: '/Users/them/project', agentId: 'agent-local', archived: false },
+    ])
+    await expect(adoptDefaultSessionWorkspace()).resolves.toBeNull()
+    expect(mocks.ensureDaemonDefaultWorkspace).not.toHaveBeenCalled()
+    expect(mocks.setParticipantWorkspace).not.toHaveBeenCalled()
   })
 })
