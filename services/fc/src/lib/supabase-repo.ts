@@ -1339,7 +1339,14 @@ export function createSupabaseBusinessRepository(options) {
     async renameTeam(teamId, { name }) {
       const { data, error } = await supabase.rpc("rename_team", { p_team_id: teamId, p_name: name });
       if (error) throw error;
-      return mapTeam(requiredRow(data, "teams.renameTeam"));
+      // RETURNS TABLE names the columns team_id / team_name / team_slug.
+      // mapTeam reads id / name / slug, same as bootstrap_login_team.
+      const row = requiredRow(data, "teams.renameTeam");
+      return mapTeam({
+        id: row.team_id ?? row.id,
+        name: row.team_name ?? row.name,
+        slug: row.team_slug ?? row.slug,
+      });
     },
 
     // Account upgrade: graduate the caller out of the shared DEFAULT_ORG into

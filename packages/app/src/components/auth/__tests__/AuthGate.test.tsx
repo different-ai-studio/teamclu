@@ -230,16 +230,18 @@ describe("AuthGate", () => {
     authState.loading = true;
     const skeleton = addStartupSkeleton();
 
-    const { container } = render(
+    render(
       <AuthGate>
         <div>App shell</div>
       </AuthGate>,
     );
 
-    // On cold start loading gates render nothing: the static #skeleton shows
-    // through #root — the shell stays blocked.
+    // The static #skeleton covers #root. The hold stays mounted underneath
+    // so the 20s backstop reveals it instead of a blank window. The shell
+    // stays blocked.
     await waitFor(() => expect(screen.queryByText("App shell")).not.toBeInTheDocument());
-    expect(container).toBeEmptyDOMElement();
+    expect(screen.getByTestId("auth-gate-hold")).toBeInTheDocument();
+    expect(removeStartupSkeletonMock).not.toHaveBeenCalled();
     skeleton.remove();
   });
 
@@ -1167,17 +1169,18 @@ describe("AuthGate", () => {
     );
 
     const skeleton = addStartupSkeleton();
-    const { container } = render(
+    render(
       <AuthGate>
         <div>App shell</div>
       </AuthGate>,
     );
 
-    // Bootstrap is ready from cache, but myTeams is still loading — must keep
-    // rendering nothing so the static #skeleton covers the empty #root.
+    // Bootstrap is ready from cache, but myTeams is still loading — the shell
+    // stays blocked. The hold is mounted under the static #skeleton; this
+    // gate must not tear the skeleton down.
     await waitFor(() => expect(backendMock.teams.listAllMyTeams).toHaveBeenCalled());
     expect(screen.queryByText("App shell")).not.toBeInTheDocument();
-    expect(container).toBeEmptyDOMElement();
+    expect(screen.getByTestId("auth-gate-hold")).toBeInTheDocument();
     expect(removeStartupSkeletonMock).not.toHaveBeenCalled();
 
     resolveTeams([]);
