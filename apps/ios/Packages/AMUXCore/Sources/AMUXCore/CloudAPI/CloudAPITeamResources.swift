@@ -14,6 +14,9 @@ public protocol TeamResourceRepository: Sendable {
     func listMcpServers(teamID: String, actorID: String?) async throws -> [TeamMcpServerRecord]
     /// Team-wide: there is no actor dimension on env secrets.
     func listEnvSecrets(teamID: String) async throws -> [TeamEnvSecretRecord]
+    /// One skill's page, with its version history. `actorID` as for
+    /// `listSkills`.
+    func skillDetail(teamID: String, slug: String, actorID: String?) async throws -> TeamSkillDetail
 }
 
 public extension TeamResourceRepository {
@@ -68,6 +71,13 @@ public actor CloudAPITeamResourceRepository: TeamResourceRepository {
             .sorted { $0.keyId.localizedCaseInsensitiveCompare($1.keyId) == .orderedAscending }
     }
 
+    public func skillDetail(teamID: String, slug: String, actorID: String?) async throws -> TeamSkillDetail {
+        let skill: CloudTeamSkillDetail = try await client.get(
+            "/v1/teams/\(Self.enc(teamID))/skills/\(Self.encSegment(slug))\(Self.actorQuery(actorID))"
+        )
+        return skill.detail
+    }
+
     private static func actorQuery(_ actorID: String?) -> String {
         guard let actorID, !actorID.isEmpty else { return "" }
         return "?actorId=\(encQuery(actorID))"
@@ -75,6 +85,13 @@ public actor CloudAPITeamResourceRepository: TeamResourceRepository {
 
     private static func enc(_ value: String) -> String {
         value.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? value
+    }
+
+    /// A slug is one path segment and may be Chinese; `/` must not survive.
+    private static func encSegment(_ value: String) -> String {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
     }
 
     private static func encQuery(_ value: String) -> String {
@@ -115,6 +132,42 @@ private struct CloudTeamSkill: Decodable, Sendable {
             installScope: installScope,
             hasUpdate: hasUpdate ?? false
         )
+    }
+}
+
+private struct CloudTeamSkillDetail: Decodable, Sendable {
+    let displayName: String?
+    let whenNotToUse: String?
+    let requires: [String]?
+    let ownerActorId: String?
+    let supersededBy: String?
+    let updatedAt: String?
+    let versions: [CloudTeamSkillVersion]?
+
+    var detail: TeamSkillDetail {
+        let name = displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return TeamSkillDetail(
+            displayName: (name?.isEmpty ?? true) ? nil : name,
+            whenNotToUse: whenNotToUse ?? "",
+            requires: requires ?? [],
+            ownerActorID: ownerActorId,
+            supersededBy: supersededBy,
+            updatedAt: parseCloudDate(updatedAt),
+            versions: (versions ?? []).map(\.record).sorted { $0.version > $1.version }
+        )
+    }
+}
+
+private struct CloudTeamSkillVersion: Decodable, Sendable {
+    let version: Int
+    let changelog: String?
+    let size: Int?
+    let createdBy: String?
+    let createdAt: String?
+
+    var record: TeamSkillVersionRecord {
+        TeamSkillVersionRecord(version: version, changelog: changelog ?? "", size: size ?? 0,
+                               createdBy: createdBy, createdAt: parseCloudDate(createdAt))
     }
 }
 
