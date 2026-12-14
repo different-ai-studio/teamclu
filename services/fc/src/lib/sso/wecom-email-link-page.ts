@@ -17,7 +17,7 @@ const errorMessages = {
   invalid_email: "请输入有效的邮箱地址。",
   retry_send: "暂时无法发送验证码，请稍后重试。",
   account_unavailable: "这个邮箱对应的 TeamClu 账号不能关联企业微信。请确认它是本组织成员的账号，且没有其他组织的角色；如有疑问请联系组织管理员。",
-  account_owner: "组织所有者账号不能关联企业微信，请继续使用邮箱验证码登录 TeamClu。管理员和普通成员可以关联。",
+  account_owner: "组织所有者请先用邮箱登录 TeamClu 桌面端，在「设置 → 通用」里绑定企业微信。",
 } as const;
 
 const COPY_AUTHORIZATION_LINK = `

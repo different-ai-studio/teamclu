@@ -16,6 +16,10 @@ const flowId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const challengeId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const origin = "https://api.example.test";
 const path = "/v1/auth/sso/wecom/email";
+const stepUpFlowId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const wecomSession = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+const token = (sub: string, sessionId: string) =>
+  `x.${Buffer.from(JSON.stringify({ sub, session_id: sessionId })).toString("base64url")}.y`;
 
 function fixture(options: {
   conflicting?: boolean; newAccount?: boolean; app?: boolean; refused?: "owner" | "other"; owner?: boolean; orgBound?: boolean;
@@ -32,6 +36,8 @@ function fixture(options: {
     companyName: "Example Company",
   };
   let unlinked = false;
+  let steppedUp = false;
+  const notices: { email: string; subject: string }[] = [];
 
   const store: WecomLinkManagementStore = {
     otpStore: {
@@ -79,6 +85,20 @@ function fixture(options: {
     async ownsUnlinkFlow(id, key) { return key === flow?.id && id === flow?.initiated_by && flow?.purpose === "unlink"; },
     async linkRefusal(id, hash) { return id === flow?.id && hash === proof && options.refused === "owner" ? "owner" : null; },
     async isOrgOwner() { return !!options.owner; },
+    async userEmail() { return "owner@example.test"; },
+    async sessionNeedsStepUp(sessionId) { return sessionId === wecomSession && !steppedUp; },
+    async openStepUp(userId, sessionId) {
+      if (sessionId !== wecomSession) return null;
+      flow = { ...binding, id: stepUpFlowId, tenant_id: "tenant", org_id: "org", binding_created_at: binding.linkedAt,
+        expires_at: "", initiated_by: userId, browser_hash: null, prefill_email: null, sso_login_state: null,
+        app_login_state: null, purpose: "unlink", target_linked_at: binding.linkedAt } as WecomLinkFlow;
+      return stepUpFlowId;
+    },
+    async completeStepUp(userId, flowId, hash) {
+      if (flowId !== stepUpFlowId || hash !== proof || userId !== flow?.initiated_by) return false;
+      steppedUp = true;
+      return true;
+    },
     async unlink(id, key, hash) {
       if (!await this.ownsUnlinkFlow(id, key) || hash !== proof) return false;
       unlinked = true;
@@ -102,6 +122,7 @@ function fixture(options: {
     store, client, apiOrigin: origin, challengeKey: Buffer.alloc(32, 7),
     directoryAgents: { tenant: { corpId: "tenant", agentId: "1000001" } },
     deliverCode: async (input) => { deliveries.push(input); },
+    notify: async ({ email, subject }) => { notices.push({ email, subject }); },
   });
   const request = (action: string, input: { cookie?: string; form?: Record<string, string>; url?: string } = {}) =>
     service.handleBrowser({
@@ -133,7 +154,7 @@ function fixture(options: {
       request(action, { cookie, form: { csrf, ...payload } });
     return { body, cookie, submit };
   }
-  return { service, request, browser, deliveries, finishes, completions, binding, start };
+  return { service, request, browser, deliveries, finishes, completions, binding, start, notices };
 }
 
 test("scan starts empty; employee consent only prefills and OTP proves the submitted address", async () => {
@@ -173,8 +194,8 @@ test("successful OTP cannot complete a sign-in when the account belongs to anoth
   assert.deepEqual(finishes, []);
 });
 
-test("a proven mailbox owned by an organization owner gets the owner explanation", async () => {
-  for (const [refused, expected] of [["owner", /组织所有者账号不能关联/], ["other", /请确认它是本组织成员的账号/]] as const) {
+test("an owner scanning from the login page is sent to settings", async () => {
+  for (const [refused, expected] of [["owner", /在「设置 → 通用」里绑定企业微信/], ["other", /请确认它是本组织成员的账号/]] as const) {
     const { browser, deliveries, finishes } = fixture({ refused });
     const { submit } = await browser();
     await submit("send", { email: "someone@example.test" });
@@ -184,13 +205,41 @@ test("a proven mailbox owned by an organization owner gets the owner explanation
   }
 });
 
-test("settings tells an organization owner linking is unavailable and refuses to start it", async () => {
+test("organization owners link from settings and are told when they link; members are not mailed", async () => {
   const owner = fixture({ owner: true, orgBound: true });
-  assert.deepEqual(await owner.service.status("someone"), { enabled: true, binding: null, restriction: "owner" });
-  await assert.rejects(() => owner.service.settingsAccount("someone"), /owners cannot link/);
-  const admin = fixture({ orgBound: true });
-  assert.deepEqual(await admin.service.status("someone"), { enabled: true, binding: null });
-  assert.deepEqual(await admin.service.settingsAccount("someone"), { userId: "someone", orgId: "org" });
+  assert.deepEqual(await owner.service.status("someone"), { enabled: true, binding: null });
+  assert.deepEqual(await owner.service.settingsAccount("someone"), { userId: "someone", orgId: "org" });
+  const { submit } = await owner.browser();
+  await submit("send", { email: "owner@example.test" });
+  await submit("verify", { challenge: challengeId, code: owner.deliveries[0]!.code });
+  assert.deepEqual(owner.notices.map((n) => n.subject), ["你的 TeamClu 账号已绑定企业微信"]);
+  await owner.service.notifyOwnerSignIn("account");
+  assert.equal(owner.notices.length, 2);
+
+  const member = fixture({ orgBound: true });
+  const flow = await member.browser();
+  await flow.submit("send", { email: "member@example.test" });
+  await flow.submit("verify", { challenge: challengeId, code: member.deliveries[0]!.code });
+  await member.service.notifyOwnerSignIn("account");
+  assert.deepEqual(member.notices, []);
+});
+
+test("a WeCom session re-verifies its mailbox before privileged changes; email sessions never do", async () => {
+  const { service, deliveries } = fixture();
+  const wecom = token("account", wecomSession);
+  const email = token("account", "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee");
+  assert.deepEqual(await service.stepUpStatus(email), { required: false });
+  await service.requireFreshSession(email);
+  await assert.rejects(() => service.sendStepUpCode(email, "192.0.2.5"));
+
+  assert.deepEqual(await service.stepUpStatus(wecom), { required: true });
+  await assert.rejects(() => service.requireFreshSession(wecom), /Verify your email again/);
+  const ticket = await service.sendStepUpCode(wecom, "192.0.2.5");
+  assert.equal(ticket.maskedEmail, "o•••@example.test");
+  await assert.rejects(() => service.verifyStepUp(wecom, { ...ticket, code: "000000" === deliveries[0]!.code ? "111111" : "000000" }));
+  await service.verifyStepUp(wecom, { flowId: ticket.flowId, challengeId: ticket.challengeId, code: deliveries[0]!.code });
+  assert.deepEqual(await service.stepUpStatus(wecom), { required: false });
+  await service.requireFreshSession(wecom);
 });
 
 test("App registration waits for confirmation after mailbox verification", async () => {
