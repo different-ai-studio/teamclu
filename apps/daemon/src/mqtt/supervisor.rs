@@ -1623,7 +1623,7 @@ impl MqttWorker {
         let mut poll_error_count = 0_u64;
         let mut connected = false;
         let mut generation_ready = false;
-        let mut recovery_started = None;
+        let mut recovery_started: Option<Instant> = None;
         let mut next_proactive_reconnect =
             proactive_reconnect_deadline(self.backend.cached_credential_expiry_epoch());
         let mut subscriptions = self.initial_subscriptions.clone();
@@ -1674,397 +1674,531 @@ impl MqttWorker {
                 // full. Backpressure must stop accepting/ACKing business
                 // messages, not MQTT keepalive traffic.
                 self.heartbeat.begin_poll();
-                tokio::select! {
-                    _ = &mut self.stop_rx => {
-                        exit_reason = "MQTT worker stop requested".to_string();
-                        break;
+                // rumqttc keeps the socket only after poll() returns CONNACK.
+                // Until then the whole handshake lives inside that future, so
+                // the 1s tick (or any other arm) must not drop it: dropping it
+                // restarts TCP, and a broker slower than the tick never
+                // connects (#2290). After the socket is stored, poll goes back
+                // into select; cancelling that wait leaves the connection up.
+                let poll_result = if !connected {
+                    let mqtt_client = active.client.clone();
+                    let connecting = active.eventloop.poll();
+                    tokio::pin!(connecting);
+                    let driven: Option<Result<Event, rumqttc::ConnectionError>> = loop {
+                        tokio::select! {
+                            biased;
+                            result = &mut connecting => break Some(result),
+                            _ = &mut self.stop_rx => {
+                                exit_reason = "MQTT worker stop requested".to_string();
+                                break None;
+                            }
+                            command = self.command_rx.recv() => {
+                                if !self.accept_command(
+                                    command,
+                                    connected,
+                                    Some(mqtt_client.clone()),
+                                    &mut subscriptions,
+                                    &mut pending,
+                                    &mut store,
+                                    &mut subscribe_waiting_for_write,
+                                ) {
+                                    exit_reason = "MQTT worker command channel closed".to_string();
+                                    break None;
+                                }
+                            }
+                            control = self.control_rx.recv() => {
+                                match control {
+                                    Some(WorkerControl::GenerationReady { generation: ready_generation, worker_generation: ready_worker_generation, reply }) => {
+                                        let accepted = generation_is_current(generation, ready_generation)
+                                            && self.worker_generation == ready_worker_generation
+                                            && connected;
+                                        if accepted {
+                                            generation_ready = true;
+                                            self.connected.store(true, Ordering::Relaxed);
+                                            let _ = self.events_tx.send(WorkerEvent::Supervisor(MqttSupervisorEvent::GenerationReady {
+                                                generation: ready_generation,
+                                                worker_generation: ready_worker_generation,
+                                            })).await;
+                                            info!(generation = ready_generation, "MQTT generation is fully ready");
+                                        } else {
+                                            warn!(generation = ready_generation, active_generation = generation, connected, "ignored stale MQTT generation readiness");
+                                        }
+                                        let _ = reply.send(accepted);
+                                    }
+                                    None => {
+                                        exit_reason = "MQTT worker control channel closed".to_string();
+                                        break None;
+                                    }
+                                }
+                            }
+                            disposition = self.inbound_disposition_rx.recv() => {
+                                if let Some((id, disposition)) = disposition {
+                                    if let Err(reason) = self.handle_inbound_disposition(
+                                        id,
+                                        disposition,
+                                        &mut store,
+                                        &mut inbound_retry_attempts,
+                                        &mut inbound_retry_deadlines,
+                                    ) {
+                                        exit_reason = reason;
+                                        break None;
+                                    }
+                                }
+                            }
+                            _ = &mut tick => {
+                                self.heartbeat.touch();
+                                self.flush_due_inbound_retries(
+                                    &mut store,
+                                    &mut inbound_staging,
+                                    &mut inbound_retry_deadlines,
+                                );
+                                self.flush_inbound(&mut inbound_staging);
+                                // Re-arm before the early-return path below: this arm
+                                // only breaks when a rebuild is due, so on every other
+                                // tick the loop continues and needs the next deadline.
+                                next_tick = tokio::time::Instant::now() + SUPERVISOR_TICK;
+                                let recovery_expired = recovery_started
+                                    .is_some_and(|started| started.elapsed() >= RECOVERY_DEADLINE);
+                                let proactive_due = next_proactive_reconnect
+                                    .is_some_and(|deadline| Instant::now() >= deadline);
+                                if forced_rebuild.is_some() || recovery_expired || proactive_due {
+                                    let forced = forced_rebuild.take();
+                                    let reason = forced.clone().unwrap_or_else(|| {
+                                        if recovery_expired {
+                                            "recovery deadline exceeded".to_string()
+                                        } else {
+                                            "proactive credential refresh".to_string()
+                                        }
+                                    });
+                                    self.connected.store(false, Ordering::Relaxed);
+                                    connected = false;
+                                    generation_ready = false;
+                                    self.fail_pending_subscriptions(
+                                        &mut subscribe_waiting_for_write,
+                                        &mut subscribe_inflight,
+                                        &reason,
+                                    );
+                                    exit_reason = reason;
+                                    break None;
+                                }
+                                // The handshake future stays pinned across this
+                                // tick. Reset the sleep in place; replacing it
+                                // would mean leaving the loop and dropping poll().
+                                tick.as_mut().reset(next_tick);
+                            }
+                        }
+                    };
+                    match driven {
+                        Some(result) => result,
+                        None => break,
                     }
-                    command = self.command_rx.recv() => {
-                        if !self.accept_command(
-                            command,
-                            connected,
-                            Some(active.client.clone()),
-                            &mut subscriptions,
-                            &mut pending,
-                            &mut store,
-                            &mut subscribe_waiting_for_write,
-                        ) {
-                            exit_reason = "MQTT worker command channel closed".to_string();
+                } else {
+                    tokio::select! {
+                        _ = &mut self.stop_rx => {
+                            exit_reason = "MQTT worker stop requested".to_string();
                             break;
                         }
-                    }
-                    control = self.control_rx.recv() => {
-                        match control {
-                            Some(WorkerControl::GenerationReady { generation: ready_generation, worker_generation: ready_worker_generation, reply }) => {
-                                let accepted = generation_is_current(generation, ready_generation)
-                                    && self.worker_generation == ready_worker_generation
-                                    && connected;
-                                if accepted {
-                                    generation_ready = true;
-                                    self.connected.store(true, Ordering::Relaxed);
-                                    let _ = self.events_tx.send(WorkerEvent::Supervisor(MqttSupervisorEvent::GenerationReady {
-                                        generation: ready_generation,
-                                        worker_generation: ready_worker_generation,
-                                    })).await;
-                                    info!(generation = ready_generation, "MQTT generation is fully ready");
-                                } else {
-                                    warn!(generation = ready_generation, active_generation = generation, connected, "ignored stale MQTT generation readiness");
-                                }
-                                let _ = reply.send(accepted);
-                            }
-                            None => {
-                                exit_reason = "MQTT worker control channel closed".to_string();
-                                break;
-                            }
-                        }
-                    }
-                    disposition = self.inbound_disposition_rx.recv() => {
-                        if let Some((id, disposition)) = disposition {
-                            if let Err(reason) = self.handle_inbound_disposition(
-                                id,
-                                disposition,
+                        command = self.command_rx.recv() => {
+                            if !self.accept_command(
+                                command,
+                                connected,
+                                Some(active.client.clone()),
+                                &mut subscriptions,
+                                &mut pending,
                                 &mut store,
-                                &mut inbound_retry_attempts,
-                                &mut inbound_retry_deadlines,
+                                &mut subscribe_waiting_for_write,
                             ) {
-                                exit_reason = reason;
+                                exit_reason = "MQTT worker command channel closed".to_string();
                                 break;
                             }
+                            continue;
                         }
-                    }
-                    poll_result = active.eventloop.poll() => {
-                        match poll_result {
-                            Ok(Event::Incoming(Packet::ConnAck(_))) => {
-                                let previous_poll_errors = poll_error_count;
-                                poll_error_count = 0;
-                                self.requeue_publish_attempts(
-                                    &mut pending,
-                                    &mut publish_waiting_for_write,
-                                    &mut publish_inflight,
-                                    &store,
-                                );
+                        control = self.control_rx.recv() => {
+                            match control {
+                                Some(WorkerControl::GenerationReady { generation: ready_generation, worker_generation: ready_worker_generation, reply }) => {
+                                    let accepted = generation_is_current(generation, ready_generation)
+                                        && self.worker_generation == ready_worker_generation
+                                        && connected;
+                                    if accepted {
+                                        generation_ready = true;
+                                        self.connected.store(true, Ordering::Relaxed);
+                                        let _ = self.events_tx.send(WorkerEvent::Supervisor(MqttSupervisorEvent::GenerationReady {
+                                            generation: ready_generation,
+                                            worker_generation: ready_worker_generation,
+                                        })).await;
+                                        info!(generation = ready_generation, "MQTT generation is fully ready");
+                                    } else {
+                                        warn!(generation = ready_generation, active_generation = generation, connected, "ignored stale MQTT generation readiness");
+                                    }
+                                    let _ = reply.send(accepted);
+                                }
+                                None => {
+                                    exit_reason = "MQTT worker control channel closed".to_string();
+                                    break;
+                                }
+                            }
+                            continue;
+                        }
+                        disposition = self.inbound_disposition_rx.recv() => {
+                            if let Some((id, disposition)) = disposition {
+                                if let Err(reason) = self.handle_inbound_disposition(
+                                    id,
+                                    disposition,
+                                    &mut store,
+                                    &mut inbound_retry_attempts,
+                                    &mut inbound_retry_deadlines,
+                                ) {
+                                    exit_reason = reason;
+                                    break;
+                                }
+                            }
+                            continue;
+                        }
+                        poll_result = active.eventloop.poll() => poll_result,
+                        _ = &mut tick => {
+                            self.heartbeat.touch();
+                            // Re-arm before the early-return path below: this arm
+                            // only breaks when a rebuild is due, so on every other
+                            // tick the loop continues and needs the next deadline.
+                            next_tick = tokio::time::Instant::now() + SUPERVISOR_TICK;
+                            let recovery_expired = recovery_started
+                                .is_some_and(|started| started.elapsed() >= RECOVERY_DEADLINE);
+                            let proactive_due = next_proactive_reconnect
+                                .is_some_and(|deadline| Instant::now() >= deadline);
+                            if forced_rebuild.is_some() || recovery_expired || proactive_due {
+                                let forced = forced_rebuild.take();
+                                let reason = forced.clone().unwrap_or_else(|| {
+                                    if recovery_expired {
+                                        "recovery deadline exceeded".to_string()
+                                    } else {
+                                        "proactive credential refresh".to_string()
+                                    }
+                                });
+                                self.connected.store(false, Ordering::Relaxed);
+                                connected = false;
+                                generation_ready = false;
                                 self.fail_pending_subscriptions(
                                     &mut subscribe_waiting_for_write,
                                     &mut subscribe_inflight,
-                                    "MQTT connection generation changed",
+                                    &reason,
                                 );
-                                generation = generation.wrapping_add(1);
-                                connected = true;
-                                generation_ready = false;
-                                recovery_started = None;
-                                self.connected.store(false, Ordering::Relaxed);
-                                self.heartbeat.end_poll();
-                                auto_restore_subscriptions = !subscriptions.is_empty();
-                                subscriptions_ready_announced = !auto_restore_subscriptions;
-                                if auto_restore_subscriptions {
-                                    for (topic, tracked) in &subscriptions {
-                                        if let Err(error) =
-                                            active.client.try_subscribe(topic.clone(), tracked.qos)
-                                        {
-                                            warn!(%error, topic, generation, "failed to queue MQTT subscription restore");
-                                            match suback_failure_action(tracked.optional) {
-                                                SubackFailureAction::Tolerate => {
-                                                    warn_optional_subscribe_rejected(topic);
-                                                }
-                                                SubackFailureAction::ForceRebuild => {
-                                                    forced_rebuild = Some(
-                                                        "subscription restore queue rejected"
-                                                            .to_string(),
-                                                    );
-                                                }
-                                            }
-                                        } else {
-                                            subscribe_waiting_for_write.push_back(PendingSubscribe {
-                                                topic: topic.clone(),
-                                                optional: tracked.optional,
-                                                reply: None,
-                                            });
+                                exit_reason = reason;
+                                break;
+                            }
+                            continue;
+                        }
+                    }
+                };
+                match poll_result {
+                    Ok(Event::Incoming(Packet::ConnAck(_))) => {
+                        let previous_poll_errors = poll_error_count;
+                        poll_error_count = 0;
+                        self.requeue_publish_attempts(
+                            &mut pending,
+                            &mut publish_waiting_for_write,
+                            &mut publish_inflight,
+                            &store,
+                        );
+                        self.fail_pending_subscriptions(
+                            &mut subscribe_waiting_for_write,
+                            &mut subscribe_inflight,
+                            "MQTT connection generation changed",
+                        );
+                        generation = generation.wrapping_add(1);
+                        connected = true;
+                        generation_ready = false;
+                        recovery_started = None;
+                        self.connected.store(false, Ordering::Relaxed);
+                        self.heartbeat.end_poll();
+                        auto_restore_subscriptions = !subscriptions.is_empty();
+                        subscriptions_ready_announced = !auto_restore_subscriptions;
+                        if auto_restore_subscriptions {
+                            for (topic, tracked) in &subscriptions {
+                                if let Err(error) =
+                                    active.client.try_subscribe(topic.clone(), tracked.qos)
+                                {
+                                    warn!(%error, topic, generation, "failed to queue MQTT subscription restore");
+                                    match suback_failure_action(tracked.optional) {
+                                        SubackFailureAction::Tolerate => {
+                                            warn_optional_subscribe_rejected(topic);
+                                        }
+                                        SubackFailureAction::ForceRebuild => {
+                                            forced_rebuild = Some(
+                                                "subscription restore queue rejected".to_string(),
+                                            );
                                         }
                                     }
-                                }
-                                next_proactive_reconnect = proactive_reconnect_deadline(
-                                    self.backend.cached_credential_expiry_epoch(),
-                                );
-                                info!(generation, subscriptions = subscriptions.len(), previous_poll_errors, "MQTT transport connected; waiting for subscription and state restore");
-                                let _ = self.events_tx.send(WorkerEvent::Supervisor(MqttSupervisorEvent::TransportConnected {
-                                    generation,
-                                    worker_generation: self.worker_generation,
-                                })).await;
-                                // Announce when nothing is left to wait for. The
-                                // SUBACK handler is the other announce site, and
-                                // it only runs if something was actually queued:
-                                // when every restore was rejected at the queue
-                                // AND every one of them was optional (tolerated,
-                                // no forced rebuild), no SUBACK ever arrives and
-                                // the worker would sit un-announced forever.
-                                if !auto_restore_subscriptions
-                                    || subscribe_waiting_for_write.is_empty()
-                                {
-                                    self.announce_subscriptions_ready(
-                                        generation,
-                                        &mut subscriptions_ready_announced,
-                                    ).await;
+                                } else {
+                                    subscribe_waiting_for_write.push_back(PendingSubscribe {
+                                        topic: topic.clone(),
+                                        optional: tracked.optional,
+                                        reply: None,
+                                    });
                                 }
                             }
-                            Ok(Event::Incoming(Packet::Publish(publish))) => {
-                                self.heartbeat.end_poll();
-                                // A liveness ping is answered here, not queued
-                                // behind whatever the message pump is running
-                                // (#2157). Not persisted: a ping is only worth
-                                // answering while its sender is still waiting.
-                                if let Some((res_topic, reply)) = super::fast_liveness::ping_reply(
-                                    &liveness_topics,
-                                    &publish.topic,
-                                    &publish.payload,
-                                    crate::config::layout::active_support_owner().is_some(),
-                                ) {
-                                    if let Err(error) = active.client.try_publish(
-                                        res_topic,
-                                        QoS::AtLeastOnce,
-                                        false,
-                                        reply,
-                                    ) {
-                                        warn!(%error, "failed to publish liveness ping reply");
-                                    }
-                                    if let Err(error) = active.client.try_ack(&publish) {
-                                        warn!(%error, "failed to ACK liveness ping");
-                                    }
-                                } else if subscriber::parse_incoming(&publish).is_some() {
-                                    let frame = IncomingFrame {
-                                        topic: publish.topic.clone(),
-                                        payload: publish.payload.to_vec(),
-                                        retained: publish.retain,
-                                    };
-                                    if durable_inbox_blocked(&store)
-                                        || store
-                                            .inbox_bytes()
-                                            .saturating_add(frame.topic.len())
-                                            .saturating_add(frame.payload.len())
-                                            > DURABLE_QUEUE_MAX_BYTES
-                                    {
-                                        warn!(
+                        }
+                        next_proactive_reconnect = proactive_reconnect_deadline(
+                            self.backend.cached_credential_expiry_epoch(),
+                        );
+                        info!(
+                            generation,
+                            subscriptions = subscriptions.len(),
+                            previous_poll_errors,
+                            "MQTT transport connected; waiting for subscription and state restore"
+                        );
+                        let _ = self
+                            .events_tx
+                            .send(WorkerEvent::Supervisor(
+                                MqttSupervisorEvent::TransportConnected {
+                                    generation,
+                                    worker_generation: self.worker_generation,
+                                },
+                            ))
+                            .await;
+                        // Announce when nothing is left to wait for. The
+                        // SUBACK handler is the other announce site, and
+                        // it only runs if something was actually queued:
+                        // when every restore was rejected at the queue
+                        // AND every one of them was optional (tolerated,
+                        // no forced rebuild), no SUBACK ever arrives and
+                        // the worker would sit un-announced forever.
+                        if !auto_restore_subscriptions || subscribe_waiting_for_write.is_empty() {
+                            self.announce_subscriptions_ready(
+                                generation,
+                                &mut subscriptions_ready_announced,
+                            )
+                            .await;
+                        }
+                    }
+                    Ok(Event::Incoming(Packet::Publish(publish))) => {
+                        self.heartbeat.end_poll();
+                        // A liveness ping is answered here, not queued
+                        // behind whatever the message pump is running
+                        // (#2157). Not persisted: a ping is only worth
+                        // answering while its sender is still waiting.
+                        if let Some((res_topic, reply)) = super::fast_liveness::ping_reply(
+                            &liveness_topics,
+                            &publish.topic,
+                            &publish.payload,
+                            crate::config::layout::active_support_owner().is_some(),
+                        ) {
+                            if let Err(error) =
+                                active
+                                    .client
+                                    .try_publish(res_topic, QoS::AtLeastOnce, false, reply)
+                            {
+                                warn!(%error, "failed to publish liveness ping reply");
+                            }
+                            if let Err(error) = active.client.try_ack(&publish) {
+                                warn!(%error, "failed to ACK liveness ping");
+                            }
+                        } else if subscriber::parse_incoming(&publish).is_some() {
+                            let frame = IncomingFrame {
+                                topic: publish.topic.clone(),
+                                payload: publish.payload.to_vec(),
+                                retained: publish.retain,
+                            };
+                            if durable_inbox_blocked(&store)
+                                || store
+                                    .inbox_bytes()
+                                    .saturating_add(frame.topic.len())
+                                    .saturating_add(frame.payload.len())
+                                    > DURABLE_QUEUE_MAX_BYTES
+                            {
+                                warn!(
                                             capacity = DURABLE_QUEUE_CAPACITY,
                                             max_bytes = DURABLE_QUEUE_MAX_BYTES,
                                             "durable MQTT inbox is full; withholding broker ACK until business ACK"
                                         );
-                                    } else {
-                                        let message_id = subscriber::stable_message_id(&frame);
-                                        match store.enqueue_inbound(frame.clone(), message_id) {
-                                            Ok(Some(id)) => {
-                                                inbound_staging.push_back(MqttInbound { id, frame });
-                                                // manual_acks is enabled in MqttClient. The
-                                                // broker ACK is emitted only after the local
-                                                // durable inbox append has synced.
-                                                if let Err(error) = active.client.try_ack(&publish) {
-                                                    warn!(%error, "failed to ACK durably stored MQTT inbound");
-                                                }
-                                            }
-                                            Ok(None) => {
-                                                // The durable dedup key was already accepted. It
-                                                // is safe to ACK this broker redelivery without
-                                                // scheduling a second business execution.
-                                                if let Err(error) = active.client.try_ack(&publish) {
-                                                    warn!(%error, "failed to ACK deduplicated MQTT inbound");
-                                                }
-                                            }
-                                            Err(error) => {
-                                                error!(%error, "failed to append MQTT inbound to durable inbox");
-                                                // The inbox Put may already be durable while the
-                                                // dedup record failed. Reopen the store in a fresh
-                                                // worker so startup can rebuild dedup from that
-                                                // pending inbox item before accepting a redelivery.
-                                                forced_rebuild = Some(format!(
-                                                    "{DURABLE_STORE_FAILURE_PREFIX}inbound_persistence_failed: {error}"
-                                                ));
-                                            }
+                            } else {
+                                let message_id = subscriber::stable_message_id(&frame);
+                                match store.enqueue_inbound(frame.clone(), message_id) {
+                                    Ok(Some(id)) => {
+                                        inbound_staging.push_back(MqttInbound { id, frame });
+                                        // manual_acks is enabled in MqttClient. The
+                                        // broker ACK is emitted only after the local
+                                        // durable inbox append has synced.
+                                        if let Err(error) = active.client.try_ack(&publish) {
+                                            warn!(%error, "failed to ACK durably stored MQTT inbound");
                                         }
                                     }
-                                }
-                            }
-                            Ok(Event::Incoming(Packet::PubAck(ack))) => {
-                                self.heartbeat.end_poll();
-                                if let Some(id) = publish_inflight.remove(&ack.pkid) {
-                                    self.ack_publish(id, &mut store);
-                                }
-                            }
-                            Ok(Event::Incoming(Packet::PubComp(comp))) => {
-                                self.heartbeat.end_poll();
-                                if let Some(id) = publish_inflight.remove(&comp.pkid) {
-                                    self.ack_publish(id, &mut store);
-                                }
-                            }
-                            Ok(Event::Incoming(Packet::SubAck(ack))) => {
-                                self.heartbeat.end_poll();
-                                if let Some(request) = subscribe_inflight.remove(&ack.pkid) {
-                                    let success = !ack.return_codes.iter().any(|code| {
-                                        matches!(code, rumqttc::SubscribeReasonCode::Failure)
-                                    });
-                                    let tolerate_failure = !success
-                                        && matches!(
-                                            suback_failure_action(request.optional),
-                                            SubackFailureAction::Tolerate
-                                        );
-                                    if tolerate_failure {
-                                        warn_optional_subscribe_rejected(&request.topic);
+                                    Ok(None) => {
+                                        // The durable dedup key was already accepted. It
+                                        // is safe to ACK this broker redelivery without
+                                        // scheduling a second business execution.
+                                        if let Err(error) = active.client.try_ack(&publish) {
+                                            warn!(%error, "failed to ACK deduplicated MQTT inbound");
+                                        }
                                     }
-                                    // Optional reject: Ok to caller so mqtt_resubscribe
-                                    // does not escalate into a generation rebuild.
-                                    let result = if success || request.optional {
-                                        Ok(())
-                                    } else {
-                                        Err(PublisherError::Unavailable(format!(
-                                            "MQTT broker rejected subscription for {}",
-                                            request.topic
-                                        )))
-                                    };
-                                    if let Some(reply) = request.reply {
-                                        let _ = reply.send(result);
-                                    }
-                                    let restore_drained = auto_restore_subscriptions
-                                        && subscribe_waiting_for_write.is_empty()
-                                        && subscribe_inflight.is_empty();
-                                    if !success
-                                        && auto_restore_subscriptions
-                                        && !request.optional
-                                    {
+                                    Err(error) => {
+                                        error!(%error, "failed to append MQTT inbound to durable inbox");
+                                        // The inbox Put may already be durable while the
+                                        // dedup record failed. Reopen the store in a fresh
+                                        // worker so startup can rebuild dedup from that
+                                        // pending inbox item before accepting a redelivery.
                                         forced_rebuild = Some(format!(
-                                            "broker rejected restored subscription {}",
-                                            request.topic
-                                        ));
-                                    } else if (success || tolerate_failure) && restore_drained {
-                                        self.announce_subscriptions_ready(
-                                            generation,
-                                            &mut subscriptions_ready_announced,
-                                        )
-                                        .await;
-                                    }
-                                } else {
-                                    debug!(pkid = ack.pkid, "received MQTT SUBACK without a tracked request");
-                                }
-                            }
-                            Ok(Event::Outgoing(Outgoing::Publish(pkid))) => {
-                                self.heartbeat.end_poll();
-                                if let Some(id) = publish_waiting_for_write.pop_front() {
-                                    if pkid == 0 {
-                                        self.ack_publish(id, &mut store);
-                                    } else {
-                                        publish_inflight.insert(pkid, id);
+                                                    "{DURABLE_STORE_FAILURE_PREFIX}inbound_persistence_failed: {error}"
+                                                ));
                                     }
                                 }
-                            }
-                            Ok(Event::Outgoing(Outgoing::Subscribe(pkid))) => {
-                                self.heartbeat.end_poll();
-                                if let Some(request) = subscribe_waiting_for_write.pop_front() {
-                                    subscribe_inflight.insert(pkid, request);
-                                }
-                            }
-                            Err(error) => {
-                                poll_error_count = poll_error_count.saturating_add(1);
-                                self.heartbeat.end_poll();
-                                self.requeue_publish_attempts(
-                                    &mut pending,
-                                    &mut publish_waiting_for_write,
-                                    &mut publish_inflight,
-                                    &store,
-                                );
-                                let mut reason = error.to_string();
-                                // Fail-closed on system DNS: only after a TLS/cert
-                                // failure do we pin the next dial to a DoH A record.
-                                if let Some(hint) = teamclu_transport::doh::try_apply_mqtt_doh_fallback(
-                                    &mut active.eventloop.mqtt_options,
-                                    &reason,
-                                )
-                                .await
-                                {
-                                    warn!(%hint, "MQTT DoH fallback armed after TLS failure");
-                                    reason = hint;
-                                }
-                                if let rumqttc::ConnectionError::ConnectionRefused(code) = &error {
-                                    if connect_refusal_is_credential_failure(code) {
-                                        self.backend.invalidate_cached_credential();
-                                        // Invalidating the cache is not enough on its
-                                        // own: rumqttc reconnects from the same
-                                        // `MqttOptions`, so it replays the password
-                                        // this worker was built with and can only ever
-                                        // be rejected again. The refreshed token on
-                                        // disk reaches the broker exactly when a new
-                                        // worker is built around it, so exit and let
-                                        // the supervisor rebuild — `schedule_restart`
-                                        // spaces those out 5s→30s, where the bare
-                                        // retry ran flat out at ~100/s.
-                                        forced_rebuild.get_or_insert_with(|| {
-                                            format!("MQTT credential rejected ({code:?})")
-                                        });
-                                        // Fire the tick arm on the next pass rather
-                                        // than burning up to a full second of retries
-                                        // waiting for the deadline it would otherwise
-                                        // have.
-                                        next_tick = tokio::time::Instant::now();
-                                        warn!(?code, "MQTT authentication rejected; invalidating cached credential and rebuilding the worker");
-                                    } else {
-                                        warn!(?code, "MQTT connection refused for a non-auth reason");
-                                    }
-                                }
-                                if connected {
-                                    connected = false;
-                                    generation_ready = false;
-                                    self.connected.store(false, Ordering::Relaxed);
-                                    let _ = self.events_tx.send(WorkerEvent::Supervisor(MqttSupervisorEvent::Disconnected {
-                                        generation,
-                                        worker_generation: self.worker_generation,
-                                        reason: reason.clone(),
-                                    })).await;
-                                }
-                                recovery_started.get_or_insert_with(Instant::now);
-                                warn!(
-                                    generation,
-                                    poll_error_count,
-                                    recovery_elapsed_ms = recovery_started
-                                        .map(|started| started.elapsed().as_millis() as u64)
-                                        .unwrap_or_default(),
-                                    %reason,
-                                    rebuild_pending = forced_rebuild.is_some(),
-                                    "MQTT transport error; recovery in progress"
-                                );
-                            }
-                            Ok(_) => {
-                                // Includes PingResp and other protocol-level
-                                // traffic. They are poll progress even when
-                                // they do not change business state.
-                                self.heartbeat.end_poll();
                             }
                         }
                     }
-                    _ = &mut tick => {
-                        self.heartbeat.touch();
-                        // Re-arm before the early-return path below: this arm
-                        // only breaks when a rebuild is due, so on every other
-                        // tick the loop continues and needs the next deadline.
-                        next_tick = tokio::time::Instant::now() + SUPERVISOR_TICK;
-                        let recovery_expired = recovery_started
-                            .is_some_and(|started| started.elapsed() >= RECOVERY_DEADLINE);
-                        let proactive_due = next_proactive_reconnect
-                            .is_some_and(|deadline| Instant::now() >= deadline);
-                        if forced_rebuild.is_some() || recovery_expired || proactive_due {
-                            let forced = forced_rebuild.take();
-                            let reason = forced.clone().unwrap_or_else(|| {
-                                if recovery_expired {
-                                    "recovery deadline exceeded".to_string()
-                                } else {
-                                    "proactive credential refresh".to_string()
-                                }
-                            });
-                            self.connected.store(false, Ordering::Relaxed);
+                    Ok(Event::Incoming(Packet::PubAck(ack))) => {
+                        self.heartbeat.end_poll();
+                        if let Some(id) = publish_inflight.remove(&ack.pkid) {
+                            self.ack_publish(id, &mut store);
+                        }
+                    }
+                    Ok(Event::Incoming(Packet::PubComp(comp))) => {
+                        self.heartbeat.end_poll();
+                        if let Some(id) = publish_inflight.remove(&comp.pkid) {
+                            self.ack_publish(id, &mut store);
+                        }
+                    }
+                    Ok(Event::Incoming(Packet::SubAck(ack))) => {
+                        self.heartbeat.end_poll();
+                        if let Some(request) = subscribe_inflight.remove(&ack.pkid) {
+                            let success = !ack
+                                .return_codes
+                                .iter()
+                                .any(|code| matches!(code, rumqttc::SubscribeReasonCode::Failure));
+                            let tolerate_failure = !success
+                                && matches!(
+                                    suback_failure_action(request.optional),
+                                    SubackFailureAction::Tolerate
+                                );
+                            if tolerate_failure {
+                                warn_optional_subscribe_rejected(&request.topic);
+                            }
+                            // Optional reject: Ok to caller so mqtt_resubscribe
+                            // does not escalate into a generation rebuild.
+                            let result = if success || request.optional {
+                                Ok(())
+                            } else {
+                                Err(PublisherError::Unavailable(format!(
+                                    "MQTT broker rejected subscription for {}",
+                                    request.topic
+                                )))
+                            };
+                            if let Some(reply) = request.reply {
+                                let _ = reply.send(result);
+                            }
+                            let restore_drained = auto_restore_subscriptions
+                                && subscribe_waiting_for_write.is_empty()
+                                && subscribe_inflight.is_empty();
+                            if !success && auto_restore_subscriptions && !request.optional {
+                                forced_rebuild = Some(format!(
+                                    "broker rejected restored subscription {}",
+                                    request.topic
+                                ));
+                            } else if (success || tolerate_failure) && restore_drained {
+                                self.announce_subscriptions_ready(
+                                    generation,
+                                    &mut subscriptions_ready_announced,
+                                )
+                                .await;
+                            }
+                        } else {
+                            debug!(
+                                pkid = ack.pkid,
+                                "received MQTT SUBACK without a tracked request"
+                            );
+                        }
+                    }
+                    Ok(Event::Outgoing(Outgoing::Publish(pkid))) => {
+                        self.heartbeat.end_poll();
+                        if let Some(id) = publish_waiting_for_write.pop_front() {
+                            if pkid == 0 {
+                                self.ack_publish(id, &mut store);
+                            } else {
+                                publish_inflight.insert(pkid, id);
+                            }
+                        }
+                    }
+                    Ok(Event::Outgoing(Outgoing::Subscribe(pkid))) => {
+                        self.heartbeat.end_poll();
+                        if let Some(request) = subscribe_waiting_for_write.pop_front() {
+                            subscribe_inflight.insert(pkid, request);
+                        }
+                    }
+                    Err(error) => {
+                        poll_error_count = poll_error_count.saturating_add(1);
+                        self.heartbeat.end_poll();
+                        self.requeue_publish_attempts(
+                            &mut pending,
+                            &mut publish_waiting_for_write,
+                            &mut publish_inflight,
+                            &store,
+                        );
+                        let mut reason = error.to_string();
+                        // Fail-closed on system DNS: only after a TLS/cert
+                        // failure do we pin the next dial to a DoH A record.
+                        if let Some(hint) = teamclu_transport::doh::try_apply_mqtt_doh_fallback(
+                            &mut active.eventloop.mqtt_options,
+                            &reason,
+                        )
+                        .await
+                        {
+                            warn!(%hint, "MQTT DoH fallback armed after TLS failure");
+                            reason = hint;
+                        }
+                        if let rumqttc::ConnectionError::ConnectionRefused(code) = &error {
+                            if connect_refusal_is_credential_failure(code) {
+                                self.backend.invalidate_cached_credential();
+                                // Invalidating the cache is not enough on its
+                                // own: rumqttc reconnects from the same
+                                // `MqttOptions`, so it replays the password
+                                // this worker was built with and can only ever
+                                // be rejected again. The refreshed token on
+                                // disk reaches the broker exactly when a new
+                                // worker is built around it, so exit and let
+                                // the supervisor rebuild — `schedule_restart`
+                                // spaces those out 5s→30s, where the bare
+                                // retry ran flat out at ~100/s.
+                                forced_rebuild.get_or_insert_with(|| {
+                                    format!("MQTT credential rejected ({code:?})")
+                                });
+                                // Fire the tick arm on the next pass rather
+                                // than burning up to a full second of retries
+                                // waiting for the deadline it would otherwise
+                                // have.
+                                next_tick = tokio::time::Instant::now();
+                                warn!(?code, "MQTT authentication rejected; invalidating cached credential and rebuilding the worker");
+                            } else {
+                                warn!(?code, "MQTT connection refused for a non-auth reason");
+                            }
+                        }
+                        if connected {
                             connected = false;
                             generation_ready = false;
-                            self.fail_pending_subscriptions(
-                                &mut subscribe_waiting_for_write,
-                                &mut subscribe_inflight,
-                                &reason,
-                            );
-                            exit_reason = reason;
-                            break;
+                            self.connected.store(false, Ordering::Relaxed);
+                            let _ = self
+                                .events_tx
+                                .send(WorkerEvent::Supervisor(MqttSupervisorEvent::Disconnected {
+                                    generation,
+                                    worker_generation: self.worker_generation,
+                                    reason: reason.clone(),
+                                }))
+                                .await;
                         }
+                        recovery_started.get_or_insert_with(Instant::now);
+                        warn!(
+                            generation,
+                            poll_error_count,
+                            recovery_elapsed_ms = recovery_started
+                                .map(|started| started.elapsed().as_millis() as u64)
+                                .unwrap_or_default(),
+                            %reason,
+                            rebuild_pending = forced_rebuild.is_some(),
+                            "MQTT transport error; recovery in progress"
+                        );
+                    }
+                    Ok(_) => {
+                        // Includes PingResp and other protocol-level
+                        // traffic. They are poll progress even when
+                        // they do not change business state.
+                        self.heartbeat.end_poll();
                     }
                 }
             } else {
@@ -3045,5 +3179,146 @@ mod tests {
             .await;
 
         assert!(matches!(result, Err(PublisherError::Unavailable(_))));
+    }
+
+    /// A CONNACK slower than the 1s supervisor tick must still complete.
+    /// Dropping `poll()` mid-handshake restarts TCP, so this used to never connect (#2290).
+    #[tokio::test]
+    async fn slow_connack_survives_the_supervisor_tick() {
+        use std::sync::atomic::AtomicUsize;
+
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        use crate::backend::mock::MockBackend;
+        use crate::config::{ActorConfig, AgentsConfig, MqttConfig};
+        use crate::test_brand_env::BrandEnvGuard;
+
+        async fn read_mqtt_packet(stream: &mut tokio::net::TcpStream) -> std::io::Result<Vec<u8>> {
+            let mut bytes = vec![stream.read_u8().await?];
+            let mut remaining = 0usize;
+            let mut shift = 0;
+            loop {
+                let byte = stream.read_u8().await?;
+                bytes.push(byte);
+                remaining |= usize::from(byte & 127) << shift;
+                if byte & 128 == 0 {
+                    break;
+                }
+                shift += 7;
+                if shift > 28 {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "bad mqtt remaining length",
+                    ));
+                }
+            }
+            let header_len = bytes.len();
+            bytes.resize(header_len + remaining, 0);
+            stream.read_exact(&mut bytes[header_len..]).await?;
+            Ok(bytes)
+        }
+
+        let home = tempfile::tempdir().expect("temp amuxd home");
+        let _home = BrandEnvGuard::set_amuxd_home(home.path());
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("local addr");
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let accepts_task = Arc::clone(&accepts);
+        let (release_tx, mut release_rx) = oneshot::channel::<()>();
+        let broker = tokio::spawn(async move {
+            loop {
+                let accepted = tokio::select! {
+                    _ = &mut release_rx => return,
+                    accepted = listener.accept() => accepted,
+                };
+                let (mut stream, _) = accepted.expect("accept");
+                accepts_task.fetch_add(1, Ordering::Relaxed);
+                if read_mqtt_packet(&mut stream).await.is_err() {
+                    continue;
+                }
+                tokio::time::sleep(Duration::from_millis(1_500)).await;
+                if stream.write_all(&[0x20, 2, 0, 0]).await.is_err() {
+                    continue;
+                }
+                let mut buf = [0u8; 256];
+                loop {
+                    tokio::select! {
+                        _ = &mut release_rx => return,
+                        read = stream.read(&mut buf) => {
+                            match read {
+                                Ok(0) | Err(_) => break,
+                                Ok(_) => {}
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        let config = crate::config::DaemonConfig {
+            actor: ActorConfig {
+                id: "abc123defg".into(),
+                name: "test-device".into(),
+            },
+            mqtt: MqttConfig {
+                broker_url: format!("mqtt://{address}"),
+                username: None,
+                password: None,
+            },
+            agents: AgentsConfig::default(),
+            team_id: Some("team-1".into()),
+            channels: Default::default(),
+            idle_runtime_timeout_secs: None,
+            max_attachments: None,
+            http: None,
+            team_share: crate::config::TeamShareConfig::default(),
+            log: None,
+            update: None,
+            locale: None,
+            app_scheme: None,
+        };
+        let (events_tx, mut events_rx) = mpsc::channel(8);
+        let (inbound_tx, _inbound_rx) = mpsc::channel(8);
+        let heartbeat = Arc::new(MqttHeartbeat::default());
+        let mut worker = Some(spawn_worker(
+            config,
+            "actor-1".into(),
+            "token".into(),
+            Arc::new(MockBackend::with_identity("team-1", "actor-1")),
+            0,
+            1,
+            BTreeMap::new(),
+            events_tx,
+            inbound_tx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::clone(&heartbeat),
+        ));
+
+        let connected = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match events_rx.recv().await {
+                    Some(WorkerEvent::Supervisor(MqttSupervisorEvent::TransportConnected {
+                        ..
+                    })) => break,
+                    Some(WorkerEvent::Exited { reason, .. }) => {
+                        panic!("worker exited before connect: {reason}")
+                    }
+                    Some(_) => {}
+                    None => panic!("worker event channel closed"),
+                }
+            }
+        })
+        .await;
+        let handshakes = accepts.load(Ordering::Relaxed);
+        let _ = release_tx.send(());
+        stop_worker(&mut worker, &heartbeat).await;
+        let _ = broker.await;
+
+        connected.expect("CONNACK slower than the supervisor tick should still connect");
+        assert_eq!(
+            handshakes, 1,
+            "the handshake must stay on the first TCP connection"
+        );
     }
 }
