@@ -1,10 +1,11 @@
 import { Ionicons } from "@expo/vector-icons";
 import Constants from "expo-constants";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Animated,
   Easing,
+  PanResponder,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -14,6 +15,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { dragOffset, isHorizontalDrag, settleDrawer } from "./drawer-drag";
 import { cachedMoreExpanded, loadMoreExpanded, saveMoreExpanded } from "./nav-drawer-prefs";
 import { createConfiguredTeamAppsApi } from "../apps/team-apps-api";
 import { cloudAuth } from "../../lib/auth/cloud-auth";
@@ -36,6 +38,8 @@ export type NavDestination =
 
 export type NavDrawerProps = {
   isPresented: boolean;
+  /** A drag in from the left edge, or one released past the open threshold. */
+  onOpen: () => void;
   onClose: () => void;
   onOpenSettings: () => void;
   onNavigate: (destination: NavDestination) => void;
@@ -44,9 +48,18 @@ export type NavDrawerProps = {
   profileSubtitle?: string | null;
   /** Whether the 应用 row is shown (bootstrap `features.apps`). */
   appsEnabled?: boolean;
+  /**
+   * Whether a drag in from the leading edge opens the drawer. Off while the
+   * host is in a mode where that edge means something else.
+   */
+  allowsEdgeOpen?: boolean;
 };
 
 const ANIMATION_DURATION = 240;
+
+/** Width of the invisible strip along the left edge that a drag opens from. */
+const EDGE_WIDTH = 16;
+
 
 type IconName = React.ComponentProps<typeof Ionicons>["name"];
 
@@ -72,51 +85,109 @@ export function NavDrawer({
   profileName,
   profileSubtitle,
   appsEnabled = false,
+  allowsEdgeOpen = true,
+  onOpen,
 }: NavDrawerProps) {
   const { t } = useTranslation();
   const { width: screenWidth } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const drawerWidth = Math.min(360, screenWidth * 0.86);
 
-  // Off-screen on the left when closed; slides to 0 when open.
+  // Off-screen on the left when closed; slides to 0 when open. The scrim is
+  // derived from the same value, so it follows the finger during a drag.
   const translateX = useRef(new Animated.Value(-drawerWidth)).current;
-  const backdrop = useRef(new Animated.Value(0)).current;
+  const backdrop = useMemo(
+    () =>
+      translateX.interpolate({
+        inputRange: [-drawerWidth, 0],
+        outputRange: [0, 1],
+        extrapolate: "clamp",
+      }),
+    [translateX, drawerWidth],
+  );
   const [mounted, setMounted] = useState(isPresented);
+
+  // Kept in refs so the pan responders, built once, read current values.
+  const presentedRef = useRef(isPresented);
+  presentedRef.current = isPresented;
+  const widthRef = useRef(drawerWidth);
+  widthRef.current = drawerWidth;
+  const callbacksRef = useRef({ onOpen, onClose });
+  callbacksRef.current = { onOpen, onClose };
+
+  const settleTo = (open: boolean) => {
+    Animated.timing(translateX, {
+      toValue: open ? 0 : -widthRef.current,
+      duration: ANIMATION_DURATION,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start(({ finished }) => {
+      if (finished && !open && !presentedRef.current) setMounted(false);
+    });
+  };
+  const settleRef = useRef(settleTo);
+  settleRef.current = settleTo;
 
   useEffect(() => {
     if (isPresented) {
       setMounted(true);
-      Animated.parallel([
-        Animated.timing(translateX, {
-          toValue: 0,
-          duration: ANIMATION_DURATION,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver: true,
-        }),
-        Animated.timing(backdrop, {
-          toValue: 1,
-          duration: ANIMATION_DURATION,
-          useNativeDriver: true,
-        }),
-      ]).start();
+      Animated.timing(translateX, {
+        toValue: 0,
+        duration: ANIMATION_DURATION,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }).start();
     } else {
-      Animated.parallel([
-        Animated.timing(translateX, {
-          toValue: -drawerWidth,
-          duration: ANIMATION_DURATION,
-          easing: Easing.in(Easing.cubic),
-          useNativeDriver: true,
-        }),
-        Animated.timing(backdrop, {
-          toValue: 0,
-          duration: ANIMATION_DURATION,
-          useNativeDriver: true,
-        }),
-      ]).start(({ finished }) => {
+      Animated.timing(translateX, {
+        toValue: -drawerWidth,
+        duration: ANIMATION_DURATION,
+        easing: Easing.in(Easing.cubic),
+        useNativeDriver: true,
+      }).start(({ finished }) => {
         if (finished) setMounted(false);
       });
     }
-  }, [isPresented, drawerWidth, translateX, backdrop]);
+  }, [isPresented, drawerWidth, translateX]);
+
+  /**
+   * One responder for both directions: on the open drawer (and its scrim) it
+   * drags it shut, on the edge strip it pulls it out. The drawer follows the
+   * finger and, on release, settles by distance and speed. If that lands where
+   * it started it animates back itself; otherwise it tells the host, whose
+   * state change runs the same timing from wherever the finger left it.
+   *
+   * The capture variant claims the touch from the row list's ScrollView, but
+   * only once the move is clearly horizontal, so taps and vertical scrolls
+   * never reach it.
+   */
+  const pan = useMemo(() => {
+    let wasOpen = false;
+    const finish = (dx: number, vx: number) => {
+      const open = settleDrawer(wasOpen, dx, vx, widthRef.current);
+      if (open === wasOpen) {
+        settleRef.current(open);
+      } else if (open) {
+        callbacksRef.current.onOpen();
+      } else {
+        callbacksRef.current.onClose();
+      }
+    };
+    return PanResponder.create({
+      onMoveShouldSetPanResponderCapture: (_e, g) => isHorizontalDrag(g.dx, g.dy),
+      onMoveShouldSetPanResponder: (_e, g) => isHorizontalDrag(g.dx, g.dy),
+      onPanResponderGrant: () => {
+        wasOpen = presentedRef.current;
+        translateX.stopAnimation();
+        if (!wasOpen) setMounted(true);
+      },
+      onPanResponderMove: (_e, g) => {
+        translateX.setValue(dragOffset(wasOpen, g.dx, widthRef.current));
+      },
+      onPanResponderRelease: (_e, g) => finish(g.dx, g.vx),
+      onPanResponderTerminate: (_e, g) => finish(g.dx, g.vx),
+      onPanResponderTerminationRequest: () => false,
+    });
+  }, [translateX]);
 
   // Team apps count for the 应用 row's trailing number.
   const [appsCount, setAppsCount] = useState<number | null>(null);
@@ -154,7 +225,22 @@ export function NavDrawer({
     };
   }, []);
 
-  if (!mounted) return null;
+  const edgeStrip =
+    allowsEdgeOpen && !isPresented ? (
+      <View
+        {...pan.panHandlers}
+        // Starts below the header so it never sits on the menu button.
+        style={[styles.edgeStrip, { top: insets.top + 60 }]}
+      />
+    ) : null;
+
+  if (!mounted) {
+    return edgeStrip ? (
+      <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
+        {edgeStrip}
+      </View>
+    ) : null;
+  }
 
   const handleSettings = () => {
     onClose();
@@ -178,7 +264,12 @@ export function NavDrawer({
 
   return (
     <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
+      {/* First in both branches: a drag that starts on the strip mounts the
+          rest of the drawer, and the strip has to keep its place (and so its
+          touch) while that happens. */}
+      {edgeStrip}
       <Animated.View
+        {...(isPresented ? pan.panHandlers : {})}
         pointerEvents={isPresented ? "auto" : "none"}
         style={[
           styles.backdrop,
@@ -199,6 +290,7 @@ export function NavDrawer({
       </Animated.View>
 
       <Animated.View
+        {...pan.panHandlers}
         pointerEvents={isPresented ? "auto" : "none"}
         style={[
           styles.drawer,
@@ -405,6 +497,12 @@ function ProfileHeader({
 }
 
 const styles = StyleSheet.create({
+  edgeStrip: {
+    bottom: 0,
+    left: 0,
+    position: "absolute",
+    width: EDGE_WIDTH,
+  },
   avatar: {
     alignItems: "center",
     backgroundColor: hai.pebble,

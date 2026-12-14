@@ -5,6 +5,7 @@ vi.mock("react-native", () => ({
   StyleSheet: { create: (s: unknown) => s },
   Animated: { Value: class {}, timing: vi.fn(), spring: vi.fn() },
   Easing: {},
+  PanResponder: { create: () => ({ panHandlers: {} }) },
   Pressable: {},
   ScrollView: {},
   Text: {},
@@ -133,7 +134,7 @@ describe("NavDrawer hooks order", () => {
     // Stop before nested helpers so we only inspect NavDrawer itself.
     const end = fnBody.indexOf("\nfunction NavRow");
     const body = end >= 0 ? fnBody.slice(0, end) : fnBody;
-    const earlyReturn = body.search(/if\s*\(\s*!mounted\s*\)\s*return\s+null/);
+    const earlyReturn = body.search(/if\s*\(\s*!mounted\s*\)/);
     expect(earlyReturn).toBeGreaterThan(-1);
     const after = body.slice(earlyReturn);
     expect(after).not.toMatch(/\buse(State|Memo|Effect|Ref|Callback)\s*[<(]/);
