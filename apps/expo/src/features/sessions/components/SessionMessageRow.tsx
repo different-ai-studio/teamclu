@@ -20,7 +20,7 @@ import type { FeedbackKind } from "../cloud-api";
 import type { MessageAttachment, SessionMessage } from "../session-types";
 import { buildThinkingBody, buildThinkingPreview } from "./agent-thinking-presentation";
 import { AudioPlayerChip } from "./AudioPlayerChip";
-import { useAttachmentImageSource } from "./attachment-image-source";
+import { handleAttachmentImageError, useAttachmentImageSource } from "./attachment-image-source";
 import { ImageLightbox } from "./ImageLightbox";
 import { buildMarkdownStyles, hasBlockMarkdown } from "./markdown-styles";
 import { SessionAvatar } from "./SessionAvatar";
@@ -29,6 +29,7 @@ import { OTHER_PALETTE, OWN_PALETTE } from "./markdown-palettes";
 import { PermissionBanner } from "./PermissionBanner";
 import { ToolCallLine } from "./ToolCallLine";
 import { mentionPlainText } from "../mention-display";
+import { stripAttachmentTokens, withTokenAttachments } from "../message-attachments";
 import { toolCallPresentation, type ToolResult } from "../tool-display";
 import { impactMedium, successTone } from "../../../lib/haptics";
 
@@ -92,6 +93,24 @@ export function normalizeBody(message: SessionMessage): string {
     return t("(empty message)");
   }
   return body;
+}
+
+/**
+ * The text and files a bubble shows. A message that was only files has no
+ * text — the picture is the message, not "(empty message)".
+ */
+export function messageDisplay(
+  message: SessionMessage,
+  isAgentReply: boolean,
+): { body: string; attachments: MessageAttachment[] } {
+  if (isAgentReply) {
+    const attachments = message.attachments ?? [];
+    const body = message.content.trim();
+    return { body: body || (attachments.length > 0 ? "" : t("(empty message)")), attachments };
+  }
+  const attachments = withTokenAttachments(message.attachments, message.content) ?? [];
+  const body = stripAttachmentTokens(message.content);
+  return { body: body || (attachments.length > 0 ? "" : t("(empty message)")), attachments };
 }
 
 export function isHiddenMessageKind(kind: string): boolean {
@@ -404,14 +423,18 @@ export function SessionMessageRow({
     );
   }
 
-  const attachments = message.attachments ?? [];
   // iOS splits three bubble shapes, not two: the user's own prompt, another
   // human's prompt, and an assistant reply. Only the third one runs full-bleed
   // and carries the "{Agent} · {Model}" caption.
-  const isAgentReply = !isOwnMessage && message.kind.trim().toLowerCase() === "agent_reply";
+  const isAgentReply = !isOwnMessage && kindKey === "agent_reply";
+  // A person's message from the desktop names its files as `[Image: …] (url: …)`
+  // tokens in the body: show each file once, as a picture or chip, and not the
+  // token text (#2455). Agent replies are the model's markdown, left as is.
+  const display = messageDisplay(message, kindKey === "agent_reply");
+  const attachments = display.attachments;
   // People's messages from the desktop carry mention/skill tokens written for
   // the model; show them as @Name and /name (iOS MentionDisplayText).
-  const body = isAgentReply ? normalizeBody(message) : mentionPlainText(normalizeBody(message)) || normalizeBody(message);
+  const body = isAgentReply ? display.body : mentionPlainText(display.body) || display.body;
   // Flat (turn detail): every non-own row is the agent's, named in the header.
   const isFlatRow = flat && !isOwnMessage;
   // No caption on your own messages (no IM labels them) or on a row that
@@ -489,7 +512,8 @@ export function SessionMessageRow({
                 isOwnMessage ? styles.replyBodyOwn : styles.replyBodyOther,
               ]}
             >
-              {replyToMessage.content || tHook("(empty message)")}
+              {stripAttachmentTokens(replyToMessage.content) ||
+                ((replyToMessage.attachments?.length ?? 0) > 0 ? tHook("Image") : tHook("(empty message)"))}
             </Text>
           </Pressable>
         ) : null}
@@ -661,6 +685,7 @@ function AttachmentImage({ url }: { url: string }) {
     <Image
       cachePolicy="memory-disk"
       contentFit="cover"
+      onError={() => handleAttachmentImageError(source)}
       recyclingKey={url}
       source={source}
       style={styles.attachmentImage}
