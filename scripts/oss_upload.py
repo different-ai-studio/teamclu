@@ -11,6 +11,11 @@ timeout with no output (beta.140 lost three runs this way). Two remedies:
   accelerate endpoint are billed.
 - `put_file` uploads large files in parts, puts a timeout on every request,
   and retries the whole upload, picking up the parts already sent.
+
+`OSS_MULTIPART=0` turns the parts off: every file goes up in one PutObject,
+still with the timeout and retries. A brand bucket owned by another account
+may grant only PutObject; copilot361-public answers multipart requests with
+403 AccessDenied.
 """
 
 import os
@@ -47,10 +52,18 @@ def origin_bucket():
     return oss2.Bucket(auth, _with_scheme(os.environ['OSS_ENDPOINT']), os.environ['OSS_BUCKET'])
 
 
+def multipart_threshold(size):
+    """Size above which put_file uploads in parts; above `size` means one PUT."""
+    if os.environ.get('OSS_MULTIPART', '1') == '0':
+        return size + 1
+    return MULTIPART_THRESHOLD
+
+
 def put_file(bucket, key, path, headers=None):
     """Upload one file, retrying stalls and resuming multipart uploads."""
     store = oss2.ResumableStore(root=os.path.join(tempfile.gettempdir(), 'oss-resume'))
     size = os.path.getsize(path)
+    threshold = multipart_threshold(size)
     for attempt in range(1, ATTEMPTS + 1):
         started = time.monotonic()
         try:
@@ -58,7 +71,7 @@ def put_file(bucket, key, path, headers=None):
                 bucket, key, path,
                 store=store,
                 headers=headers,
-                multipart_threshold=MULTIPART_THRESHOLD,
+                multipart_threshold=threshold,
                 part_size=PART_SIZE,
                 num_threads=4,
             )
