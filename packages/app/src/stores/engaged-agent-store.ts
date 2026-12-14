@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { rememberEngagedAgent } from "@/lib/session/remember-engaged-agent";
 import type { AttachedAgent } from "@/packages/ai/prompt-input-insert-hooks";
 
 function normalizeEngagedAgents(agents: AttachedAgent[]): AttachedAgent[] {
@@ -26,18 +27,23 @@ interface State {
 
 export const useEngagedAgentStore = create<State>((set, getState) => ({
   bySession: {},
-  setAgents: (sessionId, agents) =>
+  setAgents: (sessionId, agents) => {
+    const next = normalizeEngagedAgents(agents);
+    rememberEngagedAgent(sessionId, next[0]);
     set((s) => ({
-      bySession: { ...s.bySession, [sessionId]: normalizeEngagedAgents(agents) },
-    })),
-  addAgent: (sessionId, agent) =>
+      bySession: { ...s.bySession, [sessionId]: next },
+    }));
+  },
+  addAgent: (sessionId, agent) => {
+    rememberEngagedAgent(sessionId, agent);
     set((s) => {
       const prev = s.bySession[sessionId] ?? [];
       if (prev.length === 1 && prev[0]?.id === agent.id) return s;
       return {
         bySession: { ...s.bySession, [sessionId]: [agent] },
       };
-    }),
+    });
+  },
   removeAgent: (sessionId, agentId) =>
     set((s) => {
       const prev = s.bySession[sessionId];
