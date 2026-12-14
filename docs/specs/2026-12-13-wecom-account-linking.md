@@ -65,5 +65,5 @@
 
 - 先应用关联、邮件挑战和生命周期迁移。确认 Cloud API 的服务角色可以访问所需视图、列和 RPC，并用实际 GoTrue 版本验证新邮箱账号可登录及解绑后原企微刷新令牌失效。
 - 使用当前可信 HTTPS API 域名 `WECOM_REDIRECT_BASE_URL`，安全注入 32 字节十六进制 `WECOM_EMAIL_OTP_KEY`，配置 `WECOM_EMAIL_SMTP_HOST`、`WECOM_EMAIL_SMTP_USER`、`WECOM_EMAIL_SMTP_PASSWORD` 和可选的 `WECOM_EMAIL_SMTP_PORT`、`WECOM_EMAIL_SMTP_FROM`。以 `WECOM_EMAIL_LINKING_ENABLED=1` 开启流程。
-- `WECOM_EMAIL_DIRECTORY_AGENTS` 用登录租户 ID 为键，每项包含代开发应用 OAuth 的 `corpId` 和 `agentId`。企业侧需要给测试成员开通应用可见范围和企业邮箱字段授权，并验证 `/v1/auth/sso/wecom/email/prefill-callback`。没有这项配置的组织可以手填邮箱。
+- `WECOM_EMAIL_DIRECTORY_AGENTS` 用登录租户 ID 为键，每项包含代开发应用 OAuth 的 `corpId` 和 `agentId`。经服务商应用安装的企业只有加密 corpid（`wp…`），键和 `corpId` 都填它。企业侧需要给测试成员开通应用可见范围和企业邮箱字段授权，并验证 `/v1/auth/sso/wecom/email/prefill-callback`。没有这项配置的组织可以手填邮箱。
 - 使用 dev 测试账号和测试邮箱跑完扫码、授权预填、验证码送达、绑定与解绑。验证原邮箱会话可用，旧 App 会话和旧企微 GoTrue 刷新令牌失效。

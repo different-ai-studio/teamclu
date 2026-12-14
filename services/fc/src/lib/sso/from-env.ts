@@ -105,13 +105,18 @@ function readRelayUrls(raw: string | undefined): string[] | undefined {
 
 let cached: { key: string; service: SsoService | null } | null = null;
 
-function readDirectoryAgents(raw: string | undefined) {
+// A company installed through the service-provider app is known only by its
+// encrypted corp ID (wp…), and its 代开发 app's OAuth takes that same ID, so
+// both the tenant key and corpId accept ww… and wp….
+const CORP_ID = /^(ww|wp)[A-Za-z0-9_-]+$/;
+
+export function readDirectoryAgents(raw: string | undefined) {
   const agents: Record<string, { corpId: string; agentId: string }> = Object.create(null);
   if (!raw) return agents;
   try {
     for (const [tenant, value] of Object.entries(JSON.parse(raw) as Record<string, any>)) {
-      if (/^(ww|wp)[A-Za-z0-9]+$/.test(tenant) && typeof value?.corpId === "string" &&
-          /^ww[A-Za-z0-9]+$/.test(value.corpId) && typeof value.agentId === "string" && /^\d+$/.test(value.agentId)) {
+      if (CORP_ID.test(tenant) && typeof value?.corpId === "string" &&
+          CORP_ID.test(value.corpId) && typeof value.agentId === "string" && /^\d+$/.test(value.agentId)) {
         agents[tenant] = { corpId: value.corpId, agentId: value.agentId };
       }
     }
