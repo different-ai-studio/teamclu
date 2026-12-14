@@ -6,6 +6,8 @@ import AMUXSharedUI
 #if os(iOS)
 
 public struct MemberListContent: View {
+    /// Set in the middle column of the wide layout; see `ColumnRouteOpener`.
+    @Environment(\.columnRouteOpener) private var columnRouteOpener
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \CachedActor.displayName) private var actors: [CachedActor]
     @State private var searchText = ""
@@ -163,15 +165,31 @@ public struct MemberListContent: View {
 
     @ViewBuilder
     private func detailLink(_ a: CachedActor) -> some View {
-        NavigationLink(value: "actor:\(a.actorId)") {
-            ActorRow(actor: a, isMe: a.actorId == currentActorID,
-                     devicePresence: devicePresence(a))
+        let route = "actor:\(a.actorId)"
+        if let columnRouteOpener {
+            // The middle column of the wide layout: fill the detail column.
+            Button { columnRouteOpener.open(route) } label: {
+                HStack(spacing: 0) {
+                    ActorRow(actor: a, isMe: a.actorId == currentActorID,
+                             devicePresence: devicePresence(a))
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.rowPress)
+            .columnSelectionBackground(columnRouteOpener.selected == route)
+            .listRowSeparatorTint(Color.amux.hairline)
+        } else {
+            NavigationLink(value: route) {
+                ActorRow(actor: a, isMe: a.actorId == currentActorID,
+                         devicePresence: devicePresence(a))
+            }
+            // Plain-list rows would otherwise pick up systemBackground (white)
+            // and a default-tinted separator. Clear the fill so Mist shows
+            // through and pin the hairline to the Hai token.
+            .listRowBackground(Color.clear)
+            .listRowSeparatorTint(Color.amux.hairline)
         }
-        // Plain-list rows would otherwise pick up systemBackground (white)
-        // and a default-tinted separator. Clear the fill so Mist shows
-        // through and pin the hairline to the Hai token.
-        .listRowBackground(Color.clear)
-        .listRowSeparatorTint(Color.amux.hairline)
     }
 
     private func devicePresence(_ actor: CachedActor) -> AgentDevicePresence {

@@ -408,11 +408,7 @@ struct SessionListContent: View {
         // breaks the seamless-on-Mist treatment from sessions-list.jsx. Clear
         // the per-row fill and pin the hairline separator to the Hai token so
         // the only visible structure is the subtle inset rule under the title.
-        .listRowBackground(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.amux.onyx.opacity(session.sessionId == selectedSessionID ? 0.06 : 0))
-                .padding(.horizontal, 6)
-        )
+        .columnSelectionBackground(session.sessionId == selectedSessionID)
         .listRowSeparatorTint(Color.amux.hairline)
         .contextMenu {
             Button {
