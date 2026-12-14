@@ -45,17 +45,20 @@ public enum NavDrawerDestination: String, CaseIterable, Sendable {
         }
     }
 
+    /// The SF Symbol closest to the lucide icon the desktop's `NavRail`
+    /// draws for the same row (named after each), so the two sidebars read
+    /// alike.
     var symbol: String {
         switch self {
-        case .sessions: "bubble.left.and.bubble.right"
-        case .contacts: "person.2"
-        case .skills: "sparkles"
-        case .documents: "folder"
-        case .apps: "square.grid.2x2"
-        case .ideas: "lightbulb"
-        case .shortcuts: "star"
-        case .mcp: "powerplug"
-        case .env: "key"
+        case .sessions: "tray"              // Inbox
+        case .contacts: "person.2"          // Users
+        case .skills: "sparkles"            // Sparkles
+        case .documents: "bookmark"         // Bookmark
+        case .apps: "macwindow"             // AppWindow
+        case .ideas: "lightbulb"            // Lightbulb
+        case .shortcuts: "keyboard"         // Keyboard
+        case .mcp: "powerplug"              // Plug
+        case .env: "cube"                   // Box
         }
     }
 }
@@ -273,8 +276,9 @@ struct NavSidebarList: View {
     @Query private var cachedActors: [CachedActor]
     @AppStorage("navDrawer.moreExpanded") private var moreExpanded = false
 
-    private static let primary: [NavDrawerDestination] = [.sessions, .contacts, .skills, .documents, .apps]
-    private static let more: [NavDrawerDestination] = [.ideas, .shortcuts, .mcp, .env]
+    // The desktop's order: 文档 sits first under 更多 there.
+    private static let primary: [NavDrawerDestination] = [.sessions, .contacts, .skills, .apps]
+    private static let more: [NavDrawerDestination] = [.documents, .ideas, .shortcuts, .mcp, .env]
 
     var body: some View {
         VStack(spacing: 0) {
