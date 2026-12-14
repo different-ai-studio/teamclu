@@ -159,16 +159,38 @@ function cacheKeyFor(target: ChatAttachmentTarget): string {
   return `name:${target.filename}`;
 }
 
-/** `{workspace}/output`. The open workspace is already in the webview fs scope. */
+/** `{workspace}/output` when this session has a folder on this machine. */
 function workspaceOutputDir(): string | null {
   const workspace = useWorkspaceStore.getState().workspacePath?.trim();
   if (!workspace) return null;
   return joinPathLike(workspace, "output");
 }
 
+/**
+ * Where a downloaded copy of an upload is written.
+ *
+ * Prefer the open session's `output` folder: it is already in the webview fs
+ * scope. A session with no folder gets the daemon's default workspace as its
+ * own, then the copy goes in that folder's `output`.
+ */
+async function attachmentCacheDir(): Promise<string | null> {
+  const workspace = workspaceOutputDir();
+  if (workspace) return workspace;
+  try {
+    const { adoptDefaultSessionWorkspace } = await import("@/lib/session/session-agent-workspace");
+    const adopted = (await adoptDefaultSessionWorkspace())?.trim();
+    if (!adopted) return null;
+    await allowFsScopeDirs([adopted]);
+    return joinPathLike(adopted, "output");
+  } catch (error) {
+    console.error("[openChatFile] default workspace failed", error);
+    return null;
+  }
+}
+
 async function writeCache(filename: string, bytes: Uint8Array, key: string): Promise<string | null> {
   if (!isTauri()) return null;
-  const dir = workspaceOutputDir();
+  const dir = await attachmentCacheDir();
   if (!dir) {
     notify("chat.fileOpen.noWorkspace", "没有当前工作目录，无法保存文件");
     return null;

@@ -138,3 +138,61 @@ export async function bindSessionAgentWorkspace(args: {
     afterInFlight: true,
   }).catch((e) => console.warn('[session-agent-workspace] runtime start failed (non-fatal):', e))
 }
+
+/**
+ * Give the open session a folder when it has none, using the daemon's default.
+ *
+ * A session that already resolves to a folder on this machine is only switched
+ * to. Binding runs only when this machine's agent is seated and that seat is
+ * confirmed empty — anything else would overwrite a workspace that is already
+ * there. Returns the folder the window should treat as the session's, or null
+ * when there is still nothing to bind.
+ */
+export async function adoptDefaultSessionWorkspace(): Promise<string | null> {
+  const { useWorkspaceStore } = await import('@/stores/workspace')
+  const open = useWorkspaceStore.getState().workspacePath?.trim()
+  if (open) return open
+
+  const { useSessionSelectionStore } = await import('@/stores/session-selection-store')
+  const { useCurrentTeamStore } = await import('@/stores/current-team')
+  const sessionId = useSessionSelectionStore.getState().currentSessionId
+  const team = useCurrentTeamStore.getState()
+  const teamId = team.team?.id
+  if (!sessionId || !teamId) return null
+
+  const { resolveSessionWorkspacePath, switchToSessionWorkspaceIfNeeded } = await import(
+    '@/lib/session/session-by-workspace'
+  )
+  const bound = (await resolveSessionWorkspacePath(teamId, sessionId).catch(() => null))?.trim() || null
+  if (bound) {
+    await switchToSessionWorkspaceIfNeeded(teamId, sessionId).catch((e) =>
+      console.warn('[session-agent-workspace] window did not follow the session folder (non-fatal):', e),
+    )
+    return useWorkspaceStore.getState().workspacePath?.trim() || bound
+  }
+
+  const { getLocalDaemonActorId } = await import('@/lib/daemon/daemon-agent-admin')
+  let agentId: string | null = null
+  try {
+    agentId = (await getLocalDaemonActorId())?.trim() || null
+  } catch {
+    agentId = null
+  }
+  if (!agentId) return null
+  if (!(await localSeatNeedsWorkspace({ teamId, sessionId, agentId }))) return null
+
+  const { ensureDaemonDefaultWorkspace } = await import('@/lib/daemon/local-daemon-workspaces')
+  const row = await ensureDaemonDefaultWorkspace()
+  const path = row?.path?.trim()
+  const id = row?.workspaceId?.trim()
+  if (!path || !id) return null
+
+  await bindSessionAgentWorkspace({
+    teamId,
+    sessionId,
+    agentId,
+    viewerMemberId: team.currentMember?.id ?? null,
+    workspace: { id, path },
+  })
+  return useWorkspaceStore.getState().workspacePath?.trim() || path
+}
