@@ -97,6 +97,14 @@ export default function AppLayout() {
           }}
         />
         <Stack.Screen
+          name="team-resource-detail"
+          options={{
+            presentation: "card",
+            animation: "slide_from_right",
+            contentStyle: { backgroundColor: colors.mist },
+          }}
+        />
+        <Stack.Screen
           name="documents"
           options={{
             presentation: "card",

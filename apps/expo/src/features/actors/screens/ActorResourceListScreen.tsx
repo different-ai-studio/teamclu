@@ -22,6 +22,7 @@ import {
   type TeamResourceKind,
   type TeamSkill,
 } from "../team-resources-api";
+import type { TeamResourceDetailItem } from "./TeamResourceDetailScreen";
 
 /**
  * Second-level destination from an actor's detail screen: the skills or MCP
@@ -48,6 +49,8 @@ export type ActorResourceListScreenProps = {
   scope?: ResourceListScope;
   /** Pull to refresh, when given. */
   onRefresh?: () => void;
+  /** When given, rows open their detail page (the drawer's team catalogs). */
+  onOpen?: (item: TeamResourceDetailItem) => void;
   isRefreshing?: boolean;
 };
 
@@ -117,6 +120,7 @@ export function ActorResourceListScreen({
   skills,
   scope = "actor",
   onRefresh,
+  onOpen,
   isRefreshing = false,
 }: ActorResourceListScreenProps) {
   const { t: tHook } = useTranslation();
@@ -180,7 +184,7 @@ export function ActorResourceListScreen({
             {kind === "skills"
               ? (skills ?? []).map((skill, index) => (
                   <View key={skill.id}>
-                    <View style={styles.row}>
+                    <OpenableRow onPress={onOpen ? () => onOpen({ kind: "skills", skill }) : undefined}>
                       <View style={styles.rowHeader}>
                         <Text style={styles.rowTitle}>{skill.slug}</Text>
                         {isTeam && skill.installed ? <InstalledTag /> : null}
@@ -204,7 +208,7 @@ export function ActorResourceListScreen({
                           {tHook("When to use: {{value}}", { value: skill.whenToUse })}
                         </Text>
                       ) : null}
-                    </View>
+                    </OpenableRow>
                     {index < (skills ?? []).length - 1 ? <Hairline /> : null}
                   </View>
                 ))
@@ -217,7 +221,7 @@ export function ActorResourceListScreen({
                   const detail = server.command ?? server.url ?? "";
                   return (
                     <View key={server.id}>
-                      <View style={styles.row}>
+                      <OpenableRow onPress={onOpen ? () => onOpen({ kind: "mcp", server }) : undefined}>
                         <View style={styles.rowHeader}>
                           <Text style={styles.rowTitle}>{server.name}</Text>
                           {isTeam && server.installed ? <InstalledTag /> : null}
@@ -234,7 +238,7 @@ export function ActorResourceListScreen({
                             {detail}
                           </Text>
                         ) : null}
-                      </View>
+                      </OpenableRow>
                       {index < (servers ?? []).length - 1 ? <Hairline /> : null}
                     </View>
                   );
@@ -244,11 +248,14 @@ export function ActorResourceListScreen({
             {kind === "env"
               ? (envKeys ?? []).map((secret, index) => (
                   <View key={secret.keyId}>
-                    <View style={[styles.row, styles.envRow]}>
+                    <OpenableRow
+                      onPress={onOpen ? () => onOpen({ kind: "env", key: secret }) : undefined}
+                      style={styles.envRow}
+                    >
                       <Text style={styles.rowMono}>{secret.keyId}</Text>
                       <View style={styles.rowSpacer} />
                       <Text style={styles.rowMeta}>{formatUpdated(secret.updatedAt)}</Text>
-                    </View>
+                    </OpenableRow>
                     {index < (envKeys ?? []).length - 1 ? <Hairline /> : null}
                   </View>
                 ))
@@ -265,6 +272,29 @@ export function ActorResourceListScreen({
         ) : null}
       </ScrollView>
     </View>
+  );
+}
+
+/** A row; pressable with a trailing chevron when it opens a detail page. */
+function OpenableRow({
+  onPress,
+  style,
+  children,
+}: {
+  onPress?: () => void;
+  style?: object;
+  children: React.ReactNode;
+}) {
+  if (!onPress) return <View style={[styles.row, style]}>{children}</View>;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={onPress}
+      style={({ pressed }) => [styles.row, styles.openableRow, pressed ? styles.pressed : null]}
+    >
+      <View style={[styles.openableBody, style]}>{children}</View>
+      <Ionicons color={colors.slate} name="chevron-forward" size={14} />
+    </Pressable>
   );
 }
 
@@ -315,6 +345,18 @@ const styles = StyleSheet.create({
     color: hai.sage,
     fontSize: 10,
     fontWeight: "700",
+  },
+  openableBody: {
+    flex: 1,
+    gap: 3,
+  },
+  openableRow: {
+    alignItems: "center",
+    flexDirection: "row",
+    gap: spacing.sm,
+  },
+  pressed: {
+    backgroundColor: "rgba(34,32,29,0.04)",
   },
   rowHeader: {
     alignItems: "center",

@@ -845,6 +845,9 @@ paths:
         with `{ roleIds }`. Returns 403 when the caller lacks `canManageTeam`,
         or when an admin attempts to grant or revoke `owner`. Returns 409 when
         the update would remove the org's last active `owner` assignment.
+        Returns 403 `step_up_required` when a session minted by WeCom sign-in
+        grants or revokes `owner`/`admin` without a recent mailbox
+        re-verification (`/v1/auth/step-up`).
       tags: [Teams]
       parameters:
         - $ref: "#/components/parameters/TeamId"
@@ -8711,6 +8714,70 @@ paths:
                   url: { type: string, format: uri }
         "401": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
+  /v1/auth/step-up:
+    get:
+      operationId: getStepUpStatus
+      summary: Whether this session must re-verify its mailbox before privileged changes
+      description: >-
+        Sessions minted by WeCom sign-in must re-verify the account mailbox
+        before granting or revoking owner/admin roles or connecting or
+        disconnecting the organization's WeCom company. Those requests answer
+        403 `step_up_required` until a verification within the last 15 minutes.
+        Email sign-in sessions never require it.
+      tags: [Auth]
+      responses:
+        "200":
+          description: Step-up state of the calling session
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [required]
+                properties:
+                  required: { type: boolean }
+        "401": { $ref: "#/components/responses/Error" }
+  /v1/auth/step-up/send:
+    post:
+      operationId: sendStepUpCode
+      summary: Send a verification code to the signed-in account's mailbox for step-up
+      tags: [Auth]
+      responses:
+        "200":
+          description: Challenge to submit with the code
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [flowId, challengeId, maskedEmail]
+                properties:
+                  flowId: { type: string, format: uuid }
+                  challengeId: { type: string, format: uuid }
+                  maskedEmail: { type: string }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+  /v1/auth/step-up/verify:
+    post:
+      operationId: verifyStepUp
+      summary: Verify the step-up code for the calling session
+      tags: [Auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [flowId, challengeId, code]
+              properties:
+                flowId: { type: string, format: uuid }
+                challengeId: { type: string, format: uuid }
+                code: { type: string, pattern: "^[0-9]{6}$" }
+      responses:
+        "204": { description: The session may make privileged changes for 15 minutes }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
   /v1/auth/sso/wecom/link/unlink/send:
     post:
       operationId: sendMyWecomUnlinkCode
@@ -9045,7 +9112,10 @@ paths:
     delete:
       operationId: deleteTeamOrgSsoBinding
       summary: Disconnect the org's company
-      description: Org owner/admin only. Existing identities stay; the company's members can no longer sign in by scan.
+      description: >-
+        Org owner/admin only. Existing identities stay; the company's members can
+        no longer sign in by scan. 403 `step_up_required` from a session minted by
+        WeCom sign-in without a recent mailbox re-verification (`/v1/auth/step-up`).
       tags: [Auth]
       parameters:
         - { name: teamId, in: path, required: true, schema: { type: string } }
@@ -9067,7 +9137,9 @@ paths:
       operationId: startTeamOrgSsoInstall
       summary: URL for a company admin to install the TeamClu WeCom app
       description: |
-        Org owner/admin only. Open the returned URL in a browser; a WeCom admin
+        Org owner/admin only; 403 `step_up_required` from a session minted by
+        WeCom sign-in without a recent mailbox re-verification (`/v1/auth/step-up`).
+        Open the returned URL in a browser; a WeCom admin
         of the company completes the install there, which binds the company to
         this org (see `GET /v1/auth/sso/wecom/install-callback`). 409 when the
         org is already bound.

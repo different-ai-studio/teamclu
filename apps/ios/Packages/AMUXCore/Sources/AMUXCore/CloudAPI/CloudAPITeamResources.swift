@@ -14,9 +14,67 @@ public protocol TeamResourceRepository: Sendable {
     func listMcpServers(teamID: String, actorID: String?) async throws -> [TeamMcpServerRecord]
     /// Team-wide: there is no actor dimension on env secrets.
     func listEnvSecrets(teamID: String) async throws -> [TeamEnvSecretRecord]
+    /// One skill's page, with its version history. `actorID` as for
+    /// `listSkills`.
+    func skillDetail(teamID: String, slug: String, actorID: String?) async throws -> TeamSkillDetail
+    /// A short-lived signed URL for one version's package zip.
+    func skillPackageDownload(teamID: String, slug: String, version: Int) async throws -> TeamSkillPackageDownload
+}
+
+/// `GET …/skills/{slug}/versions/{version}/download`. The URL carries its own
+/// credentials and expires in minutes; fetch it without the bearer token.
+public struct TeamSkillPackageDownload: Equatable, Sendable {
+    public let url: URL
+    public let contentHash: String
+    public let size: Int
+
+    public init(url: URL, contentHash: String, size: Int) {
+        self.url = url
+        self.contentHash = contentHash
+        self.size = size
+    }
+}
+
+public enum TeamSkillPackageError: LocalizedError, Equatable {
+    case tooLarge
+    case hashMismatch
+    case httpStatus(Int)
+
+    public var errorDescription: String? {
+        switch self {
+        case .tooLarge: "技能包太大，手机上不预览。"
+        case .hashMismatch: "下载的技能包校验失败。"
+        case .httpStatus(let code): "下载技能包失败（HTTP \(code)）。"
+        }
+    }
 }
 
 public extension TeamResourceRepository {
+    /// The most of a package this client downloads just to show SKILL.md.
+    static var maxPreviewPackageBytes: Int { 20 * 1024 * 1024 }
+
+    /// SKILL.md of one published version: sign, download without the bearer,
+    /// check the hash, read the one entry. Nil when the package has none.
+    /// `fetch` is the plain GET, swappable in tests.
+    func skillMarkdown(
+        teamID: String,
+        slug: String,
+        version: Int,
+        fetch: @Sendable (URL) async throws -> (Data, URLResponse) = { try await URLSession.shared.data(from: $0) }
+    ) async throws -> String? {
+        let download = try await skillPackageDownload(teamID: teamID, slug: slug, version: version)
+        if download.size > Self.maxPreviewPackageBytes { throw TeamSkillPackageError.tooLarge }
+        let (data, response) = try await fetch(download.url)
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            throw TeamSkillPackageError.httpStatus(http.statusCode)
+        }
+        if !download.contentHash.isEmpty,
+           SkillPackageReader.sha256Hex(data) != download.contentHash.lowercased() {
+            throw TeamSkillPackageError.hashMismatch
+        }
+        return try SkillPackageReader.skillMarkdown(fromZip: data)
+    }
+
     /// The three numbers together, fetched concurrently.
     ///
     /// A failing leg yields 0 for that number rather than failing the whole
@@ -68,6 +126,21 @@ public actor CloudAPITeamResourceRepository: TeamResourceRepository {
             .sorted { $0.keyId.localizedCaseInsensitiveCompare($1.keyId) == .orderedAscending }
     }
 
+    public func skillDetail(teamID: String, slug: String, actorID: String?) async throws -> TeamSkillDetail {
+        let skill: CloudTeamSkillDetail = try await client.get(
+            "/v1/teams/\(Self.enc(teamID))/skills/\(Self.encSegment(slug))\(Self.actorQuery(actorID))"
+        )
+        return skill.detail
+    }
+
+    public func skillPackageDownload(teamID: String, slug: String, version: Int) async throws -> TeamSkillPackageDownload {
+        let body: CloudTeamSkillDownload = try await client.get(
+            "/v1/teams/\(Self.enc(teamID))/skills/\(Self.encSegment(slug))/versions/\(version)/download"
+        )
+        guard let url = URL(string: body.url) else { throw URLError(.badURL) }
+        return TeamSkillPackageDownload(url: url, contentHash: body.contentHash ?? "", size: body.size ?? 0)
+    }
+
     private static func actorQuery(_ actorID: String?) -> String {
         guard let actorID, !actorID.isEmpty else { return "" }
         return "?actorId=\(encQuery(actorID))"
@@ -75,6 +148,13 @@ public actor CloudAPITeamResourceRepository: TeamResourceRepository {
 
     private static func enc(_ value: String) -> String {
         value.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? value
+    }
+
+    /// A slug is one path segment and may be Chinese; `/` must not survive.
+    private static func encSegment(_ value: String) -> String {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
     }
 
     private static func encQuery(_ value: String) -> String {
@@ -115,6 +195,48 @@ private struct CloudTeamSkill: Decodable, Sendable {
             installScope: installScope,
             hasUpdate: hasUpdate ?? false
         )
+    }
+}
+
+private struct CloudTeamSkillDetail: Decodable, Sendable {
+    let displayName: String?
+    let whenNotToUse: String?
+    let requires: [String]?
+    let ownerActorId: String?
+    let supersededBy: String?
+    let updatedAt: String?
+    let versions: [CloudTeamSkillVersion]?
+
+    var detail: TeamSkillDetail {
+        let name = displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return TeamSkillDetail(
+            displayName: (name?.isEmpty ?? true) ? nil : name,
+            whenNotToUse: whenNotToUse ?? "",
+            requires: requires ?? [],
+            ownerActorID: ownerActorId,
+            supersededBy: supersededBy,
+            updatedAt: parseCloudDate(updatedAt),
+            versions: (versions ?? []).map(\.record).sorted { $0.version > $1.version }
+        )
+    }
+}
+
+private struct CloudTeamSkillDownload: Decodable, Sendable {
+    let url: String
+    let contentHash: String?
+    let size: Int?
+}
+
+private struct CloudTeamSkillVersion: Decodable, Sendable {
+    let version: Int
+    let changelog: String?
+    let size: Int?
+    let createdBy: String?
+    let createdAt: String?
+
+    var record: TeamSkillVersionRecord {
+        TeamSkillVersionRecord(version: version, changelog: changelog ?? "", size: size ?? 0,
+                               createdBy: createdBy, createdAt: parseCloudDate(createdAt))
     }
 }
 

@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Toaster, toast } from "sonner";
 import { PageAccessConsentDialog } from "@/components/extension/PageAccessConsentDialog";
 import { SsoNamePrompt } from "@/components/auth/SsoNamePrompt";
+import { StepUpDialog } from "@/components/auth/StepUpDialog";
 import { installPermissionAttention } from "@/lib/teamclu/permission-attention";
 import { cn, isTauri, removeStartupSkeleton } from "@/lib/utils";
 import { capabilities } from "@/lib/config/platform";
@@ -897,6 +898,7 @@ function App() {
       />
       <NewSessionDialog />
       <SsoNamePrompt />
+      <StepUpDialog />
       {capabilities.pageCapture ? <PageAccessConsentDialog /> : null}
     </>
   )

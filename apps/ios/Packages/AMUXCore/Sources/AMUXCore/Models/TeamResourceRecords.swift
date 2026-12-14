@@ -66,6 +66,47 @@ public struct TeamSkillRecord: Identifiable, Equatable, Sendable {
 
 // MARK: - MCP
 
+/// One skill's page: what the list row lacks, plus its published versions,
+/// newest first. `GET /v1/teams/{teamId}/skills/{slug}`.
+public struct TeamSkillDetail: Equatable, Sendable {
+    public let displayName: String?
+    public let whenNotToUse: String
+    public let requires: [String]
+    public let ownerActorID: String?
+    public let supersededBy: String?
+    public let updatedAt: Date?
+    public let versions: [TeamSkillVersionRecord]
+
+    public init(displayName: String?, whenNotToUse: String, requires: [String],
+                ownerActorID: String?, supersededBy: String?, updatedAt: Date?,
+                versions: [TeamSkillVersionRecord]) {
+        self.displayName = displayName
+        self.whenNotToUse = whenNotToUse
+        self.requires = requires
+        self.ownerActorID = ownerActorID
+        self.supersededBy = supersededBy
+        self.updatedAt = updatedAt
+        self.versions = versions
+    }
+}
+
+public struct TeamSkillVersionRecord: Identifiable, Equatable, Sendable {
+    public var id: Int { version }
+    public let version: Int
+    public let changelog: String
+    public let size: Int
+    public let createdBy: String?
+    public let createdAt: Date?
+
+    public init(version: Int, changelog: String, size: Int, createdBy: String?, createdAt: Date?) {
+        self.version = version
+        self.changelog = changelog
+        self.size = size
+        self.createdBy = createdBy
+        self.createdAt = createdAt
+    }
+}
+
 public struct TeamMcpServerRecord: Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String

@@ -10,6 +10,9 @@ struct ShortcutsScreen: View {
 
     @State private var expandedIDs: Set<String> = []
     @State private var presentedLink: ShortcutLinkPresentation?
+    /// Set in the middle column of the wide layout: links open in the detail
+    /// column instead of a full-screen cover.
+    @Environment(\.columnRouteOpener) private var columnRouteOpener
 
     var body: some View {
         ScrollView {
@@ -68,7 +71,11 @@ struct ShortcutsScreen: View {
                                 depth: 0,
                                 expandedIDs: $expandedIDs,
                                 onSelectLink: { url, title in
-                                    presentedLink = ShortcutLinkPresentation(url: url, title: title)
+                                    if let columnRouteOpener {
+                                        columnRouteOpener.show(.link(url: url, title: title))
+                                    } else {
+                                        presentedLink = ShortcutLinkPresentation(url: url, title: title)
+                                    }
                                 }
                             )
                         }

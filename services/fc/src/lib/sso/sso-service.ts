@@ -756,6 +756,10 @@ export function createSsoService(deps: SsoServiceDeps) {
         throw new ApiError(400, "validation_failed", "code verifier does not match");
       }
       const refreshToken = await store.mintSession(flow.userId, flow.linkedAt);
+      const signedIn = flow.userId;
+      if (flow.linkedAt && deps.wecomLink) {
+        background("owner WeCom sign-in notice", () => deps.wecomLink!.notifyOwnerSignIn(signedIn));
+      }
       return refreshSession(refreshToken);
     },
 

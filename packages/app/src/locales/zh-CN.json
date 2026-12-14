@@ -632,6 +632,15 @@
     "quitAndStopAgent": "退出并停止 Agent"
   },
   "auth": {
+    "stepUp": {
+      "title": "验证邮箱",
+      "description": "你是用企业微信登录的。修改所有者或管理员角色、或者组织的企业微信连接前，需要先验证邮箱。",
+      "send": "发送验证码",
+      "code": "发往 {{email}} 的验证码",
+      "verify": "验证并继续",
+      "sendError": "暂时无法发送验证码，请稍等一分钟再试。",
+      "error": "验证失败，请检查验证码后重试。"
+    },
     "gateHold": {
       "loading": "正在进入工作区…",
       "daemon": "正在为这个账号启动本机服务…"

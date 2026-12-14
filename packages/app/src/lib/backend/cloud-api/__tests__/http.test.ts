@@ -85,3 +85,34 @@ describe("createCloudApiClient auth recovery", () => {
     }));
   });
 });
+
+describe("createCloudApiClient step-up", () => {
+  const stepUpResponse = () =>
+    new Response(JSON.stringify({ error: { code: "step_up_required", message: "Verify your email again" } }), {
+      status: 403,
+      headers: { "Content-Type": "application/json" },
+    });
+
+  it("asks for a step-up once and retries the request after verification", async () => {
+    const { setStepUpHandler } = await import("@/lib/backend/cloud-api/http");
+    const handler = vi.fn(async () => true);
+    setStepUpHandler(handler);
+    let calls = 0;
+    const fetchImpl = vi.fn(async () => (++calls === 1 ? stepUpResponse() : new Response(JSON.stringify({ ok: true }))));
+    const client = createCloudApiClient({ baseUrl: "https://fc.example.com", auth: { getSession: async () => null }, fetchImpl });
+    await expect(client.put("/v1/teams/t/members/a/roles", { roleIds: [] })).resolves.toEqual({ ok: true });
+    expect(handler).toHaveBeenCalledOnce();
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    setStepUpHandler(null);
+  });
+
+  it("surfaces step_up_required when the user cancels", async () => {
+    const { setStepUpHandler, CloudApiError } = await import("@/lib/backend/cloud-api/http");
+    setStepUpHandler(async () => false);
+    const fetchImpl = vi.fn(async () => stepUpResponse());
+    const client = createCloudApiClient({ baseUrl: "https://fc.example.com", auth: { getSession: async () => null }, fetchImpl });
+    await expect(client.delete("/v1/teams/t/sso/wecom")).rejects.toBeInstanceOf(CloudApiError);
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    setStepUpHandler(null);
+  });
+});

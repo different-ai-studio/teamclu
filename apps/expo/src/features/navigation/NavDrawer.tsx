@@ -1,4 +1,4 @@
-import { Ionicons } from "@expo/vector-icons";
+import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
 import Constants from "expo-constants";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -62,6 +62,12 @@ const EDGE_WIDTH = 16;
 
 
 type IconName = React.ComponentProps<typeof Ionicons>["name"];
+/**
+ * A row's glyph: the closest match to the lucide icon the desktop's
+ * `NavRail` draws (named beside each use). Ionicons has no plug or keyboard,
+ * so those two come from Material Community Icons.
+ */
+type NavIcon = IconName | { mci: React.ComponentProps<typeof MaterialCommunityIcons>["name"] };
 
 /**
  * Left-edge navigation drawer, laid out like the desktop sidebar
@@ -310,8 +316,9 @@ export function NavDrawer({
           contentContainerStyle={styles.listContent}
           style={styles.list}
         >
-          {/* 会话 is the screen underneath, so it is the active row and only closes. */}
-          <NavRow active icon="chatbubbles-outline" label={t("Sessions")} onPress={onClose} />
+          {/* 会话 is the screen underneath, so it is the active row and only closes.
+              Rows and order follow the desktop NavRail. */}
+          <NavRow active icon="file-tray-outline" label={t("Sessions")} onPress={onClose} />
           <NavRow
             icon="people-outline"
             label={t("Contacts")}
@@ -322,14 +329,9 @@ export function NavDrawer({
             label={t("Skills")}
             onPress={() => handleNavigate("skills")}
           />
-          <NavRow
-            icon="folder-open-outline"
-            label={t("Documents")}
-            onPress={() => handleNavigate("documents")}
-          />
           {appsEnabled ? (
             <NavRow
-              icon="grid-outline"
+              icon="browsers-outline"
               label={t("Apps")}
               onPress={() => handleNavigate("apps")}
               trailing={appsCount ? String(appsCount) : null}
@@ -362,22 +364,27 @@ export function NavDrawer({
           {moreExpanded ? (
             <>
               <NavRow
+                icon="bookmark-outline"
+                label={t("Documents")}
+                onPress={() => handleNavigate("documents")}
+              />
+              <NavRow
                 icon="bulb-outline"
                 label={t("Ideas")}
                 onPress={() => handleNavigate("ideas")}
               />
               <NavRow
-                icon="star-outline"
+                icon={{ mci: "keyboard-outline" }}
                 label={t("Shortcuts", { context: "nav" })}
                 onPress={() => handleNavigate("shortcuts")}
               />
               <NavRow
-                icon="extension-puzzle-outline"
+                icon={{ mci: "power-plug-outline" }}
                 label={t("MCP")}
                 onPress={() => handleNavigate("mcp")}
               />
               <NavRow
-                icon="key-outline"
+                icon="cube-outline"
                 label={t("Key vault")}
                 onPress={() => handleNavigate("env")}
               />
@@ -428,7 +435,7 @@ function NavRow({
   trailing = null,
 }: {
   active?: boolean;
-  icon: IconName;
+  icon: NavIcon;
   label: string;
   onPress: () => void;
   trailing?: string | null;
@@ -445,12 +452,21 @@ function NavRow({
         pressed && !active ? styles.pressed : null,
       ]}
     >
-      <Ionicons
-        color={active ? colors.onyx : colors.basalt}
-        name={icon}
-        size={18}
-        style={styles.navIcon}
-      />
+      {typeof icon === "string" ? (
+        <Ionicons
+          color={active ? colors.onyx : colors.basalt}
+          name={icon}
+          size={18}
+          style={styles.navIcon}
+        />
+      ) : (
+        <MaterialCommunityIcons
+          color={active ? colors.onyx : colors.basalt}
+          name={icon.mci}
+          size={19}
+          style={styles.navIcon}
+        />
+      )}
       <Text
         numberOfLines={1}
         style={[styles.navLabel, active ? styles.navLabelActive : null]}

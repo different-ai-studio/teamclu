@@ -93,6 +93,9 @@ export default function TeamResourcesRoute() {
       isRefreshing={isRefreshing}
       kind={kind}
       onClose={() => router.back()}
+      onOpen={(item) =>
+        router.push({ pathname: "/(app)/team-resource-detail", params: { item: JSON.stringify(item) } })
+      }
       onRefresh={refresh}
       scope="team"
       servers={servers}

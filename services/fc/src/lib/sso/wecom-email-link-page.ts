@@ -16,7 +16,8 @@ const errorMessages = {
   invalid_code: "验证码无效或已过期，请重新输入或获取验证码。",
   invalid_email: "请输入有效的邮箱地址。",
   retry_send: "暂时无法发送验证码，请稍后重试。",
-  account_unavailable: "这个邮箱暂时无法关联，请检查账号所属组织后重试。",
+  account_unavailable: "这个邮箱对应的 TeamClu 账号不能关联企业微信。请确认它是本组织成员的账号，且没有其他组织的角色；如有疑问请联系组织管理员。",
+  account_owner: "组织所有者请先用邮箱登录 TeamClu 桌面端，在「设置 → 通用」里绑定企业微信。",
 } as const;
 
 const COPY_AUTHORIZATION_LINK = `
