@@ -175,7 +175,14 @@ jobs:
       - name: Guard generated protobuf drift
         working-directory: ${{ github.workspace }}
         run: |
+          # The xcode-27 image ships an older Homebrew index than macos-26
+          # did (swift-protobuf 1.41.0 instead of 1.42.1), and an older
+          # generator writes different code, so the guard failed on a
+          # checked-in file that was correct. Refresh the index first so CI
+          # uses the current release, the same one developers get.
+          brew update --quiet
           brew install swift-protobuf
+          protoc-gen-swift --version
           protoc -I proto \
             --swift_out=apps/ios/Packages/AMUXCore/Sources/AMUXCore/Proto \
             --swift_opt=Visibility=Public \
