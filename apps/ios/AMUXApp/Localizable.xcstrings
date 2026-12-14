@@ -612,7 +612,16 @@
         }
       }
     },
-    "Agent": {},
+    "Agent": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent"
+          }
+        }
+      }
+    },
     "Agent Invite": {
       "localizations": {
         "zh-Hans": {

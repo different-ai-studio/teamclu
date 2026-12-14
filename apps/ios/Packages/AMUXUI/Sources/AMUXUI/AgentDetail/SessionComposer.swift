@@ -137,7 +137,9 @@ struct SessionComposer: View {
                     candidates: mentionCandidates,
                     onTap: { target in pickMention(target) }
                 )
-                .padding(.horizontal, 16)
+                // Same inset as the composer pill, so the card sits flush
+                // over it.
+                .padding(.horizontal, 12)
                 .animation(AMUXAnimation.fast, value: mentionCandidates)
                 .transition(Self.trayTransition)
             }
