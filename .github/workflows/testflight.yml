@@ -10,9 +10,12 @@ on:
       - "apps/ios/**"
   workflow_dispatch:
 
-concurrency:
-  group: testflight-${{ github.ref }}
-  cancel-in-progress: true
+# No workflow-level concurrency. It used to cancel the whole run on every new
+# push, so a build ten minutes into its archive was thrown away when another
+# iOS PR merged; on 2026-12-14 a run killed 20 minutes in was replaced by one
+# that failed, and nothing shipped for almost 50 minutes. Cancelling belongs
+# to the debounce only (the guard job); a build that has started finishes,
+# and the newest one waits behind it (see build-and-upload).
 
 jobs:
   # Decides whether this run should actually publish, and absorbs the debounce
@@ -25,6 +28,11 @@ jobs:
   # killed every main-push release from 2026-08-01 onward.
   guard:
     runs-on: ubuntu-latest
+    # A newer push to the same ref restarts the debounce: this is what
+    # collapses a burst of merges into one release.
+    concurrency:
+      group: testflight-guard-${{ github.ref }}
+      cancel-in-progress: true
     outputs:
       proceed: ${{ steps.decide.outputs.proceed }}
     steps:
@@ -34,11 +42,13 @@ jobs:
 
       # Debounce: wait before deciding, so a burst of iOS PRs merged in quick
       # succession collapses into a single release. Each new push cancels the
-      # in-progress run (concurrency above) and restarts this timer. Tag pushes
-      # and workflow_dispatch skip the wait.
+      # waiting guard (concurrency above) and restarts this timer. Tag pushes
+      # and workflow_dispatch skip the wait. Two minutes, not five: merges
+      # that land while a build is already running queue behind it anyway, so
+      # the timer only has to cover merges made back to back.
       - name: Debounce (batch consecutive iOS merges)
         if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
-        run: sleep 300
+        run: sleep 120
 
       # The release flow is "merge the iOS PR, then push an ios-v* tag", so both
       # triggers fire for the same commit. `concurrency` groups on github.ref,
@@ -69,6 +79,14 @@ jobs:
   build-and-upload:
     needs: guard
     if: needs.guard.outputs.proceed == 'true'
+    # One upload at a time across all refs, never cancelled once started.
+    # GitHub keeps at most one pending job per group and drops the older
+    # pending one, so after a burst the build that runs next is the newest
+    # commit. Serialising across refs also keeps a tag run and a dev run from
+    # asking App Store Connect for the same next build number.
+    concurrency:
+      group: testflight-build
+      cancel-in-progress: false
     # iPhone Duo: an app built with the iOS 26 SDK is shown phone-sized in
     # the middle of the inner display; the iOS 27.1 SDK is the first that
     # lets it fill the screen. Xcode 27 ships on its own runner image
@@ -89,6 +107,8 @@ jobs:
       # dSYM upload (Fastfile `upload_dsyms_to_sentry`). Optional: when unset
       # the lane skips the upload and the release goes on.
       SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+      # Where build_app keeps Swift package checkouts (cached above).
+      SPM_CACHE_DIR: ${{ github.workspace }}/.spm-cache
       FASTLANE_XCODEBUILD_SETTINGS_TIMEOUT: 60
       FASTLANE_XCODEBUILD_SETTINGS_RETRIES: 6
 
@@ -156,6 +176,19 @@ jobs:
             echo "::error::No iphoneos SDK available; cannot archive for device."
             exit 1
           fi
+
+      # Swift package checkouts, keyed on the pinned versions. Without it
+      # every release cloned all nine package repositories from GitHub
+      # again, about two and a half minutes of a twenty-minute release.
+      # Package.resolved pins exact revisions, so a hit cannot change what is
+      # built; a key change just starts from the closest older cache.
+      - name: Cache Swift packages
+        uses: actions/cache@v6
+        with:
+          path: ${{ github.workspace }}/.spm-cache
+          key: spm-${{ runner.os }}-${{ hashFiles('apps/ios/**/Package.resolved', 'apps/ios/project.yml') }}
+          restore-keys: |
+            spm-${{ runner.os }}-
 
       - name: Install XcodeGen
         run: |
