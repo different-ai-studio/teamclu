@@ -2066,6 +2066,17 @@ public final class SessionDetailViewModel {
     /// account sent from the desktop through. A content+type fallback is
     /// used only when the id cannot decide (no id, or currentHumanActorId not
     /// resolved yet).
+    /// `attachments` from a live message's `metadata_json`; empty when the
+    /// producer wrote none or the JSON does not parse.
+    static func structuredAttachments(inMetadataJSON json: String) -> [MessageAttachment] {
+        guard !json.isEmpty, let data = json.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = object["attachments"],
+              let listData = try? JSONSerialization.data(withJSONObject: list)
+        else { return [] }
+        return (try? JSONDecoder().decode([MessageAttachment].self, from: listData)) ?? []
+    }
+
     private func handleIncomingChatMessage(_ message: Teamclu_Message, modelContext: ModelContext) {
         // Pre-filters: only render text messages, and drop our own
         // loopbacks + content-equal duplicates before feeding the
@@ -2125,7 +2136,12 @@ public final class SessionDetailViewModel {
                     ? Date(timeIntervalSince1970: TimeInterval(message.createdAt))
                     : .now,
                 replyToMessageID: message.replyToMessageID.isEmpty ? nil : message.replyToMessageID,
-                isSystemNotice: isSystemNotice
+                isSystemNotice: isSystemNotice,
+                attachments: MessageFiles.resolve(
+                    content: content,
+                    attachments: Self.structuredAttachments(inMetadataJSON: message.metadataJson),
+                    attachmentURLs: message.attachmentUrls
+                )
             )),
             modelContext: modelContext
         )

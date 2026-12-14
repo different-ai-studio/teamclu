@@ -50,10 +50,13 @@ function LocalKindBadge({ peer }: { peer?: boolean }) {
 export function MessageCloudAttachmentChip({
   filename,
   remoteUrl,
+  bucketPath,
   surface,
 }: {
   filename: string;
-  remoteUrl: string;
+  remoteUrl?: string;
+  /** Object path in the `attachments` bucket, when known. */
+  bucketPath?: string;
   surface: AttachmentChipSurface;
 }) {
   const { t } = useTranslation();
@@ -63,7 +66,7 @@ export function MessageCloudAttachmentChip({
     if (busy) return;
     setBusy(true);
     try {
-      await openChatAttachment({ filename, url: remoteUrl });
+      await openChatAttachment({ filename, url: remoteUrl, bucketPath });
     } catch (error) {
       console.error("[UserMessage] attachment open/download failed:", error);
       const { toast } = await import("sonner");
@@ -71,7 +74,7 @@ export function MessageCloudAttachmentChip({
     } finally {
       setBusy(false);
     }
-  }, [busy, filename, remoteUrl, t]);
+  }, [bucketPath, busy, filename, remoteUrl, t]);
 
   return (
     <button
@@ -79,6 +82,7 @@ export function MessageCloudAttachmentChip({
       data-chat-attachment=""
       data-chat-filename={filename}
       data-chat-url={remoteUrl}
+      data-chat-bucket={bucketPath ?? ""}
       onClick={() => void handleClick()}
       disabled={busy}
       title={`${filename} — ${t("chat.fileOpen.open", "打开")}`}

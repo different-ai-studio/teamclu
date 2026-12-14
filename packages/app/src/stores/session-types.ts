@@ -265,6 +265,9 @@ export interface Message {
   };
   /** Turn-final agent_reply files (metadata.attachments + attachment_urls). */
   replyAttachments?: AgentReplyAttachment[];
+  /** Human message files from metadata.attachments + attachment_urls (iOS / Expo
+   *  write no content token). The bubble shows the ones no content token covers. */
+  userAttachments?: AgentReplyAttachment[];
 }
 
 interface PlanEntry {

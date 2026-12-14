@@ -361,7 +361,11 @@ public actor CloudAPIMessagesRepository: MessagesRepository {
                 mentionActorIDs: row.metadata?.mentionActorIds ?? [],
                 sequence: 0,
                 trace: row.metadata?.trace,
-                attachments: row.metadata?.attachments ?? []
+                attachments: MessageFiles.resolve(
+                    content: row.content,
+                    attachments: row.metadata?.attachments ?? [],
+                    attachmentURLs: row.metadata?.attachmentUrls ?? []
+                )
             )
         }
         return MessagePage(messages: messages, nextCursor: page.nextCursor)
@@ -1030,6 +1034,15 @@ public enum CloudAPIRepositoryFactory {
         )
     }
 
+    public static func teamDocumentRepository(
+        configuration: CloudAPIConfiguration,
+        accessToken: @escaping @Sendable () async throws -> String
+    ) -> any TeamDocumentRepository {
+        CloudAPITeamDocumentRepository(
+            client: client(configuration: configuration, accessToken: accessToken)
+        )
+    }
+
     public static func actorRepository(
         configuration: CloudAPIConfiguration,
         accessToken: @escaping @Sendable () async throws -> String
@@ -1077,11 +1090,16 @@ private struct CloudMessageMetadata: Decodable, Sendable {
     /// `metadata.attachments` — where every producer actually puts a
     /// message's files (see `MessageAttachment`).
     let attachments: [MessageAttachment]?
+    /// `metadata.attachment_urls` — public object URLs. The only place a
+    /// desktop message, or an iOS new session's first message, names its
+    /// files; `MessageFiles` turns them into refs.
+    let attachmentUrls: [String]?
 
     private enum CodingKeys: String, CodingKey {
         case mentionActorIds = "mention_actor_ids"
         case trace
         case attachments
+        case attachmentUrls = "attachment_urls"
     }
 
     init(from decoder: Decoder) throws {
@@ -1090,6 +1108,7 @@ private struct CloudMessageMetadata: Decodable, Sendable {
         // Same tolerance as `trace`: a malformed list costs the files, not
         // the whole message page.
         attachments = try? container.decodeIfPresent([MessageAttachment].self, forKey: .attachments)
+        attachmentUrls = try? container.decodeIfPresent([String].self, forKey: .attachmentUrls)
         // A malformed pointer must not fail the whole message page; the turn
         // detail just falls back to asking the daemon.
         trace = try? container.decodeIfPresent(TurnTracePointer.self, forKey: .trace)

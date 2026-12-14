@@ -1110,3 +1110,30 @@ describe("adaptTeamcluMessages", () => {
     expect(result).toHaveLength(1);
   });
 });
+
+describe("adaptTeamcluMessages — human message attachments", () => {
+  it("carries metadata files on a text message with empty content", () => {
+    const out = adaptTeamcluMessages([
+      tmsg({
+        kind: MessageKind.TEXT,
+        content: "",
+        metadataJson: JSON.stringify({
+          attachments: [
+            { filename: "ios.jpg", mime: "image/jpeg", size: 3, bucket_path: "t/s/a/ios.jpg" },
+          ],
+        }),
+      }),
+    ]);
+    expect(out).toHaveLength(1);
+    expect(out[0]!.role).toBe("user");
+    expect(out[0]!.userAttachments).toEqual([
+      expect.objectContaining({ filename: "ios.jpg", bucketPath: "t/s/a/ios.jpg", isImage: true }),
+    ]);
+    expect(out[0]!.content).toBe("");
+  });
+
+  it("leaves plain text messages without userAttachments", () => {
+    const out = adaptTeamcluMessages([tmsg({ kind: MessageKind.TEXT, content: "hi" })]);
+    expect(out[0]!.userAttachments).toBeUndefined();
+  });
+});

@@ -483,6 +483,9 @@ public enum ChatTimelineReducer {
             state.entries[idx].id = input.messageID
             state.entries[idx].clientID = nil
             state.entries[idx].timestamp = input.createdAt
+            if state.entries[idx].attachments.isEmpty, !input.attachments.isEmpty {
+                state.entries[idx].attachments = input.attachments
+            }
             return .entriesChanged
         }
 
@@ -493,6 +496,7 @@ public enum ChatTimelineReducer {
             isComplete: true,
             senderActorID: input.senderActorID,
             timestamp: input.createdAt,
+            attachments: input.attachments,
             replyToMessageID: input.replyToMessageID
         ))
         return .entriesChanged

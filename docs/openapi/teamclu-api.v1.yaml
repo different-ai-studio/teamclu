@@ -4335,6 +4335,87 @@ paths:
         "204": { description: Removed. }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/documents:
+    get:
+      operationId: listTeamDocuments
+      summary: List the team's shared documents or knowledge files
+      description: >
+        Read-only browse for clients with no sync engine (iOS, Expo). Serves the
+        same live rows `/sync/manifest` does for one root — `documents/` or
+        `knowledge/` — with the caller's document-library and knowledge ACL
+        applied: a restricted folder the caller may not see is absent, not
+        marked. Sorted by path; the client builds the folder tree. At most 5000
+        rows; past that `truncated` is true.
+      tags: [TeamDocuments]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - name: root
+          in: query
+          required: false
+          schema: { type: string, enum: [documents, knowledge], default: documents }
+      responses:
+        "200":
+          description: Live files under the root, sorted by path.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [root, items, truncated]
+                properties:
+                  root: { type: string, enum: [documents, knowledge] }
+                  truncated: { type: boolean }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [path, size, version]
+                      properties:
+                        path: { type: string, description: "Full sync path, e.g. documents/财务/报表.xlsx" }
+                        size: { type: integer }
+                        version: { type: integer }
+                        updatedAt: { type: [string, "null"], format: date-time }
+                        updatedBy: { type: [string, "null"], description: Actor id of the last writer. }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/documents/download:
+    get:
+      operationId: getTeamDocumentDownload
+      summary: Get a short-lived download URL for one team document
+      description: >
+        Returns a signed URL (900 s) for the file's current bytes. A path the
+        caller may not see answers 404, the same as one that does not exist, so
+        the response never confirms a restricted folder name. Reads on
+        restricted ground are audited. The bytes are returned as stored: a blob
+        written before knowledge went plaintext (ADR-0008) still begins with the
+        `AMXC` envelope and cannot be read without the team key.
+      tags: [TeamDocuments]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - name: path
+          in: query
+          required: true
+          schema: { type: string }
+          description: Full sync path under `documents/` or `knowledge/`.
+      responses:
+        "200":
+          description: Signed download URL.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [path, size, version, downloadUrl, ttlSec]
+                properties:
+                  path: { type: string }
+                  size: { type: integer }
+                  version: { type: integer }
+                  updatedAt: { type: [string, "null"], format: date-time }
+                  downloadUrl: { type: string, format: uri }
+                  ttlSec: { type: integer }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /v1/teams/{teamId}/document-libraries:
     get:
       operationId: listDocumentLibraries

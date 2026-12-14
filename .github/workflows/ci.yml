@@ -74,6 +74,7 @@ jobs:
           node --test
           apps/daemon/assets/pi-extension/session-context.test.mjs
           apps/daemon/assets/pi-extension/cloud-token-redaction.test.mjs
+          apps/daemon/assets/pi-extension/readonly-allow.test.mjs
 
       # The scripts above are scoped to @teamclu/app, so the Expo app was
       # outside every gate until now. See apps/expo/CI.md for what is and is
@@ -546,7 +547,9 @@ jobs:
     name: iOS Build & Type-Check Budget
     needs: ios-touched
     if: needs.ios-touched.outputs.changed == 'true'
-    runs-on: macos-26
+    # Same Xcode as the TestFlight build (see testflight.yml): this gate is
+    # only worth having if it compiles with the compiler the release uses.
+    runs-on: xcode-27
     # The iOS app had no pull-request coverage at all: `testflight.yml` builds
     # it, and that only runs on main and on tags. Same hole `desktop-windows`
     # above exists to close — code whose first compiler is the release job.
@@ -562,7 +565,7 @@ jobs:
 
       - name: Select Xcode
         run: |
-          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
           xcodebuild -version
 
       # Use the simulator SDK bundled with the runner's default Xcode when

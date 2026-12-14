@@ -69,7 +69,11 @@ jobs:
   build-and-upload:
     needs: guard
     if: needs.guard.outputs.proceed == 'true'
-    runs-on: macos-26
+    # iPhone Duo: an app built with the iOS 26 SDK is shown phone-sized in
+    # the middle of the inner display; the iOS 27.1 SDK is the first that
+    # lets it fill the screen. Xcode 27 ships on its own runner image
+    # (macOS 27), not on macos-26.
+    runs-on: xcode-27
 
     defaults:
       run:
@@ -98,11 +102,17 @@ jobs:
           bundler-cache: true
           working-directory: apps/ios
 
+      # Pinned, with no fallback: a release quietly built with another
+      # Xcode would put the app back in the middle of iPhone Duo's screen.
       - name: Select Xcode
         run: |
-          XCODE=$(ls -d /Applications/Xcode_26*.app /Applications/Xcode.app 2>/dev/null | head -1)
-          echo "Using $XCODE"
-          sudo xcode-select -s "$XCODE/Contents/Developer" || sudo xcode-select -s "$XCODE"
+          set -euo pipefail
+          XCODE=/Applications/Xcode_27.1.app
+          if [ ! -d "$XCODE" ]; then
+            echo "::error::$XCODE is not on this runner. Installed: $(ls -d /Applications/Xcode*.app | tr '\n' ' ')"
+            exit 1
+          fi
+          sudo xcode-select -s "$XCODE/Contents/Developer"
           xcodebuild -version
           swift --version
 
@@ -165,7 +175,14 @@ jobs:
       - name: Guard generated protobuf drift
         working-directory: ${{ github.workspace }}
         run: |
+          # The xcode-27 image ships an older Homebrew index than macos-26
+          # did (swift-protobuf 1.41.0 instead of 1.42.1), and an older
+          # generator writes different code, so the guard failed on a
+          # checked-in file that was correct. Refresh the index first so CI
+          # uses the current release, the same one developers get.
+          brew update --quiet
           brew install swift-protobuf
+          protoc-gen-swift --version
           protoc -I proto \
             --swift_out=apps/ios/Packages/AMUXCore/Sources/AMUXCore/Proto \
             --swift_opt=Visibility=Public \

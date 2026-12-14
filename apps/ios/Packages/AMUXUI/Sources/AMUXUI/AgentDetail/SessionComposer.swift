@@ -137,7 +137,9 @@ struct SessionComposer: View {
                     candidates: mentionCandidates,
                     onTap: { target in pickMention(target) }
                 )
-                .padding(.horizontal, 16)
+                // Same inset as the composer pill, so the card sits flush
+                // over it.
+                .padding(.horizontal, 12)
                 .animation(AMUXAnimation.fast, value: mentionCandidates)
                 .transition(Self.trayTransition)
             }
@@ -383,6 +385,14 @@ struct SessionComposer: View {
                     let storageURLs = uploadingAttachments.values
                         .compactMap { $0.storageURL }
                         .compactMap { URL(string: $0) }
+                    // The bubble shows each picture from the file on this
+                    // phone, not by downloading what was just uploaded.
+                    for (local, upload) in uploadingAttachments {
+                        guard let remote = upload.storageURL.flatMap(URL.init(string:)),
+                              let file = URL(string: local), file.isFileURL
+                        else { continue }
+                        IdeaThumbnailLoader.localCopies.register(file, for: remote)
+                    }
                     // The keyboard stays up, as in IM apps. What dropping
                     // focus used to buy — the IME committing marked text
                     // (pinyin mid-composition), so the host's

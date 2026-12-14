@@ -27,7 +27,15 @@ actor ChatImageLoader {
         if let hit = cache.object(forKey: key) { return hit }
         if let running = inFlight[key], let image = await running.value { return image }
 
-        let data = try await AttachmentContentLoader.shared.data(bucketPath: bucketPath, fileName: fileName)
+        // The sender's own picture: the file it uploaded is still on the
+        // phone, so there is nothing to download (#2455).
+        let data: Data
+        if let local = IdeaThumbnailLoader.localCopies.file(forBucketPath: bucketPath),
+           let bytes = try? Data(contentsOf: local) {
+            data = bytes
+        } else {
+            data = try await AttachmentContentLoader.shared.data(bucketPath: bucketPath, fileName: fileName)
+        }
         let task = Task<UIImage?, Never> {
             guard let source = CGImageSourceCreateWithData(data as CFData, nil),
                   let cgImage = IdeaImagePreparation.thumbnail(from: source, maxPixel: maxPixel)

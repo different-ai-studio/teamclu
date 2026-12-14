@@ -654,6 +654,9 @@ public final class AppOnboardingCoordinator {
         let teamResourceRepo = CloudAPIRepositoryFactory.teamResourceRepository(
             configuration: agentAccessConfig
         ) { [store] in try await store.accessToken() }
+        let teamDocumentRepo = CloudAPIRepositoryFactory.teamDocumentRepository(
+            configuration: agentAccessConfig
+        ) { [store] in try await store.accessToken() }
 
         let actorStore = ActorStore(teamID: ctx.team.id,
                                     repository: actorRepo,
@@ -769,6 +772,7 @@ public final class AppOnboardingCoordinator {
             workspacesRepo: cloudAPIWorkspacesRepo,
             agentAccessRepo: agentAccessRepo,
             teamResourceRepo: teamResourceRepo,
+            teamDocumentRepo: teamDocumentRepo,
             teamRepo: cloudAPITeamRepo,
             sessionRepo: cloudAPISessionRepo,
             ideasRepo: cloudAPIIdeasRepo,

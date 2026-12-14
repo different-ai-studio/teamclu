@@ -307,6 +307,30 @@ describe("live agent stream event helpers", () => {
           {
             messageId: "m1",
             content:
+              "[Permission approval timed out] The runtime was detached after waiting too long.",
+          },
+        ] as TeamcluMessage[],
+        streamEntry,
+      ),
+    ).toBe(true);
+    expect(
+      isToolOnlyTurnAnchor(
+        [
+          {
+            messageId: "m1",
+            content:
+              "[Runtime idle timeout] The runtime was detached after prolonged inactivity.",
+          },
+        ] as TeamcluMessage[],
+        streamEntry,
+      ),
+    ).toBe(true);
+    expect(
+      isToolOnlyTurnAnchor(
+        [
+          {
+            messageId: "m1",
+            content:
               "[Turn completed with no final reply] The agent finished this turn.",
           },
         ] as TeamcluMessage[],

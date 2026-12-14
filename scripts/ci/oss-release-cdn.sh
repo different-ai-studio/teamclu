@@ -25,7 +25,8 @@ case "$operation" in
   refresh)
     paths=$1
     wait_url=${2:-}
-    response=$("$aliyun" cdn RefreshObjectCaches --profile cdn --ObjectType File --ObjectPath "$paths")
+    object_type=${3:-File}
+    response=$("$aliyun" cdn RefreshObjectCaches --profile cdn --ObjectType "$object_type" --ObjectPath "$paths")
     echo "$response"
     if [ -n "$wait_url" ]; then
       id=$(jq -er '.RefreshTaskId' <<<"$response")

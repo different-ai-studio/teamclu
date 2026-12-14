@@ -10,6 +10,7 @@ import {
   sessionFlowLog,
   summarizeText,
 } from "@/lib/session/session-flow-log";
+import type { OutgoingAttachmentMeta } from "@/lib/attachments/user-message-attachments";
 
 export type OutboxState = "pending" | "inFlight" | "delivered" | "failed";
 
@@ -23,6 +24,12 @@ export interface OutboxEntry {
   mentionActorIds: string[];
   displayMentionActorIds?: string[];
   attachmentUrls: string[];
+  /**
+   * `metadata.attachments` rows for uploaded files. In memory only — not a
+   * libsql column — so an entry rehydrated after a restart sends without
+   * them; the content tokens and `attachmentUrls` still carry the files.
+   */
+  attachments?: OutgoingAttachmentMeta[];
   /** Cloud workspace UUID captured at enqueue — survives outbox retries. */
   workspaceIdHint?: string | null;
   state: OutboxState;

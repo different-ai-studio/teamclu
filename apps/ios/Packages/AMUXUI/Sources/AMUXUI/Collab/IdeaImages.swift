@@ -104,6 +104,15 @@ actor IdeaThumbnailLoader {
         if let running = inFlight[key] { return await running.value }
 
         let task = Task<UIImage?, Never> { [maxPixel] in
+            // A picture this device just sent: the file it uploaded is still
+            // here, so the bubble draws from it instead of downloading the
+            // copy it put on the server a moment ago.
+            if let local = Self.localCopies.file(for: url),
+               let source = CGImageSourceCreateWithURL(local as CFURL, nil),
+               let cgImage = IdeaImagePreparation.thumbnail(from: source, maxPixel: maxPixel) {
+                Self.storeOnDisk(cgImage, for: url, maxPixel: maxPixel)
+                return UIImage(cgImage: cgImage)
+            }
             // A copy at this size from an earlier launch: no network at all.
             if let cached = Self.diskImage(for: url, maxPixel: maxPixel) { return cached }
             // Ask the API for a resized copy; fall back to the object itself.
@@ -134,6 +143,12 @@ actor IdeaThumbnailLoader {
 }
 
 extension IdeaThumbnailLoader {
+    /// Local files standing in for uploaded objects, keyed by the storage URL
+    /// the upload returned. Registered by the composer on send, before the
+    /// bubble asks for the picture; nonisolated so that registration is
+    /// synchronous and cannot lose a race with the bubble's first load.
+    nonisolated static let localCopies = LocalImageCopies()
+
     /// One file per (url, size) under Caches, so a list's 40pt avatar and a
     /// profile's 72pt one are kept apart and neither is ever the original.
     /// The system may purge Caches; the next load just fetches again.
@@ -228,6 +243,40 @@ extension IdeaThumbnailLoader {
     private static func client() -> CloudAPIClient? {
         guard let configuration = CloudAPIConfigurationStore.configuration() else { return nil }
         return CloudAPIClient(configuration: configuration, accessToken: CloudAccessToken.provider())
+    }
+}
+
+/// Storage URL → the local file that was uploaded to it. Process-lifetime
+/// only: once the bubble has drawn, the decoded copy is in the disk cache
+/// under the storage URL, so a later launch needs neither the file nor the
+/// network. A file the system has since cleared out is skipped.
+///
+/// Also keyed by bucket path: a bubble drawn from the persisted refs
+/// (`AttachmentImageView`) knows the file by that, not by its URL.
+final class LocalImageCopies: @unchecked Sendable {
+    private let lock = NSLock()
+    private var files: [String: URL] = [:]
+    private var filesByBucketPath: [String: URL] = [:]
+
+    func register(_ file: URL, for remote: URL) {
+        let bucketPath = MessageFiles.bucketPath(fromURL: remote)
+        lock.withLock {
+            files[remote.absoluteString] = file
+            if let bucketPath { filesByBucketPath[bucketPath] = file }
+        }
+    }
+
+    func file(for remote: URL) -> URL? {
+        existing(lock.withLock { files[remote.absoluteString] })
+    }
+
+    func file(forBucketPath bucketPath: String) -> URL? {
+        existing(lock.withLock { filesByBucketPath[bucketPath] })
+    }
+
+    private func existing(_ file: URL?) -> URL? {
+        guard let file else { return nil }
+        return FileManager.default.fileExists(atPath: file.path) ? file : nil
     }
 }
 

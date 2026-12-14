@@ -612,7 +612,16 @@
         }
       }
     },
-    "Agent": {},
+    "Agent": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent"
+          }
+        }
+      }
+    },
     "Agent Invite": {
       "localizations": {
         "zh-Hans": {
@@ -2745,6 +2754,16 @@
         }
       }
     },
+    "No Session Selected": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未选择会话"
+          }
+        }
+      }
+    },
     "No Sessions": {
       "localizations": {
         "zh-Hans": {
@@ -3371,6 +3390,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "照片"
+          }
+        }
+      }
+    },
+    "Pick a session from the list, or start a new one.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从列表中选择一个会话，或新建一个。"
           }
         }
       }

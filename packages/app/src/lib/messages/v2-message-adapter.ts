@@ -22,6 +22,7 @@ import {
   agentReplyAttachmentsFromTeamcluMessage,
   agentReplyAttachmentsFromTurnReplies,
 } from "@/lib/attachments/agent-reply-attachments";
+import { humanMessageMetadataAttachments } from "@/lib/attachments/user-message-attachments";
 import { agentReplyTextsEquivalent } from "@/lib/agent/agent-reply-text";
 import { parseCreditErrorReason } from "@/lib/agent/credit-error";
 import { CONTENT_MODERATION_REASON } from "@/lib/agent/content-moderation";
@@ -110,6 +111,10 @@ function adaptTeamcluMessageToSdk(m: TeamcluMessage): SdkMessage {
     m.kind === MessageKind.AGENT_REPLY
       ? agentReplyAttachmentsFromTeamcluMessage(m)
       : undefined;
+  const userAttachments =
+    kindToRole(m.kind) === "user"
+      ? humanMessageMetadataAttachments(m.metadataJson ?? "", m.attachmentUrls ?? [])
+      : undefined;
   return {
     id: m.messageId,
     sessionId: m.sessionId,
@@ -151,6 +156,7 @@ function adaptTeamcluMessageToSdk(m: TeamcluMessage): SdkMessage {
     toolCalls: [],
     timestamp: new Date(Number(m.createdAt) * 1000),
     replyAttachments: replyAttachments?.length ? replyAttachments : undefined,
+    userAttachments: userAttachments?.length ? userAttachments : undefined,
   };
 }
 

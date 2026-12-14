@@ -9,14 +9,32 @@ const { openWithDefaultApp, attachmentPathExists, fetchAgentReplyAttachmentBytes
   toastError: vi.fn(),
 }));
 const { selectFile } = vi.hoisted(() => ({ selectFile: vi.fn(async () => undefined) }));
+const { allowFsScopeDirs, mkdir, writeFile, adoptDefaultSessionWorkspace } = vi.hoisted(() => ({
+  allowFsScopeDirs: vi.fn(async () => undefined),
+  mkdir: vi.fn(async () => undefined),
+  writeFile: vi.fn(async () => undefined),
+  adoptDefaultSessionWorkspace: vi.fn(async () => null as string | null),
+}));
+const workspaceState = vi.hoisted(() => ({ workspacePath: "C:/repo" as string | null }));
 
 vi.mock("sonner", () => ({ toast: { error: (...args: unknown[]) => toastError(...args) } }));
 vi.mock("@/lib/i18n", () => ({ default: { t: (_key: string, fallback?: string) => fallback ?? _key } }));
 vi.mock("@/lib/utils", () => ({ isTauri: () => true, openExternalUrl: vi.fn() }));
-vi.mock("@/lib/fs-scope", () => ({ allowFsScopeDirs: vi.fn(async () => undefined) }));
+vi.mock("@/lib/fs-scope", () => ({ allowFsScopeDirs: (...args: unknown[]) => allowFsScopeDirs(...args) }));
+vi.mock("@tauri-apps/plugin-fs", () => ({
+  mkdir: (...args: unknown[]) => mkdir(...args),
+  writeFile: (...args: unknown[]) => writeFile(...args),
+}));
+vi.mock("@/lib/session/session-agent-workspace", () => ({
+  adoptDefaultSessionWorkspace: (...args: unknown[]) => adoptDefaultSessionWorkspace(...args),
+}));
 vi.mock("@/stores/workspace", () => ({
   useWorkspaceStore: {
-    getState: () => ({ workspacePath: "C:/repo", externalTrees: {}, selectFile }),
+    getState: () => ({
+      workspacePath: workspaceState.workspacePath,
+      externalTrees: {},
+      selectFile,
+    }),
   },
 }));
 vi.mock("@/stores/session-store", () => ({
@@ -45,10 +63,17 @@ describe("openChatAttachment", () => {
   beforeEach(() => {
     openWithDefaultApp.mockClear();
     toastError.mockClear();
-    fetchAgentReplyAttachmentBytes.mockClear();
+    fetchAgentReplyAttachmentBytes.mockReset();
+    fetchAgentReplyAttachmentBytes.mockRejectedValue(new Error("no bytes"));
     attachmentPathExists.mockReset();
     attachmentPathExists.mockResolvedValue(true);
     selectFile.mockClear();
+    allowFsScopeDirs.mockClear();
+    mkdir.mockClear();
+    writeFile.mockClear();
+    adoptDefaultSessionWorkspace.mockReset();
+    adoptDefaultSessionWorkspace.mockResolvedValue(null);
+    workspaceState.workspacePath = "C:/repo";
   });
 
   it("opens a local-only attachment that sits in the workspace", async () => {
@@ -99,6 +124,55 @@ describe("openChatAttachment", () => {
 
     expect(selectFile).not.toHaveBeenCalled();
     expect(fetchAgentReplyAttachmentBytes).toHaveBeenCalled();
+  });
+
+  it("caches a remote attachment under the open workspace", async () => {
+    fetchAgentReplyAttachmentBytes.mockResolvedValue({ bytes: new Uint8Array([1, 2, 3]) });
+
+    await openChatAttachment(
+      { filename: "note.pdf", url: "https://cdn.example/note.pdf" },
+      "default-app",
+    );
+
+    expect(adoptDefaultSessionWorkspace).not.toHaveBeenCalled();
+    expect(writeFile).toHaveBeenCalledTimes(1);
+    const dest = writeFile.mock.calls[0]?.[0];
+    expect(dest).toEqual(expect.stringMatching(/^C:\/repo\/output\/note-[0-9a-f]+\.pdf$/));
+    expect(allowFsScopeDirs).not.toHaveBeenCalled();
+    expect(openWithDefaultApp).toHaveBeenCalledWith(dest);
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("binds the daemon default as the session workspace when none is open", async () => {
+    workspaceState.workspacePath = null;
+    adoptDefaultSessionWorkspace.mockResolvedValue("C:/TeamClu");
+    fetchAgentReplyAttachmentBytes.mockResolvedValue({ bytes: new Uint8Array([1, 2, 3]) });
+
+    await openChatAttachment(
+      { filename: "note.pdf", url: "https://cdn.example/note.pdf" },
+      "default-app",
+    );
+
+    expect(adoptDefaultSessionWorkspace).toHaveBeenCalledTimes(1);
+    expect(allowFsScopeDirs).toHaveBeenCalledWith(["C:/TeamClu"]);
+    expect(mkdir).toHaveBeenCalledWith("C:/TeamClu/output", { recursive: true });
+    const dest = writeFile.mock.calls[0]?.[0];
+    expect(dest).toEqual(expect.stringMatching(/^C:\/TeamClu\/output\/note-[0-9a-f]+\.pdf$/));
+    expect(openWithDefaultApp).toHaveBeenCalledWith(dest);
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("still refuses to save when the session cannot take the default workspace", async () => {
+    workspaceState.workspacePath = null;
+    fetchAgentReplyAttachmentBytes.mockResolvedValue({ bytes: new Uint8Array([1, 2, 3]) });
+
+    await openChatAttachment(
+      { filename: "note.pdf", url: "https://cdn.example/note.pdf" },
+      "default-app",
+    );
+
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(toastError).toHaveBeenCalledWith("没有当前工作目录，无法保存文件");
   });
 
   it("keeps the default-app choice on the uploaded copy", async () => {

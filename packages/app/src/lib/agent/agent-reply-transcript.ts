@@ -21,6 +21,8 @@ export function isAgentFacingStatusNotice(content: string): boolean {
   const trimmed = content.trimStart();
   return (
     trimmed.startsWith("[Turn interrupted by user]") ||
+    trimmed.startsWith("[Permission approval timed out]") ||
+    trimmed.startsWith("[Runtime idle timeout]") ||
     trimmed.startsWith("[Turn completed with no final reply]") ||
     trimmed.startsWith("[Skill created in unsupported directory]")
   );

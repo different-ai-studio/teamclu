@@ -205,7 +205,8 @@ if (isTauri() && panelMode !== 'local-agent') {
 }
 
 // Backstop: the skeleton is normally handed off by AuthGate/App once real UI is
-// ready (see removeStartupSkeleton call sites). If startup wedges before any of
-// those fire, force it down after a generous deadline so the user is never stuck
-// staring at a frozen skeleton with no way forward.
+// ready (see removeStartupSkeleton call sites). If startup is still on a
+// loading gate after this deadline, drop the cover. GateHold is already
+// painted underneath, so what shows is the in-app hold rather than an empty
+// window. The removal itself does not re-render React.
 setTimeout(() => removeStartupSkeleton(), 20000)

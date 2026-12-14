@@ -100,64 +100,11 @@ struct ActorResourceListView: View {
     private var rows: some View {
         switch route.kind {
         case .skills:
-            ForEach(skills) { skill in
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(skill.slug).fontWeight(.semibold)
-                        if skill.hasUpdate {
-                            Text("UPDATE")
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(Color.amux.cinnabar)
-                        }
-                        Spacer(minLength: 4)
-                        if let v = skill.installedVersion {
-                            Text("v\(v)")
-                                .font(.caption).monospacedDigit()
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    if !skill.summary.isEmpty {
-                        Text(skill.summary)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                    }
-                }
-                .padding(.vertical, 2)
-            }
+            ForEach(skills) { TeamSkillRow(skill: $0) }
         case .mcp:
-            ForEach(servers) { server in
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(server.name).fontWeight(.semibold)
-                        Spacer(minLength: 4)
-                        Text(server.transport.uppercased())
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    // `local` runs a command, `remote` hits a URL — exactly one
-                    // is populated, so show whichever it is.
-                    if let detail = server.command ?? server.url, !detail.isEmpty {
-                        Text(detail)
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-                .padding(.vertical, 2)
-            }
+            ForEach(servers) { TeamMcpServerRow(server: $0) }
         case .env:
-            ForEach(envKeys) { key in
-                HStack {
-                    Text(key.keyId).font(.callout.monospaced())
-                    Spacer(minLength: 8)
-                    if let updated = key.updatedAt {
-                        Text(updated, style: .date)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
+            ForEach(envKeys) { TeamEnvKeyRow(key: $0) }
         }
     }
 
