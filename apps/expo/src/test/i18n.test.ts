@@ -36,4 +36,12 @@ describe("catalog", () => {
     await i18n.changeLanguage("en");
     expect(t("Get Started")).toBe("Get Started");
   });
+
+  it("gives the nav drawer its own 快捷方式 label without renaming 快捷入口 elsewhere", async () => {
+    await i18n.changeLanguage("zh-CN");
+    expect(t("Shortcuts", { context: "nav" })).toBe("快捷方式");
+    expect(t("Shortcuts")).toBe("快捷入口");
+    await i18n.changeLanguage("en");
+    expect(t("Shortcuts", { context: "nav" })).toBe("Shortcuts");
+  });
 });

@@ -35,7 +35,7 @@ vi.mock("../ui/theme", () => ({
 }));
 vi.mock("../features/shortcuts/api-provider", () => ({ createConfiguredShortcutsApi: vi.fn() }));
 
-import { openShortcutTarget } from "../features/shortcuts/ShortcutsDrawer";
+import { openShortcutTarget } from "../features/shortcuts/shortcut-target";
 import type { Shortcut } from "../features/shortcuts/shortcut-types";
 
 function shortcut(over: Partial<Shortcut>): Shortcut {
@@ -73,7 +73,7 @@ describe("openShortcutTarget", () => {
 
 describe("isWebUrl", () => {
   it("accepts the two schemes a WebView should load", async () => {
-    const { isWebUrl } = await import("../features/shortcuts/ShortcutsDrawer");
+    const { isWebUrl } = await import("../features/shortcuts/shortcut-target");
     expect(isWebUrl("https://example.test/docs")).toBe(true);
     expect(isWebUrl("http://example.test")).toBe(true);
     expect(isWebUrl("HTTPS://EXAMPLE.TEST")).toBe(true);
@@ -82,7 +82,7 @@ describe("isWebUrl", () => {
   it("refuses schemes that are not links", async () => {
     // Shortcut targets are team data — whoever creates the shortcut picks the
     // string, and it used to reach `WebView source={{ uri }}` unexamined.
-    const { isWebUrl } = await import("../features/shortcuts/ShortcutsDrawer");
+    const { isWebUrl } = await import("../features/shortcuts/shortcut-target");
     for (const target of [
       "javascript:alert(1)",
       "file:///etc/passwd",
@@ -94,7 +94,7 @@ describe("isWebUrl", () => {
   });
 
   it("refuses anything without a scheme, and empty input", async () => {
-    const { isWebUrl } = await import("../features/shortcuts/ShortcutsDrawer");
+    const { isWebUrl } = await import("../features/shortcuts/shortcut-target");
     expect(isWebUrl("example.test/docs")).toBe(false);
     expect(isWebUrl("/relative/path")).toBe(false);
     expect(isWebUrl("")).toBe(false);
@@ -105,7 +105,7 @@ describe("isWebUrl", () => {
 
 describe("openShortcutTarget scheme guard", () => {
   it("does not open a url shortcut whose target is not http(s)", async () => {
-    const { openShortcutTarget } = await import("../features/shortcuts/ShortcutsDrawer");
+    const { openShortcutTarget } = await import("../features/shortcuts/shortcut-target");
     const pushed: unknown[] = [];
     const router = { push: (href: unknown) => pushed.push(href) };
     await openShortcutTarget(
@@ -116,7 +116,7 @@ describe("openShortcutTarget scheme guard", () => {
   });
 });
 
-describe("ShortcutsDrawer hooks order", () => {
+describe("NavDrawer hooks order", () => {
   it("does not call hooks after the mounted early-return", async () => {
     const fs = await import("node:fs");
     const path = await import("node:path");
@@ -124,14 +124,14 @@ describe("ShortcutsDrawer hooks order", () => {
     const source = fs.readFileSync(
       path.resolve(
         path.dirname(fileURLToPath(import.meta.url)),
-        "../features/shortcuts/ShortcutsDrawer.tsx",
+        "../features/navigation/NavDrawer.tsx",
       ),
       "utf8",
     );
-    const fnStart = source.indexOf("export function ShortcutsDrawer");
+    const fnStart = source.indexOf("export function NavDrawer");
     const fnBody = source.slice(fnStart);
-    // Stop before nested helpers so we only inspect ShortcutsDrawer itself.
-    const end = fnBody.indexOf("\nfunction ProfileHeader");
+    // Stop before nested helpers so we only inspect NavDrawer itself.
+    const end = fnBody.indexOf("\nfunction NavRow");
     const body = end >= 0 ? fnBody.slice(0, end) : fnBody;
     const earlyReturn = body.search(/if\s*\(\s*!mounted\s*\)\s*return\s+null/);
     expect(earlyReturn).toBeGreaterThan(-1);

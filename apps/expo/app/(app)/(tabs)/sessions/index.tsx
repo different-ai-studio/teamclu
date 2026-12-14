@@ -40,9 +40,9 @@ import {
   markZeroAgentReminderShown,
 } from "../../../../src/features/sessions/zero-agent-reminder-store";
 import {
-  ShortcutsDrawer,
-  openShortcutTarget,
-} from "../../../../src/features/shortcuts/ShortcutsDrawer";
+  NavDrawer,
+  type NavDestination,
+} from "../../../../src/features/navigation/NavDrawer";
 import { useAppsFeatureEnabled } from "../../../../src/features/apps/use-apps-feature";
 import {
   createConfiguredTeamAppsApi,
@@ -625,15 +625,35 @@ export default function SessionsIndexRoute() {
         onDismiss={dismissZeroAgentSheet}
       />
     </SheetModal>
-    <ShortcutsDrawer
+    <NavDrawer
       isPresented={shortcutsOpen}
       onClose={() => setShortcutsOpen(false)}
       appsEnabled={appsEnabled}
-      onOpenApps={() => router.push("/(app)/team-apps")}
-      onOpenSettings={() => router.push("/(app)/settings")}
-      onOpenShortcut={(shortcut) => {
-        void openShortcutTarget(shortcut, { push: router.push });
+      onNavigate={(destination: NavDestination) => {
+        switch (destination) {
+          case "actors":
+            router.push("/(app)/(tabs)/actors");
+            return;
+          case "ideas":
+            router.push("/(app)/(tabs)/ideas");
+            return;
+          case "apps":
+            router.push("/(app)/team-apps");
+            return;
+          case "documents":
+            router.push("/(app)/documents");
+            return;
+          case "shortcuts":
+            router.push("/(app)/shortcuts-browse");
+            return;
+          case "skills":
+          case "mcp":
+          case "env":
+            router.push({ pathname: "/(app)/team-resources", params: { kind: destination } });
+            return;
+        }
       }}
+      onOpenSettings={() => router.push("/(app)/settings")}
       profileName={state.currentTeam?.name ?? "Signed out"}
       profileSubtitle={
         state.currentTeam ? `Team · ${state.currentTeam.name}` : null

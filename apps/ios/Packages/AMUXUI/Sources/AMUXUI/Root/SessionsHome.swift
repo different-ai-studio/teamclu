@@ -7,15 +7,17 @@ import os
 private let sessionsHomeLogger = Logger(subsystem: "com.teamclu.mobile", category: "SessionsHome")
 
 /// The app's one root screen: the session list, with the actors list behind
-/// the top-right button, shortcuts (and settings, team apps) behind the
-/// top-left drawer, and a new session one tap away at the bottom. Ideas have
-/// no entry for now; their routes below still resolve for deep links.
+/// the top-right button, the navigation drawer (`NavDrawer`: contacts,
+/// skills, documents, apps, and under 更多 ideas, shortcuts, MCP and the key
+/// vault — plus settings) behind the top-left button, and a new session one
+/// tap away at the bottom.
 ///
-/// Its NavigationStack is the only one in the app. Ideas, actors, and the
-/// details under them all push onto `navigationPath` as strings —
-/// `"session:<id>"`, `"ideas"`, `"idea:<id>"`, `"members"`, `"actor:<id>"` —
-/// and `destination(for:)` below resolves every one of them, so a session
-/// opened from an idea, or a push notification, lands on the same stack.
+/// Its NavigationStack is the only one in the app. Every page pushes onto
+/// `navigationPath` as a string — `"session:<id>"`, `"ideas"`, `"idea:<id>"`,
+/// `"members"`, `"actor:<id>"`, `"skills"`, `"documents"`, `"shortcuts"`,
+/// `"team-mcp"`, `"team-env"` — and `destination(for:)` below resolves every
+/// one of them, so a session opened from an idea, or a push notification,
+/// lands on the same stack.
 ///
 /// At regular width (iPhone Duo's inner display, iPad, a large iPhone in
 /// landscape) the list moves into a sidebar and the stack becomes the detail
@@ -52,6 +54,7 @@ public struct SessionsHome: View {
     let actorRepository: (any ActorRepository)?
     let agentAccessRepository: (any AgentAccessRepository)?
     let teamResourceRepository: (any TeamResourceRepository)?
+    let teamDocumentRepository: (any TeamDocumentRepository)?
     var onReconnect: (() -> Void)?
     var onSignOut: (() -> Void)?
     /// The bottom bar's mic. RootView runs the capture over this screen.
@@ -65,7 +68,7 @@ public struct SessionsHome: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
-    @State private var showShortcuts = false
+    @State private var showDrawer = false
     @State private var showSettings = false
     @State private var showApps = false
     @State private var showNewSession = false
@@ -113,6 +116,7 @@ public struct SessionsHome: View {
                 actorRepository: (any ActorRepository)? = nil,
                 agentAccessRepository: (any AgentAccessRepository)? = nil,
                 teamResourceRepository: (any TeamResourceRepository)? = nil,
+                teamDocumentRepository: (any TeamDocumentRepository)? = nil,
                 onReconnect: (() -> Void)? = nil,
                 onSignOut: (() -> Void)? = nil,
                 onStartVoice: @escaping () -> Void = {},
@@ -143,6 +147,7 @@ public struct SessionsHome: View {
         self.actorRepository = actorRepository
         self.agentAccessRepository = agentAccessRepository
         self.teamResourceRepository = teamResourceRepository
+        self.teamDocumentRepository = teamDocumentRepository
         self.onReconnect = onReconnect
         self.onSignOut = onSignOut
         self.onStartVoice = onStartVoice
@@ -174,16 +179,15 @@ public struct SessionsHome: View {
                 }
             }
 
-            if let shortcutsStore {
-                ShortcutsDrawer(isPresented: $showShortcuts,
-                                store: shortcutsStore,
-                                currentActorID: currentActorID,
-                                activeTeam: activeTeam,
-                                onOpenSettings: { showSettings = true },
-                                appsStore: teamAppsStore,
-                                onOpenApps: { showApps = true },
-                                allowsEdgeOpen: isListVisible && !isEditing)
-            }
+            NavDrawer(isPresented: $showDrawer,
+                      currentActorID: currentActorID,
+                      activeTeam: activeTeam,
+                      activeDestination: activeDrawerDestination,
+                      hiddenDestinations: hiddenDrawerDestinations,
+                      appsStore: teamAppsStore,
+                      onOpenSettings: { showSettings = true },
+                      onNavigate: navigate(to:),
+                      allowsEdgeOpen: isListVisible && !isEditing)
         }
         // Actor and app pages present their own "new session" sheet from
         // this, so it stacks on whatever they sit in (the apps sheet).
@@ -277,6 +281,38 @@ public struct SessionsHome: View {
             .background(Color.amux.mist)
     }
 
+    /// The drawer only opens on the root page, so this is almost always
+    /// `.sessions`; it follows the stack anyway for a deep-linked open.
+    private var activeDrawerDestination: NavDrawerDestination {
+        guard let first = navigationPath.first else { return .sessions }
+        return NavDrawerDestination.allCases.first { $0.route == first } ?? .sessions
+    }
+
+    /// Destinations with nothing behind them on this team or deployment.
+    private var hiddenDrawerDestinations: Set<NavDrawerDestination> {
+        var hidden: Set<NavDrawerDestination> = []
+        if shortcutsStore == nil { hidden.insert(.shortcuts) }
+        if teamResourceRepository == nil { hidden.formUnion([.skills, .mcp, .env]) }
+        if teamDocumentRepository == nil { hidden.insert(.documents) }
+        if teamAppsStore == nil { hidden.insert(.apps) }
+        return hidden
+    }
+
+    /// Called by the drawer on the tick after it starts closing. A drawer
+    /// destination replaces the stack, like picking a section in the
+    /// desktop's sidebar, rather than piling onto it.
+    private func navigate(to destination: NavDrawerDestination) {
+        switch destination {
+        case .sessions:
+            navigationPath = []
+        case .apps:
+            showApps = true
+        default:
+            guard let route = destination.route else { return }
+            navigationPath = [route]
+        }
+    }
+
     private var quickActions: ComposerQuickActions {
         var actions = ComposerQuickActions()
         if teamAppsStore != nil {
@@ -322,7 +358,7 @@ public struct SessionsHome: View {
             ChatMetrics.shared.end(.coldStart)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            // Stays in the layout while the shortcuts panel is open, faded
+            // Stays in the layout while the drawer is open, faded
             // out under its scrim. Removing it changed the list's bottom
             // inset: the list re-laid out mid-slide and jumped back to the
             // top when the panel closed. Opacity keeps the layout as it is.
@@ -345,21 +381,22 @@ public struct SessionsHome: View {
                     },
                     onAgentTap: connectedAgentsStore == nil ? nil : { showDefaultAgentPicker = true }
                 )
-                .opacity(showShortcuts ? 0 : 1)
-                .allowsHitTesting(!showShortcuts)
-                .animation(AMUXAnimation.drawer, value: showShortcuts)
+                .opacity(showDrawer ? 0 : 1)
+                .allowsHitTesting(!showDrawer)
+                .animation(AMUXAnimation.drawer, value: showDrawer)
             }
         }
         .toolbar {
-            // Shortcuts drawer — and through it settings and team apps.
+            // The navigation drawer — and through it settings.
             ToolbarItem(placement: .navigationBarLeading) {
-                Button { showShortcuts = true } label: {
-                    Image(systemName: "square.grid.2x2").font(.title3).foregroundStyle(.primary)
+                Button { showDrawer = true } label: {
+                    Image(systemName: "line.3.horizontal").font(.title3).foregroundStyle(.primary)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Shortcuts")
+                .accessibilityLabel("Menu")
+                // Kept from when this opened the shortcuts drawer; UI tests
+                // reach settings through it.
                 .accessibilityIdentifier("sessions.shortcutsButton")
-                .disabled(shortcutsStore == nil)
             }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button { path.wrappedValue.append("members") } label: {
@@ -486,6 +523,32 @@ public struct SessionsHome: View {
                 ContentUnavailableView("No Team Selected",
                                        systemImage: "person.2",
                                        description: Text("Create or join a team to see actors."))
+            }
+        } else if id == "skills" {
+            TeamResourceCatalogView(kind: .skills,
+                                    teamID: activeTeam?.id,
+                                    actorID: currentActorID,
+                                    repository: teamResourceRepository)
+        } else if id == "team-mcp" {
+            TeamResourceCatalogView(kind: .mcp,
+                                    teamID: activeTeam?.id,
+                                    actorID: currentActorID,
+                                    repository: teamResourceRepository)
+        } else if id == "team-env" {
+            TeamResourceCatalogView(kind: .env,
+                                    teamID: activeTeam?.id,
+                                    actorID: currentActorID,
+                                    repository: teamResourceRepository)
+        } else if id == "documents" {
+            TeamDocumentsScreen(teamID: activeTeam?.id,
+                                repository: teamDocumentRepository)
+        } else if id == "shortcuts" {
+            if let shortcutsStore {
+                ShortcutsScreen(store: shortcutsStore)
+            } else {
+                ContentUnavailableView("No Team Selected",
+                                       systemImage: "star",
+                                       description: Text("Create or join a team to see shortcuts."))
             }
         } else if id.hasPrefix("actor:") {
             ActorDestinationView(

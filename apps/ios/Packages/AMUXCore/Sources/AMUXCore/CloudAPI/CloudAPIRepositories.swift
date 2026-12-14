@@ -1034,6 +1034,15 @@ public enum CloudAPIRepositoryFactory {
         )
     }
 
+    public static func teamDocumentRepository(
+        configuration: CloudAPIConfiguration,
+        accessToken: @escaping @Sendable () async throws -> String
+    ) -> any TeamDocumentRepository {
+        CloudAPITeamDocumentRepository(
+            client: client(configuration: configuration, accessToken: accessToken)
+        )
+    }
+
     public static func actorRepository(
         configuration: CloudAPIConfiguration,
         accessToken: @escaping @Sendable () async throws -> String

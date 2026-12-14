@@ -1,10 +1,19 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useTranslation } from "react-i18next";
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import {
+  ActivityIndicator,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 
 import { Hairline } from "../../../ui/atoms/Hairline";
 import { t } from "../../../lib/i18n";
 import { GlassHeader, GLASS_HEADER_HEIGHT } from "../../../ui/GlassHeader";
+import { HeaderBackButton } from "../../../ui/HeaderBackButton";
 import { colors, hai, radii, spacing, typography } from "../../../ui/theme";
 import {
   isActorScopedResource,
@@ -18,7 +27,13 @@ import {
  * Second-level destination from an actor's detail screen: the skills or MCP
  * servers that actor has installed, or the team's environment keys. Ported from
  * the iOS `ActorResourceListView`.
+ *
+ * With `scope="team"` it is the nav drawer's 技能 / MCP / 密钥保险箱 page
+ * instead: every row in the team catalog, badged with whether the caller has
+ * it. Read-only either way — installing is a desktop concern.
  */
+
+export type ResourceListScope = "actor" | "team";
 
 export type ActorResourceListScreenProps = {
   actorName: string;
@@ -29,6 +44,11 @@ export type ActorResourceListScreenProps = {
   onClose: () => void;
   servers?: ReadonlyArray<TeamMcpServer>;
   skills?: ReadonlyArray<TeamSkill>;
+  /** `actor` (default): one actor's installs, closed with ✕. `team`: the whole catalog, pushed. */
+  scope?: ResourceListScope;
+  /** Pull to refresh, when given. */
+  onRefresh?: () => void;
+  isRefreshing?: boolean;
 };
 
 export function resourceKindTitle(kind: TeamResourceKind): string {
@@ -42,7 +62,23 @@ export function resourceKindTitle(kind: TeamResourceKind): string {
   }
 }
 
-function emptyTitle(kind: TeamResourceKind): string {
+function screenTitle(kind: TeamResourceKind, scope: ResourceListScope): string {
+  // The drawer calls the team env list 密钥保险箱; on an actor page it stays 环境变量.
+  if (scope === "team" && kind === "env") return t("Key vault");
+  return resourceKindTitle(kind);
+}
+
+function emptyTitle(kind: TeamResourceKind, scope: ResourceListScope): string {
+  if (scope === "team") {
+    switch (kind) {
+      case "skills":
+        return t("No team skills yet");
+      case "mcp":
+        return t("No team MCP servers yet");
+      case "env":
+        return t("No environment keys");
+    }
+  }
   switch (kind) {
     case "skills":
       return t("No skills installed");
@@ -53,8 +89,13 @@ function emptyTitle(kind: TeamResourceKind): string {
   }
 }
 
-function emptyDescription(kind: TeamResourceKind, actorName: string): string {
+function emptyDescription(
+  kind: TeamResourceKind,
+  actorName: string,
+  scope: ResourceListScope,
+): string {
   if (kind === "env") return t("This team has not set any shared environment variables.");
+  if (scope === "team") return t("Add them from the desktop app and they will show up here.");
   return t("{{value}} has nothing installed from the team catalog yet.", { value: actorName });
 }
 
@@ -74,8 +115,12 @@ export function ActorResourceListScreen({
   onClose,
   servers,
   skills,
+  scope = "actor",
+  onRefresh,
+  isRefreshing = false,
 }: ActorResourceListScreenProps) {
   const { t: tHook } = useTranslation();
+  const isTeam = scope === "team";
   const rows =
     kind === "skills" ? skills ?? [] : kind === "mcp" ? servers ?? [] : envKeys ?? [];
   const isEmpty = rows.length === 0;
@@ -83,19 +128,39 @@ export function ActorResourceListScreen({
   return (
     <View style={styles.screen}>
       <GlassHeader>
-        <View style={styles.headerSlot} />
-        <Text style={styles.headerTitle}>{resourceKindTitle(kind)}</Text>
-        <Pressable hitSlop={8} onPress={onClose} style={styles.headerSlot}>
-          <Ionicons color={colors.onyx} name="close" size={26} />
-        </Pressable>
+        <View style={styles.headerSlot}>
+          {isTeam ? <HeaderBackButton onPress={onClose} /> : null}
+        </View>
+        <Text style={styles.headerTitle}>{screenTitle(kind, scope)}</Text>
+        {isTeam ? (
+          <View style={styles.headerSlot} />
+        ) : (
+          <Pressable hitSlop={8} onPress={onClose} style={styles.headerSlot}>
+            <Ionicons color={colors.onyx} name="close" size={26} />
+          </Pressable>
+        )}
       </GlassHeader>
 
-      <ScrollView contentContainerStyle={styles.content}>
-        <Text style={styles.scopeNote}>
-          {isActorScopedResource(kind)
-            ? tHook("Installed for {{value}}.", { value: actorName })
-            : tHook("Shared by the whole team. Values are encrypted and never leave the server in the clear.")}
-        </Text>
+      <ScrollView
+        contentContainerStyle={styles.content}
+        refreshControl={
+          onRefresh ? (
+            <RefreshControl
+              onRefresh={onRefresh}
+              progressViewOffset={GLASS_HEADER_HEIGHT}
+              refreshing={isRefreshing}
+              tintColor={colors.slate}
+            />
+          ) : undefined
+        }
+      >
+        {isTeam && isActorScopedResource(kind) ? null : (
+          <Text style={styles.scopeNote}>
+            {isActorScopedResource(kind)
+              ? tHook("Installed for {{value}}.", { value: actorName })
+              : tHook("Shared by the whole team. Values are encrypted and never leave the server in the clear.")}
+          </Text>
+        )}
 
         {errorMessage ? (
           <View style={styles.card}>
@@ -107,8 +172,8 @@ export function ActorResourceListScreen({
           </View>
         ) : isEmpty ? (
           <View style={styles.stateBlock}>
-            <Text style={styles.stateTitle}>{emptyTitle(kind)}</Text>
-            <Text style={styles.stateBody}>{emptyDescription(kind, actorName)}</Text>
+            <Text style={styles.stateTitle}>{emptyTitle(kind, scope)}</Text>
+            <Text style={styles.stateBody}>{emptyDescription(kind, actorName, scope)}</Text>
           </View>
         ) : (
           <View style={styles.card}>
@@ -118,17 +183,25 @@ export function ActorResourceListScreen({
                     <View style={styles.row}>
                       <View style={styles.rowHeader}>
                         <Text style={styles.rowTitle}>{skill.slug}</Text>
+                        {isTeam && skill.installed ? <InstalledTag /> : null}
                         {skill.hasUpdate ? (
                           <Text style={styles.updateTag}>{tHook("UPDATE")}</Text>
                         ) : null}
                         <View style={styles.rowSpacer} />
                         {skill.installedVersion !== null ? (
                           <Text style={styles.rowMeta}>v{skill.installedVersion}</Text>
+                        ) : isTeam ? (
+                          <Text style={styles.rowMeta}>v{skill.latestVersion}</Text>
                         ) : null}
                       </View>
                       {skill.summary ? (
                         <Text numberOfLines={2} style={styles.rowSubtitle}>
                           {skill.summary}
+                        </Text>
+                      ) : null}
+                      {isTeam && skill.whenToUse ? (
+                        <Text numberOfLines={3} style={styles.rowSubtitle}>
+                          {tHook("When to use: {{value}}", { value: skill.whenToUse })}
                         </Text>
                       ) : null}
                     </View>
@@ -147,9 +220,15 @@ export function ActorResourceListScreen({
                       <View style={styles.row}>
                         <View style={styles.rowHeader}>
                           <Text style={styles.rowTitle}>{server.name}</Text>
+                          {isTeam && server.installed ? <InstalledTag /> : null}
                           <View style={styles.rowSpacer} />
                           <Text style={styles.rowMeta}>{server.transport.toUpperCase()}</Text>
                         </View>
+                        {isTeam && server.description ? (
+                          <Text numberOfLines={2} style={styles.rowSubtitle}>
+                            {server.description}
+                          </Text>
+                        ) : null}
                         {detail ? (
                           <Text numberOfLines={1} style={styles.rowMono}>
                             {detail}
@@ -176,9 +255,22 @@ export function ActorResourceListScreen({
               : null}
           </View>
         )}
+
+        {isTeam && !errorMessage && !isLoading ? (
+          <Text style={styles.scopeNote}>
+            {kind === "env"
+              ? tHook("Values are set and used from the desktop app.")
+              : tHook("Read-only here. Install, update and remove from the desktop app.")}
+          </Text>
+        ) : null}
       </ScrollView>
     </View>
   );
+}
+
+function InstalledTag() {
+  const { t: tHook } = useTranslation();
+  return <Text style={styles.installedTag}>{tHook("INSTALLED")}</Text>;
 }
 
 const styles = StyleSheet.create({
@@ -218,6 +310,11 @@ const styles = StyleSheet.create({
     gap: 3,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.md,
+  },
+  installedTag: {
+    color: hai.sage,
+    fontSize: 10,
+    fontWeight: "700",
   },
   rowHeader: {
     alignItems: "center",

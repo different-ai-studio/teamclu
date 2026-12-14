@@ -5,7 +5,8 @@ import { colors, radii, spacing, typography } from "../../../ui/theme";
 export type SegmentedFilterSegment<T extends string> = {
   tag: T;
   title: string;
-  count: number;
+  /** Omit when not known yet; the pill then shows its title alone. */
+  count?: number;
 };
 
 export type SegmentedFilterProps<T extends string> = {
@@ -52,12 +53,16 @@ export function SegmentedFilter<T extends string>({
               >
                 {segment.title}
               </Text>
-              <Text style={[styles.separator, selected ? styles.separatorSelected : null]}>
-                ·
-              </Text>
-              <Text style={[styles.count, selected ? styles.countSelected : null]}>
-                {segment.count}
-              </Text>
+              {segment.count === undefined ? null : (
+                <>
+                  <Text style={[styles.separator, selected ? styles.separatorSelected : null]}>
+                    ·
+                  </Text>
+                  <Text style={[styles.count, selected ? styles.countSelected : null]}>
+                    {segment.count}
+                  </Text>
+                </>
+              )}
             </Pressable>
           );
         })}
