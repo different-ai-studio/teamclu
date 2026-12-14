@@ -6,6 +6,26 @@ export function truncate(s, n) {
   return s.length <= n ? s : s.slice(0, n - 1) + '…';
 }
 
+const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif', 'bmp']);
+
+function looksLikeImage(name) {
+  const ext = String(name ?? '').split(/[?#]/)[0].split('.').pop()?.toLowerCase() ?? '';
+  return IMAGE_EXTENSIONS.has(ext);
+}
+
+/// What a notification says for a message. A picture or file sent without
+/// text has empty `content`; say what it is rather than sending a blank body.
+export function messagePreviewText(content, metadata) {
+  if (content && String(content).trim() !== '') return content;
+  const refs = Array.isArray(metadata?.attachments) ? metadata.attachments : [];
+  const urls = Array.isArray(metadata?.attachment_urls) ? metadata.attachment_urls : [];
+  const images = refs.length > 0
+    ? refs.map((r) => (typeof r?.mime === 'string' ? r.mime.startsWith('image/') : looksLikeImage(r?.filename)))
+    : urls.map(looksLikeImage);
+  if (images.length === 0) return content ?? '';
+  return images.every(Boolean) ? '[图片]' : '[文件]';
+}
+
 export function isForegroundDevice(presence, deviceId) {
   if (!Array.isArray(presence)) return false;
   return presence.some(p => p.device_id === deviceId);
