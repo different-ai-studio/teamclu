@@ -79,3 +79,53 @@ test('isDeadTokenResponse: token-gone reasons only', () => {
   assert.equal(isDeadTokenResponse({ status: 403, reason: 'InvalidProviderToken' }), false);
   assert.equal(isDeadTokenResponse({ status: 500, reason: null }), false);
 });
+
+// #2446: an HTTP/2 session error with no listener exits the whole process.
+import { EventEmitter } from 'node:events';
+import { createHttp2Transport } from '../src/lib/apns.js';
+
+function fakeSession() {
+  const s: any = new EventEmitter();
+  s.closed = false;
+  s.destroyed = false;
+  s.request = () => {
+    const req: any = new EventEmitter();
+    req.write = () => {};
+    req.end = () => queueMicrotask(() => {
+      req.emit('response', { ':status': 200 });
+      req.emit('end');
+    });
+    return req;
+  };
+  return s;
+}
+
+test('a session error does not throw and the next push reconnects', async () => {
+  const sessions: any[] = [];
+  const connect = () => { const s = fakeSession(); sessions.push(s); return s; };
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    const transport: any = createHttp2Transport('api.push.apple.com', connect as any);
+    assert.equal((await transport({ method: 'POST', path: '/3/device/A', headers: {}, body: '{}' })).status, 200);
+    assert.equal(sessions.length, 1);
+
+    // EventEmitter throws on an 'error' event nobody listens for.
+    assert.doesNotThrow(() => sessions[0].emit('error', Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' })));
+
+    assert.equal((await transport({ method: 'POST', path: '/3/device/A', headers: {}, body: '{}' })).status, 200);
+    assert.equal(sessions.length, 2, 'a fresh session replaces the failed one');
+  } finally {
+    console.warn = warn;
+  }
+});
+
+test('GOAWAY drops the session so the next push reconnects', async () => {
+  const sessions: any[] = [];
+  const connect = () => { const s = fakeSession(); sessions.push(s); return s; };
+  const transport: any = createHttp2Transport('api.push.apple.com', connect as any);
+  await transport({ method: 'POST', path: '/3/device/A', headers: {}, body: '{}' });
+  sessions[0].emit('goaway');
+  await transport({ method: 'POST', path: '/3/device/A', headers: {}, body: '{}' });
+  assert.equal(sessions.length, 2);
+});
