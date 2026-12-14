@@ -172,12 +172,9 @@ export async function adoptDefaultSessionWorkspace(): Promise<string | null> {
   }
 
   const { getLocalDaemonActorId } = await import('@/lib/daemon/daemon-agent-admin')
-  let agentId: string | null = null
-  try {
-    agentId = (await getLocalDaemonActorId())?.trim() || null
-  } catch {
-    agentId = null
-  }
+  const agentId = await getLocalDaemonActorId()
+    .then((id) => id?.trim() || null)
+    .catch(() => null)
   if (!agentId) return null
   if (!(await localSeatNeedsWorkspace({ teamId, sessionId, agentId }))) return null
 
