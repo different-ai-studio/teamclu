@@ -2664,6 +2664,26 @@
         }
       }
     },
+    "No Contact Selected": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未选择联系人"
+          }
+        }
+      }
+    },
+    "No Idea Selected": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未选择想法"
+          }
+        }
+      }
+    },
     "No Ideas": {
       "localizations": {
         "zh-Hans": {
@@ -3400,6 +3420,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "从列表中选择一个会话，或新建一个。"
+          }
+        }
+      }
+    },
+    "Pick an idea from the list.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从列表中选择一个想法。"
+          }
+        }
+      }
+    },
+    "Pick someone from the list.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从列表中选择一位联系人。"
           }
         }
       }
