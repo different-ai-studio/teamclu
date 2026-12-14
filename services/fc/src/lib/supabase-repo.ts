@@ -144,6 +144,7 @@ function turnTraceRpcError(error: { code?: string; message?: string }): unknown 
 import { makeSupabaseMarketplaceMethods } from "./supabase-repo/marketplace.js";
 import { makeCapabilityPacksRepo } from "./supabase-repo/capability-packs.js";
 import { makeDocumentLibrariesRepo } from "./supabase-repo/document-libraries.js";
+import { makeTeamDocumentsRepo } from "./supabase-repo/team-documents.js";
 import { makeKnowledgeAclRepo } from "./supabase-repo/knowledge-acl.js";
 import { makeWikiMaintainerRepo } from "./supabase-repo/wiki-maintainer.js";
 import { makeAppsRepo } from "./app-platform/service/apps.js";
@@ -5750,6 +5751,13 @@ export function createSupabaseBusinessRepository(options) {
     // Document libraries share the knowledge-ACL host: owner/admin, then service role.
     ...makeDocumentLibrariesRepo({
       supabase,
+      serviceRoleClient,
+      resolveCallerActorForTeam: callerActorForTeam,
+    }),
+
+    // Read-only document browse for clients with no sync engine (mobile).
+    // Same ACL and blob path as /sync/manifest + /sync/download.
+    ...makeTeamDocumentsRepo({
       serviceRoleClient,
       resolveCallerActorForTeam: callerActorForTeam,
     }),
