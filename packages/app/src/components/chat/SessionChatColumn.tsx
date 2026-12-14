@@ -34,6 +34,7 @@ import { useEnsureEngagedRuntimesOnSessionFocus } from "@/hooks/use-ensure-engag
 import { useReensureRuntimesOnMqttReconnect } from "@/hooks/use-reensure-runtimes-on-mqtt-reconnect";
 import { ensureSessionLiveSubscribed } from "@/lib/session/session-live-subscriptions";
 import { ensureParticipantModels } from "@/stores/participant-model-store";
+import { rememberedAgentOnRoster } from "@/lib/session/remember-engaged-agent";
 import { isSoloAgentSession } from "@/lib/session/session-empty-thread-starters";
 import { isAgentActorType } from "@/lib/actor/actor-type";
 import { getBackend } from "@/lib/backend";
@@ -317,8 +318,15 @@ export function SessionChatColumn({
     [sessionId, composerSessionId, engagedUiEntries, removeAgentForSession, addAgentForSession, sheetTeamId],
   );
 
+  const restoredEngagedSessionId = React.useRef<string | null>(null);
+
   React.useEffect(() => {
-    if (engagedAgents.length > 0) return;
+    if (!composerSessionId) return;
+    const live = useEngagedAgentStore.getState().get(composerSessionId);
+    if (live) {
+      restoredEngagedSessionId.current = composerSessionId;
+      return;
+    }
     const rosterSessionId = mentionSessionId;
     if (!rosterSessionId) return;
 
@@ -348,7 +356,15 @@ export function SessionChatColumn({
         displayName: string;
       }>,
     ) => {
-      if (!isSoloAgentSession(roster)) return false;
+      if (!isSoloAgentSession(roster)) {
+        if (restoredEngagedSessionId.current === composerSessionId) return true;
+        restoredEngagedSessionId.current = composerSessionId;
+        const remembered = rememberedAgentOnRoster(composerSessionId, roster);
+        if (!remembered) return true;
+        useEngagedAgentStore.getState().setAgents(composerSessionId, [remembered]);
+        ensureRuntime(remembered.id);
+        return true;
+      }
       const sole = roster.find((p) => p.isAgent);
       if (!sole) return false;
       useEngagedAgentStore.getState().setAgents(composerSessionId, [{
