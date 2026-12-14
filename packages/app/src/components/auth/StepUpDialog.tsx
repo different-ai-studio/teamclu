@@ -52,10 +52,12 @@ export function StepUpDialog() {
     setError(null)
   }
 
-  const stepUp = getBackend().auth.stepUp
+  // Read lazily: the backend is configured after the app shell mounts.
+  const stepUpApi = () => getBackend().auth.stepUp
   const failed = t("auth.stepUp.error", "Could not verify. Check the code and try again.")
 
   const send = async () => {
+    const stepUp = stepUpApi()
     if (!stepUp) return finish(false)
     setBusy(true)
     setError(null)
@@ -70,6 +72,7 @@ export function StepUpDialog() {
 
   const verify = async (event: React.FormEvent) => {
     event.preventDefault()
+    const stepUp = stepUpApi()
     if (!stepUp || !challenge || !/^\d{6}$/.test(code)) return
     setBusy(true)
     setError(null)
@@ -83,8 +86,9 @@ export function StepUpDialog() {
     }
   }
 
+  if (!pending) return null
   return (
-    <Dialog open={!!pending} onOpenChange={(open) => { if (!open && !busy) finish(false) }}>
+    <Dialog open onOpenChange={(open) => { if (!open && !busy) finish(false) }}>
       <DialogContent className="sm:max-w-[420px]">
         <DialogHeader>
           <DialogTitle>{t("auth.stepUp.title", "Verify your email")}</DialogTitle>
