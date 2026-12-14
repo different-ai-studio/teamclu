@@ -1,4 +1,6 @@
 import { cloudApiBaseUrl, createCloudApiClient } from "../../lib/cloud-api/client";
+import { sha256Hex } from "../../lib/sha256";
+import { readSkillMarkdown, SkillPackageError } from "./skill-package";
 
 /**
  * Read-only view of the team-shared resources an actor detail screen reports:
@@ -68,6 +70,34 @@ export type TeamEnvSecret = {
   updatedAt: string | null;
 };
 
+/** One skill's page: what the list row lacks, plus its versions, newest first. */
+export type TeamSkillDetail = {
+  displayName: string | null;
+  whenNotToUse: string;
+  requires: string[];
+  ownerActorId: string | null;
+  updatedAt: string | null;
+  versions: TeamSkillVersion[];
+};
+
+export type TeamSkillVersion = {
+  version: number;
+  changelog: string;
+  size: number;
+  createdBy: string | null;
+  createdAt: string | null;
+};
+
+/** A short-lived signed URL for one version's package zip. */
+export type TeamSkillPackageDownload = {
+  url: string;
+  contentHash: string;
+  size: number;
+};
+
+/** The most of a package this client downloads just to show SKILL.md. */
+export const MAX_PREVIEW_PACKAGE_BYTES = 20 * 1024 * 1024;
+
 export type TeamResourceCounts = {
   skills: number;
   mcp: number;
@@ -104,6 +134,21 @@ type CloudMcpServer = {
   installed?: boolean | null;
 };
 
+type CloudSkillDetail = {
+  displayName?: string | null;
+  whenNotToUse?: string | null;
+  requires?: string[] | null;
+  ownerActorId?: string | null;
+  updatedAt?: string | null;
+  versions?: Array<{
+    version: number;
+    changelog?: string | null;
+    size?: number | null;
+    createdBy?: string | null;
+    createdAt?: string | null;
+  }> | null;
+};
+
 type CloudEnvSecret = {
   keyId: string;
   updatedAt?: string | null;
@@ -125,6 +170,19 @@ export type TeamResourcesApi = {
    * detail page that is useful without them.
    */
   counts: (teamId: string, actorId: string | null) => Promise<TeamResourceCounts>;
+  /** `GET /v1/teams/{teamId}/skills/{slug}`: metadata plus version history. */
+  skillDetail: (teamId: string, slug: string, actorId: string | null) => Promise<TeamSkillDetail>;
+  skillPackageDownload: (
+    teamId: string,
+    slug: string,
+    version: number,
+  ) => Promise<TeamSkillPackageDownload>;
+  /**
+   * SKILL.md of one published version: sign, download *without* the bearer
+   * (the URL carries its own credentials; object storage is a third party),
+   * check the hash, read the one entry. Null when the package has none.
+   */
+  skillMarkdown: (teamId: string, slug: string, version: number) => Promise<string | null>;
 };
 
 export function createTeamResourcesApi(args: {
@@ -140,6 +198,12 @@ export function createTeamResourcesApi(args: {
 
   function actorQuery(actorId: string | null): string {
     return actorId ? `?actorId=${encodeURIComponent(actorId)}` : "";
+  }
+
+  const fetchImpl = args.fetchImpl ?? fetch;
+
+  function skillPath(teamId: string, slug: string): string {
+    return `/v1/teams/${encodeURIComponent(teamId)}/skills/${encodeURIComponent(slug)}`;
   }
 
   const api: TeamResourcesApi = {
@@ -191,6 +255,50 @@ export function createTeamResourcesApi(args: {
       return (page.items ?? [])
         .map((row) => ({ keyId: row.keyId, updatedAt: row.updatedAt ?? null }))
         .sort((a, b) => byText(a.keyId, b.keyId));
+    },
+
+    async skillDetail(teamId, slug, actorId) {
+      const row = await client.get<CloudSkillDetail>(`${skillPath(teamId, slug)}${actorQuery(actorId)}`);
+      const name = row.displayName?.trim() ?? "";
+      return {
+        displayName: name ? name : null,
+        whenNotToUse: row.whenNotToUse ?? "",
+        requires: row.requires ?? [],
+        ownerActorId: row.ownerActorId ?? null,
+        updatedAt: row.updatedAt ?? null,
+        versions: (row.versions ?? [])
+          .map((v) => ({
+            version: v.version,
+            changelog: v.changelog ?? "",
+            size: v.size ?? 0,
+            createdBy: v.createdBy ?? null,
+            createdAt: v.createdAt ?? null,
+          }))
+          .sort((a, b) => b.version - a.version),
+      };
+    },
+
+    async skillPackageDownload(teamId, slug, version) {
+      const body = await client.get<{ url: string; contentHash?: string | null; size?: number | null }>(
+        `${skillPath(teamId, slug)}/versions/${version}/download`,
+      );
+      return { url: body.url, contentHash: body.contentHash ?? "", size: body.size ?? 0 };
+    },
+
+    async skillMarkdown(teamId, slug, version) {
+      const download = await api.skillPackageDownload(teamId, slug, version);
+      if (download.size > MAX_PREVIEW_PACKAGE_BYTES) {
+        throw new SkillPackageError("tooLarge", "package too large to preview");
+      }
+      const response = await fetchImpl(download.url);
+      if (!response.ok) {
+        throw new SkillPackageError("http", `download returned HTTP ${response.status}`);
+      }
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (download.contentHash && sha256Hex(bytes) !== download.contentHash.toLowerCase()) {
+        throw new SkillPackageError("hashMismatch", "package hash mismatch");
+      }
+      return readSkillMarkdown(bytes);
     },
 
     async counts(teamId, actorId) {
