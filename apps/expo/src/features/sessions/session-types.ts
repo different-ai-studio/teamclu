@@ -186,7 +186,14 @@ export function mapMessageRecord(record: MessageRecord): SessionMessage {
     sessionId: record.session_id ?? "",
     teamId: record.team_id ?? "",
     turnId: record.turn_id ?? "",
-    attachments: attachmentsFromMessage(record.metadata, record.attachments, attachmentBaseUrl()),
+    attachments: attachmentsFromMessage(
+      record.metadata,
+      record.attachments,
+      attachmentBaseUrl(),
+      // Agent replies are markdown the model wrote; only people's messages
+      // carry the desktop's attachment tokens.
+      (record.kind ?? "").trim().toLowerCase() === "agent_reply" ? null : record.content,
+    ),
   };
 }
 
