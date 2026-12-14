@@ -63,3 +63,11 @@ it("requires a verification code before unlinking the account", async () => {
   expect(await screen.findByRole("button", { name: "Link WeCom" })).toBeInTheDocument()
   expect(service.unlink).toHaveBeenCalledWith({ flowId: "flow", challengeId: "challenge", code: "111111" })
 })
+
+it("explains that organization owners cannot link instead of offering the button", async () => {
+  service.status.mockResolvedValue({ enabled: true, binding: null, restriction: "owner" })
+  render(<WecomAccountLinkCard />)
+
+  expect(await screen.findByRole("status")).toHaveTextContent("Organization owners can't link WeCom.")
+  expect(screen.queryByRole("button", { name: "Link WeCom" })).not.toBeInTheDocument()
+})

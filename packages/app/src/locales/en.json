@@ -2687,7 +2687,8 @@
         "link": "Link WeCom",
         "code": "Verification code for {{email}}",
         "confirmUnlink": "Confirm unlink",
-        "error": "Could not update WeCom linking. Try again."
+        "error": "Could not update WeCom linking. Try again.",
+        "ownerRestricted": "Organization owners can't link WeCom. Admins and members can."
       },
       "passwordTitle": "Password",
       "passwordDesc": "Set or change the password for this account. After saving, you can sign in with your email and this password.",

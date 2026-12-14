@@ -53,6 +53,9 @@ export interface WecomLinkManagementStore {
   directoryApp(tenantId: string): Promise<{ authCorpId: string | null; permanentCode: string } | null>;
   ownsUnlinkFlow(userId: string, flowId: string): Promise<boolean>;
   unlink(userId: string, flowId: string, proofHash: string): Promise<boolean>;
+  /** "owner" when the proven mailbox belongs to an owner of the flow's organization. */
+  linkRefusal(flowId: string, proofHash: string): Promise<"owner" | null>;
+  isOrgOwner(userId: string, orgId: string): Promise<boolean>;
 }
 
 export function createWecomLinkManagement(deps: {
@@ -125,7 +128,7 @@ export function createWecomLinkManagement(deps: {
       const flow = await store.browserFlow(id!, digest(secret!));
       if (!flow || flow.purpose !== "link") throw expired();
       const csrfToken = digest(`wecom-link-csrf:${secret}`);
-      const emailPage = (error?: "business_email_missing" | "account_already_linked" | "account_unavailable" | "invalid_email" | "retry_send", email?: string) =>
+      const emailPage = (error?: "business_email_missing" | "account_already_linked" | "account_unavailable" | "account_owner" | "invalid_email" | "retry_send", email?: string) =>
         renderWecomEmailLinkPage({
           step: "email", csrfToken, canFetchWecomEmail: canPrefill(flow.tenant_id),
           prefill: email ?? flow.prefill_email ?? undefined, error,
@@ -158,7 +161,8 @@ export function createWecomLinkManagement(deps: {
       const complete = async (proof: string) => {
         const result = await otp.completeEmailLink({ flowId: flow.id, proof });
         if ("userId" in result) return flow.initiated_by ? closed() : args.finish(flow, result.userId);
-        return emailPage(result.result === "account_already_linked" ? "account_already_linked" : "account_unavailable");
+        if (result.result === "account_already_linked") return emailPage("account_already_linked");
+        return emailPage(await store.linkRefusal(flow.id, digest(proof)) === "owner" ? "account_owner" : "account_unavailable");
       };
       if (args.action === "create" && appRegistration) {
         const proof = form.get("proof") ?? "";
@@ -202,13 +206,21 @@ export function createWecomLinkManagement(deps: {
           },
         };
       }
-      return { enabled: !!account.orgId && !!(await store.organizationBinding(account.orgId)), binding: null };
+      const enabled = !!account.orgId && !!(await store.organizationBinding(account.orgId));
+      // Owners cannot link; say so instead of letting the scan fail at the end.
+      if (enabled && await store.isOrgOwner(account.id, account.orgId!)) {
+        return { enabled, binding: null, restriction: "owner" as const };
+      }
+      return { enabled, binding: null };
     },
 
     async settingsAccount(accessToken: string) {
       const account = await store.account(accessToken);
       if (!account.orgId || !account.email || await store.currentBinding(account.id) ||
           !(await store.organizationBinding(account.orgId))) throw expired();
+      if (await store.isOrgOwner(account.id, account.orgId)) {
+        throw new ApiError(403, "wecom_link_owner", "Organization owners cannot link WeCom");
+      }
       return { userId: account.id, orgId: account.orgId };
     },
 

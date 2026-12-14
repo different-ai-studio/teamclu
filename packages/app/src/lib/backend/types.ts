@@ -101,6 +101,8 @@ export interface MyIdentity {
 export type WecomAccountLinkStatus = {
   enabled: boolean;
   binding: { companyName: string | null; maskedMemberId: string; linkedAt: string } | null;
+  /** Set when this account may not link at all; only organization owners today. */
+  restriction?: "owner";
 };
 
 export interface AuthBackend {
