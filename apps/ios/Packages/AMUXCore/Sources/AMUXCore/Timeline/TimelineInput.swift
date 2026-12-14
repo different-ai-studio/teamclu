@@ -140,6 +140,9 @@ public struct LiveMessageInput: Sendable {
     /// (a mention it could not deliver, an approval nobody answered). Drawn
     /// as an error row, not as somebody's bubble.
     public let isSystemNotice: Bool
+    /// Files the message carries (`MessageFiles.resolve`), so a picture sent
+    /// while the session is open shows without waiting for a history reload.
+    public let attachments: [MessageAttachment]
 
     public init(messageID: String,
                 clientLocalID: String? = nil,
@@ -148,8 +151,10 @@ public struct LiveMessageInput: Sendable {
                 createdAt: Date,
                 turnID: String? = nil,
                 replyToMessageID: String? = nil,
-                isSystemNotice: Bool = false) {
+                isSystemNotice: Bool = false,
+                attachments: [MessageAttachment] = []) {
         self.isSystemNotice = isSystemNotice
+        self.attachments = attachments
         self.messageID = messageID
         self.clientLocalID = clientLocalID
         self.senderActorID = senderActorID

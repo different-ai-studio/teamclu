@@ -250,16 +250,32 @@ extension IdeaThumbnailLoader {
 /// only: once the bubble has drawn, the decoded copy is in the disk cache
 /// under the storage URL, so a later launch needs neither the file nor the
 /// network. A file the system has since cleared out is skipped.
+///
+/// Also keyed by bucket path: a bubble drawn from the persisted refs
+/// (`AttachmentImageView`) knows the file by that, not by its URL.
 final class LocalImageCopies: @unchecked Sendable {
     private let lock = NSLock()
     private var files: [String: URL] = [:]
+    private var filesByBucketPath: [String: URL] = [:]
 
     func register(_ file: URL, for remote: URL) {
-        lock.withLock { files[remote.absoluteString] = file }
+        let bucketPath = MessageFiles.bucketPath(fromURL: remote)
+        lock.withLock {
+            files[remote.absoluteString] = file
+            if let bucketPath { filesByBucketPath[bucketPath] = file }
+        }
     }
 
     func file(for remote: URL) -> URL? {
-        guard let file = lock.withLock({ files[remote.absoluteString] }) else { return nil }
+        existing(lock.withLock { files[remote.absoluteString] })
+    }
+
+    func file(forBucketPath bucketPath: String) -> URL? {
+        existing(lock.withLock { filesByBucketPath[bucketPath] })
+    }
+
+    private func existing(_ file: URL?) -> URL? {
+        guard let file else { return nil }
         return FileManager.default.fileExists(atPath: file.path) ? file : nil
     }
 }
