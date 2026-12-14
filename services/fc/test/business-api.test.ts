@@ -345,6 +345,35 @@ test("insert message enforces narrow idempotency contract", async () => {
   assert.equal(repo.calls.length, 0);
 });
 
+test("insert message accepts empty content when the message carries files", async () => {
+  const repo = fakeRepo();
+  const metadata = { attachment_urls: ["https://x/storage/v1/object/public/attachments/t/s/a/photo.jpg"] };
+  const response = await handleBusinessApiRequest({
+    httpMethod: "POST",
+    path: "/v1/sessions/session-1/messages",
+    headers: { Authorization: "Bearer token", "Idempotency-Key": "message-1" },
+    body: JSON.stringify({ id: "message-1", teamId: "team-1", senderActorId: "actor-1", content: "", metadata }),
+  }, { createRepository: () => repo });
+
+  assert.equal(response.statusCode, 200);
+  assert.equal(repo.calls[0].method, "insertMessage");
+  assert.equal(repo.calls[0].input.content, "");
+});
+
+test("insert message still rejects empty content without files", async () => {
+  for (const metadata of [undefined, {}, { attachment_urls: [] }, { mention_actor_ids: ["a"] }]) {
+    const repo = fakeRepo();
+    const response = await handleBusinessApiRequest({
+      httpMethod: "POST",
+      path: "/v1/sessions/session-1/messages",
+      headers: { Authorization: "Bearer token" },
+      body: JSON.stringify({ id: "message-1", teamId: "team-1", senderActorId: "actor-1", content: "", metadata }),
+    }, { createRepository: () => repo });
+    assert.equal(response.statusCode, 400);
+    assert.equal(repo.calls.length, 0);
+  }
+});
+
 test("insert message calls repository when idempotency key matches message id", async () => {
   const repo = fakeRepo();
 

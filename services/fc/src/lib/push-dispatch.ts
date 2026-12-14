@@ -1,5 +1,5 @@
 // services/fc/src/lib/push-dispatch.ts
-import { inDnd, isForegroundDevice, truncate } from './push-filters.js';
+import { inDnd, isForegroundDevice, messagePreviewText, truncate } from './push-filters.js';
 import { encodeMessageCreatedLiveEvent } from './live-message-envelope.js';
 import { sessionLiveTopic } from './mqtt-topics.js';
 import { isDeadTokenResponse } from './apns.js';
@@ -308,7 +308,8 @@ export async function publishSessionLive(msg, deps) {
 }
 
 export async function dispatchPush(msg, deps) {
-  const { id: messageId, session_id, sender_actor_id, kind, content } = msg;
+  const { id: messageId, session_id, sender_actor_id, kind } = msg;
+  const content = messagePreviewText(msg.content, msg.metadata);
   const { sb, apns, mqtt, aliyun = null, now = () => new Date() } = deps;
 
   if (kind === 'system') return { skipped: 'system_kind' };
