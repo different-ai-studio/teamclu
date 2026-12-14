@@ -8879,45 +8879,6 @@ paths:
               schema: { type: string }
         "302": { description: Continue the authorization or the completed login }
         "400": { $ref: "#/components/responses/Error" }
-  /v1/auth/sso/wecom/email/prefill:
-    post:
-      operationId: authorizeWecomEmailPrefill
-      summary: Start optional WeCom business email autofill
-      tags: [Auth]
-      security: []
-      requestBody:
-        required: true
-        content:
-          application/x-www-form-urlencoded:
-            schema:
-              type: object
-              required: [csrf]
-              properties:
-                csrf: { type: string }
-      responses:
-        "200":
-          description: Phone authorization link or fallback form
-          content:
-            text/html:
-              schema: { type: string }
-        "302": { description: Continue the authorization or the completed login }
-        "400": { $ref: "#/components/responses/Error" }
-  /v1/auth/sso/wecom/email/prefill-callback:
-    get:
-      operationId: finishWecomEmailPrefill
-      summary: Save the authorized business email as a form suggestion
-      tags: [Auth]
-      security: []
-      parameters:
-        - { name: state, in: query, required: true, schema: { type: string } }
-        - { name: code, in: query, required: false, schema: { type: string } }
-      responses:
-        "200":
-          description: Return to the email linking form
-          content:
-            text/html:
-              schema: { type: string }
-        "400": { $ref: "#/components/responses/Error" }
   /v1/auth/sso/wecom/app-callback:
     get:
       operationId: ssoWecomAppCallback

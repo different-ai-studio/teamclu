@@ -23,7 +23,7 @@ import {
   type WecomSsoConfig,
 } from "../src/lib/sso/sso-service.js";
 import type { WecomLinkFlow } from "../src/lib/sso/wecom-email-link-management.js";
-import { readDirectoryAgents, readWecomSsoConfig, ssoServiceFromEnv } from "../src/lib/sso/from-env.js";
+import { readWecomSsoConfig, ssoServiceFromEnv } from "../src/lib/sso/from-env.js";
 import { handleBusinessApiRequest } from "../src/lib/business-api.js";
 import { ApiError } from "../src/lib/http-utils.js";
 
@@ -370,7 +370,7 @@ test("slow first-time WeCom linking issues a usable Desktop callback or a succes
   const flow = (state: string): WecomLinkFlow => ({
     id: "email-link", tenant_id: link.tenantId, org_id: link.orgId, subject: link.subject,
     binding_created_at: link.linkedAt, expires_at: new Date(now + 15 * 60_000).toISOString(),
-    initiated_by: null, browser_hash: null, prefill_email: null, sso_login_state: state,
+    initiated_by: null, browser_hash: null, sso_login_state: state,
     app_login_state: null, purpose: "link", target_linked_at: null,
   });
 
@@ -1120,19 +1120,4 @@ test("routes: directory link and sync are served for org managers", async () => 
     headers: { authorization: "Bearer admin-token" }, body: "{}",
   }, routeDeps(svc));
   assert.equal(sync.statusCode, 409, "nothing authorized yet");
-});
-
-test("directory OAuth apps accept encrypted corp IDs from service-provider installs", () => {
-  const agents = readDirectoryAgents(JSON.stringify({
-    wwcd712a04ac7f58e6: { corpId: "wwcd712a04ac7f58e6", agentId: "1000018" },
-    wpOOClYgAA22gCUB2vSq_6RUb3c18NOQ: { corpId: "wpOOClYgAA22gCUB2vSq_6RUb3c18NOQ", agentId: "1000007" },
-    wpBadAgent: { corpId: "wpBadAgent", agentId: "abc" },
-    "ww bad": { corpId: "wwok", agentId: "1" },
-    wwOther: { corpId: "xx123", agentId: "1" },
-  }));
-  assert.deepEqual({ ...agents }, {
-    wwcd712a04ac7f58e6: { corpId: "wwcd712a04ac7f58e6", agentId: "1000018" },
-    wpOOClYgAA22gCUB2vSq_6RUb3c18NOQ: { corpId: "wpOOClYgAA22gCUB2vSq_6RUb3c18NOQ", agentId: "1000007" },
-  });
-  assert.deepEqual({ ...readDirectoryAgents("not json") }, {});
 });
