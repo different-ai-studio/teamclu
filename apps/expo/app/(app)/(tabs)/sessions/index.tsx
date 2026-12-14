@@ -627,6 +627,7 @@ export default function SessionsIndexRoute() {
     </SheetModal>
     <NavDrawer
       isPresented={shortcutsOpen}
+      onOpen={() => setShortcutsOpen(true)}
       onClose={() => setShortcutsOpen(false)}
       appsEnabled={appsEnabled}
       onNavigate={(destination: NavDestination) => {
