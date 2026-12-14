@@ -1004,6 +1004,12 @@ jobs:
     permissions:
       contents: read
       actions: read
+    # Downstream jobs download these artifacts by ID, not by name. Artifact
+    # names are unique per attempt only: rerunning a job adds a second artifact
+    # with the same name, and a name download may then pick the stale one
+    # (beta.142 published-manifest failed reading a failed attempt's proof).
+    outputs:
+      candidate-artifact-id: ${{ steps.candidate.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
 
@@ -1047,6 +1053,7 @@ jobs:
           "$RUNNER_TEMP/oss-venv/bin/python" scripts/beta_windows_release.py prepare
 
       - name: Retain the exact candidate and verified previous installer
+        id: candidate
         uses: actions/upload-artifact@v7
         with:
           name: teamclu-windows-candidate
@@ -1062,6 +1069,8 @@ jobs:
     permissions:
       contents: read
       actions: read
+    outputs:
+      proof-artifact-id: ${{ steps.proof.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
 
@@ -1073,14 +1082,16 @@ jobs:
       - name: Download the verified candidate inputs
         uses: actions/download-artifact@v8
         with:
-          name: teamclu-windows-candidate
+          artifact-ids: ${{ needs.prepare-windows-candidate.outputs.candidate-artifact-id }}
           path: candidate
+          merge-multiple: true
 
       - name: Upgrade the previous official Windows Beta through the built-in updater
         shell: powershell
         run: ./scripts/ci/windows-candidate-upgrade.ps1 -CandidateDir candidate -OutDir upgrade-proof
 
       - name: Retain Windows upgrade proof
+        id: proof
         if: always()
         uses: actions/upload-artifact@v7
         with:
@@ -1090,7 +1101,7 @@ jobs:
           retention-days: 7
 
   publish-manifest:
-    needs: [build-macos, build-windows, build-amuxd-linux, accept-windows-candidate]
+    needs: [build-macos, build-windows, build-amuxd-linux, prepare-windows-candidate, accept-windows-candidate]
     # Publish as long as the desktop installers built. The standalone amuxd
     # binaries are a supplementary add-on — a flaky arm64 cross-compile must
     # not block the core desktop release. Whatever amuxd fragments made it into
@@ -1131,15 +1142,17 @@ jobs:
         if: inputs.brand == 'teamclu'
         uses: actions/download-artifact@v8
         with:
-          name: teamclu-windows-candidate
+          artifact-ids: ${{ needs.prepare-windows-candidate.outputs.candidate-artifact-id }}
           path: candidate
+          merge-multiple: true
 
       - name: Download TeamClu Windows upgrade proof
         if: inputs.brand == 'teamclu'
         uses: actions/download-artifact@v8
         with:
-          name: teamclu-windows-upgrade-proof
+          artifact-ids: ${{ needs.accept-windows-candidate.outputs.proof-artifact-id }}
           path: upgrade-proof
+          merge-multiple: true
 
       - name: Check TeamClu CDN permissions before publishing
         if: inputs.brand == 'teamclu'
