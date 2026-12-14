@@ -13,6 +13,7 @@ export type Command = {
 import { SKILLS_CHANGED_EVENT } from '@/lib/skills/changed-event';
 import { useWorkspaceRuntimeRefreshStore } from '@/stores/workspace-runtime-refresh'
 import { shouldReloadPickerFromDaemonRefresh } from '@/components/chat/command-popover-skills-refresh'
+import { useEffectiveWorkspacePath } from '@/lib/workspace/effective-workspace'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { attachmentsForSession, useRuntimeStateStore } from '@/stores/runtime-state-store'
 import { isTauri } from '@/lib/utils'
@@ -184,7 +185,12 @@ export function CommandPopover({
   onSelect,
 }: CommandPopoverProps) {
   const { t } = useTranslation()
-  const workspacePath = useWorkspaceStore(s => s.workspacePath)
+  const sessionWorkspacePath = useWorkspaceStore(s => s.workspacePath)?.trim() || ''
+  // A new chat has no seat yet, so the window folder is cleared. The first
+  // message still runs in the daemon's default workspace; the slash menu
+  // scans that folder. An open session keeps using its own folder.
+  const defaultWorkspacePath = useEffectiveWorkspacePath()?.trim() || ''
+  const workspacePath = sessionWorkspacePath || defaultWorkspacePath || null
   const runtimeStates = useRuntimeStateStore((s) => s.byRuntimeId)
   const [commands, setCommands] = React.useState<Command[]>([])
   const [roles, setRoles] = React.useState<RoleEntry[]>([])
