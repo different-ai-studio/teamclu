@@ -174,6 +174,16 @@ export function createWecomLinkManagementStore(client: SupabaseClient): WecomLin
       if (error) throw unavailable();
       return !!data;
     },
+    async linkRefusal(flowId, proofHash) {
+      const { data, error } = await admin.rpc("wecom_email_link_refusal", { p_flow_id: flowId, p_proof_hash: proofHash });
+      if (error) throw unavailable();
+      return data === "owner" ? "owner" : null;
+    },
+    async isOrgOwner(userId, orgId) {
+      const { data, error } = await admin.rpc("wecom_account_is_org_owner", { p_user_id: userId, p_org_id: orgId });
+      if (error) throw unavailable();
+      return data === true;
+    },
     async unlink(userId, flowId, proofHash) {
       const { data, error } = await admin.rpc("unlink_wecom_account", {
         p_user_id: userId, p_flow_id: flowId, p_proof_hash: proofHash,

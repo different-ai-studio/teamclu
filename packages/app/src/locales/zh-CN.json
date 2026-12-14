@@ -2687,7 +2687,8 @@
         "link": "绑定企业微信",
         "code": "发往 {{email}} 的验证码",
         "confirmUnlink": "确认解绑",
-        "error": "无法更新企业微信绑定，请重试。"
+        "error": "无法更新企业微信绑定，请重试。",
+        "ownerRestricted": "组织所有者账号不能绑定企业微信，管理员和成员可以。"
       },
       "passwordTitle": "密码",
       "passwordDesc": "设置或更改登录密码。保存后，可以用邮箱和这个密码登录。",

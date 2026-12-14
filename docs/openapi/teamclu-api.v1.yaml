@@ -8693,6 +8693,10 @@ paths:
                       companyName: { type: [string, "null"] }
                       maskedMemberId: { type: string }
                       linkedAt: { type: string, format: date-time }
+                  restriction:
+                    type: string
+                    enum: [owner]
+                    description: Present when the account may not link. Organization owners cannot; admins and members can.
         "401": { $ref: "#/components/responses/Error" }
   /v1/auth/sso/wecom/link/authorize:
     post:
@@ -8710,6 +8714,7 @@ paths:
                 properties:
                   url: { type: string, format: uri }
         "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error", description: "wecom_link_owner — organization owners cannot link WeCom" }
         "503": { $ref: "#/components/responses/Error" }
   /v1/auth/sso/wecom/link/unlink/send:
     post:

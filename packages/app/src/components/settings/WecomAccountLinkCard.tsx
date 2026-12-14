@@ -62,6 +62,7 @@ function AccountWecomSettings() {
 
   if (!status?.enabled) return null
   const binding = status.binding
+  const ownerRestricted = !binding && status.restriction === "owner"
 
   async function run(action: (service: Management) => Promise<void>) {
     const service = getBackend().auth.wecomLink
@@ -90,7 +91,9 @@ function AccountWecomSettings() {
             <p className="truncate text-xs text-muted-foreground" role="status">
               {binding
                 ? [binding.companyName, binding.maskedMemberId, new Date(binding.linkedAt).toLocaleDateString()].filter(Boolean).join(" · ")
-                : waitingForScan
+                : ownerRestricted
+                  ? t("settings.general.wecomAccount.ownerRestricted", "Organization owners can't link WeCom. Admins and members can.")
+                  : waitingForScan
                   ? t("settings.general.wecomAccount.waiting", "Scan in WeCom and finish linking in your browser.")
                   : t("settings.general.wecomAccount.unlinked", "Not linked")}
             </p>
@@ -100,7 +103,7 @@ function AccountWecomSettings() {
               onClick={() => void run(async (service) => setChallenge(await service.sendUnlinkCode()))}>
               {t("settings.general.wecomAccount.unlink", "Unlink")}
             </Button>
-          ) : (
+          ) : ownerRestricted ? null : (
             <Button type="button" size="sm" variant="outline" disabled={busy}
               onClick={() => void run(async (service) => {
                 const { url } = await service.authorize()

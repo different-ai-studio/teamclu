@@ -17,7 +17,9 @@ const challengeId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const origin = "https://api.example.test";
 const path = "/v1/auth/sso/wecom/email";
 
-function fixture(options: { conflicting?: boolean; newAccount?: boolean; app?: boolean } = {}) {
+function fixture(options: {
+  conflicting?: boolean; newAccount?: boolean; app?: boolean; refused?: "owner" | "other"; owner?: boolean; orgBound?: boolean;
+} = {}) {
   const deliveries: { email: string; code: string }[] = [];
   const finishes: string[] = [];
   const completions: string[] = [];
@@ -47,6 +49,7 @@ function fixture(options: { conflicting?: boolean; newAccount?: boolean; app?: b
       async completeLink(input) {
         assert.equal(input.proofHash, proof);
         completions.push(input.flowId);
+        if (options.refused) return { result: "account_unavailable" };
         return options.conflicting ? { result: "account_already_linked" } : { result: "linked", userId: "account" };
       },
     },
@@ -70,10 +73,12 @@ function fixture(options: { conflicting?: boolean; newAccount?: boolean; app?: b
       return { id: token, email: "owner@example.test", orgId: "org" };
     },
     async currentBinding(id) { return id === "account" && !unlinked ? binding : null; },
-    async organizationBinding() { return null; },
+    async organizationBinding() { return options.orgBound ? { tenantId: "tenant", createdAt: binding.linkedAt } : null; },
     async mappedUser() { return { id: "account", linkedAt: binding.linkedAt }; },
     async directoryApp() { return { authCorpId: "tenant", permanentCode: "test-secret" }; },
     async ownsUnlinkFlow(id, key) { return key === flow?.id && id === flow?.initiated_by && flow?.purpose === "unlink"; },
+    async linkRefusal(id, hash) { return id === flow?.id && hash === proof && options.refused === "owner" ? "owner" : null; },
+    async isOrgOwner() { return !!options.owner; },
     async unlink(id, key, hash) {
       if (!await this.ownsUnlinkFlow(id, key) || hash !== proof) return false;
       unlinked = true;
@@ -168,6 +173,26 @@ test("successful OTP cannot complete a sign-in when the account belongs to anoth
   assert.deepEqual(finishes, []);
 });
 
+test("a proven mailbox owned by an organization owner gets the owner explanation", async () => {
+  for (const [refused, expected] of [["owner", /组织所有者账号不能关联/], ["other", /请确认它是本组织成员的账号/]] as const) {
+    const { browser, deliveries, finishes } = fixture({ refused });
+    const { submit } = await browser();
+    await submit("send", { email: "someone@example.test" });
+    const result = await submit("verify", { challenge: challengeId, code: deliveries[0]!.code });
+    assert.match(await result.text(), expected);
+    assert.deepEqual(finishes, []);
+  }
+});
+
+test("settings tells an organization owner linking is unavailable and refuses to start it", async () => {
+  const owner = fixture({ owner: true, orgBound: true });
+  assert.deepEqual(await owner.service.status("someone"), { enabled: true, binding: null, restriction: "owner" });
+  await assert.rejects(() => owner.service.settingsAccount("someone"), /owners cannot link/);
+  const admin = fixture({ orgBound: true });
+  assert.deepEqual(await admin.service.status("someone"), { enabled: true, binding: null });
+  assert.deepEqual(await admin.service.settingsAccount("someone"), { userId: "someone", orgId: "org" });
+});
+
 test("App registration waits for confirmation after mailbox verification", async () => {
   const { browser, deliveries, finishes, completions } = fixture({ app: true, newAccount: true });
   const { submit } = await browser();
@@ -186,7 +211,7 @@ test("App registration waits for confirmation after mailbox verification", async
 
   await submit("send", { email: "changed@example.test" });
   const stale = await submit("create", { proof: oldProof });
-  assert.match(await stale.text(), /暂时无法关联/);
+  assert.match(await stale.text(), /不能关联企业微信/);
   assert.deepEqual(completions, []);
   const updated = await (await verify()).text();
   const proof = updated.match(/name="proof" value="([a-f0-9]{64})"/)?.[1];
