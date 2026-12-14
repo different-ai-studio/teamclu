@@ -5,10 +5,12 @@ import { CommandPopover } from '../CommandPopover'
 import { SKILLS_CHANGED_EVENT } from '@/lib/skills/changed-event';
 import { useWorkspaceRuntimeRefreshPoll } from '@/hooks/use-workspace-runtime-refresh-poll';
 import { useWorkspaceRuntimeRefreshStore } from '@/stores/workspace-runtime-refresh'
+import { invalidateEffectiveWorkspacePath, rememberEffectiveWorkspacePath } from '@/lib/workspace/effective-workspace'
 
 const mocks = vi.hoisted(() => ({
   runtimeRows: [] as Array<{ runtime_id: string | null; backend_type: string | null; current_model: string | null }>,
   runtimeStates: {} as Record<string, unknown>,
+  workspacePath: '/workspace/demo' as string | null,
   loadRolesSkillsWorkspaceState: vi.fn(),
   loadAllRoles: vi.fn(),
   getDaemonRuntime: vi.fn(),
@@ -41,9 +43,9 @@ vi.mock('@/lib/utils', async () => {
 })
 
 vi.mock('@/stores/workspace', () => {
-  const state = { workspacePath: '/workspace/demo', daemonHttpReady: true }
-  const useWorkspaceStore = (selector: (s: typeof state) => unknown) => selector(state)
-  useWorkspaceStore.getState = () => state
+  const useWorkspaceStore = (selector: (s: { workspacePath: string | null; daemonHttpReady: boolean }) => unknown) =>
+    selector({ workspacePath: mocks.workspacePath, daemonHttpReady: true })
+  useWorkspaceStore.getState = () => ({ workspacePath: mocks.workspacePath, daemonHttpReady: true })
   return { useWorkspaceStore }
 })
 
@@ -93,6 +95,8 @@ describe('CommandPopover', () => {
     })
     mocks.runtimeRows = []
     mocks.runtimeStates = {}
+    mocks.workspacePath = '/workspace/demo'
+    invalidateEffectiveWorkspacePath()
     mocks.loadRolesSkillsWorkspaceState.mockResolvedValue({
       roles: [],
       skills: [],
@@ -283,6 +287,45 @@ describe('CommandPopover', () => {
       expect(screen.getByText('chat.commandPopover.skills:1')).toBeInTheDocument()
     })
     expect(screen.getAllByText('accounting-error-investigator')).toHaveLength(1)
+  })
+
+  it('loads skills for a new chat from the daemon default workspace when the window has no folder', async () => {
+    mocks.workspacePath = null
+    rememberEffectiveWorkspacePath('/home/me/TeamClu')
+    mocks.loadRolesSkillsWorkspaceState.mockResolvedValue({
+      roles: [],
+      skills: [
+        {
+          filename: 'create-role',
+          name: 'create-role',
+          invocationName: 'create-role',
+          description: 'Create a role',
+          content: '---\nname: create-role\n---\n',
+          source: 'global-agent',
+          dirPath: '/home/me/.agents/skills',
+          linkedRoles: [],
+          isRoleSkill: false,
+        },
+      ],
+      roleUsageBySkill: {},
+      skillNamesByRole: {},
+      metrics: { rolesCount: 0, skillsCount: 1, linkedSkillsCount: 0, unlinkedSkillsCount: 1 },
+    })
+
+    render(
+      <CommandPopover
+        open={true}
+        activeSessionId={null}
+        onOpenChange={vi.fn()}
+        searchQuery=""
+        onSelect={vi.fn()}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(mocks.loadRolesSkillsWorkspaceState).toHaveBeenCalledWith('/home/me/TeamClu')
+    })
+    expect(await screen.findByText('create-role')).toBeInTheDocument()
   })
 
   it('reloads skills once when daemon refresh timestamp changes without noteLocalRefresh', async () => {
