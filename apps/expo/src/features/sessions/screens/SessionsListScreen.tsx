@@ -74,12 +74,6 @@ type SessionsListScreenProps = {
   /** "Agent working" / "waiting for you" per session (iOS #1567). */
   activityBySessionId?: ReadonlyMap<string, SessionLiveActivity>;
   onShortcuts?: () => void;
-  /**
-   * The header's one right-hand entry: the team's members (iOS #1752 dropped
-   * the tab bar for one session home). New sessions start from the composer
-   * bar under the list; ideas have no entry for now.
-   */
-  onOpenActors?: () => void;
   selectedSessionId?: string | null;
   state: SessionsListState;
   /**
@@ -269,13 +263,7 @@ function renderSessionListRow(
   );
 }
 
-function HeaderBar({
-  onOpenActors,
-  onShortcuts,
-}: {
-  onOpenActors?: () => void;
-  onShortcuts: () => void;
-}) {
+function HeaderBar({ onShortcuts }: { onShortcuts: () => void }) {
   const { t } = useTranslation();
   return (
     <PageHeader
@@ -289,20 +277,6 @@ function HeaderBar({
         >
           <Ionicons name="grid-outline" size={22} color={colors.onyx} />
         </Pressable>
-      }
-      right={
-        onOpenActors ? (
-          <Pressable
-            accessibilityLabel={t("Actors")}
-            accessibilityRole="button"
-            hitSlop={8}
-            onPress={onOpenActors}
-            style={styles.toolbarButton}
-            testID="sessions.membersButton"
-          >
-            <Ionicons name="people-outline" size={22} color={colors.onyx} />
-          </Pressable>
-        ) : null
       }
       title={t("Sessions")}
     />
@@ -323,7 +297,6 @@ export function SessionsListScreen({
   onRefresh,
   onSelectSession,
   onShortcuts,
-  onOpenActors,
   onTogglePin,
   onRenameSession,
   onToggleMute,
@@ -725,7 +698,7 @@ export function SessionsListScreen({
     return () => clearTimeout(timer);
   }, [isWaitingForRows]);
 
-  const headerBar = <HeaderBar onOpenActors={onOpenActors} onShortcuts={handleShortcuts} />;
+  const headerBar = <HeaderBar onShortcuts={handleShortcuts} />;
 
   if (isWaitingForRows) {
     return (

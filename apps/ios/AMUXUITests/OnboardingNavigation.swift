@@ -60,11 +60,14 @@ extension XCUIApplication {
         return splash.waitForNonExistence(timeout: 10)
     }
 
-    /// Opens the actors list from the session list's top-right button.
+    /// Opens the contacts list through the navigation drawer.
     func openHomeMembers(timeout: TimeInterval = 8) -> Bool {
-        let button = buttons["sessions.membersButton"]
-        guard waitForHome(timeout: timeout), button.waitForExistence(timeout: 5) else { return false }
-        button.tap()
+        let menu = buttons["sessions.shortcutsButton"]
+        guard waitForHome(timeout: timeout), menu.waitForExistence(timeout: 5) else { return false }
+        menu.tap()
+        let contacts = buttons["navDrawer.contacts"]
+        guard contacts.waitForExistence(timeout: 5) else { return false }
+        contacts.tap()
         return true
     }
 

@@ -541,7 +541,6 @@ export default function SessionsIndexRoute() {
         }
         await controller.refresh();
       }}
-      onOpenActors={() => router.push("/(app)/(tabs)/actors")}
       onTogglePin={async (sessionId) => {
         selectionTick();
         await togglePinnedSession(sessionId);

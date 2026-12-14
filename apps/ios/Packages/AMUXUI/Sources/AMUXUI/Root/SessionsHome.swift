@@ -6,8 +6,8 @@ import os
 
 private let sessionsHomeLogger = Logger(subsystem: "com.teamclu.mobile", category: "SessionsHome")
 
-/// The app's one root screen: the session list, with the actors list behind
-/// the top-right button, the navigation drawer (`NavDrawer`: contacts,
+/// The app's one root screen: the session list, with the navigation drawer
+/// (`NavDrawer`: contacts,
 /// skills, documents, apps, and under 更多 ideas, shortcuts, MCP and the key
 /// vault — plus settings) behind the top-left button, and a new session one
 /// tap away at the bottom.
@@ -397,17 +397,6 @@ public struct SessionsHome: View {
                 // Kept from when this opened the shortcuts drawer; UI tests
                 // reach settings through it.
                 .accessibilityIdentifier("sessions.shortcutsButton")
-            }
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Button { path.wrappedValue.append("members") } label: {
-                    Image(systemName: "person.2")
-                        .font(.title3)
-                        .foregroundStyle(.primary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Actors")
-                .accessibilityIdentifier("sessions.membersButton")
-                .disabled(actorStore == nil)
             }
         }
         .sheet(isPresented: $showSettings) {
