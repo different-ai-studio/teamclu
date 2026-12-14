@@ -25,6 +25,9 @@ struct TeamDocumentsScreen: View {
     @State private var quickLookURL: URL?
     @State private var textPreview: TeamDocumentTextPreview?
     @State private var alertMessage: String?
+    /// Set in the middle column of the wide layout: files open in the detail
+    /// column instead of a sheet.
+    @Environment(\.columnRouteOpener) private var columnRouteOpener
 
     private var root: TeamDocumentRoot {
         TeamDocumentRoot(rawValue: rootRaw) ?? .documents
@@ -134,15 +137,28 @@ struct TeamDocumentsScreen: View {
             }
             .buttonStyle(.plain)
         case .file(let file):
-            Button {
-                Task { await open(file) }
-            } label: {
-                TeamDocumentFileRow(file: file,
-                                    depth: row.depth,
-                                    isOpening: openingPath == file.path)
+            if let columnRouteOpener {
+                let detail = ColumnDetail.document(file)
+                Button { columnRouteOpener.show(detail) } label: {
+                    TeamDocumentFileRow(file: file, depth: row.depth, isOpening: false)
+                }
+                .buttonStyle(.plain)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.amux.onyx.opacity(columnRouteOpener.selected == detail.key ? 0.06 : 0))
+                        .padding(.horizontal, -8)
+                )
+            } else {
+                Button {
+                    Task { await open(file) }
+                } label: {
+                    TeamDocumentFileRow(file: file,
+                                        depth: row.depth,
+                                        isOpening: openingPath == file.path)
+                }
+                .buttonStyle(.plain)
+                .disabled(openingPath != nil)
             }
-            .buttonStyle(.plain)
-            .disabled(openingPath != nil)
         }
     }
 

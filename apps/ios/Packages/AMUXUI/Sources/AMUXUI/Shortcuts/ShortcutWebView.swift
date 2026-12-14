@@ -81,7 +81,8 @@ final class ShortcutWebViewActions {
 struct ShortcutWebScreen: View {
     let title: String
     let url: URL
-    let onClose: () -> Void
+    /// Nil in the detail column, where there is nothing to close.
+    let onClose: (() -> Void)?
 
     @State private var canGoBack = false
     @State private var canGoForward = false
@@ -110,16 +111,18 @@ struct ShortcutWebScreen: View {
     private var topBar: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(Color.amux.basalt)
-                        .frame(width: 30, height: 30)
-                        .background(Color.amux.pebble, in: Circle())
+                if let onClose {
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(Color.amux.basalt)
+                            .frame(width: 30, height: 30)
+                            .background(Color.amux.pebble, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close")
+                    .accessibilityIdentifier("shortcuts.web.close")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Close")
-                .accessibilityIdentifier("shortcuts.web.close")
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text(displayTitle)

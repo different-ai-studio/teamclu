@@ -15,6 +15,10 @@ struct TeamResourceCatalogView: View {
     let actorID: String?
     let repository: (any TeamResourceRepository)?
 
+    /// Set in the middle column of the wide layout: rows open their page in
+    /// the detail column. On a phone the rows are read-only.
+    @Environment(\.columnRouteOpener) private var columnRouteOpener
+
     @State private var skills: [TeamSkillRecord] = []
     @State private var servers: [TeamMcpServerRecord] = []
     @State private var envKeys: [TeamEnvSecretRecord] = []
@@ -66,11 +70,35 @@ struct TeamResourceCatalogView: View {
     private var rows: some View {
         switch kind {
         case .skills:
-            ForEach(skills) { TeamSkillRow(skill: $0, showsInstalled: true, showsWhenToUse: true) }
+            ForEach(skills) { skill in
+                openable(.skill(skill)) { TeamSkillRow(skill: skill, showsInstalled: true, showsWhenToUse: true) }
+            }
         case .mcp:
-            ForEach(servers) { TeamMcpServerRow(server: $0, showsInstalled: true, showsDescription: true) }
+            ForEach(servers) { server in
+                openable(.mcp(server)) { TeamMcpServerRow(server: server, showsInstalled: true, showsDescription: true) }
+            }
         case .env:
-            ForEach(envKeys) { TeamEnvKeyRow(key: $0) }
+            ForEach(envKeys) { key in
+                openable(.env(key)) { TeamEnvKeyRow(key: key) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func openable<Row: View>(_ detail: ColumnDetail, @ViewBuilder row: () -> Row) -> some View {
+        if let columnRouteOpener {
+            let isSelected = columnRouteOpener.selected == detail.key
+            Button { columnRouteOpener.show(detail) } label: {
+                HStack(spacing: 0) {
+                    row()
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .listRowBackground(isSelected ? Color.amux.pebble : nil)
+        } else {
+            row()
         }
     }
 

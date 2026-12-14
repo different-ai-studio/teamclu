@@ -72,6 +72,9 @@ public struct SessionsHome: View {
     /// The sidebar row picked in the three-column layout. On a phone the
     /// section is the first element of `navigationPath` instead.
     @State private var wideSection: NavDrawerDestination = .sessions
+    /// The detail column's page for a row with no route (a skill, an app, a
+    /// file, a link). Nil while the page is addressed by `navigationPath`.
+    @State private var columnDetail: ColumnDetail?
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
     /// Width of the three-column layout, to tell when the sidebar is laid
     /// over the other columns rather than beside them.
@@ -251,49 +254,72 @@ public struct SessionsHome: View {
         usesSplitLayout ? wideSection == .sessions : navigationPath.isEmpty
     }
 
-    /// Sessions, contacts and ideas have a page per row and take three
-    /// columns. The rest (skills, MCP, the key vault, documents, shortcuts)
-    /// are one screen each that opens nothing beside it, so they take the
-    /// sidebar and that screen; a third column would only hold a placeholder.
-    @ViewBuilder
+    /// Every section takes three columns: the sidebar, the section's list,
+    /// and what was picked in it. Sessions, contacts and ideas address their
+    /// pages by route (`navigationPath`); the catalogs, apps, documents and
+    /// shortcuts hand the row itself over (`columnDetail`).
     private var threeColumns: some View {
-        if wideSection.hasColumnDetail {
-            NavigationSplitView(columnVisibility: $columnVisibility) {
-                columnSidebar
-            } content: {
-                sectionList
-                    .environment(\.columnRouteOpener, ColumnRouteOpener(
-                        open: { navigationPath = [$0] },
-                        selected: navigationPath.first))
-                    .navigationSplitViewColumnWidth(min: 300, ideal: 360, max: 440)
-            } detail: {
-                // Links in the middle column set what this stack shows over
-                // its root (SwiftUI's split-view rule), and the session and
-                // idea lists replace the path through `columnPath`, so the
-                // first page is what was picked. It has no back button: there
-                // is nothing behind it but the placeholder.
-                NavigationStack(path: $navigationPath) {
-                    detailPlaceholder
-                        .navigationDestination(for: String.self) { id in
-                            destination(for: id)
-                                .navigationBarBackButtonHidden(navigationPath.first == id)
-                        }
-                }
+        NavigationSplitView(columnVisibility: $columnVisibility) {
+            columnSidebar
+        } content: {
+            sectionList
+                .environment(\.columnRouteOpener, ColumnRouteOpener(
+                    open: { navigationPath = [$0] },
+                    show: { detail in
+                        navigationPath = []
+                        columnDetail = detail
+                    },
+                    selected: navigationPath.first ?? columnDetail?.key))
+                .navigationSplitViewColumnWidth(min: 300, ideal: 360, max: 440)
+        } detail: {
+            // Links in the middle column set what this stack shows over its
+            // root (SwiftUI's split-view rule), and the session and idea
+            // lists replace the path through `columnPath`, so the first page
+            // is what was picked. It has no back button: there is nothing
+            // behind it but the placeholder or the picked row's page.
+            NavigationStack(path: $navigationPath) {
+                detailRoot
+                    .navigationDestination(for: String.self) { id in
+                        destination(for: id)
+                            .navigationBarBackButtonHidden(navigationPath.first == id && columnDetail == nil)
+                    }
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { trackSplitWidth($0) }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { trackSplitWidth($0) }
+        .onChange(of: wideSection) { _, _ in columnDetail = nil }
+    }
+
+    @ViewBuilder
+    private var detailRoot: some View {
+        if let columnDetail {
+            columnDetailPage(columnDetail)
+                .id(columnDetail.key)
         } else {
-            NavigationSplitView(columnVisibility: $columnVisibility) {
-                columnSidebar
-            } detail: {
-                NavigationStack(path: $navigationPath) {
-                    sectionList
-                        .navigationDestination(for: String.self) { id in
-                            destination(for: id)
-                        }
+            detailPlaceholder
+        }
+    }
+
+    @ViewBuilder
+    private func columnDetailPage(_ detail: ColumnDetail) -> some View {
+        switch detail {
+        case .skill(let skill):
+            TeamSkillDetailView(skill: skill, teamID: activeTeam?.id, actorID: currentActorID,
+                                repository: teamResourceRepository)
+        case .mcp(let server):
+            TeamMcpServerDetailView(server: server)
+        case .env(let key):
+            TeamEnvKeyDetailView(key: key)
+        case .app(let app):
+            if let teamAppsStore {
+                TeamAppDetailView(app: app, store: teamAppsStore) { sessionID in
+                    openFromList("session:\(sessionID)")
                 }
-                .id(wideSection)
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { trackSplitWidth($0) }
+        case .document(let file):
+            TeamDocumentDetailView(file: file, teamID: activeTeam?.id, repository: teamDocumentRepository)
+        case .link(let url, let title):
+            ShortcutWebScreen(title: title, url: url, onClose: nil)
+                .toolbar(.hidden, for: .navigationBar)
         }
     }
 
@@ -330,8 +356,12 @@ public struct SessionsHome: View {
     @ViewBuilder
     private var sectionList: some View {
         switch wideSection {
-        case .sessions, .apps:
+        case .sessions:
             sessionList(path: columnPath, selectedSessionID: selectedSessionID)
+        case .apps:
+            if let teamAppsStore {
+                TeamAppsList(store: teamAppsStore)
+            }
         case .ideas:
             IdeasScreen(activeTeam: activeTeam,
                         ideaStore: ideaStore,
@@ -372,22 +402,18 @@ public struct SessionsHome: View {
     }
 
     /// A sidebar pick. Switching section clears the detail column, the way
-    /// picking another mailbox does in Mail; apps stays a sheet.
+    /// picking another mailbox does in Mail.
     private func selectSection(_ section: NavDrawerDestination) {
-        if section == .apps {
-            showApps = true
-            return
-        }
         // Below this width the sidebar slides over the list rather than
         // sitting beside it; tuck it away once a section is picked, as
         // Mail does.
         if splitWidth < Self.threeColumnMinWidth {
-            // Three columns: the list and its detail. Two: the screen alone.
-            columnVisibility = section.hasColumnDetail ? .doubleColumn : .detailOnly
+            columnVisibility = .doubleColumn
         }
         guard section != wideSection else { return }
         wideSection = section
         navigationPath = []
+        columnDetail = nil
     }
 
     /// Brings the path into the three-column shape: no section routes in it
@@ -427,12 +453,21 @@ public struct SessionsHome: View {
             case .ideas:
                 ContentUnavailableView("No Idea Selected", systemImage: "lightbulb",
                                        description: Text("Pick an idea from the list."))
-            case .sessions, .apps:
+            case .sessions:
                 ContentUnavailableView("No Session Selected",
                                        systemImage: "bubble.left.and.bubble.right",
                                        description: Text("Pick a session from the list, or start a new one."))
             default:
-                ContentUnavailableView(LocalizedStringKey(wideSection.title), systemImage: wideSection.symbol)
+                // These screens are written in Chinese throughout.
+                ContentUnavailableView {
+                    Label {
+                        Text(verbatim: "未选择\(wideSection.placeholderNoun)")
+                    } icon: {
+                        Image(systemName: wideSection.symbol)
+                    }
+                } description: {
+                    Text(verbatim: "从列表中选择一\(wideSection.placeholderMeasure)。")
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1003,11 +1038,29 @@ private struct SessionDestinationView: View {
 }
 
 private extension NavDrawerDestination {
-    /// The section's list opens a page per row in a column of its own.
-    var hasColumnDetail: Bool {
+    /// What the detail placeholder says is not picked yet.
+    var placeholderNoun: String {
         switch self {
-        case .sessions, .apps, .contacts, .ideas: true
-        default: false
+        case .skills: "技能"
+        case .mcp: " MCP 服务"
+        case .env: "密钥"
+        case .apps: "应用"
+        case .documents: "文件"
+        case .shortcuts: "快捷方式"
+        default: title
+        }
+    }
+
+    /// The measure word for one of them: 一个技能, 一份文件, 一项…
+    var placeholderMeasure: String {
+        switch self {
+        case .documents: "个文件"
+        case .shortcuts: "个快捷方式"
+        case .mcp: "个服务"
+        case .env: "个密钥"
+        case .apps: "个应用"
+        case .skills: "个技能"
+        default: "项"
         }
     }
 }
