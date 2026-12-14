@@ -89,6 +89,8 @@ runs:
             # Writes only (scripts/oss_upload.py). OSS_ENDPOINT stays the read
             # endpoint baked into the updater fallback URL.
             'OSS_UPLOAD_ENDPOINT': os.environ.get('OSS_UPLOAD_ENDPOINT_DEFAULT', ''),
+            # Our own bucket: large files go up in parts (scripts/oss_upload.py).
+            'OSS_MULTIPART': '1',
             # Preserve the former TeamClaw beta URL while its domain remains
             # the compatibility distribution hostname.
             'OSS_PREFIX': 'beta',
@@ -193,6 +195,14 @@ runs:
             if (bucket, endpoint) == (os.environ.get('OSS_BUCKET_DEFAULT'), os.environ.get('OSS_ENDPOINT_DEFAULT'))
             else '')
 
+        # Parts need multipart permissions. A brand on its own bucket may hold
+        # only PutObject there (copilot361-public denies multipart), so it uses
+        # single PUTs unless its branding sets oss.multipart: true. A brand on
+        # the default bucket keeps parts, like the default build.
+        on_default_bucket = (bucket, endpoint) == (
+            os.environ.get('OSS_BUCKET_DEFAULT'), os.environ.get('OSS_ENDPOINT_DEFAULT'))
+        multipart = oss['multipart'] is True if 'multipart' in oss else on_default_bucket
+
         missing = [n for n, v in
                    (('oss.bucket', bucket), ('oss.endpoint', endpoint),
                     ('oss.cdnBase', cdn_base), ('oss.prefix', prefix)) if not v]
@@ -230,6 +240,7 @@ runs:
             'OSS_BUCKET': bucket,
             'OSS_ENDPOINT': endpoint,
             'OSS_UPLOAD_ENDPOINT': upload_endpoint,
+            'OSS_MULTIPART': '1' if multipart else '0',
             'OSS_PREFIX': prefix,
             'CDN_BASE': cdn_base.rstrip('/'),
             # Empty => bucket is served straight from the OSS endpoint with no CDN
