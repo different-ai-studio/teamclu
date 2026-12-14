@@ -166,21 +166,12 @@ export function registerSso(router) {
   });
   const emailPath = "/v1/auth/sso/wecom/email";
   const browser = (method: string, action: string) => async (ctx) => browserResponse(await linking(ctx).handleBrowser({
-    method, action, cookie: ctx.getHeader("cookie"), userAgent: ctx.getHeader("user-agent"),
-    url: new URL(ctx.event.rawPath ?? emailPath, "https://local.invalid"),
+    method, action, cookie: ctx.getHeader("cookie"),
     source: source(ctx), form: method === "POST" ? new URLSearchParams(ctx.rawBody?.toString("utf8") ?? "") : undefined,
     finish: (flow, userId) => sso(ctx).finishWecomLink(flow, userId),
   }));
   router.get(emailPath, { auth: "none", noStore: true }, browser("GET", ""));
-  router.get(`${emailPath}/prefill-callback`, { auth: "none", noStore: true }, async (ctx) => {
-    const url = new URL(emailPath, "https://local.invalid");
-    url.search = ctx.query.toString();
-    return browserResponse(await linking(ctx).handleBrowser({
-      method: "GET", action: "prefill-callback", url, source: source(ctx),
-      finish: (flow, userId) => sso(ctx).finishWecomLink(flow, userId),
-    }));
-  });
-  for (const action of ["send", "verify", "prefill", "create"]) {
+  for (const action of ["send", "verify", "create"]) {
     router.post(`${emailPath}/${action}`, { auth: "none", noStore: true, rawBody: true, maxBodyBytes: 4096 }, browser("POST", action));
   }
 

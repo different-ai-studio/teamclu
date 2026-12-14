@@ -55,7 +55,7 @@ export function createSupabaseWecomEmailLinkStore(client: SupabaseClient): Wecom
 export function createWecomLinkManagementStore(client: SupabaseClient): WecomLinkManagementStore {
   const admin = client.schema("amux");
   const rows = () => admin.from("wecom_email_link_flows");
-  const statusFields = "id,tenant_id,org_id,subject,binding_created_at,expires_at,initiated_by,browser_hash,prefill_email,sso_login_state,app_login_state,purpose,target_linked_at";
+  const statusFields = "id,tenant_id,org_id,subject,binding_created_at,expires_at,initiated_by,browser_hash,sso_login_state,app_login_state,purpose,target_linked_at";
   const valid = () => new Date().toISOString();
   const unavailable = () => new ApiError(503, "unavailable", "WeCom linking is temporarily unavailable");
 
@@ -74,22 +74,6 @@ export function createWecomLinkManagementStore(client: SupabaseClient): WecomLin
         .gt("expires_at", valid()).is("completed_at", null).maybeSingle();
       if (error) throw unavailable();
       return data as WecomLinkFlow | null;
-    },
-    async setPrefillState(id, stateHash) {
-      const { data, error } = await rows().update({ prefill_state_hash: stateHash }).eq("id", id)
-        .gt("expires_at", valid()).is("completed_at", null).select("id").maybeSingle();
-      if (error) throw unavailable();
-      return !!data;
-    },
-    async claimPrefillState(stateHash) {
-      const { data, error } = await rows().update({ prefill_state_hash: null }).eq("prefill_state_hash", stateHash)
-        .gt("expires_at", valid()).is("completed_at", null).select(statusFields).maybeSingle();
-      if (error) throw unavailable();
-      return data as WecomLinkFlow | null;
-    },
-    async setPrefill(id, bizMail) {
-      const { error } = await rows().update({ prefill_email: bizMail }).eq("id", id).is("completed_at", null);
-      if (error) throw unavailable();
     },
     async confirmCandidate(id, proofHash) {
       const { data, error } = await admin.rpc("confirm_wecom_email_candidate", { p_flow_id: id, p_proof_hash: proofHash });
@@ -161,12 +145,6 @@ export function createWecomLinkManagementStore(client: SupabaseClient): WecomLin
         .eq("id", link.user_id).eq("org_id", orgId).is("deleted_at", null).maybeSingle();
       if (memberError) throw unavailable();
       return member ? { id: member.id, linkedAt: null } : null;
-    },
-    async directoryApp(tenantId) {
-      const { data, error } = await admin.from("sso_directory_apps").select("auth_corp_id,permanent_code")
-        .eq("provider", "wecom").eq("tenant_id", tenantId).maybeSingle();
-      if (error) throw unavailable();
-      return data ? { authCorpId: data.auth_corp_id, permanentCode: data.permanent_code } : null;
     },
     async ownsUnlinkFlow(userId, flowId) {
       const { data, error } = await rows().select("id").eq("initiated_by", userId).eq("id", flowId)

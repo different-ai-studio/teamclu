@@ -105,27 +105,6 @@ function readRelayUrls(raw: string | undefined): string[] | undefined {
 
 let cached: { key: string; service: SsoService | null } | null = null;
 
-// A company installed through the service-provider app is known only by its
-// encrypted corp ID (wp…), and its 代开发 app's OAuth takes that same ID, so
-// both the tenant key and corpId accept ww… and wp….
-const CORP_ID = /^(ww|wp)[A-Za-z0-9_-]+$/;
-
-export function readDirectoryAgents(raw: string | undefined) {
-  const agents: Record<string, { corpId: string; agentId: string }> = Object.create(null);
-  if (!raw) return agents;
-  try {
-    for (const [tenant, value] of Object.entries(JSON.parse(raw) as Record<string, any>)) {
-      if (CORP_ID.test(tenant) && typeof value?.corpId === "string" &&
-          CORP_ID.test(value.corpId) && typeof value.agentId === "string" && /^\d+$/.test(value.agentId)) {
-        agents[tenant] = { corpId: value.corpId, agentId: value.agentId };
-      }
-    }
-  } catch {
-    console.error("WeCom optional directory OAuth app configuration could not be read");
-  }
-  return agents;
-}
-
 export function ssoServiceFromEnv(args: {
   env: Env;
   supabaseUrl: string;
@@ -142,7 +121,7 @@ export function ssoServiceFromEnv(args: {
     : undefined;
   const wecomLinkRequired = env.WECOM_EMAIL_LINKING_ENABLED === "1";
   const key = JSON.stringify([supabaseUrl, publishableKey, serviceRoleKey, wecomConfig, wecomAppLoginOrigin,
-    wecomLinkRequired, env.WECOM_EMAIL_OTP_KEY, env.WECOM_EMAIL_DIRECTORY_AGENTS, env.WECOM_EMAIL_SMTP_HOST,
+    wecomLinkRequired, env.WECOM_EMAIL_OTP_KEY, env.WECOM_EMAIL_SMTP_HOST,
     env.WECOM_EMAIL_SMTP_PORT, env.WECOM_EMAIL_SMTP_FROM, env.WECOM_EMAIL_SMTP_USER, env.WECOM_EMAIL_SMTP_PASSWORD]);
   if (cached?.key === key) return cached.service;
 
@@ -163,8 +142,7 @@ export function ssoServiceFromEnv(args: {
       ? createWecomLinkManagement({
           store: createWecomLinkManagementStore((args.createClient ?? defaultCreateClient)(supabaseUrl, serviceRoleKey,
             { auth: { persistSession: false, autoRefreshToken: false }, realtime: REALTIME_TRANSPORT_OPTS })),
-          client, apiOrigin: origin, challengeKey: Buffer.from(otpKey, "hex"), deliverCode: smtp, notify: smtp.notify,
-          directoryAgents: readDirectoryAgents(env.WECOM_EMAIL_DIRECTORY_AGENTS),
+          apiOrigin: origin, challengeKey: Buffer.from(otpKey, "hex"), deliverCode: smtp, notify: smtp.notify,
         })
       : undefined;
     service = createSsoService({
