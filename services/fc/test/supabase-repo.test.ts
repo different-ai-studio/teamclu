@@ -747,6 +747,32 @@ test("createSupabaseAuthRepository refreshAccessToken throws on auth failure", a
   );
 });
 
+test("renameTeam maps rename_team output columns onto the team shape", async () => {
+  const rpcCalls = [];
+  const repo = createRepo(fakeSupabase({
+    rpcCalls,
+    rpcData: {
+      rename_team: [{ team_id: "team-1", team_name: "Renamed", team_slug: "renamed" }],
+    },
+  }));
+
+  const team = await repo.renameTeam("team-1", { name: "Renamed" });
+
+  assert.deepEqual(rpcCalls, [{
+    name: "rename_team",
+    args: { p_team_id: "team-1", p_name: "Renamed" },
+  }]);
+  assert.deepEqual(team, {
+    id: "team-1",
+    name: "Renamed",
+    slug: "renamed",
+    createdAt: null,
+    orgId: null,
+    orgName: null,
+    visibility: "private",
+  });
+});
+
 function createRepo(
   supabase,
   extra: { createServiceRoleClient?: () => unknown } & Record<string, unknown> = {},

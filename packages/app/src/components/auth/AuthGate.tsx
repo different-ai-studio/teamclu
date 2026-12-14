@@ -636,11 +636,11 @@ export function AuthGate({ children }: AuthGateProps) {
   };
 
   // Each gate below either (a) is a pure-loading state — render <GateHold />,
-  // which is empty while the static #skeleton (z-9999, mirrors the real shell)
-  // still covers #root and a visible progress screen once it is gone (after a
-  // sign-out, where a bare null used to leave the window white); or (b)
-  // renders real/interactive UI — tear the skeleton down first so the screen
-  // is visible and clickable.
+  // which stays mounted under the static #skeleton (z-9999, mirrors the real
+  // shell) so the 20s backstop in main.tsx reveals that hold instead of a
+  // blank window, and is the visible progress screen once the skeleton is
+  // already gone (after a sign-out); or (b) renders real/interactive UI —
+  // tear the skeleton down first so the screen is visible and clickable.
   //
   // Desktop happy path: children deliberately do NOT remove the skeleton —
   // App removes it once the workspace resolves (skeleton → real UI).
