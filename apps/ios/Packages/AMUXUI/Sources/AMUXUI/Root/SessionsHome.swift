@@ -16,6 +16,11 @@ private let sessionsHomeLogger = Logger(subsystem: "com.teamclu.mobile", categor
 /// `"session:<id>"`, `"ideas"`, `"idea:<id>"`, `"members"`, `"actor:<id>"` —
 /// and `destination(for:)` below resolves every one of them, so a session
 /// opened from an idea, or a push notification, lands on the same stack.
+///
+/// At regular width (iPhone Duo's inner display, iPad, a large iPhone in
+/// landscape) the list moves into a sidebar and the stack becomes the detail
+/// column of a `NavigationSplitView`. `navigationPath` stays the one source
+/// of truth in both layouts, so folding or unfolding keeps what was open.
 public struct SessionsHome: View {
     let mqtt: MQTTService
     let hub: MQTTMessageHub
@@ -58,6 +63,7 @@ public struct SessionsHome: View {
     let liveActivityStore: SessionLiveActivityStore?
 
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @State private var showShortcuts = false
     @State private var showSettings = false
@@ -147,11 +153,25 @@ public struct SessionsHome: View {
 
     public var body: some View {
         ZStack(alignment: .leading) {
-            NavigationStack(path: $navigationPath) {
-                sessionList
-                    .navigationDestination(for: String.self) { id in
-                        destination(for: id)
+            if usesSplitLayout {
+                NavigationSplitView {
+                    sessionList(path: sidebarPath, selectedSessionID: selectedSessionID)
+                        .navigationSplitViewColumnWidth(min: 300, ideal: 360, max: 440)
+                } detail: {
+                    NavigationStack(path: detailPath) {
+                        detailRoot
+                            .navigationDestination(for: String.self) { id in
+                                destination(for: id)
+                            }
                     }
+                }
+            } else {
+                NavigationStack(path: $navigationPath) {
+                    sessionList(path: $navigationPath, selectedSessionID: nil)
+                        .navigationDestination(for: String.self) { id in
+                            destination(for: id)
+                        }
+                }
             }
 
             if let shortcutsStore {
@@ -162,7 +182,7 @@ public struct SessionsHome: View {
                                 onOpenSettings: { showSettings = true },
                                 appsStore: teamAppsStore,
                                 onOpenApps: { showApps = true },
-                                allowsEdgeOpen: navigationPath.isEmpty && !isEditing)
+                                allowsEdgeOpen: isListVisible && !isEditing)
             }
         }
         // Actor and app pages present their own "new session" sheet from
@@ -175,8 +195,10 @@ public struct SessionsHome: View {
         .onChange(of: navigationPath) { old, new in
             // M1 starts at the push itself — list tap, push notification
             // and new session all land here — so it includes building the
-            // destination, not just what the view model does.
-            guard new.count > old.count, let pushed = new.last, pushed.hasPrefix("session:") else { return }
+            // destination, not just what the view model does. The split
+            // layout's sidebar replaces the path rather than growing it.
+            guard new.count >= old.count, let pushed = new.last, pushed != old.last,
+                  pushed.hasPrefix("session:") else { return }
             ChatMetrics.shared.begin(.openSession, key: String(pushed.dropFirst("session:".count)), restart: true)
         }
         .onChange(of: showMembersInvite) { _, show in
@@ -194,6 +216,67 @@ public struct SessionsHome: View {
         }
     }
 
+    /// Two columns once the window is wide enough to hold them. The outer
+    /// display of iPhone Duo, and every other iPhone in portrait, is compact.
+    private var usesSplitLayout: Bool { horizontalSizeClass == .regular }
+
+    /// The sidebar list never leaves the screen in the split layout.
+    private var isListVisible: Bool { usesSplitLayout || navigationPath.isEmpty }
+
+    /// The sidebar's view of `navigationPath`. Everything the list opens
+    /// (a row, an app's session, the actors list) appends; in the split
+    /// layout that replaces the detail column instead of stacking a second
+    /// session on top of the first.
+    private var sidebarPath: Binding<[String]> {
+        Binding(
+            get: { navigationPath },
+            set: { newValue in
+                if newValue.count > navigationPath.count, let opened = newValue.last {
+                    navigationPath = [opened]
+                } else {
+                    navigationPath = newValue
+                }
+            }
+        )
+    }
+
+    /// The detail column's root is `navigationPath`'s first element, so a
+    /// session opened from the list has no back button to an empty column;
+    /// the stack holds only what was pushed on top of it.
+    private var detailPath: Binding<[String]> {
+        Binding(
+            get: { Array(navigationPath.dropFirst()) },
+            set: { newValue in
+                navigationPath = Array(navigationPath.prefix(1)) + newValue
+            }
+        )
+    }
+
+    @ViewBuilder
+    private var detailRoot: some View {
+        if let root = navigationPath.first {
+            destination(for: root)
+                .id(root)
+        } else {
+            detailPlaceholder
+        }
+    }
+
+    /// The session shown at the root of the detail column, highlighted in
+    /// the sidebar.
+    private var selectedSessionID: String? {
+        guard let first = navigationPath.first, first.hasPrefix("session:") else { return nil }
+        return String(first.dropFirst("session:".count))
+    }
+
+    private var detailPlaceholder: some View {
+        ContentUnavailableView("No Session Selected",
+                               systemImage: "bubble.left.and.bubble.right",
+                               description: Text("Pick a session from the list, or start a new one."))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.amux.mist)
+    }
+
     private var quickActions: ComposerQuickActions {
         var actions = ComposerQuickActions()
         if teamAppsStore != nil {
@@ -205,11 +288,11 @@ public struct SessionsHome: View {
         return actions
     }
 
-    private var sessionList: some View {
+    private func sessionList(path: Binding<[String]>, selectedSessionID: String?) -> some View {
         SessionListContent(
             viewModel: viewModel,
             refreshSessionsFromBackend: refreshSessionsFromBackend,
-            navigationPath: $navigationPath,
+            navigationPath: path,
             isEditing: $isEditing,
             selectedIDs: $selectedIDs,
             teamcluService: teamcluService,
@@ -220,7 +303,8 @@ public struct SessionsHome: View {
             notificationPrefsStore: notificationPrefsStore,
             sessionsListRepository: sessionsListRepository,
             liveActivityStore: liveActivityStore,
-            teamAppsStore: teamAppsStore
+            teamAppsStore: teamAppsStore,
+            selectedSessionID: selectedSessionID
         )
         .navigationTitle("Sessions")
         .navigationBarTitleDisplayMode(.large)
@@ -278,7 +362,7 @@ public struct SessionsHome: View {
                 .disabled(shortcutsStore == nil)
             }
             ToolbarItem(placement: .navigationBarTrailing) {
-                Button { navigationPath.append("members") } label: {
+                Button { path.wrappedValue.append("members") } label: {
                     Image(systemName: "person.2")
                         .font(.title3)
                         .foregroundStyle(.primary)
@@ -306,7 +390,7 @@ public struct SessionsHome: View {
                     // animating behind a sheet that is still up.
                     showApps = false
                     DispatchQueue.main.async {
-                        navigationPath.append("session:\(sessionID)")
+                        path.wrappedValue.append("session:\(sessionID)")
                     }
                 }
             }
@@ -348,8 +432,8 @@ public struct SessionsHome: View {
         // have just been changed by a voice take's agent pick or in an
         // actor's settings.
         .task(id: DefaultAgentKey(agentIDs: connectedAgentsStore?.agents.map(\.id) ?? [],
-                                  isOnTop: navigationPath.isEmpty && !showNewSession)) {
-            guard navigationPath.isEmpty, !showNewSession else { return }
+                                  isOnTop: isListVisible && !showNewSession)) {
+            guard isListVisible, !showNewSession else { return }
             await resolveDefaultAgent()
         }
         .onChange(of: teamcluService?.sessions.count) {

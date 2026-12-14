@@ -38,6 +38,9 @@ struct SessionListContent: View {
     let liveActivityStore: SessionLiveActivityStore?
     /// Backs each app session's "Open" button. Nil hides the button.
     var teamAppsStore: TeamAppsStore? = nil
+    /// The session open beside the list in the split layout, drawn
+    /// selected. Nil when the list is the whole screen.
+    var selectedSessionID: String? = nil
 
     @Environment(\.modelContext) private var modelContext
     /// The app being opened in the in-app browser from a row's button.
@@ -405,7 +408,11 @@ struct SessionListContent: View {
         // breaks the seamless-on-Mist treatment from sessions-list.jsx. Clear
         // the per-row fill and pin the hairline separator to the Hai token so
         // the only visible structure is the subtle inset rule under the title.
-        .listRowBackground(Color.clear)
+        .listRowBackground(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.amux.onyx.opacity(session.sessionId == selectedSessionID ? 0.06 : 0))
+                .padding(.horizontal, 6)
+        )
         .listRowSeparatorTint(Color.amux.hairline)
         .contextMenu {
             Button {
