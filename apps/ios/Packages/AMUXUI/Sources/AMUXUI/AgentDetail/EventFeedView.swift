@@ -212,7 +212,9 @@ public struct EventBubbleView: View {
     }
 
     private var selfUserBubble: some View {
-        let parsed = ParsedMessageContent.parse(event.text ?? "")
+        // Files named in the text (desktop tokens, bucket URLs) render from
+        // `event.attachments`; only what is left is parsed for other links.
+        let parsed = ParsedMessageContent.parse(MessageFiles.displayText(event.text ?? ""))
         // No "You" caption: the right edge and the cinnabar already say it,
         // and no IM labels your own messages.
         return VStack(alignment: .trailing, spacing: 2) {
@@ -231,7 +233,14 @@ public struct EventBubbleView: View {
                                 onTap: onTapQuote
                             )
                         }
-                        if let outboxID = event.outboxMessageID {
+                        if showsAttachments, !event.attachments.isEmpty {
+                            // The persisted refs: a new session's first
+                            // message, another device's send, a reload.
+                            MessageAttachmentsView(
+                                attachments: event.attachments,
+                                onTapImage: { fullscreenAttachment = $0 }
+                            )
+                        } else if let outboxID = event.outboxMessageID {
                             SentAttachmentsView(outboxMessageID: outboxID) { url, sid in
                                 fullscreenImageContext = FullscreenImageContext(
                                     initialURL: url, sessionID: sid
@@ -313,7 +322,18 @@ public struct EventBubbleView: View {
                             onTap: onTapQuote
                         )
                     }
-                    Text(Self.displayText(event.text ?? ""))
+                    // Their pictures, from wherever their client put them
+                    // (`MessageFiles`); the token lines naming them are not
+                    // shown as text.
+                    if showsAttachments, !event.attachments.isEmpty {
+                        MessageAttachmentsView(
+                            attachments: event.attachments,
+                            onTapImage: { fullscreenAttachment = $0 }
+                        )
+                    }
+                    let shownText = MessageFiles.displayText(event.text ?? "")
+                    if !shownText.isEmpty || event.attachments.isEmpty {
+                    Text(Self.displayText(shownText))
                         .font(.subheadline)
                         .foregroundStyle(Color.amux.onyx)
                         .textSelection(.enabled)
@@ -328,13 +348,14 @@ public struct EventBubbleView: View {
                                     Label("Reply", systemImage: "arrowshape.turn.up.left")
                                 }
                             }
-                            MessageContextMenu(text: MentionDisplayText.plainText(event.text ?? ""))
+                            MessageContextMenu(text: MentionDisplayText.plainText(shownText))
                             if let onSelect {
                                 Button { onSelect() } label: {
                                     Label("Select", systemImage: "checkmark.circle")
                                 }
                             }
                         }
+                    }
                 }
                 .frame(maxWidth: sizeClass == .regular ? 500 : 260, alignment: .leading)
                 Spacer(minLength: 0)
