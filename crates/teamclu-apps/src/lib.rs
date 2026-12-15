@@ -48,7 +48,7 @@ pub use cloud::{explain, Cloud, CloudError, Method};
 pub use daemon::{daemon_error_text, DaemonError, LocalDaemon, DAEMON_DOWN};
 pub use deploy::{
     deploy_failure_request, mint_git_credential, require_artifact_verification,
-    return_git_credential, DeployArgs, GitCredential,
+    return_git_credential, DeployArgs, GitCredential, DEPLOY_GIT_SYNC_HINT,
 };
 pub use error::{ErrorKind, OpError};
 pub use files::{

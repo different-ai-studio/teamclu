@@ -13,9 +13,8 @@ import type { AppRow } from '@/lib/backend/types'
  * Deploy, preview and uninstall, in the app's control panel.
  *
  * Deploy does not run the pipeline here: it hands the job to the app's agent as
- * a chat message (see `requestAgentDeploy`), so the user watches the agent
- * check, commit, push and publish in the conversation, and approves the
- * preflight through the native dialog the agent's tool raises.
+ * a chat message (see `requestAgentDeploy`). The agent checks the checkout and
+ * uses `amuxd app deploy` to run preflight and publish.
  */
 export function AppDeployActions({ app }: { app: AppRow }) {
   const { t } = useTranslation()
