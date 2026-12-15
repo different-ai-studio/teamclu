@@ -15,6 +15,8 @@ import { t } from "../../../lib/i18n";
 import { GlassHeader, GLASS_HEADER_HEIGHT } from "../../../ui/GlassHeader";
 import { HeaderBackButton } from "../../../ui/HeaderBackButton";
 import { colors, hai, radii, spacing, typography } from "../../../ui/theme";
+import { showActionSheet } from "../../../ui/action-sheet";
+import type { ConnectedAgent } from "../connected-agent-types";
 import {
   isActorScopedResource,
   type TeamEnvSecret,
@@ -52,6 +54,16 @@ export type ActorResourceListScreenProps = {
   /** When given, rows open their detail page (the drawer's team catalogs). */
   onOpen?: (item: TeamResourceDetailItem) => void;
   isRefreshing?: boolean;
+  /**
+   * The drawer's 技能 / MCP pages: the agents the caller can manage, and which
+   * one's installs the rows show. Given only for actor-scoped kinds.
+   */
+  agentPicker?: {
+    agents: ReadonlyArray<ConnectedAgent>;
+    selectedId: string | null;
+    isLoading: boolean;
+    onSelect: (agentId: string) => void;
+  };
 };
 
 export function resourceKindTitle(kind: TeamResourceKind): string {
@@ -122,12 +134,15 @@ export function ActorResourceListScreen({
   onRefresh,
   onOpen,
   isRefreshing = false,
+  agentPicker,
 }: ActorResourceListScreenProps) {
   const { t: tHook } = useTranslation();
   const isTeam = scope === "team";
   const rows =
     kind === "skills" ? skills ?? [] : kind === "mcp" ? servers ?? [] : envKeys ?? [];
   const isEmpty = rows.length === 0;
+  // With a picker but no agent there is nobody whose installs to badge.
+  const showInstalled = isTeam && (!agentPicker || agentPicker.selectedId !== null);
 
   return (
     <View style={styles.screen}>
@@ -166,6 +181,8 @@ export function ActorResourceListScreen({
           </Text>
         )}
 
+        {agentPicker ? <AgentPickerRow picker={agentPicker} /> : null}
+
         {errorMessage ? (
           <View style={styles.card}>
             <Text style={styles.errorText}>{errorMessage}</Text>
@@ -187,7 +204,7 @@ export function ActorResourceListScreen({
                     <OpenableRow onPress={onOpen ? () => onOpen({ kind: "skills", skill }) : undefined}>
                       <View style={styles.rowHeader}>
                         <Text style={styles.rowTitle}>{skill.slug}</Text>
-                        {isTeam && skill.installed ? <InstalledTag /> : null}
+                        {showInstalled && skill.installed ? <InstalledTag /> : null}
                         {skill.hasUpdate ? (
                           <Text style={styles.updateTag}>{tHook("UPDATE")}</Text>
                         ) : null}
@@ -224,7 +241,7 @@ export function ActorResourceListScreen({
                       <OpenableRow onPress={onOpen ? () => onOpen({ kind: "mcp", server }) : undefined}>
                         <View style={styles.rowHeader}>
                           <Text style={styles.rowTitle}>{server.name}</Text>
-                          {isTeam && server.installed ? <InstalledTag /> : null}
+                          {showInstalled && server.installed ? <InstalledTag /> : null}
                           <View style={styles.rowSpacer} />
                           <Text style={styles.rowMeta}>{server.transport.toUpperCase()}</Text>
                         </View>
@@ -298,12 +315,67 @@ function OpenableRow({
   );
 }
 
+/** The desktop's agent dropdown above Skills / MCP: whose installs these are. */
+function AgentPickerRow({ picker }: { picker: NonNullable<ActorResourceListScreenProps["agentPicker"]> }) {
+  const { t: tHook } = useTranslation();
+  const selected = picker.agents.find((agent) => agent.agentId === picker.selectedId) ?? null;
+  const label = selected
+    ? selected.displayName
+    : picker.isLoading
+      ? tHook("Loading agents…")
+      : tHook("No agents you can manage");
+  const canPick = picker.agents.length > 0;
+  const open = () => {
+    if (!canPick) return;
+    showActionSheet(
+      picker.agents.map((agent) => ({
+        label: agent.displayName,
+        checked: agent.agentId === picker.selectedId,
+        run: () => picker.onSelect(agent.agentId),
+      })),
+      { cancelLabel: tHook("Cancel"), title: tHook("Agent") },
+    );
+  };
+  return (
+    <Pressable
+      accessibilityLabel={tHook("Agent")}
+      accessibilityRole="button"
+      disabled={!canPick}
+      onPress={open}
+      style={({ pressed }) => [styles.card, styles.agentRow, pressed ? styles.pressed : null]}
+    >
+      <Ionicons color={colors.basalt} name="hardware-chip-outline" size={18} />
+      <Text numberOfLines={1} style={[styles.agentLabel, selected ? null : styles.agentPlaceholder]}>
+        {label}
+      </Text>
+      {canPick ? <Ionicons color={colors.slate} name="chevron-expand" size={16} /> : null}
+    </Pressable>
+  );
+}
+
 function InstalledTag() {
   const { t: tHook } = useTranslation();
   return <Text style={styles.installedTag}>{tHook("INSTALLED")}</Text>;
 }
 
 const styles = StyleSheet.create({
+  agentLabel: {
+    color: colors.onyx,
+    flex: 1,
+    ...typography.body,
+    fontWeight: "600",
+  },
+  agentPlaceholder: {
+    color: colors.slate,
+    fontWeight: "400",
+  },
+  agentRow: {
+    alignItems: "center",
+    flexDirection: "row",
+    gap: spacing.sm,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.md,
+  },
   card: {
     backgroundColor: colors.paper,
     borderColor: colors.hairline,
