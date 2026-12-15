@@ -234,8 +234,9 @@ impl CronScheduler {
             .map(str::to_string);
 
         // Create the cloud session before the (cold-starting) runtime spawn so
-        // the UI can open it seconds after "Run now". Best effort: prompt-await
-        // creates it later if this fails.
+        // the UI can open it seconds after "Run now". Refused when no local
+        // runtime is up, so that case does not leave an empty session.
+        // Best effort otherwise: prompt-await creates it later if this fails.
         match executor
             .prepare_session(&session_key, Some(&job.name))
             .await
