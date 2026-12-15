@@ -1042,6 +1042,16 @@
         }
       }
     },
+    "Choose Photo": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择照片"
+          }
+        }
+      }
+    },
     "Choose a team": {
       "localizations": {
         "zh-Hans": {
@@ -1288,6 +1298,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法加载该图片。"
+          }
+        }
+      }
+    },
+    "Could not update the photo.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "头像更新失败。"
           }
         }
       }
@@ -3640,6 +3660,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "移除"
+          }
+        }
+      }
+    },
+    "Remove Photo": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除头像"
           }
         }
       }

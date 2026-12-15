@@ -177,7 +177,10 @@ export function registerActors(router) {
     const body = ctx.json ?? {};
     await ctx.repository.updateOwnedAgentProfile(agentActorId, {
       displayName: body.displayName ?? null,
-      avatarUrl: body.avatarUrl ?? null,
+      // Absent means "leave the avatar alone"; null or "" clears it. The
+      // desktop's rename/visibility calls never send it, so collapsing a
+      // missing key to null here would wipe the avatar on every rename.
+      avatarUrl: Object.hasOwn(body, "avatarUrl") ? (body.avatarUrl ?? null) : undefined,
       description: body.description ?? null,
       visibility: body.visibility ?? null,
     });

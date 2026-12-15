@@ -11,6 +11,19 @@ function api(fetchImpl: ReturnType<typeof vi.fn>) {
 }
 
 describe("createActorsApi", () => {
+  it("updateOwnedAgentAvatar PATCHes only the avatar, with an explicit null to clear", async () => {
+    const fetchImpl = vi.fn().mockImplementation(async () => new Response(null, { status: 204 }));
+
+    await api(fetchImpl).updateOwnedAgentAvatar("agent-1", "https://cdn.test/a.jpg");
+    await api(fetchImpl).updateOwnedAgentAvatar("agent-1", null);
+
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe("https://cloud.test/v1/agents/agent-1");
+    expect(init.method).toBe("PATCH");
+    expect(JSON.parse(init.body)).toEqual({ avatarUrl: "https://cdn.test/a.jpg" });
+    expect(JSON.parse(fetchImpl.mock.calls[1][1].body)).toEqual({ avatarUrl: null });
+  });
+
   it("listActors GETs the team directory and maps the cloud shape", async () => {
     const fetchImpl = vi.fn().mockResolvedValue(
       new Response(

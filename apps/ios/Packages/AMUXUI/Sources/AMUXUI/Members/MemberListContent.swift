@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import PhotosUI
 import AMUXCore
 import AMUXSharedUI
 
@@ -498,6 +499,11 @@ struct ActorDetailView: View {
     @State private var newSessionIntent: NewSessionIntent?
     /// The full-size avatar, opened from the hero; lists only load thumbnails.
     @State private var avatarViewerURL: URL?
+    /// The owner's avatar picker for an agent they own.
+    @State private var showAgentPhotoPicker = false
+    @State private var agentPhotoItem: PhotosPickerItem?
+    @State private var isUpdatingAgentAvatar = false
+    @State private var agentAvatarError: String?
     @Environment(AppOnboardingCoordinator.self) private var onboarding: AppOnboardingCoordinator?
     /// Nil until the first fetch lands, so the stat row can tell "loading"
     /// from a genuine zero. Agents only — a person installs none of these.
@@ -553,7 +559,14 @@ struct ActorDetailView: View {
         return connectedAgentsStore?.agents.first(where: { $0.id == actor.actorId })?.isOwner ?? false
     }
 
-        private var canManageWorkspaces: Bool {
+        /// Only the agent's owner may change its avatar (the server checks again).
+    /// The upload lands in the owner's own avatars folder, so without a
+    /// signed-in actor id there is nowhere to put it.
+    private var canEditAgentAvatar: Bool {
+        isAgentOwner && !(currentActorID ?? "").isEmpty
+    }
+
+    private var canManageWorkspaces: Bool {
         !routeActorID.isEmpty &&
         mqtt.connectionState == .connected
     }
@@ -1038,6 +1051,9 @@ struct ActorDetailView: View {
                             IdeaImageViewer(urls: [avatarViewerURL], index: 0)
                         }
                     }
+                if canEditAgentAvatar {
+                    agentAvatarControls
+                }
                 Text(actor.displayName)
                     .font(.system(size: 24, weight: .bold))
                     .foregroundStyle(.primary)
@@ -1071,6 +1087,89 @@ struct ActorDetailView: View {
         .listRowSeparator(.hidden)
         .listRowBackground(Color.clear)
         .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+    }
+
+    @ViewBuilder
+    private var agentAvatarControls: some View {
+        VStack(spacing: 4) {
+            if isUpdatingAgentAvatar {
+                ProgressView()
+                    .controlSize(.small)
+                    .frame(height: 18)
+            } else if actor.avatarURL?.isEmpty == false {
+                Menu {
+                    Button {
+                        showAgentPhotoPicker = true
+                    } label: {
+                        Label(String(localized: "Choose Photo"), systemImage: "photo.on.rectangle")
+                    }
+                    Button(role: .destructive) {
+                        Task { await updateAgentAvatar(imageData: nil) }
+                    } label: {
+                        Label(String(localized: "Remove Photo"), systemImage: "trash")
+                    }
+                } label: {
+                    agentAvatarControlLabel
+                }
+            } else {
+                Button {
+                    showAgentPhotoPicker = true
+                } label: {
+                    agentAvatarControlLabel
+                }
+                .buttonStyle(.plain)
+            }
+            if let agentAvatarError {
+                Text(agentAvatarError)
+                    .font(.footnote)
+                    .foregroundStyle(Color.amux.cinnabarDeep)
+                    .multilineTextAlignment(.center)
+            }
+        }
+        .photosPicker(isPresented: $showAgentPhotoPicker, selection: $agentPhotoItem, matching: .images)
+        .onChange(of: agentPhotoItem) { _, item in
+            guard let item else { return }
+            agentPhotoItem = nil
+            Task { await loadAgentPhoto(item) }
+        }
+        .accessibilityIdentifier("actorDetail.changeAgentAvatar")
+    }
+
+    private var agentAvatarControlLabel: some View {
+        Text("Change Photo")
+            .font(.system(size: 13.5, weight: .semibold))
+            .foregroundStyle(Color.amux.cinnabar)
+    }
+
+    private func loadAgentPhoto(_ item: PhotosPickerItem) async {
+        do {
+            guard let data = try await item.loadTransferable(type: Data.self),
+                  // Same 1024px JPEG the profile editor uploads.
+                  let jpeg = AvatarImagePreparation.uploadJPEG(from: data) else {
+                agentAvatarError = String(localized: "Could not load that image.")
+                return
+            }
+            await updateAgentAvatar(imageData: jpeg)
+        } catch {
+            agentAvatarError = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func updateAgentAvatar(imageData: Data?) async {
+        guard canEditAgentAvatar, let uploader = currentActorID, !isUpdatingAgentAvatar else { return }
+        isUpdatingAgentAvatar = true
+        agentAvatarError = nil
+        defer { isUpdatingAgentAvatar = false }
+        let ok = await store.updateOwnedAgentAvatar(
+            agentID: actor.actorId,
+            uploaderActorID: uploader,
+            imageData: imageData
+        )
+        if !ok {
+            agentAvatarError = store.errorMessage
+                ?? String(localized: "Could not update the photo.")
+        }
     }
 
     private var heroAvatar: some View {
