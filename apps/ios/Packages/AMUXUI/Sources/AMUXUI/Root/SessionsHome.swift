@@ -102,6 +102,14 @@ public struct SessionsHome: View {
     /// they can reach. Names the bottom bar's placeholder and is the agent
     /// the new-session sheet starts with.
     @State private var defaultAgentID: String?
+    /// The Skills/MCP catalogs' chosen agent (see `ResourceSubjectAgent`); the
+    /// skill page in the detail column reads installs for the same one.
+    @AppStorage(ResourceSubjectAgent.storageKey) private var storedResourceAgentID = ""
+    private var resourceSubjectAgentID: String? {
+        ResourceSubjectAgent.pick(agents: connectedAgentsStore?.agents ?? [],
+                                  stored: storedResourceAgentID.isEmpty ? nil : storedResourceAgentID,
+                                  preferred: defaultAgentID)
+    }
 
     @Namespace private var sheetTransition
 
@@ -303,7 +311,8 @@ public struct SessionsHome: View {
     private func columnDetailPage(_ detail: ColumnDetail) -> some View {
         switch detail {
         case .skill(let skill):
-            TeamSkillDetailView(skill: skill, teamID: activeTeam?.id, actorID: currentActorID,
+            TeamSkillDetailView(skill: skill, teamID: activeTeam?.id,
+                                actorID: resourceSubjectAgentID,
                                 repository: teamResourceRepository)
         case .mcp(let server):
             TeamMcpServerDetailView(server: server)
@@ -719,17 +728,20 @@ public struct SessionsHome: View {
         } else if id == "skills" {
             TeamResourceCatalogView(kind: .skills,
                                     teamID: activeTeam?.id,
-                                    actorID: currentActorID,
-                                    repository: teamResourceRepository)
+                                    repository: teamResourceRepository,
+                                    agents: connectedAgentsStore?.agents ?? [],
+                                    preferredAgentID: defaultAgentID,
+                                    reloadAgents: { await connectedAgentsStore?.reload() })
         } else if id == "team-mcp" {
             TeamResourceCatalogView(kind: .mcp,
                                     teamID: activeTeam?.id,
-                                    actorID: currentActorID,
-                                    repository: teamResourceRepository)
+                                    repository: teamResourceRepository,
+                                    agents: connectedAgentsStore?.agents ?? [],
+                                    preferredAgentID: defaultAgentID,
+                                    reloadAgents: { await connectedAgentsStore?.reload() })
         } else if id == "team-env" {
             TeamResourceCatalogView(kind: .env,
                                     teamID: activeTeam?.id,
-                                    actorID: currentActorID,
                                     repository: teamResourceRepository)
         } else if id == "documents" {
             TeamDocumentsScreen(teamID: activeTeam?.id,

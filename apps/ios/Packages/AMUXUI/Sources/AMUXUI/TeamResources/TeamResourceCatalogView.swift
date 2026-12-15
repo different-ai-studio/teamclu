@@ -3,7 +3,7 @@ import AMUXCore
 import AMUXSharedUI
 
 /// The team-wide catalog the drawer opens: every skill or MCP server the team
-/// has published (installed ones marked for the viewer), or the team's
+/// has published (installed ones marked for the chosen agent), or the team's
 /// environment keys.
 ///
 /// Read-only, like `ActorResourceListView`: installing writes a local
@@ -11,9 +11,25 @@ import AMUXSharedUI
 struct TeamResourceCatalogView: View {
     let kind: TeamResourceKind
     let teamID: String?
-    /// The viewer. Decides what reads as installed.
-    let actorID: String?
     let repository: (any TeamResourceRepository)?
+    /// The team's agents the viewer can see. Skills and MCP installs belong to
+    /// an agent, so those two lists speak for one picked from these, like the
+    /// desktop's agent menu (`ResourceSubjectAgent`).
+    var agents: [ConnectedAgent] = []
+    /// The member's default agent: the first choice when nothing is stored.
+    var preferredAgentID: String?
+    /// Fetches `agents` when they have not been loaded yet.
+    var reloadAgents: (() async -> Void)?
+
+    @AppStorage(ResourceSubjectAgent.storageKey) private var storedAgentID = ""
+
+    private var usesAgent: Bool { kind != .env }
+    private var manageableAgents: [ConnectedAgent] { ResourceSubjectAgent.manageable(agents) }
+    /// The agent whose installs the list marks; nil until one exists.
+    private var subjectAgentID: String? {
+        ResourceSubjectAgent.pick(agents: agents, stored: storedAgentID.isEmpty ? nil : storedAgentID,
+                                  preferred: preferredAgentID)
+    }
 
     /// Set in the middle column of the wide layout: rows open their page in
     /// the detail column. On a phone the rows are read-only.
@@ -28,6 +44,9 @@ struct TeamResourceCatalogView: View {
 
     var body: some View {
         List {
+            if usesAgent {
+                Section { agentMenu }
+            }
             if let errorMessage {
                 Section {
                     Text(errorMessage)
@@ -63,7 +82,51 @@ struct TeamResourceCatalogView: View {
         .toolbarBackground(Color.amux.mist, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .refreshable { await load() }
-        .task { await load() }
+        .task(id: subjectAgentID) { await load() }
+        .task {
+            if usesAgent, agents.isEmpty { await reloadAgents?() }
+        }
+    }
+
+    /// "Agent: 名字 ⌄", the desktop's selector at the top of Skills and MCP.
+    @ViewBuilder
+    private var agentMenu: some View {
+        if manageableAgents.isEmpty {
+            Label {
+                Text(verbatim: agents.isEmpty ? "正在载入 Agent…" : "没有可管理的 Agent")
+                    .foregroundStyle(.secondary)
+            } icon: {
+                Image(systemName: "cpu")
+            }
+        } else {
+            Menu {
+                ForEach(manageableAgents) { agent in
+                    Button {
+                        storedAgentID = agent.id
+                    } label: {
+                        if agent.id == subjectAgentID {
+                            Label(agent.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(agent.displayName)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "cpu")
+                        .foregroundStyle(.secondary)
+                    Text(manageableAgents.first { $0.id == subjectAgentID }?.displayName ?? "选择 Agent")
+                        .foregroundStyle(Color.amux.onyx)
+                        .lineLimit(1)
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("teamResources.agentMenu")
+        }
     }
 
     @ViewBuilder
@@ -114,10 +177,10 @@ struct TeamResourceCatalogView: View {
         switch kind {
         case .skills:
             let installed = skills.filter(\.installed).count
-            return "\(skills.count) 个技能 · 已安装 \(installed)"
+            return subjectAgentID == nil ? "\(skills.count) 个技能" : "\(skills.count) 个技能 · 已安装 \(installed)"
         case .mcp:
             let installed = servers.filter(\.installed).count
-            return "\(servers.count) 个服务 · 已安装 \(installed)"
+            return subjectAgentID == nil ? "\(servers.count) 个服务" : "\(servers.count) 个服务 · 已安装 \(installed)"
         case .env:
             return "\(envKeys.count) 个密钥"
         }
@@ -166,9 +229,9 @@ struct TeamResourceCatalogView: View {
         do {
             switch kind {
             case .skills:
-                skills = try await repository.listSkills(teamID: teamID, actorID: actorID)
+                skills = try await repository.listSkills(teamID: teamID, actorID: subjectAgentID)
             case .mcp:
-                servers = try await repository.listMcpServers(teamID: teamID, actorID: actorID)
+                servers = try await repository.listMcpServers(teamID: teamID, actorID: subjectAgentID)
             case .env:
                 envKeys = try await repository.listEnvSecrets(teamID: teamID)
             }
