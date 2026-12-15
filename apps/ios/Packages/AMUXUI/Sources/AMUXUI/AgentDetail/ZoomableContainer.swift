@@ -27,6 +27,8 @@ struct ZoomableContainer<Content: View>: View {
             .highPriorityGesture(pan, including: isZoomed ? .all : .none)
             .onTapGesture(count: 2) { toggleZoom() }
             .accessibilityAction(named: Text("Zoom")) { toggleZoom() }
+            // Tells `ImageViewerScaffold` a drag now pans, not closes.
+            .preference(key: ImageViewerZoomedKey.self, value: isZoomed)
     }
 
     private var magnify: some Gesture {
