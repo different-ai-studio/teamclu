@@ -1,9 +1,8 @@
-import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { Eye, Globe, Loader2, Rocket, Sparkles } from 'lucide-react'
-import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { deployDisabledReason, isDeployInFlight } from '@/lib/apps/app-list-helpers'
+import { useAppDeployRequestPending } from '@/lib/apps/app-deploy-request-state'
 import { requestAgentDeploy } from '@/lib/apps/app-deploy-prompt'
 import { openAppPreview } from '@/lib/tabs/app-tabs'
 import { AppDeploymentControl } from './AppDeploymentControl'
@@ -19,31 +18,13 @@ import type { AppRow } from '@/lib/backend/types'
  */
 export function AppDeployActions({ app }: { app: AppRow }) {
   const { t } = useTranslation()
-  const [requesting, setRequesting] = React.useState(false)
+  const requesting = useAppDeployRequestPending(app.id)
 
   const blocked = deployDisabledReason(app)
   const inFlight = isDeployInFlight(app)
   const deployDisabled = requesting || inFlight || app.provisionStatus !== 'ready' || !!blocked
   const previewUrl = app.publicUrl ?? app.fcEndpoint
   const previewDisabled = !previewUrl || app.fcStatus !== 'live'
-
-  const handleDeploy = async () => {
-    if (deployDisabled) return
-    setRequesting(true)
-    try {
-      const sessionId = await requestAgentDeploy(app)
-      if (!sessionId) {
-        toast.error(t('apps.deployPromptFailed', '没能把部署请求发给 AI，请打开应用会话后重试。'))
-      }
-    } catch (error) {
-      toast.error(
-        t('apps.deployPromptFailed', '没能把部署请求发给 AI，请打开应用会话后重试。'),
-        { description: error instanceof Error ? error.message : String(error) },
-      )
-    } finally {
-      setRequesting(false)
-    }
-  }
 
   const liveUrl = app.fcStatus === 'live' ? (app.publicUrl ?? app.fcEndpoint ?? null) : null
 
@@ -54,7 +35,7 @@ export function AppDeployActions({ app }: { app: AppRow }) {
           type="button"
           size="sm"
           disabled={deployDisabled}
-          onClick={() => void handleDeploy()}
+          onClick={() => void requestAgentDeploy(app)}
           title={t('apps.deployViaAgentHint', '发一条消息让 AI 检查、提交并部署')}
           data-testid="app-deploy-actions-deploy"
           className="h-8 gap-1.5 rounded-[7px] text-[12.5px]"
@@ -64,7 +45,7 @@ export function AppDeployActions({ app }: { app: AppRow }) {
           ) : (
             <Rocket className="h-3.5 w-3.5" />
           )}
-          {inFlight ? t('apps.deploying', '部署中…') : t('apps.deploy', '部署')}
+          {requesting || inFlight ? t('apps.deploying', '部署中…') : t('apps.deploy', '部署')}
         </Button>
         <Button
           type="button"

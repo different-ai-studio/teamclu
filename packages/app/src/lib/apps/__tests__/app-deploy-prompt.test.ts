@@ -1,14 +1,20 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createStore } from 'zustand/vanilla'
+import { MessageKind } from '@/lib/proto/teamclu_pb'
+import type { Message } from '@/lib/proto/teamclu_pb'
+import type { OutboxEntry } from '@/stores/outbox-store'
+import { useAppDeployRequestStore } from '../app-deploy-request-state'
 import type { AppRow } from '@/lib/backend/types'
 
 const mocks = vi.hoisted(() => ({
   activeSessionId: null as string | null,
-  appIdBySessionId: {} as Record<string, string>,
   recordAppSession: vi.fn(),
   switchToSession: vi.fn(),
   ensureAppSession: vi.fn(),
   createAppSessionShell: vi.fn(),
   send: vi.fn(),
+  refreshApp: vi.fn(),
+  toastError: vi.fn(),
 }))
 
 vi.mock('@/lib/i18n', () => ({
@@ -20,14 +26,19 @@ vi.mock('@/lib/i18n', () => ({
 vi.mock('@/stores/session-selection-store', () => ({
   useSessionSelectionStore: { getState: () => ({ activeSessionId: mocks.activeSessionId }) },
 }))
-vi.mock('@/stores/apps-store', () => ({
-  useAppsStore: {
-    getState: () => ({
-      appIdBySessionId: mocks.appIdBySessionId,
-      recordAppSession: mocks.recordAppSession,
-    }),
-  },
+const apps = createStore(() => ({
+  items: [] as AppRow[],
+  appIdBySessionId: {} as Record<string, string>,
+  recordAppSession: mocks.recordAppSession,
+  refreshApp: mocks.refreshApp,
 }))
+const outbox = createStore(() => ({ byId: {} as Record<string, Partial<OutboxEntry>> }))
+const messages = createStore(() => ({ messages: {} as Record<string, Partial<Message>[]> }))
+
+vi.mock('@/stores/apps-store', () => ({ useAppsStore: apps }))
+vi.mock('@/stores/outbox-store', () => ({ useOutboxStore: outbox }))
+vi.mock('@/stores/session-message-store', () => ({ useSessionMessageStore: messages }))
+vi.mock('sonner', () => ({ toast: { error: mocks.toastError } }))
 vi.mock('@/stores/ui', () => ({
   useUIStore: { getState: () => ({ switchToSession: mocks.switchToSession }) },
 }))
@@ -46,11 +57,21 @@ const app = { id: 'app-1', teamId: 't', name: ' Alpha ' } as AppRow
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.activeSessionId = null
-  mocks.appIdBySessionId = {}
+  apps.setState({ items: [app], appIdBySessionId: {} })
+  outbox.setState({ byId: {} })
+  messages.setState({ messages: {} })
+  mocks.refreshApp.mockResolvedValue(undefined)
   mocks.send.mockResolvedValue('msg-1')
   mocks.switchToSession.mockImplementation(async (id: string) => {
     mocks.activeSessionId = id
   })
+})
+
+afterEach(() => {
+  // Complete any deployment left active by a send-routing test.
+  apps.setState({ items: apps.getState().items.map(row => ({ ...row, fcStatus: 'building' })) })
+  apps.setState({ items: apps.getState().items.map(row => ({ ...row, fcStatus: 'live' })) })
+  vi.useRealTimers()
 })
 
 describe('deployPromptForApp', () => {
@@ -63,9 +84,166 @@ describe('deployPromptForApp', () => {
 })
 
 describe('requestAgentDeploy', () => {
+  it('sends once for rapid requests from the app panel and a redeploy entry', async () => {
+    mocks.activeSessionId = 's-open'
+    apps.setState({ appIdBySessionId: { 's-open': 'app-1' } })
+
+    await Promise.all([
+      requestAgentDeploy(app),
+      requestAgentDeploy({ ...app, envPendingRedeploy: true }),
+    ])
+
+    expect(mocks.send).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the request pending after enqueue while the server is still idle', async () => {
+    mocks.activeSessionId = 's-open'
+    apps.setState({ appIdBySessionId: { 's-open': 'app-1' } })
+
+    await requestAgentDeploy(app)
+    await requestAgentDeploy({ ...app, authModePendingRedeploy: true })
+
+    expect(mocks.send).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets different apps enqueue independently to their own sessions', async () => {
+    const other = { ...app, id: 'app-2', name: 'Beta' }
+    apps.setState({ items: [app, other] })
+    mocks.ensureAppSession.mockImplementation(async (row: AppRow) => row.id)
+    const destinations: [string | null, string][] = []
+    mocks.send.mockImplementation(async (prompt: string) => {
+      destinations.push([mocks.activeSessionId, prompt.includes('Alpha') ? 'Alpha' : 'Beta'])
+      return crypto.randomUUID()
+    })
+
+    await expect(Promise.all([requestAgentDeploy(app), requestAgentDeploy(other)]))
+      .resolves.toEqual(['app-1', 'app-2'])
+    expect(destinations).toEqual(expect.arrayContaining([['app-1', 'Alpha'], ['app-2', 'Beta']]))
+  })
+
+  it('releases the app to retry after an enqueue error', async () => {
+    mocks.activeSessionId = 's-open'
+    apps.setState({ appIdBySessionId: { 's-open': app.id } })
+    mocks.send.mockRejectedValueOnce(new Error('enqueue failed'))
+
+    await expect(requestAgentDeploy(app)).resolves.toBeNull()
+    expect(mocks.toastError).toHaveBeenCalledTimes(1)
+    await expect(requestAgentDeploy(app)).resolves.toBe('s-open')
+    expect(mocks.send).toHaveBeenCalledTimes(2)
+  })
+
+  it('releases the app if the outbox cannot deliver the prompt', async () => {
+    mocks.activeSessionId = 's-open'
+    apps.setState({ appIdBySessionId: { 's-open': app.id } })
+    await requestAgentDeploy(app)
+
+    outbox.setState({ byId: { 'msg-1': { state: 'failed' } } })
+    mocks.send.mockResolvedValueOnce('msg-2')
+    expect(mocks.toastError).toHaveBeenCalledTimes(1)
+    await expect(requestAgentDeploy(app)).resolves.toBe('s-open')
+  })
+
+  it.each(['live', 'deploy_error'])('allows retries after the server reaches %s', async fcStatus => {
+    mocks.activeSessionId = 's-open'
+    apps.setState({ appIdBySessionId: { 's-open': app.id } })
+    await requestAgentDeploy(app)
+    apps.setState({ items: [{ ...app, fcStatus: 'building' }] })
+
+    await expect(requestAgentDeploy(app)).resolves.toBeNull()
+    expect(mocks.send).toHaveBeenCalledTimes(1)
+
+    const completed = { ...app, fcStatus }
+    apps.setState({ items: [completed] })
+    await expect(requestAgentDeploy(completed)).resolves.toBe('s-open')
+    expect(mocks.send).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps blocking while an older app snapshot briefly replaces a building row', async () => {
+    const live = { ...app, fcStatus: 'live', updatedAt: '2026-12-15T10:00:00Z' }
+    mocks.activeSessionId = 's-open'
+    apps.setState({ items: [live], appIdBySessionId: { 's-open': app.id } })
+    await requestAgentDeploy(live)
+
+    apps.setState({ items: [{ ...live, fcStatus: 'building', updatedAt: '2026-12-15T10:00:01Z' }] })
+    apps.setState({ items: [live] })
+    await expect(requestAgentDeploy(live)).resolves.toBeNull()
+
+    const completed = { ...live, updatedAt: '2026-12-15T10:00:02Z' }
+    apps.setState({ items: [completed] })
+    await expect(requestAgentDeploy(completed)).resolves.toBe('s-open')
+  })
+
+  it('recognizes a fast failed redeploy even when the previous deployment also failed', async () => {
+    const previousFailure = {
+      ...app,
+      fcStatus: 'deploy_error',
+      deployProgress: {
+        attemptId: 'old-attempt',
+        phase: 'failed',
+        approval: 'unknown',
+        startedAt: null,
+        lastPublishedAt: null,
+        lastPublishedRevision: null,
+      },
+    } satisfies AppRow
+    mocks.activeSessionId = 's-open'
+    apps.setState({ items: [previousFailure], appIdBySessionId: { 's-open': app.id } })
+    await requestAgentDeploy(previousFailure)
+
+    const preflight = {
+      ...previousFailure,
+      deployProgress: { ...previousFailure.deployProgress, attemptId: 'next-attempt', phase: 'preflight_pending' },
+    } satisfies AppRow
+    apps.setState({ items: [preflight] })
+    await expect(requestAgentDeploy(preflight)).resolves.toBeNull()
+
+    const failed: AppRow = { ...preflight, deployProgress: { ...preflight.deployProgress, phase: 'failed' } }
+    apps.setState({ items: [failed] })
+    await expect(requestAgentDeploy(failed)).resolves.toBe('s-open')
+    expect(mocks.send).toHaveBeenCalledTimes(2)
+  })
+
+  it('polls until deployment completes even after leaving the app’s team', async () => {
+    vi.useFakeTimers()
+    mocks.activeSessionId = 's-open'
+    apps.setState({ appIdBySessionId: { 's-open': app.id } })
+    await requestAgentDeploy(app)
+
+    apps.setState({ items: [] })
+    mocks.refreshApp.mockResolvedValueOnce({ ...app, fcStatus: 'building' })
+    await vi.advanceTimersByTimeAsync(5_000)
+    await expect(requestAgentDeploy(app)).resolves.toBeNull()
+
+    mocks.refreshApp.mockResolvedValueOnce({ ...app, fcStatus: 'live' })
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(useAppDeployRequestStore.getState().pendingByAppId[app.id]).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(mocks.refreshApp).toHaveBeenCalledTimes(2)
+  })
+
+  it('refreshes the app when the agent replies and allows retry if deployment never started', async () => {
+    mocks.activeSessionId = 's-open'
+    apps.setState({ appIdBySessionId: { 's-open': app.id } })
+    await requestAgentDeploy(app)
+
+    messages.setState({ messages: {
+      's-open': [{ kind: MessageKind.AGENT_REPLY, replyToMessageId: 'another-prompt' }],
+    } })
+    await expect(requestAgentDeploy(app)).resolves.toBeNull()
+
+    messages.setState({ messages: {
+      's-open': [{ kind: MessageKind.AGENT_REPLY, replyToMessageId: 'msg-1' }],
+    } })
+    await vi.waitFor(() => {
+      expect(mocks.refreshApp).toHaveBeenCalledWith(app.id)
+      expect(useAppDeployRequestStore.getState().pendingByAppId[app.id]).toBeUndefined()
+    })
+    await expect(requestAgentDeploy(app)).resolves.toBe('s-open')
+  })
+
   it('sends into the open session when it belongs to this app', async () => {
     mocks.activeSessionId = 's-open'
-    mocks.appIdBySessionId = { 's-open': 'app-1' }
+    apps.setState({ appIdBySessionId: { 's-open': 'app-1' } })
     await expect(requestAgentDeploy(app)).resolves.toBe('s-open')
     expect(mocks.ensureAppSession).not.toHaveBeenCalled()
     expect(mocks.switchToSession).not.toHaveBeenCalled()
