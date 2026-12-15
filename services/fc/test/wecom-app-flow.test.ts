@@ -30,7 +30,7 @@ test("a WeCom app callback can be claimed and redeemed once across app login ins
   const make = () => createWecomAppFlow({
     store, silentSuiteId: "wwsuite", qrSuiteId: "wwlogin", apiOrigin: "https://api.example.test", loginOrigin: "https://login.example.test",
     bindingForOrg: async () => active ? { tenantId: "wpbound" } : null,
-    resolveIdentity: async () => { exchanged++; return { sub: "member", email: "member@teamclu.wecom" }; },
+    resolveIdentity: async () => { exchanged++; return { sub: "member" }; },
   });
   const first = make();
   const second = make();
