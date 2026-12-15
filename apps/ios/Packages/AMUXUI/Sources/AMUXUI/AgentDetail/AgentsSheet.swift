@@ -56,7 +56,7 @@ struct AgentsSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    ToolbarIconButton(.close, "Done") { dismiss() }
+                    ToolbarIconButton(.confirm, "Done") { dismiss() }
                 }
             }
             .alert(

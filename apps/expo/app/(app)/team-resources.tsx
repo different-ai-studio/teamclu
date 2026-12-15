@@ -1,13 +1,22 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 
-import { useOnboarding } from "../_layout";
+import { useConnectedAgentsStore, useOnboarding } from "../_layout";
+import { createActorsApi } from "../../src/features/actors/actor-api";
+import type { ConnectedAgentsStoreState } from "../../src/features/actors/connected-agents-store";
+import {
+  loadStoredSubjectAgentId,
+  manageableAgents,
+  pickSubjectAgent,
+  saveStoredSubjectAgentId,
+} from "../../src/features/actors/resource-subject-agent";
 import { ActorResourceListScreen } from "../../src/features/actors/screens/ActorResourceListScreen";
 import {
   createTeamResourcesApi,
   type TeamEnvSecret,
   type TeamMcpServer,
+  isActorScopedResource,
   type TeamResourceKind,
   type TeamSkill,
 } from "../../src/features/actors/team-resources-api";
@@ -18,10 +27,20 @@ function parseKind(value: unknown): TeamResourceKind {
   return value === "mcp" || value === "env" ? value : "skills";
 }
 
+const noopSubscribe = () => () => {};
+const emptyAgentsState: ConnectedAgentsStoreState = {
+  agents: [],
+  presenceByAgentId: new Map(),
+  isLoading: false,
+  errorMessage: null,
+};
+const getEmptyAgentsState = () => emptyAgentsState;
+
 /**
  * The nav drawer's 技能 / MCP / 密钥保险箱 pages: the whole team catalog, not
- * one actor's installs. `installed` is decorated for the caller's own member
- * actor, so the badge means "I have it".
+ * one actor's installs. Skills and MCP are installed per agent, so — like the
+ * desktop — those two pick an agent first and badge the rows with its
+ * installs. Env has no actor dimension.
  */
 export default function TeamResourcesRoute() {
   const { t } = useTranslation();
@@ -30,7 +49,62 @@ export default function TeamResourcesRoute() {
   const params = useLocalSearchParams<{ kind?: string }>();
   const kind = parseKind(params.kind);
   const teamId = state.currentTeam?.id ?? "";
-  const actorId = state.currentMemberActorId ?? null;
+  const usesAgent = isActorScopedResource(kind);
+
+  const agentsStore = useConnectedAgentsStore();
+  const agentsState = useSyncExternalStore(
+    agentsStore?.subscribe ?? noopSubscribe,
+    agentsStore?.getState ?? getEmptyAgentsState,
+    agentsStore?.getState ?? getEmptyAgentsState,
+  );
+  const agents = useMemo(() => manageableAgents(agentsState.agents), [agentsState.agents]);
+  const [storedAgentId, setStoredAgentId] = useState<string | null | undefined>(undefined);
+  const [defaultAgentId, setDefaultAgentId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!usesAgent) return;
+    let cancelled = false;
+    void loadStoredSubjectAgentId().then((id) => {
+      if (!cancelled) setStoredAgentId(id);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [usesAgent]);
+
+  useEffect(() => {
+    if (!usesAgent || !teamId) return;
+    let cancelled = false;
+    createActorsApi({ getAccessToken: cloudAccessToken(cloudAuth) })
+      .getEffectiveDefaultAgent(teamId)
+      .then((id) => {
+        if (!cancelled) setDefaultAgentId(id);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [teamId, usesAgent]);
+
+  // The store is filled when the drawer's sessions page mounts; reload if empty.
+  useEffect(() => {
+    if (usesAgent && agentsStore && agentsState.agents.length === 0 && !agentsState.isLoading) {
+      void agentsStore.reload();
+    }
+    // Only on entry: a team with no agents must not reload forever.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agentsStore, usesAgent]);
+
+  const actorId = usesAgent
+    ? pickSubjectAgent(agentsState.agents, storedAgentId ?? null, defaultAgentId)
+    : null;
+  // Wait for the stored pick before the first fetch, so it does not load twice.
+  const agentReady = !usesAgent || storedAgentId !== undefined;
+
+  const selectAgent = (agentId: string) => {
+    setStoredAgentId(agentId);
+    void saveStoredSubjectAgentId(agentId);
+  };
 
   const [skills, setSkills] = useState<TeamSkill[]>([]);
   const [servers, setServers] = useState<TeamMcpServer[]>([]);
@@ -45,6 +119,7 @@ export default function TeamResourcesRoute() {
         setErrorMessage(t("Not signed in to a team."));
         return;
       }
+      if (!agentReady) return;
       const api = createTeamResourcesApi({ getAccessToken: cloudAccessToken(cloudAuth) });
       try {
         if (kind === "skills") {
@@ -64,7 +139,7 @@ export default function TeamResourcesRoute() {
         }
       }
     },
-    [actorId, kind, t, teamId],
+    [actorId, agentReady, kind, t, teamId],
   );
 
   useEffect(() => {
@@ -87,6 +162,16 @@ export default function TeamResourcesRoute() {
   return (
     <ActorResourceListScreen
       actorName={state.currentTeam?.name ?? ""}
+      agentPicker={
+        usesAgent
+          ? {
+              agents,
+              selectedId: actorId,
+              isLoading: agentsState.isLoading,
+              onSelect: selectAgent,
+            }
+          : undefined
+      }
       envKeys={envKeys}
       errorMessage={errorMessage}
       isLoading={isLoading}
@@ -94,7 +179,10 @@ export default function TeamResourcesRoute() {
       kind={kind}
       onClose={() => router.back()}
       onOpen={(item) =>
-        router.push({ pathname: "/(app)/team-resource-detail", params: { item: JSON.stringify(item) } })
+        router.push({
+          pathname: "/(app)/team-resource-detail",
+          params: { item: JSON.stringify(item), actorId: actorId ?? "" },
+        })
       }
       onRefresh={refresh}
       scope="team"

@@ -31,7 +31,7 @@ function parseItem(raw: unknown): TeamResourceDetailItem | null {
 export default function TeamResourceDetailRoute() {
   const router = useRouter();
   const { state } = useOnboarding();
-  const params = useLocalSearchParams<{ item?: string }>();
+  const params = useLocalSearchParams<{ item?: string; actorId?: string }>();
   const item = useMemo(() => parseItem(params.item), [params.item]);
   const teamId = state.currentTeam?.id ?? "";
   const api = useMemo(
@@ -61,7 +61,8 @@ export default function TeamResourceDetailRoute() {
 
   return (
     <TeamResourceDetailScreen
-      actorId={state.currentMemberActorId ?? null}
+      // The agent the Skills page was showing; the caller when opened without one.
+      actorId={params.actorId || state.currentMemberActorId || null}
       actorName={(id) => actors.find((actor) => actor.actorId === id)?.displayName ?? null}
       api={api}
       item={item}
