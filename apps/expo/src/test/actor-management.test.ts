@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  canEditAgentAvatar,
   canManageAuthorizedHumans,
   canRemoveActor,
 } from "../features/actors/actor-management";
@@ -71,5 +72,27 @@ describe("actor management", () => {
     expect(
       canManageAuthorizedHumans({ actorType: "member", isOwner: true }),
     ).toBe(false);
+  });
+});
+
+describe("canEditAgentAvatar", () => {
+  const base = { actorType: "agent", currentMemberActorId: "me", currentTeamRole: "member", ownsAgent: false };
+
+  it("lets the agent's owner change it", () => {
+    expect(canEditAgentAvatar({ ...base, ownsAgent: true })).toBe(true);
+  });
+
+  it("lets a team owner or admin change it without owning the agent", () => {
+    expect(canEditAgentAvatar({ ...base, currentTeamRole: "owner" })).toBe(true);
+    expect(canEditAgentAvatar({ ...base, currentTeamRole: "admin" })).toBe(true);
+  });
+
+  it("refuses a plain member who does not own it", () => {
+    expect(canEditAgentAvatar(base)).toBe(false);
+  });
+
+  it("refuses a member actor and a viewer with no member actor id", () => {
+    expect(canEditAgentAvatar({ ...base, actorType: "member", currentTeamRole: "owner" })).toBe(false);
+    expect(canEditAgentAvatar({ ...base, currentMemberActorId: null, ownsAgent: true })).toBe(false);
   });
 });

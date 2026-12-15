@@ -130,7 +130,7 @@ export type ActorsApi = {
   ) => Promise<void>;
   /**
    * Set or clear (null) an agent's avatar — `PATCH /v1/agents/:id` with only
-   * `avatarUrl`. The server allows it for the agent's owner alone.
+   * `avatarUrl`. The server allows the agent's owner or a team owner/admin.
    */
   updateOwnedAgentAvatar: (agentId: string, avatarUrl: string | null) => Promise<void>;
   createReinvite: (input: {

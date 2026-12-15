@@ -22,6 +22,27 @@ export function canRemoveActor({
   return agentAccessRole === "owner" || agentAccessRole === "admin";
 }
 
+/**
+ * Who may change an agent's avatar: its owner, or an owner/admin of the team
+ * (the server checks the same rule). The image is uploaded into the signed-in
+ * member's own avatars folder, so without their actor id there is nowhere to
+ * put it.
+ */
+export function canEditAgentAvatar({
+  actorType,
+  currentMemberActorId,
+  currentTeamRole,
+  ownsAgent,
+}: {
+  actorType: string | null | undefined;
+  currentMemberActorId: string | null | undefined;
+  currentTeamRole: string | null | undefined;
+  ownsAgent: boolean;
+}): boolean {
+  if (actorType !== "agent" || !currentMemberActorId) return false;
+  return ownsAgent || currentTeamRole === "owner" || currentTeamRole === "admin";
+}
+
 export function canManageAuthorizedHumans({
   actorType,
   isOwner,

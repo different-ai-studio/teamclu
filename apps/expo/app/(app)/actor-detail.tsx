@@ -10,6 +10,7 @@ import { createActorsApi, type ActorClientVersion } from "../../src/features/act
 import { createAgentAccessApi } from "../../src/features/actors/agent-access-api";
 import {
   canManageAuthorizedHumans,
+  canEditAgentAvatar,
   canRemoveActor,
 } from "../../src/features/actors/actor-management";
 import type { Actor } from "../../src/features/actors/actor-types";
@@ -676,9 +677,15 @@ export default function ActorDetailRoute() {
     [actor, actorId, agentAccessApi, isUpdatingAgentVisibility, refresh],
   );
 
-  // The image goes into the owner's own avatars folder — the only one the
-  // storage policy lets a member write — so it needs their member actor id.
-  const canEditAgentAvatar = ownsAgent && Boolean(state.currentMemberActorId);
+  // Owner of the agent, or a team owner/admin. The image goes into the
+  // signed-in member's own avatars folder — the only one the storage policy
+  // lets a member write — so it needs their member actor id.
+  const mayEditAgentAvatar = canEditAgentAvatar({
+    actorType: actor?.actorType,
+    currentMemberActorId: state.currentMemberActorId,
+    currentTeamRole: state.currentTeam?.role,
+    ownsAgent,
+  });
 
   const setAgentAvatar = useCallback(
     async (pick: boolean) => {
@@ -764,7 +771,7 @@ export default function ActorDetailRoute() {
       isSavingMyDefaultAgent={isSavingMyDefaultAgent}
       isUpdatingAgentVisibility={isUpdatingAgentVisibility}
       isUpdatingAgentAvatar={isUpdatingAgentAvatar}
-      onEditAgentAvatar={canEditAgentAvatar ? editAgentAvatar : undefined}
+      onEditAgentAvatar={mayEditAgentAvatar ? editAgentAvatar : undefined}
       daemonVersions={actor?.actorType === "agent" ? daemonVersions : null}
       onDaemonUpdate={ownsAgent && teamMqtt ? runDaemonUpdate : undefined}
       onClose={() => router.back()}

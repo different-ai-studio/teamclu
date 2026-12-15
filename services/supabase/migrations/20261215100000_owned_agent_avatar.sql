@@ -1,4 +1,5 @@
--- An agent's owner can change the agent's avatar.
+-- An agent's owner, or an owner/admin of the agent's team, can change the
+-- agent's avatar.
 --
 -- PATCH /v1/agents/:id has always accepted `avatarUrl`, but
 -- update_owned_agent_profile has no avatar argument, so the value was
@@ -8,9 +9,11 @@
 -- This is a separate function so that setting only the avatar does not need
 -- the display name, and so that existing callers of
 -- update_owned_agent_profile, which never send an avatar, cannot clear one.
--- The ownership check is the same as update_owned_agent_profile's.
+-- The owner check is the same as update_owned_agent_profile's. The team
+-- check is the same as rename_team's: the caller has an actor on the team
+-- and current_team_role is owner or admin; a NULL role is a denial.
 --
--- The image itself is uploaded by the owner under their own member folder in
+-- The image itself is uploaded by the caller under their own member folder in
 -- the `avatars` bucket, which the existing storage policies already allow.
 -- No storage policy changes here.
 
@@ -22,6 +25,10 @@ set search_path to 'amux', 'public', 'auth'
 as $$
 declare
   v_avatar_url text := nullif(btrim(coalesce(p_avatar_url, '')), '');
+  v_team_id uuid;
+  v_owner_member_id uuid;
+  v_caller uuid;
+  v_role text;
 begin
   if auth.uid() is null then
     raise exception 'update_owned_agent_avatar requires an authenticated user'
@@ -39,14 +46,25 @@ begin
     end if;
   end if;
 
-  if p_agent_id is null or not exists (
-    select 1
-      from amux.agents ag
-     where ag.id = p_agent_id
-       and ag.owner_member_id is not null
-       and ag.owner_member_id = amux.current_actor_for_agent(p_agent_id)
-  ) then
-    raise exception 'only agent owner can update agent avatar'
+  select a.team_id, ag.owner_member_id
+    into v_team_id, v_owner_member_id
+    from amux.actors a
+    join amux.agents ag on ag.id = a.id
+   where a.id = p_agent_id
+     and a.actor_type = 'agent';
+
+  if v_team_id is not null then
+    v_caller := amux.current_actor_id_for_team(v_team_id);
+    v_role := amux.current_team_role(v_team_id);
+  end if;
+
+  if v_team_id is null
+     or v_caller is null
+     or not (
+       (v_owner_member_id is not null and v_owner_member_id = v_caller)
+       or coalesce(v_role in ('owner', 'admin'), false)
+     ) then
+    raise exception 'only the agent owner or a team owner/admin can update agent avatar'
       using errcode = '42501';
   end if;
 

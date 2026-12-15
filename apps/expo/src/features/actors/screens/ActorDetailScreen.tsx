@@ -61,7 +61,7 @@ export type ActorDetailScreenProps = {
   isUpdatingAgentVisibility?: boolean;
   /** True while an owner's new agent avatar uploads or saves. */
   isUpdatingAgentAvatar?: boolean;
-  /** Present only for the agent's owner: change or remove its avatar. */
+  /** Present for the agent's owner or a team owner/admin: change or remove its avatar. */
   onEditAgentAvatar?: () => void;
   onClose: () => void;
   onCreateReinvite?: () => void;

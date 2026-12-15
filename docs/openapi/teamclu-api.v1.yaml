@@ -5648,8 +5648,9 @@ paths:
       operationId: updateOwnedAgentProfile
       summary: Update owned agent profile
       description: |
-        Only the agent's owner (`agents.owner_member_id`) may call this.
-        `displayName`/`visibility` and `avatarUrl` are applied independently:
+        `displayName`/`visibility` may be changed only by the agent's owner
+        (`agents.owner_member_id`); `avatarUrl` by the owner or an owner/admin
+        of the agent's team. The two are applied independently:
         omit `avatarUrl` to leave the avatar unchanged, send `null` or `""` to
         clear it. An avatar-only patch needs no `displayName`.
       tags: [Actors]

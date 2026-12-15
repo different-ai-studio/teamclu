@@ -559,11 +559,16 @@ struct ActorDetailView: View {
         return connectedAgentsStore?.agents.first(where: { $0.id == actor.actorId })?.isOwner ?? false
     }
 
-        /// Only the agent's owner may change its avatar (the server checks again).
-    /// The upload lands in the owner's own avatars folder, so without a
-    /// signed-in actor id there is nowhere to put it.
+        /// The agent's owner, or a team owner/admin, may change its avatar (the
+    /// server checks again). The upload lands in the signed-in member's own
+    /// avatars folder, so without their actor id there is nowhere to put it.
     private var canEditAgentAvatar: Bool {
-        isAgentOwner && !(currentActorID ?? "").isEmpty
+        guard actor.isAgent, let me = currentActorID, !me.isEmpty else { return false }
+        if isAgentOwner { return true }
+        guard let mine = cachedActors.first(where: { $0.actorId == me && $0.teamId == actor.teamId }) else {
+            return false
+        }
+        return mine.isOwner || mine.isAdmin
     }
 
     private var canManageWorkspaces: Bool {
