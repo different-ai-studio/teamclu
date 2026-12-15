@@ -115,7 +115,7 @@ platform :ios do
       xcodeproj: "AMUX.xcodeproj",
     )
 
-    build_app(
+    build_options = {
       project: "AMUX.xcodeproj",
       scheme: "AMUX",
       destination: "generic/platform=iOS",
@@ -123,7 +123,13 @@ platform :ios do
       export_options: {
         provisioningProfiles: profiles,
       },
-    )
+    }
+    # CI caches Swift package checkouts here (testflight.yml). Unset, Xcode
+    # uses its own location inside DerivedData, as it always did.
+    spm_dir = ENV["SPM_CACHE_DIR"].to_s
+    build_options[:cloned_source_packages_path] = spm_dir unless spm_dir.empty?
+
+    build_app(build_options)
 
     # Before the TestFlight upload, so the symbols reach Sentry even when ASC
     # processing later times out — the build may still ship.

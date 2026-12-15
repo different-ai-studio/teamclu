@@ -646,6 +646,13 @@ public actor CloudAPIActorRepository: ActorRepository {
         return row.record
     }
 
+    public func updateOwnedAgentAvatar(agentID: String, avatarURL: String?) async throws {
+        try await client.patchVoid(
+            "/v1/agents/\(Self.enc(agentID))",
+            body: CloudUpdateAgentAvatarRequest(avatarUrl: avatarURL)
+        )
+    }
+
     public func updateAgentDefaults(actorID: String, defaultWorkspaceID: String?, agentKind: String?,
                                     defaultAgentType: String?) async throws -> AgentDefaults {
         let body = CloudUpdateAgentDefaultsRequest(
@@ -1321,6 +1328,24 @@ private struct CloudCreateInviteRequest: Encodable, Sendable {
 private struct CloudUpdateProfileRequest: Encodable, Sendable {
     let displayName: String
     let avatarUrl: String?
+}
+
+/// `avatarUrl` is always on the wire: the server reads a missing key as
+/// "leave the avatar alone", so clearing it has to send an explicit null
+/// (synthesized Encodable would drop the key).
+private struct CloudUpdateAgentAvatarRequest: Encodable, Sendable {
+    let avatarUrl: String?
+
+    private enum CodingKeys: String, CodingKey { case avatarUrl }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        if let avatarUrl {
+            try container.encode(avatarUrl, forKey: .avatarUrl)
+        } else {
+            try container.encodeNil(forKey: .avatarUrl)
+        }
+    }
 }
 
 private struct CloudUpgradeAccountRequest: Encodable, Sendable {

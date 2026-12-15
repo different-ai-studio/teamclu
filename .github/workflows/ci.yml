@@ -509,7 +509,8 @@ jobs:
 
   # Whether this change can affect the iOS app. The job below burns a macOS
   # runner, so it should not run for a change
-  # to the daemon or the web app.
+  # to the daemon or the web app. `proto/` counts: the app's pb.swift is
+  # generated from it, and the drift check below has to see that change.
   ios-touched:
     name: Detect iOS changes
     runs-on: ubuntu-latest
@@ -537,7 +538,7 @@ jobs:
             exit 0
           fi
           if git diff --name-only "$BASE" HEAD \
-             | grep -qE '^(apps/ios/|\.github/workflows/ci\.yml$)'; then
+             | grep -qE '^(apps/ios/|proto/|\.github/workflows/ci\.yml$)'; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "changed=false" >> "$GITHUB_OUTPUT"
@@ -585,6 +586,25 @@ jobs:
           set -euo pipefail
           command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
           cd apps/ios && xcodegen generate
+
+      # Same check as testflight.yml, run before merge. There it only ran after
+      # the merge and the debounce, so a stale pb.swift (or a proto change
+      # nobody regenerated for) failed the release instead of the pull
+      # request — three of the release runs between 12/11 and 12/14. Kept in
+      # testflight.yml as well, since Homebrew's generator can move between
+      # the two.
+      - name: Guard generated protobuf drift
+        run: |
+          set -euo pipefail
+          brew update --quiet
+          brew install swift-protobuf
+          protoc-gen-swift --version
+          protoc -I proto \
+            --swift_out=apps/ios/Packages/AMUXCore/Sources/AMUXCore/Proto \
+            --swift_opt=Visibility=Public \
+            proto/amux.proto proto/teamclu.proto
+          git diff --exit-code -- 'apps/ios/Packages/AMUXCore/Sources/AMUXCore/Proto/*.pb.swift' \
+            || { echo '::error::pb.swift is stale — run `pnpm ios:proto-gen` and commit the result'; exit 1; }
 
       # Debug, not Release: type-checking is front-end work and costs the same
       # either way, so this measures what the archive would hit while staying

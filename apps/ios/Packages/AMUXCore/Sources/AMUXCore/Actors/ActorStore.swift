@@ -196,6 +196,35 @@ public final class ActorStore {
         }
     }
 
+    /// Replaces (`imageData`) or clears (nil) an agent's avatar. Only the
+    /// agent's owner or a team owner/admin may do this; the server enforces it. The image goes into
+    /// the uploader's own avatars folder (`uploaderActorID`), which is the
+    /// only folder the storage policy lets a member write. Returns true on
+    /// success; on failure the error message is set on the store.
+    @discardableResult
+    public func updateOwnedAgentAvatar(
+        agentID: String,
+        uploaderActorID: String,
+        imageData: Data?
+    ) async -> Bool {
+        do {
+            var url: String?
+            if let imageData {
+                url = try await repository.uploadAvatar(
+                    actorID: uploaderActorID,
+                    imageData: imageData,
+                    contentType: "image/jpeg"
+                )
+            }
+            try await repository.updateOwnedAgentAvatar(agentID: agentID, avatarURL: url)
+            await reload()
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
     /// Updates an agent's stored defaults (workspace, agent_kind, default_agent_type).
     /// Any nil argument leaves the existing value untouched. Refreshes the local cache on success.
     @discardableResult

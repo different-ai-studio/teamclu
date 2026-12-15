@@ -1,5 +1,6 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
 import * as Clipboard from "expo-clipboard";
+import * as ImagePicker from "expo-image-picker";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Alert, Share } from "react-native";
@@ -9,6 +10,7 @@ import { createActorsApi, type ActorClientVersion } from "../../src/features/act
 import { createAgentAccessApi } from "../../src/features/actors/agent-access-api";
 import {
   canManageAuthorizedHumans,
+  canEditAgentAvatar,
   canRemoveActor,
 } from "../../src/features/actors/actor-management";
 import type { Actor } from "../../src/features/actors/actor-types";
@@ -39,6 +41,11 @@ import { cloudAuth } from "../../src/lib/auth/cloud-auth";
 import { cloudAccessToken } from "../../src/lib/cloud-api/client";
 import { createRuntimeRpcClient } from "../../src/lib/teamclu/runtime-rpc";
 import { showToast } from "../../src/ui/Toast";
+import { uploadAvatar } from "../../src/features/sessions/attachment-upload";
+import { toUploadableJpeg } from "../../src/features/sessions/recent-photo-jpeg";
+
+/** Same cap as the profile editor and iOS `AvatarImagePreparation`. */
+const AVATAR_UPLOAD_MAX_DIMENSION = 1024;
 
 type RecentSession = {
   sessionId: string;
@@ -109,6 +116,7 @@ export default function ActorDetailRoute() {
   const [isRemovingAgentWorkspace, setIsRemovingAgentWorkspace] = useState(false);
   const [isSavingAgentDefaults, setIsSavingAgentDefaults] = useState(false);
   const [isUpdatingAgentVisibility, setIsUpdatingAgentVisibility] = useState(false);
+  const [isUpdatingAgentAvatar, setIsUpdatingAgentAvatar] = useState(false);
   const [recentSessions, setRecentSessions] = useState<RecentSession[]>([]);
   const [memberStats, setMemberStats] = useState<MemberActivityStats | null>(null);
   const [resourceCounts, setResourceCounts] = useState<TeamResourceCounts | null>(null);
@@ -669,6 +677,79 @@ export default function ActorDetailRoute() {
     [actor, actorId, agentAccessApi, isUpdatingAgentVisibility, refresh],
   );
 
+  // Owner of the agent, or a team owner/admin. The image goes into the
+  // signed-in member's own avatars folder — the only one the storage policy
+  // lets a member write — so it needs their member actor id.
+  const mayEditAgentAvatar = canEditAgentAvatar({
+    actorType: actor?.actorType,
+    currentMemberActorId: state.currentMemberActorId,
+    currentTeamRole: state.currentTeam?.role,
+    ownsAgent,
+  });
+
+  const setAgentAvatar = useCallback(
+    async (pick: boolean) => {
+      const uploaderId = state.currentMemberActorId;
+      if (!actorId || !uploaderId || isUpdatingAgentAvatar) return;
+      try {
+        let avatarUrl: string | null = null;
+        if (pick) {
+          const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+          if (!permission.granted) {
+            showToast("error", t("Photo library permission denied."));
+            return;
+          }
+          const picked = await ImagePicker.launchImageLibraryAsync({
+            allowsEditing: true,
+            aspect: [1, 1],
+            mediaTypes: ["images"],
+            quality: 0.9,
+          });
+          if (picked.canceled || picked.assets.length === 0) return;
+          const asset = picked.assets[0];
+          setIsUpdatingAgentAvatar(true);
+          const prepared = await toUploadableJpeg(
+            {
+              uri: asset.uri,
+              width: asset.width,
+              height: asset.height,
+              mime: asset.mimeType ?? undefined,
+            },
+            AVATAR_UPLOAD_MAX_DIMENSION,
+          );
+          avatarUrl = await uploadAvatar({
+            getAccessToken: cloudAccessToken(cloudAuth),
+            actorId: uploaderId,
+            localUri: prepared.uri,
+            fallbackMime: prepared.mime ?? asset.mimeType ?? "image/jpeg",
+          });
+        } else {
+          setIsUpdatingAgentAvatar(true);
+        }
+        await actorsApi.updateOwnedAgentAvatar(actorId, avatarUrl);
+        setActor((prev) => (prev?.actorId === actorId ? { ...prev, avatarUrl } : prev));
+        await refresh();
+      } catch (err) {
+        showToast("error", err instanceof Error ? err.message : t("Could not update the photo."));
+      } finally {
+        setIsUpdatingAgentAvatar(false);
+      }
+    },
+    [actorId, actorsApi, isUpdatingAgentAvatar, refresh, state.currentMemberActorId, t],
+  );
+
+  const editAgentAvatar = useCallback(() => {
+    if (!actor?.avatarUrl) {
+      void setAgentAvatar(true);
+      return;
+    }
+    Alert.alert(t("Change Photo"), undefined, [
+      { text: t("Choose Photo"), onPress: () => void setAgentAvatar(true) },
+      { text: t("Remove Photo"), style: "destructive", onPress: () => void setAgentAvatar(false) },
+      { text: t("Cancel"), style: "cancel" },
+    ]);
+  }, [actor?.avatarUrl, setAgentAvatar, t]);
+
   return (
     <ActorDetailScreen
       actor={actor}
@@ -689,6 +770,8 @@ export default function ActorDetailRoute() {
       isSavingAgentDefaults={isSavingAgentDefaults}
       isSavingMyDefaultAgent={isSavingMyDefaultAgent}
       isUpdatingAgentVisibility={isUpdatingAgentVisibility}
+      isUpdatingAgentAvatar={isUpdatingAgentAvatar}
+      onEditAgentAvatar={mayEditAgentAvatar ? editAgentAvatar : undefined}
       daemonVersions={actor?.actorType === "agent" ? daemonVersions : null}
       onDaemonUpdate={ownsAgent && teamMqtt ? runDaemonUpdate : undefined}
       onClose={() => router.back()}

@@ -5,7 +5,6 @@ import { Hono } from "hono";
 
 import { createHonoRouterAdapter } from "../src/lib/hono-adapter.js";
 import { registerSso } from "../src/lib/routes/sso.js";
-import { createWecomClient } from "../src/lib/sso/wecom-client.js";
 import {
   createWecomLinkManagement,
   type WecomLinkFlow,
@@ -28,7 +27,6 @@ function fixture(options: {
   const finishes: string[] = [];
   const completions: string[] = [];
   let flow: WecomLinkFlow | undefined;
-  let prefillHash: string | null = null;
   let challenge: { email: string; challengeHash: string } | undefined;
   let proof: string | null = null;
   const binding = {
@@ -59,17 +57,10 @@ function fixture(options: {
         return options.conflicting ? { result: "account_already_linked" } : { result: "linked", userId: "account" };
       },
     },
-    async open(input) { return flow = { ...input, id: flowId, prefill_email: null }; },
+    async open(input) { return flow = { ...input, id: flowId }; },
     async browserFlow(id, hash) {
       return flow && id === flow.id && hash === flow.browser_hash ? flow : null;
     },
-    async setPrefillState(_id, hash) { prefillHash = hash; return true; },
-    async claimPrefillState(hash) {
-      if (hash !== prefillHash) return null;
-      prefillHash = null;
-      return flow ?? null;
-    },
-    async setPrefill(_id, mail) { if (flow) flow.prefill_email = mail; },
     async confirmCandidate(_id, hash) { return hash === proof; },
     async readConfirmedCandidate(id, hash) {
       return id !== flow?.id || hash !== proof ? null : options.newAccount ? "new" : "existing";
@@ -81,7 +72,6 @@ function fixture(options: {
     async currentBinding(id) { return id === "account" && !unlinked ? binding : null; },
     async organizationBinding() { return options.orgBound ? { tenantId: "tenant", createdAt: binding.linkedAt } : null; },
     async mappedUser() { return { id: "account", linkedAt: binding.linkedAt }; },
-    async directoryApp() { return { authCorpId: "tenant", permanentCode: "test-secret" }; },
     async ownsUnlinkFlow(id, key) { return key === flow?.id && id === flow?.initiated_by && flow?.purpose === "unlink"; },
     async linkRefusal(id, hash) { return id === flow?.id && hash === proof && options.refused === "owner" ? "owner" : null; },
     async isOrgOwner() { return !!options.owner; },
@@ -90,7 +80,7 @@ function fixture(options: {
     async openStepUp(userId, sessionId) {
       if (sessionId !== wecomSession) return null;
       flow = { ...binding, id: stepUpFlowId, tenant_id: "tenant", org_id: "org", binding_created_at: binding.linkedAt,
-        expires_at: "", initiated_by: userId, browser_hash: null, prefill_email: null, sso_login_state: null,
+        expires_at: "", initiated_by: userId, browser_hash: null, sso_login_state: null,
         app_login_state: null, purpose: "unlink", target_linked_at: binding.linkedAt } as WecomLinkFlow;
       return stepUpFlowId;
     },
@@ -105,30 +95,16 @@ function fixture(options: {
       return true;
     },
   };
-  const client = createWecomClient({
-    loadSuiteTicket: async () => null,
-    fetchImpl: async (target) => {
-      switch (new URL(String(target)).pathname) {
-        case "/cgi-bin/gettoken": return Response.json({ errcode: 0, access_token: "test-token" });
-        case "/cgi-bin/auth/getuserinfo":
-          return Response.json({ errcode: 0, userid: "employee-1234", user_ticket: "test-ticket" });
-        case "/cgi-bin/auth/getuserdetail":
-          return Response.json({ errcode: 0, userid: "employee-1234", biz_mail: "business@example.test" });
-        default: throw new Error("Unexpected WeCom call");
-      }
-    },
-  });
   const service = createWecomLinkManagement({
-    store, client, apiOrigin: origin, challengeKey: Buffer.alloc(32, 7),
-    directoryAgents: { tenant: { corpId: "tenant", agentId: "1000001" } },
+    store, apiOrigin: origin, challengeKey: Buffer.alloc(32, 7),
     deliverCode: async (input) => { deliveries.push(input); },
     notify: async ({ email, subject }) => { notices.push({ email, subject }); },
   });
-  const request = (action: string, input: { cookie?: string; form?: Record<string, string>; url?: string } = {}) =>
+  const request = (action: string, input: { cookie?: string; form?: Record<string, string> } = {}) =>
     service.handleBrowser({
-      method: input.form ? "POST" : "GET", action, url: new URL(input.url ?? origin + path),
+      method: input.form ? "POST" : "GET", action,
       cookie: input.cookie, form: input.form && new URLSearchParams(input.form), source: "192.0.2.5",
-      userAgent: "wxwork", finish: async (_flow, userId) => {
+      finish: async (_flow, userId) => {
         finishes.push(userId);
         return Response.json({ userId });
       },
@@ -157,22 +133,12 @@ function fixture(options: {
   return { service, request, browser, deliveries, finishes, completions, binding, start, notices };
 }
 
-test("scan starts empty; employee consent only prefills and OTP proves the submitted address", async () => {
+test("scan starts with a blank email and OTP proves the manually submitted address", async () => {
   const { request, browser, deliveries, finishes } = fixture();
   const { body, cookie, submit } = await browser();
   assert.match(body, /name="email"[^>]+value=""/);
   assert.equal(deliveries.length, 0);
   await assert.rejects(() => request("send", { cookie, form: { csrf: "other", email: "x@example.test" } }));
-
-  const authorization = new URL((await submit("prefill")).headers.get("location")!);
-  assert.equal(authorization.searchParams.get("scope"), "snsapi_privateinfo");
-  const callback = new URL(authorization.searchParams.get("redirect_uri")!);
-  callback.searchParams.set("state", authorization.searchParams.get("state")!);
-  callback.searchParams.set("code", "test-code");
-  await request("prefill-callback", { url: callback.href });
-  await assert.rejects(() => request("prefill-callback", { url: callback.href }));
-  assert.match(await (await request("", { cookie })).text(), /name="email"[^>]+value="business@example.test"/);
-  assert.equal(deliveries.length, 0);
 
   const challenge = await submit("send", { email: "manual@example.test" });
   assert.match(await challenge.text(), /manual@example.test/);
@@ -329,6 +295,8 @@ test("Cloud API accepts registration confirmation only through the browser form"
     headers: { cookie },
     body: new URLSearchParams(values),
   });
+  assert.equal((await post("prefill", { csrf })).status, 404);
+  assert.equal((await app.request(origin + path + "/prefill-callback")).status, 404);
   const verified = await post("verify", { csrf, challenge: challengeId, code: deliveries[0]!.code });
   const proof = (await verified.text()).match(/name="proof" value="([a-f0-9]{64})"/)?.[1];
   assert.ok(proof);
