@@ -1003,7 +1003,6 @@ private struct FullscreenImageContext: Identifiable {
 /// Internal, not private: `StreamingDetailView` opens the same viewer for
 /// the files it lists at the end of a turn.
 struct FullScreenSessionImageViewer: View {
-    @Environment(\.dismiss) private var dismiss
     let sessionID: String
     let initialURL: URL
 
@@ -1031,9 +1030,7 @@ struct FullScreenSessionImageViewer: View {
     }
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
-            Color.black.ignoresSafeArea()
-
+        ImageViewerScaffold {
             if allURLs.isEmpty {
                 AsyncImage(url: initialURL) { phase in
                     imagePhaseView(phase)
@@ -1051,18 +1048,6 @@ struct FullScreenSessionImageViewer: View {
                 .tabViewStyle(.page(indexDisplayMode: allURLs.count > 1 ? .always : .never))
                 .ignoresSafeArea()
             }
-
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.title2)
-                    .symbolRenderingMode(.palette)
-                    .foregroundStyle(.white, Color.black.opacity(0.5))
-            }
-            .buttonStyle(.plain)
-            .padding(.top, 56)
-            .padding(.trailing, 20)
         }
         .onAppear { seekToInitial() }
         .onChange(of: allURLs) { _, _ in seekToInitial() }
