@@ -14,7 +14,9 @@ use clap::{Args, Subcommand};
 use serde_json::{json, Value};
 
 use super::daemon_http::LocalDaemonClient;
-use super::envelope::{emit, http_envelope, unreachable, usage, Usage};
+use super::envelope::{
+    emit, error_envelope, http_envelope, unreachable, usage, workspace_root, Usage,
+};
 use super::member::resolve_actor;
 
 /// `ls` and `messages` without `--limit`.
@@ -72,6 +74,8 @@ pub enum SessionAction {
     ///
     /// To hand work to another agent: create with it as --agent, then `send`
     /// the brief. --with seats people or agents by id or name; repeatable.
+    /// This agent runs the session in the workspace you are in (or
+    /// --workspace); outside any workspace, in its default one.
     ///
     /// Example: amuxd session create "整理周报" --agent 写作助手 --with 海港
     #[command(alias = "add")]
@@ -83,6 +87,11 @@ pub enum SessionAction {
         /// The agent that answers by default (id or name). Default: this one.
         #[arg(long)]
         agent: Option<String>,
+        /// The workspace (folder or id, from `amuxd workspace ls`) this agent
+        /// runs the session in. Default: the current directory's workspace,
+        /// else this agent's default workspace.
+        #[arg(long)]
+        workspace: Option<String>,
     },
     /// Post a message in a session as this agent.
     ///
@@ -212,6 +221,75 @@ fn map_items(mut envelope: Value, f: fn(&Value) -> Value) -> Value {
     envelope
 }
 
+/// The id of the listed workspace `target` names: its id, or its folder (a pi
+/// worktree counts as its workspace; symlinks and `..` resolved).
+fn pick_workspace(listed: &[Value], target: &str) -> Option<String> {
+    let id_of = |w: &Value| w["workspace_id"].as_str().map(str::to_owned);
+    if let Some(w) = listed.iter().find(|w| w["workspace_id"] == target.trim()) {
+        return id_of(w);
+    }
+    let canon = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let dir = std::path::Path::new(target.trim());
+    let dir = if dir.is_absolute() {
+        dir.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(dir)
+    };
+    let dir = canon(&workspace_root(&canon(&dir)));
+    listed
+        .iter()
+        .find(|w| {
+            w["path"]
+                .as_str()
+                .is_some_and(|p| canon(std::path::Path::new(p)) == dir)
+        })
+        .and_then(id_of)
+}
+
+/// The cloud workspace this agent should run a new session in. An explicit
+/// --workspace must be one of this agent's; the current directory is used
+/// only if it is one, else `None` leaves the agent's default to the Cloud API.
+async fn resolve_workspace(
+    daemon: &LocalDaemonClient,
+    explicit: Option<&str>,
+) -> Result<Option<String>, Value> {
+    let target = match explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(t) => t.to_owned(),
+        None => match std::env::current_dir() {
+            Ok(d) => d.to_string_lossy().into_owned(),
+            Err(_) => return Ok(None),
+        },
+    };
+    let envelope = http_envelope(
+        daemon
+            .send(reqwest::Method::GET, "/v1/workspaces", None)
+            .await,
+        None,
+    );
+    if envelope["ok"] != true {
+        return if explicit.is_some() {
+            Err(envelope)
+        } else {
+            Ok(None)
+        };
+    }
+    let listed = envelope["data"]["workspaces"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    match pick_workspace(&listed, &target) {
+        Some(id) => Ok(Some(id)),
+        None if explicit.is_none() => Ok(None),
+        None => Err(error_envelope(
+            "not_found",
+            &format!("{target:?} is not one of this agent's workspaces"),
+            Some("amuxd workspace ls"),
+            5,
+            false,
+        )),
+    }
+}
+
 async fn call(
     daemon: &LocalDaemonClient,
     method: reqwest::Method,
@@ -299,7 +377,16 @@ async fn run_async(action: &SessionAction) -> Value {
                 message_summary,
             )
         }
-        SessionAction::Create { title, with, agent } => {
+        SessionAction::Create {
+            title,
+            with,
+            agent,
+            workspace,
+        } => {
+            let workspace_id = match resolve_workspace(&daemon, workspace.as_deref()).await {
+                Ok(id) => id,
+                Err(envelope) => return envelope,
+            };
             let mut seats = Vec::new();
             for who in with {
                 match resolve_actor(&daemon, who).await {
@@ -308,6 +395,9 @@ async fn run_async(action: &SessionAction) -> Value {
                 }
             }
             let mut body = json!({ "title": title, "participantActorIds": seats });
+            if let Some(id) = workspace_id {
+                body["workspaceId"] = json!(id);
+            }
             if let Some(agent) = agent {
                 match resolve_actor(&daemon, agent).await {
                     Ok(id) => {
@@ -403,12 +493,55 @@ mod tests {
     }
 
     #[test]
+    fn a_workspace_is_found_by_id_folder_or_worktree() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path().join("proj");
+        let worktree = ws.join(".worktrees").join("abc");
+        std::fs::create_dir_all(&worktree).unwrap();
+        let other = root.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let listed = vec![
+            json!({ "workspace_id": "ws-other", "path": other.to_string_lossy() }),
+            json!({ "workspace_id": "ws-proj", "path": ws.to_string_lossy() }),
+        ];
+        let pick = |t: &std::path::Path| pick_workspace(&listed, &t.to_string_lossy());
+        assert_eq!(
+            pick_workspace(&listed, "ws-proj").as_deref(),
+            Some("ws-proj")
+        );
+        assert_eq!(pick(&ws).as_deref(), Some("ws-proj"));
+        assert_eq!(pick(&worktree).as_deref(), Some("ws-proj"));
+        assert_eq!(
+            pick(&ws.join("..").join("proj")).as_deref(),
+            Some("ws-proj")
+        );
+        assert_eq!(pick(root.path()), None);
+        assert_eq!(pick(&ws.join("sub-not-a-workspace")), None);
+    }
+
+    #[test]
+    fn create_takes_a_workspace() {
+        match parse(&["amuxd", "session", "create", "周报", "--workspace", "/w"]) {
+            SessionAction::Create { workspace, .. } => {
+                assert_eq!(workspace.as_deref(), Some("/w"));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
     fn create_takes_repeated_with() {
         match parse(&[
             "amuxd", "session", "create", "周报", "--with", "海港", "--with", "Matt", "--agent",
             "助手",
         ]) {
-            SessionAction::Create { title, with, agent } => {
+            SessionAction::Create {
+                title,
+                with,
+                agent,
+                workspace,
+            } => {
+                assert_eq!(workspace, None);
                 assert_eq!(title, "周报");
                 assert_eq!(with, ["海港", "Matt"]);
                 assert_eq!(agent.as_deref(), Some("助手"));

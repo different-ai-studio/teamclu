@@ -225,6 +225,10 @@ pub struct CreateSessionBody {
     /// The agent that answers by default. Default: this agent.
     #[serde(default)]
     pub primary_agent_actor_id: Option<String>,
+    /// The cloud workspace this agent runs the session in. Default: the
+    /// agent's default workspace (the Cloud API decides).
+    #[serde(default)]
+    pub workspace_id: Option<String>,
 }
 
 /// `POST /v1/team/sessions` — open a session as this agent.
@@ -248,14 +252,24 @@ pub async fn create_session(
         .primary_agent_actor_id
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or(me);
-    let payload = json!({
+        .unwrap_or_else(|| me.clone());
+    let mut payload = json!({
         "teamId": team_id,
         "title": title,
         "mode": "collab",
         "participantActorIds": seats,
         "primaryAgentActorId": primary,
     });
+    // Only this agent's seat: a folder on this machine means nothing to an
+    // agent elsewhere, which keeps its own default.
+    if let Some(ws) = body
+        .workspace_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        payload["workspaceByActorId"] = json!({ me: ws });
+    }
     let created = reply(
         backend
             .cloud_request(reqwest::Method::POST, "/v1/sessions", Some(payload))
