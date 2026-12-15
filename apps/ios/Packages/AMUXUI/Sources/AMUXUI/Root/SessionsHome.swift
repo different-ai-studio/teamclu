@@ -82,6 +82,10 @@ public struct SessionsHome: View {
     /// From this width the three columns sit side by side; below it the
     /// sidebar slides over the list.
     private static let threeColumnMinWidth: CGFloat = 1000
+    /// Set once the detail column has been given its first page this launch
+    /// (restored, deep-linked or picked), so a later empty path — the user
+    /// switching section, or closing a page — is left empty.
+    @State private var didRestoreDetail = false
     @State private var showSettings = false
     @State private var showApps = false
     @State private var showNewSession = false
@@ -295,6 +299,53 @@ public struct SessionsHome: View {
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { trackSplitWidth($0) }
         .onChange(of: wideSection) { _, _ in columnDetail = nil }
+        // Whatever opened it — a list row, a NavigationLink, the restore
+        // below — a new page at the detail column's root means a row was
+        // picked.
+        .onChange(of: navigationPath.first) { _, first in
+            if first != nil { collapseOverlaidColumns() }
+        }
+        .onChange(of: columnDetail?.key) { _, key in
+            if key != nil { collapseOverlaidColumns() }
+        }
+        // A cold start used to land on an empty detail column. Open the
+        // session the user last had open here, else the top of the list,
+        // once the list has rows.
+        .onChange(of: viewModel.sessions.count, initial: true) { _, _ in restoreDetailIfNeeded() }
+        .onChange(of: selectedSessionID) { _, id in
+            guard let id, let teamID = activeTeam?.id else { return }
+            UserDefaults.standard.set(id, forKey: Self.lastSessionKey(teamID: teamID))
+        }
+    }
+
+    private static func lastSessionKey(teamID: String) -> String {
+        "amux.splitLayout.lastSessionID.\(teamID)"
+    }
+
+    private func restoreDetailIfNeeded() {
+        guard usesSplitLayout, !didRestoreDetail else { return }
+        // Something is already open (a push notification, a deep link).
+        guard navigationPath.isEmpty, columnDetail == nil else {
+            didRestoreDetail = true
+            return
+        }
+        guard wideSection == .sessions else { return }
+        let listed = viewModel.groupedSessions.flatMap(\.items)
+        guard let first = listed.first else { return }
+        let stored = activeTeam.flatMap {
+            UserDefaults.standard.string(forKey: Self.lastSessionKey(teamID: $0.id))
+        }
+        let pick = listed.first(where: { $0.sessionId == stored }) ?? first
+        didRestoreDetail = true
+        navigationPath = ["session:\(pick.sessionId)"]
+    }
+
+    /// Below the three-column width the lists sit over the detail column
+    /// instead of beside it. Once a row is opened, tuck them away so the
+    /// page that was picked is what shows, as Mail does in portrait.
+    private func collapseOverlaidColumns() {
+        guard splitWidth < Self.threeColumnMinWidth else { return }
+        columnVisibility = .detailOnly
     }
 
     @ViewBuilder
