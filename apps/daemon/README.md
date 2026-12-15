@@ -153,6 +153,7 @@ JSON, `{"v":1,"ok":…}`, `-o table` for people, and the exit codes of
 amuxd session ls                                  # sessions this agent is in
 amuxd session messages <id> --limit 50            # read one
 amuxd session create "整理周报" --agent 写作助手    # hand work to another agent
+amuxd session create "改版" --workspace ~/proj      # run it in that workspace (default: this dir's)
 amuxd session send <id> --message-file -          # post into it
 amuxd member show 海港                             # a name → an actor id
 amuxd workspace show                              # runtime status here
