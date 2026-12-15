@@ -4912,12 +4912,28 @@ export function createSupabaseBusinessRepository(options) {
     },
 
     async updateOwnedAgentProfile(agentActorId, patch) {
-      const { error } = await supabase.rpc("update_owned_agent_profile", {
-        p_agent_id: agentActorId,
-        p_display_name: patch.displayName ?? null,
-        p_visibility: patch.visibility ?? null,
-      });
-      if (error) throw error;
+      // The avatar has its own RPC so an avatar-only patch does not need the
+      // display name, and a rename that omits avatarUrl cannot clear it.
+      const touchesProfile = patch.displayName != null || patch.visibility != null;
+      const touchesAvatar = patch.avatarUrl !== undefined;
+      if (!touchesProfile && !touchesAvatar) {
+        throw new ApiError(400, "validation_failed", "displayName, visibility or avatarUrl is required");
+      }
+      if (touchesProfile) {
+        const { error } = await supabase.rpc("update_owned_agent_profile", {
+          p_agent_id: agentActorId,
+          p_display_name: patch.displayName ?? null,
+          p_visibility: patch.visibility ?? null,
+        });
+        if (error) throw error;
+      }
+      if (touchesAvatar) {
+        const { error } = await supabase.rpc("update_owned_agent_avatar", {
+          p_agent_id: agentActorId,
+          p_avatar_url: patch.avatarUrl ?? null,
+        });
+        if (error) throw error;
+      }
     },
 
     async updateAgentDefaults(agentActorId, patch) {

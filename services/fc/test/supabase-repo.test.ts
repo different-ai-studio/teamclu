@@ -240,6 +240,46 @@ test("listSessions carries unread count, read position and pin (20261202000000)"
   );
 });
 
+test("updateOwnedAgentProfile sends an avatar-only patch to update_owned_agent_avatar alone", async () => {
+  const rpcCalls: any[] = [];
+  const repo = createRepo(fakeSupabase({ rpcCalls, rpcData: {} }));
+  await repo.updateOwnedAgentProfile("agent-1", { displayName: null, avatarUrl: "https://cdn.example.com/a.png" });
+  assert.deepEqual(rpcCalls, [{
+    name: "update_owned_agent_avatar",
+    args: { p_agent_id: "agent-1", p_avatar_url: "https://cdn.example.com/a.png" },
+  }]);
+});
+
+test("updateOwnedAgentProfile leaves the avatar alone when the patch omits it", async () => {
+  const rpcCalls: any[] = [];
+  const repo = createRepo(fakeSupabase({ rpcCalls, rpcData: {} }));
+  await repo.updateOwnedAgentProfile("agent-1", { displayName: "Renamed", visibility: "team" });
+  assert.deepEqual(rpcCalls, [{
+    name: "update_owned_agent_profile",
+    args: { p_agent_id: "agent-1", p_display_name: "Renamed", p_visibility: "team" },
+  }]);
+});
+
+test("updateOwnedAgentProfile rejects a patch that changes nothing", async () => {
+  const rpcCalls: any[] = [];
+  const repo = createRepo(fakeSupabase({ rpcCalls, rpcData: {} }));
+  await assert.rejects(
+    () => repo.updateOwnedAgentProfile("agent-1", { displayName: null }),
+    (err: any) => err?.statusCode === 400,
+  );
+  assert.deepEqual(rpcCalls, []);
+});
+
+test("updateOwnedAgentProfile passes a non-owner refusal through for the 403 mapping", async () => {
+  const repo = createRepo(fakeSupabase({
+    rpcErrors: { update_owned_agent_avatar: { code: "42501", message: "only agent owner can update agent avatar" } },
+  }));
+  await assert.rejects(
+    () => repo.updateOwnedAgentProfile("agent-1", { avatarUrl: null }),
+    (err: any) => err?.code === "42501",
+  );
+});
+
 test("setSessionPinned calls the RPC and returns the caller's pin time", async () => {
   const rpcCalls: any[] = [];
   const repo = createRepo(fakeSupabase({

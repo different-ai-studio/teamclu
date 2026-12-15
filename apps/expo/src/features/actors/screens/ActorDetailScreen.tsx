@@ -59,6 +59,10 @@ export type ActorDetailScreenProps = {
   isRevokingAuthorizedHuman?: boolean;
   isSavingAgentDefaults?: boolean;
   isUpdatingAgentVisibility?: boolean;
+  /** True while an owner's new agent avatar uploads or saves. */
+  isUpdatingAgentAvatar?: boolean;
+  /** Present for the agent's owner or a team owner/admin: change or remove its avatar. */
+  onEditAgentAvatar?: () => void;
   onClose: () => void;
   onCreateReinvite?: () => void;
   onGrantAuthorizedHuman?: (memberActorId: string) => void;
@@ -175,6 +179,8 @@ export function ActorDetailScreen({
   isSavingAgentDefaults,
   isSavingMyDefaultAgent,
   isUpdatingAgentVisibility,
+  isUpdatingAgentAvatar,
+  onEditAgentAvatar,
   onSetMyDefaultAgent,
   onClose,
   onCreateReinvite,
@@ -236,7 +242,13 @@ export function ActorDetailScreen({
           </View>
         ) : (
           <>
-            <HeroCard actor={actor} isMe={isMe} onOpenAvatar={setAvatarViewerUrl} />
+            <HeroCard
+              actor={actor}
+              isMe={isMe}
+              isUpdatingAvatar={Boolean(isUpdatingAgentAvatar)}
+              onEditAvatar={onEditAgentAvatar}
+              onOpenAvatar={setAvatarViewerUrl}
+            />
 
             {onStartSession ? (
               <PrimaryButton
@@ -541,10 +553,14 @@ export function ActorDetailScreen({
 function HeroCard({
   actor,
   isMe,
+  isUpdatingAvatar,
+  onEditAvatar,
   onOpenAvatar,
 }: {
   actor: Actor;
   isMe: boolean;
+  isUpdatingAvatar: boolean;
+  onEditAvatar?: () => void;
   onOpenAvatar: (url: string) => void;
 }) {
   const { t } = useTranslation();
@@ -589,6 +605,21 @@ function HeroCard({
           <Text style={styles.heroSeparator}>·</Text>
           <Text style={styles.heroKind}>{deriveKindLabel(actor)}</Text>
         </View>
+        {onEditAvatar ? (
+          isUpdatingAvatar ? (
+            <ActivityIndicator color={colors.slate} style={styles.heroEditAvatar} />
+          ) : (
+            <Pressable
+              accessibilityRole="button"
+              hitSlop={8}
+              onPress={onEditAvatar}
+              style={({ pressed }) => [styles.heroEditAvatar, pressed ? { opacity: 0.6 } : null]}
+              testID="actorDetail.changeAgentAvatar"
+            >
+              <Text style={styles.heroEditAvatarText}>{t("Change Photo")}</Text>
+            </Pressable>
+          )
+        ) : null}
       </View>
     </View>
   );
@@ -1462,6 +1493,14 @@ const styles = StyleSheet.create({
     borderRadius: 4,
     height: 8,
     width: 8,
+  },
+  heroEditAvatar: {
+    alignSelf: "flex-start",
+  },
+  heroEditAvatarText: {
+    color: hai.cinnabar,
+    ...typography.caption,
+    fontWeight: "600",
   },
   heroKind: {
     color: colors.slate,

@@ -5647,6 +5647,12 @@ paths:
     patch:
       operationId: updateOwnedAgentProfile
       summary: Update owned agent profile
+      description: |
+        `displayName`/`visibility` may be changed only by the agent's owner
+        (`agents.owner_member_id`); `avatarUrl` by the owner or an owner/admin
+        of the agent's team. The two are applied independently:
+        omit `avatarUrl` to leave the avatar unchanged, send `null` or `""` to
+        clear it. An avatar-only patch needs no `displayName`.
       tags: [Actors]
       parameters:
         - name: agentActorId
@@ -5667,6 +5673,8 @@ paths:
         "400":
           $ref: "#/components/responses/Error"
         "401":
+          $ref: "#/components/responses/Error"
+        "403":
           $ref: "#/components/responses/Error"
   /v1/agents/{agentActorId}/defaults:
     patch:
@@ -14970,7 +14978,11 @@ components:
       properties:
         displayName:
           type: string
+        visibility:
+          type: string
+          enum: [personal, team]
         avatarUrl:
+          description: An http(s) URL. Omit to keep the avatar; null or empty clears it.
           type:
             - string
             - "null"

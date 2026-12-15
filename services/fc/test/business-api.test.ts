@@ -2210,8 +2210,26 @@ test("PATCH /v1/agents/:agentActorId forwards display name and visibility", asyn
   assert.deepEqual(repo.calls[0], {
     method: "updateOwnedAgentProfile",
     agentActorId: "actor-1",
-    patch: { displayName: "b003-agent", avatarUrl: null, description: null, visibility: "personal" },
+    patch: { displayName: "b003-agent", avatarUrl: undefined, description: null, visibility: "personal" },
   });
+});
+
+test("PATCH /v1/agents/:agentActorId forwards an avatar, and null to clear it", async () => {
+  for (const [avatarUrl, expected] of [["https://cdn.example.com/a.png", "https://cdn.example.com/a.png"], [null, null]] as const) {
+    const repo = fakeRepo();
+    const response = await handleBusinessApiRequest({
+      httpMethod: "PATCH",
+      path: "/v1/agents/actor-1",
+      headers: { Authorization: "Bearer token", "Content-Type": "application/json" },
+      body: JSON.stringify({ avatarUrl }),
+    }, { createRepository: () => repo });
+    assert.equal(response.statusCode, 204);
+    assert.deepEqual(repo.calls[0], {
+      method: "updateOwnedAgentProfile",
+      agentActorId: "actor-1",
+      patch: { displayName: null, avatarUrl: expected, description: null, visibility: null },
+    });
+  }
 });
 
 test("PATCH /v1/agents/:agentActorId/defaults forwards default workspace + agent type", async () => {

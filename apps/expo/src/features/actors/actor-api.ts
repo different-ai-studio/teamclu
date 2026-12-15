@@ -128,6 +128,11 @@ export type ActorsApi = {
     actorId: string,
     patch: { displayName: string; avatarUrl: string | null },
   ) => Promise<void>;
+  /**
+   * Set or clear (null) an agent's avatar — `PATCH /v1/agents/:id` with only
+   * `avatarUrl`. The server allows the agent's owner or a team owner/admin.
+   */
+  updateOwnedAgentAvatar: (agentId: string, avatarUrl: string | null) => Promise<void>;
   createReinvite: (input: {
     teamId: string;
     actor: Actor;
@@ -219,6 +224,11 @@ export function createActorsApi(args: {
         displayName: patch.displayName,
         avatarUrl: patch.avatarUrl,
       });
+    },
+
+    async updateOwnedAgentAvatar(agentId, avatarUrl) {
+      // The key is always sent: a missing avatarUrl means "leave it alone".
+      await client.patch(`/v1/agents/${encodeURIComponent(agentId)}`, { avatarUrl });
     },
 
     async createReinvite({ teamId, actor, ttlSeconds = 60 * 60 * 24 * 7 }) {
