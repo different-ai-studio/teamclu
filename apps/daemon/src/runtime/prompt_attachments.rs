@@ -3,8 +3,10 @@
 //! Cloud clients upload attachments to storage and pass HTTPS URLs in
 //! `attachment_urls`. Images are inlined as data URLs for the pi `images`
 //! field. Non-image files are downloaded to
-//! `<amuxd home>/teams/<team>/state/attachments/<original name>` and the
-//! agent prompt is told that path. The stored chat message is left unchanged.
+//! `<amuxd home>/teams/<team>/state/attachments/<original name>`. A second
+//! file with the same name gets a short suffix before the extension. The
+//! agent prompt names that on-disk file and its path. The stored chat
+//! message is left unchanged.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
@@ -189,14 +191,20 @@ fn allocate_disk_name(
         }
     }
     let preferred = safe_attachment_filename(preferred);
-    if !disk_name_taken(dir, index, key, &preferred) {
-        return preferred;
+    let hash = short_hash(key);
+    for n in 0..1000 {
+        let candidate = if n == 0 {
+            preferred.clone()
+        } else if n == 1 {
+            with_disambiguator(&preferred, &hash)
+        } else {
+            with_disambiguator(&preferred, &format!("{hash}-{n}"))
+        };
+        if !disk_name_taken(dir, index, key, &candidate) {
+            return candidate;
+        }
     }
-    let suffixed = with_disambiguator(&preferred, &short_hash(key));
-    if !disk_name_taken(dir, index, key, &suffixed) {
-        return suffixed;
-    }
-    format!("{suffixed}-{}", short_hash(key))
+    with_disambiguator(&preferred, &format!("{hash}-1000"))
 }
 
 async fn load_index(dir: &Path) -> HashMap<String, String> {
@@ -358,16 +366,16 @@ async fn store_non_image(
     if let Some(name) = index.get(&key).cloned() {
         let path = dir.join(&name);
         if file_is_usable(&path).await {
-            return Ok(local_file(url, &path, &display, ext));
+            return Ok(local_file(url, &path, &name, ext));
         }
     }
     let bytes = download_non_image(url).await?;
     let disk_name = allocate_disk_name(&dir, &index, &key, &display);
     let path = dir.join(&disk_name);
     tokio::fs::write(&path, &bytes).await?;
-    index.insert(key, disk_name);
+    index.insert(key, disk_name.clone());
     save_index(&dir, &index).await?;
-    Ok(local_file(url, &path, &display, ext))
+    Ok(local_file(url, &path, &disk_name, ext))
 }
 
 async fn compress_image_for_prompt(bytes: Vec<u8>, mime: &'static str) -> (Vec<u8>, &'static str) {
@@ -442,6 +450,28 @@ struct AttachmentSpan {
     len: usize,
 }
 
+/// `url:` value only. Channel text appends `, size: …` in the same parentheses.
+fn url_from_attachment_info(info: &str) -> Option<String> {
+    let url = info
+        .split(',')
+        .map(str::trim)
+        .find(|part| part.starts_with("url:"))?
+        .trim_start_matches("url:")
+        .trim();
+    if url.is_empty() {
+        None
+    } else {
+        Some(url.to_string())
+    }
+}
+
+fn path_file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(path)
+}
+
 fn attachment_label(raw: &str) -> String {
     raw.split("|instruction:")
         .next()
@@ -477,11 +507,7 @@ fn parse_attachment_span(text: &str) -> Option<AttachmentSpan> {
     }
     let end = end?;
     let info = text[open + 1..end - 1].trim();
-    let url = info
-        .strip_prefix("url:")
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
+    let url = url_from_attachment_info(info);
     Some(AttachmentSpan {
         label,
         url,
@@ -535,7 +561,7 @@ pub fn substitute_in_message(message: &mut String, entries: &[ResolvedEntry]) {
             if let Some(span) = parse_attachment_span(&message[start..]) {
                 if let Some(url) = span.url.as_deref() {
                     if let Some(path) = paths.get(url) {
-                        out.push_str(&local_attachment_token(&span.label, path));
+                        out.push_str(&local_attachment_token(path_file_name(path), path));
                         i = start + span.len;
                         continue;
                     }
@@ -698,6 +724,14 @@ mod tests {
     }
 
     #[test]
+    fn display_names_ignore_channel_size_suffix() {
+        let url = "https://cdn.example.test/team/s/a.pdf";
+        let message = format!("[Attachment: 笔记.pdf] (url: {url}, size: 2.0 KB)");
+        let names = display_names_by_url(&message);
+        assert_eq!(names.get(url).map(String::as_str), Some("笔记.pdf"));
+    }
+
+    #[test]
     fn substitute_in_message_rewrites_token_with_instruction() {
         let url = "https://cdn.example.test/team/s/id/doc.pdf";
         let path = r"C:\Users\me\.amuxd\teams\t\state\attachments\笔记.pdf";
@@ -711,6 +745,22 @@ mod tests {
         );
         assert!(!message.contains("(url:"));
         assert!(!message.contains("read"));
+    }
+
+    #[test]
+    fn substitute_uses_the_on_disk_filename() {
+        let url = "https://cdn.example.test/team/s/id/doc.pdf";
+        let path = r"C:\Users\me\.amuxd\teams\t\state\attachments\笔记-a1b2c3d4.pdf";
+        let mut message = format!("see [Attachment: 笔记.pdf] (url: {url}, size: 2.0 KB)");
+        substitute_in_message(&mut message, &[local_pdf(url, path)]);
+        assert_eq!(
+            message,
+            format!(
+                "see [Attachment: 笔记-a1b2c3d4.pdf|instruction:{ATTACHMENT_INSTRUCTION}] (path: {path})"
+            )
+        );
+        assert!(!message.contains("size:"));
+        assert!(!message.contains("https://"));
     }
 
     #[test]
@@ -789,6 +839,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn allocate_disk_name_keeps_a_second_collision_before_the_extension() {
+        let dir = std::env::temp_dir().join(format!(
+            "amuxd-attach-name-{}-{}",
+            std::process::id(),
+            "notes2"
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = "https://x/b.pdf";
+        let hash = short_hash(key);
+        let first = format!("notes-{hash}.pdf");
+        std::fs::write(dir.join("notes.pdf"), b"a").unwrap();
+        std::fs::write(dir.join(&first), b"b").unwrap();
+        let name = allocate_disk_name(&dir, &HashMap::new(), key, "notes.pdf");
+        assert_eq!(name, format!("notes-{hash}-2.pdf"));
+        assert!(!disk_name_taken(&dir, &HashMap::new(), key, &name));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     async fn seed_cached(url: &str, filename: &str, bytes: &[u8]) -> std::path::PathBuf {
         let _guard = index_lock().lock().await;
         let dir = attachments_dir();
@@ -810,7 +880,7 @@ mod tests {
         match resolved {
             ResolvedAttachment::LocalFile { path, filename, .. } => {
                 assert_eq!(path, local_path.to_string_lossy());
-                assert_eq!(filename, "笔记.pdf");
+                assert_eq!(filename, "p0-cache-hit.pdf");
             }
             other => panic!("expected LocalFile, got {other:?}"),
         }
