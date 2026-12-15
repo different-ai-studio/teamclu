@@ -2083,15 +2083,17 @@ public final class SessionDetailViewModel {
         // reducer so its identity-dedup doesn't conflate a fresh
         // message with a re-arrival under a different messageID.
         if message.kind == .agentReply {
-            // Not drawn (the ACP output is the bubble); only its row id is
-            // taken, so the reply can be quoted and rated without a reload.
+            // Not drawn (the ACP output is the bubble); its row id and files
+            // are taken, so the reply can be quoted and rated, and shows its
+            // attachments, without a reload.
             guard !message.messageID.isEmpty, !message.senderActorID.isEmpty else { return }
             let dirty = applyTimelineInput(
                 .persistedReply(PersistedReplyInput(
                     messageID: message.messageID,
                     senderActorID: message.senderActorID,
                     content: message.content,
-                    turnID: message.turnID.isEmpty ? nil : message.turnID
+                    turnID: message.turnID.isEmpty ? nil : message.turnID,
+                    attachments: Self.structuredAttachments(inMetadataJSON: message.metadataJson)
                 )),
                 modelContext: modelContext
             )
