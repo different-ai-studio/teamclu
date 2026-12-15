@@ -231,49 +231,31 @@ struct AttachmentPreviewSheet: View {
 /// path and never appears there.
 struct FullScreenAttachmentViewer: View {
     let attachment: MessageAttachment
-    @Environment(\.dismiss) private var dismiss
     /// The downloaded copy — what Share and Save hand out. Comes from the
     /// same loader cache the image itself was drawn from.
     @State private var localURL: URL?
     @State private var isSavingToFiles = false
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
-            Color.black.ignoresSafeArea()
+        ImageViewerScaffold {
             ZoomableContainer {
                 AttachmentImageView(attachment: attachment, maxHeight: .infinity)
                     .padding()
             }
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.title2)
-                    .symbolRenderingMode(.palette)
-                    .foregroundStyle(.white, Color.black.opacity(0.5))
-            }
-            .buttonStyle(.plain)
-            .padding(.top, 56)
-            .padding(.trailing, 20)
-        }
-        .overlay(alignment: .bottom) {
+        } actions: {
+            // Same two as `AttachmentPreviewSheet`, in the same place; they
+            // need the local copy, so they appear once it is loaded.
             if let localURL {
-                HStack(spacing: 40) {
-                    ShareLink(item: localURL) {
-                        Image(systemName: "square.and.arrow.up")
-                    }
-                    .accessibilityLabel("Share")
-                    Button {
-                        isSavingToFiles = true
-                    } label: {
-                        Image(systemName: "arrow.down.circle")
-                    }
-                    .accessibilityLabel("Save to Files")
+                ShareLink(item: localURL) {
+                    Image(systemName: "square.and.arrow.up")
                 }
-                .font(.title2)
-                .foregroundStyle(.white)
-                .buttonStyle(.plain)
-                .padding(.bottom, 24)
+                .accessibilityLabel("Share")
+                Button {
+                    isSavingToFiles = true
+                } label: {
+                    Image(systemName: "arrow.down.circle")
+                }
+                .accessibilityLabel("Save to Files")
             }
         }
         .sheet(isPresented: $isSavingToFiles) {
