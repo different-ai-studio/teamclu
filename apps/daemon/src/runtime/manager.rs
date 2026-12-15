@@ -2014,6 +2014,13 @@ impl RuntimeManager {
         self.mark_actor_state_dirty();
     }
 
+    /// Drop every test attachment so `agent_count` is 0.
+    #[cfg(test)]
+    pub fn clear_test_runtimes(&mut self) {
+        self.agents.clear();
+        self.mark_actor_state_dirty();
+    }
+
     /// Return the last body sent to the given runtime via send_prompt_raw.
     pub fn last_sent_to(&self, runtime_id: &str) -> Option<String> {
         self.last_sent.get(runtime_id).cloned()

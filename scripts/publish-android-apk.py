@@ -13,6 +13,11 @@ Usage:
 
 The APK is stored under android/<version>/ and is never overwritten: re-running
 with a version that already exists is refused unless --force is given.
+
+Writes go through scripts/oss_upload.py: `OSS_UPLOAD_ENDPOINT` (transfer
+acceleration) when set, a timeout on every request, and retries. A plain
+put_object_from_file from a GitHub runner to the Shenzhen bucket can stall
+silently until the job times out (12/14).
 """
 
 import argparse
@@ -22,7 +27,8 @@ import os
 import sys
 from datetime import datetime, timezone
 
-import oss2
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from oss_upload import origin_bucket, put_file, upload_bucket  # noqa: E402
 
 
 def sha256_of(path):
@@ -49,21 +55,18 @@ def main() -> int:
     prefix = os.environ["OSS_PREFIX"].strip("/")
     cdn = os.environ["CDN_BASE"].rstrip("/")
     app_slug = os.environ.get("APP_SLUG", "TeamClu")
-    endpoint = os.environ["OSS_ENDPOINT"]
-    if not endpoint.startswith("http"):
-        endpoint = "https://" + endpoint
-    auth = oss2.Auth(os.environ["OSS_ACCESS_KEY_ID"], os.environ["OSS_ACCESS_KEY_SECRET"])
-    bucket = oss2.Bucket(auth, endpoint, os.environ["OSS_BUCKET"])
+    bucket = upload_bucket()
 
     name = f"{app_slug}_{args.version}.apk"
     key = f"{prefix}/android/{args.version}/{name}"
-    if bucket.object_exists(key) and not args.force:
+    if origin_bucket().object_exists(key) and not args.force:
         print(f"::error::{key} already exists; bump the version or pass --force")
         return 1
 
     size = os.path.getsize(args.apk)
     digest = sha256_of(args.apk)
-    bucket.put_object_from_file(
+    put_file(
+        bucket,
         key,
         args.apk,
         headers={
