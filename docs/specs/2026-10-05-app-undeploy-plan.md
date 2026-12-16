@@ -19,7 +19,7 @@
 - 仅供应商明确的不存在错误是幂等成功；不打印签名 URL、token 和 secret。
 - SKILL.md 全英文；AGENTS.md 中文且不增加详细部署流程。
 - 测试仅针对新建专用 App。生产部署、已有用户 App 卸载不在本计划授权内。
-- live schema 必须通过已配置的 Supabase MCP；没有可用 MCP 时保留迁移并报告阻塞。
+- 线上 schema 变更遵循[仓库数据库流程](../../AGENTS.md#database-access-and-schema-changes)。
 
 ## Review Focus
 
@@ -126,7 +126,7 @@
 
 - [ ] 运行 FC 全量 `pnpm --dir services/fc test`、typecheck/build、相关 Web 测试及 Rust 测试、OpenAPI lint、`git diff --check`；仅新变更/失败后补跑。
 - [ ] 审查迁移、权限、生命周期恢复和数据保护；修复发现的问题并补测试，未确认供应商调用恢复边界不得宣称完成。
-- [ ] live 迁移经 Supabase MCP 应用并读回验证；无可用 MCP 则报告这项阻塞，继续完成本地检查。
+- [ ] 通过目标环境的发布流程应用迁移并读回验证。
 - [ ] PR 合并并获 dev 部署授权后部署；让 TeamClu 新建专用 App，写入记录/上传图片并验证登录，再执行卸载审批。
 - [ ] 验证所有入口 503、供应商资源清理、数据/文件/仓库/会话仍存在；用隔离适配器失败注入测试验证重试，不能通过修改真实账号全局 RAM 权限制造失败。
 - [ ] 重新部署验证记录/图片和平台登录恢复；验证另一个 App 不受影响。记录 commit、操作 ID、实际结果及待验收项目，不记录凭据。

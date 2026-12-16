@@ -3,7 +3,7 @@
 ## Hangzhou Prod acceptance
 
 Connect Codex to `https://ops-mcp.teamclu.cn/mcp` and sign in with WeCom
-using the [connection guide](../../services/ops-mcp/README.md#use-hangzhou-prod-from-codex).
+using the [connection guide](../../services/ops-mcp/README.md).
 Use authorized test accounts for each role.
 
 | Check | Expected result |

@@ -1,5 +1,8 @@
 # Session Binding 手工验收 — accounting 环境
 
+> 历史验收记录。文中的 Supabase MCP 当时连接 accounting，
+> TeamClu 当前的数据库操作请参照[仓库数据库流程](../../AGENTS.md#database-access-and-schema-changes)。
+
 **环境**
 
 | 项 | 值 |
