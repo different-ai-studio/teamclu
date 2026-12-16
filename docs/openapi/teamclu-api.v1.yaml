@@ -9289,8 +9289,10 @@ paths:
       operationId: updateApp
       summary: Update an app (admin required)
       description: |
-        Requires `admin` permission (the creator is treated as admin); anyone
-        else receives 404 and nothing is written.
+        Requires `admin` permission (the creator is treated as admin). Returns
+        404 for an app the caller cannot see and 403 `app_admin_required` for a
+        visible app when the caller lacks admin. Changing visibility via
+        delegated admin returns 403 `inherited_access_not_allowed`.
         Renames, changes visibility or type, or reports a lifecycle status the
         client owns. `provisionStatus` carries the repo/seed lifecycle the desktop
         drives via the local daemon; `fcStatus` carries the deploy lifecycle —
@@ -9365,6 +9367,8 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/App" }
         "400":
+          $ref: "#/components/responses/Error"
+        "403":
           $ref: "#/components/responses/Error"
         "404":
           $ref: "#/components/responses/Error"
@@ -9498,6 +9502,8 @@ paths:
                             field: { type: string }
                             from: {}
                             to: {}
+        "403":
+          $ref: "#/components/responses/AppAdminRequired"
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
@@ -9531,6 +9537,8 @@ paths:
                 properties:
                   cancelled: { type: boolean }
         "400": { $ref: "#/components/responses/Error" }
+        "403":
+          $ref: "#/components/responses/AppAdminRequired"
         "404": { $ref: "#/components/responses/Error" }
   /v1/apps/{appId}/deploy:
     post:
@@ -9538,8 +9546,8 @@ paths:
       summary: Start a deploy — mint the artifact upload handle (admin required)
       description: |
         Requires `provisionStatus: ready` and `admin` permission on the app
-        (the creator is treated as admin). Actors with `write` or `read`
-        receive 404. Moves `fcStatus` to `awaiting_build` and returns a
+        (the creator is treated as admin). Returns 404 for an app the caller
+        cannot see. Moves `fcStatus` to `awaiting_build` and returns a
         short-lived presigned OSS PUT URL. The caller then kicks its local
         daemon to build the app and upload the artifact there, and calls
         `/deploy/finalize` once the upload succeeds.
@@ -9599,6 +9607,8 @@ paths:
                         description: >-
                           Echo of the requested commit SHA for this deploy
                           attempt; null when none was supplied.
+        "403":
+          $ref: "#/components/responses/AppAdminRequired"
         "404":
           $ref: "#/components/responses/Error"
         "409":
@@ -9613,7 +9623,7 @@ paths:
       summary: Finish a deploy — provision the schema, publish the code, return the live URL
       description: |
         Requires `admin` permission on the app (the creator is treated as
-        admin); actors with `write` or `read` receive 404. Provisions
+        admin). Returns 404 for an app the caller cannot see. Provisions
         (idempotently) the app's Postgres schema and scoped role, points the
         FC function at the uploaded artifact with a matching `DATABASE_URL`,
         disables the default public URL and verifies HTTP JWT origin routing
@@ -9689,6 +9699,8 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/App" }
+        "403":
+          $ref: "#/components/responses/AppAdminRequired"
         "404":
           $ref: "#/components/responses/Error"
         "409":
@@ -12288,6 +12300,14 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/ErrorEnvelope"
+    AppAdminRequired:
+      description: The app is visible to the caller but the operation requires app admin access (`app_admin_required`).
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/RequestId"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
     Error:
       description: Error response.
       headers:

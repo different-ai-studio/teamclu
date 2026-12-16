@@ -4,6 +4,7 @@ import { registerApps, stripUrlCredentials } from "../src/lib/routes/apps.js";
 import { registerAppGitRoutes } from "../src/lib/forge/git-routes.js";
 import { makeForgeHeartbeat } from "../src/lib/forge/index.js";
 import { Hono } from "hono";
+import { appsRepo, appsSupabase } from "./fixtures/apps-repository.js";
 import { createHonoRouterAdapter } from "../src/lib/hono-adapter.js";
 
 function makeRouter() {
@@ -38,6 +39,35 @@ function findRoute(routes, method, path) {
   assert.ok(hit, `route not registered: ${method} ${path}`);
   return hit;
 }
+
+test("app settings PATCH returns actionable 403 only for a visible app", async () => {
+  const app = new Hono();
+  const repo = appsRepo(appsSupabase({
+    seed: {
+      apps: [{ id: "visible", visibility: "team", created_by_actor_id: "creator" }],
+    },
+    actorRow: { id: "org-reader" },
+  }));
+  registerApps(createHonoRouterAdapter(app, {
+    createRepository: () => repo,
+    createAuthRepository: () => ({}),
+  }));
+  const patch = (id: string) => app.request(`/v1/apps/${id}`, {
+    method: "PATCH",
+    headers: { authorization: "Bearer token", "content-type": "application/json" },
+    body: JSON.stringify({ authMode: "platform" }),
+  });
+  type ErrorEnvelope = { error: { code: string; message: string } };
+  const denied = await patch("visible");
+  assert.equal(denied.status, 403);
+  const { error } = await denied.json() as ErrorEnvelope;
+  assert.equal(error.code, "app_admin_required");
+  assert.match(error.message, /ask an app admin/i);
+
+  const hidden = await patch("hidden");
+  assert.equal(hidden.status, 404);
+  assert.equal((await hidden.json() as ErrorEnvelope).error.code, "not_found");
+});
 
 test("POST deploy/preflight forwards declaration and revision without minting a handle", async () => {
   const { router, routes } = makeRouter();

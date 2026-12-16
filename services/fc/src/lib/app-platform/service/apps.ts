@@ -936,34 +936,18 @@ export function makeAppsRepo(host: any) {
         type?: unknown;
       },
     ) {
-      // RLS apps_update_if_creator blocks non-creators: the UPDATE matches zero
-      // rows and .maybeSingle() returns null → surface as null (route 404s).
-      const { data: cur } = await supabase
+      const { data: cur, error: selectError } = await supabase
         .from("apps")
         .select(
           "provision_status, fc_status, name, slug, app_code, uses_app_code_domain, auth_mode, auth_audience, auth_scope, auth_rules, oauth_client_id, oauth_app_id, org_id, custom_domain, deploy_token, deploy_started_at",
         )
         .eq("id", appId)
         .maybeSingle();
-      // Authorize BEFORE any side effect, not after.
-      //
-      // `apps_select_if_visible` lets any teammate read a team-visible app,
-      // while `apps_update_if_creator` gates the write. Running the auth-mode
-      // change first meant a non-creator's PATCH deleted the app's GoTrue
-      // client (a hard DELETE) and its sealed secret with a service-role
-      // client, and only then matched zero rows and answered 404 — the live
-      // app's login destroyed by a request the API called "not found".
-      //
-      // The gate is `admin`, not creator: design §5.2 gives admin grantees
-      // authMode plus deploy, and a grantee who can deploy must also be able to
-      // write `fc_status` back — otherwise their own deploy is stranded at
-      // `awaiting_build` forever with nothing able to report the failure.
-      // Not visible to the caller under `apps_select_if_visible` → 404, and
-      // emphatically no escalation: a row we cannot read is not one we may
-      // write with a service-role client.
+      if (selectError) throw selectError;
+      // RLS decides visibility. Check admin before changing OAuth, secrets,
+      // or other settings that may require a service-role write.
       if (!cur) return null;
-      const callerPermission = await this.resolveAppCallerPermissionForApp({ id: appId });
-      if (callerPermission?.level !== "admin") return null;
+      const callerPermission = await this.requireVisibleAppAdmin({ id: appId });
       if (patch.fcStatus === "deploy_error") {
         if (!patch.deployToken || patch.deployToken !== cur.deploy_token) {
           throw new ApiError(409, "deploy_token_mismatch", "failure must match the current deployment attempt");
@@ -1310,9 +1294,8 @@ export function makeAppsRepo(host: any) {
         .eq("id", appId).maybeSingle();
       if (error) throw error;
       if (!found) return null;
+      await this.requireVisibleAppAdmin(found);
       const existing = await withRepo(found);
-      const permission = await this.resolveAppCallerPermissionForApp(existing);
-      if (!permission || permission.level !== "admin") return null;
       const target = appFunctionTargetFromRow(existing);
       validateAllocatedAppIdentity(existing);
       await placeFirstDeploy(existing);
@@ -1376,7 +1359,7 @@ export function makeAppsRepo(host: any) {
         .select("id").eq("id", appId).maybeSingle();
       if (error) throw error;
       if (!existing) return null;
-      if ((await this.resolveAppCallerPermissionForApp(existing))?.level !== "admin") return null;
+      await this.requireVisibleAppAdmin(existing);
       const admin = await serviceRoleClient("cancel app deployment preflight");
       const cancelled = await lifecycleRpc(admin, "cancel_app_deploy_preflight", { p_app_id: appId, p_token: input.deployToken });
       return { cancelled: cancelled === true };
@@ -1403,9 +1386,8 @@ export function makeAppsRepo(host: any) {
         .maybeSingle();
       if (selErr) throw selErr;
       if (!found) return null;
+      await this.requireVisibleAppAdmin(found);
       const existing = await withRepo(found);
-      const permission = await this.resolveAppCallerPermissionForApp(existing);
-      if (!permission || permission.level !== "admin") return null;
       if (!input?.preflightToken || existing.deploy_token !== input.preflightToken) {
         throw new ApiError(409, "preflight_mismatch", "preflight token does not match this app");
       }
@@ -1523,9 +1505,8 @@ export function makeAppsRepo(host: any) {
         .maybeSingle();
       if (selErr) throw selErr;
       if (!found) return null;
+      await this.requireVisibleAppAdmin(found);
       const existing = await withRepo(found);
-      const permission = await this.resolveAppCallerPermissionForApp(existing);
-      if (!permission || permission.level !== "admin") return null;
       if (!existing.deploy_token || existing.deploy_token !== deployToken) {
         throw new ApiError(409, "deploy_token_mismatch", "deployToken does not match the in-progress deploy");
       }
@@ -2109,6 +2090,16 @@ export function makeAppsRepo(host: any) {
       const access = await callerAccess(app.id);
       if (!access) return null;
       return { level: access.level, inherited: access.delegated, callerUserId };
+    },
+
+    /** Call only after a caller-scoped app read has established visibility. */
+    async requireVisibleAppAdmin(app: { id: string }) {
+      const permission = await this.resolveAppCallerPermissionForApp(app);
+      if (permission?.level !== "admin") {
+        throw new ApiError(403, "app_admin_required",
+          "This operation requires app admin access. Ask an app admin to grant access or perform the operation.");
+      }
+      return permission;
     },
 
     /**
