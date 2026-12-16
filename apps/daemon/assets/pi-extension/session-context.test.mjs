@@ -839,19 +839,19 @@ test("before_agent_start and tool_call swallow stale extension ctx", () => {
 /** Mirrors `applyDefaultShellTimeout` in teamclu.ts */
 function applyDefaultShellTimeout(toolName, input) {
   const SHELL_TOOLS = new Set(["bash", "powershell"]);
-  const DEFAULT_SHELL_TIMEOUT_SECS = 600;
+  const DEFAULT_SHELL_TIMEOUT_SECS = 1200;
   if (!input || !SHELL_TOOLS.has(toolName) || input.timeout != null) return;
   input.timeout = DEFAULT_SHELL_TIMEOUT_SECS;
 }
 
-test("shell calls without a timeout get the 10 minute default", () => {
+test("shell calls without a timeout get the 20 minute default", () => {
   const bash = { command: "python -m http.server" };
   applyDefaultShellTimeout("bash", bash);
-  assert.equal(bash.timeout, 600);
+  assert.equal(bash.timeout, 1200);
 
   const ps = { command: "Start-Sleep 9999" };
   applyDefaultShellTimeout("powershell", ps);
-  assert.equal(ps.timeout, 600);
+  assert.equal(ps.timeout, 1200);
 
   const declared = { command: "sleep 5", timeout: 30 };
   applyDefaultShellTimeout("bash", declared);
@@ -873,7 +873,7 @@ test("the default shell timeout is applied before the permission gate returns", 
   const allowReturn = hook.indexOf('rules.defaultAction === "allow"');
   assert.ok(applied >= 0, "tool_call must fill a missing shell timeout");
   assert.ok(allowReturn > applied, "full-access mode must not skip the default timeout");
-  assert.match(src, /const DEFAULT_SHELL_TIMEOUT_SECS = 600/);
+  assert.match(src, /const DEFAULT_SHELL_TIMEOUT_SECS = 1200/);
 });
 
 test("Windows hosts get pi's powershell tool, and the gate keys it on the command", () => {

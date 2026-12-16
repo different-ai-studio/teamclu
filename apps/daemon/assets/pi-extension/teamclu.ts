@@ -576,10 +576,10 @@ const SHELL_TOOLS = new Set(["bash", "powershell"]);
  * foreground server or a command waiting on stdin never returns. `tool_call`
  * is the supported place to change arguments: mutate `event.input` in place.
  * Pi then kills that process tree and returns the timeout as a tool error,
- * and the agent loop continues. Ten minutes is the interactive-turn cap from
+ * and the agent loop continues. Twenty minutes is the interactive-turn cap from
  * #2546. A timeout the model already set is left alone.
  */
-const DEFAULT_SHELL_TIMEOUT_SECS = 600;
+const DEFAULT_SHELL_TIMEOUT_SECS = 1200;
 
 function applyDefaultShellTimeout(
   toolName: string,

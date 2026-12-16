@@ -16,8 +16,6 @@ import {
 import { getCommandText, getToolCallOutputText } from "@/lib/ui/terminal-interaction";
 
 // Import sub-cards and utilities from tool-calls/
-import { BashCountdownMeter } from "./tool-calls/BashCountdownMeter";
-import { shellCountdownSecs, toolCallStartMs } from "./tool-calls/bash-countdown";
 import { ToolCallStatusGlyph } from "./tool-calls/ToolCallStatusGlyph";
 import { ToolCallDisclosure } from "./tool-calls/ToolCallDisclosure";
 import { WriteToolCard } from "./tool-calls/WriteToolCard";
@@ -321,10 +319,6 @@ export const ToolCallCard = React.memo(function ToolCallCard({
   }
 
   if (isCommand) {
-    const timeoutSecs =
-      toolCall.status === "calling" || toolCall.status === "waiting"
-        ? shellCountdownSecs(toolCall)
-        : null;
     return (
       <ToolCallDisclosure
         testId="tool-card-bash"
@@ -338,17 +332,7 @@ export const ToolCallCard = React.memo(function ToolCallCard({
             {toolCall.duration ? <span>{formatDuration(toolCall.duration)}</span> : null}
           </>
         }
-        status={
-          timeoutSecs != null ? (
-            <BashCountdownMeter
-              timeoutSecs={timeoutSecs}
-              startMs={toolCallStartMs(toolCall.startTime)}
-              statusLabel={toolCall.status === "waiting" ? "Waiting" : "Running"}
-            />
-          ) : (
-            <ToolCallStatusGlyph status={toolCall.status} />
-          )
-        }
+        status={<ToolCallStatusGlyph status={toolCall.status} />}
       >
         <div className="max-h-[280px] overflow-auto bg-background/60 font-mono">
           <div className="flex items-start gap-2 border-b border-border-soft px-3 py-2 text-[11.5px] leading-5 text-ink-2">

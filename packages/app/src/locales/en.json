@@ -1009,8 +1009,7 @@
       "command": {
         "title": "Bash",
         "defaultDescription": "Execute command",
-        "noOutput": "No output",
-        "timeoutMeter": "Command timeout"
+        "noOutput": "No output"
       },
       "permission": {
         "bash": "Bash",
