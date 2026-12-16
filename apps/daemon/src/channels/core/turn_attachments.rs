@@ -82,6 +82,7 @@ mod tests {
         SessionAttachment {
             filename: name.into(),
             mime: "text/markdown".into(),
+            size: 1,
             bucket_path: format!("bucket/{name}"),
             local_path: None,
         }
