@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BashCountdownMeter } from "../BashCountdownMeter";
-import { bashCountdownFraction, declaredBashTimeoutSecs } from "../bash-countdown";
+import { bashCountdownFraction, declaredBashTimeoutSecs, shellCountdownSecs } from "../bash-countdown";
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -20,6 +20,20 @@ describe("declaredBashTimeoutSecs", () => {
     expect(declaredBashTimeoutSecs({ arguments: { command: "ps" } })).toBeNull();
     expect(declaredBashTimeoutSecs({ arguments: { timeout: 0 } })).toBeNull();
     expect(declaredBashTimeoutSecs({ arguments: { timeout: -1 } })).toBeNull();
+  });
+});
+
+describe("shellCountdownSecs", () => {
+  it("uses the 10 minute default when the model omitted timeout", () => {
+    expect(shellCountdownSecs({ arguments: { command: "ps" } })).toBe(600);
+    expect(shellCountdownSecs({ arguments: {}, rawInput: { command: "ps" } })).toBe(600);
+  });
+
+  it("keeps a timeout the model set, and does not replace an unusable one", () => {
+    expect(shellCountdownSecs({ arguments: { timeout: 60 } })).toBe(60);
+    expect(shellCountdownSecs({ arguments: {}, rawInput: { timeout: 30 } })).toBe(30);
+    expect(shellCountdownSecs({ arguments: { timeout: 0 } })).toBeNull();
+    expect(shellCountdownSecs({ arguments: { timeout: -1 } })).toBeNull();
   });
 });
 
@@ -52,14 +66,28 @@ describe("BashCountdownMeter", () => {
     });
 
     render(<BashCountdownMeter timeoutSecs={10} startMs={start.getTime()} />);
+    const light = screen.getByRole("status", { name: "Running" });
     const fill = screen.getByTestId("bash-countdown-fill");
+    expect(light).toHaveAttribute("data-revealed", "false");
     expect(fill.style.transform).toBe("scaleX(1)");
 
     now += 2_500;
     frame?.(0);
-    expect(fill.style.transform).toBe("scaleX(0.75)");
+    expect(light).toHaveAttribute("data-revealed", "false");
+    expect(fill.style.transform).toBe("scaleX(1)");
 
-    now += 7_500;
+    now += 2_500;
+    frame?.(0);
+    const bar = screen.getByRole("meter", { name: "Command timeout" });
+    expect(bar).toHaveAttribute("data-revealed", "true");
+    expect(fill.style.transform).toBe("scaleX(0.5)");
+    expect(screen.getByTestId("bash-countdown-track").className).toContain("bg-emerald-200");
+    expect(screen.getByTestId("bash-countdown-ping").className).toContain("opacity-0");
+    const breath = screen.getByTestId("bash-countdown-breath");
+    expect(breath.className).toContain("animate-pulse");
+    expect(breath.className).not.toContain("animate-ping");
+
+    now += 5_000;
     frame?.(0);
     expect(fill.style.transform).toBe("scaleX(0)");
   });

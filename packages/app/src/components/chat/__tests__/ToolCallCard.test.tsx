@@ -69,10 +69,11 @@ describe('ToolCallCard', () => {
 
     expect(screen.getByText('ps')).toBeInTheDocument()
     expect(screen.queryByText('Execute command')).not.toBeInTheDocument()
-    expect(screen.queryByTestId('bash-countdown')).not.toBeInTheDocument()
+    expect(screen.getByRole('status', { name: 'Running' })).toHaveAttribute('data-revealed', 'false')
+    expect(screen.queryByRole('meter')).not.toBeInTheDocument()
   })
 
-  it('shows a countdown while a bash call with a timeout is still running', () => {
+  it('keeps the breathing light for the first five seconds of a timed command', () => {
     render(
       <ToolCallCard
         toolCall={{
@@ -86,7 +87,25 @@ describe('ToolCallCard', () => {
       />,
     )
 
-    expect(screen.getByRole('meter', { name: 'Command timeout' })).toBeInTheDocument()
+    expect(screen.getByRole('status', { name: 'Running' })).toHaveAttribute('data-revealed', 'false')
+    expect(screen.queryByRole('meter')).not.toBeInTheDocument()
+  })
+
+  it('turns the light into a countdown bar once the command has run for five seconds', () => {
+    render(
+      <ToolCallCard
+        toolCall={{
+          id: 'bash-4b',
+          name: 'bash',
+          toolKind: 'execute',
+          status: 'calling',
+          arguments: { command: 'ps', timeout: 60 },
+          startTime: new Date(Date.now() - 6_000),
+        }}
+      />,
+    )
+
+    expect(screen.getByRole('meter', { name: 'Command timeout' })).toHaveAttribute('data-revealed', 'true')
   })
 
   it('drops the countdown once the bash call finishes', () => {

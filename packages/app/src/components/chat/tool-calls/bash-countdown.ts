@@ -1,3 +1,11 @@
+/**
+ * Same cap `applyDefaultShellTimeout` writes in
+ * `apps/daemon/assets/pi-extension/teamclu.ts` when the model omits `timeout`.
+ * The start event is published before that hook, so the card does not see the
+ * filled-in value and has to use this copy.
+ */
+export const DEFAULT_SHELL_TIMEOUT_SECS = 600;
+
 /** Pi's bash `timeout` ceiling: `MAX_TIMEOUT_MS / 1000` in pi-coding-agent. */
 const MAX_BASH_TIMEOUT_SECS = 2_147_483.647;
 
@@ -23,6 +31,30 @@ export function declaredBashTimeoutSecs(toolCall: {
     return readTimeoutSeconds((toolCall.rawInput as Record<string, unknown>).timeout);
   }
   return null;
+}
+
+function presentTimeout(source: Record<string, unknown> | undefined): number | null | undefined {
+  if (!source || !("timeout" in source) || source.timeout == null) return undefined;
+  return readTimeoutSeconds(source.timeout);
+}
+
+/**
+ * Budget the running command card counts down. A timeout the model set wins.
+ * An omitted timeout uses the extension's 10 minute default. An explicit but
+ * unusable value (zero, negative) is left alone: pi rejects it instead of
+ * applying the default.
+ */
+export function shellCountdownSecs(toolCall: {
+  arguments?: Record<string, unknown>;
+  rawInput?: unknown;
+}): number | null {
+  const fromArgs = presentTimeout(toolCall.arguments);
+  if (fromArgs !== undefined) return fromArgs;
+  if (toolCall.rawInput && typeof toolCall.rawInput === "object") {
+    const fromRaw = presentTimeout(toolCall.rawInput as Record<string, unknown>);
+    if (fromRaw !== undefined) return fromRaw;
+  }
+  return DEFAULT_SHELL_TIMEOUT_SECS;
 }
 
 /** Remaining share of the timeout, 1 at the start and 0 once the budget is spent. */
