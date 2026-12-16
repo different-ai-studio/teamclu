@@ -16,6 +16,8 @@ import {
 import { getCommandText, getToolCallOutputText } from "@/lib/ui/terminal-interaction";
 
 // Import sub-cards and utilities from tool-calls/
+import { BashCountdownMeter } from "./tool-calls/BashCountdownMeter";
+import { declaredBashTimeoutSecs, toolCallStartMs } from "./tool-calls/bash-countdown";
 import { ToolCallStatusGlyph } from "./tool-calls/ToolCallStatusGlyph";
 import { ToolCallDisclosure } from "./tool-calls/ToolCallDisclosure";
 import { WriteToolCard } from "./tool-calls/WriteToolCard";
@@ -319,6 +321,10 @@ export const ToolCallCard = React.memo(function ToolCallCard({
   }
 
   if (isCommand) {
+    const timeoutSecs =
+      toolCall.status === "calling" || toolCall.status === "waiting"
+        ? declaredBashTimeoutSecs(toolCall)
+        : null;
     return (
       <ToolCallDisclosure
         testId="tool-card-bash"
@@ -328,6 +334,9 @@ export const ToolCallCard = React.memo(function ToolCallCard({
         target={commandDescription}
         meta={
           <>
+            {timeoutSecs != null ? (
+              <BashCountdownMeter timeoutSecs={timeoutSecs} startMs={toolCallStartMs(toolCall.startTime)} />
+            ) : null}
             {commandStatusText ? <span>{commandStatusText}</span> : null}
             {toolCall.duration ? <span>{formatDuration(toolCall.duration)}</span> : null}
           </>

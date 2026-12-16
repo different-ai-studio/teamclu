@@ -1009,7 +1009,8 @@
       "command": {
         "title": "Bash",
         "defaultDescription": "执行命令",
-        "noOutput": "无输出"
+        "noOutput": "无输出",
+        "timeoutMeter": "命令超时倒计时"
       },
       "permission": {
         "bash": "Bash",

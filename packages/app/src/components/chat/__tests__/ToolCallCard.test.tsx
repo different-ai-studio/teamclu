@@ -69,5 +69,42 @@ describe('ToolCallCard', () => {
 
     expect(screen.getByText('ps')).toBeInTheDocument()
     expect(screen.queryByText('Execute command')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('bash-countdown')).not.toBeInTheDocument()
+  })
+
+  it('shows a countdown while a bash call with a timeout is still running', () => {
+    render(
+      <ToolCallCard
+        toolCall={{
+          id: 'bash-4',
+          name: 'bash',
+          toolKind: 'execute',
+          status: 'calling',
+          arguments: { command: 'ps', timeout: 10 },
+          startTime: new Date(),
+        }}
+      />,
+    )
+
+    expect(screen.getByRole('meter', { name: 'Command timeout' })).toBeInTheDocument()
+  })
+
+  it('drops the countdown once the bash call finishes', () => {
+    render(
+      <ToolCallCard
+        toolCall={{
+          id: 'bash-5',
+          name: 'bash',
+          toolKind: 'execute',
+          status: 'completed',
+          arguments: { command: 'ps', timeout: 10 },
+          duration: 400,
+          startTime: new Date(),
+        }}
+      />,
+    )
+
+    expect(screen.queryByTestId('bash-countdown')).not.toBeInTheDocument()
+    expect(screen.getByText('400ms')).toBeInTheDocument()
   })
 })
