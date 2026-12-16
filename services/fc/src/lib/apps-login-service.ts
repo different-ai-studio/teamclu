@@ -10,6 +10,7 @@ import {
   SSO_COOKIE,
   SSO_TTL_SECONDS,
   clearSessionCookie,
+  isWecomPlaceholderEmail,
   mintLoginState,
   mintAuthCode,
   mintSsoSession,
@@ -550,7 +551,7 @@ function consent(ctx: LoginContext): string {
     `<div class="consent-who"><strong>${esc(name)}</strong>` +
     (team ? `<span>${esc(team)}</span>` : "") +
     `<span class="host">${esc(hostOf(ctx.origin))}</span></div></div>` +
-    `<p>登录后将返回该应用，应用会获得你的账号 ID 和邮箱地址。</p></div>`
+    `<p>登录后将返回该应用，应用会获得你的账号 ID。有可用的邮箱地址时，也会提供给应用。</p></div>`
   );
 }
 
@@ -1060,8 +1061,11 @@ async function completeWecom(url: URL, req: Request, deps: LoginServiceDeps, env
   if (flow.linkedAt && !(await deps.wecomApps.checkLink?.(flow.userId, {
     orgId: flow.orgId, tenantId: flow.tenantId, linkedAt: flow.linkedAt,
   }).catch(() => false))) return redirect(flowUrl("/", ctx, { wecom_failed: "1" }), [clear]);
+  const email = flow.linkedAt
+    ? await deps.wecomApps.verifiedEmail?.(flow.userId).catch(() => null)
+    : null;
   return bounceWithSso(ctx, {
-    sub: flow.userId, email: `${flow.userId}@teamclu.wecom`,
+    sub: flow.userId, email: email ?? "",
     wecom: { orgId: flow.orgId, tenantId: flow.tenantId, ...(flow.linkedAt ? { linkedAt: flow.linkedAt } : {}) },
   }, secure, [clear]);
 }
@@ -1076,11 +1080,13 @@ async function handleRoot(
   // are rather than 404 — this hostname is a real thing they can bookmark.
   if (!url.searchParams.get("app")) {
     const session = await verifySsoSession(readCookie(req.headers.get("cookie"), SSO_COOKIE) ?? "");
+    const email = session?.email && !isWecomPlaceholderEmail(session.email) ? session.email : null;
     return page(
       "登录",
       session
-        ? `${statusIcon("ok")}<h1>已登录</h1><p class="sub">当前账号 <strong>${esc(session.email)}</strong>。` +
-            `请从应用的地址进入。</p>` +
+        ? `${statusIcon("ok")}<h1>已登录</h1>` +
+            (email ? `<p class="sub">当前账号 <strong>${esc(email)}</strong>。</p>` : "") +
+            `<p class="sub">请从应用的地址进入。</p>` +
             `<form method="post" action="/logout"><button class="btn btn-outline" type="submit">退出登录</button></form>`
         : `${statusIcon("lock")}<h1>从应用进入</h1>` +
             `<p class="sub">请从你要访问的应用地址进入，这里会引导你完成登录。</p>`,
@@ -1099,6 +1105,10 @@ async function handleRoot(
   if (!wecomFailed && session?.wecom?.orgId === ctx.app.orgId &&
       session.wecom.tenantId === ctx.wecomTenantId && ctx.wecomTenantId &&
       (!session.wecom.linkedAt || await deps.wecomApps?.checkLink?.(session.sub, session.wecom).catch(() => false))) {
+    if (session.wecom.linkedAt && isWecomPlaceholderEmail(session.email)) {
+      const email = await deps.wecomApps?.verifiedEmail?.(session.sub).catch(() => null);
+      return bounceWithSso(ctx, { ...session, email: email ?? "" }, deps.secureCookies ?? true);
+    }
     return bounceWithCode(ctx, session);
   }
   if (silent && !wecomFailed && !url.searchParams.has("method")) {

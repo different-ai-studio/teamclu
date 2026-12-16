@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { applyAuthGate } from "../src/lib/apps-auth-gate.js";
+import { proxyToApp } from "../src/lib/apps-vanity.js";
 import {
   APP_AUTH_CALLBACK_PATH,
+  APP_COOKIE,
   LOGIN_STATE_COOKIE,
   SSO_COOKIE,
   __resetSpentCodes,
   consumeAuthCode,
   mintSsoSession,
+  verifySsoSession,
 } from "../src/lib/apps-auth-session.js";
 import {
   handleLoginRequest,
@@ -998,7 +1002,9 @@ test("WeCom apps use silent login only in WeCom and expose QR to regular browser
     const d = { ...deps(), wecomApps };
     const path = `/?app=${APP_ID}&next=%2Freports%3Fweek%3D1`;
     const regular = (await handleLoginRequest(get(path), d))!;
-    assert.match(await regular.text(), /企业微信登录/);
+    const html = await regular.text();
+    assert.match(html, /企业微信登录/);
+    assert.match(html, /有可用的邮箱地址时/);
 
     const mobile = (await handleLoginRequest(get(path, { "user-agent": "Mozilla/5.0 wxwork/5.0.0" }), d))!;
     assert.equal(mobile.status, 302);
@@ -1023,6 +1029,7 @@ function wecomTestFlow() {
   const starts: Parameters<NonNullable<LoginServiceDeps["wecomApps"]>["start"]>[0][] = [];
   const wecomApps: NonNullable<LoginServiceDeps["wecomApps"]> = {
     checkLink: undefined,
+    verifiedEmail: undefined,
     async complete() { throw new Error("not used"); },
     async bindingForOrg() { return { tenantId: "bound-corp" }; },
     async start(args) { starts.push(args); return "https://open.weixin.qq.com/connect/oauth2/authorize"; },
@@ -1094,5 +1101,78 @@ test("WeCom handoff redeems on the initiating browser, restores either registere
       assert.equal(outside.status, 200);
       assert.equal((await handleLoginRequest(get(path, { cookie: "__teamclu_wecom_nonce=valid-browser" }), d))?.status, 400);
     }
+  });
+});
+
+test("WeCom application login forwards only the verified account email", async () => {
+  await withEnv({}, async () => {
+    const { wecomApps } = wecomTestFlow();
+    const linkedAt = "2026-12-13T04:00:00Z";
+    const member = "synthetic-member";
+    const app = { ...APP, orgId: ORG_ID, authAudience: "org", authScope: "all", authRules: [] };
+    const gate = {
+      async resolveRoleIdentities() { return [member]; },
+      async resolveVisitorRoles() { return ["member"]; },
+      async consumeWecomAppCode() { return true; },
+      async checkWecomLink() { return true; },
+    };
+    for (const [link, verifiedEmail, expected] of [
+      [linkedAt, "verified@example.test", "verified@example.test"],
+      [linkedAt, null, null],
+      [null, "verified@example.test", null],
+    ] as const) {
+      const fixture = {
+        ...deps(),
+        wecomApps: {
+          ...wecomApps,
+          async checkLink() { return true; },
+          async verifiedEmail(userId: string) { return userId === member ? verifiedEmail : null; },
+          async handoff() {
+            return {
+              appId: APP_ID, orgId: ORG_ID, tenantId: "bound-corp", origin: ORIGIN, next: flow.next,
+              userId: member, mode: "qr" as const, state: "state", linkedAt: link,
+              browserHash: "hash", expiresAt: "", callbackAt: "", consumedAt: null, handoffHash: "hash",
+            };
+          },
+          async consume() { return true; },
+        },
+      };
+      const login = await handleLoginRequest(get("/oauth/wecom/complete?handoff=local-test"), fixture);
+      assert.equal(login?.status, 302);
+      const callback = await applyAuthGate(new Request(login!.headers.get("location")!), app, gate);
+      assert.equal(callback.response?.status, 302);
+      const cookie = APP_COOKIE + "=" + cookieValue(callback.response!, APP_COOKIE);
+      const request = new Request(ORIGIN + flow.next, { headers: { cookie, "x-teamclu-user-email": "caller@example.test" } });
+      const outcome = await applyAuthGate(request, app, gate);
+      assert.equal(outcome.response, null);
+      const upstream: typeof fetch = async (_url, init) => {
+        const headers = new Headers(init?.headers);
+        return Response.json({
+          user: headers.get("x-teamclu-user-id"),
+          email: headers.get("x-teamclu-user-email"),
+        });
+      };
+      const response = await proxyToApp(request, "https://upstream.example.test", upstream, outcome.identity);
+      assert.deepEqual(await response.json(), { user: member, email: expected });
+    }
+  });
+});
+
+test("old linked WeCom SSO cookies are refreshed before issuing another app code", async () => {
+  await withEnv({}, async () => {
+    const { wecomApps } = wecomTestFlow();
+    const { token } = await mintSsoSession({
+      sub: "member", email: "member@teamclu.wecom",
+      wecom: { orgId: ORG_ID, tenantId: "bound-corp", linkedAt: "2026-12-13T04:00:00Z" },
+    });
+    const result = await handleLoginRequest(get("/?app=" + APP_ID, { cookie: SSO_COOKIE + "=" + token }), {
+      ...deps(),
+      wecomApps: { ...wecomApps, checkLink: async () => true, verifiedEmail: async () => "member@example.test" },
+    });
+    assert.equal(result?.status, 302);
+    const code = new URL(result!.headers.get("location")!).searchParams.get("code")!;
+    const claims = await consumeAuthCode(code, { appId: APP_ID, redirect: ORIGIN, orgId: ORG_ID }, async () => true);
+    assert.equal(claims?.email, "member@example.test");
+    assert.equal((await verifySsoSession(cookieValue(result!, SSO_COOKIE)))?.email, "member@example.test");
   });
 });
