@@ -8,7 +8,7 @@ Use authorized test accounts for each role.
 
 | Check | Expected result |
 | --- | --- |
-| Codex OAuth with an authorized WeCom account | Sign-in succeeds. Token response reports `expires_in: 604800` with no refresh token. |
+| Codex OAuth with an authorized WeCom account | Sign-in succeeds. Token response reports `expires_in: 2592000` with no refresh token. |
 | `get_service_health` | Both roles receive `{"status":"ok"}`. |
 | `tools/list` | `maintainer` sees only `get_service_health`. `prod_ops` also sees the Studio catalog, with `apply_migration` excluded. |
 | Studio read smoke test as `prod_ops` | `list_tables` for `public` returns table metadata. `execute_sql` with `SELECT 1 AS ok` returns `1`. |
