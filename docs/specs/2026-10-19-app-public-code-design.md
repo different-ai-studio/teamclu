@@ -201,11 +201,10 @@ results are useful evidence, but do not replace validation of the final result.
 
 ## Rollout and workflow gates
 
-Apply the migration through the configured Supabase MCP before publishing the
-updated Cloud API. Verify changed fields, constraints, triggers, and existing
-rows' preserved mode through read-only MCP queries. The MCP is unavailable in
-this session, so live migration and verification are blocked until it is set up.
-Do not substitute another live-database access method.
+Apply the reviewed migration through the target environment's
+[database release procedure](../../AGENTS.md#database-access-and-schema-changes)
+before publishing the updated Cloud API. Verify changed fields, constraints,
+triggers, and existing rows' preserved mode after the migration.
 
 Work stays on `codex/app-public-code`. Preserve unrelated checkout edits. Only
 the specification is committed at this review stage. Product code remains draft

@@ -99,6 +99,8 @@ records to plan promotion to `main`.
 
 ## Ops MCP dev smoke
 
+For client setup and read-only queries, see the [Ops MCP connection guide](../../services/ops-mcp/README.md) and select `ops-mcp-dev`.
+
 - Use `https://ops-mcp.dev.teamclu.cn`. Over TLS,
   `/.well-known/oauth-protected-resource/mcp` and
   `/.well-known/oauth-authorization-server` return HTTP 200 and identify the
