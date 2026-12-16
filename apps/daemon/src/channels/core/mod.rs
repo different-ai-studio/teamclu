@@ -674,6 +674,7 @@ impl Core {
                     out.push(SessionAttachment {
                         filename: upload.filename,
                         mime: upload.mime,
+                        size: upload.bytes.len(),
                         bucket_path: String::new(),
                         local_path: upload.local_path,
                     });

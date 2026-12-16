@@ -137,6 +137,7 @@ impl SessionWriter for FakeWriter {
         Ok(SessionAttachment {
             filename: upload.filename.clone(),
             mime: upload.mime.clone(),
+            size: upload.bytes.len(),
             bucket_path: format!("bucket/{}", upload.filename),
             local_path: None,
         })
@@ -1010,6 +1011,7 @@ impl TurnRunner for AttachingTurns {
             SessionAttachment {
                 filename: self.filename.into(),
                 mime: "text/markdown".into(),
+                size: 1,
                 bucket_path: format!("bucket/{}", self.filename),
                 local_path: Some(format!("/tmp/{}", self.filename)),
             },

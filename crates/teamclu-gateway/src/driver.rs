@@ -151,6 +151,9 @@ pub struct OutboundMessage {
 pub struct SessionAttachment {
     pub filename: String,
     pub mime: String,
+    /// Byte length recorded on the session message. Delivery reads the file
+    /// itself; this number is what clients show.
+    pub size: usize,
     /// Where the bytes live in the session's attachment store. A channel that
     /// cannot upload renders this as a link instead.
     pub bucket_path: String,
