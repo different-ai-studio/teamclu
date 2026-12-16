@@ -1,3 +1,4 @@
+import { useAppDeployRequestStore } from '@/lib/apps/app-deploy-request-state'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -369,6 +370,19 @@ describe('AppAuthTabContent', () => {
   it('leaves the page list out entirely when there is no wall', async () => {
     await renderWith({ authMode: 'none' })
     expect(screen.queryByTestId('app-auth-add-rule')).toBeNull()
+  })
+
+  it('shows a pending deploy started from another entry', async () => {
+    const { begin, finish } = useAppDeployRequestStore.getState()
+    begin(baseApp.id)
+    try {
+      await renderWith({ authModePendingRedeploy: true })
+      const button = await screen.findByTestId('app-auth-redeploy-now')
+      expect(button).toBeDisabled()
+      expect(button).toHaveTextContent('部署中…')
+    } finally {
+      finish(baseApp.id)
+    }
   })
 
   it('offers a redeploy only while the function env lags', async () => {
