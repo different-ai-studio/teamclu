@@ -516,10 +516,24 @@ const WECHAT_ICON =
   `<path d="M22.25 14.07c0-2.7-2.62-4.9-5.85-4.9-3.34 0-5.86 2.32-5.86 4.96 0 2.65 2.52 4.9 5.86 4.9.72 0 1.42-.12 2.07-.32l1.86.93-.52-1.6c1.45-.94 2.44-2.36 2.44-3.97Zm-7.74-1.06a.72.72 0 1 1 0-1.44.72.72 0 0 1 0 1.44Zm3.78 0a.72.72 0 1 1 0-1.44.72.72 0 0 1 0 1.44Z"/>` +
   `</svg>`;
 
+const WECOM_ICON =
+  `<svg viewBox="0 0 80 80" aria-hidden="true">` +
+  `<rect width="80" height="80" rx="22" fill="#FFF"/>` +
+  `<path d="M60 36c-1-10-11-18-23-18-13 0-23 9-23 20 0 6 3 11 8 15l-1 7 9-5c4 2 9 2 13 1" fill="none" stroke="#0086F4" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/>` +
+  `<path d="m51 50-3 3" stroke="#FFBE00" stroke-width="3"/>` +
+  `<path d="m58 43 5 5" stroke="#7BC900" stroke-width="3"/>` +
+  `<path d="m68 53-5 5" stroke="#00A5F5" stroke-width="3"/>` +
+  `<path d="m53 58 5 5" stroke="#FF6500" stroke-width="3"/>` +
+  `<circle cx="48" cy="53" r="3.8" fill="#FFBE00"/>` +
+  `<circle cx="58" cy="43" r="3.8" fill="#7BC900"/>` +
+  `<circle cx="68" cy="53" r="3.8" fill="#00A5F5"/>` +
+  `<circle cx="58" cy="63" r="3.8" fill="#FF6500"/>` +
+  `</svg>`;
+
 function providerButtons(ctx: LoginContext, env: NodeJS.ProcessEnv): string {
   const buttons: string[] = [];
   if (ctx.wecomTenantId) {
-    buttons.push(`<a class="btn btn-outline" href="${esc(flowUrl(WECOM_APP_START, ctx))}">${WECHAT_ICON}<span>企业微信登录</span></a>`);
+    buttons.push(`<a class="btn btn-outline" href="${esc(flowUrl(WECOM_APP_START, ctx))}">${WECOM_ICON}<span>企业微信登录</span></a>`);
   }
   if (authMethodEnabled("google", env)) {
     buttons.push(
