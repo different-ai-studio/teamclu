@@ -31,11 +31,12 @@ export function ActorLabel({
   // fall back to the runtime's live currentModel when the message predates
   // the model column or wasn't stamped.
   const { i18n } = useTranslation();
+  const locale = i18n?.language;
   const liveModel = useAgentModelByActor(isUser ? null : senderActorId);
   const rawModel = modelOverride || liveModel;
   const model = React.useMemo(
     () => (rawModel ? formatModelIdForDisplay(rawModel) : ""),
-    [rawModel, i18n.language],
+    [rawModel, locale],
   );
   const bubbleTime = timestamp ? formatMessageBubbleTime(timestamp) : null;
   if (!displayName && !bubbleTime) return null;

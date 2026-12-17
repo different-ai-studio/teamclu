@@ -136,7 +136,8 @@ export function useActorDisplayName(actorId: string | undefined | null): string 
  * Returns "" when no runtime is known for this actor. */
 export function useAgentModelByActor(actorId: string | undefined | null): string {
   const byRuntimeId = useRuntimeStateStore((s) => s.byRuntimeId);
-  const language = useTranslation().i18n.language;
+  const { i18n } = useTranslation();
+  const language = i18n?.language;
   return React.useMemo(() => {
     if (!actorId) return "";
     for (const entry of Object.values(byRuntimeId)) {

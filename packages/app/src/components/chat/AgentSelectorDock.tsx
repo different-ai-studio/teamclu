@@ -233,7 +233,7 @@ function AgentPill({
   // from fetch time or the daemon, so re-apply on every locale change.
   const availableModels = React.useMemo(
     () => withTeamModelDisplayLabels(catalogModels),
-    [catalogModels, i18n.language],
+    [catalogModels, i18n?.language],
   )
 
   const statusSuffix = pillSuffixForAgentPill(effectiveUiState, syncHint, t)
