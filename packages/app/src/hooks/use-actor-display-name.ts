@@ -1,4 +1,6 @@
 import * as React from "react";
+import { useTranslation } from "react-i18next";
+import { teamModelDisplayLabelForId } from "@/lib/agent/team-model-label";
 import { getBackend } from "@/lib/backend";
 import { useRuntimeStateStore } from "@/stores/runtime-state-store";
 import { loadActorsByIds, upsertActorsBatch } from "@/lib/cache/local-cache";
@@ -134,13 +136,16 @@ export function useActorDisplayName(actorId: string | undefined | null): string 
  * Returns "" when no runtime is known for this actor. */
 export function useAgentModelByActor(actorId: string | undefined | null): string {
   const byRuntimeId = useRuntimeStateStore((s) => s.byRuntimeId);
+  const language = useTranslation().i18n.language;
   return React.useMemo(() => {
     if (!actorId) return "";
     for (const entry of Object.values(byRuntimeId)) {
       if (entry.daemonActorId === actorId) {
-        return entry.info.currentModel ?? "";
+        const raw = entry.info.currentModel ?? "";
+        if (!raw) return "";
+        return teamModelDisplayLabelForId(raw) ?? raw;
       }
     }
     return "";
-  }, [actorId, byRuntimeId]);
+  }, [actorId, byRuntimeId, language]);
 }

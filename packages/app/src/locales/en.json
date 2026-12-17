@@ -2773,7 +2773,12 @@
       "teamProviderName": "Team Model",
       "teamProviderPinned": "Built-in",
       "teamProviderDesc": "Provided and billed by your team — nothing to configure",
-      "availableModels": "Available Models"
+      "availableModels": "Available Models",
+      "teamModelTier": {
+        "default": "Mini",
+        "pro": "Pro",
+        "max": "Max"
+      }
     },
     "piLlm": {
       "title": "Pi Models",
