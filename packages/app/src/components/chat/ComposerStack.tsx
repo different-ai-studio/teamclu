@@ -5,6 +5,7 @@ import { actorAvatarColor } from "@/lib/actor/actor-color";
 import { resolveApprovalAnchorActorId } from "@/lib/actor/permission-actor";
 import { useActorDisplayName } from "@/hooks/use-actor-display-name";
 import { cn } from "@/lib/utils";
+import { NATIVE_SCROLLBAR_CLASS } from "@/lib/ui/native-scrollbar";
 import { type Todo, type QueuedMessage } from "@/stores/session-types";
 import {
   streamEntryKey,
@@ -50,10 +51,10 @@ function agentEntry(
 }
 
 const LIVE_INLINE_SCROLL_CLASS =
-  "max-h-[220px] overflow-y-auto border-t border-border/50 bg-gradient-to-b from-[#fbf9f4] to-white px-3 py-2.5 dark:from-background dark:to-paper";
+  `max-h-[220px] overflow-y-auto border-t border-border/50 bg-gradient-to-b from-[#fbf9f4] to-white px-3 py-2.5 dark:from-background dark:to-paper ${NATIVE_SCROLLBAR_CLASS}`;
 
 const LIVE_FLOAT_SCROLL_CLASS =
-  "min-h-0 flex-1 overflow-y-auto bg-gradient-to-b from-[#fbf9f4] to-white px-3 py-2.5 dark:from-background dark:to-paper";
+  `min-h-0 flex-1 overflow-y-auto bg-gradient-to-b from-[#fbf9f4] to-white px-3 py-2.5 dark:from-background dark:to-paper ${NATIVE_SCROLLBAR_CLASS}`;
 
 function agentEntryHasToolCall(
   entry: AgentStreamEntry | undefined,

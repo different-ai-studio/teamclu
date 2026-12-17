@@ -30,6 +30,7 @@ import { formatRelativeTimeShort } from '@/lib/ui/date-format'
 import { externalSourceLabel } from '@/lib/actor/external-actor-source'
 import { useActorDetailStore } from '@/stores/actor-detail-store'
 import { cn } from '@/lib/utils'
+import { NATIVE_SCROLLBAR_CLASS } from '@/lib/ui/native-scrollbar'
 import {
   useActorDirectory,
   resolveActorOnlineStatus,
@@ -605,7 +606,7 @@ export function ActorsView() {
     }
 
     return (
-      <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+      <div className={cn('min-h-0 flex-1 overflow-y-auto overflow-x-hidden', NATIVE_SCROLLBAR_CLASS)}>
         {visibleActors.map((a) => (
           <ActorRowView
             key={a.id}
