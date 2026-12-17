@@ -4111,10 +4111,12 @@ mod proactive_delivery_tests {
             Some(i18n::t(MsgKey::BotDisabled, i18n::locale()).as_str())
         );
 
-        let mut cfg = super::WeComConfig::default();
-        cfg.enabled = true;
-        cfg.bot_id = "bot-a".into();
-        gw.set_config(cfg).await;
+        gw.set_config(super::WeComConfig {
+            enabled: true,
+            bot_id: "bot-a".into(),
+            ..super::WeComConfig::default()
+        })
+        .await;
         assert!(driver.decline_inbound(&conversation).await.is_none());
     }
 
