@@ -136,6 +136,7 @@ const INHERENT_SKILL_NAMES: &[&str] = &[
     "deploy-app",
     "app-auth",
     "app-actions",
+    "data-app",
     "open-computer-use",
 ];
 
