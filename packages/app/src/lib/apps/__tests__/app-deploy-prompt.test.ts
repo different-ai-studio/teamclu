@@ -1,3 +1,7 @@
+import { createElement } from 'react'
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { AppDeployActions } from '@/components/apps/AppDeployActions'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createStore } from 'zustand/vanilla'
 import { buildStructuredMentionLines } from '@/lib/actor/outgoing-mention-content'
@@ -17,6 +21,12 @@ const mocks = vi.hoisted(() => ({
   refreshApp: vi.fn(),
   toastError: vi.fn(),
 }))
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string, fallback?: string) => fallback ?? key }),
+}))
+vi.mock('@/lib/tabs/app-tabs', () => ({ openAppPreview: vi.fn() }))
+vi.mock('@/components/apps/AppDeploymentControl', () => ({ AppDeploymentControl: () => null }))
 
 vi.mock('@/lib/i18n', () => ({
   default: {
@@ -80,11 +90,25 @@ describe('deployPromptForApp', () => {
     const text = deployPromptForApp(app)
     expect(text).toContain('「Alpha」')
     expect(text).toContain('amuxd app deploy')
+    expect(text).toContain('若本机落后或历史已分叉，请停止部署')
+    expect(text).toContain('不要自动合并或强推')
     expect(text).not.toContain('manage_app')
   })
 })
 
 describe('requestAgentDeploy', () => {
+  it('sends the safe deployment instructions when the desktop button is clicked', async () => {
+    mocks.activeSessionId = 's-open'
+    apps.setState({ appIdBySessionId: { 's-open': app.id } })
+    render(createElement(AppDeployActions, { app: { ...app, provisionStatus: 'ready' } }))
+
+    await userEvent.click(screen.getByTestId('app-deploy-actions-deploy'))
+
+    await waitFor(() => expect(mocks.send).toHaveBeenCalledWith(
+      expect.stringContaining('若本机落后或历史已分叉，请停止部署'),
+    ))
+  })
+
   it('sends once for rapid requests from the app panel and a redeploy entry', async () => {
     mocks.activeSessionId = 's-open'
     apps.setState({ appIdBySessionId: { 's-open': 'app-1' } })

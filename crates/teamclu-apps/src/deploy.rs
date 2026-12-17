@@ -11,6 +11,14 @@ use crate::redact::redact_deploy_secrets;
 use crate::row::{app_brief, app_path, is_gitea_managed, row_id, row_str};
 use crate::{AppOps, Method};
 
+/// Recovery shared by the CLI's preflight checks and the daemon's build checks.
+pub const DEPLOY_GIT_SYNC_HINT: &str = concat!(
+    "In the app checkout, run `git status` and save any local changes in a commit or stash. ",
+    "If your branch is only behind, run `git pull --ff-only`. ",
+    "If it has diverged, reconcile the branches manually. ",
+    "Restore any stashed work, commit and push the changes you want to deploy, then retry."
+);
+
 /// What the caller asked of one deploy.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DeployArgs {
@@ -164,6 +172,16 @@ fn declaration_error(e: &crate::DaemonError) -> OpError {
     .with_next(crate::next_cmd("runtime"))
 }
 
+/// Preflight and start both check the selected commit against the forge.
+fn explain_deploy_head_conflict(mut error: OpError) -> OpError {
+    if error.code == "revision_mismatch" {
+        error.message = format!(
+            "The remote repository no longer matches the selected deploy commit. {DEPLOY_GIT_SYNC_HINT}"
+        );
+    }
+    error
+}
+
 impl AppOps<'_> {
     /// The checkout's required build-and-start declaration.
     async fn app_manifest(&self, app_id: &str, team_id: &str) -> Result<Value, OpError> {
@@ -269,9 +287,7 @@ impl AppOps<'_> {
         }
         require_artifact_verification(&build, revision)?;
 
-        // What the daemon built, not what we asked for: a deploy publishes work
-        // the agent left uncommitted, so HEAD can sit past the sha read off
-        // Gitea before any of this started.
+        // Forward the SHA verified by the daemon against the pinned revision.
         let built_sha = row_str(&build, "gitCommitSha")
             .map(str::to_string)
             .or(git_commit_sha);
@@ -382,9 +398,17 @@ impl AppOps<'_> {
             && (manifest["clean"] != true
                 || row_str(&manifest, "gitCommitSha") != git_commit_sha.as_deref())
         {
+            let reason = match (
+                manifest["clean"] == true,
+                row_str(&manifest, "gitCommitSha") == git_commit_sha.as_deref(),
+            ) {
+                (true, _) => "The app checkout and remote repository are at different commits.",
+                (false, true) => "The app checkout has uncommitted changes.",
+                (false, false) => "The app checkout has uncommitted changes and is at a different commit from the remote repository.",
+            };
             return Err(OpError::conflict(
                 "checkout_not_pushed",
-                "commit and push all changes; checkout HEAD must equal Gitea HEAD before deploy",
+                format!("{reason} {DEPLOY_GIT_SYNC_HINT}"),
             ));
         }
         let revision = if via_gitea {
@@ -406,7 +430,8 @@ impl AppOps<'_> {
                 Some(Duration::from_secs(60)),
                 "Checking deployment configuration",
             )
-            .await?;
+            .await
+            .map_err(explain_deploy_head_conflict)?;
         let preflight_token = row_str(&preflight, "token").ok_or("preflight returned no token")?;
         let mut build_started = false;
         let result = async {
@@ -423,7 +448,8 @@ impl AppOps<'_> {
                     Some(Duration::from_secs(60)),
                     "Starting the deploy (needs admin on the app)",
                 )
-                .await?;
+                .await
+                .map_err(explain_deploy_head_conflict)?;
             build_started = true;
             let deploy_token = row_str(&started, "deployToken")
                 .unwrap_or_default()
