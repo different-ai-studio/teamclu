@@ -190,6 +190,8 @@ const OTP_RATE_LIMIT = 5;
 const PHONE_OTP_RATE_LIMIT = 3;
 /** GoTrue's per-address send cooldown when its 429 does not name a wait. */
 const OTP_RESEND_COOLDOWN_SECONDS = 60;
+/** Any GoTrue 429 that is not a verification-code send. */
+const RATE_LIMIT_MESSAGE = "尝试过于频繁，请稍后再试。";
 /** Password attempts per IP+email per minute. GoTrue limits behind this too. */
 const PASSWORD_RATE_LIMIT = 10;
 const OAUTH_CALLBACK_PATH = "/oauth/callback";
@@ -324,7 +326,10 @@ type GotrueResult = {
    * other rejection — those callers have their own sentence.
    */
   message: string;
-  /** Nonzero only when GoTrue returned 429. Callers keep the visitor on this step. */
+  /**
+   * Nonzero only when GoTrue returned 429. A code send uses it for the resend
+   * countdown. Other steps show `message` and do not start that countdown.
+   */
   retryAfterSeconds: number;
 };
 
@@ -393,7 +398,7 @@ function userFromAuthBody(body: any, fallbackEmail = ""): { sub: string; email: 
 
 function authFailure(error: unknown): { status: number; message: string } {
   const statusCode = Number((error as any)?.statusCode ?? (error as any)?.status);
-  if (statusCode === 429) return { status: 429, message: "尝试过于频繁，请稍后再试。" };
+  if (statusCode === 429) return { status: 429, message: RATE_LIMIT_MESSAGE };
   if (statusCode >= 500) return { status: 503, message: "登录服务暂时不可用，请稍后再试。" };
   const message = typeof (error as any)?.message === "string" ? (error as any).message : "登录失败，请稍后再试。";
   return { status: statusCode >= 400 && statusCode < 500 ? statusCode : 400, message };
@@ -472,8 +477,9 @@ function gotrueResult(
  * act on; `unavailable` is ours. They are separated here so no caller has to
  * interpret an HTTP status, and so GoTrue's own wording never reaches the page
  * — upstream error text can name internals and is written for operators.
- * A 429 stays `rejected`, with `retryAfterSeconds` set and `message` replaced
- * by our own sentence.
+ * A 429 stays `rejected`. `retryAfterSeconds` tells a code send how long to
+ * wait; `message` is the generic sentence. Only the send handlers replace it
+ * with "请 N 秒后再重新发送".
  */
 async function callGotrue(
   path: string,
@@ -513,7 +519,7 @@ async function callGotrue(
   }
   if (res.status === 429) {
     const seconds = gotrueRateLimitSeconds(res, parsed);
-    return gotrueResult("rejected", otpRateLimitMessage(seconds), parsed, seconds);
+    return gotrueResult("rejected", RATE_LIMIT_MESSAGE, parsed, seconds);
   }
   return gotrueResult("rejected", "", parsed);
 }
@@ -1351,7 +1357,8 @@ async function handleVerify(
   );
   if (result.kind !== "ok") {
     if (result.retryAfterSeconds > 0) {
-      return codePage(ctx, email, result.message, 429, "", result.retryAfterSeconds);
+      // The wait belongs to submitting this code, not to sending another one.
+      return codePage(ctx, email, result.message, 429);
     }
     const down = result.kind === "unavailable";
     return codePage(

@@ -565,6 +565,26 @@ test("a wrong code does not set a cookie", async () => {
   });
 });
 
+test("a rate-limited code check stays on the code page without a resend countdown", async () => {
+  await withEnv({}, async () => {
+    const d = deps({
+      gotrue: () =>
+        new Response(JSON.stringify({ msg: "you can only request this after 12 seconds" }), { status: 429 }),
+    });
+    const res = await handleLoginRequest(
+      post("/verify", { ...flow, email: "a@example.com", code: "123456" }),
+      d,
+    );
+    assert.equal(res?.status, 429);
+    const html = await res!.text();
+    assert.match(html, /尝试过于频繁，请稍后再试/);
+    assert.match(html, /action="\/verify"/);
+    assert.doesNotMatch(html, /请 12 秒后再重新发送/);
+    assert.doesNotMatch(html, /data-cooldown="/);
+    assert.doesNotMatch(html, /you can only request/);
+  });
+});
+
 test("a 200 with no user is treated as unavailable, not as a login", async () => {
   await withEnv({}, async () => {
     const d = deps({ gotrue: () => new Response(JSON.stringify({}), { status: 200 }) });
@@ -729,6 +749,26 @@ test("a rejected password gets one message and is never written back into the pa
     assert.doesNotMatch(html, /Invalid login credentials/);
     assert.doesNotMatch(html, /s3cret-typed/);
     assert.match(html, /name="email" type="email"[^>]*value="a@example\.com"/);
+  });
+});
+
+test("a rate-limited password login does not talk about resending a code", async () => {
+  await withEnv({ APP_FEATURES_JSON: JSON.stringify({ auth: { password: true } }) }, async () => {
+    const d = deps({
+      gotrue: () =>
+        new Response(JSON.stringify({ msg: "you can only request this after 20 seconds" }), { status: 429 }),
+    });
+    const res = await handleLoginRequest(
+      post("/password", { ...flow, email: "a@example.com", password: "s3cret-typed" }),
+      d,
+    );
+    assert.equal(res?.status, 429);
+    const html = await res!.text();
+    assert.match(html, /尝试过于频繁，请稍后再试/);
+    assert.match(html, /action="\/password"/);
+    assert.doesNotMatch(html, /验证码发送太频繁/);
+    assert.doesNotMatch(html, /s3cret-typed/);
+    assert.doesNotMatch(html, /you can only request/);
   });
 });
 
