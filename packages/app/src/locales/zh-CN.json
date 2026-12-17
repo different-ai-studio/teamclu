@@ -4160,6 +4160,8 @@
     "publish": "写入知识库",
     "published": "已写入知识库",
     "savedLocalOnly": "已写入本机，当前没有同步到团队",
+    "savedLocalQuota": "已保存在本机，但未同步到团队：团队存储已满",
+    "savedLocalFileQuota": "已保存在本机，但未同步到团队：团队文件数已到上限",
     "distillHint": "这是从会话里提炼的建议，不是聊天全文。勾选要留下的条目，再写入。",
     "distillHintDocument": "这是从资料里提炼的建议，不是原文全文。勾选要留下的条目，再写入。",
     "suggestions": "提炼建议",
@@ -4196,7 +4198,11 @@
     "oversizeSkipped": "{{count}} 个文件太大，已跳过",
     "conflicts": "{{count}} 个冲突待决策",
     "failedFiles": "{{count}} 个文件同步不了 · 持续重试",
-    "failed": "同步失败"
+    "failed": "同步失败",
+    "quotaBytes": "团队存储已满（{{used}} / {{limit}}）。新文件只留在本机。删掉大文件，或请管理员提高上限。",
+    "quotaBytesUnknown": "团队存储已满。新文件只留在本机。删掉大文件，或请管理员提高上限。",
+    "quotaFiles": "团队文件数已到上限（{{used}} / {{limit}}）。新文件只留在本机。",
+    "quotaFilesUnknown": "团队文件数已到上限。新文件只留在本机。"
   },
   "syncBadge": {
     "ignored": "不同步 —— 被忽略规则排除",
