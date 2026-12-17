@@ -1,3 +1,4 @@
+import { hasConfirmedAppDeployCancellation } from '@/lib/apps/app-deploy-cancellation'
 import { isDeployInFlight } from '@/lib/apps/app-list-helpers'
 import type { AppRow } from '@/lib/backend/types'
 import { MessageKind } from '@/lib/proto/teamclu_pb'
@@ -19,6 +20,7 @@ export function trackAppDeployRequest(
   const appId = baseline.id
   const expiresAt = Date.now() + UNCONFIRMED_REQUEST_MS
   let observedDeploy = false
+  let agentSettled = false
   let stopped = false
   let timer: ReturnType<typeof setTimeout> | undefined
   let refresh: Promise<AppRow | null | undefined> | undefined
@@ -60,36 +62,43 @@ export function trackAppDeployRequest(
   }
 
   const refreshApp = () => {
-    refresh ??= useAppsStore.getState().refreshApp(appId).then(app => {
+    if (refresh) return refresh
+    const settledAtRead = agentSettled
+    refresh = useAppsStore.getState().refreshApp(appId).then(app => {
       // The store only merges rows for the current team.
       checkApp(app)
-      if (!stopped && app === null) stop()
+      if (stopped) return app
+      if (app === null) {
+        stop()
+      } else if (app && !observedDeploy && app.updatedAt >= latestUpdatedAt &&
+          app.deployProgress?.phase !== 'preflight_pending' &&
+          (settledAtRead || Date.now() >= expiresAt)) {
+        const entry = useOutboxStore.getState().byId[messageId]
+        if (entry?.state !== 'pending' && entry?.state !== 'inFlight') stop()
+      }
       return app
     }).finally(() => { refresh = undefined })
     return refresh
   }
 
-  let agentReplied = false
   const checkMessages = () => {
-    if (agentReplied || !useSessionMessageStore.getState().messages[sessionId]?.some(
+    if (agentSettled) return
+    const messages = useSessionMessageStore.getState().messages[sessionId] ?? []
+    const directReply = messages.some(
       message => message.kind === MessageKind.AGENT_REPLY && message.replyToMessageId === messageId,
-    )) return
-    agentReplied = true
-    // A reply may be observed before the app row reflecting deployment.
-    void refreshApp().then(() => {
-      if (!stopped && !observedDeploy) stop()
+    )
+    if (!directReply && !hasConfirmedAppDeployCancellation(messages, messageId, baseline)) return
+
+    agentSettled = true
+    // A read already in flight may predate the reply or cancellation.
+    void Promise.resolve(refresh).then(() => {
+      if (!stopped) void refreshApp()
     })
   }
 
   const poll = async () => {
-    const app = await refreshApp()
+    await refreshApp()
     if (stopped) return
-    const entry = useOutboxStore.getState().byId[messageId]
-    // Recover from a lost reply when there is no server deployment or queued send.
-    if (app && app.deployProgress?.phase !== 'preflight_pending' && !observedDeploy && Date.now() >= expiresAt && entry?.state !== 'pending' && entry?.state !== 'inFlight') {
-      stop()
-      return
-    }
     timer = setTimeout(poll, APP_REFRESH_MS)
   }
 
