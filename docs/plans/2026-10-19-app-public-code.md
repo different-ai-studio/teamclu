@@ -19,7 +19,7 @@
 - Keep aliases behind the same auth gate. A candidate code URL must not route or be an allowed login origin before activation.
 - Cloud API remains the only client backend. Define API changes in OpenAPI before providers. Database tests stay alongside migration SQL.
 - Work on `codex/app-public-code`; preserve unrelated checkout edits. No push, PR, publishing, or live deployment without the corresponding user authorization.
-- Live schema changes require Supabase MCP, which is currently unavailable. Local database commands below apply only to an isolated local test database, never a live environment.
+- Live schema changes follow the [TeamClu database workflow](../../AGENTS.md#database-access-and-schema-changes). Local database commands below apply only to an isolated local test database, never a live environment.
 - Use repository Rust wrappers. Validate native adapters on their own operating systems; a macOS build does not verify Windows/Linux code.
 
 ## Review Focus
@@ -187,7 +187,7 @@ Native API references: [Windows configuration](https://learn.microsoft.com/en-us
 - [ ] **Step 1: Run final integrated checks.** Root: `pnpm test:unit` and `pnpm typecheck`. In `services/fc`: `pnpm test`, `pnpm typecheck`, `pnpm openapi:lint`. Desktop on each available native host: repository wrapper `test -p teamclu --lib --locked` and `check --tests -p teamclu --locked`. Run pgTAP against the migrated isolated local database. Expect zero new failures and classify every existing/environmental failure by name. Run `git diff --check` and inspect staged paths.
 - [ ] **Step 2: Record acceptance limits.** Prior draft runs saw local Supabase integration skips and `commands::webview::tests::ensure_http_host_resolvable_rejects_unresolvable_host` fail because this machine resolved a `.invalid` host to `198.18.0.72`. Recheck rather than assuming the result persists; do not fix unrelated DNS code or report all suites green if it still fails. Record real-account login and each native UI check as passed or pending with evidence.
 - [ ] **Step 3: Request independent code review.** Use requesting-code-review on the final task changes against the specification commit, excluding the enumerated unrelated edits. Fix actionable findings using tests, then rerun only affected checks plus any required integrated gates.
-- [ ] **Step 4: Prepare the release checklist.** Record ordering: obtain live-change authorization, configure Supabase MCP, apply migration through MCP, read-only verify constraints/codes/preserved legacy mode, then release the updated Cloud API and desktop clients. Use the existing feature release process. Do not execute these live steps from this plan's implementation authorization.
+- [ ] **Step 4: Prepare the release checklist.** Record ordering: obtain live-change authorization, apply the reviewed migration through the target environment's release procedure, verify constraints/codes/preserved legacy mode, then release the updated Cloud API and desktop clients. Use the existing feature release process. Do not execute these live steps from this plan's implementation authorization.
 - [ ] **Step 5: Commit evidence and hand off.** Commit only the acceptance document and any reviewed integration-test fixes as `docs: record app code migration acceptance`. Preserve unrelated working edits, keep the task branch, and report what remains blocked. No automatic push, PR, or merge.
 
 ## Plan self-review and execution gate

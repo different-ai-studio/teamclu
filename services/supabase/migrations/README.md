@@ -58,8 +58,8 @@ not in `_selfhost.schema_migrations`.
 ## Never create a function outside a migration
 
 On self-host the runner connects as `postgres`. A function created
-out-of-band — via the admin MCP, Studio, or a psql session as `supabase_admin`
-— ends up owned by that other role, and every later `CREATE OR REPLACE` of it
+outside the migration runner as `supabase_admin` ends up owned by that
+role. Every later `CREATE OR REPLACE` from the migration role
 fails with:
 
 ```

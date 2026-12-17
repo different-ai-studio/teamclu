@@ -82,7 +82,7 @@ MCP 目前只有团队 catalog，没有公共 marketplace。Issue #1026 要求 M
 6. 最后接 desktop Cloud API provider 与 UI。
 
 本任务只提交 migration 与测试，不自行对 live Supabase 执行变更；如需更新线上 schema，另按
-AGENTS.md 要求使用配置好的 Supabase MCP 并在应用后读回验证。
+[仓库数据库流程](../../../AGENTS.md#database-access-and-schema-changes) 走目标环境的迁移流程，并在应用后读回验证。
 
 ## 不做
 
