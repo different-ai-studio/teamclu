@@ -10,12 +10,20 @@ const TIER_I18N_KEY: Record<TeamGatewayTier, string> = {
   max: 'settings.llm.teamModelTier.max',
 }
 
+const ZH_TIER_FALLBACK: Record<TeamGatewayTier, string> = {
+  default: '标准',
+  pro: '高级',
+  max: '旗舰',
+}
+const EN_TIER_FALLBACK: Record<TeamGatewayTier, string> = {
+  default: 'Mini',
+  pro: 'Pro',
+  max: 'Max',
+}
+
 function tierFallback(tier: TeamGatewayTier): string {
   const lang = i18n.language?.toLowerCase() ?? ''
-  if (lang.startsWith('zh')) {
-    return { default: '标准', pro: '高级', max: '旗舰' }[tier]
-  }
-  return { default: 'Mini', pro: 'Pro', max: 'Max' }[tier]
+  return lang.startsWith('zh') ? ZH_TIER_FALLBACK[tier] : EN_TIER_FALLBACK[tier]
 }
 
 function isTeamTierId(segment: string): segment is TeamGatewayTier {
