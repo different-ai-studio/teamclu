@@ -18,6 +18,7 @@ import { useCurrentTeamStore } from '@/stores/current-team'
 import { useIdeaDetailStore } from '@/stores/idea-detail'
 import { formatRelativeTime } from '@/lib/ui/date-format'
 import { cn, isTauri } from '@/lib/utils'
+import { NATIVE_SCROLLBAR_CLASS } from '@/lib/ui/native-scrollbar'
 import * as localCache from '@/lib/cache/local-cache'
 import { syncIdeasForTeam } from '@/lib/sync/idea-sync'
 import { recordIdeaStatusChange, updateIdeaStatus, type IdeaStatus } from '@/lib/team/idea-mutations'
@@ -570,7 +571,7 @@ export function IdeasView() {
     }
 
     return (
-      <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+      <div className={cn('min-h-0 flex-1 overflow-y-auto overflow-x-hidden', NATIVE_SCROLLBAR_CLASS)}>
         {pagedIdeas.map(idea => (
           <IdeaRowView
             key={idea.id}
