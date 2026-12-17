@@ -899,10 +899,33 @@ async fn app_cli_deploy_refuses_stale_checkouts_and_head_changes() {
         git(dir, &["rev-parse", "HEAD"])
     }
 
-    let fixture = tempfile::tempdir().unwrap();
-    let root = fixture.path();
-    let amuxd_home = root.join("daemon");
-    let _home = test_brand_env::BrandEnvGuard::set_amuxd_home(&amuxd_home);
+    // Give the daemon and CLI the same home without changing the environment
+    // of the other integration tests, which run in parallel.
+    const CHILD_HOME: &str = "TEAMCLU_TEST_DEPLOY_CHILD_HOME";
+    let Some(amuxd_home) = std::env::var_os(CHILD_HOME) else {
+        let home = tempfile::tempdir().unwrap();
+        let amuxd_home = home.path().join("daemon");
+        let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "app_cli_deploy_refuses_stale_checkouts_and_head_changes",
+                "--nocapture",
+            ])
+            .env(CHILD_HOME, &amuxd_home)
+            .env("AMUXD_HOME", &amuxd_home)
+            .output()
+            .await
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{stderr}"
+        );
+        return;
+    };
+    let amuxd_home = std::path::PathBuf::from(amuxd_home);
+    let root = amuxd_home.parent().unwrap();
     let bare = root.join("origin.git");
     git(
         root,
@@ -1064,7 +1087,10 @@ async fn app_cli_deploy_refuses_stale_checkouts_and_head_changes() {
         }
         let (status, rejected) = deploy().await;
         assert_eq!(status, Some(6), "{rejected}");
-        assert_eq!(rejected["error"]["code"], "checkout_not_pushed");
+        assert_eq!(
+            rejected["error"]["code"], "checkout_not_pushed",
+            "{rejected}"
+        );
         assert!(events.lock().unwrap().is_empty(), "{rejected}");
         assert_eq!(git(&b, &["rev-parse", "HEAD"]), original);
         assert_eq!(
