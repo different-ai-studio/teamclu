@@ -9,8 +9,7 @@
 - `src/lib/platform-auth.ts` — 读平台转发过来的访客身份（登录本身由代理完成）
 - `src/lib/teamclu-action.ts` / `src/lib/server-action.ts` — 页面 / 后端请 agent 做事（见「让 agent 参与这个应用」）
 - `src/db.ts` — 数据库连接
-- `db/schema.sql` — 建表语句；首次部署冷启动时对本 app 自己的 schema 执行
-- `migrations/` — 之后的表结构改动，部署时由平台执行（见下）
+- `migrations/` — 初始建表与后续结构改动，本地验证和平台部署共用
 
 ## 数据库
 
@@ -18,8 +17,7 @@
 密码**。这个角色只能访问本 app 自己的 schema，`search_path` 已经固定好了 ——
 正常写 `select * from your_table` 即可，不需要也不应该加 schema 前缀。
 
-每次部署平台都会轮换这个角色的密码并同步更新环境变量，所以本地跑不通、线上跑得通
-是正常的。
+每次部署平台都会轮换角色密码并更新环境变量。开发和测试只使用为当前 app 单独创建的本地库。
 
 ### 改表结构：写进 `migrations/`
 
@@ -35,7 +33,17 @@
   删列 / 改名分两次部署。
 - 文件里不要写 `BEGIN` / `COMMIT`，也不要用 `CREATE INDEX CONCURRENTLY`。
 
-`db/schema.sql` 仍是首次冷启动的建表语句；之后的改动走 `migrations/`。
+### 本地数据库验证
+
+先读内置 `deploy-app` skill 的本地数据库检查约定。Docker 可用时用与目标环境同大版本的
+Postgres，只绑定 `127.0.0.1`，以应用和 checkout 区分容器与数据卷。操作步骤见
+`README.md`。Docker 不可用时，JS/TS 可用 PGlite 测试适配器，使用已忽略的
+`.pglite/` 目录、单实例单连接，并确认所需扩展有对应移植。两条路径都走不通时，如实
+记录未验证项及原因。
+
+不要继承线上的 `DATABASE_URL`。部署前从隔离的空库按文件名顺序应用同一批
+`migrations/*.sql`，每个文件一个事务，报错即停。本模板至少验证首页能新增条目并重新
+加载读回。报告使用的数据库与版本、迁移结果和读写结果。
 
 ## 文件存储
 
