@@ -30,6 +30,10 @@ describe("resolution without any remote data", () => {
     // fetched, the client offers only what needs no flag (email OTP).
     expect(features.apps).toBe(false);
     expect(features.lockLlmConfig).toBe(false);
+    // Already shipped. An omitted key stays on so a deployment whose flags
+    // live only in APP_FEATURES_JSON (and therefore never name a new key)
+    // does not lose the surface. copilot361 sends false; see the merge test.
+    expect(features.capabilityPacks).toBe(true);
     expect(features.auth).toEqual({
       google: false, wechat: false, wecom: false, phone: false, password: false, webSSO: false,
     });
@@ -84,6 +88,15 @@ describe("merging", () => {
     applyRemoteFeatures("session", { apps: true, lockLlmConfig: true });
     expect(getFeatures().apps).toBe(true);
     expect(getFeatures().lockLlmConfig).toBe(true);
+  });
+
+  it("hides capability packs only when the server says so", async () => {
+    const { applyRemoteFeatures, getFeatures } = await loadModule();
+    expect(getFeatures().capabilityPacks).toBe(true);
+    applyRemoteFeatures("session", { capabilityPacks: false });
+    expect(getFeatures().capabilityPacks).toBe(false);
+    applyRemoteFeatures("session", { capabilityPacks: true });
+    expect(getFeatures().capabilityPacks).toBe(true);
   });
 
   it("lets the server decide webSSO in both directions", async () => {

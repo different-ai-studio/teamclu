@@ -14161,6 +14161,14 @@ components:
         channels:
           $ref: "#/components/schemas/ChannelFeatures"
         apps: { type: boolean }
+        capabilityPacks:
+          type: boolean
+          description: >-
+            Capability packs (能力包) nav entry, list, and detail. Off hides
+            that surface; the catalog API stays. Clients treat an omitted key
+            as on, because the surface already ships. The copilot361 profile
+            sends false. The copilot361 binary also hides the surface before
+            this answer arrives.
         lockLlmConfig:
           type: boolean
           description: >-
