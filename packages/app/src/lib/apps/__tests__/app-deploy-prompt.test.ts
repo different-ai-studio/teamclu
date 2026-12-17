@@ -52,7 +52,7 @@ vi.mock('@/lib/session/session-send-agent', () => ({
 
 import { deployPromptForApp, requestAgentDeploy } from '../app-deploy-prompt'
 
-const app = { id: 'app-1', teamId: 't', name: ' Alpha ' } as AppRow
+const app = { id: 'app-1', teamId: 't', name: ' Alpha ', updatedAt: '2026-12-15T00:00:00Z' } as AppRow
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -224,6 +224,7 @@ describe('requestAgentDeploy', () => {
   it('refreshes the app when the agent replies and allows retry if deployment never started', async () => {
     mocks.activeSessionId = 's-open'
     apps.setState({ appIdBySessionId: { 's-open': app.id } })
+    mocks.refreshApp.mockResolvedValue(app)
     await requestAgentDeploy(app)
 
     messages.setState({ messages: {
@@ -239,6 +240,83 @@ describe('requestAgentDeploy', () => {
       expect(useAppDeployRequestStore.getState().pendingByAppId[app.id]).toBeUndefined()
     })
     await expect(requestAgentDeploy(app)).resolves.toBe('s-open')
+  })
+
+  describe('deploy cancellation in chat', () => {
+    const deployment = { ...app, slug: 'alpha' }
+    const deployMessage = {
+      messageId: 'msg-1', kind: MessageKind.TEXT, senderActorId: 'requester',
+      metadataJson: JSON.stringify({ mention_actor_ids: ['deploy-agent'] }),
+    }
+    const cancelMessage = {
+      messageId: 'cancel-1', kind: MessageKind.TEXT, senderActorId: 'requester',
+      content: '取消本轮 alpha 部署验收。请停止当前部署任务，不要运行部署、提交、推送或其他工具。只回复已取消。',
+    }
+    const acknowledgement = {
+      kind: MessageKind.AGENT_REPLY, senderActorId: 'deploy-agent',
+      replyToMessageId: 'cancel-1', content: '已取消。',
+    }
+
+    beforeEach(async () => {
+      vi.useFakeTimers()
+      mocks.activeSessionId = 's-open'
+      apps.setState({ items: [deployment], appIdBySessionId: { 's-open': deployment.id } })
+      mocks.refreshApp.mockResolvedValue(deployment)
+      messages.setState({ messages: { 's-open': [deployMessage] } })
+      await requestAgentDeploy(deployment)
+    })
+
+    it.each(['cancel-1', ''])('allows retry after the agent confirms cancellation (reply link %j)', async replyToMessageId => {
+      messages.setState({ messages: {
+        's-open': [deployMessage, cancelMessage, { ...acknowledgement, replyToMessageId }],
+      } })
+      await vi.waitFor(() => expect(useAppDeployRequestStore.getState().pendingByAppId[deployment.id]).toBeUndefined())
+      mocks.send.mockResolvedValueOnce('msg-2')
+      await expect(requestAgentDeploy(deployment)).resolves.toBe('s-open')
+      expect(mocks.send).toHaveBeenCalledTimes(2)
+    })
+
+    it.each([
+      ['an unrelated cancel command', { content: '取消下载。' }, {}],
+      ['another app', { content: '取消本轮 beta 部署。' }, {}],
+      ['a different requester', { senderActorId: 'other-user' }, {}],
+      ['an acknowledgement from a different agent', {}, { senderActorId: 'other-agent' }],
+      ['an acknowledgement linked to another message', {}, { replyToMessageId: 'other-1' }],
+      ['a refusal to cancel', {}, { content: '未取消，部署正在继续。' }],
+    ])('holds the request for %s', async (_label, commandPatch, replyPatch) => {
+      messages.setState({ messages: {
+        's-open': [deployMessage, { ...cancelMessage, ...commandPatch }, { ...acknowledgement, ...replyPatch }],
+      } })
+      await expect(requestAgentDeploy(deployment)).resolves.toBeNull()
+      expect(mocks.refreshApp).not.toHaveBeenCalled()
+      expect(mocks.send).toHaveBeenCalledTimes(1)
+    })
+
+    it('waits for a successful server read before reopening retry', async () => {
+      mocks.refreshApp.mockResolvedValueOnce(undefined)
+      messages.setState({ messages: { 's-open': [deployMessage, cancelMessage, acknowledgement] } })
+      await vi.advanceTimersByTimeAsync(0)
+      await expect(requestAgentDeploy(deployment)).resolves.toBeNull()
+
+      await vi.advanceTimersByTimeAsync(5_000)
+      mocks.send.mockResolvedValueOnce('msg-2')
+      await expect(requestAgentDeploy(deployment)).resolves.toBe('s-open')
+    })
+
+    it('waits for the server to clear preflight before retry is allowed', async () => {
+      mocks.refreshApp.mockResolvedValueOnce({
+        ...deployment,
+        deployProgress: { phase: 'preflight_pending', attemptId: 'attempt-1' },
+      })
+      messages.setState({ messages: { 's-open': [deployMessage, cancelMessage, acknowledgement] } })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mocks.refreshApp).toHaveBeenCalledWith(deployment.id)
+      await expect(requestAgentDeploy(deployment)).resolves.toBeNull()
+
+      await vi.advanceTimersByTimeAsync(5_000)
+      mocks.send.mockResolvedValueOnce('msg-2')
+      await expect(requestAgentDeploy(deployment)).resolves.toBe('s-open')
+    })
   })
 
   it('sends into the open session when it belongs to this app', async () => {
