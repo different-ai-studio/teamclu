@@ -1,6 +1,9 @@
-import { cn } from "@/lib/utils";
+import * as React from "react";
+import { useTranslation } from "react-i18next";
+import { formatModelIdForDisplay } from "@/lib/agent/team-model-label";
 import { useActorDisplayName, useAgentModelByActor } from "@/hooks/use-actor-display-name";
 import { formatMessageBubbleTime } from "@/lib/ui/date-format";
+import { cn } from "@/lib/utils";
 
 /** Subtle "actor name [· model]" label rendered above each message bubble.
  * Right-aligned for user messages, left-aligned for assistant.
@@ -27,8 +30,14 @@ export function ActorLabel({
   // Prefer the model captured on the message itself (historically accurate);
   // fall back to the runtime's live currentModel when the message predates
   // the model column or wasn't stamped.
+  const { i18n } = useTranslation();
+  const locale = i18n?.language;
   const liveModel = useAgentModelByActor(isUser ? null : senderActorId);
-  const model = modelOverride || liveModel;
+  const rawModel = modelOverride || liveModel;
+  const model = React.useMemo(
+    () => (rawModel ? formatModelIdForDisplay(rawModel) : ""),
+    [rawModel, locale],
+  );
   const bubbleTime = timestamp ? formatMessageBubbleTime(timestamp) : null;
   if (!displayName && !bubbleTime) return null;
   if (!senderActorId && !bubbleTime) return null;

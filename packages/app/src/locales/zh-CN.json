@@ -2773,7 +2773,12 @@
       "teamProviderName": "团队模型",
       "teamProviderPinned": "内置",
       "teamProviderDesc": "由团队统一提供并计费，无需配置",
-      "availableModels": "可用模型"
+      "availableModels": "可用模型",
+      "teamModelTier": {
+        "default": "标准",
+        "pro": "高级",
+        "max": "旗舰"
+      }
     },
     "piLlm": {
       "title": "Pi 模型",

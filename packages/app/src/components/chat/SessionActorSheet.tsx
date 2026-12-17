@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { formatModelIdForDisplay } from '@/lib/agent/team-model-label'
 import { runtimeHintsForAgents } from '@/lib/agent/runtime-state-resolve'
 import { attachmentsForSession } from '@/stores/runtime-state-store'
 import { useTranslation } from 'react-i18next'
@@ -268,7 +269,7 @@ function ActorRowView({
     const parts: string[] = []
     const backend = pickAgentBackend(actor.default_agent_type, actor.agent_types, null)
     if (backend) parts.push(backend)
-    if (modelName) parts.push(modelName)
+    if (modelName) parts.push(formatModelIdForDisplay(modelName))
     subline = parts.join(' · ')
   } else {
     subline = actor.member_status || ''
