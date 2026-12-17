@@ -206,9 +206,12 @@ test("a failed tenant lookup keeps the account that signed in", async () => {
   await withEnv({}, async () => {
     const d = deps({
       gotrue: () => new Response(JSON.stringify({ user: { id: "u-own", email: "me@example.com" } }), { status: 200 }),
-      resolveTenantIdentity: async () => { throw new Error("relation email_users_links does not exist"); },
+      resolveTenantIdentity: async () => {
+        throw new Error("email link lookup failed: permission denied for table email_users_links");
+      },
     });
     const res = await handleLoginRequest(post("/verify", { ...flow, email: "me@example.com", code: "123456" }), d);
+    assert.equal(res?.status, 302);
     const location = new URL(res!.headers.get("location")!);
     const claims = await consumeAuthCode(location.searchParams.get("code")!, { appId: APP_ID, redirect: ORIGIN });
     assert.equal(claims?.sub, "u-own");
