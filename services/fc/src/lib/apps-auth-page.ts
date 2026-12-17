@@ -95,6 +95,8 @@ font-weight:500;border-radius:8px;cursor:pointer;text-decoration:none;transition
 .err,.note{margin:0 0 18px;padding:11px 14px;border-radius:8px;font-size:14px}
 .err{color:var(--err);background:var(--err-bg);border:1px solid var(--err-line)}
 .note{color:var(--accent);background:var(--accent-soft);border:1px solid transparent}
+.hint{margin:-12px 0 22px;color:var(--muted);font-size:14px}
+.link:disabled{color:var(--faint);cursor:default;text-decoration:none}
 .row{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:20px;font-size:14.5px}
 .row form{margin:0}
 .link{color:var(--accent);text-decoration:none;background:none;border:0;padding:0;font:inherit;cursor:pointer}
@@ -129,12 +131,22 @@ background:var(--card);border:1px solid var(--line);border-radius:8px;cursor:poi
  * left out of the form data, and the account picker's buttons carry the chosen
  * account as their value. `pageshow` clears the mark for a page restored from
  * the back/forward cache, which would otherwise come back unable to submit.
+ *
+ * A resend button is the exception. It carries nothing of its own (the address
+ * is a hidden field) and starts `disabled` with `data-cooldown` seconds. The
+ * script counts that down as the page is parsed, and again after a
+ * back/forward restore, then re-enables it.
  */
 const SUBMIT_ONCE =
+  `function armCooldown(b){if(b._cool)clearTimeout(b._cool);var left=parseInt(b.getAttribute("data-cooldown"),10)||0;` +
+  `function tick(){if(left<=0){b.disabled=false;b.textContent="重新发送";return}` +
+  `b.disabled=true;b.textContent=left+" 秒后可重新发送";left-=1;b._cool=setTimeout(tick,1000)}tick()}` +
+  `document.querySelectorAll("[data-cooldown]").forEach(armCooldown);` +
   `document.addEventListener("submit",function(e){var f=e.target;` +
   `if(f.hasAttribute("data-sent")){e.preventDefault();return}f.setAttribute("data-sent","");` +
   `var b=e.submitter||f.querySelector("[type=submit]");if(b)b.classList.add("busy")});` +
-  `addEventListener("pageshow",function(){document.querySelectorAll("[data-sent]").forEach(function(f){f.removeAttribute("data-sent")});` +
+  `addEventListener("pageshow",function(e){if(e.persisted)document.querySelectorAll("[data-cooldown]").forEach(armCooldown);` +
+  `document.querySelectorAll("[data-sent]").forEach(function(f){f.removeAttribute("data-sent")});` +
   `document.querySelectorAll(".busy").forEach(function(b){b.classList.remove("busy")})});`;
 
 const ICONS = {
