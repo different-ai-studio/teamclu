@@ -1,10 +1,12 @@
+import { stripStructuredAgentMentionLine } from '@/lib/actor/outgoing-mention-content'
 import type { AppRow } from '@/lib/backend/types'
 import { MessageKind, type Message } from '@/lib/proto/teamclu_pb'
 
 function isDeploymentCancelCommand(content: string, app: Pick<AppRow, 'name' | 'slug'>): boolean {
   // The first clause must itself ask to stop the deployment. A mention of
   // cancellation elsewhere in a message can be a question or quoted text.
-  const clause = content.trim().split(/[。！？，!?,;；\n]|\.(?:\s|$)/u, 1)[0].trim()
+  const body = stripStructuredAgentMentionLine(content).trimEnd()
+  const clause = body.split(/[。！？，!?,;；\n]|\.(?:\s|$)/u, 1)[0].trim()
   if (/^(?:please\s+)?(?:cancel|stop)\s+(?:(?:the current|this|the)\s+)?(?:app\s+)?deploy(?:ment)?(?:\s+(?:task|request))?$/i.test(clause)) return true
 
   const command = /^(?:请\s*)?(?:取消|停止)\s*(?:(?:本轮|本次|这次|当前)\s*)?/.exec(clause)

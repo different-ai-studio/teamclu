@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createStore } from 'zustand/vanilla'
+import { buildStructuredMentionLines } from '@/lib/actor/outgoing-mention-content'
 import { MessageKind } from '@/lib/proto/teamclu_pb'
 import type { Message } from '@/lib/proto/teamclu_pb'
 import type { OutboxEntry } from '@/stores/outbox-store'
@@ -276,8 +277,23 @@ describe('requestAgentDeploy', () => {
       expect(mocks.send).toHaveBeenCalledTimes(2)
     })
 
+    it('reopens retry when the chat composer prefixes the cancellation with an agent mention', async () => {
+      const addressing = buildStructuredMentionLines({ displayName: 'Dev QA Local' })
+      const content = [...addressing, cancelMessage.content].join('\n\n')
+      messages.setState({ messages: {
+        's-open': [deployMessage, { ...cancelMessage, content }, acknowledgement],
+      } })
+      await vi.waitFor(() => expect(useAppDeployRequestStore.getState().pendingByAppId[deployment.id]).toBeUndefined())
+      mocks.send.mockResolvedValueOnce('msg-2')
+      await expect(requestAgentDeploy(deployment)).resolves.toBe('s-open')
+      expect(mocks.send).toHaveBeenCalledTimes(2)
+    })
+
     it.each([
       ['an unrelated cancel command', { content: '取消下载。' }, {}],
+      ['cancellation mentioned after an unrelated first clause', {
+        content: [...buildStructuredMentionLines({ displayName: 'Dev QA Local' }), '取消下载。如何取消部署？'].join('\n\n'),
+      }, {}],
       ['another app', { content: '取消本轮 beta 部署。' }, {}],
       ['a different requester', { senderActorId: 'other-user' }, {}],
       ['an acknowledgement from a different agent', {}, { senderActorId: 'other-agent' }],
