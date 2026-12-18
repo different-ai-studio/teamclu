@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { Copy, ExternalLink, LogIn, Package, QrCode } from 'lucide-react'
+import { LogIn, Package, QrCode } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import {
@@ -11,25 +11,22 @@ import {
   type CapabilityPackLoginMode,
   type CapabilityPackWrite,
 } from '@/lib/backend/cloud-api/capability-packs'
+import { probeManagedConnector, type ConnectorProbe } from '@/lib/daemon/capability-connectors'
+import { loginFieldsFor, normalizeLoginArgs, splitArgv } from '@/lib/capability-packs/login'
+import { connectorsNeedingAuth } from '@/lib/capability-packs/auth-prompt'
+import { openCapabilityPackTest } from '@/lib/capability-packs/open-pack-test'
+import { assembleCapabilityPackTestPrompt, packReadyToTest } from '@/lib/capability-packs/test-prompt'
 import {
-  cancelManagedConnectorLogin,
-  probeManagedConnector,
-  readManagedConnectorLogin,
-  startManagedConnectorLogin,
-  type ConnectorLogin,
-  type ConnectorProbe,
-} from '@/lib/daemon/capability-connectors'
-import {
-  extractDeviceCode,
-  extractLoginLinks,
-  loginFieldsFor,
-  normalizeLoginArgs,
-  splitArgv,
-} from '@/lib/capability-packs/login'
-import { mergeWecomSkillPins, resolveWecomCapabilityPack } from '@/lib/capability-packs/wecom'
-import { openExternalUrl } from '@/lib/utils'
+  isPendingBuiltinPack,
+  mergeBuiltinSkillPins,
+  resolveBuiltinCapabilityPack,
+} from '@/lib/capability-packs/builtins'
+import { resolveWecomCapabilityPack } from '@/lib/capability-packs/wecom'
 import { useTeamPermissions } from '@/lib/team/team-permissions'
 import { useTeamShareBrowserStore } from '@/stores/team-share-browser'
+import { EMPTY_PROBES, useCapabilityPackAuthStore } from '@/stores/capability-pack-auth'
+import { describeQuickSessionFailure } from '@/lib/session/create-quick-session'
+import { LoginOutput, loginCopy, useConnectorLogin } from './capability-pack-login'
 
 function statusText(status: ConnectorProbe['status'] | 'unknown'): { key: string; fallback: string } {
   switch (status) {
@@ -86,185 +83,6 @@ function loginModeHint(mode: CapabilityPackLoginMode): { key: string; fallback: 
     default:
       return { key: 'teamShare.packsLoginModeNoneHint', fallback: 'The CLI works without signing in.' }
   }
-}
-
-const LOGIN_POLL_MS = 1000
-const LOGIN_WATCH_MS = 5 * 60 * 1000
-
-function loginCopy(mode: CapabilityPackLoginMode): {
-  hint: { key: string; fallback: string }
-  action: { key: string; fallback: string }
-} {
-  switch (mode) {
-    case 'browser':
-      return {
-        hint: {
-          key: 'teamShare.packsLoginHintBrowser',
-          fallback: 'Sign-in opens a browser on this machine. If it does not, use a link below. The credential stays in the CLI’s own file.',
-        },
-        action: { key: 'teamShare.packsLoginBrowser', fallback: 'Sign in with browser' },
-      }
-    case 'device_code':
-      return {
-        hint: {
-          key: 'teamShare.packsLoginHintDevice',
-          fallback: 'Open the link and enter the code shown below. The credential stays in the CLI’s own file.',
-        },
-        action: { key: 'teamShare.packsLoginDevice', fallback: 'Get a sign-in code' },
-      }
-    case 'token':
-      return {
-        hint: {
-          key: 'teamShare.packsLoginHintToken',
-          fallback: 'This CLI signs in with a token from an environment variable. Add it in the key vault, then check again.',
-        },
-        action: { key: 'teamShare.packsCheckAgain', fallback: 'Check again' },
-      }
-    default:
-      return {
-        hint: {
-          key: 'teamShare.packsLoginHint',
-          fallback: 'Scan the QR code. The credential stays in the CLI’s own file on this machine.',
-        },
-        action: { key: 'teamShare.packsLogin', fallback: 'Scan to sign in' },
-      }
-  }
-}
-
-/**
- * One login run on the local daemon. The process is killed when the card
- * unmounts or the user cancels: a browser login holds a local callback port,
- * so a forgotten one makes the next attempt fail.
- */
-function useConnectorLogin(connector: CapabilityPackConnector, onFinished: () => void) {
-  const [view, setView] = React.useState<ConnectorLogin | null>(null)
-  const [starting, setStarting] = React.useState(false)
-  const runningId = React.useRef<string | null>(null)
-  const onFinishedRef = React.useRef(onFinished)
-  onFinishedRef.current = onFinished
-
-  React.useEffect(
-    () => () => {
-      const id = runningId.current
-      runningId.current = null
-      if (id) void cancelManagedConnectorLogin(id).catch(() => {})
-    },
-    [],
-  )
-
-  const start = React.useCallback(async () => {
-    const previous = runningId.current
-    runningId.current = null
-    if (previous) await cancelManagedConnectorLogin(previous).catch(() => {})
-    setStarting(true)
-    setView(null)
-    let id: string
-    try {
-      id = await startManagedConnectorLogin(connector)
-    } catch (err) {
-      setStarting(false)
-      toast.error(err instanceof Error ? err.message : String(err))
-      return
-    }
-    runningId.current = id
-    setStarting(false)
-    const started = Date.now()
-    let last: ConnectorLogin | null = null
-    try {
-      while (runningId.current === id && Date.now() - started < LOGIN_WATCH_MS) {
-        const next = await readManagedConnectorLogin(id)
-        if (runningId.current !== id) return
-        last = next
-        setView(next)
-        if (next.state === 'exited') break
-        await new Promise((resolve) => setTimeout(resolve, LOGIN_POLL_MS))
-      }
-    } catch (err) {
-      if (runningId.current === id) toast.error(err instanceof Error ? err.message : String(err))
-    }
-    if (runningId.current !== id) return
-    runningId.current = null
-    if (last?.state !== 'exited') {
-      await cancelManagedConnectorLogin(id).catch(() => {})
-      setView(null)
-    } else if (last.exitCode === 0) {
-      setView(null)
-    }
-    onFinishedRef.current()
-  }, [connector])
-
-  const cancel = React.useCallback(async () => {
-    const id = runningId.current
-    runningId.current = null
-    setView(null)
-    if (id) await cancelManagedConnectorLogin(id).catch(() => {})
-  }, [])
-
-  const running = starting || view?.state === 'running'
-  return { view, running, start, cancel }
-}
-
-function LoginOutput({ view }: { view: ConnectorLogin }) {
-  const { t } = useTranslation()
-  const links = extractLoginLinks(view.output)
-  const code = view.loginMode === 'device_code' ? extractDeviceCode(view.output) : null
-  const failed = view.state === 'exited' && view.exitCode !== 0
-  const showOutput = view.output.trim() && (view.loginMode !== 'qrcode' || failed)
-  return (
-    <div className="space-y-2">
-      {code ? (
-        <div className="flex items-center gap-2">
-          <span className="text-[12px] text-muted-foreground">
-            {t('teamShare.packsDeviceCode', 'Code')}
-          </span>
-          <span className="rounded-[4px] border border-border bg-paper px-2 py-0.5 font-mono text-[15px] font-semibold tracking-wider text-foreground">
-            {code}
-          </span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              void navigator.clipboard
-                .writeText(code)
-                .then(() => toast.success(t('teamShare.packsDeviceCodeCopied', 'Code copied')))
-                .catch(() => {})
-            }}
-          >
-            <Copy className="h-3.5 w-3.5" />
-          </Button>
-        </div>
-      ) : null}
-      {view.loginMode !== 'qrcode' && links.length ? (
-        <ul className="space-y-1">
-          {links.map((url) => (
-            <li key={url} className="min-w-0">
-              <button
-                type="button"
-                onClick={() => void openExternalUrl(url)}
-                className="flex max-w-full items-center gap-1 text-left font-mono text-[11.5px] text-ink-2 underline decoration-border underline-offset-2 hover:text-foreground"
-              >
-                <ExternalLink className="h-3 w-3 shrink-0" />
-                <span className="truncate">{url}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      {failed ? (
-        <p className="text-[12.5px] text-destructive">
-          {view.exitCode === null
-            ? t('teamShare.packsLoginStopped', 'Sign-in stopped before it finished.')
-            : t('teamShare.packsLoginFailed', 'Sign-in exited with code {{code}}.', { code: view.exitCode })}
-        </p>
-      ) : null}
-      {showOutput ? (
-        <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-border-soft bg-background px-2.5 py-2 font-mono text-[11px] leading-relaxed text-muted-foreground">
-          {view.output.trim()}
-        </pre>
-      ) : null}
-    </div>
-  )
 }
 
 function ConnectorCard({
@@ -369,17 +187,43 @@ function ConnectorCard({
 }
 
 export function CapabilityPackDetail({ slug }: { slug: string }) {
-  const { t } = useTranslation()
-  const pack = useTeamShareBrowserStore((s) => s.packs.items.find((item) => item.slug === slug) ?? null)
+  const { t, i18n } = useTranslation()
+  const catalogPack = useTeamShareBrowserStore((s) => s.packs.items.find((item) => item.slug === slug) ?? null)
+  const packsLoaded = useTeamShareBrowserStore((s) => s.packs.loaded && !s.packs.loading)
   const install = useTeamShareBrowserStore((s) => s.installCapabilityPack)
   const uninstall = useTeamShareBrowserStore((s) => s.uninstallCapabilityPack)
   const remove = useTeamShareBrowserStore((s) => s.deleteCapabilityPack)
   const update = useTeamShareBrowserStore((s) => s.updateCapabilityPack)
+  const create = useTeamShareBrowserStore((s) => s.createCapabilityPack)
   const skillRegistry = useTeamShareBrowserStore((s) => s.skillRegistry)
   const loadSection = useTeamShareBrowserStore((s) => s.loadSection)
   const { canManageTeam } = useTeamPermissions()
-  const [probes, setProbes] = React.useState<Record<string, ConnectorProbe>>({})
+  const pack = React.useMemo((): CapabilityPack | null => {
+    if (catalogPack) return catalogPack
+    if (!packsLoaded) return null
+    const resolved = resolveBuiltinCapabilityPack(slug, skillRegistry)
+    if (!resolved?.pack.displayName) return null
+    return {
+      id: `builtin:${slug}`,
+      teamId: '',
+      slug,
+      displayName: resolved.pack.displayName,
+      summary: resolved.pack.summary ?? '',
+      skills: resolved.pack.skills ?? [],
+      connectors: resolved.pack.connectors ?? [],
+      installed: false,
+      createdBy: null,
+      updatedBy: null,
+      createdAt: null,
+      updatedAt: null,
+    }
+  }, [catalogPack, packsLoaded, slug, skillRegistry])
+  const pendingCatalog = pack != null && isPendingBuiltinPack(pack)
+  const noteProbes = useCapabilityPackAuthStore((s) => s.noteProbes)
+  const openAuth = useCapabilityPackAuthStore((s) => s.open)
+  const probes = useCapabilityPackAuthStore((s) => s.probesByPack[slug] ?? EMPTY_PROBES)
   const [busy, setBusy] = React.useState(false)
+  const [testing, setTesting] = React.useState(false)
 
   const refresh = React.useCallback(async (connectors: CapabilityPackConnector[]) => {
     const next: Record<string, ConnectorProbe> = {}
@@ -397,8 +241,8 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
         }
       }),
     )
-    setProbes(next)
-  }, [])
+    noteProbes(slug, next)
+  }, [noteProbes, slug])
 
   React.useEffect(() => {
     void loadSection('skills', { force: false })
@@ -450,6 +294,58 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
           </div>
           <div className="truncate text-[15px] font-bold text-foreground">{pack.displayName}</div>
         </div>
+        {connectorsNeedingAuth(pack, probes).length > 0 ? (
+          <Button type="button" size="sm" onClick={() => openAuth(pack.slug)}>
+            {t('teamShare.packsAuthorize', 'Authorize')}
+          </Button>
+        ) : packReadyToTest(pack, probes) ? (
+          <Button
+            type="button"
+            size="sm"
+            disabled={testing}
+            onClick={() => {
+              const chinese = i18n.language.toLowerCase().startsWith('zh')
+              const bins = [...new Set(pack.connectors.map((connector) => connector.detectBin).filter(Boolean))]
+              const named = bins.join(chinese ? '、' : ', ')
+              const skills = pack.skills.map((skill) => skill.slug)
+              const prompt = assembleCapabilityPackTestPrompt({
+                bins,
+                skillSlugs: skills,
+                separator: chinese ? '：' : ': ',
+                intro:
+                  skills.length === 0
+                    ? t(
+                        'teamShare.packsTestIntroBare',
+                        'Use the signed-in {{bins}} on this machine for a read-only connectivity check. Do not change any data',
+                        { bins: named },
+                      )
+                    : t(
+                        'teamShare.packsTestIntro',
+                        'Use the signed-in {{bins}} on this machine for a read-only connectivity check. Do not change any data.',
+                        { bins: named },
+                      ),
+                identity: t('teamShare.packsTestIdentity', 'Confirm who is signed in.'),
+                checklistLead: t(
+                  'teamShare.packsTestChecklist',
+                  'Run one read-only check for each item below, then summarize:',
+                ),
+              })
+              setTesting(true)
+              void openCapabilityPackTest(prompt)
+                .then((result) => {
+                  if (result.ok) return
+                  const failure = describeQuickSessionFailure(result.reason, (key, fallback) => t(key, fallback))
+                  toast.error(failure.title, { description: failure.description })
+                })
+                .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
+                .finally(() => setTesting(false))
+            }}
+          >
+            {testing
+              ? t('teamShare.packsTesting', 'Opening…')
+              : t('teamShare.packsTest', 'Test')}
+          </Button>
+        ) : null}
       </div>
       <div className="space-y-5 px-6 py-5">
         {pack.summary ? <p className="text-[13.5px] leading-relaxed text-ink-2">{pack.summary}</p> : null}
@@ -474,18 +370,17 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
               ))}
             </ul>
           )}
-          {pack.slug === 'wecom' ? (
-            <WecomMissing
-              pinned={pack.skills}
-              registry={skillRegistry}
-              canManage={canManageTeam}
-              onSync={(skills) => {
-                void update(slug, { skills })
-                  .then(() => toast.success(t('teamShare.packsSkillsSynced', 'Pinned the WeCom skills that are in the registry.')))
-                  .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
-              }}
-            />
-          ) : null}
+          <TemplateSkillGaps
+            slug={pack.slug}
+            pinned={pack.skills}
+            registry={skillRegistry}
+            canManage={canManageTeam && !pendingCatalog}
+            onSync={(skills) => {
+              void update(slug, { skills })
+                .then(() => toast.success(t('teamShare.packsSkillsSynced', 'Pinned the registry skills that belong in this pack.')))
+                .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
+            }}
+          />
           <p className="mt-2 text-[12px] text-muted-foreground">
             {t('teamShare.packsSkillInstallNote', 'Install uses the same team skill install as the skills list, onto this machine’s agent. Shared team agents are not installed for you.')}
           </p>
@@ -509,6 +404,46 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
             ))
           )}
         </section>
+        {pendingCatalog ? (
+          <div className="space-y-2">
+            <p className="text-[12.5px] text-muted-foreground">
+              {t(
+                'teamShare.packsPendingCatalog',
+                'This pack is not in the team catalog yet. After an admin adds it, each member installs it for themselves.',
+              )}
+            </p>
+            {canManageTeam ? (
+              <Button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  const resolved = resolveBuiltinCapabilityPack(slug, skillRegistry)
+                  if (!resolved) return
+                  setBusy(true)
+                  void create(resolved.pack)
+                    .then(() => {
+                      toast.success(
+                        t('teamShare.packsAdded', 'Added to the team catalog. Each member installs it for themselves.'),
+                      )
+                      if (resolved.missingSkillSlugs.length) {
+                        toast.message(
+                          t('teamShare.packsMissingSkills', '{{count}} skills are not in the team registry yet: {{slugs}}', {
+                            count: resolved.missingSkillSlugs.length,
+                            slugs: resolved.missingSkillSlugs.join(', '),
+                          }),
+                        )
+                      }
+                    })
+                    .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
+                    .finally(() => setBusy(false))
+                }}
+              >
+                {t('teamShare.packsSave', 'Add to team')}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+        {pendingCatalog ? null : (
         <div className="flex flex-wrap gap-2">
           <Button type="button" onClick={() => void onInstall()} disabled={busy}>
             {busy
@@ -550,30 +485,33 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
             </Button>
           ) : null}
         </div>
+        )}
       </div>
     </div>
   )
 }
 
-function WecomMissing({
+function TemplateSkillGaps({
+  slug,
   pinned,
   registry,
   canManage,
   onSync,
 }: {
+  slug: string
   pinned: { slug: string; version: number }[]
   registry: { slug: string; latestVersion: number | null }[]
   canManage: boolean
   onSync: (skills: { slug: string; version: number }[]) => void
 }) {
   const { t } = useTranslation()
-  const gaps = mergeWecomSkillPins(pinned, registry)
-  if (gaps.missingFromRegistry.length === 0 && gaps.unpinnedSlugs.length === 0) return null
+  const gaps = mergeBuiltinSkillPins(slug, pinned, registry)
+  if (!gaps || (gaps.missingFromRegistry.length === 0 && gaps.unpinnedSlugs.length === 0)) return null
   return (
     <div className="mt-2 space-y-2">
       {gaps.missingFromRegistry.length > 0 ? (
         <p className="text-[12.5px] text-muted-foreground">
-          {t('teamShare.packsMissingSkills', '{{count}} WeCom skills are not in the team registry yet: {{slugs}}', {
+          {t('teamShare.packsMissingSkills', '{{count}} skills are not in the team registry yet: {{slugs}}', {
             count: gaps.missingFromRegistry.length,
             slugs: gaps.missingFromRegistry.join(', '),
           })}
@@ -581,7 +519,7 @@ function WecomMissing({
       ) : null}
       {gaps.unpinnedSlugs.length > 0 ? (
         <p className="text-[12.5px] text-muted-foreground">
-          {t('teamShare.packsUnpinnedSkills', '{{count}} WeCom skills are in the registry but not pinned yet: {{slugs}}', {
+          {t('teamShare.packsUnpinnedSkills', '{{count}} skills are in the registry but not pinned yet: {{slugs}}', {
             count: gaps.unpinnedSlugs.length,
             slugs: gaps.unpinnedSlugs.join(', '),
           })}
@@ -689,7 +627,7 @@ export function CapabilityPackCreate() {
             void submit(resolved.pack).then((ok) => {
               if (ok && resolved.missingSkillSlugs.length) {
                 toast.message(
-                  t('teamShare.packsMissingSkills', '{{count}} WeCom skills are not in the team registry yet: {{slugs}}', {
+                  t('teamShare.packsMissingSkills', '{{count}} skills are not in the team registry yet: {{slugs}}', {
                     count: resolved.missingSkillSlugs.length,
                     slugs: resolved.missingSkillSlugs.join(', '),
                   }),
