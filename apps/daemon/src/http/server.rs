@@ -1453,9 +1453,11 @@ mod tests {
         let created = client
             .post(format!("{base}/v1/team/sessions"))
             .bearer_auth(token)
-            .json(
-                &serde_json::json!({ "title": "周报", "participantActorIds": ["m-1", "agent-me"] }),
-            )
+            .json(&serde_json::json!({
+                "title": "周报",
+                "participantActorIds": ["m-1", "agent-me"],
+                "workspaceId": "ws-1",
+            }))
             .send()
             .await
             .unwrap();
@@ -1507,6 +1509,11 @@ mod tests {
         assert_eq!(
             body["participantActorIds"],
             serde_json::json!(["agent-me", "m-1"])
+        );
+        // Only this agent's seat is bound to the folder.
+        assert_eq!(
+            body["workspaceByActorId"],
+            serde_json::json!({ "agent-me": "ws-1" })
         );
         let (_, path, body) = &sent[1];
         assert_eq!(path, "/v1/sessions/s-1/messages");

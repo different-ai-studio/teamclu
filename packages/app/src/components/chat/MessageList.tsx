@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ChevronDown, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { NATIVE_SCROLLBAR_CLASS } from "@/lib/ui/native-scrollbar";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 
 import { useSessionStore } from "@/stores/session-store";
@@ -936,7 +937,10 @@ const MessageListInner = React.forwardRef<MessageListHandle, MessageListProps>(
           ref={scrollRef}
           data-chat-messages
           data-testid="v2-message-list"
-          className="flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden"
+          className={cn(
+            "flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden",
+            NATIVE_SCROLLBAR_CLASS,
+          )}
         >
           <div
             ref={messageAreaRef}

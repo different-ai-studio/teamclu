@@ -5,7 +5,6 @@ import { Hono } from "hono";
 
 import { createHonoRouterAdapter } from "../src/lib/hono-adapter.js";
 import { registerSso } from "../src/lib/routes/sso.js";
-import { createWecomClient } from "../src/lib/sso/wecom-client.js";
 import {
   createWecomLinkManagement,
   type WecomLinkFlow,
@@ -16,13 +15,18 @@ const flowId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const challengeId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const origin = "https://api.example.test";
 const path = "/v1/auth/sso/wecom/email";
+const stepUpFlowId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const wecomSession = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+const token = (sub: string, sessionId: string) =>
+  `x.${Buffer.from(JSON.stringify({ sub, session_id: sessionId })).toString("base64url")}.y`;
 
-function fixture(options: { conflicting?: boolean; newAccount?: boolean; app?: boolean } = {}) {
+function fixture(options: {
+  conflicting?: boolean; newAccount?: boolean; app?: boolean; refused?: "owner" | "other"; owner?: boolean; orgBound?: boolean;
+} = {}) {
   const deliveries: { email: string; code: string }[] = [];
   const finishes: string[] = [];
   const completions: string[] = [];
   let flow: WecomLinkFlow | undefined;
-  let prefillHash: string | null = null;
   let challenge: { email: string; challengeHash: string } | undefined;
   let proof: string | null = null;
   const binding = {
@@ -30,6 +34,8 @@ function fixture(options: { conflicting?: boolean; newAccount?: boolean; app?: b
     companyName: "Example Company",
   };
   let unlinked = false;
+  let steppedUp = false;
+  const notices: { email: string; subject: string }[] = [];
 
   const store: WecomLinkManagementStore = {
     otpStore: {
@@ -47,20 +53,14 @@ function fixture(options: { conflicting?: boolean; newAccount?: boolean; app?: b
       async completeLink(input) {
         assert.equal(input.proofHash, proof);
         completions.push(input.flowId);
+        if (options.refused) return { result: "account_unavailable" };
         return options.conflicting ? { result: "account_already_linked" } : { result: "linked", userId: "account" };
       },
     },
-    async open(input) { return flow = { ...input, id: flowId, prefill_email: null }; },
+    async open(input) { return flow = { ...input, id: flowId }; },
     async browserFlow(id, hash) {
       return flow && id === flow.id && hash === flow.browser_hash ? flow : null;
     },
-    async setPrefillState(_id, hash) { prefillHash = hash; return true; },
-    async claimPrefillState(hash) {
-      if (hash !== prefillHash) return null;
-      prefillHash = null;
-      return flow ?? null;
-    },
-    async setPrefill(_id, mail) { if (flow) flow.prefill_email = mail; },
     async confirmCandidate(_id, hash) { return hash === proof; },
     async readConfirmedCandidate(id, hash) {
       return id !== flow?.id || hash !== proof ? null : options.newAccount ? "new" : "existing";
@@ -70,39 +70,41 @@ function fixture(options: { conflicting?: boolean; newAccount?: boolean; app?: b
       return { id: token, email: "owner@example.test", orgId: "org" };
     },
     async currentBinding(id) { return id === "account" && !unlinked ? binding : null; },
-    async organizationBinding() { return null; },
+    async organizationBinding() { return options.orgBound ? { tenantId: "tenant", createdAt: binding.linkedAt } : null; },
     async mappedUser() { return { id: "account", linkedAt: binding.linkedAt }; },
-    async directoryApp() { return { authCorpId: "tenant", permanentCode: "test-secret" }; },
     async ownsUnlinkFlow(id, key) { return key === flow?.id && id === flow?.initiated_by && flow?.purpose === "unlink"; },
+    async linkRefusal(id, hash) { return id === flow?.id && hash === proof && options.refused === "owner" ? "owner" : null; },
+    async isOrgOwner() { return !!options.owner; },
+    async userEmail() { return "owner@example.test"; },
+    async sessionNeedsStepUp(sessionId) { return sessionId === wecomSession && !steppedUp; },
+    async openStepUp(userId, sessionId) {
+      if (sessionId !== wecomSession) return null;
+      flow = { ...binding, id: stepUpFlowId, tenant_id: "tenant", org_id: "org", binding_created_at: binding.linkedAt,
+        expires_at: "", initiated_by: userId, browser_hash: null, sso_login_state: null,
+        app_login_state: null, purpose: "unlink", target_linked_at: binding.linkedAt } as WecomLinkFlow;
+      return stepUpFlowId;
+    },
+    async completeStepUp(userId, flowId, hash) {
+      if (flowId !== stepUpFlowId || hash !== proof || userId !== flow?.initiated_by) return false;
+      steppedUp = true;
+      return true;
+    },
     async unlink(id, key, hash) {
       if (!await this.ownsUnlinkFlow(id, key) || hash !== proof) return false;
       unlinked = true;
       return true;
     },
   };
-  const client = createWecomClient({
-    loadSuiteTicket: async () => null,
-    fetchImpl: async (target) => {
-      switch (new URL(String(target)).pathname) {
-        case "/cgi-bin/gettoken": return Response.json({ errcode: 0, access_token: "test-token" });
-        case "/cgi-bin/auth/getuserinfo":
-          return Response.json({ errcode: 0, userid: "employee-1234", user_ticket: "test-ticket" });
-        case "/cgi-bin/auth/getuserdetail":
-          return Response.json({ errcode: 0, userid: "employee-1234", biz_mail: "business@example.test" });
-        default: throw new Error("Unexpected WeCom call");
-      }
-    },
-  });
   const service = createWecomLinkManagement({
-    store, client, apiOrigin: origin, challengeKey: Buffer.alloc(32, 7),
-    directoryAgents: { tenant: { corpId: "tenant", agentId: "1000001" } },
+    store, apiOrigin: origin, challengeKey: Buffer.alloc(32, 7),
     deliverCode: async (input) => { deliveries.push(input); },
+    notify: async ({ email, subject }) => { notices.push({ email, subject }); },
   });
-  const request = (action: string, input: { cookie?: string; form?: Record<string, string>; url?: string } = {}) =>
+  const request = (action: string, input: { cookie?: string; form?: Record<string, string> } = {}) =>
     service.handleBrowser({
-      method: input.form ? "POST" : "GET", action, url: new URL(input.url ?? origin + path),
+      method: input.form ? "POST" : "GET", action,
       cookie: input.cookie, form: input.form && new URLSearchParams(input.form), source: "192.0.2.5",
-      userAgent: "wxwork", finish: async (_flow, userId) => {
+      finish: async (_flow, userId) => {
         finishes.push(userId);
         return Response.json({ userId });
       },
@@ -128,25 +130,15 @@ function fixture(options: { conflicting?: boolean; newAccount?: boolean; app?: b
       request(action, { cookie, form: { csrf, ...payload } });
     return { body, cookie, submit };
   }
-  return { service, request, browser, deliveries, finishes, completions, binding, start };
+  return { service, request, browser, deliveries, finishes, completions, binding, start, notices };
 }
 
-test("scan starts empty; employee consent only prefills and OTP proves the submitted address", async () => {
+test("scan starts with a blank email and OTP proves the manually submitted address", async () => {
   const { request, browser, deliveries, finishes } = fixture();
   const { body, cookie, submit } = await browser();
   assert.match(body, /name="email"[^>]+value=""/);
   assert.equal(deliveries.length, 0);
   await assert.rejects(() => request("send", { cookie, form: { csrf: "other", email: "x@example.test" } }));
-
-  const authorization = new URL((await submit("prefill")).headers.get("location")!);
-  assert.equal(authorization.searchParams.get("scope"), "snsapi_privateinfo");
-  const callback = new URL(authorization.searchParams.get("redirect_uri")!);
-  callback.searchParams.set("state", authorization.searchParams.get("state")!);
-  callback.searchParams.set("code", "test-code");
-  await request("prefill-callback", { url: callback.href });
-  await assert.rejects(() => request("prefill-callback", { url: callback.href }));
-  assert.match(await (await request("", { cookie })).text(), /name="email"[^>]+value="business@example.test"/);
-  assert.equal(deliveries.length, 0);
 
   const challenge = await submit("send", { email: "manual@example.test" });
   assert.match(await challenge.text(), /manual@example.test/);
@@ -168,6 +160,54 @@ test("successful OTP cannot complete a sign-in when the account belongs to anoth
   assert.deepEqual(finishes, []);
 });
 
+test("an owner scanning from the login page is sent to settings", async () => {
+  for (const [refused, expected] of [["owner", /在「设置 → 通用」里绑定企业微信/], ["other", /请确认它是本组织成员的账号/]] as const) {
+    const { browser, deliveries, finishes } = fixture({ refused });
+    const { submit } = await browser();
+    await submit("send", { email: "someone@example.test" });
+    const result = await submit("verify", { challenge: challengeId, code: deliveries[0]!.code });
+    assert.match(await result.text(), expected);
+    assert.deepEqual(finishes, []);
+  }
+});
+
+test("organization owners link from settings and are told when they link; members are not mailed", async () => {
+  const owner = fixture({ owner: true, orgBound: true });
+  assert.deepEqual(await owner.service.status("someone"), { enabled: true, binding: null });
+  assert.deepEqual(await owner.service.settingsAccount("someone"), { userId: "someone", orgId: "org" });
+  const { submit } = await owner.browser();
+  await submit("send", { email: "owner@example.test" });
+  await submit("verify", { challenge: challengeId, code: owner.deliveries[0]!.code });
+  assert.deepEqual(owner.notices.map((n) => n.subject), ["你的 TeamClu 账号已绑定企业微信"]);
+  await owner.service.notifyOwnerSignIn("account");
+  assert.equal(owner.notices.length, 2);
+
+  const member = fixture({ orgBound: true });
+  const flow = await member.browser();
+  await flow.submit("send", { email: "member@example.test" });
+  await flow.submit("verify", { challenge: challengeId, code: member.deliveries[0]!.code });
+  await member.service.notifyOwnerSignIn("account");
+  assert.deepEqual(member.notices, []);
+});
+
+test("a WeCom session re-verifies its mailbox before privileged changes; email sessions never do", async () => {
+  const { service, deliveries } = fixture();
+  const wecom = token("account", wecomSession);
+  const email = token("account", "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee");
+  assert.deepEqual(await service.stepUpStatus(email), { required: false });
+  await service.requireFreshSession(email);
+  await assert.rejects(() => service.sendStepUpCode(email, "192.0.2.5"));
+
+  assert.deepEqual(await service.stepUpStatus(wecom), { required: true });
+  await assert.rejects(() => service.requireFreshSession(wecom), /Verify your email again/);
+  const ticket = await service.sendStepUpCode(wecom, "192.0.2.5");
+  assert.equal(ticket.maskedEmail, "o•••@example.test");
+  await assert.rejects(() => service.verifyStepUp(wecom, { ...ticket, code: "000000" === deliveries[0]!.code ? "111111" : "000000" }));
+  await service.verifyStepUp(wecom, { flowId: ticket.flowId, challengeId: ticket.challengeId, code: deliveries[0]!.code });
+  assert.deepEqual(await service.stepUpStatus(wecom), { required: false });
+  await service.requireFreshSession(wecom);
+});
+
 test("App registration waits for confirmation after mailbox verification", async () => {
   const { browser, deliveries, finishes, completions } = fixture({ app: true, newAccount: true });
   const { submit } = await browser();
@@ -186,7 +226,7 @@ test("App registration waits for confirmation after mailbox verification", async
 
   await submit("send", { email: "changed@example.test" });
   const stale = await submit("create", { proof: oldProof });
-  assert.match(await stale.text(), /暂时无法关联/);
+  assert.match(await stale.text(), /不能关联企业微信/);
   assert.deepEqual(completions, []);
   const updated = await (await verify()).text();
   const proof = updated.match(/name="proof" value="([a-f0-9]{64})"/)?.[1];
@@ -255,6 +295,8 @@ test("Cloud API accepts registration confirmation only through the browser form"
     headers: { cookie },
     body: new URLSearchParams(values),
   });
+  assert.equal((await post("prefill", { csrf })).status, 404);
+  assert.equal((await app.request(origin + path + "/prefill-callback")).status, 404);
   const verified = await post("verify", { csrf, challenge: challengeId, code: deliveries[0]!.code });
   const proof = (await verified.text()).match(/name="proof" value="([a-f0-9]{64})"/)?.[1];
   assert.ok(proof);

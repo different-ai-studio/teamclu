@@ -87,6 +87,47 @@ export default function AppLayout() {
             contentStyle: { backgroundColor: colors.mist },
           }}
         />
+        {/* Nav drawer destinations: pushed, so the back gesture returns home. */}
+        <Stack.Screen
+          name="team-resources"
+          options={{
+            presentation: "card",
+            animation: "slide_from_right",
+            contentStyle: { backgroundColor: colors.mist },
+          }}
+        />
+        <Stack.Screen
+          name="team-resource-detail"
+          options={{
+            presentation: "card",
+            animation: "slide_from_right",
+            contentStyle: { backgroundColor: colors.mist },
+          }}
+        />
+        <Stack.Screen
+          name="documents"
+          options={{
+            presentation: "card",
+            animation: "slide_from_right",
+            contentStyle: { backgroundColor: colors.mist },
+          }}
+        />
+        <Stack.Screen
+          name="document-preview"
+          options={{
+            presentation: "card",
+            animation: "slide_from_right",
+            contentStyle: { backgroundColor: colors.mist },
+          }}
+        />
+        <Stack.Screen
+          name="shortcuts-browse"
+          options={{
+            presentation: "card",
+            animation: "slide_from_right",
+            contentStyle: { backgroundColor: colors.mist },
+          }}
+        />
         <Stack.Screen
           name="pending-invites"
           options={{

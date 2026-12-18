@@ -81,3 +81,47 @@ extension PersistedReplyIDTests {
         XCTAssertTrue(state.pendingPersistedReplies.isEmpty)
     }
 }
+
+/// A turn's files ride on the persisted reply's `metadata.attachments`; the
+/// ACP stream that drew the bubble has none, so the live reply must bring
+/// them, or they only appear after reopening the session.
+extension PersistedReplyIDTests {
+    private var doc: MessageAttachment {
+        MessageAttachment(filename: "notes.md", mime: "text/markdown", size: 7495,
+                          bucketPath: "team/session/att/notes.md")
+    }
+
+    private func persisted(_ id: String, _ text: String, files: [MessageAttachment]) -> TimelineInput {
+        .persistedReply(PersistedReplyInput(messageID: id, senderActorID: "agent-1", content: text,
+                                            turnID: "t-1", attachments: files))
+    }
+
+    func testFilesLandOnTheCompletedOutput() {
+        var state = TimelineState()
+        complete("done", turn: "t-1", into: &state)
+        ChatTimelineReducer.apply(persisted("row-1", "done", files: [doc]), to: &state)
+        XCTAssertEqual(state.entries.map(\.attachments), [[doc]])
+    }
+
+    func testFilesArrivingBeforeTheOutputWaitWithTheId() {
+        var state = TimelineState()
+        ChatTimelineReducer.apply(persisted("row-1", "done", files: [doc]), to: &state)
+        complete("done", turn: "t-1", into: &state)
+        XCTAssertEqual(state.entries.map(\.attachments), [[doc]])
+    }
+
+    func testFilesAlreadyOnTheEntryAreNotReplaced() {
+        var state = TimelineState()
+        complete("done", turn: "t-1", into: &state)
+        let other = MessageAttachment(filename: "a.png", mime: "image/png", size: 1, bucketPath: "p/a.png")
+        state.entries[0].attachments = [other]
+        ChatTimelineReducer.apply(persisted("row-1", "done", files: [doc]), to: &state)
+        XCTAssertEqual(state.entries.map(\.attachments), [[other]])
+    }
+
+    /// The shape the daemon publishes, `local_path: null` included.
+    @MainActor func testLiveMetadataParsesIntoFiles() {
+        let json = #"{"turn_status":"idle","attachments":[{"mime":"text/markdown","size":7495,"filename":"notes.md","local_path":null,"bucket_path":"team/session/att/notes.md"}]}"#
+        XCTAssertEqual(SessionDetailViewModel.structuredAttachments(inMetadataJSON: json), [doc])
+    }
+}

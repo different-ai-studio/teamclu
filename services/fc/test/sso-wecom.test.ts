@@ -370,7 +370,7 @@ test("slow first-time WeCom linking issues a usable Desktop callback or a succes
   const flow = (state: string): WecomLinkFlow => ({
     id: "email-link", tenant_id: link.tenantId, org_id: link.orgId, subject: link.subject,
     binding_created_at: link.linkedAt, expires_at: new Date(now + 15 * 60_000).toISOString(),
-    initiated_by: null, browser_hash: null, prefill_email: null, sso_login_state: state,
+    initiated_by: null, browser_hash: null, sso_login_state: state,
     app_login_state: null, purpose: "link", target_linked_at: null,
   });
 
@@ -438,7 +438,6 @@ test("desktop, app QR and silent login share the provider identity and ignore ex
   const qr = await svc.resolveWecomAppIdentity({ orgId: "org-1", mode: "qr", code: "extra-email" });
   const silent = await svc.resolveWecomAppIdentity({ orgId: "org-1", mode: "silent", code: "silent-code" });
   assert.deepEqual(mem.minted, [qr.sub]);
-  assert.equal(qr.email, `${qr.sub}@teamclu.wecom`);
   assert.deepEqual(silent, qr);
   assert.equal(mem.identities.size, 1);
   const providerIdentity = { provider: "wecom", tenantId: "wwCorp", subject: "open-1" };

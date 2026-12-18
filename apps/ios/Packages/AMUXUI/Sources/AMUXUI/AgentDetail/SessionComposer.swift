@@ -337,7 +337,15 @@ struct SessionComposer: View {
             agent: first,
             extraCount: max(0, selected.count - 1),
             accessibilityLabel: Text("Agents, \(selected.count) selected"),
-            action: { showAgentsSheet = true }
+            action: {
+                // Put the keyboard away before the sheet comes up. TestFlight
+                // build 89 crashed in UIKit (BSSimpleAssertion from
+                // UIScrollToDismissSupport, Sentry TEAMCLU-IOS-1D) when the
+                // keyboard reloaded its input views under this sheet right
+                // after a rotation. A mitigation, not a confirmed fix.
+                inputFocused = false
+                showAgentsSheet = true
+            }
         )
         .accessibilityIdentifier("composer.agentButton")
     }

@@ -21,6 +21,10 @@ interface UpdateInfo {
   notes?: string
   progress?: number
   errorMessage?: string
+  /** The relaunch of an already-installed update did not exit. Install
+   * failures are a plain `error` and must not set this: auto-restart would
+   * otherwise quit the app and kill the local agent. */
+  restartFailed?: boolean
   /** Set when `state` first becomes "ready" — the auto-restart mode's 24h
    * force-through ceiling is measured from here. */
   readySince?: number
@@ -182,6 +186,7 @@ export const useUpdaterStore = create<UpdaterStore>((set, get) => ({
           ...cur,
           state: "error",
           errorMessage: String(err),
+          restartFailed: false,
         },
       })
     }
@@ -207,6 +212,7 @@ export const useUpdaterStore = create<UpdaterStore>((set, get) => ({
             update: {
               ...cur,
               state: "error",
+              restartFailed: true,
               errorMessage: "Failed to restart. Please quit and reopen the app manually.",
             },
           })

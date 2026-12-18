@@ -185,7 +185,7 @@ impl SessionWriter for StoreWriter {
             .map(|a| AttachmentRecord {
                 filename: a.filename,
                 mime: a.mime,
-                size: 0,
+                size: a.size,
                 bucket_path: a.bucket_path,
                 local_path: a.local_path,
             })
@@ -217,6 +217,7 @@ impl SessionWriter for StoreWriter {
         Ok(SessionAttachment {
             filename: upload.filename.clone(),
             mime: upload.mime.clone(),
+            size: upload.bytes.len(),
             bucket_path: stored,
             // Carried through so a channel that uploads media itself can read
             // the bytes back at delivery time.
@@ -384,6 +385,7 @@ impl CommandRunner for GatewayCommands {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_trait::async_trait;
 
     fn record(filename: &str, mime: &str, bucket_path: &str) -> AttachmentRecord {
         AttachmentRecord {
@@ -417,5 +419,132 @@ mod tests {
         assert_eq!(human_size(512), "512 B");
         assert_eq!(human_size(2048), "2.0 KB");
         assert_eq!(human_size(3 * 1024 * 1024), "3.0 MB");
+    }
+
+    /// What `write_reply` handed the store.
+    struct CapturingStore {
+        replies: std::sync::Mutex<Vec<AttachmentRecord>>,
+    }
+
+    #[async_trait]
+    impl ChannelStore for CapturingStore {
+        async fn ensure_external_actor(
+            &self,
+            _team_id: &str,
+            _source: &str,
+            _source_id: &str,
+            _display_name: &str,
+        ) -> Result<String, StoreError> {
+            Ok("actor".into())
+        }
+
+        async fn ensure_session(
+            &self,
+            _team_id: &str,
+            _binding: &str,
+            _title: &str,
+            _primary_agent_actor_id: &str,
+            _owner_member_actor_ids: &[String],
+            _participant_actor_ids: &[String],
+        ) -> Result<teamclu_gateway::EnsureSessionOutcome, StoreError> {
+            Ok(teamclu_gateway::EnsureSessionOutcome {
+                session_id: "sess".into(),
+                acp_session_id: "acp".into(),
+                created: true,
+            })
+        }
+
+        async fn record_message(
+            &self,
+            _session_id: &str,
+            _sender_actor_id: &str,
+            _content: &str,
+            _external_message_id: Option<&str>,
+        ) -> Result<String, StoreError> {
+            Ok("msg".into())
+        }
+
+        async fn record_agent_reply(
+            &self,
+            _session_id: &str,
+            _sender_actor_id: &str,
+            _content: &str,
+            _external_message_id: Option<&str>,
+        ) -> Result<String, StoreError> {
+            Ok("reply".into())
+        }
+
+        async fn record_message_with_attachments(
+            &self,
+            _session_id: &str,
+            _sender_actor_id: &str,
+            _content: &str,
+            _external_message_id: Option<&str>,
+            _attachments: Vec<AttachmentRecord>,
+        ) -> Result<String, StoreError> {
+            Ok("msg".into())
+        }
+
+        async fn record_agent_reply_with_attachments(
+            &self,
+            _session_id: &str,
+            _sender_actor_id: &str,
+            _content: &str,
+            _external_message_id: Option<&str>,
+            attachments: Vec<AttachmentRecord>,
+        ) -> Result<String, StoreError> {
+            self.replies.lock().unwrap().extend(attachments);
+            Ok("reply".into())
+        }
+
+        async fn upload_attachment(
+            &self,
+            bucket_path: &str,
+            _bytes: Vec<u8>,
+            _mime: &str,
+        ) -> Result<String, StoreError> {
+            Ok(bucket_path.to_string())
+        }
+
+        async fn add_participant(
+            &self,
+            _session_id: &str,
+            _actor_id: &str,
+        ) -> Result<(), StoreError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_channel_reply_records_the_attachment_byte_length() {
+        let bytes = b"poem body".to_vec();
+        let store = Arc::new(CapturingStore {
+            replies: std::sync::Mutex::new(Vec::new()),
+        });
+        let writer = StoreWriter {
+            store: store.clone(),
+            agent_actor_id: "agent".into(),
+            team_id: "team".into(),
+        };
+        let uploaded = writer
+            .upload(
+                "sess",
+                &PendingUpload {
+                    filename: "poem.md".into(),
+                    mime: "text/markdown".into(),
+                    bytes: bytes.clone(),
+                    local_path: None,
+                },
+            )
+            .await
+            .unwrap();
+        writer
+            .write_reply("sess", "here", vec![uploaded])
+            .await
+            .unwrap();
+        let saved = store.replies.lock().unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].size, bytes.len());
+        assert_eq!(saved[0].filename, "poem.md");
     }
 }

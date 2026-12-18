@@ -33,6 +33,8 @@ public struct TeamRuntimeContext {
     public let workspacesRepo: (any WorkspaceRepository)?
     public let agentAccessRepo: (any AgentAccessRepository)?
     public let teamResourceRepo: (any TeamResourceRepository)?
+    /// The team's synced document library / knowledge vault, read-only.
+    public let teamDocumentRepo: (any TeamDocumentRepository)?
     public let teamRepo: (any TeamRepository)?
     public let sessionRepo: (any SessionRepository)?
     public let ideasRepo: (any IdeaRepository)?
@@ -54,6 +56,7 @@ public struct TeamRuntimeContext {
         workspacesRepo: (any WorkspaceRepository)?,
         agentAccessRepo: (any AgentAccessRepository)?,
         teamResourceRepo: (any TeamResourceRepository)? = nil,
+        teamDocumentRepo: (any TeamDocumentRepository)? = nil,
         teamRepo: (any TeamRepository)? = nil,
         sessionRepo: (any SessionRepository)? = nil,
         ideasRepo: (any IdeaRepository)? = nil,
@@ -74,6 +77,7 @@ public struct TeamRuntimeContext {
         self.workspacesRepo = workspacesRepo
         self.agentAccessRepo = agentAccessRepo
         self.teamResourceRepo = teamResourceRepo
+        self.teamDocumentRepo = teamDocumentRepo
         self.teamRepo = teamRepo
         self.sessionRepo = sessionRepo
         self.ideasRepo = ideasRepo

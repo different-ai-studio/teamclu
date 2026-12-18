@@ -218,12 +218,13 @@ export function useAutoRestartOrchestration(): {
     };
   }, [mode, update.state, update.readySince, isStreamActive, startCountdown, clearCountdown]);
 
-  // Bounded retry after a detected restart failure (see `restart()` in
-  // `stores/updater.ts`: it flips to "error" if the process is still alive 5s
-  // after asking to relaunch). Only in auto-restart mode — a human is expected
-  // to be looking at the dialog in every other mode.
+  // Bounded retry after a relaunch that did not exit (`restart()` sets
+  // `restartFailed` if the process is still alive 5s later). An install
+  // failure is also `error` and keeps `version`, but restarting then would
+  // quit the current app and kill the local agent. Only auto-restart mode
+  // retries; every other mode leaves the dialog for a person.
   React.useEffect(() => {
-    if (mode !== "auto-restart" || update.state !== "error" || !update.version) return;
+    if (mode !== "auto-restart" || update.state !== "error" || !update.version || !update.restartFailed) return;
     const attempts = readAttempts();
     const count = attempts?.version === update.version ? attempts.count : 0;
     if (count >= RETRY_BACKOFFS_MS.length) return; // exhausted; leave for a human
@@ -238,12 +239,13 @@ export function useAutoRestartOrchestration(): {
         retryTimerRef.current = null;
       }
     };
-  }, [mode, update.state, update.version, restart]);
+  }, [mode, update.state, update.version, update.restartFailed, restart]);
 
-  // A successful relaunch never re-renders this hook (the process exits), so
-  // the only place attempt bookkeeping needs clearing is a fresh check cycle.
+  // A check that finds nothing newer means this build is current, so the
+  // retry count can go. `idle` must not clear it: every launch starts there,
+  // and wiping the count on startup let a failing install restart forever.
   React.useEffect(() => {
-    if (update.state === "idle" || update.state === "up-to-date") writeAttempts(null);
+    if (update.state === "up-to-date") writeAttempts(null);
   }, [update.state]);
 
   return { restartCountdown, cancelAutoRestart };

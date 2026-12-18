@@ -16,6 +16,7 @@ import {
 import {
   providerApiKeyName,
 } from '@/lib/agent/provider-ids'
+import { teamProviderModelDisplayName } from '@/lib/agent/team-model-label'
 import { TEAM_SHARED_PROVIDER_ID } from '@/lib/agent/team-provider'
 
 const DEFAULT_CONNECTABLE_PROVIDERS: ProviderEntry[] = [
@@ -31,7 +32,13 @@ function daemonProvidersToConfigured(
     .map((p) => ({
       id: p.id,
       name: p.display_name,
-      models: p.models.map((modelId) => ({ id: modelId, name: modelId })),
+      models: p.models.map((modelId) => ({
+        id: modelId,
+        name:
+          p.id === TEAM_SHARED_PROVIDER_ID
+            ? teamProviderModelDisplayName(modelId, modelId)
+            : modelId,
+      })),
     }))
 
   const providers: ProviderEntry[] = daemonProviders.map((p) => ({
@@ -100,9 +107,10 @@ function mergeConfiguredProviders(
       const existing = merged.get(provider.id)!
       for (const model of provider.models) {
         const target = existing.models.find((existingModel) => existingModel.id === model.id)
-        // The daemon reports team models as bare ids (name === id); the runtime
-        // is the only source of a human-readable name.
-        if (target && target.name === target.id && model.name) target.name = model.name
+        if (target) {
+          const runtimeName = model.name?.trim() || target.name
+          target.name = teamProviderModelDisplayName(model.id, runtimeName)
+        }
       }
       continue
     }
@@ -214,9 +222,13 @@ function runtimeModelsToConfigured(disconnectedIds: Set<string>): ConfiguredProv
         byProvider.set(providerId, provider)
       }
       if (!provider.models.some((model) => model.id === modelId)) {
+        const rawName = runtimeModel.displayName?.trim() || modelId
         provider.models.push({
           id: modelId,
-          name: runtimeModel.displayName?.trim() || modelId,
+          name:
+            providerId === TEAM_SHARED_PROVIDER_ID
+              ? teamProviderModelDisplayName(modelId, rawName)
+              : rawName,
         })
       }
     }
@@ -334,7 +346,10 @@ function flattenConfiguredProviders(configuredProviders: ConfiguredProvider[]): 
   return configuredProviders.flatMap((provider) =>
     provider.models.map((model) => ({
       id: model.id,
-      name: model.name,
+      name:
+        provider.id === TEAM_SHARED_PROVIDER_ID
+          ? teamProviderModelDisplayName(model.id, model.name)
+          : model.name,
       provider: provider.id,
     })),
   )

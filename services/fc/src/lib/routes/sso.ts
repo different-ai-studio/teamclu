@@ -49,6 +49,20 @@ function linking(ctx) {
 
 const source = (ctx) => resolveClientIp((name) => ctx.getHeader(name)).ip ?? "unknown";
 
+/** A WeCom-minted session re-verifies its mailbox before changing the org's sign-in company. */
+async function requireFreshSession(ctx) {
+  const service = ctx.repository?.ssoService?.()?.wecomLink;
+  if (service) await service.requireFreshSession(extractBearerToken(ctx.headers));
+}
+
+function stepUpInput(ctx) {
+  const { flowId, challengeId, code } = ctx.json ?? {};
+  if (typeof flowId !== "string" || !/^[a-f0-9-]{36}$/.test(flowId) ||
+      typeof challengeId !== "string" || !/^[a-f0-9-]{36}$/.test(challengeId) ||
+      typeof code !== "string" || !/^\d{6}$/.test(code)) throw new ApiError(400, "validation_failed", "Invalid verification");
+  return { flowId, challengeId, code };
+}
+
 export function registerSso(router) {
   router.get("/v1/auth/sso/:provider/authorize", { auth: "none", noStore: true }, async (ctx) => {
     const provider = decodeURIComponent(ctx.params.provider);
@@ -134,30 +148,30 @@ export function registerSso(router) {
     body: await linking(ctx).sendUnlinkCode(extractBearerToken(ctx.headers), source(ctx)),
   }));
   router.post("/v1/auth/sso/wecom/link/unlink", { auth: "none", noStore: true }, async (ctx) => {
-    const { flowId, challengeId, code } = ctx.json ?? {};
-    if (typeof flowId !== "string" || !/^[a-f0-9-]{36}$/.test(flowId) ||
-        typeof challengeId !== "string" || !/^[a-f0-9-]{36}$/.test(challengeId) ||
-        typeof code !== "string" || !/^\d{6}$/.test(code)) throw new ApiError(400, "validation_failed", "Invalid verification");
-    await linking(ctx).unlink(extractBearerToken(ctx.headers), { flowId, challengeId, code });
+    await linking(ctx).unlink(extractBearerToken(ctx.headers), stepUpInput(ctx));
+    return { statusCode: 204 };
+  });
+  // Re-verification for sessions minted by WeCom sign-in.
+  router.get("/v1/auth/step-up", { auth: "none", noStore: true }, async (ctx) => {
+    const service = ctx.repository?.ssoService?.()?.wecomLink;
+    if (!service) return { body: { required: false } };
+    return { body: await service.stepUpStatus(extractBearerToken(ctx.headers)) };
+  });
+  router.post("/v1/auth/step-up/send", { auth: "none", noStore: true }, async (ctx) => ({
+    body: await linking(ctx).sendStepUpCode(extractBearerToken(ctx.headers), source(ctx)),
+  }));
+  router.post("/v1/auth/step-up/verify", { auth: "none", noStore: true }, async (ctx) => {
+    await linking(ctx).verifyStepUp(extractBearerToken(ctx.headers), stepUpInput(ctx));
     return { statusCode: 204 };
   });
   const emailPath = "/v1/auth/sso/wecom/email";
   const browser = (method: string, action: string) => async (ctx) => browserResponse(await linking(ctx).handleBrowser({
-    method, action, cookie: ctx.getHeader("cookie"), userAgent: ctx.getHeader("user-agent"),
-    url: new URL(ctx.event.rawPath ?? emailPath, "https://local.invalid"),
+    method, action, cookie: ctx.getHeader("cookie"),
     source: source(ctx), form: method === "POST" ? new URLSearchParams(ctx.rawBody?.toString("utf8") ?? "") : undefined,
     finish: (flow, userId) => sso(ctx).finishWecomLink(flow, userId),
   }));
   router.get(emailPath, { auth: "none", noStore: true }, browser("GET", ""));
-  router.get(`${emailPath}/prefill-callback`, { auth: "none", noStore: true }, async (ctx) => {
-    const url = new URL(emailPath, "https://local.invalid");
-    url.search = ctx.query.toString();
-    return browserResponse(await linking(ctx).handleBrowser({
-      method: "GET", action: "prefill-callback", url, source: source(ctx),
-      finish: (flow, userId) => sso(ctx).finishWecomLink(flow, userId),
-    }));
-  });
-  for (const action of ["send", "verify", "prefill", "create"]) {
+  for (const action of ["send", "verify", "create"]) {
     router.post(`${emailPath}/${action}`, { auth: "none", noStore: true, rawBody: true, maxBodyBytes: 4096 }, browser("POST", action));
   }
 
@@ -181,6 +195,7 @@ export function registerSso(router) {
   });
 
   router.post("/v1/teams/:teamId/sso/:provider/install", { auth: "none", noStore: true }, async (ctx) => {
+    await requireFreshSession(ctx);
     const out = await sso(ctx).installUrl({
       provider: decodeURIComponent(ctx.params.provider),
       accessToken: extractBearerToken(ctx.headers),
@@ -210,6 +225,7 @@ export function registerSso(router) {
   });
 
   router.delete("/v1/teams/:teamId/sso/:provider", { auth: "none" }, async (ctx) => {
+    await requireFreshSession(ctx);
     const out = await sso(ctx).unbind({
       provider: decodeURIComponent(ctx.params.provider),
       accessToken: extractBearerToken(ctx.headers),

@@ -103,6 +103,8 @@ export type WecomAccountLinkStatus = {
   binding: { companyName: string | null; maskedMemberId: string; linkedAt: string } | null;
 };
 
+export type StepUpChallenge = { flowId: string; challengeId: string; maskedEmail: string };
+
 export interface AuthBackend {
   getSession(): Promise<AuthSession | null>;
   onAuthStateChange(listener: (session: AuthSession | null) => void): Unsubscribe;
@@ -131,6 +133,11 @@ export interface AuthBackend {
     authorize(): Promise<{ url: string }>;
     sendUnlinkCode(): Promise<{ flowId: string; challengeId: string; maskedEmail: string }>;
     unlink(input: { flowId: string; challengeId: string; code: string }): Promise<void>;
+  };
+  /** Mailbox re-verification for sessions minted by WeCom sign-in. */
+  stepUp?: {
+    sendCode(): Promise<StepUpChallenge>;
+    verify(input: { flowId: string; challengeId: string; code: string }): Promise<void>;
   };
   claimInvite(token: string): Promise<AuthClaimResult>;
   /** Invites matched to the signed-in user's verified email/phone. */

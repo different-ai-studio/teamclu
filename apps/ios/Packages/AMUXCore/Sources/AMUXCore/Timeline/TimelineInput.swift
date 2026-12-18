@@ -53,18 +53,25 @@ public enum TimelineInput: Sendable {
 /// The daemon's `message.created` for an agent reply it just persisted. It
 /// is never drawn — the ACP output already is — but it carries the row id
 /// that quoting, feedback and jump-to need, which a live-rendered reply
-/// otherwise only gets from the next history load.
+/// otherwise only gets from the next history load. It also carries the
+/// turn's files (`metadata.attachments`, e.g. from pi's
+/// `session_attach_file`): the ACP stream that drew the bubble has no
+/// attachment channel, so without them the files only appeared after
+/// leaving and reopening the session.
 public struct PersistedReplyInput: Equatable, Sendable {
     public let messageID: String
     public let senderActorID: String
     public let content: String
     public let turnID: String?
+    public let attachments: [MessageAttachment]
 
-    public init(messageID: String, senderActorID: String, content: String, turnID: String?) {
+    public init(messageID: String, senderActorID: String, content: String, turnID: String?,
+                attachments: [MessageAttachment] = []) {
         self.messageID = messageID
         self.senderActorID = senderActorID
         self.content = content
         self.turnID = turnID
+        self.attachments = attachments
     }
 }
 

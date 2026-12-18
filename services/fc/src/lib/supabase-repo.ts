@@ -144,6 +144,7 @@ function turnTraceRpcError(error: { code?: string; message?: string }): unknown 
 import { makeSupabaseMarketplaceMethods } from "./supabase-repo/marketplace.js";
 import { makeCapabilityPacksRepo } from "./supabase-repo/capability-packs.js";
 import { makeDocumentLibrariesRepo } from "./supabase-repo/document-libraries.js";
+import { makeTeamDocumentsRepo } from "./supabase-repo/team-documents.js";
 import { makeKnowledgeAclRepo } from "./supabase-repo/knowledge-acl.js";
 import { makeWikiMaintainerRepo } from "./supabase-repo/wiki-maintainer.js";
 import { makeAppsRepo } from "./app-platform/service/apps.js";
@@ -1339,7 +1340,14 @@ export function createSupabaseBusinessRepository(options) {
     async renameTeam(teamId, { name }) {
       const { data, error } = await supabase.rpc("rename_team", { p_team_id: teamId, p_name: name });
       if (error) throw error;
-      return mapTeam(requiredRow(data, "teams.renameTeam"));
+      // RETURNS TABLE names the columns team_id / team_name / team_slug.
+      // mapTeam reads id / name / slug, same as bootstrap_login_team.
+      const row = requiredRow(data, "teams.renameTeam");
+      return mapTeam({
+        id: row.team_id ?? row.id,
+        name: row.team_name ?? row.name,
+        slug: row.team_slug ?? row.slug,
+      });
     },
 
     // Account upgrade: graduate the caller out of the shared DEFAULT_ORG into
@@ -4904,12 +4912,28 @@ export function createSupabaseBusinessRepository(options) {
     },
 
     async updateOwnedAgentProfile(agentActorId, patch) {
-      const { error } = await supabase.rpc("update_owned_agent_profile", {
-        p_agent_id: agentActorId,
-        p_display_name: patch.displayName ?? null,
-        p_visibility: patch.visibility ?? null,
-      });
-      if (error) throw error;
+      // The avatar has its own RPC so an avatar-only patch does not need the
+      // display name, and a rename that omits avatarUrl cannot clear it.
+      const touchesProfile = patch.displayName != null || patch.visibility != null;
+      const touchesAvatar = patch.avatarUrl !== undefined;
+      if (!touchesProfile && !touchesAvatar) {
+        throw new ApiError(400, "validation_failed", "displayName, visibility or avatarUrl is required");
+      }
+      if (touchesProfile) {
+        const { error } = await supabase.rpc("update_owned_agent_profile", {
+          p_agent_id: agentActorId,
+          p_display_name: patch.displayName ?? null,
+          p_visibility: patch.visibility ?? null,
+        });
+        if (error) throw error;
+      }
+      if (touchesAvatar) {
+        const { error } = await supabase.rpc("update_owned_agent_avatar", {
+          p_agent_id: agentActorId,
+          p_avatar_url: patch.avatarUrl ?? null,
+        });
+        if (error) throw error;
+      }
     },
 
     async updateAgentDefaults(agentActorId, patch) {
@@ -5743,6 +5767,13 @@ export function createSupabaseBusinessRepository(options) {
     // Document libraries share the knowledge-ACL host: owner/admin, then service role.
     ...makeDocumentLibrariesRepo({
       supabase,
+      serviceRoleClient,
+      resolveCallerActorForTeam: callerActorForTeam,
+    }),
+
+    // Read-only document browse for clients with no sync engine (mobile).
+    // Same ACL and blob path as /sync/manifest + /sync/download.
+    ...makeTeamDocumentsRepo({
       serviceRoleClient,
       resolveCallerActorForTeam: callerActorForTeam,
     }),

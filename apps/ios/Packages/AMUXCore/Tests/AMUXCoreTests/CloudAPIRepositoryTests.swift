@@ -399,6 +399,37 @@ struct CloudAPIRepositoryTests {
     }
 
     @Test
+    func ownedAgentAvatarSendsOnlyTheAvatarAndAnExplicitNullToClear() async throws {
+        let recorder = RequestRecorder()
+        let client = CloudAPIClient(
+            configuration: configuration(),
+            accessToken: { "access-token" },
+            send: { request in
+                await recorder.append(request)
+                let url = URL(string: "https://fc.example.com")!
+                let http = try #require(HTTPURLResponse(url: url, statusCode: 204, httpVersion: nil, headerFields: nil))
+                return (Data(), http)
+            }
+        )
+        let repo = CloudAPIActorRepository(client: client)
+        try await repo.updateOwnedAgentAvatar(agentID: "agent-1", avatarURL: "https://cdn.example.com/a.jpg")
+        try await repo.updateOwnedAgentAvatar(agentID: "agent-1", avatarURL: nil)
+
+        let requests = await recorder.requests
+        #expect(requests.count == 2)
+        #expect(requests[0].httpMethod == "PATCH")
+        #expect(requests[0].url?.path == "/v1/agents/agent-1")
+        let setBody = try #require(requests[0].httpBody)
+        let set = try #require(JSONSerialization.jsonObject(with: setBody) as? [String: Any])
+        #expect(set.keys.sorted() == ["avatarUrl"])
+        #expect(set["avatarUrl"] as? String == "https://cdn.example.com/a.jpg")
+        let clearBody = try #require(requests[1].httpBody)
+        let cleared = try #require(JSONSerialization.jsonObject(with: clearBody) as? [String: Any])
+        #expect(cleared.keys.sorted() == ["avatarUrl"])
+        #expect(cleared["avatarUrl"] is NSNull)
+    }
+
+    @Test
     func renameSessionLocksTheTitle() async throws {
         let recorder = RequestRecorder()
         let client = CloudAPIClient(

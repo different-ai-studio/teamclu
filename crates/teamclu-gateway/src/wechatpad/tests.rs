@@ -784,7 +784,8 @@ async fn deliver_sends_the_text_then_the_image() {
 
     let dir = tempfile::tempdir().unwrap();
     let png = dir.path().join("horse.png");
-    std::fs::write(&png, b"\x89PNG fake").unwrap();
+    let png_bytes = b"\x89PNG fake";
+    std::fs::write(&png, png_bytes).unwrap();
 
     let port = {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -815,6 +816,7 @@ async fn deliver_sends_the_text_then_the_image() {
                 attachments: vec![crate::driver::SessionAttachment {
                     filename: "horse.png".into(),
                     mime: "image/png".into(),
+                    size: png_bytes.len(),
                     bucket_path: "b/horse.png".into(),
                     local_path: Some(png.to_string_lossy().into_owned()),
                 }],

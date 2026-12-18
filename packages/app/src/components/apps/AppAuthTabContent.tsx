@@ -26,6 +26,7 @@ import {
   sameAuthRow,
 } from '@/lib/apps/app-auth-access'
 import { useAppsStore } from '@/stores/apps-store'
+import { useAppDeployRequestPending } from '@/lib/apps/app-deploy-request-state'
 import { requestAgentDeploy } from '@/lib/apps/app-deploy-prompt'
 import { AppTabShell } from './AppTabShell'
 import type { AppAuthMode, AppRow } from '@/lib/backend/types'
@@ -189,7 +190,8 @@ export function AppAuthTabContent({ appId }: { appId: string }) {
 function AuthBody({ app }: { app: AppRow }) {
   const { t } = useTranslation()
   const updateAuthPolicy = useAppsStore((s) => s.updateAuthPolicy)
-  const deploying = isDeployInFlight(app)
+  const requestingDeploy = useAppDeployRequestPending(app.id)
+  const deploying = requestingDeploy || isDeployInFlight(app)
 
   const [mode, setMode] = React.useState<AppAuthMode>(app.authMode)
   const [orgRoles, setOrgRoles] = React.useState<AppAuthInfo['roles']>([])
@@ -506,17 +508,19 @@ function AuthBody({ app }: { app: AppRow }) {
         )}
       </div>
 
-      {app.authModePendingRedeploy && (
+      {(app.authModePendingRedeploy || deploying) && (
         <section
           className="rounded-lg border border-border-soft bg-surface-2/40 p-3"
           data-testid="app-auth-pending-redeploy"
         >
-          <p className="mb-2 text-[12.5px] text-muted-foreground">
-            {t(
-              'apps.controlPanel.authEnvPending',
-              '登录设置已生效。但应用代码要读取登录用户信息，还需要重新部署一次 —— 相关配置是在部署时写进应用的。',
-            )}
-          </p>
+          {app.authModePendingRedeploy && (
+            <p className="mb-2 text-[12.5px] text-muted-foreground">
+              {t(
+                'apps.controlPanel.authEnvPending',
+                '登录设置已生效。但应用代码要读取登录用户信息，还需要重新部署一次 —— 相关配置是在部署时写进应用的。',
+              )}
+            </p>
+          )}
           <Button
             type="button"
             variant="outline"
@@ -531,7 +535,7 @@ function AuthBody({ app }: { app: AppRow }) {
             ) : (
               <RefreshCw className="h-3.5 w-3.5" />
             )}
-            {t('apps.controlPanel.redeployNow', '立即重新部署')}
+            {deploying ? t('apps.deploying', '部署中…') : t('apps.controlPanel.redeployNow', '立即重新部署')}
           </Button>
         </section>
       )}

@@ -32,6 +32,7 @@ import { registerTeamCapabilityPacks } from "./team-capability-packs.js";
 import { registerTeamEnvSecrets } from "./team-env-secrets.js";
 import { registerKnowledgeAcl } from "./knowledge-acl.js";
 import { registerDocumentLibraries } from "./document-libraries.js";
+import { registerTeamDocuments } from "./team-documents.js";
 import { registerOrgRoles } from "./org-roles.js";
 import { registerAdmin } from "./admin.js";
 import { registerWikiMaintainer } from "./wiki-maintainer.js";
@@ -81,6 +82,8 @@ export function registerAllRoutes(router) {
   // Same ordering reason as knowledge-acl: this owns
   // /v1/teams/:teamId/document-libraries* and must precede workspaces' broader match.
   registerDocumentLibraries(router);
+  // Owns /v1/teams/:teamId/documents* and must precede workspaces' broader match.
+  registerTeamDocuments(router);
   // Owns /v1/teams/:teamId/wiki-maintainer* and must precede workspaces'
   // broader team route.
   registerWikiMaintainer(router);

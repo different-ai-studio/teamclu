@@ -177,6 +177,10 @@ public protocol ActorRepository: Sendable {
     func removeActor(actorID: String) async throws
     func uploadAvatar(actorID: String, imageData: Data, contentType: String) async throws -> String
     func updateCurrentActorProfile(actorID: String, displayName: String, avatarURL: String?) async throws -> ActorRecord
+    /// Set (`avatarURL`) or clear (nil) an agent's avatar
+    /// (`PATCH /v1/agents/{id}` with only `avatarUrl`). 403 unless the caller
+    /// owns the agent or is an owner/admin of its team.
+    func updateOwnedAgentAvatar(agentID: String, avatarURL: String?) async throws
     func updateAgentDefaults(actorID: String, defaultWorkspaceID: String?, agentKind: String?,
                              defaultAgentType: String?) async throws -> AgentDefaults
     /// The calling member's default agent id for a team (nil if unset).

@@ -845,6 +845,9 @@ paths:
         with `{ roleIds }`. Returns 403 when the caller lacks `canManageTeam`,
         or when an admin attempts to grant or revoke `owner`. Returns 409 when
         the update would remove the org's last active `owner` assignment.
+        Returns 403 `step_up_required` when a session minted by WeCom sign-in
+        grants or revokes `owner`/`admin` without a recent mailbox
+        re-verification (`/v1/auth/step-up`).
       tags: [Teams]
       parameters:
         - $ref: "#/components/parameters/TeamId"
@@ -4335,6 +4338,87 @@ paths:
         "204": { description: Removed. }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/documents:
+    get:
+      operationId: listTeamDocuments
+      summary: List the team's shared documents or knowledge files
+      description: >
+        Read-only browse for clients with no sync engine (iOS, Expo). Serves the
+        same live rows `/sync/manifest` does for one root — `documents/` or
+        `knowledge/` — with the caller's document-library and knowledge ACL
+        applied: a restricted folder the caller may not see is absent, not
+        marked. Sorted by path; the client builds the folder tree. At most 5000
+        rows; past that `truncated` is true.
+      tags: [TeamDocuments]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - name: root
+          in: query
+          required: false
+          schema: { type: string, enum: [documents, knowledge], default: documents }
+      responses:
+        "200":
+          description: Live files under the root, sorted by path.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [root, items, truncated]
+                properties:
+                  root: { type: string, enum: [documents, knowledge] }
+                  truncated: { type: boolean }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [path, size, version]
+                      properties:
+                        path: { type: string, description: "Full sync path, e.g. documents/财务/报表.xlsx" }
+                        size: { type: integer }
+                        version: { type: integer }
+                        updatedAt: { type: [string, "null"], format: date-time }
+                        updatedBy: { type: [string, "null"], description: Actor id of the last writer. }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/documents/download:
+    get:
+      operationId: getTeamDocumentDownload
+      summary: Get a short-lived download URL for one team document
+      description: >
+        Returns a signed URL (900 s) for the file's current bytes. A path the
+        caller may not see answers 404, the same as one that does not exist, so
+        the response never confirms a restricted folder name. Reads on
+        restricted ground are audited. The bytes are returned as stored: a blob
+        written before knowledge went plaintext (ADR-0008) still begins with the
+        `AMXC` envelope and cannot be read without the team key.
+      tags: [TeamDocuments]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - name: path
+          in: query
+          required: true
+          schema: { type: string }
+          description: Full sync path under `documents/` or `knowledge/`.
+      responses:
+        "200":
+          description: Signed download URL.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [path, size, version, downloadUrl, ttlSec]
+                properties:
+                  path: { type: string }
+                  size: { type: integer }
+                  version: { type: integer }
+                  updatedAt: { type: [string, "null"], format: date-time }
+                  downloadUrl: { type: string, format: uri }
+                  ttlSec: { type: integer }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /v1/teams/{teamId}/document-libraries:
     get:
       operationId: listDocumentLibraries
@@ -5563,6 +5647,12 @@ paths:
     patch:
       operationId: updateOwnedAgentProfile
       summary: Update owned agent profile
+      description: |
+        `displayName`/`visibility` may be changed only by the agent's owner
+        (`agents.owner_member_id`); `avatarUrl` by the owner or an owner/admin
+        of the agent's team. The two are applied independently:
+        omit `avatarUrl` to leave the avatar unchanged, send `null` or `""` to
+        clear it. An avatar-only patch needs no `displayName`.
       tags: [Actors]
       parameters:
         - name: agentActorId
@@ -5583,6 +5673,8 @@ paths:
         "400":
           $ref: "#/components/responses/Error"
         "401":
+          $ref: "#/components/responses/Error"
+        "403":
           $ref: "#/components/responses/Error"
   /v1/agents/{agentActorId}/defaults:
     patch:
@@ -8630,6 +8722,70 @@ paths:
                   url: { type: string, format: uri }
         "401": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
+  /v1/auth/step-up:
+    get:
+      operationId: getStepUpStatus
+      summary: Whether this session must re-verify its mailbox before privileged changes
+      description: >-
+        Sessions minted by WeCom sign-in must re-verify the account mailbox
+        before granting or revoking owner/admin roles or connecting or
+        disconnecting the organization's WeCom company. Those requests answer
+        403 `step_up_required` until a verification within the last 15 minutes.
+        Email sign-in sessions never require it.
+      tags: [Auth]
+      responses:
+        "200":
+          description: Step-up state of the calling session
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [required]
+                properties:
+                  required: { type: boolean }
+        "401": { $ref: "#/components/responses/Error" }
+  /v1/auth/step-up/send:
+    post:
+      operationId: sendStepUpCode
+      summary: Send a verification code to the signed-in account's mailbox for step-up
+      tags: [Auth]
+      responses:
+        "200":
+          description: Challenge to submit with the code
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [flowId, challengeId, maskedEmail]
+                properties:
+                  flowId: { type: string, format: uuid }
+                  challengeId: { type: string, format: uuid }
+                  maskedEmail: { type: string }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+  /v1/auth/step-up/verify:
+    post:
+      operationId: verifyStepUp
+      summary: Verify the step-up code for the calling session
+      tags: [Auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [flowId, challengeId, code]
+              properties:
+                flowId: { type: string, format: uuid }
+                challengeId: { type: string, format: uuid }
+                code: { type: string, pattern: "^[0-9]{6}$" }
+      responses:
+        "204": { description: The session may make privileged changes for 15 minutes }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
   /v1/auth/sso/wecom/link/unlink/send:
     post:
       operationId: sendMyWecomUnlinkCode
@@ -8730,45 +8886,6 @@ paths:
             text/html:
               schema: { type: string }
         "302": { description: Continue the authorization or the completed login }
-        "400": { $ref: "#/components/responses/Error" }
-  /v1/auth/sso/wecom/email/prefill:
-    post:
-      operationId: authorizeWecomEmailPrefill
-      summary: Start optional WeCom business email autofill
-      tags: [Auth]
-      security: []
-      requestBody:
-        required: true
-        content:
-          application/x-www-form-urlencoded:
-            schema:
-              type: object
-              required: [csrf]
-              properties:
-                csrf: { type: string }
-      responses:
-        "200":
-          description: Phone authorization link or fallback form
-          content:
-            text/html:
-              schema: { type: string }
-        "302": { description: Continue the authorization or the completed login }
-        "400": { $ref: "#/components/responses/Error" }
-  /v1/auth/sso/wecom/email/prefill-callback:
-    get:
-      operationId: finishWecomEmailPrefill
-      summary: Save the authorized business email as a form suggestion
-      tags: [Auth]
-      security: []
-      parameters:
-        - { name: state, in: query, required: true, schema: { type: string } }
-        - { name: code, in: query, required: false, schema: { type: string } }
-      responses:
-        "200":
-          description: Return to the email linking form
-          content:
-            text/html:
-              schema: { type: string }
         "400": { $ref: "#/components/responses/Error" }
   /v1/auth/sso/wecom/app-callback:
     get:
@@ -8964,7 +9081,10 @@ paths:
     delete:
       operationId: deleteTeamOrgSsoBinding
       summary: Disconnect the org's company
-      description: Org owner/admin only. Existing identities stay; the company's members can no longer sign in by scan.
+      description: >-
+        Org owner/admin only. Existing identities stay; the company's members can
+        no longer sign in by scan. 403 `step_up_required` from a session minted by
+        WeCom sign-in without a recent mailbox re-verification (`/v1/auth/step-up`).
       tags: [Auth]
       parameters:
         - { name: teamId, in: path, required: true, schema: { type: string } }
@@ -8986,7 +9106,9 @@ paths:
       operationId: startTeamOrgSsoInstall
       summary: URL for a company admin to install the TeamClu WeCom app
       description: |
-        Org owner/admin only. Open the returned URL in a browser; a WeCom admin
+        Org owner/admin only; 403 `step_up_required` from a session minted by
+        WeCom sign-in without a recent mailbox re-verification (`/v1/auth/step-up`).
+        Open the returned URL in a browser; a WeCom admin
         of the company completes the install there, which binds the company to
         this org (see `GET /v1/auth/sso/wecom/install-callback`). 409 when the
         org is already bound.
@@ -9167,8 +9289,10 @@ paths:
       operationId: updateApp
       summary: Update an app (admin required)
       description: |
-        Requires `admin` permission (the creator is treated as admin); anyone
-        else receives 404 and nothing is written.
+        Requires `admin` permission (the creator is treated as admin). Returns
+        404 for an app the caller cannot see and 403 `app_admin_required` for a
+        visible app when the caller lacks admin. Changing visibility via
+        delegated admin returns 403 `inherited_access_not_allowed`.
         Renames, changes visibility or type, or reports a lifecycle status the
         client owns. `provisionStatus` carries the repo/seed lifecycle the desktop
         drives via the local daemon; `fcStatus` carries the deploy lifecycle —
@@ -9243,6 +9367,8 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/App" }
         "400":
+          $ref: "#/components/responses/Error"
+        "403":
           $ref: "#/components/responses/Error"
         "404":
           $ref: "#/components/responses/Error"
@@ -9376,6 +9502,8 @@ paths:
                             field: { type: string }
                             from: {}
                             to: {}
+        "403":
+          $ref: "#/components/responses/AppAdminRequired"
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
@@ -9409,6 +9537,8 @@ paths:
                 properties:
                   cancelled: { type: boolean }
         "400": { $ref: "#/components/responses/Error" }
+        "403":
+          $ref: "#/components/responses/AppAdminRequired"
         "404": { $ref: "#/components/responses/Error" }
   /v1/apps/{appId}/deploy:
     post:
@@ -9416,8 +9546,8 @@ paths:
       summary: Start a deploy — mint the artifact upload handle (admin required)
       description: |
         Requires `provisionStatus: ready` and `admin` permission on the app
-        (the creator is treated as admin). Actors with `write` or `read`
-        receive 404. Moves `fcStatus` to `awaiting_build` and returns a
+        (the creator is treated as admin). Returns 404 for an app the caller
+        cannot see. Moves `fcStatus` to `awaiting_build` and returns a
         short-lived presigned OSS PUT URL. The caller then kicks its local
         daemon to build the app and upload the artifact there, and calls
         `/deploy/finalize` once the upload succeeds.
@@ -9477,6 +9607,8 @@ paths:
                         description: >-
                           Echo of the requested commit SHA for this deploy
                           attempt; null when none was supplied.
+        "403":
+          $ref: "#/components/responses/AppAdminRequired"
         "404":
           $ref: "#/components/responses/Error"
         "409":
@@ -9491,7 +9623,7 @@ paths:
       summary: Finish a deploy — provision the schema, publish the code, return the live URL
       description: |
         Requires `admin` permission on the app (the creator is treated as
-        admin); actors with `write` or `read` receive 404. Provisions
+        admin). Returns 404 for an app the caller cannot see. Provisions
         (idempotently) the app's Postgres schema and scoped role, points the
         FC function at the uploaded artifact with a matching `DATABASE_URL`,
         disables the default public URL and verifies HTTP JWT origin routing
@@ -9567,6 +9699,8 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/App" }
+        "403":
+          $ref: "#/components/responses/AppAdminRequired"
         "404":
           $ref: "#/components/responses/Error"
         "409":
@@ -12166,6 +12300,14 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/ErrorEnvelope"
+    AppAdminRequired:
+      description: The app is visible to the caller but the operation requires app admin access (`app_admin_required`).
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/RequestId"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
     Error:
       description: Error response.
       headers:
@@ -14856,7 +14998,11 @@ components:
       properties:
         displayName:
           type: string
+        visibility:
+          type: string
+          enum: [personal, team]
         avatarUrl:
+          description: An http(s) URL. Omit to keep the avatar; null or empty clears it.
           type:
             - string
             - "null"

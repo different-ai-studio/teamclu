@@ -885,6 +885,7 @@ impl DaemonServer {
             .and_then(|n| n.to_str())
             .unwrap_or("file")
             .to_string();
+        let size = bytes.len();
         let mime = teamclu_gateway::wecom::resolve_mime(&bytes, Some(&filename));
         let bucket_path =
             crate::channels::core::attachment_object_key(mgr.team_id(), &session_id, &filename);
@@ -901,6 +902,7 @@ impl DaemonServer {
             teamclu_gateway::driver::SessionAttachment {
                 filename: filename.clone(),
                 mime,
+                size,
                 bucket_path: stored.unwrap_or_default(),
                 local_path: Some(path.to_string()),
             },

@@ -240,6 +240,46 @@ test("listSessions carries unread count, read position and pin (20261202000000)"
   );
 });
 
+test("updateOwnedAgentProfile sends an avatar-only patch to update_owned_agent_avatar alone", async () => {
+  const rpcCalls: any[] = [];
+  const repo = createRepo(fakeSupabase({ rpcCalls, rpcData: {} }));
+  await repo.updateOwnedAgentProfile("agent-1", { displayName: null, avatarUrl: "https://cdn.example.com/a.png" });
+  assert.deepEqual(rpcCalls, [{
+    name: "update_owned_agent_avatar",
+    args: { p_agent_id: "agent-1", p_avatar_url: "https://cdn.example.com/a.png" },
+  }]);
+});
+
+test("updateOwnedAgentProfile leaves the avatar alone when the patch omits it", async () => {
+  const rpcCalls: any[] = [];
+  const repo = createRepo(fakeSupabase({ rpcCalls, rpcData: {} }));
+  await repo.updateOwnedAgentProfile("agent-1", { displayName: "Renamed", visibility: "team" });
+  assert.deepEqual(rpcCalls, [{
+    name: "update_owned_agent_profile",
+    args: { p_agent_id: "agent-1", p_display_name: "Renamed", p_visibility: "team" },
+  }]);
+});
+
+test("updateOwnedAgentProfile rejects a patch that changes nothing", async () => {
+  const rpcCalls: any[] = [];
+  const repo = createRepo(fakeSupabase({ rpcCalls, rpcData: {} }));
+  await assert.rejects(
+    () => repo.updateOwnedAgentProfile("agent-1", { displayName: null }),
+    (err: any) => err?.statusCode === 400,
+  );
+  assert.deepEqual(rpcCalls, []);
+});
+
+test("updateOwnedAgentProfile passes a non-owner refusal through for the 403 mapping", async () => {
+  const repo = createRepo(fakeSupabase({
+    rpcErrors: { update_owned_agent_avatar: { code: "42501", message: "only agent owner can update agent avatar" } },
+  }));
+  await assert.rejects(
+    () => repo.updateOwnedAgentProfile("agent-1", { avatarUrl: null }),
+    (err: any) => err?.code === "42501",
+  );
+});
+
 test("setSessionPinned calls the RPC and returns the caller's pin time", async () => {
   const rpcCalls: any[] = [];
   const repo = createRepo(fakeSupabase({
@@ -745,6 +785,32 @@ test("createSupabaseAuthRepository refreshAccessToken throws on auth failure", a
       return true;
     },
   );
+});
+
+test("renameTeam maps rename_team output columns onto the team shape", async () => {
+  const rpcCalls = [];
+  const repo = createRepo(fakeSupabase({
+    rpcCalls,
+    rpcData: {
+      rename_team: [{ team_id: "team-1", team_name: "Renamed", team_slug: "renamed" }],
+    },
+  }));
+
+  const team = await repo.renameTeam("team-1", { name: "Renamed" });
+
+  assert.deepEqual(rpcCalls, [{
+    name: "rename_team",
+    args: { p_team_id: "team-1", p_name: "Renamed" },
+  }]);
+  assert.deepEqual(team, {
+    id: "team-1",
+    name: "Renamed",
+    slug: "renamed",
+    createdAt: null,
+    orgId: null,
+    orgName: null,
+    visibility: "private",
+  });
 });
 
 function createRepo(
@@ -3305,10 +3371,14 @@ test("apps: an agent administers the apps it created, and no others", async () =
     inherited: false,
     callerUserId: "user-app-1",
   });
-  // ... and with no grant, nothing.
-  const ungranted = appsRepo(appsSupabase({ seed: { apps: [GITEA_MANAGED_APP] }, actorRow: agent }));
+  // Org visibility gives this ungranted agent a read, with no deploy role.
+  const ungranted = appsRepo(appsSupabase({
+    seed: { apps: [{ ...GITEA_MANAGED_APP, visibility: "team" }] }, actorRow: agent,
+  }));
   assert.equal(await ungranted.resolveAppCallerPermissionForApp(GITEA_MANAGED_APP), null);
-  assert.equal(await ungranted.cancelAppDeployPreflight("app-1", { deployToken: "t" }), null);
+  await assert.rejects(() => ungranted.cancelAppDeployPreflight("app-1", { deployToken: "t" }), {
+    statusCode: 403, code: "app_admin_required",
+  });
 });
 
 test("apps: an agent's own app is minted a key in the agent's name", async () => {
@@ -3360,7 +3430,7 @@ test("apps: createApp marks the row error when Gitea provisioning fails", async 
   assert.match(errUpdate.row.provision_error, /gitea down/);
 });
 
-test("apps: a non-creator's authMode change destroys nothing before the 404", async () => {
+test("apps: an org reader's authMode change destroys nothing before the 403", async () => {
   // apps_select_if_visible lets any teammate READ a team-visible app, while
   // apps_update_if_creator gates the write. Running applyAuthModeChange first
   // meant a teammate's PATCH deleted the live app's GoTrue client (a hard
@@ -3377,6 +3447,7 @@ test("apps: a non-creator's authMode change destroys nothing before the 404", as
             auth_mode: "platform",
             oauth_client_id: "cid",
             created_by_actor_id: "someone-else",
+            visibility: "team",
           },
         ],
       },
@@ -3393,8 +3464,10 @@ test("apps: a non-creator's authMode change destroys nothing before the 404", as
     },
   );
 
-  assert.equal(await repo.updateApp("app-1", { authMode: "none" }), null);
-  assert.deepEqual(disabled, [], "the OAuth client must survive a 404'd PATCH");
+  await assert.rejects(() => repo.updateApp("app-1", { authMode: "none" }), {
+    statusCode: 403, code: "app_admin_required",
+  });
+  assert.deepEqual(disabled, [], "the OAuth client must survive a denied PATCH");
 });
 
 test("apps: deleteApp requires completed uninstall, archives workspace, and removes the row", async () => {
@@ -4106,7 +4179,7 @@ test("apps: a refused type is caught before the auth-mode change runs", async ()
   assert.equal(serviceRoleUsed, false);
 });
 
-test("apps: a non-admin's type change is a 404 and writes nothing", async () => {
+test("apps: a visible app's non-admin type change is a 403 and writes nothing", async () => {
   const cases: Array<[string, any]> = [
     // Grantees below admin can see the app — the gate, not RLS, stops them.
     ["view grantee", { level: "view" }],
@@ -4117,7 +4190,7 @@ test("apps: a non-admin's type change is a 404 and writes nothing", async () => 
   for (const [label, { level }] of cases) {
     const calls: any[] = [];
     const adminCalls: any[] = [];
-    const app = { ...GITEA_MANAGED_APP, type: "data_app" };
+    const app = { ...GITEA_MANAGED_APP, type: "data_app", visibility: "team" };
     const access = level
       ? [{ app_id: "app-1", member_id: "member-other", permission_level: level, granted_by_member_id: "actor-app-1" }]
       : [];
@@ -4125,10 +4198,11 @@ test("apps: a non-admin's type change is a 404 and writes nothing", async () => 
       appsSupabase({ seed: { apps: [app], app_member_access: access }, actorRow: { id: "member-other" }, calls }),
       { createServiceRoleClient: () => appsSupabase({ seed: { apps: [app] }, calls: adminCalls }) },
     );
-    // Valid and invalid alike: a caller who may not write learns nothing more
-    // than "not found" either way.
-    assert.equal(await repo.updateApp("app-1", { type: "static_web" }), null, `${label}: valid type`);
-    assert.equal(await repo.updateApp("app-1", { type: "bogus" }), null, `${label}: invalid type`);
+    for (const type of ["static_web", "bogus"]) {
+      await assert.rejects(() => repo.updateApp("app-1", { type }), {
+        statusCode: 403, code: "app_admin_required",
+      }, label);
+    }
     assert.deepEqual(calls.filter((c) => c.table === "apps" && c.op === "update"), [], `${label}: no write`);
     assert.deepEqual(adminCalls, [], `${label}: service role never touched`);
     assert.equal((await repo.getApp("app-1"))?.type, "data_app", `${label}: row unchanged`);
@@ -4315,8 +4389,9 @@ test("preflight cancellation and deploy_error require admin", async () => {
   const calls: any[] = [];
   const db = appsSupabase({ calls, actorRow: { id: "viewer" }, seed: { apps: [{ ...APP_ROW, deploy_token: APP_PREFLIGHT_TOKEN }], app_member_access: [{ app_id: "app-1", member_id: "viewer", permission_level: "view" }] } });
   const repo = appsRepo(db);
-  assert.equal(await repo.cancelAppDeployPreflight("app-1", { deployToken: APP_PREFLIGHT_TOKEN }), null);
-  assert.equal(await repo.updateApp("app-1", { fcStatus: "deploy_error", deployToken: APP_PREFLIGHT_TOKEN }), null);
+  const denial = { statusCode: 403, code: "app_admin_required" };
+  await assert.rejects(() => repo.cancelAppDeployPreflight("app-1", { deployToken: APP_PREFLIGHT_TOKEN }), denial);
+  await assert.rejects(() => repo.updateApp("app-1", { fcStatus: "deploy_error", deployToken: APP_PREFLIGHT_TOKEN }), denial);
   assert.equal(calls.some(c => c.table === "apps" && c.op === "update"), false);
 });
 
@@ -4408,9 +4483,27 @@ test("apps: the 503 names the missing configuration when one is given", async ()
   );
 });
 
-test("apps: deployApp returns null for prompt member", async () => {
-  const repo = appAccessRepo("prompt", "prompt-member");
-  assert.equal(await repo.deployApp("app-1", APP_DEPLOY), null);
+test("apps: deployment mutations explain missing admin only on a visible app", async () => {
+  const calls = (repo: ReturnType<typeof appsRepo>) => [
+    ["preflight", () => repo.preflightAppDeploy("app-1", APP_DEPLOY)],
+    ["cancel", () => repo.cancelAppDeployPreflight("app-1", { deployToken: APP_PREFLIGHT_TOKEN })],
+    ["deploy", () => repo.deployApp("app-1", APP_DEPLOY)],
+    ["finalize", () => repo.finalizeDeploy("app-1", appFinalize(APP_PREFLIGHT_TOKEN))],
+  ] as const;
+  const reader = appAccessRepo("prompt", "prompt-member", {
+    createServiceRoleClient: () => { throw new Error("denied calls must not take a service-role client"); },
+  });
+  const hidden = appsRepo(appsSupabase({ seed: { apps: [] } }));
+  for (const [phase, call] of calls(reader)) {
+    await assert.rejects(call, {
+      statusCode: 403,
+      code: "app_admin_required",
+      message: /ask an app admin/i,
+    }, phase);
+  }
+  for (const [phase, call] of calls(hidden)) {
+    assert.equal(await call(), null, phase);
+  }
 });
 
 test("apps: deployApp succeeds for admin member who is not creator", async () => {
@@ -6782,7 +6875,7 @@ test("apps: existing domains change only after an explicitly opted-in successful
 // `409 deploy_in_progress: app deploy state changed during preflight` on every
 // try. The preflight token write ran with the caller's token, and
 // `apps_update_if_creator` turned it into a zero-row UPDATE.
-function adminGranteeDeployHarness(extra: any = {}) {
+function adminGranteeDeployHarness(extra: any = {}, asAgent = false) {
   const app = {
     ...APP_ROW, provision_status: "ready", fc_status: "live",
     fc_endpoint: "https://existing.fcapp.run", fc_function_name: "existing-function",
@@ -6790,7 +6883,18 @@ function adminGranteeDeployHarness(extra: any = {}) {
     app_code: "k7m2q9vx4n8p", uses_app_code_domain: false,
   };
   const access = [{ app_id: app.id, member_id: "admin-member", permission_level: "admin", granted_by_member_id: "actor-app-1" }];
-  const db = appsSupabase({ seed: { apps: [app], app_member_access: access }, actorRow: { id: "admin-member" }, creatorOnlyAppUpdates: true });
+  const member = { id: "admin-member", team_id: app.team_id, actor_type: "member" };
+  const bot = { id: "admin-bot", team_id: app.team_id, actor_type: "agent" };
+  const db = appsSupabase({
+    seed: {
+      apps: [app],
+      app_member_access: access,
+      actors: [member, bot],
+      agents: [{ id: bot.id, owner_member_id: member.id, status: "active" }],
+    },
+    actorRow: asAgent ? bot : member,
+    creatorOnlyAppUpdates: true,
+  });
   const repo = appsRepo(db, {
     createServiceRoleClient: () => db.serviceRole(),
     readRuntimeCatalog: async () => ({ candidates: [], sourceStatus: { officialLayers: { complete: true } } }),
@@ -6805,16 +6909,19 @@ function adminGranteeDeployHarness(extra: any = {}) {
   return { app, repo };
 }
 
-test("apps: an admin grantee who is not the creator can deploy end to end", async () => {
-  const { app, repo } = adminGranteeDeployHarness();
-  const preflight = await repo.preflightAppDeploy(app.id, { revision: APP_REVISION, declaration: APP_DECLARATION });
-  assert.ok(preflight?.token, "preflight must record its token");
-  const started = await repo.deployApp(app.id, { ...APP_DEPLOY, preflightToken: preflight.token });
-  assert.equal(started.fcStatus, "awaiting_build");
-  const finished = await repo.finalizeDeploy(app.id, appFinalize(started.deployToken));
-  assert.equal(finished.fcStatus, "live");
-  assert.equal((await repo.getApp(app.id)).fcStatus, "live");
-});
+for (const asAgent of [false, true]) {
+  test(`apps: ${asAgent ? "an admin grantee's agent" : "an admin grantee"} can edit settings and deploy end to end`, async () => {
+    const { app, repo } = adminGranteeDeployHarness({}, asAgent);
+    assert.equal((await repo.updateApp(app.id, { authAudience: "org" }))?.authAudience, "org");
+    const preflight = await repo.preflightAppDeploy(app.id, { revision: APP_REVISION, declaration: APP_DECLARATION });
+    assert.ok(preflight?.token, "preflight must record its token");
+    const started = await repo.deployApp(app.id, { ...APP_DEPLOY, preflightToken: preflight.token });
+    assert.equal(started.fcStatus, "awaiting_build");
+    const finished = await repo.finalizeDeploy(app.id, appFinalize(started.deployToken));
+    assert.equal(finished.fcStatus, "live");
+    assert.equal((await repo.getApp(app.id)).fcStatus, "live");
+  });
+}
 
 test("apps: an admin grantee's failed deploy is recorded, not stranded", async () => {
   const { app, repo } = adminGranteeDeployHarness({

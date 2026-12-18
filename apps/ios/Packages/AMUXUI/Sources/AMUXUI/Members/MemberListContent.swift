@@ -1,11 +1,14 @@
 import SwiftUI
 import SwiftData
+import PhotosUI
 import AMUXCore
 import AMUXSharedUI
 
 #if os(iOS)
 
 public struct MemberListContent: View {
+    /// Set in the middle column of the wide layout; see `ColumnRouteOpener`.
+    @Environment(\.columnRouteOpener) private var columnRouteOpener
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \CachedActor.displayName) private var actors: [CachedActor]
     @State private var searchText = ""
@@ -163,15 +166,31 @@ public struct MemberListContent: View {
 
     @ViewBuilder
     private func detailLink(_ a: CachedActor) -> some View {
-        NavigationLink(value: "actor:\(a.actorId)") {
-            ActorRow(actor: a, isMe: a.actorId == currentActorID,
-                     devicePresence: devicePresence(a))
+        let route = "actor:\(a.actorId)"
+        if let columnRouteOpener {
+            // The middle column of the wide layout: fill the detail column.
+            Button { columnRouteOpener.open(route) } label: {
+                HStack(spacing: 0) {
+                    ActorRow(actor: a, isMe: a.actorId == currentActorID,
+                             devicePresence: devicePresence(a))
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.rowPress)
+            .columnSelectionBackground(columnRouteOpener.selected == route)
+            .listRowSeparatorTint(Color.amux.hairline)
+        } else {
+            NavigationLink(value: route) {
+                ActorRow(actor: a, isMe: a.actorId == currentActorID,
+                         devicePresence: devicePresence(a))
+            }
+            // Plain-list rows would otherwise pick up systemBackground (white)
+            // and a default-tinted separator. Clear the fill so Mist shows
+            // through and pin the hairline to the Hai token.
+            .listRowBackground(Color.clear)
+            .listRowSeparatorTint(Color.amux.hairline)
         }
-        // Plain-list rows would otherwise pick up systemBackground (white)
-        // and a default-tinted separator. Clear the fill so Mist shows
-        // through and pin the hairline to the Hai token.
-        .listRowBackground(Color.clear)
-        .listRowSeparatorTint(Color.amux.hairline)
     }
 
     private func devicePresence(_ actor: CachedActor) -> AgentDevicePresence {
@@ -480,6 +499,11 @@ struct ActorDetailView: View {
     @State private var newSessionIntent: NewSessionIntent?
     /// The full-size avatar, opened from the hero; lists only load thumbnails.
     @State private var avatarViewerURL: URL?
+    /// The owner's avatar picker for an agent they own.
+    @State private var showAgentPhotoPicker = false
+    @State private var agentPhotoItem: PhotosPickerItem?
+    @State private var isUpdatingAgentAvatar = false
+    @State private var agentAvatarError: String?
     @Environment(AppOnboardingCoordinator.self) private var onboarding: AppOnboardingCoordinator?
     /// Nil until the first fetch lands, so the stat row can tell "loading"
     /// from a genuine zero. Agents only — a person installs none of these.
@@ -535,7 +559,19 @@ struct ActorDetailView: View {
         return connectedAgentsStore?.agents.first(where: { $0.id == actor.actorId })?.isOwner ?? false
     }
 
-        private var canManageWorkspaces: Bool {
+        /// The agent's owner, or a team owner/admin, may change its avatar (the
+    /// server checks again). The upload lands in the signed-in member's own
+    /// avatars folder, so without their actor id there is nowhere to put it.
+    private var canEditAgentAvatar: Bool {
+        guard actor.isAgent, let me = currentActorID, !me.isEmpty else { return false }
+        if isAgentOwner { return true }
+        guard let mine = cachedActors.first(where: { $0.actorId == me && $0.teamId == actor.teamId }) else {
+            return false
+        }
+        return mine.isOwner || mine.isAdmin
+    }
+
+    private var canManageWorkspaces: Bool {
         !routeActorID.isEmpty &&
         mqtt.connectionState == .connected
     }
@@ -1020,6 +1056,9 @@ struct ActorDetailView: View {
                             IdeaImageViewer(urls: [avatarViewerURL], index: 0)
                         }
                     }
+                if canEditAgentAvatar {
+                    agentAvatarControls
+                }
                 Text(actor.displayName)
                     .font(.system(size: 24, weight: .bold))
                     .foregroundStyle(.primary)
@@ -1053,6 +1092,89 @@ struct ActorDetailView: View {
         .listRowSeparator(.hidden)
         .listRowBackground(Color.clear)
         .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+    }
+
+    @ViewBuilder
+    private var agentAvatarControls: some View {
+        VStack(spacing: 4) {
+            if isUpdatingAgentAvatar {
+                ProgressView()
+                    .controlSize(.small)
+                    .frame(height: 18)
+            } else if actor.avatarURL?.isEmpty == false {
+                Menu {
+                    Button {
+                        showAgentPhotoPicker = true
+                    } label: {
+                        Label(String(localized: "Choose Photo"), systemImage: "photo.on.rectangle")
+                    }
+                    Button(role: .destructive) {
+                        Task { await updateAgentAvatar(imageData: nil) }
+                    } label: {
+                        Label(String(localized: "Remove Photo"), systemImage: "trash")
+                    }
+                } label: {
+                    agentAvatarControlLabel
+                }
+            } else {
+                Button {
+                    showAgentPhotoPicker = true
+                } label: {
+                    agentAvatarControlLabel
+                }
+                .buttonStyle(.plain)
+            }
+            if let agentAvatarError {
+                Text(agentAvatarError)
+                    .font(.footnote)
+                    .foregroundStyle(Color.amux.cinnabarDeep)
+                    .multilineTextAlignment(.center)
+            }
+        }
+        .photosPicker(isPresented: $showAgentPhotoPicker, selection: $agentPhotoItem, matching: .images)
+        .onChange(of: agentPhotoItem) { _, item in
+            guard let item else { return }
+            agentPhotoItem = nil
+            Task { await loadAgentPhoto(item) }
+        }
+        .accessibilityIdentifier("actorDetail.changeAgentAvatar")
+    }
+
+    private var agentAvatarControlLabel: some View {
+        Text("Change Photo")
+            .font(.system(size: 13.5, weight: .semibold))
+            .foregroundStyle(Color.amux.cinnabar)
+    }
+
+    private func loadAgentPhoto(_ item: PhotosPickerItem) async {
+        do {
+            guard let data = try await item.loadTransferable(type: Data.self),
+                  // Same 1024px JPEG the profile editor uploads.
+                  let jpeg = AvatarImagePreparation.uploadJPEG(from: data) else {
+                agentAvatarError = String(localized: "Could not load that image.")
+                return
+            }
+            await updateAgentAvatar(imageData: jpeg)
+        } catch {
+            agentAvatarError = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func updateAgentAvatar(imageData: Data?) async {
+        guard canEditAgentAvatar, let uploader = currentActorID, !isUpdatingAgentAvatar else { return }
+        isUpdatingAgentAvatar = true
+        agentAvatarError = nil
+        defer { isUpdatingAgentAvatar = false }
+        let ok = await store.updateOwnedAgentAvatar(
+            agentID: actor.actorId,
+            uploaderActorID: uploader,
+            imageData: imageData
+        )
+        if !ok {
+            agentAvatarError = store.errorMessage
+                ?? String(localized: "Could not update the photo.")
+        }
     }
 
     private var heroAvatar: some View {

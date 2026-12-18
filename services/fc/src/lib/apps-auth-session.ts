@@ -252,6 +252,13 @@ async function verify(token: string, audience: string): Promise<Record<string, u
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 
+export const isWecomPlaceholderEmail = (email: string): boolean => /@teamclu\.wecom$/i.test(email);
+
+/** A scoped WeCom ticket can explicitly say that no email is available. */
+function hasSessionEmail(payload: Record<string, unknown>, wecom?: WecomSessionScope): boolean {
+  return typeof payload.email === "string" && (payload.email !== "" || !!wecom);
+}
+
 function parseWecomScope(value: unknown): WecomSessionScope | null {
   if (!value || typeof value !== "object") return null;
   const { orgId, tenantId, linkedAt } = value as Record<string, unknown>;
@@ -272,7 +279,7 @@ export async function verifySsoSession(token: string): Promise<SsoSessionClaims 
     if (!scope) return null;
     claims.wecom = scope;
   }
-  return claims.sub && claims.email ? claims : null;
+  return claims.sub && hasSessionEmail(payload, claims.wecom) ? claims : null;
 }
 
 /**
@@ -295,14 +302,14 @@ export async function verifyAppSession(
     appId: str(payload.aid),
     expiresAt: typeof payload.exp === "number" ? payload.exp : 0,
   };
-  if (!claims.sub || !claims.email || !claims.appId) return null;
+  if (!claims.sub || !claims.appId) return null;
   if (!expectedAppId || claims.appId !== expectedAppId) return null;
   if (payload.wecom !== undefined) {
     const scope = parseWecomScope(payload.wecom);
     if (!scope) return null;
     claims.wecom = scope;
   }
-  return claims;
+  return hasSessionEmail(payload, claims.wecom) ? claims : null;
 }
 
 // --- one-shot codes ---------------------------------------------------------
@@ -339,16 +346,17 @@ export async function consumeAuthCode(
     redirect: str(payload.redirect),
     jti: str(payload.jti),
   };
-  if (!claims.sub || !claims.email || !claims.appId || !claims.redirect || !claims.jti) return null;
+  if (!claims.sub || !claims.appId || !claims.redirect || !claims.jti) return null;
   if (claims.appId !== expected.appId) return null;
   if (claims.redirect !== expected.redirect) return null;
   if (payload.wecom !== undefined) {
     const scope = parseWecomScope(payload.wecom);
-    if (!scope || scope.orgId !== expected.orgId || !consumeWecomCode ||
+    if (!scope || !hasSessionEmail(payload, scope) || scope.orgId !== expected.orgId || !consumeWecomCode ||
         typeof payload.exp !== "number" || !(await consumeWecomCode(claims.jti, payload.exp, scope))) return null;
     return { ...claims, wecom: scope };
   }
 
+  if (!hasSessionEmail(payload)) return null;
   const now = Date.now();
   sweepSpentCodes(now);
   if (spentCodes.has(claims.jti)) return null;

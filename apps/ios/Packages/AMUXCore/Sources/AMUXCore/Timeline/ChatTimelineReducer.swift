@@ -458,6 +458,10 @@ public enum ChatTimelineReducer {
         if state.entries[idx].turnID == nil, let turnID = input.turnID, !turnID.isEmpty {
             state.entries[idx].turnID = turnID
         }
+        // Backfill, never overwrite — same rule as a history row.
+        if state.entries[idx].attachments.isEmpty, !input.attachments.isEmpty {
+            state.entries[idx].attachments = input.attachments
+        }
     }
 
     private static func claimPendingPersistedReplies(in state: inout TimelineState) {

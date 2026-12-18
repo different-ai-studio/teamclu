@@ -632,6 +632,15 @@
     "quitAndStopAgent": "退出并停止 Agent"
   },
   "auth": {
+    "stepUp": {
+      "title": "验证邮箱",
+      "description": "你是用企业微信登录的。修改所有者或管理员角色、或者组织的企业微信连接前，需要先验证邮箱。",
+      "send": "发送验证码",
+      "code": "发往 {{email}} 的验证码",
+      "verify": "验证并继续",
+      "sendError": "暂时无法发送验证码，请稍等一分钟再试。",
+      "error": "验证失败，请检查验证码后重试。"
+    },
     "gateHold": {
       "loading": "正在进入工作区…",
       "daemon": "正在为这个账号启动本机服务…"
@@ -1810,7 +1819,7 @@
     "deploying": "部署中…",
     "preview": "预览",
     "deployFailed": "部署失败",
-    "deployPrompt": "请把应用「{{name}}」部署上线。\n\n按 deploy-app 技能的流程来：先用 amuxd app show 看清当前状态；有没提交或没推送的改动就先提交并推送；然后运行 amuxd app deploy 发布。部署完成后告诉我线上地址、部署的版本，以及你验证了什么。",
+    "deployPrompt": "请把应用「{{name}}」部署上线。\n\n按 deploy-app 技能的流程来：先用 amuxd app show 看清当前状态；如果应用由 TeamClu 托管 Git 仓库，先获取远端状态。若本机落后或历史已分叉，请停止部署并告诉我如何保存本地改动、拉取并处理冲突，不要自动合并或强推。确认远端没有本机缺少的提交后，提交并推送需要发布的改动，再运行 amuxd app deploy。部署完成后告诉我线上地址、部署的版本，以及你验证了什么。",
     "deployPromptFailed": "没能把部署请求发给 AI，请打开应用会话后重试。",
     "deployViaAgentHint": "发一条消息让 AI 检查、提交并部署",
     "gitUrl": {
@@ -2764,7 +2773,12 @@
       "teamProviderName": "团队模型",
       "teamProviderPinned": "内置",
       "teamProviderDesc": "由团队统一提供并计费，无需配置",
-      "availableModels": "可用模型"
+      "availableModels": "可用模型",
+      "teamModelTier": {
+        "default": "标准",
+        "pro": "高级",
+        "max": "旗舰"
+      }
     },
     "piLlm": {
       "title": "Pi 模型",

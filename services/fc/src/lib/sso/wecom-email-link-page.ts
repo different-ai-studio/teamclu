@@ -5,34 +5,19 @@ type EmailLinkPage = {
   app?: PageApp;
   error?: keyof typeof errorMessages;
 } & (
-  | { step: "email"; prefill?: string; canFetchWecomEmail: boolean; authorizationUrl?: string }
+  | { step: "email"; email?: string }
   | { step: "code"; email: string; challenge: string }
   | { step: "register"; email: string; proof: string }
 );
 
 const errorMessages = {
-  business_email_missing: "没有从企业微信获取到企业邮箱，请填写你的邮箱。",
   account_already_linked: "这个 TeamClu 账号已经绑定了另一个企业微信。请先使用邮箱登录，在账号设置中管理原绑定。",
   invalid_code: "验证码无效或已过期，请重新输入或获取验证码。",
   invalid_email: "请输入有效的邮箱地址。",
   retry_send: "暂时无法发送验证码，请稍后重试。",
-  account_unavailable: "这个邮箱暂时无法关联，请检查账号所属组织后重试。",
+  account_unavailable: "这个邮箱对应的 TeamClu 账号不能关联企业微信。请确认它是本组织成员的账号，且没有其他组织的角色；如有疑问请联系组织管理员。",
+  account_owner: "组织所有者请先用邮箱登录 TeamClu 桌面端，在「设置 → 通用」里绑定企业微信。",
 } as const;
-
-const COPY_AUTHORIZATION_LINK = `
-  const link = document.getElementById("wecom-authorization-link");
-  const button = document.getElementById("copy-wecom-authorization-link");
-  const status = document.getElementById("copy-wecom-authorization-status");
-  button.hidden = false;
-  button.addEventListener("click", async () => {
-    try {
-      await navigator.clipboard.writeText(link.href);
-      status.textContent = "已复制";
-    } catch {
-      status.textContent = "无法自动复制，请右键授权链接并选择复制链接地址。";
-    }
-  });
-`;
 
 export function renderWecomEmailLinkPage(state: EmailLinkPage): Response {
   const title = "关联 TeamClu 账号";
@@ -53,12 +38,8 @@ export function renderWecomEmailLinkPage(state: EmailLinkPage): Response {
   const form = state.step === "email"
     ? `<form method="post" action="/v1/auth/sso/wecom/email/send">${csrf}` +
       `<label class="field"><span>邮箱</span><input name="email" type="email" autocomplete="email" ` +
-      `inputmode="email" maxlength="254" required value="${esc(state.prefill ?? "")}"></label>` +
-      `<button class="btn btn-primary" type="submit">获取验证码</button></form>` +
-      (state.canFetchWecomEmail
-        ? `<form method="post" action="/v1/auth/sso/wecom/email/prefill">${csrf}` +
-          `<button class="link" type="submit">自动获取企微邮箱</button></form>`
-        : "")
+      `inputmode="email" maxlength="254" required value="${esc(state.email ?? "")}"></label>` +
+      `<button class="btn btn-primary" type="submit">获取验证码</button></form>`
     : `<p class="eyebrow">验证码邮箱 <strong>${esc(state.email)}</strong></p>` +
       `<form method="post" action="/v1/auth/sso/wecom/email/verify">${csrf}` +
       `<input type="hidden" name="challenge" value="${esc(state.challenge)}">` +
@@ -69,13 +50,7 @@ export function renderWecomEmailLinkPage(state: EmailLinkPage): Response {
       `<form method="post" action="/v1/auth/sso/wecom/email/send">${csrf}` +
       `<input type="hidden" name="email" value="${esc(state.email)}">` +
       `<button class="link" type="submit">重新发送</button></form></div>`;
-  const handoff = state.step === "email" && state.authorizationUrl
-    ? `<div class="note"><p>把<a id="wecom-authorization-link" href="${esc(state.authorizationUrl)}" rel="noreferrer">授权链接</a>发给自己，在手机企业微信打开。授权后回到电脑<a href="/v1/auth/sso/wecom/email">刷新邮箱</a>。</p>` +
-      `<button id="copy-wecom-authorization-link" class="link" type="button" hidden>复制授权链接</button> ` +
-      `<span id="copy-wecom-authorization-status" role="status"></span></div>` +
-      `<script>${COPY_AUTHORIZATION_LINK}</script>`
-    : "";
-  return page(title, `<h1>${title}</h1>${message}${handoff}${form}`, 200, { app: state.app });
+  return page(title, `<h1>${title}</h1>${message}${form}`, 200, { app: state.app });
 }
 
 export function renderWecomDesktopLinkComplete(callback?: string): Response {

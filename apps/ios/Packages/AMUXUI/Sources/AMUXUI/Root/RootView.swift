@@ -134,6 +134,7 @@ public struct RootView: View {
                      actorRepository: teamRuntime?.actorRepo,
                      agentAccessRepository: teamRuntime?.agentAccessRepo,
                      teamResourceRepository: teamRuntime?.teamResourceRepo,
+                     teamDocumentRepository: teamRuntime?.teamDocumentRepo,
                      onReconnect: onReconnect,
                      onSignOut: onSignOut,
                      onStartVoice: startVoiceCapture,

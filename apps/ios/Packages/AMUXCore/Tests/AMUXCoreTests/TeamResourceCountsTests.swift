@@ -27,6 +27,13 @@ private struct StubRepo: TeamResourceRepository {
         if failEnv { throw Boom() }
         return env
     }
+    func skillDetail(teamID: String, slug: String, actorID: String?) async throws -> TeamSkillDetail {
+        throw Boom()
+    }
+
+    func skillPackageDownload(teamID: String, slug: String, version: Int) async throws -> TeamSkillPackageDownload {
+        throw Boom()
+    }
 }
 
 private func skill(_ slug: String, installed: Bool) -> TeamSkillRecord {

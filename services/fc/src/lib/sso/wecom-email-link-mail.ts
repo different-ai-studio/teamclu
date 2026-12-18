@@ -14,7 +14,7 @@ export function createWecomEmailDelivery(env: Record<string, string | undefined>
     connectionTimeout: 8_000, greetingTimeout: 8_000, socketTimeout: 12_000,
     disableFileAccess: true, disableUrlAccess: true,
   });
-  return async ({ email, code }: { email: string; code: string }) => {
+  const deliverCode = async ({ email, code }: { email: string; code: string }) => {
     await transport.sendMail({
       from: { name: "TeamClu", address: from },
       to: { name: "", address: email },
@@ -22,4 +22,13 @@ export function createWecomEmailDelivery(env: Record<string, string | undefined>
       text: `你的 TeamClu 邮箱验证码是 ${code}。请在 10 分钟内使用。`,
     });
   };
+  /** Security notices to an account's own mailbox (owner link / WeCom sign-in). */
+  const notify = async ({ email, subject, text }: { email: string; subject: string; text: string }) => {
+    await transport.sendMail({
+      from: { name: "TeamClu", address: from },
+      to: { name: "", address: email },
+      subject, text,
+    });
+  };
+  return Object.assign(deliverCode, { notify });
 }

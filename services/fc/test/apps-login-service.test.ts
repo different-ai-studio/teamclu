@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { applyAuthGate } from "../src/lib/apps-auth-gate.js";
+import { proxyToApp } from "../src/lib/apps-vanity.js";
 import {
   APP_AUTH_CALLBACK_PATH,
+  APP_COOKIE,
   LOGIN_STATE_COOKIE,
   SSO_COOKIE,
   __resetSpentCodes,
   consumeAuthCode,
   mintSsoSession,
+  verifySsoSession,
 } from "../src/lib/apps-auth-session.js";
 import {
   handleLoginRequest,
@@ -345,7 +349,11 @@ test("posting an email asks GoTrue to create the user if new", async () => {
     const d = deps();
     const res = await handleLoginRequest(post("/otp", { ...flow, email: "New@Example.com " }), d);
     assert.equal(res?.status, 200);
-    assert.match(await res!.text(), /输入验证码/);
+    const html = await res!.text();
+    assert.match(html, /输入验证码/);
+    assert.match(html, /最新一封邮件里的验证码/);
+    assert.match(html, /data-cooldown="60"/);
+    assert.match(html, /disabled/);
 
     assert.equal(d.calls.length, 1);
     assert.equal(d.calls[0].url, "http://kong:8000/auth/v1/otp");
@@ -400,6 +408,87 @@ test("GoTrue's own wording never reaches the visitor", async () => {
     assert.doesNotMatch(html, /kong/);
     assert.doesNotMatch(html, /signups not allowed/);
     assert.match(html, /无法接收验证码/);
+  });
+});
+
+test("GoTrue 429 on resend stays on the code page and names the wait", async () => {
+  await withEnv({}, async () => {
+    const d = deps({
+      gotrue: () =>
+        new Response(
+          JSON.stringify({
+            error_code: "over_email_send_rate_limit",
+            msg: "For security purposes, you can only request this after 57 seconds.",
+          }),
+          { status: 429, headers: { "retry-after": "57" } },
+        ),
+    });
+    const res = await handleLoginRequest(
+      post("/otp", { ...flow, email: "a@example.com", resend: "1" }),
+      d,
+    );
+    assert.equal(res?.status, 429);
+    const html = await res!.text();
+    assert.match(html, /验证码发送太频繁，请 57 秒后再重新发送/);
+    assert.match(html, /action="\/verify"/);
+    assert.match(html, /name="email" value="a@example\.com"/);
+    assert.match(html, /data-cooldown="57"/);
+    assert.match(html, /最新一封邮件里的验证码/);
+    assert.doesNotMatch(html, /无法接收验证码/);
+    assert.doesNotMatch(html, /For security purposes/);
+    assert.doesNotMatch(html, /over_email_send_rate_limit/);
+  });
+});
+
+test("GoTrue 429 on the first send stays on the email form", async () => {
+  await withEnv({}, async () => {
+    const d = deps({
+      gotrue: () =>
+        new Response(JSON.stringify({ msg: "you can only request this after 40 seconds" }), {
+          status: 429,
+        }),
+    });
+    const res = await handleLoginRequest(post("/otp", { ...flow, email: "a@example.com" }), d);
+    assert.equal(res?.status, 429);
+    const html = await res!.text();
+    assert.match(html, /请 40 秒后再重新发送/);
+    assert.match(html, /action="\/otp"/);
+    assert.doesNotMatch(html, /输入验证码/);
+    assert.doesNotMatch(html, /无法接收验证码/);
+    assert.doesNotMatch(html, /you can only request/);
+  });
+});
+
+test("GoTrue 429 without a stated wait falls back to 60 seconds", async () => {
+  await withEnv({}, async () => {
+    const d = deps({
+      gotrue: () => new Response(JSON.stringify({ error_code: "over_email_send_rate_limit" }), { status: 429 }),
+    });
+    const res = await handleLoginRequest(
+      post("/otp", { ...flow, email: "a@example.com", resend: "1" }),
+      d,
+    );
+    assert.equal(res?.status, 429);
+    const html = await res!.text();
+    assert.match(html, /请 60 秒后再重新发送/);
+    assert.match(html, /data-cooldown="60"/);
+    assert.match(html, /action="\/verify"/);
+  });
+});
+
+test("the address limiter on resend stays on the code page", async () => {
+  await withEnv({}, async () => {
+    const d = deps({ rateLimited: () => true });
+    const res = await handleLoginRequest(
+      post("/otp", { ...flow, email: "a@example.com", resend: "1" }),
+      d,
+    );
+    assert.equal(res?.status, 429);
+    assert.equal(d.calls.length, 0, "a limited request must not send mail");
+    const html = await res!.text();
+    assert.match(html, /请 60 秒后再重新发送/);
+    assert.match(html, /action="\/verify"/);
+    assert.match(html, /data-cooldown="60"/);
   });
 });
 
@@ -468,9 +557,31 @@ test("a wrong code does not set a cookie", async () => {
     const html = await res!.text();
     assert.match(html, /验证码不正确或已过期/);
     // Still on the code step, with the address kept, so the visitor can retype
-    // the code instead of starting over.
+    // the code instead of starting over. A wrong code is not a new send, so
+    // the resend button stays clickable.
     assert.match(html, /action="\/verify"/);
+    assert.doesNotMatch(html, /data-cooldown="/);
     assert.match(html, /name="email" value="a@example\.com"/);
+  });
+});
+
+test("a rate-limited code check stays on the code page without a resend countdown", async () => {
+  await withEnv({}, async () => {
+    const d = deps({
+      gotrue: () =>
+        new Response(JSON.stringify({ msg: "you can only request this after 12 seconds" }), { status: 429 }),
+    });
+    const res = await handleLoginRequest(
+      post("/verify", { ...flow, email: "a@example.com", code: "123456" }),
+      d,
+    );
+    assert.equal(res?.status, 429);
+    const html = await res!.text();
+    assert.match(html, /尝试过于频繁，请稍后再试/);
+    assert.match(html, /action="\/verify"/);
+    assert.doesNotMatch(html, /请 12 秒后再重新发送/);
+    assert.doesNotMatch(html, /data-cooldown="/);
+    assert.doesNotMatch(html, /you can only request/);
   });
 });
 
@@ -598,7 +709,10 @@ test("resending an email code says a new one went out", async () => {
   await withEnv({}, async () => {
     const res = await handleLoginRequest(post("/otp", { ...flow, email: "a@example.com", resend: "1" }), deps());
     assert.equal(res?.status, 200);
-    assert.match(await res!.text(), /新的验证码已发送/);
+    const html = await res!.text();
+    assert.match(html, /新的验证码已发送/);
+    assert.match(html, /data-cooldown="60"/);
+    assert.match(html, /action="\/verify"/);
   });
 });
 
@@ -635,6 +749,26 @@ test("a rejected password gets one message and is never written back into the pa
     assert.doesNotMatch(html, /Invalid login credentials/);
     assert.doesNotMatch(html, /s3cret-typed/);
     assert.match(html, /name="email" type="email"[^>]*value="a@example\.com"/);
+  });
+});
+
+test("a rate-limited password login does not talk about resending a code", async () => {
+  await withEnv({ APP_FEATURES_JSON: JSON.stringify({ auth: { password: true } }) }, async () => {
+    const d = deps({
+      gotrue: () =>
+        new Response(JSON.stringify({ msg: "you can only request this after 20 seconds" }), { status: 429 }),
+    });
+    const res = await handleLoginRequest(
+      post("/password", { ...flow, email: "a@example.com", password: "s3cret-typed" }),
+      d,
+    );
+    assert.equal(res?.status, 429);
+    const html = await res!.text();
+    assert.match(html, /尝试过于频繁，请稍后再试/);
+    assert.match(html, /action="\/password"/);
+    assert.doesNotMatch(html, /验证码发送太频繁/);
+    assert.doesNotMatch(html, /s3cret-typed/);
+    assert.doesNotMatch(html, /you can only request/);
   });
 });
 
@@ -697,6 +831,50 @@ test("phone login uses the existing auth repository and does not bootstrap a tea
       assert.match(verified!.headers.get("set-cookie")!, new RegExp(`^${SSO_COOKIE}=`));
     },
   );
+});
+
+test("phone resend rate limit stays on the code page", async () => {
+  await withEnv({ APP_FEATURES_JSON: JSON.stringify({ auth: { phone: true } }) }, async () => {
+    const d = deps({
+      createAuthRepository: () => ({
+        phoneSendCode: async () => {
+          throw Object.assign(new Error("验证码发送过于频繁，请60秒后重试"), { statusCode: 429 });
+        },
+        phoneLogin: async () => ({}),
+      }),
+    });
+    const res = await handleLoginRequest(
+      post("/phone", { ...flow, phone: "+8613700000000", resend: "1" }),
+      d,
+    );
+    assert.equal(res?.status, 429);
+    const html = await res!.text();
+    assert.match(html, /请 60 秒后再重新发送/);
+    assert.match(html, /action="\/phone\/verify"/);
+    assert.match(html, /data-cooldown="60"/);
+    assert.match(html, /最新一条短信里的验证码/);
+    assert.doesNotMatch(html, /请60秒后重试/);
+  });
+});
+
+test("phone first-send rate limit stays on the phone form", async () => {
+  await withEnv({ APP_FEATURES_JSON: JSON.stringify({ auth: { phone: true } }) }, async () => {
+    const d = deps({
+      createAuthRepository: () => ({
+        phoneSendCode: async () => {
+          throw Object.assign(new Error("slow down"), { statusCode: 429 });
+        },
+        phoneLogin: async () => ({}),
+      }),
+    });
+    const res = await handleLoginRequest(post("/phone", { ...flow, phone: "+8613700000000" }), d);
+    assert.equal(res?.status, 429);
+    const html = await res!.text();
+    assert.match(html, /请 60 秒后再重新发送/);
+    assert.match(html, /发送验证码/);
+    assert.doesNotMatch(html, /输入验证码/);
+    assert.doesNotMatch(html, /slow down/);
+  });
 });
 
 test("phone login supports the repository's multi-account picker", async () => {
@@ -998,7 +1176,9 @@ test("WeCom apps use silent login only in WeCom and expose QR to regular browser
     const d = { ...deps(), wecomApps };
     const path = `/?app=${APP_ID}&next=%2Freports%3Fweek%3D1`;
     const regular = (await handleLoginRequest(get(path), d))!;
-    assert.match(await regular.text(), /企业微信登录/);
+    const html = await regular.text();
+    assert.match(html, /企业微信登录/);
+    assert.match(html, /有可用的邮箱地址时/);
 
     const mobile = (await handleLoginRequest(get(path, { "user-agent": "Mozilla/5.0 wxwork/5.0.0" }), d))!;
     assert.equal(mobile.status, 302);
@@ -1023,6 +1203,7 @@ function wecomTestFlow() {
   const starts: Parameters<NonNullable<LoginServiceDeps["wecomApps"]>["start"]>[0][] = [];
   const wecomApps: NonNullable<LoginServiceDeps["wecomApps"]> = {
     checkLink: undefined,
+    verifiedEmail: undefined,
     async complete() { throw new Error("not used"); },
     async bindingForOrg() { return { tenantId: "bound-corp" }; },
     async start(args) { starts.push(args); return "https://open.weixin.qq.com/connect/oauth2/authorize"; },
@@ -1094,5 +1275,78 @@ test("WeCom handoff redeems on the initiating browser, restores either registere
       assert.equal(outside.status, 200);
       assert.equal((await handleLoginRequest(get(path, { cookie: "__teamclu_wecom_nonce=valid-browser" }), d))?.status, 400);
     }
+  });
+});
+
+test("WeCom application login forwards only the verified account email", async () => {
+  await withEnv({}, async () => {
+    const { wecomApps } = wecomTestFlow();
+    const linkedAt = "2026-12-13T04:00:00Z";
+    const member = "synthetic-member";
+    const app = { ...APP, orgId: ORG_ID, authAudience: "org", authScope: "all", authRules: [] };
+    const gate = {
+      async resolveRoleIdentities() { return [member]; },
+      async resolveVisitorRoles() { return ["member"]; },
+      async consumeWecomAppCode() { return true; },
+      async checkWecomLink() { return true; },
+    };
+    for (const [link, verifiedEmail, expected] of [
+      [linkedAt, "verified@example.test", "verified@example.test"],
+      [linkedAt, null, null],
+      [null, "verified@example.test", null],
+    ] as const) {
+      const fixture = {
+        ...deps(),
+        wecomApps: {
+          ...wecomApps,
+          async checkLink() { return true; },
+          async verifiedEmail(userId: string) { return userId === member ? verifiedEmail : null; },
+          async handoff() {
+            return {
+              appId: APP_ID, orgId: ORG_ID, tenantId: "bound-corp", origin: ORIGIN, next: flow.next,
+              userId: member, mode: "qr" as const, state: "state", linkedAt: link,
+              browserHash: "hash", expiresAt: "", callbackAt: "", consumedAt: null, handoffHash: "hash",
+            };
+          },
+          async consume() { return true; },
+        },
+      };
+      const login = await handleLoginRequest(get("/oauth/wecom/complete?handoff=local-test"), fixture);
+      assert.equal(login?.status, 302);
+      const callback = await applyAuthGate(new Request(login!.headers.get("location")!), app, gate);
+      assert.equal(callback.response?.status, 302);
+      const cookie = APP_COOKIE + "=" + cookieValue(callback.response!, APP_COOKIE);
+      const request = new Request(ORIGIN + flow.next, { headers: { cookie, "x-teamclu-user-email": "caller@example.test" } });
+      const outcome = await applyAuthGate(request, app, gate);
+      assert.equal(outcome.response, null);
+      const upstream: typeof fetch = async (_url, init) => {
+        const headers = new Headers(init?.headers);
+        return Response.json({
+          user: headers.get("x-teamclu-user-id"),
+          email: headers.get("x-teamclu-user-email"),
+        });
+      };
+      const response = await proxyToApp(request, "https://upstream.example.test", upstream, outcome.identity);
+      assert.deepEqual(await response.json(), { user: member, email: expected });
+    }
+  });
+});
+
+test("old linked WeCom SSO cookies are refreshed before issuing another app code", async () => {
+  await withEnv({}, async () => {
+    const { wecomApps } = wecomTestFlow();
+    const { token } = await mintSsoSession({
+      sub: "member", email: "member@teamclu.wecom",
+      wecom: { orgId: ORG_ID, tenantId: "bound-corp", linkedAt: "2026-12-13T04:00:00Z" },
+    });
+    const result = await handleLoginRequest(get("/?app=" + APP_ID, { cookie: SSO_COOKIE + "=" + token }), {
+      ...deps(),
+      wecomApps: { ...wecomApps, checkLink: async () => true, verifiedEmail: async () => "member@example.test" },
+    });
+    assert.equal(result?.status, 302);
+    const code = new URL(result!.headers.get("location")!).searchParams.get("code")!;
+    const claims = await consumeAuthCode(code, { appId: APP_ID, redirect: ORIGIN, orgId: ORG_ID }, async () => true);
+    assert.equal(claims?.email, "member@example.test");
+    assert.equal((await verifySsoSession(cookieValue(result!, SSO_COOKIE)))?.email, "member@example.test");
   });
 });
