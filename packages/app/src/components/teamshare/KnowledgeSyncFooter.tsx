@@ -1,10 +1,11 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
+import type { TFunction } from 'i18next'
 import { AlertTriangle, ArrowUpDown, Check, Loader2, RefreshCw } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
-import { useOssSyncStore } from '@/stores/oss-sync'
+import { useOssSyncStore, type QuotaExceeded } from '@/stores/oss-sync'
 import { useTeamConflictsStore } from '@/stores/team-conflicts'
 import { useTeamSyncStatusStore } from '@/stores/team-sync-status'
 import { useWorkspaceStore } from '@/stores/workspace'
@@ -23,6 +24,55 @@ const SHOW_AFTER_MS = 300
 const LINGER_MS = 800
 /** Poll interval while a sync runs. Loopback HTTP to the local daemon. */
 const POLL_MS = 400
+
+/** Live bytes as GB once they reach a tenth of a gigabyte, else MB. */
+function formatByteAmount(bytes: number): string {
+  const gb = bytes / (1024 * 1024 * 1024)
+  if (gb >= 0.1) return `${gb.toFixed(1)} GB`
+  const mb = bytes / (1024 * 1024)
+  if (mb >= 0.1) return `${mb.toFixed(1)} MB`
+  return `${bytes} B`
+}
+
+function quotaCopy(quota: QuotaExceeded): {
+  key: string
+  fallback: string
+  vars?: Record<string, string | number>
+} {
+  const used = typeof quota.used === 'number' ? quota.used : null
+  const limit = typeof quota.limit === 'number' ? quota.limit : null
+  if (quota.kind === 'files') {
+    if (used != null && limit != null) {
+      return {
+        key: 'knowledgeSync.quotaFiles',
+        fallback: 'Team file limit reached ({{used}} / {{limit}}). New files stay on this device.',
+        vars: { used, limit },
+      }
+    }
+    return {
+      key: 'knowledgeSync.quotaFilesUnknown',
+      fallback: 'Team file limit reached. New files stay on this device.',
+    }
+  }
+  if (used != null && limit != null) {
+    return {
+      key: 'knowledgeSync.quotaBytes',
+      fallback:
+        'Team storage is full ({{used}} / {{limit}}). New files stay on this device. Delete files, or ask an admin to raise the limit.',
+      vars: { used: formatByteAmount(used), limit: formatByteAmount(limit) },
+    }
+  }
+  return {
+    key: 'knowledgeSync.quotaBytesUnknown',
+    fallback:
+      'Team storage is full. New files stay on this device. Delete files, or ask an admin to raise the limit.',
+  }
+}
+
+function quotaTextFor(quota: QuotaExceeded, t: TFunction): string {
+  const copy = quotaCopy(quota)
+  return copy.vars ? t(copy.key, copy.fallback, copy.vars) : t(copy.key, copy.fallback)
+}
 
 function percent(done: number, total: number): number {
   if (total <= 0) return 0
@@ -45,6 +95,7 @@ export function KnowledgeSyncFooter() {
   const lastSyncAt = useOssSyncStore((s) => s.lastSyncAt)
   const failed = useOssSyncStore((s) => s.failed)
   const lastError = useOssSyncStore((s) => s.lastError)
+  const quotaExceeded = useOssSyncStore((s) => s.quotaExceeded)
   const refresh = useOssSyncStore((s) => s.refresh)
   const conflicts = useTeamConflictsStore((s) => s.entries)
   const absPathFor = useTeamConflictsStore((s) => s.absPathFor)
@@ -115,6 +166,8 @@ export function KnowledgeSyncFooter() {
   // something that needs a decision beats something that needs a retry, and
   // both beat the running sync's own chatter.
   const conflicted = conflicts.length > 0
+  const storageFull = !syncing && quotaExceeded != null
+  const quotaText = quotaExceeded ? quotaTextFor(quotaExceeded, t) : null
   const broken = !syncing && (failed > 0 || !!lastError)
   // A held-back bulk add outranks everything except a conflict: nothing at all
   // was pushed, and only a person can unblock it. Reporting it as ordinary
@@ -247,7 +300,12 @@ export function KnowledgeSyncFooter() {
       }
     >
       <span className="flex w-full items-center gap-1.5">
-        {conflicted ? (
+        {storageFull && quotaText ? (
+          <>
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+            <span className="min-w-0 flex-1 truncate text-amber-500">{quotaText}</span>
+          </>
+        ) : conflicted ? (
           <>
             <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-red-500" />
             <span className="min-w-0 flex-1 truncate text-red-500">
@@ -324,7 +382,7 @@ export function KnowledgeSyncFooter() {
         )}
       </span>
 
-      {showBar && !conflicted && (
+      {showBar && !conflicted && !storageFull && (
         <span className="block h-[3px] w-full overflow-hidden rounded-full bg-black/[0.06]">
           <span
             className={cn(
