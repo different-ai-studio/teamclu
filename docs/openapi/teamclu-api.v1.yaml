@@ -14161,6 +14161,14 @@ components:
         channels:
           $ref: "#/components/schemas/ChannelFeatures"
         apps: { type: boolean }
+        capabilityPacks:
+          type: boolean
+          description: >-
+            Capability packs (能力包) nav entry, list, and detail. Off hides
+            that surface; the catalog API stays. Clients treat an omitted key
+            as on, because the surface already ships. The copilot361 profile
+            sends false. The copilot361 binary also hides the surface before
+            this answer arrives.
         lockLlmConfig:
           type: boolean
           description: >-
@@ -14434,6 +14442,16 @@ components:
             to be derived by a follow-up query that listed every session id in a
             URL, which is what outgrew the gateway's request-line limit.
           type: integer
+        archivedAt:
+          description: >-
+            When the session was archived (`PATCH` with `archivedAt`), or `null`
+            while live. Omitted on FC builds that predate this field; clients
+            should treat omission like `null`. Session list RPCs still return
+            only live rows.
+          type:
+            - string
+            - "null"
+          format: date-time
         createdAt:
           type:
             - string

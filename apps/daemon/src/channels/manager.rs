@@ -156,6 +156,7 @@ impl ChannelManager {
                 store: self.store.clone(),
             }),
             approvals: Some(self.approvals.clone()),
+            turn_start_deadline: crate::channels::core::TURN_START_DEADLINE,
         };
         Arc::new(sink::CoreSink {
             core: Arc::new(core),
@@ -608,13 +609,22 @@ impl ChannelManager {
         Ok(gw)
     }
 
-    /// Boot one `WeComGateway` (one WSS connection) per enabled bot. Per-bot
-    /// workspace/agent/prompt are applied inside the shared `AgentHandle` via
-    /// the bot_configs registry; the gateway itself only needs
-    /// bot_id/secret/encoding_aes_key to connect.
+    /// Boot one `WeComGateway` (one WSS connection) per bot that has
+    /// credentials. Per-bot workspace/agent/prompt are applied inside the
+    /// shared `AgentHandle` via the bot_configs registry; the gateway itself
+    /// only needs bot_id/secret/encoding_aes_key to connect.
+    ///
+    /// A bot with `enabled = false` still connects. WeCom keeps delivering to
+    /// a bot the customer can still open, and dropping the socket only stops
+    /// the turn — the next reconnect (or a socket that was never torn down)
+    /// writes the DM into the old session and never answers. The driver
+    /// refuses those messages before they are stored.
     async fn start_wecom_bots(&self, c: &WeComChannel) -> Vec<WeComGateway> {
         let mut started = Vec::new();
-        for bot in c.resolved_bots().into_iter().filter(|b| b.enabled) {
+        for bot in c.resolved_bots() {
+            if bot.bot_id.is_empty() || bot.secret.is_empty() {
+                continue;
+            }
             let gw = WeComGateway::new(
                 self.acp.clone(),
                 self.store.clone(),
@@ -624,7 +634,7 @@ impl ChannelManager {
                 self.workspace_path.clone(),
             );
             let cfg = WeComConfig {
-                enabled: true,
+                enabled: bot.enabled,
                 bot_id: bot.bot_id.clone(),
                 secret: bot.secret.clone(),
                 encoding_aes_key: bot.encoding_aes_key.clone(),
@@ -646,7 +656,14 @@ impl ChannelManager {
             .await;
             match gw.start().await {
                 Ok(()) => {
-                    println!("[ChannelManager] wecom bot {} started", bot.bot_id);
+                    if bot.enabled {
+                        println!("[ChannelManager] wecom bot {} started", bot.bot_id);
+                    } else {
+                        println!(
+                            "[ChannelManager] wecom bot {} connected to refuse inbound (disabled)",
+                            bot.bot_id
+                        );
+                    }
                     started.push(gw);
                 }
                 Err(e) => eprintln!(

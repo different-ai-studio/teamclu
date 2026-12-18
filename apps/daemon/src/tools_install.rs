@@ -491,11 +491,17 @@ pub fn probe_in(root: &Path, spec: &ConnectorSpec) -> ConnectorStatus {
         None => (None, false),
     };
     if !bin_ok {
+        // Files can be on disk while the command still exits (a missing
+        // optional platform package, a half-written bin). Say so, so Install
+        // again repairs it instead of looking like the CLI was never there.
+        let detail = bin
+            .as_ref()
+            .map(|_| "installed files are present, but the version check failed".to_string());
         return ConnectorStatus {
             status: "not_installed".into(),
             installed_version: None,
             update_available: false,
-            detail: None,
+            detail,
         };
     }
     let reported_version = reported.or_else(|| installed.clone());
@@ -559,18 +565,43 @@ pub struct InstallOutcome {
     pub already_present: bool,
 }
 
+/// An install that is already on disk and whose detect command runs.
+///
+/// `None` means npm should run: nothing is there, or the files are there but
+/// the version check fails. Reporting `alreadyPresent` in that second case
+/// left the member stuck on "Not installed" with Install doing nothing.
+fn present_install(root: &Path, spec: &ConnectorSpec) -> Option<InstallOutcome> {
+    if !already_installed(root, spec) || !detect_runs(root, spec) {
+        return None;
+    }
+    let registry =
+        read_record(&prefix_dir(root, &spec.key, &spec.locked_version).join(INSTALL_FILE))
+            .map(|r| r.registry)
+            .unwrap_or_else(|| "npm".into());
+    Some(InstallOutcome {
+        version: spec.locked_version.clone(),
+        registry,
+        already_present: true,
+    })
+}
+
+fn detect_runs(root: &Path, spec: &ConnectorSpec) -> bool {
+    let Some(version) = current_version(root, &spec.key) else {
+        return false;
+    };
+    let Some(bin) = installed_bin(root, &spec.key, &version, &spec.detect_bin) else {
+        return false;
+    };
+    matches!(
+        run_bin(&bin, &spec.detect_args, Duration::from_secs(15)),
+        Ok((true, _))
+    )
+}
+
 pub async fn install_in(root: &Path, spec: &ConnectorSpec) -> Result<InstallOutcome, String> {
     validate_spec(spec)?;
-    if already_installed(root, spec) {
-        let registry =
-            read_record(&prefix_dir(root, &spec.key, &spec.locked_version).join(INSTALL_FILE))
-                .map(|r| r.registry)
-                .unwrap_or_else(|| "npm".into());
-        return Ok(InstallOutcome {
-            version: spec.locked_version.clone(),
-            registry,
-            already_present: true,
-        });
+    if let Some(outcome) = present_install(root, spec) {
+        return Ok(outcome);
     }
     let node = crate::node_install::node_binary();
     if !node.is_file() {
@@ -750,13 +781,24 @@ pub fn start_login_in(root: &Path, spec: &ConnectorSpec) -> Result<String, Strin
     fs::create_dir_all(&qr_dir).map_err(|e| e.to_string())?;
     let qr_path = qr_dir.join(format!("{id}.png"));
     let args = login_command_args(spec.login_mode, &spec.login_args, &qr_path);
-    let mut child = std::process::Command::new(&bin)
+    let mut command = std::process::Command::new(&bin);
+    command
         .no_window()
         .args(&args)
         .env("PATH", child_path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    // Its own process group, so cancel and the timeout reach the CLI the
+    // wrapper spawns. `@wecom/cli` runs the native binary with execFileSync;
+    // killing only the Node parent leaves that binary, and the next scan
+    // starts a second QR session beside it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command
         .spawn()
         .map_err(|e| format!("failed to start login: {e}"))?;
     {
@@ -806,8 +848,7 @@ pub fn start_login_in(root: &Path, spec: &ConnectorSpec) -> Result<String, Strin
             match child.try_wait() {
                 Ok(Some(status)) => break Some(status),
                 Ok(None) if started.elapsed() > LOGIN_TIMEOUT || cancelled() => {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    crate::sync::bounded_proc::kill_process_tree(&mut child);
                     break None;
                 }
                 Ok(None) => std::thread::sleep(Duration::from_millis(100)),
@@ -1264,5 +1305,123 @@ mod tests {
             tool_bin_dir(root).join("wecom-cli")
         };
         assert!(!linked.exists());
+    }
+
+    #[cfg(unix)]
+    fn lay_cli(root: &Path, script: &str) -> ConnectorSpec {
+        use std::os::unix::fs::PermissionsExt;
+        let spec = wecom();
+        let prefix = prefix_dir(root, &spec.key, &spec.locked_version);
+        let bin_dir = prefix.join("node_modules").join(".bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let bin = bin_dir.join(&spec.detect_bin);
+        fs::write(&bin, script).unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::create_dir_all(root.join(&spec.key)).unwrap();
+        fs::write(root.join(&spec.key).join("current"), &spec.locked_version).unwrap();
+        let record = serde_json::json!({
+            "npmPackage": spec.npm_package,
+            "version": spec.locked_version,
+            "source": "npm",
+            "registry": "https://registry.npmjs.org",
+            "installedAt": 0,
+        });
+        fs::write(
+            prefix.join(INSTALL_FILE),
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
+        spec
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failing_version_check_is_not_an_install_we_can_reuse() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = lay_cli(dir.path(), "#!/bin/sh\nexit 1\n");
+        let probe = probe_in(dir.path(), &spec);
+        assert_eq!(probe.status, "not_installed");
+        assert_eq!(
+            probe.detail.as_deref(),
+            Some("installed files are present, but the version check failed")
+        );
+        assert!(present_install(dir.path(), &spec).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_working_version_check_is_left_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = lay_cli(dir.path(), "#!/bin/sh\necho 1.3.4\nexit 0\n");
+        let present = present_install(dir.path(), &spec).unwrap();
+        assert!(present.already_present);
+        assert_eq!(present.version, "1.3.4");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancel_kills_the_process_the_login_command_spawned() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let prefix = prefix_dir(root, "fake-cli", "1.0.0");
+        let bin_dir = prefix.join("node_modules").join(".bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let bin = bin_dir.join("fake-cli");
+        let pidfile = root.join("grand.pid");
+        fs::write(&bin, "#!/bin/sh\nsleep 60 &\necho $! > \"$1\"\nwait\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::create_dir_all(root.join("fake-cli")).unwrap();
+        fs::write(root.join("fake-cli").join("current"), "1.0.0").unwrap();
+        let spec = ConnectorSpec {
+            key: "fake-cli".into(),
+            npm_package: "fake-cli".into(),
+            locked_version: "1.0.0".into(),
+            detect_bin: "fake-cli".into(),
+            detect_args: argv(&["--version"]),
+            min_version: "1.0.0".into(),
+            login_check_args: argv(&["whoami"]),
+            login_args: vec![pidfile.display().to_string()],
+            login_mode: LoginMode::DeviceCode,
+            registry_url: None,
+        };
+        let id = start_login_in(root, &spec).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !pidfile.is_file() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "login did not spawn a child"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let pid = fs::read_to_string(&pidfile).unwrap();
+        let pid = pid.trim().to_string();
+        struct KillOnDrop(String);
+        impl Drop for KillOnDrop {
+            fn drop(&mut self) {
+                let _ = std::process::Command::new("kill")
+                    .args(["-9", &self.0])
+                    .status();
+            }
+        }
+        let _guard = KillOnDrop(pid.clone());
+
+        assert!(cancel_login(&id));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while login_view(&id).unwrap().state != "exited" {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "cancel did not stop the login"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let alive = std::process::Command::new("kill")
+            .args(["-0", &pid])
+            .status()
+            .unwrap()
+            .success();
+        assert!(!alive, "grandchild {pid} was still running");
     }
 }

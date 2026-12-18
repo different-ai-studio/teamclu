@@ -302,32 +302,39 @@ impl TurnRunner for AgentTurns {
         attachment_urls: &[String],
         on_delta: Option<tokio::sync::mpsc::Sender<teamclu_gateway::TurnUpdate>>,
     ) -> Result<String, CoreError> {
-        let outcome = match on_delta {
-            Some(tx) => {
-                self.agent
-                    .send_prompt_streamed(
-                        &acp_session_id.to_string(),
-                        sender_display,
-                        prompt,
-                        attachment_urls,
-                        tx,
-                        self.turn_timeout,
-                    )
-                    .await
-            }
-            None => {
-                self.agent
-                    .send_prompt(
-                        &acp_session_id.to_string(),
-                        sender_display,
-                        prompt,
-                        attachment_urls,
-                        self.turn_timeout,
-                    )
-                    .await
-            }
-        }
-        .map_err(|e| CoreError::Turn(e.to_string()))?;
+        self.run_notifying(
+            acp_session_id,
+            sender_display,
+            prompt,
+            attachment_urls,
+            on_delta,
+            None,
+        )
+        .await
+    }
+
+    async fn run_notifying(
+        &self,
+        acp_session_id: &str,
+        sender_display: &str,
+        prompt: &str,
+        attachment_urls: &[String],
+        on_delta: Option<tokio::sync::mpsc::Sender<teamclu_gateway::TurnUpdate>>,
+        on_started: Option<tokio::sync::oneshot::Sender<()>>,
+    ) -> Result<String, CoreError> {
+        let outcome = self
+            .agent
+            .send_prompt_reporting_start(
+                &acp_session_id.to_string(),
+                sender_display,
+                prompt,
+                attachment_urls,
+                on_delta,
+                on_started,
+                self.turn_timeout,
+            )
+            .await
+            .map_err(|e| CoreError::Turn(e.to_string()))?;
         Ok(outcome.reply_text)
     }
 }

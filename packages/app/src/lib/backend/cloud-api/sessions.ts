@@ -37,6 +37,7 @@ type CloudSessionDetail = CloudSession & {
   binding?: string | null;
   parentSessionId?: string | null;
   threadRootMessageId?: string | null;
+  archivedAt?: string | null;
 };
 
 function mapSessionDetail(row: CloudSessionDetail): SessionDetailRow {
@@ -59,6 +60,7 @@ function mapSessionDetail(row: CloudSessionDetail): SessionDetailRow {
     thread_root_message_id: row.threadRootMessageId ?? null,
     created_at: row.createdAt,
     updated_at: row.updatedAt,
+    archived_at: row.archivedAt ?? null,
   };
   rememberThreadForkFromSessionDetail(mapped);
   return mapped;

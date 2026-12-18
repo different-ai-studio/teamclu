@@ -172,11 +172,15 @@ pub async fn publish_inbox(
     }
     payload.insert("overwrite".into(), Value::Bool(body.overwrite));
     let blocked = LocalSyncState::peek_forbidden(&team_id);
-    inbox_reply(inbox::publish(
-        &inbox::inbox_dir(&team_id),
-        &vault_root(&team_id),
-        &Value::Object(payload),
-        &blocked,
+    let quota = LocalSyncState::peek_quota(&team_id);
+    inbox_reply(crate::knowledge::annotate_quota(
+        inbox::publish(
+            &inbox::inbox_dir(&team_id),
+            &vault_root(&team_id),
+            &Value::Object(payload),
+            &blocked,
+        ),
+        quota.as_ref(),
     ))
 }
 

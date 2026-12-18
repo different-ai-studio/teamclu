@@ -3670,6 +3670,12 @@ pub(crate) mod tests {
         }
     }
 
+    /// Prompt text when the actor directory has no row for the sender.
+    fn labeled_without_directory(actor_id: &str, content: &str) -> String {
+        let sender = crate::daemon::server::messaging::inbound_sender(actor_id, None);
+        crate::daemon::server::messaging::label_inbound_message(&sender, content)
+    }
+
     pub(crate) fn live_message(
         session_id: &str,
         message_id: &str,
@@ -3694,6 +3700,44 @@ pub(crate) mod tests {
             event_type: "message.created".to_string(),
             session_id: session_id.to_string(),
             actor_id: "human-actor".to_string(),
+            sent_at: 1,
+            body: msg_env.encode_to_vec(),
+        };
+        subscriber::IncomingMessage::TeamcluSessionLive {
+            session_id: session_id.to_string(),
+            payload: live.encode_to_vec(),
+        }
+    }
+
+    fn live_message_from(
+        session_id: &str,
+        message_id: &str,
+        sender_actor_id: &str,
+        content: &str,
+        mention_actor_ids: &[&str],
+    ) -> subscriber::IncomingMessage {
+        let msg = crate::proto::teamclu::Message {
+            message_id: message_id.to_string(),
+            session_id: session_id.to_string(),
+            sender_actor_id: sender_actor_id.to_string(),
+            kind: 0,
+            content: content.to_string(),
+            created_at: 1,
+            ..Default::default()
+        };
+        let msg_env = crate::proto::teamclu::SessionMessageEnvelope {
+            message: Some(msg),
+            mention_actor_ids: mention_actor_ids
+                .iter()
+                .map(|id| (*id).to_string())
+                .collect(),
+            ..Default::default()
+        };
+        let live = crate::proto::teamclu::LiveEventEnvelope {
+            event_id: format!("event-{message_id}"),
+            event_type: "message.created".to_string(),
+            session_id: session_id.to_string(),
+            actor_id: sender_actor_id.to_string(),
             sent_at: 1,
             body: msg_env.encode_to_vec(),
         };
@@ -4817,7 +4861,7 @@ pub(crate) mod tests {
             let agents = fixture.server.agents.lock().await;
             assert_eq!(
                 agents.last_sent_to("session-1").as_deref(),
-                Some("ask once"),
+                Some(labeled_without_directory("human-1", "ask once").as_str()),
             );
             assert_eq!(
                 agents
@@ -4834,7 +4878,7 @@ pub(crate) mod tests {
         let agents = fixture.server.agents.lock().await;
         assert_eq!(
             agents.last_sent_to("session-1").as_deref(),
-            Some("ask once")
+            Some(labeled_without_directory("human-1", "ask once").as_str())
         );
     }
 
@@ -4949,7 +4993,7 @@ pub(crate) mod tests {
         assert_eq!(agents.sent_count_to("session-1"), 1);
         assert_eq!(
             agents.last_sent_to("session-1").as_deref(),
-            Some("route to Huailai?")
+            Some(labeled_without_directory("human-1", "route to Huailai?").as_str())
         );
     }
 
@@ -5023,7 +5067,7 @@ pub(crate) mod tests {
         assert_eq!(agents.sent_count_to("session-2"), 1);
         assert_eq!(
             agents.last_sent_to("session-2").as_deref(),
-            Some("first question")
+            Some(labeled_without_directory("human-1", "first question").as_str())
         );
     }
 
@@ -5260,7 +5304,63 @@ pub(crate) mod tests {
             .await;
 
         let agents = fixture.server.agents.lock().await;
-        assert_eq!(agents.last_sent_to("session-1").as_deref(), Some("first"));
+        assert_eq!(
+            agents.last_sent_to("session-1").as_deref(),
+            Some(labeled_without_directory("human-actor", "first").as_str())
+        );
+    }
+
+    /// A member who was not in the opening roster still has to be named on
+    /// the next thing they send (#2403). The directory, not the cached system
+    /// prompt, is what the label is built from.
+    #[tokio::test]
+    pub(crate) async fn a_members_message_is_labeled_with_their_name_and_kind() {
+        let srv = MockServer::start().await;
+        auth_token_mock(&srv).await;
+        Mock::given(method("POST"))
+            .and(path("/v1/actors/by-ids"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "items": [
+                    { "id": "member-b", "displayName": "周金亮", "kind": "member" }
+                ]
+            })))
+            .mount(&srv)
+            .await;
+
+        let mut fixture = test_server_with_cloud_api(test_cloud_api_with_url(srv.uri()));
+        fixture
+            .server
+            .handle_incoming(live_message_from(
+                "session-1",
+                "m-silent",
+                "member-b",
+                "先看一下",
+                &[],
+            ))
+            .await;
+        fixture
+            .server
+            .handle_incoming(live_message_from(
+                "session-1",
+                "m-ask",
+                "member-b",
+                "可以",
+                &["agent-actor"],
+            ))
+            .await;
+
+        let agents = fixture.server.agents.lock().await;
+        let last = agents
+            .last_sent_to("session-1")
+            .expect("mention starts a turn");
+        assert!(
+            last.contains("[From: 周金亮 (member)]\n可以"),
+            "the turn that B started must name B; got: {last}"
+        );
+        assert!(
+            last.contains("周金亮 (member): 先看一下"),
+            "the earlier unmentioned line must name B too; got: {last}"
+        );
     }
 
     #[tokio::test]
@@ -5306,7 +5406,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             agents.last_sent_to("session-1").as_deref(),
-            Some("which model?")
+            Some(labeled_without_directory("human-actor", "which model?").as_str())
         );
     }
 

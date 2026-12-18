@@ -105,6 +105,7 @@ import {
   installManagedConnector,
   removeManagedConnector,
 } from '@/lib/daemon/capability-connectors'
+import { ensureOpsMcpCatalog, OPS_MCP_PACK_SLUG, OPS_MCP_SERVERS } from '@/lib/capability-packs/ops-mcp'
 import { isSkillsMarketplaceDetail } from '@/lib/skills/default-subject-actor'
 
 function requireAgentOnline(actorId: string): void {
@@ -2463,6 +2464,28 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
         failures.push(`${connector.key}: ${err instanceof Error ? err.message : String(err)}`)
       }
     }
+    if (pack.slug === OPS_MCP_PACK_SLUG) {
+      try {
+        const names = await ensureOpsMcpCatalog({
+          list: () => getBackend().teamMcp.listTeamMcpServers(teamId),
+          create: (input) => getBackend().teamMcp.createTeamMcpServer(teamId, input),
+        })
+        for (const name of names) {
+          await manageAgent({
+            teamId,
+            actorId: localActorId,
+            scope: 'mcp:install',
+            kind: AgentCapabilityKind.AGENT_MCP,
+            action: AgentCapabilityAction.INSTALL_TEAM_ITEM,
+            itemId: name,
+            timeoutMs: AGENT_MUTATION_TIMEOUT_MS,
+          })
+        }
+      } catch (err) {
+        failures.push(`ops-mcp: ${err instanceof Error ? err.message : String(err)}`)
+      }
+      await get().loadSection('mcp', { force: true }).catch(() => {})
+    }
     if (failures.length) throw new Error(failures.join('\n'))
     await getBackend().capabilityPacks.installCapabilityPack(teamId, slug)
     await get().reconcileSkills().catch(() => {})
@@ -2489,6 +2512,32 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
         await removeManagedConnector(connector.key)
       } catch (err) {
         removals.push(`${connector.key}: ${err instanceof Error ? err.message : String(err)}`)
+      }
+    }
+    if (slug === OPS_MCP_PACK_SLUG) {
+      const { getLocalDaemonActorId } = await import('@/lib/daemon/daemon-agent-admin')
+      const resolved = await getLocalDaemonActorId()
+      if (resolved) noteLocalDaemonActorId(resolved)
+      const localActorId = resolved ?? getKnownLocalDaemonActorId()
+      if (!localActorId) {
+        removals.push('ops-mcp: ' + i18n.t('teamShare.packsNeedLocalAgent', 'This machine’s agent is not ready yet. Start amuxd, then try again.'))
+      } else {
+        for (const server of OPS_MCP_SERVERS) {
+          try {
+            await manageAgent({
+              teamId,
+              actorId: localActorId,
+              scope: 'mcp:uninstall',
+              kind: AgentCapabilityKind.AGENT_MCP,
+              action: AgentCapabilityAction.UNINSTALL_TEAM_ITEM,
+              itemId: server.name,
+              timeoutMs: AGENT_MUTATION_TIMEOUT_MS,
+            })
+          } catch (err) {
+            removals.push(`${server.name}: ${err instanceof Error ? err.message : String(err)}`)
+          }
+        }
+        await get().loadSection('mcp', { force: true }).catch(() => {})
       }
     }
     if (removals.length) throw new Error(removals.join('\n'))

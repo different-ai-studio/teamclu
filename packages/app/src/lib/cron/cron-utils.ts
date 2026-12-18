@@ -361,6 +361,7 @@ export interface JobFormState {
   deleteAfterRun: boolean
   runImmediately: boolean
   permissionMode: CronPermissionMode
+  reuseSession: boolean
 }
 
 /** Cron runs unattended, so approvals default to off — see `CronPayload.permissionMode`. */
@@ -386,6 +387,7 @@ export const defaultFormState: JobFormState = {
   deleteAfterRun: false,
   runImmediately: true,
   permissionMode: DEFAULT_CRON_PERMISSION_MODE,
+  reuseSession: false,
 }
 
 export function jobToFormState(job: CronJob): JobFormState {
@@ -436,6 +438,7 @@ export function jobToFormState(job: CronJob): JobFormState {
     // Absent on jobs saved before the field existed — those ran with approvals
     // auto-granted, so full access is the faithful reading, not a silent change.
     permissionMode: job.payload.permissionMode ?? DEFAULT_CRON_PERMISSION_MODE,
+    reuseSession: job.reuseSession ?? false,
   }
 }
 

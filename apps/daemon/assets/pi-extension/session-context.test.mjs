@@ -170,6 +170,40 @@ Pi documentation (read only when the user asks about pi itself):
 - When asked about: extensions (docs/extensions.md), themes (docs/themes.md)
 Current working directory: /tmp`;
 
+/** Mirrors fetchSessionPromptAppend: ask every turn, keep the cached append
+ *  while rosterVersion is unchanged, replace it when the roster moves. */
+async function cachedSessionPromptAppend(backendSessionId, deps = {}) {
+  const cache = deps.cache ?? new Map();
+  const cacheKey = sessionPromptCacheKey(
+    backendSessionId,
+    deps.generationId ?? "gen-test",
+  );
+  const cached = cacheKey ? cache.get(cacheKey) : undefined;
+  const fetchPrompt = deps.fetchPrompt;
+  if (!fetchPrompt) return cached?.append;
+
+  let fetched;
+  try {
+    fetched = await fetchPrompt(backendSessionId, cached?.rosterVersion);
+  } catch {
+    return cached?.append;
+  }
+  if (!fetched) return cached?.append;
+
+  const version = String(fetched.rosterVersion ?? "").trim();
+  if (cached && version && version === cached.rosterVersion) {
+    return cached.append;
+  }
+  const append = String(fetched.append ?? "").trim();
+  if (!append || fetched.rosterResolved !== true || !version) {
+    return cached?.append;
+  }
+  if (cacheKey) {
+    cache.set(cacheKey, { rosterVersion: version, append });
+  }
+  return append;
+}
+
 async function appendSystemPromptForTurn(event, ctx, deps = {}) {
   const original = String(event?.systemPrompt ?? "").trim();
   let base = original;
@@ -178,27 +212,9 @@ async function appendSystemPromptForTurn(event, ctx, deps = {}) {
   }
 
   const backendSessionId = backendSessionIdFromContext(ctx);
-  let append;
-  if (backendSessionId) {
-    const cache = deps.cache ?? new Map();
-    const cacheKey = sessionPromptCacheKey(
-      backendSessionId,
-      deps.generationId ?? "gen-test",
-    );
-    append = cacheKey ? cache.get(cacheKey) : undefined;
-    if (!append) {
-      const fetchPrompt = deps.fetchPrompt;
-      if (fetchPrompt) {
-        const fetched = await fetchPrompt(backendSessionId);
-        if (fetched?.append) {
-          append = fetched.append;
-          if (cacheKey && fetched.rosterResolved === true) {
-            cache.set(cacheKey, append);
-          }
-        }
-      }
-    }
-  }
+  const append = backendSessionId
+    ? await cachedSessionPromptAppend(backendSessionId, deps)
+    : undefined;
 
   if (base === original && !append) return undefined;
 
@@ -206,15 +222,19 @@ async function appendSystemPromptForTurn(event, ctx, deps = {}) {
   return { systemPrompt };
 }
 
-test("before_agent_start appends session prompt and caches by generation plus backendSessionId", async () => {
+test("before_agent_start keeps the system prompt while the roster version is unchanged", async () => {
   const cache = new Map();
   let fetchCount = 0;
   const ctx = { ui: makeUiContext("pi:/tmp/session-a.json") };
-  const fetchPrompt = async (id) => {
+  const fetchPrompt = async (id, knownRosterVersion) => {
     fetchCount += 1;
     return {
-      append: `[Acme Session Context]\nbackend=${id}`,
+      append: knownRosterVersion
+        ? `[Acme Session Context]\nREPLACED backend=${id}`
+        : `[Acme Session Context]\nbackend=${id}`,
       rosterResolved: true,
+      rosterVersion: "roster-v1",
+      rosterUnchanged: Boolean(knownRosterVersion),
     };
   };
 
@@ -223,22 +243,73 @@ test("before_agent_start appends session prompt and caches by generation plus ba
     ctx,
     { cache, fetchPrompt, generationId: "gen-1" },
   );
-  assert.match(first.systemPrompt, /^base prompt\n\n\[Acme Session Context\]/);
+  assert.match(first.systemPrompt, /^base prompt\n\n\[Acme Session Context\]\nbackend=/);
+  assert.doesNotMatch(first.systemPrompt, /REPLACED/);
   assert.equal(fetchCount, 1);
 
-  await appendSystemPromptForTurn({ systemPrompt: "turn two" }, ctx, {
+  const second = await appendSystemPromptForTurn({ systemPrompt: "turn two" }, ctx, {
     cache,
     fetchPrompt,
     generationId: "gen-1",
   });
-  assert.equal(fetchCount, 1, "same generation should hit cache");
+  assert.equal(fetchCount, 2, "each turn rechecks the roster version");
+  assert.match(second.systemPrompt, /backend=pi:\/tmp\/session-a\.json/);
+  assert.doesNotMatch(
+    second.systemPrompt,
+    /REPLACED/,
+    "an unchanged roster must keep the cached system prompt bytes",
+  );
 
-  await appendSystemPromptForTurn({ systemPrompt: "turn three" }, ctx, {
+  const third = await appendSystemPromptForTurn({ systemPrompt: "turn three" }, ctx, {
     cache,
     fetchPrompt,
     generationId: "gen-2",
   });
-  assert.equal(fetchCount, 2, "new pi host generation should refetch");
+  assert.equal(fetchCount, 3, "a new host generation has its own cache");
+  assert.match(third.systemPrompt, /\[Acme Session Context\]/);
+  assert.equal(cache.size, 2);
+});
+
+test("before_agent_start replaces the system prompt when someone joins", async () => {
+  const cache = new Map();
+  const ctx = { ui: makeUiContext("pi:/tmp/session-a.json") };
+  let joined = false;
+  const fetchPrompt = async () => {
+    if (!joined) {
+      return {
+        append: "Participants:\n- Alice (member)\n- MDC (agent, you)",
+        rosterResolved: true,
+        rosterVersion: "v-alice",
+      };
+    }
+    return {
+      append: "Participants:\n- Alice (member)\n- Bob (member)\n- MDC (agent, you)",
+      rosterResolved: true,
+      rosterVersion: "v-alice-bob",
+    };
+  };
+
+  const first = await appendSystemPromptForTurn({ systemPrompt: "base" }, ctx, {
+    cache,
+    fetchPrompt,
+  });
+  assert.match(first.systemPrompt, /Alice \(member\)/);
+  assert.doesNotMatch(first.systemPrompt, /Bob/);
+
+  joined = true;
+  const second = await appendSystemPromptForTurn({ systemPrompt: "base" }, ctx, {
+    cache,
+    fetchPrompt,
+  });
+  assert.match(second.systemPrompt, /Bob \(member\)/);
+  assert.match(second.systemPrompt, /Alice \(member\)/);
+});
+
+test("session prompt source rechecks roster version instead of caching the append forever", () => {
+  const src = fs.readFileSync(fileURLToPath(new URL("./teamclu.ts", import.meta.url)), "utf8");
+  assert.match(src, /knownRosterVersion/);
+  assert.match(src, /rosterVersion/);
+  assert.match(src, /version === cached\.rosterVersion/);
 });
 
 test("before_agent_start cache key includes host generation id", () => {
@@ -909,6 +980,7 @@ test("before_agent_start strips pi docs and appends session context for anthropi
       fetchPrompt: async (id) => ({
         append: `[Ctx]\nbackend=${id}`,
         rosterResolved: true,
+        rosterVersion: "roster-v1",
       }),
     },
   );

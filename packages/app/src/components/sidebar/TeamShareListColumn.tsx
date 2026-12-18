@@ -1,6 +1,14 @@
 import * as React from 'react'
 import { resolveAgentDevicePresenceSync } from '@/lib/agent/agent-device-reachability'
+import { capabilityPacksVisibleToMembers, isPendingBuiltinPack } from '@/lib/capability-packs/builtins'
+import { capabilityPackMatchesQuery } from '@/lib/capability-packs/list-filter'
+import { connectorsNeedingAuth } from '@/lib/capability-packs/auth-prompt'
+import { probeManagedConnector, type ConnectorProbe } from '@/lib/daemon/capability-connectors'
+import { useCapabilityPackAuthStore } from '@/stores/capability-pack-auth'
+import { CapabilityPackAuthDialogHost } from '@/components/teamshare/CapabilityPackAuthDialog'
 import { QuickFilterChips } from '@/components/ui/quick-filter-chips'
+import { DocumentsLibraryToolbar } from '@/components/workspace/DocumentsLibraryToolbar'
+import { KnowledgeLibraryTabBar } from '@/components/workspace/KnowledgeLibraryTabBar'
 import { useTranslation } from 'react-i18next'
 import { useTeamSkillCategoryLabel } from '@/lib/skills/team-skill-category'
 import { toast } from 'sonner'
@@ -65,7 +73,6 @@ import { TrafficLights } from '@/components/ui/traffic-lights'
 import { useSidebar } from '@/components/ui/sidebar'
 import { useEnvVarsStore } from '@/stores/env-vars'
 import { FileBrowser } from '@/components/workspace/FileBrowser'
-import { DocumentsLibraryToolbar } from '@/components/workspace/DocumentsLibraryToolbar'
 import { TeamDirInitPanel } from '@/components/teamshare/TeamDirInitPanel'
 import { isPathUnder, joinPathLike } from '@/lib/fs-path'
 import { fileNameError } from '@/lib/file-name'
@@ -676,18 +683,83 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
             ? knowledge.loading
             : false
 
+  // Official packs stay in this list for every member. The add form is
+  // owner/admin only, so a pack that lived only there was invisible to the rest.
+  const visiblePacks = React.useMemo(
+    () =>
+      packs.loaded && !packs.loading
+        ? capabilityPacksVisibleToMembers(packs.items)
+        : packs.items,
+    [packs.items, packs.loaded, packs.loading],
+  )
+
   const count =
     section === 'skills'
       ? skills.items.length
       : section === 'mcp'
         ? mcp.items.length
         : section === 'packs'
-          ? packs.items.length
+          ? visiblePacks.length
           : section === 'knowledge'
             ? knowledge.items.length
             : teamSecrets.length + personalEnv.length
 
   const q = query.trim().toLowerCase()
+
+  const packRows = React.useMemo(
+    () =>
+      section === 'packs'
+        ? visiblePacks.filter((pack) => capabilityPackMatchesQuery(pack, query))
+        : [],
+    [section, visiblePacks, query],
+  )
+  const openPackAuth = useCapabilityPackAuthStore((s) => s.open)
+  const notePackProbes = useCapabilityPackAuthStore((s) => s.noteProbes)
+  const packProbes = useCapabilityPackAuthStore((s) => s.probesByPack)
+  const installedPackKey =
+    section === 'packs'
+      ? packs.items
+          .filter((pack) => pack.installed)
+          .map((pack) => `${pack.slug}:${pack.connectors.map((connector) => connector.key).join(',')}`)
+          .join('|')
+      : ''
+  const packItemsRef = React.useRef(packs.items)
+  packItemsRef.current = packs.items
+
+  React.useEffect(() => {
+    if (section !== 'packs' || !installedPackKey) return
+    let cancelled = false
+    const targets = packItemsRef.current.filter(
+      (pack) => pack.installed && pack.connectors.some((connector) => connector.loginMode !== 'none'),
+    )
+    void (async () => {
+      await Promise.all(
+        targets.map(async (pack) => {
+          const next: Record<string, ConnectorProbe> = {}
+          await Promise.all(
+            pack.connectors
+              .filter((connector) => connector.loginMode !== 'none')
+              .map(async (connector) => {
+                try {
+                  next[connector.key] = await probeManagedConnector(connector)
+                } catch (err) {
+                  next[connector.key] = {
+                    status: 'not_installed',
+                    installedVersion: null,
+                    updateAvailable: false,
+                    detail: err instanceof Error ? err.message : String(err),
+                  }
+                }
+              }),
+          )
+          if (!cancelled) notePackProbes(pack.slug, next)
+        }),
+      )
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [section, installedPackKey, notePackProbes])
 
   const skillRows = React.useMemo((): SkillRow[] => {
     if (section !== 'skills') return []
@@ -1084,6 +1156,17 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
               <Store className="h-4 w-4" />
             </Button>
           ) : null}
+          {/*
+            资料库's upload and new-folder sit on this strip as icons, and
+            only while that tab is showing. They act on the documents root.
+            知识库 still creates from a folder menu or the empty pane.
+          */}
+          {section === 'knowledge' && syncRoot && knowledgeTab === 'documents' && (
+            <DocumentsLibraryToolbar
+              onUpload={() => setDocumentsAddRequest((n) => n + 1)}
+              onNewFolder={() => setRootCreating('folder')}
+            />
+          )}
           {section === 'knowledge' ? (
             <KnowledgeOpenButton
               tab={knowledgeTab}
@@ -1112,12 +1195,6 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
               />
             </Button>
           )}
-          {/*
-            No "new document / new folder" on this strip. It acts on the tree
-            root, and the root holds exactly two fixed directories — a third
-            would never sync. 资料库's own tab row has Upload file and New
-            folder; 知识库 still creates from a folder menu or the empty pane.
-          */}
           {(section === 'mcp' || section === 'env' || (section === 'packs' && canManageTeam)) && (
             <Button
               type="button"
@@ -1224,31 +1301,14 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
       )}
 
       {section === 'knowledge' && syncRoot && (
-        <div className="flex items-center gap-2 border-b border-border px-3 py-2">
-          <QuickFilterChips
-            value={knowledgeTab}
-            onChange={(tab) => {
-              setKnowledgeTab(tab)
-              // A name row started on one tab must not appear on the other.
-              setRootCreating(null)
-            }}
-            ariaLabel={t('teamShare.knowledgeTabs', '资料库与知识库')}
-            testIdPrefix="knowledge-tab"
-            className="min-w-0 flex-1"
-            // No counts: 资料库 lists what the manifest knows as well as what
-            // is on disk, and a number from the disk alone would undercount.
-            chips={[
-              { value: 'documents' as const, label: t('teamShare.documentsTab', '资料库') },
-              { value: 'knowledge' as const, label: t('teamShare.knowledgeTab', '知识库') },
-            ]}
-          />
-          {knowledgeTab === 'documents' && (
-            <DocumentsLibraryToolbar
-              onUpload={() => setDocumentsAddRequest((n) => n + 1)}
-              onNewFolder={() => setRootCreating('folder')}
-            />
-          )}
-        </div>
+        <KnowledgeLibraryTabBar
+          tab={knowledgeTab}
+          onTabChange={(tab) => {
+            setKnowledgeTab(tab)
+            // A name row started on one tab must not appear on the other.
+            setRootCreating(null)
+          }}
+        />
       )}
 
       {searchOpen && (
@@ -1274,19 +1334,45 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
             {section === 'skills' ? skills.error : section === 'mcp' ? mcp.error : packs.error}
           </div>
         ) : section === 'packs' ? (
-          packs.items.length === 0 ? (
+          packRows.length === 0 ? (
             <div className="px-6 py-10 text-center text-[13px] text-muted-foreground">
-              {t('teamShare.packsEmpty', 'No capability packs in this team yet.')}
+              {q
+                ? t('teamShare.packsNoMatch', 'No matching capability packs')
+                : t('teamShare.packsEmpty', 'No capability packs in this team yet.')}
             </div>
           ) : (
-            packs.items.map((pack) => (
+            packRows.map((pack) => (
               <ItemRow
                 key={pack.slug}
                 active={selected === pack.slug}
                 icon={Package}
                 title={pack.displayName}
                 subtitle={pack.summary || undefined}
-                badge={pack.installed ? t('teamShare.packsInstalled', 'Installed on this machine') : undefined}
+                badge={
+                  isPendingBuiltinPack(pack) ? (
+                    t('teamShare.packsNotInCatalog', 'Not in the team yet')
+                  ) : connectorsNeedingAuth(pack, packProbes[pack.slug] ?? {}).length > 0 ? (
+                    <span
+                      role="button"
+                      tabIndex={0}
+                      className="shrink-0 rounded-[4px] border border-border bg-paper px-1.5 py-0.5 text-[11px] font-medium text-ink-2"
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        openPackAuth(pack.slug)
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key !== 'Enter' && event.key !== ' ') return
+                        event.preventDefault()
+                        event.stopPropagation()
+                        openPackAuth(pack.slug)
+                      }}
+                    >
+                      {t('teamShare.packsAuthorize', 'Authorize')}
+                    </span>
+                  ) : pack.installed ? (
+                    t('teamShare.packsInstalled', 'Installed on this machine')
+                  ) : undefined
+                }
                 onClick={() => select(section, pack.slug)}
               />
             ))
@@ -1546,7 +1632,7 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
         <WikiMaintainerCard published={wikiPublished} />
       )}
       {section === 'knowledge' && <KnowledgeSyncFooter />}
-
+      <CapabilityPackAuthDialogHost />
     </div>
   )
 }

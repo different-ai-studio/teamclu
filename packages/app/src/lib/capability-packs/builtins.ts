@@ -1,0 +1,100 @@
+import type { CapabilityPack, CapabilityPackWrite } from "@/lib/backend/cloud-api/capability-packs";
+import {
+  FEISHU_PACK_SLUG,
+  mergeFeishuSkillPins,
+  resolveFeishuCapabilityPack,
+  type RegistrySkillVersion,
+} from "@/lib/capability-packs/feishu";
+import {
+  mergeOpsMcpSkillPins,
+  OPS_MCP_PACK_SLUG,
+  resolveOpsMcpCapabilityPack,
+} from "@/lib/capability-packs/ops-mcp";
+import {
+  mergeWecomSkillPins,
+  resolveWecomCapabilityPack,
+  WECOM_PACK_SLUG,
+} from "@/lib/capability-packs/wecom";
+
+type PinnedSkill = { slug: string; version: number };
+
+export interface BuiltinSkillGaps {
+  skills: PinnedSkill[];
+  missingFromRegistry: string[];
+  unpinnedSlugs: string[];
+}
+
+interface BuiltinPack {
+  slug: string;
+  resolve: (registry: readonly RegistrySkillVersion[]) => {
+    pack: CapabilityPackWrite;
+    missingSkillSlugs: string[];
+  };
+  merge: (pinned: readonly PinnedSkill[], registry: readonly RegistrySkillVersion[]) => BuiltinSkillGaps;
+}
+
+/**
+ * Official packs every member can see in the capability-pack list.
+ * The add form is owner/admin only, so a pack that exists only as a button
+ * there is invisible to everyone else until somebody adds it.
+ */
+const BUILTIN_PACKS: readonly BuiltinPack[] = [
+  { slug: WECOM_PACK_SLUG, resolve: resolveWecomCapabilityPack, merge: mergeWecomSkillPins },
+  { slug: FEISHU_PACK_SLUG, resolve: resolveFeishuCapabilityPack, merge: mergeFeishuSkillPins },
+  { slug: OPS_MCP_PACK_SLUG, resolve: resolveOpsMcpCapabilityPack, merge: mergeOpsMcpSkillPins },
+];
+
+function builtinPack(slug: string): BuiltinPack | undefined {
+  return BUILTIN_PACKS.find((pack) => pack.slug === slug);
+}
+
+export function resolveBuiltinCapabilityPack(
+  slug: string,
+  registry: readonly RegistrySkillVersion[],
+): { pack: CapabilityPackWrite; missingSkillSlugs: string[] } | null {
+  return builtinPack(slug)?.resolve(registry) ?? null;
+}
+
+export function mergeBuiltinSkillPins(
+  slug: string,
+  pinned: readonly PinnedSkill[],
+  registry: readonly RegistrySkillVersion[],
+): BuiltinSkillGaps | null {
+  return builtinPack(slug)?.merge(pinned, registry) ?? null;
+}
+
+/** A catalog row that has not been added yet. Members can open it; an admin adds it. */
+export function isPendingBuiltinPack(pack: { id: string }): boolean {
+  return pack.id.startsWith("builtin:");
+}
+
+function pendingPack(slug: string, write: CapabilityPackWrite): CapabilityPack {
+  return {
+    id: `builtin:${slug}`,
+    teamId: "",
+    slug,
+    displayName: write.displayName ?? slug,
+    summary: write.summary ?? "",
+    skills: [],
+    connectors: write.connectors ?? [],
+    installed: false,
+    createdBy: null,
+    updatedBy: null,
+    createdAt: null,
+    updatedAt: null,
+  };
+}
+
+/**
+ * Catalog rows first, then official packs the team has not added.
+ * Call this only after the catalog load has finished, so a pack that is
+ * already in the team does not flash as "not added".
+ */
+export function capabilityPacksVisibleToMembers(catalog: readonly CapabilityPack[]): CapabilityPack[] {
+  const present = new Set(catalog.map((pack) => pack.slug));
+  const pending = BUILTIN_PACKS.flatMap((builtin) => {
+    if (present.has(builtin.slug)) return [];
+    return [pendingPack(builtin.slug, builtin.resolve([]).pack)];
+  });
+  return [...catalog, ...pending];
+}

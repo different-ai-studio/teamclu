@@ -1091,6 +1091,18 @@ impl driver::ChannelDriver for WeComDriver {
         wecom_caps()
     }
 
+    /// A bot left in the fleet with `enabled = false` stays connected so it
+    /// can say so. Storing the message and then not starting a turn is what
+    /// left the old session full of unanswered DMs.
+    async fn decline_inbound(&self, _conversation: &driver::Conversation) -> Option<String> {
+        let enabled = self.gateway.config.read().await.enabled;
+        if enabled {
+            None
+        } else {
+            Some(i18n::t(i18n::MsgKey::BotDisabled, i18n::locale()))
+        }
+    }
+
     fn binding(&self, conversation: &driver::Conversation) -> String {
         // WSS smart-bot only exposes bot_id, so it fills both the corp and the
         // agent slot — the same shape the pre-driver code built.
@@ -4079,6 +4091,33 @@ mod proactive_delivery_tests {
             retry_after_ms: None
         }))
         .is_err());
+    }
+
+    #[tokio::test]
+    async fn a_disabled_bot_declines_inbound_and_an_enabled_bot_does_not() {
+        use crate::driver::{ChannelDriver, Conversation, ConversationKind};
+        use crate::i18n::{self, MsgKey};
+
+        let gw = gateway();
+        let driver = gw.as_driver();
+        let conversation = Conversation {
+            channel: "wecom",
+            bot_id: Some("bot-a".into()),
+            kind: ConversationKind::Direct,
+            id: "u-1".into(),
+        };
+        assert_eq!(
+            driver.decline_inbound(&conversation).await.as_deref(),
+            Some(i18n::t(MsgKey::BotDisabled, i18n::locale()).as_str())
+        );
+
+        gw.set_config(super::WeComConfig {
+            enabled: true,
+            bot_id: "bot-a".into(),
+            ..super::WeComConfig::default()
+        })
+        .await;
+        assert!(driver.decline_inbound(&conversation).await.is_none());
     }
 
     #[tokio::test]

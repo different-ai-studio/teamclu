@@ -233,7 +233,13 @@ fn handle_knowledge_inner(payload: Value) -> String {
         _ => ForbiddenPaths::default(),
     };
     let inbox = inbox::inbox_dir(&team_id);
-    match action {
+    let quota = match action {
+        // A write that landed while the team is over its ceiling must not come
+        // back as a bare ok. Search and read have nothing to say about it.
+        "create" | "write" | "salvage" | "publish" => LocalSyncState::peek_quota(&team_id),
+        _ => None,
+    };
+    let reply = match action {
         "create" => knowledge_create(&root, &payload, &blocked),
         "write" => knowledge_write(&root, &payload, &blocked),
         "salvage" => knowledge_salvage(&root, &payload, &blocked),
@@ -255,6 +261,53 @@ fn handle_knowledge_inner(payload: Value) -> String {
                  inbox_discard|publish|search|read|manifest_get|manifest_set|health"
             ),
         ),
+    };
+    annotate_quota(reply, quota.as_ref())
+}
+
+/// Tell a successful write that the file is local only, because the team is
+/// at its sync ceiling.
+///
+/// The page still exists — refusing the write would lose it. What must not
+/// happen is `ok: true` with no note, which an agent reads as "the team has
+/// this now". An error reply is left alone: nothing was saved.
+pub(crate) fn annotate_quota(
+    reply: String,
+    quota: Option<&crate::sync::oss::state::QuotaBlock>,
+) -> String {
+    let Some(quota) = quota else {
+        return reply;
+    };
+    let Ok(mut v) = serde_json::from_str::<Value>(&reply) else {
+        return reply;
+    };
+    if v.get("ok") != Some(&Value::Bool(true)) {
+        return reply;
+    }
+    let Some(result) = v.get_mut("result").and_then(Value::as_object_mut) else {
+        return reply;
+    };
+    result.insert("teamSync".into(), Value::String("quota-exceeded".into()));
+    result.insert("teamSyncNote".into(), Value::String(quota_sync_note(quota)));
+    serde_json::to_string(&v).unwrap_or(reply)
+}
+
+fn quota_sync_note(quota: &crate::sync::oss::state::QuotaBlock) -> String {
+    use crate::sync::oss::error::QuotaKind;
+    match quota.kind {
+        QuotaKind::Files => match (quota.used, quota.limit) {
+            (Some(used), Some(limit)) => format!(
+                "saved on this device, but not synced to the team: the team file limit is reached ({used} of {limit} files)"
+            ),
+            _ => "saved on this device, but not synced to the team: the team file limit is reached"
+                .to_string(),
+        },
+        QuotaKind::Bytes => match (quota.used, quota.limit) {
+            (Some(used), Some(limit)) => format!(
+                "saved on this device, but not synced to the team: team storage is full ({used} of {limit} bytes)"
+            ),
+            _ => "saved on this device, but not synced to the team: team storage is full".to_string(),
+        },
     }
 }
 
@@ -1121,6 +1174,45 @@ mod tests {
         let v: Value = serde_json::from_str(&reply).unwrap();
         assert_eq!(v["ok"], true);
         assert_eq!(v["result"]["teamSync"], "not-syncing", "{v}");
+    }
+
+    /// A ceiling is a property of the team, not of one path. The write still
+    /// lands. The reply has to say the team does not have the file.
+    #[test]
+    fn a_write_while_storage_is_full_says_it_stayed_local() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let reply = knowledge_write(
+            root,
+            &json!({ "path": "20-domains/daily.md", "title": "Daily", "content": "x" }),
+            &ForbiddenPaths::default(),
+        );
+        let quota = crate::sync::oss::state::QuotaBlock {
+            kind: crate::sync::oss::error::QuotaKind::Bytes,
+            used: Some(2_147_485_553),
+            limit: Some(2_147_483_648),
+            observed_at: 1,
+            retry_at: 2,
+        };
+        let annotated = annotate_quota(reply, Some(&quota));
+        let v: Value = serde_json::from_str(&annotated).unwrap();
+        assert_eq!(v["ok"], true, "{v}");
+        assert_eq!(v["result"]["teamSync"], "quota-exceeded", "{v}");
+        let note = v["result"]["teamSyncNote"].as_str().unwrap();
+        assert!(
+            note.contains("saved on this device, but not synced to the team"),
+            "{note}"
+        );
+        assert!(note.contains("team storage is full"), "{note}");
+        assert!(
+            root.join("20-domains/daily.md").exists(),
+            "the page is on disk"
+        );
+
+        // A failed write saved nothing, so it must not grow a quota note.
+        let failed = annotate_quota(err("write_failed", "disk full"), Some(&quota));
+        let bad: Value = serde_json::from_str(&failed).unwrap();
+        assert!(bad.get("result").is_none(), "{bad}");
     }
 
     /// `overwritten` used to be computed after the write, when the file exists
