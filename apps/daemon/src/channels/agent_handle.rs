@@ -998,6 +998,7 @@ impl AmuxdAgentHandle {
         text: &str,
         attachment_urls: &[String],
         on_update: Option<tokio::sync::mpsc::Sender<teamclu_gateway::TurnUpdate>>,
+        on_started: Option<tokio::sync::oneshot::Sender<()>>,
         turn_timeout: std::time::Duration,
     ) -> Result<TurnOutcome, AgentError> {
         let outcome = self.resolve_or_spawn(session).await?;
@@ -1116,6 +1117,11 @@ impl AmuxdAgentHandle {
                     queued.extend(later);
                 }
                 return Err(AgentError::Send(e.to_string()));
+            }
+            // The runtime has the prompt. Anything after this is the turn
+            // itself, not "no turn started".
+            if let Some(tx) = on_started {
+                let _ = tx.send(());
             }
             (turn.agent_id, turn.event_rx)
         };
@@ -1494,6 +1500,31 @@ impl AgentHandle for AmuxdAgentHandle {
             text,
             attachment_urls,
             None,
+            None,
+            timeout,
+        )
+        .await
+    }
+
+    async fn send_prompt_reporting_start(
+        &self,
+        session: &AmuxSessionId,
+        sender_display: &str,
+        text: &str,
+        attachment_urls: &[String],
+        on_update: Option<tokio::sync::mpsc::Sender<teamclu_gateway::TurnUpdate>>,
+        on_started: Option<tokio::sync::oneshot::Sender<()>>,
+        timeout: std::time::Duration,
+    ) -> Result<TurnOutcome, AgentError> {
+        // Do not signal here. `run_turn` signals after the prompt is accepted,
+        // so a hang in spawn still counts as the turn not having started.
+        self.run_turn(
+            session,
+            sender_display,
+            text,
+            attachment_urls,
+            on_update,
+            on_started,
             timeout,
         )
         .await
@@ -1514,6 +1545,7 @@ impl AgentHandle for AmuxdAgentHandle {
             text,
             attachment_urls,
             Some(on_update),
+            None,
             timeout,
         )
         .await
