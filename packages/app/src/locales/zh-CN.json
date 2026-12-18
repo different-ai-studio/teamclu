@@ -179,6 +179,7 @@
     "packsNoSkills": "还没有钉住注册表里的技能。",
     "packsConnectors": "连接器",
     "packsEmptyConnectors": "这个包没有 CLI 连接器。",
+    "packsOpsMcpNote": "安装会把两个远程 MCP 接到本机智能体。登录用企业微信，TeamClu 不保存这次登录。",
     "packsMissing": "目录里没有这个能力包。",
     "packsNotInCatalog": "未加入团队",
     "packsPendingCatalog": "还没加入团队目录。管理员加入后，成员可以各自安装到本机。",

@@ -179,6 +179,7 @@
     "packsNoSkills": "No registry skills are pinned yet.",
     "packsConnectors": "Connectors",
     "packsEmptyConnectors": "This pack has no CLI connector.",
+    "packsOpsMcpNote": "Install adds both remote MCP servers for this machine’s agent. Sign in with WeCom. TeamClu does not keep that login.",
     "packsMissing": "This capability pack is not in the catalog.",
     "packsNotInCatalog": "Not in the team yet",
     "packsPendingCatalog": "This pack is not in the team catalog yet. After an admin adds it, each member installs it for themselves.",

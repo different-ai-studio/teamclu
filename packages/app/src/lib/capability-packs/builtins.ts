@@ -6,6 +6,11 @@ import {
   type RegistrySkillVersion,
 } from "@/lib/capability-packs/feishu";
 import {
+  mergeOpsMcpSkillPins,
+  OPS_MCP_PACK_SLUG,
+  resolveOpsMcpCapabilityPack,
+} from "@/lib/capability-packs/ops-mcp";
+import {
   mergeWecomSkillPins,
   resolveWecomCapabilityPack,
   WECOM_PACK_SLUG,
@@ -36,6 +41,7 @@ interface BuiltinPack {
 const BUILTIN_PACKS: readonly BuiltinPack[] = [
   { slug: WECOM_PACK_SLUG, resolve: resolveWecomCapabilityPack, merge: mergeWecomSkillPins },
   { slug: FEISHU_PACK_SLUG, resolve: resolveFeishuCapabilityPack, merge: mergeFeishuSkillPins },
+  { slug: OPS_MCP_PACK_SLUG, resolve: resolveOpsMcpCapabilityPack, merge: mergeOpsMcpSkillPins },
 ];
 
 function builtinPack(slug: string): BuiltinPack | undefined {
