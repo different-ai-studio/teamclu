@@ -316,12 +316,16 @@ impl CronScheduler {
         // the UI can open it seconds after "Run now". Refused when no local
         // runtime is up, so that case does not leave an empty session.
         // Best effort otherwise: prompt-await creates it later if this fails.
+        let mut prompt_shared_session_id = job.shared_session_id.clone();
         match executor
             .prepare_session(&session_key, Some(&job.name), prepare_opts.clone())
             .await
         {
             Ok(session_id) => {
-                record.session_id = Some(session_id);
+                record.session_id = Some(session_id.clone());
+                if job.reuse_session {
+                    prompt_shared_session_id = Some(session_id);
+                }
                 self.persist_run(&record).await;
             }
             Err(e) => {
@@ -359,7 +363,7 @@ impl CronScheduler {
             session_key: session_key.clone(),
             message: job.payload.message.clone(),
             reuse_session: job.reuse_session,
-            shared_session_id: job.shared_session_id.clone(),
+            shared_session_id: prompt_shared_session_id,
             cron_job_id: Some(job.id.clone()),
             job_name: Some(job.name.clone()),
             workspace_root: working_directory.clone(),

@@ -397,7 +397,14 @@ impl CronService {
             .get_job(job_id)
             .await
             .and_then(|job| job.shared_session_id);
-        if prior.as_deref() != session_id.as_deref() {
+        let should_evict = match (prior.as_deref(), session_id.as_deref()) {
+            // First bind after prepare must not evict `cron/<jobId>` in the same run.
+            (None, Some(_)) => false,
+            (None, None) => false,
+            (Some(old), Some(new)) => old != new,
+            (Some(_), None) => true,
+        };
+        if should_evict {
             self.request_reuse_cache_evict(job_id);
         }
         self.storage
@@ -829,6 +836,20 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("Workspace not found"));
+    }
+
+    #[tokio::test]
+    async fn first_shared_session_id_bind_does_not_evict_cache() {
+        let (_dir, svc) = service();
+        let job = svc.create_job(sample_request(), None).await.unwrap();
+        svc.set_shared_session_id(&job.id, Some("sess-a".into()))
+            .await
+            .unwrap();
+        assert!(svc.take_pending_reuse_cache_evicts().is_empty());
+        svc.set_shared_session_id(&job.id, Some("sess-b".into()))
+            .await
+            .unwrap();
+        assert_eq!(svc.take_pending_reuse_cache_evicts(), vec![job.id]);
     }
 
     #[tokio::test]

@@ -135,6 +135,25 @@ impl DaemonServer {
         }
     }
 
+    async fn effective_shared_session_id(
+        &self,
+        reuse_session: bool,
+        cron_job_id: &str,
+        wire_shared_session_id: Option<&str>,
+    ) -> Option<String> {
+        if let Some(id) = wire_shared_session_id.filter(|s| !s.is_empty()) {
+            return Some(id.to_string());
+        }
+        if !reuse_session {
+            return None;
+        }
+        self.cron_service
+            .get_job(cron_job_id)
+            .await
+            .and_then(|job| job.shared_session_id)
+            .filter(|id| !id.is_empty())
+    }
+
     /// Whether a cached or prepared cloud session id is still safe to bind.
     async fn cron_cloud_session_usable(
         &self,
@@ -145,7 +164,10 @@ impl DaemonServer {
         cron_job_id: &str,
     ) -> bool {
         if reuse_session {
-            if let Some(expected) = shared_session_id.filter(|s| !s.is_empty()) {
+            if let Some(expected) = self
+                .effective_shared_session_id(reuse_session, cron_job_id, shared_session_id)
+                .await
+            {
                 if cloud_session_id != expected {
                     return false;
                 }
@@ -735,14 +757,17 @@ Pass it as `reply_token` to the `send_channel_message` tool, together with an ex
             .ok_or_else(|| anyhow::anyhow!("daemon has no team_id; run `amuxd init` first"))?;
 
         if reuse_session {
-            if let Some(existing) = shared_session_id.filter(|s| !s.is_empty()) {
+            if let Some(existing) = self
+                .effective_shared_session_id(reuse_session, cron_job_id, shared_session_id)
+                .await
+            {
                 if self
                     .backend
-                    .cron_reuse_session_eligible(existing, &team_id, cron_job_id)
+                    .cron_reuse_session_eligible(&existing, &team_id, cron_job_id)
                     .await
                     .unwrap_or(false)
                 {
-                    return Ok(existing.to_string());
+                    return Ok(existing);
                 }
             }
         }

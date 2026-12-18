@@ -703,12 +703,10 @@ impl Backend for MockBackend {
         if st.cron_reuse_archived_session_ids.contains(session_id) {
             return Ok(false);
         }
-        if let Some(expected) = st.cron_reuse_job_id_by_session.get(session_id) {
-            if expected != cron_job_id {
-                return Ok(false);
-            }
+        match st.cron_reuse_job_id_by_session.get(session_id) {
+            Some(expected) if expected == cron_job_id => Ok(true),
+            _ => Ok(false),
         }
-        Ok(true)
     }
 
     async fn list_actor_session_ids(
