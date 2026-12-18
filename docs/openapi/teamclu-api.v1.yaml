@@ -14442,6 +14442,16 @@ components:
             to be derived by a follow-up query that listed every session id in a
             URL, which is what outgrew the gateway's request-line limit.
           type: integer
+        archivedAt:
+          description: >-
+            When the session was archived (`PATCH` with `archivedAt`), or `null`
+            while live. Omitted on FC builds that predate this field; clients
+            should treat omission like `null`. Session list RPCs still return
+            only live rows.
+          type:
+            - string
+            - "null"
+          format: date-time
         createdAt:
           type:
             - string

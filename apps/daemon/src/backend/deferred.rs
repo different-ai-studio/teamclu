@@ -413,6 +413,17 @@ impl Backend for DeferredBackend {
             .await
     }
 
+    async fn cron_reuse_session_eligible(
+        &self,
+        session_id: &str,
+        team_id: &str,
+        cron_job_id: &str,
+    ) -> BackendResult<bool> {
+        self.inner()?
+            .cron_reuse_session_eligible(session_id, team_id, cron_job_id)
+            .await
+    }
+
     async fn list_actor_session_ids(
         &self,
         team_id: &str,

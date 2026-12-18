@@ -279,6 +279,8 @@ export interface SessionDetailRow {
   thread_root_message_id?: string | null;
   created_at: string | null;
   updated_at: string | null;
+  /** Set when archived; absent on older FC responses (treat as live). */
+  archived_at?: string | null;
 }
 
 export interface SessionsBackend {
