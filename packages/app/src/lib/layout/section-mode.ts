@@ -1,3 +1,5 @@
+import { capabilityPacksVisible } from '@/lib/config/capability-packs-visibility'
+import { useFeatures } from '@/lib/config/remote-features'
 import { useUIStore, type SidebarFilter } from '@/stores/ui'
 import { useAppsStore } from '@/stores/apps-store'
 import { resolveAppLocality } from '@/lib/apps/app-locality'
@@ -30,9 +32,17 @@ export function sectionOpensInContentColumn(section: SectionMode | null): boolea
  * `appsListShown`: column two is on its app list rather than one app's
  * sessions — what `AppsColumn` decides.
  */
-export function sectionModeFor(filter: SidebarFilter, appsListShown = true): SectionMode | null {
+export function sectionModeFor(
+  filter: SidebarFilter,
+  appsListShown = true,
+  capabilityPacksEnabled = true,
+): SectionMode | null {
   if (filter.kind === 'apps') return appsListShown ? 'apps' : null
-  if (filter.kind === 'teamShare') return filter.section
+  if (filter.kind === 'teamShare') {
+    // A packs selection must not keep the conversation hidden once the surface is off.
+    if (filter.section === 'packs' && !capabilityPacksEnabled) return null
+    return filter.section
+  }
   if (filter.kind === 'ideas') return 'ideas'
   if (filter.kind === 'actors') return 'actors'
   if (filter.kind === 'shortcuts') return 'shortcuts'
@@ -54,5 +64,6 @@ function useAppsListShown(): boolean {
 
 export function useSectionMode(): SectionMode | null {
   const appsListShown = useAppsListShown()
-  return useUIStore((s) => sectionModeFor(s.sidebarFilter, appsListShown))
+  const capabilityPacksEnabled = capabilityPacksVisible(useFeatures())
+  return useUIStore((s) => sectionModeFor(s.sidebarFilter, appsListShown, capabilityPacksEnabled))
 }
