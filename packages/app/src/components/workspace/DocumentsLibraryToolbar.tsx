@@ -5,15 +5,14 @@ import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
 /**
- * Clickable add actions for the 资料库 tab.
+ * Icon-only add actions for the 资料库 tab. They sit in the column header
+ * beside the open-folder and search buttons, so the tab row is only 资料库
+ * and 知识库.
  *
  * The file tree stays `hideToolbar`. Drag-and-drop and the empty-pane
  * right-click still work; these buttons are the path that does not depend on
  * either, including on a scaled Windows display where a drop's coordinates
- * can miss the pane.
- *
- * `max-w-full flex-wrap` stacks the two buttons when the column is narrower
- * than the pair. The labels stay whole — they are not squeezed into the tabs.
+ * can miss the pane. The name lives on the tooltip and the accessible label.
  */
 export function DocumentsLibraryToolbar({
   onUpload,
@@ -25,30 +24,33 @@ export function DocumentsLibraryToolbar({
   className?: string
 }) {
   const { t } = useTranslation()
+  const uploadLabel = t('fileExplorer.uploadFile', 'Upload file')
+  const newFolderLabel = t('fileExplorer.newFolder', 'New Folder')
   return (
-    <div
-      className={cn('flex max-w-full shrink-0 flex-wrap items-center gap-1', className)}
-      data-testid="documents-library-actions"
-    >
+    <div className={cn('flex shrink-0 items-center', className)} data-testid="documents-library-actions">
       <Button
         type="button"
-        variant="outline"
-        className="h-6 gap-1 rounded-[7px] bg-paper px-2 text-[12px] font-medium shadow-none"
+        variant="ghost"
+        size="icon"
+        className="h-7 w-7 text-muted-foreground hover:text-foreground"
         data-testid="documents-upload-file"
         onClick={onUpload}
+        title={uploadLabel}
+        aria-label={uploadLabel}
       >
-        <FolderInput className="size-3.5" />
-        {t('fileExplorer.uploadFile', 'Upload file')}
+        <FolderInput className="h-4 w-4" />
       </Button>
       <Button
         type="button"
-        variant="outline"
-        className="h-6 gap-1 rounded-[7px] bg-paper px-2 text-[12px] font-medium shadow-none"
+        variant="ghost"
+        size="icon"
+        className="h-7 w-7 text-muted-foreground hover:text-foreground"
         data-testid="documents-new-folder"
         onClick={onNewFolder}
+        title={newFolderLabel}
+        aria-label={newFolderLabel}
       >
-        <FolderPlus className="size-3.5" />
-        {t('fileExplorer.newFolder', 'New Folder')}
+        <FolderPlus className="h-4 w-4" />
       </Button>
     </div>
   )

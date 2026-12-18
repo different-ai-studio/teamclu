@@ -2,6 +2,7 @@ import * as React from 'react'
 import { resolveAgentDevicePresenceSync } from '@/lib/agent/agent-device-reachability'
 import { capabilityPackMatchesQuery } from '@/lib/capability-packs/list-filter'
 import { QuickFilterChips } from '@/components/ui/quick-filter-chips'
+import { DocumentsLibraryToolbar } from '@/components/workspace/DocumentsLibraryToolbar'
 import { KnowledgeLibraryTabBar } from '@/components/workspace/KnowledgeLibraryTabBar'
 import { useTranslation } from 'react-i18next'
 import { useTeamSkillCategoryLabel } from '@/lib/skills/team-skill-category'
@@ -1093,6 +1094,17 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
               <Store className="h-4 w-4" />
             </Button>
           ) : null}
+          {/*
+            资料库's upload and new-folder sit on this strip as icons, and
+            only while that tab is showing. They act on the documents root.
+            知识库 still creates from a folder menu or the empty pane.
+          */}
+          {section === 'knowledge' && syncRoot && knowledgeTab === 'documents' && (
+            <DocumentsLibraryToolbar
+              onUpload={() => setDocumentsAddRequest((n) => n + 1)}
+              onNewFolder={() => setRootCreating('folder')}
+            />
+          )}
           {section === 'knowledge' ? (
             <KnowledgeOpenButton
               tab={knowledgeTab}
@@ -1121,12 +1133,6 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
               />
             </Button>
           )}
-          {/*
-            No "new document / new folder" on this strip. It acts on the tree
-            root, and the root holds exactly two fixed directories — a third
-            would never sync. 资料库's own tab row has Upload file and New
-            folder; 知识库 still creates from a folder menu or the empty pane.
-          */}
           {(section === 'mcp' || section === 'env' || (section === 'packs' && canManageTeam)) && (
             <Button
               type="button"
@@ -1240,8 +1246,6 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
             // A name row started on one tab must not appear on the other.
             setRootCreating(null)
           }}
-          onUpload={() => setDocumentsAddRequest((n) => n + 1)}
-          onNewFolder={() => setRootCreating('folder')}
         />
       )}
 

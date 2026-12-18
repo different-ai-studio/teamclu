@@ -1,7 +1,8 @@
 /**
- * The documents column is 280px. Labeled add actions used to take the row,
- * and the 资料库 / 知识库 chips shrank until each Chinese label wrapped inside
- * its own background. The tabs stay one line; the actions wrap as a group.
+ * The documents column is 280px. Upload and new-folder used to share this
+ * row, and the 资料库 / 知识库 chips shrank until each Chinese label wrapped
+ * inside its own background. The actions now live in the column header, so
+ * this row is only the two tabs, each kept on one line.
  */
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
@@ -16,25 +17,17 @@ import { KnowledgeLibraryTabBar } from '@/components/workspace/KnowledgeLibraryT
 
 function renderBar(tab: 'documents' | 'knowledge' = 'documents') {
   const onTabChange = vi.fn()
-  const onUpload = vi.fn()
-  const onNewFolder = vi.fn()
-  render(
-    <KnowledgeLibraryTabBar
-      tab={tab}
-      onTabChange={onTabChange}
-      onUpload={onUpload}
-      onNewFolder={onNewFolder}
-    />,
-  )
-  return { onTabChange, onUpload, onNewFolder }
+  render(<KnowledgeLibraryTabBar tab={tab} onTabChange={onTabChange} />)
+  return { onTabChange }
 }
 
 describe('KnowledgeLibraryTabBar', () => {
-  it('keeps both Chinese labels on one non-shrinking line beside wrapping actions', () => {
+  it('keeps both Chinese labels on one non-shrinking line', () => {
     renderBar('documents')
 
     const row = screen.getByTestId('knowledge-library-tabbar')
-    expect(row).toHaveClass('flex-wrap', 'justify-between', 'shrink-0', 'min-w-0')
+    expect(row).toHaveClass('shrink-0', 'min-w-0')
+    expect(screen.queryByTestId('documents-library-actions')).toBeNull()
 
     const tabs = screen.getByRole('group', { name: '资料库与知识库' })
     expect(tabs).toHaveClass('shrink-0', 'flex-nowrap')
@@ -48,30 +41,16 @@ describe('KnowledgeLibraryTabBar', () => {
     expect(knowledge).toHaveClass('whitespace-nowrap', 'shrink-0')
     expect(documents).toHaveAttribute('aria-pressed', 'true')
     expect(knowledge).toHaveAttribute('aria-pressed', 'false')
-
-    const actions = screen.getByTestId('documents-library-actions')
-    expect(actions).toHaveClass('max-w-full', 'shrink-0', 'flex-wrap')
-    const upload = screen.getByTestId('documents-upload-file')
-    const folder = screen.getByTestId('documents-new-folder')
-    expect(upload).toHaveTextContent('Upload file')
-    expect(folder).toHaveTextContent('New Folder')
-    expect(upload).toHaveClass('whitespace-nowrap')
-    expect(folder).toHaveClass('whitespace-nowrap')
   })
 
-  it('switches tabs and runs the add actions', () => {
-    const { onTabChange, onUpload, onNewFolder } = renderBar('documents')
+  it('switches tabs', () => {
+    const { onTabChange } = renderBar('documents')
 
     fireEvent.click(screen.getByTestId('knowledge-tab-knowledge'))
     expect(onTabChange).toHaveBeenCalledWith('knowledge')
-
-    fireEvent.click(screen.getByTestId('documents-upload-file'))
-    fireEvent.click(screen.getByTestId('documents-new-folder'))
-    expect(onUpload).toHaveBeenCalledOnce()
-    expect(onNewFolder).toHaveBeenCalledOnce()
   })
 
-  it('hides the add actions on 知识库', () => {
+  it('still has no add actions on 知识库', () => {
     renderBar('knowledge')
     expect(screen.getByTestId('knowledge-tab-knowledge')).toHaveAttribute('aria-pressed', 'true')
     expect(screen.queryByTestId('documents-library-actions')).toBeNull()
