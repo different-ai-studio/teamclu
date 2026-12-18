@@ -355,8 +355,10 @@ impl CronService {
             return Err("cron is not started yet; try again in a moment".into());
         }
         tracing::info!(job = %job.id, name = %job.name, "cron: manual run");
-        let scheduler = self.scheduler.clone();
-        tokio::spawn(async move { scheduler.execute_job(job).await });
+        if job.reuse_session && !self.scheduler.try_claim_reuse_job(&job.id) {
+            return Err(scheduler::REUSE_JOB_ALREADY_RUNNING.into());
+        }
+        self.scheduler.spawn_execute_job(job);
         Ok(())
     }
 
