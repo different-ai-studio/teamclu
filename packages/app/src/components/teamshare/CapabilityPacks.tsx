@@ -21,6 +21,7 @@ import {
   mergeBuiltinSkillPins,
   resolveBuiltinCapabilityPack,
 } from '@/lib/capability-packs/builtins'
+import { OPS_MCP_PACK_SLUG, OPS_MCP_SERVERS } from '@/lib/capability-packs/ops-mcp'
 import { resolveWecomCapabilityPack } from '@/lib/capability-packs/wecom'
 import { useTeamPermissions } from '@/lib/team/team-permissions'
 import { useTeamShareBrowserStore } from '@/stores/team-share-browser'
@@ -381,15 +382,34 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
                 .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
             }}
           />
-          <p className="mt-2 text-[12px] text-muted-foreground">
-            {t('teamShare.packsSkillInstallNote', 'Install uses the same team skill install as the skills list, onto this machine’s agent. Shared team agents are not installed for you.')}
-          </p>
+          {pack.slug === OPS_MCP_PACK_SLUG ? (
+            <p className="mt-2 text-[12px] text-muted-foreground">
+              {t(
+                'teamShare.packsOpsMcpNote',
+                'Install adds both remote MCP servers for this machine’s agent. Sign in with WeCom. TeamClu does not keep that login.',
+              )}
+            </p>
+          ) : (
+            <p className="mt-2 text-[12px] text-muted-foreground">
+              {t('teamShare.packsSkillInstallNote', 'Install uses the same team skill install as the skills list, onto this machine’s agent. Shared team agents are not installed for you.')}
+            </p>
+          )}
         </section>
         <section className="space-y-2">
           <h2 className="text-[12px] font-semibold text-foreground">
             {t('teamShare.packsConnectors', 'Connectors')}
           </h2>
-          {pack.connectors.length === 0 ? (
+          {pack.slug === OPS_MCP_PACK_SLUG ? (
+            <ul className="space-y-2">
+              {OPS_MCP_SERVERS.map((server) => (
+                <li key={server.name} className="text-[12.5px] text-ink-2">
+                  <span className="font-mono">{server.name}</span>
+                  <span className="text-faint"> · {server.description}</span>
+                  <div className="font-mono text-[11px] text-muted-foreground">{server.url}</div>
+                </li>
+              ))}
+            </ul>
+          ) : pack.connectors.length === 0 ? (
             <p className="text-[12.5px] text-muted-foreground">
               {t('teamShare.packsEmptyConnectors', 'This pack has no CLI connector.')}
             </p>

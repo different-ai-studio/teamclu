@@ -169,6 +169,12 @@ test("a pack needs a skill or a connector, and cannot list a skill twice", () =>
       ),
     (err: any) => err.statusCode === 400,
   );
+  const ops = readCapabilityPackWrite(
+    { slug: "ops-mcp", displayName: "Ops MCP", summary: "只读", skills: [], connectors: [] },
+    { partial: false },
+  );
+  assert.deepEqual(ops.skills, []);
+  assert.deepEqual(ops.connectors, []);
   assert.throws(
     () =>
       readCapabilityPackWrite(

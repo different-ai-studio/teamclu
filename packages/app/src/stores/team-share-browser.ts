@@ -105,6 +105,7 @@ import {
   installManagedConnector,
   removeManagedConnector,
 } from '@/lib/daemon/capability-connectors'
+import { ensureOpsMcpCatalog, OPS_MCP_PACK_SLUG, OPS_MCP_SERVERS } from '@/lib/capability-packs/ops-mcp'
 import { isSkillsMarketplaceDetail } from '@/lib/skills/default-subject-actor'
 
 function requireAgentOnline(actorId: string): void {
@@ -2456,6 +2457,28 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
         failures.push(`${connector.key}: ${err instanceof Error ? err.message : String(err)}`)
       }
     }
+    if (pack.slug === OPS_MCP_PACK_SLUG) {
+      try {
+        const names = await ensureOpsMcpCatalog({
+          list: () => getBackend().teamMcp.listTeamMcpServers(teamId),
+          create: (input) => getBackend().teamMcp.createTeamMcpServer(teamId, input),
+        })
+        for (const name of names) {
+          await manageAgent({
+            teamId,
+            actorId: subjectActorId,
+            scope: 'mcp:install',
+            kind: AgentCapabilityKind.AGENT_MCP,
+            action: AgentCapabilityAction.INSTALL_TEAM_ITEM,
+            itemId: name,
+            timeoutMs: AGENT_MUTATION_TIMEOUT_MS,
+          })
+        }
+      } catch (err) {
+        failures.push(`ops-mcp: ${err instanceof Error ? err.message : String(err)}`)
+      }
+      await get().loadSection('mcp', { force: true }).catch(() => {})
+    }
     await get().reconcileSkills().catch(() => {})
     await get().loadSection('skills', { force: true }).catch(() => {})
     await get().loadSection('packs', { force: true })
@@ -2472,6 +2495,23 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
         .flatMap((item) => item.connectors.map((connector) => connector.key)),
     )
     await getBackend().capabilityPacks.uninstallCapabilityPack(teamId, slug)
+    if (slug === OPS_MCP_PACK_SLUG && get().subjectActorId) {
+      const actorId = get().subjectActorId
+      if (actorId) {
+        for (const server of OPS_MCP_SERVERS) {
+          await manageAgent({
+            teamId,
+            actorId,
+            scope: 'mcp:uninstall',
+            kind: AgentCapabilityKind.AGENT_MCP,
+            action: AgentCapabilityAction.UNINSTALL_TEAM_ITEM,
+            itemId: server.name,
+            timeoutMs: AGENT_MUTATION_TIMEOUT_MS,
+          }).catch(() => {})
+        }
+        await get().loadSection('mcp', { force: true }).catch(() => {})
+      }
+    }
     for (const connector of pack?.connectors ?? []) {
       if (keep.has(connector.key)) continue
       await removeManagedConnector(connector.key).catch(() => {})
