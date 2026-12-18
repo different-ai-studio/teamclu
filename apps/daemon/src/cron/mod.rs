@@ -28,7 +28,7 @@ pub mod types;
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use scheduler::CronScheduler;
 use storage::CronStorage;
@@ -171,6 +171,8 @@ pub struct CronService {
     scheduler: CronScheduler,
     wiring: Arc<Wiring>,
     revisions: Arc<Revisions>,
+    /// Job ids whose `cron/<jobId>` cache rows the daemon should drop.
+    pending_reuse_cache_evicts: Arc<Mutex<HashSet<String>>>,
 }
 
 /// Snapshot for `GET /v1/cron/status`.
@@ -194,7 +196,23 @@ impl CronService {
             scheduler,
             wiring,
             revisions,
+            pending_reuse_cache_evicts: Arc::new(Mutex::new(HashSet::new())),
         }
+    }
+
+    pub(crate) fn request_reuse_cache_evict(&self, job_id: &str) {
+        self.pending_reuse_cache_evicts
+            .lock()
+            .expect("pending_reuse_cache_evicts lock")
+            .insert(job_id.to_string());
+    }
+
+    pub(crate) fn take_pending_reuse_cache_evicts(&self) -> Vec<String> {
+        let mut set = self
+            .pending_reuse_cache_evicts
+            .lock()
+            .expect("pending_reuse_cache_evicts lock");
+        set.drain().collect()
     }
 
     pub fn for_active_team() -> Self {
@@ -286,9 +304,11 @@ impl CronService {
         if let Some(schedule) = request.schedule.as_ref() {
             expr::validate_schedule(schedule)?;
         }
+        let evict_reuse_cache = request.reuse_session == Some(false);
+        let job_id = request.id.clone();
         let job = self
             .storage
-            .modify_job(&request.id.clone(), move |job| {
+            .modify_job(&job_id, move |job| {
                 if let Some(name) = request.name {
                     job.name = name;
                 }
@@ -320,11 +340,15 @@ impl CronService {
                 job.updated_at = chrono::Utc::now();
             })
             .await?;
+        if evict_reuse_cache {
+            self.request_reuse_cache_evict(&job_id);
+        }
         self.revisions.bump_jobs();
         Ok(job)
     }
 
     pub async fn remove_job(&self, job_id: &str) -> Result<(), String> {
+        self.request_reuse_cache_evict(job_id);
         self.storage.remove_job(job_id).await?;
         self.revisions.bump_jobs();
         Ok(())
@@ -368,6 +392,14 @@ impl CronService {
         job_id: &str,
         session_id: Option<String>,
     ) -> Result<(), String> {
+        let prior = self
+            .storage
+            .get_job(job_id)
+            .await
+            .and_then(|job| job.shared_session_id);
+        if prior.as_deref() != session_id.as_deref() {
+            self.request_reuse_cache_evict(job_id);
+        }
         self.storage
             .modify_job(job_id, move |job| {
                 job.shared_session_id = session_id;

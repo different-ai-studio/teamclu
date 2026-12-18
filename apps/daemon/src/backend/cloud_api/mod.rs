@@ -1454,10 +1454,11 @@ impl Backend for CloudApiBackend {
         {
             return Ok(false);
         }
-        if head.source.as_deref() == Some("cron") {
-            if head.cron_job_id.as_deref() != Some(cron_job_id) {
-                return Ok(false);
-            }
+        if head.source.as_deref() != Some("cron") {
+            return Ok(false);
+        }
+        if head.cron_job_id.as_deref() != Some(cron_job_id) {
+            return Ok(false);
         }
         Ok(true)
     }

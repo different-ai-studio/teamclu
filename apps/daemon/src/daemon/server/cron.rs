@@ -114,9 +114,65 @@ impl CronSessionCache {
     pub(crate) fn take_prepared(&mut self, key: &str) -> Option<String> {
         self.prepared.remove(key)
     }
+
+    pub(crate) fn remove_pair(&mut self, key: &str) {
+        self.inner.remove(key);
+    }
+
+    /// Drop cached cloud + prepared entries for a reuse-session job.
+    pub(crate) fn evict_reuse_job(&mut self, job_id: &str) {
+        let key = format!("cron/{job_id}");
+        self.inner.remove(&key);
+        self.prepared.remove(&key);
+    }
 }
 
 impl DaemonServer {
+    fn drain_pending_cron_cache_evicts(&mut self) {
+        for job_id in self.cron_service.take_pending_reuse_cache_evicts() {
+            self.cron_sessions.evict_reuse_job(&job_id);
+            tracing::debug!(job_id = %job_id, "cron: evicted reuse-session cache");
+        }
+    }
+
+    /// Whether a cached or prepared cloud session id is still safe to bind.
+    async fn cron_cloud_session_usable(
+        &self,
+        cloud_session_id: &str,
+        team_id: &str,
+        reuse_session: bool,
+        shared_session_id: Option<&str>,
+        cron_job_id: &str,
+    ) -> bool {
+        if reuse_session {
+            if let Some(expected) = shared_session_id.filter(|s| !s.is_empty()) {
+                if cloud_session_id != expected {
+                    return false;
+                }
+            }
+            match self
+                .backend
+                .cron_reuse_session_eligible(cloud_session_id, team_id, cron_job_id)
+                .await
+            {
+                Ok(ok) => ok,
+                Err(e) => {
+                    warn!(
+                        session_id = %cloud_session_id,
+                        error = %e,
+                        "cron: shared session eligibility check failed; cache not trusted"
+                    );
+                    false
+                }
+            }
+        } else {
+            self.backend
+                .fetch_session_with_participants(cloud_session_id)
+                .await
+                .is_ok()
+        }
+    }
+
     /// Drive one ACP turn to completion for a cron-style session_key.
     ///
     /// On first hit for a session_key the daemon creates a real cloud
@@ -141,6 +197,7 @@ impl DaemonServer {
         payload: &serde_json::Value,
     ) -> anyhow::Result<(String, String, String, Duration, Duration)> {
         let parsed = parse_prompt_await_payload(payload)?;
+        self.drain_pending_cron_cache_evicts();
 
         let permission = crate::runtime::PermissionPolicy::from_wire(
             parsed.permission_mode,
@@ -167,12 +224,33 @@ impl DaemonServer {
             .clone()
             .ok_or_else(|| anyhow::anyhow!("daemon has no team_id; run `amuxd init` first"))?;
 
+        let cron_job_id = parsed
+            .cron_job_id
+            .as_deref()
+            .or_else(|| Self::cron_job_id_from_session_key(parsed.session_key))
+            .ok_or_else(|| anyhow::anyhow!("cron: could not resolve job id"))?;
+
         // Look up or create the per-session_key binding (cloud + acp session
         // ids). Stable keys (`cron/<jobId>` when the job reuses a session) hit
         // the cache; per-run keys (`cron/<jobId>/<runId>`) create each time.
-        let (remote_session_id, acp_sid): (String, String) = if let Some(pair) =
-            self.cron_sessions.get_pair(parsed.session_key)
-        {
+        let mut cached_pair = self.cron_sessions.get_pair(parsed.session_key);
+        if let Some((cloud, _acp)) = cached_pair.as_ref() {
+            if !self
+                .cron_cloud_session_usable(
+                    cloud,
+                    &team_id,
+                    parsed.reuse_session,
+                    parsed.shared_session_id.as_deref(),
+                    cron_job_id,
+                )
+                .await
+            {
+                self.cron_sessions.remove_pair(parsed.session_key);
+                cached_pair = None;
+            }
+        }
+
+        let (remote_session_id, acp_sid): (String, String) = if let Some(pair) = cached_pair {
             pair
         } else {
             // Confirm we have a local primary agent runtime.
@@ -184,13 +262,30 @@ impl DaemonServer {
             // Reuse the cloud session `cron-prepare-session` already created
             // for this run (the common path when Run Now goes through the
             // scheduler); otherwise create it now (e.g. scheduled runs).
-            let cron_job_id = parsed
-                .cron_job_id
-                .as_deref()
-                .or_else(|| Self::cron_job_id_from_session_key(parsed.session_key))
-                .ok_or_else(|| anyhow::anyhow!("cron: could not resolve job id"))?;
             let sb_sid = match self.cron_sessions.take_prepared(parsed.session_key) {
-                Some(prepared) => prepared,
+                Some(prepared)
+                    if self
+                        .cron_cloud_session_usable(
+                            &prepared,
+                            &team_id,
+                            parsed.reuse_session,
+                            parsed.shared_session_id.as_deref(),
+                            cron_job_id,
+                        )
+                        .await =>
+                {
+                    prepared
+                }
+                Some(_) => {
+                    self.resolve_cron_cloud_session_id(
+                        parsed.session_key,
+                        parsed.job_name,
+                        parsed.reuse_session,
+                        parsed.shared_session_id.as_deref(),
+                        cron_job_id,
+                    )
+                    .await?
+                }
                 None => {
                     self.resolve_cron_cloud_session_id(
                         parsed.session_key,
@@ -718,26 +813,52 @@ Pass it as `reply_token` to the `send_channel_message` tool, together with an ex
             .filter(|s| !s.is_empty());
         let prepare_opts: crate::cron::types::CronPrepareSessionOpts =
             serde_json::from_value(payload.clone()).unwrap_or_default();
+        self.drain_pending_cron_cache_evicts();
+
         let cron_job_id = prepare_opts
             .cron_job_id
             .as_deref()
             .or_else(|| Self::cron_job_id_from_session_key(session_key))
             .ok_or_else(|| anyhow::anyhow!("cron-prepare-session: missing cron job id"))?;
 
-        // Idempotent: if this run's session already exists (prepared or fully
-        // paired), return it rather than creating a duplicate.
-        if let Some((sb, _)) = self.cron_sessions.get_pair(session_key) {
-            return Ok(serde_json::json!({ "session_id": sb }));
-        }
-        if let Some(sb) = self.cron_sessions.get_prepared(session_key) {
-            return Ok(serde_json::json!({ "session_id": sb }));
-        }
-
         let team_id = self
             .config
             .team_id
             .clone()
             .ok_or_else(|| anyhow::anyhow!("daemon has no team_id; run `amuxd init` first"))?;
+
+        // Idempotent: if this run's session already exists (prepared or fully
+        // paired), return it rather than creating a duplicate.
+        if let Some((sb, _)) = self.cron_sessions.get_pair(session_key) {
+            if self
+                .cron_cloud_session_usable(
+                    &sb,
+                    &team_id,
+                    prepare_opts.reuse_session,
+                    prepare_opts.shared_session_id.as_deref(),
+                    cron_job_id,
+                )
+                .await
+            {
+                return Ok(serde_json::json!({ "session_id": sb }));
+            }
+            self.cron_sessions.remove_pair(session_key);
+        }
+        if let Some(sb) = self.cron_sessions.get_prepared(session_key) {
+            if self
+                .cron_cloud_session_usable(
+                    &sb,
+                    &team_id,
+                    prepare_opts.reuse_session,
+                    prepare_opts.shared_session_id.as_deref(),
+                    cron_job_id,
+                )
+                .await
+            {
+                return Ok(serde_json::json!({ "session_id": sb }));
+            }
+            self.cron_sessions.take_prepared(session_key);
+        }
 
         // Same gate as `prepare_cron_turn`: no local runtime means the turn
         // cannot start, so do not leave a cloud session with zero messages.
