@@ -2436,7 +2436,9 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
     if (!resolved) requireAgentOnline(localActorId)
     const listed = get().packs.items.find((pack) => pack.slug === slug)
     const pack = listed ?? (await getBackend().capabilityPacks.getCapabilityPack(teamId, slug))
-    await getBackend().capabilityPacks.installCapabilityPack(teamId, slug)
+    // Skills and the CLI land first. The catalog row is what the list calls
+    // "installed on this machine", so it is written only after both succeed.
+    // A failure leaves the row unset and the member can try again.
     const failures: string[] = []
     for (const skill of pack.skills) {
       try {
@@ -2461,10 +2463,11 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
         failures.push(`${connector.key}: ${err instanceof Error ? err.message : String(err)}`)
       }
     }
+    if (failures.length) throw new Error(failures.join('\n'))
+    await getBackend().capabilityPacks.installCapabilityPack(teamId, slug)
     await get().reconcileSkills().catch(() => {})
     await get().loadSection('skills', { force: true }).catch(() => {})
     await get().loadSection('packs', { force: true })
-    if (failures.length) throw new Error(failures.join('\n'))
   },
 
   uninstallCapabilityPack: async (slug) => {
@@ -2476,11 +2479,20 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
         .packs.items.filter((item) => item.installed && item.slug !== slug)
         .flatMap((item) => item.connectors.map((connector) => connector.key)),
     )
-    await getBackend().capabilityPacks.uninstallCapabilityPack(teamId, slug)
+    // Drop the CLI before the catalog row. The Uninstall button is shown only
+    // while that row exists, so a removal error has to keep the row or the
+    // member cannot retry.
+    const removals: string[] = []
     for (const connector of pack?.connectors ?? []) {
       if (keep.has(connector.key)) continue
-      await removeManagedConnector(connector.key).catch(() => {})
+      try {
+        await removeManagedConnector(connector.key)
+      } catch (err) {
+        removals.push(`${connector.key}: ${err instanceof Error ? err.message : String(err)}`)
+      }
     }
+    if (removals.length) throw new Error(removals.join('\n'))
+    await getBackend().capabilityPacks.uninstallCapabilityPack(teamId, slug)
     await get().loadSection('packs', { force: true })
   },
 

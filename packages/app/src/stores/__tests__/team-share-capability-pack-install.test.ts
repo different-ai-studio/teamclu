@@ -14,6 +14,8 @@ const installManagedConnector = vi.hoisted(() => vi.fn(async () => ({
   alreadyPresent: false,
 })))
 const recordInstall = vi.hoisted(() => vi.fn(async () => ({ slug: 'wecom' })))
+const recordUninstall = vi.hoisted(() => vi.fn(async () => {}))
+const removeManagedConnector = vi.hoisted(() => vi.fn(async () => ({ removed: true })))
 const presence = vi.hoisted(() => vi.fn(() => 'online' as const))
 
 vi.mock('@/lib/utils', () => ({ isTauri: () => true }))
@@ -27,7 +29,7 @@ vi.mock('@/lib/daemon/local-daemon-identity', () => ({
 }))
 vi.mock('@/lib/daemon/capability-connectors', () => ({
   installManagedConnector,
-  removeManagedConnector: vi.fn(),
+  removeManagedConnector,
 }))
 vi.mock('@/lib/agent/agent-device-reachability', () => ({
   resolveAgentDevicePresenceSync: presence,
@@ -36,6 +38,7 @@ vi.mock('@/lib/backend/provider', () => ({
   getBackend: () => ({
     capabilityPacks: {
       installCapabilityPack: recordInstall,
+      uninstallCapabilityPack: recordUninstall,
       listCapabilityPacks: async () => [],
       getCapabilityPack: async () => {
         throw new Error('catalog read should use the row already on screen')
@@ -82,8 +85,16 @@ describe('installing a capability pack', () => {
     getLocalDaemonActorId.mockReset()
     getKnownLocalDaemonActorId.mockReset()
     getKnownLocalDaemonActorId.mockReturnValue(null)
-    installManagedConnector.mockClear()
+    installManagedConnector.mockReset()
+    installManagedConnector.mockResolvedValue({
+      version: '1.3.4',
+      registry: 'https://registry.npmjs.org',
+      alreadyPresent: false,
+    })
+    removeManagedConnector.mockReset()
+    removeManagedConnector.mockResolvedValue({ removed: true })
     recordInstall.mockClear()
+    recordUninstall.mockClear()
     presence.mockReturnValue('online')
     useCurrentTeamStore.setState({ team: { id: 'team-1' } } as never)
     useTeamShareBrowserStore.setState({
@@ -95,8 +106,28 @@ describe('installing a capability pack', () => {
   test('installs on this machine when no local agent is selected on the page', async () => {
     getLocalDaemonActorId.mockResolvedValue('local-agent')
     await useTeamShareBrowserStore.getState().installCapabilityPack('wecom')
-    expect(recordInstall).toHaveBeenCalledWith('team-1', 'wecom')
     expect(installManagedConnector).toHaveBeenCalledWith(wecom.connectors[0])
+    expect(recordInstall).toHaveBeenCalledWith('team-1', 'wecom')
+    expect(installManagedConnector.mock.invocationCallOrder[0]).toBeLessThan(
+      recordInstall.mock.invocationCallOrder[0],
+    )
+  })
+
+  test('does not record the install when the CLI fails to land', async () => {
+    getLocalDaemonActorId.mockResolvedValue('local-agent')
+    installManagedConnector.mockRejectedValue(new Error('npm install exited 1'))
+    await expect(useTeamShareBrowserStore.getState().installCapabilityPack('wecom')).rejects.toThrow(/npm install exited 1/)
+    expect(recordInstall).not.toHaveBeenCalled()
+  })
+
+  test('keeps the install record when removing the CLI fails', async () => {
+    getLocalDaemonActorId.mockResolvedValue('local-agent')
+    removeManagedConnector.mockRejectedValue(new Error('directory busy'))
+    useTeamShareBrowserStore.setState({
+      packs: { items: [{ ...wecom, installed: true }], loading: false, loaded: true, error: null },
+    })
+    await expect(useTeamShareBrowserStore.getState().uninstallCapabilityPack('wecom')).rejects.toThrow(/directory busy/)
+    expect(recordUninstall).not.toHaveBeenCalled()
   })
 
   test('says the local agent is not ready when the daemon cannot be identified', async () => {
