@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Loader2, AlertTriangle, Coins, ChevronLeft, ChevronRight, Trophy } from 'lucide-react'
+import { formatModelIdForDisplay } from '@/lib/agent/team-model-label'
 import { getBackend } from '@/lib/backend'
 import { useCurrentTeamStore } from '@/stores/current-team'
 import { formatPoints } from '@/lib/ui/credit-points'
@@ -243,7 +244,7 @@ export function TokenUsageSection() {
               </div>
               <BreakdownTable
                 rows={data.byModel.map((m) => ({
-                  label: m.publicModelId,
+                  label: formatModelIdForDisplay(m.publicModelId),
                   tokens: m.inputTokens + m.outputTokens,
                   credits: m.credits,
                   requests: m.requests,

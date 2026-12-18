@@ -11,6 +11,7 @@ import {
 import { LucideIconByName } from '@/components/icons/LucideIconByName'
 import { Button } from '@/components/ui/button'
 import { cn, isTauri } from '@/lib/utils'
+import { NATIVE_SCROLLBAR_CLASS } from '@/lib/ui/native-scrollbar'
 import { prepareWebHandoff } from '@/lib/shortcuts/web-handoff'
 import { useShortcutsStore, buildTree, type ShortcutNode } from '@/stores/shortcuts'
 import { useCurrentTeamStore } from '@/stores/current-team'
@@ -279,7 +280,7 @@ export function ShortcutsListColumn() {
           />
         </div>
       )}
-      <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden py-1.5">
+      <div className={cn('min-h-0 flex-1 overflow-y-auto overflow-x-hidden py-1.5', NATIVE_SCROLLBAR_CLASS)}>
         {personalTree.length > 0 ? (
           <>
             <SectionDivider label={t('shortcuts.personal', 'Personal')} count={personalTree.length} />

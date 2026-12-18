@@ -12,16 +12,16 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 /// English messages the HTTP layer maps to user-facing copy.
-/// No longer raised by a deploy — [`publish_pending_work`] publishes that state
-/// instead of refusing it. Kept because the desktop still maps this text: a
-/// current client talking to an older daemon gets it, and the mapping is the
-/// only thing that turns it into something a user can act on.
+/// Legacy dirty-checkout message kept for callers that still recognize it.
 pub const ERR_DIRTY: &str = "uncommitted or unpushed changes; commit and push first";
 /// Deploy committed the workdir but could not publish it: `origin` has commits
 /// this checkout does not. Resolving that is a merge, and a deploy must not
 /// guess at one.
 pub const ERR_PUSH_REJECTED: &str =
     "origin has commits this checkout does not; pull and resolve them, then deploy again";
+pub const ERR_DEPLOY_DIRTY: &str = "The app checkout has uncommitted changes.";
+pub const ERR_DEPLOY_CHECKOUT_MOVED: &str = "The app checkout is no longer at the commit checked for this deployment.";
+pub const ERR_DEPLOY_REMOTE_MOVED: &str = "The remote repository changed after the deployment check.";
 pub const ERR_SHA_NOT_ON_REMOTE: &str = "git commit not found on remote";
 pub const ERR_INVALID_SHA: &str = "gitCommitSha must be a 7–40 character hex object id";
 
@@ -950,13 +950,13 @@ pub fn ensure_exact_remote_head(
 ) -> anyhow::Result<()> {
     let expected = validate_commit_sha(expected)?;
     if has_uncommitted_changes(dir)? {
-        anyhow::bail!("{ERR_DIRTY}");
+        anyhow::bail!("{ERR_DEPLOY_DIRTY}");
     }
     if head_sha(dir)? != expected {
-        anyhow::bail!("checkout HEAD differs from preflight revision");
+        anyhow::bail!("{ERR_DEPLOY_CHECKOUT_MOVED}");
     }
     if remote_head_sha(dir, ssh)? != expected {
-        anyhow::bail!("origin HEAD changed after preflight");
+        anyhow::bail!("{ERR_DEPLOY_REMOTE_MOVED}");
     }
     Ok(())
 }

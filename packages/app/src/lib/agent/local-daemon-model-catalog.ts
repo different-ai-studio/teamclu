@@ -1,3 +1,4 @@
+import { teamModelDisplayLabelForId } from '@/lib/agent/team-model-label'
 import { create } from '@bufbuild/protobuf'
 import { ModelInfoSchema, RuntimeInfoSchema, type ModelInfo } from '@/lib/proto/amux_pb'
 import {
@@ -150,7 +151,8 @@ export async function fetchLocalDaemonCatalog(
     models: group.models.map((m) =>
       create(ModelInfoSchema, {
         id: m.ref,
-        displayName: m.display_name || m.ref,
+        displayName:
+          teamModelDisplayLabelForId(m.ref) || m.display_name?.trim() || m.ref,
         // `BackendCatalog.backend` describes the runner (Pi, Cursor, etc.),
         // not the model provider. Grouping every Pi model under "pi" loses
         // the provider hierarchy that Pi already supplies in its stable

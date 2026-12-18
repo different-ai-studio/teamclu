@@ -48,6 +48,7 @@ import {
 } from '@/lib/session/session-agent-ui-state'
 import { pillSuffixForAgentPill } from '@/components/chat/EngagedAgentOfflineBanner'
 import { isSoloBuild } from '@/lib/config/solo-build'
+import { withTeamModelDisplayLabels } from '@/lib/agent/team-model-label'
 
 // ────────────────────────────────────────────────────────────────────────────
 // Types
@@ -173,7 +174,7 @@ function AgentPill({
   mentionLocked?: boolean
   onRemove: () => void
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const [open, setOpen] = React.useState(false)
 
   const localActorId = useLocalDaemonActorId()
@@ -207,7 +208,7 @@ function AgentPill({
     (s) => s.defaultCatalogByActorId?.[agent.id],
   )
 
-  const availableModels = React.useMemo(
+  const catalogModels = React.useMemo(
     () =>
       resolveAgentCatalogModels({
         agentId: agent.id,
@@ -227,6 +228,12 @@ function AgentPill({
       localCatalog,
       remoteDefaultCatalog,
     ],
+  )
+  // Labels follow `i18n.language`; catalog rows may carry stale display names
+  // from fetch time or the daemon, so re-apply on every locale change.
+  const availableModels = React.useMemo(
+    () => withTeamModelDisplayLabels(catalogModels),
+    [catalogModels, i18n?.language],
   )
 
   const statusSuffix = pillSuffixForAgentPill(effectiveUiState, syncHint, t)

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { ChevronRight, Lock, Users, Zap } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
+import { teamGatewayTierLabel, type TeamGatewayTier } from '@/lib/agent/team-model-label'
 import { TEAM_MODEL_TIERS, TEAM_SHARED_PROVIDER_ID } from '@/lib/agent/team-provider'
 import { useCurrentTeamStore } from '@/stores/current-team'
 import { SettingCard } from '../shared'
@@ -16,8 +17,8 @@ import { SettingCard } from '../shared'
  * would only offer a way to break a working setup with no way to put it back
  * from this screen.
  *
- * The three tiers are hardcoded (`TEAM_MODEL_TIERS`) rather than read from the
- * cloud team config, for the reason spelled out on that constant.
+ * The three tiers are hardcoded (`TEAM_MODEL_TIERS`); labels come from locale
+ * (`team-model-label.ts`), not the cloud `name` field.
  *
  * Rendered by the pi LLM settings (`PiLLMSection`); pi is the only runtime.
  */
@@ -79,10 +80,13 @@ export function TeamProviderCard({ className }: { className?: string }) {
           {TEAM_MODEL_TIERS.map((tier) => (
             <div
               key={tier}
-              className="flex items-center gap-2 rounded-md px-2 py-1.5 text-[13px] hover:bg-muted/50"
+              className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-[13px] hover:bg-muted/50"
             >
-              <Zap className="h-3.5 w-3.5 text-muted-foreground" />
-              <span className="font-mono">{tier}</span>
+              <span className="flex items-center gap-2">
+                <Zap className="h-3.5 w-3.5 text-muted-foreground" />
+                <span>{teamGatewayTierLabel(tier as TeamGatewayTier)}</span>
+              </span>
+              <span className="font-mono text-[11px] text-faint">{tier}</span>
             </div>
           ))}
         </div>

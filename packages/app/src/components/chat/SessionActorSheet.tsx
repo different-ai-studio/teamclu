@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { formatModelIdForDisplay } from '@/lib/agent/team-model-label'
 import { runtimeHintsForAgents } from '@/lib/agent/runtime-state-resolve'
 import { attachmentsForSession } from '@/stores/runtime-state-store'
 import { useTranslation } from 'react-i18next'
@@ -22,6 +23,7 @@ import {
 import { syncActorsForTeam } from '@/lib/sync/actor-sync'
 import { syncParticipantsForSession } from '@/lib/sync/session-participant-sync'
 import { cn } from '@/lib/utils'
+import { NATIVE_SCROLLBAR_CLASS } from '@/lib/ui/native-scrollbar'
 import { useRuntimeStateStore } from '@/stores/runtime-state-store'
 import {
   presenceOnlineFlag,
@@ -268,7 +270,7 @@ function ActorRowView({
     const parts: string[] = []
     const backend = pickAgentBackend(actor.default_agent_type, actor.agent_types, null)
     if (backend) parts.push(backend)
-    if (modelName) parts.push(modelName)
+    if (modelName) parts.push(formatModelIdForDisplay(modelName))
     subline = parts.join(' · ')
   } else {
     subline = actor.member_status || ''
@@ -798,7 +800,7 @@ export function SessionActorPanel({ sessionId, teamId }: SessionActorPanelProps)
             <span className="font-mono text-[12px] text-faint">{rows.length}</span>
           </div>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+        <div className={cn('min-h-0 flex-1 overflow-y-auto overflow-x-hidden', NATIVE_SCROLLBAR_CLASS)}>
             {loading && (
               <div className="flex flex-col items-center justify-center py-12 text-sm text-muted-foreground">
                 <Loader2 className="mb-2 h-5 w-5 animate-spin" />

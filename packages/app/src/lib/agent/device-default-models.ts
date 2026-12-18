@@ -5,6 +5,7 @@ import {
   defaultLocalDaemonWorkspacePath,
   resolveDaemonWorkspacePath,
 } from '@/lib/cron/cron-workspace-models'
+import { teamModelDisplayLabelForId } from '@/lib/agent/team-model-label'
 import { workspacePathsMatch } from '@/stores/session-utils'
 import { isTauri } from '@/lib/utils'
 
@@ -112,7 +113,7 @@ export async function loadDeviceModelOptions(teamId: string | null): Promise<Dev
       seen.add(id)
       options.push({
         id,
-        displayName: model.display_name?.trim() || id,
+        displayName: teamModelDisplayLabelForId(id) || model.display_name?.trim() || id,
         providerName: providerOf(id),
         backend: slice.backend,
       })
