@@ -11,6 +11,7 @@ import {
   startManagedConnectorLogin,
   type ConnectorLogin,
 } from '@/lib/daemon/capability-connectors'
+import { nextDouyinLogin } from '@/lib/capability-packs/douyin'
 import { nextFeishuLogin } from '@/lib/capability-packs/feishu'
 import {
   extractDeviceCode,
@@ -68,6 +69,7 @@ type LoginSnapshot = {
   view: ConnectorLogin | null
   starting: boolean
   note: 'feishu-user' | null
+  awaitingScan: CapabilityPackConnector | null
 }
 
 type LoginRuntime = {
@@ -79,6 +81,8 @@ type LoginRuntime = {
   generation: number
   runningId: string | null
   task: Promise<void> | null
+  pendingSpec: CapabilityPackConnector | null
+  heldQr: string | null
 }
 
 const loginRuntimes = new Map<string, LoginRuntime>()
@@ -101,13 +105,15 @@ function runtimeFor(connector: CapabilityPackConnector): LoginRuntime {
   }
   const created: LoginRuntime = {
     connector,
-    snapshot: { view: null, starting: false, note: null },
+    snapshot: { view: null, starting: false, note: null, awaitingScan: null },
     listeners: new Set(),
     finished: new Set(),
     holds: 0,
     generation: 0,
     runningId: null,
     task: null,
+    pendingSpec: null,
+    heldQr: null,
   }
   loginRuntimes.set(connector.key, created)
   return created
@@ -118,12 +124,15 @@ async function cancelRuntime(rt: LoginRuntime) {
   const id = rt.runningId
   rt.runningId = null
   rt.task = null
-  patchLogin(rt, { starting: false, view: null, note: null })
+  rt.pendingSpec = null
+  rt.heldQr = null
+  patchLogin(rt, { starting: false, view: null, note: null, awaitingScan: null })
   if (id) await cancelManagedConnectorLogin(id).catch(() => {})
 }
 
-function startRuntime(rt: LoginRuntime): Promise<void> {
+function startRuntime(rt: LoginRuntime, override?: CapabilityPackConnector): Promise<void> {
   if (rt.task) return rt.task
+  rt.pendingSpec = override ?? null
   const token = ++rt.generation
   const task = runLogin(rt, token).finally(() => {
     if (rt.task === task) rt.task = null
@@ -137,8 +146,11 @@ async function runLogin(rt: LoginRuntime, token: number) {
   rt.runningId = null
   if (previous) await cancelManagedConnectorLogin(previous).catch(() => {})
   if (rt.generation !== token) return
-  patchLogin(rt, { starting: true, view: null, note: null })
-  let spec = rt.connector
+  const override = rt.pendingSpec
+  rt.pendingSpec = null
+  if (!override) rt.heldQr = null
+  patchLogin(rt, { starting: true, view: null, note: null, awaitingScan: null })
+  let spec = override ?? rt.connector
   let didInit = spec.loginArgs[0] === 'config' && spec.loginArgs[1] === 'init'
   try {
     while (rt.generation === token) {
@@ -163,8 +175,9 @@ async function runLogin(rt: LoginRuntime, token: number) {
         while (rt.generation === token && rt.runningId === id && Date.now() - startedAt < LOGIN_WATCH_MS) {
           const next = await readManagedConnectorLogin(id)
           if (rt.generation !== token || rt.runningId !== id) return
-          last = next
-          patchLogin(rt, { starting: false, view: next })
+          if (next.qrPngBase64) rt.heldQr = next.qrPngBase64
+          last = next.qrPngBase64 || !rt.heldQr ? next : { ...next, qrPngBase64: rt.heldQr }
+          patchLogin(rt, { starting: false, view: last })
           if (next.state === 'exited') break
           await new Promise((resolve) => setTimeout(resolve, LOGIN_POLL_MS))
         }
@@ -175,6 +188,11 @@ async function runLogin(rt: LoginRuntime, token: number) {
       }
       if (rt.generation !== token || rt.runningId !== id) return
       rt.runningId = null
+      const douyinNext = last?.state === 'exited' ? nextDouyinLogin(spec, last.output, last.exitCode) : null
+      if (douyinNext && last) {
+        patchLogin(rt, { awaitingScan: douyinNext, view: last, starting: false, note: null })
+        return
+      }
       const follow = last?.state === 'exited' ? nextFeishuLogin(spec, last.output, last.exitCode) : null
       const followIsInit = follow?.loginArgs[0] === 'config' && follow.loginArgs[1] === 'init'
       if (follow && !(followIsInit && didInit)) {
@@ -234,9 +252,38 @@ export function useConnectorLogin(connector: CapabilityPackConnector, onFinished
   }, [rt])
 
   const start = React.useCallback(() => startRuntime(rt), [rt])
+  const confirm = React.useCallback(() => {
+    const next = rt.snapshot.awaitingScan
+    if (next) return startRuntime(rt, next)
+    return Promise.resolve()
+  }, [rt])
   const cancel = React.useCallback(() => cancelRuntime(rt), [rt])
   const running = snapshot.starting || snapshot.view?.state === 'running'
-  return { view: snapshot.view, running, note: snapshot.note, start, cancel }
+  return {
+    view: snapshot.view,
+    running,
+    note: snapshot.note,
+    awaitingScan: snapshot.awaitingScan,
+    start,
+    confirm,
+    cancel,
+  }
+}
+
+export function connectorLoginHint(connector: CapabilityPackConnector): { key: string; fallback: string } {
+  if (connector.key === 'douyin-open-cli' || connector.detectBin === 'douyin-open-cli') {
+    return {
+      key: 'teamShare.packsDouyinLoginHint',
+      fallback: 'Scan with Douyin. After you confirm on the phone, click “I have scanned”. The credential stays on this machine.',
+    }
+  }
+  if (connector.key === 'xhs' || connector.detectBin === 'xhs') {
+    return {
+      key: 'teamShare.packsXhsLoginHint',
+      fallback: 'A QR code is drawn below. Scan it with the Xiaohongshu app. The credential stays on this machine.',
+    }
+  }
+  return loginCopy(connector.loginMode).hint
 }
 
 /** Drops in-flight login state. Tests use this so one case cannot leak into the next. */
@@ -269,7 +316,8 @@ export function LoginOutput({ view, note }: { view: ConnectorLogin; note?: 'feis
     view.state === 'running' && qrForLogin.current?.id === view.id ? qrForLogin.current.url : null
   const status = qrUrl ? loginStatusLine(view.output) : null
   const shownLinks = qrUrl ? [qrUrl] : links
-  const showOutput = view.output.trim() && !qrUrl && (view.loginMode !== 'qrcode' || failed)
+  const terminalQr = /[▀▄█]/.test(view.output)
+  const showOutput = view.output.trim() && !qrUrl && (view.loginMode !== 'qrcode' || failed) && !terminalQr
   return (
     <div className="min-w-0 space-y-2 overflow-hidden">
       {note === 'feishu-user' ? (
@@ -335,6 +383,11 @@ export function LoginOutput({ view, note }: { view: ConnectorLogin; note?: 'feis
             ? t('teamShare.packsLoginStopped', 'Sign-in stopped before it finished.')
             : t('teamShare.packsLoginFailed', 'Sign-in exited with code {{code}}.', { code: view.exitCode })}
         </p>
+      ) : null}
+      {terminalQr ? (
+        <pre className="max-h-96 overflow-auto whitespace-pre rounded-lg border border-border-soft bg-paper px-2.5 py-2 font-mono text-[8px] leading-[8px] text-foreground">
+          {view.output.trim()}
+        </pre>
       ) : null}
       {showOutput ? (
         <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-border-soft bg-background px-2.5 py-2 font-mono text-[11px] leading-relaxed text-muted-foreground">

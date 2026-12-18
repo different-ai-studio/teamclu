@@ -1,5 +1,10 @@
 import type { CapabilityPack, CapabilityPackWrite } from "@/lib/backend/cloud-api/capability-packs";
 import {
+  DOUYIN_PACK_SLUG,
+  mergeDouyinSkillPins,
+  resolveDouyinCapabilityPack,
+} from "@/lib/capability-packs/douyin";
+import {
   FEISHU_PACK_SLUG,
   mergeFeishuSkillPins,
   resolveFeishuCapabilityPack,
@@ -15,6 +20,11 @@ import {
   resolveWecomCapabilityPack,
   WECOM_PACK_SLUG,
 } from "@/lib/capability-packs/wecom";
+import {
+  mergeXiaohongshuSkillPins,
+  resolveXiaohongshuCapabilityPack,
+  XIAOHONGSHU_PACK_SLUG,
+} from "@/lib/capability-packs/xiaohongshu";
 
 type PinnedSkill = { slug: string; version: number };
 
@@ -42,6 +52,12 @@ const BUILTIN_PACKS: readonly BuiltinPack[] = [
   { slug: WECOM_PACK_SLUG, resolve: resolveWecomCapabilityPack, merge: mergeWecomSkillPins },
   { slug: FEISHU_PACK_SLUG, resolve: resolveFeishuCapabilityPack, merge: mergeFeishuSkillPins },
   { slug: OPS_MCP_PACK_SLUG, resolve: resolveOpsMcpCapabilityPack, merge: mergeOpsMcpSkillPins },
+  { slug: DOUYIN_PACK_SLUG, resolve: resolveDouyinCapabilityPack, merge: mergeDouyinSkillPins },
+  {
+    slug: XIAOHONGSHU_PACK_SLUG,
+    resolve: resolveXiaohongshuCapabilityPack,
+    merge: mergeXiaohongshuSkillPins,
+  },
 ];
 
 function builtinPack(slug: string): BuiltinPack | undefined {

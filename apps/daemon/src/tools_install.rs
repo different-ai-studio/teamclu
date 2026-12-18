@@ -1,10 +1,14 @@
-//! Capability-pack CLIs, installed with amuxd's own Node.
+//! Capability-pack CLIs.
 //!
 //! A pack names an exact npm package (`@wecom/cli@1.3.4`). This module runs
 //! `node npm-cli.js install --prefix <cache>/tools/<key>/<version>` and links
 //! the package bin into `<cache>/tools/bin`, which is placed on the agent
 //! PATH just after the managed Node. Nothing is installed with `npm -g`, and
 //! nothing here upgrades a connector that is already at its locked version.
+//!
+//! Two connector keys are not npm packages. `douyin-open-cli` runs the
+//! official Douyin install script. `xhs` runs `uv tool install` for
+//! `xiaohongshu-cli`. Both publish a forwarder under the same tools bin.
 //!
 //! Login state stays in the CLI's own files (`~/.config/wecom/credentials.enc`
 //! for wecom-cli). The daemon only runs the pack's check and login argv.
@@ -356,10 +360,9 @@ pub fn classify(facts: &ProbeFacts) -> ConnectorStatus {
             .trim();
         // Feishu `auth status --verify` exits 0 once the app exists, even when
         // no user has signed in. That bot-only state is still signed out.
-        let user_missing = stdout.contains("no user logged in")
-            || stdout.contains("User identity: missing");
-        let logged_in = !user_missing
-            && (line == "authorized" || (facts.login_ok && line != "unauthorized"));
+        let user_missing = login_output_says_signed_out(stdout);
+        let logged_in =
+            !user_missing && (line == "authorized" || (facts.login_ok && line != "unauthorized"));
         if !logged_in {
             return ConnectorStatus {
                 status: "not_logged_in".into(),
@@ -603,10 +606,401 @@ fn detect_runs(root: &Path, spec: &ConnectorSpec) -> bool {
     )
 }
 
+const DOUYIN_INSTALL_SH: &str =
+    "https://lf-aihub.douyinpic.com/obj/developer/douyin-open-cli/install.sh";
+const DOUYIN_INSTALL_PS1: &str =
+    "https://lf-aihub.douyinpic.com/obj/developer/douyin-open-cli/install.ps1";
+const XHS_SKILL_URL: &str =
+    "https://raw.githubusercontent.com/jackwener/xiaohongshu-cli/main/SKILL.md";
+
+#[derive(Clone, Copy)]
+enum ExternalKind {
+    DouyinOfficial,
+    XiaohongshuUv,
+}
+
+fn external_kind(spec: &ConnectorSpec) -> Option<ExternalKind> {
+    if spec.key == "douyin-open-cli"
+        && spec.detect_bin == "douyin-open-cli"
+        && spec.npm_package == "douyin-open-cli"
+    {
+        return Some(ExternalKind::DouyinOfficial);
+    }
+    if spec.key == "xhs" && spec.detect_bin == "xhs" && spec.npm_package == "xiaohongshu-cli" {
+        return Some(ExternalKind::XiaohongshuUv);
+    }
+    None
+}
+
+fn external_bin_names(key: &str) -> &'static [&'static str] {
+    match key {
+        "douyin-open-cli" => &["douyin-open-cli"],
+        "xhs" => &["xhs"],
+        _ => &[],
+    }
+}
+
+fn home_dir() -> Result<PathBuf, String> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
+        .ok_or_else(|| "home directory is not set".to_string())
+}
+
+fn login_output_says_signed_out(stdout: &str) -> bool {
+    let compact: String = stdout.chars().filter(|c| !c.is_whitespace()).collect();
+    stdout.contains("no user logged in")
+        || stdout.contains("User identity: missing")
+        || compact.contains("\"logged_in\":false")
+        || compact.contains("credentials_missing")
+        || compact.contains("token_missing")
+        || stdout.contains("未登录")
+        || stdout.contains("NoCookieError")
+}
+
+fn output_tail(bytes: &[u8]) -> String {
+    let err = String::from_utf8_lossy(bytes);
+    err.chars()
+        .rev()
+        .take(500)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect()
+}
+
+async fn run_command(
+    mut cmd: tokio::process::Command,
+    timeout: Duration,
+    label: &str,
+) -> Result<std::process::Output, String> {
+    cmd.no_window();
+    cmd.stdin(Stdio::null());
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::piped());
+    let output = tokio::time::timeout(timeout, cmd.output())
+        .await
+        .map_err(|_| format!("{label} timed out"))?
+        .map_err(|e| format!("{label} failed to start: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "{label} exited {}: {}",
+            output.status,
+            output_tail(&output.stderr)
+        ));
+    }
+    Ok(output)
+}
+
+async fn download_https(url: &str, dest: &Path) -> Result<(), String> {
+    if !url.starts_with("https://") {
+        return Err("installer URL must be https".into());
+    }
+    let mut cmd = tokio::process::Command::new("curl");
+    cmd.args([
+        "--fail",
+        "--location",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--silent",
+        "--show-error",
+        "--output",
+    ]);
+    cmd.arg(dest);
+    cmd.arg(url);
+    run_command(cmd, Duration::from_secs(120), "download").await?;
+    Ok(())
+}
+
+fn shell_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// A small script inside the connector prefix that execs the real binary.
+/// The shared tools bin links at this script, so uninstall removes the link.
+fn publish_forwarder(
+    root: &Path,
+    spec: &ConnectorSpec,
+    target: &Path,
+    source_label: &str,
+    registry: &str,
+) -> Result<(), String> {
+    if !target.is_file() {
+        return Err(format!(
+            "{source_label} did not produce {}",
+            target.display()
+        ));
+    }
+    let prefix = prefix_dir(root, &spec.key, &spec.locked_version);
+    let bin_dir = prefix.join("node_modules").join(".bin");
+    fs::create_dir_all(&bin_dir).map_err(|e| e.to_string())?;
+    let local = if cfg!(windows) {
+        link_bin(target, &bin_dir, &spec.detect_bin).map_err(|e| e.to_string())?;
+        bin_dir.join(format!("{}.cmd", spec.detect_bin))
+    } else {
+        let local = bin_dir.join(&spec.detect_bin);
+        let script = format!(
+            "#!/bin/sh\nexec {} \"$@\"\n",
+            shell_single_quote(&target.display().to_string())
+        );
+        fs::write(&local, script).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&local, fs::Permissions::from_mode(0o755))
+                .map_err(|e| e.to_string())?;
+        }
+        local
+    };
+    link_bin(&local, &tool_bin_dir(root), &spec.detect_bin).map_err(|e| e.to_string())?;
+    let record = InstallRecord {
+        npm_package: spec.npm_package.clone(),
+        version: spec.locked_version.clone(),
+        source: source_label.into(),
+        registry: registry.into(),
+        installed_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+    };
+    fs::write(
+        prefix.join(INSTALL_FILE),
+        serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    fs::create_dir_all(root.join(&spec.key)).map_err(|e| e.to_string())?;
+    fs::write(root.join(&spec.key).join("current"), &spec.locked_version)
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn find_program(name: &str) -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(path) = std::env::var_os("PATH") {
+        candidates.extend(std::env::split_paths(&path).map(|dir| dir.join(name)));
+    }
+    if let Ok(home) = home_dir() {
+        candidates.push(home.join(".local").join("bin").join(name));
+        candidates.push(home.join(".cargo").join("bin").join(name));
+    }
+    if cfg!(windows) {
+        let with_ext: Vec<PathBuf> = candidates
+            .iter()
+            .flat_map(|path| {
+                ["", ".exe", ".cmd"]
+                    .into_iter()
+                    .map(|suffix| PathBuf::from(format!("{}{suffix}", path.display())))
+            })
+            .collect();
+        candidates = with_ext;
+    }
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+async fn install_external(
+    root: &Path,
+    spec: &ConnectorSpec,
+    kind: ExternalKind,
+) -> Result<InstallOutcome, String> {
+    let (registry, label) = match kind {
+        ExternalKind::DouyinOfficial => {
+            install_douyin().await?;
+            (DOUYIN_INSTALL_SH, "official-script")
+        }
+        ExternalKind::XiaohongshuUv => {
+            install_xiaohongshu(&spec.locked_version).await?;
+            ("https://pypi.org/project/xiaohongshu-cli/", "uv")
+        }
+    };
+    let target = match kind {
+        ExternalKind::DouyinOfficial => douyin_binary()?,
+        ExternalKind::XiaohongshuUv => xhs_binary().await?,
+    };
+    publish_forwarder(root, spec, &target, label, registry)?;
+    Ok(InstallOutcome {
+        version: spec.locked_version.clone(),
+        registry: registry.into(),
+        already_present: false,
+    })
+}
+
+async fn install_douyin() -> Result<(), String> {
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    if cfg!(windows) {
+        let script = tmp.path().join("install.ps1");
+        download_https(DOUYIN_INSTALL_PS1, &script).await?;
+        let mut cmd = tokio::process::Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]);
+        cmd.arg(&script);
+        cmd.args(["-Force", "-AddToPath"]);
+        run_command(cmd, Duration::from_secs(300), "douyin installer").await?;
+    } else {
+        let script = tmp.path().join("install.sh");
+        download_https(DOUYIN_INSTALL_SH, &script).await?;
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.arg(&script);
+        cmd.arg("--force");
+        run_command(cmd, Duration::from_secs(300), "douyin installer").await?;
+    }
+    Ok(())
+}
+
+fn douyin_binary() -> Result<PathBuf, String> {
+    let home = home_dir()?;
+    let path = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData").join("Local"))
+            .join("douyin-open-cli")
+            .join("bin")
+            .join("douyin-open-cli.exe")
+    } else {
+        home.join(".local").join("bin").join("douyin-open-cli")
+    };
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err(format!(
+            "official Douyin installer did not produce {}",
+            path.display()
+        ))
+    }
+}
+
+async fn install_xiaohongshu(version: &str) -> Result<(), String> {
+    let Some(uv) = find_program("uv") else {
+        return Err("uv is not installed. Install uv, then install this pack again.".into());
+    };
+    let mut cmd = tokio::process::Command::new(uv);
+    cmd.args([
+        "tool",
+        "install",
+        "--force",
+        &format!("xiaohongshu-cli=={version}"),
+    ]);
+    run_command(cmd, Duration::from_secs(300), "uv tool install").await?;
+    let _ = install_xiaohongshu_skill().await;
+    Ok(())
+}
+
+async fn xhs_binary() -> Result<PathBuf, String> {
+    if let Some(uv) = find_program("uv") {
+        let mut cmd = tokio::process::Command::new(uv);
+        cmd.args(["tool", "dir", "--bin"]);
+        if let Ok(output) = run_command(cmd, Duration::from_secs(15), "uv tool dir").await {
+            let dir = String::from_utf8_lossy(&output.stdout);
+            let candidate =
+                PathBuf::from(dir.trim()).join(if cfg!(windows) { "xhs.exe" } else { "xhs" });
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    let fallback = home_dir()?
+        .join(".local")
+        .join("bin")
+        .join(if cfg!(windows) { "xhs.exe" } else { "xhs" });
+    if fallback.is_file() {
+        Ok(fallback)
+    } else {
+        Err("uv installed xiaohongshu-cli, but the xhs command was not found".into())
+    }
+}
+
+async fn install_xiaohongshu_skill() -> Result<(), String> {
+    let dest = home_dir()?
+        .join(".agents")
+        .join("skills")
+        .join("xiaohongshu-cli")
+        .join("SKILL.md");
+    if dest.is_file() {
+        return Ok(());
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    download_https(XHS_SKILL_URL, &dest).await
+}
+
+fn json_string_field(output: &str, key: &str) -> Option<String> {
+    let marker = format!("\"{key}\"");
+    let rest = output.split(&marker).nth(1)?;
+    let rest = rest.trim_start().strip_prefix(':')?.trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let mut out = String::new();
+    let mut chars = rest.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '"' {
+            return Some(out);
+        }
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next()? {
+            '\\' => out.push('\\'),
+            '/' => out.push('/'),
+            '"' => out.push('"'),
+            'n' => out.push('\n'),
+            other => out.push(other),
+        }
+    }
+    None
+}
+
+fn path_is_inside(path: &Path, root: &Path) -> bool {
+    let Ok(path) = path.canonicalize() else {
+        return false;
+    };
+    let Ok(root) = root.canonicalize() else {
+        return false;
+    };
+    path.starts_with(root)
+}
+
+/// A PNG path a login printed, only when the file sits under the home
+/// directory or the system temp directory.
+fn qr_png_from_output(output: &str) -> Option<PathBuf> {
+    let raw = json_string_field(output, "qr_image_path")?;
+    let path = PathBuf::from(&raw);
+    if path.extension().and_then(|ext| ext.to_str()) != Some("png") {
+        return None;
+    }
+    let home = home_dir().ok()?;
+    if !path_is_inside(&path, &home) && !path_is_inside(&path, &std::env::temp_dir()) {
+        return None;
+    }
+    let len = fs::metadata(&path).ok()?.len();
+    (len > 0 && len <= 2_000_000).then_some(path)
+}
+
+fn read_png(path: &Path) -> Option<Vec<u8>> {
+    let bytes = fs::read(path).ok()?;
+    bytes.starts_with(b"\x89PNG").then_some(bytes)
+}
+
+fn login_qr_png(session: &LoginSession) -> Option<String> {
+    if session.login_mode == LoginMode::Qrcode {
+        if let Some(bytes) = read_png(&session.qr_path) {
+            return Some(base64_encode(bytes));
+        }
+    }
+    let output = String::from_utf8_lossy(&session.output);
+    qr_png_from_output(&output)
+        .and_then(|path| read_png(&path))
+        .map(base64_encode)
+}
+
 pub async fn install_in(root: &Path, spec: &ConnectorSpec) -> Result<InstallOutcome, String> {
     validate_spec(spec)?;
     if let Some(outcome) = present_install(root, spec) {
         return Ok(outcome);
+    }
+    if let Some(kind) = external_kind(spec) {
+        return install_external(root, spec, kind).await;
     }
     let node = crate::node_install::node_binary();
     if !node.is_file() {
@@ -682,6 +1076,11 @@ pub fn remove_in(root: &Path, key: &str) -> Result<(), String> {
         fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
     }
     let bin_dir = tool_bin_dir(root);
+    for name in external_bin_names(key) {
+        for suffix in ["", ".cmd", ".exe"] {
+            let _ = fs::remove_file(bin_dir.join(format!("{name}{suffix}")));
+        }
+    }
     if let Ok(entries) = fs::read_dir(&bin_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
@@ -894,11 +1293,7 @@ pub fn cancel_login(id: &str) -> bool {
 pub fn login_view(id: &str) -> Option<LoginView> {
     let map = login_sessions().lock().ok()?;
     let session = map.get(id)?;
-    let qr_png_base64 = (session.login_mode == LoginMode::Qrcode)
-        .then(|| fs::read(&session.qr_path).ok())
-        .flatten()
-        .filter(|bytes| bytes.starts_with(b"\x89PNG"))
-        .map(base64_encode);
+    let qr_png_base64 = login_qr_png(session);
     Some(LoginView {
         id: id.to_string(),
         login_mode: session.login_mode,
@@ -1244,7 +1639,6 @@ mod tests {
             login_ok: true,
         });
         assert_eq!(logged_out.status, "not_logged_in");
-        assert!(!logged_out.update_available);
 
         let bot_only = classify(&ProbeFacts {
             installed_version: Some("1.0.101".into()),
@@ -1258,6 +1652,7 @@ mod tests {
             login_ok: true,
         });
         assert_eq!(bot_only.status, "not_logged_in");
+        assert!(!logged_out.update_available);
 
         let ready = classify(&ProbeFacts {
             installed_version: Some("1.3.4".into()),
@@ -1443,5 +1838,101 @@ mod tests {
             .unwrap()
             .success();
         assert!(!alive, "grandchild {pid} was still running");
+    }
+
+    #[test]
+    fn douyin_status_without_a_ticket_is_signed_out() {
+        let signed_out = classify(&ProbeFacts {
+            installed_version: Some("1.0.6".into()),
+            reported_version: Some("1.0.12".into()),
+            min_version: "1.0.6".into(),
+            locked_version: "1.0.6".into(),
+            login_stdout: Some("{\"logged_in\": false, \"credentials_missing\": true}\n".into()),
+            login_ok: true,
+        });
+        assert_eq!(signed_out.status, "not_logged_in");
+        assert!(!signed_out.update_available);
+    }
+
+    #[test]
+    fn a_login_qr_must_sit_under_home_or_temp() {
+        assert_eq!(
+            json_string_field(
+                r#"{"qr_image_path":"C:\\Users\\a\\qr.png"}"#,
+                "qr_image_path"
+            )
+            .as_deref(),
+            Some(r"C:\Users\a\qr.png")
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("qr.png");
+        fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
+        let output = format!(r#"{{"qr_image_path":"{}"}}"#, png.display());
+        let home = home_dir().unwrap();
+        if path_is_inside(&png, &std::env::temp_dir()) || path_is_inside(&png, &home) {
+            assert_eq!(qr_png_from_output(&output).as_ref(), Some(&png));
+        }
+        assert_eq!(
+            qr_png_from_output(r#"{"qr_image_path":"/etc/passwd.png"}"#),
+            None
+        );
+        assert_eq!(
+            qr_png_from_output(r#"{"qr_image_path":"/tmp/note.txt"}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn external_connectors_are_recognized_only_by_their_exact_names() {
+        let mut spec = wecom();
+        assert!(external_kind(&spec).is_none());
+        spec.key = "douyin-open-cli".into();
+        spec.detect_bin = "douyin-open-cli".into();
+        spec.npm_package = "douyin-open-cli".into();
+        assert!(matches!(
+            external_kind(&spec),
+            Some(ExternalKind::DouyinOfficial)
+        ));
+        spec.detect_bin = "other".into();
+        assert!(external_kind(&spec).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_forwarder_is_what_uninstall_removes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let target = dir.path().join("real-xhs");
+        fs::write(&target, b"#!/bin/sh\n").unwrap();
+        let spec = ConnectorSpec {
+            key: "xhs".into(),
+            npm_package: "xiaohongshu-cli".into(),
+            locked_version: "0.6.4".into(),
+            detect_bin: "xhs".into(),
+            detect_args: argv(&["--version"]),
+            min_version: "0.6.4".into(),
+            login_check_args: argv(&["status"]),
+            login_args: argv(&["login", "--qrcode"]),
+            login_mode: LoginMode::Browser,
+            registry_url: None,
+        };
+        publish_forwarder(
+            root,
+            &spec,
+            &target,
+            "uv",
+            "https://pypi.org/project/xiaohongshu-cli/",
+        )
+        .unwrap();
+        let linked = tool_bin_dir(root).join("xhs");
+        assert_eq!(
+            fs::read_link(&linked).unwrap(),
+            prefix_dir(root, "xhs", "0.6.4")
+                .join("node_modules")
+                .join(".bin")
+                .join("xhs")
+        );
+        remove_in(root, "xhs").unwrap();
+        assert!(!linked.exists());
     }
 }
