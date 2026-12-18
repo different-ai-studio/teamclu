@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { resolveAgentDevicePresenceSync } from '@/lib/agent/agent-device-reachability'
 import { QuickFilterChips } from '@/components/ui/quick-filter-chips'
+import { KnowledgeLibraryTabBar } from '@/components/workspace/KnowledgeLibraryTabBar'
 import { useTranslation } from 'react-i18next'
 import { useTeamSkillCategoryLabel } from '@/lib/skills/team-skill-category'
 import { toast } from 'sonner'
@@ -65,7 +66,6 @@ import { TrafficLights } from '@/components/ui/traffic-lights'
 import { useSidebar } from '@/components/ui/sidebar'
 import { useEnvVarsStore } from '@/stores/env-vars'
 import { FileBrowser } from '@/components/workspace/FileBrowser'
-import { DocumentsLibraryToolbar } from '@/components/workspace/DocumentsLibraryToolbar'
 import { TeamDirInitPanel } from '@/components/teamshare/TeamDirInitPanel'
 import { isPathUnder, joinPathLike } from '@/lib/fs-path'
 import { fileNameError } from '@/lib/file-name'
@@ -1224,31 +1224,16 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
       )}
 
       {section === 'knowledge' && syncRoot && (
-        <div className="flex items-center gap-2 border-b border-border px-3 py-2">
-          <QuickFilterChips
-            value={knowledgeTab}
-            onChange={(tab) => {
-              setKnowledgeTab(tab)
-              // A name row started on one tab must not appear on the other.
-              setRootCreating(null)
-            }}
-            ariaLabel={t('teamShare.knowledgeTabs', '资料库与知识库')}
-            testIdPrefix="knowledge-tab"
-            className="min-w-0 flex-1"
-            // No counts: 资料库 lists what the manifest knows as well as what
-            // is on disk, and a number from the disk alone would undercount.
-            chips={[
-              { value: 'documents' as const, label: t('teamShare.documentsTab', '资料库') },
-              { value: 'knowledge' as const, label: t('teamShare.knowledgeTab', '知识库') },
-            ]}
-          />
-          {knowledgeTab === 'documents' && (
-            <DocumentsLibraryToolbar
-              onUpload={() => setDocumentsAddRequest((n) => n + 1)}
-              onNewFolder={() => setRootCreating('folder')}
-            />
-          )}
-        </div>
+        <KnowledgeLibraryTabBar
+          tab={knowledgeTab}
+          onTabChange={(tab) => {
+            setKnowledgeTab(tab)
+            // A name row started on one tab must not appear on the other.
+            setRootCreating(null)
+          }}
+          onUpload={() => setDocumentsAddRequest((n) => n + 1)}
+          onNewFolder={() => setRootCreating('folder')}
+        />
       )}
 
       {searchOpen && (
