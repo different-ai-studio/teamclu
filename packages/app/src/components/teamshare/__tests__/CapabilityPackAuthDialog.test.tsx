@@ -25,6 +25,7 @@ vi.mock('@/lib/daemon/capability-connectors', () => ({
 }))
 
 import { CapabilityPackAuthDialog } from '../CapabilityPackAuthDialog'
+import { resetConnectorLoginRuntimes } from '../capability-pack-login'
 
 function pack(connectors: CapabilityPack['connectors']): CapabilityPack {
   return {
@@ -71,6 +72,7 @@ describe('CapabilityPackAuthDialog', () => {
   const onOpenKeyVault = vi.fn()
 
   beforeEach(() => {
+    resetConnectorLoginRuntimes()
     cleanup()
     onClose.mockClear()
     onOpenKeyVault.mockClear()
@@ -151,5 +153,22 @@ describe('CapabilityPackAuthDialog', () => {
     await waitFor(() => expect(startManagedConnectorLogin).toHaveBeenCalledTimes(1))
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     await waitFor(() => expect(cancelManagedConnectorLogin).toHaveBeenCalledWith('login-1'))
+  })
+
+  test('remounting while a login is waiting does not start a second one', async () => {
+    readManagedConnectorLogin.mockReturnValue(new Promise(() => {}))
+    const cli = connector('wecom-cli', 'qrcode')
+    const props = {
+      open: true,
+      pack: pack([cli]),
+      probes: { 'wecom-cli': loggedOut },
+      onClose,
+      onOpenKeyVault,
+    }
+    const first = render(<CapabilityPackAuthDialog {...props} />)
+    await waitFor(() => expect(startManagedConnectorLogin).toHaveBeenCalledTimes(1))
+    first.unmount()
+    render(<CapabilityPackAuthDialog {...props} />)
+    expect(startManagedConnectorLogin).toHaveBeenCalledTimes(1)
   })
 })

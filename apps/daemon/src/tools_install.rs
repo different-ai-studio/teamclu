@@ -354,7 +354,12 @@ pub fn classify(facts: &ProbeFacts) -> ConnectorStatus {
             .find(|l| !l.trim().is_empty())
             .unwrap_or("")
             .trim();
-        let logged_in = line == "authorized" || (facts.login_ok && line != "unauthorized");
+        // Feishu `auth status --verify` exits 0 once the app exists, even when
+        // no user has signed in. That bot-only state is still signed out.
+        let user_missing = stdout.contains("no user logged in")
+            || stdout.contains("User identity: missing");
+        let logged_in = !user_missing
+            && (line == "authorized" || (facts.login_ok && line != "unauthorized"));
         if !logged_in {
             return ConnectorStatus {
                 status: "not_logged_in".into(),
@@ -708,8 +713,10 @@ pub struct LoginView {
     pub qr_png_base64: Option<String>,
 }
 
-/// Login runs longer than this are killed.
-const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
+/// Login runs longer than this are killed. Feishu's device code stays valid
+/// for about 10 minutes; killing the poll earlier invalidates a code the
+/// user may already have scanned.
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
 /// Bytes of login output kept; older output is dropped from the front.
 const LOGIN_OUTPUT_CAP: usize = 16 * 1024;
 /// Exited sessions are forgotten this long after they end.
@@ -1238,6 +1245,19 @@ mod tests {
         });
         assert_eq!(logged_out.status, "not_logged_in");
         assert!(!logged_out.update_available);
+
+        let bot_only = classify(&ProbeFacts {
+            installed_version: Some("1.0.101".into()),
+            reported_version: Some("1.0.101".into()),
+            min_version: "1.0.101".into(),
+            locked_version: "1.0.101".into(),
+            login_stdout: Some(
+                "{\"identity\":\"bot\",\"note\":\"User identity is missing; no user logged in\"}\n"
+                    .into(),
+            ),
+            login_ok: true,
+        });
+        assert_eq!(bot_only.status, "not_logged_in");
 
         let ready = classify(&ProbeFacts {
             installed_version: Some("1.3.4".into()),

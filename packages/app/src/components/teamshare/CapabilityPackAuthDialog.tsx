@@ -37,10 +37,11 @@ function ConnectorAuthSession({
   onCancelReady: (cancel: (() => Promise<void>) | null) => void
 }) {
   const { t } = useTranslation()
-  const { start, cancel, view, running } = useConnectorLogin(connector, onFinished)
+  const { start, cancel, view, running, note } = useConnectorLogin(connector, onFinished)
   const copy = loginCopy(connector.loginMode)
   const interactive = isInteractiveLoginMode(connector.loginMode)
-  const started = React.useRef(false)
+  const startRef = React.useRef(start)
+  startRef.current = start
 
   React.useEffect(() => {
     onCancelReady(cancel)
@@ -48,13 +49,12 @@ function ConnectorAuthSession({
   }, [cancel, onCancelReady])
 
   React.useEffect(() => {
-    if (!autoStart || started.current || !interactive) return
-    started.current = true
-    void start()
-  }, [autoStart, interactive, start])
+    if (!autoStart || !interactive) return
+    void startRef.current()
+  }, [autoStart, interactive, connector.key])
 
   return (
-    <div className="space-y-3">
+    <div className="min-w-0 space-y-3 overflow-hidden">
       <p className="text-[12.5px] text-muted-foreground">{t(copy.hint.key, copy.hint.fallback)}</p>
       <div className="flex flex-wrap gap-2">
         {interactive && !autoStart ? (
@@ -100,7 +100,7 @@ function ConnectorAuthSession({
           className="h-40 w-40 rounded-md border border-border bg-paper"
         />
       ) : null}
-      {view ? <LoginOutput view={view} /> : null}
+      {view ? <LoginOutput view={view} note={note} /> : null}
     </div>
   )
 }

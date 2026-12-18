@@ -15,6 +15,67 @@ export function extractLoginLinks(output: string): string[] {
   return [...seen];
 }
 
+const VERIFICATION_FIELD_RE =
+  /"(verification_uri_complete|verification_url|verification_uri)"\s*:\s*"((?:\\.|[^"\\])*)"/g;
+
+/** A device-authorization link, as opposed to a documentation URL in the same output. */
+export function isDeviceVerificationUrl(url: string): boolean {
+  return /user_code=|\/device(?:\/|$|\?)/.test(url);
+}
+
+/**
+ * The URL a device-flow QR should encode.
+ *
+ * Feishu prints `verification_uri_complete` and then a long agent hint. The
+ * structured field wins over later documentation links. Plain text uses the
+ * device-verification link when one is present, otherwise the first link.
+ */
+export function verificationQrUrl(output: string): string | null {
+  const ranked = new Map<string, string>();
+  for (const match of output.matchAll(VERIFICATION_FIELD_RE)) {
+    const field = match[1];
+    if (!field || ranked.has(field)) continue;
+    try {
+      const url = JSON.parse(`"${match[2]}"`) as unknown;
+      if (typeof url === "string" && /^https?:\/\//.test(url)) ranked.set(field, url);
+    } catch {
+      // A broken escape in CLI output is ignored; the plain link is the fallback.
+    }
+  }
+  const structured =
+    ranked.get("verification_uri_complete") ??
+    ranked.get("verification_url") ??
+    ranked.get("verification_uri");
+  if (structured) return structured;
+  const links = extractLoginLinks(output);
+  return links.find(isDeviceVerificationUrl) ?? links[0] ?? null;
+}
+
+/**
+ * The latest short status line in a login transcript.
+ *
+ * The verification URL and the long agent instructions are not a status.
+ * Callers show this under the QR so a scan that is still waiting, or a
+ * poll error, is visible.
+ */
+export function loginStatusLine(output: string): string | null {
+  const lines = output
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (!line) continue;
+    if (/^https?:\/\//.test(line)) continue;
+    if (line.length > 160) continue;
+    if (line.includes("[AI agent]") || line.includes("MUST generate QR") || line.includes("--no-wait")) {
+      continue;
+    }
+    return line;
+  }
+  return null;
+}
+
 /** The first thing in the output that looks like a device-flow user code. */
 export function extractDeviceCode(output: string): string | null {
   for (const line of output.split("\n")) {

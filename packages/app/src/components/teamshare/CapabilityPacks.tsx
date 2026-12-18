@@ -180,7 +180,7 @@ function ConnectorCard({
               className="h-40 w-40 rounded-md border border-border bg-paper"
             />
           ) : null}
-          {login.view ? <LoginOutput view={login.view} /> : null}
+          {login.view ? <LoginOutput view={login.view} note={login.note} /> : null}
         </div>
       ) : null}
     </div>
