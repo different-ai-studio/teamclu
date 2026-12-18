@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { resolveAgentDevicePresenceSync } from '@/lib/agent/agent-device-reachability'
+import { capabilityPackMatchesQuery } from '@/lib/capability-packs/list-filter'
 import { QuickFilterChips } from '@/components/ui/quick-filter-chips'
 import { useTranslation } from 'react-i18next'
 import { useTeamSkillCategoryLabel } from '@/lib/skills/team-skill-category'
@@ -689,6 +690,14 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
 
   const q = query.trim().toLowerCase()
 
+  const packRows = React.useMemo(
+    () =>
+      section === 'packs'
+        ? packs.items.filter((pack) => capabilityPackMatchesQuery(pack, query))
+        : [],
+    [section, packs.items, query],
+  )
+
   const skillRows = React.useMemo((): SkillRow[] => {
     if (section !== 'skills') return []
     return skills.items
@@ -1274,12 +1283,14 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
             {section === 'skills' ? skills.error : section === 'mcp' ? mcp.error : packs.error}
           </div>
         ) : section === 'packs' ? (
-          packs.items.length === 0 ? (
+          packRows.length === 0 ? (
             <div className="px-6 py-10 text-center text-[13px] text-muted-foreground">
-              {t('teamShare.packsEmpty', 'No capability packs in this team yet.')}
+              {q
+                ? t('teamShare.packsNoMatch', 'No matching capability packs')
+                : t('teamShare.packsEmpty', 'No capability packs in this team yet.')}
             </div>
           ) : (
-            packs.items.map((pack) => (
+            packRows.map((pack) => (
               <ItemRow
                 key={pack.slug}
                 active={selected === pack.slug}

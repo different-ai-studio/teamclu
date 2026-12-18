@@ -26,7 +26,7 @@ import {
   normalizeLoginArgs,
   splitArgv,
 } from '@/lib/capability-packs/login'
-import { resolveWecomCapabilityPack, WECOM_SKILL_SLUGS } from '@/lib/capability-packs/wecom'
+import { mergeWecomSkillPins, resolveWecomCapabilityPack } from '@/lib/capability-packs/wecom'
 import { openExternalUrl } from '@/lib/utils'
 import { useTeamPermissions } from '@/lib/team/team-permissions'
 import { useTeamShareBrowserStore } from '@/stores/team-share-browser'
@@ -310,6 +310,9 @@ function ConnectorCard({
           {t('teamShare.packsUpdateAvailable', 'A newer locked version is in the catalog. Upgrade only when you choose to.')}
         </div>
       ) : null}
+      {probe?.detail ? (
+        <div className="mt-2 text-[12.5px] text-muted-foreground">{probe.detail}</div>
+      ) : null}
       {status === 'not_logged_in' || login.view ? (
         <div className="mt-3 space-y-2">
           <p className="text-[12.5px] text-muted-foreground">{t(copy.hint.key, copy.hint.fallback)}</p>
@@ -384,12 +387,12 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
       connectors.map(async (connector) => {
         try {
           next[connector.key] = await probeManagedConnector(connector)
-        } catch {
+        } catch (err) {
           next[connector.key] = {
             status: 'not_installed',
             installedVersion: null,
             updateAvailable: false,
-            detail: null,
+            detail: err instanceof Error ? err.message : String(err),
           }
         }
       }),
@@ -473,16 +476,11 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
           )}
           {pack.slug === 'wecom' ? (
             <WecomMissing
-              registrySlugs={pack.skills.map((skill) => skill.slug)}
-              canSync={
-                canManageTeam &&
-                resolveWecomCapabilityPack(skillRegistry).pack.skills?.some(
-                  (skill) => !pack.skills.some((pinned) => pinned.slug === skill.slug),
-                ) === true
-              }
-              onSync={() => {
-                const resolved = resolveWecomCapabilityPack(skillRegistry)
-                void update(slug, { skills: resolved.pack.skills ?? [] })
+              pinned={pack.skills}
+              registry={skillRegistry}
+              canManage={canManageTeam}
+              onSync={(skills) => {
+                void update(slug, { skills })
                   .then(() => toast.success(t('teamShare.packsSkillsSynced', 'Pinned the WeCom skills that are in the registry.')))
                   .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
               }}
@@ -558,28 +556,39 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
 }
 
 function WecomMissing({
-  registrySlugs,
-  canSync,
+  pinned,
+  registry,
+  canManage,
   onSync,
 }: {
-  registrySlugs: string[]
-  canSync: boolean
-  onSync: () => void
+  pinned: { slug: string; version: number }[]
+  registry: { slug: string; latestVersion: number | null }[]
+  canManage: boolean
+  onSync: (skills: { slug: string; version: number }[]) => void
 }) {
   const { t } = useTranslation()
-  const pinned = new Set(registrySlugs)
-  const missing = WECOM_SKILL_SLUGS.filter((slug) => !pinned.has(slug))
-  if (missing.length === 0) return null
+  const gaps = mergeWecomSkillPins(pinned, registry)
+  if (gaps.missingFromRegistry.length === 0 && gaps.unpinnedSlugs.length === 0) return null
   return (
     <div className="mt-2 space-y-2">
-      <p className="text-[12.5px] text-muted-foreground">
-        {t('teamShare.packsMissingSkills', '{{count}} WeCom skills are not in the team registry yet: {{slugs}}', {
-          count: missing.length,
-          slugs: missing.join(', '),
-        })}
-      </p>
-      {canSync ? (
-        <Button type="button" variant="outline" size="sm" onClick={onSync}>
+      {gaps.missingFromRegistry.length > 0 ? (
+        <p className="text-[12.5px] text-muted-foreground">
+          {t('teamShare.packsMissingSkills', '{{count}} WeCom skills are not in the team registry yet: {{slugs}}', {
+            count: gaps.missingFromRegistry.length,
+            slugs: gaps.missingFromRegistry.join(', '),
+          })}
+        </p>
+      ) : null}
+      {gaps.unpinnedSlugs.length > 0 ? (
+        <p className="text-[12.5px] text-muted-foreground">
+          {t('teamShare.packsUnpinnedSkills', '{{count}} WeCom skills are in the registry but not pinned yet: {{slugs}}', {
+            count: gaps.unpinnedSlugs.length,
+            slugs: gaps.unpinnedSlugs.join(', '),
+          })}
+        </p>
+      ) : null}
+      {canManage && gaps.unpinnedSlugs.length > 0 ? (
+        <Button type="button" variant="outline" size="sm" onClick={() => onSync(gaps.skills)}>
           {t('teamShare.packsSyncSkills', 'Pin registry skills')}
         </Button>
       ) : null}

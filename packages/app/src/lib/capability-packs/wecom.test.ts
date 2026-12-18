@@ -1,5 +1,10 @@
 import { describe, expect, test } from "vitest";
-import { resolveWecomCapabilityPack, WECOM_CONNECTOR, WECOM_SKILL_SLUGS } from "./wecom";
+import {
+  mergeWecomSkillPins,
+  resolveWecomCapabilityPack,
+  WECOM_CONNECTOR,
+  WECOM_SKILL_SLUGS,
+} from "./wecom";
 
 describe("wecom capability pack template", () => {
   test("pins only the registry skills that exist, and names the rest", () => {
@@ -30,5 +35,23 @@ describe("wecom capability pack template", () => {
     expect(resolved.pack.skills).toEqual([]);
     expect(resolved.pack.connectors).toHaveLength(1);
     expect(resolved.missingSkillSlugs).toEqual([...WECOM_SKILL_SLUGS]);
+  });
+
+  test("pinning registry skills keeps versions that are already pinned", () => {
+    const merged = mergeWecomSkillPins(
+      [{ slug: "wecomcli-doc", version: 2 }],
+      [
+        { slug: "wecomcli-doc", latestVersion: 4 },
+        { slug: "wecomcli-shared", latestVersion: 1 },
+      ],
+    );
+    expect(merged.skills).toEqual([
+      { slug: "wecomcli-doc", version: 2 },
+      { slug: "wecomcli-shared", version: 1 },
+    ]);
+    expect(merged.unpinnedSlugs).toEqual(["wecomcli-shared"]);
+    expect(merged.missingFromRegistry).not.toContain("wecomcli-doc");
+    expect(merged.missingFromRegistry).not.toContain("wecomcli-shared");
+    expect(merged.missingFromRegistry).toContain("wecomcli-todo");
   });
 });
