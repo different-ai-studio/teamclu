@@ -1,6 +1,11 @@
 import * as React from 'react'
 import { resolveAgentDevicePresenceSync } from '@/lib/agent/agent-device-reachability'
+import { capabilityPacksVisibleToMembers, isPendingBuiltinPack } from '@/lib/capability-packs/builtins'
 import { capabilityPackMatchesQuery } from '@/lib/capability-packs/list-filter'
+import { connectorsNeedingAuth } from '@/lib/capability-packs/auth-prompt'
+import { probeManagedConnector, type ConnectorProbe } from '@/lib/daemon/capability-connectors'
+import { useCapabilityPackAuthStore } from '@/stores/capability-pack-auth'
+import { CapabilityPackAuthDialogHost } from '@/components/teamshare/CapabilityPackAuthDialog'
 import { QuickFilterChips } from '@/components/ui/quick-filter-chips'
 import { DocumentsLibraryToolbar } from '@/components/workspace/DocumentsLibraryToolbar'
 import { KnowledgeLibraryTabBar } from '@/components/workspace/KnowledgeLibraryTabBar'
@@ -678,13 +683,23 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
             ? knowledge.loading
             : false
 
+  // Official packs stay in this list for every member. The add form is
+  // owner/admin only, so a pack that lived only there was invisible to the rest.
+  const visiblePacks = React.useMemo(
+    () =>
+      packs.loaded && !packs.loading
+        ? capabilityPacksVisibleToMembers(packs.items)
+        : packs.items,
+    [packs.items, packs.loaded, packs.loading],
+  )
+
   const count =
     section === 'skills'
       ? skills.items.length
       : section === 'mcp'
         ? mcp.items.length
         : section === 'packs'
-          ? packs.items.length
+          ? visiblePacks.length
           : section === 'knowledge'
             ? knowledge.items.length
             : teamSecrets.length + personalEnv.length
@@ -694,10 +709,57 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
   const packRows = React.useMemo(
     () =>
       section === 'packs'
-        ? packs.items.filter((pack) => capabilityPackMatchesQuery(pack, query))
+        ? visiblePacks.filter((pack) => capabilityPackMatchesQuery(pack, query))
         : [],
-    [section, packs.items, query],
+    [section, visiblePacks, query],
   )
+  const openPackAuth = useCapabilityPackAuthStore((s) => s.open)
+  const notePackProbes = useCapabilityPackAuthStore((s) => s.noteProbes)
+  const packProbes = useCapabilityPackAuthStore((s) => s.probesByPack)
+  const installedPackKey =
+    section === 'packs'
+      ? packs.items
+          .filter((pack) => pack.installed)
+          .map((pack) => `${pack.slug}:${pack.connectors.map((connector) => connector.key).join(',')}`)
+          .join('|')
+      : ''
+  const packItemsRef = React.useRef(packs.items)
+  packItemsRef.current = packs.items
+
+  React.useEffect(() => {
+    if (section !== 'packs' || !installedPackKey) return
+    let cancelled = false
+    const targets = packItemsRef.current.filter(
+      (pack) => pack.installed && pack.connectors.some((connector) => connector.loginMode !== 'none'),
+    )
+    void (async () => {
+      await Promise.all(
+        targets.map(async (pack) => {
+          const next: Record<string, ConnectorProbe> = {}
+          await Promise.all(
+            pack.connectors
+              .filter((connector) => connector.loginMode !== 'none')
+              .map(async (connector) => {
+                try {
+                  next[connector.key] = await probeManagedConnector(connector)
+                } catch (err) {
+                  next[connector.key] = {
+                    status: 'not_installed',
+                    installedVersion: null,
+                    updateAvailable: false,
+                    detail: err instanceof Error ? err.message : String(err),
+                  }
+                }
+              }),
+          )
+          if (!cancelled) notePackProbes(pack.slug, next)
+        }),
+      )
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [section, installedPackKey, notePackProbes])
 
   const skillRows = React.useMemo((): SkillRow[] => {
     if (section !== 'skills') return []
@@ -1286,7 +1348,31 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
                 icon={Package}
                 title={pack.displayName}
                 subtitle={pack.summary || undefined}
-                badge={pack.installed ? t('teamShare.packsInstalled', 'Installed on this machine') : undefined}
+                badge={
+                  isPendingBuiltinPack(pack) ? (
+                    t('teamShare.packsNotInCatalog', 'Not in the team yet')
+                  ) : connectorsNeedingAuth(pack, packProbes[pack.slug] ?? {}).length > 0 ? (
+                    <span
+                      role="button"
+                      tabIndex={0}
+                      className="shrink-0 rounded-[4px] border border-border bg-paper px-1.5 py-0.5 text-[11px] font-medium text-ink-2"
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        openPackAuth(pack.slug)
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key !== 'Enter' && event.key !== ' ') return
+                        event.preventDefault()
+                        event.stopPropagation()
+                        openPackAuth(pack.slug)
+                      }}
+                    >
+                      {t('teamShare.packsAuthorize', 'Authorize')}
+                    </span>
+                  ) : pack.installed ? (
+                    t('teamShare.packsInstalled', 'Installed on this machine')
+                  ) : undefined
+                }
                 onClick={() => select(section, pack.slug)}
               />
             ))
@@ -1546,7 +1632,7 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
         <WikiMaintainerCard published={wikiPublished} />
       )}
       {section === 'knowledge' && <KnowledgeSyncFooter />}
-
+      <CapabilityPackAuthDialogHost />
     </div>
   )
 }
