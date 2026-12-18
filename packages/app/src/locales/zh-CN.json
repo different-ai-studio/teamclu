@@ -169,6 +169,8 @@
     "packsEmptyConnectors": "这个包没有 CLI 连接器。",
     "packsMissing": "目录里没有这个能力包。",
     "packsMissingSkills": "还有 {{count}} 个企业微信技能不在团队注册表里：{{slugs}}",
+    "packsUnpinnedSkills": "注册表里还有 {{count}} 个企业微信技能没有钉进这个包：{{slugs}}",
+    "packsNoMatch": "没有匹配的能力包",
     "packsSyncSkills": "钉住注册表里已有的技能",
     "packsSkillsSynced": "已把注册表里的企业微信技能钉进这个包。",
     "packsSkillInstallNote": "安装走现有的团队技能安装，装到本机智能体。不会装给团队共享 Agent。",

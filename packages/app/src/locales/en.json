@@ -169,6 +169,8 @@
     "packsEmptyConnectors": "This pack has no CLI connector.",
     "packsMissing": "This capability pack is not in the catalog.",
     "packsMissingSkills": "{{count}} WeCom skills are not in the team registry yet: {{slugs}}",
+    "packsUnpinnedSkills": "{{count}} WeCom skills are in the registry but not pinned yet: {{slugs}}",
+    "packsNoMatch": "No matching capability packs",
     "packsSyncSkills": "Pin registry skills",
     "packsSkillsSynced": "Pinned the WeCom skills that are in the registry.",
     "packsSkillInstallNote": "Install uses the same team skill install as the skills list, onto this machine’s agent. Shared team agents are not installed for you.",
