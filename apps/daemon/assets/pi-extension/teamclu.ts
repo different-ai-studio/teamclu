@@ -450,7 +450,16 @@ function redactToolResult(
   return { content: nextContent, structuredContent: nextStructured };
 }
 
-const sessionPromptAppendByCacheKey = new Map<string, string>();
+interface CachedSessionPrompt {
+  rosterVersion: string;
+  append: string;
+}
+
+// One append per host generation and backend session. The value stays put
+// until the roster fingerprint changes: rewriting the system prompt drops the
+// provider prompt cache (#1821), and a join/leave/rename is the only change
+// that has to show up in `Participants:` (#2403).
+const sessionPromptAppendByCacheKey = new Map<string, CachedSessionPrompt>();
 
 function sessionPromptCacheKey(backendSessionId: string): string | undefined {
   const generationId = process.env.TEAMCLU_HOST_GENERATION_ID?.trim();
@@ -461,10 +470,7 @@ function sessionPromptCacheKey(backendSessionId: string): string | undefined {
 
 async function fetchSessionPromptAppend(backendSessionId: string): Promise<string | undefined> {
   const cacheKey = sessionPromptCacheKey(backendSessionId);
-  if (cacheKey) {
-    const cached = sessionPromptAppendByCacheKey.get(cacheKey);
-    if (cached) return cached;
-  }
+  const cached = cacheKey ? sessionPromptAppendByCacheKey.get(cacheKey) : undefined;
 
   const baseUrl = process.env.TEAMCLU_RUNTIME_CONTEXT_URL?.trim()?.replace(/\/$/, "");
   const token = process.env.TEAMCLU_RUNTIME_CONTEXT_TOKEN?.trim();
@@ -472,7 +478,7 @@ async function fetchSessionPromptAppend(backendSessionId: string): Promise<strin
   const backendKind = process.env.TEAMCLU_AGENT_BACKEND?.trim();
   const sessionId = backendSessionId.trim();
   if (!baseUrl || !token || !generationId || !backendKind || !sessionId) {
-    return undefined;
+    return cached?.append;
   }
   try {
     const resp = await fetch(`${baseUrl}/internal/runtime-context/session-prompt`, {
@@ -485,25 +491,35 @@ async function fetchSessionPromptAppend(backendSessionId: string): Promise<strin
         backendSessionId: sessionId,
         hostGenerationId: generationId,
         backendKind,
+        ...(cached?.rosterVersion ? { knownRosterVersion: cached.rosterVersion } : {}),
       }),
     });
     if (!resp.ok) {
-      return undefined;
+      return cached?.append;
     }
     const body = (await resp.json()) as {
       appendSystemPrompt?: string;
       rosterResolved?: boolean;
+      rosterVersion?: string;
+      rosterUnchanged?: boolean;
     };
-    const append = String(body?.appendSystemPrompt ?? "").trim();
-    if (!append) {
-      return undefined;
+    const version = String(body?.rosterVersion ?? "").trim();
+    // Same roster: keep the bytes already injected. A freshly built append can
+    // differ in the app-workspace snapshot even when the seats did not, and
+    // that would bust the prompt cache on a turn that changed nothing.
+    if (cached && version && version === cached.rosterVersion) {
+      return cached.append;
     }
-    if (cacheKey && body.rosterResolved === true) {
-      sessionPromptAppendByCacheKey.set(cacheKey, append);
+    const append = String(body?.appendSystemPrompt ?? "").trim();
+    if (!append || body?.rosterResolved !== true || !version) {
+      return cached?.append;
+    }
+    if (cacheKey) {
+      sessionPromptAppendByCacheKey.set(cacheKey, { rosterVersion: version, append });
     }
     return append;
   } catch {
-    return undefined;
+    return cached?.append;
   }
 }
 

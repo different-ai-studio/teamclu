@@ -2043,12 +2043,36 @@ mod tests {
         assert_eq!(ok["teamcluSessionId"], "teamclu-prompt");
         assert_eq!(ok["agentDisplayName"], "小助手");
         assert_eq!(ok["rosterResolved"], true);
+        assert_eq!(ok["rosterUnchanged"], false);
+        let version = ok["rosterVersion"].as_str().unwrap();
+        assert!(version.contains("Alice"));
         assert!(ok["appendSystemPrompt"]
             .as_str()
             .unwrap()
             .contains("Your display name is \"小助手\""));
         let participants = ok["participants"].as_array().unwrap();
         assert_eq!(participants.len(), 2);
+
+        let mut body = serde_json::to_value(ResolveRuntimeContextRequest {
+            backend_session_id: "backend-pi".into(),
+            host_generation_id: "gen-prompt".into(),
+            backend_kind: "pi".into(),
+        })
+        .unwrap();
+        body["knownRosterVersion"] = serde_json::Value::String(version.to_string());
+        let unchanged: serde_json::Value = client
+            .post(format!("{base}/internal/runtime-context/session-prompt"))
+            .bearer_auth(&token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(unchanged["rosterUnchanged"], true);
+        assert_eq!(unchanged["rosterVersion"], version);
+        assert_eq!(unchanged["appendSystemPrompt"], "");
 
         handle.shutdown().await;
     }
