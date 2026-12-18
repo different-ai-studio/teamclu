@@ -225,7 +225,16 @@ impl CronScheduler {
         self.storage.append_run(&record).await;
         self.revisions.bump_runs();
 
-        let session_key = format!("cron/{}/{}", job.id, run_id);
+        let session_key = if job.reuse_session {
+            format!("cron/{}", job.id)
+        } else {
+            format!("cron/{}/{}", job.id, run_id)
+        };
+        let prepare_opts = CronPrepareSessionOpts {
+            reuse_session: job.reuse_session,
+            shared_session_id: job.shared_session_id.clone(),
+            cron_job_id: Some(job.id.clone()),
+        };
         let working_directory = job
             .workspace_path
             .as_deref()
@@ -238,7 +247,7 @@ impl CronScheduler {
         // runtime is up, so that case does not leave an empty session.
         // Best effort otherwise: prompt-await creates it later if this fails.
         match executor
-            .prepare_session(&session_key, Some(&job.name))
+            .prepare_session(&session_key, Some(&job.name), prepare_opts.clone())
             .await
         {
             Ok(session_id) => {
@@ -279,6 +288,9 @@ impl CronScheduler {
         let request = PromptAwaitRequest {
             session_key: session_key.clone(),
             message: job.payload.message.clone(),
+            reuse_session: job.reuse_session,
+            shared_session_id: job.shared_session_id.clone(),
+            cron_job_id: Some(job.id.clone()),
             job_name: Some(job.name.clone()),
             workspace_root: working_directory.clone(),
             working_directory,
@@ -528,6 +540,8 @@ mod tests {
             last_run_at: None,
             next_run_at: None,
             workspace_path: None,
+            reuse_session: false,
+            shared_session_id: None,
         }
     }
 

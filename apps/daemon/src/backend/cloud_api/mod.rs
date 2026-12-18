@@ -1418,6 +1418,50 @@ impl Backend for CloudApiBackend {
         self.get(&path).await
     }
 
+    async fn cron_reuse_session_eligible(
+        &self,
+        session_id: &str,
+        team_id: &str,
+        cron_job_id: &str,
+    ) -> BackendResult<bool> {
+        #[derive(serde::Deserialize)]
+        struct Head {
+            #[serde(rename = "teamId")]
+            team_id: String,
+            #[serde(default)]
+            source: Option<String>,
+            #[serde(rename = "cronJobId", default)]
+            cron_job_id: Option<String>,
+            #[serde(rename = "archivedAt", default)]
+            archived_at: Option<serde_json::Value>,
+        }
+        let head: Head = match self
+            .get(&format!(
+                "/v1/sessions/{session_id}?teamId={team_id}"
+            ))
+            .await
+        {
+            Ok(h) => h,
+            Err(_) => return Ok(false),
+        };
+        if head.team_id != team_id {
+            return Ok(false);
+        }
+        if head
+            .archived_at
+            .as_ref()
+            .is_some_and(|v| !v.is_null())
+        {
+            return Ok(false);
+        }
+        if head.source.as_deref() == Some("cron") {
+            if head.cron_job_id.as_deref() != Some(cron_job_id) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     async fn fetch_session_with_participants(
         &self,
         session_id: &str,

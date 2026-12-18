@@ -46,6 +46,12 @@ const LEGACY_JOBS_FILE: &str = "cron-jobs.json";
 pub struct PromptAwaitRequest {
     pub session_key: String,
     pub message: String,
+    #[serde(default)]
+    pub reuse_session: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared_session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cron_job_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub job_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -94,6 +100,7 @@ pub trait CronExecutor: Send + Sync {
         &self,
         session_key: &str,
         job_name: Option<&str>,
+        opts: CronPrepareSessionOpts,
     ) -> Result<String, String>;
     /// Drive one turn to completion.
     async fn prompt_await(&self, req: PromptAwaitRequest) -> Result<PromptAwaitResponse, String>;
@@ -265,6 +272,8 @@ impl CronService {
             last_run_at: None,
             next_run_at: None,
             workspace_path,
+            reuse_session: request.reuse_session,
+            shared_session_id: None,
         };
         job.next_run_at = scheduler::compute_next_run(&job, None);
         self.storage.add_job(job.clone()).await;
@@ -301,6 +310,12 @@ impl CronService {
                 }
                 if let Some(delete_after_run) = request.delete_after_run {
                     job.delete_after_run = delete_after_run;
+                }
+                if let Some(reuse_session) = request.reuse_session {
+                    job.reuse_session = reuse_session;
+                    if !reuse_session {
+                        job.shared_session_id = None;
+                    }
                 }
                 job.updated_at = chrono::Utc::now();
             })
@@ -342,6 +357,22 @@ impl CronService {
         tracing::info!(job = %job.id, name = %job.name, "cron: manual run");
         let scheduler = self.scheduler.clone();
         tokio::spawn(async move { scheduler.execute_job(job).await });
+        Ok(())
+    }
+
+    /// Persist the cloud session id reused while `reuse_session` is on.
+    pub async fn set_shared_session_id(
+        &self,
+        job_id: &str,
+        session_id: Option<String>,
+    ) -> Result<(), String> {
+        self.storage
+            .modify_job(job_id, move |job| {
+                job.shared_session_id = session_id;
+                job.updated_at = chrono::Utc::now();
+            })
+            .await?;
+        self.revisions.bump_jobs();
         Ok(())
     }
 
@@ -727,6 +758,7 @@ mod tests {
             },
             delivery: None,
             delete_after_run: false,
+            reuse_session: false,
         }
     }
 
@@ -763,6 +795,36 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("Workspace not found"));
+    }
+
+    #[tokio::test]
+    async fn disabling_reuse_session_clears_shared_session_id() {
+        let (_dir, svc) = service();
+        let job = svc.create_job(sample_request(), None).await.unwrap();
+        svc.set_shared_session_id(&job.id, Some("sess-1".into()))
+            .await
+            .unwrap();
+        svc.storage
+            .modify_job(&job.id, |j| j.reuse_session = true)
+            .await
+            .unwrap();
+
+        let updated = svc
+            .update_job(UpdateCronJobRequest {
+                id: job.id,
+                name: None,
+                description: None,
+                enabled: None,
+                schedule: None,
+                payload: None,
+                delivery: None,
+                delete_after_run: None,
+                reuse_session: Some(false),
+            })
+            .await
+            .unwrap();
+        assert!(!updated.reuse_session);
+        assert!(updated.shared_session_id.is_none());
     }
 
     #[tokio::test]

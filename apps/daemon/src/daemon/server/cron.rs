@@ -168,9 +168,8 @@ impl DaemonServer {
             .ok_or_else(|| anyhow::anyhow!("daemon has no team_id; run `amuxd init` first"))?;
 
         // Look up or create the per-session_key binding (cloud + acp session
-        // ids). With the current "per-run new session" cron semantics every
-        // call hits the create branch, but the lookup-first shape stays so
-        // future code can adopt session reuse without changing the handler.
+        // ids). Stable keys (`cron/<jobId>` when the job reuses a session) hit
+        // the cache; per-run keys (`cron/<jobId>/<runId>`) create each time.
         let (remote_session_id, acp_sid): (String, String) = if let Some(pair) =
             self.cron_sessions.get_pair(parsed.session_key)
         {
@@ -185,11 +184,22 @@ impl DaemonServer {
             // Reuse the cloud session `cron-prepare-session` already created
             // for this run (the common path when Run Now goes through the
             // scheduler); otherwise create it now (e.g. scheduled runs).
+            let cron_job_id = parsed
+                .cron_job_id
+                .as_deref()
+                .or_else(|| Self::cron_job_id_from_session_key(parsed.session_key))
+                .ok_or_else(|| anyhow::anyhow!("cron: could not resolve job id"))?;
             let sb_sid = match self.cron_sessions.take_prepared(parsed.session_key) {
                 Some(prepared) => prepared,
                 None => {
-                    self.create_cron_cloud_session(&team_id, parsed.session_key, parsed.job_name)
-                        .await?
+                    self.resolve_cron_cloud_session_id(
+                        parsed.session_key,
+                        parsed.job_name,
+                        parsed.reuse_session,
+                        parsed.shared_session_id.as_deref(),
+                        cron_job_id,
+                    )
+                    .await?
                 }
             };
 
@@ -613,6 +623,49 @@ Pass it as `reply_token` to the `send_channel_message` tool, together with an ex
     /// + human admins as participants so the desktop can see/open it). Returns
     /// the cloud session id. Shared by `cron-prepare-session` and the
     /// prompt-await create path.
+    /// Pick the cloud session row for this cron turn: reuse when configured
+    /// and still eligible, otherwise create and optionally persist on the job.
+    async fn resolve_cron_cloud_session_id(
+        &mut self,
+        session_key: &str,
+        job_name: Option<&str>,
+        reuse_session: bool,
+        shared_session_id: Option<&str>,
+        cron_job_id: &str,
+    ) -> anyhow::Result<String> {
+        let team_id = self
+            .config
+            .team_id
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("daemon has no team_id; run `amuxd init` first"))?;
+
+        if reuse_session {
+            if let Some(existing) = shared_session_id.filter(|s| !s.is_empty()) {
+                if self
+                    .backend
+                    .cron_reuse_session_eligible(existing, &team_id, cron_job_id)
+                    .await
+                    .unwrap_or(false)
+                {
+                    return Ok(existing.to_string());
+                }
+            }
+        }
+
+        let created = self
+            .create_cron_cloud_session(&team_id, session_key, job_name)
+            .await?;
+
+        if reuse_session {
+            self.cron_service
+                .set_shared_session_id(cron_job_id, Some(created.clone()))
+                .await
+                .map_err(|e| anyhow::anyhow!("persist shared session id: {e}"))?;
+        }
+
+        Ok(created)
+    }
+
     async fn create_cron_cloud_session(
         &self,
         team_id: &str,
@@ -663,6 +716,13 @@ Pass it as `reply_token` to the `send_channel_message` tool, together with an ex
             .get("job_name")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty());
+        let prepare_opts: crate::cron::types::CronPrepareSessionOpts =
+            serde_json::from_value(payload.clone()).unwrap_or_default();
+        let cron_job_id = prepare_opts
+            .cron_job_id
+            .as_deref()
+            .or_else(|| Self::cron_job_id_from_session_key(session_key))
+            .ok_or_else(|| anyhow::anyhow!("cron-prepare-session: missing cron job id"))?;
 
         // Idempotent: if this run's session already exists (prepared or fully
         // paired), return it rather than creating a duplicate.
@@ -687,12 +747,19 @@ Pass it as `reply_token` to the `send_channel_message` tool, together with an ex
         }
 
         let sb_sid = self
-            .create_cron_cloud_session(&team_id, session_key, job_name)
+            .resolve_cron_cloud_session_id(
+                session_key,
+                job_name,
+                prepare_opts.reuse_session,
+                prepare_opts.shared_session_id.as_deref(),
+                cron_job_id,
+            )
             .await?;
         self.cron_sessions.insert_prepared(session_key, &sb_sid);
         info!(
             session_key = %session_key,
             session_id = %sb_sid,
+            reuse_session = prepare_opts.reuse_session,
             "cron: prepared cloud session (eager)"
         );
         Ok(serde_json::json!({ "session_id": sb_sid }))
@@ -1181,6 +1248,7 @@ impl crate::cron::CronExecutor for SockCronExecutor {
         &self,
         session_key: &str,
         job_name: Option<&str>,
+        opts: crate::cron::types::CronPrepareSessionOpts,
     ) -> Result<String, String> {
         let mut payload = serde_json::json!({
             "cmd": "cron-prepare-session",
@@ -1188,6 +1256,13 @@ impl crate::cron::CronExecutor for SockCronExecutor {
         });
         if let Some(name) = job_name.filter(|s| !s.is_empty()) {
             payload["job_name"] = serde_json::Value::String(name.to_string());
+        }
+        if let Ok(extra) = serde_json::to_value(&opts) {
+            if let (Some(base), Some(merge)) = (payload.as_object_mut(), extra.as_object()) {
+                for (k, v) in merge {
+                    base.insert(k.clone(), v.clone());
+                }
+            }
         }
         let v = self
             .call(|reply_tx| super::SockCommand::CronPrepareSession { payload, reply_tx })
@@ -1292,7 +1367,7 @@ mod tests {
         };
         let err = tokio::time::timeout(
             std::time::Duration::from_secs(1),
-            executor.prepare_session("cron/j/r", Some("j")),
+            executor.prepare_session("cron/j/r", Some("j"), Default::default()),
         )
         .await
         .expect("must not wait for the control loop")
@@ -1318,7 +1393,9 @@ mod tests {
             }
         });
         assert_eq!(
-            executor.prepare_session("cron/j/r", None).await.unwrap(),
+            executor.prepare_session("cron/j/r", None, Default::default())
+                .await
+                .unwrap(),
             "s-1"
         );
     }

@@ -434,6 +434,7 @@ export function CronJobDialog({
           payload: formStateToPayload(payloadForm),
           delivery: form.deliveryEnabled ? formStateToDelivery(form) : null,
           deleteAfterRun: form.deleteAfterRun,
+          reuseSession: form.reuseSession,
         }
         await updateJob(request)
       } else {
@@ -445,6 +446,7 @@ export function CronJobDialog({
           payload: formStateToPayload(payloadForm),
           delivery: formStateToDelivery(form),
           deleteAfterRun: form.deleteAfterRun,
+          reuseSession: form.reuseSession,
         }
         const newJob = await addJob(request)
 
@@ -802,6 +804,22 @@ export function CronJobDialog({
                 <ToggleSwitch
                   enabled={form.permissionMode === 'full_access'}
                   onChange={(v) => update({ permissionMode: v ? 'full_access' : 'default' })}
+                />
+              </div>
+              <div className="flex items-center justify-between">
+                <div>
+                  <label className="text-[13px] font-medium">
+                    {t('settings.cron.reuseSession')}
+                  </label>
+                  <p className="text-xs text-muted-foreground">
+                    {form.reuseSession
+                      ? t('settings.cron.reuseSessionOnDesc')
+                      : t('settings.cron.reuseSessionOffDesc')}
+                  </p>
+                </div>
+                <ToggleSwitch
+                  enabled={form.reuseSession}
+                  onChange={(v) => update({ reuseSession: v })}
                 />
               </div>
 

@@ -31,6 +31,12 @@ pub(crate) struct PromptAwaitPayload<'a> {
     /// Silence budget: how long the turn may go without ACP progress. Reset on
     /// every event inside `drive_cron_turn`.
     pub idle_timeout_secs: u64,
+    /// When true, [`session_key`] is stable per job and the turn reuses
+    /// [`shared_session_id`] when still eligible on the cloud.
+    pub reuse_session: bool,
+    pub shared_session_id: Option<String>,
+    /// Desktop-local cron job id; used to persist a rotated shared session id.
+    pub cron_job_id: Option<String>,
 }
 
 pub(crate) fn parse_prompt_await_payload(
@@ -89,6 +95,23 @@ pub(crate) fn parse_prompt_await_payload(
         .unwrap_or(DEFAULT_CRON_IDLE_TIMEOUT_SECS)
         .clamp(30, MAX_CRON_IDLE_TIMEOUT_SECS)
         .min(timeout_secs);
+    let reuse_session = payload
+        .get("reuse_session")
+        .or_else(|| payload.get("reuseSession"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let shared_session_id = payload
+        .get("shared_session_id")
+        .or_else(|| payload.get("sharedSessionId"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let cron_job_id = payload
+        .get("cron_job_id")
+        .or_else(|| payload.get("cronJobId"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
 
     Ok(PromptAwaitPayload {
         session_key,
@@ -101,6 +124,9 @@ pub(crate) fn parse_prompt_await_payload(
         permission_mode,
         timeout_secs,
         idle_timeout_secs,
+        reuse_session,
+        shared_session_id,
+        cron_job_id,
     })
 }
 
