@@ -787,7 +787,7 @@ function buildDaemonInfoCheck(info: DaemonInfoBody | null, probeOk: boolean): Di
       id: 'daemon_info',
       title: '本机服务云同步',
       status: 'warn',
-      message: `Agent 类型上报失败：${advertise.lastError}`,
+      message: `智能体类型上报失败：${advertise.lastError}`,
       hintSection: 'daemonGeneral',
     }
   }

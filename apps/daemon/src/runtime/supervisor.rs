@@ -38,30 +38,34 @@ use crate::runtime::{
 struct InherentSkill {
     dirname: &'static str,
     content: &'static str,
+    /// UI-only sibling of SKILL.md. Agent never reads this.
+    metadata: &'static str,
 }
 
 fn inherent_skills() -> Vec<InherentSkill> {
     vec![
         InherentSkill {
-            dirname: "create-role",
-            content: include_str!("../../../../packages/app/src/lib/skills/create-role/SKILL.md"),
-        },
-        InherentSkill {
             dirname: "app-auth",
             content: include_str!("../../../../packages/app/src/lib/skills/app-auth/SKILL.md"),
+            metadata: include_str!("../../../../packages/app/src/lib/skills/app-auth/.metadata"),
         },
         InherentSkill {
             dirname: "app-actions",
             content: include_str!("../../../../packages/app/src/lib/skills/app-actions/SKILL.md"),
+            metadata: include_str!("../../../../packages/app/src/lib/skills/app-actions/.metadata"),
         },
         InherentSkill {
             dirname: "deploy-app",
             content: include_str!("../../../../packages/app/src/lib/skills/deploy-app/SKILL.md"),
+            metadata: include_str!("../../../../packages/app/src/lib/skills/deploy-app/.metadata"),
         },
         InherentSkill {
             dirname: "open-computer-use",
             content: include_str!(
                 "../../../../packages/app/src/lib/skills/open-computer-use/SKILL.md"
+            ),
+            metadata: include_str!(
+                "../../../../packages/app/src/lib/skills/open-computer-use/.metadata"
             ),
         },
     ]
@@ -316,7 +320,7 @@ fn introspect_command_stale_against(existing: &serde_json::Value, injected: Opti
 }
 
 fn remove_retired_desktop_control_skills(skills_dir: &Path) {
-    for name in ["macos-control", "windows-control"] {
+    for name in ["macos-control", "windows-control", "create-role"] {
         let path = skills_dir.join(name);
         if path.is_dir() {
             let _ = std::fs::remove_dir_all(&path);
@@ -416,6 +420,20 @@ fn ensure_managed_deploy_app_skill(
     Ok(())
 }
 
+fn write_inherent_skill_display_metadata(
+    skill_dir: &Path,
+    metadata: &str,
+) -> Result<(), WorkspaceControlError> {
+    let path = skill_dir.join(".metadata");
+    let bundled = metadata.as_bytes();
+    if std::fs::read(&path).ok().as_deref() == Some(bundled) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(skill_dir).map_err(skill_io)?;
+    std::fs::write(&path, bundled).map_err(skill_io)?;
+    Ok(())
+}
+
 fn ensure_inherent_skills_in_dir(skills_dir: &Path) -> Result<(), WorkspaceControlError> {
     std::fs::create_dir_all(skills_dir).map_err(|e| WorkspaceControlError::Io(e.to_string()))?;
     remove_retired_desktop_control_skills(skills_dir);
@@ -423,19 +441,39 @@ fn ensure_inherent_skills_in_dir(skills_dir: &Path) -> Result<(), WorkspaceContr
     for skill in inherent_skills() {
         if skill.dirname == "deploy-app" {
             ensure_managed_deploy_app_skill(skills_dir, skill.content)?;
-            continue;
+        } else {
+            let skill_dir = skills_dir.join(skill.dirname);
+            let skill_md = skill_dir.join("SKILL.md");
+            if !skill_md.exists() {
+                std::fs::create_dir_all(&skill_dir)
+                    .map_err(|e| WorkspaceControlError::Io(e.to_string()))?;
+                std::fs::write(&skill_md, skill.content)
+                    .map_err(|e| WorkspaceControlError::Io(e.to_string()))?;
+            }
         }
-        let skill_dir = skills_dir.join(skill.dirname);
-        let skill_md = skill_dir.join("SKILL.md");
-        if skill_md.exists() {
-            continue;
-        }
-        std::fs::create_dir_all(&skill_dir)
-            .map_err(|e| WorkspaceControlError::Io(e.to_string()))?;
-        std::fs::write(&skill_md, skill.content)
-            .map_err(|e| WorkspaceControlError::Io(e.to_string()))?;
+        // After SKILL.md so a directory is never left with only `.metadata`
+        // (deploy-app would treat that as a conflicting custom skill).
+        write_inherent_skill_display_metadata(&skills_dir.join(skill.dirname), skill.metadata)?;
     }
     Ok(())
+}
+
+/// Daemon boot: seed bundled inherent skills (`SKILL.md` + UI `.metadata`).
+///
+/// Best-effort — a missing home or a write failure must not block start.
+/// [`prepare_workspace`] calls the same seed; byte-equal `.metadata` is skipped
+/// so a later spawn does not refresh every watched workspace.
+pub fn ensure_inherent_skills() {
+    let skills_dir = match inherent_skills_dir() {
+        Ok(dir) => dir,
+        Err(e) => {
+            warn!(error = %e, "inherent skills: home not available");
+            return;
+        }
+    };
+    if let Err(e) = ensure_inherent_skills_in_dir(&skills_dir) {
+        warn!(error = %e, "seeding inherent skills failed");
+    }
 }
 
 /// Rebuild `<workspace>/team-knowledge` and `team-documents` on every workspace
@@ -1865,6 +1903,59 @@ mod tests {
     }
 
     #[test]
+    fn inherent_display_metadata_is_written_without_touching_existing_skill_md() {
+        let root = tempfile::tempdir().unwrap();
+        let skills = root.path().join("skills");
+        let dir = skills.join("app-actions");
+        std::fs::create_dir_all(&dir).unwrap();
+        let original = "---\nname: app-actions\ndescription: already installed\n---\n";
+        std::fs::write(dir.join("SKILL.md"), original).unwrap();
+        ensure_inherent_skills_in_dir(&skills).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("SKILL.md")).unwrap(),
+            original
+        );
+        let meta = std::fs::read_to_string(dir.join(".metadata")).unwrap();
+        assert!(meta.contains("应用动作"), "{meta}");
+        assert!(!meta.contains("already installed"), "{meta}");
+    }
+
+    #[test]
+    fn inherent_display_metadata_skips_write_when_unchanged() {
+        let root = tempfile::tempdir().unwrap();
+        let skills = root.path().join("skills");
+        ensure_inherent_skills_in_dir(&skills).unwrap();
+        let path = skills.join("app-actions/.metadata");
+        let first = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        ensure_inherent_skills_in_dir(&skills).unwrap();
+        let second = std::fs::metadata(&path).unwrap().modified().unwrap();
+        assert_eq!(first, second);
+        std::fs::write(&path, "{\"title\":\"stale\"}\n").unwrap();
+        ensure_inherent_skills_in_dir(&skills).unwrap();
+        let meta = std::fs::read_to_string(&path).unwrap();
+        assert!(meta.contains("应用动作"), "{meta}");
+    }
+
+    #[test]
+    fn inherent_seed_writes_skill_md_and_metadata_together() {
+        let root = tempfile::tempdir().unwrap();
+        let skills = root.path().join("skills");
+        ensure_inherent_skills_in_dir(&skills).unwrap();
+        for skill in inherent_skills() {
+            let dir = skills.join(skill.dirname);
+            assert!(dir.join("SKILL.md").is_file(), "{}", skill.dirname);
+            assert_eq!(
+                std::fs::read(dir.join(".metadata")).unwrap(),
+                skill.metadata.as_bytes(),
+                "{}",
+                skill.dirname
+            );
+        }
+        assert!(!root.path().join("skill-backups").exists());
+    }
+
+    #[test]
     fn deploy_app_skill_is_installed_in_shared_skill_directory() {
         let home = tempfile::tempdir().unwrap();
         let _guard = crate::test_brand_env::BrandEnvGuard::set_with_home("teamclu", home.path());
@@ -1883,7 +1974,7 @@ mod tests {
     fn retired_desktop_control_skills_are_replaced_by_open_computer_use() {
         let root = tempfile::tempdir().unwrap();
         let skills = root.path().join("skills");
-        for name in ["macos-control", "windows-control"] {
+        for name in ["macos-control", "windows-control", "create-role"] {
             let dir = skills.join(name);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("SKILL.md"), "old desktop skill").unwrap();
@@ -1891,6 +1982,7 @@ mod tests {
         ensure_inherent_skills_in_dir(&skills).unwrap();
         assert!(!skills.join("macos-control").exists());
         assert!(!skills.join("windows-control").exists());
+        assert!(!skills.join("create-role").exists());
         let body = std::fs::read_to_string(skills.join("open-computer-use/SKILL.md")).unwrap();
         assert!(body.contains("name: open-computer-use"));
     }
@@ -2264,10 +2356,10 @@ mod tests {
 
         assert!(home
             .path()
-            .join(".agents/skills/create-role/SKILL.md")
+            .join(".agents/skills/app-actions/SKILL.md")
             .is_file());
         assert!(
-            !dir.path().join(".teamclu/skills/create-role").exists(),
+            !dir.path().join(".teamclu/skills/app-actions").exists(),
             "inherent skills are no longer seeded per workspace"
         );
         assert!(!dir.path().join(".opencode/skills").exists());
@@ -2332,11 +2424,11 @@ mod tests {
         prepare_workspace(dir.path()).unwrap();
         assert!(home
             .path()
-            .join(".agents/skills/create-role/SKILL.md")
+            .join(".agents/skills/app-actions/SKILL.md")
             .is_file());
         assert!(!dir
             .path()
-            .join(".copilot361/skills/create-role/SKILL.md")
+            .join(".copilot361/skills/app-actions/SKILL.md")
             .exists());
     }
 }

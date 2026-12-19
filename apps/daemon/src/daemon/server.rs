@@ -381,6 +381,8 @@ pub(crate) enum SockCommand {
         payload: serde_json::Value,
         reply_tx: oneshot::Sender<String>,
     },
+    /// Renew WeCom bot leases and drop a connection this device no longer holds.
+    WecomLeaseTick,
     /// Replace `daemon_config.channels.model` — the model every gateway session
     /// starts on when the chat has not set its own with `/model` — persist to
     /// team.toml, and reload the channel manager. An empty string clears it,
@@ -1543,6 +1545,20 @@ impl DaemonServer {
             });
         }
 
+        {
+            let lease_tx = sock_tx.clone();
+            tokio::spawn(async move {
+                let mut tick = tokio::time::interval(Duration::from_secs(45));
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    tick.tick().await;
+                    if lease_tx.send(SockCommand::WecomLeaseTick).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+
         // Idle ACP runtime sweeper. Opt-in via DaemonConfig.idle_runtime_timeout_secs.
         // The sweeper holds an `Arc<AsyncMutex<RuntimeManager>>` clone and calls
         // `evict_idle` once a minute. The terminal MQTT publish is done by the
@@ -2096,11 +2112,26 @@ impl DaemonServer {
                             Some(SockCommand::ChannelSet { payload, reply_tx }) => {
                                 let platform = payload["platform"].as_str().unwrap_or("").to_string();
                                 let config_json = payload["config"].to_string();
-                                let resp = match self.try_save_channel_config(&platform, &config_json).await {
+                                let force = payload["force"].as_bool().unwrap_or(false);
+                                let resp = match self
+                                    .try_save_channel_config(&platform, &config_json, force)
+                                    .await
+                                {
                                     Ok(()) => serde_json::json!({ "ok": true, "platform": platform }),
-                                    Err(e) => serde_json::json!({ "ok": false, "error": e }),
+                                    Err(e) => {
+                                        let conflict = e.contains("already served")
+                                            || e.contains("Pass --force");
+                                        serde_json::json!({
+                                            "ok": false,
+                                            "error": e,
+                                            "code": if conflict { "conflict" } else { "invalid_config" },
+                                        })
+                                    }
                                 };
                                 let _ = reply_tx.send(resp.to_string());
+                            }
+                            Some(SockCommand::WecomLeaseTick) => {
+                                self.tick_wecom_leases().await;
                             }
                             Some(SockCommand::GatewayModelSave { model }) => {
                                 self.save_gateway_model(&model).await;

@@ -96,7 +96,7 @@ describe('createWecomActions', () => {
       enabled: true,
       botId: 'bot',
       secret: 'sec',
-    })
+    }, false)
     expect(reloadChannels).toHaveBeenCalled()
   })
 

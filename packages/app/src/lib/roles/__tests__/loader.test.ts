@@ -28,6 +28,7 @@ vi.mock("@tauri-apps/plugin-fs", () => ({
 
 vi.mock("@/lib/skills/loader", () => ({
   loadAllSkills: (...args: unknown[]) => mockLoadAllSkills(...args),
+  loadSkillDisplayMeta: async () => undefined,
 }))
 
 vi.mock("@/lib/utils", () => ({

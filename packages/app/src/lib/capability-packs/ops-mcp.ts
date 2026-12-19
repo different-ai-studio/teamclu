@@ -29,7 +29,7 @@ export function resolveOpsMcpCapabilityPack(
     pack: {
       slug: OPS_MCP_PACK_SLUG,
       displayName: "Ops MCP",
-      summary: "只读查询杭州 Dev 和 Prod。安装后本机 Agent 接上生产与开发两个远程 MCP，登录用企业微信。",
+      summary: "只读查询杭州 Dev 和 Prod。安装后本机智能体接上生产与开发两个远程 MCP，登录用企业微信。",
       skills: [],
       connectors: [],
     },

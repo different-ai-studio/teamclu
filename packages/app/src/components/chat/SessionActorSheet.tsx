@@ -895,7 +895,7 @@ export function SessionActorPanel({ sessionId, teamId }: SessionActorPanelProps)
                         <input
                           value={query}
                           onChange={(event) => setQuery(event.target.value)}
-                          placeholder={t('chat.actorSheet.searchPlaceholder', '搜索成员或 Agent...')}
+                          placeholder={t('chat.actorSheet.searchPlaceholder', '搜索成员或智能体...')}
                           className="min-w-0 flex-1 bg-transparent text-[12.5px] text-foreground outline-none placeholder:text-muted-foreground"
                         />
                       </div>

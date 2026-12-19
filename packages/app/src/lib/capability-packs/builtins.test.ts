@@ -47,6 +47,7 @@ describe("builtin capability packs", () => {
       "vidu",
       "meitu",
       "libtv",
+      "zhihu",
     ]);
     const feishu = rows[2];
     expect(feishu.displayName).toBe("飞书");

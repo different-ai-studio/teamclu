@@ -401,6 +401,9 @@ pub enum ChannelAction {
         /// JSON object of fields to change (`-` for stdin).
         #[arg(long)]
         config_file: String,
+        /// Take over a WeCom bot that another device in this team is serving.
+        #[arg(long)]
+        force: bool,
     },
     /// Remove a channel: its settings and its stored credentials.
     ///

@@ -27,7 +27,15 @@ const { storeState } = vi.hoisted(() => ({
     wecomIsLoading: false,
     wecomGatewayStatus: { status: 'disconnected', botId: '', errorMessage: '' },
     wecomHasChanges: false,
-    wecomBotStatuses: [] as Array<{ botId: string; connected: boolean; error?: string; lastFrameAt?: string | null }>,
+    wecomBotStatuses: [] as Array<{
+      botId: string
+      connected: boolean
+      error?: string
+      lastFrameAt?: string | null
+      servedByAgentName?: string
+      servedByDeviceId?: string
+      servedByThisDevice?: boolean
+    }>,
     loadWecomConfig: vi.fn(),
     loadWecomBotStatuses: vi.fn(),
     saveWecomConfig: vi.fn(),
@@ -118,6 +126,25 @@ describe('WeComChannel', () => {
     render(<WeComChannel />)
     expandCard()
     expect(screen.getAllByText('Connected')).toHaveLength(2)
+    storeState.wecomBotStatuses = []
+  })
+
+  it('shows which device serves a bot and offers takeover', () => {
+    storeState.wecomBotStatuses = [
+      {
+        botId: 'b1',
+        connected: false,
+        servedByAgentName: 'Agent A',
+        servedByDeviceId: 'device-a',
+        servedByThisDevice: false,
+      },
+    ]
+    render(<WeComChannel />)
+    expandCard()
+    expect(screen.getByTestId('wecom-bot-serving-b1')).toHaveTextContent(
+      'Served by {{agent}} on device {{device}}',
+    )
+    expect(screen.getByTestId('wecom-bot-takeover-b1')).toHaveTextContent('Take over')
     storeState.wecomBotStatuses = []
   })
 

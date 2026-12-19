@@ -31,6 +31,7 @@ import { QUARK_PACK_SLUG } from '@/lib/capability-packs/quarkclouddrive'
 import { remoteMcpPackServers } from '@/lib/capability-packs/remote-mcp-packs'
 import { resolveWecomCapabilityPack } from '@/lib/capability-packs/wecom'
 import { XIAOHONGSHU_PACK_SLUG } from '@/lib/capability-packs/xiaohongshu'
+import { ZHIHU_PACK_SLUG } from '@/lib/capability-packs/zhihu'
 import { useTeamPermissions } from '@/lib/team/team-permissions'
 import { useTeamShareBrowserStore } from '@/stores/team-share-browser'
 import { EMPTY_PROBES, useCapabilityPackAuthStore } from '@/stores/capability-pack-auth'
@@ -113,7 +114,8 @@ function ConnectorCard({
     connector.key === 'douyin-open-cli' ||
     connector.key === 'dreamina' ||
     connector.key === 'bdpan' ||
-    connector.key === 'quarkclouddrive'
+    connector.key === 'quarkclouddrive' ||
+    connector.key === 'zhihu-cli'
       ? { key: 'teamShare.packsSourceOfficial', fallback: 'Source official installer · {{bin}}' }
       : connector.key === 'xhs'
         ? { key: 'teamShare.packsSourceUv', fallback: 'Source uv · {{bin}}' }
@@ -448,6 +450,13 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
               {t(
                 'teamShare.packsQuarkNote',
                 'Install adds the official quarkclouddrive skill and its CLI. Sign-in opens a browser for OAuth and does not store the password. Supported on macOS, Linux, and Windows WSL. Native Windows is not supported.',
+              )}
+            </p>
+          ) : pack.slug === ZHIHU_PACK_SLUG ? (
+            <p className="mt-2 text-[12px] text-muted-foreground">
+              {t(
+                'teamShare.packsZhihuNote',
+                'Install downloads the official Zhihu skill and runs its setup. The command is zhihu-cli. Sign-in opens a Zhihu authorize page and shows a user code; approve it in the browser. The credential is an Access Secret, stored in this machine’s keychain. Windows ARM64 is not supported. A machine with no system keychain needs ZHIHU_ACCESS_SECRET.',
               )}
             </p>
           ) : null}

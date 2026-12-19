@@ -192,6 +192,8 @@
     "packsQuarkNote": "Install adds the official quarkclouddrive skill and its CLI. Sign-in opens a browser for OAuth and does not store the password. Supported on macOS, Linux, and Windows WSL. Native Windows is not supported.",
     "packsQuarkPlatform": "夸克网盘 runs on macOS, Linux, and Windows WSL. Native Windows is not supported.",
     "packsLibtvPlatform": "Install LibTV on a macOS or Linux computer. The official CLI installer does not support Windows.",
+    "packsZhihuNote": "Install downloads the official Zhihu skill and runs its setup. The command is zhihu-cli. Sign-in opens a Zhihu authorize page and shows a user code; approve it in the browser. The credential is an Access Secret, stored in this machine’s keychain. Windows ARM64 is not supported. A machine with no system keychain needs ZHIHU_ACCESS_SECRET.",
+    "packsZhihuLoginHint": "Open the link or scan the QR code, check the user code, and approve it on Zhihu. Keep this panel open until the CLI finishes. The Access Secret stays in this machine’s keychain.",
     "packsDouyinLoginHint": "Scan with Douyin. After you confirm on the phone, click “I have scanned”. The credential stays on this machine.",
     "packsXhsLoginHint": "A QR code is drawn below. Scan it with the Xiaohongshu app. The credential stays on this machine.",
     "packsDouyinConfirm": "I have scanned",
@@ -3540,6 +3542,10 @@
         "botSystemPromptPlaceholder": "Optional system prompt for this bot",
         "botConnected": "Connected",
         "botDisconnected": "Disconnected",
+        "servedByThisDevice": "Served by {{agent}} on this device",
+        "servedByOtherDevice": "Served by {{agent}} on device {{device}}",
+        "botInUseElsewhere": "This bot is already connected on another device. Saving here will be refused unless you take over.",
+        "takeOverBot": "Take over",
         "lastFrameAt": "Last frame",
         "completeMessage": "The bot credential is saved on this device. Turn the gateway on if it is off. You do not need to save again.",
         "connectDesc": "This wizard will guide you through creating a WeCom AI bot and connecting it to {{appName}}. You'll be able to interact with AI directly from WeCom chats.",
@@ -4627,6 +4633,7 @@
       "tauriScopeBodyWindows": "The app does not have filesystem access to {{path}}. Click Retry to re-authorize, or open the folder in File Explorer."
     },
     "builtinLabel": "Built-in",
+    "sourceGlobalAgent": "Global Agent",
     "builtinPath": "~/.agents/skills/ ({{app}} built-in)",
     "roleManagedLabel": "Role"
   },

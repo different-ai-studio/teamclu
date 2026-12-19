@@ -90,6 +90,11 @@ import {
   resolveXiaohongshuCapabilityPack,
   XIAOHONGSHU_PACK_SLUG,
 } from "@/lib/capability-packs/xiaohongshu";
+import {
+  mergeZhihuSkillPins,
+  resolveZhihuCapabilityPack,
+  ZHIHU_PACK_SLUG,
+} from "@/lib/capability-packs/zhihu";
 
 type PinnedSkill = { slug: string; version: number };
 
@@ -144,6 +149,7 @@ const BUILTIN_PACKS: readonly BuiltinPack[] = [
   { slug: VIDU_PACK_SLUG, resolve: resolveViduCapabilityPack, merge: mergeViduSkillPins },
   { slug: MEITU_PACK_SLUG, resolve: resolveMeituCapabilityPack, merge: mergeMeituSkillPins },
   { slug: LIBTV_PACK_SLUG, resolve: resolveLibtvCapabilityPack, merge: mergeLibtvSkillPins },
+  { slug: ZHIHU_PACK_SLUG, resolve: resolveZhihuCapabilityPack, merge: mergeZhihuSkillPins },
 ];
 
 function builtinPack(slug: string): BuiltinPack | undefined {
