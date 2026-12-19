@@ -38,6 +38,10 @@ describe("builtin capability packs", () => {
       "jimeng",
       "baidu-drive",
       "quarkclouddrive",
+      "notion",
+      "linear",
+      "elevenlabs",
+      "canva",
     ]);
     const feishu = rows[2];
     expect(feishu.displayName).toBe("飞书");

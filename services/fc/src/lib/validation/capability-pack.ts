@@ -223,9 +223,10 @@ export function readCapabilityPackWrite(
   if (!opts.partial) {
     const skills = out.skills ?? [];
     const connectors = out.connectors ?? [];
-    // Ops MCP is a remote HTTP server, not an npm CLI. The client installs
-    // the two official URLs through the team MCP catalog.
-    if (skills.length === 0 && connectors.length === 0 && out.slug !== "ops-mcp") {
+    // These official packs are MCP servers, not npm CLIs. The client installs
+    // the official URLs or local command through the team MCP catalog.
+    const mcpOnly = new Set(["ops-mcp", "jianying", "notion", "linear", "canva"]);
+    if (skills.length === 0 && connectors.length === 0 && !mcpOnly.has(out.slug ?? "")) {
       fail("a pack needs at least one skill or one connector");
     }
   }

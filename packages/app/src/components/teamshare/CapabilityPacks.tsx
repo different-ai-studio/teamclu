@@ -23,10 +23,12 @@ import {
 } from '@/lib/capability-packs/builtins'
 import { BAIDU_DRIVE_PACK_SLUG } from '@/lib/capability-packs/baidu-drive'
 import { DOUYIN_PACK_SLUG } from '@/lib/capability-packs/douyin'
+import { ELEVENLABS_PACK_SLUG } from '@/lib/capability-packs/elevenlabs'
 import { JIANYING_MCP_SERVER, JIANYING_PACK_SLUG } from '@/lib/capability-packs/jianying'
 import { JIMENG_PACK_SLUG } from '@/lib/capability-packs/jimeng'
 import { OPS_MCP_PACK_SLUG, OPS_MCP_SERVERS } from '@/lib/capability-packs/ops-mcp'
 import { QUARK_PACK_SLUG } from '@/lib/capability-packs/quarkclouddrive'
+import { remoteMcpPackServers } from '@/lib/capability-packs/remote-mcp-packs'
 import { resolveWecomCapabilityPack } from '@/lib/capability-packs/wecom'
 import { XIAOHONGSHU_PACK_SLUG } from '@/lib/capability-packs/xiaohongshu'
 import { useTeamPermissions } from '@/lib/team/team-permissions'
@@ -427,6 +429,13 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
                 'Install runs the official Dreamina installer. The command is dreamina. Authorize in the browser, then click “I have authorized”. On Windows, Git Bash has to be installed first. The sign-in stays on this machine.',
               )}
             </p>
+          ) : pack.slug === ELEVENLABS_PACK_SLUG ? (
+            <p className="mt-2 text-[12px] text-muted-foreground">
+              {t(
+                'teamShare.packsElevenlabsNote',
+                'Install adds the official ElevenLabs CLI. Sign-in opens a browser on this machine. Official skills are pinned when the team registry already has them. The hosted MCP needs a client metadata document TeamClu does not publish, so this pack uses the CLI.',
+              )}
+            </p>
           ) : pack.slug === BAIDU_DRIVE_PACK_SLUG ? (
             <p className="mt-2 text-[12px] text-muted-foreground">
               {t(
@@ -454,6 +463,13 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
               {t(
                 'teamShare.packsJianyingNote',
                 'Install adds the local 剪映 MCP for this machine’s agent. It runs on the macOS or Windows computer where 剪映 is installed. Sign-in stays in the 剪映 app. The companion skill is pinned when the team registry already has jianying-create. The official guide does not publish a download URL for the skill zip, so this pack does not fetch it.',
+              )}
+            </p>
+          ) : remoteMcpPackServers(pack.slug) ? (
+            <p className="mt-2 text-[12px] text-muted-foreground">
+              {t(
+                'teamShare.packsRemoteOauthMcpNote',
+                'Install adds the official remote MCP for this machine’s agent. The first connection opens the vendor’s browser sign-in. Tokens stay on this machine.',
               )}
             </p>
           ) : (
@@ -485,6 +501,16 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
                   {JIANYING_MCP_SERVER.command} {JIANYING_MCP_SERVER.args.join(' ')}
                 </div>
               </li>
+            </ul>
+          ) : remoteMcpPackServers(pack.slug) ? (
+            <ul className="space-y-2">
+              {remoteMcpPackServers(pack.slug)?.map((server) => (
+                <li key={server.name} className="text-[12.5px] text-ink-2">
+                  <span className="font-mono">{server.name}</span>
+                  <span className="text-faint"> · {server.description}</span>
+                  <div className="font-mono text-[11px] text-muted-foreground">{server.url}</div>
+                </li>
+              ))}
             </ul>
           ) : pack.connectors.length === 0 ? (
             <p className="text-[12.5px] text-muted-foreground">

@@ -106,6 +106,7 @@ import {
   removeManagedConnector,
 } from '@/lib/daemon/capability-connectors'
 import { ensureOpsMcpCatalog, OPS_MCP_PACK_SLUG, OPS_MCP_SERVERS } from '@/lib/capability-packs/ops-mcp'
+import { ensureRemoteMcpPackCatalog, remoteMcpPackServers } from '@/lib/capability-packs/remote-mcp-packs'
 import {
   BAIDU_DRIVE_PACK_SLUG,
   baiduDriveInstallAllowed,
@@ -2554,6 +2555,28 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
       }
       await get().loadSection('mcp', { force: true }).catch(() => {})
     }
+    if (remoteMcpPackServers(pack.slug)) {
+      try {
+        const names = await ensureRemoteMcpPackCatalog(pack.slug, {
+          list: () => getBackend().teamMcp.listTeamMcpServers(teamId),
+          create: (input) => getBackend().teamMcp.createTeamMcpServer(teamId, input),
+        })
+        for (const name of names ?? []) {
+          await manageAgent({
+            teamId,
+            actorId: localActorId,
+            scope: 'mcp:install',
+            kind: AgentCapabilityKind.AGENT_MCP,
+            action: AgentCapabilityAction.INSTALL_TEAM_ITEM,
+            itemId: name,
+            timeoutMs: AGENT_MUTATION_TIMEOUT_MS,
+          })
+        }
+      } catch (err) {
+        failures.push(`${pack.slug}: ${err instanceof Error ? err.message : String(err)}`)
+      }
+      await get().loadSection('mcp', { force: true }).catch(() => {})
+    }
     if (failures.length) throw new Error(failures.join('\n'))
     await getBackend().capabilityPacks.installCapabilityPack(teamId, slug)
     await get().reconcileSkills().catch(() => {})
@@ -2608,29 +2631,35 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
         await get().loadSection('mcp', { force: true }).catch(() => {})
       }
     }
-    if (slug === JIANYING_PACK_SLUG) {
+    if (slug === JIANYING_PACK_SLUG || remoteMcpPackServers(slug)) {
       const { getLocalDaemonActorId } = await import('@/lib/daemon/daemon-agent-admin')
       const resolved = await getLocalDaemonActorId()
       if (resolved) noteLocalDaemonActorId(resolved)
       const localActorId = resolved ?? getKnownLocalDaemonActorId()
+      const servers =
+        slug === JIANYING_PACK_SLUG
+          ? [JIANYING_MCP_SERVER.name]
+          : (remoteMcpPackServers(slug) ?? []).map((server) => server.name)
       if (!localActorId) {
         removals.push(
-          'jianying: ' +
+          `${slug}: ` +
             i18n.t('teamShare.packsNeedLocalAgent', 'This machine’s agent is not ready yet. Start amuxd, then try again.'),
         )
       } else {
-        try {
-          await manageAgent({
-            teamId,
-            actorId: localActorId,
-            scope: 'mcp:uninstall',
-            kind: AgentCapabilityKind.AGENT_MCP,
-            action: AgentCapabilityAction.UNINSTALL_TEAM_ITEM,
-            itemId: JIANYING_MCP_SERVER.name,
-            timeoutMs: AGENT_MUTATION_TIMEOUT_MS,
-          })
-        } catch (err) {
-          removals.push(`jianying: ${err instanceof Error ? err.message : String(err)}`)
+        for (const name of servers) {
+          try {
+            await manageAgent({
+              teamId,
+              actorId: localActorId,
+              scope: 'mcp:uninstall',
+              kind: AgentCapabilityKind.AGENT_MCP,
+              action: AgentCapabilityAction.UNINSTALL_TEAM_ITEM,
+              itemId: name,
+              timeoutMs: AGENT_MUTATION_TIMEOUT_MS,
+            })
+          } catch (err) {
+            removals.push(`${name}: ${err instanceof Error ? err.message : String(err)}`)
+          }
         }
         await get().loadSection('mcp', { force: true }).catch(() => {})
       }

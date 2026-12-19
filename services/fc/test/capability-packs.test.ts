@@ -175,6 +175,13 @@ test("a pack needs a skill or a connector, and cannot list a skill twice", () =>
   );
   assert.deepEqual(ops.skills, []);
   assert.deepEqual(ops.connectors, []);
+  for (const slug of ["jianying", "notion", "linear", "canva"]) {
+    const pack = readCapabilityPackWrite(
+      { slug, displayName: slug, summary: "", skills: [], connectors: [] },
+      { partial: false },
+    );
+    assert.equal(pack.slug, slug);
+  }
   assert.throws(
     () =>
       readCapabilityPackWrite(
