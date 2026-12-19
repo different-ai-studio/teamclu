@@ -19,6 +19,9 @@ mod stream;
 #[path = "seatalk_cursor.rs"]
 mod cursor;
 
+#[path = "seatalk_media.rs"]
+mod media;
+
 pub use cursor::CursorStore;
 
 const SEATALK_API_BASE: &str = "https://openapi.seatalk.io";
@@ -1212,11 +1215,7 @@ async fn enrich_inbound(
     inbound: &mut crate::driver::InboundMessage,
 ) {
     let message = &payload["message"];
-    if let Some(url) = image_url(message) {
-        inbound
-            .attachments
-            .push(deferred_image(ctx.client.clone(), url, "image.jpg"));
-    }
+    attach_current_images(ctx, message, inbound);
 
     let quoted_id = optional_id(message["quoted_message_id"].as_str()).map(str::to_string);
     if let Some(quoted_id) = quoted_id.as_deref() {
@@ -1269,27 +1268,26 @@ async fn enrich_inbound(
             let mut included = history.unread;
             let mut image_failures = 0usize;
             for message in &mut included {
-                let Some(url) = message.image_url.clone() else {
+                if message.images.is_empty() {
                     continue;
-                };
-                let filename = message
-                    .image_name
-                    .clone()
-                    .unwrap_or_else(|| image_filename(&message.message_id));
-                match ctx.client.download_media(&url).await {
-                    Ok((bytes, mime)) => {
-                        message.body = format!("[image: {filename}]");
-                        inbound.attachments.push(ready_image(filename, bytes, mime));
-                    }
-                    Err(error) => {
-                        image_failures += 1;
-                        message.body = "[image]".to_string();
-                        eprintln!(
-                            "[SeaTalk] thread image {} skipped: {error}",
-                            message.message_id
-                        );
+                }
+                let mut results = Vec::with_capacity(message.images.len());
+                for image in &message.images {
+                    match ctx.client.download_media(&image.url).await {
+                        Ok(downloaded) => results.push(Ok(downloaded)),
+                        Err(error) => {
+                            image_failures += 1;
+                            eprintln!(
+                                "[SeaTalk] thread image {} skipped: {error}",
+                                message.message_id
+                            );
+                            results.push(Err(error));
+                        }
                     }
                 }
+                inbound
+                    .attachments
+                    .extend(apply_history_image_downloads(message, results));
             }
             // A bare @ is empty once the leading mention is removed. Leaving it
             // in the prefix is what made the next bare @ look like new context.
@@ -1373,22 +1371,28 @@ async fn resolve_quote(
     message_id: &str,
 ) -> Result<(String, Vec<crate::driver::InboundAttachment>), String> {
     let message = client.get_message(message_id).await?;
-    // The API returns the message fields at the top level. Keep mentions in
-    // the original quote: they are context, not an address to this bot.
-    match message["tag"].as_str() {
-        Some("text") => {
-            let text = message["text"]["plain_text"]
-                .as_str()
-                .or_else(|| message["text"]["content"].as_str())
-                .filter(|text| !text.trim().is_empty())
-                .ok_or_else(|| {
-                    "引用消息没有可读取的文字；请直接发送需要处理的文字。".to_string()
-                })?;
-            Ok((text.to_string(), Vec::new()))
+    // get_message returns message fields at the top level (`message` there is
+    // the API error string). The parser does not unwrap a callback envelope.
+    quote_message(client, message_id, &message).await
+}
+
+async fn quote_message(
+    client: &SeaTalkClient,
+    message_id: &str,
+    message: &serde_json::Value,
+) -> Result<(String, Vec<crate::driver::InboundAttachment>), String> {
+    // Keep mentions in the original quote: they are context, not an address
+    // to this bot.
+    let parsed = media::parse_message(message);
+    match parsed.tag.as_str() {
+        "text" => {
+            if parsed.text.trim().is_empty() {
+                return Err("引用消息没有可读取的文字；请直接发送需要处理的文字。".into());
+            }
+            Ok((parsed.text, Vec::new()))
         }
-        Some("image") => {
-            let url =
-                image_url(&message).ok_or_else(|| "引用的图片没有可下载的地址".to_string())?;
+        "image" => {
+            let url = image_url(message).ok_or_else(|| "引用的图片没有可下载的地址".to_string())?;
             let (bytes, mime) = client.download_media(url).await?;
             let filename = image_filename(message_id);
             Ok((
@@ -1396,8 +1400,41 @@ async fn resolve_quote(
                 vec![ready_image(filename, bytes, mime)],
             ))
         }
+        "media_text" => quote_media_text(client, message_id, &parsed).await,
         _ => Err("引用的消息不是文本；请直接发送需要处理的文字。".into()),
     }
+}
+
+async fn quote_media_text(
+    client: &SeaTalkClient,
+    message_id: &str,
+    parsed: &media::ParsedMessage,
+) -> Result<(String, Vec<crate::driver::InboundAttachment>), String> {
+    let caption = if parsed.text.trim().is_empty() {
+        ""
+    } else {
+        parsed.text.as_str()
+    };
+    let body = media::media_text_body(caption, message_id, parsed);
+    if body.trim().is_empty() {
+        return Err("引用的消息没有可读取的内容；请直接发送需要处理的文字。".into());
+    }
+    let planned: Vec<(usize, String)> = parsed
+        .images()
+        .map(|image| (image.index, image.url.clone()))
+        .collect();
+    let mut attachments = Vec::with_capacity(planned.len());
+    for (index, url) in planned {
+        // One failed image fails the quote. A partial caption would answer
+        // without the message the user pointed at.
+        let (bytes, mime) = client.download_media(&url).await?;
+        attachments.push(ready_image(
+            media::media_image_filename(message_id, index),
+            bytes,
+            mime,
+        ));
+    }
+    Ok((body, attachments))
 }
 
 fn parse_history_message(value: &serde_json::Value) -> Option<cursor::HistoryMessage> {
@@ -1407,14 +1444,14 @@ fn parse_history_message(value: &serde_json::Value) -> Option<cursor::HistoryMes
         .or_else(|| value["message_sent_time"].as_u64().map(|n| n as i64))
         .unwrap_or(0);
     let sender = history_sender(&value["sender"]);
-    let (body, image_url, image_name) = history_body(value, &message_id);
+    let (body, images, standalone_image) = history_body(value, &message_id);
     Some(cursor::HistoryMessage {
         message_id,
         sent_time,
         sender,
         body,
-        image_url,
-        image_name,
+        images,
+        standalone_image,
     })
 }
 
@@ -1436,29 +1473,39 @@ fn history_sender(sender: &serde_json::Value) -> String {
 fn history_body(
     message: &serde_json::Value,
     message_id: &str,
-) -> (String, Option<String>, Option<String>) {
-    match message["tag"].as_str() {
-        Some("image") => {
+) -> (String, Vec<cursor::HistoryImage>, bool) {
+    let parsed = media::parse_message(message);
+    match parsed.tag.as_str() {
+        "image" => {
             let name = image_filename(message_id);
-            (
-                format!("[image: {name}]"),
-                image_url(message).map(str::to_string),
-                Some(name),
-            )
+            let images = image_url(message)
+                .map(|url| cursor::HistoryImage {
+                    url: url.to_string(),
+                    name: name.clone(),
+                })
+                .into_iter()
+                .collect();
+            (format!("[image: {name}]"), images, true)
         }
-        Some("file") => {
+        "media_text" => {
+            let caption = strip_leading_mentions(&parsed.text);
+            let body = media::media_text_body(&caption, message_id, &parsed);
+            let images = parsed
+                .images()
+                .map(|image| cursor::HistoryImage {
+                    url: image.url.clone(),
+                    name: media::media_image_filename(message_id, image.index),
+                })
+                .collect();
+            (body, images, false)
+        }
+        "file" => {
             let name = optional_id(message["file"]["filename"].as_str()).unwrap_or("file");
-            (format!("[file: {name}]"), None, None)
+            (format!("[file: {name}]"), Vec::new(), false)
         }
-        Some("video") => ("[video]".to_string(), None, None),
-        Some("text") | None => {
-            let text = message["text"]["plain_text"]
-                .as_str()
-                .or_else(|| message["text"]["content"].as_str())
-                .unwrap_or("");
-            (strip_leading_mentions(text), None, None)
-        }
-        Some(tag) => (format!("[{tag}]"), None, None),
+        "video" => ("[video]".to_string(), Vec::new(), false),
+        "text" | "" => (strip_leading_mentions(&parsed.text), Vec::new(), false),
+        tag => (format!("[{tag}]"), Vec::new(), false),
     }
 }
 
@@ -1647,6 +1694,12 @@ async fn handle_callback_event(
             enrich_inbound(ctx, payload, &mut inbound).await;
             let (chat, thread) = decode_conv_id(&inbound.conversation.id);
             let route_scope = if thread.is_some() { "thread" } else { "group" };
+            let (tag, text_len, images, parse_issues) =
+                inbound_content_stats(&event["event"]["message"]);
+            println!("{}", content_log_line(&tag, text_len, images, parse_issues));
+            if tag == "media_text" && text_len == 0 && images == 0 {
+                println!("{}", empty_media_text_log(&event_id));
+            }
             println!(
                 "[SeaTalk] seatalk inbound normalized event_type={event_type} event_id={event_id} group_id={chat} thread_id={} route_scope={route_scope}",
                 thread.unwrap_or("-")
@@ -1675,23 +1728,107 @@ fn optional_id(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|s| !s.is_empty())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn extract_message_text(message: &serde_json::Value) -> String {
-    let raw = message["text"]["plain_text"]
-        .as_str()
-        .or_else(|| message["text"]["content"].as_str())
-        .unwrap_or("");
-    let text = strip_leading_mentions(raw);
+    let parsed = media::parse_message(message);
+    if parsed.tag == "media_text" {
+        let message_id = optional_id(message["message_id"].as_str()).unwrap_or("");
+        let caption = strip_leading_mentions(&parsed.text);
+        return media::media_text_body(&caption, message_id, &parsed);
+    }
+    let text = strip_leading_mentions(&parsed.text);
     if !text.is_empty() {
         return text;
     }
-    // An image mention has no caption. A placeholder keeps the core from
+    // A standalone image has no caption. A placeholder keeps the core from
     // dropping it as an empty message before the bytes are attached.
-    if message["tag"].as_str() == Some("image") {
+    // `media_text` uses named markers from `media_text_body` instead.
+    if parsed.tag == "image" {
         "[image]".to_string()
     } else {
         String::new()
     }
+}
+
+fn attach_current_images(
+    ctx: &HandlerContext,
+    message: &serde_json::Value,
+    inbound: &mut crate::driver::InboundMessage,
+) {
+    let parsed = media::parse_message(message);
+    if parsed.tag == "media_text" {
+        let message_id = optional_id(message["message_id"].as_str()).unwrap_or("");
+        for image in parsed.images() {
+            inbound.attachments.push(deferred_image(
+                ctx.client.clone(),
+                &image.url,
+                &media::media_image_filename(message_id, image.index),
+            ));
+        }
+        return;
+    }
+    if let Some(url) = image_url(message) {
+        inbound
+            .attachments
+            .push(deferred_image(ctx.client.clone(), url, "image.jpg"));
+    }
+}
+
+/// Download results for one history message. A standalone image still replaces
+/// its body on failure. `media_text` keeps the caption and every successful
+/// marker, and rewrites only the image that failed.
+fn apply_history_image_downloads(
+    message: &mut cursor::HistoryMessage,
+    results: Vec<Result<(Vec<u8>, String), String>>,
+) -> Vec<crate::driver::InboundAttachment> {
+    let mut attachments = Vec::new();
+    let mut failed = Vec::new();
+    let mut results = results.into_iter();
+    for image in &message.images {
+        match results.next() {
+            Some(Ok((bytes, mime))) => {
+                attachments.push(ready_image(image.name.clone(), bytes, mime));
+            }
+            _ => failed.push(image.name.clone()),
+        }
+    }
+    if message.standalone_image {
+        if failed.is_empty() {
+            if let Some(image) = message.images.first() {
+                message.body = format!("[image: {}]", image.name);
+            }
+        } else {
+            message.body = "[image]".to_string();
+        }
+    } else {
+        for name in failed {
+            let marker = format!("[image: {name}]");
+            message.body = message.body.replacen(&marker, "[image unavailable]", 1);
+        }
+    }
+    attachments
+}
+
+fn inbound_content_stats(message: &serde_json::Value) -> (String, usize, usize, usize) {
+    let parsed = media::parse_message(message);
+    let text_len = extract_message_text(message).chars().count();
+    let images = if parsed.tag == "image" {
+        usize::from(image_url(message).is_some())
+    } else {
+        parsed.image_count()
+    };
+    let parse_issues = parsed.issue_count();
+    (parsed.tag, text_len, images, parse_issues)
+}
+
+fn content_log_line(tag: &str, text_len: usize, images: usize, parse_issues: usize) -> String {
+    let tag = if tag.is_empty() { "-" } else { tag };
+    format!(
+        "[SeaTalk] inbound content tag={tag} text_len={text_len} images={images} parse_issues={parse_issues}"
+    )
+}
+
+fn empty_media_text_log(event_id: &str) -> String {
+    format!("[SeaTalk] media_text has no readable content event_id={event_id}")
 }
 
 /// Remove leading `@BotName` / `@all` tokens that SeaTalk includes in plain_text
@@ -2077,11 +2214,10 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(parsed.sender, "a@b.com");
-        assert_eq!(
-            parsed.image_url.as_deref(),
-            Some("https://cdn.example/a.png")
-        );
-        assert_eq!(parsed.image_name.as_deref(), Some("image-img1.jpg"));
+        assert!(parsed.standalone_image);
+        assert_eq!(parsed.images.len(), 1);
+        assert_eq!(parsed.images[0].url, "https://cdn.example/a.png");
+        assert_eq!(parsed.images[0].name, "image-img1.jpg");
         assert!(parsed.body.starts_with("[image:"));
     }
 
@@ -2588,5 +2724,677 @@ mod tests {
             env.header.as_ref().and_then(|h| h["token"].as_str()),
             Some("t1")
         );
+    }
+
+    fn image_item(url: &str) -> serde_json::Value {
+        json!({"type": "image", "content": url})
+    }
+
+    fn media_text_value(
+        message_id: &str,
+        caption: serde_json::Value,
+        media_list: serde_json::Value,
+    ) -> serde_json::Value {
+        json!({
+            "message_id": message_id,
+            "tag": "media_text",
+            "media_text": {
+                "caption": caption,
+                "media_list": media_list
+            }
+        })
+    }
+
+    fn dm_media_event(
+        event_id: &str,
+        employee_code: &str,
+        message: serde_json::Value,
+    ) -> serde_json::Value {
+        json!({
+            "event_type": "message_from_bot_subscriber",
+            "event_id": event_id,
+            "event": {
+                "employee_code": employee_code,
+                "email": "user@example.com",
+                "message": message
+            }
+        })
+    }
+
+    fn group_media_event(
+        event_id: &str,
+        group_id: &str,
+        thread_id: Option<&str>,
+        message: serde_json::Value,
+    ) -> serde_json::Value {
+        let mut message = message;
+        message["sender"] = json!({ "employee_code": "e1", "email": "a@b.com" });
+        if let Some(thread_id) = thread_id {
+            message["thread_id"] = json!(thread_id);
+        }
+        json!({
+            "event_type": "new_mentioned_message_received_from_group_chat",
+            "event_id": event_id,
+            "event": {
+                "group_id": group_id,
+                "message": message
+            }
+        })
+    }
+
+    fn test_ctx() -> HandlerContext {
+        HandlerContext {
+            config: Arc::new(RwLock::new(SeaTalkConfig::default())),
+            client: Arc::new(SeaTalkClient::new("app".into(), "secret".into())),
+            processed_events: Arc::new(RwLock::new(ProcessedMessageTracker::new(32))),
+            inbound_sink: None,
+            app_id: "app".into(),
+            cursors: None,
+        }
+    }
+
+    async fn enriched(event: &serde_json::Value) -> crate::driver::InboundMessage {
+        let mut inbound = normalize_event(event).expect("event should normalize");
+        enrich_inbound(&test_ctx(), &event["event"], &mut inbound).await;
+        inbound
+    }
+
+    fn assert_deferred_names(msg: &crate::driver::InboundMessage, names: &[&str]) {
+        assert_eq!(msg.attachments.len(), names.len());
+        for (attachment, name) in msg.attachments.iter().zip(names) {
+            assert_eq!(attachment.filename, *name);
+            assert!(
+                matches!(
+                    attachment.source,
+                    crate::driver::AttachmentSource::Deferred(_)
+                ),
+                "current-input images stay deferred"
+            );
+            assert!(
+                msg.text.contains(&format!("[image: {name}]")),
+                "marker for {name} missing from {}",
+                msg.text
+            );
+        }
+    }
+
+    struct Collect(std::sync::Mutex<Vec<crate::driver::InboundMessage>>);
+
+    #[async_trait::async_trait]
+    impl crate::driver::InboundSink for Collect {
+        async fn accept(&self, msg: crate::driver::InboundMessage) {
+            self.0.lock().expect("sink lock").push(msg);
+        }
+    }
+
+    #[tokio::test]
+    async fn private_media_text_delivers_caption_and_one_image_together() {
+        let event = dm_media_event(
+            "evt-caption-one",
+            "e99",
+            media_text_value(
+                "msg-caption-one",
+                json!({"content": "看一下这张图"}),
+                json!([image_item("https://cdn.example/synthetic-a.png")]),
+            ),
+        );
+        let msg = enriched(&event).await;
+        let name = media::media_image_filename("msg-caption-one", 0);
+        assert_eq!(msg.external_message_id, "evt-caption-one");
+        assert_eq!(
+            msg.conversation.kind,
+            crate::driver::ConversationKind::Direct
+        );
+        assert_eq!(msg.text, format!("看一下这张图\n[image: {name}]"));
+        assert_deferred_names(&msg, &[&name]);
+        assert_ne!(msg.attachments[0].filename, "image.jpg");
+    }
+
+    #[tokio::test]
+    async fn private_media_text_keeps_every_image_in_list_order() {
+        let message_id = "synthetic-message-id-that-is-longer-than-twenty-four";
+        let event = dm_media_event(
+            "evt-caption-many",
+            "e99",
+            media_text_value(
+                message_id,
+                json!({"content": "两张图"}),
+                json!([
+                    image_item("https://cdn.example/synthetic-a.png"),
+                    image_item("https://cdn.example/synthetic-b.png")
+                ]),
+            ),
+        );
+        let msg = enriched(&event).await;
+        let first = media::media_image_filename(message_id, 0);
+        let second = media::media_image_filename(message_id, 1);
+        assert_ne!(first, second);
+        assert_ne!(first, image_filename(message_id));
+        assert!(!first.contains(message_id));
+        assert_eq!(
+            msg.text,
+            format!("两张图\n[image: {first}]\n[image: {second}]")
+        );
+        assert!(msg.text.find(&first).unwrap() < msg.text.find(&second).unwrap());
+        assert_deferred_names(&msg, &[&first, &second]);
+        assert_eq!(media::media_image_filename(message_id, 0), first);
+    }
+
+    #[tokio::test]
+    async fn media_text_without_caption_is_still_one_turn() {
+        let event = dm_media_event(
+            "evt-images-only",
+            "e99",
+            media_text_value(
+                "msg-images-only",
+                json!({}),
+                json!([image_item("https://cdn.example/synthetic-a.png")]),
+            ),
+        );
+        let ctx = test_ctx();
+        let sink = Arc::new(Collect(std::sync::Mutex::new(Vec::new())));
+        let mut ctx = ctx;
+        ctx.inbound_sink = Some(sink.clone());
+        handle_callback_event(&ctx, &event).await.unwrap();
+        let accepted = sink.0.lock().expect("sink lock");
+        assert_eq!(accepted.len(), 1, "one callback is one turn");
+        let name = media::media_image_filename("msg-images-only", 0);
+        assert_eq!(accepted[0].text, format!("[image: {name}]"));
+        assert_deferred_names(&accepted[0], &[&name]);
+    }
+
+    #[tokio::test]
+    async fn media_text_caption_only_has_no_attachment() {
+        let event = dm_media_event(
+            "evt-caption-only",
+            "e99",
+            media_text_value(
+                "msg-caption-only",
+                json!({"content": "只有文字"}),
+                json!([]),
+            ),
+        );
+        let msg = enriched(&event).await;
+        assert_eq!(msg.text, "只有文字");
+        assert!(msg.attachments.is_empty());
+    }
+
+    #[test]
+    fn media_text_caption_prefers_plain_text_then_content() {
+        let plain = media_text_value(
+            "msg-plain",
+            json!({"plain_text": "@Bot 用纯文本", "content": "格式化的"}),
+            json!([]),
+        );
+        assert_eq!(extract_message_text(&plain), "用纯文本");
+
+        let content_only =
+            media_text_value("msg-content", json!({"content": "只有 content"}), json!([]));
+        assert_eq!(extract_message_text(&content_only), "只有 content");
+
+        let blank_plain = media_text_value(
+            "msg-blank-plain",
+            json!({"plain_text": "  ", "content": "退回 content"}),
+            json!([]),
+        );
+        assert_eq!(extract_message_text(&blank_plain), "退回 content");
+
+        let text = json!({
+            "tag": "text",
+            "text": { "plain_text": "", "content": "text 标签不退回" }
+        });
+        assert_eq!(extract_message_text(&text), "");
+    }
+
+    #[tokio::test]
+    async fn group_mention_and_thread_mention_parse_media_text() {
+        let caption = json!({"plain_text": "@TeamClu 帮我看图", "content": "formatted"});
+        let list = json!([image_item("https://cdn.example/synthetic-a.png")]);
+        let name = media::media_image_filename("msg-group", 0);
+
+        let root = enriched(&group_media_event(
+            "evt-group-root",
+            "g1",
+            None,
+            media_text_value("msg-group", caption.clone(), list.clone()),
+        ))
+        .await;
+        assert_eq!(root.conversation.id, "g1#t=msg-group");
+        assert!(root.addressed_to_bot);
+        assert_eq!(root.external_message_id, "evt-group-root");
+        assert_eq!(root.text, format!("帮我看图\n[image: {name}]"));
+        assert_deferred_names(&root, &[&name]);
+
+        let thread = enriched(&group_media_event(
+            "evt-group-thread",
+            "g1",
+            Some("thread-root"),
+            media_text_value("msg-group", caption, list),
+        ))
+        .await;
+        assert_eq!(thread.conversation.id, "g1#t=thread-root");
+        assert_eq!(thread.text, root.text);
+        assert_deferred_names(&thread, &[&name]);
+    }
+
+    #[test]
+    fn thread_follower_media_text_does_not_start_a_turn() {
+        let mut event = group_media_event(
+            "evt-follower",
+            "g1",
+            Some("thread-root"),
+            media_text_value(
+                "msg-follower",
+                json!({"content": "不该触发"}),
+                json!([image_item("https://cdn.example/synthetic-a.png")]),
+            ),
+        );
+        event["event_type"] = json!("new_message_received_from_thread");
+        assert!(normalize_event(&event).is_none());
+    }
+
+    #[tokio::test]
+    async fn duplicate_media_text_callback_is_accepted_once() {
+        let event = dm_media_event(
+            "evt-dedup",
+            "e99",
+            media_text_value(
+                "msg-dedup",
+                json!({"content": "同一条"}),
+                json!([
+                    image_item("https://cdn.example/synthetic-a.png"),
+                    image_item("https://cdn.example/synthetic-b.png")
+                ]),
+            ),
+        );
+        let sink = Arc::new(Collect(std::sync::Mutex::new(Vec::new())));
+        let mut ctx = test_ctx();
+        ctx.inbound_sink = Some(sink.clone());
+        handle_callback_event(&ctx, &event).await.unwrap();
+        handle_callback_event(&ctx, &event).await.unwrap();
+        let accepted = sink.0.lock().expect("sink lock");
+        assert_eq!(accepted.len(), 1);
+        assert_eq!(accepted[0].attachments.len(), 2);
+        assert!(accepted[0].text.contains("同一条"));
+    }
+
+    #[tokio::test]
+    async fn current_media_text_download_still_refuses_other_hosts() {
+        let event = dm_media_event(
+            "evt-illegal-host",
+            "e99",
+            media_text_value(
+                "msg-illegal-host",
+                json!({"content": "非法地址"}),
+                json!([image_item("https://cdn.example/synthetic-a.png")]),
+            ),
+        );
+        let msg = enriched(&event).await;
+        let crate::driver::AttachmentSource::Deferred(fetch) = &msg.attachments[0].source else {
+            panic!("expected a deferred download");
+        };
+        let err = fetch.fetch().await.unwrap_err();
+        assert!(err.to_string().contains("not on a seatalk host"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn quote_media_text_keeps_mentions_and_fails_closed_on_download() {
+        let client = SeaTalkClient::new("app".into(), "secret".into());
+        let caption_only = media_text_value(
+            "msg-quote-caption",
+            json!({"plain_text": "@Bot 原文", "content": "忽略"}),
+            json!([]),
+        );
+        let (text, attachments) = quote_message(&client, "msg-quote-caption", &caption_only)
+            .await
+            .unwrap();
+        assert_eq!(text, "@Bot 原文");
+        assert!(attachments.is_empty());
+
+        let with_image = media_text_value(
+            "msg-quote-image",
+            json!({"content": "@Bot 看图"}),
+            json!([
+                image_item("https://cdn.example/synthetic-a.png"),
+                image_item("https://cdn.example/synthetic-b.png")
+            ]),
+        );
+        let err = match quote_message(&client, "msg-quote-image", &with_image).await {
+            Ok(_) => panic!("expected the quoted image download to fail"),
+            Err(err) => err,
+        };
+        assert!(
+            err.contains("not on a seatalk host"),
+            "a failed quoted image must fail the quote, got {err}"
+        );
+
+        let planned = media::media_text_body(
+            "@Bot 看图",
+            "msg-quote-image",
+            &media::parse_message(&with_image),
+        );
+        let first = media::media_image_filename("msg-quote-image", 0);
+        let second = media::media_image_filename("msg-quote-image", 1);
+        assert_eq!(
+            planned,
+            format!("@Bot 看图\n[image: {first}]\n[image: {second}]")
+        );
+    }
+
+    #[tokio::test]
+    async fn text_and_image_quotes_keep_their_existing_results() {
+        let client = SeaTalkClient::new("app".into(), "secret".into());
+        let text = json!({
+            "tag": "text",
+            "text": { "plain_text": "@Bot keep me", "content": "no" }
+        });
+        let (quoted, attachments) = quote_message(&client, "msg-text-quote", &text)
+            .await
+            .unwrap();
+        assert_eq!(quoted, "@Bot keep me");
+        assert!(attachments.is_empty());
+
+        let missing = json!({"tag": "image", "image": {}});
+        let err = match quote_message(&client, "msg-image-quote", &missing).await {
+            Ok(_) => panic!("expected a missing image url to fail"),
+            Err(err) => err,
+        };
+        assert!(err.contains("没有可下载的地址"));
+
+        let illegal = json!({
+            "tag": "image",
+            "image": { "content": "https://cdn.example/synthetic-a.png" }
+        });
+        let err = match quote_message(&client, "msg-image-quote", &illegal).await {
+            Ok(_) => panic!("expected a non-seatalk image host to fail"),
+            Err(err) => err,
+        };
+        assert!(err.contains("not on a seatalk host"));
+
+        let file = json!({"tag": "file", "file": {"filename": "notes.txt"}});
+        let err = match quote_message(&client, "msg-file-quote", &file).await {
+            Ok(_) => panic!("expected a non-text quote to fail"),
+            Err(err) => err,
+        };
+        assert!(err.contains("不是文本"));
+    }
+
+    #[test]
+    fn history_media_text_keeps_caption_order_and_survives_a_blank_caption() {
+        let message_id = "msg-history";
+        let parsed = parse_history_message(&json!({
+            "message_id": message_id,
+            "message_sent_time": 20,
+            "sender": { "email": "a@b.com" },
+            "tag": "media_text",
+            "quoted_message_id": "not-the-body",
+            "media_text": {
+                "caption": { "plain_text": "@牛来 图里有什么", "content": "忽略" },
+                "media_list": [
+                    image_item("https://cdn.example/synthetic-a.png"),
+                    image_item("https://cdn.example/synthetic-b.png")
+                ]
+            }
+        }))
+        .unwrap();
+        let first = media::media_image_filename(message_id, 0);
+        let second = media::media_image_filename(message_id, 1);
+        assert!(!parsed.standalone_image);
+        assert_eq!(
+            parsed.body,
+            format!("图里有什么\n[image: {first}]\n[image: {second}]")
+        );
+        assert_eq!(parsed.images[0].name, first);
+        assert_eq!(parsed.images[1].name, second);
+        assert_eq!(parsed.images[0].url, "https://cdn.example/synthetic-a.png");
+        let rendered = cursor::format_thread_history(&[parsed]).unwrap();
+        let caption_at = rendered.find("图里有什么").unwrap();
+        let first_at = rendered.find(&first).unwrap();
+        let second_at = rendered.find(&second).unwrap();
+        assert!(caption_at < first_at && first_at < second_at);
+
+        let mut blank = vec![parse_history_message(&json!({
+            "message_id": "msg-history-blank",
+            "message_sent_time": 21,
+            "sender": { "email": "a@b.com" },
+            "tag": "media_text",
+            "media_text": {
+                "caption": {},
+                "media_list": [image_item("https://cdn.example/synthetic-a.png")]
+            }
+        }))
+        .unwrap()];
+        assert!(blank[0].body.starts_with("[image:"));
+        drop_blank_history(&mut blank);
+        assert_eq!(blank.len(), 1);
+    }
+
+    #[test]
+    fn history_excludes_the_current_message_and_the_quote() {
+        let item = |id, sent, caption| {
+            parse_history_message(&json!({
+                "message_id": id,
+                "message_sent_time": sent,
+                "sender": { "email": "a@b.com" },
+                "tag": "media_text",
+                "media_text": {
+                    "caption": { "content": caption },
+                    "media_list": [image_item("https://cdn.example/synthetic-a.png")]
+                }
+            }))
+            .unwrap()
+        };
+        let older = item("hist-older", 10, "上一张");
+        let quoted = item("hist-quoted", 20, "被引用");
+        let current = item("hist-current", 30, "当前");
+        let exclude = std::collections::HashSet::from(["hist-current", "hist-quoted"]);
+        let unread = cursor::select_unread(&[current, quoted, older], None, &exclude, 50);
+        assert_eq!(
+            unread
+                .iter()
+                .map(|message| message.message_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["hist-older"]
+        );
+        let mark = cursor::next_read_mark("hist-current", Some(30), &unread).unwrap();
+        assert_eq!(mark.sent_time, 30);
+        assert_eq!(mark.message_ids, vec!["hist-current".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn history_keeps_caption_when_one_image_fails() {
+        let client = SeaTalkClient::new("app".into(), "secret".into());
+        let mut message = parse_history_message(&json!({
+            "message_id": "msg-history-fail",
+            "message_sent_time": 20,
+            "sender": { "email": "a@b.com" },
+            "tag": "media_text",
+            "media_text": {
+                "caption": { "content": "第一张可以" },
+                "media_list": [
+                    image_item("https://cdn.example/synthetic-a.png"),
+                    image_item("https://cdn.example/synthetic-b.png")
+                ]
+            }
+        }))
+        .unwrap();
+        let first = message.images[0].name.clone();
+        let second = message.images[1].name.clone();
+        let failure = client
+            .download_media("https://cdn.example/synthetic-b.png")
+            .await
+            .unwrap_err();
+        let attachments = apply_history_image_downloads(
+            &mut message,
+            vec![
+                Ok((b"synthetic-bytes".to_vec(), "image/png".into())),
+                Err(failure),
+            ],
+        );
+        assert_eq!(attachments.len(), 1);
+        assert_eq!(attachments[0].filename, first);
+        assert!(matches!(
+            attachments[0].source,
+            crate::driver::AttachmentSource::Ready(ref bytes) if bytes == b"synthetic-bytes"
+        ));
+        assert_eq!(
+            message.body,
+            format!("第一张可以\n[image: {first}]\n[image unavailable]")
+        );
+        assert!(!message.body.contains(&second));
+
+        let mut blank = parse_history_message(&json!({
+            "message_id": "msg-history-blank-fail",
+            "message_sent_time": 21,
+            "sender": { "email": "a@b.com" },
+            "tag": "media_text",
+            "media_text": {
+                "caption": { "content": "" },
+                "media_list": [image_item("https://cdn.example/synthetic-a.png")]
+            }
+        }))
+        .unwrap();
+        let failure = client
+            .download_media(&blank.images[0].url)
+            .await
+            .unwrap_err();
+        let attachments = apply_history_image_downloads(&mut blank, vec![Err(failure)]);
+        assert!(attachments.is_empty());
+        assert_eq!(blank.body, "[image unavailable]");
+        let mut kept = vec![blank];
+        drop_blank_history(&mut kept);
+        assert_eq!(kept.len(), 1);
+
+        let mut standalone = parse_history_message(&json!({
+            "message_id": "img 1",
+            "message_sent_time": 22,
+            "sender": { "email": "a@b.com" },
+            "tag": "image",
+            "image": { "content": "https://cdn.example/synthetic-a.png" }
+        }))
+        .unwrap();
+        let failure = client
+            .download_media(&standalone.images[0].url)
+            .await
+            .unwrap_err();
+        apply_history_image_downloads(&mut standalone, vec![Err(failure)]);
+        assert_eq!(standalone.body, "[image]");
+    }
+
+    #[tokio::test]
+    async fn malformed_and_unsupported_media_items_stay_visible() {
+        let event = dm_media_event(
+            "evt-mixed",
+            "e99",
+            media_text_value(
+                "msg-mixed",
+                json!({"content": "混着发"}),
+                json!([
+                    image_item("https://cdn.example/synthetic-a.png"),
+                    {"type": "video", "content": "https://cdn.example/clip.mp4"},
+                    null,
+                    {"type": "image", "content": "not-a-url"},
+                    {"type": "image", "url": "https://cdn.example/do-not-read.png"},
+                    {"content": "https://cdn.example/no-type.png"}
+                ]),
+            ),
+        );
+        let msg = enriched(&event).await;
+        let name = media::media_image_filename("msg-mixed", 0);
+        assert_eq!(
+            msg.text,
+            format!(
+                "混着发\n[image: {name}]\n[image unavailable: unsupported video]\n[image unavailable: malformed media item]\n[image unavailable: no download url]\n[image unavailable: no download url]\n[image unavailable: malformed media item]"
+            )
+        );
+        assert_deferred_names(&msg, &[&name]);
+        assert!(!msg.text.contains("cdn.example"));
+        assert!(!msg.text.contains("do-not-read"));
+
+        let malformed = enriched(&dm_media_event(
+            "evt-malformed-list",
+            "e99",
+            media_text_value(
+                "msg-malformed-list",
+                json!({"content": "列表坏了"}),
+                json!("not-a-list"),
+            ),
+        ))
+        .await;
+        assert_eq!(
+            malformed.text,
+            "列表坏了\n[image unavailable: malformed media list]"
+        );
+        assert!(malformed.attachments.is_empty());
+
+        let sticker =
+            json!({"tag": "sticker", "sticker": {"content": "https://cdn.example/x.png"}});
+        assert_eq!(extract_message_text(&sticker), "");
+        let history = parse_history_message(&json!({
+            "message_id": "msg-sticker",
+            "message_sent_time": 1,
+            "sender": { "email": "a@b.com" },
+            "tag": "sticker"
+        }))
+        .unwrap();
+        assert_eq!(history.body, "[sticker]");
+        assert!(history.images.is_empty());
+    }
+
+    #[test]
+    fn empty_media_text_is_observable_without_its_caption() {
+        let message = media_text_value("msg-empty", json!({}), json!([]));
+        let (tag, text_len, images, parse_issues) = inbound_content_stats(&message);
+        assert_eq!(tag, "media_text");
+        assert_eq!((text_len, images, parse_issues), (0, 0, 0));
+        assert_eq!(extract_message_text(&message), "");
+        let line = content_log_line(&tag, text_len, images, parse_issues);
+        assert_eq!(
+            line,
+            "[SeaTalk] inbound content tag=media_text text_len=0 images=0 parse_issues=0"
+        );
+        assert_eq!(
+            empty_media_text_log("evt-empty"),
+            "[SeaTalk] media_text has no readable content event_id=evt-empty"
+        );
+
+        let secret = media_text_value(
+            "msg-secret",
+            json!({"content": "UNIQUE_CAPTION_TOKEN"}),
+            json!([image_item(
+                "https://cdn.example/synthetic-a.png?sig=secret-token"
+            )]),
+        );
+        let (tag, text_len, images, parse_issues) = inbound_content_stats(&secret);
+        let line = content_log_line(&tag, text_len, images, parse_issues);
+        assert_eq!(images, 1);
+        assert!(text_len > 0);
+        assert!(!line.contains("UNIQUE_CAPTION_TOKEN"));
+        assert!(!line.contains("secret-token"));
+        assert!(!line.contains("cdn.example"));
+        assert!(!line.contains("https://"));
+    }
+
+    #[tokio::test]
+    async fn standalone_image_input_is_unchanged() {
+        let mut event = group_event(
+            "new_mentioned_message_received_from_group_chat",
+            "ev-img",
+            "g1",
+            "",
+            json!({ "message.message_id": "img-1", "message.thread_id": "t1" }),
+        );
+        event["event"]["message"]["tag"] = json!("image");
+        event["event"]["message"]["text"] = json!({});
+        event["event"]["message"]["image"] =
+            json!({ "content": "https://cdn.example/synthetic-a.png" });
+        let msg = enriched(&event).await;
+        assert_eq!(msg.text, "[image]");
+        assert_eq!(msg.attachments.len(), 1);
+        assert_eq!(msg.attachments[0].filename, "image.jpg");
+        assert!(matches!(
+            msg.attachments[0].source,
+            crate::driver::AttachmentSource::Deferred(_)
+        ));
     }
 }
