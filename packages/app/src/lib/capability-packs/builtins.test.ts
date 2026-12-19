@@ -42,6 +42,11 @@ describe("builtin capability packs", () => {
       "linear",
       "elevenlabs",
       "canva",
+      "kling",
+      "minimax",
+      "vidu",
+      "meitu",
+      "libtv",
       "zhihu",
     ]);
     const feishu = rows[2];

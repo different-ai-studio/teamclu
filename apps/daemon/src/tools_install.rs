@@ -12,8 +12,12 @@
 //! (`https://jimeng.jianying.com/cli`). `bdpan` installs the official
 //! baidu-drive skill and its CLI. `quarkclouddrive` installs the official
 //! Quark skill and runs `scripts/quark-drive.cjs`. `zhihu-cli` downloads
-//! the official Zhihu skill zip and runs its setup script. Each publishes
-//! a forwarder under the same tools bin.
+//! the official Zhihu skill zip and runs its setup script. `kling-plugin`
+//! installs `@klingai/plugin-cn`, whose installer writes
+//! `~/.kling/bin/kling-plugin`. `libtv` runs the official LibTV install
+//! script. Each publishes a forwarder under the same tools bin. MiniMax,
+//! Vidu, and Meitu install from npm, then the daemon copies the vendor's
+//! official skill.
 //!
 //! Login state stays in the CLI's own files (`~/.config/wecom/credentials.enc`
 //! for wecom-cli). The daemon only runs the pack's check and login argv.
@@ -643,6 +647,13 @@ const BAIDU_SKILL_VERSION: &str = "v1.7.8";
 /// downloads it from the release manifest named in the skill.
 const ZHIHU_SKILL_ZIP: &str =
     "https://developer-cdn.zhihu.com/zhihu-cli/releases/stable/skill/zhihu-cli-skill.zip";
+/// Official LibTV installer. The script is bash and supports macOS and Linux.
+const LIBTV_INSTALL_SH: &str =
+    "https://liblibai-web-static.liblib.cloud/cli/latest/install-libtv-cli.sh";
+const MINIMAX_SKILL_ZIP: &str = "https://github.com/MiniMax-AI/cli/archive/refs/heads/main.zip";
+const VIDU_SKILL_ZIP: &str =
+    "https://github.com/shengshu-ai/vidu-skills/archive/refs/heads/main.zip";
+const MEITU_SKILL_ZIP: &str = "https://github.com/meitu/meitu-skills/archive/refs/heads/main.zip";
 
 #[derive(Clone, Copy)]
 enum ExternalKind {
@@ -652,6 +663,8 @@ enum ExternalKind {
     BaiduDriveOfficial,
     QuarkDriveOfficial,
     ZhihuOfficial,
+    KlingOfficial,
+    LibtvOfficial,
 }
 
 fn external_kind(spec: &ConnectorSpec) -> Option<ExternalKind> {
@@ -680,6 +693,15 @@ fn external_kind(spec: &ConnectorSpec) -> Option<ExternalKind> {
     {
         return Some(ExternalKind::ZhihuOfficial);
     }
+    if spec.key == "kling-plugin"
+        && spec.detect_bin == "kling-plugin"
+        && spec.npm_package == "@klingai/plugin-cn"
+    {
+        return Some(ExternalKind::KlingOfficial);
+    }
+    if spec.key == "libtv" && spec.detect_bin == "libtv" && spec.npm_package == "libtv" {
+        return Some(ExternalKind::LibtvOfficial);
+    }
     None
 }
 
@@ -691,6 +713,8 @@ fn external_bin_names(key: &str) -> &'static [&'static str] {
         "bdpan" => &["bdpan"],
         "quarkclouddrive" => &["quarkclouddrive"],
         "zhihu-cli" => &["zhihu-cli"],
+        "kling-plugin" => &["kling-plugin"],
+        "libtv" => &["libtv"],
         _ => &[],
     }
 }
@@ -717,6 +741,10 @@ fn login_output_says_signed_out(stdout: &str) -> bool {
         || compact.contains("\"authenticated\":false")
         || compact.contains("\"has_valid_token\":false")
         || compact.contains("not_authenticated")
+        || stdout.contains("No credentials found")
+        || stdout.contains("尚无登录态")
+        || stdout.contains("credentials not configured")
+        || stdout.contains("VIDU_TOKEN not set")
 }
 
 /// `bdpan whoami` and login take the installed skill VERSION. The catalog
@@ -933,6 +961,14 @@ async fn install_external(
             install_zhihu().await?;
             (ZHIHU_SKILL_ZIP, "official-script")
         }
+        ExternalKind::KlingOfficial => {
+            install_kling(root, spec).await?;
+            ("https://registry.npmjs.org", "npm")
+        }
+        ExternalKind::LibtvOfficial => {
+            install_libtv(&spec.locked_version).await?;
+            (LIBTV_INSTALL_SH, "official-script")
+        }
     };
     let target = match kind {
         ExternalKind::DouyinOfficial => douyin_binary()?,
@@ -941,6 +977,8 @@ async fn install_external(
         ExternalKind::BaiduDriveOfficial => bdpan_binary()?,
         ExternalKind::QuarkDriveOfficial => quark_forward_target()?,
         ExternalKind::ZhihuOfficial => zhihu_binary()?,
+        ExternalKind::KlingOfficial => kling_binary()?,
+        ExternalKind::LibtvOfficial => libtv_binary()?,
     };
     publish_forwarder(root, spec, &target, label, registry)?;
     Ok(InstallOutcome {
@@ -1471,6 +1509,267 @@ fn zhihu_binary() -> Result<PathBuf, String> {
     ))
 }
 
+fn kling_binary_candidates(home: &Path, windows: bool) -> Vec<PathBuf> {
+    let bin = home.join(".kling").join("bin");
+    if windows {
+        vec![bin.join("kling-plugin.cmd"), bin.join("kling-plugin")]
+    } else {
+        vec![bin.join("kling-plugin")]
+    }
+}
+
+fn kling_binary() -> Result<PathBuf, String> {
+    let home = home_dir()?;
+    for path in kling_binary_candidates(&home, cfg!(windows)) {
+        if path.is_file() {
+            return Ok(path);
+        }
+    }
+    Err("official Kling installer did not produce ~/.kling/bin/kling-plugin".into())
+}
+
+/// npm install of the China plugin. The package postinstall runs
+/// `plugin-cn install`, which writes `~/.kling/bin/kling-plugin` and the
+/// `kling-ai-plugin` skill. The npm bin itself is `plugin-cn`, so the
+/// connector forwards the installed CLI rather than that installer.
+async fn install_kling(root: &Path, spec: &ConnectorSpec) -> Result<(), String> {
+    npm_install_package(root, spec).await?;
+    if kling_binary().is_ok() {
+        return Ok(());
+    }
+    let plugin = prefix_dir(root, &spec.key, &spec.locked_version)
+        .join("node_modules")
+        .join("@klingai")
+        .join("plugin-cn")
+        .join("bin")
+        .join("plugin.mjs");
+    if !plugin.is_file() {
+        return Err(format!("npm install did not produce {}", plugin.display()));
+    }
+    let node = crate::node_install::node_binary();
+    let mut cmd = tokio::process::Command::new(&node);
+    cmd.arg(&plugin).arg("install");
+    cmd.env("PATH", child_path());
+    run_command(cmd, Duration::from_secs(180), "kling plugin install").await?;
+    kling_binary().map(|_| ())
+}
+
+fn libtv_binary_path(home: &Path, windows: bool) -> PathBuf {
+    let name = if windows { "libtv.exe" } else { "libtv" };
+    home.join(".libtv").join(name)
+}
+
+fn libtv_binary() -> Result<PathBuf, String> {
+    let path = libtv_binary_path(&home_dir()?, cfg!(windows));
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err(format!(
+            "official LibTV installer did not produce {}",
+            path.display()
+        ))
+    }
+}
+
+async fn install_libtv(version: &str) -> Result<(), String> {
+    if cfg!(windows) {
+        return Err("the official LibTV installer supports macOS and Linux".into());
+    }
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let script = tmp.path().join("install-libtv-cli.sh");
+    download_https(LIBTV_INSTALL_SH, &script).await?;
+    let mut cmd = tokio::process::Command::new("bash");
+    cmd.arg(&script);
+    cmd.env("LIBTV_CLI_VERSION", version);
+    cmd.env("LIBTV_CLI_SKIP_PROFILE", "1");
+    run_command(cmd, Duration::from_secs(300), "libtv installer").await?;
+    libtv_binary().map(|_| ())
+}
+
+async fn npm_install_package(root: &Path, spec: &ConnectorSpec) -> Result<String, String> {
+    let node = crate::node_install::node_binary();
+    if !node.is_file() {
+        return Err(format!(
+            "managed Node is not installed ({})",
+            node.display()
+        ));
+    }
+    let npm = crate::node_install::npm_cli_for(&node);
+    if !npm.is_file() {
+        return Err(format!("managed npm is not installed ({})", npm.display()));
+    }
+    let prefix = prefix_dir(root, &spec.key, &spec.locked_version);
+    fs::create_dir_all(&prefix).map_err(|e| e.to_string())?;
+    let mut cmd = tokio::process::Command::new(&node);
+    cmd.no_window();
+    cmd.arg(&npm);
+    cmd.args(npm_install_args(
+        &prefix,
+        &spec.npm_package,
+        &spec.locked_version,
+    ));
+    cmd.env("PATH", child_path());
+    cmd.current_dir(&prefix);
+    let registry = registry_for(spec, &mut cmd);
+    let output = tokio::time::timeout(Duration::from_secs(300), cmd.output())
+        .await
+        .map_err(|_| "npm install timed out".to_string())?
+        .map_err(|e| format!("npm install failed to start: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "npm install exited {}: {}",
+            output.status,
+            output_tail(&output.stderr)
+        ));
+    }
+    Ok(registry)
+}
+
+fn skill_ready(dir: &Path) -> bool {
+    dir.join("SKILL.md").is_file()
+}
+
+async fn extract_zip(url: &str) -> Result<tempfile::TempDir, String> {
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let archive = tmp.path().join("skill.zip");
+    download_https(url, &archive).await?;
+    let mut cmd = tokio::process::Command::new("tar");
+    cmd.args(["-xf"]).arg(&archive).arg("-C").arg(tmp.path());
+    run_command(cmd, Duration::from_secs(120), "skill archive").await?;
+    Ok(tmp)
+}
+
+fn find_named_dir(root: &Path, name: &str) -> Option<PathBuf> {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if path.file_name().and_then(|n| n.to_str()) == Some(name) {
+                    return Some(path);
+                }
+                stack.push(path);
+            }
+        }
+    }
+    None
+}
+
+async fn install_skill_from_zip(url: &str, inner: &str, slug: &str) -> Result<(), String> {
+    let dest = agent_skill_dir(&home_dir()?, slug);
+    if skill_ready(&dest) {
+        return Ok(());
+    }
+    let tmp = extract_zip(url).await?;
+    let src = find_named_dir(tmp.path(), inner)
+        .ok_or_else(|| format!("skill archive did not contain {inner}"))?;
+    if dest.exists() {
+        fs::remove_dir_all(&dest).map_err(|e| e.to_string())?;
+    }
+    copy_dir(&src, &dest)?;
+    if !skill_ready(&dest) {
+        return Err(format!("skill archive did not produce {}", dest.display()));
+    }
+    Ok(())
+}
+
+async fn install_meitu_skills() -> Result<(), String> {
+    let home = home_dir()?;
+    // Any one official command skill means a previous install already copied them.
+    if skill_ready(&agent_skill_dir(&home, "image-cutout")) {
+        return Ok(());
+    }
+    let tmp = extract_zip(MEITU_SKILL_ZIP).await?;
+    let skills = find_named_dir(tmp.path(), "skills")
+        .ok_or_else(|| "meitu-skills archive did not contain skills/".to_string())?;
+    let mut copied = 0usize;
+    if let Some(tools) = find_named_dir(tmp.path(), "meitu-tools") {
+        if skill_ready(&tools) {
+            let dest = agent_skill_dir(&home, "meitu-tools");
+            if !skill_ready(&dest) {
+                if dest.exists() {
+                    fs::remove_dir_all(&dest).map_err(|e| e.to_string())?;
+                }
+                copy_dir(&tools, &dest)?;
+            }
+            copied += 1;
+        }
+    }
+    for entry in fs::read_dir(&skills).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let src = entry.path();
+        if !src.is_dir() || !skill_ready(&src) {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(slug) = name.to_str() else {
+            continue;
+        };
+        let dest = agent_skill_dir(&home, slug);
+        if skill_ready(&dest) {
+            copied += 1;
+            continue;
+        }
+        if dest.exists() {
+            fs::remove_dir_all(&dest).map_err(|e| e.to_string())?;
+        }
+        copy_dir(&src, &dest)?;
+        copied += 1;
+    }
+    if copied == 0 {
+        return Err("meitu-skills archive contained no SKILL.md".into());
+    }
+    Ok(())
+}
+
+async fn install_libtv_skill(version: &str) -> Result<(), String> {
+    let dest = agent_skill_dir(&home_dir()?, "libtv-cli");
+    if skill_ready(&dest) {
+        return Ok(());
+    }
+    let url = format!("https://liblibai-web-static.liblib.cloud/cli/{version}/libtv-cli-skill.zip");
+    let tmp = extract_zip(&url).await?;
+    if dest.exists() {
+        fs::remove_dir_all(&dest).map_err(|e| e.to_string())?;
+    }
+    copy_dir(tmp.path(), &dest)?;
+    // The archive itself is not part of the skill.
+    let _ = fs::remove_file(dest.join("skill.zip"));
+    if !skill_ready(&dest) {
+        return Err("LibTV skill zip did not contain SKILL.md".into());
+    }
+    Ok(())
+}
+
+/// Skills the vendor publishes beside the CLI. A missing skill fails the
+/// install so a later Install retries it. An existing SKILL.md is left alone.
+async fn ensure_companion_skills(root: &Path, spec: &ConnectorSpec) -> Result<(), String> {
+    match spec.key.as_str() {
+        "kling-plugin" => {
+            let dest = agent_skill_dir(&home_dir()?, "kling-ai-plugin");
+            if skill_ready(&dest) {
+                return Ok(());
+            }
+            install_kling(root, spec).await?;
+            if skill_ready(&dest) {
+                Ok(())
+            } else {
+                Err("official Kling installer did not write kling-ai-plugin".into())
+            }
+        }
+        "mmx" => install_skill_from_zip(MINIMAX_SKILL_ZIP, "skill", "mmx-cli").await,
+        "vidu-cli" => {
+            install_skill_from_zip(VIDU_SKILL_ZIP, "vidu-skills-main", "vidu-skills").await
+        }
+        "meitu" => install_meitu_skills().await,
+        "libtv" => install_libtv_skill(&spec.locked_version).await,
+        _ => Ok(()),
+    }
+}
+
 fn json_string_field(output: &str, key: &str) -> Option<String> {
     let marker = format!("\"{key}\"");
     let rest = output.split(&marker).nth(1)?;
@@ -1543,10 +1842,13 @@ fn login_qr_png(session: &LoginSession) -> Option<String> {
 pub async fn install_in(root: &Path, spec: &ConnectorSpec) -> Result<InstallOutcome, String> {
     validate_spec(spec)?;
     if let Some(outcome) = present_install(root, spec) {
+        ensure_companion_skills(root, spec).await?;
         return Ok(outcome);
     }
     if let Some(kind) = external_kind(spec) {
-        return install_external(root, spec, kind).await;
+        let outcome = install_external(root, spec, kind).await?;
+        ensure_companion_skills(root, spec).await?;
+        return Ok(outcome);
     }
     let node = crate::node_install::node_binary();
     if !node.is_file() {
@@ -1608,6 +1910,7 @@ pub async fn install_in(root: &Path, spec: &ConnectorSpec) -> Result<InstallOutc
     .map_err(|e| e.to_string())?;
     fs::write(root.join(&spec.key).join("current"), &spec.locked_version)
         .map_err(|e| e.to_string())?;
+    ensure_companion_skills(root, spec).await?;
     Ok(InstallOutcome {
         version: spec.locked_version.clone(),
         registry,
@@ -2476,6 +2779,63 @@ mod tests {
         ));
         spec.detect_bin = "other".into();
         assert!(external_kind(&spec).is_none());
+        spec.key = "kling-plugin".into();
+        spec.detect_bin = "kling-plugin".into();
+        spec.npm_package = "@klingai/plugin-cn".into();
+        assert!(matches!(
+            external_kind(&spec),
+            Some(ExternalKind::KlingOfficial)
+        ));
+        spec.npm_package = "@klingai/plugin-global".into();
+        assert!(external_kind(&spec).is_none());
+        spec.key = "libtv".into();
+        spec.detect_bin = "libtv".into();
+        spec.npm_package = "libtv".into();
+        assert!(matches!(
+            external_kind(&spec),
+            Some(ExternalKind::LibtvOfficial)
+        ));
+    }
+
+    #[test]
+    fn kling_and_libtv_binaries_follow_the_official_installers() {
+        let home = Path::new("/home/member");
+        assert_eq!(
+            kling_binary_candidates(home, false),
+            vec![home.join(".kling").join("bin").join("kling-plugin")]
+        );
+        assert_eq!(
+            kling_binary_candidates(home, true)[0],
+            home.join(".kling").join("bin").join("kling-plugin.cmd")
+        );
+        assert_eq!(
+            libtv_binary_path(home, false),
+            home.join(".libtv").join("libtv")
+        );
+        assert_eq!(
+            libtv_binary_path(home, true),
+            home.join(".libtv").join("libtv.exe")
+        );
+    }
+
+    #[test]
+    fn minimax_vidu_and_meitu_signed_out_checks_are_logged_out() {
+        for stdout in [
+            "{\n  \"error\": {\n    \"message\": \"No credentials found.\"\n  }\n}\n",
+            "当前端点尚无登录态（.credentials 缺 ACCESS_TOKEN）。请运行: kling-plugin login\n",
+            "{\"ok\":false,\"message\":\"credentials not configured\"}\n",
+            "{\"error\":{\"message\":\"VIDU_TOKEN not set\"},\"ok\":false}\n",
+        ] {
+            let signed_out = classify(&ProbeFacts {
+                installed_version: Some("1.0.0".into()),
+                reported_version: Some("1.0.0".into()),
+                min_version: "1.0.0".into(),
+                locked_version: "1.0.0".into(),
+                login_stdout: Some(stdout.into()),
+                login_ok: true,
+            });
+            assert_eq!(signed_out.status, "not_logged_in", "{stdout}");
+        }
     }
 
     #[test]

@@ -122,6 +122,7 @@ import {
   QUARK_PACK_SLUG,
   quarkDriveInstallAllowed,
 } from '@/lib/capability-packs/quarkclouddrive'
+import { LIBTV_PACK_SLUG, libtvInstallAllowed } from '@/lib/capability-packs/libtv'
 import { isMacPlatform, isWindowsPlatform } from '@/lib/platform'
 import { isSkillsMarketplaceDetail } from '@/lib/skills/default-subject-actor'
 
@@ -2479,6 +2480,14 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
         i18n.t(
           'teamShare.packsQuarkPlatform',
           '夸克网盘 runs on macOS, Linux, and Windows WSL. Native Windows is not supported.',
+        ),
+      )
+    }
+    if (slug === LIBTV_PACK_SLUG && !libtvInstallAllowed(capabilityPackOs())) {
+      throw new Error(
+        i18n.t(
+          'teamShare.packsLibtvPlatform',
+          'Install LibTV on a macOS or Linux computer. The official CLI installer does not support Windows.',
         ),
       )
     }

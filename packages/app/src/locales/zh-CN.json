@@ -191,6 +191,7 @@
     "packsBaiduDrivePlatform": "百度网盘可在 macOS、Linux 和 Windows WSL 上使用。不支持原生 Windows。",
     "packsQuarkNote": "安装会加入官方 quarkclouddrive 技能和它的命令行。登录会打开浏览器做 OAuth，不保存密码。支持 macOS、Linux 和 Windows WSL。不支持原生 Windows。",
     "packsQuarkPlatform": "夸克网盘可在 macOS、Linux 和 Windows WSL 上使用。不支持原生 Windows。",
+    "packsLibtvPlatform": "请在 macOS 或 Linux 电脑上安装 LibTV。官方命令行安装脚本不支持 Windows。",
     "packsZhihuNote": "安装会下载知乎官方 Skill 并运行其中的 setup。命令是 zhihu-cli。登录会打开知乎授权页并显示用户码，在浏览器里确认即可。凭证是 Access Secret，存在本机密钥链。不支持 Windows ARM64。没有系统密钥链的机器需要设置 ZHIHU_ACCESS_SECRET。",
     "packsZhihuLoginHint": "打开链接或扫二维码，核对用户码后在知乎页面批准。请保持此面板打开，直到 CLI 完成。Access Secret 留在本机密钥链。",
     "packsDouyinLoginHint": "用抖音扫下方二维码。手机上确认后，点「我已扫码」。凭证留在本机。",
