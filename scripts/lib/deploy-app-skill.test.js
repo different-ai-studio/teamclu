@@ -14,6 +14,9 @@ test('deploy-app skill keeps discovery metadata to a trigger and covers the depl
   const gates = ['amuxd app show', 'amuxd app runtime --language', 'amuxd app deploy', '--migration', 'op wait', 'Exit 8', 'exit 4', 'migration', 'selected', 'linux/x86_64', 'clean', 'remote HEAD', 'live'];
   for (const gate of gates) assert.ok(skill.includes(gate), `missing ${gate} gate`);
   assert.match(skill, /dirty.{0,100}checkout/is);
+  assert.match(skill, /clean and only behind, suggest `git pull --ff-only`/);
+  assert.match(skill, /local changes, first suggest saving them in a commit or stash/);
+  assert.match(skill, /branches have diverged, suggest reconciling them and resolving conflicts manually/);
   assert.match(skill, /unknown.{0,100}(stop|block|test)/is);
   assert.match(skill, /new app.{0,100}TeamClu-deployable/is);
   assert.match(skill, /pinned live configuration/is);

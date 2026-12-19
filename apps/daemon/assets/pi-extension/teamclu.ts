@@ -675,7 +675,7 @@ function registerTeamProvider(pi: ExtensionAPI): void {
       // Every team tier shares this entry. pi omits images unless "image" is listed.
       input: ["text", "image"] as string[],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      contextWindow: 256000,
+      contextWindow: 235000,
       maxTokens: 16000,
     }));
   if (models.length === 0) {
