@@ -123,6 +123,37 @@ fn unknown_platform(platform: &str) -> serde_json::Value {
     )
 }
 
+/// Live connection fields from the running daemon. Omitted when the daemon
+/// is down so `channel show` still prints stored config.
+fn attach_runtime(platform: &str, entry: &mut serde_json::Value) {
+    let sock = DaemonConfig::sock_path();
+    if platform == "wecom" {
+        if let Ok(raw) = super::sock::sock_roundtrip(&sock, "wecom-bots-status") {
+            if let Ok(bots) = serde_json::from_str::<serde_json::Value>(&raw) {
+                entry["runtime"] = json!({ "bots": bots });
+                return;
+            }
+        }
+    }
+    let Ok(raw) = super::sock::sock_roundtrip(&sock, "channel-status") else {
+        return;
+    };
+    let Ok(rows) = serde_json::from_str::<Vec<serde_json::Value>>(&raw) else {
+        return;
+    };
+    if let Some(row) = rows.iter().find(|row| row["platform"] == platform) {
+        entry["runtime"] = json!({
+            "connected": row.get("connected").cloned().unwrap_or(json!(false)),
+            "lastError": row.get("last_error").cloned().unwrap_or(json!(null)),
+            "lastFrameAt": row
+                .get("last_frame_at")
+                .or_else(|| row.get("lastFrameAt"))
+                .cloned()
+                .unwrap_or(json!(null)),
+        });
+    }
+}
+
 /// Every channel's section (or one), each with the credentials stored for it.
 fn show(platform: Option<&str>) -> serde_json::Value {
     use serde_json::json;
@@ -144,7 +175,11 @@ fn show(platform: Option<&str>) -> serde_json::Value {
     };
     match platform {
         Some(p) => match channels.get(p) {
-            Some(config) => super::envelope::success(entry(p, config)),
+            Some(config) => {
+                let mut data = entry(p, config);
+                attach_runtime(p, &mut data);
+                super::envelope::success(data)
+            }
             None => super::envelope::error_envelope(
                 "not_configured",
                 &format!("channel {p} is not configured"),
