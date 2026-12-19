@@ -229,6 +229,8 @@ export interface WeComBotStatus {
   botId: string
   connected: boolean
   error?: string
+  /** RFC 3339 timestamp of the last inbound WeCom frame, including ping acks. */
+  lastFrameAt?: string | null
 }
 
 export type WeComGatewayStatus = 'disconnected' | 'connecting' | 'connected' | 'error'
@@ -239,6 +241,7 @@ export interface WeComGatewayStatusResponse {
   botId?: string
   /** Active session keys (e.g. "wecom:dm:userid", "wecom:chatid") */
   activeSessions?: string[]
+  lastFrameAt?: string | null
 }
 
 export interface WeComQrAuthStart {

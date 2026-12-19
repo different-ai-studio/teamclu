@@ -71,6 +71,11 @@ pub struct WeComGatewayStatusResponse {
     /// Active session keys (e.g. "wecom:dm:userid", "wecom:chatid")
     #[serde(default)]
     pub active_sessions: Vec<String>,
+    /// RFC 3339 timestamp of the last inbound WebSocket frame, including ping
+    /// acks. Present so a connection that still looks "connected" but has gone
+    /// silent can be diagnosed without reading daemon logs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_frame_at: Option<String>,
 }
 
 impl Default for WeComGatewayStatusResponse {
@@ -80,6 +85,7 @@ impl Default for WeComGatewayStatusResponse {
             error_message: None,
             bot_id: None,
             active_sessions: Vec::new(),
+            last_frame_at: None,
         }
     }
 }
@@ -256,6 +262,20 @@ mod tests {
         assert_eq!(cfg.stream_max_secs, DEFAULT_STREAM_MAX_SECS);
         assert_eq!(cfg.progress_frame_gap_secs, DEFAULT_PROGRESS_FRAME_GAP_SECS);
         assert_eq!(cfg.final_max_retries, DEFAULT_FINAL_MAX_RETRIES);
+    }
+
+    #[test]
+    fn last_frame_at_serializes_as_camel_case_and_omits_when_absent() {
+        let empty = WeComGatewayStatusResponse::default();
+        let empty_json = serde_json::to_value(&empty).unwrap();
+        assert!(empty_json.get("lastFrameAt").is_none());
+
+        let stamped = WeComGatewayStatusResponse {
+            last_frame_at: Some("2026-12-19T03:53:00Z".into()),
+            ..WeComGatewayStatusResponse::default()
+        };
+        let json = serde_json::to_value(&stamped).unwrap();
+        assert_eq!(json["lastFrameAt"], "2026-12-19T03:53:00Z");
     }
 
     const SECRET_FIXTURE: &str = "qr-test-secret-value";

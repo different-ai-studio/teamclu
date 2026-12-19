@@ -29,6 +29,8 @@ pub struct ChannelStatus {
     pub connected: bool,
     #[serde(default, rename = "last_error", alias = "lastError")]
     pub last_error: Option<String>,
+    #[serde(default, rename = "last_frame_at", alias = "lastFrameAt")]
+    pub last_frame_at: Option<String>,
 }
 
 /// The active team's `team.toml`, resolved through daemon.toml's
@@ -91,6 +93,8 @@ pub struct WeComBotStatus {
     pub connected: bool,
     #[serde(default)]
     pub error: Option<String>,
+    #[serde(default)]
+    pub last_frame_at: Option<String>,
 }
 
 /// List per-bot WeCom connection status. Mirrors `list_channels`' socket
