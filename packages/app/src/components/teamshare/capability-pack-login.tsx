@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { Copy, ExternalLink } from 'lucide-react'
+import { QRCodeSVG } from 'qrcode.react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import type { CapabilityPackConnector, CapabilityPackLoginMode } from '@/lib/backend/cloud-api/capability-packs'
@@ -10,11 +11,18 @@ import {
   startManagedConnectorLogin,
   type ConnectorLogin,
 } from '@/lib/daemon/capability-connectors'
-import { extractDeviceCode, extractLoginLinks } from '@/lib/capability-packs/login'
+import { nextFeishuLogin } from '@/lib/capability-packs/feishu'
+import {
+  extractDeviceCode,
+  extractLoginLinks,
+  isDeviceVerificationUrl,
+  loginStatusLine,
+  verificationQrUrl,
+} from '@/lib/capability-packs/login'
 import { openExternalUrl } from '@/lib/utils'
 
 const LOGIN_POLL_MS = 1000
-const LOGIN_WATCH_MS = 5 * 60 * 1000
+const LOGIN_WATCH_MS = 10 * 60 * 1000
 
 export function loginCopy(mode: CapabilityPackLoginMode): {
   hint: { key: string; fallback: string }
@@ -33,7 +41,7 @@ export function loginCopy(mode: CapabilityPackLoginMode): {
       return {
         hint: {
           key: 'teamShare.packsLoginHintDevice',
-          fallback: 'Open the link and enter the code shown below. The credential stays in the CLI’s own file.',
+          fallback: 'Scan the QR code below, or open the link. The credential stays in the CLI’s own file.',
         },
         action: { key: 'teamShare.packsLoginDevice', fallback: 'Get a sign-in code' },
       }
@@ -56,95 +64,232 @@ export function loginCopy(mode: CapabilityPackLoginMode): {
   }
 }
 
+type LoginSnapshot = {
+  view: ConnectorLogin | null
+  starting: boolean
+  note: 'feishu-user' | null
+}
+
+type LoginRuntime = {
+  connector: CapabilityPackConnector
+  snapshot: LoginSnapshot
+  listeners: Set<(snapshot: LoginSnapshot) => void>
+  finished: Set<() => void>
+  holds: number
+  generation: number
+  runningId: string | null
+  task: Promise<void> | null
+}
+
+const loginRuntimes = new Map<string, LoginRuntime>()
+
+function emitLogin(rt: LoginRuntime) {
+  const snapshot = rt.snapshot
+  for (const listener of rt.listeners) listener(snapshot)
+}
+
+function patchLogin(rt: LoginRuntime, partial: Partial<LoginSnapshot>) {
+  rt.snapshot = { ...rt.snapshot, ...partial }
+  emitLogin(rt)
+}
+
+function runtimeFor(connector: CapabilityPackConnector): LoginRuntime {
+  const existing = loginRuntimes.get(connector.key)
+  if (existing) {
+    existing.connector = connector
+    return existing
+  }
+  const created: LoginRuntime = {
+    connector,
+    snapshot: { view: null, starting: false, note: null },
+    listeners: new Set(),
+    finished: new Set(),
+    holds: 0,
+    generation: 0,
+    runningId: null,
+    task: null,
+  }
+  loginRuntimes.set(connector.key, created)
+  return created
+}
+
+async function cancelRuntime(rt: LoginRuntime) {
+  rt.generation += 1
+  const id = rt.runningId
+  rt.runningId = null
+  rt.task = null
+  patchLogin(rt, { starting: false, view: null, note: null })
+  if (id) await cancelManagedConnectorLogin(id).catch(() => {})
+}
+
+function startRuntime(rt: LoginRuntime): Promise<void> {
+  if (rt.task) return rt.task
+  const token = ++rt.generation
+  const task = runLogin(rt, token).finally(() => {
+    if (rt.task === task) rt.task = null
+  })
+  rt.task = task
+  return task
+}
+
+async function runLogin(rt: LoginRuntime, token: number) {
+  const previous = rt.runningId
+  rt.runningId = null
+  if (previous) await cancelManagedConnectorLogin(previous).catch(() => {})
+  if (rt.generation !== token) return
+  patchLogin(rt, { starting: true, view: null, note: null })
+  let spec = rt.connector
+  let didInit = spec.loginArgs[0] === 'config' && spec.loginArgs[1] === 'init'
+  try {
+    while (rt.generation === token) {
+      let id: string
+      try {
+        id = await startManagedConnectorLogin(spec)
+      } catch (err) {
+        if (rt.generation === token) {
+          patchLogin(rt, { starting: false })
+          toast.error(err instanceof Error ? err.message : String(err))
+        }
+        return
+      }
+      if (rt.generation !== token) {
+        await cancelManagedConnectorLogin(id).catch(() => {})
+        return
+      }
+      rt.runningId = id
+      const startedAt = Date.now()
+      let last: ConnectorLogin | null = null
+      try {
+        while (rt.generation === token && rt.runningId === id && Date.now() - startedAt < LOGIN_WATCH_MS) {
+          const next = await readManagedConnectorLogin(id)
+          if (rt.generation !== token || rt.runningId !== id) return
+          last = next
+          patchLogin(rt, { starting: false, view: next })
+          if (next.state === 'exited') break
+          await new Promise((resolve) => setTimeout(resolve, LOGIN_POLL_MS))
+        }
+      } catch (err) {
+        if (rt.generation === token && rt.runningId === id) {
+          toast.error(err instanceof Error ? err.message : String(err))
+        }
+      }
+      if (rt.generation !== token || rt.runningId !== id) return
+      rt.runningId = null
+      const follow = last?.state === 'exited' ? nextFeishuLogin(spec, last.output, last.exitCode) : null
+      const followIsInit = follow?.loginArgs[0] === 'config' && follow.loginArgs[1] === 'init'
+      if (follow && !(followIsInit && didInit)) {
+        if (followIsInit) didInit = true
+        patchLogin(rt, { note: followIsInit ? null : 'feishu-user', view: null, starting: true })
+        spec = follow
+        continue
+      }
+      patchLogin(rt, { starting: false })
+      if (last?.state !== 'exited') {
+        await cancelManagedConnectorLogin(id).catch(() => {})
+        patchLogin(rt, { view: null })
+      } else if (last.exitCode === 0) {
+        patchLogin(rt, { view: null })
+      }
+      for (const done of rt.finished) done()
+      return
+    }
+  } finally {
+    if (rt.generation === token) patchLogin(rt, { starting: false })
+  }
+}
+
 /**
- * One login run on the local daemon. The process is killed when the card
- * unmounts or the user cancels: a browser login holds a local callback port,
- * so a forgotten one makes the next attempt fail.
+ * One login run on the local daemon, shared by every card that shows it.
+ *
+ * React StrictMode and a hot reload both unmount and mount again. Cancelling
+ * on that unmount kills the device code the user is already scanning and
+ * replaces it with a new one, so the scan never lands. A real departure
+ * still cancels, on the next turn, once nothing is showing the login.
+ * Closing the panel cancels immediately.
  */
 export function useConnectorLogin(connector: CapabilityPackConnector, onFinished: () => void) {
-  const [view, setView] = React.useState<ConnectorLogin | null>(null)
-  const [starting, setStarting] = React.useState(false)
-  const runningId = React.useRef<string | null>(null)
-  const alive = React.useRef(true)
+  const rt = runtimeFor(connector)
+  const [snapshot, setSnapshot] = React.useState(rt.snapshot)
   const onFinishedRef = React.useRef(onFinished)
   onFinishedRef.current = onFinished
 
-  React.useEffect(
-    () => () => {
-      alive.current = false
-      const id = runningId.current
-      runningId.current = null
-      if (id) void cancelManagedConnectorLogin(id).catch(() => {})
-    },
-    [],
-  )
+  React.useEffect(() => {
+    const listener = (next: LoginSnapshot) => setSnapshot(next)
+    const done = () => onFinishedRef.current()
+    rt.listeners.add(listener)
+    rt.finished.add(done)
+    rt.holds += 1
+    setSnapshot(rt.snapshot)
+    return () => {
+      rt.listeners.delete(listener)
+      rt.finished.delete(done)
+      rt.holds -= 1
+      const generation = rt.generation
+      queueMicrotask(() => {
+        if (rt.holds !== 0 || rt.generation !== generation) return
+        if (loginRuntimes.get(rt.connector.key) !== rt) return
+        void cancelRuntime(rt)
+      })
+    }
+  }, [rt])
 
-  const start = React.useCallback(async () => {
-    const previous = runningId.current
-    runningId.current = null
-    if (previous) await cancelManagedConnectorLogin(previous).catch(() => {})
-    setStarting(true)
-    setView(null)
-    let id: string
-    try {
-      id = await startManagedConnectorLogin(connector)
-    } catch (err) {
-      setStarting(false)
-      if (alive.current) toast.error(err instanceof Error ? err.message : String(err))
-      return
-    }
-    if (!alive.current) {
-      await cancelManagedConnectorLogin(id).catch(() => {})
-      return
-    }
-    runningId.current = id
-    const startedAt = Date.now()
-    let last: ConnectorLogin | null = null
-    try {
-      while (runningId.current === id && Date.now() - startedAt < LOGIN_WATCH_MS) {
-        const next = await readManagedConnectorLogin(id)
-        if (runningId.current !== id) return
-        last = next
-        setStarting(false)
-        setView(next)
-        if (next.state === 'exited') break
-        await new Promise((resolve) => setTimeout(resolve, LOGIN_POLL_MS))
-      }
-    } catch (err) {
-      if (runningId.current === id && alive.current) toast.error(err instanceof Error ? err.message : String(err))
-    }
-    if (runningId.current !== id) return
-    runningId.current = null
-    setStarting(false)
-    if (last?.state !== 'exited') {
-      await cancelManagedConnectorLogin(id).catch(() => {})
-      setView(null)
-    } else if (last.exitCode === 0) {
-      setView(null)
-    }
-    onFinishedRef.current()
-  }, [connector])
-
-  const cancel = React.useCallback(async () => {
-    const id = runningId.current
-    runningId.current = null
-    setStarting(false)
-    setView(null)
-    if (id) await cancelManagedConnectorLogin(id).catch(() => {})
-  }, [])
-
-  const running = starting || view?.state === 'running'
-  return { view, running, start, cancel }
+  const start = React.useCallback(() => startRuntime(rt), [rt])
+  const cancel = React.useCallback(() => cancelRuntime(rt), [rt])
+  const running = snapshot.starting || snapshot.view?.state === 'running'
+  return { view: snapshot.view, running, note: snapshot.note, start, cancel }
 }
 
-export function LoginOutput({ view }: { view: ConnectorLogin }) {
+/** Drops in-flight login state. Tests use this so one case cannot leak into the next. */
+export function resetConnectorLoginRuntimes() {
+  for (const rt of loginRuntimes.values()) {
+    rt.generation += 1
+    rt.runningId = null
+    rt.task = null
+    rt.holds = 0
+  }
+  loginRuntimes.clear()
+}
+
+export function LoginOutput({ view, note }: { view: ConnectorLogin; note?: 'feishu-user' | null }) {
   const { t } = useTranslation()
   const links = extractLoginLinks(view.output)
   const code = view.loginMode === 'device_code' ? extractDeviceCode(view.output) : null
   const failed = view.state === 'exited' && view.exitCode !== 0
-  const showOutput = view.output.trim() && (view.loginMode !== 'qrcode' || failed)
+  const parsedQr = view.loginMode === 'device_code' ? verificationQrUrl(view.output) : null
+  const qrForLogin = React.useRef<{ id: string; url: string } | null>(null)
+  if (qrForLogin.current && qrForLogin.current.id !== view.id) qrForLogin.current = null
+  if (parsedQr) {
+    const held = qrForLogin.current
+    const heldDevice = held != null && held.id === view.id && isDeviceVerificationUrl(held.url)
+    if (!(heldDevice && !isDeviceVerificationUrl(parsedQr))) {
+      qrForLogin.current = { id: view.id, url: parsedQr }
+    }
+  }
+  const qrUrl =
+    view.state === 'running' && qrForLogin.current?.id === view.id ? qrForLogin.current.url : null
+  const status = qrUrl ? loginStatusLine(view.output) : null
+  const shownLinks = qrUrl ? [qrUrl] : links
+  const showOutput = view.output.trim() && !qrUrl && (view.loginMode !== 'qrcode' || failed)
   return (
-    <div className="space-y-2">
+    <div className="min-w-0 space-y-2 overflow-hidden">
+      {note === 'feishu-user' ? (
+        <p className="text-[12.5px] text-ink-2">
+          {t(
+            'teamShare.packsFeishuUserLogin',
+            'The app is configured. Scan once more to sign in to your Feishu account.',
+          )}
+        </p>
+      ) : null}
+      {qrUrl ? (
+        <div
+          role="img"
+          aria-label={t('teamShare.packsQrCaption', 'Sign-in QR code')}
+          className="inline-flex rounded-md border border-border bg-paper p-2"
+        >
+          <QRCodeSVG value={qrUrl} size={200} level="M" bgColor="#ffffff" fgColor="#1a1a14" />
+        </div>
+      ) : null}
+      {status ? <p className="truncate text-[12px] text-muted-foreground">{status}</p> : null}
       {code ? (
         <div className="flex items-center gap-2">
           <span className="text-[12px] text-muted-foreground">
@@ -168,17 +313,17 @@ export function LoginOutput({ view }: { view: ConnectorLogin }) {
           </Button>
         </div>
       ) : null}
-      {view.loginMode !== 'qrcode' && links.length ? (
-        <ul className="space-y-1">
-          {links.map((url) => (
+      {view.loginMode !== 'qrcode' && shownLinks.length ? (
+        <ul className="min-w-0 space-y-1">
+          {shownLinks.map((url) => (
             <li key={url} className="min-w-0">
               <button
                 type="button"
                 onClick={() => void openExternalUrl(url)}
-                className="flex max-w-full items-center gap-1 text-left font-mono text-[11.5px] text-ink-2 underline decoration-border underline-offset-2 hover:text-foreground"
+                className="flex w-full min-w-0 items-center gap-1 overflow-hidden text-left font-mono text-[11.5px] text-ink-2 underline decoration-border underline-offset-2 hover:text-foreground"
               >
                 <ExternalLink className="h-3 w-3 shrink-0" />
-                <span className="truncate">{url}</span>
+                <span className="min-w-0 flex-1 truncate">{url}</span>
               </button>
             </li>
           ))}
