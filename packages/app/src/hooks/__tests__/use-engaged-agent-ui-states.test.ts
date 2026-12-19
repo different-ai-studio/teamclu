@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { RuntimeLifecycle } from '@/lib/proto/amux_pb'
+import { SESSION_AGENT_CONNECTING_TIMEOUT_MS } from '@/lib/session/session-agent-ui-state'
 import {
   hasAnyNonReadyEngaged,
   useEngagedAgentUiStates,
@@ -446,6 +447,11 @@ describe('useEngagedAgentUiStates', () => {
 
       await act(async () => {
         await vi.advanceTimersByTimeAsync(11_000)
+      })
+      expect(result.current[0]?.uiState).toBe('connecting')
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SESSION_AGENT_CONNECTING_TIMEOUT_MS - 11_000 + 1_000)
       })
       expect(result.current[0]?.uiState).toBe('runtime-error')
 
