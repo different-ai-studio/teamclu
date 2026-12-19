@@ -34,6 +34,8 @@ describe("builtin capability packs", () => {
       "ops-mcp",
       "douyin",
       "xiaohongshu",
+      "jianying",
+      "jimeng",
     ]);
     const feishu = rows[2];
     expect(feishu.displayName).toBe("飞书");

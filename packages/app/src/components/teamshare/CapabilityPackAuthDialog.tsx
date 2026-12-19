@@ -19,7 +19,7 @@ import { authStartConnector, connectorsNeedingAuth } from '@/lib/capability-pack
 import { useTeamShareBrowserStore } from '@/stores/team-share-browser'
 import { EMPTY_PROBES, useCapabilityPackAuthStore } from '@/stores/capability-pack-auth'
 import { useUIStore } from '@/stores/ui'
-import { connectorLoginHint, LoginOutput, loginCopy, useConnectorLogin } from './capability-pack-login'
+import { confirmLoginLabel, connectorLoginHint, LoginOutput, loginCopy, useConnectorLogin } from './capability-pack-login'
 
 function ConnectorAuthSession({
   connector,
@@ -92,7 +92,7 @@ function ConnectorAuthSession({
         ) : null}
         {awaitingScan ? (
           <Button type="button" size="sm" onClick={() => void confirm()} disabled={running}>
-            {t('teamShare.packsDouyinConfirm', 'I have scanned')}
+            {t(confirmLoginLabel(awaitingScan).key, confirmLoginLabel(awaitingScan).fallback)}
           </Button>
         ) : null}
         {running ? (

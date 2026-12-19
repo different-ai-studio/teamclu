@@ -13,6 +13,7 @@ import {
 } from '@/lib/daemon/capability-connectors'
 import { nextDouyinLogin } from '@/lib/capability-packs/douyin'
 import { nextFeishuLogin } from '@/lib/capability-packs/feishu'
+import { dreaminaUserCode, nextJimengLogin } from '@/lib/capability-packs/jimeng'
 import {
   extractDeviceCode,
   extractLoginLinks,
@@ -193,6 +194,11 @@ async function runLogin(rt: LoginRuntime, token: number) {
         patchLogin(rt, { awaitingScan: douyinNext, view: last, starting: false, note: null })
         return
       }
+      const jimengNext = last?.state === 'exited' ? nextJimengLogin(spec, last.output, last.exitCode) : null
+      if (jimengNext && last) {
+        patchLogin(rt, { awaitingScan: jimengNext, view: last, starting: false, note: null })
+        return
+      }
       const follow = last?.state === 'exited' ? nextFeishuLogin(spec, last.output, last.exitCode) : null
       const followIsInit = follow?.loginArgs[0] === 'config' && follow.loginArgs[1] === 'init'
       if (follow && !(followIsInit && didInit)) {
@@ -270,11 +276,24 @@ export function useConnectorLogin(connector: CapabilityPackConnector, onFinished
   }
 }
 
+export function confirmLoginLabel(connector: CapabilityPackConnector): { key: string; fallback: string } {
+  if (connector.key === 'dreamina' || connector.detectBin === 'dreamina') {
+    return { key: 'teamShare.packsDreaminaConfirm', fallback: 'I have authorized' }
+  }
+  return { key: 'teamShare.packsDouyinConfirm', fallback: 'I have scanned' }
+}
+
 export function connectorLoginHint(connector: CapabilityPackConnector): { key: string; fallback: string } {
   if (connector.key === 'douyin-open-cli' || connector.detectBin === 'douyin-open-cli') {
     return {
       key: 'teamShare.packsDouyinLoginHint',
       fallback: 'Scan with Douyin. After you confirm on the phone, click “I have scanned”. The credential stays on this machine.',
+    }
+  }
+  if (connector.key === 'dreamina' || connector.detectBin === 'dreamina') {
+    return {
+      key: 'teamShare.packsDreaminaLoginHint',
+      fallback: 'Open the link or scan the QR code and authorize in the browser. Then click “I have authorized”. The credential stays on this machine.',
     }
   }
   if (connector.key === 'xhs' || connector.detectBin === 'xhs') {
@@ -300,7 +319,8 @@ export function resetConnectorLoginRuntimes() {
 export function LoginOutput({ view, note }: { view: ConnectorLogin; note?: 'feishu-user' | null }) {
   const { t } = useTranslation()
   const links = extractLoginLinks(view.output)
-  const code = view.loginMode === 'device_code' ? extractDeviceCode(view.output) : null
+  const code =
+    view.loginMode === 'device_code' ? extractDeviceCode(view.output) ?? dreaminaUserCode(view.output) : null
   const failed = view.state === 'exited' && view.exitCode !== 0
   const parsedQr = view.loginMode === 'device_code' ? verificationQrUrl(view.output) : null
   const qrForLogin = React.useRef<{ id: string; url: string } | null>(null)

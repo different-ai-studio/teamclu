@@ -22,6 +22,8 @@ import {
   resolveBuiltinCapabilityPack,
 } from '@/lib/capability-packs/builtins'
 import { DOUYIN_PACK_SLUG } from '@/lib/capability-packs/douyin'
+import { JIANYING_MCP_SERVER, JIANYING_PACK_SLUG } from '@/lib/capability-packs/jianying'
+import { JIMENG_PACK_SLUG } from '@/lib/capability-packs/jimeng'
 import { OPS_MCP_PACK_SLUG, OPS_MCP_SERVERS } from '@/lib/capability-packs/ops-mcp'
 import { resolveWecomCapabilityPack } from '@/lib/capability-packs/wecom'
 import { XIAOHONGSHU_PACK_SLUG } from '@/lib/capability-packs/xiaohongshu'
@@ -29,7 +31,7 @@ import { useTeamPermissions } from '@/lib/team/team-permissions'
 import { useTeamShareBrowserStore } from '@/stores/team-share-browser'
 import { EMPTY_PROBES, useCapabilityPackAuthStore } from '@/stores/capability-pack-auth'
 import { describeQuickSessionFailure } from '@/lib/session/create-quick-session'
-import { connectorLoginHint, LoginOutput, loginCopy, useConnectorLogin } from './capability-pack-login'
+import { confirmLoginLabel, connectorLoginHint, LoginOutput, loginCopy, useConnectorLogin } from './capability-pack-login'
 
 function statusText(status: ConnectorProbe['status'] | 'unknown'): { key: string; fallback: string } {
   switch (status) {
@@ -104,7 +106,7 @@ function ConnectorCard({
   const copy = loginCopy(connector.loginMode)
   const hint = connectorLoginHint(connector)
   const source =
-    connector.key === 'douyin-open-cli'
+    connector.key === 'douyin-open-cli' || connector.key === 'dreamina'
       ? { key: 'teamShare.packsSourceOfficial', fallback: 'Source official installer · {{bin}}' }
       : connector.key === 'xhs'
         ? { key: 'teamShare.packsSourceUv', fallback: 'Source uv · {{bin}}' }
@@ -178,7 +180,7 @@ function ConnectorCard({
             ) : null}
             {login.awaitingScan ? (
               <Button type="button" size="sm" onClick={() => void login.confirm()} disabled={login.running}>
-                {t('teamShare.packsDouyinConfirm', 'I have scanned')}
+                {t(confirmLoginLabel(login.awaitingScan).key, confirmLoginLabel(login.awaitingScan).fallback)}
               </Button>
             ) : null}
             {login.running ? (
@@ -410,12 +412,26 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
                 'Install needs uv on this machine. Sign-in draws a QR code in the panel; scan it with the Xiaohongshu app. This is a community CLI, and the site sometimes asks for a verification check.',
               )}
             </p>
+          ) : pack.slug === JIMENG_PACK_SLUG ? (
+            <p className="mt-2 text-[12px] text-muted-foreground">
+              {t(
+                'teamShare.packsJimengNote',
+                'Install runs the official Dreamina installer. The command is dreamina. Authorize in the browser, then click “I have authorized”. On Windows, Git Bash has to be installed first. The sign-in stays on this machine.',
+              )}
+            </p>
           ) : null}
           {pack.slug === OPS_MCP_PACK_SLUG ? (
             <p className="mt-2 text-[12px] text-muted-foreground">
               {t(
                 'teamShare.packsOpsMcpNote',
                 'Install adds both remote MCP servers for this machine’s agent. Sign in with WeCom. TeamClu does not keep that login.',
+              )}
+            </p>
+          ) : pack.slug === JIANYING_PACK_SLUG ? (
+            <p className="mt-2 text-[12px] text-muted-foreground">
+              {t(
+                'teamShare.packsJianyingNote',
+                'Install adds the local 剪映 MCP for this machine’s agent. It runs on the macOS or Windows computer where 剪映 is installed. Sign-in stays in the 剪映 app. The companion skill is pinned when the team registry already has jianying-create. The official guide does not publish a download URL for the skill zip, so this pack does not fetch it.',
               )}
             </p>
           ) : (
@@ -437,6 +453,16 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
                   <div className="font-mono text-[11px] text-muted-foreground">{server.url}</div>
                 </li>
               ))}
+            </ul>
+          ) : pack.slug === JIANYING_PACK_SLUG ? (
+            <ul className="space-y-2">
+              <li className="text-[12.5px] text-ink-2">
+                <span className="font-mono">{JIANYING_MCP_SERVER.name}</span>
+                <span className="text-faint"> · {JIANYING_MCP_SERVER.description}</span>
+                <div className="font-mono text-[11px] text-muted-foreground">
+                  {JIANYING_MCP_SERVER.command} {JIANYING_MCP_SERVER.args.join(' ')}
+                </div>
+              </li>
             </ul>
           ) : pack.connectors.length === 0 ? (
             <p className="text-[12.5px] text-muted-foreground">
