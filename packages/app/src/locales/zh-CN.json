@@ -3523,6 +3523,7 @@
         "botSystemPromptPlaceholder": "该机器人的可选系统提示词",
         "botConnected": "已连接",
         "botDisconnected": "未连接",
+        "lastFrameAt": "最近一帧",
         "completeMessage": "机器人凭证已保存到本机。若网关开关是关的，打开即可连接。不需要再保存一次。",
         "connectDesc": "此向导将引导你创建企业微信 AI 机器人并连接到 {{appName}}。之后你可以直接在企业微信聊天中与 AI 互动。",
         "connectTitle": "将企业微信连接到 {{appName}}",

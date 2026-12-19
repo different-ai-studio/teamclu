@@ -3523,6 +3523,7 @@
         "botSystemPromptPlaceholder": "Optional system prompt for this bot",
         "botConnected": "Connected",
         "botDisconnected": "Disconnected",
+        "lastFrameAt": "Last frame",
         "completeMessage": "The bot credential is saved on this device. Turn the gateway on if it is off. You do not need to save again.",
         "connectDesc": "This wizard will guide you through creating a WeCom AI bot and connecting it to {{appName}}. You'll be able to interact with AI directly from WeCom chats.",
         "connectTitle": "Connect WeCom to {{appName}}",
