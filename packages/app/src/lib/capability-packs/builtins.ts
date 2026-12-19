@@ -11,6 +11,16 @@ import {
   type RegistrySkillVersion,
 } from "@/lib/capability-packs/feishu";
 import {
+  JIANYING_PACK_SLUG,
+  mergeJianyingSkillPins,
+  resolveJianyingCapabilityPack,
+} from "@/lib/capability-packs/jianying";
+import {
+  JIMENG_PACK_SLUG,
+  mergeJimengSkillPins,
+  resolveJimengCapabilityPack,
+} from "@/lib/capability-packs/jimeng";
+import {
   mergeOpsMcpSkillPins,
   OPS_MCP_PACK_SLUG,
   resolveOpsMcpCapabilityPack,
@@ -58,6 +68,8 @@ const BUILTIN_PACKS: readonly BuiltinPack[] = [
     resolve: resolveXiaohongshuCapabilityPack,
     merge: mergeXiaohongshuSkillPins,
   },
+  { slug: JIANYING_PACK_SLUG, resolve: resolveJianyingCapabilityPack, merge: mergeJianyingSkillPins },
+  { slug: JIMENG_PACK_SLUG, resolve: resolveJimengCapabilityPack, merge: mergeJimengSkillPins },
 ];
 
 function builtinPack(slug: string): BuiltinPack | undefined {

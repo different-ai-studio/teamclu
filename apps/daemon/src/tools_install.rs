@@ -6,9 +6,11 @@
 //! PATH just after the managed Node. Nothing is installed with `npm -g`, and
 //! nothing here upgrades a connector that is already at its locked version.
 //!
-//! Two connector keys are not npm packages. `douyin-open-cli` runs the
+//! Three connector keys are not npm packages. `douyin-open-cli` runs the
 //! official Douyin install script. `xhs` runs `uv tool install` for
-//! `xiaohongshu-cli`. Both publish a forwarder under the same tools bin.
+//! `xiaohongshu-cli`. `dreamina` runs the official 即梦 install script
+//! (`https://jimeng.jianying.com/cli`). Each publishes a forwarder under
+//! the same tools bin.
 //!
 //! Login state stays in the CLI's own files (`~/.config/wecom/credentials.enc`
 //! for wecom-cli). The daemon only runs the pack's check and login argv.
@@ -493,7 +495,7 @@ pub fn probe_in(root: &Path, spec: &ConnectorSpec) -> ConnectorStatus {
         .and_then(|version| installed_bin(root, &spec.key, version, &spec.detect_bin));
     let (reported, bin_ok) = match &bin {
         Some(bin) => match run_bin(bin, &spec.detect_args, Duration::from_secs(15)) {
-            Ok((ok, out)) if ok => (parse_semver(&out).map(|_| out_version(&out)), true),
+            Ok((ok, out)) if ok => (cli_reported_version(&out), true),
             _ => (None, false),
         },
         None => (None, false),
@@ -537,6 +539,21 @@ fn out_version(output: &str) -> String {
     parse_semver(output)
         .map(|(major, minor, patch)| format!("{major}.{minor}.{patch}"))
         .unwrap_or_else(|| output.trim().to_string())
+}
+
+/// Version text from a detect command.
+///
+/// A normal `--version` line is scanned as-is (`wecom-cli 1.3.4`). When that
+/// scan finds nothing, a JSON `"version"` field is used. `dreamina --version`
+/// prints `{"version":"1.4.22",...}` and the date in `build_time` is not a
+/// version token the scanner accepts.
+fn cli_reported_version(output: &str) -> Option<String> {
+    if parse_semver(output).is_some() {
+        return Some(out_version(output));
+    }
+    json_string_field(output, "version")
+        .filter(|version| parse_semver(version).is_some())
+        .map(|version| out_version(&version))
 }
 
 fn already_installed(root: &Path, spec: &ConnectorSpec) -> bool {
@@ -612,11 +629,15 @@ const DOUYIN_INSTALL_PS1: &str =
     "https://lf-aihub.douyinpic.com/obj/developer/douyin-open-cli/install.ps1";
 const XHS_SKILL_URL: &str =
     "https://raw.githubusercontent.com/jackwener/xiaohongshu-cli/main/SKILL.md";
+/// Official 即梦 / Dreamina installer. The script is bash, including on
+/// Windows, where it has to run under Git Bash.
+const DREAMINA_INSTALL_SH: &str = "https://jimeng.jianying.com/cli";
 
 #[derive(Clone, Copy)]
 enum ExternalKind {
     DouyinOfficial,
     XiaohongshuUv,
+    DreaminaOfficial,
 }
 
 fn external_kind(spec: &ConnectorSpec) -> Option<ExternalKind> {
@@ -629,6 +650,9 @@ fn external_kind(spec: &ConnectorSpec) -> Option<ExternalKind> {
     if spec.key == "xhs" && spec.detect_bin == "xhs" && spec.npm_package == "xiaohongshu-cli" {
         return Some(ExternalKind::XiaohongshuUv);
     }
+    if spec.key == "dreamina" && spec.detect_bin == "dreamina" && spec.npm_package == "dreamina" {
+        return Some(ExternalKind::DreaminaOfficial);
+    }
     None
 }
 
@@ -636,6 +660,7 @@ fn external_bin_names(key: &str) -> &'static [&'static str] {
     match key {
         "douyin-open-cli" => &["douyin-open-cli"],
         "xhs" => &["xhs"],
+        "dreamina" => &["dreamina"],
         _ => &[],
     }
 }
@@ -656,6 +681,7 @@ fn login_output_says_signed_out(stdout: &str) -> bool {
         || compact.contains("credentials_missing")
         || compact.contains("token_missing")
         || stdout.contains("未登录")
+        || stdout.contains("未检测到有效登录态")
         || stdout.contains("NoCookieError")
 }
 
@@ -814,10 +840,15 @@ async fn install_external(
             install_xiaohongshu(&spec.locked_version).await?;
             ("https://pypi.org/project/xiaohongshu-cli/", "uv")
         }
+        ExternalKind::DreaminaOfficial => {
+            install_dreamina().await?;
+            (DREAMINA_INSTALL_SH, "official-script")
+        }
     };
     let target = match kind {
         ExternalKind::DouyinOfficial => douyin_binary()?,
         ExternalKind::XiaohongshuUv => xhs_binary().await?,
+        ExternalKind::DreaminaOfficial => dreamina_binary()?,
     };
     publish_forwarder(root, spec, &target, label, registry)?;
     Ok(InstallOutcome {
@@ -923,6 +954,114 @@ async fn install_xiaohongshu_skill() -> Result<(), String> {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     download_https(XHS_SKILL_URL, &dest).await
+}
+
+/// Where the official installer puts `dreamina`.
+///
+/// macOS and Linux use `~/.local/bin/dreamina`. Windows Git Bash uses
+/// `~/bin/dreamina.exe` (`$HOME/bin` in the script).
+fn dreamina_binary_candidates(home: &Path, windows: bool) -> Vec<PathBuf> {
+    if windows {
+        vec![home.join("bin").join("dreamina.exe")]
+    } else {
+        vec![home.join(".local").join("bin").join("dreamina")]
+    }
+}
+
+fn dreamina_official_skill(home: &Path) -> PathBuf {
+    home.join(".dreamina_cli").join("dreamina").join("SKILL.md")
+}
+
+fn dreamina_agent_skill(home: &Path) -> PathBuf {
+    home.join(".agents")
+        .join("skills")
+        .join("dreamina-cli")
+        .join("SKILL.md")
+}
+
+/// Git for Windows bash. WSL `bash` reports Linux and would install the
+/// Linux binary, which this Windows daemon cannot forward.
+fn windows_git_bash() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    for key in ["ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(root) = std::env::var_os(key) {
+            candidates.push(PathBuf::from(root).join("Git").join("bin").join("bash.exe"));
+        }
+    }
+    if let Some(root) = std::env::var_os("LOCALAPPDATA") {
+        candidates.push(
+            PathBuf::from(root)
+                .join("Programs")
+                .join("Git")
+                .join("bin")
+                .join("bash.exe"),
+        );
+    }
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+fn dreamina_bash() -> Result<PathBuf, String> {
+    if cfg!(windows) {
+        // `bash` on PATH is often `System32\bash.exe`, the WSL launcher.
+        // That reports Linux and installs a binary this daemon cannot run.
+        return windows_git_bash().ok_or_else(|| {
+            "The official Dreamina installer needs Git Bash. Install Git for Windows, then install this pack again.".into()
+        });
+    }
+    find_program("bash")
+        .ok_or_else(|| "bash is required to run the official Dreamina installer".into())
+}
+
+async fn install_dreamina() -> Result<(), String> {
+    let bash = dreamina_bash()?;
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let script = tmp.path().join("install.sh");
+    download_https(DREAMINA_INSTALL_SH, &script).await?;
+    let mut cmd = tokio::process::Command::new(bash);
+    cmd.arg(&script);
+    run_command(cmd, Duration::from_secs(300), "dreamina installer").await?;
+    install_dreamina_agent_skill(&home_dir()?)?;
+    Ok(())
+}
+
+fn dreamina_binary() -> Result<PathBuf, String> {
+    let home = home_dir()?;
+    for path in dreamina_binary_candidates(&home, cfg!(windows)) {
+        if path.is_file() {
+            return Ok(path);
+        }
+    }
+    if let Some(path) = find_program("dreamina") {
+        return Ok(path);
+    }
+    let expected = dreamina_binary_candidates(&home, cfg!(windows));
+    Err(format!(
+        "official Dreamina installer did not produce {}",
+        expected
+            .first()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| "dreamina".into())
+    ))
+}
+
+/// Copies the skill the official installer wrote into the agent skill root.
+/// An existing file is left in place, including a team-skill symlink.
+fn install_dreamina_agent_skill(home: &Path) -> Result<(), String> {
+    let src = dreamina_official_skill(home);
+    if !src.is_file() {
+        return Err(format!(
+            "official Dreamina installer did not write {}",
+            src.display()
+        ));
+    }
+    let dest = dreamina_agent_skill(home);
+    if dest.is_file() {
+        return Ok(());
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    fs::copy(&src, &dest).map(|_| ()).map_err(|e| e.to_string())
 }
 
 fn json_string_field(output: &str, key: &str) -> Option<String> {
@@ -1895,6 +2034,74 @@ mod tests {
         ));
         spec.detect_bin = "other".into();
         assert!(external_kind(&spec).is_none());
+        spec.key = "dreamina".into();
+        spec.detect_bin = "dreamina".into();
+        spec.npm_package = "dreamina".into();
+        assert!(matches!(
+            external_kind(&spec),
+            Some(ExternalKind::DreaminaOfficial)
+        ));
+        spec.npm_package = "other".into();
+        assert!(external_kind(&spec).is_none());
+    }
+
+    #[test]
+    fn dreamina_version_json_reports_1_4_22_and_a_signed_out_credit_check_is_logged_out() {
+        let output = "{\n  \"version\": \"1.4.22\",\n  \"commit\": \"db0e56a\",\n  \"build_time\": \"2026-10-28T03:55:10Z\"\n}\n";
+        assert_eq!(cli_reported_version(output).as_deref(), Some("1.4.22"));
+        assert_eq!(
+            cli_reported_version("dreamina 1.4.22\n").as_deref(),
+            Some("1.4.22")
+        );
+        let signed_out = classify(&ProbeFacts {
+            installed_version: Some("1.4.22".into()),
+            reported_version: Some("1.4.22".into()),
+            min_version: "1.4.22".into(),
+            locked_version: "1.4.22".into(),
+            login_stdout: Some("未检测到有效登录态，请先执行 dreamina login\n".into()),
+            login_ok: true,
+        });
+        assert_eq!(signed_out.status, "not_logged_in");
+    }
+
+    #[test]
+    fn dreamina_paths_follow_the_official_installer() {
+        let home = Path::new("/home/member");
+        assert_eq!(
+            dreamina_binary_candidates(home, false),
+            vec![home.join(".local").join("bin").join("dreamina")]
+        );
+        assert_eq!(
+            dreamina_binary_candidates(home, true),
+            vec![home.join("bin").join("dreamina.exe")]
+        );
+        assert_eq!(
+            dreamina_official_skill(home),
+            home.join(".dreamina_cli").join("dreamina").join("SKILL.md")
+        );
+        assert_eq!(
+            dreamina_agent_skill(home),
+            home.join(".agents")
+                .join("skills")
+                .join("dreamina-cli")
+                .join("SKILL.md")
+        );
+    }
+
+    #[test]
+    fn dreamina_agent_skill_is_copied_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let src = dreamina_official_skill(home);
+        fs::create_dir_all(src.parent().unwrap()).unwrap();
+        fs::write(&src, b"official skill\n").unwrap();
+        install_dreamina_agent_skill(home).unwrap();
+        let dest = dreamina_agent_skill(home);
+        assert_eq!(fs::read(&dest).unwrap(), b"official skill\n");
+        fs::write(&src, b"newer skill\n").unwrap();
+        install_dreamina_agent_skill(home).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"official skill\n");
+        assert!(install_dreamina_agent_skill(Path::new("/no/such/home")).is_err());
     }
 
     #[cfg(unix)]
