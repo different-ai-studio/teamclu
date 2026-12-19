@@ -107,12 +107,20 @@ import {
 } from '@/lib/daemon/capability-connectors'
 import { ensureOpsMcpCatalog, OPS_MCP_PACK_SLUG, OPS_MCP_SERVERS } from '@/lib/capability-packs/ops-mcp'
 import {
+  BAIDU_DRIVE_PACK_SLUG,
+  baiduDriveInstallAllowed,
+} from '@/lib/capability-packs/baidu-drive'
+import {
   ensureJianyingMcpCatalog,
   JIANYING_MCP_SERVER,
   JIANYING_PACK_SLUG,
   jianyingInstallAllowed,
   type JianyingOs,
 } from '@/lib/capability-packs/jianying'
+import {
+  QUARK_PACK_SLUG,
+  quarkDriveInstallAllowed,
+} from '@/lib/capability-packs/quarkclouddrive'
 import { isMacPlatform, isWindowsPlatform } from '@/lib/platform'
 import { isSkillsMarketplaceDetail } from '@/lib/skills/default-subject-actor'
 
@@ -2449,6 +2457,22 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
         i18n.t(
           'teamShare.packsJianyingPlatform',
           'Install 剪映 on the macOS or Windows computer that runs the 剪映 app.',
+        ),
+      )
+    }
+    if (slug === BAIDU_DRIVE_PACK_SLUG && !baiduDriveInstallAllowed(capabilityPackOs())) {
+      throw new Error(
+        i18n.t(
+          'teamShare.packsBaiduDrivePlatform',
+          '百度网盘 runs on macOS, Linux, and Windows WSL. Native Windows is not supported.',
+        ),
+      )
+    }
+    if (slug === QUARK_PACK_SLUG && !quarkDriveInstallAllowed(capabilityPackOs())) {
+      throw new Error(
+        i18n.t(
+          'teamShare.packsQuarkPlatform',
+          '夸克网盘 runs on macOS, Linux, and Windows WSL. Native Windows is not supported.',
         ),
       )
     }

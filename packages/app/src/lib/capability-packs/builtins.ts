@@ -1,5 +1,10 @@
 import type { CapabilityPack, CapabilityPackWrite } from "@/lib/backend/cloud-api/capability-packs";
 import {
+  BAIDU_DRIVE_PACK_SLUG,
+  mergeBaiduDriveSkillPins,
+  resolveBaiduDriveCapabilityPack,
+} from "@/lib/capability-packs/baidu-drive";
+import {
   DOUYIN_PACK_SLUG,
   mergeDouyinSkillPins,
   resolveDouyinCapabilityPack,
@@ -25,6 +30,11 @@ import {
   OPS_MCP_PACK_SLUG,
   resolveOpsMcpCapabilityPack,
 } from "@/lib/capability-packs/ops-mcp";
+import {
+  mergeQuarkSkillPins,
+  QUARK_PACK_SLUG,
+  resolveQuarkCapabilityPack,
+} from "@/lib/capability-packs/quarkclouddrive";
 import {
   mergeWecomSkillPins,
   resolveWecomCapabilityPack,
@@ -70,6 +80,12 @@ const BUILTIN_PACKS: readonly BuiltinPack[] = [
   },
   { slug: JIANYING_PACK_SLUG, resolve: resolveJianyingCapabilityPack, merge: mergeJianyingSkillPins },
   { slug: JIMENG_PACK_SLUG, resolve: resolveJimengCapabilityPack, merge: mergeJimengSkillPins },
+  {
+    slug: BAIDU_DRIVE_PACK_SLUG,
+    resolve: resolveBaiduDriveCapabilityPack,
+    merge: mergeBaiduDriveSkillPins,
+  },
+  { slug: QUARK_PACK_SLUG, resolve: resolveQuarkCapabilityPack, merge: mergeQuarkSkillPins },
 ];
 
 function builtinPack(slug: string): BuiltinPack | undefined {

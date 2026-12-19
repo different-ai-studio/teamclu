@@ -21,10 +21,12 @@ import {
   mergeBuiltinSkillPins,
   resolveBuiltinCapabilityPack,
 } from '@/lib/capability-packs/builtins'
+import { BAIDU_DRIVE_PACK_SLUG } from '@/lib/capability-packs/baidu-drive'
 import { DOUYIN_PACK_SLUG } from '@/lib/capability-packs/douyin'
 import { JIANYING_MCP_SERVER, JIANYING_PACK_SLUG } from '@/lib/capability-packs/jianying'
 import { JIMENG_PACK_SLUG } from '@/lib/capability-packs/jimeng'
 import { OPS_MCP_PACK_SLUG, OPS_MCP_SERVERS } from '@/lib/capability-packs/ops-mcp'
+import { QUARK_PACK_SLUG } from '@/lib/capability-packs/quarkclouddrive'
 import { resolveWecomCapabilityPack } from '@/lib/capability-packs/wecom'
 import { XIAOHONGSHU_PACK_SLUG } from '@/lib/capability-packs/xiaohongshu'
 import { useTeamPermissions } from '@/lib/team/team-permissions'
@@ -106,7 +108,10 @@ function ConnectorCard({
   const copy = loginCopy(connector.loginMode)
   const hint = connectorLoginHint(connector)
   const source =
-    connector.key === 'douyin-open-cli' || connector.key === 'dreamina'
+    connector.key === 'douyin-open-cli' ||
+    connector.key === 'dreamina' ||
+    connector.key === 'bdpan' ||
+    connector.key === 'quarkclouddrive'
       ? { key: 'teamShare.packsSourceOfficial', fallback: 'Source official installer · {{bin}}' }
       : connector.key === 'xhs'
         ? { key: 'teamShare.packsSourceUv', fallback: 'Source uv · {{bin}}' }
@@ -180,7 +185,10 @@ function ConnectorCard({
             ) : null}
             {login.awaitingScan ? (
               <Button type="button" size="sm" onClick={() => void login.confirm()} disabled={login.running}>
-                {t(confirmLoginLabel(login.awaitingScan).key, confirmLoginLabel(login.awaitingScan).fallback)}
+                {t(
+                  confirmLoginLabel(login.awaitingScan, login.view?.output ?? '').key,
+                  confirmLoginLabel(login.awaitingScan, login.view?.output ?? '').fallback,
+                )}
               </Button>
             ) : null}
             {login.running ? (
@@ -417,6 +425,20 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
               {t(
                 'teamShare.packsJimengNote',
                 'Install runs the official Dreamina installer. The command is dreamina. Authorize in the browser, then click “I have authorized”. On Windows, Git Bash has to be installed first. The sign-in stays on this machine.',
+              )}
+            </p>
+          ) : pack.slug === BAIDU_DRIVE_PACK_SLUG ? (
+            <p className="mt-2 text-[12px] text-muted-foreground">
+              {t(
+                'teamShare.packsBaiduDriveNote',
+                'Install adds the official baidu-drive skill and the bdpan CLI. Confirm the security notice, open the authorization link, and finish in the browser. File operations stay in /apps/bdpan/. Supported on macOS, Linux, and Windows WSL. Native Windows is not supported.',
+              )}
+            </p>
+          ) : pack.slug === QUARK_PACK_SLUG ? (
+            <p className="mt-2 text-[12px] text-muted-foreground">
+              {t(
+                'teamShare.packsQuarkNote',
+                'Install adds the official quarkclouddrive skill and its CLI. Sign-in opens a browser for OAuth and does not store the password. Supported on macOS, Linux, and Windows WSL. Native Windows is not supported.',
               )}
             </p>
           ) : null}

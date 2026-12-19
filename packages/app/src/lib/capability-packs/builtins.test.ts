@@ -36,6 +36,8 @@ describe("builtin capability packs", () => {
       "xiaohongshu",
       "jianying",
       "jimeng",
+      "baidu-drive",
+      "quarkclouddrive",
     ]);
     const feishu = rows[2];
     expect(feishu.displayName).toBe("飞书");
