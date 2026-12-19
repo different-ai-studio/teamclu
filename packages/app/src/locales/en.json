@@ -1837,6 +1837,7 @@
     "preview": "Preview",
     "deployFailed": "Deploy failed",
     "deployPrompt": "Please deploy the app \"{{name}}\".\n\nFollow the deploy-app skill and check the current state with amuxd app show. If TeamClu hosts the Git repository, fetch its latest state. If the branch is behind or has diverged, stop and explain how to synchronize manually. If there are local changes, first suggest saving them in a commit or stash. If the checkout is clean and only behind, suggest git pull --ff-only. If the branches have diverged, suggest reconciling them and resolving conflicts manually. Do not merge, rebase, or force-push automatically. If the remote has no commits missing locally, commit and push the changes to publish. Then run amuxd app deploy. When it is done, tell me the live URL, the deployed revision, and what you verified.",
+    "deployNoSession": "No app session is available for deployment. Open the app’s session list, then select or create a regular session and try again.",
     "deployPromptFailed": "Could not send the deploy request to the AI. Open the app session and try again.",
     "deployViaAgentHint": "Send a message asking the AI to check, commit and deploy",
     "gitUrl": {

@@ -1,5 +1,25 @@
+import { getBackend } from '@/lib/backend'
 import type { AppSessionRow } from '@/lib/backend/types'
 import { useSessionListStore, type SessionListEntry } from '@/stores/session-list-store'
+
+/**
+ * Read a known app-session link through session RLS. A cached link or the
+ * main-session metadata identifies the session but does not grant access.
+ */
+export async function readAppSessionRow(sessionId: string, teamId: string): Promise<AppSessionRow | null> {
+  const row = await getBackend().sessions.getSession(sessionId, teamId)
+  if (!row || row.team_id !== teamId) return null
+  return {
+    id: row.id,
+    teamId: row.team_id,
+    title: row.title,
+    mode: row.mode,
+    lastMessageAt: row.last_message_at,
+    createdAt: row.created_at ?? '',
+    updatedAt: row.updated_at ?? '',
+    archivedAt: row.archived_at,
+  }
+}
 
 /**
  * Put an app's sessions into the session-list cache.
