@@ -35,7 +35,6 @@ const PRIMARY: Partial<Record<DiagnosticCauseCode, RemediationId[]>> = {
   'model.daemon_unreachable': ['reset_daemon'],
   'auth.daemon_cloud_expired': ['reset_daemon'],
   'send.runtime_ensure_failed': ['reset_daemon'],
-  'send.local_ingest_failed': ['reset_daemon'],
   'agent.runtime_inactive': ['reset_daemon'],
   'model.provider_not_configured': ['open_llm'],
   'model.backend_probe_failed': ['open_llm'],

@@ -54,8 +54,7 @@ export function trackAppDeployRequest(
 
   const checkOutbox = () => {
     const entry = useOutboxStore.getState().byId[messageId]
-    // A failed cloud write can follow successful delivery to the local daemon.
-    if (!observedDeploy && entry?.state === 'failed' && !entry.localDeliveredAt) {
+    if (!observedDeploy && entry?.state === 'failed') {
       stop()
       onSendFailure(entry.lastError ?? undefined)
     }
