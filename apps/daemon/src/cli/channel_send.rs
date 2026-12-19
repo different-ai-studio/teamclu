@@ -313,6 +313,10 @@ fn route_id(route: &str) -> &str {
 pub(crate) struct WecomBotStatus {
     pub bot_id: String,
     pub connected: bool,
+    pub served_by_agent_id: Option<String>,
+    pub served_by_agent_name: Option<String>,
+    pub served_by_device_id: Option<String>,
+    pub served_by_this_device: bool,
 }
 
 pub(crate) fn parse_wecom_bots(raw: &str) -> Result<Vec<WecomBotStatus>, String> {
@@ -329,6 +333,22 @@ pub(crate) fn parse_wecom_bots(raw: &str) -> Result<Vec<WecomBotStatus>, String>
                 bot_id,
                 connected: row
                     .get("connected")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+                served_by_agent_id: row
+                    .get("servedByAgentId")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                served_by_agent_name: row
+                    .get("servedByAgentName")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                served_by_device_id: row
+                    .get("servedByDeviceId")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                served_by_this_device: row
+                    .get("servedByThisDevice")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false),
             })
@@ -663,7 +683,16 @@ pub(crate) fn bots_envelope(raw: &str) -> Value {
     };
     let items: Vec<Value> = rows
         .into_iter()
-        .map(|row| json!({ "botId": row.bot_id, "connected": row.connected }))
+        .map(|row| {
+            json!({
+                "botId": row.bot_id,
+                "connected": row.connected,
+                "servedByAgentId": row.served_by_agent_id,
+                "servedByAgentName": row.served_by_agent_name,
+                "servedByDeviceId": row.served_by_device_id,
+                "servedByThisDevice": row.served_by_this_device,
+            })
+        })
         .collect();
     success(json!({ "items": items }))
 }
@@ -677,6 +706,10 @@ mod tests {
         WecomBotStatus {
             bot_id: id.into(),
             connected,
+            served_by_agent_id: None,
+            served_by_agent_name: None,
+            served_by_device_id: None,
+            served_by_this_device: false,
         }
     }
 

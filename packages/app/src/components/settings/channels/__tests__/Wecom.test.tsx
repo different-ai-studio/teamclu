@@ -121,6 +121,25 @@ describe('WeComChannel', () => {
     storeState.wecomBotStatuses = []
   })
 
+  it('shows which device serves a bot and offers takeover', () => {
+    storeState.wecomBotStatuses = [
+      {
+        botId: 'b1',
+        connected: false,
+        servedByAgentName: 'Agent A',
+        servedByDeviceId: 'device-a',
+        servedByThisDevice: false,
+      },
+    ]
+    render(<WeComChannel />)
+    expandCard()
+    expect(screen.getByTestId('wecom-bot-serving-b1')).toHaveTextContent(
+      'Served by {{agent}} on device {{device}}',
+    )
+    expect(screen.getByTestId('wecom-bot-takeover-b1')).toHaveTextContent('Take over')
+    storeState.wecomBotStatuses = []
+  })
+
   it('exposes an add-bot control', () => {
     render(<WeComChannel />)
     expandCard()

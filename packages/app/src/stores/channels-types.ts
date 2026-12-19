@@ -229,6 +229,10 @@ export interface WeComBotStatus {
   botId: string
   connected: boolean
   error?: string
+  servedByAgentId?: string | null
+  servedByAgentName?: string | null
+  servedByDeviceId?: string | null
+  servedByThisDevice?: boolean
 }
 
 export type WeComGatewayStatus = 'disconnected' | 'connecting' | 'connected' | 'error'
@@ -514,7 +518,7 @@ export interface ChannelsState {
 
   // WeCom actions
   loadWecomConfig: () => Promise<void>
-  saveWecomConfig: (config: WeComConfig) => Promise<void>
+  saveWecomConfig: (config: WeComConfig, force?: boolean) => Promise<void>
   startWecomGateway: () => Promise<void>
   stopWecomGateway: () => Promise<void>
   refreshWecomStatus: () => Promise<void>

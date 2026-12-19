@@ -48,6 +48,9 @@ struct RunningChannels {
     seatalk: Vec<SeaTalkGateway>,
     /// Bots that were enabled but did not connect. Kept off the send path.
     seatalk_start_errors: Vec<(String, String)>,
+    /// WeCom bots this daemon refused to connect because another device holds
+    /// the team lease, or the lease could not be checked.
+    wecom_lease_errors: Vec<(String, String)>,
 }
 
 /// A file on its way out to a chat, already uploaded and recorded as a session
@@ -75,6 +78,8 @@ pub struct ChannelManager {
     running: Mutex<RunningChannels>,
     /// Shared with the agent handle, which raises the requests this answers.
     approvals: Arc<crate::channels::approvals::ApprovalDesk>,
+    /// Bot ids this start must not connect, with the reason shown in status.
+    wecom_blocked: Mutex<Vec<(String, String)>>,
 }
 
 impl ChannelManager {
@@ -103,7 +108,44 @@ impl ChannelManager {
             workspace_path,
             running: Mutex::new(RunningChannels::default()),
             approvals,
+            wecom_blocked: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Bots that must not open a WeCom long connection on this start.
+    pub async fn set_wecom_blocked(&self, blocked: Vec<(String, String)>) {
+        *self.wecom_blocked.lock().await = blocked;
+    }
+
+    /// Bot ids whose long connection is currently running on this daemon.
+    pub async fn running_wecom_bot_ids(&self) -> Vec<String> {
+        let running = self.running.lock().await;
+        let mut ids = Vec::new();
+        for g in running.wecom.iter() {
+            let id = g.bot_id().await;
+            if !id.is_empty() {
+                ids.push(id);
+            }
+        }
+        ids
+    }
+
+    /// Drop one WeCom long connection after this device lost the team lease.
+    pub async fn stop_wecom_bot(&self, bot_id: &str, reason: String) {
+        let mut running = self.running.lock().await;
+        let mut keep = Vec::new();
+        for g in std::mem::take(&mut running.wecom) {
+            if g.bot_id().await == bot_id {
+                g.shutdown().await;
+            } else {
+                keep.push(g);
+            }
+        }
+        running.wecom = keep;
+        running.wecom_lease_errors.retain(|(id, _)| id != bot_id);
+        running
+            .wecom_lease_errors
+            .push((bot_id.to_string(), reason));
     }
 
     /// The session store the channels write through. Exposed so the MCP send
@@ -209,6 +251,7 @@ impl ChannelManager {
         if let Some(c) = &self.cfg.channels.wecom {
             if c.enabled {
                 running.wecom = self.start_wecom_bots(c).await;
+                running.wecom_lease_errors = self.wecom_blocked.lock().await.clone();
             }
         }
 
@@ -526,6 +569,11 @@ impl ChannelManager {
                 s.error_message,
             ));
         }
+        for (bot_id, error) in &running.wecom_lease_errors {
+            if !out.iter().any(|(id, _, _)| id == bot_id) {
+                out.push((bot_id.clone(), false, Some(error.clone())));
+            }
+        }
         out
     }
 
@@ -621,8 +669,16 @@ impl ChannelManager {
     /// refuses those messages before they are stored.
     async fn start_wecom_bots(&self, c: &WeComChannel) -> Vec<WeComGateway> {
         let mut started = Vec::new();
+        let blocked = self.wecom_blocked.lock().await.clone();
         for bot in c.resolved_bots() {
             if bot.bot_id.is_empty() || bot.secret.is_empty() {
+                continue;
+            }
+            if let Some((_, reason)) = blocked.iter().find(|(id, _)| id == &bot.bot_id) {
+                eprintln!(
+                    "[ChannelManager] wecom bot {} not started: {reason}",
+                    bot.bot_id
+                );
                 continue;
             }
             let gw = WeComGateway::new(
