@@ -4626,6 +4626,7 @@
       "tauriScopeBodyWindows": "The app does not have filesystem access to {{path}}. Click Retry to re-authorize, or open the folder in File Explorer."
     },
     "builtinLabel": "Built-in",
+    "sourceGlobalAgent": "Global Agent",
     "builtinPath": "~/.agents/skills/ ({{app}} built-in)",
     "roleManagedLabel": "Role"
   },

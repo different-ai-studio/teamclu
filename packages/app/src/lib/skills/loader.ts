@@ -3,6 +3,11 @@ import { frontmatterString } from '@/lib/skills/frontmatter'
 import { homeDir } from '@tauri-apps/api/path'
 import type { SkillWithSource, SkillSource } from '@/lib/skills/types'
 import { INHERENT_SKILL_NAMES, shouldIncludeDesktopControlSkill } from '@/lib/skills/types'
+import {
+  parseSkillDisplayMeta,
+  SKILL_DISPLAY_FILENAME,
+  type SkillDisplayMeta,
+} from '@/lib/skills/skill-display'
 import { appDisplayName } from '@/lib/config/build-config'
 import i18n from '@/lib/i18n'
 
@@ -39,6 +44,16 @@ export function buildSkillInvocationName(parentDir: string, filename: string): s
   return scope && scope !== 'skills' ? `${scope}/${filename}` : filename
 }
 
+export async function loadSkillDisplayMeta(skillRoot: string): Promise<SkillDisplayMeta | undefined> {
+  const metaPath = `${skillRoot}/${SKILL_DISPLAY_FILENAME}`
+  if (!(await exists(metaPath))) return undefined
+  try {
+    return parseSkillDisplayMeta(await readTextFile(metaPath)) ?? undefined
+  } catch {
+    return undefined
+  }
+}
+
 /** Load skills from a single directory, recording the directory path on each skill */
 async function loadSkillsFromDir(
   dirPath: string,
@@ -59,6 +74,7 @@ async function loadSkillsFromDir(
       content,
       source,
       dirPath: parentDir,
+      display: await loadSkillDisplayMeta(skillRoot),
     })
     return true
   }
@@ -271,7 +287,7 @@ export function getSourceLabel(source: SkillSource): string {
     case 'global-claude':
       return 'Global Claude'
     case 'global-agent':
-      return 'Global Agent'
+      return i18n.t('skills.sourceGlobalAgent', 'Global Agent')
   }
 }
 
