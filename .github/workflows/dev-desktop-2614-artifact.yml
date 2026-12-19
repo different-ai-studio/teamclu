@@ -1,0 +1,85 @@
+name: Publish dev desktop candidate for PR 2614
+
+on:
+  push:
+    branches: [codex/dev-desktop-2614-artifact]
+    paths: [.github/workflows/dev-desktop-2614-artifact.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  publish-macos-arm64:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      SOURCE_SHA: bf5342a57c4f6f03a1b7882356725f42f7f8cc96
+      FIX_SHA: a7cb3a5c439f2935c18bc5ca61a9ffa5ec104973
+      BUILD_ENV: devqa2614
+      VITE_CLOUD_API_URL: https://api.dev.teamclu.cn
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      SCCACHE_GHA_ENABLED: "true"
+      SCCACHE_GHA_VERSION: dev-desktop-1.97.1-aarch64-apple-darwin
+      RUSTC_WRAPPER: sccache
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: bf5342a57c4f6f03a1b7882356725f42f7f8cc96
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+      - uses: pnpm/action-setup@v6.1.1
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.1"
+          targets: aarch64-apple-darwin
+      - uses: mozilla-actions/sccache-action@v0.0.11
+      - name: Install build dependencies
+        run: |
+          command -v protoc >/dev/null || brew install protobuf
+          pnpm install --frozen-lockfile
+      - name: Build signed macOS dev bundle
+        run: |
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          git merge-base --is-ancestor "$FIX_SHA" "$SOURCE_SHA"
+          cat > build.config.devqa2614.json <<'CONFIG'
+          {
+            "cloudApiUrl": "https://api.dev.teamclu.cn",
+            "mqttWsUrl": "wss://mqtt.dev.teamclu.cn/mqtt",
+            "app": {
+              "name": "TeamClu Dev QA",
+              "displayName": "TeamClu Dev QA",
+              "shortName": "teamcludevqa",
+              "identifier": "com.teamclu.hangzhou.dev.qa",
+              "scheme": "teamcludevqa"
+            },
+            "features": { "updater": false }
+          }
+          CONFIG
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/desktop-target"
+          env -u CI pnpm tauri:build:debug --bundles app --config '{"bundle":{"createUpdaterArtifacts":false}}'
+          bundle="$CARGO_TARGET_DIR/debug/bundle/macos/TeamClu Dev QA.app"
+          test -x "$bundle/Contents/MacOS/amuxd"
+          codesign --force --deep --sign - --preserve-metadata=entitlements "$bundle"
+          codesign --verify --deep --strict "$bundle"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$bundle/Contents/Info.plist")" = com.teamclu.hangzhou.dev.qa
+          mkdir published
+          ditto -c -k --sequesterRsrc --keepParent "$bundle" "published/TeamClu-Dev-QA-macos-arm64.zip"
+          (
+            cd published
+            shasum -a 256 TeamClu-Dev-QA-macos-arm64.zip > SHA256SUMS
+            printf 'source_sha=%s\nfix_sha=%s\ncloud_api=%s\n' "$SOURCE_SHA" "$FIX_SHA" "$VITE_CLOUD_API_URL" > provenance.txt
+            "$bundle/Contents/MacOS/amuxd" --version >> provenance.txt
+            (cd "$bundle/Contents/MacOS" && shasum -a 256 teamclu amuxd) >> provenance.txt
+          )
+      - uses: actions/upload-artifact@v7
+        with:
+          name: teamclu-dev-desktop-macos-arm64-bf5342a57
+          path: published/
+          retention-days: 14
+          if-no-files-found: error
+          compression-level: 0
