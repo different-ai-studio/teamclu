@@ -65,6 +65,11 @@ import {
   resolveXiaohongshuCapabilityPack,
   XIAOHONGSHU_PACK_SLUG,
 } from "@/lib/capability-packs/xiaohongshu";
+import {
+  mergeZhihuSkillPins,
+  resolveZhihuCapabilityPack,
+  ZHIHU_PACK_SLUG,
+} from "@/lib/capability-packs/zhihu";
 
 type PinnedSkill = { slug: string; version: number };
 
@@ -114,6 +119,7 @@ const BUILTIN_PACKS: readonly BuiltinPack[] = [
     merge: mergeElevenlabsSkillPins,
   },
   { slug: CANVA_PACK_SLUG, resolve: resolveCanvaCapabilityPack, merge: mergeCanvaSkillPins },
+  { slug: ZHIHU_PACK_SLUG, resolve: resolveZhihuCapabilityPack, merge: mergeZhihuSkillPins },
 ];
 
 function builtinPack(slug: string): BuiltinPack | undefined {

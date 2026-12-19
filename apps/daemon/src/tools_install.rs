@@ -11,8 +11,9 @@
 //! `xiaohongshu-cli`. `dreamina` runs the official 即梦 install script
 //! (`https://jimeng.jianying.com/cli`). `bdpan` installs the official
 //! baidu-drive skill and its CLI. `quarkclouddrive` installs the official
-//! Quark skill and runs `scripts/quark-drive.cjs`. Each publishes a
-//! forwarder under the same tools bin.
+//! Quark skill and runs `scripts/quark-drive.cjs`. `zhihu-cli` downloads
+//! the official Zhihu skill zip and runs its setup script. Each publishes
+//! a forwarder under the same tools bin.
 //!
 //! Login state stays in the CLI's own files (`~/.config/wecom/credentials.enc`
 //! for wecom-cli). The daemon only runs the pack's check and login argv.
@@ -638,6 +639,10 @@ const BAIDU_SKILL_SOURCE: &str = "https://github.com/baidu-netdisk/bdpan-storage
 const QUARK_SKILL_SOURCE: &str =
     "https://github.com/quark-clouddrive/quarkclouddrive_offical/skills";
 const BAIDU_SKILL_VERSION: &str = "v1.7.8";
+/// Official 知乎 skill zip. The CLI binary is not inside the zip; setup
+/// downloads it from the release manifest named in the skill.
+const ZHIHU_SKILL_ZIP: &str =
+    "https://developer-cdn.zhihu.com/zhihu-cli/releases/stable/skill/zhihu-cli-skill.zip";
 
 #[derive(Clone, Copy)]
 enum ExternalKind {
@@ -646,6 +651,7 @@ enum ExternalKind {
     DreaminaOfficial,
     BaiduDriveOfficial,
     QuarkDriveOfficial,
+    ZhihuOfficial,
 }
 
 fn external_kind(spec: &ConnectorSpec) -> Option<ExternalKind> {
@@ -670,6 +676,10 @@ fn external_kind(spec: &ConnectorSpec) -> Option<ExternalKind> {
     {
         return Some(ExternalKind::QuarkDriveOfficial);
     }
+    if spec.key == "zhihu-cli" && spec.detect_bin == "zhihu-cli" && spec.npm_package == "zhihu-cli"
+    {
+        return Some(ExternalKind::ZhihuOfficial);
+    }
     None
 }
 
@@ -680,6 +690,7 @@ fn external_bin_names(key: &str) -> &'static [&'static str] {
         "dreamina" => &["dreamina"],
         "bdpan" => &["bdpan"],
         "quarkclouddrive" => &["quarkclouddrive"],
+        "zhihu-cli" => &["zhihu-cli"],
         _ => &[],
     }
 }
@@ -918,6 +929,10 @@ async fn install_external(
             install_quark_drive().await?;
             (QUARK_SKILL_SOURCE, "official-skill")
         }
+        ExternalKind::ZhihuOfficial => {
+            install_zhihu().await?;
+            (ZHIHU_SKILL_ZIP, "official-script")
+        }
     };
     let target = match kind {
         ExternalKind::DouyinOfficial => douyin_binary()?,
@@ -925,6 +940,7 @@ async fn install_external(
         ExternalKind::DreaminaOfficial => dreamina_binary()?,
         ExternalKind::BaiduDriveOfficial => bdpan_binary()?,
         ExternalKind::QuarkDriveOfficial => quark_forward_target()?,
+        ExternalKind::ZhihuOfficial => zhihu_binary()?,
     };
     publish_forwarder(root, spec, &target, label, registry)?;
     Ok(InstallOutcome {
@@ -1296,6 +1312,163 @@ async fn install_quark_drive() -> Result<(), String> {
 
 fn quark_forward_target() -> Result<PathBuf, String> {
     write_quark_wrapper(&home_dir()?)
+}
+
+fn zhihu_windows_arm64() -> bool {
+    cfg!(windows)
+        && std::env::var("PROCESSOR_ARCHITECTURE")
+            .map(|arch| arch.eq_ignore_ascii_case("ARM64"))
+            .unwrap_or(false)
+}
+
+/// Official setup locations for `zhihu-cli`.
+///
+/// macOS: `~/Library/Application Support/zhihu-cli/current/zhihu-cli`.
+/// Linux: `${XDG_DATA_HOME:-~/.local/share}/zhihu-cli/current/zhihu-cli`.
+/// Windows: `%LOCALAPPDATA%\ZhihuCLI\current\zhihu-cli.exe`.
+/// `ZHIHU_CLI_HOME` overrides the directory on every platform.
+fn zhihu_cli_home(home: &Path) -> PathBuf {
+    if let Some(custom) = std::env::var_os("ZHIHU_CLI_HOME") {
+        let path = PathBuf::from(custom);
+        if !path.as_os_str().is_empty() {
+            return path;
+        }
+    }
+    if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| home.join("AppData").join("Local"))
+            .join("ZhihuCLI")
+    } else if cfg!(target_os = "macos") {
+        home.join("Library")
+            .join("Application Support")
+            .join("zhihu-cli")
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(|| home.join(".local").join("share"))
+            .join("zhihu-cli")
+    }
+}
+
+fn zhihu_binary_path(home: &Path) -> PathBuf {
+    let name = if cfg!(windows) {
+        "zhihu-cli.exe"
+    } else {
+        "zhihu-cli"
+    };
+    zhihu_cli_home(home).join("current").join(name)
+}
+
+fn zhihu_agent_skill(home: &Path) -> PathBuf {
+    home.join(".agents").join("skills").join("zhihu")
+}
+
+fn copy_dir(src: &Path, dest: &Path) -> Result<(), String> {
+    fs::create_dir_all(dest).map_err(|e| e.to_string())?;
+    for entry in fs::read_dir(src).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let to = dest.join(entry.file_name());
+        let from = entry.path();
+        if from.is_dir() {
+            copy_dir(&from, &to)?;
+        } else {
+            fs::copy(&from, &to).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Copies the official skill tree into the agent skill root.
+/// An existing `SKILL.md` is left in place, including a team-skill install.
+fn install_zhihu_agent_skill(home: &Path, skill_dir: &Path) -> Result<(), String> {
+    let src = skill_dir.join("SKILL.md");
+    if !src.is_file() {
+        return Err(format!(
+            "official Zhihu skill zip did not contain {}",
+            src.display()
+        ));
+    }
+    let dest = zhihu_agent_skill(home);
+    if dest.join("SKILL.md").is_file() {
+        return Ok(());
+    }
+    copy_dir(skill_dir, &dest)
+}
+
+async fn unzip_zhihu_skill(zip: &Path, dest: &Path) -> Result<(), String> {
+    if cfg!(windows) {
+        let mut cmd = tokio::process::Command::new("powershell.exe");
+        cmd.args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            "Expand-Archive -Force -LiteralPath $args[0] -DestinationPath $args[1]",
+        ]);
+        cmd.arg(zip);
+        cmd.arg(dest);
+        run_command(cmd, Duration::from_secs(60), "unzip zhihu skill").await?;
+    } else {
+        let unzip = find_program("unzip")
+            .ok_or_else(|| "unzip is required to install the official Zhihu skill".to_string())?;
+        let mut cmd = tokio::process::Command::new(unzip);
+        cmd.args(["-q", "-o"]);
+        cmd.arg(zip);
+        cmd.arg("-d");
+        cmd.arg(dest);
+        run_command(cmd, Duration::from_secs(60), "unzip zhihu skill").await?;
+    }
+    Ok(())
+}
+
+async fn install_zhihu() -> Result<(), String> {
+    if zhihu_windows_arm64() {
+        return Err(
+            "The official Zhihu CLI supports Windows x64 only. Windows ARM64 is not an install target."
+                .into(),
+        );
+    }
+    let home = home_dir()?;
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let zip = tmp.path().join("zhihu-cli-skill.zip");
+    download_https(ZHIHU_SKILL_ZIP, &zip).await?;
+    unzip_zhihu_skill(&zip, tmp.path()).await?;
+    let skill_dir = tmp.path().join("zhihu");
+    if !skill_dir.join("manifest.json").is_file() {
+        return Err("official Zhihu skill zip did not contain zhihu/manifest.json".into());
+    }
+    if cfg!(windows) {
+        let script = skill_dir.join("scripts").join("setup.ps1");
+        let mut cmd = tokio::process::Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]);
+        cmd.arg(&script);
+        run_command(cmd, Duration::from_secs(300), "zhihu setup").await?;
+    } else {
+        let script = skill_dir.join("scripts").join("setup.sh");
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.arg(&script);
+        run_command(cmd, Duration::from_secs(300), "zhihu setup").await?;
+    }
+    install_zhihu_agent_skill(&home, &skill_dir)?;
+    Ok(())
+}
+
+fn zhihu_binary() -> Result<PathBuf, String> {
+    let home = home_dir()?;
+    let path = zhihu_binary_path(&home);
+    if path.is_file() {
+        return Ok(path);
+    }
+    if let Some(found) = find_program("zhihu-cli") {
+        return Ok(found);
+    }
+    Err(format!(
+        "official Zhihu setup did not produce {}",
+        path.display()
+    ))
 }
 
 fn json_string_field(output: &str, key: &str) -> Option<String> {
@@ -2294,6 +2467,15 @@ mod tests {
         ));
         spec.detect_bin = "other".into();
         assert!(external_kind(&spec).is_none());
+        spec.key = "zhihu-cli".into();
+        spec.detect_bin = "zhihu-cli".into();
+        spec.npm_package = "zhihu-cli".into();
+        assert!(matches!(
+            external_kind(&spec),
+            Some(ExternalKind::ZhihuOfficial)
+        ));
+        spec.detect_bin = "other".into();
+        assert!(external_kind(&spec).is_none());
     }
 
     #[test]
@@ -2409,6 +2591,84 @@ mod tests {
         install_dreamina_agent_skill(home).unwrap();
         assert_eq!(fs::read(&dest).unwrap(), b"official skill\n");
         assert!(install_dreamina_agent_skill(Path::new("/no/such/home")).is_err());
+    }
+
+    #[test]
+    fn zhihu_version_json_reports_0_8_0_and_a_signed_out_verify_is_logged_out() {
+        let output =
+            "{\"name\":\"zhihu-cli\",\"version\":\"0.8.0\",\"os\":\"linux\",\"arch\":\"amd64\"}\n";
+        assert_eq!(cli_reported_version(output).as_deref(), Some("0.8.0"));
+        let signed_out = classify(&ProbeFacts {
+            installed_version: Some("0.8.0".into()),
+            reported_version: Some("0.8.0".into()),
+            min_version: "0.8.0".into(),
+            locked_version: "0.8.0".into(),
+            login_stdout: Some(
+                "{\"ok\":false,\"environment_set\":false,\"keychain\":\"\",\"verification\":\"\",\"environment_shadows_keychain\":false}\n"
+                    .into(),
+            ),
+            login_ok: false,
+        });
+        assert_eq!(signed_out.status, "not_logged_in");
+    }
+
+    #[test]
+    fn zhihu_paths_follow_the_official_setup() {
+        let home = Path::new("/home/member");
+        if cfg!(windows) {
+            assert!(zhihu_binary_path(home)
+                .ends_with(Path::new("ZhihuCLI").join("current").join("zhihu-cli.exe")));
+        } else if cfg!(target_os = "macos") {
+            assert_eq!(
+                zhihu_binary_path(home),
+                home.join("Library")
+                    .join("Application Support")
+                    .join("zhihu-cli")
+                    .join("current")
+                    .join("zhihu-cli")
+            );
+        } else if std::env::var_os("ZHIHU_CLI_HOME").is_none()
+            && std::env::var_os("XDG_DATA_HOME").is_none()
+        {
+            assert_eq!(
+                zhihu_binary_path(home),
+                home.join(".local")
+                    .join("share")
+                    .join("zhihu-cli")
+                    .join("current")
+                    .join("zhihu-cli")
+            );
+        } else {
+            assert!(zhihu_binary_path(home).ends_with(Path::new("current").join("zhihu-cli")));
+        }
+        assert_eq!(
+            zhihu_agent_skill(home),
+            home.join(".agents").join("skills").join("zhihu")
+        );
+    }
+
+    #[test]
+    fn zhihu_agent_skill_is_copied_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let skill = dir.path().join("zhihu");
+        fs::create_dir_all(skill.join("scripts")).unwrap();
+        fs::write(skill.join("SKILL.md"), b"official skill\n").unwrap();
+        fs::write(skill.join("scripts").join("setup.sh"), b"#!/bin/sh\n").unwrap();
+        install_zhihu_agent_skill(&home, &skill).unwrap();
+        let dest = zhihu_agent_skill(&home);
+        assert_eq!(
+            fs::read(dest.join("SKILL.md")).unwrap(),
+            b"official skill\n"
+        );
+        assert!(dest.join("scripts").join("setup.sh").is_file());
+        fs::write(skill.join("SKILL.md"), b"newer skill\n").unwrap();
+        install_zhihu_agent_skill(&home, &skill).unwrap();
+        assert_eq!(
+            fs::read(dest.join("SKILL.md")).unwrap(),
+            b"official skill\n"
+        );
+        assert!(install_zhihu_agent_skill(&home, Path::new("/no/such/skill")).is_err());
     }
 
     #[cfg(unix)]
