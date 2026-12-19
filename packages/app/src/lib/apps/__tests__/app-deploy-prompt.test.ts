@@ -70,6 +70,9 @@ const app = { id: 'app-1', teamId: 't', name: ' Alpha ', updatedAt: '2026-12-15T
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.activeSessionId = null
+  mocks.ensureAppSession.mockImplementation(async (row: AppRow, active: string | null) =>
+    active && apps.getState().appIdBySessionId[active] === row.id ? active : null,
+  )
   apps.setState({ items: [app], appIdBySessionId: {} })
   outbox.setState({ byId: {} })
   messages.setState({ messages: {} })
@@ -371,7 +374,7 @@ describe('requestAgentDeploy', () => {
     mocks.activeSessionId = 's-open'
     apps.setState({ appIdBySessionId: { 's-open': 'app-1' } })
     await expect(requestAgentDeploy(app)).resolves.toBe('s-open')
-    expect(mocks.ensureAppSession).not.toHaveBeenCalled()
+    expect(mocks.ensureAppSession).toHaveBeenCalledWith(app, 's-open')
     expect(mocks.switchToSession).not.toHaveBeenCalled()
     expect(mocks.send).toHaveBeenCalledWith(expect.stringContaining('amuxd app deploy'))
   })
@@ -385,11 +388,18 @@ describe('requestAgentDeploy', () => {
     expect(mocks.send).toHaveBeenCalled()
   })
 
-  it('creates a session for an app that has none', async () => {
+  it('does not create a shell when no deploy session is visible, even with concurrent requests', async () => {
     mocks.ensureAppSession.mockResolvedValue(null)
     mocks.createAppSessionShell.mockResolvedValue('s-new')
-    await expect(requestAgentDeploy(app)).resolves.toBe('s-new')
-    expect(mocks.send).toHaveBeenCalled()
+    await expect(Promise.all([requestAgentDeploy(app), requestAgentDeploy(app)]))
+      .resolves.toEqual([null, null])
+    expect(mocks.ensureAppSession).toHaveBeenCalledTimes(1)
+    expect(mocks.createAppSessionShell).not.toHaveBeenCalled()
+    expect(mocks.send).not.toHaveBeenCalled()
+    expect(mocks.toastError).toHaveBeenCalledTimes(1)
+
+    mocks.ensureAppSession.mockResolvedValue('s-explicit')
+    await expect(requestAgentDeploy(app)).resolves.toBe('s-explicit')
   })
 
   it('does not send into a session the user moved away from', async () => {
@@ -399,5 +409,6 @@ describe('requestAgentDeploy', () => {
     })
     await expect(requestAgentDeploy(app)).resolves.toBeNull()
     expect(mocks.send).not.toHaveBeenCalled()
+    expect(mocks.createAppSessionShell).not.toHaveBeenCalled()
   })
 })

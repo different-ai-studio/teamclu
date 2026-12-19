@@ -1,5 +1,10 @@
 import type { CapabilityPack, CapabilityPackWrite } from "@/lib/backend/cloud-api/capability-packs";
 import {
+  BAIDU_DRIVE_PACK_SLUG,
+  mergeBaiduDriveSkillPins,
+  resolveBaiduDriveCapabilityPack,
+} from "@/lib/capability-packs/baidu-drive";
+import {
   CANVA_PACK_SLUG,
   mergeCanvaSkillPins,
   resolveCanvaCapabilityPack,
@@ -46,6 +51,11 @@ import {
   resolveOpsMcpCapabilityPack,
 } from "@/lib/capability-packs/ops-mcp";
 import {
+  mergeQuarkSkillPins,
+  QUARK_PACK_SLUG,
+  resolveQuarkCapabilityPack,
+} from "@/lib/capability-packs/quarkclouddrive";
+import {
   mergeWecomSkillPins,
   resolveWecomCapabilityPack,
   WECOM_PACK_SLUG,
@@ -90,6 +100,12 @@ const BUILTIN_PACKS: readonly BuiltinPack[] = [
   },
   { slug: JIANYING_PACK_SLUG, resolve: resolveJianyingCapabilityPack, merge: mergeJianyingSkillPins },
   { slug: JIMENG_PACK_SLUG, resolve: resolveJimengCapabilityPack, merge: mergeJimengSkillPins },
+  {
+    slug: BAIDU_DRIVE_PACK_SLUG,
+    resolve: resolveBaiduDriveCapabilityPack,
+    merge: mergeBaiduDriveSkillPins,
+  },
+  { slug: QUARK_PACK_SLUG, resolve: resolveQuarkCapabilityPack, merge: mergeQuarkSkillPins },
   { slug: NOTION_PACK_SLUG, resolve: resolveNotionCapabilityPack, merge: mergeNotionSkillPins },
   { slug: LINEAR_PACK_SLUG, resolve: resolveLinearCapabilityPack, merge: mergeLinearSkillPins },
   {

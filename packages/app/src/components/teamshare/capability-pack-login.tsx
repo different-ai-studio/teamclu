@@ -11,6 +11,7 @@ import {
   startManagedConnectorLogin,
   type ConnectorLogin,
 } from '@/lib/daemon/capability-connectors'
+import { baiduLoginStatus, nextBaiduLogin } from '@/lib/capability-packs/baidu-drive'
 import { nextDouyinLogin } from '@/lib/capability-packs/douyin'
 import { nextFeishuLogin } from '@/lib/capability-packs/feishu'
 import { dreaminaUserCode, nextJimengLogin } from '@/lib/capability-packs/jimeng'
@@ -199,6 +200,11 @@ async function runLogin(rt: LoginRuntime, token: number) {
         patchLogin(rt, { awaitingScan: jimengNext, view: last, starting: false, note: null })
         return
       }
+      const baiduNext = last?.state === 'exited' ? nextBaiduLogin(spec, last.output, last.exitCode) : null
+      if (baiduNext && last) {
+        patchLogin(rt, { awaitingScan: baiduNext, view: last, starting: false, note: null })
+        return
+      }
       const follow = last?.state === 'exited' ? nextFeishuLogin(spec, last.output, last.exitCode) : null
       const followIsInit = follow?.loginArgs[0] === 'config' && follow.loginArgs[1] === 'init'
       if (follow && !(followIsInit && didInit)) {
@@ -276,9 +282,18 @@ export function useConnectorLogin(connector: CapabilityPackConnector, onFinished
   }
 }
 
-export function confirmLoginLabel(connector: CapabilityPackConnector): { key: string; fallback: string } {
+export function confirmLoginLabel(
+  connector: CapabilityPackConnector,
+  output = '',
+): { key: string; fallback: string } {
   if (connector.key === 'dreamina' || connector.detectBin === 'dreamina') {
     return { key: 'teamShare.packsDreaminaConfirm', fallback: 'I have authorized' }
+  }
+  if (connector.key === 'bdpan' || connector.detectBin === 'bdpan') {
+    if (baiduLoginStatus(output) === 'confirmation_required') {
+      return { key: 'teamShare.packsBaiduConfirmNotice', fallback: 'I confirm the security notice' }
+    }
+    return { key: 'teamShare.packsBaiduConfirmAuth', fallback: 'I have authorized' }
   }
   return { key: 'teamShare.packsDouyinConfirm', fallback: 'I have scanned' }
 }
@@ -302,6 +317,19 @@ export function connectorLoginHint(connector: CapabilityPackConnector): { key: s
       fallback: 'A QR code is drawn below. Scan it with the Xiaohongshu app. The credential stays on this machine.',
     }
   }
+  if (connector.key === 'bdpan' || connector.detectBin === 'bdpan') {
+    return {
+      key: 'teamShare.packsBaiduLoginHint',
+      fallback:
+        'Confirm the security notice, open the authorization link, and finish in the browser. Then click to continue. The credential stays in the CLI’s own file.',
+    }
+  }
+  if (connector.key === 'quarkclouddrive' || connector.detectBin === 'quarkclouddrive') {
+    return {
+      key: 'teamShare.packsQuarkLoginHint',
+      fallback: 'Sign-in opens a browser for Quark OAuth. The password is not stored. The credential stays on this machine.',
+    }
+  }
   return loginCopy(connector.loginMode).hint
 }
 
@@ -321,7 +349,12 @@ export function LoginOutput({ view, note }: { view: ConnectorLogin; note?: 'feis
   const links = extractLoginLinks(view.output)
   const code =
     view.loginMode === 'device_code' ? extractDeviceCode(view.output) ?? dreaminaUserCode(view.output) : null
-  const failed = view.state === 'exited' && view.exitCode !== 0
+  const baiduPending = baiduLoginStatus(view.output)
+  const failed =
+    view.state === 'exited' &&
+    view.exitCode !== 0 &&
+    baiduPending !== 'confirmation_required' &&
+    baiduPending !== 'authorization_required'
   const parsedQr = view.loginMode === 'device_code' ? verificationQrUrl(view.output) : null
   const qrForLogin = React.useRef<{ id: string; url: string } | null>(null)
   if (qrForLogin.current && qrForLogin.current.id !== view.id) qrForLogin.current = null

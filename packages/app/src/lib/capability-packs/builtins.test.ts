@@ -36,6 +36,8 @@ describe("builtin capability packs", () => {
       "xiaohongshu",
       "jianying",
       "jimeng",
+      "baidu-drive",
+      "quarkclouddrive",
       "notion",
       "linear",
       "elevenlabs",

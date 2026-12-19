@@ -23,21 +23,12 @@ export function deployPromptForApp(app: Pick<AppRow, 'name'>): string {
   )
 }
 
-/**
- * Where the deploy prompt goes: the open session when it already belongs to
- * this app, otherwise the app's most recent session, otherwise a new one.
- */
 async function resolveDeploySession(app: AppRow): Promise<string | null> {
-  const [{ useSessionSelectionStore }, { useAppsStore }] = await Promise.all([
+  const [{ useSessionSelectionStore }, { ensureAppSession }] = await Promise.all([
     import('@/stores/session-selection-store'),
-    import('@/stores/apps-store'),
+    import('@/lib/apps/app-session'),
   ])
-  const active = useSessionSelectionStore.getState().activeSessionId
-  if (active && useAppsStore.getState().appIdBySessionId[active] === app.id) {
-    return active
-  }
-  const { ensureAppSession, createAppSessionShell } = await import('@/lib/apps/app-session')
-  return (await ensureAppSession(app)) ?? (await createAppSessionShell(app))
+  return ensureAppSession(app, useSessionSelectionStore.getState().activeSessionId)
 }
 
 // Only serialize selecting the destination and starting the send. Enqueue and
@@ -102,7 +93,7 @@ export async function requestAgentDeploy(app: AppRow): Promise<string | null> {
       }
       if (messageId === null) showDeploySendFailure()
     } else {
-      showDeploySendFailure()
+      toast.error(i18n.t('apps.deployNoSession', '没有可用于部署的应用会话。请打开应用会话列表，选择或新建普通会话后重试。'))
     }
   } catch (error) {
     showDeploySendFailure(error)

@@ -150,3 +150,42 @@ Public OAuth smoke passed. After a new WeCom login, the dev session listed
 `99a995f5-21ba-4880-9658-8bfe0570e731` on the new Pod. Studio returned
 `teamclu_dev_studio_reader` with `transaction_read_only=on`.
 This receipt covers the separate Ops MCP GitOps rollout.
+
+## Desktop deployment Git synchronization (2026-12-19)
+
+[Issue #2266](https://github.com/different-ai-studio/teamclu/issues/2266) was
+addressed by [PR #2547](https://github.com/different-ai-studio/teamclu/pull/2547)
+and [PR #2614](https://github.com/different-ai-studio/teamclu/pull/2614).
+The desktop and daemon release source was
+`bf5342a57c4f6f03a1b7882356725f42f7f8cc96`, which includes the follow-up merge
+`a7cb3a5c439f2935c18bc5ca61a9ffa5ec104973`.
+
+- QA downloaded the [macOS arm64 dev desktop artifact](https://github.com/different-ai-studio/teamclu/actions/runs/50433865000/artifacts/17288322742)
+  from GitHub Actions and verified its archive checksum and app signature.
+  The archive SHA-256 was
+  `e66ae6067d61c95b96b935a60f5ba579cbe07e6834cda7671bb66b8aa40c636e`.
+  Both the running desktop and its managed local daemon came from that bundle
+  and connected to `https://api.dev.teamclu.cn`.
+- The [ACR build](https://github.com/different-ai-studio/teamclu/actions/runs/50433799669)
+  produced daemon digest
+  `sha256:4555d43ba36ce4143b233fee03743d8168352425a114008c36fb825f39f06f09`.
+  [GitOps PR #430](https://github.com/different-ai-studio/teamclu-k8s/pull/430)
+  pinned it at `3cabe55089006e33d8a5d9b0f2e82af9ff470dfd`.
+  Argo reported Synced and Healthy, and the Ready `teamclu-dev/amuxd` Pod
+  reported the same image digest with zero restarts.
+
+QA clicked the native desktop deployment button on a dedicated dev test app.
+The managed agent checked the local and remote Git state in all three cases.
+
+| Checkout state | Result |
+| --- | --- |
+| Clean and only behind | Passed. The agent recommended `git pull --ff-only`. |
+| Local changes and only behind | Passed. The agent first recommended saving local changes, then fast-forwarding and restoring the saved edits. |
+| Diverged | Passed. The agent recommended resolving the divergence and conflicts manually and identified `--ff-only` as inapplicable. |
+
+Each case stopped before deployment and performed no automatic merge, rebase or
+push. The remote stayed at `16cc2a1`, the live revision stayed at `6c097e8`,
+and the public HTTP response matched the baseline byte for byte. QA restored
+the original checkout branch and preserved its two existing stash entries.
+This run covered the published macOS arm64 desktop refusal path. Successful
+deployment after synchronization and remote-update races were outside this run.
