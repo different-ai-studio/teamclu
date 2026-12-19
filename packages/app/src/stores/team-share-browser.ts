@@ -113,6 +113,7 @@ import {
   jianyingInstallAllowed,
   type JianyingOs,
 } from '@/lib/capability-packs/jianying'
+import { LIBTV_PACK_SLUG, libtvInstallAllowed } from '@/lib/capability-packs/libtv'
 import { isMacPlatform, isWindowsPlatform } from '@/lib/platform'
 import { isSkillsMarketplaceDetail } from '@/lib/skills/default-subject-actor'
 
@@ -2449,6 +2450,14 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
         i18n.t(
           'teamShare.packsJianyingPlatform',
           'Install 剪映 on the macOS or Windows computer that runs the 剪映 app.',
+        ),
+      )
+    }
+    if (slug === LIBTV_PACK_SLUG && !libtvInstallAllowed(capabilityPackOs())) {
+      throw new Error(
+        i18n.t(
+          'teamShare.packsLibtvPlatform',
+          'Install LibTV on a macOS or Linux computer. The official CLI installer does not support Windows.',
         ),
       )
     }
