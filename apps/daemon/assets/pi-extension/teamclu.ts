@@ -587,6 +587,24 @@ function loadRules(): Rules {
  * does not approve every later command in that shell. */
 const SHELL_TOOLS = new Set(["bash", "powershell"]);
 
+/**
+ * Pi's shell schema leaves `timeout` optional and applies no default, so a
+ * foreground server or a command waiting on stdin never returns. `tool_call`
+ * is the supported place to change arguments: mutate `event.input` in place.
+ * Pi then kills that process tree and returns the timeout as a tool error,
+ * and the agent loop continues. Twenty minutes is the interactive-turn cap from
+ * #2546. A timeout the model already set is left alone.
+ */
+const DEFAULT_SHELL_TIMEOUT_SECS = 1200;
+
+function applyDefaultShellTimeout(
+  toolName: string,
+  input: { timeout?: unknown } | undefined,
+): void {
+  if (!input || !SHELL_TOOLS.has(toolName) || input.timeout != null) return;
+  input.timeout = DEFAULT_SHELL_TIMEOUT_SECS;
+}
+
 /** Match key: shell tools → the command string; other tools → the tool name. */
 function matchKey(toolName: string, input: Record<string, unknown>): string {
   if (SHELL_TOOLS.has(toolName) && typeof input.command === "string") return input.command.trim();
@@ -2291,6 +2309,10 @@ export default async function (pi: ExtensionAPI) {
 
   pi.on("tool_call", async (event, ctx) => {
     try {
+      // Before every return, including full-access mode. The start event has
+      // already been published with the model's own arguments; this mutation
+      // is what the shell process actually runs with.
+      applyDefaultShellTimeout(event.toolName, event.input);
       if (ownTools.has(event.toolName)) return undefined;
 
       const rules = loadRules(); // re-read per call: daemon appends "always" grants
