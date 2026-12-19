@@ -71,8 +71,7 @@ after GitOps validation passes for that PR revision. If the run also selects
 Cloud API and Platform DB, their migration steps run first.
 
 The release job verifies Argo synchronization and health, Deployment readiness
-and the actual image digest of Ready Pods. The Ops MCP checks include its
-health and OAuth discovery endpoints. The isolated dev amuxd Deployment checks
+and the actual image digest of Ready Pods. Ops MCP checks include Pod readiness and the public OAuth discovery endpoints. The isolated dev amuxd Deployment checks
 startup and its loopback health probe. Desktop QA uses a separately built Desktop
 candidate for its bundled daemon.
 
