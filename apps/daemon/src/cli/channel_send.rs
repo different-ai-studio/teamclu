@@ -317,6 +317,7 @@ pub(crate) struct WecomBotStatus {
     pub served_by_agent_name: Option<String>,
     pub served_by_device_id: Option<String>,
     pub served_by_this_device: bool,
+    pub last_frame_at: Option<String>,
 }
 
 pub(crate) fn parse_wecom_bots(raw: &str) -> Result<Vec<WecomBotStatus>, String> {
@@ -351,6 +352,10 @@ pub(crate) fn parse_wecom_bots(raw: &str) -> Result<Vec<WecomBotStatus>, String>
                     .get("servedByThisDevice")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false),
+                last_frame_at: row
+                    .get("lastFrameAt")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned),
             })
         })
         .collect())
@@ -691,6 +696,7 @@ pub(crate) fn bots_envelope(raw: &str) -> Value {
                 "servedByAgentName": row.served_by_agent_name,
                 "servedByDeviceId": row.served_by_device_id,
                 "servedByThisDevice": row.served_by_this_device,
+                "lastFrameAt": row.last_frame_at,
             })
         })
         .collect();
@@ -710,6 +716,7 @@ mod tests {
             served_by_agent_name: None,
             served_by_device_id: None,
             served_by_this_device: false,
+            last_frame_at: None,
         }
     }
 

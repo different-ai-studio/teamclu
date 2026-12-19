@@ -27,7 +27,15 @@ const { storeState } = vi.hoisted(() => ({
     wecomIsLoading: false,
     wecomGatewayStatus: { status: 'disconnected', botId: '', errorMessage: '' },
     wecomHasChanges: false,
-    wecomBotStatuses: [] as Array<{ botId: string; connected: boolean; error?: string }>,
+    wecomBotStatuses: [] as Array<{
+      botId: string
+      connected: boolean
+      error?: string
+      lastFrameAt?: string | null
+      servedByAgentName?: string
+      servedByDeviceId?: string
+      servedByThisDevice?: boolean
+    }>,
     loadWecomConfig: vi.fn(),
     loadWecomBotStatuses: vi.fn(),
     saveWecomConfig: vi.fn(),
@@ -137,6 +145,17 @@ describe('WeComChannel', () => {
       'Served by {{agent}} on device {{device}}',
     )
     expect(screen.getByTestId('wecom-bot-takeover-b1')).toHaveTextContent('Take over')
+    storeState.wecomBotStatuses = []
+  })
+
+  it('shows the last inbound frame time for a connected bot', () => {
+    storeState.wecomBotStatuses = [
+      { botId: 'b1', connected: true, lastFrameAt: '2026-12-19T03:53:00Z' },
+      { botId: 'b2', connected: true },
+    ]
+    render(<WeComChannel />)
+    expandCard()
+    expect(screen.getByText('2026-12-19T03:53:00Z')).toBeTruthy()
     storeState.wecomBotStatuses = []
   })
 

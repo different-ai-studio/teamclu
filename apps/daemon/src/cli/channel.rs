@@ -124,6 +124,37 @@ fn unknown_platform(platform: &str) -> serde_json::Value {
     )
 }
 
+/// Live connection fields from the running daemon. Omitted when the daemon
+/// is down so `channel show` still prints stored config.
+fn attach_runtime(platform: &str, entry: &mut serde_json::Value) {
+    let sock = DaemonConfig::sock_path();
+    if platform == "wecom" {
+        if let Ok(raw) = super::sock::sock_roundtrip(&sock, "wecom-bots-status") {
+            if let Ok(bots) = serde_json::from_str::<serde_json::Value>(&raw) {
+                entry["runtime"] = json!({ "bots": bots });
+                return;
+            }
+        }
+    }
+    let Ok(raw) = super::sock::sock_roundtrip(&sock, "channel-status") else {
+        return;
+    };
+    let Ok(rows) = serde_json::from_str::<Vec<serde_json::Value>>(&raw) else {
+        return;
+    };
+    if let Some(row) = rows.iter().find(|row| row["platform"] == platform) {
+        entry["runtime"] = json!({
+            "connected": row.get("connected").cloned().unwrap_or(json!(false)),
+            "lastError": row.get("last_error").cloned().unwrap_or(json!(null)),
+            "lastFrameAt": row
+                .get("last_frame_at")
+                .or_else(|| row.get("lastFrameAt"))
+                .cloned()
+                .unwrap_or(json!(null)),
+        });
+    }
+}
+
 /// Every channel's section (or one), each with the credentials stored for it.
 fn show(platform: Option<&str>) -> serde_json::Value {
     use serde_json::json;
@@ -147,6 +178,7 @@ fn show(platform: Option<&str>) -> serde_json::Value {
         Some(p) => match channels.get(p) {
             Some(config) => {
                 let mut data = entry(p, config);
+                attach_runtime(p, &mut data);
                 if p == "wecom" {
                     data["serving"] = wecom_serving();
                 }
@@ -285,6 +317,15 @@ fn save(platform: &str, config: Value, force: bool) -> serde_json::Value {
     }
 }
 
+/// Per-bot holder from the running daemon, or an empty list when it is down.
+fn wecom_serving() -> serde_json::Value {
+    let sock = DaemonConfig::sock_path();
+    match super::sock::sock_roundtrip(&sock, "wecom-bots-status") {
+        Ok(raw) => serde_json::from_str::<serde_json::Value>(&raw).unwrap_or(json!([])),
+        Err(_) => json!([]),
+    }
+}
+
 #[cfg(test)]
 mod agent_tests {
     use super::*;
@@ -379,15 +420,6 @@ mod agent_tests {
             }
             other => panic!("expected set, got {other:?}"),
         }
-    }
-}
-
-/// Per-bot holder from the running daemon, or an empty list when it is down.
-fn wecom_serving() -> serde_json::Value {
-    let sock = DaemonConfig::sock_path();
-    match super::sock::sock_roundtrip(&sock, "wecom-bots-status") {
-        Ok(raw) => serde_json::from_str::<serde_json::Value>(&raw).unwrap_or(json!([])),
-        Err(_) => json!([]),
     }
 }
 

@@ -557,8 +557,8 @@ impl ChannelManager {
         ]
     }
 
-    /// Per-bot WeCom status: `(bot_id, connected, last_error)`.
-    pub async fn wecom_bots_status(&self) -> Vec<(String, bool, Option<String>)> {
+    /// Per-bot WeCom status: `(bot_id, connected, last_error, last_frame_at)`.
+    pub async fn wecom_bots_status(&self) -> Vec<(String, bool, Option<String>, Option<String>)> {
         let running = self.running.lock().await;
         let mut out = Vec::new();
         for g in running.wecom.iter() {
@@ -567,14 +567,32 @@ impl ChannelManager {
                 g.bot_id().await,
                 s.status == WeComGatewayStatus::Connected,
                 s.error_message,
+                s.last_frame_at,
             ));
         }
         for (bot_id, error) in &running.wecom_lease_errors {
-            if !out.iter().any(|(id, _, _)| id == bot_id) {
-                out.push((bot_id.clone(), false, Some(error.clone())));
+            if !out.iter().any(|(id, _, _, _)| id == bot_id) {
+                out.push((bot_id.clone(), false, Some(error.clone()), None));
             }
         }
         out
+    }
+
+    /// Oldest last-frame timestamp among running WeCom bots. A bot that is
+    /// still marked connected but has gone silent shows up here.
+    pub async fn wecom_last_frame_at(&self) -> Option<String> {
+        let running = self.running.lock().await;
+        let mut oldest: Option<String> = None;
+        for g in running.wecom.iter() {
+            let Some(stamp) = g.get_status().await.last_frame_at else {
+                continue;
+            };
+            oldest = Some(match oldest {
+                Some(prev) if prev <= stamp => prev,
+                _ => stamp,
+            });
+        }
+        oldest
     }
 
     /// Per-bot SeaTalk status: `(app_id, connected, last_error)`.

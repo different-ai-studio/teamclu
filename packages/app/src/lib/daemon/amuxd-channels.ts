@@ -15,6 +15,7 @@ export interface ChannelStatus {
   enabled: boolean;
   connected: boolean;
   lastError: string | null;
+  lastFrameAt?: string | null;
 }
 
 type ChannelConfig = Record<string, unknown>;

@@ -849,15 +849,31 @@ export function WeComChannel() {
                 {/* Per-bot connection status */}
                 {bot.botId && (
                   status?.connected ? (
-                    <div className="flex items-center gap-2 text-xs text-emerald-600 dark:text-emerald-400">
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      {t('settings.channels.wecom.botConnected', 'Connected')}
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 text-xs text-emerald-600 dark:text-emerald-400">
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        {t('settings.channels.wecom.botConnected', 'Connected')}
+                      </div>
+                      {status.lastFrameAt ? (
+                        <p className="text-[11px] text-faint">
+                          {t('settings.channels.wecom.lastFrameAt', 'Last frame')}{' '}
+                          <span className="font-mono">{status.lastFrameAt}</span>
+                        </p>
+                      ) : null}
                     </div>
                   ) : (
-                    <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                      <AlertCircle className="h-3.5 w-3.5" />
-                      {t('settings.channels.wecom.botDisconnected', 'Disconnected')}
-                      {status?.error ? <span className="text-red-600">— {status.error}</span> : null}
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                        <AlertCircle className="h-3.5 w-3.5" />
+                        {t('settings.channels.wecom.botDisconnected', 'Disconnected')}
+                        {status?.error ? <span className="text-red-600">— {status.error}</span> : null}
+                      </div>
+                      {status?.lastFrameAt ? (
+                        <p className="text-[11px] text-faint">
+                          {t('settings.channels.wecom.lastFrameAt', 'Last frame')}{' '}
+                          <span className="font-mono">{status.lastFrameAt}</span>
+                        </p>
+                      ) : null}
                     </div>
                   )
                 )}

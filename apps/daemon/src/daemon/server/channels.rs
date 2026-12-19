@@ -535,6 +535,8 @@ impl DaemonServer {
             enabled: bool,
             connected: bool,
             last_error: Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            last_frame_at: Option<String>,
         }
 
         let cfg = &self.config.channels;
@@ -566,6 +568,11 @@ impl DaemonServer {
             ],
         };
 
+        let wecom_last_frame_at = match self.channel_mgr.as_ref() {
+            Some(mgr) => mgr.wecom_last_frame_at().await,
+            None => None,
+        };
+
         let statuses: Vec<ChannelStatus> = connected
             .into_iter()
             .map(|(platform, connected, last_error)| ChannelStatus {
@@ -573,6 +580,11 @@ impl DaemonServer {
                 enabled: enabled_flag(platform),
                 connected,
                 last_error,
+                last_frame_at: if platform == "wecom" {
+                    wecom_last_frame_at.clone()
+                } else {
+                    None
+                },
             })
             .collect();
 
@@ -580,7 +592,7 @@ impl DaemonServer {
     }
 
     /// Build the JSON response payload for the `wecom-bots-status` sock command:
-    /// `[{botId, connected, error}, ...]`, one entry per resolved WeCom bot.
+    /// `[{botId, connected, error, lastFrameAt, servedBy...}, ...]`, one entry per resolved WeCom bot.
     /// Mirrors `channel_status_payload`'s shape; returns `[]` when no channel
     /// manager is running.
     pub(crate) async fn wecom_bots_status_payload(&self) -> String {
@@ -596,12 +608,13 @@ impl DaemonServer {
         let device_id = crate::device_id::daemon_device_id();
         let json: Vec<serde_json::Value> = rows
             .into_iter()
-            .map(|(bot_id, connected, error)| {
+            .map(|(bot_id, connected, error, last_frame_at)| {
                 let lease = leases.iter().find(|row| row.bot_id == bot_id && row.live);
                 serde_json::json!({
                     "botId": bot_id,
                     "connected": connected,
                     "error": error,
+                    "lastFrameAt": last_frame_at,
                     "servedByAgentId": lease.and_then(|row| row.agent_actor_id.clone()),
                     "servedByAgentName": lease.and_then(|row| row.agent_display_name.clone()),
                     "servedByDeviceId": lease.and_then(|row| row.device_id.clone()),
