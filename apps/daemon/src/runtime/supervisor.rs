@@ -420,6 +420,20 @@ fn ensure_managed_deploy_app_skill(
     Ok(())
 }
 
+fn write_inherent_skill_display_metadata(
+    skill_dir: &Path,
+    metadata: &str,
+) -> Result<(), WorkspaceControlError> {
+    let path = skill_dir.join(".metadata");
+    let bundled = metadata.as_bytes();
+    if std::fs::read(&path).ok().as_deref() == Some(bundled) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(skill_dir).map_err(skill_io)?;
+    std::fs::write(&path, bundled).map_err(skill_io)?;
+    Ok(())
+}
+
 fn ensure_inherent_skills_in_dir(skills_dir: &Path) -> Result<(), WorkspaceControlError> {
     std::fs::create_dir_all(skills_dir).map_err(|e| WorkspaceControlError::Io(e.to_string()))?;
     remove_retired_desktop_control_skills(skills_dir);
@@ -437,15 +451,29 @@ fn ensure_inherent_skills_in_dir(skills_dir: &Path) -> Result<(), WorkspaceContr
                     .map_err(|e| WorkspaceControlError::Io(e.to_string()))?;
             }
         }
-        // `.metadata` is ours and UI-only. Rewrite on every seed so a new
-        // bundled copy reaches machines that already have SKILL.md.
-        let skill_dir = skills_dir.join(skill.dirname);
-        std::fs::create_dir_all(&skill_dir)
-            .map_err(|e| WorkspaceControlError::Io(e.to_string()))?;
-        std::fs::write(skill_dir.join(".metadata"), skill.metadata)
-            .map_err(|e| WorkspaceControlError::Io(e.to_string()))?;
+        // After SKILL.md so a directory is never left with only `.metadata`
+        // (deploy-app would treat that as a conflicting custom skill).
+        write_inherent_skill_display_metadata(&skills_dir.join(skill.dirname), skill.metadata)?;
     }
     Ok(())
+}
+
+/// Daemon boot: seed bundled inherent skills (`SKILL.md` + UI `.metadata`).
+///
+/// Best-effort — a missing home or a write failure must not block start.
+/// [`prepare_workspace`] calls the same seed; byte-equal `.metadata` is skipped
+/// so a later spawn does not refresh every watched workspace.
+pub fn ensure_inherent_skills() {
+    let skills_dir = match inherent_skills_dir() {
+        Ok(dir) => dir,
+        Err(e) => {
+            warn!(error = %e, "inherent skills: home not available");
+            return;
+        }
+    };
+    if let Err(e) = ensure_inherent_skills_in_dir(&skills_dir) {
+        warn!(error = %e, "seeding inherent skills failed");
+    }
 }
 
 /// Rebuild `<workspace>/team-knowledge` and `team-documents` on every workspace
@@ -1875,7 +1903,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn inherent_display_metadata_is_written_without_touching_existing_skill_md() {
         let root = tempfile::tempdir().unwrap();
         let skills = root.path().join("skills");
@@ -1888,6 +1915,41 @@ mod tests {
         let meta = std::fs::read_to_string(dir.join(".metadata")).unwrap();
         assert!(meta.contains("应用动作"), "{meta}");
         assert!(!meta.contains("already installed"), "{meta}");
+    }
+
+    #[test]
+    fn inherent_display_metadata_skips_write_when_unchanged() {
+        let root = tempfile::tempdir().unwrap();
+        let skills = root.path().join("skills");
+        ensure_inherent_skills_in_dir(&skills).unwrap();
+        let path = skills.join("app-actions/.metadata");
+        let first = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        ensure_inherent_skills_in_dir(&skills).unwrap();
+        let second = std::fs::metadata(&path).unwrap().modified().unwrap();
+        assert_eq!(first, second);
+        std::fs::write(&path, "{\"title\":\"stale\"}\n").unwrap();
+        ensure_inherent_skills_in_dir(&skills).unwrap();
+        let meta = std::fs::read_to_string(&path).unwrap();
+        assert!(meta.contains("应用动作"), "{meta}");
+    }
+
+    #[test]
+    fn inherent_seed_writes_skill_md_and_metadata_together() {
+        let root = tempfile::tempdir().unwrap();
+        let skills = root.path().join("skills");
+        ensure_inherent_skills_in_dir(&skills).unwrap();
+        for skill in inherent_skills() {
+            let dir = skills.join(skill.dirname);
+            assert!(dir.join("SKILL.md").is_file(), "{}", skill.dirname);
+            assert_eq!(
+                std::fs::read(dir.join(".metadata")).unwrap(),
+                skill.metadata.as_bytes(),
+                "{}",
+                skill.dirname
+            );
+        }
+        assert!(!root.path().join("skill-backups").exists());
     }
 
     #[test]
