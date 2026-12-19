@@ -1836,7 +1836,7 @@
     "deploying": "部署中…",
     "preview": "预览",
     "deployFailed": "部署失败",
-    "deployPrompt": "请把应用「{{name}}」部署上线。\n\n按 deploy-app 技能的流程来：先用 amuxd app show 看清当前状态；如果应用由 TeamClu 托管 Git 仓库，先获取远端状态。若本机落后或历史已分叉，请停止部署并告诉我如何保存本地改动、拉取并处理冲突，不要自动合并或强推。确认远端没有本机缺少的提交后，提交并推送需要发布的改动，再运行 amuxd app deploy。部署完成后告诉我线上地址、部署的版本，以及你验证了什么。",
+    "deployPrompt": "请把应用「{{name}}」部署上线。\n\n按 deploy-app 技能的流程来：先用 amuxd app show 看清当前状态；如果应用由 TeamClu 托管 Git 仓库，先获取远端状态。若本机落后或分支已分叉，请停止部署并告诉我如何手动同步。若有本地改动，先建议提交或暂存以保留改动。若工作区干净且分支仅落后，建议运行 git pull --ff-only。若分支已分叉，建议手动处理分叉和冲突。不要自动合并、变基或强推。确认远端没有本机缺少的提交后，提交并推送需要发布的改动，再运行 amuxd app deploy。部署完成后告诉我线上地址、部署的版本，以及你验证了什么。",
     "deployPromptFailed": "没能把部署请求发给 AI，请打开应用会话后重试。",
     "deployViaAgentHint": "发一条消息让 AI 检查、提交并部署",
     "gitUrl": {
