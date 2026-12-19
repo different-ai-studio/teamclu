@@ -77,6 +77,7 @@ language plpgsql
 security definer
 set search_path to 'amux', 'public', 'auth'
 as $$
+#variable_conflict use_column
 declare
   v_caller uuid;
   v_type text;
@@ -217,6 +218,7 @@ language plpgsql
 security definer
 set search_path to 'amux', 'public', 'auth'
 as $$
+#variable_conflict use_column
 declare
   v_caller uuid;
   v_type text;
@@ -290,6 +292,7 @@ stable
 security definer
 set search_path to 'amux', 'public', 'auth'
 as $$
+#variable_conflict use_column
 begin
   if auth.uid() is null then
     raise exception 'list_wecom_bot_leases requires an authenticated user'
