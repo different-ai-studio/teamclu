@@ -36,6 +36,10 @@ describe("builtin capability packs", () => {
       "xiaohongshu",
       "jianying",
       "jimeng",
+      "notion",
+      "linear",
+      "elevenlabs",
+      "canva",
     ]);
     const feishu = rows[2];
     expect(feishu.displayName).toBe("飞书");

@@ -180,6 +180,8 @@
     "packsConnectors": "连接器",
     "packsEmptyConnectors": "这个包没有 CLI 连接器。",
     "packsOpsMcpNote": "安装会把两个远程 MCP 接到本机智能体。登录用企业微信，TeamClu 不保存这次登录。",
+    "packsRemoteOauthMcpNote": "安装会把官方远程 MCP 接到本机智能体。第一次连接会打开对方的浏览器登录。令牌留在本机。",
+    "packsElevenlabsNote": "安装会装上 ElevenLabs 官方命令行。登录会在本机打开浏览器。团队注册表里已有的官方技能会被钉进这个包。托管 MCP 需要 TeamClu 尚未发布的客户端元数据文档，所以这个包走命令行。",
     "packsDouyinNote": "安装会运行抖音官方安装脚本，命令是 douyin-open-cli。扫码后点「我已扫码」。登录大约一天有效，凭证留在本机。",
     "packsXhsNote": "安装需要本机已有 uv。登录会在面板里画出二维码，用小红书 App 扫。这是社区 CLI，平台有时会要求人机验证。",
     "packsDouyinLoginHint": "用抖音扫下方二维码。手机上确认后，点「我已扫码」。凭证留在本机。",

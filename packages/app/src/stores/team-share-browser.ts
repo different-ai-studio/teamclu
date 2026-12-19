@@ -106,6 +106,7 @@ import {
   removeManagedConnector,
 } from '@/lib/daemon/capability-connectors'
 import { ensureOpsMcpCatalog, OPS_MCP_PACK_SLUG, OPS_MCP_SERVERS } from '@/lib/capability-packs/ops-mcp'
+import { ensureRemoteMcpPackCatalog, remoteMcpPackServers } from '@/lib/capability-packs/remote-mcp-packs'
 import {
   ensureJianyingMcpCatalog,
   JIANYING_MCP_SERVER,
@@ -2523,6 +2524,28 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
       }
       await get().loadSection('mcp', { force: true }).catch(() => {})
     }
+    if (remoteMcpPackServers(pack.slug)) {
+      try {
+        const names = await ensureRemoteMcpPackCatalog(pack.slug, {
+          list: () => getBackend().teamMcp.listTeamMcpServers(teamId),
+          create: (input) => getBackend().teamMcp.createTeamMcpServer(teamId, input),
+        })
+        for (const name of names ?? []) {
+          await manageAgent({
+            teamId,
+            actorId: subjectActorId,
+            scope: 'mcp:install',
+            kind: AgentCapabilityKind.AGENT_MCP,
+            action: AgentCapabilityAction.INSTALL_TEAM_ITEM,
+            itemId: name,
+            timeoutMs: AGENT_MUTATION_TIMEOUT_MS,
+          })
+        }
+      } catch (err) {
+        failures.push(`${pack.slug}: ${err instanceof Error ? err.message : String(err)}`)
+      }
+      await get().loadSection('mcp', { force: true }).catch(() => {})
+    }
     await get().reconcileSkills().catch(() => {})
     await get().loadSection('skills', { force: true }).catch(() => {})
     await get().loadSection('packs', { force: true })
@@ -2568,6 +2591,24 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
           itemId: JIANYING_MCP_SERVER.name,
           timeoutMs: AGENT_MUTATION_TIMEOUT_MS,
         }).catch(() => {})
+        await get().loadSection('mcp', { force: true }).catch(() => {})
+      }
+    }
+    const remoteServers = remoteMcpPackServers(slug)
+    if (remoteServers && get().subjectActorId) {
+      const actorId = get().subjectActorId
+      if (actorId) {
+        for (const server of remoteServers) {
+          await manageAgent({
+            teamId,
+            actorId,
+            scope: 'mcp:uninstall',
+            kind: AgentCapabilityKind.AGENT_MCP,
+            action: AgentCapabilityAction.UNINSTALL_TEAM_ITEM,
+            itemId: server.name,
+            timeoutMs: AGENT_MUTATION_TIMEOUT_MS,
+          }).catch(() => {})
+        }
         await get().loadSection('mcp', { force: true }).catch(() => {})
       }
     }

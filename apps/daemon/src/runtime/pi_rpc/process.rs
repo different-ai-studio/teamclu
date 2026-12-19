@@ -1039,6 +1039,9 @@ const TEAMCLU_EXTENSION_TS: &str = include_str!("../../../assets/pi-extension/te
 const TEAMCLU_READONLY_ALLOW_MJS: &str =
     include_str!("../../../assets/pi-extension/readonly-allow.mjs");
 
+/// Loopback OAuth helper imported by `teamclu.ts` for remote MCP servers.
+const TEAMCLU_MCP_OAUTH_MJS: &str = include_str!("../../../assets/pi-extension/mcp-oauth.mjs");
+
 /// The TeamClu multi-session host, embedded and materialized the same way.
 const TEAMCLU_HOST_MJS: &str = include_str!("../../../assets/pi-host/host.mjs");
 
@@ -1105,6 +1108,7 @@ fn materialize_extension() -> std::io::Result<PathBuf> {
         extension_dir().join("readonly-allow.mjs"),
         TEAMCLU_READONLY_ALLOW_MJS,
     )?;
+    materialize(extension_dir().join("mcp-oauth.mjs"), TEAMCLU_MCP_OAUTH_MJS)?;
     materialize(extension_path(), TEAMCLU_EXTENSION_TS)
 }
 
