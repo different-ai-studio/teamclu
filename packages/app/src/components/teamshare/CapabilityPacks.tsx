@@ -21,13 +21,19 @@ import {
   mergeBuiltinSkillPins,
   resolveBuiltinCapabilityPack,
 } from '@/lib/capability-packs/builtins'
+import { BAIDU_DRIVE_PACK_SLUG } from '@/lib/capability-packs/baidu-drive'
+import { DOUYIN_PACK_SLUG } from '@/lib/capability-packs/douyin'
+import { JIANYING_MCP_SERVER, JIANYING_PACK_SLUG } from '@/lib/capability-packs/jianying'
+import { JIMENG_PACK_SLUG } from '@/lib/capability-packs/jimeng'
 import { OPS_MCP_PACK_SLUG, OPS_MCP_SERVERS } from '@/lib/capability-packs/ops-mcp'
+import { QUARK_PACK_SLUG } from '@/lib/capability-packs/quarkclouddrive'
 import { resolveWecomCapabilityPack } from '@/lib/capability-packs/wecom'
+import { XIAOHONGSHU_PACK_SLUG } from '@/lib/capability-packs/xiaohongshu'
 import { useTeamPermissions } from '@/lib/team/team-permissions'
 import { useTeamShareBrowserStore } from '@/stores/team-share-browser'
 import { EMPTY_PROBES, useCapabilityPackAuthStore } from '@/stores/capability-pack-auth'
 import { describeQuickSessionFailure } from '@/lib/session/create-quick-session'
-import { LoginOutput, loginCopy, useConnectorLogin } from './capability-pack-login'
+import { confirmLoginLabel, connectorLoginHint, LoginOutput, loginCopy, useConnectorLogin } from './capability-pack-login'
 
 function statusText(status: ConnectorProbe['status'] | 'unknown'): { key: string; fallback: string } {
   switch (status) {
@@ -100,6 +106,16 @@ function ConnectorCard({
   const label = statusText(status)
   const login = useConnectorLogin(connector, () => void onRefresh())
   const copy = loginCopy(connector.loginMode)
+  const hint = connectorLoginHint(connector)
+  const source =
+    connector.key === 'douyin-open-cli' ||
+    connector.key === 'dreamina' ||
+    connector.key === 'bdpan' ||
+    connector.key === 'quarkclouddrive'
+      ? { key: 'teamShare.packsSourceOfficial', fallback: 'Source official installer · {{bin}}' }
+      : connector.key === 'xhs'
+        ? { key: 'teamShare.packsSourceUv', fallback: 'Source uv · {{bin}}' }
+        : { key: 'teamShare.packsSource', fallback: 'Source npm · {{bin}} {{args}}' }
   const interactive = isInteractiveLoginMode(connector.loginMode)
   const [checking, setChecking] = React.useState(false)
   return (
@@ -117,7 +133,7 @@ function ConnectorCard({
         <span className="shrink-0 text-[12px] text-ink-2">{t(label.key, label.fallback)}</span>
       </div>
       <div className="mt-2 text-[12px] text-muted-foreground">
-        {t('teamShare.packsSource', 'Source npm · {{bin}} {{args}}', {
+        {t(source.key, source.fallback, {
           bin: connector.detectBin,
           args: connector.detectArgs.join(' '),
         })}
@@ -134,7 +150,7 @@ function ConnectorCard({
       ) : null}
       {status === 'not_logged_in' || login.view ? (
         <div className="mt-3 space-y-2">
-          <p className="text-[12.5px] text-muted-foreground">{t(copy.hint.key, copy.hint.fallback)}</p>
+          <p className="text-[12.5px] text-muted-foreground">{t(hint.key, hint.fallback)}</p>
           <div className="flex flex-wrap gap-2">
             {interactive ? (
               <Button
@@ -167,13 +183,21 @@ function ConnectorCard({
                 {t(copy.action.key, copy.action.fallback)}
               </Button>
             ) : null}
+            {login.awaitingScan ? (
+              <Button type="button" size="sm" onClick={() => void login.confirm()} disabled={login.running}>
+                {t(
+                  confirmLoginLabel(login.awaitingScan, login.view?.output ?? '').key,
+                  confirmLoginLabel(login.awaitingScan, login.view?.output ?? '').fallback,
+                )}
+              </Button>
+            ) : null}
             {login.running ? (
               <Button type="button" variant="ghost" size="sm" onClick={() => void login.cancel()}>
                 {t('common.cancel', 'Cancel')}
               </Button>
             ) : null}
           </div>
-          {login.view?.qrPngBase64 && login.view.state === 'running' ? (
+          {login.view?.qrPngBase64 && login.view.exitCode !== null && login.view.exitCode !== 0 ? null : login.view?.qrPngBase64 ? (
             <img
               alt={t('teamShare.packsQrCaption', 'Sign-in QR code')}
               src={`data:image/png;base64,${login.view.qrPngBase64}`}
@@ -382,11 +406,54 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
                 .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
             }}
           />
+          {pack.slug === DOUYIN_PACK_SLUG ? (
+            <p className="mt-2 text-[12px] text-muted-foreground">
+              {t(
+                'teamShare.packsDouyinNote',
+                'Install runs the official Douyin installer. The command is douyin-open-cli. After you scan, click “I have scanned”. The sign-in lasts about a day and stays on this machine.',
+              )}
+            </p>
+          ) : pack.slug === XIAOHONGSHU_PACK_SLUG ? (
+            <p className="mt-2 text-[12px] text-muted-foreground">
+              {t(
+                'teamShare.packsXhsNote',
+                'Install needs uv on this machine. Sign-in draws a QR code in the panel; scan it with the Xiaohongshu app. This is a community CLI, and the site sometimes asks for a verification check.',
+              )}
+            </p>
+          ) : pack.slug === JIMENG_PACK_SLUG ? (
+            <p className="mt-2 text-[12px] text-muted-foreground">
+              {t(
+                'teamShare.packsJimengNote',
+                'Install runs the official Dreamina installer. The command is dreamina. Authorize in the browser, then click “I have authorized”. On Windows, Git Bash has to be installed first. The sign-in stays on this machine.',
+              )}
+            </p>
+          ) : pack.slug === BAIDU_DRIVE_PACK_SLUG ? (
+            <p className="mt-2 text-[12px] text-muted-foreground">
+              {t(
+                'teamShare.packsBaiduDriveNote',
+                'Install adds the official baidu-drive skill and the bdpan CLI. Confirm the security notice, open the authorization link, and finish in the browser. File operations stay in /apps/bdpan/. Supported on macOS, Linux, and Windows WSL. Native Windows is not supported.',
+              )}
+            </p>
+          ) : pack.slug === QUARK_PACK_SLUG ? (
+            <p className="mt-2 text-[12px] text-muted-foreground">
+              {t(
+                'teamShare.packsQuarkNote',
+                'Install adds the official quarkclouddrive skill and its CLI. Sign-in opens a browser for OAuth and does not store the password. Supported on macOS, Linux, and Windows WSL. Native Windows is not supported.',
+              )}
+            </p>
+          ) : null}
           {pack.slug === OPS_MCP_PACK_SLUG ? (
             <p className="mt-2 text-[12px] text-muted-foreground">
               {t(
                 'teamShare.packsOpsMcpNote',
                 'Install adds both remote MCP servers for this machine’s agent. Sign in with WeCom. TeamClu does not keep that login.',
+              )}
+            </p>
+          ) : pack.slug === JIANYING_PACK_SLUG ? (
+            <p className="mt-2 text-[12px] text-muted-foreground">
+              {t(
+                'teamShare.packsJianyingNote',
+                'Install adds the local 剪映 MCP for this machine’s agent. It runs on the macOS or Windows computer where 剪映 is installed. Sign-in stays in the 剪映 app. The companion skill is pinned when the team registry already has jianying-create. The official guide does not publish a download URL for the skill zip, so this pack does not fetch it.',
               )}
             </p>
           ) : (
@@ -408,6 +475,16 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
                   <div className="font-mono text-[11px] text-muted-foreground">{server.url}</div>
                 </li>
               ))}
+            </ul>
+          ) : pack.slug === JIANYING_PACK_SLUG ? (
+            <ul className="space-y-2">
+              <li className="text-[12.5px] text-ink-2">
+                <span className="font-mono">{JIANYING_MCP_SERVER.name}</span>
+                <span className="text-faint"> · {JIANYING_MCP_SERVER.description}</span>
+                <div className="font-mono text-[11px] text-muted-foreground">
+                  {JIANYING_MCP_SERVER.command} {JIANYING_MCP_SERVER.args.join(' ')}
+                </div>
+              </li>
             </ul>
           ) : pack.connectors.length === 0 ? (
             <p className="text-[12.5px] text-muted-foreground">

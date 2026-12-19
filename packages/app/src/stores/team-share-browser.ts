@@ -106,7 +106,29 @@ import {
   removeManagedConnector,
 } from '@/lib/daemon/capability-connectors'
 import { ensureOpsMcpCatalog, OPS_MCP_PACK_SLUG, OPS_MCP_SERVERS } from '@/lib/capability-packs/ops-mcp'
+import {
+  BAIDU_DRIVE_PACK_SLUG,
+  baiduDriveInstallAllowed,
+} from '@/lib/capability-packs/baidu-drive'
+import {
+  ensureJianyingMcpCatalog,
+  JIANYING_MCP_SERVER,
+  JIANYING_PACK_SLUG,
+  jianyingInstallAllowed,
+  type JianyingOs,
+} from '@/lib/capability-packs/jianying'
+import {
+  QUARK_PACK_SLUG,
+  quarkDriveInstallAllowed,
+} from '@/lib/capability-packs/quarkclouddrive'
+import { isMacPlatform, isWindowsPlatform } from '@/lib/platform'
 import { isSkillsMarketplaceDetail } from '@/lib/skills/default-subject-actor'
+
+function capabilityPackOs(): JianyingOs {
+  if (isMacPlatform()) return 'mac'
+  if (isWindowsPlatform()) return 'windows'
+  return 'other'
+}
 
 function requireAgentOnline(actorId: string): void {
   if (resolveAgentDevicePresenceSync(actorId) === 'offline') {
@@ -2435,6 +2457,30 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
       throw new Error(i18n.t('teamShare.packsNeedLocalAgent', 'This machine’s agent is not ready yet. Start amuxd, then try again.'))
     }
     if (!resolved) requireAgentOnline(localActorId)
+    if (slug === JIANYING_PACK_SLUG && !jianyingInstallAllowed(capabilityPackOs())) {
+      throw new Error(
+        i18n.t(
+          'teamShare.packsJianyingPlatform',
+          'Install 剪映 on the macOS or Windows computer that runs the 剪映 app.',
+        ),
+      )
+    }
+    if (slug === BAIDU_DRIVE_PACK_SLUG && !baiduDriveInstallAllowed(capabilityPackOs())) {
+      throw new Error(
+        i18n.t(
+          'teamShare.packsBaiduDrivePlatform',
+          '百度网盘 runs on macOS, Linux, and Windows WSL. Native Windows is not supported.',
+        ),
+      )
+    }
+    if (slug === QUARK_PACK_SLUG && !quarkDriveInstallAllowed(capabilityPackOs())) {
+      throw new Error(
+        i18n.t(
+          'teamShare.packsQuarkPlatform',
+          '夸克网盘 runs on macOS, Linux, and Windows WSL. Native Windows is not supported.',
+        ),
+      )
+    }
     const listed = get().packs.items.find((pack) => pack.slug === slug)
     const pack = listed ?? (await getBackend().capabilityPacks.getCapabilityPack(teamId, slug))
     // Skills and the CLI land first. The catalog row is what the list calls
@@ -2483,6 +2529,28 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
         }
       } catch (err) {
         failures.push(`ops-mcp: ${err instanceof Error ? err.message : String(err)}`)
+      }
+      await get().loadSection('mcp', { force: true }).catch(() => {})
+    }
+    if (pack.slug === JIANYING_PACK_SLUG) {
+      try {
+        const names = await ensureJianyingMcpCatalog({
+          list: () => getBackend().teamMcp.listTeamMcpServers(teamId),
+          create: (input) => getBackend().teamMcp.createTeamMcpServer(teamId, input),
+        })
+        for (const name of names) {
+          await manageAgent({
+            teamId,
+            actorId: localActorId,
+            scope: 'mcp:install',
+            kind: AgentCapabilityKind.AGENT_MCP,
+            action: AgentCapabilityAction.INSTALL_TEAM_ITEM,
+            itemId: name,
+            timeoutMs: AGENT_MUTATION_TIMEOUT_MS,
+          })
+        }
+      } catch (err) {
+        failures.push(`jianying: ${err instanceof Error ? err.message : String(err)}`)
       }
       await get().loadSection('mcp', { force: true }).catch(() => {})
     }
@@ -2536,6 +2604,33 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
           } catch (err) {
             removals.push(`${server.name}: ${err instanceof Error ? err.message : String(err)}`)
           }
+        }
+        await get().loadSection('mcp', { force: true }).catch(() => {})
+      }
+    }
+    if (slug === JIANYING_PACK_SLUG) {
+      const { getLocalDaemonActorId } = await import('@/lib/daemon/daemon-agent-admin')
+      const resolved = await getLocalDaemonActorId()
+      if (resolved) noteLocalDaemonActorId(resolved)
+      const localActorId = resolved ?? getKnownLocalDaemonActorId()
+      if (!localActorId) {
+        removals.push(
+          'jianying: ' +
+            i18n.t('teamShare.packsNeedLocalAgent', 'This machine’s agent is not ready yet. Start amuxd, then try again.'),
+        )
+      } else {
+        try {
+          await manageAgent({
+            teamId,
+            actorId: localActorId,
+            scope: 'mcp:uninstall',
+            kind: AgentCapabilityKind.AGENT_MCP,
+            action: AgentCapabilityAction.UNINSTALL_TEAM_ITEM,
+            itemId: JIANYING_MCP_SERVER.name,
+            timeoutMs: AGENT_MUTATION_TIMEOUT_MS,
+          })
+        } catch (err) {
+          removals.push(`jianying: ${err instanceof Error ? err.message : String(err)}`)
         }
         await get().loadSection('mcp', { force: true }).catch(() => {})
       }

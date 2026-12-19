@@ -1,10 +1,18 @@
-//! Capability-pack CLIs, installed with amuxd's own Node.
+//! Capability-pack CLIs.
 //!
 //! A pack names an exact npm package (`@wecom/cli@1.3.4`). This module runs
 //! `node npm-cli.js install --prefix <cache>/tools/<key>/<version>` and links
 //! the package bin into `<cache>/tools/bin`, which is placed on the agent
 //! PATH just after the managed Node. Nothing is installed with `npm -g`, and
 //! nothing here upgrades a connector that is already at its locked version.
+//!
+//! Several connector keys are not npm packages. `douyin-open-cli` runs the
+//! official Douyin install script. `xhs` runs `uv tool install` for
+//! `xiaohongshu-cli`. `dreamina` runs the official 即梦 install script
+//! (`https://jimeng.jianying.com/cli`). `bdpan` installs the official
+//! baidu-drive skill and its CLI. `quarkclouddrive` installs the official
+//! Quark skill and runs `scripts/quark-drive.cjs`. Each publishes a
+//! forwarder under the same tools bin.
 //!
 //! Login state stays in the CLI's own files (`~/.config/wecom/credentials.enc`
 //! for wecom-cli). The daemon only runs the pack's check and login argv.
@@ -356,10 +364,9 @@ pub fn classify(facts: &ProbeFacts) -> ConnectorStatus {
             .trim();
         // Feishu `auth status --verify` exits 0 once the app exists, even when
         // no user has signed in. That bot-only state is still signed out.
-        let user_missing = stdout.contains("no user logged in")
-            || stdout.contains("User identity: missing");
-        let logged_in = !user_missing
-            && (line == "authorized" || (facts.login_ok && line != "unauthorized"));
+        let user_missing = login_output_says_signed_out(stdout);
+        let logged_in =
+            !user_missing && (line == "authorized" || (facts.login_ok && line != "unauthorized"));
         if !logged_in {
             return ConnectorStatus {
                 status: "not_logged_in".into(),
@@ -490,7 +497,7 @@ pub fn probe_in(root: &Path, spec: &ConnectorSpec) -> ConnectorStatus {
         .and_then(|version| installed_bin(root, &spec.key, version, &spec.detect_bin));
     let (reported, bin_ok) = match &bin {
         Some(bin) => match run_bin(bin, &spec.detect_args, Duration::from_secs(15)) {
-            Ok((ok, out)) if ok => (parse_semver(&out).map(|_| out_version(&out)), true),
+            Ok((ok, out)) if ok => (cli_reported_version(&out), true),
             _ => (None, false),
         },
         None => (None, false),
@@ -513,7 +520,7 @@ pub fn probe_in(root: &Path, spec: &ConnectorSpec) -> ConnectorStatus {
     let (login_stdout, login_ok) = if spec.login_check_args.is_empty() {
         (None, true)
     } else if let Some(bin) = &bin {
-        match run_bin(bin, &spec.login_check_args, Duration::from_secs(20)) {
+        match run_bin(bin, &login_check_args(spec), Duration::from_secs(20)) {
             Ok((ok, out)) => (Some(out), ok),
             Err(err) => (Some(err), false),
         }
@@ -534,6 +541,21 @@ fn out_version(output: &str) -> String {
     parse_semver(output)
         .map(|(major, minor, patch)| format!("{major}.{minor}.{patch}"))
         .unwrap_or_else(|| output.trim().to_string())
+}
+
+/// Version text from a detect command.
+///
+/// A normal `--version` line is scanned as-is (`wecom-cli 1.3.4`). When that
+/// scan finds nothing, a JSON `"version"` field is used. `dreamina --version`
+/// prints `{"version":"1.4.22",...}` and the date in `build_time` is not a
+/// version token the scanner accepts.
+fn cli_reported_version(output: &str) -> Option<String> {
+    if parse_semver(output).is_some() {
+        return Some(out_version(output));
+    }
+    json_string_field(output, "version")
+        .filter(|version| parse_semver(version).is_some())
+        .map(|version| out_version(&version))
 }
 
 fn already_installed(root: &Path, spec: &ConnectorSpec) -> bool {
@@ -603,10 +625,755 @@ fn detect_runs(root: &Path, spec: &ConnectorSpec) -> bool {
     )
 }
 
+const DOUYIN_INSTALL_SH: &str =
+    "https://lf-aihub.douyinpic.com/obj/developer/douyin-open-cli/install.sh";
+const DOUYIN_INSTALL_PS1: &str =
+    "https://lf-aihub.douyinpic.com/obj/developer/douyin-open-cli/install.ps1";
+const XHS_SKILL_URL: &str =
+    "https://raw.githubusercontent.com/jackwener/xiaohongshu-cli/main/SKILL.md";
+/// Official 即梦 / Dreamina installer. The script is bash, including on
+/// Windows, where it has to run under Git Bash.
+const DREAMINA_INSTALL_SH: &str = "https://jimeng.jianying.com/cli";
+const BAIDU_SKILL_SOURCE: &str = "https://github.com/baidu-netdisk/bdpan-storage/skills";
+const QUARK_SKILL_SOURCE: &str =
+    "https://github.com/quark-clouddrive/quarkclouddrive_offical/skills";
+const BAIDU_SKILL_VERSION: &str = "v1.7.8";
+
+#[derive(Clone, Copy)]
+enum ExternalKind {
+    DouyinOfficial,
+    XiaohongshuUv,
+    DreaminaOfficial,
+    BaiduDriveOfficial,
+    QuarkDriveOfficial,
+}
+
+fn external_kind(spec: &ConnectorSpec) -> Option<ExternalKind> {
+    if spec.key == "douyin-open-cli"
+        && spec.detect_bin == "douyin-open-cli"
+        && spec.npm_package == "douyin-open-cli"
+    {
+        return Some(ExternalKind::DouyinOfficial);
+    }
+    if spec.key == "xhs" && spec.detect_bin == "xhs" && spec.npm_package == "xiaohongshu-cli" {
+        return Some(ExternalKind::XiaohongshuUv);
+    }
+    if spec.key == "dreamina" && spec.detect_bin == "dreamina" && spec.npm_package == "dreamina" {
+        return Some(ExternalKind::DreaminaOfficial);
+    }
+    if spec.key == "bdpan" && spec.detect_bin == "bdpan" && spec.npm_package == "bdpan" {
+        return Some(ExternalKind::BaiduDriveOfficial);
+    }
+    if spec.key == "quarkclouddrive"
+        && spec.detect_bin == "quarkclouddrive"
+        && spec.npm_package == "quarkclouddrive"
+    {
+        return Some(ExternalKind::QuarkDriveOfficial);
+    }
+    None
+}
+
+fn external_bin_names(key: &str) -> &'static [&'static str] {
+    match key {
+        "douyin-open-cli" => &["douyin-open-cli"],
+        "xhs" => &["xhs"],
+        "dreamina" => &["dreamina"],
+        "bdpan" => &["bdpan"],
+        "quarkclouddrive" => &["quarkclouddrive"],
+        _ => &[],
+    }
+}
+
+fn home_dir() -> Result<PathBuf, String> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
+        .ok_or_else(|| "home directory is not set".to_string())
+}
+
+fn login_output_says_signed_out(stdout: &str) -> bool {
+    let compact: String = stdout.chars().filter(|c| !c.is_whitespace()).collect();
+    stdout.contains("no user logged in")
+        || stdout.contains("User identity: missing")
+        || compact.contains("\"logged_in\":false")
+        || compact.contains("credentials_missing")
+        || compact.contains("token_missing")
+        || stdout.contains("未登录")
+        || stdout.contains("未检测到有效登录态")
+        || stdout.contains("未完成授权认证")
+        || stdout.contains("NoCookieError")
+        || compact.contains("\"authenticated\":false")
+        || compact.contains("\"has_valid_token\":false")
+        || compact.contains("not_authenticated")
+}
+
+/// `bdpan whoami` and login take the installed skill VERSION. The catalog
+/// pins v1.7.8; a later skill install may write a newer VERSION file.
+fn login_check_args(spec: &ConnectorSpec) -> Vec<String> {
+    if spec.detect_bin != "bdpan" {
+        return spec.login_check_args.clone();
+    }
+    with_baidu_skill_version(&spec.login_check_args)
+}
+
+fn login_args_for(spec: &ConnectorSpec) -> Vec<String> {
+    if spec.detect_bin != "bdpan" {
+        return spec.login_args.clone();
+    }
+    with_baidu_skill_version(&spec.login_args)
+}
+
+fn with_baidu_skill_version(args: &[String]) -> Vec<String> {
+    let version = baidu_skill_version();
+    let mut out = args.to_vec();
+    if let Some(index) = out.iter().position(|arg| arg == "--skill-version") {
+        if index + 1 < out.len() {
+            out[index + 1] = version;
+        }
+    }
+    out
+}
+
+fn baidu_skill_version() -> String {
+    let Ok(home) = home_dir() else {
+        return BAIDU_SKILL_VERSION.into();
+    };
+    let path = home
+        .join(".agents")
+        .join("skills")
+        .join("baidu-drive")
+        .join("VERSION");
+    fs::read_to_string(path)
+        .ok()
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty() && text.len() <= 32 && !text.chars().any(char::is_control))
+        .unwrap_or_else(|| BAIDU_SKILL_VERSION.into())
+}
+
+fn output_tail(bytes: &[u8]) -> String {
+    let err = String::from_utf8_lossy(bytes);
+    err.chars()
+        .rev()
+        .take(500)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect()
+}
+
+async fn run_command(
+    mut cmd: tokio::process::Command,
+    timeout: Duration,
+    label: &str,
+) -> Result<std::process::Output, String> {
+    cmd.no_window();
+    cmd.stdin(Stdio::null());
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::piped());
+    let output = tokio::time::timeout(timeout, cmd.output())
+        .await
+        .map_err(|_| format!("{label} timed out"))?
+        .map_err(|e| format!("{label} failed to start: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "{label} exited {}: {}",
+            output.status,
+            output_tail(&output.stderr)
+        ));
+    }
+    Ok(output)
+}
+
+async fn download_https(url: &str, dest: &Path) -> Result<(), String> {
+    if !url.starts_with("https://") {
+        return Err("installer URL must be https".into());
+    }
+    let mut cmd = tokio::process::Command::new("curl");
+    cmd.args([
+        "--fail",
+        "--location",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--silent",
+        "--show-error",
+        "--output",
+    ]);
+    cmd.arg(dest);
+    cmd.arg(url);
+    run_command(cmd, Duration::from_secs(120), "download").await?;
+    Ok(())
+}
+
+fn shell_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// A small script inside the connector prefix that execs the real binary.
+/// The shared tools bin links at this script, so uninstall removes the link.
+fn publish_forwarder(
+    root: &Path,
+    spec: &ConnectorSpec,
+    target: &Path,
+    source_label: &str,
+    registry: &str,
+) -> Result<(), String> {
+    if !target.is_file() {
+        return Err(format!(
+            "{source_label} did not produce {}",
+            target.display()
+        ));
+    }
+    let prefix = prefix_dir(root, &spec.key, &spec.locked_version);
+    let bin_dir = prefix.join("node_modules").join(".bin");
+    fs::create_dir_all(&bin_dir).map_err(|e| e.to_string())?;
+    let local = if cfg!(windows) {
+        link_bin(target, &bin_dir, &spec.detect_bin).map_err(|e| e.to_string())?;
+        bin_dir.join(format!("{}.cmd", spec.detect_bin))
+    } else {
+        let local = bin_dir.join(&spec.detect_bin);
+        let script = format!(
+            "#!/bin/sh\nexec {} \"$@\"\n",
+            shell_single_quote(&target.display().to_string())
+        );
+        fs::write(&local, script).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&local, fs::Permissions::from_mode(0o755))
+                .map_err(|e| e.to_string())?;
+        }
+        local
+    };
+    link_bin(&local, &tool_bin_dir(root), &spec.detect_bin).map_err(|e| e.to_string())?;
+    let record = InstallRecord {
+        npm_package: spec.npm_package.clone(),
+        version: spec.locked_version.clone(),
+        source: source_label.into(),
+        registry: registry.into(),
+        installed_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+    };
+    fs::write(
+        prefix.join(INSTALL_FILE),
+        serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    fs::create_dir_all(root.join(&spec.key)).map_err(|e| e.to_string())?;
+    fs::write(root.join(&spec.key).join("current"), &spec.locked_version)
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn find_program(name: &str) -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(path) = std::env::var_os("PATH") {
+        candidates.extend(std::env::split_paths(&path).map(|dir| dir.join(name)));
+    }
+    if let Ok(home) = home_dir() {
+        candidates.push(home.join(".local").join("bin").join(name));
+        candidates.push(home.join(".cargo").join("bin").join(name));
+    }
+    if cfg!(windows) {
+        let with_ext: Vec<PathBuf> = candidates
+            .iter()
+            .flat_map(|path| {
+                ["", ".exe", ".cmd"]
+                    .into_iter()
+                    .map(|suffix| PathBuf::from(format!("{}{suffix}", path.display())))
+            })
+            .collect();
+        candidates = with_ext;
+    }
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+async fn install_external(
+    root: &Path,
+    spec: &ConnectorSpec,
+    kind: ExternalKind,
+) -> Result<InstallOutcome, String> {
+    let (registry, label) = match kind {
+        ExternalKind::DouyinOfficial => {
+            install_douyin().await?;
+            (DOUYIN_INSTALL_SH, "official-script")
+        }
+        ExternalKind::XiaohongshuUv => {
+            install_xiaohongshu(&spec.locked_version).await?;
+            ("https://pypi.org/project/xiaohongshu-cli/", "uv")
+        }
+        ExternalKind::DreaminaOfficial => {
+            install_dreamina().await?;
+            (DREAMINA_INSTALL_SH, "official-script")
+        }
+        ExternalKind::BaiduDriveOfficial => {
+            install_baidu_drive().await?;
+            (BAIDU_SKILL_SOURCE, "official-skill")
+        }
+        ExternalKind::QuarkDriveOfficial => {
+            install_quark_drive().await?;
+            (QUARK_SKILL_SOURCE, "official-skill")
+        }
+    };
+    let target = match kind {
+        ExternalKind::DouyinOfficial => douyin_binary()?,
+        ExternalKind::XiaohongshuUv => xhs_binary().await?,
+        ExternalKind::DreaminaOfficial => dreamina_binary()?,
+        ExternalKind::BaiduDriveOfficial => bdpan_binary()?,
+        ExternalKind::QuarkDriveOfficial => quark_forward_target()?,
+    };
+    publish_forwarder(root, spec, &target, label, registry)?;
+    Ok(InstallOutcome {
+        version: spec.locked_version.clone(),
+        registry: registry.into(),
+        already_present: false,
+    })
+}
+
+async fn install_douyin() -> Result<(), String> {
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    if cfg!(windows) {
+        let script = tmp.path().join("install.ps1");
+        download_https(DOUYIN_INSTALL_PS1, &script).await?;
+        let mut cmd = tokio::process::Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]);
+        cmd.arg(&script);
+        cmd.args(["-Force", "-AddToPath"]);
+        run_command(cmd, Duration::from_secs(300), "douyin installer").await?;
+    } else {
+        let script = tmp.path().join("install.sh");
+        download_https(DOUYIN_INSTALL_SH, &script).await?;
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.arg(&script);
+        cmd.arg("--force");
+        run_command(cmd, Duration::from_secs(300), "douyin installer").await?;
+    }
+    Ok(())
+}
+
+fn douyin_binary() -> Result<PathBuf, String> {
+    let home = home_dir()?;
+    let path = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData").join("Local"))
+            .join("douyin-open-cli")
+            .join("bin")
+            .join("douyin-open-cli.exe")
+    } else {
+        home.join(".local").join("bin").join("douyin-open-cli")
+    };
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err(format!(
+            "official Douyin installer did not produce {}",
+            path.display()
+        ))
+    }
+}
+
+async fn install_xiaohongshu(version: &str) -> Result<(), String> {
+    let Some(uv) = find_program("uv") else {
+        return Err("uv is not installed. Install uv, then install this pack again.".into());
+    };
+    let mut cmd = tokio::process::Command::new(uv);
+    cmd.args([
+        "tool",
+        "install",
+        "--force",
+        &format!("xiaohongshu-cli=={version}"),
+    ]);
+    run_command(cmd, Duration::from_secs(300), "uv tool install").await?;
+    let _ = install_xiaohongshu_skill().await;
+    Ok(())
+}
+
+async fn xhs_binary() -> Result<PathBuf, String> {
+    if let Some(uv) = find_program("uv") {
+        let mut cmd = tokio::process::Command::new(uv);
+        cmd.args(["tool", "dir", "--bin"]);
+        if let Ok(output) = run_command(cmd, Duration::from_secs(15), "uv tool dir").await {
+            let dir = String::from_utf8_lossy(&output.stdout);
+            let candidate =
+                PathBuf::from(dir.trim()).join(if cfg!(windows) { "xhs.exe" } else { "xhs" });
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    let fallback = home_dir()?
+        .join(".local")
+        .join("bin")
+        .join(if cfg!(windows) { "xhs.exe" } else { "xhs" });
+    if fallback.is_file() {
+        Ok(fallback)
+    } else {
+        Err("uv installed xiaohongshu-cli, but the xhs command was not found".into())
+    }
+}
+
+async fn install_xiaohongshu_skill() -> Result<(), String> {
+    let dest = home_dir()?
+        .join(".agents")
+        .join("skills")
+        .join("xiaohongshu-cli")
+        .join("SKILL.md");
+    if dest.is_file() {
+        return Ok(());
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    download_https(XHS_SKILL_URL, &dest).await
+}
+
+/// Where the official installer puts `dreamina`.
+///
+/// macOS and Linux use `~/.local/bin/dreamina`. Windows Git Bash uses
+/// `~/bin/dreamina.exe` (`$HOME/bin` in the script).
+fn dreamina_binary_candidates(home: &Path, windows: bool) -> Vec<PathBuf> {
+    if windows {
+        vec![home.join("bin").join("dreamina.exe")]
+    } else {
+        vec![home.join(".local").join("bin").join("dreamina")]
+    }
+}
+
+fn dreamina_official_skill(home: &Path) -> PathBuf {
+    home.join(".dreamina_cli").join("dreamina").join("SKILL.md")
+}
+
+fn dreamina_agent_skill(home: &Path) -> PathBuf {
+    home.join(".agents")
+        .join("skills")
+        .join("dreamina-cli")
+        .join("SKILL.md")
+}
+
+/// Git for Windows bash. WSL `bash` reports Linux and would install the
+/// Linux binary, which this Windows daemon cannot forward.
+fn windows_git_bash() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    for key in ["ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(root) = std::env::var_os(key) {
+            candidates.push(PathBuf::from(root).join("Git").join("bin").join("bash.exe"));
+        }
+    }
+    if let Some(root) = std::env::var_os("LOCALAPPDATA") {
+        candidates.push(
+            PathBuf::from(root)
+                .join("Programs")
+                .join("Git")
+                .join("bin")
+                .join("bash.exe"),
+        );
+    }
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+fn dreamina_bash() -> Result<PathBuf, String> {
+    if cfg!(windows) {
+        // `bash` on PATH is often `System32\bash.exe`, the WSL launcher.
+        // That reports Linux and installs a binary this daemon cannot run.
+        return windows_git_bash().ok_or_else(|| {
+            "The official Dreamina installer needs Git Bash. Install Git for Windows, then install this pack again.".into()
+        });
+    }
+    find_program("bash")
+        .ok_or_else(|| "bash is required to run the official Dreamina installer".into())
+}
+
+async fn install_dreamina() -> Result<(), String> {
+    let bash = dreamina_bash()?;
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let script = tmp.path().join("install.sh");
+    download_https(DREAMINA_INSTALL_SH, &script).await?;
+    let mut cmd = tokio::process::Command::new(bash);
+    cmd.arg(&script);
+    run_command(cmd, Duration::from_secs(300), "dreamina installer").await?;
+    install_dreamina_agent_skill(&home_dir()?)?;
+    Ok(())
+}
+
+fn dreamina_binary() -> Result<PathBuf, String> {
+    let home = home_dir()?;
+    for path in dreamina_binary_candidates(&home, cfg!(windows)) {
+        if path.is_file() {
+            return Ok(path);
+        }
+    }
+    if let Some(path) = find_program("dreamina") {
+        return Ok(path);
+    }
+    let expected = dreamina_binary_candidates(&home, cfg!(windows));
+    Err(format!(
+        "official Dreamina installer did not produce {}",
+        expected
+            .first()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| "dreamina".into())
+    ))
+}
+
+/// Copies the skill the official installer wrote into the agent skill root.
+/// An existing file is left in place, including a team-skill symlink.
+fn install_dreamina_agent_skill(home: &Path) -> Result<(), String> {
+    let src = dreamina_official_skill(home);
+    if !src.is_file() {
+        return Err(format!(
+            "official Dreamina installer did not write {}",
+            src.display()
+        ));
+    }
+    let dest = dreamina_agent_skill(home);
+    if dest.is_file() {
+        return Ok(());
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    fs::copy(&src, &dest).map(|_| ()).map_err(|e| e.to_string())
+}
+
+fn refuse_native_windows(product: &str) -> Result<(), String> {
+    if cfg!(windows) {
+        Err(format!(
+            "{product} is supported on macOS, Linux, and Windows WSL. Native Windows is not supported."
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn agent_skill_dir(home: &Path, slug: &str) -> PathBuf {
+    home.join(".agents").join("skills").join(slug)
+}
+
+/// Official `npx skills add <source> --skill <name>`, plus `-g -y` so the
+/// daemon install does not stop on a prompt. The skill lands in
+/// ~/.agents/skills/<name>.
+async fn install_official_skill(source: &str, skill: &str) -> Result<PathBuf, String> {
+    let node = crate::node_install::node_binary();
+    if !node.is_file() {
+        return Err(format!(
+            "managed Node is not installed ({})",
+            node.display()
+        ));
+    }
+    let npx = crate::node_install::npx_cli_for(&node);
+    if !npx.is_file() {
+        return Err(format!("managed npx is not installed ({})", npx.display()));
+    }
+    let mut cmd = tokio::process::Command::new(&node);
+    cmd.arg(&npx);
+    cmd.args([
+        "--yes", "skills", "add", source, "--skill", skill, "-g", "-y",
+    ]);
+    cmd.env("PATH", child_path());
+    cmd.current_dir(home_dir()?);
+    run_command(cmd, Duration::from_secs(300), "skills add").await?;
+    let dir = agent_skill_dir(&home_dir()?, skill);
+    if !dir.join("SKILL.md").is_file() {
+        return Err(format!(
+            "official skill install did not write {}",
+            dir.join("SKILL.md").display()
+        ));
+    }
+    Ok(dir)
+}
+
+async fn run_bash_script(script: &Path, args: &[&str], label: &str) -> Result<(), String> {
+    if !script.is_file() {
+        return Err(format!("{label} is missing {}", script.display()));
+    }
+    let bash = find_program("bash").ok_or_else(|| format!("bash is required to run {label}"))?;
+    let mut cmd = tokio::process::Command::new(bash);
+    cmd.arg(script);
+    cmd.args(args);
+    // The Quark installer runs `node` by name. Without the managed Node on
+    // PATH it tries to install Node itself.
+    cmd.env("PATH", child_path());
+    cmd.current_dir(script.parent().unwrap_or(script));
+    run_command(cmd, Duration::from_secs(300), label).await?;
+    Ok(())
+}
+
+async fn install_baidu_drive() -> Result<(), String> {
+    refuse_native_windows("百度网盘")?;
+    let skill = install_official_skill(BAIDU_SKILL_SOURCE, "baidu-drive").await?;
+    run_bash_script(
+        &skill.join("scripts").join("install.sh"),
+        &["--yes"],
+        "bdpan installer",
+    )
+    .await?;
+    bdpan_binary()?;
+    Ok(())
+}
+
+fn bdpan_binary() -> Result<PathBuf, String> {
+    let home = home_dir()?;
+    let installed = home.join(".local").join("bin").join("bdpan");
+    if installed.is_file() {
+        return Ok(installed);
+    }
+    if let Some(path) = find_program("bdpan") {
+        return Ok(path);
+    }
+    Err(format!(
+        "official bdpan installer did not produce {}",
+        installed.display()
+    ))
+}
+
+fn quark_install_script(skill: &Path) -> PathBuf {
+    let nested = skill.join("scripts").join("install.sh");
+    if nested.is_file() {
+        nested
+    } else {
+        skill.join("install.sh")
+    }
+}
+
+fn quark_cli_entry(home: &Path) -> PathBuf {
+    agent_skill_dir(home, "quarkclouddrive")
+        .join("scripts")
+        .join("quark-drive.cjs")
+}
+
+fn quark_node() -> Result<PathBuf, String> {
+    let managed = crate::node_install::node_binary();
+    if managed.is_file() {
+        return Ok(managed);
+    }
+    find_program("node")
+        .ok_or_else(|| "Node.js is required for the official Quark Drive CLI".into())
+}
+
+/// The skill has no global command. This wrapper is what the tools bin forwards to.
+fn write_quark_wrapper(home: &Path) -> Result<PathBuf, String> {
+    let entry = quark_cli_entry(home);
+    if !entry.is_file() {
+        return Err(format!(
+            "official Quark installer did not produce {}",
+            entry.display()
+        ));
+    }
+    let node = quark_node()?;
+    let wrapper = agent_skill_dir(home, "quarkclouddrive").join("quarkclouddrive");
+    let script = format!(
+        "#!/bin/sh\nexec {} {} \"$@\"\n",
+        shell_single_quote(&node.display().to_string()),
+        shell_single_quote(&entry.display().to_string())
+    );
+    fs::write(&wrapper, script).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(wrapper)
+}
+
+async fn install_quark_drive() -> Result<(), String> {
+    refuse_native_windows("夸克网盘")?;
+    let skill = install_official_skill(QUARK_SKILL_SOURCE, "quarkclouddrive").await?;
+    run_bash_script(
+        &quark_install_script(&skill),
+        &[],
+        "quarkclouddrive installer",
+    )
+    .await?;
+    write_quark_wrapper(&home_dir()?)?;
+    Ok(())
+}
+
+fn quark_forward_target() -> Result<PathBuf, String> {
+    write_quark_wrapper(&home_dir()?)
+}
+
+fn json_string_field(output: &str, key: &str) -> Option<String> {
+    let marker = format!("\"{key}\"");
+    let rest = output.split(&marker).nth(1)?;
+    let rest = rest.trim_start().strip_prefix(':')?.trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let mut out = String::new();
+    let mut chars = rest.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '"' {
+            return Some(out);
+        }
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next()? {
+            '\\' => out.push('\\'),
+            '/' => out.push('/'),
+            '"' => out.push('"'),
+            'n' => out.push('\n'),
+            other => out.push(other),
+        }
+    }
+    None
+}
+
+fn path_is_inside(path: &Path, root: &Path) -> bool {
+    let Ok(path) = path.canonicalize() else {
+        return false;
+    };
+    let Ok(root) = root.canonicalize() else {
+        return false;
+    };
+    path.starts_with(root)
+}
+
+/// A PNG path a login printed, only when the file sits under the home
+/// directory or the system temp directory.
+fn qr_png_from_output(output: &str) -> Option<PathBuf> {
+    let raw = json_string_field(output, "qr_image_path")?;
+    let path = PathBuf::from(&raw);
+    if path.extension().and_then(|ext| ext.to_str()) != Some("png") {
+        return None;
+    }
+    let home = home_dir().ok()?;
+    if !path_is_inside(&path, &home) && !path_is_inside(&path, &std::env::temp_dir()) {
+        return None;
+    }
+    let len = fs::metadata(&path).ok()?.len();
+    (len > 0 && len <= 2_000_000).then_some(path)
+}
+
+fn read_png(path: &Path) -> Option<Vec<u8>> {
+    let bytes = fs::read(path).ok()?;
+    bytes.starts_with(b"\x89PNG").then_some(bytes)
+}
+
+fn login_qr_png(session: &LoginSession) -> Option<String> {
+    if session.login_mode == LoginMode::Qrcode {
+        if let Some(bytes) = read_png(&session.qr_path) {
+            return Some(base64_encode(bytes));
+        }
+    }
+    let output = String::from_utf8_lossy(&session.output);
+    qr_png_from_output(&output)
+        .and_then(|path| read_png(&path))
+        .map(base64_encode)
+}
+
 pub async fn install_in(root: &Path, spec: &ConnectorSpec) -> Result<InstallOutcome, String> {
     validate_spec(spec)?;
     if let Some(outcome) = present_install(root, spec) {
         return Ok(outcome);
+    }
+    if let Some(kind) = external_kind(spec) {
+        return install_external(root, spec, kind).await;
     }
     let node = crate::node_install::node_binary();
     if !node.is_file() {
@@ -682,6 +1449,11 @@ pub fn remove_in(root: &Path, key: &str) -> Result<(), String> {
         fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
     }
     let bin_dir = tool_bin_dir(root);
+    for name in external_bin_names(key) {
+        for suffix in ["", ".cmd", ".exe"] {
+            let _ = fs::remove_file(bin_dir.join(format!("{name}{suffix}")));
+        }
+    }
     if let Ok(entries) = fs::read_dir(&bin_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
@@ -787,7 +1559,8 @@ pub fn start_login_in(root: &Path, spec: &ConnectorSpec) -> Result<String, Strin
     let qr_dir = root.join("login");
     fs::create_dir_all(&qr_dir).map_err(|e| e.to_string())?;
     let qr_path = qr_dir.join(format!("{id}.png"));
-    let args = login_command_args(spec.login_mode, &spec.login_args, &qr_path);
+    let declared = login_args_for(spec);
+    let args = login_command_args(spec.login_mode, &declared, &qr_path);
     let mut command = std::process::Command::new(&bin);
     command
         .no_window()
@@ -894,11 +1667,7 @@ pub fn cancel_login(id: &str) -> bool {
 pub fn login_view(id: &str) -> Option<LoginView> {
     let map = login_sessions().lock().ok()?;
     let session = map.get(id)?;
-    let qr_png_base64 = (session.login_mode == LoginMode::Qrcode)
-        .then(|| fs::read(&session.qr_path).ok())
-        .flatten()
-        .filter(|bytes| bytes.starts_with(b"\x89PNG"))
-        .map(base64_encode);
+    let qr_png_base64 = login_qr_png(session);
     Some(LoginView {
         id: id.to_string(),
         login_mode: session.login_mode,
@@ -1244,7 +2013,6 @@ mod tests {
             login_ok: true,
         });
         assert_eq!(logged_out.status, "not_logged_in");
-        assert!(!logged_out.update_available);
 
         let bot_only = classify(&ProbeFacts {
             installed_version: Some("1.0.101".into()),
@@ -1258,6 +2026,7 @@ mod tests {
             login_ok: true,
         });
         assert_eq!(bot_only.status, "not_logged_in");
+        assert!(!logged_out.update_available);
 
         let ready = classify(&ProbeFacts {
             installed_version: Some("1.3.4".into()),
@@ -1443,5 +2212,241 @@ mod tests {
             .unwrap()
             .success();
         assert!(!alive, "grandchild {pid} was still running");
+    }
+
+    #[test]
+    fn douyin_status_without_a_ticket_is_signed_out() {
+        let signed_out = classify(&ProbeFacts {
+            installed_version: Some("1.0.6".into()),
+            reported_version: Some("1.0.12".into()),
+            min_version: "1.0.6".into(),
+            locked_version: "1.0.6".into(),
+            login_stdout: Some("{\"logged_in\": false, \"credentials_missing\": true}\n".into()),
+            login_ok: true,
+        });
+        assert_eq!(signed_out.status, "not_logged_in");
+        assert!(!signed_out.update_available);
+    }
+
+    #[test]
+    fn a_login_qr_must_sit_under_home_or_temp() {
+        assert_eq!(
+            json_string_field(
+                r#"{"qr_image_path":"C:\\Users\\a\\qr.png"}"#,
+                "qr_image_path"
+            )
+            .as_deref(),
+            Some(r"C:\Users\a\qr.png")
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("qr.png");
+        fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
+        let output = format!(r#"{{"qr_image_path":"{}"}}"#, png.display());
+        let home = home_dir().unwrap();
+        if path_is_inside(&png, &std::env::temp_dir()) || path_is_inside(&png, &home) {
+            assert_eq!(qr_png_from_output(&output).as_ref(), Some(&png));
+        }
+        assert_eq!(
+            qr_png_from_output(r#"{"qr_image_path":"/etc/passwd.png"}"#),
+            None
+        );
+        assert_eq!(
+            qr_png_from_output(r#"{"qr_image_path":"/tmp/note.txt"}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn external_connectors_are_recognized_only_by_their_exact_names() {
+        let mut spec = wecom();
+        assert!(external_kind(&spec).is_none());
+        spec.key = "douyin-open-cli".into();
+        spec.detect_bin = "douyin-open-cli".into();
+        spec.npm_package = "douyin-open-cli".into();
+        assert!(matches!(
+            external_kind(&spec),
+            Some(ExternalKind::DouyinOfficial)
+        ));
+        spec.detect_bin = "other".into();
+        assert!(external_kind(&spec).is_none());
+        spec.key = "dreamina".into();
+        spec.detect_bin = "dreamina".into();
+        spec.npm_package = "dreamina".into();
+        assert!(matches!(
+            external_kind(&spec),
+            Some(ExternalKind::DreaminaOfficial)
+        ));
+        spec.npm_package = "other".into();
+        assert!(external_kind(&spec).is_none());
+        spec.key = "bdpan".into();
+        spec.detect_bin = "bdpan".into();
+        spec.npm_package = "bdpan".into();
+        assert!(matches!(
+            external_kind(&spec),
+            Some(ExternalKind::BaiduDriveOfficial)
+        ));
+        spec.key = "quarkclouddrive".into();
+        spec.detect_bin = "quarkclouddrive".into();
+        spec.npm_package = "quarkclouddrive".into();
+        assert!(matches!(
+            external_kind(&spec),
+            Some(ExternalKind::QuarkDriveOfficial)
+        ));
+        spec.detect_bin = "other".into();
+        assert!(external_kind(&spec).is_none());
+    }
+
+    #[test]
+    fn a_signed_out_bdpan_whoami_is_not_logged_in() {
+        let signed_out = classify(&ProbeFacts {
+            installed_version: Some("3.9.0".into()),
+            reported_version: Some("3.9.0".into()),
+            min_version: "3.9.0".into(),
+            locked_version: "3.9.0".into(),
+            login_stdout: Some(
+                "{\n  \"authenticated\": false,\n  \"has_valid_token\": false\n}\n".into(),
+            ),
+            login_ok: true,
+        });
+        assert_eq!(signed_out.status, "not_logged_in");
+        let signed_in = classify(&ProbeFacts {
+            installed_version: Some("3.9.0".into()),
+            reported_version: Some("3.9.0".into()),
+            min_version: "3.9.0".into(),
+            locked_version: "3.9.0".into(),
+            login_stdout: Some(
+                "{\n  \"authenticated\": true,\n  \"has_valid_token\": true\n}\n".into(),
+            ),
+            login_ok: true,
+        });
+        assert_eq!(signed_in.status, "available");
+    }
+
+    #[test]
+    fn quark_paths_follow_the_official_skill_install() {
+        let home = Path::new("/home/member");
+        assert_eq!(
+            quark_cli_entry(home),
+            home.join(".agents")
+                .join("skills")
+                .join("quarkclouddrive")
+                .join("scripts")
+                .join("quark-drive.cjs")
+        );
+        let skill = home.join(".agents").join("skills").join("quarkclouddrive");
+        assert_eq!(quark_install_script(&skill), skill.join("install.sh"));
+        assert_eq!(
+            cli_reported_version("1.0.26-b8b542bf\n").as_deref(),
+            Some("1.0.26")
+        );
+        let signed_out = classify(&ProbeFacts {
+            installed_version: Some("1.0.26".into()),
+            reported_version: Some("1.0.26".into()),
+            min_version: "1.0.26".into(),
+            locked_version: "1.0.26".into(),
+            login_stdout: Some(
+                "{\"code\":-103,\"msg\":\"未登录，请先执行 login 命令完成登录授权\"}\n".into(),
+            ),
+            login_ok: false,
+        });
+        assert_eq!(signed_out.status, "not_logged_in");
+    }
+
+    #[test]
+    fn dreamina_version_json_reports_1_4_22_and_a_signed_out_credit_check_is_logged_out() {
+        let output = "{\n  \"version\": \"1.4.22\",\n  \"commit\": \"db0e56a\",\n  \"build_time\": \"2026-10-28T03:55:10Z\"\n}\n";
+        assert_eq!(cli_reported_version(output).as_deref(), Some("1.4.22"));
+        assert_eq!(
+            cli_reported_version("dreamina 1.4.22\n").as_deref(),
+            Some("1.4.22")
+        );
+        let signed_out = classify(&ProbeFacts {
+            installed_version: Some("1.4.22".into()),
+            reported_version: Some("1.4.22".into()),
+            min_version: "1.4.22".into(),
+            locked_version: "1.4.22".into(),
+            login_stdout: Some("未检测到有效登录态，请先执行 dreamina login\n".into()),
+            login_ok: true,
+        });
+        assert_eq!(signed_out.status, "not_logged_in");
+    }
+
+    #[test]
+    fn dreamina_paths_follow_the_official_installer() {
+        let home = Path::new("/home/member");
+        assert_eq!(
+            dreamina_binary_candidates(home, false),
+            vec![home.join(".local").join("bin").join("dreamina")]
+        );
+        assert_eq!(
+            dreamina_binary_candidates(home, true),
+            vec![home.join("bin").join("dreamina.exe")]
+        );
+        assert_eq!(
+            dreamina_official_skill(home),
+            home.join(".dreamina_cli").join("dreamina").join("SKILL.md")
+        );
+        assert_eq!(
+            dreamina_agent_skill(home),
+            home.join(".agents")
+                .join("skills")
+                .join("dreamina-cli")
+                .join("SKILL.md")
+        );
+    }
+
+    #[test]
+    fn dreamina_agent_skill_is_copied_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let src = dreamina_official_skill(home);
+        fs::create_dir_all(src.parent().unwrap()).unwrap();
+        fs::write(&src, b"official skill\n").unwrap();
+        install_dreamina_agent_skill(home).unwrap();
+        let dest = dreamina_agent_skill(home);
+        assert_eq!(fs::read(&dest).unwrap(), b"official skill\n");
+        fs::write(&src, b"newer skill\n").unwrap();
+        install_dreamina_agent_skill(home).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"official skill\n");
+        assert!(install_dreamina_agent_skill(Path::new("/no/such/home")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_forwarder_is_what_uninstall_removes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let target = dir.path().join("real-xhs");
+        fs::write(&target, b"#!/bin/sh\n").unwrap();
+        let spec = ConnectorSpec {
+            key: "xhs".into(),
+            npm_package: "xiaohongshu-cli".into(),
+            locked_version: "0.6.4".into(),
+            detect_bin: "xhs".into(),
+            detect_args: argv(&["--version"]),
+            min_version: "0.6.4".into(),
+            login_check_args: argv(&["status"]),
+            login_args: argv(&["login", "--qrcode"]),
+            login_mode: LoginMode::Browser,
+            registry_url: None,
+        };
+        publish_forwarder(
+            root,
+            &spec,
+            &target,
+            "uv",
+            "https://pypi.org/project/xiaohongshu-cli/",
+        )
+        .unwrap();
+        let linked = tool_bin_dir(root).join("xhs");
+        assert_eq!(
+            fs::read_link(&linked).unwrap(),
+            prefix_dir(root, "xhs", "0.6.4")
+                .join("node_modules")
+                .join(".bin")
+                .join("xhs")
+        );
+        remove_in(root, "xhs").unwrap();
+        assert!(!linked.exists());
     }
 }

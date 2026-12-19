@@ -27,7 +27,18 @@ function catalogPack(slug: string, displayName: string): CapabilityPack {
 describe("builtin capability packs", () => {
   test("members see official packs that are not in the catalog yet", () => {
     const rows = capabilityPacksVisibleToMembers([catalogPack("custom", "自定义")]);
-    expect(rows.map((pack) => pack.slug)).toEqual(["custom", "wecom", "feishu", "ops-mcp"]);
+    expect(rows.map((pack) => pack.slug)).toEqual([
+      "custom",
+      "wecom",
+      "feishu",
+      "ops-mcp",
+      "douyin",
+      "xiaohongshu",
+      "jianying",
+      "jimeng",
+      "baidu-drive",
+      "quarkclouddrive",
+    ]);
     const feishu = rows[2];
     expect(feishu.displayName).toBe("飞书");
     expect(feishu.installed).toBe(false);
