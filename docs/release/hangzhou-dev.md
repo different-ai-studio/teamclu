@@ -51,7 +51,7 @@ the workloads.
 
 Check the run summary for the GitOps PRs and rollout verification. If the run
 fails, check current Argo and ledger state before retrying. Use **Re-run all
-jobs** so both artifacts match the new run attempt.
+jobs** so the image artifacts match the new run attempt.
 
 To preview the Cloud API and Platform DB release plan, dispatch from `dev`
 with `hangzhou_dev_dry_run` enabled and select `cloud-api` or `db-migrate`.
@@ -62,13 +62,31 @@ selection is path-based, so even a README change under
 `deploy/db-migrate-psql/` selects the migration image.
 See the [migration runner contract](../../deploy/db-migrate-psql/README.md).
 
+### Ops MCP and daemon
+
+On a protected dev push, **Release Hangzhou dev** uses the Ops MCP and amuxd
+image artifacts selected by the same build run. Each selected workload opens
+its own GitOps PR for the dev image digest and release receipt. The job merges
+after GitOps validation passes for that PR revision. If the run also selects
+Cloud API and Platform DB, their migration steps run first.
+
+The release job verifies Argo synchronization and health, Deployment readiness
+and the actual image digest of Ready Pods. The Ops MCP checks include its
+health and OAuth discovery endpoints. The isolated dev amuxd Deployment checks
+startup and its loopback health probe. Desktop QA uses a separately built Desktop
+candidate for its bundled daemon.
+
+A failed GitOps check leaves the PR unmerged. A queued or retried run cannot
+replace a newer release of the same workload. To preview, select `ops-mcp`
+or `amuxd` with `hangzhou_dev_dry_run` enabled. The preview publishes the
+selected build to ACR and checks the plan with read-only GitOps credentials.
+
 ### Other dev workloads and configuration
 
-AI Gateway, Ops MCP and amuxd image builds do not use the Cloud API/DB
-automatic rollout. For an affected service, follow its reviewed dev GitOps
-rollout through `teamclu-k8s` and pin the image by digest. Apply standalone
-RAM, K8s configuration and Secret changes through the relevant owner and PR.
-Check that rendered changes target the intended dev workload and namespace.
+AI Gateway follows its reviewed dev GitOps rollout through `teamclu-k8s`.
+Apply standalone RAM, Kubernetes configuration and Secret changes through the
+relevant owner and PR. Check that rendered changes target the intended dev
+workload and namespace.
 
 ### When the candidate has no new rollout
 
