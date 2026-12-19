@@ -343,6 +343,7 @@ jobs:
           TEAMCLU_SOURCE_TOKEN: ${{ github.token }}
           TEAMCLU_GITOPS_TOKEN: ${{ steps.gitops.outputs.token }}
           ARGOCD_DEV_AUTH_TOKEN: ${{ github.event_name == 'push' && secrets.ARGOCD_DEV_AUTH_TOKEN || '' }}
+          ARGOCD_DEV_OPS_MCP_AUTH_TOKEN: ${{ github.event_name == 'push' && secrets.ARGOCD_DEV_OPS_MCP_AUTH_TOKEN || '' }}
           DEV_RELEASE_SERVICES: ${{ needs.plan.outputs.dev_services }}
           DEV_RDS_IPV4: ${{ vars.HANGZHOU_DEV_RDS_IPV4 }}
           DEV_RELEASE_MIN_SOURCE_SHA: ${{ vars.HANGZHOU_DEV_RELEASE_MIN_SOURCE_SHA }}
