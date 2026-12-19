@@ -1911,7 +1911,10 @@ mod tests {
         let original = "---\nname: app-actions\ndescription: already installed\n---\n";
         std::fs::write(dir.join("SKILL.md"), original).unwrap();
         ensure_inherent_skills_in_dir(&skills).unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join("SKILL.md")).unwrap(), original);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("SKILL.md")).unwrap(),
+            original
+        );
         let meta = std::fs::read_to_string(dir.join(".metadata")).unwrap();
         assert!(meta.contains("应用动作"), "{meta}");
         assert!(!meta.contains("already installed"), "{meta}");

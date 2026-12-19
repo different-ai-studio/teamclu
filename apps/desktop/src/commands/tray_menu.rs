@@ -38,7 +38,7 @@ pub fn initial_tray_labels() -> TrayLabels {
 }
 
 pub fn tray_labels_zh() -> TrayLabels {
-        ("打开主窗口", "本机智能体设置…", "退出并停止智能体")
+    ("打开主窗口", "本机智能体设置…", "退出并停止智能体")
 }
 
 pub fn tray_labels_en() -> TrayLabels {
