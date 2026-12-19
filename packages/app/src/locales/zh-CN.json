@@ -182,6 +182,8 @@
     "packsOpsMcpNote": "安装会把两个远程 MCP 接到本机智能体。登录用企业微信，TeamClu 不保存这次登录。",
     "packsDouyinNote": "安装会运行抖音官方安装脚本，命令是 douyin-open-cli。扫码后点「我已扫码」。登录大约一天有效，凭证留在本机。",
     "packsXhsNote": "安装需要本机已有 uv。登录会在面板里画出二维码，用小红书 App 扫。这是社区 CLI，平台有时会要求人机验证。",
+    "packsZhihuNote": "安装会下载知乎官方 Skill 并运行其中的 setup。命令是 zhihu-cli。登录会打开知乎授权页并显示用户码，在浏览器里确认即可。凭证是 Access Secret，存在本机密钥链。不支持 Windows ARM64。没有系统密钥链的机器需要设置 ZHIHU_ACCESS_SECRET。",
+    "packsZhihuLoginHint": "打开链接或扫二维码，核对用户码后在知乎页面批准。请保持此面板打开，直到 CLI 完成。Access Secret 留在本机密钥链。",
     "packsDouyinLoginHint": "用抖音扫下方二维码。手机上确认后，点「我已扫码」。凭证留在本机。",
     "packsXhsLoginHint": "下方会画出二维码。用小红书 App 扫描。凭证留在本机。",
     "packsDouyinConfirm": "我已扫码",

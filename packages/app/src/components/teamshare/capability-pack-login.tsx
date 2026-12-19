@@ -302,6 +302,13 @@ export function connectorLoginHint(connector: CapabilityPackConnector): { key: s
       fallback: 'A QR code is drawn below. Scan it with the Xiaohongshu app. The credential stays on this machine.',
     }
   }
+  if (connector.key === 'zhihu-cli' || connector.detectBin === 'zhihu-cli') {
+    return {
+      key: 'teamShare.packsZhihuLoginHint',
+      fallback:
+        'Open the link or scan the QR code, check the user code, and approve it on Zhihu. Keep this panel open until the CLI finishes. The Access Secret stays in this machine’s keychain.',
+    }
+  }
   return loginCopy(connector.loginMode).hint
 }
 

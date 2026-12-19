@@ -27,6 +27,7 @@ import { JIMENG_PACK_SLUG } from '@/lib/capability-packs/jimeng'
 import { OPS_MCP_PACK_SLUG, OPS_MCP_SERVERS } from '@/lib/capability-packs/ops-mcp'
 import { resolveWecomCapabilityPack } from '@/lib/capability-packs/wecom'
 import { XIAOHONGSHU_PACK_SLUG } from '@/lib/capability-packs/xiaohongshu'
+import { ZHIHU_PACK_SLUG } from '@/lib/capability-packs/zhihu'
 import { useTeamPermissions } from '@/lib/team/team-permissions'
 import { useTeamShareBrowserStore } from '@/stores/team-share-browser'
 import { EMPTY_PROBES, useCapabilityPackAuthStore } from '@/stores/capability-pack-auth'
@@ -106,7 +107,7 @@ function ConnectorCard({
   const copy = loginCopy(connector.loginMode)
   const hint = connectorLoginHint(connector)
   const source =
-    connector.key === 'douyin-open-cli' || connector.key === 'dreamina'
+    connector.key === 'douyin-open-cli' || connector.key === 'dreamina' || connector.key === 'zhihu-cli'
       ? { key: 'teamShare.packsSourceOfficial', fallback: 'Source official installer · {{bin}}' }
       : connector.key === 'xhs'
         ? { key: 'teamShare.packsSourceUv', fallback: 'Source uv · {{bin}}' }
@@ -417,6 +418,13 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
               {t(
                 'teamShare.packsJimengNote',
                 'Install runs the official Dreamina installer. The command is dreamina. Authorize in the browser, then click “I have authorized”. On Windows, Git Bash has to be installed first. The sign-in stays on this machine.',
+              )}
+            </p>
+          ) : pack.slug === ZHIHU_PACK_SLUG ? (
+            <p className="mt-2 text-[12px] text-muted-foreground">
+              {t(
+                'teamShare.packsZhihuNote',
+                'Install downloads the official Zhihu skill and runs its setup. The command is zhihu-cli. Sign-in opens a Zhihu authorize page and shows a user code; approve it in the browser. The credential is an Access Secret, stored in this machine’s keychain. Windows ARM64 is not supported. A machine with no system keychain needs ZHIHU_ACCESS_SECRET.',
               )}
             </p>
           ) : null}

@@ -182,6 +182,8 @@
     "packsOpsMcpNote": "Install adds both remote MCP servers for this machine’s agent. Sign in with WeCom. TeamClu does not keep that login.",
     "packsDouyinNote": "Install runs the official Douyin installer. The command is douyin-open-cli. After you scan, click “I have scanned”. The sign-in lasts about a day and stays on this machine.",
     "packsXhsNote": "Install needs uv on this machine. Sign-in draws a QR code in the panel; scan it with the Xiaohongshu app. This is a community CLI, and the site sometimes asks for a verification check.",
+    "packsZhihuNote": "Install downloads the official Zhihu skill and runs its setup. The command is zhihu-cli. Sign-in opens a Zhihu authorize page and shows a user code; approve it in the browser. The credential is an Access Secret, stored in this machine’s keychain. Windows ARM64 is not supported. A machine with no system keychain needs ZHIHU_ACCESS_SECRET.",
+    "packsZhihuLoginHint": "Open the link or scan the QR code, check the user code, and approve it on Zhihu. Keep this panel open until the CLI finishes. The Access Secret stays in this machine’s keychain.",
     "packsDouyinLoginHint": "Scan with Douyin. After you confirm on the phone, click “I have scanned”. The credential stays on this machine.",
     "packsXhsLoginHint": "A QR code is drawn below. Scan it with the Xiaohongshu app. The credential stays on this machine.",
     "packsDouyinConfirm": "I have scanned",
