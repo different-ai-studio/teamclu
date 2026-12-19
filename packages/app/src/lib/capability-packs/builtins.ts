@@ -21,6 +21,26 @@ import {
   resolveJimengCapabilityPack,
 } from "@/lib/capability-packs/jimeng";
 import {
+  KLING_PACK_SLUG,
+  mergeKlingSkillPins,
+  resolveKlingCapabilityPack,
+} from "@/lib/capability-packs/kling";
+import {
+  LIBTV_PACK_SLUG,
+  mergeLibtvSkillPins,
+  resolveLibtvCapabilityPack,
+} from "@/lib/capability-packs/libtv";
+import {
+  MEITU_PACK_SLUG,
+  mergeMeituSkillPins,
+  resolveMeituCapabilityPack,
+} from "@/lib/capability-packs/meitu";
+import {
+  MINIMAX_PACK_SLUG,
+  mergeMinimaxSkillPins,
+  resolveMinimaxCapabilityPack,
+} from "@/lib/capability-packs/minimax";
+import {
   mergeOpsMcpSkillPins,
   OPS_MCP_PACK_SLUG,
   resolveOpsMcpCapabilityPack,
@@ -30,6 +50,11 @@ import {
   resolveWecomCapabilityPack,
   WECOM_PACK_SLUG,
 } from "@/lib/capability-packs/wecom";
+import {
+  mergeViduSkillPins,
+  resolveViduCapabilityPack,
+  VIDU_PACK_SLUG,
+} from "@/lib/capability-packs/vidu";
 import {
   mergeXiaohongshuSkillPins,
   resolveXiaohongshuCapabilityPack,
@@ -70,6 +95,11 @@ const BUILTIN_PACKS: readonly BuiltinPack[] = [
   },
   { slug: JIANYING_PACK_SLUG, resolve: resolveJianyingCapabilityPack, merge: mergeJianyingSkillPins },
   { slug: JIMENG_PACK_SLUG, resolve: resolveJimengCapabilityPack, merge: mergeJimengSkillPins },
+  { slug: KLING_PACK_SLUG, resolve: resolveKlingCapabilityPack, merge: mergeKlingSkillPins },
+  { slug: MINIMAX_PACK_SLUG, resolve: resolveMinimaxCapabilityPack, merge: mergeMinimaxSkillPins },
+  { slug: VIDU_PACK_SLUG, resolve: resolveViduCapabilityPack, merge: mergeViduSkillPins },
+  { slug: MEITU_PACK_SLUG, resolve: resolveMeituCapabilityPack, merge: mergeMeituSkillPins },
+  { slug: LIBTV_PACK_SLUG, resolve: resolveLibtvCapabilityPack, merge: mergeLibtvSkillPins },
 ];
 
 function builtinPack(slug: string): BuiltinPack | undefined {
