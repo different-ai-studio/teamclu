@@ -5,10 +5,11 @@ import { findTenantIdentity } from "../src/lib/apps-tenant-identity.js";
 // Just the builder chains findTenantIdentity uses, over in-memory tables.
 function fakeAdmin(tables: Record<string, any[]>) {
   const builder = (table: string) => {
+    assert.ok(Object.hasOwn(tables, table), `unexpected read from ${table}`);
     const filters: Array<(r: any) => boolean> = [];
     let limit: number | null = null;
     const run = () => {
-      const rows = (tables[table] ?? []).filter((r) => filters.every((f) => f(r)));
+      const rows = tables[table].filter((r) => filters.every((f) => f(r)));
       return { data: limit === null ? rows : rows.slice(0, limit), error: null };
     };
     const api: any = {
@@ -29,27 +30,27 @@ const ORG = "org-co";
 test("an account that already is an identity in the org stays as it is", async () => {
   const admin = fakeAdmin({
     users: [{ id: "u1", auth_user_id: "u1", org_id: ORG, mobile: "", admin_type: 2, deleted_at: null }],
-    email_users_links: [],
   });
   const r = await findTenantIdentity(admin, { sub: "u1", email: "a@x.test" }, ORG);
   assert.deepEqual(r, { user: { sub: "u1", email: "a@x.test" }, inOrg: true });
 });
 
-test("an email user is carried over to their linked identity in the org", async () => {
-  // Signed in with the real email (their own tenant's account); their identity
-  // in Co sits on a synthetic <id>@teamclu.email account.
+test("a synthetic account resolves through its linked email to the target tenant only", async () => {
+  const email = "own@teamclu.email";
   const admin = fakeAdmin({
     users: [
       { id: "own", auth_user_id: "own", org_id: "org-own", mobile: "", admin_type: 3, deleted_at: null },
       { id: "co", auth_user_id: "co", org_id: ORG, mobile: "", admin_type: 2, deleted_at: null },
+      { id: "other", auth_user_id: "other", org_id: "org-other", mobile: "", admin_type: 3, deleted_at: null },
     ],
     email_users_links: [
       { email: "a@x.test", user_id: "own" },
       { email: "a@x.test", user_id: "co" },
+      { email: "a@x.test", user_id: "other" },
     ],
   });
-  const r = await findTenantIdentity(admin, { sub: "own", email: "A@x.test" }, ORG);
-  assert.deepEqual(r, { user: { sub: "co", email: "A@x.test" }, inOrg: true });
+  const r = await findTenantIdentity(admin, { sub: "own", email }, ORG);
+  assert.deepEqual(r, { user: { sub: "co", email }, inOrg: true });
 });
 
 test("a phone user is carried over through the shared mobile, staff first", async () => {

@@ -1793,6 +1793,19 @@ mod tests {
         assert_eq!(bot_only.status, "not_logged_in");
         assert!(!logged_out.update_available);
 
+        let bot_only = classify(&ProbeFacts {
+            installed_version: Some("1.0.101".into()),
+            reported_version: Some("1.0.101".into()),
+            min_version: "1.0.101".into(),
+            locked_version: "1.0.101".into(),
+            login_stdout: Some(
+                "{\"identity\":\"bot\",\"note\":\"User identity is missing; no user logged in\"}\n"
+                    .into(),
+            ),
+            login_ok: true,
+        });
+        assert_eq!(bot_only.status, "not_logged_in");
+
         let ready = classify(&ProbeFacts {
             installed_version: Some("1.3.4".into()),
             reported_version: Some("wecom-cli 1.3.4".into()),
