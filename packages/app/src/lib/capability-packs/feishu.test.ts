@@ -3,6 +3,7 @@ import {
   FEISHU_CONNECTOR,
   FEISHU_SKILL_SLUGS,
   mergeFeishuSkillPins,
+  nextFeishuLogin,
   resolveFeishuCapabilityPack,
 } from "./feishu";
 
@@ -31,6 +32,22 @@ describe("feishu capability pack template", () => {
       loginMode: "device_code",
     });
     expect(resolved.pack.connectors?.[0]?.lockedVersion).not.toMatch(/[\^~*]|latest/);
+  });
+
+  test("a machine with no Feishu app moves from auth login to config init, then back", () => {
+    const missing = [
+      '{',
+      '  "error": { "subtype": "not_configured", "message": "not configured",',
+      '    "hint": "run `lark-cli config init --new`" }',
+      '}',
+    ].join("\n");
+    const init = nextFeishuLogin(FEISHU_CONNECTOR, missing, 3);
+    expect(init?.loginArgs).toEqual(["config", "init", "--new"]);
+    const again = init ? nextFeishuLogin(init, missing, 3) : null;
+    expect(again).toBeNull();
+    const auth = init ? nextFeishuLogin(init, "app created", 0) : null;
+    expect(auth?.loginArgs).toEqual(["auth", "login", "--recommend"]);
+    expect(nextFeishuLogin(FEISHU_CONNECTOR, "signed in", 0)).toBeNull();
   });
 
   test("a team with none of the skills still gets the connector", () => {

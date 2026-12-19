@@ -517,14 +517,18 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
   // fills an empty selection; it does not override a pick made on this visit.
   const [localActorEpoch, setLocalActorEpoch] = React.useState(0)
   React.useEffect(() => subscribeLocalDaemonActorId(() => setLocalActorEpoch((n) => n + 1)), [])
-  // Previous section, written after a Skills entry has applied. Leaving Skills
-  // clears it immediately so the next visit prefers the current agent again.
-  const skillsEntrySectionRef = React.useRef<TeamShareSection | null>(null)
+  // Previous section, written after a Skills or capability-pack entry has
+  // applied. Leaving either clears it immediately so the next visit prefers
+  // its own agent again: the conversation's agent for Skills, this machine's
+  // daemon for a pack (install refuses any other agent).
+  const agentEntrySectionRef = React.useRef<TeamShareSection | null>(null)
 
   React.useEffect(() => {
-    const enteredSkills = section === 'skills' && skillsEntrySectionRef.current !== 'skills'
-    if (section !== 'skills') skillsEntrySectionRef.current = section
-    if ((section !== 'skills' && section !== 'mcp') || !currentTeamId) return
+    const managesAgents = section === 'skills' || section === 'mcp' || section === 'packs'
+    const enteredSkills = section === 'skills' && agentEntrySectionRef.current !== 'skills'
+    const enteredPacks = section === 'packs' && agentEntrySectionRef.current !== 'packs'
+    if (section !== 'skills' && section !== 'packs') agentEntrySectionRef.current = section
+    if (!managesAgents || !currentTeamId) return
     const selectedAtStart = useTeamShareBrowserStore.getState().subjectActorId
     let cancelled = false
     ;(async () => {
@@ -539,15 +543,17 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
         const selectedNow = useTeamShareBrowserStore.getState().subjectActorId
         const userPickedWhileLoading =
           selectedNow !== selectedAtStart && rows.some((row) => row.id === selectedNow)
+        const preferredIds = readPreferredSkillsAgentIds()
         const next = pickDefaultSubjectActor({
           agents: rows,
           selectedId: selectedNow,
-          preferredIds: readPreferredSkillsAgentIds(),
-          preferCurrent: enteredSkills && !userPickedWhileLoading,
+          preferredIds:
+            section === 'packs' ? [getKnownLocalDaemonActorId(), ...preferredIds] : preferredIds,
+          preferCurrent: (enteredSkills || enteredPacks) && !userPickedWhileLoading,
         })
         if (next !== selectedNow) await setSubjectActor(next)
         if (cancelled) return
-        skillsEntrySectionRef.current = section
+        agentEntrySectionRef.current = section
         if (section !== 'skills') return
         // Selecting an agent used to blank the main column. The store icon is
         // the way back to the catalog; show it when nothing else is open.
@@ -1226,7 +1232,7 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
         </div>
       </div>
 
-      {(section === 'skills' || section === 'mcp') && (
+      {(section === 'skills' || section === 'mcp' || section === 'packs') && (
         <div className="border-b border-border px-3 py-2">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -1241,6 +1247,13 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
                     {manageableAgents.find((agent) => agent.id === subjectActorId)?.display_name ||
                       t('teamShare.selectAgent', '选择智能体')}
                   </span>
+                  {section === 'packs' &&
+                    subjectActorId &&
+                    subjectActorId === getKnownLocalDaemonActorId() && (
+                      <span className="shrink-0 font-mono text-[10.5px] text-faint">
+                        {t('chat.newSessionDialog.localAgentBadge', '本机')}
+                      </span>
+                    )}
                   {subjectActorId && (
                     <span
                       className={cn(
@@ -1272,6 +1285,11 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
                       )}
                     />
                     <span className="min-w-0 flex-1 truncate">{agent.display_name || agent.id}</span>
+                    {section === 'packs' && agent.id === getKnownLocalDaemonActorId() ? (
+                      <span className="font-mono text-[10.5px] text-faint">
+                        {t('chat.newSessionDialog.localAgentBadge', '本机')}
+                      </span>
+                    ) : null}
                     {presenceByActor[agent.id]?.online === false ? (
                       <span className="font-mono text-[10.5px] text-faint">
                         {t('common.offline', '离线')}

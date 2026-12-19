@@ -19,7 +19,7 @@ import { authStartConnector, connectorsNeedingAuth } from '@/lib/capability-pack
 import { useTeamShareBrowserStore } from '@/stores/team-share-browser'
 import { EMPTY_PROBES, useCapabilityPackAuthStore } from '@/stores/capability-pack-auth'
 import { useUIStore } from '@/stores/ui'
-import { LoginOutput, loginCopy, useConnectorLogin } from './capability-pack-login'
+import { confirmLoginLabel, connectorLoginHint, LoginOutput, loginCopy, useConnectorLogin } from './capability-pack-login'
 
 function ConnectorAuthSession({
   connector,
@@ -37,10 +37,14 @@ function ConnectorAuthSession({
   onCancelReady: (cancel: (() => Promise<void>) | null) => void
 }) {
   const { t } = useTranslation()
-  const { start, cancel, view, running } = useConnectorLogin(connector, onFinished)
+  const { start, cancel, confirm, view, running, note, awaitingScan } = useConnectorLogin(connector, onFinished)
   const copy = loginCopy(connector.loginMode)
+  const hint = connectorLoginHint(connector)
   const interactive = isInteractiveLoginMode(connector.loginMode)
-  const started = React.useRef(false)
+  const startRef = React.useRef(start)
+  const cancelRef = React.useRef(cancel)
+  startRef.current = start
+  cancelRef.current = cancel
 
   React.useEffect(() => {
     onCancelReady(cancel)
@@ -48,14 +52,13 @@ function ConnectorAuthSession({
   }, [cancel, onCancelReady])
 
   React.useEffect(() => {
-    if (!autoStart || started.current || !interactive) return
-    started.current = true
-    void start()
-  }, [autoStart, interactive, start])
+    if (!autoStart || !interactive) return
+    void startRef.current()
+  }, [autoStart, interactive, connector.key])
 
   return (
-    <div className="space-y-3">
-      <p className="text-[12.5px] text-muted-foreground">{t(copy.hint.key, copy.hint.fallback)}</p>
+    <div className="min-w-0 space-y-3 overflow-hidden">
+      <p className="text-[12.5px] text-muted-foreground">{t(hint.key, hint.fallback)}</p>
       <div className="flex flex-wrap gap-2">
         {interactive && !autoStart ? (
           <Button type="button" size="sm" onClick={() => void start()} disabled={running}>
@@ -87,20 +90,28 @@ function ConnectorAuthSession({
             </Button>
           </>
         ) : null}
+        {awaitingScan ? (
+          <Button type="button" size="sm" onClick={() => void confirm()} disabled={running}>
+            {t(
+              confirmLoginLabel(awaitingScan, view?.output ?? '').key,
+              confirmLoginLabel(awaitingScan, view?.output ?? '').fallback,
+            )}
+          </Button>
+        ) : null}
         {running ? (
           <Button type="button" variant="ghost" size="sm" onClick={() => void cancel()}>
             {t('common.cancel', 'Cancel')}
           </Button>
         ) : null}
       </div>
-      {view?.qrPngBase64 && view.state === 'running' ? (
+      {view?.qrPngBase64 && view.exitCode !== null && view.exitCode !== 0 ? null : view?.qrPngBase64 ? (
         <img
           alt={t('teamShare.packsQrCaption', 'Sign-in QR code')}
           src={`data:image/png;base64,${view.qrPngBase64}`}
           className="h-40 w-40 rounded-md border border-border bg-paper"
         />
       ) : null}
-      {view ? <LoginOutput view={view} /> : null}
+      {view ? <LoginOutput view={view} note={note} /> : null}
     </div>
   )
 }

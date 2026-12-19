@@ -40,6 +40,17 @@ claude mcp add --transport http --client-id teamclu-claude-code --callback-port 
 
 For Dev, use the Dev server name and URL from the table. Open `/mcp` in Claude Code and authenticate with WeCom.
 
+## Hangzhou dev rollouts
+
+Follow the [Hangzhou dev release guide](../../docs/release/hangzhou-dev.md#ops-mcp-and-daemon)
+to find the generated GitOps PR and compare the Ready Pod digest with the
+build receipt. After a Pod replacement, authenticate again with WeCom before
+running the [Ops MCP smoke check](../../docs/release/hangzhou-dev.md#ops-mcp-dev-smoke).
+
+To verify stale-run protection, rerun all jobs from an earlier release after
+the newer rollout is healthy. Check that the release summary reports the
+older source and compare the Ready Pod digest with the newer release receipt.
+
 ## Verify the Cloud API image after a rollout
 
 When enabled, call `verify_workload_image` as a `prod_ops` member with the

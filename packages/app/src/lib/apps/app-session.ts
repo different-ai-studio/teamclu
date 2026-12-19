@@ -3,7 +3,7 @@
  *
  * An app may have many sessions; the user creates each one explicitly except
  * the first session opened by {@link startAppFirstSession} during app creation.
- * {@link ensureAppSession} reopens the most recent existing session only —
+ * {@link ensureAppSession} resolves an existing deployment session —
  * it never creates one. Use {@link createAppSessionShell} for an empty session.
  */
 import { getBackend } from '@/lib/backend'
@@ -22,7 +22,8 @@ import { isTauri } from '@/lib/utils'
 import { resolveAppType } from '@/lib/apps/app-types'
 import { recordAppSessionSetup, runAppSessionSetupOnce } from '@/lib/apps/app-session-setup'
 import type { AppRow, AppSessionRow } from '@/lib/backend/types'
-import { upsertAppSessionsIntoList } from '@/lib/apps/app-session-list-rows'
+import { appSessionIsArchived, readAppSessionRow, upsertAppSessionsIntoList } from '@/lib/apps/app-session-list-rows'
+import { useSessionListStore } from '@/stores/session-list-store'
 
 /**
  * The local daemon's per-app workdir.
@@ -434,26 +435,50 @@ export function openAppSession(app: AppRow, sessionId: string): Promise<void> {
   })
 }
 
-/**
- * The app's most recent session, if one exists. Never creates a session.
- *
- * The local daemon is seated when a session is found — the cloud API serves
- * `GET /v1/sessions/:id` through participant-scoped RLS, so a daemon with no
- * seat cannot read the session it is asked to run.
- */
-export async function ensureAppSession(app: AppRow): Promise<string | null> {
-  const ctx = await loadContext(app)
-
-  const { ensureAppCheckout } = await import('@/stores/apps-store')
-  const workdir = await ensureAppCheckout(app)
-
-  const sessions = await getBackend().apps.listAppSessions(app.id)
+/** Resolve and prepare an existing ordinary app session for a deployment. */
+export async function ensureAppSession(app: AppRow, activeSessionId?: string | null): Promise<string | null> {
+  const { useAppsStore } = await import('@/stores/apps-store')
+  const backend = getBackend()
+  const [sessions, main] = await Promise.all([
+    backend.apps.listAppSessions(app.id),
+    backend.apps.getAppMainSession(app.id),
+  ])
   upsertAppSessionsIntoList(app.id, sessions)
-  const recent = pickMostRecentSession(sessions)
-  if (!recent) return null
 
-  await seatDaemonAndBind(recent.id, ctx, await resolveAppCheckout(app, ctx, workdir))
-  return recent.id
+  // The daemon rejects deploy-class operations in the main session's worktree.
+  const canDeployIn = (row: AppSessionRow) =>
+    row.teamId === app.teamId && row.id !== main?.sessionId && !appSessionIsArchived(row)
+  const { sessionIdByAppId, appIdBySessionId } = useAppsStore.getState()
+  const cachedIds = new Set(useSessionListStore.getState().rows
+    .filter(row => row.app_id === app.id && row.team_id === app.teamId)
+    .map(row => row.id))
+  const visibleById = new Map(sessions.map(row => [row.id, row]))
+  const recent = pickMostRecentSession(sessions.filter(canDeployIn))
+  const lastUsed = sessionIdByAppId[app.id]
+  const preferred = new Set([
+    activeSessionId,
+    lastUsed,
+    // If the list has no deployable rows, check the remaining cached links.
+    ...(!recent ? cachedIds : []),
+  ])
+
+  let target: AppSessionRow | null = null
+  for (const id of preferred) {
+    if (!id || id === main?.sessionId) continue
+    const visible = visibleById.get(id)
+    const knownLink = appIdBySessionId[id] === app.id || id === lastUsed || cachedIds.has(id)
+    const row = visible ?? (knownLink ? await readAppSessionRow(id, app.teamId) : null)
+    if (row && canDeployIn(row)) {
+      target = row
+      break
+    }
+  }
+  target ??= recent
+  if (!target) return null
+
+  if (!visibleById.has(target.id)) upsertAppSessionsIntoList(app.id, [target])
+  await openAppSession(app, target.id)
+  return target.id
 }
 
 /** A session just created for `app`, into the session-list cache before anything opens it. */

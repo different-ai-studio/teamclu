@@ -46,6 +46,8 @@
  * official `@modelcontextprotocol/sdk`, which `amuxd pi install` installs into
  * this file's directory (`pi_install::mcp_sdk`). Local (stdio) and remote
  * (streamable HTTP, falling back to SSE) servers are both supported.
+ * A remote server that answers 401 starts browser OAuth on a loopback
+ * callback; tokens stay in `~/.amuxd/mcp-oauth/`.
  *
  * ## Permission flow
  *
@@ -66,6 +68,11 @@ import * as fs from "node:fs";
 import * as http from "node:http";
 import * as path from "node:path";
 import { isReadonlyAutoAllowed } from "./readonly-allow.mjs";
+import {
+  headersHaveAuthorization,
+  isMcpUnauthorized,
+  startMcpOAuth,
+} from "./mcp-oauth.mjs";
 
 // Loose ExtensionAPI typing: the real types live in
 // @earendil-works/pi-coding-agent, which is not a dependency of this directory
@@ -845,19 +852,41 @@ class McpBridge {
       new sdk.Client({ name: "teamclu-pi-extension", version: "1.0.0" }, { capabilities: {} });
     if (isRemote(spec)) {
       const url = new URL(spec.url);
-      const requestInit = { headers: resolveVars(spec.headers) };
+      const headers = resolveVars(spec.headers);
+      const requestInit = { headers };
+      const oauth = headersHaveAuthorization(headers) ? null : await startMcpOAuth(label, spec.url);
+      const transportOpts = oauth ? { requestInit, authProvider: oauth.provider } : { requestInit };
+      const connectRemote = async (Transport: any) => {
+        const client = make();
+        const transport = new Transport(url, transportOpts);
+        try {
+          await client.connect(transport);
+          return client;
+        } catch (e) {
+          if (!oauth || !isMcpUnauthorized(e)) throw e;
+          const code = await oauth.waitForCode();
+          await transport.finishAuth(code);
+          const retry = make();
+          await retry.connect(new Transport(url, transportOpts));
+          return retry;
+        }
+      };
       try {
-        const client = make();
-        await client.connect(new sdk.StreamableHTTPClientTransport(url, { requestInit }));
-        return new McpBridge(client, label);
-      } catch (e) {
-        // Servers that only speak the older HTTP+SSE transport reject the
-        // streamable POST. A fresh Client per attempt: one whose connect threw
-        // already holds a dead transport.
-        const client = make();
-        await client.connect(new sdk.SSEClientTransport(url, { requestInit }));
-        console.error(`[teamclu] MCP ${label}: streamable HTTP failed, using SSE (${e})`);
-        return new McpBridge(client, label);
+        try {
+          return new McpBridge(await connectRemote(sdk.StreamableHTTPClientTransport), label);
+        } catch (e) {
+          // A 401 is an OAuth challenge, not a transport mismatch. Falling
+          // through to SSE would hide the sign-in the member still needs.
+          if (oauth && isMcpUnauthorized(e)) throw e;
+          // Servers that only speak the older HTTP+SSE transport reject the
+          // streamable POST. A fresh Client per attempt: one whose connect threw
+          // already holds a dead transport.
+          const client = await connectRemote(sdk.SSEClientTransport);
+          console.error(`[teamclu] MCP ${label}: streamable HTTP failed, using SSE (${e})`);
+          return new McpBridge(client, label);
+        }
+      } finally {
+        oauth?.close();
       }
     }
     const [command, ...args] = spec.command;

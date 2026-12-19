@@ -35,8 +35,9 @@ export const FEISHU_SKILL_SLUGS = [
 
 /**
  * Locked to the published 1.0.101. A newer release is a catalog edit, not an
- * automatic upgrade. Login is the device flow: the CLI prints a verification
- * URL and waits, which is the device-code sign-in the daemon already runs.
+ * automatic upgrade. A machine with no app cannot `auth login`; the panel
+ * runs `config init --new` first and draws that command's verification URL
+ * as a QR code. User sign-in then uses `auth login --recommend`.
  */
 export const FEISHU_CONNECTOR: CapabilityPackConnector = {
   key: "lark-cli",
@@ -53,6 +54,43 @@ export const FEISHU_CONNECTOR: CapabilityPackConnector = {
 };
 
 export const FEISHU_PACK_SLUG = "feishu";
+
+const FEISHU_INIT_ARGS = ["config", "init", "--new"] as const;
+const FEISHU_AUTH_ARGS = ["auth", "login", "--recommend"] as const;
+
+function isFeishuConnector(connector: CapabilityPackConnector): boolean {
+  return connector.key === "lark-cli" || connector.detectBin === "lark-cli";
+}
+
+function isFeishuInit(connector: CapabilityPackConnector): boolean {
+  return connector.loginArgs[0] === "config" && connector.loginArgs[1] === "init";
+}
+
+/**
+ * The next command in a Feishu sign-in.
+ *
+ * `auth login` on a machine with no app exits immediately and tells the
+ * caller to run `config init --new`. That command is what prints the QR
+ * URL and waits. Once it exits 0, user sign-in can start.
+ */
+export function nextFeishuLogin(
+  connector: CapabilityPackConnector,
+  output: string,
+  exitCode: number | null,
+): CapabilityPackConnector | null {
+  if (!isFeishuConnector(connector)) return null;
+  if (exitCode === 0 && isFeishuInit(connector)) {
+    return { ...connector, loginArgs: [...FEISHU_AUTH_ARGS], loginMode: "device_code" };
+  }
+  if (
+    exitCode !== 0 &&
+    !isFeishuInit(connector) &&
+    /not_configured|config init --new/.test(output)
+  ) {
+    return { ...connector, loginArgs: [...FEISHU_INIT_ARGS], loginMode: "device_code" };
+  }
+  return null;
+}
 
 export interface RegistrySkillVersion {
   slug: string;

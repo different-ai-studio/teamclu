@@ -18,26 +18,17 @@ export function deployPromptForApp(app: Pick<AppRow, 'name'>): string {
   const name = app.name.trim()
   return i18n.t(
     'apps.deployPrompt',
-    '请把应用「{{name}}」部署上线。\n\n按 deploy-app 技能的流程来：先用 amuxd app show 看清当前状态；如果应用由 TeamClu 托管 Git 仓库，先获取远端状态。若本机落后或历史已分叉，请停止部署并告诉我如何保存本地改动、拉取并处理冲突，不要自动合并或强推。确认远端没有本机缺少的提交后，提交并推送需要发布的改动，再运行 amuxd app deploy。部署完成后告诉我线上地址、部署的版本，以及你验证了什么。',
+    '请把应用「{{name}}」部署上线。\n\n按 deploy-app 技能的流程来：先用 amuxd app show 看清当前状态；如果应用由 TeamClu 托管 Git 仓库，先获取远端状态。若本机落后或分支已分叉，请停止部署并告诉我如何手动同步。若有本地改动，先建议提交或暂存以保留改动。若工作区干净且分支仅落后，建议运行 git pull --ff-only。若分支已分叉，建议手动处理分叉和冲突。不要自动合并、变基或强推。确认远端没有本机缺少的提交后，提交并推送需要发布的改动，再运行 amuxd app deploy。部署完成后告诉我线上地址、部署的版本，以及你验证了什么。',
     { name },
   )
 }
 
-/**
- * Where the deploy prompt goes: the open session when it already belongs to
- * this app, otherwise the app's most recent session, otherwise a new one.
- */
 async function resolveDeploySession(app: AppRow): Promise<string | null> {
-  const [{ useSessionSelectionStore }, { useAppsStore }] = await Promise.all([
+  const [{ useSessionSelectionStore }, { ensureAppSession }] = await Promise.all([
     import('@/stores/session-selection-store'),
-    import('@/stores/apps-store'),
+    import('@/lib/apps/app-session'),
   ])
-  const active = useSessionSelectionStore.getState().activeSessionId
-  if (active && useAppsStore.getState().appIdBySessionId[active] === app.id) {
-    return active
-  }
-  const { ensureAppSession, createAppSessionShell } = await import('@/lib/apps/app-session')
-  return (await ensureAppSession(app)) ?? (await createAppSessionShell(app))
+  return ensureAppSession(app, useSessionSelectionStore.getState().activeSessionId)
 }
 
 // Only serialize selecting the destination and starting the send. Enqueue and
@@ -102,7 +93,7 @@ export async function requestAgentDeploy(app: AppRow): Promise<string | null> {
       }
       if (messageId === null) showDeploySendFailure()
     } else {
-      showDeploySendFailure()
+      toast.error(i18n.t('apps.deployNoSession', '没有可用于部署的应用会话。请打开应用会话列表，选择或新建普通会话后重试。'))
     }
   } catch (error) {
     showDeploySendFailure(error)
