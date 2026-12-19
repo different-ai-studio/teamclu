@@ -99,10 +99,13 @@ begin
     raise exception 'previous holder should see held_by_this_device=false';
   end if;
 
-  -- Expire B's lease and let A reclaim without force.
+  -- Expire B's lease and let A reclaim without force. The authenticated
+  -- role can only SELECT this table; writes go through the RPCs.
+  reset role;
   update amux.wecom_bot_leases
      set heartbeat_at = now() - interval '10 minutes'
    where team_id = v_team and bot_id = 'bot-shared';
+  perform pg_temp.as_user(v_agent_a_uid);
   select c.claimed, c.conflict, c.agent_actor_id
     into v_claimed, v_conflict, v_holder
     from amux.claim_wecom_bot_lease(v_team, 'bot-shared', 'device-a', false) c;
