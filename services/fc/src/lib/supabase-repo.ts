@@ -6100,6 +6100,135 @@ export function createSupabaseBusinessRepository(options) {
         );
       }
     },
+
+    // ─── WeCom bot leases (#2543) ───────────────────────────────────────────
+
+    async listWecomBotLeases(teamId) {
+      const caller = await this.resolveCallerActorForTeam(teamId);
+      if (!caller) throw new ApiError(403, "forbidden", "not a member of this team");
+      const { data, error } = await supabase.rpc("list_wecom_bot_leases", {
+        p_team_id: teamId,
+      });
+      if (error) throw error;
+      return (Array.isArray(data) ? data : []).map(mapWecomBotLeaseRow);
+    },
+
+    async getWecomBotLease(teamId, botId) {
+      const items = await this.listWecomBotLeases(teamId);
+      const id = String(botId ?? "").trim();
+      const found = items.find((row) => row.botId === id);
+      if (!found) {
+        return {
+          botId: id,
+          live: false,
+          heldByThisDevice: false,
+          agentActorId: null,
+          agentDisplayName: null,
+          deviceId: null,
+          claimedAt: null,
+          heartbeatAt: null,
+        };
+      }
+      return found;
+    },
+
+    async claimWecomBotLease(teamId, botId, body: any = {}) {
+      const caller = await this.resolveCallerActorForTeam(teamId);
+      if (!caller) throw new ApiError(403, "forbidden", "not a member of this team");
+      const deviceId = String(body.deviceId ?? body.device_id ?? "").trim();
+      if (!deviceId) throw new ApiError(400, "validation_failed", "deviceId is required");
+      const id = String(botId ?? "").trim();
+      if (!id) throw new ApiError(400, "validation_failed", "botId is required");
+      const force = body.force === true;
+      const { data, error } = await supabase.rpc("claim_wecom_bot_lease", {
+        p_team_id: teamId,
+        p_bot_id: id,
+        p_device_id: deviceId,
+        p_force: force,
+      });
+      if (error) throw error;
+      const row = Array.isArray(data) ? data[0] : data;
+      if (!row) throw new ApiError(502, "upstream_unavailable", "claim_wecom_bot_lease returned no row");
+      const mapped = mapWecomBotLeaseClaimRow(row);
+      if (mapped.conflict) {
+        const holder = mapped.agentDisplayName || mapped.agentActorId || "another agent";
+        throw new ApiError(
+          409,
+          "conflict",
+          `WeCom bot ${id} is already served by ${holder} on device ${mapped.deviceId}. Pass force to take over.`,
+          {
+            details: {
+              botId: mapped.botId,
+              agentActorId: mapped.agentActorId,
+              agentDisplayName: mapped.agentDisplayName,
+              deviceId: mapped.deviceId,
+              heartbeatAt: mapped.heartbeatAt,
+            },
+          },
+        );
+      }
+      return mapped;
+    },
+
+    async heartbeatWecomBotLeases(teamId, body: any = {}) {
+      const caller = await this.resolveCallerActorForTeam(teamId);
+      if (!caller) throw new ApiError(403, "forbidden", "not a member of this team");
+      const deviceId = String(body.deviceId ?? body.device_id ?? "").trim();
+      if (!deviceId) throw new ApiError(400, "validation_failed", "deviceId is required");
+      const botIds = Array.isArray(body.botIds ?? body.bot_ids)
+        ? (body.botIds ?? body.bot_ids).map((id: unknown) => String(id ?? "").trim()).filter(Boolean)
+        : [];
+      const { data, error } = await supabase.rpc("heartbeat_wecom_bot_leases", {
+        p_team_id: teamId,
+        p_device_id: deviceId,
+        p_bot_ids: botIds,
+      });
+      if (error) throw error;
+      return (Array.isArray(data) ? data : []).map(mapWecomBotLeaseHeartbeatRow);
+    },
+
+    async releaseWecomBotLease(teamId, botId, body: any = {}) {
+      const caller = await this.resolveCallerActorForTeam(teamId);
+      if (!caller) throw new ApiError(403, "forbidden", "not a member of this team");
+      const deviceId = String(body.deviceId ?? body.device_id ?? "").trim();
+      if (!deviceId) throw new ApiError(400, "validation_failed", "deviceId is required");
+      const id = String(botId ?? "").trim();
+      if (!id) throw new ApiError(400, "validation_failed", "botId is required");
+      const { error } = await supabase.rpc("release_wecom_bot_lease", {
+        p_team_id: teamId,
+        p_bot_id: id,
+        p_device_id: deviceId,
+      });
+      if (error) throw error;
+    },
+  };
+}
+
+function mapWecomBotLeaseRow(r: any) {
+  return {
+    botId: r.bot_id ?? r.botId ?? "",
+    agentActorId: r.agent_actor_id ?? r.agentActorId ?? null,
+    agentDisplayName: r.agent_display_name ?? r.agentDisplayName ?? null,
+    deviceId: r.device_id ?? r.deviceId ?? null,
+    claimedAt: appIso(r.claimed_at ?? r.claimedAt),
+    heartbeatAt: appIso(r.heartbeat_at ?? r.heartbeatAt),
+    live: (r.live ?? r.Live) === true,
+  };
+}
+
+function mapWecomBotLeaseClaimRow(r: any) {
+  return {
+    ...mapWecomBotLeaseRow({ ...r, live: r.claimed === true || r.Claimed === true }),
+    claimed: (r.claimed ?? r.Claimed) === true,
+    conflict: (r.conflict ?? r.Conflict) === true,
+    heldByThisDevice: (r.held_by_this_device ?? r.heldByThisDevice) === true,
+  };
+}
+
+function mapWecomBotLeaseHeartbeatRow(r: any) {
+  return {
+    ...mapWecomBotLeaseRow(r),
+    heldByThisDevice: (r.held_by_this_device ?? r.heldByThisDevice) === true,
   };
 }
 

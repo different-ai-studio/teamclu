@@ -877,6 +877,40 @@ export function WeComChannel() {
                     </div>
                   )
                 )}
+                {bot.botId && (status?.servedByAgentName || status?.servedByDeviceId) && (
+                  <p className="text-xs text-muted-foreground" data-testid={`wecom-bot-serving-${botId}`}>
+                    {status.servedByThisDevice
+                      ? t('settings.channels.wecom.servedByThisDevice', {
+                          defaultValue: 'Served by {{agent}} on this device',
+                          agent: status.servedByAgentName || status.servedByAgentId || 'this agent',
+                        })
+                      : t('settings.channels.wecom.servedByOtherDevice', {
+                          defaultValue: 'Served by {{agent}} on device {{device}}',
+                          agent: status.servedByAgentName || status.servedByAgentId || 'another agent',
+                          device: status.servedByDeviceId || 'another device',
+                        })}
+                  </p>
+                )}
+                {bot.botId && status && status.servedByThisDevice === false && (status.servedByAgentId || status.servedByDeviceId) && (
+                  <div className="flex items-center justify-between gap-2 rounded-md border border-border-soft bg-panel px-3 py-2">
+                    <p className="text-xs text-ink-2">
+                      {t(
+                        'settings.channels.wecom.botInUseElsewhere',
+                        'This bot is already connected on another device. Saving here will be refused unless you take over.',
+                      )}
+                    </p>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      data-testid={`wecom-bot-takeover-${botId}`}
+                      onClick={() => {
+                        void saveWecomConfig(localConfig, true)
+                      }}
+                    >
+                      {t('settings.channels.wecom.takeOverBot', 'Take over')}
+                    </Button>
+                  </div>
+                )}
 
                 {/* Bot ID */}
                 <div className="space-y-1">

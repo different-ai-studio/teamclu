@@ -229,6 +229,10 @@ export interface WeComBotStatus {
   botId: string
   connected: boolean
   error?: string
+  servedByAgentId?: string | null
+  servedByAgentName?: string | null
+  servedByDeviceId?: string | null
+  servedByThisDevice?: boolean
   /** RFC 3339 timestamp of the last inbound WeCom frame, including ping acks. */
   lastFrameAt?: string | null
 }
@@ -517,7 +521,7 @@ export interface ChannelsState {
 
   // WeCom actions
   loadWecomConfig: () => Promise<void>
-  saveWecomConfig: (config: WeComConfig) => Promise<void>
+  saveWecomConfig: (config: WeComConfig, force?: boolean) => Promise<void>
   startWecomGateway: () => Promise<void>
   stopWecomGateway: () => Promise<void>
   refreshWecomStatus: () => Promise<void>

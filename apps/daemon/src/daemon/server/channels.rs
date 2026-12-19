@@ -324,14 +324,28 @@ impl DaemonServer {
         });
 
         let mgr = ChannelManager::new(
-            cfg,
+            cfg.clone(),
             agent_handle,
             store,
-            team_id,
+            team_id.clone(),
             primary_agent_actor_id,
             agent_owner_actor_ids,
             approvals,
         );
+        if let Some(wecom) = cfg.channels.wecom.as_ref() {
+            let bot_ids = crate::channels::wecom_lease::bots_requiring_lease(wecom);
+            if !bot_ids.is_empty() {
+                let device_id = crate::device_id::daemon_device_id();
+                let (_held, blocked) = crate::channels::wecom_lease::claim_bots_for_start(
+                    self.backend.as_ref(),
+                    &team_id,
+                    &device_id,
+                    &bot_ids,
+                )
+                .await;
+                mgr.set_wecom_blocked(blocked).await;
+            }
+        }
         match mgr.start_enabled().await {
             Ok(()) => info!("channel manager: start_enabled() completed"),
             Err(e) => warn!("channel manager: start_enabled() failed: {e:?}"),
@@ -578,7 +592,7 @@ impl DaemonServer {
     }
 
     /// Build the JSON response payload for the `wecom-bots-status` sock command:
-    /// `[{botId, connected, error, lastFrameAt}, ...]`, one entry per resolved WeCom bot.
+    /// `[{botId, connected, error, lastFrameAt, servedBy...}, ...]`, one entry per resolved WeCom bot.
     /// Mirrors `channel_status_payload`'s shape; returns `[]` when no channel
     /// manager is running.
     pub(crate) async fn wecom_bots_status_payload(&self) -> String {
@@ -586,14 +600,27 @@ impl DaemonServer {
             Some(mgr) => mgr.wecom_bots_status().await,
             None => vec![],
         };
+        let leases = if let Some(team_id) = self.config.team_id.as_deref() {
+            crate::channels::wecom_lease::list_leases(self.backend.as_ref(), team_id).await
+        } else {
+            Vec::new()
+        };
+        let device_id = crate::device_id::daemon_device_id();
         let json: Vec<serde_json::Value> = rows
             .into_iter()
             .map(|(bot_id, connected, error, last_frame_at)| {
+                let lease = leases.iter().find(|row| row.bot_id == bot_id && row.live);
                 serde_json::json!({
                     "botId": bot_id,
                     "connected": connected,
                     "error": error,
                     "lastFrameAt": last_frame_at,
+                    "servedByAgentId": lease.and_then(|row| row.agent_actor_id.clone()),
+                    "servedByAgentName": lease.and_then(|row| row.agent_display_name.clone()),
+                    "servedByDeviceId": lease.and_then(|row| row.device_id.clone()),
+                    "servedByThisDevice": lease
+                        .map(|row| row.device_id.as_deref() == Some(device_id.as_str()))
+                        .unwrap_or(false),
                 })
             })
             .collect();
@@ -1067,7 +1094,10 @@ impl DaemonServer {
     /// `channel-save` from the desktop settings page: fire and forget, so a
     /// failure can only be logged.
     pub(crate) async fn save_channel_config(&mut self, platform: &str, config_json: &str) {
-        if let Err(e) = self.try_save_channel_config(platform, config_json).await {
+        if let Err(e) = self
+            .try_save_channel_config(platform, config_json, false)
+            .await
+        {
             error!("channel-save: {e}");
         }
     }
@@ -1080,7 +1110,42 @@ impl DaemonServer {
         &mut self,
         platform: &str,
         config_json: &str,
+        force: bool,
     ) -> Result<(), String> {
+        let previous_wecom_bots = if platform == "wecom" {
+            self.config
+                .channels
+                .wecom
+                .as_ref()
+                .map(crate::channels::wecom_lease::bots_requiring_lease)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if platform == "wecom" && config_json.trim() != "null" {
+            let incoming: crate::config::WeComChannel =
+                serde_json::from_str(config_json).map_err(|e| format!("parse wecom: {e}"))?;
+            let bot_ids = crate::channels::wecom_lease::bots_requiring_lease_from_save(
+                &incoming,
+                self.config.channels.wecom.as_ref(),
+            );
+            if !bot_ids.is_empty() {
+                let team_id = self
+                    .config
+                    .team_id
+                    .clone()
+                    .ok_or_else(|| "this daemon is not onboarded to a team".to_string())?;
+                let device_id = crate::device_id::daemon_device_id();
+                crate::channels::wecom_lease::claim_bots_for_save(
+                    self.backend.as_ref(),
+                    &team_id,
+                    &device_id,
+                    &bot_ids,
+                    force,
+                )
+                .await?;
+            }
+        }
         let parsed: Result<(), String> = (|| -> Result<(), String> {
             // `null` removes the channel (`amuxd channel rm`); its stored
             // credentials go with it, since `save_value` drops secrets whose
@@ -1155,9 +1220,70 @@ impl DaemonServer {
         crate::config::team_config::persist_from(&self.config)
             .map_err(|e| format!("failed to persist team.toml: {e:?}"))?;
 
+        if platform == "wecom" {
+            let next_bots = self
+                .config
+                .channels
+                .wecom
+                .as_ref()
+                .map(crate::channels::wecom_lease::bots_requiring_lease)
+                .unwrap_or_default();
+            if let Some(team_id) = self.config.team_id.clone() {
+                let device_id = crate::device_id::daemon_device_id();
+                for bot_id in previous_wecom_bots {
+                    if !next_bots.iter().any(|id| id == &bot_id) {
+                        crate::channels::wecom_lease::release_bot(
+                            self.backend.as_ref(),
+                            &team_id,
+                            &bot_id,
+                            &device_id,
+                        )
+                        .await;
+                    }
+                }
+            }
+        }
+
         info!("channel-save: persisted {platform}, reloading channel manager");
         self.reload_channels().await;
         Ok(())
+    }
+
+    /// Renew WeCom bot leases and drop any long connection this device lost.
+    pub(crate) async fn tick_wecom_leases(&mut self) {
+        let Some(mgr) = self.channel_mgr.as_ref() else {
+            return;
+        };
+        let bot_ids = mgr.running_wecom_bot_ids().await;
+        if bot_ids.is_empty() {
+            return;
+        }
+        let Some(team_id) = self.config.team_id.clone() else {
+            return;
+        };
+        let device_id = crate::device_id::daemon_device_id();
+        let lost = crate::channels::wecom_lease::heartbeat_leases(
+            self.backend.as_ref(),
+            &team_id,
+            &device_id,
+            &bot_ids,
+        )
+        .await;
+        for bot_id in lost {
+            let leases =
+                crate::channels::wecom_lease::list_leases(self.backend.as_ref(), &team_id).await;
+            let reason = leases
+                .iter()
+                .find(|lease| lease.bot_id == bot_id)
+                .map(|lease| crate::channels::wecom_lease::conflict_message(&bot_id, lease))
+                .unwrap_or_else(|| {
+                    format!("WeCom bot {bot_id} is no longer served by this device")
+                });
+            warn!(bot_id, %reason, "WeCom bot lease lost; stopping local connection");
+            if let Some(mgr) = self.channel_mgr.as_ref() {
+                mgr.stop_wecom_bot(&bot_id, reason).await;
+            }
+        }
     }
 
     /// Persist the gateway-wide model (`channels.model`) and reload channels so

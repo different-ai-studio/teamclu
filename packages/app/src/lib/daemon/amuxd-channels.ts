@@ -65,11 +65,13 @@ export async function loadChannelConfig<T extends object>(
 export async function saveChannelConfig(
   platform: ChannelPlatform,
   config: object,
+  force = false,
 ): Promise<void> {
   try {
     await invoke("save_channel_config", {
       platform,
       configJson: JSON.stringify(toDaemonConfig(platform, config as ChannelConfig)),
+      force,
     });
   } catch (e) {
     if (isUnreachableError(e)) throw new AmuxdUnreachableError();

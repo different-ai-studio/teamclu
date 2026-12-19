@@ -4942,6 +4942,141 @@ paths:
         "204": { description: Deleted. }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/wecom/bot-leases:
+    get:
+      operationId: listWecomBotLeases
+      summary: List which agent currently serves each WeCom bot
+      description: >
+        Team-wide WeCom bot holders. A lease is live while its heartbeat is
+        within three minutes. Members and agents of the team may read this.
+      tags: [Actors]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      responses:
+        "200":
+          description: Current leases, including expired ones still on record.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/WecomBotLease" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/wecom/bot-leases/heartbeat:
+    post:
+      operationId: heartbeatWecomBotLeases
+      summary: Renew this device's WeCom bot leases
+      description: >
+        The calling agent renews the listed bot ids it still holds. The
+        response reports whether each bot is still held by this device so a
+        daemon that lost a takeover can drop the long connection.
+      tags: [Actors]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [deviceId]
+              properties:
+                deviceId: { type: string, minLength: 1 }
+                botIds:
+                  type: array
+                  items: { type: string }
+      responses:
+        "200":
+          description: Lease status for the requested bots.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/WecomBotLeaseHeartbeat" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/wecom/bot-leases/{botId}:
+    get:
+      operationId: getWecomBotLease
+      summary: Show who currently serves one WeCom bot
+      tags: [Actors]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - $ref: "#/components/parameters/WecomBotId"
+      responses:
+        "200":
+          description: The lease, or an empty holder when nobody has claimed the bot.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WecomBotLease" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: claimWecomBotLease
+      summary: Claim or renew a WeCom bot lease
+      description: >
+        The calling agent claims `botId` for `deviceId`. If another agent
+        holds a live lease, the call returns 409 unless `force` is true, in
+        which case the holder is replaced.
+      tags: [Actors]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - $ref: "#/components/parameters/WecomBotId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [deviceId]
+              properties:
+                deviceId: { type: string, minLength: 1 }
+                force:
+                  type: boolean
+                  default: false
+      responses:
+        "200":
+          description: The lease is now held by this device.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WecomBotLeaseClaim" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: releaseWecomBotLease
+      summary: Release this device's WeCom bot lease
+      tags: [Actors]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - $ref: "#/components/parameters/WecomBotId"
+        - name: deviceId
+          in: query
+          required: false
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                deviceId: { type: string }
+      responses:
+        "204": { description: "Released, or already unheld by this device." }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
   /v1/stripe/return:
     get:
       operationId: stripeCheckoutReturn
@@ -12194,6 +12329,14 @@ components:
       schema:
         type: string
         pattern: "^[a-z0-9_]{1,64}$"
+    WecomBotId:
+      name: botId
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
     InviteId:
       name: inviteId
       in: path
@@ -13011,6 +13154,34 @@ components:
         v: { type: integer, minimum: 1 }
         nonce: { type: string, description: Base64 12-byte nonce. }
         ciphertext: { type: string, description: Base64 ciphertext including the GCM tag. }
+    WecomBotLease:
+      type: object
+      required: [botId, live]
+      properties:
+        botId: { type: string }
+        agentActorId: { type: [string, "null"], format: uuid }
+        agentDisplayName: { type: [string, "null"] }
+        deviceId: { type: [string, "null"] }
+        claimedAt: { type: [string, "null"], format: date-time }
+        heartbeatAt: { type: [string, "null"], format: date-time }
+        live: { type: boolean }
+        heldByThisDevice: { type: boolean }
+    WecomBotLeaseClaim:
+      allOf:
+        - $ref: "#/components/schemas/WecomBotLease"
+        - type: object
+          required: [claimed, conflict, heldByThisDevice]
+          properties:
+            claimed: { type: boolean }
+            conflict: { type: boolean }
+            heldByThisDevice: { type: boolean }
+    WecomBotLeaseHeartbeat:
+      allOf:
+        - $ref: "#/components/schemas/WecomBotLease"
+        - type: object
+          required: [heldByThisDevice]
+          properties:
+            heldByThisDevice: { type: boolean }
     TeamEnvSecret:
       type: object
       description: >
