@@ -1,0 +1,6 @@
+{
+  "title": "Desktop control",
+  "title_zh": "操控桌面应用",
+  "summary": "Click, type, and scroll native apps via the accessibility tree. Use playwright for web pages — not AppleScript or auto_* tools.",
+  "summary_zh": "通过无障碍树点击、输入、滚动本机桌面应用。网页用 playwright，不要用 AppleScript 或 auto_*。"
+}

@@ -1,0 +1,6 @@
+{
+  "title": "App actions",
+  "title_zh": "应用动作",
+  "summary": "Let an app page or backend hand work to the owner's agent in the main session — judgment, edits, tools. Ordinary reads and writes stay normal endpoints.",
+  "summary_zh": "应用页面或后端把需要判断、改数据、调工具的任务交给主会话里的智能体；普通读写仍走接口。"
+}

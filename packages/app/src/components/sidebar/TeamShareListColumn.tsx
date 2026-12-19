@@ -829,7 +829,7 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
                 title={
                   subjectAgentOffline
                     ? t('common.offline', '离线')
-                    : t('teamShare.skillInstallHint', '这个团队技能还没装到当前 Agent，点击安装')
+                    : t('teamShare.skillInstallHint', '这个团队技能还没装到当前智能体，点击安装')
                 }
                 onClick={(e) => {
                   e.stopPropagation()
@@ -1239,7 +1239,7 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
                   <Bot className="h-4 w-4 shrink-0 text-muted-foreground" />
                   <span className="truncate">
                     {manageableAgents.find((agent) => agent.id === subjectActorId)?.display_name ||
-                      t('teamShare.selectAgent', '选择 Agent')}
+                      t('teamShare.selectAgent', '选择智能体')}
                   </span>
                   {subjectActorId && (
                     <span
@@ -1256,7 +1256,7 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
             <DropdownMenuContent align="start" className="w-[240px]">
               {manageableAgents.length === 0 ? (
                 <DropdownMenuItem disabled>
-                  {t('teamShare.noManageableAgents', '没有可管理的 Agent')}
+                  {t('teamShare.noManageableAgents', '没有可管理的智能体')}
                 </DropdownMenuItem>
               ) : (
                 manageableAgents.map((agent) => (
@@ -1381,7 +1381,7 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
           skillRows.length === 0 ? (
             <div className="px-6 py-10 text-center text-[13px] text-muted-foreground">
               {subjectActorId
-                ? t('teamShare.agentSkillsEmpty', '当前 Agent 没有已安装的 Skills')
+                ? t('teamShare.agentSkillsEmpty', '当前智能体没有已安装的 Skills')
                 : t('teamShare.selectAgentFirst', 'Select an Agent first')}
             </div>
           ) : (

@@ -110,7 +110,7 @@ import { isSkillsMarketplaceDetail } from '@/lib/skills/default-subject-actor'
 
 function requireAgentOnline(actorId: string): void {
   if (resolveAgentDevicePresenceSync(actorId) === 'offline') {
-    throw new Error('Agent 离线，不能执行管理操作')
+    throw new Error('智能体离线，不能执行管理操作')
   }
 }
 
@@ -122,10 +122,10 @@ function agentManagementError(error: unknown): string {
   // while the work goes on to succeed. Telling that user to upgrade sends them
   // after a version that was never the problem.
   if (/timeout|timed out/i.test(message)) {
-    return 'Agent 还没有回应，操作可能仍在进行。稍后刷新查看结果'
+    return '智能体还没有回应，操作可能仍在进行。稍后刷新查看结果'
   }
   return /unexpected result variant|agent_management_unsupported/i.test(message)
-    ? '此 Agent 的本机服务不支持能力管理，请把 TeamClu 更新到最新版本后重试'
+    ? '此智能体的本机服务不支持能力管理，请把 TeamClu 更新到最新版本后重试'
     : message
 }
 
@@ -764,7 +764,7 @@ async function listTeamSkills(
             ? i18n.t('teamShare.personalSourceBuiltin', 'Built-in')
             : local
               ? getSourceLabel(local.source)
-              : 'Agent',
+              : i18n.t('actors.type.agent', 'Agent'),
         summary: local ? frontmatterValue(local.content, 'description') : null,
         whenToUse: local ? frontmatterValue(local.content, 'when_to_use') : null,
         whenNotToUse: local ? frontmatterValue(local.content, 'when_not_to_use') : null,

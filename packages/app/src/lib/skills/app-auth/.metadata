@@ -1,0 +1,6 @@
+{
+  "title": "App sign-in",
+  "title_zh": "应用登录与权限",
+  "summary": "Add TeamClu platform sign-in and organization-role gates. Protect pages and data endpoints separately; a user id is not authorization.",
+  "summary_zh": "给应用接平台登录和组织角色门禁。页面和数据接口分开配权限；身份头不能当授权。"
+}
