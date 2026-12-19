@@ -189,7 +189,7 @@
     "packsSyncSkills": "钉住注册表里已有的技能",
     "packsSkillsSynced": "已把注册表里的技能钉进这个包。",
     "packsSkillInstallNote": "安装走现有的团队技能安装，装到本机智能体。不会装给团队共享 Agent。",
-    "packsNeedLocalAgent": "安装能力包前，请先选择本机智能体。",
+    "packsNeedLocalAgent": "本机智能体还没就绪。请先启动本机服务，然后再试。",
     "packsCredentialsStayLocal": "凭证留在外部 CLI 自己的文件里，TeamClu 不上传。",
     "packsLocked": "锁定 {{version}}",
     "packsInstalledVersion": "已装 {{version}}",

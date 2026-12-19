@@ -189,7 +189,7 @@
     "packsSyncSkills": "Pin registry skills",
     "packsSkillsSynced": "Pinned the registry skills that belong in this pack.",
     "packsSkillInstallNote": "Install uses the same team skill install as the skills list, onto this machine’s agent. Shared team agents are not installed for you.",
-    "packsNeedLocalAgent": "Select this machine’s agent before installing a capability pack.",
+    "packsNeedLocalAgent": "This machine’s agent is not ready yet. Start amuxd, then try again.",
     "packsCredentialsStayLocal": "Credentials stay with the external CLI. TeamClu does not upload them.",
     "packsLocked": "locked {{version}}",
     "packsInstalledVersion": "installed {{version}}",

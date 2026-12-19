@@ -99,7 +99,7 @@ import { SKILLS_CHANGED_EVENT } from '@/lib/skills/changed-event';
 import { AgentCapabilityAction, AgentCapabilityKind } from '@/lib/proto/teamclu_pb'
 import { manageAgentCapability } from '@/lib/daemon/teamclu-rpc'
 import { resolveAgentDevicePresenceSync } from '@/lib/agent/agent-device-reachability'
-import { getKnownLocalDaemonActorId } from '@/lib/daemon/local-daemon-identity'
+import { getKnownLocalDaemonActorId, noteLocalDaemonActorId } from '@/lib/daemon/local-daemon-identity'
 import type { CapabilityPack, CapabilityPackWrite } from '@/lib/backend/cloud-api/capability-packs'
 import {
   installManagedConnector,
@@ -2424,21 +2424,28 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
   installCapabilityPack: async (slug) => {
     const teamId = currentTeamId()
     if (!teamId) throw new Error('no current team')
-    const subjectActorId = get().subjectActorId
-    const localActorId = getKnownLocalDaemonActorId()
-    if (!subjectActorId || !localActorId || subjectActorId !== localActorId) {
-      throw new Error(i18n.t('teamShare.packsNeedLocalAgent', 'Select this machine’s agent before installing a capability pack.'))
+    // Packs install only onto this machine. The skills column's agent picker
+    // is not on this page, and a remote agent selected there must not block
+    // the install or become its target. Ask the local daemon who it is.
+    const { getLocalDaemonActorId } = await import('@/lib/daemon/daemon-agent-admin')
+    const resolved = await getLocalDaemonActorId()
+    if (resolved) noteLocalDaemonActorId(resolved)
+    const localActorId = resolved ?? getKnownLocalDaemonActorId()
+    if (!localActorId) {
+      throw new Error(i18n.t('teamShare.packsNeedLocalAgent', 'This machine’s agent is not ready yet. Start amuxd, then try again.'))
     }
-    requireAgentOnline(subjectActorId)
+    if (!resolved) requireAgentOnline(localActorId)
     const listed = get().packs.items.find((pack) => pack.slug === slug)
     const pack = listed ?? (await getBackend().capabilityPacks.getCapabilityPack(teamId, slug))
-    await getBackend().capabilityPacks.installCapabilityPack(teamId, slug)
+    // Skills and the CLI land first. The catalog row is what the list calls
+    // "installed on this machine", so it is written only after both succeed.
+    // A failure leaves the row unset and the member can try again.
     const failures: string[] = []
     for (const skill of pack.skills) {
       try {
         await manageAgent({
           teamId,
-          actorId: subjectActorId,
+          actorId: localActorId,
           scope: 'skills:install',
           kind: AgentCapabilityKind.AGENT_SKILL,
           action: AgentCapabilityAction.INSTALL_TEAM_ITEM,
@@ -2466,7 +2473,7 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
         for (const name of names) {
           await manageAgent({
             teamId,
-            actorId: subjectActorId,
+            actorId: localActorId,
             scope: 'mcp:install',
             kind: AgentCapabilityKind.AGENT_MCP,
             action: AgentCapabilityAction.INSTALL_TEAM_ITEM,
@@ -2479,10 +2486,11 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
       }
       await get().loadSection('mcp', { force: true }).catch(() => {})
     }
+    if (failures.length) throw new Error(failures.join('\n'))
+    await getBackend().capabilityPacks.installCapabilityPack(teamId, slug)
     await get().reconcileSkills().catch(() => {})
     await get().loadSection('skills', { force: true }).catch(() => {})
     await get().loadSection('packs', { force: true })
-    if (failures.length) throw new Error(failures.join('\n'))
   },
 
   uninstallCapabilityPack: async (slug) => {
@@ -2494,28 +2502,46 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
         .packs.items.filter((item) => item.installed && item.slug !== slug)
         .flatMap((item) => item.connectors.map((connector) => connector.key)),
     )
-    await getBackend().capabilityPacks.uninstallCapabilityPack(teamId, slug)
-    if (slug === OPS_MCP_PACK_SLUG && get().subjectActorId) {
-      const actorId = get().subjectActorId
-      if (actorId) {
+    // Drop the CLI before the catalog row. The Uninstall button is shown only
+    // while that row exists, so a removal error has to keep the row or the
+    // member cannot retry.
+    const removals: string[] = []
+    for (const connector of pack?.connectors ?? []) {
+      if (keep.has(connector.key)) continue
+      try {
+        await removeManagedConnector(connector.key)
+      } catch (err) {
+        removals.push(`${connector.key}: ${err instanceof Error ? err.message : String(err)}`)
+      }
+    }
+    if (slug === OPS_MCP_PACK_SLUG) {
+      const { getLocalDaemonActorId } = await import('@/lib/daemon/daemon-agent-admin')
+      const resolved = await getLocalDaemonActorId()
+      if (resolved) noteLocalDaemonActorId(resolved)
+      const localActorId = resolved ?? getKnownLocalDaemonActorId()
+      if (!localActorId) {
+        removals.push('ops-mcp: ' + i18n.t('teamShare.packsNeedLocalAgent', 'This machine’s agent is not ready yet. Start amuxd, then try again.'))
+      } else {
         for (const server of OPS_MCP_SERVERS) {
-          await manageAgent({
-            teamId,
-            actorId,
-            scope: 'mcp:uninstall',
-            kind: AgentCapabilityKind.AGENT_MCP,
-            action: AgentCapabilityAction.UNINSTALL_TEAM_ITEM,
-            itemId: server.name,
-            timeoutMs: AGENT_MUTATION_TIMEOUT_MS,
-          }).catch(() => {})
+          try {
+            await manageAgent({
+              teamId,
+              actorId: localActorId,
+              scope: 'mcp:uninstall',
+              kind: AgentCapabilityKind.AGENT_MCP,
+              action: AgentCapabilityAction.UNINSTALL_TEAM_ITEM,
+              itemId: server.name,
+              timeoutMs: AGENT_MUTATION_TIMEOUT_MS,
+            })
+          } catch (err) {
+            removals.push(`${server.name}: ${err instanceof Error ? err.message : String(err)}`)
+          }
         }
         await get().loadSection('mcp', { force: true }).catch(() => {})
       }
     }
-    for (const connector of pack?.connectors ?? []) {
-      if (keep.has(connector.key)) continue
-      await removeManagedConnector(connector.key).catch(() => {})
-    }
+    if (removals.length) throw new Error(removals.join('\n'))
+    await getBackend().capabilityPacks.uninstallCapabilityPack(teamId, slug)
     await get().loadSection('packs', { force: true })
   },
 
