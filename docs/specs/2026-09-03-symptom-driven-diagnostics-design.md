@@ -40,7 +40,7 @@
 |------|------|------|
 | `collectDiagnosticReport()` | 已探针 Cloud / daemon `/v1/healthz` `/v1/info` / MQTT snapshot / broker probe / SSE / 团队目录 | 输出是 `DiagnosticCheck[]` 清单，没有 cause code |
 | `buildChecks()` | 命令式拼检查项，带 `hint` / `hintSection` / `resetTrigger` | 不是纯函数编排器，无法按 symptom 复用 |
-| `sessionFlowLog` | outbox / runtime ensure / MQTT / local ingest 都已打点 | 只 `console.info`，没有 ring，不能按 message 过滤 |
+| `sessionFlowLog` | outbox / runtime ensure / MQTT 都已打点 | 只 `console.info`，没有 ring，不能按 message 过滤 |
 | `LocalDaemonCatalogOutcome` | 已区分 `models` / `empty` / `error` / `unknown` | 一键诊断完全没消费它 |
 | `livePathHint` | 已能说「MQTT 挂、SSE 还在」 | 只是一句 hint，不是一等 finding |
 | `OutboxEntry` | `pending` / `inFlight` / `delivered` / `failed` + `lastError` | 诊断报告不读 outbox |
@@ -74,8 +74,7 @@
 
 仅这些还不够归因的点，显式 `recordTrace()`：
 
-- outbox `attempt` 终态（`delivered` / `failed`）——必须带 `path: local_fast | remote`
-- local ingest 成功 / 失败
+- outbox `attempt` 终态（`delivered` / `failed`）——可带 `path: remote`
 - runtime ensure 失败（已有 `sessionFlowError`，适配器会收）
 
 禁止为了诊断再铺一套平行日志 API 替代 `sessionFlowLog`。`recordTrace` 是补充，不是第二套 stage 名。
@@ -130,7 +129,6 @@ type TraceStage =
   | 'mqtt.publish'
   | 'runtime.ensure'
   | 'runtime.start'
-  | 'local.ingest'
   | 'agent.turn'
   | 'session.flow' // 无法映射到上面时的兜底，stage 细节在 rawStage
 
@@ -145,7 +143,7 @@ interface TraceEvent {
   durationMs?: number
   errorCode?: string
   attempt?: number
-  path?: 'local_fast' | 'remote'
+  path?: 'remote'
   detail?: Record<string, unknown> // 已脱敏；禁止正文、token、密码
 }
 ```
@@ -160,7 +158,6 @@ interface TraceEvent {
 | `outbox_sender.mqtt_publish` | `mqtt.publish` |
 | `outbox_sender.runtime_ensure` / `ensure_agent_runtime` / `ensure_runtime_then_set_model` | `runtime.ensure` |
 | `outbox_sender.local_runtime_start` / `runtime_start` | `runtime.start` |
-| `outbox_sender.local_ingest` | `local.ingest` |
 
 `agent.turn` 这一期只在前端能观察到的失败上写（runtime store 的 turn error / timeout，若采集时能读到）。不改 daemon 去补 turn 事件。
 
@@ -184,7 +181,6 @@ type DiagnosticCauseCode =
   | 'send.cloud_insert_failed'
   | 'send.mqtt_publish_failed'
   | 'send.runtime_ensure_failed'
-  | 'send.local_ingest_failed'
   | 'send.delivered_no_turn'
   | 'send.path_ok'
   // agent (send 流后半段)
@@ -312,8 +308,7 @@ interface DiagnosticReport {
    - 任一条 `failed` → `send.outbox_failed`（`fail`，high），证据含 `lastError`、`attemptCount`。
 2. 从 `ctx.traces` 按 stage 聚合最近一次发送（优先最近的 `outbox.attempt`）：
    - `cloud.insert` 为 `error` → `send.cloud_insert_failed`
-   - `mqtt.publish` 为 `error` 且 path 为 `remote` → `send.mqtt_publish_failed`（local_fast 上 MQTT 失败是 best-effort，只 `warn`）
-   - `local.ingest` 为 `error` → `send.local_ingest_failed`
+   - `mqtt.publish` 为 `error` → `send.mqtt_publish_failed`
    - `runtime.ensure` / `runtime.start` 为 `error` → `send.runtime_ensure_failed`
 3. 投递成功（outbox `delivered` 或 trace `outbox.attempt` ok）但 runtime 未 ACTIVE → `agent.runtime_inactive`
 4. runtime ACTIVE 且 traces / runtimeState 有 turn error → `agent.model_provider_error` 或 `agent.turn_timeout`（看 error 文本是否含 timeout / rate limit）
@@ -398,7 +393,7 @@ packages/app/src/lib/diagnostics/
 | `diagnostics/__tests__/trace-buffer.test.ts` | 超过 800 丢最旧；按 `sessionId` / `traceId` 过滤 |
 | `diagnostics/__tests__/session-flow-adapter.test.ts` | `.ok` / `.failed` / `.begin` 映射；无 id 的 log 不入 ring |
 | `diagnostics/__tests__/orchestrator-model.test.ts` | empty ≠ fail；probe_error → `backend_probe_failed`；daemon down → unreachable |
-| `diagnostics/__tests__/orchestrator-send.test.ts` | outbox failed；remote MQTT fail → fail；local_fast MQTT fail → warn；delivered + 无 turn → `delivered_no_turn` |
+| `diagnostics/__tests__/orchestrator-send.test.ts` | outbox failed；MQTT fail → fail；delivered + 无 turn → `delivered_no_turn` |
 | `diagnostics/__tests__/orchestrator-realtime.test.ts` | 鉴权 vs 网络；SSE fallback；Desktop/daemon 不一致 |
 | `lib/__tests__/diagnostic-report.test.ts` | `schemaVersion === 2`；`findings`/`traces` 存在 |
 
