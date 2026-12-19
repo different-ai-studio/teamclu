@@ -521,6 +521,8 @@ impl DaemonServer {
             enabled: bool,
             connected: bool,
             last_error: Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            last_frame_at: Option<String>,
         }
 
         let cfg = &self.config.channels;
@@ -552,6 +554,11 @@ impl DaemonServer {
             ],
         };
 
+        let wecom_last_frame_at = match self.channel_mgr.as_ref() {
+            Some(mgr) => mgr.wecom_last_frame_at().await,
+            None => None,
+        };
+
         let statuses: Vec<ChannelStatus> = connected
             .into_iter()
             .map(|(platform, connected, last_error)| ChannelStatus {
@@ -559,6 +566,11 @@ impl DaemonServer {
                 enabled: enabled_flag(platform),
                 connected,
                 last_error,
+                last_frame_at: if platform == "wecom" {
+                    wecom_last_frame_at.clone()
+                } else {
+                    None
+                },
             })
             .collect();
 
@@ -566,7 +578,7 @@ impl DaemonServer {
     }
 
     /// Build the JSON response payload for the `wecom-bots-status` sock command:
-    /// `[{botId, connected, error}, ...]`, one entry per resolved WeCom bot.
+    /// `[{botId, connected, error, lastFrameAt}, ...]`, one entry per resolved WeCom bot.
     /// Mirrors `channel_status_payload`'s shape; returns `[]` when no channel
     /// manager is running.
     pub(crate) async fn wecom_bots_status_payload(&self) -> String {
@@ -576,8 +588,13 @@ impl DaemonServer {
         };
         let json: Vec<serde_json::Value> = rows
             .into_iter()
-            .map(|(bot_id, connected, error)| {
-                serde_json::json!({ "botId": bot_id, "connected": connected, "error": error })
+            .map(|(bot_id, connected, error, last_frame_at)| {
+                serde_json::json!({
+                    "botId": bot_id,
+                    "connected": connected,
+                    "error": error,
+                    "lastFrameAt": last_frame_at,
+                })
             })
             .collect();
         serde_json::to_string(&json).unwrap_or_else(|_| "[]".to_string())

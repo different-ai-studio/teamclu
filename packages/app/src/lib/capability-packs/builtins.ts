@@ -1,15 +1,40 @@
 import type { CapabilityPack, CapabilityPackWrite } from "@/lib/backend/cloud-api/capability-packs";
 import {
+  BAIDU_DRIVE_PACK_SLUG,
+  mergeBaiduDriveSkillPins,
+  resolveBaiduDriveCapabilityPack,
+} from "@/lib/capability-packs/baidu-drive";
+import {
+  CANVA_PACK_SLUG,
+  mergeCanvaSkillPins,
+  resolveCanvaCapabilityPack,
+} from "@/lib/capability-packs/canva";
+import {
   DOUYIN_PACK_SLUG,
   mergeDouyinSkillPins,
   resolveDouyinCapabilityPack,
 } from "@/lib/capability-packs/douyin";
+import {
+  ELEVENLABS_PACK_SLUG,
+  mergeElevenlabsSkillPins,
+  resolveElevenlabsCapabilityPack,
+} from "@/lib/capability-packs/elevenlabs";
 import {
   FEISHU_PACK_SLUG,
   mergeFeishuSkillPins,
   resolveFeishuCapabilityPack,
   type RegistrySkillVersion,
 } from "@/lib/capability-packs/feishu";
+import {
+  LINEAR_PACK_SLUG,
+  mergeLinearSkillPins,
+  resolveLinearCapabilityPack,
+} from "@/lib/capability-packs/linear";
+import {
+  mergeNotionSkillPins,
+  NOTION_PACK_SLUG,
+  resolveNotionCapabilityPack,
+} from "@/lib/capability-packs/notion";
 import {
   JIANYING_PACK_SLUG,
   mergeJianyingSkillPins,
@@ -25,6 +50,11 @@ import {
   OPS_MCP_PACK_SLUG,
   resolveOpsMcpCapabilityPack,
 } from "@/lib/capability-packs/ops-mcp";
+import {
+  mergeQuarkSkillPins,
+  QUARK_PACK_SLUG,
+  resolveQuarkCapabilityPack,
+} from "@/lib/capability-packs/quarkclouddrive";
 import {
   mergeWecomSkillPins,
   resolveWecomCapabilityPack,
@@ -75,6 +105,20 @@ const BUILTIN_PACKS: readonly BuiltinPack[] = [
   },
   { slug: JIANYING_PACK_SLUG, resolve: resolveJianyingCapabilityPack, merge: mergeJianyingSkillPins },
   { slug: JIMENG_PACK_SLUG, resolve: resolveJimengCapabilityPack, merge: mergeJimengSkillPins },
+  {
+    slug: BAIDU_DRIVE_PACK_SLUG,
+    resolve: resolveBaiduDriveCapabilityPack,
+    merge: mergeBaiduDriveSkillPins,
+  },
+  { slug: QUARK_PACK_SLUG, resolve: resolveQuarkCapabilityPack, merge: mergeQuarkSkillPins },
+  { slug: NOTION_PACK_SLUG, resolve: resolveNotionCapabilityPack, merge: mergeNotionSkillPins },
+  { slug: LINEAR_PACK_SLUG, resolve: resolveLinearCapabilityPack, merge: mergeLinearSkillPins },
+  {
+    slug: ELEVENLABS_PACK_SLUG,
+    resolve: resolveElevenlabsCapabilityPack,
+    merge: mergeElevenlabsSkillPins,
+  },
+  { slug: CANVA_PACK_SLUG, resolve: resolveCanvaCapabilityPack, merge: mergeCanvaSkillPins },
   { slug: ZHIHU_PACK_SLUG, resolve: resolveZhihuCapabilityPack, merge: mergeZhihuSkillPins },
 ];
 

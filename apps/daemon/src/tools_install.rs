@@ -6,12 +6,14 @@
 //! PATH just after the managed Node. Nothing is installed with `npm -g`, and
 //! nothing here upgrades a connector that is already at its locked version.
 //!
-//! Four connector keys are not npm packages. `douyin-open-cli` runs the
+//! Several connector keys are not npm packages. `douyin-open-cli` runs the
 //! official Douyin install script. `xhs` runs `uv tool install` for
 //! `xiaohongshu-cli`. `dreamina` runs the official 即梦 install script
-//! (`https://jimeng.jianying.com/cli`). `zhihu-cli` downloads the official
-//! Zhihu skill zip and runs its setup script. Each publishes a forwarder
-//! under the same tools bin.
+//! (`https://jimeng.jianying.com/cli`). `bdpan` installs the official
+//! baidu-drive skill and its CLI. `quarkclouddrive` installs the official
+//! Quark skill and runs `scripts/quark-drive.cjs`. `zhihu-cli` downloads
+//! the official Zhihu skill zip and runs its setup script. Each publishes
+//! a forwarder under the same tools bin.
 //!
 //! Login state stays in the CLI's own files (`~/.config/wecom/credentials.enc`
 //! for wecom-cli). The daemon only runs the pack's check and login argv.
@@ -519,7 +521,7 @@ pub fn probe_in(root: &Path, spec: &ConnectorSpec) -> ConnectorStatus {
     let (login_stdout, login_ok) = if spec.login_check_args.is_empty() {
         (None, true)
     } else if let Some(bin) = &bin {
-        match run_bin(bin, &spec.login_check_args, Duration::from_secs(20)) {
+        match run_bin(bin, &login_check_args(spec), Duration::from_secs(20)) {
             Ok((ok, out)) => (Some(out), ok),
             Err(err) => (Some(err), false),
         }
@@ -633,6 +635,10 @@ const XHS_SKILL_URL: &str =
 /// Official 即梦 / Dreamina installer. The script is bash, including on
 /// Windows, where it has to run under Git Bash.
 const DREAMINA_INSTALL_SH: &str = "https://jimeng.jianying.com/cli";
+const BAIDU_SKILL_SOURCE: &str = "https://github.com/baidu-netdisk/bdpan-storage/skills";
+const QUARK_SKILL_SOURCE: &str =
+    "https://github.com/quark-clouddrive/quarkclouddrive_offical/skills";
+const BAIDU_SKILL_VERSION: &str = "v1.7.8";
 /// Official 知乎 skill zip. The CLI binary is not inside the zip; setup
 /// downloads it from the release manifest named in the skill.
 const ZHIHU_SKILL_ZIP: &str =
@@ -643,6 +649,8 @@ enum ExternalKind {
     DouyinOfficial,
     XiaohongshuUv,
     DreaminaOfficial,
+    BaiduDriveOfficial,
+    QuarkDriveOfficial,
     ZhihuOfficial,
 }
 
@@ -659,6 +667,15 @@ fn external_kind(spec: &ConnectorSpec) -> Option<ExternalKind> {
     if spec.key == "dreamina" && spec.detect_bin == "dreamina" && spec.npm_package == "dreamina" {
         return Some(ExternalKind::DreaminaOfficial);
     }
+    if spec.key == "bdpan" && spec.detect_bin == "bdpan" && spec.npm_package == "bdpan" {
+        return Some(ExternalKind::BaiduDriveOfficial);
+    }
+    if spec.key == "quarkclouddrive"
+        && spec.detect_bin == "quarkclouddrive"
+        && spec.npm_package == "quarkclouddrive"
+    {
+        return Some(ExternalKind::QuarkDriveOfficial);
+    }
     if spec.key == "zhihu-cli" && spec.detect_bin == "zhihu-cli" && spec.npm_package == "zhihu-cli"
     {
         return Some(ExternalKind::ZhihuOfficial);
@@ -671,6 +688,8 @@ fn external_bin_names(key: &str) -> &'static [&'static str] {
         "douyin-open-cli" => &["douyin-open-cli"],
         "xhs" => &["xhs"],
         "dreamina" => &["dreamina"],
+        "bdpan" => &["bdpan"],
+        "quarkclouddrive" => &["quarkclouddrive"],
         "zhihu-cli" => &["zhihu-cli"],
         _ => &[],
     }
@@ -693,7 +712,54 @@ fn login_output_says_signed_out(stdout: &str) -> bool {
         || compact.contains("token_missing")
         || stdout.contains("未登录")
         || stdout.contains("未检测到有效登录态")
+        || stdout.contains("未完成授权认证")
         || stdout.contains("NoCookieError")
+        || compact.contains("\"authenticated\":false")
+        || compact.contains("\"has_valid_token\":false")
+        || compact.contains("not_authenticated")
+}
+
+/// `bdpan whoami` and login take the installed skill VERSION. The catalog
+/// pins v1.7.8; a later skill install may write a newer VERSION file.
+fn login_check_args(spec: &ConnectorSpec) -> Vec<String> {
+    if spec.detect_bin != "bdpan" {
+        return spec.login_check_args.clone();
+    }
+    with_baidu_skill_version(&spec.login_check_args)
+}
+
+fn login_args_for(spec: &ConnectorSpec) -> Vec<String> {
+    if spec.detect_bin != "bdpan" {
+        return spec.login_args.clone();
+    }
+    with_baidu_skill_version(&spec.login_args)
+}
+
+fn with_baidu_skill_version(args: &[String]) -> Vec<String> {
+    let version = baidu_skill_version();
+    let mut out = args.to_vec();
+    if let Some(index) = out.iter().position(|arg| arg == "--skill-version") {
+        if index + 1 < out.len() {
+            out[index + 1] = version;
+        }
+    }
+    out
+}
+
+fn baidu_skill_version() -> String {
+    let Ok(home) = home_dir() else {
+        return BAIDU_SKILL_VERSION.into();
+    };
+    let path = home
+        .join(".agents")
+        .join("skills")
+        .join("baidu-drive")
+        .join("VERSION");
+    fs::read_to_string(path)
+        .ok()
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty() && text.len() <= 32 && !text.chars().any(char::is_control))
+        .unwrap_or_else(|| BAIDU_SKILL_VERSION.into())
 }
 
 fn output_tail(bytes: &[u8]) -> String {
@@ -855,6 +921,14 @@ async fn install_external(
             install_dreamina().await?;
             (DREAMINA_INSTALL_SH, "official-script")
         }
+        ExternalKind::BaiduDriveOfficial => {
+            install_baidu_drive().await?;
+            (BAIDU_SKILL_SOURCE, "official-skill")
+        }
+        ExternalKind::QuarkDriveOfficial => {
+            install_quark_drive().await?;
+            (QUARK_SKILL_SOURCE, "official-skill")
+        }
         ExternalKind::ZhihuOfficial => {
             install_zhihu().await?;
             (ZHIHU_SKILL_ZIP, "official-script")
@@ -864,6 +938,8 @@ async fn install_external(
         ExternalKind::DouyinOfficial => douyin_binary()?,
         ExternalKind::XiaohongshuUv => xhs_binary().await?,
         ExternalKind::DreaminaOfficial => dreamina_binary()?,
+        ExternalKind::BaiduDriveOfficial => bdpan_binary()?,
+        ExternalKind::QuarkDriveOfficial => quark_forward_target()?,
         ExternalKind::ZhihuOfficial => zhihu_binary()?,
     };
     publish_forwarder(root, spec, &target, label, registry)?;
@@ -1078,6 +1154,164 @@ fn install_dreamina_agent_skill(home: &Path) -> Result<(), String> {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     fs::copy(&src, &dest).map(|_| ()).map_err(|e| e.to_string())
+}
+
+fn refuse_native_windows(product: &str) -> Result<(), String> {
+    if cfg!(windows) {
+        Err(format!(
+            "{product} is supported on macOS, Linux, and Windows WSL. Native Windows is not supported."
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn agent_skill_dir(home: &Path, slug: &str) -> PathBuf {
+    home.join(".agents").join("skills").join(slug)
+}
+
+/// Official `npx skills add <source> --skill <name>`, plus `-g -y` so the
+/// daemon install does not stop on a prompt. The skill lands in
+/// ~/.agents/skills/<name>.
+async fn install_official_skill(source: &str, skill: &str) -> Result<PathBuf, String> {
+    let node = crate::node_install::node_binary();
+    if !node.is_file() {
+        return Err(format!(
+            "managed Node is not installed ({})",
+            node.display()
+        ));
+    }
+    let npx = crate::node_install::npx_cli_for(&node);
+    if !npx.is_file() {
+        return Err(format!("managed npx is not installed ({})", npx.display()));
+    }
+    let mut cmd = tokio::process::Command::new(&node);
+    cmd.arg(&npx);
+    cmd.args([
+        "--yes", "skills", "add", source, "--skill", skill, "-g", "-y",
+    ]);
+    cmd.env("PATH", child_path());
+    cmd.current_dir(home_dir()?);
+    run_command(cmd, Duration::from_secs(300), "skills add").await?;
+    let dir = agent_skill_dir(&home_dir()?, skill);
+    if !dir.join("SKILL.md").is_file() {
+        return Err(format!(
+            "official skill install did not write {}",
+            dir.join("SKILL.md").display()
+        ));
+    }
+    Ok(dir)
+}
+
+async fn run_bash_script(script: &Path, args: &[&str], label: &str) -> Result<(), String> {
+    if !script.is_file() {
+        return Err(format!("{label} is missing {}", script.display()));
+    }
+    let bash = find_program("bash").ok_or_else(|| format!("bash is required to run {label}"))?;
+    let mut cmd = tokio::process::Command::new(bash);
+    cmd.arg(script);
+    cmd.args(args);
+    // The Quark installer runs `node` by name. Without the managed Node on
+    // PATH it tries to install Node itself.
+    cmd.env("PATH", child_path());
+    cmd.current_dir(script.parent().unwrap_or(script));
+    run_command(cmd, Duration::from_secs(300), label).await?;
+    Ok(())
+}
+
+async fn install_baidu_drive() -> Result<(), String> {
+    refuse_native_windows("百度网盘")?;
+    let skill = install_official_skill(BAIDU_SKILL_SOURCE, "baidu-drive").await?;
+    run_bash_script(
+        &skill.join("scripts").join("install.sh"),
+        &["--yes"],
+        "bdpan installer",
+    )
+    .await?;
+    bdpan_binary()?;
+    Ok(())
+}
+
+fn bdpan_binary() -> Result<PathBuf, String> {
+    let home = home_dir()?;
+    let installed = home.join(".local").join("bin").join("bdpan");
+    if installed.is_file() {
+        return Ok(installed);
+    }
+    if let Some(path) = find_program("bdpan") {
+        return Ok(path);
+    }
+    Err(format!(
+        "official bdpan installer did not produce {}",
+        installed.display()
+    ))
+}
+
+fn quark_install_script(skill: &Path) -> PathBuf {
+    let nested = skill.join("scripts").join("install.sh");
+    if nested.is_file() {
+        nested
+    } else {
+        skill.join("install.sh")
+    }
+}
+
+fn quark_cli_entry(home: &Path) -> PathBuf {
+    agent_skill_dir(home, "quarkclouddrive")
+        .join("scripts")
+        .join("quark-drive.cjs")
+}
+
+fn quark_node() -> Result<PathBuf, String> {
+    let managed = crate::node_install::node_binary();
+    if managed.is_file() {
+        return Ok(managed);
+    }
+    find_program("node")
+        .ok_or_else(|| "Node.js is required for the official Quark Drive CLI".into())
+}
+
+/// The skill has no global command. This wrapper is what the tools bin forwards to.
+fn write_quark_wrapper(home: &Path) -> Result<PathBuf, String> {
+    let entry = quark_cli_entry(home);
+    if !entry.is_file() {
+        return Err(format!(
+            "official Quark installer did not produce {}",
+            entry.display()
+        ));
+    }
+    let node = quark_node()?;
+    let wrapper = agent_skill_dir(home, "quarkclouddrive").join("quarkclouddrive");
+    let script = format!(
+        "#!/bin/sh\nexec {} {} \"$@\"\n",
+        shell_single_quote(&node.display().to_string()),
+        shell_single_quote(&entry.display().to_string())
+    );
+    fs::write(&wrapper, script).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(wrapper)
+}
+
+async fn install_quark_drive() -> Result<(), String> {
+    refuse_native_windows("夸克网盘")?;
+    let skill = install_official_skill(QUARK_SKILL_SOURCE, "quarkclouddrive").await?;
+    run_bash_script(
+        &quark_install_script(&skill),
+        &[],
+        "quarkclouddrive installer",
+    )
+    .await?;
+    write_quark_wrapper(&home_dir()?)?;
+    Ok(())
+}
+
+fn quark_forward_target() -> Result<PathBuf, String> {
+    write_quark_wrapper(&home_dir()?)
 }
 
 fn zhihu_windows_arm64() -> bool {
@@ -1498,7 +1732,8 @@ pub fn start_login_in(root: &Path, spec: &ConnectorSpec) -> Result<String, Strin
     let qr_dir = root.join("login");
     fs::create_dir_all(&qr_dir).map_err(|e| e.to_string())?;
     let qr_path = qr_dir.join(format!("{id}.png"));
-    let args = login_command_args(spec.login_mode, &spec.login_args, &qr_path);
+    let declared = login_args_for(spec);
+    let args = login_command_args(spec.login_mode, &declared, &qr_path);
     let mut command = std::process::Command::new(&bin);
     command
         .no_window()
@@ -2216,6 +2451,22 @@ mod tests {
         ));
         spec.npm_package = "other".into();
         assert!(external_kind(&spec).is_none());
+        spec.key = "bdpan".into();
+        spec.detect_bin = "bdpan".into();
+        spec.npm_package = "bdpan".into();
+        assert!(matches!(
+            external_kind(&spec),
+            Some(ExternalKind::BaiduDriveOfficial)
+        ));
+        spec.key = "quarkclouddrive".into();
+        spec.detect_bin = "quarkclouddrive".into();
+        spec.npm_package = "quarkclouddrive".into();
+        assert!(matches!(
+            external_kind(&spec),
+            Some(ExternalKind::QuarkDriveOfficial)
+        ));
+        spec.detect_bin = "other".into();
+        assert!(external_kind(&spec).is_none());
         spec.key = "zhihu-cli".into();
         spec.detect_bin = "zhihu-cli".into();
         spec.npm_package = "zhihu-cli".into();
@@ -2225,6 +2476,62 @@ mod tests {
         ));
         spec.detect_bin = "other".into();
         assert!(external_kind(&spec).is_none());
+    }
+
+    #[test]
+    fn a_signed_out_bdpan_whoami_is_not_logged_in() {
+        let signed_out = classify(&ProbeFacts {
+            installed_version: Some("3.9.0".into()),
+            reported_version: Some("3.9.0".into()),
+            min_version: "3.9.0".into(),
+            locked_version: "3.9.0".into(),
+            login_stdout: Some(
+                "{\n  \"authenticated\": false,\n  \"has_valid_token\": false\n}\n".into(),
+            ),
+            login_ok: true,
+        });
+        assert_eq!(signed_out.status, "not_logged_in");
+        let signed_in = classify(&ProbeFacts {
+            installed_version: Some("3.9.0".into()),
+            reported_version: Some("3.9.0".into()),
+            min_version: "3.9.0".into(),
+            locked_version: "3.9.0".into(),
+            login_stdout: Some(
+                "{\n  \"authenticated\": true,\n  \"has_valid_token\": true\n}\n".into(),
+            ),
+            login_ok: true,
+        });
+        assert_eq!(signed_in.status, "available");
+    }
+
+    #[test]
+    fn quark_paths_follow_the_official_skill_install() {
+        let home = Path::new("/home/member");
+        assert_eq!(
+            quark_cli_entry(home),
+            home.join(".agents")
+                .join("skills")
+                .join("quarkclouddrive")
+                .join("scripts")
+                .join("quark-drive.cjs")
+        );
+        let skill = home.join(".agents").join("skills").join("quarkclouddrive");
+        assert_eq!(quark_install_script(&skill), skill.join("install.sh"));
+        assert_eq!(
+            cli_reported_version("1.0.26-b8b542bf\n").as_deref(),
+            Some("1.0.26")
+        );
+        let signed_out = classify(&ProbeFacts {
+            installed_version: Some("1.0.26".into()),
+            reported_version: Some("1.0.26".into()),
+            min_version: "1.0.26".into(),
+            locked_version: "1.0.26".into(),
+            login_stdout: Some(
+                "{\"code\":-103,\"msg\":\"未登录，请先执行 login 命令完成登录授权\"}\n".into(),
+            ),
+            login_ok: false,
+        });
+        assert_eq!(signed_out.status, "not_logged_in");
     }
 
     #[test]

@@ -18,7 +18,8 @@ vi.mock('@/lib/tabs/app-tabs', () => ({
 }))
 
 const requestAgentDeploy = vi.hoisted(() => vi.fn())
-const session = vi.hoisted(() => ({ send: vi.fn() }))
+const session = vi.hoisted(() => ({ send: vi.fn(), ensure: vi.fn() }))
+vi.mock('@/lib/apps/app-session', () => ({ ensureAppSession: session.ensure }))
 vi.mock('@/lib/apps/app-deploy-prompt', () => ({
   requestAgentDeploy: (...args: unknown[]) => requestAgentDeploy(...args),
 }))
@@ -105,6 +106,7 @@ describe('AppDeployActions', () => {
       typeof import('@/lib/apps/app-deploy-prompt')
     >('@/lib/apps/app-deploy-prompt')
     requestAgentDeploy.mockImplementation(realRequest)
+    session.ensure.mockResolvedValue('session-1')
     session.send.mockResolvedValue('msg-1')
     const a = app({ id: 'cross-entry-app', fcStatus: 'uninstalled', canManageDeployment: true })
     deployment.getApp.mockResolvedValue(a)

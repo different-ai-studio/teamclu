@@ -92,7 +92,10 @@ function ConnectorAuthSession({
         ) : null}
         {awaitingScan ? (
           <Button type="button" size="sm" onClick={() => void confirm()} disabled={running}>
-            {t(confirmLoginLabel(awaitingScan).key, confirmLoginLabel(awaitingScan).fallback)}
+            {t(
+              confirmLoginLabel(awaitingScan, view?.output ?? '').key,
+              confirmLoginLabel(awaitingScan, view?.output ?? '').fallback,
+            )}
           </Button>
         ) : null}
         {running ? (

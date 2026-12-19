@@ -10,6 +10,8 @@ import type { Message } from '@/lib/proto/teamclu_pb'
 import type { OutboxEntry } from '@/stores/outbox-store'
 import { useAppDeployRequestStore } from '../app-deploy-request-state'
 import type { AppRow } from '@/lib/backend/types'
+import en from '@/locales/en.json'
+import zhCN from '@/locales/zh-CN.json'
 
 const mocks = vi.hoisted(() => ({
   activeSessionId: null as string | null,
@@ -68,6 +70,9 @@ const app = { id: 'app-1', teamId: 't', name: ' Alpha ', updatedAt: '2026-12-15T
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.activeSessionId = null
+  mocks.ensureAppSession.mockImplementation(async (row: AppRow, active: string | null) =>
+    active && apps.getState().appIdBySessionId[active] === row.id ? active : null,
+  )
   apps.setState({ items: [app], appIdBySessionId: {} })
   outbox.setState({ byId: {} })
   messages.setState({ messages: {} })
@@ -90,8 +95,14 @@ describe('deployPromptForApp', () => {
     const text = deployPromptForApp(app)
     expect(text).toContain('「Alpha」')
     expect(text).toContain('amuxd app deploy')
-    expect(text).toContain('若本机落后或历史已分叉，请停止部署')
-    expect(text).toContain('不要自动合并或强推')
+    expect(text).toBe(zhCN.apps.deployPrompt.replace('{{name}}', 'Alpha'))
+    expect(text).toContain('若工作区干净且分支仅落后，建议运行 git pull --ff-only')
+    expect(text).toContain('若有本地改动，先建议提交或暂存以保留改动')
+    expect(text).toContain('若分支已分叉，建议手动处理分叉和冲突')
+    expect(text).toContain('不要自动合并、变基或强推')
+    expect(en.apps.deployPrompt).toContain('If the checkout is clean and only behind, suggest git pull --ff-only')
+    expect(en.apps.deployPrompt).toContain('If there are local changes, first suggest saving them in a commit or stash')
+    expect(en.apps.deployPrompt).toContain('If the branches have diverged, suggest reconciling them and resolving conflicts manually')
     expect(text).not.toContain('manage_app')
   })
 })
@@ -105,7 +116,7 @@ describe('requestAgentDeploy', () => {
     await userEvent.click(screen.getByTestId('app-deploy-actions-deploy'))
 
     await waitFor(() => expect(mocks.send).toHaveBeenCalledWith(
-      expect.stringContaining('若本机落后或历史已分叉，请停止部署'),
+      expect.stringContaining('若工作区干净且分支仅落后，建议运行 git pull --ff-only'),
     ))
   })
 
@@ -363,7 +374,7 @@ describe('requestAgentDeploy', () => {
     mocks.activeSessionId = 's-open'
     apps.setState({ appIdBySessionId: { 's-open': 'app-1' } })
     await expect(requestAgentDeploy(app)).resolves.toBe('s-open')
-    expect(mocks.ensureAppSession).not.toHaveBeenCalled()
+    expect(mocks.ensureAppSession).toHaveBeenCalledWith(app, 's-open')
     expect(mocks.switchToSession).not.toHaveBeenCalled()
     expect(mocks.send).toHaveBeenCalledWith(expect.stringContaining('amuxd app deploy'))
   })
@@ -377,11 +388,18 @@ describe('requestAgentDeploy', () => {
     expect(mocks.send).toHaveBeenCalled()
   })
 
-  it('creates a session for an app that has none', async () => {
+  it('does not create a shell when no deploy session is visible, even with concurrent requests', async () => {
     mocks.ensureAppSession.mockResolvedValue(null)
     mocks.createAppSessionShell.mockResolvedValue('s-new')
-    await expect(requestAgentDeploy(app)).resolves.toBe('s-new')
-    expect(mocks.send).toHaveBeenCalled()
+    await expect(Promise.all([requestAgentDeploy(app), requestAgentDeploy(app)]))
+      .resolves.toEqual([null, null])
+    expect(mocks.ensureAppSession).toHaveBeenCalledTimes(1)
+    expect(mocks.createAppSessionShell).not.toHaveBeenCalled()
+    expect(mocks.send).not.toHaveBeenCalled()
+    expect(mocks.toastError).toHaveBeenCalledTimes(1)
+
+    mocks.ensureAppSession.mockResolvedValue('s-explicit')
+    await expect(requestAgentDeploy(app)).resolves.toBe('s-explicit')
   })
 
   it('does not send into a session the user moved away from', async () => {
@@ -391,5 +409,6 @@ describe('requestAgentDeploy', () => {
     })
     await expect(requestAgentDeploy(app)).resolves.toBeNull()
     expect(mocks.send).not.toHaveBeenCalled()
+    expect(mocks.createAppSessionShell).not.toHaveBeenCalled()
   })
 })

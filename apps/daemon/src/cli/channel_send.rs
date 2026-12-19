@@ -313,6 +313,7 @@ fn route_id(route: &str) -> &str {
 pub(crate) struct WecomBotStatus {
     pub bot_id: String,
     pub connected: bool,
+    pub last_frame_at: Option<String>,
 }
 
 pub(crate) fn parse_wecom_bots(raw: &str) -> Result<Vec<WecomBotStatus>, String> {
@@ -331,6 +332,10 @@ pub(crate) fn parse_wecom_bots(raw: &str) -> Result<Vec<WecomBotStatus>, String>
                     .get("connected")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false),
+                last_frame_at: row
+                    .get("lastFrameAt")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned),
             })
         })
         .collect())
@@ -663,7 +668,13 @@ pub(crate) fn bots_envelope(raw: &str) -> Value {
     };
     let items: Vec<Value> = rows
         .into_iter()
-        .map(|row| json!({ "botId": row.bot_id, "connected": row.connected }))
+        .map(|row| {
+            json!({
+                "botId": row.bot_id,
+                "connected": row.connected,
+                "lastFrameAt": row.last_frame_at,
+            })
+        })
         .collect();
     success(json!({ "items": items }))
 }
@@ -677,6 +688,7 @@ mod tests {
         WecomBotStatus {
             bot_id: id.into(),
             connected,
+            last_frame_at: None,
         }
     }
 

@@ -24,7 +24,7 @@ import { useSessionStore } from '@/stores/session-store'
 import { useCurrentTeamStore } from '@/stores/current-team'
 import { getBackend } from '@/lib/backend'
 import { createAppSessionShell, openAppSession } from '@/lib/apps/app-session'
-import { appSessionIsArchived, upsertAppSessionsIntoList } from '@/lib/apps/app-session-list-rows'
+import { appSessionIsArchived, readAppSessionRow, upsertAppSessionsIntoList } from '@/lib/apps/app-session-list-rows'
 import { appTypeIcon } from '@/lib/apps/app-type-icon'
 import { formatRelativeTime } from '@/lib/ui/date-format'
 import { SessionDetailDialog, type SessionDetailListHints } from '@/components/sidebar/SessionDetailDialog'
@@ -324,22 +324,29 @@ export function AppSessionsColumn({ app }: { app: AppRow }) {
     setDetailSessionId(null)
     setDetailHints(null)
     setLoading(true)
-    void getBackend()
-      .apps.listAppSessions(app.id)
-      .then((rows) => {
+    const backend = getBackend()
+    void Promise.all([
+      backend.apps.listAppSessions(app.id),
+      backend.apps.getAppMainSession(app.id).catch(() => null),
+    ])
+      .then(async ([rows, main]) => {
         if (cancelled) return
+        const mainId = main?.sessionId
+        if (mainId && !rows.some(row => row.id === mainId)) {
+          const readable = await readAppSessionRow(mainId, app.teamId).catch(() => null)
+          if (cancelled) return
+          if (readable) rows = [...rows, readable]
+        }
         const sorted = sortAppSessionsForDisplay(rows)
         setSessions(sorted)
         upsertAppSessionsIntoList(app.id, rows)
-        // Drilling into an app opens its top live session, as picking a chat
-        // does. Archived sessions stay in the list below, the same way the
-        // chat list leaves them out. Not when there is none, not when the
-        // user already picked one while this loaded, and not when the open
-        // session is already this app's — coming back should not move you.
-        const first = sorted.find((row) => !appSessionIsArchived(row))
+        // Keep the user's current choice. On a fresh entry, prefer the
+        // readable main session so a newer shell cannot hide its history.
+        const live = sorted.filter(row => !appSessionIsArchived(row))
+        const first = live.find(row => row.id === mainId) ?? live[0]
         if (!first || userPickedRef.current) return
         const active = useSessionSelectionStore.getState().activeSessionId
-        if (active && sorted.some((row) => row.id === active)) return
+        if (active && live.some((row) => row.id === active)) return
         void openSessionRef.current(appRef.current, first.id)
       })
       .catch((e) => {
@@ -352,7 +359,7 @@ export function AppSessionsColumn({ app }: { app: AppRow }) {
     return () => {
       cancelled = true
     }
-  }, [app.id])
+  }, [app.id, app.teamId])
 
   // This column keeps its own copy of the list. A rename from the main session
   // list, or from another window, lands on the session-list store; mirror it

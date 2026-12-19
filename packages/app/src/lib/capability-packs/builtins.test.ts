@@ -36,6 +36,12 @@ describe("builtin capability packs", () => {
       "xiaohongshu",
       "jianying",
       "jimeng",
+      "baidu-drive",
+      "quarkclouddrive",
+      "notion",
+      "linear",
+      "elevenlabs",
+      "canva",
       "zhihu",
     ]);
     const feishu = rows[2];
