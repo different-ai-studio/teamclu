@@ -191,6 +191,7 @@
     "packsBaiduDrivePlatform": "百度网盘 runs on macOS, Linux, and Windows WSL. Native Windows is not supported.",
     "packsQuarkNote": "Install adds the official quarkclouddrive skill and its CLI. Sign-in opens a browser for OAuth and does not store the password. Supported on macOS, Linux, and Windows WSL. Native Windows is not supported.",
     "packsQuarkPlatform": "夸克网盘 runs on macOS, Linux, and Windows WSL. Native Windows is not supported.",
+    "packsLibtvPlatform": "Install LibTV on a macOS or Linux computer. The official CLI installer does not support Windows.",
     "packsDouyinLoginHint": "Scan with Douyin. After you confirm on the phone, click “I have scanned”. The credential stays on this machine.",
     "packsXhsLoginHint": "A QR code is drawn below. Scan it with the Xiaohongshu app. The credential stays on this machine.",
     "packsDouyinConfirm": "I have scanned",

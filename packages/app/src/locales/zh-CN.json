@@ -191,6 +191,7 @@
     "packsBaiduDrivePlatform": "百度网盘可在 macOS、Linux 和 Windows WSL 上使用。不支持原生 Windows。",
     "packsQuarkNote": "安装会加入官方 quarkclouddrive 技能和它的命令行。登录会打开浏览器做 OAuth，不保存密码。支持 macOS、Linux 和 Windows WSL。不支持原生 Windows。",
     "packsQuarkPlatform": "夸克网盘可在 macOS、Linux 和 Windows WSL 上使用。不支持原生 Windows。",
+    "packsLibtvPlatform": "请在 macOS 或 Linux 电脑上安装 LibTV。官方命令行安装脚本不支持 Windows。",
     "packsDouyinLoginHint": "用抖音扫下方二维码。手机上确认后，点「我已扫码」。凭证留在本机。",
     "packsXhsLoginHint": "下方会画出二维码。用小红书 App 扫描。凭证留在本机。",
     "packsDouyinConfirm": "我已扫码",
