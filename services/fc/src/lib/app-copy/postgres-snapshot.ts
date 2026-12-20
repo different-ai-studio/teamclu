@@ -145,9 +145,9 @@ async function asApp(tx: Tx, schema: string, role: string) {
   await tx`select set_config('search_path', ${ident(schema)}, true)`;
 }
 async function checkRestored(tx: Tx, schema: string, role: string, snapshot: SchemaSnapshot) {
+  await asApp(tx,schema,role);
   const actual = {objects:await inspectSchema(tx,schema), migrations:await readBaseline(tx,schema)};
   if (schemaSnapshotDigest(actual) !== schemaSnapshotDigest(snapshot)) changed();
-  await asApp(tx,schema,role);
   for (const table of actual.objects.filter(o => o.kind === "table")) {
     const [result] = await tx.unsafe<{ occupied: boolean }[]>(
       `select exists (select 1 from only ${ident(schema)}.${ident(table.name)}) as occupied`,
@@ -185,7 +185,19 @@ export async function restoreSchemaSnapshot(
     // A concurrent foreign resource must never receive permissions or a new
     // password. Ordinary deployment enables login with a fresh password later.
     await tx.unsafe(`create schema ${ident(schema)}`);
+    const [{selfGrant}] = await tx<{selfGrant: string | null}[]>`
+      select current_setting('createrole_self_grant', true) as "selfGrant"
+    `;
+    // PostgreSQL 16+ grants the creator ADMIN, but not SET, by default.
+    // Grant SET for this new role only, without inheriting its privileges.
+    if (selfGrant !== null) await tx`select set_config('createrole_self_grant', 'set', true)`;
     await tx.unsafe(`create role ${ident(role)} nologin`);
+    if (selfGrant === null) {
+      // Older versions have no separate SET membership option.
+      await tx.unsafe(`grant ${ident(role)} to current_user`);
+    } else {
+      await tx`select set_config('createrole_self_grant', ${selfGrant}, true)`;
+    }
     await ensureAppSchema(async ddl => { await tx.unsafe(ddl); }, {
       appId:app.appId,slug:app.slug,baseUrl:url,password:"",preserveExistingPassword:true,
     });

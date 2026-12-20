@@ -70,6 +70,38 @@ test("copies current schema and baseline without business data, then applies onl
   assert.equal((await sql.unsafe(`select count(*)::int from ${src}.items`))[0].count, 1);
 }));
 
+test("restores and verifies with a non-superuser provisioner and default role settings", pg, async () => {
+  const admin = postgres(url!, { onnotice: () => {} });
+  const provisioner = `copy_fixture_${randomUUID().replaceAll("-", "")}`;
+  const password = randomUUID();
+  const copy = {orgId:randomUUID(), appId:randomUUID(), slug:"snapshot_test"};
+  const database = orgDatabaseName(copy.orgId);
+  const targetRole = appRoleName(copy.appId);
+  const job = randomUUID();
+  const snapshot = {objects:[], migrations:[]};
+  const provisionerUrl = new URL(url!);
+  provisionerUrl.username = provisioner;
+  provisionerUrl.password = password;
+  try {
+    await admin.unsafe(`create role ${provisioner} login createdb createrole password '${password}'`);
+    await restoreSchemaSnapshot(provisionerUrl.href, copy, job, snapshot);
+    await verifySchemaSnapshot(provisionerUrl.href, copy, job, snapshot);
+    const [membership] = await admin`
+      select current_setting('server_version_num')::int >= 160000 as separate_set,
+             pg_has_role(${provisioner}, ${targetRole}, 'USAGE') as inherited
+    `;
+    if (membership.separate_set) assert.equal(membership.inherited, false);
+    await cleanupSchemaSnapshot(provisionerUrl.href, copy, job);
+    const [state] = await admin`select to_regrole(${targetRole}) is null as removed`;
+    assert.equal(state.removed, true);
+  } finally {
+    await admin.unsafe(`drop database if exists ${database}`);
+    await admin.unsafe(`drop role if exists ${targetRole}`);
+    await admin.unsafe(`drop role if exists ${provisioner}`);
+    await admin.end();
+  }
+});
+
 test("rejects baseline divergence, cross-schema dependencies, and unsupported row policies", pg, () => fixture(async ({source, sql}) => {
   const sch = appSchemaName(source.slug, source.appId);
   await assert.rejects(captureSchemaSnapshot(url!, source, []), /migration/i);
