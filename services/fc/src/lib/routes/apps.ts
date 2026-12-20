@@ -1,3 +1,4 @@
+import { validateAppCopyInput } from "../app-copy/service.js";
 import { APP_FC_QUERY_KEYS } from "../provisioning/app-fc-observability.js";
 import { MAX_APP_SQL_BODY_BYTES } from "../provisioning/app-data-sql-contract.js";
 import { makeUndeployStore, runAppUndeployTick } from "../app-undeploy-runner.js";
@@ -112,6 +113,19 @@ export function appTickDeps(overrides: Record<string, unknown> = {}): any {
   };
 }
 
+function appCopyUuid(value: unknown, field: string): string {
+  if (typeof value !== "string" || value.length !== 36 || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)) {
+    throw new ApiError(400, "validation_failed", `${field} must be a UUID`);
+  }
+  return value.toLowerCase();
+}
+
+function requireAppCopyWorker(available: (() => boolean) | undefined): void {
+  if (available?.() !== true) {
+    throw new ApiError(503, "app_copy_unavailable", "App copying is currently unavailable.");
+  }
+}
+
 export function registerApps(router, tickDeps: any = appTickDeps()) {
   const forgeHeartbeat: ForgeHeartbeat | null = tickDeps.forgeHeartbeat ?? null;
   router.get("/v1/apps", async (ctx) => {
@@ -149,6 +163,39 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     const appId = decodeURIComponent(ctx.params.appId);
     const out = await ctx.repository.getApp(appId);
     if (!out) throw new ApiError(404, "not_found", "app not found");
+    return { body: out };
+  });
+
+  router.get("/v1/apps/:appId/copy-targets", async (ctx) => {
+    requireAppCopyWorker(tickDeps.appCopyAvailable);
+    const appId = appCopyUuid(ctx.params.appId, "appId");
+    const cursor = ctx.query.get("cursor");
+    const page = await ctx.repository.listAppCopyTargets(appId, {
+      cursor: cursor === null ? null : appCopyUuid(cursor, "cursor"),
+      limit: parseLimit(ctx.query.get("limit")),
+    });
+    return { body: page };
+  });
+
+  router.post("/v1/apps/:appId/copies", async (ctx) => {
+    requireAppCopyWorker(tickDeps.appCopyAvailable);
+    const appId = appCopyUuid(ctx.params.appId, "appId");
+    const body = ctx.json ?? {};
+    const input = {
+      targetTeamId: appCopyUuid(body.targetTeamId, "targetTeamId"),
+      name: body.name,
+      sharedContentConfirmed: body.sharedContentConfirmed,
+      idempotencyKey: ctx.getHeader("Idempotency-Key"),
+    };
+    validateAppCopyInput(input);
+    return { statusCode: 202, body: await ctx.repository.startAppCopy(appId, input) };
+  });
+
+  router.get("/v1/apps/:appId/copies/:copyId", async (ctx) => {
+    const appId = appCopyUuid(ctx.params.appId, "appId");
+    const copyId = appCopyUuid(ctx.params.copyId, "copyId");
+    const out = await ctx.repository.getAppCopy(appId, copyId);
+    if (!out) throw new ApiError(404, "not_found", "copy job not found");
     return { body: out };
   });
 

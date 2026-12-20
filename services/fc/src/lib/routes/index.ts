@@ -37,7 +37,7 @@ import { registerOrgRoles } from "./org-roles.js";
 import { registerAdmin } from "./admin.js";
 import { registerWikiMaintainer } from "./wiki-maintainer.js";
 
-export function registerAllRoutes(router) {
+export function registerAllRoutes(router, appCopyAvailable?: () => boolean) {
   registerAuth(router);
   // Owns /v1/auth/sso/* and /v1/teams/:teamId/sso/*; the team-scoped half must
   // precede workspaces' broader team match, like every team module below.
@@ -46,7 +46,7 @@ export function registerAllRoutes(router) {
   registerAccount(router);
   registerTeams(router);
   registerSessions(router);
-  registerApps(router, appTickDeps({ forgeHeartbeat: forgeHeartbeatFromEnv() }));
+  registerApps(router, appTickDeps({ forgeHeartbeat: forgeHeartbeatFromEnv(), appCopyAvailable }));
   registerAppGitRoutes(router);
   registerGit(router);
   registerMessages(router);

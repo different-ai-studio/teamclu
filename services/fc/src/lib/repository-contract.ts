@@ -1,5 +1,18 @@
 import type { AppDataSqlResult, AppDataTableDetails } from "./provisioning/app-data-sql-contract.js";
 
+import type { CopyJobView, CopyRequest } from "./app-copy/contract.js";
+
+export type AppCopyInput = Omit<CopyRequest, "userId" | "sourceAppId">;
+
+export interface AppCopyRepository {
+  listAppCopyTargets(appId: string, page: { cursor: string | null; limit: number }): Promise<{
+    items: Array<{ id: string; name: string }>;
+    nextCursor: string | null;
+  }>;
+  startAppCopy(appId: string, input: AppCopyInput): Promise<CopyJobView>;
+  getAppCopy(appId: string, copyId: string): Promise<CopyJobView | null>;
+}
+
 /** App-scoped workbench methods served by the caller's business repository. */
 export interface AppDataSqlRepository {
   runAppDataSql(appId: string, input: unknown): Promise<AppDataSqlResult | null>;
