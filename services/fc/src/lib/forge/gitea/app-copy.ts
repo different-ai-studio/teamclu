@@ -1,3 +1,5 @@
+import type { CopyGit, GitCopySource, GitCopyTarget } from "../../app-copy/contract.js";
+export type { GitCopySource, GitCopyTarget } from "../../app-copy/contract.js";
 import { COPY_GIT_OBJECT_ID, inspectPinnedGit, transferPinnedGit } from "../../app-copy/git-snapshot.js";
 import { ApiError } from "../../http-utils.js";
 import { appRepoName, GITEA_AUTH_KIND, giteaOrgName, makeGiteaClient, repoOwnerFromRemote, type GiteaConfig } from "./client.js";
@@ -5,21 +7,6 @@ import { giteaAccountAuthEnabled } from "./sync-runner.js";
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const TARGET_BRANCH = "main";
-
-export interface GitCopySource {
-  appId: string;
-  orgId: string;
-  gitRemoteUrl: string | null;
-  gitAuthKind: string | null;
-}
-
-export interface GitCopyTarget {
-  appId: string;
-  orgId: string;
-  jobId: string;
-  /** Resolved once before the target write and pinned in the task. */
-  owner: string;
-}
 
 type Repo = {
   name?: string;
@@ -164,6 +151,7 @@ export function makeGitCopyForge(config: GiteaConfig, options: {
   }
 
   return {
+    sourceOwner,
     targetOwner(orgId: string): string {
       if (!UUID.test(orgId)) targetConflict();
       return accountAuth ? giteaOrgName(orgId) : config.owner;
@@ -216,7 +204,7 @@ export function makeGitCopyForge(config: GiteaConfig, options: {
       const response = await api(apiRepo(target.owner, target.appId), signal, { method: "DELETE" });
       if (!response.ok && response.status !== 404) unavailable();
     },
-  };
+  } satisfies CopyGit;
 }
 
 export type GitCopyForge = ReturnType<typeof makeGitCopyForge>;

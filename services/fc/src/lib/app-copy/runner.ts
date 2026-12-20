@@ -1,8 +1,6 @@
 import { ApiError } from "../http-utils.js";
 import { needsDatabase } from "../validation/app-type.js";
-import { repoOwnerFromRemote } from "../forge/gitea/client.js";
-import type { GitCopyForge, GitCopySource, GitCopyTarget } from "../forge/gitea/app-copy.js";
-import type { CopyJob, CopyResources, CopyStage } from "./contract.js";
+import type { CopyGit, CopyJob, CopyResources, CopyStage, GitCopySource, GitCopyTarget } from "./contract.js";
 import * as postgres from "./postgres-snapshot.js";
 import { CopyLeaseLost } from "./store.js";
 
@@ -26,7 +24,7 @@ export interface CopyRunnerStore {
 
 export interface CopyRunnerDeps {
   store: CopyRunnerStore;
-  git: GitCopyForge;
+  git: CopyGit;
   db: Pick<typeof postgres, "captureSchemaSnapshot" | "restoreSchemaSnapshot" | "verifySchemaSnapshot" | "cleanupSchemaSnapshot">;
   adminUrl(profile: string | null): string | undefined;
   targetProfile(org: string): string | null;
@@ -67,7 +65,7 @@ async function currentSource(deps: CopyRunnerDeps, job: CopyJob): Promise<CopySo
   if (!source) return sourceChanged();
   const pin = job.resources;
   if (pin.sourceCommitSha && (pin.sourceOrgId !== source.orgId || pin.sourceSlug !== source.slug
-    || pin.sourceInfraProfile !== source.infraProfile || pin.sourceGitOwner !== repoOwnerFromRemote(source.gitRemoteUrl))) {
+    || pin.sourceInfraProfile !== source.infraProfile || pin.sourceGitOwner !== deps.git.sourceOwner(source))) {
     sourceChanged();
   }
   return source;
@@ -103,7 +101,7 @@ async function advance(deps: CopyRunnerDeps, job: CopyJob, lease: string, signal
       const pin = await git.pinSource(source, signal);
       return checkpoint("snapshot_pinned", {
         sourceCommitSha: pin.commitSha, sourceOrgId: source.orgId, sourceSlug: source.slug,
-        sourceInfraProfile: source.infraProfile, sourceGitOwner: expected(repoOwnerFromRemote(source.gitRemoteUrl) ?? undefined),
+        sourceInfraProfile: source.infraProfile, sourceGitOwner: git.sourceOwner(source),
         targetInfraProfile: deps.targetProfile(job.targetOrgId), targetGitOwner: git.targetOwner(job.targetOrgId),
       });
     }

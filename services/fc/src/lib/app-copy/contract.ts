@@ -1,3 +1,5 @@
+import type { AppMigration } from "../provisioning/app-migrations.js";
+
 export type CopyStatus = "queued" | "running" | "cleanup_pending" | "failed" | "succeeded";
 export type CopyStage = "queued" | "snapshot_pinned" | "snapshot_validated" | "git_ready" | "schema_ready" | "verified" | "cleanup" | "complete";
 
@@ -49,4 +51,30 @@ export interface CopyJob extends CopyRequest {
   leaseToken: string | null;
   leaseUntil: string | null;
   errorCode?: string;
+}
+
+export interface GitCopySource {
+  appId: string;
+  orgId: string;
+  gitRemoteUrl: string | null;
+  gitAuthKind: string | null;
+}
+
+export interface GitCopyTarget {
+  appId: string;
+  orgId: string;
+  jobId: string;
+  owner: string;
+}
+
+export interface CopyGit {
+  sourceOwner(source: GitCopySource): string;
+  targetOwner(orgId: string): string;
+  pinSource(source: GitCopySource, signal?: AbortSignal): Promise<{defaultBranch: string; commitSha: string}>;
+  inspectSource(source: GitCopySource, sha: string, signal?: AbortSignal): Promise<{treeId: string; migrations: AppMigration[]}>;
+  transfer(source: GitCopySource, sha: string, target: GitCopyTarget, tree: string, signal?: AbortSignal): Promise<{
+    treeId: string; targetCommitSha: string; remoteUrl: string;
+  }>;
+  verifyTarget(target: GitCopyTarget, commitSha: string, signal?: AbortSignal): Promise<void>;
+  cleanup(target: GitCopyTarget, signal?: AbortSignal): Promise<void>;
 }

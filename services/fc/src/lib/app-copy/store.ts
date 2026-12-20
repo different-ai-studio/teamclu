@@ -141,6 +141,10 @@ export class CopyStore {
     return jobFrom(read(await this.client.rpc("app_copy_claim", { p_until: leaseUntil.toISOString() })));
   }
 
+  async sweepExpiredSnapshots(): Promise<void> {
+    read(await this.client.rpc("app_copy_sweep_expired_snapshots", {}));
+  }
+
   async source(id: string): Promise<CopySource | null> {
     return read(await this.client.rpc("app_copy_worker_source", {p_app: id})) as CopySource | null;
   }

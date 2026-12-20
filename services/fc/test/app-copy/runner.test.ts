@@ -36,6 +36,7 @@ function fixture() {
   const deps: CopyRunnerDeps = {
     store, targetProfile: () => "target-profile", adminUrl: () => "pg",
     git: {
+      sourceOwner: () => "source-owner",
       targetOwner: () => "target-owner",
       async pinSource() { calls.push("pin"); return { commitSha:"a".repeat(40), defaultBranch:"main" }; },
       async inspectSource() { calls.push("inspect"); return { treeId:"b".repeat(40), migrations:[] }; },

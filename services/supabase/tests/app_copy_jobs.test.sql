@@ -1,5 +1,5 @@
 begin;
-select plan(54);
+select plan(59);
 
 insert into public.orgs (id, name) values
   ('00000000-0000-0000-0064-0000000000fa', 'P2.3 org A'),
@@ -184,5 +184,27 @@ select ok((select copy_infra_pinned and copy_deployment_pending and infra_profil
   from amux.apps where id = (select target_app_id from worker_claim))
   and not exists(select 1 from amux.app_copy_snapshots where job_id = (select id from worker_claim)),
   'publication pins even a default profile, sets the deployment gate, and releases snapshot');
+
+create temp table worker_retention as select * from pg_temp.enqueue('worker-retention', 'Retention');
+update amux.app_copy_jobs set status = 'running', stage = 'snapshot_validated', lease_token = gen_random_uuid(),
+  lease_until = clock_timestamp() + interval '1 minute', resources = '{"targetGitOwner":"target"}'
+  where id in (select id from worker_retention);
+insert into amux.app_copy_snapshots (job_id,snapshot) select id, '{}'::jsonb from worker_retention;
+select amux.app_copy_transition((select id from worker_retention), (select lease_token from amux.app_copy_jobs
+  where id in (select id from worker_retention)), 'fail','app_copy_not_authorized', null);
+select ok(not exists(select 1 from amux.app_copy_snapshots where job_id in (select id from worker_retention)),
+  'cleanup-pending task loses artifact immediately');
+select is((select resources->>'targetGitOwner' from amux.app_copy_jobs where id in (select id from worker_retention)),
+  'target','cleanup retains ownership metadata');
+create temp table worker_expired as select * from pg_temp.enqueue('worker-expired', 'Expired');
+update amux.app_copy_jobs set status = 'running', stage = 'snapshot_validated', lease_token = gen_random_uuid(),
+  lease_until = clock_timestamp() + interval '1 minute' where id in (select id from worker_expired);
+insert into amux.app_copy_snapshots (job_id,snapshot,expires_at)
+  select id, '{}'::jsonb, clock_timestamp()-interval '1 minute' from worker_expired;
+select is(amux.app_copy_worker_snapshot((select id from worker_expired), (select lease_token from amux.app_copy_jobs
+  where id in (select id from worker_expired))),null::jsonb,'current lease cannot recover expired schema text');
+select is(amux.app_copy_sweep_expired_snapshots(),1,'bounded sweep removes expired schema payload');
+select is((select status from amux.app_copy_jobs where id in (select id from worker_expired)), 'running',
+  'expiry preserves active task metadata for reconciliation');
 select * from finish();
 rollback;

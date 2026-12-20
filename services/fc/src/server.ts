@@ -1,8 +1,8 @@
 import { serve } from "@hono/node-server";
 import { createApp } from "./app.js";
-import { appCopyRuntimeFromEnv } from "./lib/app-copy/runtime.js";
 import {
   makeBusinessRepoFactory,
+  appCopyRuntimeFromEnv,
   configuredSsoService,
   makeAuthRepoFactory,
   makeSystemRepoFactory,
