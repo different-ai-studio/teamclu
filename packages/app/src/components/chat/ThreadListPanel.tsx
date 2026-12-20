@@ -2,6 +2,7 @@ import * as React from "react";
 import { useTranslation } from "react-i18next";
 import { Loader2, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { NATIVE_SCROLLBAR_CLASS } from "@/lib/ui/native-scrollbar";
 import { useThreadListPanelStore } from "@/stores/thread-list-panel-store";
 import { useThreadPanelStore } from "@/stores/thread-panel-store";
 import { useSessionMessageStore } from "@/stores/session-message-store";
@@ -135,7 +136,7 @@ export function ThreadListPanel({ parentSessionId }: { parentSessionId: string }
           </button>
         </header>
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
+        <div className={cn("min-h-0 flex-1 overflow-y-auto px-2 py-2", NATIVE_SCROLLBAR_CLASS)}>
           {loading && summaries.length === 0 ? (
             <div className="flex items-center justify-center gap-2 py-8 text-[12.5px] text-muted-foreground">
               <Loader2 className="h-4 w-4 animate-spin" />

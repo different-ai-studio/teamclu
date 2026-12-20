@@ -849,17 +849,67 @@ export function WeComChannel() {
                 {/* Per-bot connection status */}
                 {bot.botId && (
                   status?.connected ? (
-                    <div className="flex items-center gap-2 text-xs text-emerald-600 dark:text-emerald-400">
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      {t('settings.channels.wecom.botConnected', 'Connected')}
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 text-xs text-emerald-600 dark:text-emerald-400">
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        {t('settings.channels.wecom.botConnected', 'Connected')}
+                      </div>
+                      {status.lastFrameAt ? (
+                        <p className="text-[11px] text-faint">
+                          {t('settings.channels.wecom.lastFrameAt', 'Last frame')}{' '}
+                          <span className="font-mono">{status.lastFrameAt}</span>
+                        </p>
+                      ) : null}
                     </div>
                   ) : (
-                    <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                      <AlertCircle className="h-3.5 w-3.5" />
-                      {t('settings.channels.wecom.botDisconnected', 'Disconnected')}
-                      {status?.error ? <span className="text-red-600">— {status.error}</span> : null}
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                        <AlertCircle className="h-3.5 w-3.5" />
+                        {t('settings.channels.wecom.botDisconnected', 'Disconnected')}
+                        {status?.error ? <span className="text-red-600">— {status.error}</span> : null}
+                      </div>
+                      {status?.lastFrameAt ? (
+                        <p className="text-[11px] text-faint">
+                          {t('settings.channels.wecom.lastFrameAt', 'Last frame')}{' '}
+                          <span className="font-mono">{status.lastFrameAt}</span>
+                        </p>
+                      ) : null}
                     </div>
                   )
+                )}
+                {bot.botId && (status?.servedByAgentName || status?.servedByDeviceId) && (
+                  <p className="text-xs text-muted-foreground" data-testid={`wecom-bot-serving-${botId}`}>
+                    {status.servedByThisDevice
+                      ? t('settings.channels.wecom.servedByThisDevice', {
+                          defaultValue: 'Served by {{agent}} on this device',
+                          agent: status.servedByAgentName || status.servedByAgentId || 'this agent',
+                        })
+                      : t('settings.channels.wecom.servedByOtherDevice', {
+                          defaultValue: 'Served by {{agent}} on device {{device}}',
+                          agent: status.servedByAgentName || status.servedByAgentId || 'another agent',
+                          device: status.servedByDeviceId || 'another device',
+                        })}
+                  </p>
+                )}
+                {bot.botId && status && status.servedByThisDevice === false && (status.servedByAgentId || status.servedByDeviceId) && (
+                  <div className="flex items-center justify-between gap-2 rounded-md border border-border-soft bg-panel px-3 py-2">
+                    <p className="text-xs text-ink-2">
+                      {t(
+                        'settings.channels.wecom.botInUseElsewhere',
+                        'This bot is already connected on another device. Saving here will be refused unless you take over.',
+                      )}
+                    </p>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      data-testid={`wecom-bot-takeover-${botId}`}
+                      onClick={() => {
+                        void saveWecomConfig(localConfig, true)
+                      }}
+                    >
+                      {t('settings.channels.wecom.takeOverBot', 'Take over')}
+                    </Button>
+                  </div>
                 )}
 
                 {/* Bot ID */}

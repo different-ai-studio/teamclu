@@ -51,7 +51,7 @@ the workloads.
 
 Check the run summary for the GitOps PRs and rollout verification. If the run
 fails, check current Argo and ledger state before retrying. Use **Re-run all
-jobs** so both artifacts match the new run attempt.
+jobs** so the image artifacts match the new run attempt.
 
 To preview the Cloud API and Platform DB release plan, dispatch from `dev`
 with `hangzhou_dev_dry_run` enabled and select `cloud-api` or `db-migrate`.
@@ -62,13 +62,69 @@ selection is path-based, so even a README change under
 `deploy/db-migrate-psql/` selects the migration image.
 See the [migration runner contract](../../deploy/db-migrate-psql/README.md).
 
+### Ops MCP and daemon
+
+On a protected `dev` push with `HANGZHOU_DEV_GITOPS_RELEASE_ENABLED=true`,
+**Release Hangzhou dev** uses the successful `ops-mcp` and `amuxd` build
+artifacts selected for that run. Cloud API and migrations run first if selected.
+
+1. Match the build's `image.json` source SHA and digest to the GitOps PR for
+   each workload. The bot updates `workload.yaml` and `release.json` in
+   `teamclu-service/<service>/dev/`, then merges after **validate** passes
+   for that PR head.
+2. Record the GitOps merge SHA. Verify Argo is Synced and Healthy and the
+   Ready Pods' actual `imageID` values match the build digest. Look for
+   `Ready Pod imageID verified` in the release log. For Ops MCP, run the
+   [dev smoke](#ops-mcp-dev-smoke). For amuxd, check the loopback readiness probe.
+3. If GitOps CI fails, the PR stays unmerged. Resolve the cause and use
+   **Re-run all jobs**. If the PR already merged, check Argo and the running
+   digest before retrying. A replay of the same SHA and digest rechecks the
+   rollout without opening another PR.
+4. To verify the old-build guard, re-run an older build after a newer digest
+   is Ready. Expect `Dev <service> source predates the current release.`,
+   no new PR for that workload, and the same newer Ready Pod digest.
+   [Ops MCP replay](https://github.com/different-ai-studio/teamclu/actions/runs/50439593667/attempts/3)
+   · [Daemon replay](https://github.com/different-ai-studio/teamclu/actions/runs/50435296494/attempts/4)
+
+The `hangzhou_dev_dry_run` preview still publishes the selected image to ACR
+and uses read-only GitOps credentials. Desktop QA uses a separately built
+candidate for its bundled daemon.
+
+#### Rotate the Argo CD read-only tokens
+
+Both secrets are in the TeamClu GitHub environment `hangzhou-dev-release`.
+Each AppProject's `github-actions-observer` grants `applications, get` only.
+
+| Secret | AppProject | Applications |
+| --- | --- | --- |
+| `ARGOCD_DEV_OPS_MCP_AUTH_TOKEN` | `teamclu-dev-ops-mcp` | `teamclu-dev-ops-mcp` |
+| `ARGOCD_DEV_AUTH_TOKEN` | `teamclu-dev-workloads` | `teamclu-dev-amuxd`, `teamclu-dev-cloud-api`, `teamclu-dev-db-migrations` |
+
+1. Before expiry, use the authorized private Argo admin session to issue a
+   fresh token for the same role. Set a unique ID and finite expiry
+   (90 days is `2160h`). Save the value securely at creation.
+2. On `https://argocd.teamclu.cn`, verify the new token can read each allowed
+   Application and the workload resource trees. Use
+   `appNamespace=argocd&project=<project>` on requests under
+   `/api/v1/applications/<app>`. DB migrations expose the Application and
+   individual resources only. A read of an exposed app in the other
+   project with its actual project parameter must return 403.
+3. Update only the matching secret in `hangzhou-dev-release`. Keep the old
+   token valid until in-flight runs finish and a real dev release verifies
+   the rollout with the new secret. A dry-run does not load the secret.
+4. Revoke the old token in the private admin session. With Argo CD 3.6.1,
+   CLI deletion uses the old token's Unix issued-at time. If tokens share
+   that second, have the k8s owner revoke by exact ID. Verify the old ID is
+   gone and the new token still passes the read checks.
+   [Argo CD project token commands](https://argo-cd.readthedocs.io/en/stable/user-guide/projects/)
+   · [Argo CD 3.6.1 CLI](https://github.com/argoproj/argo-cd/blob/v3.6.1/cmd/argocd/commands/project_role.go)
+
 ### Other dev workloads and configuration
 
-AI Gateway, Ops MCP and amuxd image builds do not use the Cloud API/DB
-automatic rollout. For an affected service, follow its reviewed dev GitOps
-rollout through `teamclu-k8s` and pin the image by digest. Apply standalone
-RAM, K8s configuration and Secret changes through the relevant owner and PR.
-Check that rendered changes target the intended dev workload and namespace.
+AI Gateway follows its reviewed dev GitOps rollout through `teamclu-k8s`.
+Apply standalone RAM, Kubernetes configuration and Secret changes through the
+relevant owner and PR. Check that rendered changes target the intended dev
+workload and namespace.
 
 ### When the candidate has no new rollout
 
@@ -98,6 +154,8 @@ if the actual dependency or rollout order differs from the plan. The
 records to plan promotion to `main`.
 
 ## Ops MCP dev smoke
+
+For client setup and read-only queries, see the [Ops MCP connection guide](../../services/ops-mcp/README.md) and select `ops-mcp-dev`.
 
 - Use `https://ops-mcp.dev.teamclu.cn`. Over TLS,
   `/.well-known/oauth-protected-resource/mcp` and
@@ -131,3 +189,42 @@ Public OAuth smoke passed. After a new WeCom login, the dev session listed
 `99a995f5-21ba-4880-9658-8bfe0570e731` on the new Pod. Studio returned
 `teamclu_dev_studio_reader` with `transaction_read_only=on`.
 This receipt covers the separate Ops MCP GitOps rollout.
+
+## Desktop deployment Git synchronization (2026-12-19)
+
+[Issue #2266](https://github.com/different-ai-studio/teamclu/issues/2266) was
+addressed by [PR #2547](https://github.com/different-ai-studio/teamclu/pull/2547)
+and [PR #2614](https://github.com/different-ai-studio/teamclu/pull/2614).
+The desktop and daemon release source was
+`bf5342a57c4f6f03a1b7882356725f42f7f8cc96`, which includes the follow-up merge
+`a7cb3a5c439f2935c18bc5ca61a9ffa5ec104973`.
+
+- QA downloaded the [macOS arm64 dev desktop artifact](https://github.com/different-ai-studio/teamclu/actions/runs/50433865000/artifacts/17288322742)
+  from GitHub Actions and verified its archive checksum and app signature.
+  The archive SHA-256 was
+  `e66ae6067d61c95b96b935a60f5ba579cbe07e6834cda7671bb66b8aa40c636e`.
+  Both the running desktop and its managed local daemon came from that bundle
+  and connected to `https://api.dev.teamclu.cn`.
+- The [ACR build](https://github.com/different-ai-studio/teamclu/actions/runs/50433799669)
+  produced daemon digest
+  `sha256:4555d43ba36ce4143b233fee03743d8168352425a114008c36fb825f39f06f09`.
+  [GitOps PR #430](https://github.com/different-ai-studio/teamclu-k8s/pull/430)
+  pinned it at `3cabe55089006e33d8a5d9b0f2e82af9ff470dfd`.
+  Argo reported Synced and Healthy, and the Ready `teamclu-dev/amuxd` Pod
+  reported the same image digest with zero restarts.
+
+QA clicked the native desktop deployment button on a dedicated dev test app.
+The managed agent checked the local and remote Git state in all three cases.
+
+| Checkout state | Result |
+| --- | --- |
+| Clean and only behind | Passed. The agent recommended `git pull --ff-only`. |
+| Local changes and only behind | Passed. The agent first recommended saving local changes, then fast-forwarding and restoring the saved edits. |
+| Diverged | Passed. The agent recommended resolving the divergence and conflicts manually and identified `--ff-only` as inapplicable. |
+
+Each case stopped before deployment and performed no automatic merge, rebase or
+push. The remote stayed at `16cc2a1`, the live revision stayed at `6c097e8`,
+and the public HTTP response matched the baseline byte for byte. QA restored
+the original checkout branch and preserved its two existing stash entries.
+This run covered the published macOS arm64 desktop refusal path. Successful
+deployment after synchronization and remote-update races were outside this run.

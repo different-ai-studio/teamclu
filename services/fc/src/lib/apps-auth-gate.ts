@@ -5,6 +5,7 @@ import {
   APP_TTL_SECONDS,
   clearSessionCookie,
   consumeAuthCode,
+  isWecomPlaceholderEmail,
   type ConsumeWecomAppCode,
   type AppSessionClaims,
   mintAppSession,
@@ -238,7 +239,8 @@ function accessDeniedPage(email: string, missingRole: boolean): Response {
   return page(
     "无权访问",
     `${statusIcon("lock")}<h1>无权访问</h1>` +
-      `<p class="sub">当前账号：<strong>${esc(email)}</strong></p><p class="sub">${message}</p>` +
+      (email && !isWecomPlaceholderEmail(email) ? `<p class="sub">当前账号：<strong>${esc(email)}</strong></p>` : "") +
+      `<p class="sub">${message}</p>` +
       `<form method="post" action="${esc(APP_AUTH_LOGOUT_PATH)}">` +
       `<button class="btn btn-primary" type="submit">换一个账号</button></form>`,
     403,
@@ -429,10 +431,12 @@ async function renewalCookie(
 }
 
 async function liveWecomSession(
-  session: Pick<AppSessionClaims, "sub" | "wecom">,
+  session: Pick<AppSessionClaims, "sub" | "email" | "wecom">,
   deps: GateDeps,
 ): Promise<boolean> {
   if (!session.wecom?.linkedAt) return true;
+  // A pre-upgrade linked session needs a fresh app code with the verified email.
+  if (isWecomPlaceholderEmail(session.email)) return false;
   return (await deps.checkWecomLink?.(session.sub, session.wecom).catch(() => false)) === true;
 }
 

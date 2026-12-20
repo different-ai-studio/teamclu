@@ -382,28 +382,22 @@ domain, that is usually a sign it is doing two things.
 `lib/__tests__/` keeps the tests that span domains (or test a root module);
 everything else lives in its domain's own `__tests__/`.
 
-### Database schema changes
+### Database access and schema changes
 
-- For Hangzhou Prod read-only inspection by AI agents, use the
-  [TeamClu ops-mcp connection guide](services/ops-mcp/README.md).
-  Studio tools require the `prod_ops` role.
-- For routine Hangzhou production platform RDS schema, RLS and RPC changes,
-  use the approved ACK `db-migrations` Job with `teamclu_platform_admin`.
-  Keep the reviewed migration SQL and relevant pgTAP tests under
-  `services/supabase/`. Verify the Job, ledger and affected behavior under the
-  [Hangzhou production runbook](docs/release/hangzhou-production.md).
-- For live Supabase schema/RLS/RPC changes in other environments, use the
-  configured Supabase MCP first. Do not silently switch to `supabase db push`,
-  `psql`, REST calls, or ad-hoc scripts when the user asked for MCP.
-- In those environments, if the Supabase MCP is not exposed in the current
-  Codex tool list, or it is configured but unusable because auth is
-  unsupported/missing, say that explicitly and stop for MCP setup instead
-  of pretending the live database was changed.
-- Keep the matching migration and pgTAP test under `services/supabase/` even
-  when applying the same SQL through MCP, so local and live schemas do not
-  diverge.
-- After applying via MCP, verify the changed columns/functions/policies with
-  a read-only MCP query before telling the user the live schema is updated.
+- Supabase MCP is retired for TeamClu. Do not configure or use it for TeamClu
+  queries or migrations.
+- For read-only database inspection in Hangzhou Dev and Prod, connect to the
+  matching environment using the [TeamClu Ops MCP guide](services/ops-mcp/README.md).
+  Authorized members with `prod_ops` can query business tables with `execute_sql`.
+- For schema, RLS, and RPC changes, keep the reviewed migration SQL and
+  relevant pgTAP tests under `services/supabase/`. Follow the
+  [Hangzhou Dev release guide](docs/release/hangzhou-dev.md) or the
+  [Hangzhou Prod runbook](docs/release/hangzhou-production.md) for deployment
+  and verification. The Prod platform RDS runner is the approved ACK
+  `db-migrations` Job using `teamclu_platform_admin`. Use the target
+  environment's documented migration procedure for other deployments.
+- Verify the migration ledger and affected behavior through the environment's
+  release procedure. Use Ops MCP for read-only Hangzhou business-data checks.
 
 ---
 

@@ -258,12 +258,12 @@ export function ChatPanel({ compact = false }: ChatPanelProps) {
           });
           if (outcome === "already-stopped") {
             toast.info(
-              t("chat.interruptAlreadyStopped", "agent 已经不在运行，这次回复已结束"),
+              t("chat.interruptAlreadyStopped", "智能体已经不在运行，这次回复已结束"),
             );
           }
         } catch (error) {
           toast.error(
-            t("chat.interruptFailed", "无法打断 agent 回复"),
+            t("chat.interruptFailed", "无法打断智能体回复"),
             {
               description:
                 error instanceof Error ? error.message : String(error),
@@ -586,7 +586,7 @@ export function ChatPanel({ compact = false }: ChatPanelProps) {
         ...(reason === "no_agent"
           ? {
               action: {
-                label: t("chat.quickSessionSetDefaultAgent", "去设置默认 Agent"),
+                label: t("chat.quickSessionSetDefaultAgent", "去设置默认智能体"),
                 onClick: () => useUIStore.getState().openSettings("daemonGeneral"),
               },
             }

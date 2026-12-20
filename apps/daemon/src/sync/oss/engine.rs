@@ -117,6 +117,11 @@ pub struct TickOptions {
     /// anywhere removes the guard, and this is the guard whose failure mode
     /// reaches other people's machines.
     pub allow_bulk_delete: bool,
+    /// Ask the server about uploads even when a quota hold has not elapsed.
+    ///
+    /// Set when a person clicked Sync. The timer and the file watcher leave it
+    /// false, so a team that is over its ceiling is not re-prepared every tick.
+    pub probe_quota: bool,
 }
 
 /// Max concurrent direct-to-OSS blob transfers (PUT on push, GET on pull). OSS
@@ -159,6 +164,10 @@ pub struct TickResult {
     /// [`MAX_DELETES_PER_TICK`]. A partially applied mass deletion is the worst
     /// of both: the files are gone for everyone AND the cause is harder to see.
     pub blocked_deletes: Option<u32>,
+    /// Set when the team is at its byte or file ceiling. Uploads are held;
+    /// the tick itself still succeeds so pulls and deletes keep running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_exceeded: Option<crate::sync::oss::error::QuotaExceeded>,
 }
 
 /// Run a full sync tick: PULL then PUSH (spec §4.3), reporting how far it has
@@ -460,10 +469,8 @@ pub async fn tick_with_progress(
         let now = now_secs();
         let before = all_dirty.len();
         all_dirty.retain(|p| !state.is_forbidden_now(p, now));
-        let (kept, held) = crate::sync::oss::state::split_write_denied(
-            all_dirty,
-            &state.write_denied_prefixes,
-        );
+        let (kept, held) =
+            crate::sync::oss::state::split_write_denied(all_dirty, &state.write_denied_prefixes);
         all_dirty = kept;
         if !held.is_empty() {
             tracing::info!(
@@ -500,17 +507,42 @@ pub async fn tick_with_progress(
 
     // Batched PUSH (upload) — collect → prepare-batch → concurrent blob PUT →
     // complete-batch → per-item apply. Falls back to per-file on a pre-batch FC.
-    progress.report(SyncPhase::Pushing, 0, all_dirty.len() as u32);
-    let push_stats = push_phase(
-        content_root,
-        team_id,
-        key.as_ref(),
-        fc,
-        &mut state,
-        all_dirty,
-        progress,
-    )
-    .await;
+    //
+    // A ceiling observed on an earlier tick holds the uploads. Preparing every
+    // pending file again is the per-file 422 flood. Deletes still run below,
+    // so freeing space is not stuck behind the hold. A person clicking Sync
+    // sets `probe_quota` and asks immediately.
+    let now = now_secs();
+    let skip_push = state.quota_holding(now) && !opts.probe_quota;
+    let push_attempted = !skip_push;
+    progress.report(
+        SyncPhase::Pushing,
+        0,
+        if skip_push { 0 } else { all_dirty.len() as u32 },
+    );
+    let push_stats = if skip_push {
+        tracing::debug!(
+            team_id,
+            held = all_dirty.len(),
+            retry_at = state.quota_block.as_ref().map(|b| b.retry_at),
+            "[oss_sync] uploads held: team quota exceeded"
+        );
+        PhaseStats {
+            quota: state.quota_block.as_ref().map(|b| b.snapshot()),
+            ..PhaseStats::default()
+        }
+    } else {
+        push_phase(
+            content_root,
+            team_id,
+            key.as_ref(),
+            fc,
+            &mut state,
+            all_dirty,
+            progress,
+        )
+        .await
+    };
 
     // Propagate local deletions: a previously-synced file that is absent from the
     // current scan was deleted locally → emit a server-side tombstone so other
@@ -556,6 +588,26 @@ pub async fn tick_with_progress(
     // condition via the returned error rather than silently dropping the change.
     let deferred = push_stats.deferred + del_stats.deferred;
     let last_transient = push_stats.last_transient.or(del_stats.last_transient);
+    let quota = push_stats.quota.clone().or(del_stats.quota.clone());
+
+    if push_attempted {
+        if let Some(q) = &quota {
+            state.note_quota(q, now);
+            // Drop the per-file "cannot sync" notes. They are the same ceiling
+            // repeated once per path, which is what the panel and the log were
+            // full of.
+            state.push_failures.clear();
+        } else {
+            state.clear_quota();
+        }
+    } else if state.quota_block.is_some() {
+        state.push_failures.clear();
+    }
+    // A tombstone may have freed bytes. Ask again next tick; keep the banner
+    // until that probe is accepted.
+    if del_stats.pushed > 0 {
+        state.release_quota_hold();
+    }
 
     state.touch_sync_at();
     state.save_at(team_id).map_err(SyncError::State)?;
@@ -563,7 +615,9 @@ pub async fn tick_with_progress(
     // Surface persistent rate-limiting rather than silently dropping changes: the
     // deferred files stay dirty and will retry on the next tick. The message keeps
     // the underlying "429/Too Many Requests" text so callers can detect+back off.
-    if deferred > 0 {
+    // A quota refusal is not that: failing the tick would replace the ceiling
+    // with a generic network error and the timer would warn on every interval.
+    if deferred > 0 && quota.is_none() {
         let detail = last_transient
             .map(|e| e.to_string())
             .unwrap_or_else(|| "rate limited".to_string());
@@ -586,6 +640,7 @@ pub async fn tick_with_progress(
         oversize,
         blocked_new_files,
         blocked_deletes,
+        quota_exceeded: quota,
     };
     let _ = pull_failures;
 
@@ -676,6 +731,8 @@ struct PhaseStats {
     conflicts: u32,
     deferred: u32,
     last_transient: Option<SyncError>,
+    /// The first quota refusal seen this phase. Later files are not recorded.
+    quota: Option<crate::sync::oss::error::QuotaExceeded>,
 }
 
 /// Retry a whole-batch FC call on transient (rate-limit / 503) errors, reusing
@@ -831,6 +888,20 @@ fn item_error(status: u16, message: &str) -> SyncError {
     SyncError::Internal(format!("FC item HTTP {status}: {message}"))
 }
 
+/// Remember the team's ceiling once. Further calls in the same phase are silent.
+fn note_quota(stats: &mut PhaseStats, quota: crate::sync::oss::error::QuotaExceeded) {
+    if stats.quota.is_some() {
+        return;
+    }
+    tracing::warn!(
+        kind = %quota.kind,
+        used = quota.used,
+        limit = quota.limit,
+        "[oss_sync] team quota exceeded; not retrying the remaining uploads this tick"
+    );
+    stats.quota = Some(quota);
+}
+
 /// A push failure for one path. See [`record_push_errors`].
 fn record_push_error(
     stats: &mut PhaseStats,
@@ -855,6 +926,12 @@ fn record_push_errors(
     paths: &[&str],
     e: SyncError,
 ) {
+    if let SyncError::QuotaExceeded(quota) = e {
+        // One team-level fact. Not a per-path failure, and not a warn per file:
+        // that is the flood this exists to stop.
+        note_quota(stats, quota);
+        return;
+    }
     if let SyncError::WriteDenied { path_prefix, .. } = &e {
         for path in paths {
             record_write_denied(state, path, path_prefix.as_deref());
@@ -1152,6 +1229,10 @@ async fn pull_phase(
                     // Download is a read. A write refusal here is not a reason
                     // to stop fetching a file the caller is allowed to see.
                 }
+                BatchItemOutcome::Quota(_) => {
+                    // A ceiling is an upload refusal. Quarantining the pull
+                    // would retry it every tick, which is the flood again.
+                }
                 BatchItemOutcome::Err { status, message } => {
                     tracing::warn!("[oss_sync] download {} HTTP {status}: {message}", it.path);
                     state.quarantine(
@@ -1310,12 +1391,23 @@ async fn push_phase(
                         uploaded.fetch_add(1, Ordering::Relaxed) + 1,
                         total,
                     );
+                    // The first refusal is the team's ceiling. The rest of the
+                    // chunk would get the same 422.
+                    if stats.quota.is_some() {
+                        break;
+                    }
+                }
+                if stats.quota.is_some() {
+                    break;
                 }
                 continue;
             }
             Err(e) => {
                 let paths: Vec<&str> = prepared.iter().map(|pu| pu.path.as_str()).collect();
                 record_push_errors(&mut stats, state, "prepare-batch", &paths, e);
+                if stats.quota.is_some() {
+                    break;
+                }
                 continue;
             }
         };
@@ -1375,6 +1467,7 @@ async fn push_phase(
                 BatchItemOutcome::WriteDenied { path_prefix, .. } => {
                     record_write_denied(state, &pu.path, path_prefix.as_deref())
                 }
+                BatchItemOutcome::Quota(quota) => note_quota(&mut stats, quota),
                 BatchItemOutcome::Err { status, message } => record_push_error(
                     &mut stats,
                     state,
@@ -1401,7 +1494,13 @@ async fn push_phase(
         }
 
         // Stage 3: complete-batch (CAS) for everything whose blob is in place.
+        // A quota refusal still completes the items this batch already accepted
+        // (an edit the server charged nothing for). It does not start another
+        // prepare.
         if ready.is_empty() {
+            if stats.quota.is_some() {
+                break;
+            }
             continue;
         }
         let session_ids: Vec<String> = ready.iter().map(|r| r.session_id.clone()).collect();
@@ -1482,6 +1581,7 @@ async fn push_phase(
                 BatchItemOutcome::WriteDenied { path_prefix, .. } => {
                     record_write_denied(state, &pu.path, path_prefix.as_deref())
                 }
+                BatchItemOutcome::Quota(quota) => note_quota(&mut stats, quota),
                 BatchItemOutcome::Err { status, message } => record_push_error(
                     &mut stats,
                     state,
@@ -1490,6 +1590,9 @@ async fn push_phase(
                     item_error(status, &message),
                 ),
             }
+        }
+        if stats.quota.is_some() {
+            break;
         }
     }
     stats
@@ -1675,6 +1778,7 @@ async fn delete_phase(
                             Err(SyncError::PathForbidden(message)) => {
                                 record_forbidden(state, "delete", p, &message);
                             }
+                            Err(SyncError::QuotaExceeded(quota)) => note_quota(&mut stats, quota),
                             Err(e) => {
                                 if is_transient(&e) {
                                     stats.deferred += 1;
@@ -1688,7 +1792,9 @@ async fn delete_phase(
                     continue;
                 }
                 Err(e) => {
-                    if is_transient(&e) {
+                    if let SyncError::QuotaExceeded(quota) = e {
+                        note_quota(&mut stats, quota);
+                    } else if is_transient(&e) {
                         stats.deferred += chunk.len() as u32;
                         stats.last_transient = Some(e);
                     } else {
@@ -1714,6 +1820,7 @@ async fn delete_phase(
                 BatchItemOutcome::WriteDenied { path_prefix, .. } => {
                     record_write_denied(state, p, path_prefix.as_deref())
                 }
+                BatchItemOutcome::Quota(quota) => note_quota(&mut stats, quota),
                 BatchItemOutcome::Err { status, message } => {
                     record_item_error(&mut stats, "delete", p, status, &message)
                 }
@@ -1848,6 +1955,12 @@ async fn upload_one(
 /// Treat FC rate-limiting (HTTP 429) and transient unavailability (503 / timeout)
 /// as retryable. These surface as SyncError::Internal/Network carrying the HTTP text.
 fn is_transient(e: &SyncError) -> bool {
+    // Before the substring check. A byte count of 5030 contains "503", and
+    // classifying that as "try again immediately" is how one quota refusal
+    // became a deferred network error on top of the per-file warns.
+    if matches!(e, SyncError::QuotaExceeded(_)) {
+        return false;
+    }
     let m = e.to_string().to_ascii_lowercase();
     m.contains("429")
         || m.contains("too many requests")
@@ -2256,6 +2369,7 @@ mod tests {
             known: Default::default(),
             push_failures: Default::default(),
             write_denied_prefixes: Vec::new(),
+            quota_block: None,
             last_reconcile_at: 0,
             schema_version: 1,
             team_id: "t".into(),
@@ -2763,6 +2877,40 @@ mod tests {
         }));
         assert!(!is_transient(&SyncError::InvalidPath("bad prefix".into())));
         assert!(!is_transient(&SyncError::Auth("forbidden".into())));
+        // The live byte total can contain the digits "503". That must not
+        // make the ceiling look like a 503 to retry in-call.
+        assert!(!is_transient(&SyncError::QuotaExceeded(
+            crate::sync::oss::error::QuotaExceeded {
+                kind: crate::sync::oss::error::QuotaKind::Bytes,
+                used: Some(2_147_485_553),
+                limit: Some(2_147_483_648),
+            }
+        )));
+    }
+
+    #[test]
+    fn a_quota_refusal_is_one_team_fact_not_a_per_file_failure() {
+        let mut state = empty_state();
+        let mut stats = PhaseStats::default();
+        let quota = || {
+            SyncError::QuotaExceeded(crate::sync::oss::error::QuotaExceeded {
+                kind: crate::sync::oss::error::QuotaKind::Bytes,
+                used: Some(2_147_485_553),
+                limit: Some(2_147_483_648),
+            })
+        };
+        for path in ["knowledge/a.md", "knowledge/b.md", "documents/c.png"] {
+            record_push_error(&mut stats, &mut state, "prepare", path, quota());
+        }
+        assert!(
+            state.push_failures.is_empty(),
+            "a ceiling is not a stuck file"
+        );
+        assert_eq!(stats.deferred, 0);
+        let recorded = stats.quota.expect("quota recorded once");
+        assert_eq!(recorded.kind, crate::sync::oss::error::QuotaKind::Bytes);
+        assert_eq!(recorded.used, Some(2_147_485_553));
+        assert_eq!(recorded.limit, Some(2_147_483_648));
     }
 
     #[test]

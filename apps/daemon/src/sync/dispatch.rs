@@ -139,6 +139,10 @@ pub struct SyncStatus {
     /// never be left looking like an in-flight one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<crate::sync::oss::SyncProgress>,
+    /// The team is at its byte or file ceiling. Present until a later tick
+    /// uploads without being refused. Omitted when there is no ceiling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_exceeded: Option<crate::sync::oss::error::QuotaExceeded>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -512,6 +516,9 @@ impl SyncDispatcher {
             oss::engine::TickOptions {
                 allow_bulk_add: options.allow_bulk_add,
                 allow_bulk_delete: options.allow_bulk_delete,
+                // A forced sync is a person asking. The timer is not, and it
+                // must not walk the quota backoff.
+                probe_quota: options.force,
             },
         )
         .await
@@ -526,6 +533,7 @@ impl SyncDispatcher {
             oversize: r.oversize,
             blocked_new_files: r.blocked_new_files,
             blocked_deletes: r.blocked_deletes,
+            quota_exceeded: r.quota_exceeded,
             ..Default::default()
         })
     }
@@ -567,6 +575,26 @@ mod tests {
     fn an_idle_status_carries_no_progress_at_all() {
         let v = serde_json::to_value(SyncStatus::default()).unwrap();
         assert!(v.get("progress").is_none(), "{v}");
+    }
+
+    /// The desktop reads this object verbatim. The field name is the contract
+    /// the knowledge bar renders "team storage is full" from.
+    #[test]
+    fn quota_exceeded_serializes_kind_used_and_limit() {
+        let status = SyncStatus {
+            quota_exceeded: Some(crate::sync::oss::error::QuotaExceeded {
+                kind: crate::sync::oss::error::QuotaKind::Bytes,
+                used: Some(2_147_485_553),
+                limit: Some(2_147_483_648),
+            }),
+            ..Default::default()
+        };
+        let v = serde_json::to_value(&status).unwrap();
+        assert_eq!(v["quotaExceeded"]["kind"], "bytes");
+        assert_eq!(v["quotaExceeded"]["used"], 2_147_485_553u64);
+        assert_eq!(v["quotaExceeded"]["limit"], 2_147_483_648u64);
+        let idle = serde_json::to_value(SyncStatus::default()).unwrap();
+        assert!(idle.get("quotaExceeded").is_none(), "{idle}");
     }
 
     /// A dispatcher over a throwaway secret store, plus the mock backend.

@@ -119,7 +119,7 @@ function WorkspaceFilesPane() {
         data-testid="files-agent-not-started"
         className="flex h-full items-center justify-center px-6 text-center text-[12.5px] text-muted-foreground"
       >
-        {t('fileExplorer.agentNotStarted', 'Agent 尚未启动')}
+        {t('fileExplorer.agentNotStarted', '智能体尚未启动')}
       </div>
     )
   }

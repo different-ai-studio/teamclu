@@ -184,6 +184,10 @@ export interface CronJob {
   nextRunAt?: string
   /** Workspace the job runs in; absent for a global job. Set by amuxd, which owns cron. */
   workspacePath?: string
+  /** Reuse one cloud + agent session across runs (daemon-owned). */
+  reuseSession?: boolean
+  /** Cloud session id while `reuseSession` is on; written by amuxd. */
+  sharedSessionId?: string
 }
 
 export interface CronRunRecord {
@@ -207,6 +211,7 @@ export interface CreateCronJobRequest {
   payload: CronPayload
   delivery?: CronDelivery
   deleteAfterRun: boolean
+  reuseSession?: boolean
 }
 
 export interface UpdateCronJobRequest {
@@ -218,6 +223,7 @@ export interface UpdateCronJobRequest {
   payload?: CronPayload
   delivery?: CronDelivery | null
   deleteAfterRun?: boolean
+  reuseSession?: boolean
 }
 
 // ==================== Store ====================

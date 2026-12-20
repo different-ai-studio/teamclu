@@ -31,6 +31,7 @@ import { registerMarketplace } from "./marketplace.js";
 import { registerTeamMcp } from "./team-mcp.js";
 import { registerTeamCapabilityPacks } from "./team-capability-packs.js";
 import { registerTeamEnvSecrets } from "./team-env-secrets.js";
+import { registerWecomBotLeases } from "./wecom-bot-leases.js";
 import { registerKnowledgeAcl } from "./knowledge-acl.js";
 import { registerDocumentLibraries } from "./document-libraries.js";
 import { registerTeamDocuments } from "./team-documents.js";
@@ -77,6 +78,9 @@ export function registerAllRoutes(router, appCopyAvailable?: () => boolean, appC
   // Owns /v1/teams/:teamId/capability-packs* and must precede workspaces.
   registerTeamCapabilityPacks(router);
   registerTeamEnvSecrets(router);
+  // Same ordering reason: these own /v1/teams/:teamId/wecom/bot-leases* and
+  // must precede workspaces' broader team match.
+  registerWecomBotLeases(router);
   // Same ordering reason as every other team-scoped module here: this owns
   // /v1/teams/:teamId/knowledge-acl* and must precede workspaces' broader match.
   registerKnowledgeAcl(router);

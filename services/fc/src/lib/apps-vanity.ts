@@ -1,3 +1,4 @@
+import { isWecomPlaceholderEmail } from "./apps-auth-session.js";
 import { readFunctionNamingMode, type FunctionNamingMode } from "./apps-function-identity.js";
 import { privateFcTriggerUrl, classifyOriginEndpoint, signOriginToken, ORIGIN_VERSION_HEADER, type OriginAuthConfig, type OriginTarget } from "./apps-origin-auth.js";
 import { appCodeStorageCandidates, appPublicUrl, parseAppPublicHost } from "./apps-public-host.js";
@@ -457,7 +458,7 @@ export async function proxyToApp(
   }
   if (identity) {
     headers.set("x-teamclu-user-id", identity.userId);
-    headers.set("x-teamclu-user-email", identity.email);
+    if (identity.email && !isWecomPlaceholderEmail(identity.email)) headers.set("x-teamclu-user-email", identity.email);
     if (identity.orgId) headers.set("x-teamclu-org-id", identity.orgId);
   }
   headers.set("x-forwarded-host", incoming.host);

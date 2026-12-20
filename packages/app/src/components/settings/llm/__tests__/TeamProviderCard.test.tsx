@@ -28,13 +28,11 @@ describe('TeamProviderCard', () => {
     expect(screen.queryByText('default')).toBeNull()
 
     fireEvent.click(screen.getByText('团队模型'))
+    for (const label of ['标准', '高级', '旗舰']) {
+      expect(screen.getByText(label)).toBeTruthy()
+    }
     for (const id of ['default', 'pro', 'max']) {
       expect(screen.getByText(id)).toBeTruthy()
-    }
-    // The tier id is the display name — never a translated label, so that the
-    // tier picked here is the tier named in billing and usage reports.
-    for (const label of ['标准', '高级', '旗舰']) {
-      expect(screen.queryByText(label)).toBeNull()
     }
 
     // The whole point of the card: the team's plan is the credential, so there

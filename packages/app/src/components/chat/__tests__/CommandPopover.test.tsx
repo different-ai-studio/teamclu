@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   runtimeRows: [] as Array<{ runtime_id: string | null; backend_type: string | null; current_model: string | null }>,
   runtimeStates: {} as Record<string, unknown>,
   workspacePath: '/workspace/demo' as string | null,
+  language: 'en',
   loadRolesSkillsWorkspaceState: vi.fn(),
   loadAllRoles: vi.fn(),
   getDaemonRuntime: vi.fn(),
@@ -31,6 +32,7 @@ vi.mock('react-i18next', () => ({
       if (typeof count === 'number') return `${key}:${count}`
       return key
     },
+    i18n: { language: mocks.language },
   }),
 }))
 
@@ -96,6 +98,7 @@ describe('CommandPopover', () => {
     mocks.runtimeRows = []
     mocks.runtimeStates = {}
     mocks.workspacePath = '/workspace/demo'
+    mocks.language = 'en'
     invalidateEffectiveWorkspacePath()
     mocks.loadRolesSkillsWorkspaceState.mockResolvedValue({
       roles: [],
@@ -326,6 +329,89 @@ describe('CommandPopover', () => {
       expect(mocks.loadRolesSkillsWorkspaceState).toHaveBeenCalledWith('/home/me/TeamClu')
     })
     expect(await screen.findByText('create-role')).toBeInTheDocument()
+  })
+
+  it('uses .metadata title and summary when present, by UI language', async () => {
+    mocks.language = 'zh-CN'
+    mocks.loadRolesSkillsWorkspaceState.mockResolvedValue({
+      roles: [],
+      skills: [
+        {
+          filename: 'app-actions',
+          name: 'app-actions',
+          invocationName: 'app-actions',
+          description: 'Use when an app page should ask the app agent to do something.',
+          content: '---\nname: app-actions\ndescription: Use when an app page should ask the app agent to do something.\n---\n',
+          source: 'builtin',
+          dirPath: '/home/me/.agents/skills',
+          linkedRoles: [],
+          isRoleSkill: false,
+          display: {
+            title: 'App actions',
+            titleZh: '应用动作',
+            summary: 'Let an app page ask its agent to do work.',
+            summaryZh: '页面让应用的智能体做事。',
+          },
+        },
+      ],
+      roleUsageBySkill: {},
+      skillNamesByRole: {},
+      metrics: { rolesCount: 0, skillsCount: 1, linkedSkillsCount: 0, unlinkedSkillsCount: 1 },
+    })
+
+    render(
+      <CommandPopover
+        open={true}
+        activeSessionId={null}
+        onOpenChange={vi.fn()}
+        searchQuery=""
+        onSelect={vi.fn()}
+      />,
+    )
+
+    expect(await screen.findByText('应用动作')).toBeInTheDocument()
+    expect(screen.getByText('页面让应用的智能体做事。')).toBeInTheDocument()
+    expect(screen.queryByText('app-actions')).toBeInTheDocument()
+    expect(
+      screen.queryByText('Use when an app page should ask the app agent to do something.'),
+    ).not.toBeInTheDocument()
+  })
+
+  it('keeps SKILL.md name and description when .metadata is absent', async () => {
+    mocks.language = 'zh-CN'
+    mocks.loadRolesSkillsWorkspaceState.mockResolvedValue({
+      roles: [],
+      skills: [
+        {
+          filename: 'brainstorming',
+          name: 'brainstorming',
+          invocationName: 'superpowers/brainstorming',
+          description: 'Explore intent before coding',
+          content: '---\nname: brainstorming\ndescription: Explore intent before coding\n---\n',
+          source: 'global-agent',
+          dirPath: '/Users/test/.agents/skills/superpowers',
+          linkedRoles: [],
+          isRoleSkill: false,
+        },
+      ],
+      roleUsageBySkill: {},
+      skillNamesByRole: {},
+      metrics: { rolesCount: 0, skillsCount: 1, linkedSkillsCount: 0, unlinkedSkillsCount: 1 },
+    })
+
+    render(
+      <CommandPopover
+        open={true}
+        activeSessionId={null}
+        onOpenChange={vi.fn()}
+        searchQuery=""
+        onSelect={vi.fn()}
+      />,
+    )
+
+    expect(await screen.findByText('brainstorming')).toBeInTheDocument()
+    expect(screen.getByText('superpowers/brainstorming')).toBeInTheDocument()
+    expect(screen.getByText('Explore intent before coding')).toBeInTheDocument()
   })
 
   it('reloads skills once when daemon refresh timestamp changes without noteLocalRefresh', async () => {

@@ -75,6 +75,46 @@ impl AmuxdChannelStore {
             .await;
         }
     }
+
+    /// Leave a diagnostic when this daemon answers a gateway chat whose
+    /// session was created for a different agent (#2543).
+    async fn log_if_replying_agent_changed(
+        &self,
+        team_id: &str,
+        binding: &str,
+        session_id: &str,
+        this_agent: &str,
+    ) {
+        let path = format!(
+            "/v1/sessions/{}?teamId={}",
+            urlencoding::encode(session_id),
+            urlencoding::encode(team_id)
+        );
+        match self
+            .client
+            .cloud_request(reqwest::Method::GET, &path, None)
+            .await
+        {
+            Ok(reply) if reply.status == 200 => {
+                let primary = reply
+                    .body
+                    .get("primaryAgentId")
+                    .or_else(|| reply.body.get("primaryAgentActorId"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if !primary.is_empty() && primary != this_agent {
+                    tracing::warn!(
+                        session_id,
+                        binding,
+                        previous_agent = primary,
+                        current_agent = this_agent,
+                        "gateway session reply agent changed"
+                    );
+                }
+            }
+            Ok(_) | Err(_) => {}
+        }
+    }
 }
 
 /// The `messages.attachments` JSONB shape, shared by both directions so an
@@ -132,6 +172,15 @@ impl ChannelStore for AmuxdChannelStore {
             )
             .await
             .map_err(|e| StoreError::Backend(e.to_string()))?;
+        if !created {
+            self.log_if_replying_agent_changed(
+                team_id,
+                binding,
+                &session_id,
+                primary_agent_actor_id,
+            )
+            .await;
+        }
         Ok(EnsureSessionOutcome {
             session_id,
             acp_session_id,

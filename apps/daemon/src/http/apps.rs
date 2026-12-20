@@ -1409,6 +1409,18 @@ fn map_move_error(err: std::io::Error) -> HttpError {
 
 fn map_build_error(err: anyhow::Error) -> HttpError {
     let msg = format!("{err}");
+    use crate::sync::app_git::{
+        ERR_DEPLOY_CHECKOUT_MOVED, ERR_DEPLOY_DIRTY, ERR_DEPLOY_REMOTE_MOVED,
+    };
+    if matches!(
+        msg.as_str(),
+        ERR_DEPLOY_DIRTY | ERR_DEPLOY_CHECKOUT_MOVED | ERR_DEPLOY_REMOTE_MOVED
+    ) {
+        return HttpError::new(
+            super::errors::ErrorCode::Conflict,
+            format!("{msg} {}", teamclu_apps::DEPLOY_GIT_SYNC_HINT),
+        );
+    }
     let validation_markers = [
         crate::sync::app_git::ERR_DIRTY,
         crate::sync::app_git::ERR_PUSH_REJECTED,

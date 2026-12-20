@@ -68,3 +68,33 @@ export function resolveWecomCapabilityPack(registry: readonly RegistrySkillVersi
     missingSkillSlugs,
   };
 }
+
+/**
+ * Pins to add or keep for the WeCom pack.
+ *
+ * Skills already pinned keep their version. Skills that have since appeared in
+ * the registry are added at the registry's latest version. Clicking "pin
+ * registry skills" must not move every existing pin to latest.
+ */
+export function mergeWecomSkillPins(
+  pinned: readonly { slug: string; version: number }[],
+  registry: readonly RegistrySkillVersion[],
+): {
+  skills: { slug: string; version: number }[];
+  missingFromRegistry: string[];
+  unpinnedSlugs: string[];
+} {
+  const resolved = resolveWecomCapabilityPack(registry);
+  const pinnedVersion = new Map(pinned.map((skill) => [skill.slug, skill.version]));
+  const available = resolved.pack.skills ?? [];
+  return {
+    skills: available.map((skill) => ({
+      slug: skill.slug,
+      version: pinnedVersion.get(skill.slug) ?? skill.version,
+    })),
+    missingFromRegistry: resolved.missingSkillSlugs,
+    unpinnedSlugs: available
+      .filter((skill) => !pinnedVersion.has(skill.slug))
+      .map((skill) => skill.slug),
+  };
+}

@@ -14,6 +14,11 @@ export interface QuickFilterChip<V extends string> {
  * Ink, not coral: the palette spends coral on unread and send, and a selected
  * filter is neither. A chip whose count is zero stays in place, dimmed, so the
  * row does not reflow when a list is loaded or a row is added.
+ *
+ * Each label stays one line and refuses to shrink. A Chinese word's
+ * min-content width is a single character, so a chip that is allowed to
+ * shrink wraps inside its own background and the last character spills into
+ * the next control.
  */
 export function QuickFilterChips<V extends string>({
   value,
@@ -43,7 +48,7 @@ export function QuickFilterChips<V extends string>({
             data-testid={`${testIdPrefix}-${chip.value}`}
             onClick={() => onChange(chip.value)}
             className={cn(
-              'flex h-6 items-center gap-1 rounded-[7px] px-2 text-[12px] transition-colors',
+              'flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] px-2 text-[12px] transition-colors',
               selected
                 ? 'bg-selected font-semibold text-foreground'
                 : 'text-muted-foreground hover:bg-selected/40 hover:text-foreground',

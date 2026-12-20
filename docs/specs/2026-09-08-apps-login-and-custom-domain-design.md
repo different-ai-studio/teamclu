@@ -437,9 +437,11 @@ SUPABASE_ANON_KEY   # 新
 
 ```
 X-Teamclu-User-Id:    <auth.users.id>
-X-Teamclu-User-Email: <email>
+X-Teamclu-User-Email: <email，无则省略>
 X-Teamclu-Org-Id:     <visitorOrgId，无则省略>
 ```
+
+企微登录使用已绑定账号的已验证邮箱。未绑定或没有可用的已验证邮箱时，网关省略邮箱头。应用可用 `X-Teamclu-User-Id` 识别用户，邮箱头缺失时应保留已有的邮箱记录。
 
 **必须先删除客户端同名请求头再写入**，否则任何人都能伪造身份。这条写进代码注释。
 

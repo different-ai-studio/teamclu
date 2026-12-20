@@ -1,43 +1,17 @@
 #!/usr/bin/env bash
-# Reproduce mid-turn follow-up race against a running local amuxd.
+# Client-store simulation for the mid-turn follow-up race.
 #
 # Usage:
-#   scripts/repro-mid-turn-followup.sh [--session-id <uuid>]
+#   scripts/repro-mid-turn-followup.sh
 #
-# Requires ~/.amuxd/amuxd.http.{port,token} and an engaged opencode runtime
-# for the target session (TeamClu desktop open on that session works).
+# The live-daemon half previously injected via POST /v1/session-live/ingest
+# (removed with the outbound local fast path). Re-run mid-turn scenarios by
+# sending from the UI / Cloud API against a live session.
 
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SESSION_ID=""
+cd "$ROOT"
 
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --session-id)
-      SESSION_ID="${2:-}"
-      shift 2
-      ;;
-    *)
-      echo "Unknown arg: $1" >&2
-      exit 1
-      ;;
-  esac
-done
-
-if [[ -n "$SESSION_ID" ]]; then
-  export REPRO_SESSION_ID="$SESSION_ID"
-fi
-
-export REPRO_MID_TURN_LIVE=1
-
-echo "==> Client-side simulation (always)"
+echo "==> Client-side simulation"
 pnpm --filter @teamclu/app exec vitest run src/lib/__tests__/mid-turn-followup-repro.test.ts -t "client store simulation"
-
-echo ""
-echo "==> Live daemon repro (needs mid-turn runtime on session ${REPRO_SESSION_ID:-active-session-id})"
-pnpm --filter @teamclu/app exec vitest run src/lib/__tests__/mid-turn-followup-repro.test.ts -t "live daemon"
-
-echo ""
-echo "==> Daemon unit: double prompt clears tools_in_flight (cargo test)"
-cargo test -p amuxd second_prompt_while_turn_active -- --nocapture

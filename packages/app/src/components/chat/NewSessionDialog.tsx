@@ -524,7 +524,7 @@ export function NewSessionDialog() {
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder={t('chat.newSessionDialog.searchPlaceholder', '搜索成员或 Agent…')}
+              placeholder={t('chat.newSessionDialog.searchPlaceholder', '搜索成员或智能体…')}
               className="h-9 w-full rounded-lg border border-border bg-muted/30 pl-9 pr-3 text-[13px] outline-none placeholder:text-muted-foreground focus:border-foreground/30"
             />
           </div>
@@ -546,7 +546,7 @@ export function NewSessionDialog() {
           {!loading && !loadError && filtered.length === 0 && (
             <div className="px-5 py-8 text-center text-sm text-muted-foreground">
               {candidates.length === 0
-                ? t('chat.newSessionDialog.empty', '暂无成员或 Agent')
+                ? t('chat.newSessionDialog.empty', '暂无成员或智能体')
                 : t('chat.newSessionDialog.noMatch', '没有匹配的结果')}
             </div>
           )}
@@ -642,7 +642,7 @@ export function NewSessionDialog() {
                 className="mt-2 inline-flex items-center gap-1.5 text-[12px] text-muted-foreground hover:text-foreground disabled:opacity-50"
                 title={t(
                   'chat.newSessionDialog.workspaceDefaultWarning',
-                  '将改变该 Agent 今后所有会话与定时任务的默认目录',
+                  '将改变该智能体今后所有会话与定时任务的默认目录',
                 )}
               >
                 <Star className="h-3 w-3" />

@@ -138,7 +138,7 @@ pub fn mutate_team_provider(
                     id.to_string(),
                     serde_json::json!({
                         "name": id,
-                        "limit": { "context": 256000, "output": 16000 }
+                        "limit": { "context": 235000, "output": 16000 }
                     }),
                 );
             }

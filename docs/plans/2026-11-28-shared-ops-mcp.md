@@ -1,6 +1,6 @@
 # TeamClu shared read-only operations MCP
 
-> Historical Casdoor proposal. For the deployed gateway, see the [Hangzhou Prod connection guide](../../services/ops-mcp/README.md#use-hangzhou-prod-from-codex).
+> Historical Casdoor proposal. For the deployed gateway, see the [Hangzhou Prod connection guide](../../services/ops-mcp/README.md).
 
 ## Purpose and boundaries
 

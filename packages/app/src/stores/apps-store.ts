@@ -113,14 +113,14 @@ interface AppsState {
   summaryRevision: number;
   invalidateAppSummary: () => void;
   /**
-   * Re-read one app row from the server and merge it.
+   * Re-read one app row from the server and merge it. Returns undefined on a read error.
    *
    * For the server-DERIVED fields a mutation cannot return: `envPendingRedeploy`
    * is computed from two timestamps the env write moved, and the PUT answers
    * with the variable, not the app. Best-effort — a failed refresh must not turn
    * a successful write into an error.
    */
-  refreshApp: (appId: string) => Promise<void>;
+  refreshApp: (appId: string) => Promise<AppRow | null | undefined>;
   /** Who on the team can see this app. True when the change stuck. */
   setVisibility: (appId: string, visibility: "personal" | "team") => Promise<boolean>;
   /** What kind of app this is. Admin only. True when the change stuck. */
@@ -998,6 +998,7 @@ export const useAppsStore = create<AppsState>((set, get) => ({
     try {
       const row = await getBackend().apps.getApp(appId);
       if (row) mergeRow(set, row);
+      return row;
     } catch (e) {
       console.warn("app row refresh failed (non-fatal)", e);
     }

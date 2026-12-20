@@ -1,3 +1,5 @@
+import type { SkillDisplayMeta } from '@/lib/skills/skill-display'
+
 // ─── Skill Source Types ────────────────────────────────────────────────────
 
 /** Source badge for a loaded skill */
@@ -23,18 +25,17 @@ export type SkillSource =
 
 /** Skill directory names that TeamClu auto-provisions as inherent (cannot be deleted) */
 export const INHERENT_SKILL_NAMES = new Set([
-  'create-role',
   'deploy-app',
   'app-auth',
   'app-actions',
   'open-computer-use',
 ])
 
-const RETIRED_DESKTOP_CONTROL_SLUGS = new Set(['macos-control', 'windows-control'])
+const RETIRED_SKILL_SLUGS = new Set(['macos-control', 'windows-control', 'create-role'])
 
-/** Hide leftover macos-control / windows-control dirs until the daemon deletes them. */
+/** Hide leftover retired skill dirs until the daemon deletes them. */
 export function shouldIncludeDesktopControlSkill(filename: string): boolean {
-  return !RETIRED_DESKTOP_CONTROL_SLUGS.has(filename)
+  return !RETIRED_SKILL_SLUGS.has(filename)
 }
 
 /** Extended skill info with source tracking */
@@ -48,4 +49,6 @@ export interface SkillWithSource {
   dirPath: string
   /** Whether this is a global skill (from user home directory) */
   isGlobal?: boolean
+  /** UI-only copy from a sibling `.metadata` file. Absent → keep SKILL.md display. */
+  display?: SkillDisplayMeta
 }

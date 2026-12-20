@@ -157,6 +157,9 @@ pub enum BatchItemOutcome<T> {
     Forbidden {
         message: String,
     },
+    /// The team is at its byte or file ceiling. One fact for the whole batch,
+    /// not a per-file failure to retry.
+    Quota(crate::sync::oss::error::QuotaExceeded),
 }
 
 /// One version history entry.
@@ -652,10 +655,7 @@ async fn map_fc_response<T: serde::de::DeserializeOwned>(
         // retry behaviour.
         if code == "WriteDenied" {
             return Err(SyncError::WriteDenied {
-                message: body["error"]
-                    .as_str()
-                    .unwrap_or("write denied")
-                    .to_string(),
+                message: body["error"].as_str().unwrap_or("write denied").to_string(),
                 path_prefix: body["pathPrefix"].as_str().map(|s| s.to_string()),
             });
         }
@@ -684,6 +684,13 @@ async fn map_fc_response<T: serde::de::DeserializeOwned>(
                     .unwrap_or("session expired")
                     .to_string(),
             ));
+        }
+
+        // Team storage or file-count ceiling. Checked before the generic 422:
+        // that arm means "this path is rejected", and a quota answer is not
+        // about the path.
+        if let Some(quota) = crate::sync::oss::error::QuotaExceeded::from_fc_body(&body) {
+            return Err(SyncError::QuotaExceeded(quota));
         }
 
         // Path validation
@@ -755,6 +762,8 @@ fn parse_batch_item<T: serde::de::DeserializeOwned>(v: &Value) -> BatchItemOutco
                     .unwrap_or("path forbidden")
                     .to_string(),
             }
+        } else if let Some(quota) = crate::sync::oss::error::QuotaExceeded::from_fc_body(v) {
+            BatchItemOutcome::Quota(quota)
         } else {
             BatchItemOutcome::Err {
                 status,
@@ -841,6 +850,27 @@ mod tests {
     }
 
     #[test]
+    fn parse_batch_item_quota_is_not_a_per_file_422() {
+        // The shape prepare-batch returns today: HTTP 200 envelope, per-item
+        // 422, code QuotaExceeded, kind bytes, numbers only inside the sentence.
+        let v = json!({
+            "ok": false,
+            "status": 422,
+            "error": "team is at its byte limit (2147485553 + 5057 of 2147483648); remove files or raise SYNC_MAX_BYTES_PER_TEAM",
+            "code": "QuotaExceeded",
+            "kind": "bytes",
+        });
+        match parse_batch_item::<CompleteResult>(&v) {
+            BatchItemOutcome::Quota(q) => {
+                assert_eq!(q.kind, crate::sync::oss::error::QuotaKind::Bytes);
+                assert_eq!(q.used, Some(2_147_485_553));
+                assert_eq!(q.limit, Some(2_147_483_648));
+            }
+            other => panic!("expected Quota, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn parse_batch_item_other_error_keeps_status() {
         let v = json!({ "ok": false, "status": 410, "error": "session expired" });
         match parse_batch_item::<CompleteResult>(&v) {
@@ -863,7 +893,10 @@ mod tests {
             "error": "only specified roles can modify documents/handbook/a.md; the server will not distribute this change",
         });
         match parse_batch_item::<CompleteResult>(&v) {
-            BatchItemOutcome::WriteDenied { path_prefix, message } => {
+            BatchItemOutcome::WriteDenied {
+                path_prefix,
+                message,
+            } => {
                 assert_eq!(path_prefix.as_deref(), Some("documents/handbook/"));
                 assert!(message.contains("will not distribute"));
             }

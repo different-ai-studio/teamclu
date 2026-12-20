@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   listAppSessions: vi.fn(),
+  getSession: vi.fn(),
+  sessionIdByAppId: {} as Record<string, string>,
+  appIdBySessionId: {} as Record<string, string>,
   getAppMainSession: vi.fn(),
   daemonAppOps: vi.fn(),
   addParticipant: vi.fn(),
@@ -24,6 +27,7 @@ vi.mock('@/lib/backend', () => ({
       addParticipant: mocks.addParticipant,
       setParticipantWorkspace: mocks.setParticipantWorkspace,
     },
+    sessions: { getSession: mocks.getSession },
     workspaces: { listWorkspacesByIds: mocks.listWorkspacesByIds },
   }),
 }))
@@ -36,6 +40,7 @@ vi.mock('@/lib/session/session-create', () => ({
 
 vi.mock('@/stores/apps-store', () => ({
   ensureAppCheckout: mocks.ensureAppCheckout,
+  useAppsStore: { getState: () => mocks },
 }))
 
 vi.mock('@/lib/daemon/daemon-agent-admin', () => ({
@@ -89,6 +94,9 @@ beforeEach(() => {
   mocks.listDaemonWorkspaces.mockResolvedValue([])
   mocks.setParticipantWorkspace.mockResolvedValue(undefined)
   mocks.getAppMainSession.mockResolvedValue(null)
+  mocks.getSession.mockResolvedValue(null)
+  mocks.sessionIdByAppId = {}
+  mocks.appIdBySessionId = {}
 })
 
 describe('ensureAppSession', () => {
@@ -102,6 +110,57 @@ describe('ensureAppSession', () => {
     const { ensureAppSession } = await import('@/lib/apps/app-session')
     await expect(ensureAppSession(app as never)).resolves.toBeNull()
     expect(mocks.createSessionShell).not.toHaveBeenCalled()
+  })
+
+  it('reuses the last known session through a permission-checked detail read when the list is empty', async () => {
+    mocks.sessionIdByAppId = { 'app-1': 'known' }
+    mocks.getSession.mockResolvedValue({ id: 'known', team_id: 'team-1', title: 'Known' })
+    const { ensureAppSession } = await import('@/lib/apps/app-session')
+    await expect(ensureAppSession(app as never)).resolves.toBe('known')
+    expect(mocks.getSession).toHaveBeenCalledWith('known', 'team-1')
+    expect(mocks.createSessionShell).not.toHaveBeenCalled()
+  })
+
+  it('does not reuse a cached session hidden by RLS or seat an agent in the app main session', async () => {
+    mocks.sessionIdByAppId = { 'app-1': 'hidden' }
+    mocks.getSession.mockResolvedValue(null)
+    mocks.getAppMainSession.mockResolvedValue({ sessionId: 'main' })
+    mocks.listAppSessions.mockResolvedValue([{ id: 'main', teamId: 'team-1' }])
+    const { ensureAppSession } = await import('@/lib/apps/app-session')
+    await expect(ensureAppSession(app as never, 'main')).resolves.toBeNull()
+    expect(mocks.getSession).toHaveBeenCalledWith('hidden', 'team-1')
+    expect(mocks.addParticipant).not.toHaveBeenCalled()
+  })
+
+  it('can reuse an application session known only to the list cache', async () => {
+    const { upsertAppSessionsIntoList } = await import('@/lib/apps/app-session-list-rows')
+    upsertAppSessionsIntoList('cached-app', [{
+      id: 'list-cache-session',
+      teamId: app.teamId,
+      title: 'Cached',
+      mode: 'collab',
+      lastMessageAt: null,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    }])
+    mocks.getSession.mockResolvedValue({
+      id: 'list-cache-session', team_id: app.teamId, title: 'Cached',
+    })
+    const { ensureAppSession } = await import('@/lib/apps/app-session')
+    await expect(ensureAppSession({ ...app, id: 'cached-app' } as never)).resolves.toBe('list-cache-session')
+    expect(mocks.getSession).toHaveBeenCalledWith('list-cache-session', app.teamId)
+  })
+
+  it('prefers the open ordinary session over the last used and newest sessions on first deploy', async () => {
+    mocks.sessionIdByAppId = { 'app-1': 'last-used' }
+    mocks.listAppSessions.mockResolvedValue([
+      { id: 'open', teamId: 'team-1', createdAt: '2026-01-01T00:00:00Z' },
+      { id: 'last-used', teamId: 'team-1', createdAt: '2026-01-02T00:00:00Z' },
+      { id: 'newest', teamId: 'team-1', createdAt: '2026-01-03T00:00:00Z' },
+    ])
+    const { ensureAppSession } = await import('@/lib/apps/app-session')
+    await expect(ensureAppSession(app as never, 'open')).resolves.toBe('open')
+    expect(mocks.getSession).not.toHaveBeenCalled()
   })
 
   it('opens the most recent session when one exists', async () => {

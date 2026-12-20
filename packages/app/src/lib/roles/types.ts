@@ -1,4 +1,5 @@
 import type { SkillSource } from "@/lib/skills/types"
+import type { SkillDisplayMeta } from "@/lib/skills/skill-display"
 
 type RoleAttachMode = "copy" | "migrate"
 
@@ -50,6 +51,8 @@ export interface ManagedSkillRecord {
   dirPath: string
   linkedRoles: string[]
   isRoleSkill: boolean
+  /** UI-only copy from a sibling `.metadata` file. Absent → keep SKILL.md display. */
+  display?: SkillDisplayMeta
 }
 
 interface RolesSkillsMetrics {

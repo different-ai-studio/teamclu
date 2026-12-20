@@ -23,7 +23,6 @@ const SEND_STAGES = new Set<TraceEvent['stage']>([
   'mqtt.publish',
   'runtime.ensure',
   'runtime.start',
-  'local.ingest',
   'agent.turn',
 ])
 
@@ -111,7 +110,7 @@ function diagnoseModel(ctx: DiagnosticContext): DiagnosticFinding[] {
         status: 'warn',
         confidence: 'medium',
         title: '模型 Provider',
-        message: '本机服务还没有配置 Agent 的模型来源',
+        message: '本机服务还没有配置智能体的模型来源',
         nextAction: '设置 → LLM，连接 provider',
         hintSection: 'llm',
         evidence: [
@@ -291,17 +290,14 @@ function diagnoseSend(ctx: DiagnosticContext): DiagnosticFinding[] {
 
   const mqttFail = lastErrorOf(sendTraces, 'mqtt.publish')
   if (mqttFail) {
-    const localFast = mqttFail.path === 'local_fast'
     out.push(
       finding({
         code: 'send.mqtt_publish_failed',
         symptom: 'send',
-        status: localFast ? 'warn' : 'fail',
+        status: 'fail',
         confidence: 'high',
         title: 'MQTT 投递',
-        message: localFast
-          ? `本机已投递，MQTT 扇出失败（best-effort）：${mqttFail.errorCode ?? 'publish failed'}`
-          : (mqttFail.errorCode ?? 'MQTT publish 失败'),
+        message: mqttFail.errorCode ?? 'MQTT publish 失败',
         nextAction: '设置 → 通用 → 重新连接 MQTT',
         hintSection: 'general',
         evidence: [
@@ -316,23 +312,6 @@ function diagnoseSend(ctx: DiagnosticContext): DiagnosticFinding[] {
     )
   }
 
-  const ingestFail = lastErrorOf(sendTraces, 'local.ingest')
-  if (ingestFail) {
-    out.push(
-      finding({
-        code: 'send.local_ingest_failed',
-        symptom: 'send',
-        status: 'fail',
-        confidence: 'high',
-        title: '本地投递',
-        message: ingestFail.errorCode ?? 'local ingest 失败',
-        nextAction: '检查本机服务后重试',
-        hintSection: 'daemonGeneral',
-        evidence: [{ source: 'trace', summary: ingestFail.rawStage, at: ingestFail.startedAt }],
-      }),
-    )
-  }
-
   const runtimeFail =
     lastErrorOf(sendTraces, 'runtime.ensure') ?? lastErrorOf(sendTraces, 'runtime.start')
   if (runtimeFail) {
@@ -342,7 +321,7 @@ function diagnoseSend(ctx: DiagnosticContext): DiagnosticFinding[] {
         symptom: 'send',
         status: 'fail',
         confidence: 'high',
-        title: 'Agent Runtime',
+        title: '智能体运行时',
         message: runtimeFail.errorCode ?? 'runtime ensure / start 失败',
         nextAction: '检查工作区绑定与模型是否可用',
         hintSection: 'daemonRuntimes',
@@ -382,11 +361,11 @@ function diagnoseSend(ctx: DiagnosticContext): DiagnosticFinding[] {
         symptom: 'send',
         status: 'fail',
         confidence: 'high',
-        title: 'Agent 离线',
+        title: '智能体离线',
         message: droppedMidTurn
           ? `${names} 在回复过程中离线，本轮回复已中断`
           : `${names} 当前离线，消息已送达但无法开始回复`,
-        nextAction: '确认该 Agent 所在电脑上的 TeamClu 正在运行并且能上网，恢复在线后重新发送',
+        nextAction: '确认该智能体所在电脑上的 TeamClu 正在运行并且能上网，恢复在线后重新发送',
         evidence: offlineTargets.map((t) => ({
           source: 'mqtt.snapshot' as const,
           summary: `${t.displayName || t.id} online=false`,
@@ -404,8 +383,8 @@ function diagnoseSend(ctx: DiagnosticContext): DiagnosticFinding[] {
         symptom: 'send',
         status: 'fail',
         confidence: 'medium',
-        title: 'Agent Runtime',
-        message: '消息已送达，但 agent runtime 未进入 ACTIVE',
+        title: '智能体运行时',
+        message: '消息已送达，但智能体运行时未进入 ACTIVE',
         nextAction: '检查 workspace binding 与 backend 是否启动',
         hintSection: 'daemonRuntimes',
         evidence: [{ source: 'runtime.state', summary: 'runtime not ACTIVE' }],
@@ -436,7 +415,7 @@ function diagnoseSend(ctx: DiagnosticContext): DiagnosticFinding[] {
         status: 'warn',
         confidence: 'low',
         title: '等待回复',
-        message: '消息已送达，尚未观察到 agent turn；可能仍在跑或模型无响应',
+        message: '消息已送达，尚未观察到智能体回合；可能仍在跑或模型无响应',
         nextAction: '稍等后查看会话；若一直无回复，导出诊断包',
         evidence: [{ source: 'outbox', summary: 'delivered without turn event' }],
       }),

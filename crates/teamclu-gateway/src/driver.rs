@@ -151,6 +151,9 @@ pub struct OutboundMessage {
 pub struct SessionAttachment {
     pub filename: String,
     pub mime: String,
+    /// Byte length recorded on the session message. Delivery reads the file
+    /// itself; this number is what clients show.
+    pub size: usize,
     /// Where the bytes live in the session's attachment store. A channel that
     /// cannot upload renders this as a link instead.
     pub bucket_path: String,
@@ -322,6 +325,15 @@ pub trait ChannelDriver: Send + Sync {
     /// not just answer. Opt-in: the other channels keep dropping them.
     fn records_unaddressed(&self) -> bool {
         false
+    }
+
+    /// Refuse this inbound before it is stored or given to an agent.
+    ///
+    /// `Some` is the text to send back. A disabled bot uses it so a message
+    /// cannot land in the old session and then be dropped with no reply.
+    /// `None` means the message is welcome.
+    async fn decline_inbound(&self, _conversation: &Conversation) -> Option<String> {
+        None
     }
 
     /// Prepare a placeholder for a buffered agent turn. Ordinary deliveries,

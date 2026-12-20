@@ -143,7 +143,7 @@ function ExtensionWelcomeEmptyState({
           />
         ) : (
           <TextLink primary onClick={onOpenAgentSettings}>
-            {t('chat.openAgentSettings', '打开 Agent 设置')}
+            {t('chat.openAgentSettings', '打开智能体设置')}
           </TextLink>
         )}
       </div>
@@ -225,7 +225,7 @@ function DesktopLocalAgentWelcomeEmptyState({
           </>
         ) : (
           <TextLink primary onClick={onOpenAgentSettings}>
-            {t('chat.openAgentSettings', '打开 Agent 设置')}
+            {t('chat.openAgentSettings', '打开智能体设置')}
           </TextLink>
         )}
       </div>

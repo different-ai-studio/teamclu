@@ -73,10 +73,10 @@ export function describeQuickSessionFailure(
   switch (reason) {
     case 'no_agent':
       return {
-        title: t('chat.quickSessionNoAgentTitle', '尚未设置默认 Agent'),
+        title: t('chat.quickSessionNoAgentTitle', '尚未设置默认智能体'),
         description: t(
           'chat.quickSessionNoAgentHint',
-          '请设置个人默认 Agent，或联系管理员设置团队默认 Agent。',
+          '请设置个人默认智能体，或联系管理员设置团队默认智能体。',
         ),
       }
     case 'no_team':

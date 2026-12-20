@@ -1003,10 +1003,10 @@ impl DaemonServer {
 
     /// Decode a `LiveEventEnvelope` (same bytes MQTT `session/{id}/live`
     /// carries) and route `message.created` through [`Self::route_session_message`].
-    /// Shared by the MQTT subscriber and `POST /v1/session-live/ingest` so
-    /// local loopback delivery and the broker copy share one `message_id` dedup
-    /// gate. Non-`message.created` events are ignored here (HTTP ingest only
-    /// sends user messages); the MQTT path still handles ideas itself.
+    /// Shared by the MQTT subscriber (session/live + agent inbox) so
+    /// live copies of one message share a `message_id` dedup gate.
+    /// Non-`message.created` events are ignored here; the MQTT path still
+    /// handles ideas itself.
     pub(crate) async fn ingest_session_live(
         &mut self,
         session_id: &str,
@@ -1342,7 +1342,10 @@ impl DaemonServer {
             }
         }
 
-        let sender_display: String = message.sender_actor_id.chars().take(8).collect();
+        // The chat push still uses the short id it always has. The agent
+        // label below is a separate lookup: the prompt has to name the person,
+        // not an id prefix (#2403).
+        let external_sender_label: String = message.sender_actor_id.chars().take(8).collect();
 
         // @-ing the person on the other end of a gateway chat sends them the
         // message. Runs before runtime routing because it is independent of
@@ -1351,9 +1354,11 @@ impl DaemonServer {
             session_id,
             message,
             mention_actor_ids,
-            &sender_display,
+            &external_sender_label,
         )
         .await;
+
+        let sender = self.lookup_inbound_sender(&message.sender_actor_id).await;
 
         // Each runtime in this list belongs to this daemon, so a mention of
         // this daemon's actor engages the runtime. The handle's `agent_id`
@@ -1449,15 +1454,16 @@ impl DaemonServer {
                 let requester =
                     (!message.sender_actor_id.is_empty()).then(|| message.sender_actor_id.clone());
                 let reply_to = (!message.message_id.is_empty()).then(|| message.message_id.clone());
+                let prompt_body = app_action_prompt(&message.content, &message.metadata_json)
+                    .unwrap_or_else(|| message.content.clone());
+                let labeled = label_inbound_message(&sender, &prompt_body);
                 let send_res = self
                     .agents
                     .lock()
                     .await
                     .send_prompt_with_requester(
                         &runtime_id,
-                        app_action_prompt(&message.content, &message.metadata_json)
-                            .as_deref()
-                            .unwrap_or(message.content.as_str()),
+                        &labeled,
                         attachment_urls.clone(),
                         requester,
                         reply_to,
@@ -1491,7 +1497,7 @@ impl DaemonServer {
                     if let Some(handle) = agents.get_handle_mut(&runtime_id) {
                         handle.pending_silent.push(PendingMessage {
                             message_id: message.message_id.clone(),
-                            sender_display: sender_display.clone(),
+                            sender_display: silent_sender_display(&sender),
                             content: message.content.clone(),
                             created_at: message.created_at,
                         });
@@ -1499,6 +1505,35 @@ impl DaemonServer {
                 }
                 self.persist_runtime_cursor(&runtime_id, &message.message_id)
                     .await;
+            }
+        }
+    }
+
+    /// Display name and kind for the person who sent `actor_id`.
+    ///
+    /// A directory miss still produces a label: the agent has to be able to
+    /// tell this message apart from the previous speaker (#2403). The id is
+    /// the fallback name, and `participant` the fallback kind.
+    async fn lookup_inbound_sender(&self, actor_id: &str) -> InboundSender {
+        if actor_id.is_empty() {
+            return inbound_sender(actor_id, None);
+        }
+        match self
+            .backend
+            .get_actors_by_ids(&[actor_id.to_string()])
+            .await
+        {
+            Ok(rows) => {
+                let row = rows.iter().find(|r| r.id == actor_id);
+                inbound_sender(actor_id, row)
+            }
+            Err(err) => {
+                warn!(
+                    actor_id,
+                    error = %err,
+                    "inbound sender lookup failed; labeling with the actor id"
+                );
+                inbound_sender(actor_id, None)
             }
         }
     }
@@ -2185,6 +2220,82 @@ fn externals_to_notify(
     out
 }
 
+/// Who sent one inbound session message, in the form the agent is shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct InboundSender {
+    pub display_name: String,
+    pub kind: String,
+}
+
+pub(crate) fn inbound_sender(
+    actor_id: &str,
+    row: Option<&crate::backend::records::ActorDirectoryRow>,
+) -> InboundSender {
+    let from_row = row.and_then(|r| r.display_name.as_deref());
+    let display_name = prompt_label_token(from_row.unwrap_or(""));
+    let display_name = if display_name.is_empty() {
+        let id = prompt_label_token(actor_id);
+        if id.is_empty() {
+            "unknown".to_string()
+        } else {
+            id
+        }
+    } else {
+        display_name
+    };
+    let raw_kind = row.and_then(|r| r.kind.as_deref()).unwrap_or("").trim();
+    let kind = match raw_kind {
+        "member" => "member".to_string(),
+        "agent" => "agent".to_string(),
+        "external" => "external".to_string(),
+        other => {
+            let token = prompt_label_token(other);
+            if token.is_empty() {
+                "participant".to_string()
+            } else {
+                token
+            }
+        }
+    };
+    InboundSender { display_name, kind }
+}
+
+/// Collapse whitespace and brackets so a display name cannot close the label
+/// or add a second line the model could read as someone else speaking.
+fn prompt_label_token(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| match c {
+            '[' | ']' | '\n' | '\r' => ' ',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Prefix the prompt the agent answers. The system prompt tells it to trust
+/// this line over the seated list when deciding who spoke.
+pub(crate) fn label_inbound_message(sender: &InboundSender, content: &str) -> String {
+    let header = format!("[From: {} ({})]", sender.display_name, sender.kind);
+    if content.is_empty() || content.starts_with("[From:") {
+        if content.is_empty() {
+            header
+        } else {
+            content.to_string()
+        }
+    } else {
+        format!("{header}\n{content}")
+    }
+}
+
+/// `Name (kind)` for the silent-context line `Name (kind): …`.
+pub(crate) fn silent_sender_display(sender: &InboundSender) -> String {
+    format!("{} ({})", sender.display_name, sender.kind)
+}
+
 /// Drop the `[Mentioned agents: …]` / `[Mentioned humans: …]` headers the
 /// composer prepends to a message.
 ///
@@ -2213,7 +2324,10 @@ fn outbound_body(sender_display: &str, content: &str) -> String {
 
 #[cfg(test)]
 mod external_mention_tests {
-    use super::{externals_to_notify, outbound_body};
+    use super::{
+        externals_to_notify, inbound_sender, label_inbound_message, outbound_body,
+        silent_sender_display, InboundSender,
+    };
     use crate::backend::records::ActorDirectoryRow;
 
     fn actor(id: &str, kind: &str) -> ActorDirectoryRow {
@@ -2276,6 +2390,63 @@ mod external_mention_tests {
         assert_eq!(
             externals_to_notify(&directory(), &mentions, "member-1"),
             vec!["ext-1".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_member_message_is_labeled_with_name_and_kind() {
+        let row = ActorDirectoryRow {
+            id: "member-b".into(),
+            display_name: Some("周金亮".into()),
+            kind: Some("member".into()),
+        };
+        let sender = inbound_sender("member-b", Some(&row));
+        assert_eq!(
+            sender,
+            InboundSender {
+                display_name: "周金亮".into(),
+                kind: "member".into(),
+            }
+        );
+        assert_eq!(
+            label_inbound_message(&sender, "可以"),
+            "[From: 周金亮 (member)]\n可以"
+        );
+        assert_eq!(silent_sender_display(&sender), "周金亮 (member)");
+    }
+
+    #[test]
+    fn an_unknown_sender_is_still_labeled() {
+        let sender = inbound_sender("human-abcdef", None);
+        assert_eq!(
+            label_inbound_message(&sender, "hi"),
+            "[From: human-abcdef (participant)]\nhi"
+        );
+        assert_eq!(silent_sender_display(&sender), "human-abcdef (participant)");
+    }
+
+    #[test]
+    fn a_sender_label_is_not_applied_twice() {
+        let sender = InboundSender {
+            display_name: "周金亮".into(),
+            kind: "member".into(),
+        };
+        let once = label_inbound_message(&sender, "可以");
+        assert_eq!(label_inbound_message(&sender, &once), once);
+    }
+
+    #[test]
+    fn a_display_name_cannot_break_out_of_the_label() {
+        let row = ActorDirectoryRow {
+            id: "member-b".into(),
+            display_name: Some("周\n金亮]".into()),
+            kind: Some("member".into()),
+        };
+        let sender = inbound_sender("member-b", Some(&row));
+        assert_eq!(sender.display_name, "周 金亮");
+        assert_eq!(
+            label_inbound_message(&sender, "可以"),
+            "[From: 周 金亮 (member)]\n可以"
         );
     }
 

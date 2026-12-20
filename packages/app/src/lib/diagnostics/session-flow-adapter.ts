@@ -5,8 +5,6 @@ const TERMINAL_SUFFIXES = new Set(['ok', 'done', 'failed', 'delivered'])
 const PAIR_SUFFIXES = new Set(['begin', 'ok', 'done', 'failed', 'delivered'])
 
 const STAGE_PREFIXES: Array<{ prefix: string; stage: TraceStage }> = [
-  { prefix: 'outbox_sender.local_runtime_start', stage: 'runtime.start' },
-  { prefix: 'outbox_sender.local_ingest', stage: 'local.ingest' },
   { prefix: 'outbox_sender.runtime_ensure', stage: 'runtime.ensure' },
   { prefix: 'outbox_sender.mqtt_publish', stage: 'mqtt.publish' },
   { prefix: 'outbox_sender.message_insert', stage: 'cloud.insert' },
@@ -60,7 +58,7 @@ function mapStatus(rawStage: string, level: 'info' | 'warn' | 'error'): TraceSta
 }
 
 function mapPath(value: unknown): TraceEvent['path'] | undefined {
-  return value === 'local_fast' || value === 'remote' ? value : undefined
+  return value === 'remote' ? value : undefined
 }
 
 function errorCodeFrom(payload: Record<string, unknown>): string | undefined {

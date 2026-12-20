@@ -52,8 +52,9 @@ export function createWecomAppFlow(deps: {
   bindingForOrg(orgId: string): Promise<{ tenantId: string } | null>;
   resolveIdentity(args: {
     orgId: string; mode: WecomAppMode; code: string; tenantId: string;
-  }, state: string): Promise<{ sub: string; email: string; linkedAt?: string | null } | Response>;
+  }, state: string): Promise<{ sub: string; linkedAt?: string | null } | Response>;
   checkLink?: (userId: string, scope: WecomSessionScope) => Promise<boolean>;
+  verifiedEmail?: (userId: string) => Promise<string | null>;
   now?: () => number;
 }) {
   const time = (offset = 0) => new Date((deps.now ?? Date.now)() + offset * 1000).toISOString();
@@ -72,6 +73,7 @@ export function createWecomAppFlow(deps: {
   return {
     bindingForOrg: deps.bindingForOrg,
     checkLink: deps.checkLink,
+    verifiedEmail: deps.verifiedEmail,
     complete,
 
     async start(args: {

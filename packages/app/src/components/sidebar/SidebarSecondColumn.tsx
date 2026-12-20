@@ -1,6 +1,7 @@
 import { Suspense } from 'react'
 import { useUIStore } from '@/stores/ui'
 import { SessionListColumn } from './SessionListColumn'
+import { capabilityPacksVisible } from '@/lib/config/capability-packs-visibility'
 import { useFeatures } from '@/lib/config/remote-features'
 import { lazyNamed } from '@/lib/lazy-component'
 import { PaneLoading } from '@/components/ui/pane-loading'
@@ -27,7 +28,12 @@ export function SidebarSecondColumn({
   const embedMode = useUIStore((s) => s.embedMode)
   const filter = useUIStore((s) => s.sidebarFilter)
   const features = useFeatures()
-  const column = resolveLazyColumn({ embedMode, filter, appsEnabled: features.apps })
+  const column = resolveLazyColumn({
+    embedMode,
+    filter,
+    appsEnabled: features.apps,
+    capabilityPacksEnabled: capabilityPacksVisible(features),
+  })
   if (column) return <Suspense fallback={<PaneLoading />}>{column}</Suspense>
   return <SessionListColumn showNewSessionActions={showNewSessionActions} onDismiss={onDismiss} />
 }
@@ -36,17 +42,22 @@ function resolveLazyColumn({
   embedMode,
   filter,
   appsEnabled,
+  capabilityPacksEnabled,
 }: {
   embedMode: boolean
   filter: ReturnType<typeof useUIStore.getState>['sidebarFilter']
   appsEnabled: boolean
+  capabilityPacksEnabled: boolean
 }) {
   if (!embedMode && filter.kind === 'shortcuts') return <ShortcutsListColumn />
   if (!embedMode && filter.kind === 'ideas') return <IdeasView />
-  // A filter persisted from a build that had Apps on must not render the column
-  // in one that has it off. teamShare needs no such gate — it ships everywhere.
+  // A filter left over from a build that had the surface on must not render
+  // the column once it is off.
   if (filter.kind === 'apps' && appsEnabled) return <AppsColumn />
   if (filter.kind === 'actors') return <ActorsView />
-  if (filter.kind === 'teamShare') return <TeamShareListColumn section={filter.section} />
+  if (filter.kind === 'teamShare') {
+    if (filter.section === 'packs' && !capabilityPacksEnabled) return null
+    return <TeamShareListColumn section={filter.section} />
+  }
   return null
 }

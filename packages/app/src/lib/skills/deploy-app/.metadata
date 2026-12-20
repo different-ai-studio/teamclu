@@ -1,0 +1,6 @@
+{
+  "title": "Deploy app",
+  "title_zh": "部署应用",
+  "summary": "Inspect runtime, commit, and publish a TeamClu app — including SQL migrations and undeploy. Cannot deploy from the app's main session.",
+  "summary_zh": "核对运行时、提交并发布应用，含数据库迁移和卸载。应用主会话里不能部署。"
+}

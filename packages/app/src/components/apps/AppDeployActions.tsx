@@ -1,11 +1,12 @@
-import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { Eye, Globe, Loader2, Rocket, Sparkles } from 'lucide-react'
-import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { deployDisabledReason, isDeployInFlight } from '@/lib/apps/app-list-helpers'
+import { toast } from 'sonner'
+import { useEffect, useState } from 'react'
 import { resolveAppType } from '@/lib/apps/app-types'
 import { getBackend } from '@/lib/backend/provider'
+import { useAppDeployRequestPending } from '@/lib/apps/app-deploy-request-state'
 import { requestAgentDeploy } from '@/lib/apps/app-deploy-prompt'
 import { useAppsStore } from '@/stores/apps-store'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -17,22 +18,22 @@ import type { AppRow } from '@/lib/backend/types'
  * Deploy, preview and uninstall, in the app's control panel.
  *
  * Deploy does not run the pipeline here: it hands the job to the app's agent as
- * a chat message (see `requestAgentDeploy`), so the user watches the agent
- * check, commit, push and publish in the conversation, and approves the
- * preflight through the native dialog the agent's tool raises.
+ * a chat message (see `requestAgentDeploy`). The agent checks the checkout and
+ * uses `amuxd app deploy` to run preflight and publish.
  */
 export function AppDeployActions({ app }: { app: AppRow }) {
   const { t } = useTranslation()
-  const [requesting, setRequesting] = React.useState(false)
-  const [setupOpen, setSetupOpen] = React.useState(false)
-  const [reviewed, setReviewed] = React.useState(false)
+  const requesting = useAppDeployRequestPending(app.id)
+  const [confirmingSetup, setConfirmingSetup] = useState(false)
+  const [setupOpen, setSetupOpen] = useState(false)
+  const [reviewed, setReviewed] = useState(false)
 
-  const [preview, setPreview] = React.useState<string[] | 'manual' | null>()
-  const [previewAttempt, setPreviewAttempt] = React.useState(0)
+  const [preview, setPreview] = useState<string[] | 'manual' | null>()
+  const [previewAttempt, setPreviewAttempt] = useState(0)
   const showMigrations = !!app.copyDeploymentPending && resolveAppType(app.type).needsDatabase
   const canReview = !showMigrations || preview != null
 
-  React.useEffect(() => {
+  useEffect(() => {
     if (!setupOpen || !showMigrations) return
     let cancelled = false
     // Recheck target access on each open, even when the list cached a prior detail.
@@ -50,15 +51,15 @@ export function AppDeployActions({ app }: { app: AppRow }) {
   }, [app.id, setupOpen, showMigrations, previewAttempt])
 
   const confirmSetup = async () => {
-    if (!reviewed || !canReview || requesting) return
-    setRequesting(true)
+    if (!reviewed || !canReview || confirmingSetup || requesting) return
+    setConfirmingSetup(true)
     try {
       await useAppsStore.getState().confirmAppCopyDeployment(app.id)
       setSetupOpen(false)
     } catch {
       toast.error(t('apps.copy.confirmSetupFailed'))
     } finally {
-      setRequesting(false)
+      setConfirmingSetup(false)
     }
   }
 
@@ -68,7 +69,7 @@ export function AppDeployActions({ app }: { app: AppRow }) {
   const previewUrl = app.publicUrl ?? app.fcEndpoint
   const previewDisabled = !previewUrl || app.fcStatus !== 'live'
 
-  const handleDeploy = async () => {
+  const handleDeploy = () => {
     if (deployDisabled) return
     if (app.copyDeploymentPending) {
       setPreview(undefined)
@@ -76,20 +77,7 @@ export function AppDeployActions({ app }: { app: AppRow }) {
       setSetupOpen(true)
       return
     }
-    setRequesting(true)
-    try {
-      const sessionId = await requestAgentDeploy(app)
-      if (!sessionId) {
-        toast.error(t('apps.deployPromptFailed', '没能把部署请求发给 AI，请打开应用会话后重试。'))
-      }
-    } catch (error) {
-      toast.error(
-        t('apps.deployPromptFailed', '没能把部署请求发给 AI，请打开应用会话后重试。'),
-        { description: error instanceof Error ? error.message : String(error) },
-      )
-    } finally {
-      setRequesting(false)
-    }
+    void requestAgentDeploy(app)
   }
 
   const liveUrl = app.fcStatus === 'live' ? (app.publicUrl ?? app.fcEndpoint ?? null) : null
@@ -101,7 +89,7 @@ export function AppDeployActions({ app }: { app: AppRow }) {
           type="button"
           size="sm"
           disabled={deployDisabled}
-          onClick={() => void handleDeploy()}
+          onClick={handleDeploy}
           title={t('apps.deployViaAgentHint', '发一条消息让 AI 检查、提交并部署')}
           data-testid="app-deploy-actions-deploy"
           className="h-8 gap-1.5 rounded-[7px] text-[12.5px]"
@@ -111,7 +99,7 @@ export function AppDeployActions({ app }: { app: AppRow }) {
           ) : (
             <Rocket className="h-3.5 w-3.5" />
           )}
-          {inFlight ? t('apps.deploying', '部署中…') : app.copyDeploymentPending ? t('apps.copy.setupTitle') : t('apps.deploy', '部署')}
+          {requesting || inFlight ? t('apps.deploying', '部署中…') : app.copyDeploymentPending ? t('apps.copy.setupTitle') : t('apps.deploy', '部署')}
         </Button>
         <Button
           type="button"
@@ -174,7 +162,7 @@ export function AppDeployActions({ app }: { app: AppRow }) {
               {t('apps.copy.setupConfirm')}
             </label>
             <DialogFooter>
-              <Button type="button" disabled={!reviewed || !canReview || requesting} onClick={() => void confirmSetup()}>
+              <Button type="button" disabled={!reviewed || !canReview || confirmingSetup || requesting} onClick={() => void confirmSetup()}>
                 {t('apps.copy.setupConfirmButton')}
               </Button>
             </DialogFooter>

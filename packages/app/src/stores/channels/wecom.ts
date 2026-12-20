@@ -64,10 +64,10 @@ export function createWecomActions(set: ChannelsSet) {
       }
     },
 
-    saveWecomConfig: async (config: WeComConfig) => {
+    saveWecomConfig: async (config: WeComConfig, force = false) => {
       set({ wecomIsLoading: true, error: null })
       try {
-        await saveChannelConfig('wecom', config)
+        await saveChannelConfig('wecom', config, force)
         await reloadChannels()
         set({ wecom: config, wecomHasChanges: false, wecomIsLoading: false, error: null })
       } catch (e) {
