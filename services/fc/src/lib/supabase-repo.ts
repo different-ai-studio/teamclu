@@ -961,6 +961,16 @@ export function createSupabaseBusinessRepository(options) {
     if (error) throw error;
     if (grant) return true;
     if (!agent) return false;
+    // The judgment rates an agent caller at its owner's level (spec 2026-12-18
+    // D7). That decides whether it may use an agent, not whether it may act as
+    // one, so only a member's role-granted admin counts here.
+    const { data: callerActor, error: callerErr } = await admin
+      .from("actors")
+      .select("actor_type")
+      .eq("id", callerActorId)
+      .maybeSingle();
+    if (callerErr) throw callerErr;
+    if (callerActor?.actor_type !== "member") return false;
     const { data: level, error: levelError } = await admin.rpc("check_agent_permission", {
       p_agent_id: agentId,
       p_actor_id: callerActorId,
@@ -1101,8 +1111,14 @@ export function createSupabaseBusinessRepository(options) {
       if (error) throw error;
       const target = (data ?? []).find((row) => row.agent_id === agentActorId);
       if (!target) throw new ApiError(404, "not_found", "agent not found");
-      const requesterActorId = (await this.resolveCallerActorForTeam(teamId))?.id ?? null;
+      const requester = await this.resolveCallerActorForTeam(teamId);
+      const requesterActorId = requester?.id ?? null;
       if (!requesterActorId) throw new ApiError(403, "forbidden", "team membership required");
+      // An agent caller's level is its owner's (spec 2026-12-18 D7), which
+      // lets it use agents, not manage them.
+      if (requester?.actorType !== "member") {
+        throw new ApiError(403, "forbidden", "agent owner or admin access required");
+      }
       if (target.is_owner !== true && target.permission_level !== "admin") {
         throw new ApiError(403, "forbidden", "agent owner or admin access required");
       }

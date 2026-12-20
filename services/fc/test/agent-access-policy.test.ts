@@ -256,6 +256,25 @@ test("listConnectedAgents surfaces canManage from the RPC", async () => {
   assert.deepEqual(out.items.map((a: any) => [a.id, a.canManage]), [["agent-b", true], ["agent-e", false]]);
 });
 
+for (const [actorType, allowed] of [["member", true], ["agent", false]] as const) {
+  test(`authorizeAgentManagement with an admin row for a ${actorType} caller → ${allowed ? "allowed" : "403"}`, async () => {
+    // An agent caller is rated at its owner's level (D7): enough to use the
+    // agent, never to manage it.
+    const sb = fakeSupabase({
+      rpc: {
+        list_connected_agents: [{ agent_id: "agent-b", permission_level: "admin", is_owner: false }],
+      },
+      tables: { actors: [{ id: "caller-1", actor_type: actorType }] },
+    });
+    const run = repoOver(sb).authorizeAgentManagement("agent-b", "team-1");
+    if (allowed) {
+      assert.deepEqual(await run, { teamId: "team-1", requesterActorId: "caller-1", isOwner: false });
+    } else {
+      await assert.rejects(run, (err: any) => err instanceof ApiError && err.statusCode === 403);
+    }
+  });
+}
+
 // --- enforcement: messages -------------------------------------------------
 
 test("insertMessage mentioning an agent the sender may not use is 403 and inserts nothing", async () => {
