@@ -30,7 +30,6 @@ export type TraceStage =
   | 'mqtt.publish'
   | 'runtime.ensure'
   | 'runtime.start'
-  | 'local.ingest'
   | 'agent.turn'
   | 'session.flow'
 
@@ -45,7 +44,7 @@ export interface TraceEvent {
   durationMs?: number
   errorCode?: string
   attempt?: number
-  path?: 'local_fast' | 'remote'
+  path?: 'remote'
   detail?: Record<string, unknown>
 }
 
@@ -65,7 +64,6 @@ export type DiagnosticCauseCode =
   | 'send.cloud_insert_failed'
   | 'send.mqtt_publish_failed'
   | 'send.runtime_ensure_failed'
-  | 'send.local_ingest_failed'
   | 'send.delivered_no_turn'
   | 'send.path_ok'
   | 'agent.turn_timeout'

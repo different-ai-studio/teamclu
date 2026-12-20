@@ -44,6 +44,11 @@ export function buildStructuredMentionLines(
   return [`[Mentioned agents: ${agentName}]`];
 }
 
+/** Recover the user-authored text after the composer's agent addressing line. */
+export function stripStructuredAgentMentionLine(content: string): string {
+  return content.trimStart().replace(/^\[Mentioned agents: [^\]\r\n]+\][ \t]*(?:\r?\n|$)/, "").trimStart();
+}
+
 export function hasStructuredMentionLines(content: string): boolean {
   return /\[Mentioned agents:[^\]]*\]/i.test(content);
 }

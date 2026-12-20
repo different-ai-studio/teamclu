@@ -28,7 +28,7 @@ pub mod types;
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use scheduler::CronScheduler;
 use storage::CronStorage;
@@ -46,6 +46,12 @@ const LEGACY_JOBS_FILE: &str = "cron-jobs.json";
 pub struct PromptAwaitRequest {
     pub session_key: String,
     pub message: String,
+    #[serde(default)]
+    pub reuse_session: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared_session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cron_job_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub job_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -94,6 +100,7 @@ pub trait CronExecutor: Send + Sync {
         &self,
         session_key: &str,
         job_name: Option<&str>,
+        opts: CronPrepareSessionOpts,
     ) -> Result<String, String>;
     /// Drive one turn to completion.
     async fn prompt_await(&self, req: PromptAwaitRequest) -> Result<PromptAwaitResponse, String>;
@@ -164,6 +171,8 @@ pub struct CronService {
     scheduler: CronScheduler,
     wiring: Arc<Wiring>,
     revisions: Arc<Revisions>,
+    /// Job ids whose `cron/<jobId>` cache rows the daemon should drop.
+    pending_reuse_cache_evicts: Arc<Mutex<HashSet<String>>>,
 }
 
 /// Snapshot for `GET /v1/cron/status`.
@@ -187,7 +196,23 @@ impl CronService {
             scheduler,
             wiring,
             revisions,
+            pending_reuse_cache_evicts: Arc::new(Mutex::new(HashSet::new())),
         }
+    }
+
+    pub(crate) fn request_reuse_cache_evict(&self, job_id: &str) {
+        self.pending_reuse_cache_evicts
+            .lock()
+            .expect("pending_reuse_cache_evicts lock")
+            .insert(job_id.to_string());
+    }
+
+    pub(crate) fn take_pending_reuse_cache_evicts(&self) -> Vec<String> {
+        let mut set = self
+            .pending_reuse_cache_evicts
+            .lock()
+            .expect("pending_reuse_cache_evicts lock");
+        set.drain().collect()
     }
 
     pub fn for_active_team() -> Self {
@@ -265,6 +290,8 @@ impl CronService {
             last_run_at: None,
             next_run_at: None,
             workspace_path,
+            reuse_session: request.reuse_session,
+            shared_session_id: None,
         };
         job.next_run_at = scheduler::compute_next_run(&job, None);
         self.storage.add_job(job.clone()).await;
@@ -277,9 +304,11 @@ impl CronService {
         if let Some(schedule) = request.schedule.as_ref() {
             expr::validate_schedule(schedule)?;
         }
+        let evict_reuse_cache = request.reuse_session == Some(false);
+        let job_id = request.id.clone();
         let job = self
             .storage
-            .modify_job(&request.id.clone(), move |job| {
+            .modify_job(&job_id, move |job| {
                 if let Some(name) = request.name {
                     job.name = name;
                 }
@@ -302,14 +331,24 @@ impl CronService {
                 if let Some(delete_after_run) = request.delete_after_run {
                     job.delete_after_run = delete_after_run;
                 }
+                if let Some(reuse_session) = request.reuse_session {
+                    job.reuse_session = reuse_session;
+                    if !reuse_session {
+                        job.shared_session_id = None;
+                    }
+                }
                 job.updated_at = chrono::Utc::now();
             })
             .await?;
+        if evict_reuse_cache {
+            self.request_reuse_cache_evict(&job_id);
+        }
         self.revisions.bump_jobs();
         Ok(job)
     }
 
     pub async fn remove_job(&self, job_id: &str) -> Result<(), String> {
+        self.request_reuse_cache_evict(job_id);
         self.storage.remove_job(job_id).await?;
         self.revisions.bump_jobs();
         Ok(())
@@ -340,8 +379,41 @@ impl CronService {
             return Err("cron is not started yet; try again in a moment".into());
         }
         tracing::info!(job = %job.id, name = %job.name, "cron: manual run");
-        let scheduler = self.scheduler.clone();
-        tokio::spawn(async move { scheduler.execute_job(job).await });
+        if job.reuse_session && !self.scheduler.try_claim_reuse_job(&job.id) {
+            return Err(scheduler::REUSE_JOB_ALREADY_RUNNING.into());
+        }
+        self.scheduler.spawn_execute_job(job);
+        Ok(())
+    }
+
+    /// Persist the cloud session id reused while `reuse_session` is on.
+    pub async fn set_shared_session_id(
+        &self,
+        job_id: &str,
+        session_id: Option<String>,
+    ) -> Result<(), String> {
+        let prior = self
+            .storage
+            .get_job(job_id)
+            .await
+            .and_then(|job| job.shared_session_id);
+        let should_evict = match (prior.as_deref(), session_id.as_deref()) {
+            // First bind after prepare must not evict `cron/<jobId>` in the same run.
+            (None, Some(_)) => false,
+            (None, None) => false,
+            (Some(old), Some(new)) => old != new,
+            (Some(_), None) => true,
+        };
+        if should_evict {
+            self.request_reuse_cache_evict(job_id);
+        }
+        self.storage
+            .modify_job(job_id, move |job| {
+                job.shared_session_id = session_id;
+                job.updated_at = chrono::Utc::now();
+            })
+            .await?;
+        self.revisions.bump_jobs();
         Ok(())
     }
 
@@ -727,6 +799,7 @@ mod tests {
             },
             delivery: None,
             delete_after_run: false,
+            reuse_session: false,
         }
     }
 
@@ -763,6 +836,50 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("Workspace not found"));
+    }
+
+    #[tokio::test]
+    async fn first_shared_session_id_bind_does_not_evict_cache() {
+        let (_dir, svc) = service();
+        let job = svc.create_job(sample_request(), None).await.unwrap();
+        svc.set_shared_session_id(&job.id, Some("sess-a".into()))
+            .await
+            .unwrap();
+        assert!(svc.take_pending_reuse_cache_evicts().is_empty());
+        svc.set_shared_session_id(&job.id, Some("sess-b".into()))
+            .await
+            .unwrap();
+        assert_eq!(svc.take_pending_reuse_cache_evicts(), vec![job.id]);
+    }
+
+    #[tokio::test]
+    async fn disabling_reuse_session_clears_shared_session_id() {
+        let (_dir, svc) = service();
+        let job = svc.create_job(sample_request(), None).await.unwrap();
+        svc.set_shared_session_id(&job.id, Some("sess-1".into()))
+            .await
+            .unwrap();
+        svc.storage
+            .modify_job(&job.id, |j| j.reuse_session = true)
+            .await
+            .unwrap();
+
+        let updated = svc
+            .update_job(UpdateCronJobRequest {
+                id: job.id,
+                name: None,
+                description: None,
+                enabled: None,
+                schedule: None,
+                payload: None,
+                delivery: None,
+                delete_after_run: None,
+                reuse_session: Some(false),
+            })
+            .await
+            .unwrap();
+        assert!(!updated.reuse_session);
+        assert!(updated.shared_session_id.is_none());
     }
 
     #[tokio::test]

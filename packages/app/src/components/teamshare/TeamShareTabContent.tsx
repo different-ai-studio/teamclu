@@ -4,6 +4,8 @@ import { Plug, Box } from 'lucide-react'
 import { toast } from 'sonner'
 import { useCurrentTeamStore } from '@/stores/current-team'
 import { useTeamShareBrowserStore } from '@/stores/team-share-browser'
+import { capabilityPacksVisible } from '@/lib/config/capability-packs-visibility'
+import { useFeatures } from '@/lib/config/remote-features'
 import { type TeamShareTarget } from '@/lib/tabs/teamshare-target'
 import { lazyNamed } from '@/lib/lazy-component'
 import { PaneLoading } from '@/components/ui/pane-loading'
@@ -129,6 +131,8 @@ function CreatePane({ section }: { section: 'mcp' | 'env' }) {
 
 /** Renders the one team-share view currently selected beside the sidebar list. */
 export function TeamShareDetailContent({ target }: { target: TeamShareTarget }) {
+  const packsVisible = capabilityPacksVisible(useFeatures())
+  if (!packsVisible && (target.kind === 'pack' || target.kind === 'pack-create')) return null
   switch (target.kind) {
     case 'skill':
       return (

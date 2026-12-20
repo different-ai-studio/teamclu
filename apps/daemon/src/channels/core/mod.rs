@@ -14,6 +14,7 @@
 //! ```
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use teamclu_gateway::driver::{
@@ -23,6 +24,7 @@ use teamclu_gateway::driver::{
 };
 use teamclu_gateway::i18n::{self, MsgKey};
 use teamclu_gateway::TurnUpdate;
+use tokio::sync::oneshot;
 
 use crate::channels::approvals::{
     self, ApprovalDesk, ApprovalKind, ApprovalRequest, DecideOutcome, Decision, QuestionSpec,
@@ -213,6 +215,33 @@ pub trait TurnRunner: Send + Sync {
         on_delta: Option<tokio::sync::mpsc::Sender<TurnUpdate>>,
     ) -> Result<String, CoreError>;
 
+    /// `run`, plus a signal once the runtime has accepted the prompt.
+    ///
+    /// The default fires that signal as soon as `run` is entered. The agent
+    /// adapter waits until `send_prompt` succeeds, so time spent spawning is
+    /// still "no turn started".
+    async fn run_notifying(
+        &self,
+        acp_session_id: &str,
+        sender_display: &str,
+        prompt: &str,
+        attachment_urls: &[String],
+        on_delta: Option<tokio::sync::mpsc::Sender<TurnUpdate>>,
+        on_started: Option<oneshot::Sender<()>>,
+    ) -> Result<String, CoreError> {
+        if let Some(tx) = on_started {
+            let _ = tx.send(());
+        }
+        self.run(
+            acp_session_id,
+            sender_display,
+            prompt,
+            attachment_urls,
+            on_delta,
+        )
+        .await
+    }
+
     /// Keep a recorded-but-unaddressed message for the session's next turn.
     async fn queue_silent(
         &self,
@@ -251,6 +280,8 @@ pub enum Outcome {
     Command {
         handled: bool,
     },
+    /// The bot is not taking turns. Nothing was written to a session.
+    Declined,
     ContextAppended {
         session_id: String,
     },
@@ -277,9 +308,20 @@ pub enum CoreError {
     Write(String),
     #[error("turn: {0}")]
     Turn(String),
+    /// The channel already showed this failure on its progress bubble.
+    /// A second copy would look like the bot answered twice.
+    #[error("{0}")]
+    TurnShown(String),
     #[error("render: {0}")]
     Render(String),
 }
+
+/// How long a stored inbound may wait before the runtime accepts its prompt.
+///
+/// Past this the sender is told and an error is logged. The turn itself is
+/// left running: a slow cold start can still answer, and cancelling a
+/// half-spawned runtime is worse than one extra notice.
+pub(crate) const TURN_START_DEADLINE: Duration = Duration::from_secs(120);
 
 pub struct Core {
     pub dedup: Arc<dyn DedupStore>,
@@ -291,6 +333,9 @@ pub struct Core {
     /// Tool approvals a turn puts to the chat, answered with `/allow` and
     /// friends. `None` where no runtime can ask (tests).
     pub approvals: Option<Arc<ApprovalDesk>>,
+    /// How long after the inbound row is stored we wait for the runtime to
+    /// accept the prompt before telling the sender. Tests shrink this.
+    pub turn_start_deadline: Duration,
 }
 
 impl Core {
@@ -304,6 +349,9 @@ impl Core {
         driver: &dyn ChannelDriver,
         msg: InboundMessage,
     ) -> Result<Outcome, CoreError> {
+        if let Some(outcome) = self.refuse_declined(driver, &msg).await? {
+            return Ok(outcome);
+        }
         if !msg.addressed_to_bot && driver.records_unaddressed() {
             return self.record_silent(driver, msg).await;
         }
@@ -446,27 +494,62 @@ impl Core {
         let context = msg.reply_context.clone();
         let result = self.handle_addressed(driver, msg, &mut prepared).await;
         if let Err(error) = &result {
-            let notice = gateway_turn_failure_notice(error);
-            let shown = match prepared.as_mut() {
-                Some(pending) => pending
-                    .finish(&OutboundMessage {
-                        text: notice.clone(),
-                        ..Default::default()
-                    })
-                    .await
-                    .is_ok(),
-                None => false,
-            };
-            // Live-streaming turns already close their own progress message.
-            if !shown && !driver.caps().streaming_edit {
-                if let Err(delivery_error) =
-                    self.say(driver, &to, context.as_deref(), &notice).await
-                {
-                    tracing::warn!(error = %delivery_error, "gateway: failed to deliver failure notice");
+            // `TurnShown` means the streaming bubble already carries the
+            // notice. Every other failure — including a stream that never
+            // opened — still has to reach the sender. Swallowing it is how a
+            // stored DM gets no reply.
+            if !matches!(error, CoreError::TurnShown(_)) {
+                let notice = gateway_turn_failure_notice(error);
+                let shown = match prepared.as_mut() {
+                    Some(pending) => pending
+                        .finish(&OutboundMessage {
+                            text: notice.clone(),
+                            ..Default::default()
+                        })
+                        .await
+                        .is_ok(),
+                    None => false,
+                };
+                if !shown {
+                    if let Err(delivery_error) =
+                        self.say(driver, &to, context.as_deref(), &notice).await
+                    {
+                        tracing::error!(
+                            error = %delivery_error,
+                            "gateway: inbound failed and the sender was not told"
+                        );
+                    }
                 }
             }
         }
         result
+    }
+
+    /// A bot that is not taking turns. Reply, and do not create or extend a
+    /// session. Dedup so a webhook retry does not send the notice twice.
+    async fn refuse_declined(
+        &self,
+        driver: &dyn ChannelDriver,
+        msg: &InboundMessage,
+    ) -> Result<Option<Outcome>, CoreError> {
+        let Some(text) = driver.decline_inbound(&msg.conversation).await else {
+            return Ok(None);
+        };
+        if !self
+            .dedup
+            .claim(msg.conversation.channel, &msg.external_message_id)
+            .await
+        {
+            return Ok(Some(Outcome::Duplicate));
+        }
+        self.say(
+            driver,
+            &msg.conversation,
+            msg.reply_context.as_deref(),
+            &text,
+        )
+        .await?;
+        Ok(Some(Outcome::Declined))
     }
 
     async fn handle_addressed(
@@ -674,6 +757,7 @@ impl Core {
                     out.push(SessionAttachment {
                         filename: upload.filename,
                         mime: upload.mime,
+                        size: upload.bytes.len(),
                         bucket_path: String::new(),
                         local_path: upload.local_path,
                     });
@@ -898,6 +982,40 @@ impl Core {
             .map_err(|e| CoreError::Render(e.to_string()))
     }
 
+    /// The inbound row is already in the session and the runtime has not
+    /// accepted a prompt. Tell the sender and log it; the turn is left
+    /// running in case it is only slow.
+    async fn warn_turn_not_started(
+        &self,
+        driver: &dyn ChannelDriver,
+        msg: &InboundMessage,
+        session: &SessionRef,
+    ) {
+        tracing::error!(
+            session_id = %session.session_id,
+            external_id = %msg.external_message_id,
+            "gateway: inbound message stored but no turn started"
+        );
+        let notice = teamclu_gateway::i18n::t(
+            teamclu_gateway::i18n::MsgKey::TurnNotStarted,
+            teamclu_gateway::i18n::locale(),
+        );
+        if let Err(error) = self
+            .say(
+                driver,
+                &msg.conversation,
+                msg.reply_context.as_deref(),
+                &notice,
+            )
+            .await
+        {
+            tracing::error!(
+                error = %error,
+                "gateway: could not tell the sender that no turn started"
+            );
+        }
+    }
+
     /// Buffered channels get their complete reply at the end. A prepared
     /// placeholder also sees each reply as it arrives, so a channel that
     /// keeps one stream open (SeaTalk) can show the prose before the turn
@@ -920,14 +1038,20 @@ impl Core {
         } else {
             (None, None)
         };
-        let turn = self.turns.run(
+        let (start_tx, mut start_rx) = oneshot::channel();
+        let turn = self.turns.run_notifying(
             &session.acp_session_id,
             display,
             prompt,
             attachment_urls,
             tx,
+            Some(start_tx),
         );
         tokio::pin!(turn);
+        let mut started = false;
+        let mut warned = false;
+        let start_deadline = tokio::time::sleep(self.turn_start_deadline);
+        tokio::pin!(start_deadline);
         let reply = loop {
             tokio::select! {
                 biased;
@@ -943,6 +1067,13 @@ impl Core {
                 }
                 Some(request) = approvals::next_request(&mut asks) => {
                     self.ask_chat(driver, &msg.conversation, &request).await;
+                }
+                received = &mut start_rx, if !started => {
+                    started = received.is_ok();
+                }
+                _ = &mut start_deadline, if !started && !warned => {
+                    warned = true;
+                    self.warn_turn_not_started(driver, msg, session).await;
                 }
                 update = async {
                     match updates.as_mut() {
@@ -1022,15 +1153,28 @@ impl Core {
         let display_owned = display.to_string();
         let prompt_owned = prompt.to_string();
         let urls_owned = attachment_urls.to_vec();
+        let (start_tx, mut start_rx) = oneshot::channel();
         let turn = tokio::spawn(async move {
             turns
-                .run(&acp, &display_owned, &prompt_owned, &urls_owned, Some(tx))
+                .run_notifying(
+                    &acp,
+                    &display_owned,
+                    &prompt_owned,
+                    &urls_owned,
+                    Some(tx),
+                    Some(start_tx),
+                )
                 .await
         });
 
         let mut updates = 0usize;
+        let mut started = false;
+        let mut warned = false;
+        let start_deadline = tokio::time::sleep(self.turn_start_deadline);
+        tokio::pin!(start_deadline);
         loop {
             tokio::select! {
+                biased;
                 update = rx.recv() => {
                     match update {
                         None => break,
@@ -1053,6 +1197,13 @@ impl Core {
                 Some(request) = approvals::next_request(&mut asks) => {
                     self.ask_chat(driver, &msg.conversation, &request).await;
                 }
+                received = &mut start_rx, if !started => {
+                    started = received.is_ok();
+                }
+                _ = &mut start_deadline, if !started && !warned => {
+                    warned = true;
+                    self.warn_turn_not_started(driver, msg, session).await;
+                }
             }
         }
 
@@ -1069,10 +1220,19 @@ impl Core {
                 // (such as an unavailable model credential), and this core is
                 // shared by every gateway, not just WeCom.
                 let notice = gateway_turn_failure_notice(&e);
-                let _ = driver
+                return match driver
                     .update(&handle, &notice, Some(TurnEnd::Answered))
-                    .await;
-                return Err(e);
+                    .await
+                {
+                    Ok(()) => Err(CoreError::TurnShown(e.to_string())),
+                    Err(update_error) => {
+                        tracing::warn!(
+                            error = %update_error,
+                            "gateway: stream failure frame was not accepted"
+                        );
+                        Err(e)
+                    }
+                };
             }
         };
         let attachments = self.collect_attachments(&session.session_id).await;

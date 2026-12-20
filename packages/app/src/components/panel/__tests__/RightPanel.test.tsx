@@ -108,7 +108,7 @@ describe('RightPanel', () => {
     mockLocalWorkspace.boundPath = null
     render(React.createElement(RightPanel))
     expect(screen.getByTestId('files-agent-not-started')).toBeDefined()
-    expect(screen.getByTestId('files-agent-not-started').textContent).toContain('Agent 尚未启动')
+    expect(screen.getByTestId('files-agent-not-started').textContent).toContain('智能体尚未启动')
     expect(screen.queryByTestId('file-browser')).toBeNull()
   })
 

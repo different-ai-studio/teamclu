@@ -67,12 +67,12 @@ export function TeamDefaultAgentCard() {
       <div className="space-y-2">
         <label className="text-[13px] font-medium flex items-center gap-2">
           <Bot className="h-4 w-4 text-muted-foreground" />
-          {t('settings.team.defaultAgent', '团队默认 Agent')}
+          {t('settings.team.defaultAgent', '团队默认智能体')}
         </label>
         <p className="text-xs text-muted-foreground">
           {t(
             'settings.team.defaultAgentDesc',
-            '团队成员未设置个人默认 Agent 时，将使用此 Agent。',
+            '团队成员未设置个人默认智能体时，将使用此智能体。',
           )}
         </p>
 
@@ -84,13 +84,13 @@ export function TeamDefaultAgentCard() {
           >
             <SelectTrigger className="h-11 text-[13px]" data-testid="team-default-agent">
               <SelectValue
-                placeholder={t('settings.team.defaultAgentPlaceholder', '选择团队默认 Agent（可选）')}
+                placeholder={t('settings.team.defaultAgentPlaceholder', '选择团队默认智能体（可选）')}
               />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value={NONE_VALUE}>
                 <span className="text-muted-foreground">
-                  {t('settings.team.defaultAgentPlaceholder', '选择团队默认 Agent（可选）')}
+                  {t('settings.team.defaultAgentPlaceholder', '选择团队默认智能体（可选）')}
                 </span>
               </SelectItem>
               {teamAgents.map((agent) => (

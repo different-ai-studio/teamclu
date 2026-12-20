@@ -4942,6 +4942,141 @@ paths:
         "204": { description: Deleted. }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/wecom/bot-leases:
+    get:
+      operationId: listWecomBotLeases
+      summary: List which agent currently serves each WeCom bot
+      description: >
+        Team-wide WeCom bot holders. A lease is live while its heartbeat is
+        within three minutes. Members and agents of the team may read this.
+      tags: [Actors]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      responses:
+        "200":
+          description: Current leases, including expired ones still on record.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/WecomBotLease" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/wecom/bot-leases/heartbeat:
+    post:
+      operationId: heartbeatWecomBotLeases
+      summary: Renew this device's WeCom bot leases
+      description: >
+        The calling agent renews the listed bot ids it still holds. The
+        response reports whether each bot is still held by this device so a
+        daemon that lost a takeover can drop the long connection.
+      tags: [Actors]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [deviceId]
+              properties:
+                deviceId: { type: string, minLength: 1 }
+                botIds:
+                  type: array
+                  items: { type: string }
+      responses:
+        "200":
+          description: Lease status for the requested bots.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/WecomBotLeaseHeartbeat" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/wecom/bot-leases/{botId}:
+    get:
+      operationId: getWecomBotLease
+      summary: Show who currently serves one WeCom bot
+      tags: [Actors]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - $ref: "#/components/parameters/WecomBotId"
+      responses:
+        "200":
+          description: The lease, or an empty holder when nobody has claimed the bot.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WecomBotLease" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: claimWecomBotLease
+      summary: Claim or renew a WeCom bot lease
+      description: >
+        The calling agent claims `botId` for `deviceId`. If another agent
+        holds a live lease, the call returns 409 unless `force` is true, in
+        which case the holder is replaced.
+      tags: [Actors]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - $ref: "#/components/parameters/WecomBotId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [deviceId]
+              properties:
+                deviceId: { type: string, minLength: 1 }
+                force:
+                  type: boolean
+                  default: false
+      responses:
+        "200":
+          description: The lease is now held by this device.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WecomBotLeaseClaim" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: releaseWecomBotLease
+      summary: Release this device's WeCom bot lease
+      tags: [Actors]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - $ref: "#/components/parameters/WecomBotId"
+        - name: deviceId
+          in: query
+          required: false
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                deviceId: { type: string }
+      responses:
+        "204": { description: "Released, or already unheld by this device." }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
   /v1/stripe/return:
     get:
       operationId: stripeCheckoutReturn
@@ -9289,8 +9424,10 @@ paths:
       operationId: updateApp
       summary: Update an app (admin required)
       description: |
-        Requires `admin` permission (the creator is treated as admin); anyone
-        else receives 404 and nothing is written.
+        Requires `admin` permission (the creator is treated as admin). Returns
+        404 for an app the caller cannot see and 403 `app_admin_required` for a
+        visible app when the caller lacks admin. Changing visibility via
+        delegated admin returns 403 `inherited_access_not_allowed`.
         Renames, changes visibility or type, or reports a lifecycle status the
         client owns. `provisionStatus` carries the repo/seed lifecycle the desktop
         drives via the local daemon; `fcStatus` carries the deploy lifecycle —
@@ -9365,6 +9502,8 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/App" }
         "400":
+          $ref: "#/components/responses/Error"
+        "403":
           $ref: "#/components/responses/Error"
         "404":
           $ref: "#/components/responses/Error"
@@ -9498,6 +9637,8 @@ paths:
                             field: { type: string }
                             from: {}
                             to: {}
+        "403":
+          $ref: "#/components/responses/AppAdminRequired"
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
@@ -9531,6 +9672,8 @@ paths:
                 properties:
                   cancelled: { type: boolean }
         "400": { $ref: "#/components/responses/Error" }
+        "403":
+          $ref: "#/components/responses/AppAdminRequired"
         "404": { $ref: "#/components/responses/Error" }
   /v1/apps/{appId}/deploy:
     post:
@@ -9538,8 +9681,8 @@ paths:
       summary: Start a deploy — mint the artifact upload handle (admin required)
       description: |
         Requires `provisionStatus: ready` and `admin` permission on the app
-        (the creator is treated as admin). Actors with `write` or `read`
-        receive 404. Moves `fcStatus` to `awaiting_build` and returns a
+        (the creator is treated as admin). Returns 404 for an app the caller
+        cannot see. Moves `fcStatus` to `awaiting_build` and returns a
         short-lived presigned OSS PUT URL. The caller then kicks its local
         daemon to build the app and upload the artifact there, and calls
         `/deploy/finalize` once the upload succeeds.
@@ -9599,6 +9742,8 @@ paths:
                         description: >-
                           Echo of the requested commit SHA for this deploy
                           attempt; null when none was supplied.
+        "403":
+          $ref: "#/components/responses/AppAdminRequired"
         "404":
           $ref: "#/components/responses/Error"
         "409":
@@ -9613,7 +9758,7 @@ paths:
       summary: Finish a deploy — provision the schema, publish the code, return the live URL
       description: |
         Requires `admin` permission on the app (the creator is treated as
-        admin); actors with `write` or `read` receive 404. Provisions
+        admin). Returns 404 for an app the caller cannot see. Provisions
         (idempotently) the app's Postgres schema and scoped role, points the
         FC function at the uploaded artifact with a matching `DATABASE_URL`,
         disables the default public URL and verifies HTTP JWT origin routing
@@ -9689,6 +9834,8 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/App" }
+        "403":
+          $ref: "#/components/responses/AppAdminRequired"
         "404":
           $ref: "#/components/responses/Error"
         "409":
@@ -12182,6 +12329,14 @@ components:
       schema:
         type: string
         pattern: "^[a-z0-9_]{1,64}$"
+    WecomBotId:
+      name: botId
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
     InviteId:
       name: inviteId
       in: path
@@ -12288,6 +12443,14 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/ErrorEnvelope"
+    AppAdminRequired:
+      description: The app is visible to the caller but the operation requires app admin access (`app_admin_required`).
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/RequestId"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
     Error:
       description: Error response.
       headers:
@@ -12991,6 +13154,34 @@ components:
         v: { type: integer, minimum: 1 }
         nonce: { type: string, description: Base64 12-byte nonce. }
         ciphertext: { type: string, description: Base64 ciphertext including the GCM tag. }
+    WecomBotLease:
+      type: object
+      required: [botId, live]
+      properties:
+        botId: { type: string }
+        agentActorId: { type: [string, "null"], format: uuid }
+        agentDisplayName: { type: [string, "null"] }
+        deviceId: { type: [string, "null"] }
+        claimedAt: { type: [string, "null"], format: date-time }
+        heartbeatAt: { type: [string, "null"], format: date-time }
+        live: { type: boolean }
+        heldByThisDevice: { type: boolean }
+    WecomBotLeaseClaim:
+      allOf:
+        - $ref: "#/components/schemas/WecomBotLease"
+        - type: object
+          required: [claimed, conflict, heldByThisDevice]
+          properties:
+            claimed: { type: boolean }
+            conflict: { type: boolean }
+            heldByThisDevice: { type: boolean }
+    WecomBotLeaseHeartbeat:
+      allOf:
+        - $ref: "#/components/schemas/WecomBotLease"
+        - type: object
+          required: [heldByThisDevice]
+          properties:
+            heldByThisDevice: { type: boolean }
     TeamEnvSecret:
       type: object
       description: >
@@ -14141,6 +14332,14 @@ components:
         channels:
           $ref: "#/components/schemas/ChannelFeatures"
         apps: { type: boolean }
+        capabilityPacks:
+          type: boolean
+          description: >-
+            Capability packs (能力包) nav entry, list, and detail. Off hides
+            that surface; the catalog API stays. Clients treat an omitted key
+            as on, because the surface already ships. The copilot361 profile
+            sends false. The copilot361 binary also hides the surface before
+            this answer arrives.
         lockLlmConfig:
           type: boolean
           description: >-
@@ -14414,6 +14613,16 @@ components:
             to be derived by a follow-up query that listed every session id in a
             URL, which is what outgrew the gateway's request-line limit.
           type: integer
+        archivedAt:
+          description: >-
+            When the session was archived (`PATCH` with `archivedAt`), or `null`
+            while live. Omitted on FC builds that predate this field; clients
+            should treat omission like `null`. Session list RPCs still return
+            only live rows.
+          type:
+            - string
+            - "null"
+          format: date-time
         createdAt:
           type:
             - string

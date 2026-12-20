@@ -737,7 +737,7 @@ function DaemonGeneralSectionBody() {
           <div className="space-y-3">
             <div>
               <p className="text-[13px] font-semibold">
-                {t('settings.daemonGeneral.forceReloadTitle', '强制重载 Agent 运行时')}
+                {t('settings.daemonGeneral.forceReloadTitle', '强制重载智能体运行时')}
               </p>
               <p className="mt-0.5 text-[12px] text-muted-foreground">
                 {t(
@@ -785,7 +785,7 @@ function DaemonGeneralSectionBody() {
             <AlertDialogDescription>
               {t(
                 'settings.daemonGeneral.forceReloadConfirmDesc',
-                '将停止本工作区活跃的 Agent runtime。进行中的回复可能中断；之后需再发消息或新建会话才会使用最新环境变量。一般情况下可等待空闲后自动生效。',
+                '将停止本工作区活跃的智能体运行时。进行中的回复可能中断；之后需再发消息或新建会话才会使用最新环境变量。一般情况下可等待空闲后自动生效。',
               )}
             </AlertDialogDescription>
           </AlertDialogHeader>

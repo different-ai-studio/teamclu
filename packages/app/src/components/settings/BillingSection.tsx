@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, CreditCard, ExternalLink, Loader2, Receipt, Wallet } from 'lucide-react'
+import { formatModelIdForDisplay } from '@/lib/agent/team-model-label'
 import { getBackend } from '@/lib/backend'
 import { useCurrentTeamStore } from '@/stores/current-team'
 import { useTeamPermissions } from '@/lib/team/team-permissions'
@@ -326,7 +327,7 @@ export function BillingSection() {
                         : 0
                       return (
                         <tr key={m.publicModelId} className="border-t border-border-soft">
-                          <td className="px-4 py-2 font-medium">{m.publicModelId}</td>
+                          <td className="px-4 py-2 font-medium">{formatModelIdForDisplay(m.publicModelId)}</td>
                           <td className="px-4 py-2 text-right tabular-nums">{fmtTokens(m.inputTokens + m.outputTokens)}</td>
                           <td className="px-4 py-2 text-right tabular-nums">{formatPoints(m.credits)}</td>
                           <td className="px-4 py-2 text-right tabular-nums">{pct.toFixed(1)}%</td>

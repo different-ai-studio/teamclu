@@ -13,6 +13,7 @@ pub mod reply_token;
 /// Per-session serialization for channel turns. Moved out of the gateway crate
 /// in #933: queueing is runtime behaviour, not protocol.
 pub mod session_queue;
+pub mod wecom_lease;
 pub mod wecom_mcp;
 pub use agent_handle::{AmuxdAgentHandle, BotRuntimeConfig, ColdAttach, GatewaySpawnEnv};
 pub use backend_store::AmuxdChannelStore;

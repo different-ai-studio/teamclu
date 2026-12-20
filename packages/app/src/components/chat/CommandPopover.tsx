@@ -18,6 +18,8 @@ import { useWorkspaceStore } from '@/stores/workspace'
 import { attachmentsForSession, useRuntimeStateStore } from '@/stores/runtime-state-store'
 import { isTauri } from '@/lib/utils'
 import { loadAllRoles, loadRolesSkillsWorkspaceState } from '@/lib/roles/loader'
+import { pickSkillDisplaySummary, pickSkillDisplayTitle } from '@/lib/skills/skill-display'
+import { NATIVE_SCROLLBAR_CLASS } from '@/lib/ui/native-scrollbar'
 
 interface CommandPopoverProps {
   activeSessionId: string | null
@@ -81,15 +83,22 @@ function dedupeSkillEntries(skills: SkillEntry[]): SkillEntry[] {
   return Array.from(seen.values())
 }
 
-async function scanAvailableSkills(workspacePath: string): Promise<SkillEntry[]> {
+async function scanAvailableSkills(
+  workspacePath: string,
+  language: string,
+): Promise<SkillEntry[]> {
   const state = await loadRolesSkillsWorkspaceState(workspacePath)
   return state.skills
-    .map((skill) => ({
-      name: skill.name,
-      invocationName: skill.invocationName ?? skill.filename,
-      description: skill.description?.trim() || '',
-      path: skill.filename,
-    }))
+    .map((skill) => {
+      const fallbackName = skill.name
+      const fallbackDescription = skill.description?.trim() || ''
+      return {
+        name: pickSkillDisplayTitle(skill.display, fallbackName, language),
+        invocationName: skill.invocationName ?? skill.filename,
+        description: pickSkillDisplaySummary(skill.display, fallbackDescription, language),
+        path: skill.filename,
+      }
+    })
     .sort((a, b) => a.name.localeCompare(b.name))
 }
 
@@ -160,19 +169,24 @@ async function loadSessionRuntimeCommands(
 }
 
 // Filter items by search query
-function filterItems<T extends { name: string; description?: string }>(
-  items: T[], 
-  query: string, 
+function filterItems<T extends { name: string; description?: string; invocationName?: string }>(
+  items: T[],
+  query: string,
   limit: number = 15
 ): T[] {
   if (!query) return items.slice(0, limit)
-  
+
   const lowerQuery = query.toLowerCase()
   return items
     .filter(item => {
       const lowerName = item.name.toLowerCase()
       const lowerDesc = item.description?.toLowerCase() || ''
-      return lowerName.includes(lowerQuery) || lowerDesc.includes(lowerQuery)
+      const lowerInvocation = item.invocationName?.toLowerCase() || ''
+      return (
+        lowerName.includes(lowerQuery) ||
+        lowerDesc.includes(lowerQuery) ||
+        lowerInvocation.includes(lowerQuery)
+      )
     })
     .slice(0, limit)
 }
@@ -184,7 +198,8 @@ export function CommandPopover({
   searchQuery,
   onSelect,
 }: CommandPopoverProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const language = i18n.language
   const sessionWorkspacePath = useWorkspaceStore(s => s.workspacePath)?.trim() || ''
   // A new chat has no seat yet, so the window folder is cleared. The first
   // message still runs in the daemon's default workspace; the slash menu
@@ -235,7 +250,7 @@ export function CommandPopover({
       
       // Load skills from .claude/skills/ (only on Tauri)
       const skillsPromise = (isTauri() && workspacePath)
-        ? scanAvailableSkills(workspacePath).catch(error => {
+        ? scanAvailableSkills(workspacePath, language).catch(error => {
             console.error('[CommandPopover] Failed to scan skills:', error)
             return []
           })
@@ -325,7 +340,7 @@ export function CommandPopover({
       setSkills([])
       setCommands([])
     }
-  }, [activeSessionId, open, runtimeStates, workspacePath, skillsRevision])
+  }, [activeSessionId, open, runtimeStates, workspacePath, skillsRevision, language])
   
   React.useEffect(() => {
     if (!open) {
@@ -435,7 +450,7 @@ export function CommandPopover({
         </div>
 
         {/* List */}
-        <div ref={listRef} className="max-h-80 overflow-y-auto p-1 flex-1">
+        <div ref={listRef} className={cn("max-h-80 overflow-y-auto p-1 flex-1", NATIVE_SCROLLBAR_CLASS)}>
         {isLoading ? (
           <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -570,7 +585,7 @@ export function CommandPopover({
           <div className="px-3 py-2 text-[10px] font-semibold text-muted-foreground border-b bg-muted/30">
             {t('chat.commandPopover.description', 'Description')}
           </div>
-          <div className="p-3 text-[10px] text-muted-foreground leading-relaxed overflow-y-auto flex-1 max-h-80">
+          <div className={cn("p-3 text-[10px] text-muted-foreground leading-relaxed overflow-y-auto flex-1 max-h-80", NATIVE_SCROLLBAR_CLASS)}>
             {highlightedItem.description}
           </div>
         </div>

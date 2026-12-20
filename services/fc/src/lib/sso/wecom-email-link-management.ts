@@ -101,6 +101,7 @@ export function createWecomLinkManagement(deps: {
   return {
     mappedUser: store.mappedUser,
     currentBinding: store.currentBinding,
+    verifiedEmail: store.userEmail,
     async checkAppLink(userId: string, scope: WecomSessionScope) {
       if (!scope.linkedAt) return true;
       const link = await store.currentBinding(userId);

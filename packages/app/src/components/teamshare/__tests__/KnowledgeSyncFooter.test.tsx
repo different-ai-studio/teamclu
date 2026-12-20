@@ -38,6 +38,7 @@ const sync = vi.hoisted(() => ({
   oversize: [] as string[],
   blockedNewFiles: null as number | null,
   lastError: null as string | null,
+  quotaExceeded: null as { kind: 'bytes' | 'files'; used?: number; limit?: number } | null,
 }))
 vi.mock('@/stores/oss-sync', () => ({
   useOssSyncStore: (sel: (s: Record<string, unknown>) => unknown) => sel({ ...sync, refresh }),
@@ -76,6 +77,7 @@ beforeEach(() => {
   sync.oversize = []
   sync.blockedNewFiles = null
   sync.lastError = null
+  sync.quotaExceeded = null
   conflictState.entries = []
   syncStatusState.localBySyncKey = {}
   syncStatusState.remoteBySyncKey = {}
@@ -122,6 +124,28 @@ describe('KnowledgeSyncFooter', () => {
     render(<KnowledgeSyncFooter />)
 
     expect(screen.getByText(/2 files too large/)).toBeTruthy()
+  })
+
+  // Hitting the team byte ceiling used to look like a clean sync. The bar is
+  // the place a person can see it, with the live usage against the limit.
+  it('says team storage is full, with the usage against the limit', () => {
+    sync.quotaExceeded = {
+      kind: 'bytes',
+      used: 2_147_485_553,
+      limit: 2_147_483_648,
+    }
+    sync.lastError = 'network: deferred'
+    render(<KnowledgeSyncFooter />)
+
+    expect(screen.getByText(/Team storage is full \(2\.0 GB \/ 2\.0 GB\)/)).toBeTruthy()
+    expect(screen.queryByText(/Sync failed/)).toBeNull()
+  })
+
+  it('says the team file limit is reached when that is the ceiling', () => {
+    sync.quotaExceeded = { kind: 'files', used: 50000, limit: 50000 }
+    render(<KnowledgeSyncFooter />)
+
+    expect(screen.getByText(/Team file limit reached \(50000 \/ 50000\)/)).toBeTruthy()
   })
 
   it('stays quiet for a sync that finishes before the bar would be readable', () => {

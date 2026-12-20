@@ -502,12 +502,12 @@ export function SessionChatColumn({
         (outcome) => {
           if (outcome === "already-stopped") {
             toast.info(
-              t("chat.interruptAlreadyStopped", "agent 已经不在运行，这次回复已结束"),
+              t("chat.interruptAlreadyStopped", "智能体已经不在运行，这次回复已结束"),
             );
           }
         },
         (err) => {
-          toast.error(t("chat.interruptFailed", "无法打断 agent 回复"), {
+          toast.error(t("chat.interruptFailed", "无法打断智能体回复"), {
             description: err instanceof Error ? err.message : String(err),
           });
         },

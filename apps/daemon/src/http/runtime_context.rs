@@ -448,11 +448,22 @@ async fn issue_cloud_token(
         .into_response()
 }
 
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct SessionPromptRequest {
+    #[serde(flatten)]
+    resolve: ResolveRuntimeContextRequest,
+    /// Roster fingerprint the host already injected. When it still matches,
+    /// the response omits a new system prompt so the host keeps its cached
+    /// text (#2403, #1821).
+    #[serde(default, rename = "knownRosterVersion")]
+    known_roster_version: Option<String>,
+}
+
 pub async fn session_prompt(
     State(state): State<HttpState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(body): Json<ResolveRuntimeContextRequest>,
+    Json(body): Json<SessionPromptRequest>,
 ) -> Response {
     if !runtime_context_peer_allowed(peer) {
         return problem(
@@ -481,14 +492,14 @@ pub async fn session_prompt(
         .and_then(|v| v.strip_prefix("Bearer "))
         .unwrap_or("")
         .trim();
-    let resolved = match context_service.resolve_with_token(bearer, &body) {
+    let resolved = match context_service.resolve_with_token(bearer, &body.resolve) {
         Ok(resolved) => resolved,
         Err(err) => {
             warn!(
                 event = "runtime_context_session_prompt",
-                backend_kind = %body.backend_kind,
-                host_generation_id = %body.host_generation_id,
-                backend_session_id = %body.backend_session_id,
+                backend_kind = %body.resolve.backend_kind,
+                host_generation_id = %body.resolve.host_generation_id,
+                backend_session_id = %body.resolve.backend_session_id,
                 result = err.code(),
                 "session prompt resolve failed"
             );
@@ -501,13 +512,17 @@ pub async fn session_prompt(
         }
     };
     let response = prompt_service
-        .build_for_resolved(&resolved.teamclu_session_id, &resolved.runtime_id)
+        .build_for_resolved(
+            &resolved.teamclu_session_id,
+            &resolved.runtime_id,
+            body.known_roster_version.as_deref(),
+        )
         .await;
     tracing::info!(
         event = "runtime_context_session_prompt",
-        backend_kind = %body.backend_kind,
-        host_generation_id = %body.host_generation_id,
-        backend_session_id = %body.backend_session_id,
+        backend_kind = %body.resolve.backend_kind,
+        host_generation_id = %body.resolve.host_generation_id,
+        backend_session_id = %body.resolve.backend_session_id,
         teamclu_session_id = %response.teamclu_session_id,
         runtime_id = %response.runtime_id,
         participant_count = response.participants.len(),

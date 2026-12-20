@@ -29,6 +29,8 @@ pub struct ChannelStatus {
     pub connected: bool,
     #[serde(default, rename = "last_error", alias = "lastError")]
     pub last_error: Option<String>,
+    #[serde(default, rename = "last_frame_at", alias = "lastFrameAt")]
+    pub last_frame_at: Option<String>,
 }
 
 /// The active team's `team.toml`, resolved through daemon.toml's
@@ -91,6 +93,16 @@ pub struct WeComBotStatus {
     pub connected: bool,
     #[serde(default)]
     pub error: Option<String>,
+    #[serde(default)]
+    pub served_by_agent_id: Option<String>,
+    #[serde(default)]
+    pub served_by_agent_name: Option<String>,
+    #[serde(default)]
+    pub served_by_device_id: Option<String>,
+    #[serde(default)]
+    pub served_by_this_device: bool,
+    #[serde(default)]
+    pub last_frame_at: Option<String>,
 }
 
 /// List per-bot WeCom connection status. Mirrors `list_channels`' socket
@@ -197,11 +209,33 @@ fn load_channel_config_blocking(platform: String) -> Result<Option<serde_json::V
 /// `config_json` (one of the daemon's per-platform config structs). amuxd
 /// auto-reloads the channel manager so the change takes effect immediately.
 #[tauri::command]
-pub async fn save_channel_config(platform: String, config_json: String) -> Result<(), String> {
-    // Single-line JSON keeps the framing simple — the daemon reads exactly
-    // three newline-terminated tokens off the control channel.
-    let single_line = config_json.replace('\n', " ");
-    amuxd_control::send(&format!("channel-save\n{platform}\n{single_line}\n")).await
+pub async fn save_channel_config(
+    platform: String,
+    config_json: String,
+    force: Option<bool>,
+) -> Result<(), String> {
+    // channel-set answers with `{ok}` / `{ok:false,error}` so a WeCom bot
+    // lease conflict can surface in the settings page instead of only in
+    // daemon logs.
+    let config: serde_json::Value = serde_json::from_str(&config_json)
+        .map_err(|e| format!("channel config is not JSON: {e}"))?;
+    let payload = serde_json::json!({
+        "cmd": "channel-set",
+        "platform": platform,
+        "config": config,
+        "force": force.unwrap_or(false),
+    });
+    let raw = amuxd_control::request(&format!("{payload}\n")).await?;
+    let reply: serde_json::Value = serde_json::from_str(raw.trim())
+        .map_err(|e| format!("bad response from amuxd: {e} (body={raw:?})"))?;
+    if reply["ok"] == true {
+        Ok(())
+    } else {
+        Err(reply["error"]
+            .as_str()
+            .unwrap_or("the daemon refused the channel config")
+            .to_string())
+    }
 }
 
 /// Read `channels.model` — the model every gateway session starts on when the

@@ -22,6 +22,7 @@ import {
 import { TeamSkillCategorySelectItems } from '@/components/teamshare/TeamSkillCategorySelect'
 import { useTeamSkillCategoryLabel } from '@/lib/skills/team-skill-category'
 import { cn } from '@/lib/utils'
+import { NATIVE_SCROLLBAR_CLASS } from '@/lib/ui/native-scrollbar'
 import { MarketplaceEmptyState } from './MarketplaceEmptyState'
 
 const CACHE_KEY = 'teamclu.marketplace.catalog.v1'
@@ -285,7 +286,7 @@ export function MarketplacePane({ slug }: { slug?: string }) {
         </Select>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
+      <div className={cn('min-h-0 flex-1 overflow-y-auto px-3 py-2', NATIVE_SCROLLBAR_CLASS)}>
         {loading && !items.length ? (
           <div className="flex justify-center py-10 text-muted-foreground">
             <Loader2 className="h-5 w-5 animate-spin" />

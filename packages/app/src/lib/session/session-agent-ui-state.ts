@@ -1,4 +1,5 @@
 import { AgentStatus, RuntimeLifecycle, type RuntimeInfo } from '@/lib/proto/amux_pb'
+import { RUNTIME_START_RPC_TIMEOUT_MS } from '@/lib/teamclu/runtime-rpc-timeouts'
 
 /** Conversation-area agent pill / send UX states (方案甲). */
 export type SessionAgentUiState =
@@ -44,7 +45,12 @@ export type ReachabilityEvidence = {
   contextKey: string
 }
 
-export const SESSION_AGENT_CONNECTING_TIMEOUT_MS = 10_000
+/**
+ * Cold-session pills stay on "connecting" until the runtimeStart RPC window
+ * lapses. 10s used to fire first and paint "启动失败" while the daemon was
+ * still spawning (cold start ~10s, RPC waits 20s).
+ */
+export const SESSION_AGENT_CONNECTING_TIMEOUT_MS = RUNTIME_START_RPC_TIMEOUT_MS
 
 /**
  * Detects MQTT ghost retain for a **prior local** amuxd identity while this

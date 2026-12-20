@@ -165,6 +165,28 @@ impl InboundSink for CoreSink {
         let core = self.core.clone();
         let driver = self.driver.clone();
 
+        // Before dedup, the placeholder, and the write. A disabled bot must
+        // not land in the session queue: that path stores the message and
+        // only then discovers it cannot start a turn.
+        match core.refuse_declined(driver.as_ref(), &msg).await {
+            Ok(Some(_)) => {
+                tracing::info!(
+                    external_id = %msg.external_message_id,
+                    "gateway: inbound refused; bot is not accepting turns"
+                );
+                return;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::error!(
+                    %error,
+                    external_id = %msg.external_message_id,
+                    "gateway: refused inbound but the notice was not delivered"
+                );
+                return;
+            }
+        }
+
         // Spawned either way so the transport's read loop keeps draining while
         // a turn runs. A turn is minutes on a slow model; holding the websocket
         // loop for it would stall every other conversation on the connection.
