@@ -60,6 +60,11 @@ fn inherent_skills() -> Vec<InherentSkill> {
             metadata: include_str!("../../../../packages/app/src/lib/skills/deploy-app/.metadata"),
         },
         InherentSkill {
+            dirname: "data-app",
+            content: include_str!("../../../../packages/app/src/lib/skills/data-app/SKILL.md"),
+            metadata: include_str!("../../../../packages/app/src/lib/skills/data-app/.metadata"),
+        },
+        InherentSkill {
             dirname: "open-computer-use",
             content: include_str!(
                 "../../../../packages/app/src/lib/skills/open-computer-use/SKILL.md"
@@ -1956,12 +1961,12 @@ mod tests {
     }
 
     #[test]
-    fn deploy_app_skill_is_installed_in_shared_skill_directory() {
+    fn app_skills_are_installed_in_shared_skill_directory() {
         let home = tempfile::tempdir().unwrap();
         let _guard = crate::test_brand_env::BrandEnvGuard::set_with_home("teamclu", home.path());
         let workspace = tempfile::tempdir().unwrap();
         prepare_workspace(workspace.path()).unwrap();
-        for name in ["deploy-app", "app-auth", "app-actions"] {
+        for name in ["deploy-app", "app-auth", "app-actions", "data-app"] {
             let installed = home.path().join(format!(".agents/skills/{name}/SKILL.md"));
             assert!(installed.is_file());
             let body = std::fs::read_to_string(installed).unwrap();
