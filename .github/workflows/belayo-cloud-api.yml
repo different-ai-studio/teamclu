@@ -27,6 +27,9 @@ concurrency:
 
 jobs:
   deploy:
+    # Hangzhou-only promotions use this prefix in the actual main commit title.
+    # A separately authorized workflow_dispatch still deploys Belayo.
+    if: github.event_name != 'push' || !startsWith(github.event.head_commit.message, '[hangzhou-only] ')
     runs-on: ubuntu-latest
     # Until 2026-12-13 the image went `docker save | gzip | ssh` through the
     # company VPN, whose only DERP relay is in Shenzhen. About a third of those
