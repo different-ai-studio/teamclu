@@ -419,8 +419,8 @@ html[data-content-column-resizing] * {
 }
 
 /*
- * Match session-list Radix chrome for every ScrollArea and native overflow
- * scrollbar, on both Windows and macOS.
+ * The only scrollbar skin. Session list, other ScrollAreas, and native
+ * overflow share these rules on Windows and macOS.
  */
 :root {
     --tc-scrollbar-thumb: rgba(26, 26, 20, 0.14);
@@ -511,31 +511,6 @@ html *::-webkit-scrollbar-corner {
     display: none;
     width: 0;
     height: 0;
-}
-
-/* Session list — Radix scrollbar: thin at rest, expands on hover (macOS-like). */
-.session-list-scroll-area [data-slot=scroll-area-scrollbar] {
-    width: 4px;
-    padding: 0;
-    border: none !important;
-    background: transparent;
-    transition: width 160ms ease, background-color 160ms ease;
-}
-.session-list-scroll-area [data-slot=scroll-area-scrollbar]:hover {
-    width: 10px;
-}
-.session-list-scroll-area [data-slot=scroll-area-thumb] {
-    background: rgba(26, 26, 20, 0.14);
-    transition: background-color 160ms ease;
-}
-.session-list-scroll-area [data-slot=scroll-area-scrollbar]:hover [data-slot=scroll-area-thumb] {
-    background: rgba(26, 26, 20, 0.22);
-}
-.dark .session-list-scroll-area [data-slot=scroll-area-thumb] {
-    background: rgba(255, 255, 255, 0.12);
-}
-.dark .session-list-scroll-area [data-slot=scroll-area-scrollbar]:hover [data-slot=scroll-area-thumb] {
-    background: rgba(255, 255, 255, 0.20);
 }
 
 /* Agent highlight styles — decorations for agent-modified text */
