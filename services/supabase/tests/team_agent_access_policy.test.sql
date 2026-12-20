@@ -9,7 +9,7 @@
 
 begin;
 
-select plan(111);
+select plan(114);
 
 create or replace function pg_temp.as_user(p_user uuid)
 returns void language plpgsql as $$
@@ -656,6 +656,38 @@ select is(
   'everyone',
   'the refused write left use_policy alone'
 );
+
+-- ── Tightening the rules removes nobody (§5.1, acceptance 6) ────────────────
+-- m_plain shares a session with B, whose rules leave them out: they keep
+-- reading it and B keeps its seat; only a new mention of B is refused.
+reset role;
+insert into fx values ('S', gen_random_uuid());
+insert into amux.sessions (id, team_id, created_by_actor_id, primary_agent_id, mode, title)
+values (pg_temp.fx('S'), pg_temp.fx('team'), pg_temp.fx('m_plain'), pg_temp.fx('B'), 'collab', 'Before the rules');
+insert into amux.session_participants (session_id, actor_id, role) values
+  (pg_temp.fx('S'), pg_temp.fx('m_plain'), 'owner'),
+  (pg_temp.fx('S'), pg_temp.fx('B'), 'agent');
+insert into amux.messages (team_id, session_id, sender_actor_id, kind, content) values
+  (pg_temp.fx('team'), pg_temp.fx('S'), pg_temp.fx('m_plain'), 'text', '@B 帮我看看'),
+  (pg_temp.fx('team'), pg_temp.fx('S'), pg_temp.fx('B'), 'text', '好的');
+
+select pg_temp.as_user(pg_temp.fx('u_plain'));
+select is(
+  (select count(*)::int from amux.messages where session_id = pg_temp.fx('S')),
+  2,
+  'a member the rules leave out still reads the session history'
+);
+select ok(
+  exists (select 1 from amux.session_participants
+           where session_id = pg_temp.fx('S') and actor_id = pg_temp.fx('B')),
+  'the agent keeps its seat in that session'
+);
+select is(
+  amux.agents_not_permitted(pg_temp.fx('m_plain'), array[pg_temp.fx('B')]),
+  array[pg_temp.fx('B')],
+  'a new mention of the agent in that session is refused'
+);
+reset role;
 
 -- ── Rules survive team -> personal -> team ──────────────────────────────────
 select pg_temp.as_user(pg_temp.fx('u_aowner'));
