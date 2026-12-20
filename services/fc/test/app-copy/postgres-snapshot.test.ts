@@ -91,6 +91,7 @@ test("restores and verifies with a non-superuser provisioner and default role se
              pg_has_role(${provisioner}, ${targetRole}, 'USAGE') as inherited
     `;
     if (membership.separate_set) assert.equal(membership.inherited, false);
+    assert.deepEqual(await captureSchemaSnapshot(provisionerUrl.href, copy, []), snapshot);
     await cleanupSchemaSnapshot(provisionerUrl.href, copy, job);
     const [state] = await admin`select to_regrole(${targetRole}) is null as removed`;
     assert.equal(state.removed, true);

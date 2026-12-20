@@ -103,10 +103,11 @@ async function databasePresence(adminUrl: string, database: string, role: string
   });
 }
 
-async function readBaseline(tx: Tx, schema: string) {
+async function readBaseline(tx: Tx, schema: string, sourceRole?: string) {
   const table = `${ident(schema)}.${ident(LEDGER_TABLE)}`;
-  const [kind] = await tx<{ kind: string; inherited: boolean }[]>`select c.relkind as kind,
-    exists(select from pg_inherits i where i.inhrelid = c.oid or i.inhparent = c.oid) as inherited
+  const [kind] = await tx<{ kind: string; inherited: boolean; readable: boolean }[]>`select c.relkind as kind,
+    exists(select from pg_inherits i where i.inhrelid = c.oid or i.inhparent = c.oid) as inherited,
+    has_table_privilege(c.oid, 'SELECT') as readable
     from pg_class c where c.oid = to_regclass(${table})`;
   if (!kind) return [];
   if (kind.kind !== "r" || kind.inherited) invalidBaseline();
@@ -115,6 +116,9 @@ async function readBaseline(tx: Tx, schema: string) {
       and a.attnum > 0 and not a.attisdropped and a.atttypid = 'text'::regtype
       and a.attname in ('name','checksum')`;
   if (columns.length !== 2) invalidBaseline();
+  // A previously copied App owns its ledger. Use an existing SET grant only
+  // when the provisioner cannot read that source ledger directly.
+  if (!kind.readable && sourceRole) await asApp(tx,schema,sourceRole);
   return [...await tx.unsafe<SchemaSnapshot["migrations"]>(
     `select name, checksum from only ${table} order by name collate "C" limit 501`,
   )];
@@ -132,7 +136,7 @@ export async function captureSchemaSnapshot(
       if (!state.schemaExists && !state.roleExists) return null;
       if (!state.schemaExists || !state.roleExists || !state.applicationUsage) ownership();
       if (state.publicUsage) unsupported("public access to the source schema");
-      const baseline = await readBaseline(tx,schema);
+      const baseline = await readBaseline(tx,schema,role);
       const locked = new Map(migrations.map(file => [file.name, migrationChecksum(file.sql)]));
       if (baseline.length > 500 || new Set(baseline.map(row => row.name)).size !== baseline.length
         || baseline.some(row => !/^[0-9a-f]{64}$/.test(row.checksum) || locked.get(row.name) !== row.checksum)) invalidBaseline();
