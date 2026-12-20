@@ -10,7 +10,7 @@ begin
 end;
 $$;
 
-select plan(22);
+select plan(24);
 
 select has_column('amux', 'agents', 'visibility', 'agents.visibility exists');
 select col_has_default('amux', 'agents', 'visibility', 'agents.visibility has a default');
@@ -137,8 +137,17 @@ select throws_ok(
 );
 
 select ok(
+  amux.can_prompt_agent('11000000-0000-0000-0000-0000000000a1'::uuid),
+  'team agent open to everyone is usable by a team admin without a grant'
+);
+
+reset role;
+update amux.agents set use_policy = 'restricted' where id = '11000000-0000-0000-0000-0000000000a1';
+select pg_temp.as_user('91000000-0000-0000-0000-000000000002');
+
+select ok(
   not amux.can_prompt_agent('11000000-0000-0000-0000-0000000000a1'::uuid),
-  'team admin still cannot prompt team-visible agent without grant'
+  'team admin cannot prompt a restricted team agent without a grant'
 );
 
 select pg_temp.as_user('91000000-0000-0000-0000-000000000003');
@@ -162,12 +171,22 @@ select is(
 );
 
 select ok(
-  not exists (
+  exists (
     select 1 from amux.agent_member_access
     where agent_id = '11000000-0000-0000-0000-0000000000a1'
-      and member_id <> '11000000-0000-0000-0000-000000000001'
+      and member_id = '11000000-0000-0000-0000-000000000003'
+      and permission_level = 'prompt'
   ),
-  'make_agent_personal removes non-owner grants'
+  'make_agent_personal keeps non-owner grants so sharing again restores them'
+);
+
+select is(
+  amux.check_agent_permission(
+    '11000000-0000-0000-0000-0000000000a1'::uuid,
+    '11000000-0000-0000-0000-000000000003'::uuid
+  ),
+  null,
+  'a kept grant gives no use while the agent is personal'
 );
 
 select is(
