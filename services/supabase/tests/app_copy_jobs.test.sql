@@ -1,5 +1,5 @@
 begin;
-select plan(79);
+select plan(87);
 
 insert into public.orgs (id, name) values
   ('00000000-0000-0000-0064-0000000000fa', 'P2.3 org A'),
@@ -10,6 +10,7 @@ insert into auth.users (id, email, aud, role, instance_id) values
   ('00000000-0000-0000-0064-000000000102', 'p23-grantee@teamclu.test',  'authenticated', 'authenticated', '00000000-0000-0000-0000-000000000000'),
   ('00000000-0000-0000-0064-000000000103', 'p23-outsider@teamclu.test', 'authenticated', 'authenticated', '00000000-0000-0000-0000-000000000000'),
   ('00000000-0000-0000-0064-000000000104', 'p23-stranger@teamclu.test', 'authenticated', 'authenticated', '00000000-0000-0000-0000-000000000000'),
+  ('00000000-0000-0000-0064-000000000105', 'p23-linked-target@teamclu.email', 'authenticated', 'authenticated', '00000000-0000-0000-0000-000000000000'),
   ('00000000-0000-0000-0064-000000000112', 'daemon.p23g@amuxd.run',     'authenticated', 'authenticated', '00000000-0000-0000-0000-000000000000');
 
 insert into amux.teams (id, slug, name, oid) values
@@ -33,7 +34,7 @@ insert into amux.agents (id, owner_member_id, status) values
 
 
 insert into amux.actors (id, team_id, actor_type, user_id, display_name) values
-  ('00000000-0000-0000-0064-000000000221', '00000000-0000-0000-0064-0000000000b1', 'member', '00000000-0000-0000-0064-000000000101', 'Creator in B');
+  ('00000000-0000-0000-0064-000000000221', '00000000-0000-0000-0064-0000000000b1', 'member', '00000000-0000-0000-0064-000000000105', 'Creator in B');
 insert into amux.members (id, status) values ('00000000-0000-0000-0064-000000000221', 'active');
 
 insert into amux.apps (id, team_id, created_by_actor_id, name, slug, type, org_id, git_remote_url, git_auth_kind)
@@ -56,6 +57,20 @@ select ok(amux.app_copy_can_source('00000000-0000-0000-0064-000000000102', '0000
 select ok(not amux.app_copy_can_source('00000000-0000-0000-0064-000000000112', '00000000-0000-0000-0064-000000000301'), 'agent cannot copy');
 select ok(not amux.app_copy_authorized('00000000-0000-0000-0064-000000000101', '00000000-0000-0000-0064-000000000301', '00000000-0000-0000-0064-0000000000a1'), 'same team refused');
 select ok(not amux.app_copy_authorized('00000000-0000-0000-0064-000000000101', '00000000-0000-0000-0064-000000000301', '00000000-0000-0000-0064-0000000000a2'), 'target membership required');
+select ok(not amux.app_copy_authorized('00000000-0000-0000-0064-000000000101', '00000000-0000-0000-0064-000000000301', '00000000-0000-0000-0064-0000000000b1'),
+  'unlinked target membership cannot be used');
+insert into public.users (id, auth_user_id, org_id, mobile, admin_type)
+  values ('00000000-0000-0000-0064-000000000105', '00000000-0000-0000-0064-000000000105', '00000000-0000-0000-0064-0000000000fb', '', 2);
+insert into public.email_users_links (email, user_id, org_id)
+  values ('p23-creator@teamclu.test', '00000000-0000-0000-0064-000000000105', '00000000-0000-0000-0064-0000000000fb');
+select is((select id from amux.app_copy_targets('00000000-0000-0000-0064-000000000101', '00000000-0000-0000-0064-000000000301', null, 10)),
+  '00000000-0000-0000-0064-0000000000b1'::uuid, 'list includes only the explicitly linked active target team');
+select ok(amux.app_copy_authorized('00000000-0000-0000-0064-000000000101', '00000000-0000-0000-0064-000000000301', '00000000-0000-0000-0064-0000000000b1'),
+  'a linked active target member gives the source account target placement');
+select ok(not amux.app_copy_can_source('00000000-0000-0000-0064-000000000105', '00000000-0000-0000-0064-000000000301'),
+  'a linked identity does not inherit direct source administration');
+select ok(not has_function_privilege('authenticated', 'amux.app_copy_target_identities(uuid)', 'EXECUTE'),
+  'clients cannot enumerate the identity mapping through the app-copy helper');
 select ok(not has_table_privilege('authenticated', 'amux.app_copy_jobs', 'SELECT'), 'authenticated cannot read internal task state');
 select ok(not has_function_privilege('authenticated', 'amux.app_copy_publish(uuid,uuid)', 'EXECUTE'), 'authenticated cannot execute worker RPC');
 
@@ -115,6 +130,11 @@ truncate copy_claim;
 insert into copy_claim select * from amux.app_copy_claim(clock_timestamp() + interval '1 minute');
 select is((select resources ->> 'sourceCommitSha' from copy_claim), repeat('a', 40), 'replacement worker retains pinned SHA');
 
+delete from public.email_users_links where user_id = '00000000-0000-0000-0064-000000000105';
+select throws_ok($$ select amux.app_copy_publish((select id from copy_claim), (select lease_token from copy_claim)) $$,
+  '42501', 'app_copy_not_authorized', 'publish rechecks the linked identity after enqueue');
+insert into public.email_users_links (email, user_id, org_id)
+  values ('p23-creator@teamclu.test', '00000000-0000-0000-0064-000000000105', '00000000-0000-0000-0064-0000000000fb');
 update amux.members set status = 'disabled' where id = '00000000-0000-0000-0064-000000000221';
 select throws_ok($$ select amux.app_copy_publish((select id from copy_claim), (select lease_token from copy_claim)) $$, '42501', 'app_copy_not_authorized');
 update amux.members set status = 'active' where id = '00000000-0000-0000-0064-000000000221';
@@ -131,6 +151,10 @@ update amux.app_copy_jobs set resources = resources || '{"schemaProvisioned":fal
 
 select is((amux.app_copy_publish((select id from copy_claim), (select lease_token from copy_claim))).status, 'succeeded', 'authorized verification atomically publishes');
 select is((select visibility from amux.apps where id = (select target_app_id from copy_fixture)), 'personal', 'published copy is private');
+select is((select created_by_user_id from amux.apps where id = (select target_app_id from copy_fixture)),
+  '00000000-0000-0000-0064-000000000105'::uuid, 'target creator is the target organization identity');
+select is((select user_id from amux.app_copy_jobs where id = (select id from copy_fixture)),
+  '00000000-0000-0000-0064-000000000101'::uuid, 'source identity retains job ownership for status and idempotency');
 select is((pg_temp.enqueue()).id, (select id from copy_fixture), 'replay after publication precedes name checks');
 select throws_ok($$ select pg_temp.enqueue('another') $$, '23505', 'app_copy_name_conflict');
 insert into amux.actors (id, team_id, actor_type, user_id, display_name) values
@@ -214,12 +238,12 @@ select ok((select copy_infra_pinned and copy_deployment_pending and infra_profil
 
 select is(amux.app_copy_worker_source((select target_app_id from worker_claim))->'databaseExpected',
   'true'::jsonb, 'copy with pinned infrastructure must have a schema before its first deploy');
-select is(amux.app_copy_pending_migration_names((select target_app_id from worker_claim),'00000000-0000-0000-0064-000000000101'),
+select is(amux.app_copy_pending_migration_names((select target_app_id from worker_claim),'00000000-0000-0000-0064-000000000105'),
   '["002_pending.sql"]'::jsonb, 'direct target admin can review names after artifact release');
 select is(amux.app_copy_pending_migration_names((select target_app_id from worker_claim),'00000000-0000-0000-0064-000000000104'),
   null::jsonb, 'other target member cannot read names');
 update amux.apps set copy_deployment_pending = false where id in (select target_app_id from worker_claim);
-select is(amux.app_copy_pending_migration_names((select target_app_id from worker_claim),'00000000-0000-0000-0064-000000000101'),
+select is(amux.app_copy_pending_migration_names((select target_app_id from worker_claim),'00000000-0000-0000-0064-000000000105'),
   null::jsonb, 'preview retires with setup');
 create temp table worker_retention as select * from pg_temp.enqueue('worker-retention', 'Retention');
 update amux.app_copy_jobs set status = 'running', stage = 'snapshot_validated', lease_token = gen_random_uuid(),
