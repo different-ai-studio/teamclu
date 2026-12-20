@@ -1,5 +1,5 @@
 begin;
-select plan(29);
+select plan(42);
 
 insert into public.orgs (id, name) values
   ('00000000-0000-0000-0064-0000000000fa', 'P2.3 org A'),
@@ -59,6 +59,13 @@ select ok(not amux.app_copy_authorized('00000000-0000-0000-0064-000000000101', '
 select ok(not has_table_privilege('authenticated', 'amux.app_copy_jobs', 'SELECT'), 'authenticated cannot read internal task state');
 select ok(not has_function_privilege('authenticated', 'amux.app_copy_publish(uuid,uuid)', 'EXECUTE'), 'authenticated cannot execute worker RPC');
 
+-- Reject both directions of a pending database-mode change before allocating IDs.
+update amux.apps set type = 'static_web', deployed_type = 'data_app' where id = '00000000-0000-0000-0064-000000000301';
+select throws_ok($$ select pg_temp.enqueue('pending-away') $$, '22023', 'app_copy_pending_database_mode');
+update amux.apps set type = 'data_app', deployed_type = 'static_web' where id = '00000000-0000-0000-0064-000000000301';
+select throws_ok($$ select pg_temp.enqueue('pending-to') $$, '22023', 'app_copy_pending_database_mode');
+update amux.apps set deployed_type = 'data_app' where id = '00000000-0000-0000-0064-000000000301';
+
 create temp table copy_fixture as select * from pg_temp.enqueue();
 select is((pg_temp.enqueue()).id, (select id from copy_fixture), 'same key yields same reservation');
 select throws_ok($$ select pg_temp.enqueue('once', 'Different name') $$, '23505', 'app_copy_idempotency_conflict');
@@ -71,12 +78,31 @@ select throws_ok($$ select amux.app_copy_checkpoint((select id from copy_claim),
 
 select throws_ok($$ select amux.app_copy_publish((select id from copy_claim), (select lease_token from copy_claim)) $$, '55000', 'app_copy_lease_lost');
 select throws_ok($$ select amux.app_copy_checkpoint((select id from copy_claim), (select lease_token from copy_claim), 'verified', '{}'::jsonb) $$, '55000', 'app_copy_lease_lost');
+select throws_ok($$ select amux.app_copy_checkpoint((select id from copy_claim), (select lease_token from copy_claim), 'snapshot_pinned',
+  '{"sourceCommitSha":null}') $$, '22023', 'app_copy_invalid_checkpoint');
 select is((amux.app_copy_checkpoint((select id from copy_claim), (select lease_token from copy_claim), 'snapshot_pinned',
-  '{"sourceCommitSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}')).stage, 'snapshot_pinned', 'pin step records the source commit');
-select is((amux.app_copy_checkpoint((select id from copy_claim), (select lease_token from copy_claim), 'snapshot_validated', '{}')).stage, 'snapshot_validated', 'validation step');
+  '{"sourceCommitSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sourceOrgId":"00000000-0000-0000-0064-0000000000fa","sourceSlug":"copy-source"}')).stage, 'snapshot_pinned', 'pin step records the source commit');
+select throws_ok($$ select amux.app_copy_checkpoint((select id from copy_claim), (select lease_token from copy_claim), 'snapshot_validated',
+  '{"sourceCommitSha":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"}') $$, '22023', 'app_copy_immutable_resources');
+select throws_ok($$ select amux.app_copy_checkpoint((select id from copy_claim), (select lease_token from copy_claim), 'snapshot_validated',
+  '{"sourceOrgId":"00000000-0000-0000-0064-0000000000fb"}') $$, '22023', 'app_copy_immutable_resources');
+select throws_ok($$ select amux.app_copy_checkpoint((select id from copy_claim), (select lease_token from copy_claim), 'snapshot_validated',
+  '{"sourceSlug":"different-app"}') $$, '22023', 'app_copy_immutable_resources');
+select is((amux.app_copy_checkpoint((select id from copy_claim), (select lease_token from copy_claim), 'snapshot_validated',
+  '{"sourceCommitSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","snapshotRef":"temp://job-schema","snapshotChecksum":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"}')).stage,
+  'snapshot_validated', 'validation step can repeat the identical pinned SHA');
+select throws_ok($$ select amux.app_copy_checkpoint((select id from copy_claim), (select lease_token from copy_claim), 'git_ready',
+  '{"snapshotRef":"temp://other-schema"}') $$, '22023', 'app_copy_immutable_resources');
+select throws_ok($$ select amux.app_copy_checkpoint((select id from copy_claim), (select lease_token from copy_claim), 'git_ready',
+  '{"snapshotChecksum":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"}') $$, '22023', 'app_copy_immutable_resources');
+select throws_ok($$ select amux.app_copy_checkpoint((select id from copy_claim), (select lease_token from copy_claim), 'git_ready',
+  '{"remoteUrl":"ssh://git@git.example.test/target","targetCommitSha":"malformed","treeId":null}') $$, '22023', 'app_copy_invalid_checkpoint');
 select is((amux.app_copy_checkpoint((select id from copy_claim), (select lease_token from copy_claim), 'git_ready',
   '{"remoteUrl":"ssh://git@git.example.test/target","targetCommitSha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","treeId":"cccccccccccccccccccccccccccccccccccccccc"}')).stage, 'git_ready', 'Git step');
-select is((amux.app_copy_checkpoint((select id from copy_claim), (select lease_token from copy_claim), 'schema_ready', '{}')).stage, 'schema_ready', 'schema step');
+select throws_ok($$ select amux.app_copy_checkpoint((select id from copy_claim), (select lease_token from copy_claim), 'schema_ready',
+  '{}') $$, '22023', 'app_copy_schema_disposition_required');
+select is((amux.app_copy_checkpoint((select id from copy_claim), (select lease_token from copy_claim), 'schema_ready',
+  '{"schemaProvisioned":true}')).stage, 'schema_ready', 'schema step');
 select is((amux.app_copy_checkpoint((select id from copy_claim), (select lease_token from copy_claim), 'verified', '{}')).stage, 'verified', 'verification step');
 
 update amux.app_copy_jobs set lease_until = clock_timestamp() - interval '1 minute' where id in (select id from copy_claim);
@@ -88,6 +114,14 @@ select is((select resources ->> 'sourceCommitSha' from copy_claim), repeat('a', 
 update amux.members set status = 'disabled' where id = '00000000-0000-0000-0064-000000000221';
 select throws_ok($$ select amux.app_copy_publish((select id from copy_claim), (select lease_token from copy_claim)) $$, '42501', 'app_copy_not_authorized');
 update amux.members set status = 'active' where id = '00000000-0000-0000-0064-000000000221';
+update amux.apps set type = 'static_web' where id = '00000000-0000-0000-0064-000000000301';
+select throws_ok($$ select amux.app_copy_publish((select id from copy_claim), (select lease_token from copy_claim)) $$, '22023', 'app_copy_pending_database_mode');
+update amux.apps set deployed_type = 'static_web' where id = '00000000-0000-0000-0064-000000000301';
+select throws_ok($$ select amux.app_copy_publish((select id from copy_claim), (select lease_token from copy_claim)) $$, '22023', 'app_copy_source_changed');
+update amux.apps set type = 'data_app', deployed_type = 'data_app' where id = '00000000-0000-0000-0064-000000000301';
+update amux.app_copy_jobs set resources = (resources - 'snapshotRef' - 'snapshotChecksum' - 'schemaProvisioned') || '{"treeId":null}' where id in (select id from copy_claim);
+select throws_ok($$ select amux.app_copy_publish((select id from copy_claim), (select lease_token from copy_claim)) $$, '22023', 'app_copy_invalid_checkpoint');
+update amux.app_copy_jobs set resources = resources || '{"treeId":"cccccccccccccccccccccccccccccccccccccccc"}' where id in (select id from copy_claim);
 select throws_ok($$ select amux.app_copy_publish((select id from copy_claim), (select lease_token from copy_claim)) $$, '22023', 'app_copy_schema_disposition_required');
 update amux.app_copy_jobs set resources = resources || '{"schemaProvisioned":false}' where id in (select id from copy_claim);
 
@@ -96,7 +130,7 @@ select is((select visibility from amux.apps where id = (select target_app_id fro
 create temp table copy_copied_schema as select * from pg_temp.enqueue('schema', 'Schema');
 update amux.app_copy_jobs set status = 'running', stage = 'verified', lease_token = gen_random_uuid(),
   lease_until = clock_timestamp() + interval '1 minute', resources =
-  (select resources from amux.app_copy_jobs where id = (select id from copy_claim)) || '{"schemaProvisioned":true}'
+  (select resources from amux.app_copy_jobs where id = (select id from copy_claim)) || '{"schemaProvisioned":true,"snapshotRef":"temp://job-schema","snapshotChecksum":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"}'
   where id in (select id from copy_copied_schema);
 select is((amux.app_copy_publish((select id from copy_copied_schema),
   (select lease_token from amux.app_copy_jobs where id in (select id from copy_copied_schema)))).status,

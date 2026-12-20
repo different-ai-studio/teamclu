@@ -88,6 +88,10 @@ function read({ data, error }: StoreResponse): unknown {
       throw new ApiError(400, "app_copy_unmanaged_source", "Only TeamClu-managed repositories can be copied.");
     case "app_copy_idempotency_conflict":
       throw new ApiError(409, "app_copy_idempotency_conflict", "This key was used for a different request.");
+    case "app_copy_pending_database_mode":
+      throw new ApiError(409, "app_copy_pending_database_mode", "Deploy the current app database type before copying.");
+    case "app_copy_source_changed":
+      throw new ApiError(409, "app_copy_source_changed", "Source app configuration changed during copying.");
     case "app_copy_lease_lost":
       throw new CopyLeaseLost();
     default:

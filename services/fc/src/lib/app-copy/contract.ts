@@ -21,6 +21,7 @@ export interface CopyJobView {
 export interface CopyResources {
   sourceCommitSha?: string;
   sourceOrgId?: string;
+  sourceSlug?: string;
   snapshotRef?: string;
   snapshotChecksum?: string;
   remoteUrl?: string;

@@ -96,11 +96,65 @@ begin
 end;
 $$;
 
+-- Keep the non-database type set aligned with validation/app-type.ts.
+create function amux.app_copy_needs_database(p_type text)
+returns boolean language sql immutable set search_path = '' as $$
+  select btrim(p_type) not in ('static_web', 'slides', 'imported');
+$$;
+
+create function amux.app_copy_assert_source_type(p_type text, p_deployed_type text)
+returns void language plpgsql immutable set search_path = '' as $$
+begin
+  if p_deployed_type is not null and
+    amux.app_copy_needs_database(p_type) <> amux.app_copy_needs_database(p_deployed_type) then
+    raise exception using errcode = '22023', message = 'app_copy_pending_database_mode';
+  end if;
+end;
+$$;
+
+create function amux.app_copy_assert_resources(p_stage text, p_resources jsonb, p_source_type text)
+returns void language plpgsql immutable set search_path = '' as $$
+begin
+  if (p_resources->>'sourceCommitSha' ~ '^[0-9a-f]{40}$') is not true
+    or (p_resources->>'sourceOrgId' ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$') is not true
+    or coalesce(btrim(p_resources->>'sourceSlug'), '') = '' then
+    raise exception using errcode = '22023', message = 'app_copy_invalid_checkpoint';
+  end if;
+  if p_resources ?| array['snapshotRef', 'snapshotChecksum'] then
+    if jsonb_typeof(p_resources->'snapshotRef') is distinct from 'string'
+      or coalesce(btrim(p_resources->>'snapshotRef'), '') = ''
+      or (p_resources->>'snapshotChecksum' ~ '^[0-9a-f]{64}$') is not true then
+      raise exception using errcode = '22023', message = 'app_copy_invalid_checkpoint';
+    end if;
+  end if;
+  if p_stage in ('git_ready', 'schema_ready', 'verified') and (
+    (p_resources->>'targetCommitSha' ~ '^[0-9a-f]{40}$') is not true
+    or (p_resources->>'treeId' ~ '^[0-9a-f]{40}$') is not true
+    or jsonb_typeof(p_resources->'remoteUrl') is distinct from 'string'
+    or coalesce(btrim(p_resources->>'remoteUrl'), '') = ''
+  ) then
+    raise exception using errcode = '22023', message = 'app_copy_invalid_checkpoint';
+  end if;
+  if p_stage in ('schema_ready', 'verified') then
+    if amux.app_copy_needs_database(p_source_type) then
+      if jsonb_typeof(p_resources->'schemaProvisioned') is distinct from 'boolean'
+        or (p_resources->'schemaProvisioned' = 'true'::jsonb) <> (p_resources ? 'snapshotRef') then
+        raise exception using errcode = '22023', message = 'app_copy_schema_disposition_required';
+      end if;
+    elsif p_resources ? 'snapshotRef'
+      or (p_resources ? 'schemaProvisioned' and p_resources->'schemaProvisioned' is distinct from 'false'::jsonb) then
+      raise exception using errcode = '22023', message = 'app_copy_schema_disposition_required';
+    end if;
+  end if;
+end;
+$$;
+
 create function amux.app_copy_enqueue(p_user uuid, p_app uuid, p_team uuid, p_key text, p_name text, p_slug text)
 returns amux.app_copy_jobs language plpgsql security definer set search_path = '' as $$
 declare placement record;
 declare job amux.app_copy_jobs%rowtype;
 declare app_type text;
+declare deployed_app_type text;
 begin
   if not amux.app_copy_can_source(p_user, p_app) then
     raise exception using errcode = 'P0002', message = 'app_copy_source_not_found';
@@ -111,12 +165,13 @@ begin
   end if;
   select * into job from amux.app_copy_jobs j where j.user_id = p_user and j.idempotency_key = p_key;
   if not found then
-    select a.type into app_type from amux.apps a
+    select a.type, a.deployed_type into app_type, deployed_app_type from amux.apps a
       join amux.app_forge_repos f on f.app_id = a.id
       where a.id = p_app and f.auth_kind = 'gitea_deploy_key';
     if not found then
       raise exception using errcode = '22023', message = 'app_copy_unmanaged_source';
     end if;
+    perform amux.app_copy_assert_source_type(app_type, deployed_app_type);
     insert into amux.app_copy_jobs (user_id, source_app_id, source_type, target_team_id,
       target_org_id, target_actor_id, name, target_slug, idempotency_key)
     values (p_user, p_app, app_type, p_team, placement.org_id, placement.actor_id, p_name, p_slug, p_key)
@@ -149,15 +204,31 @@ $$;
 create function amux.app_copy_checkpoint(p_id uuid, p_token uuid, p_stage text, p_resources jsonb)
 returns amux.app_copy_jobs language plpgsql security definer set search_path = '' as $$
 declare job amux.app_copy_jobs%rowtype;
+declare merged_resources jsonb;
+declare resource_key text;
 begin
-  update amux.app_copy_jobs set stage = p_stage, resources = resources || p_resources
+  select * into job from amux.app_copy_jobs
     where id = p_id and lease_token = p_token and lease_until > clock_timestamp() and status = 'running'
       and (stage, p_stage) in (('queued', 'snapshot_pinned'), ('snapshot_pinned', 'snapshot_validated'),
         ('snapshot_validated', 'git_ready'), ('git_ready', 'schema_ready'), ('schema_ready', 'verified'))
-    returning * into job;
-  if not found then
+    for update;
+  if not found or job.lease_until <= clock_timestamp() then
     raise exception using errcode = '55000', message = 'app_copy_lease_lost';
   end if;
+  if jsonb_typeof(p_resources) is distinct from 'object' then
+    raise exception using errcode = '22023', message = 'app_copy_invalid_checkpoint';
+  end if;
+  foreach resource_key in array array['sourceCommitSha', 'sourceOrgId', 'sourceSlug', 'snapshotRef',
+    'snapshotChecksum', 'remoteUrl', 'targetCommitSha', 'treeId', 'schemaProvisioned'] loop
+    if p_resources ? resource_key and job.resources ? resource_key
+      and p_resources->resource_key is distinct from job.resources->resource_key then
+      raise exception using errcode = '22023', message = 'app_copy_immutable_resources';
+    end if;
+  end loop;
+  merged_resources := job.resources || p_resources;
+  perform amux.app_copy_assert_resources(p_stage, merged_resources, job.source_type);
+  update amux.app_copy_jobs set stage = p_stage, resources = merged_resources
+    where id = p_id returning * into job;
   return job;
 end;
 $$;
@@ -186,6 +257,7 @@ create function amux.app_copy_publish(p_id uuid, p_token uuid)
 returns amux.app_copy_jobs language plpgsql security definer set search_path = '' as $$
 declare job amux.app_copy_jobs%rowtype;
 declare placement record;
+declare source amux.apps%rowtype;
 begin
   select * into job from amux.app_copy_jobs
     where id = p_id and lease_token = p_token and lease_until > clock_timestamp()
@@ -197,16 +269,12 @@ begin
   if not found or (placement.actor_id, placement.org_id) is distinct from (job.target_actor_id, job.target_org_id) then
     raise exception using errcode = '42501', message = 'app_copy_not_authorized';
   end if;
-  if not (job.resources ?& array['remoteUrl', 'sourceCommitSha', 'targetCommitSha', 'treeId'])
-    or nullif(job.resources->>'remoteUrl', '') is null then
-    raise exception using errcode = '22023', message = 'app_copy_missing_resources';
-  end if;
-  -- Keep the non-database type set aligned with validation/app-type.ts.
-  -- Each data job needs a positive schema disposition. False means the
-  -- worker verified that the source never had an initialized database.
-  if btrim(job.source_type) not in ('static_web', 'slides', 'imported')
-    and jsonb_typeof(job.resources->'schemaProvisioned') is distinct from 'boolean' then
-    raise exception using errcode = '22023', message = 'app_copy_schema_disposition_required';
+  select * into strict source from amux.apps a where a.id = job.source_app_id;
+  perform amux.app_copy_assert_source_type(source.type, source.deployed_type);
+  perform amux.app_copy_assert_resources('verified', job.resources, job.source_type);
+  if (source.type, source.org_id::text, source.slug) is distinct from
+    (job.source_type, job.resources->>'sourceOrgId', job.resources->>'sourceSlug') then
+    raise exception using errcode = '22023', message = 'app_copy_source_changed';
   end if;
   if job.lease_until <= clock_timestamp() then
     raise exception using errcode = '55000', message = 'app_copy_lease_lost';
@@ -226,6 +294,9 @@ end;
 $$;
 
 revoke all on function
+  amux.app_copy_needs_database(text),
+  amux.app_copy_assert_source_type(text, text),
+  amux.app_copy_assert_resources(text, jsonb, text),
   amux.app_copy_can_source(uuid, uuid),
   amux.app_copy_placement(uuid, uuid, uuid),
   amux.app_copy_authorized(uuid, uuid, uuid),
