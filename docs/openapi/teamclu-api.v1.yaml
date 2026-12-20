@@ -778,8 +778,9 @@ paths:
       description: |
         Requires team owner or admin. System roles cannot be deleted — returns
         403 (系统角色不可修改). Returns 409 when the role still has member
-        bindings (response includes binding count). Use `PATCH` with
-        `status: inactive` to retire a role without deleting it.
+        bindings (response includes binding count), or is still granted on a
+        document library or an agent. Use `PATCH` with `status: inactive` to
+        retire a role without deleting it.
       tags: [Teams]
       parameters:
         - $ref: "#/components/parameters/TeamId"
@@ -1033,6 +1034,10 @@ paths:
     post:
       operationId: createSession
       summary: Create session
+      description: |
+        Every team agent in `additionalActorIds` / `participantActorIds` must
+        be usable by the caller; otherwise no session is created and the
+        answer is 403 `agent_not_permitted`.
       tags: [Sessions]
       requestBody:
         required: true
@@ -1054,6 +1059,8 @@ paths:
           $ref: "#/components/responses/Error"
         "401":
           $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/AgentNotPermitted"
   /v1/sessions/{sessionId}:
     get:
       operationId: getSession
@@ -1258,6 +1265,10 @@ paths:
         Re-joining also used to rewrite `role`, which silently demoted an owner
         to `member` each time they spoke through a channel. Use a dedicated
         role-change path if promotion is needed.
+
+        Seating a team agent the caller may not use is 403
+        `agent_not_permitted`. An agent already in the session stays, and
+        re-joining it is a no-op as before.
       tags: [Sessions]
       parameters:
         - $ref: "#/components/parameters/SessionId"
@@ -1288,6 +1299,8 @@ paths:
           $ref: "#/components/responses/Error"
         "401":
           $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/AgentNotPermitted"
   /v1/sessions/{sessionId}/roster:
     get:
       operationId: listSessionRoster
@@ -1991,6 +2004,11 @@ paths:
         attempt already landed (same `id`, same session, same sender) answers
         200 with the stored row and does not notify anyone a second time. An
         `id` already used by a different session or sender is 409.
+
+        Every team agent in `metadata.mention_actor_ids` must be usable by
+        `senderActorId` (an agent sender is judged as its owner); otherwise the
+        message is not written and the answer is 403 `agent_not_permitted`.
+        External senders and messages with no sender are not judged.
       tags: [Messages]
       parameters:
         - $ref: "#/components/parameters/SessionId"
@@ -2017,6 +2035,8 @@ paths:
                 $ref: "#/components/schemas/Message"
         "400":
           $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/AgentNotPermitted"
         "409":
           description: The message id is already used by another session or sender.
           content:
@@ -5565,10 +5585,14 @@ paths:
       operationId: listConnectedAgents
       summary: List connected agents
       description: >-
-        Team-visible agents plus the caller's own personal ones. Retired agents
-        (`status` of `disabled` or `archived`) are omitted, matching
-        `GET /v1/teams/{teamId}/actors` and the device-binding endpoints, which
-        have always required an active agent.
+        Team agents the caller may use, plus the caller's own personal ones and
+        personal ones they hold a grant on. A team agent open to everyone is
+        listed to every member; a restricted one only to members who may use
+        it, so every agent picker built on this list leaves it out (org admins
+        who may only manage it see it through `access-policy`, not here).
+        Retired agents (`status` of `disabled` or `archived`) are omitted,
+        matching `GET /v1/teams/{teamId}/actors` and the device-binding
+        endpoints, which have always required an active agent.
       tags: [Actors]
       parameters:
         - $ref: "#/components/parameters/TeamId"
@@ -5840,6 +5864,16 @@ paths:
     get:
       operationId: checkAgentPermission
       summary: Check agent permission
+      description: |
+        `actorId`'s effective level on the agent (`amux.check_agent_permission`):
+        `admin`, `prompt`, or null. It combines the agent's use policy
+        (`everyone` | `restricted`), member grants, org-role grants, the org
+        owner rule, and — when `actorId` is an agent — that agent's owner's
+        level. A legacy `view` grant counts as no use and is not returned.
+
+        Only the actor itself, the owner of an agent actor, any agent of the
+        team, and the agent's managers learn a level; anyone else gets
+        `role: null`, so the endpoint cannot be used to rebuild the rules.
       tags: [Actors]
       parameters:
         - name: agentActorId
@@ -5864,22 +5898,135 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [allowed]
+                required: [allowed, canPrompt]
                 properties:
                   allowed:
+                    description: "`role` is not null. Kept for old clients."
+                    type: boolean
+                  canPrompt:
+                    description: |
+                      `role` is `prompt` or `admin`: the actor may pull the agent
+                      into a session and start turns by mentioning it. A daemon
+                      that does not find this field is talking to an FC that
+                      predates use policies and must not enforce on `allowed`.
                     type: boolean
                   role:
                     type:
                       - string
                       - "null"
+                    enum: [admin, prompt, null]
         "400":
           $ref: "#/components/responses/Error"
         "401":
           $ref: "#/components/responses/Error"
+  /v1/agents/{agentActorId}/access-policy:
+    get:
+      operationId: getAgentAccessPolicy
+      summary: Read who may use and manage an agent
+      description: |
+        The agent's use policy and grants (`amux.get_agent_access_policy`).
+        Managers only: the agent's owner, a member holding `admin` on it
+        directly or through an org role, or an org owner/admin. Members and
+        roles appear only at `prompt` or `admin`; the owner is reported
+        separately and always manages the agent. Org owners can always use a
+        team agent, whatever the rules say.
+      tags: [Actors]
+      parameters:
+        - name: agentActorId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The agent's access policy.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentAccessPolicy"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          description: The caller may not manage this agent's access (`forbidden`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      operationId: setAgentAccessPolicy
+      summary: Replace who may use and manage an agent
+      description: |
+        Replaces the whole rule set in one transaction
+        (`amux.set_agent_access_policy`): the use policy, every member grant
+        (legacy `view` rows included) and every role grant. The owner's own
+        `admin` grant is always written back. With `mode: everyone` the lists
+        are still stored: `admin` entries keep managing the agent and `prompt`
+        entries come back into force when the agent is restricted again.
+        Changes apply at once; daemons may keep a sender's answer for up to 60
+        seconds.
+      tags: [Actors]
+      parameters:
+        - name: agentActorId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AgentAccessPolicyUpdate"
+      responses:
+        "200":
+          description: The saved policy.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentAccessPolicy"
+        "400":
+          description: |
+            `validation_failed`: unknown mode or level, a member who is not a
+            member actor of the agent's team, or a role outside the team's
+            org, inactive, or the `owner` / `member` system role.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          description: The caller may not manage this agent's access (`forbidden`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: "`conflict`: a personal agent cannot be restricted; share it with the team first."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /v1/agents/{agentActorId}/access:
     get:
       operationId: listAgentAccess
       summary: List agent access
+      description: |
+        Legacy per-member grants. Managers (see `GET …/access-policy`) see
+        every row; anyone else sees only their own. New clients read
+        `access-policy`.
       tags: [Actors]
       parameters:
         - name: agentActorId
@@ -5909,6 +6056,10 @@ paths:
     post:
       operationId: grantAgentAccess
       summary: Grant agent access
+      description: |
+        Legacy: upserts one member grant (`amux.grant_agent_member_access`).
+        Managers only. The owner's grant is always `admin`. New clients use
+        `PUT …/access-policy`.
       tags: [Actors]
       parameters:
         - name: agentActorId
@@ -5930,6 +6081,7 @@ paths:
                   format: uuid
                 role:
                   type: string
+                  enum: [view, prompt, admin]
       responses:
         "200":
           description: Granted access.
@@ -5944,10 +6096,17 @@ paths:
           $ref: "#/components/responses/Error"
         "401":
           $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /v1/agents/{agentActorId}/access/{actorId}:
     delete:
       operationId: revokeAgentAccess
       summary: Revoke agent access
+      description: |
+        Legacy: removes one member grant (`amux.revoke_agent_member_access`).
+        Managers only. The owner's own grant is never removed.
       tags: [Actors]
       parameters:
         - name: agentActorId
@@ -5967,13 +6126,18 @@ paths:
           description: OK
         "401":
           $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /v1/agents/{agentActorId}/share-to-team:
     post:
       operationId: shareAgentToTeam
       summary: Make an agent team-visible
       description: |
         Sets the agent's visibility to `team` (`amux.share_agent_to_team`).
-        Only the agent's owner may call this; anyone else gets 403.
+        Its use policy and grants come back as they were before it was made
+        personal. Only the agent's owner may call this; anyone else gets 403.
       tags: [Actors]
       parameters:
         - name: agentActorId
@@ -5994,10 +6158,11 @@ paths:
       operationId: makeAgentPersonal
       summary: Make an agent personal
       description: |
-        Sets the agent's visibility to `personal` (`amux.make_agent_personal`),
-        deletes every other member's access grant on it, and leaves the owner
-        with an `admin` grant. Only the agent's owner may call this; anyone
-        else (or an agent with no owner) gets 403.
+        Sets the agent's visibility to `personal` (`amux.make_agent_personal`)
+        and makes sure the owner holds an `admin` grant. While personal only the
+        owner can use it; other grants, role grants and the use policy are kept
+        so sharing it again restores them. Only the agent's owner may call
+        this; anyone else (or an agent with no owner) gets 403.
       tags: [Actors]
       parameters:
         - name: agentActorId
@@ -12560,6 +12725,19 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/ErrorEnvelope"
+    AgentNotPermitted:
+      description: |
+        `agent_not_permitted`: the request names one or more team agents the
+        caller may not use (`details.agentIds`, with display names in the same
+        order in `details.agentNames`). Nothing was written. Any other 403 on
+        the same endpoint carries `forbidden`.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/RequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/AgentNotPermittedEnvelope"
   schemas:
     DeviceLoginStatus:
       type: object
@@ -14535,10 +14713,40 @@ components:
                 - upgrade_required
                 - upstream_unavailable
                 - internal
+                - agent_not_permitted
             message:
               type: string
             requestId:
               type: string
+    AgentNotPermittedEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, requestId, details]
+          properties:
+            code:
+              type: string
+              const: agent_not_permitted
+            message:
+              type: string
+            requestId:
+              type: string
+            details:
+              type: object
+              required: [agentIds, agentNames]
+              properties:
+                agentIds:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+                agentNames:
+                  description: Display names, in the order of `agentIds`.
+                  type: array
+                  items:
+                    type: string
     Team:
       type: object
       required: [id, name]
@@ -15313,6 +15521,25 @@ components:
               format: date-time
             agentType:
               type: string
+            permissionLevel:
+              description: |
+                The caller's level. For a team agent: `admin`, `prompt`, or
+                null for a non-member. For a personal agent: the caller's grant
+                (`view` included), or `view` for other members.
+              type:
+                - string
+                - "null"
+              enum: [admin, prompt, view, null]
+            visibility:
+              type:
+                - string
+                - "null"
+              enum: [personal, team, null]
+            isOwner:
+              type: boolean
+            canManage:
+              description: The caller may read and change this agent's access policy.
+              type: boolean
     AgentProfilePatch:
       type: object
       properties:
@@ -15339,6 +15566,100 @@ components:
           type: array
           items:
             type: string
+    AgentAccessPolicyLevel:
+      type: string
+      enum: [prompt, admin]
+      description: "`prompt`: may use the agent. `admin`: may also start/stop it and manage its access."
+    AgentAccessPolicy:
+      type: object
+      required: [agentId, visibility, mode, owner, members, roles, canEdit]
+      properties:
+        agentId:
+          type: string
+          format: uuid
+        visibility:
+          type: string
+          enum: [personal, team]
+        mode:
+          description: "`everyone`: every team member may use it. `restricted`: only the listed members and roles (and org owners)."
+          type: string
+          enum: [everyone, restricted]
+        owner:
+          type: object
+          required: [actorId, displayName]
+          properties:
+            actorId:
+              type: string
+              format: uuid
+            displayName:
+              type:
+                - string
+                - "null"
+        members:
+          type: array
+          items:
+            type: object
+            required: [actorId, displayName, level]
+            properties:
+              actorId:
+                type: string
+                format: uuid
+              displayName:
+                type:
+                  - string
+                  - "null"
+              level:
+                $ref: "#/components/schemas/AgentAccessPolicyLevel"
+        roles:
+          type: array
+          items:
+            type: object
+            required: [roleId, code, name, status, level]
+            properties:
+              roleId:
+                type: string
+                format: uuid
+              code:
+                type: string
+              name:
+                type: string
+              status:
+                description: A role made inactive after it was granted stays listed but grants nothing.
+                type: string
+                enum: [active, inactive]
+              level:
+                $ref: "#/components/schemas/AgentAccessPolicyLevel"
+        canEdit:
+          type: boolean
+    AgentAccessPolicyUpdate:
+      type: object
+      required: [mode]
+      properties:
+        mode:
+          type: string
+          enum: [everyone, restricted]
+        members:
+          type: array
+          items:
+            type: object
+            required: [actorId, level]
+            properties:
+              actorId:
+                type: string
+                format: uuid
+              level:
+                $ref: "#/components/schemas/AgentAccessPolicyLevel"
+        roles:
+          type: array
+          items:
+            type: object
+            required: [roleId, level]
+            properties:
+              roleId:
+                type: string
+                format: uuid
+              level:
+                $ref: "#/components/schemas/AgentAccessPolicyLevel"
     AgentAccess:
       type: object
       required: [agentActorId, actorId, role]
