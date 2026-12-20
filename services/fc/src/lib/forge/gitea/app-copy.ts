@@ -27,6 +27,7 @@ type Repo = {
   private?: boolean;
   ssh_url?: string;
   default_branch?: string;
+  permissions?: { pull?: boolean; push?: boolean; admin?: boolean };
 };
 
 function unavailable(): never {
@@ -35,6 +36,10 @@ function unavailable(): never {
 
 function sourceUnavailable(): never {
   throw new ApiError(422, "app_copy_source_unavailable", "The source needs a supported private repository and a default branch commit.");
+}
+
+function sourceReaderUnavailable(): never {
+  throw new ApiError(503, "app_copy_source_reader_unavailable", "The copy needs a dedicated pull-only Git source account.");
 }
 
 function targetConflict(): never {
@@ -47,9 +52,15 @@ function normalizedBase(raw: string): string {
   return base.href.replace(/\/+$/, "");
 }
 
-export function makeGitCopyForge(config: GiteaConfig, options: { accountAuth?: boolean; fetch?: typeof fetch } = {}) {
+export function makeGitCopyForge(config: GiteaConfig, options: {
+  sourceReadToken: string;
+  accountAuth?: boolean;
+  fetch?: typeof fetch;
+}) {
   const base = normalizedBase(config.url);
-  const authorization = `token ${config.token}`;
+  const sourceToken = options?.sourceReadToken?.trim();
+  if (!sourceToken || sourceToken === config.token.trim() || /[\r\n]/.test(sourceToken)) sourceReaderUnavailable();
+  const authorization = { source: `token ${sourceToken}`, target: `token ${config.token}` };
   if (!config.token || /[\r\n]/.test(config.token) || !/^[a-zA-Z0-9_-]+$/.test(config.owner)) unavailable();
   const fetchFn = options.fetch ?? fetch;
   const accountAuth = options.accountAuth ?? giteaAccountAuthEnabled();
@@ -64,22 +75,25 @@ export function makeGitCopyForge(config: GiteaConfig, options: { accountAuth?: b
 
   const repoPath = (owner: string, appId: string) => `${owner}/${appRepoName(appId)}`;
   const apiRepo = (owner: string, appId: string) => `/api/v1/repos/${repoPath(owner, appId)}`;
-  const gitRemote = (owner: string, appId: string) => ({
-    url: `${base}/${repoPath(owner, appId)}.git`, authorization,
+  type Access = keyof typeof authorization;
+  const gitRemote = (owner: string, appId: string, access: Access) => ({
+    url: `${base}/${repoPath(owner, appId)}.git`, authorization: authorization[access],
   });
 
-  async function api(path: string, signal?: AbortSignal, init?: RequestInit): Promise<Response> {
+  async function api(path: string, signal?: AbortSignal, init?: RequestInit, access: Access = "target"): Promise<Response> {
+    if (access === "source" && init?.method && init.method !== "GET") sourceReaderUnavailable();
     try {
       return await request(signal)(base + path, {
-        ...init, headers: { Authorization: authorization, "Content-Type": "application/json" },
+        ...init, headers: { Authorization: authorization[access], "Content-Type": "application/json" },
       });
     } catch {
       return unavailable();
     }
   }
 
-  async function readRepo(owner: string, appId: string, signal?: AbortSignal): Promise<Repo | null> {
-    const response = await api(apiRepo(owner, appId), signal);
+  async function readRepo(owner: string, appId: string, signal?: AbortSignal, access: Access = "target"): Promise<Repo | null> {
+    const response = await api(apiRepo(owner, appId), signal, undefined, access);
+    if (access === "source" && (response.status === 401 || response.status === 403)) sourceReaderUnavailable();
     if (response.status === 404) return null;
     if (!response.ok) unavailable();
     try {
@@ -100,6 +114,18 @@ export function makeGitCopyForge(config: GiteaConfig, options: { accountAuth?: b
     if (!owner || (owner !== config.owner && owner !== giteaOrgName(source.orgId)) ||
         !source.gitRemoteUrl?.endsWith(`/${appRepoName(source.appId)}.git`)) sourceUnavailable();
     return owner;
+  }
+
+  async function readSource(source: GitCopySource, signal?: AbortSignal) {
+    const owner = sourceOwner(source);
+    const repo = await readRepo(owner, source.appId, signal, "source");
+    if (repo?.private !== true || repo.name !== appRepoName(source.appId)) sourceUnavailable();
+    // Gitea's Git endpoints authorize the account's repository role, even for
+    // a token with read-only REST scopes. Reject inherited write/admin too.
+    if (repo.permissions?.pull !== true || repo.permissions.push !== false || repo.permissions.admin !== false) {
+      sourceReaderUnavailable();
+    }
+    return { owner, repo };
   }
 
   function targetMarker(target: GitCopyTarget): string {
@@ -143,11 +169,10 @@ export function makeGitCopyForge(config: GiteaConfig, options: { accountAuth?: b
     },
 
     async pinSource(source: GitCopySource, signal?: AbortSignal): Promise<{ defaultBranch: string; commitSha: string }> {
-      const owner = sourceOwner(source);
-      const repo = await readRepo(owner, source.appId, signal);
-      const branch = repo?.default_branch?.trim();
-      if (repo?.private !== true || repo.name !== appRepoName(source.appId) || !branch) sourceUnavailable();
-      const response = await api(`${apiRepo(owner, source.appId)}/branches/${encodeURIComponent(branch)}`, signal);
+      const { owner, repo } = await readSource(source, signal);
+      const branch = repo.default_branch?.trim();
+      if (!branch) sourceUnavailable();
+      const response = await api(`${apiRepo(owner, source.appId)}/branches/${encodeURIComponent(branch)}`, signal, undefined, "source");
       if (response.status === 404) sourceUnavailable();
       if (!response.ok) unavailable();
       const data = await response.json().catch(() => unavailable()) as { commit?: { id?: string } };
@@ -156,12 +181,13 @@ export function makeGitCopyForge(config: GiteaConfig, options: { accountAuth?: b
       return { defaultBranch: branch, commitSha: sha };
     },
 
-    inspectSource(source: GitCopySource, sha: string, signal?: AbortSignal) {
-      return inspectPinnedGit(gitRemote(sourceOwner(source), source.appId), sha, signal);
+    async inspectSource(source: GitCopySource, sha: string, signal?: AbortSignal) {
+      const { owner } = await readSource(source, signal);
+      return inspectPinnedGit(gitRemote(owner, source.appId, "source"), sha, signal);
     },
 
     async transfer(source: GitCopySource, sha: string, target: GitCopyTarget, expectedTree: string, signal?: AbortSignal) {
-      const owner = sourceOwner(source);
+      const { owner } = await readSource(source, signal);
       if (target.appId === source.appId) targetConflict();
       const repo = await ensureTarget(target, signal);
       const remoteUrl = repo.ssh_url;
@@ -169,7 +195,7 @@ export function makeGitCopyForge(config: GiteaConfig, options: { accountAuth?: b
           !remoteUrl.endsWith(`/${appRepoName(target.appId)}.git`) || !/^(?:ssh:\/\/)?[a-zA-Z0-9._-]+@/.test(remoteUrl)) unavailable();
       if (repo.default_branch !== TARGET_BRANCH) targetConflict();
       const result = await transferPinnedGit(
-        gitRemote(owner, source.appId), sha, gitRemote(target.owner, target.appId), TARGET_BRANCH, expectedTree, signal,
+        gitRemote(owner, source.appId, "source"), sha, gitRemote(target.owner, target.appId, "target"), TARGET_BRANCH, expectedTree, signal,
       );
       return { ...result, remoteUrl };
     },
