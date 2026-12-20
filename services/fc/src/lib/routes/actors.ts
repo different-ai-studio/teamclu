@@ -206,7 +206,12 @@ export function registerActors(router) {
     if (!actorId) throw new ApiError(400, "validation_failed", "actorId is required");
     const result = await ctx.repository.checkAgentPermission(agentActorId, actorId);
     return {
-      body: { allowed: result.allowed, canPrompt: result.canPrompt === true, role: result.role ?? null },
+      body: {
+        allowed: result.allowed,
+        canPrompt: result.canPrompt === true,
+        role: result.role ?? null,
+        usePolicy: result.usePolicy ?? null,
+      },
     };
   });
 

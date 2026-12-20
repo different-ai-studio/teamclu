@@ -471,8 +471,8 @@ function contractRepo() {
     },
     async checkAgentPermission(agentActorId, actorId) {
       assert.equal(agentActorId, "agent-1");
-      if (actorId === "actor-no-access") return { allowed: false, canPrompt: false, role: null };
-      return { allowed: true, canPrompt: true, role: "admin" };
+      if (actorId === "actor-no-access") return { allowed: false, canPrompt: false, role: null, usePolicy: "restricted" };
+      return { allowed: true, canPrompt: true, role: "admin", usePolicy: "restricted" };
     },
     async getAgentAccessPolicy(agentActorId) {
       return structuredClone(managedPolicy(agentActorId));

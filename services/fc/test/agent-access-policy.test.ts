@@ -222,10 +222,24 @@ for (const [level, allowed, canPrompt] of [
   [null, false, false],
 ] as const) {
   test(`checkAgentPermission with level ${level} → allowed ${allowed}, canPrompt ${canPrompt}`, async () => {
-    const sb = fakeSupabase({ rpc: { check_agent_permission: level } });
-    assert.deepEqual(await repoOver(sb).checkAgentPermission("agent-b", "actor-m"), {
-      allowed, canPrompt, role: level,
+    const sb = fakeSupabase({
+      rpc: { check_agent_permission: level },
+      tables: { agents: [{ visibility: "team", use_policy: "restricted" }] },
     });
+    assert.deepEqual(await repoOver(sb).checkAgentPermission("agent-b", "actor-m"), {
+      allowed, canPrompt, role: level, usePolicy: "restricted",
+    });
+  });
+}
+
+for (const [rows, usePolicy] of [
+  [[{ visibility: "team", use_policy: "everyone" }], "everyone"],
+  [[{ visibility: "personal", use_policy: "restricted" }], null],
+  [[], null],
+] as const) {
+  test(`checkAgentPermission reports usePolicy ${usePolicy} for ${JSON.stringify(rows)}`, async () => {
+    const sb = fakeSupabase({ rpc: { check_agent_permission: null }, tables: { agents: [...rows] } });
+    assert.equal((await repoOver(sb).checkAgentPermission("agent-b", "actor-m")).usePolicy, usePolicy);
   });
 }
 
@@ -442,11 +456,13 @@ for (const [status, code] of [[403, "forbidden"], [404, "not_found"], [409, "con
   });
 }
 
-test("GET /v1/agents/{id}/permission reports canPrompt", async () => {
-  const { repo } = routeRepo({ checkAgentPermission: async () => ({ allowed: true, canPrompt: true, role: "prompt" }) });
+test("GET /v1/agents/{id}/permission reports canPrompt and usePolicy", async () => {
+  const { repo } = routeRepo({
+    checkAgentPermission: async () => ({ allowed: true, canPrompt: true, role: "prompt", usePolicy: "restricted" }),
+  });
   const res = await call(repo, "GET", "/v1/agents/agent-b/permission", undefined, { actorId: "actor-m" });
   assert.equal(res.statusCode, 200);
-  assert.deepEqual(JSON.parse(res.body), { allowed: true, canPrompt: true, role: "prompt" });
+  assert.deepEqual(JSON.parse(res.body), { allowed: true, canPrompt: true, role: "prompt", usePolicy: "restricted" });
 });
 
 test("POST /v1/sessions/{id}/messages answers agent_not_permitted with agentIds and agentNames", async () => {

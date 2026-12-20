@@ -5898,7 +5898,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [allowed, canPrompt]
+                required: [allowed, canPrompt, usePolicy]
                 properties:
                   allowed:
                     description: "`role` is not null. Kept for old clients."
@@ -5906,15 +5906,25 @@ paths:
                   canPrompt:
                     description: |
                       `role` is `prompt` or `admin`: the actor may pull the agent
-                      into a session and start turns by mentioning it. A daemon
-                      that does not find this field is talking to an FC that
-                      predates use policies and must not enforce on `allowed`.
+                      into a session and start turns by mentioning it.
                     type: boolean
                   role:
                     type:
                       - string
                       - "null"
                     enum: [admin, prompt, null]
+                  usePolicy:
+                    description: |
+                      The agent's use policy when it is a team agent the caller
+                      can see; `null` for a personal agent, which the use
+                      policy does not govern. A daemon gates a mention's turn on
+                      `canPrompt` only when this is not null, and enforces
+                      nothing when the field is absent (an FC that predates use
+                      policies).
+                    type:
+                      - string
+                      - "null"
+                    enum: [everyone, restricted, null]
         "400":
           $ref: "#/components/responses/Error"
         "401":

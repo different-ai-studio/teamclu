@@ -592,9 +592,11 @@ export function runBusinessRepositoryContract({ test, assert, createRepository }
     await repo.revokeAgentAccess("agent-1", "actor-to-remove");
   });
 
-  test("repository contract: checkAgentPermission reports canPrompt", async () => {
+  test("repository contract: checkAgentPermission reports canPrompt and usePolicy", async () => {
     const repo = createRepository();
-    assert.equal((await repo.checkAgentPermission("agent-1", "actor-1")).canPrompt, true);
+    const allowed = await repo.checkAgentPermission("agent-1", "actor-1");
+    assert.equal(allowed.canPrompt, true);
+    assert.ok("usePolicy" in allowed, "usePolicy is reported, null for a personal agent");
     assert.equal((await repo.checkAgentPermission("agent-1", "actor-no-access")).canPrompt, false);
   });
 

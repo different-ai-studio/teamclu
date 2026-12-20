@@ -4801,7 +4801,18 @@ export function createSupabaseBusinessRepository(options) {
       if (error) throw error;
       // RPC returns 'admin' | 'prompt' | null: the effective level, not a row.
       const role = typeof data === "string" && data.length > 0 ? data : null;
-      return { allowed: role !== null, canPrompt: role === "prompt" || role === "admin", role };
+      // The use policy governs team agents only. Null tells the daemon a
+      // personal agent's turns are not gated by it (the row is readable by the
+      // agent itself and by members of its team; anyone else gets null too).
+      const { data: agent, error: agentErr } = await supabase
+        .from("agents")
+        .select("visibility, use_policy")
+        .eq("id", agentActorId)
+        .maybeSingle();
+      if (agentErr) throw agentErr;
+      const usePolicy =
+        agent?.visibility === "team" ? (agent.use_policy === "restricted" ? "restricted" : "everyone") : null;
+      return { allowed: role !== null, canPrompt: role === "prompt" || role === "admin", role, usePolicy };
     },
 
     async getAgentAccessPolicy(agentActorId) {
