@@ -1363,6 +1363,8 @@ export interface AppUndeployResult { app: AppRow; operation: AppUndeployOperatio
 
 export interface AppRow {
   copyDeploymentPending?: true;
+  /** Direct target admins only, from the pinned snapshot while setup is pending. */
+  copyPendingMigrationNames?: string[];
   canManageDeployment?: boolean;
   undeployOperation?: AppUndeployOperation;
   id: string;

@@ -24,6 +24,8 @@ export interface CopyResources {
   sourceCommitSha?: string;
   sourceOrgId?: string;
   sourceSlug?: string;
+  sourceDatabaseExpected?: boolean;
+  pendingMigrationNames?: string[];
   sourceInfraProfile?: string | null;
   sourceGitOwner?: string;
   targetInfraProfile?: string | null;

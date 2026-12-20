@@ -129,6 +129,8 @@ import {
   type AppLogKind,
 } from "../../provisioning/app-logs.js";
 import {
+  MAX_MIGRATIONS,
+  MIGRATION_NAME,
   parseAppMigrations,
 } from "../../provisioning/app-migrations.js";
 import {
@@ -791,7 +793,20 @@ export function makeAppsRepo(host: any) {
       const fields = await tenant.fields([data]);
       const [extra] = await tenant.decorate([data], fields);
       const permission = await this.resolveAppCallerPermissionForApp(data);
+      let copyPendingMigrationNames: string[] | undefined;
+      if (data.copy_deployment_pending && permission?.level === "admin" && !permission.inherited) {
+        const admin = await serviceRoleClient("review pending copy migrations");
+        const { data: names, error } = await admin.rpc("app_copy_pending_migration_names", {
+          p_app: appId, p_user: permission.callerUserId,
+        });
+        if (error) throw error;
+        if (Array.isArray(names) && names.length <= MAX_MIGRATIONS
+          && names.every(name => typeof name === "string" && MIGRATION_NAME.test(name))) {
+          copyPendingMigrationNames = names;
+        }
+      }
       return { ...appView(data), ...fields[0], canManageDeployment: permission?.level === "admin", ...extra,
+        ...(copyPendingMigrationNames ? { copyPendingMigrationNames } : {}),
         originSecurity: projectOriginSecurity(await readAppOriginSecurity(data)) };
     },
 

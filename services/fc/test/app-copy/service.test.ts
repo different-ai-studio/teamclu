@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { CopyStore } from "../../src/lib/app-copy/store.js";
 import { AppCopyService } from "../../src/lib/app-copy/service.js";
 import type { CopyRequest } from "../../src/lib/app-copy/contract.js";
 
@@ -42,5 +43,16 @@ test("app copy rejects unsafe request metadata before enqueuing", async () => {
     { ...request, name: " " },
   ] as CopyRequest[]) {
     await assert.rejects(service.start(invalid), { statusCode: 400 });
+  }
+});
+
+test("both publication slug constraints and enqueue conflicts surface as a name conflict", async () => {
+  for (const message of ['duplicate key violates "apps_team_slug_uniq"', 'duplicate key violates "apps_org_slug_uniq"', "app_copy_name_conflict"]) {
+    const store = new CopyStore({
+      async rpc() { return { data: null, error: { code: "23505", message } }; },
+      from() { assert.fail("unexpected read"); },
+    });
+    await assert.rejects(message === "app_copy_name_conflict" ? store.enqueue(request) : store.publish("job", "lease"),
+      { statusCode: 409, code: "app_copy_name_conflict" });
   }
 });

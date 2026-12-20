@@ -1,5 +1,5 @@
 begin;
-select plan(67);
+select plan(79);
 
 insert into public.orgs (id, name) values
   ('00000000-0000-0000-0064-0000000000fa', 'P2.3 org A'),
@@ -59,6 +59,8 @@ select ok(not amux.app_copy_authorized('00000000-0000-0000-0064-000000000101', '
 select ok(not has_table_privilege('authenticated', 'amux.app_copy_jobs', 'SELECT'), 'authenticated cannot read internal task state');
 select ok(not has_function_privilege('authenticated', 'amux.app_copy_publish(uuid,uuid)', 'EXECUTE'), 'authenticated cannot execute worker RPC');
 
+select is(amux.app_copy_worker_source('00000000-0000-0000-0064-000000000301')->'databaseExpected',
+  'false'::jsonb, 'never deployed data app has no initialization evidence');
 -- Reject both directions of a pending database-mode change before allocating IDs.
 update amux.apps set type = 'static_web', deployed_type = 'data_app' where id = '00000000-0000-0000-0064-000000000301';
 select throws_ok($$ select pg_temp.enqueue('pending-away') $$, '22023', 'app_copy_pending_database_mode');
@@ -66,6 +68,8 @@ update amux.apps set type = 'data_app', deployed_type = 'static_web' where id = 
 select throws_ok($$ select pg_temp.enqueue('pending-to') $$, '22023', 'app_copy_pending_database_mode');
 update amux.apps set deployed_type = 'data_app' where id = '00000000-0000-0000-0064-000000000301';
 
+select is(amux.app_copy_worker_source('00000000-0000-0000-0064-000000000301')->'databaseExpected',
+  'true'::jsonb, 'deployed data app must have a schema');
 create temp table copy_fixture as select * from pg_temp.enqueue();
 select is((pg_temp.enqueue()).id, (select id from copy_fixture), 'same key yields same reservation');
 select throws_ok($$ select pg_temp.enqueue('once', 'Different name') $$, '23505', 'app_copy_idempotency_conflict');
@@ -127,6 +131,14 @@ update amux.app_copy_jobs set resources = resources || '{"schemaProvisioned":fal
 
 select is((amux.app_copy_publish((select id from copy_claim), (select lease_token from copy_claim))).status, 'succeeded', 'authorized verification atomically publishes');
 select is((select visibility from amux.apps where id = (select target_app_id from copy_fixture)), 'personal', 'published copy is private');
+select is((pg_temp.enqueue()).id, (select id from copy_fixture), 'replay after publication precedes name checks');
+select throws_ok($$ select pg_temp.enqueue('another') $$, '23505', 'app_copy_name_conflict');
+insert into amux.actors (id, team_id, actor_type, user_id, display_name) values
+  ('00000000-0000-0000-0064-000000000223', '00000000-0000-0000-0064-0000000000a2', 'member', '00000000-0000-0000-0064-000000000101', 'Creator in A2');
+insert into amux.members (id, status) values ('00000000-0000-0000-0064-000000000223','active');
+select throws_ok($$ select amux.app_copy_enqueue('00000000-0000-0000-0064-000000000101',
+  '00000000-0000-0000-0064-000000000301', '00000000-0000-0000-0064-0000000000a2',
+  'same-org','Copy Source','copy-source') $$, '23505', 'app_copy_name_conflict');
 create temp table copy_copied_schema as select * from pg_temp.enqueue('schema', 'Schema');
 update amux.app_copy_jobs set status = 'running', stage = 'verified', lease_token = gen_random_uuid(),
   lease_until = clock_timestamp() + interval '1 minute', resources =
@@ -168,11 +180,20 @@ select is((amux.app_copy_worker_checkpoint((select id from worker_claim), (selec
   null)).attempts, 0, 'successful stage resets retry allowance');
 select throws_ok($$ select amux.app_copy_worker_checkpoint((select id from worker_claim), (select lease_token from worker_claim), 'snapshot_validated',
   '{"targetGitOwner":"foreign","treeId":"cccccccccccccccccccccccccccccccccccccccc"}',null) $$, '22023','app_copy_invalid_checkpoint');
+select throws_ok($$ select amux.app_copy_worker_checkpoint((select id from worker_claim),
+  (select lease_token from worker_claim), 'snapshot_validated',
+  '{"treeId":"cccccccccccccccccccccccccccccccccccccccc","pendingMigrationNames":["../not-a-migration.sql"]}',null) $$,
+  '22023','app_copy_invalid_checkpoint');
+select ok(not has_function_privilege('authenticated','amux.app_copy_pending_migration_names(uuid,uuid)','EXECUTE'),
+  'clients cannot invoke the preview RPC for another user');
 select is((amux.app_copy_worker_checkpoint((select id from worker_claim), (select lease_token from worker_claim), 'snapshot_validated',
-  jsonb_build_object('treeId',repeat('c',40),'snapshotRef',(select id from worker_claim)::text,'snapshotChecksum',repeat('d',64)),
+  jsonb_build_object('treeId',repeat('c',40),'pendingMigrationNames',jsonb_build_array('002_pending.sql'),'snapshotRef',(select id from worker_claim)::text,'snapshotChecksum',repeat('d',64)),
   '{"objects":[],"migrations":[]}')).stage, 'snapshot_validated', 'artifact committed with checkpoint');
 select is(amux.app_copy_worker_snapshot((select id from worker_claim), (select lease_token from worker_claim)),
   '{"objects":[],"migrations":[]}'::jsonb, 'current lease can read stored artifact');
+select throws_ok($$ select amux.app_copy_worker_checkpoint((select id from worker_claim),
+  (select lease_token from worker_claim), 'git_ready', '{"pendingMigrationNames":[],"remoteUrl":"test","targetCommitSha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}',null) $$,
+  '22023','app_copy_invalid_checkpoint');
 select amux.app_copy_worker_checkpoint((select id from worker_claim), (select lease_token from worker_claim), 'git_ready',
   '{"remoteUrl":"ssh://git@git.example.test/target","targetCommitSha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}',null);
 select amux.app_copy_worker_checkpoint((select id from worker_claim), (select lease_token from worker_claim), 'schema_ready',
@@ -191,6 +212,15 @@ select ok((select copy_infra_pinned and copy_deployment_pending and infra_profil
   and not exists(select 1 from amux.app_copy_snapshots where job_id = (select id from worker_claim)),
   'publication pins even a default profile, sets the deployment gate, and releases snapshot');
 
+select is(amux.app_copy_worker_source((select target_app_id from worker_claim))->'databaseExpected',
+  'true'::jsonb, 'copy with pinned infrastructure must have a schema before its first deploy');
+select is(amux.app_copy_pending_migration_names((select target_app_id from worker_claim),'00000000-0000-0000-0064-000000000101'),
+  '["002_pending.sql"]'::jsonb, 'direct target admin can review names after artifact release');
+select is(amux.app_copy_pending_migration_names((select target_app_id from worker_claim),'00000000-0000-0000-0064-000000000104'),
+  null::jsonb, 'other target member cannot read names');
+update amux.apps set copy_deployment_pending = false where id in (select target_app_id from worker_claim);
+select is(amux.app_copy_pending_migration_names((select target_app_id from worker_claim),'00000000-0000-0000-0064-000000000101'),
+  null::jsonb, 'preview retires with setup');
 create temp table worker_retention as select * from pg_temp.enqueue('worker-retention', 'Retention');
 update amux.app_copy_jobs set status = 'running', stage = 'snapshot_validated', lease_token = gen_random_uuid(),
   lease_until = clock_timestamp() + interval '1 minute', resources = '{"targetGitOwner":"target"}'

@@ -4275,6 +4275,8 @@ test("copied app requires explicit admin confirmation before provider work", asy
   const repo = appsRepo(db, { createServiceRoleClient: () => { escalations++; return admin; } });
   const blocked = (e: any) => e.statusCode === 409 && e.code === "app_copy_setup_required";
   assert.equal((await repo.getApp("app-1"))?.copyDeploymentPending, true);
+  assert.equal(escalations, 1); // The restricted setup preview.
+  escalations = 0;
   await assert.rejects(() => repo.preflightAppDeploy("app-1", APP_DEPLOY), blocked);
   await assert.rejects(() => repo.deployApp("app-1", APP_DEPLOY), blocked);
   assert.equal(calls.some(c => c.table === "apps" && c.op === "update"), false);
@@ -8047,4 +8049,25 @@ test("auth rule role codes are checked against the app org catalog, not public.r
  assert.equal(calls.some(c=>c.table==="roles"),false);
  await repo.updateApp("app",{authScope:"paths",authRules:rules(["reviewer"])}).catch((e: any)=>assert.doesNotMatch(String(e?.message),/unknown auth rule role codes/));
  assert.ok(calls.some(c=>c.table==="apps" && c.op==="update"));
+});
+
+test("pending copy detail shows snapshot filenames only to direct admins, never scripts or arbitrary strings", async () => {
+  const app = { ...APP_ROW, copy_deployment_pending: true };
+  const db = appsSupabase({ seed: { apps: [app] } });
+  const admin = db.serviceRole();
+  const rpc = admin.rpc;
+  let preview: any = ["002_more.sql"];
+  admin.rpc = async (name: string, args: any) => {
+    if (name !== "app_copy_pending_migration_names") return rpc(name, args);
+    assert.deepEqual(args, { p_app: "app-1", p_user: "user-app-1" });
+    return { data: preview, error: null };
+  };
+  const repo = appsRepo(db, { createServiceRoleClient: () => admin });
+  assert.deepEqual((await repo.getApp("app-1"))?.copyPendingMigrationNames, ["002_more.sql"]);
+  preview = ["../../file.sql", { sql: "select 1" }];
+  assert.equal((await repo.getApp("app-1"))?.copyPendingMigrationNames, undefined);
+  const reader = appsRepo(appsSupabase({ seed: { apps: [app], app_member_access: [
+    { app_id: "app-1", member_id: "reader", permission_level: "read" },
+  ] }, actorRow: { id: "reader" } }), { createServiceRoleClient: () => assert.fail("unexpected elevation") });
+  assert.equal((await reader.getApp("app-1"))?.copyPendingMigrationNames, undefined);
 });

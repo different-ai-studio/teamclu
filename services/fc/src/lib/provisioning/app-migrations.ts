@@ -48,7 +48,7 @@ export interface AppMigration {
 }
 
 /** `0001_create_tasks.sql`, `20261124_add_index.sql`. Ordered by name. */
-const MIGRATION_NAME = /^[0-9]{1,16}_[A-Za-z0-9][A-Za-z0-9_.-]{0,100}\.sql$/;
+export const MIGRATION_NAME = /^[0-9]{1,16}_[A-Za-z0-9][A-Za-z0-9_.-]{0,100}\.sql$/;
 export const MAX_MIGRATIONS = 500;
 export const MAX_MIGRATION_BYTES = 512 * 1024;
 export const MAX_MIGRATIONS_TOTAL_BYTES = 4 * 1024 * 1024;

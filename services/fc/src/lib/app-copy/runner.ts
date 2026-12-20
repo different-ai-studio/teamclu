@@ -6,6 +6,7 @@ import { CopyLeaseLost } from "./store.js";
 
 export interface CopySource extends GitCopySource {
   slug: string;
+  databaseExpected: boolean;
   infraProfile: string | null;
 }
 
@@ -63,7 +64,9 @@ async function currentSource(deps: CopyRunnerDeps, job: CopyJob): Promise<CopySo
   }
   const source = await deps.store.source(job.sourceAppId);
   if (!source) return sourceChanged();
+  if (typeof source.databaseExpected !== "boolean") schemaUnavailable();
   const pin = job.resources;
+  if (pin.sourceDatabaseExpected !== undefined && pin.sourceDatabaseExpected !== source.databaseExpected) sourceChanged();
   if (pin.sourceCommitSha && (pin.sourceOrgId !== source.orgId || pin.sourceSlug !== source.slug
     || pin.sourceInfraProfile !== source.infraProfile || pin.sourceGitOwner !== deps.git.sourceOwner(source))) {
     sourceChanged();
@@ -101,6 +104,7 @@ async function advance(deps: CopyRunnerDeps, job: CopyJob, lease: string, signal
       const pin = await git.pinSource(source, signal);
       return checkpoint("snapshot_pinned", {
         sourceCommitSha: pin.commitSha, sourceOrgId: source.orgId, sourceSlug: source.slug,
+        sourceDatabaseExpected: source.databaseExpected,
         sourceInfraProfile: source.infraProfile, sourceGitOwner: git.sourceOwner(source),
         targetInfraProfile: deps.targetProfile(job.targetOrgId), targetGitOwner: git.targetOwner(job.targetOrgId),
       });
@@ -108,15 +112,19 @@ async function advance(deps: CopyRunnerDeps, job: CopyJob, lease: string, signal
     case "snapshot_pinned": {
       const {treeId, migrations} = await git.inspectSource(source, expected(resources.sourceCommitSha), signal);
       const adminUrl = deps.adminUrl(source.infraProfile);
-      if (!adminUrl && needsDatabase(job.sourceType)) schemaUnavailable();
+      if (!adminUrl && (source.databaseExpected || needsDatabase(job.sourceType))) schemaUnavailable();
       const databaseSource = adminUrl ? await currentSource(deps, job) : null;
       const snapshot = adminUrl && databaseSource ? await db.captureSchemaSnapshot(adminUrl, databaseSource, migrations, signal) : null;
+      if (!snapshot && (source.databaseExpected || databaseSource?.databaseExpected)) schemaUnavailable();
       if (snapshot && !needsDatabase(job.sourceType)) {
         throw new ApiError(409, "app_copy_schema_unsupported", "The source retains a database schema incompatible with its current app type.");
       }
       if (snapshot && !deps.adminUrl(resources.targetInfraProfile ?? null)) schemaUnavailable();
+      const applied = new Set(snapshot?.migrations.map(m => m.name));
+      const pendingMigrationNames = migrations.map(m => m.name).filter(name => !applied.has(name));
       return checkpoint("snapshot_validated", {
-        treeId, ...(snapshot ? {snapshotRef:id, snapshotChecksum:postgres.schemaSnapshotDigest(snapshot)} : {}),
+        treeId, ...(needsDatabase(job.sourceType) ? { pendingMigrationNames } : {}),
+        ...(snapshot ? {snapshotRef:id, snapshotChecksum:postgres.schemaSnapshotDigest(snapshot)} : {}),
       }, snapshot ?? undefined);
     }
     case "snapshot_validated":

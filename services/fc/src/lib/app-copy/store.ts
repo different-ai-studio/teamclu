@@ -102,7 +102,8 @@ function read({ data, error }: StoreResponse): unknown {
     case "app_copy_lease_lost":
       throw new CopyLeaseLost();
     default:
-      if (error.code === "23505" && error.message?.includes("apps_org_slug_uniq")) {
+      if (error.code === "23505" && (error.message === "app_copy_name_conflict"
+          || /\bapps_(?:org|team)_slug_uniq\b/.test(error.message ?? ""))) {
         throw new ApiError(409, "app_copy_name_conflict", "The target app name is already in use.");
       }
       throw new Error("Copy job storage operation failed.");

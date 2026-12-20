@@ -75,6 +75,7 @@ export function AppCopyDialog({ app, open, onOpenChange }: {
   React.useEffect(() => {
     if (!open || hasJob) return
     let cancelled = false
+    const generation = targetGeneration.current
     setLoading(true)
     setError(null)
     void useAppsStore.getState().listAppCopyTargets(app.id).then(
@@ -90,8 +91,12 @@ export function AppCopyDialog({ app, open, onOpenChange }: {
         setError(errorKey(failure))
       },
     ).finally(() => { if (!cancelled) setLoading(false) })
-    return () => { cancelled = true; targetGeneration.current++ }
+    return () => { cancelled = true; targetGeneration.current = generation + 1 }
   }, [app.id, open, refresh, hasJob])
+
+  React.useEffect(() => {
+    if (!open && hasJob) setError(null)
+  }, [open, hasJob])
 
   React.useEffect(() => {
     if (!open || !job || error || job.status === 'failed' || job.status === 'succeeded') return
@@ -105,8 +110,19 @@ export function AppCopyDialog({ app, open, onOpenChange }: {
     return () => { cancelled = true; window.clearTimeout(timer) }
   }, [app.id, error, job, open])
 
+  const startAnother = () => {
+    request.current = null
+    setConfirmed(false)
+    setTeamId('')
+    setTeams([])
+    setCursor(null)
+    setError(null)
+    setLoading(true)
+    setJob(null)
+  }
+
   const start = async () => {
-    if (action.current || busy || !teamId || !name.trim() || !confirmed) return
+    if (action.current || busy || !teams.some((team) => team.id === teamId) || !name.trim() || !confirmed) return
     const input = { targetTeamId: teamId, name: name.trim(), sharedContentConfirmed: true as const }
     const fingerprint = JSON.stringify(input)
     if (request.current?.fingerprint !== fingerprint) request.current = { fingerprint, key: Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('') }
@@ -222,6 +238,9 @@ export function AppCopyDialog({ app, open, onOpenChange }: {
           )}
           {job?.status === 'failed' && (
             <Button type="button" onClick={() => { request.current = null; setConfirmed(false); setJob(null) }}>{t('apps.copy.retry')}</Button>
+          )}
+          {job?.status === 'succeeded' && (
+            <Button type="button" variant="outline" disabled={busy} onClick={startAnother}>{t('apps.copy.again')}</Button>
           )}
           {targetAppId && (
             <Button type="button" disabled={busy} onClick={() => void openTarget(targetAppId)}>{t('apps.copy.open')}</Button>

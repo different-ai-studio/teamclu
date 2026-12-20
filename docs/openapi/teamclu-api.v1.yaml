@@ -9449,6 +9449,8 @@ paths:
         Requires direct source app admin access and permission to create an app
         in the destination team. Reusing the idempotency key with the same
         request returns the same copy job. Reusing it for different input returns 409.
+        An existing destination slug returns 409 app_copy_name_conflict. A racing
+        publication can also fail the job with that code.
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
@@ -13430,6 +13432,16 @@ components:
             edit does nothing until the next deploy. Server-derived from
             `fc_status` and the two env timestamps; false for an app that has
             never been live.
+        copyPendingMigrationNames:
+          type: array
+          maxItems: 500
+          items:
+            type: string
+            pattern: '^[0-9]{1,16}_[A-Za-z0-9][A-Za-z0-9_.-]{0,100}[.]sql$'
+          description: >-
+            Detail only for a copied data app's direct target admin while setup
+            is pending. Names are from the pinned Git snapshot minus the applied
+            baseline. Review later target repository changes before deployment.
         copyDeploymentPending:
           type: boolean
           enum: [true]

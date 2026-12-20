@@ -18,7 +18,7 @@ function fixture() {
   const store: CopyRunnerStore = {
     async claim() { released = false; job = {...job, status: job.status === "cleanup_pending" ? job.status : "running", attempts: job.attempts + 1}; return job; },
     async authorize() { return true; },
-    async source() { return {appId:"source",orgId:"source-org",slug:"source-slug",infraProfile:null,gitRemoteUrl:"ssh://git@git.example/owner/source.git",gitAuthKind:"gitea_deploy_key"}; },
+    async source() { return {appId:"source",orgId:"source-org",slug:"source-slug",databaseExpected:false,infraProfile:null,gitRemoteUrl:"ssh://git@git.example/owner/source.git",gitAuthKind:"gitea_deploy_key"}; },
     async checkpoint(_id, _lease, stage, resources, artifact) {
       if (artifact) schema = artifact;
       job = {...job, stage, resources: {...job.resources,...resources}, attempts: 0};
@@ -131,4 +131,42 @@ test("stale worker and failed verification never publish, unknown delete results
   assert.equal(f.job().status,"failed");
   assert.ok(!f.calls.includes("publish"));
   assert.equal(f.calls.filter(x=>x==="schema cleanup").length,2);
+});
+
+test("database evidence is required and an expected schema cannot be treated as uninitialized", async () => {
+  for (const reason of ["missing schema", "missing URL", "old RPC", "evidence changes after pin"]) {
+    const f = fixture();
+    const source = await f.deps.store.source("source");
+    assert.ok(source);
+    if (reason === "missing URL") f.deps.adminUrl = () => undefined;
+    f.deps.store.source = async () => ({
+      ...source,
+      databaseExpected: reason === "old RPC" ? undefined as unknown as boolean
+        : reason !== "evidence changes after pin" || !f.calls.includes("pin"),
+    });
+    f.deps.db.captureSchemaSnapshot = async () => null;
+    for (let i = 0; i < 5 && !f.calls.includes("publish") && !f.calls.includes("fail"); i++) await f.tick();
+    assert.equal(f.job().status, "cleanup_pending", reason);
+    assert.ok(!f.calls.includes("transfer") && !f.calls.includes("publish"), reason);
+  }
+});
+
+test("data app preview freezes only locked filenames absent from the snapshot ledger", async () => {
+  for (const initialized of [true, false]) {
+    const f = fixture();
+    const source = await f.deps.store.source("source");
+    assert.ok(source);
+    f.deps.store.source = async () => ({ ...source, databaseExpected: initialized });
+    f.deps.git.inspectSource = async () => ({ treeId: "b".repeat(40), migrations: [
+      { name: "001_init.sql", sql: "select 1" }, { name: "002_more.sql", sql: "select 2" },
+    ] });
+    f.deps.db.captureSchemaSnapshot = async () => initialized
+      ? { objects: [], migrations: [{ name: "001_init.sql", checksum: "d".repeat(64) }] } : null;
+    await f.tick();
+    assert.equal(f.job().status, "succeeded");
+    assert.equal(f.job().resources.schemaProvisioned, initialized);
+    assert.deepEqual(f.job().resources.pendingMigrationNames,
+      initialized ? ["002_more.sql"] : ["001_init.sql", "002_more.sql"]);
+    assert.doesNotMatch(JSON.stringify(f.job().resources), /select /);
+  }
 });

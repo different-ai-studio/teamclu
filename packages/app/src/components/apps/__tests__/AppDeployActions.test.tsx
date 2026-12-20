@@ -66,14 +66,39 @@ beforeEach(() => {
 
 describe('AppDeployActions', () => {
   it('requires review before confirming a copied app and does not deploy on confirmation', async () => {
+    deployment.getApp.mockResolvedValue(app({ copyDeploymentPending: true, copyPendingMigrationNames: ['002_more.sql'] }))
     render(<AppDeployActions app={app({ copyDeploymentPending: true })} />)
     await userEvent.click(screen.getByTestId('app-deploy-actions-deploy'))
+    expect(await screen.findByText('002_more.sql')).toBeVisible()
+    expect(screen.getByText('apps.copy.snapshotNote')).toBeVisible()
+    expect(deployment.getApp).toHaveBeenCalledWith('app-1')
     const confirm = screen.getByRole('button', { name: 'apps.copy.setupConfirmButton' })
     expect(confirm).toBeDisabled()
     await userEvent.click(screen.getByRole('checkbox'))
     await userEvent.click(confirm)
     expect(deployment.confirmAppCopyDeployment).toHaveBeenCalledWith('app-1')
     expect(requestAgentDeploy).not.toHaveBeenCalled()
+  })
+
+  it('distinguishes no pending migrations from an unavailable review', async () => {
+    deployment.getApp.mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(app({ copyDeploymentPending: true, copyPendingMigrationNames: [] }))
+    render(<AppDeployActions app={app({ copyDeploymentPending: true })} />)
+    await userEvent.click(screen.getByTestId('app-deploy-actions-deploy'))
+    expect(await screen.findByText('apps.copy.previewUnavailable')).toBeVisible()
+    expect(screen.getByRole('checkbox')).toBeDisabled()
+    await userEvent.click(screen.getByRole('button', { name: 'apps.copy.retry' }))
+    expect(await screen.findByText('apps.copy.noPendingMigrations')).toBeVisible()
+    expect(screen.getByRole('checkbox')).toBeEnabled()
+  })
+
+  it('requests a manual review when an admin opens a copy without a data snapshot preview', async () => {
+    deployment.getApp.mockResolvedValue(app({ copyDeploymentPending: true, canManageDeployment: true }))
+    render(<AppDeployActions app={app({ copyDeploymentPending: true })} />)
+    await userEvent.click(screen.getByTestId('app-deploy-actions-deploy'))
+    expect(await screen.findByText('apps.copy.reviewRepo')).toBeVisible()
+    expect(screen.queryByText('apps.copy.noPendingMigrations')).toBeNull()
+    expect(screen.getByRole('checkbox')).toBeEnabled()
   })
 
   it('asks the agent to deploy instead of calling the deploy API', async () => {

@@ -4,6 +4,8 @@ import { Eye, Globe, Loader2, Rocket, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { deployDisabledReason, isDeployInFlight } from '@/lib/apps/app-list-helpers'
+import { resolveAppType } from '@/lib/apps/app-types'
+import { getBackend } from '@/lib/backend/provider'
 import { requestAgentDeploy } from '@/lib/apps/app-deploy-prompt'
 import { useAppsStore } from '@/stores/apps-store'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -25,8 +27,30 @@ export function AppDeployActions({ app }: { app: AppRow }) {
   const [setupOpen, setSetupOpen] = React.useState(false)
   const [reviewed, setReviewed] = React.useState(false)
 
+  const [preview, setPreview] = React.useState<string[] | 'manual' | null>()
+  const [previewAttempt, setPreviewAttempt] = React.useState(0)
+  const showMigrations = !!app.copyDeploymentPending && resolveAppType(app.type).needsDatabase
+  const canReview = !showMigrations || preview != null
+
+  React.useEffect(() => {
+    if (!setupOpen || !showMigrations) return
+    let cancelled = false
+    // Recheck target access on each open, even when the list cached a prior detail.
+    void getBackend().apps.getApp(app.id).then(
+      (detail) => {
+        if (cancelled) return
+        // A static copy can become a data app before its first deployment.
+        // An absent snapshot list does not mean that no migrations will run.
+        if (!detail?.copyDeploymentPending) setPreview(null)
+        else setPreview(detail.copyPendingMigrationNames ?? (detail.canManageDeployment ? 'manual' : null))
+      },
+      () => { if (!cancelled) setPreview(null) },
+    )
+    return () => { cancelled = true }
+  }, [app.id, setupOpen, showMigrations, previewAttempt])
+
   const confirmSetup = async () => {
-    if (!reviewed || requesting) return
+    if (!reviewed || !canReview || requesting) return
     setRequesting(true)
     try {
       await useAppsStore.getState().confirmAppCopyDeployment(app.id)
@@ -47,6 +71,7 @@ export function AppDeployActions({ app }: { app: AppRow }) {
   const handleDeploy = async () => {
     if (deployDisabled) return
     if (app.copyDeploymentPending) {
+      setPreview(undefined)
       setReviewed(false)
       setSetupOpen(true)
       return
@@ -119,12 +144,37 @@ export function AppDeployActions({ app }: { app: AppRow }) {
                 openAppEnv(app, t('apps.env.tabTitle'))
               }}>{t('apps.env.tabTitle')}</Button>
             </div>
+            {showMigrations && (
+              <section className="space-y-1.5 text-[12.5px]">
+                <h3 className="font-semibold">{t('apps.copy.pendingMigrations')}</h3>
+                {preview === undefined ? (
+                  <p role="status">{t('common.loading')}</p>
+                ) : preview === null ? (
+                  <div className="flex items-center justify-between gap-2">
+                    <p role="alert">{t('apps.copy.previewUnavailable')}</p>
+                    <Button type="button" variant="outline" size="sm" onClick={() => {
+                      setPreview(undefined)
+                      setPreviewAttempt((value) => value + 1)
+                    }}>{t('apps.copy.retry')}</Button>
+                  </div>
+                ) : preview === 'manual' ? (
+                  <p>{t('apps.copy.reviewRepo')}</p>
+                ) : preview.length === 0 ? (
+                  <p>{t('apps.copy.noPendingMigrations')}</p>
+                ) : (
+                  <ul className="max-h-32 space-y-1 overflow-y-auto break-all font-mono text-[11.5px]">
+                    {preview.map((filename) => <li key={filename}>{filename}</li>)}
+                  </ul>
+                )}
+                {Array.isArray(preview) && <p className="text-muted-foreground">{t('apps.copy.snapshotNote')}</p>}
+              </section>
+            )}
             <label className="flex items-start gap-2 text-[13px]">
-              <input type="checkbox" className="mt-0.5" checked={reviewed} onChange={(event) => setReviewed(event.target.checked)} />
+              <input type="checkbox" className="mt-0.5" disabled={!canReview} checked={reviewed} onChange={(event) => setReviewed(event.target.checked)} />
               {t('apps.copy.setupConfirm')}
             </label>
             <DialogFooter>
-              <Button type="button" disabled={!reviewed || requesting} onClick={() => void confirmSetup()}>
+              <Button type="button" disabled={!reviewed || !canReview || requesting} onClick={() => void confirmSetup()}>
                 {t('apps.copy.setupConfirmButton')}
               </Button>
             </DialogFooter>
