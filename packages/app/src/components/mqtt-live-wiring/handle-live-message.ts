@@ -10,7 +10,10 @@ import { useV2StreamingStore } from "@/stores/v2-streaming-store";
 import { logExtMsgDiag, summarizeProtoForExtDiag, summarizeProtosForExtDiag } from "@/lib/diagnostics/extension-msg-diag";
 import { logInterruptMsgDiag, summarizeFlushDecision} from "@/lib/diagnostics/interrupt-msg-diag";
 import { removePendingAgentReplyTo} from "@/lib/messages/pending-agent-reply-to";
-import { scheduleMarkActiveSessionRead } from "@/lib/session/active-session-read";
+import {
+  lastReadMessageIdForLiveMessage,
+  scheduleMarkActiveSessionRead,
+} from "@/lib/session/active-session-read";
 import { unixTimestampSecondsToIso } from "@/lib/messages/message-timestamp";
 import { upsertMessagesBatch, type MessageRow } from "@/lib/cache/local-cache";
 import { useSessionListStore } from "@/stores/session-list-store";
@@ -186,7 +189,13 @@ export function handleLiveMessage(
                     ? unixTimestampSecondsToIso(createdAtSec)
                     : undefined,
                 });
-                scheduleMarkActiveSessionRead(sid, decoded.message.messageId);
+                scheduleMarkActiveSessionRead(
+                  sid,
+                  lastReadMessageIdForLiveMessage(
+                    decoded.message.kind,
+                    decoded.message.messageId,
+                  ),
+                );
               } else {
                 // Invited to a new session: bump is a no-op until the row exists.
                 scheduleSessionListRefresh(() => listStore.loadFirstPage());

@@ -36,7 +36,10 @@ import { acquireRemoteToolsRpcServer, registerPlatformExecutors } from "@/lib/re
 import { acquireMqttModuleLeaseGroup, type MqttModuleLeaseGroup } from "@/lib/mqtt/mqtt-module-wiring";
 import { decodeLiveEvent, sessionIdFromLiveEvent} from "@/lib/daemon/teamclu-events";
 import { handleSessionEventPermissionResolved } from "@/lib/teamclu/handle-session-event-permission-resolved";
-import { scheduleMarkActiveSessionRead } from "@/lib/session/active-session-read";
+import {
+  lastReadMessageIdForLiveMessage,
+  scheduleMarkActiveSessionRead,
+} from "@/lib/session/active-session-read";
 import {
   ensureInboxSubscribed,
   handleInboxEnvelope,
@@ -766,7 +769,13 @@ export function MqttLiveWiring({ userId, teamId, onMyActorId }: MqttLiveWiringPr
                     ? unixTimestampSecondsToIso(createdAtSec)
                     : undefined,
                 });
-                scheduleMarkActiveSessionRead(sid, decoded.message.messageId);
+                scheduleMarkActiveSessionRead(
+                  sid,
+                  lastReadMessageIdForLiveMessage(
+                    decoded.message.kind,
+                    decoded.message.messageId,
+                  ),
+                );
               }
             }
             return;

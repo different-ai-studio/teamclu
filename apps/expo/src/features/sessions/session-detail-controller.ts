@@ -906,8 +906,12 @@ export function createSessionDetailController(
           deps.currentMemberActorId &&
           nextMessage.senderActorId !== deps.currentMemberActorId
         ) {
+          // Live AGENT_REPLY ids are published before Cloud persist. Unread
+          // uses last_read_at, so mark viewed without pinning that id.
+          const lastReadMessageId =
+            nextMessage.kind === "agent_reply" ? null : nextMessage.messageId;
           void deps.api
-            .markSessionRead(deps.sessionId, deps.currentMemberActorId, nextMessage.messageId)
+            .markSessionRead(deps.sessionId, deps.currentMemberActorId, lastReadMessageId)
             .catch(() => {
               // best-effort
             });

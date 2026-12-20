@@ -21,8 +21,10 @@ vi.mock("@/stores/session-selection-store", () => ({
   },
 }));
 
+import { MessageKind } from "@/lib/proto/teamclu_pb";
 import {
   isSessionActivelyViewed,
+  lastReadMessageIdForLiveMessage,
   resetActiveSessionReadForTests,
   scheduleMarkActiveSessionRead,
   shouldMarkSessionUnread,
@@ -88,6 +90,12 @@ describe("active-session-read", () => {
     scheduleMarkActiveSessionRead("s1", "msg-1");
     vi.advanceTimersByTime(MARK_ACTIVE_SESSION_READ_MS);
     expect(markSessionViewed).not.toHaveBeenCalled();
+  });
+
+  it("omits live AGENT_REPLY ids and keeps persisted text ids", () => {
+    expect(lastReadMessageIdForLiveMessage(MessageKind.AGENT_REPLY, "live-reply")).toBeNull();
+    expect(lastReadMessageIdForLiveMessage(MessageKind.TEXT, "msg-1")).toBe("msg-1");
+    expect(lastReadMessageIdForLiveMessage(MessageKind.TEXT, "")).toBeNull();
   });
 
   it("runs afterMarkRead once mark-viewed completes", async () => {
