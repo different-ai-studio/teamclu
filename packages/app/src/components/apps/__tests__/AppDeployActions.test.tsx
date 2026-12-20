@@ -47,7 +47,7 @@ const app = (over: Partial<AppRow> = {}): AppRow =>
     ...over,
   }) as AppRow
 
-const deployment = vi.hoisted(() => ({ getApp: vi.fn(), undeployApp: vi.fn(), refreshApp: vi.fn(), syncApp: vi.fn() }))
+const deployment = vi.hoisted(() => ({ getApp: vi.fn(), undeployApp: vi.fn(), refreshApp: vi.fn(), syncApp: vi.fn(), confirmAppCopyDeployment: vi.fn() }))
 vi.mock('@/lib/backend/provider', () => ({ getBackend: () => ({ apps: { getApp: deployment.getApp } }) }))
 
 beforeEach(() => {
@@ -60,10 +60,22 @@ beforeEach(() => {
     undeployApp: deployment.undeployApp,
     refreshApp: deployment.refreshApp,
     syncApp: deployment.syncApp,
+    confirmAppCopyDeployment: deployment.confirmAppCopyDeployment,
   } as never)
 })
 
 describe('AppDeployActions', () => {
+  it('requires review before confirming a copied app and does not deploy on confirmation', async () => {
+    render(<AppDeployActions app={app({ copyDeploymentPending: true })} />)
+    await userEvent.click(screen.getByTestId('app-deploy-actions-deploy'))
+    const confirm = screen.getByRole('button', { name: 'apps.copy.setupConfirmButton' })
+    expect(confirm).toBeDisabled()
+    await userEvent.click(screen.getByRole('checkbox'))
+    await userEvent.click(confirm)
+    expect(deployment.confirmAppCopyDeployment).toHaveBeenCalledWith('app-1')
+    expect(requestAgentDeploy).not.toHaveBeenCalled()
+  })
+
   it('asks the agent to deploy instead of calling the deploy API', async () => {
     const a = app()
     render(<AppDeployActions app={a} />)

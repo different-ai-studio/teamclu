@@ -1764,6 +1764,52 @@
     "viewHistory": "查看历史"
   },
   "apps": {
+    "copy": {
+      "actions": "应用操作",
+      "title": "复制到团队",
+      "scope": "复制已提交的代码。已初始化的数据应用还会复制数据库结构和迁移基线。业务数据和凭证留在源应用，源应用继续运行。",
+      "defaultName": "{{name}} 副本",
+      "team": "目标团队",
+      "selectTeam": "选择团队",
+      "noTeams": "没有其他可创建副本的团队。",
+      "more": "加载更多团队",
+      "name": "副本名称",
+      "confirm": "我确认共享的代码和数据库定义中没有凭证或真实业务数据。",
+      "submit": "开始复制",
+      "open": "打开副本",
+      "retry": "重试",
+      "setup": "部署前，请检查副本的访问设置，并配置目标环境变量和外部服务。",
+      "setupTitle": "检查部署配置",
+      "setupConfirm": "我已检查访问设置并配置目标环境。",
+      "setupConfirmButton": "确认配置",
+      "confirmSetupFailed": "暂时无法确认部署配置。",
+      "status": {
+        "queued": "等待复制",
+        "running": "正在复制应用",
+        "cleanup_pending": "复制失败，正在清理目标资源。",
+        "failed": "复制失败",
+        "succeeded": "副本已就绪"
+      },
+      "stage": {
+        "queued": "准备复制",
+        "snapshot_pinned": "检查代码和数据库结构",
+        "snapshot_validated": "写入目标仓库",
+        "git_ready": "恢复目标数据库结构",
+        "schema_ready": "验证副本",
+        "verified": "向目标团队开放副本",
+        "cleanup": "正在清理",
+        "complete": "副本已就绪"
+      },
+      "error": {
+        "generic": "暂时无法完成复制请求，请重试。",
+        "permission": "你无法访问这个复制任务，或已失去在目标团队创建副本的权限。",
+        "unavailable": "此应用暂时无法复制。",
+        "unsupported": "源应用包含当前无法安全复制的代码或数据库对象。",
+        "conflict": "已有同名或同地址的应用，请修改副本名称。",
+        "sensitive": "源应用包含无法共享的凭证或业务数据。",
+        "baseline": "源数据库与代码仓库的迁移基线不一致。"
+      }
+    },
     "mainSession": {
       "group": "Agent",
       "label": "主会话",

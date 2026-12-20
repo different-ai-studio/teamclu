@@ -19,6 +19,7 @@ import type { AppTypeId } from "@/lib/apps/app-types";
 import { reportAppProvisionFailure, type AppProvisionStage } from "@/lib/telemetry/app-provision-report";
 import type {
   AppRow,
+  AppsBackend,
   AppAuthPatch,
   AppCustomDomain,
   AppGitCredential,
@@ -28,6 +29,11 @@ import type {
 } from "@/lib/backend/types";
 
 interface AppsState {
+  listAppCopyTargets: AppsBackend["listAppCopyTargets"];
+  startAppCopy: AppsBackend["startAppCopy"];
+  getAppCopy: AppsBackend["getAppCopy"];
+  confirmAppCopyDeployment: (appId: string) => Promise<void>;
+  openAppCopy: (teamId: string, appId: string) => Promise<void>;
   items: AppRow[];
   syncApp: (app: AppRow) => void;
   loaded: boolean;
@@ -771,7 +777,34 @@ function appsCacheKey(teamId: string): string {
 
 export const useAppsStore = create<AppsState>((set, get) => ({
   items: [],
-  syncApp: (app) => set((state) => ({ items: state.items.map((row) => row.id === app.id ? { ...row, ...app } : row) })),
+  listAppCopyTargets: (...args) => getBackend().apps.listAppCopyTargets(...args),
+  startAppCopy: (...args) => getBackend().apps.startAppCopy(...args),
+  getAppCopy: (...args) => getBackend().apps.getAppCopy(...args),
+  confirmAppCopyDeployment: async (appId) => {
+    mergeRow(set, await getBackend().apps.confirmAppCopyDeployment(appId));
+  },
+  openAppCopy: async (teamId, appId) => {
+    const { useCurrentTeamStore } = await import("@/stores/current-team");
+    const { useUIStore } = await import("@/stores/ui");
+    if (useCurrentTeamStore.getState().team?.id !== teamId) {
+      await useCurrentTeamStore.getState().switchToTeam(teamId);
+    }
+    const ensureActiveTeam = () => {
+      if (useCurrentTeamStore.getState().team?.id !== teamId) throw new Error("Destination team is no longer active");
+    };
+    ensureActiveTeam();
+    await get().load(teamId, { force: true });
+    ensureActiveTeam();
+    if (!get().items.some((app) => app.id === appId)) {
+      const copy = await getBackend().apps.getApp(appId);
+      ensureActiveTeam();
+      if (!copy || copy.teamId !== teamId) throw new Error("Copied app is unavailable");
+      set((state) => ({ items: [...state.items.filter((app) => app.id !== appId), copy] }));
+    }
+    get().selectApp(appId);
+    useUIStore.getState().setSidebarFilter({ kind: "apps" });
+  },
+  syncApp: (app) => set((state) => ({ items: state.items.map((row) => row.id === app.id ? { ...row, ...app, copyDeploymentPending: app.copyDeploymentPending } : row) })),
   loaded: false,
   loading: false,
   error: null,

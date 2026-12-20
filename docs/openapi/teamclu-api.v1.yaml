@@ -9307,6 +9307,10 @@ paths:
             schema:
               type: object
               properties:
+                copyDeploymentConfirmed:
+                  type: boolean
+                  enum: [true]
+                  description: Standalone PATCH field. A direct app admin confirms the copied app's access and environment before first deployment.
                 name: { type: string }
                 visibility: { type: string, enum: [personal, team] }
                 provisionStatus: { type: string, enum: [pending, repo_created, seeding, ready, error] }
@@ -13426,6 +13430,10 @@ components:
             edit does nothing until the next deploy. Server-derived from
             `fc_status` and the two env timestamps; false for an app that has
             never been live.
+        copyDeploymentPending:
+          type: boolean
+          enum: [true]
+          description: Present while a copied app needs setup confirmation before first deployment. Preflight and deploy return 409 app_copy_setup_required while pending.
         typePendingRedeploy:
           type: boolean
           description: >-

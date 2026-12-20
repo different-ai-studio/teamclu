@@ -5,7 +5,9 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { deployDisabledReason, isDeployInFlight } from '@/lib/apps/app-list-helpers'
 import { requestAgentDeploy } from '@/lib/apps/app-deploy-prompt'
-import { openAppPreview } from '@/lib/tabs/app-tabs'
+import { useAppsStore } from '@/stores/apps-store'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { openAppAuth, openAppEnv, openAppPreview } from '@/lib/tabs/app-tabs'
 import { AppDeploymentControl } from './AppDeploymentControl'
 import type { AppRow } from '@/lib/backend/types'
 
@@ -20,6 +22,21 @@ import type { AppRow } from '@/lib/backend/types'
 export function AppDeployActions({ app }: { app: AppRow }) {
   const { t } = useTranslation()
   const [requesting, setRequesting] = React.useState(false)
+  const [setupOpen, setSetupOpen] = React.useState(false)
+  const [reviewed, setReviewed] = React.useState(false)
+
+  const confirmSetup = async () => {
+    if (!reviewed || requesting) return
+    setRequesting(true)
+    try {
+      await useAppsStore.getState().confirmAppCopyDeployment(app.id)
+      setSetupOpen(false)
+    } catch {
+      toast.error(t('apps.copy.confirmSetupFailed'))
+    } finally {
+      setRequesting(false)
+    }
+  }
 
   const blocked = deployDisabledReason(app)
   const inFlight = isDeployInFlight(app)
@@ -29,6 +46,11 @@ export function AppDeployActions({ app }: { app: AppRow }) {
 
   const handleDeploy = async () => {
     if (deployDisabled) return
+    if (app.copyDeploymentPending) {
+      setReviewed(false)
+      setSetupOpen(true)
+      return
+    }
     setRequesting(true)
     try {
       const sessionId = await requestAgentDeploy(app)
@@ -64,7 +86,7 @@ export function AppDeployActions({ app }: { app: AppRow }) {
           ) : (
             <Rocket className="h-3.5 w-3.5" />
           )}
-          {inFlight ? t('apps.deploying', '部署中…') : t('apps.deploy', '部署')}
+          {inFlight ? t('apps.deploying', '部署中…') : app.copyDeploymentPending ? t('apps.copy.setupTitle') : t('apps.deploy', '部署')}
         </Button>
         <Button
           type="button"
@@ -79,6 +101,36 @@ export function AppDeployActions({ app }: { app: AppRow }) {
           {t('apps.preview', '预览')}
         </Button>
       </div>
+
+      {app.copyDeploymentPending && (
+        <Dialog open={setupOpen} onOpenChange={setSetupOpen}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>{t('apps.copy.setupTitle')}</DialogTitle>
+              <DialogDescription>{t('apps.copy.setup')}</DialogDescription>
+            </DialogHeader>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" type="button" onClick={() => {
+                setSetupOpen(false)
+                openAppAuth(app, t('apps.auth.tabTitle'))
+              }}>{t('apps.auth.tabTitle')}</Button>
+              <Button variant="outline" type="button" onClick={() => {
+                setSetupOpen(false)
+                openAppEnv(app, t('apps.env.tabTitle'))
+              }}>{t('apps.env.tabTitle')}</Button>
+            </div>
+            <label className="flex items-start gap-2 text-[13px]">
+              <input type="checkbox" className="mt-0.5" checked={reviewed} onChange={(event) => setReviewed(event.target.checked)} />
+              {t('apps.copy.setupConfirm')}
+            </label>
+            <DialogFooter>
+              <Button type="button" disabled={!reviewed || requesting} onClick={() => void confirmSetup()}>
+                {t('apps.copy.setupConfirmButton')}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
 
       <p className="flex items-center gap-1.5 text-[11.5px] leading-snug text-muted-foreground">
         <Sparkles className="h-3 w-3 shrink-0 text-faint" />

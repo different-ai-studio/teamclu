@@ -4258,6 +4258,39 @@ const APP_GIT_TOKEN = preflightAppDeploy("app-1", APP_GIT_SHA, APP_DECLARATION, 
   { region: "cn-hangzhou", capabilities: [{ arn: "acs:fc:cn-hangzhou:official:layers/Nodejs20/versions/3", region: "cn-hangzhou", compatibleRuntime: ["custom.debian10"], teamcluDeployable: "teamcluDeployable" } as any], catalogComplete: true }).token;
 const APP_GIT_DEPLOY = { gitCommitSha: APP_GIT_SHA, revision: APP_GIT_SHA, declaration: APP_DECLARATION, preflightToken: APP_GIT_TOKEN };
 Object.assign(APP_ROW, { start_spec: null, deploy_token: APP_PREFLIGHT_TOKEN });
+test("copied app requires explicit admin confirmation before provider work", async () => {
+  const calls: any[] = [];
+  const db = appsSupabase({ calls, seed: { apps: [{ ...APP_ROW, provision_status: "ready", copy_deployment_pending: true }] } });
+  let escalations = 0;
+  const repo = appsRepo(db, { createServiceRoleClient: () => { escalations++; return db.serviceRole(); } });
+  const blocked = (e: any) => e.statusCode === 409 && e.code === "app_copy_setup_required";
+  assert.equal((await repo.getApp("app-1"))?.copyDeploymentPending, true);
+  await assert.rejects(() => repo.preflightAppDeploy("app-1", APP_DEPLOY), blocked);
+  await assert.rejects(() => repo.deployApp("app-1", APP_DEPLOY), blocked);
+  assert.equal(calls.some(c => c.table === "apps" && c.op === "update"), false);
+  assert.equal(escalations, 0);
+  assert.equal((await repo.updateApp("app-1", { copyDeploymentConfirmed: true }))?.copyDeploymentPending, undefined);
+  assert.equal(escalations, 1);
+  assert.equal((await repo.getApp("app-1"))?.copyDeploymentPending, undefined);
+});
+
+test("copy deployment confirmation keeps ordinary edits and unauthorized users from clearing the guard", async () => {
+  const app = { ...APP_ROW, copy_deployment_pending: true };
+  const db = appsSupabase({ seed: { apps: [app] } });
+  const repo = appsRepo(db);
+  await assert.rejects(() => repo.updateApp("app-1", { copyDeploymentConfirmed: true, name: "Other" }),
+    (error: any) => error.code === "validation_failed");
+  await assert.rejects(() => repo.updateApp("app-1", { copyDeploymentConfirmed: false }),
+    (error: any) => error.code === "validation_failed");
+  assert.equal((await repo.getApp("app-1"))?.copyDeploymentPending, true);
+  let escalations = 0;
+  const outsider = appsRepo(appsSupabase({ seed: { apps: [app] }, actorRow: { id: "member-other" } }), {
+    createServiceRoleClient: () => { escalations++; return db.serviceRole(); },
+  });
+  assert.equal(await outsider.updateApp("app-1", { copyDeploymentConfirmed: true }), null);
+  assert.equal(escalations, 0);
+});
+
 test("preflight cannot overwrite an active deploy token", async () => {
   const calls: any[] = [];
   const repo = appsRepo(appsSupabase({ calls, seed: { apps: [{ ...APP_ROW, provision_status: "ready", fc_status: "awaiting_build", deploy_started_at: new Date().toISOString(), deploy_token: "active-token" }] } }));
