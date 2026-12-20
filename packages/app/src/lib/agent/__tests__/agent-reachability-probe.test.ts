@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const mockProbeDaemonHttp = vi.fn()
 const mockProbeAgentRpcReachability = vi.fn()
+const mockPingAgentLiveness = vi.fn()
 
 vi.mock('@/lib/daemon/daemon-local-client', () => ({
   probeDaemonHttp: (...args: unknown[]) => mockProbeDaemonHttp(...args),
@@ -9,12 +10,14 @@ vi.mock('@/lib/daemon/daemon-local-client', () => ({
 
 vi.mock('@/lib/daemon/teamclu-rpc', () => ({
   probeAgentRpcReachability: (...args: unknown[]) => mockProbeAgentRpcReachability(...args),
+  pingAgentLiveness: (...args: unknown[]) => mockPingAgentLiveness(...args),
 }))
 
 describe('probeAgentReachability', () => {
   beforeEach(() => {
     mockProbeDaemonHttp.mockReset()
     mockProbeAgentRpcReachability.mockReset()
+    mockPingAgentLiveness.mockReset()
   })
 
   it('uses HTTP health for the local daemon actor', async () => {
@@ -27,6 +30,7 @@ describe('probeAgentReachability', () => {
       }),
     ).resolves.toBe('reachable')
     expect(mockProbeAgentRpcReachability).not.toHaveBeenCalled()
+    expect(mockPingAgentLiveness).not.toHaveBeenCalled()
   })
 
   it('marks local daemon unreachable when HTTP probe fails', async () => {
@@ -53,6 +57,36 @@ describe('probeAgentReachability', () => {
       targetActorId: 'remote-agent',
       timeoutMs: 3_000,
     })
+    expect(mockPingAgentLiveness).not.toHaveBeenCalled()
+  })
+
+  it('pings a remote daemon that advertises fast liveness', async () => {
+    mockPingAgentLiveness.mockResolvedValue('reachable')
+    const { probeAgentReachability } = await import('@/lib/agent/agent-reachability-probe')
+    await expect(
+      probeAgentReachability({
+        agentActorId: 'remote-agent',
+        localDaemonActorId: 'local-agent',
+        fastLiveness: true,
+      }),
+    ).resolves.toBe('reachable')
+    expect(mockPingAgentLiveness).toHaveBeenCalledWith({
+      targetActorId: 'remote-agent',
+      timeoutMs: 3_000,
+    })
+    expect(mockProbeAgentRpcReachability).not.toHaveBeenCalled()
+  })
+
+  it('marks a fast-liveness remote daemon unreachable when ping times out', async () => {
+    mockPingAgentLiveness.mockResolvedValue('unreachable')
+    const { probeAgentReachability } = await import('@/lib/agent/agent-reachability-probe')
+    await expect(
+      probeAgentReachability({
+        agentActorId: 'remote-agent',
+        localDaemonActorId: 'local-agent',
+        fastLiveness: true,
+      }),
+    ).resolves.toBe('unreachable')
   })
 
   it('marks remote agent unreachable when RPC fails', async () => {

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { RuntimeLifecycle } from '@/lib/proto/amux_pb'
 import { SESSION_AGENT_CONNECTING_TIMEOUT_MS } from '@/lib/session/session-agent-ui-state'
+import { probeAgentReachability } from '@/lib/agent/agent-reachability-probe'
 import {
   hasAnyNonReadyEngaged,
   useEngagedAgentUiStates,
@@ -18,7 +19,7 @@ const mocks = vi.hoisted(() => ({
       lastUpdated: number
     }
   >,
-  presenceByActor: {} as Record<string, { online: boolean } | undefined>,
+  presenceByActor: {} as Record<string, { online: boolean; fastLiveness?: boolean } | undefined>,
   probeResult: 'reachable' as 'reachable' | 'unreachable',
   localDaemonActorId: 'local-agent' as string | null,
   daemonMqttConnected: true as boolean | null,
@@ -387,6 +388,29 @@ describe('useEngagedAgentUiStates', () => {
     )
 
     expect(result.current[0]?.uiState).toBe('ready')
+  })
+
+  it('asks the reachability probe to ping a fast-liveness remote daemon', async () => {
+    mocks.localDaemonActorId = 'other-local-agent'
+    mocks.presenceByActor['remote-agent'] = { online: true, fastLiveness: true }
+
+    renderHook(() =>
+      useEngagedAgentUiStates(
+        [{ id: 'remote-agent', displayName: 'SPRBOT' }],
+        new Map(),
+        new Set(),
+        { kind: 'session', sessionId: 'session-cold' },
+      ),
+    )
+
+    await waitFor(() => {
+      expect(probeAgentReachability).toHaveBeenCalledWith(
+        expect.objectContaining({
+          agentActorId: 'remote-agent',
+          fastLiveness: true,
+        }),
+      )
+    })
   })
 
   it('keeps an established cold session connecting even when the remote device is online', () => {

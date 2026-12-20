@@ -638,6 +638,7 @@ export function useEngagedAgentUiStates(
       void probeAgentReachability({
         agentActorId: agentId,
         localDaemonActorId,
+        fastLiveness: presenceByActor[agentId]?.fastLiveness === true,
       }).then((result) => {
         if (!engagedAgentsRef.current.some((row) => row.id === agentId)) return
         setReachabilityByAgent((prev) => {

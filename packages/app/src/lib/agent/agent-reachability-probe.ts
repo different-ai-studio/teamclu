@@ -1,4 +1,7 @@
-import { probeAgentRpcReachability } from '@/lib/daemon/teamclu-rpc'
+import {
+  pingAgentLiveness,
+  probeAgentRpcReachability,
+} from '@/lib/daemon/teamclu-rpc'
 import { probeDaemonHttp } from '@/lib/daemon/daemon-local-client'
 
 type AgentReachability = 'pending' | 'reachable' | 'unreachable' | 'indeterminate'
@@ -10,6 +13,12 @@ export async function probeAgentReachability(args: {
   agentActorId: string
   localDaemonActorId: string | null
   rpcTimeoutMs?: number
+  /**
+   * Remote daemons that advertise `ActorPresence.fast_liveness` answer `ping`
+   * off the message pump, so a cold `runtimeStart` does not make the pill
+   * look dead (#2157). Older daemons must keep `fetchWorkspaces`.
+   */
+  fastLiveness?: boolean
 }): Promise<Exclude<AgentReachability, 'pending'>> {
   const agentId = args.agentActorId.trim()
   const localId = args.localDaemonActorId?.trim() || null
@@ -18,6 +27,10 @@ export async function probeAgentReachability(args: {
   if (localId && agentId === localId) {
     const probe = await probeDaemonHttp()
     return probe.ok ? 'reachable' : 'unreachable'
+  }
+
+  if (args.fastLiveness === true) {
+    return pingAgentLiveness({ targetActorId: agentId, timeoutMs: rpcTimeoutMs })
   }
 
   return probeAgentRpcReachability({ targetActorId: agentId, timeoutMs: rpcTimeoutMs })
