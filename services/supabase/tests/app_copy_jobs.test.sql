@@ -1,5 +1,5 @@
 begin;
-select plan(59);
+select plan(60);
 
 insert into public.orgs (id, name) values
   ('00000000-0000-0000-0064-0000000000fa', 'P2.3 org A'),
@@ -178,6 +178,12 @@ select amux.app_copy_worker_checkpoint((select id from worker_claim), (select le
 select amux.app_copy_worker_checkpoint((select id from worker_claim), (select lease_token from worker_claim), 'schema_ready',
   '{"schemaProvisioned":true}',null);
 select amux.app_copy_worker_checkpoint((select id from worker_claim), (select lease_token from worker_claim), 'verified', '{}',null);
+update amux.app_copy_snapshots set expires_at = clock_timestamp() - interval '1 minute'
+  where job_id in (select id from worker_claim);
+select throws_ok($$ select amux.app_copy_worker_publish((select id from worker_claim), (select lease_token from worker_claim)) $$,
+  '22023', 'app_copy_snapshot_invalid');
+update amux.app_copy_snapshots set expires_at = clock_timestamp() + interval '1 minute'
+  where job_id in (select id from worker_claim);
 select is((amux.app_copy_worker_publish((select id from worker_claim), (select lease_token from worker_claim))).status,
   'succeeded', 'worker publishes verified pinned database copy');
 select ok((select copy_infra_pinned and copy_deployment_pending and infra_profile is null

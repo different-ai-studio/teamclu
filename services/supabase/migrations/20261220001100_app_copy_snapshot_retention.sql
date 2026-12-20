@@ -13,6 +13,15 @@ $$;
 create or replace function amux.app_copy_release_snapshot()
 returns trigger language plpgsql security definer set search_path = '' as $$
 begin
+  -- A verified worker can pause too. Refuse publication if its protected
+  -- snapshot expired between verification and the final control-plane write.
+  if new.status = 'succeeded' and new.status <> old.status
+    and old.resources->'schemaProvisioned' = 'true'::jsonb
+    and old.resources->>'snapshotRef' = old.id::text
+    and not exists(select 1 from amux.app_copy_snapshots
+      where job_id = old.id and expires_at > clock_timestamp()) then
+    raise exception using errcode = '22023', message = 'app_copy_snapshot_invalid';
+  end if;
   if new.status in ('succeeded','cleanup_pending','failed') and new.status <> old.status then
     delete from amux.app_copy_snapshots where job_id = new.id;
   end if;
