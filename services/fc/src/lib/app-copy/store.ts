@@ -1,0 +1,162 @@
+import { ApiError } from "../http-utils.js";
+import { slugify } from "../supabase-repo/shared.js";
+import type { CopyJob, CopyRequest, CopyResources, CopyStage, CopyStatus } from "./contract.js";
+
+interface StoreResponse {
+  data: unknown;
+  error: { code?: string; message?: string } | null;
+}
+
+interface CopyStoreClient {
+  rpc(name: string, args: Record<string, unknown>): PromiseLike<StoreResponse>;
+  from(table: "app_copy_jobs"): {
+    select(columns: string): {
+      eq(column: "id", value: string): { maybeSingle(): PromiseLike<StoreResponse> };
+    };
+  };
+}
+
+interface CopyRow {
+  id: string;
+  user_id: string;
+  source_app_id: string;
+  source_type: string;
+  target_team_id: string;
+  target_org_id: string;
+  target_actor_id: string;
+  target_app_id: string;
+  target_workspace_id: string;
+  target_slug: string;
+  name: string;
+  idempotency_key: string;
+  status: CopyStatus;
+  stage: CopyStage;
+  resources: CopyResources;
+  attempts: number;
+  lease_token: string | null;
+  lease_until: string | null;
+  error_code: string | null;
+}
+
+export class CopyLeaseLost extends Error {
+  constructor() {
+    super("Copy job lease is no longer held.");
+  }
+}
+
+function jobFrom(data: unknown): CopyJob | null {
+  const row = (Array.isArray(data) ? data[0] : data) as CopyRow | null | undefined;
+  if (!row?.id) return null;
+  return {
+    id: row.id,
+    userId: row.user_id,
+    sourceAppId: row.source_app_id,
+    sourceType: row.source_type,
+    targetTeamId: row.target_team_id,
+    targetOrgId: row.target_org_id,
+    targetActorId: row.target_actor_id,
+    targetAppId: row.target_app_id,
+    targetWorkspaceId: row.target_workspace_id,
+    targetSlug: row.target_slug,
+    name: row.name,
+    idempotencyKey: row.idempotency_key,
+    sharedContentConfirmed: true,
+    status: row.status,
+    stage: row.stage,
+    resources: row.resources,
+    attempts: row.attempts,
+    leaseToken: row.lease_token,
+    leaseUntil: row.lease_until,
+    ...(row.error_code ? { errorCode: row.error_code } : {}),
+  };
+}
+
+function requireJob(data: unknown): CopyJob {
+  const job = jobFrom(data);
+  if (!job) throw new Error("Copy job record missing.");
+  return job;
+}
+
+function read({ data, error }: StoreResponse): unknown {
+  if (!error) return data;
+  switch (error.message) {
+    case "app_copy_source_not_found":
+      throw new ApiError(404, "app_copy_source_not_found", "Source app not found.");
+    case "app_copy_not_authorized":
+      throw new ApiError(403, "app_copy_not_authorized", "Not authorized to copy to this team.");
+    case "app_copy_unmanaged_source":
+      throw new ApiError(400, "app_copy_unmanaged_source", "Only TeamClu-managed repositories can be copied.");
+    case "app_copy_idempotency_conflict":
+      throw new ApiError(409, "app_copy_idempotency_conflict", "This key was used for a different request.");
+    case "app_copy_lease_lost":
+      throw new CopyLeaseLost();
+    default:
+      if (error.code === "23505" && error.message?.includes("apps_org_slug_uniq")) {
+        throw new ApiError(409, "app_copy_name_conflict", "The target app name is already in use.");
+      }
+      throw new Error("Copy job storage operation failed.");
+  }
+}
+
+export class CopyStore {
+  constructor(private readonly client: CopyStoreClient) {}
+
+  async enqueue(request: CopyRequest): Promise<CopyJob> {
+    return requireJob(read(await this.client.rpc("app_copy_enqueue", {
+      p_user: request.userId, p_app: request.sourceAppId, p_team: request.targetTeamId,
+      p_key: request.idempotencyKey, p_name: request.name, p_slug: slugify(request.name),
+    })));
+  }
+
+  async authorize(userId: string, appId: string, targetTeamId: string): Promise<boolean> {
+    return read(await this.client.rpc("app_copy_authorized", {
+      p_user: userId, p_app: appId, p_team: targetTeamId,
+    })) === true;
+  }
+
+  async listTargets(userId: string, appId: string, cursor: string | null, limit: number) {
+    const rows = read(await this.client.rpc("app_copy_targets", {
+      p_user: userId, p_app: appId, p_after: cursor, p_limit: limit + 1,
+    })) as Array<{ id: string; name: string }>;
+    const items = rows.slice(0, limit);
+    return { items, nextCursor: rows.length > limit ? items.at(-1)?.id ?? null : null };
+  }
+
+  async get(id: string): Promise<CopyJob | null> {
+    return jobFrom(read(await this.client.from("app_copy_jobs").select("*").eq("id", id).maybeSingle()));
+  }
+
+  async claim(_now: Date, leaseUntil: Date): Promise<CopyJob | null> {
+    return jobFrom(read(await this.client.rpc("app_copy_claim", { p_until: leaseUntil.toISOString() })));
+  }
+
+  async checkpoint(id: string, leaseToken: string, stage: CopyStage, resources: CopyResources): Promise<CopyJob> {
+    return requireJob(read(await this.client.rpc("app_copy_checkpoint", {
+      p_id: id, p_token: leaseToken, p_stage: stage, p_resources: resources,
+    })));
+  }
+
+  async publish(id: string, leaseToken: string): Promise<CopyJob> {
+    return requireJob(read(await this.client.rpc("app_copy_publish", { p_id: id, p_token: leaseToken })));
+  }
+
+  async fail(id: string, leaseToken: string, errorCode: string): Promise<CopyJob> {
+    return this.transition(id, leaseToken, "fail", errorCode, null);
+  }
+
+  async retry(id: string, leaseToken: string, nextRun: Date): Promise<CopyJob> {
+    return this.transition(id, leaseToken, "retry", null, nextRun.toISOString());
+  }
+
+  async markCleaned(id: string, leaseToken: string): Promise<CopyJob> {
+    return this.transition(id, leaseToken, "cleaned", null, null);
+  }
+
+  private async transition(
+    id: string, leaseToken: string, action: "fail" | "retry" | "cleaned", errorCode: string | null, nextRun: string | null,
+  ): Promise<CopyJob> {
+    return requireJob(read(await this.client.rpc("app_copy_transition", {
+      p_id: id, p_token: leaseToken, p_action: action, p_error: errorCode, p_next_run: nextRun,
+    })));
+  }
+}
