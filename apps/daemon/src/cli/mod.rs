@@ -37,6 +37,9 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Commands {
+    /// Install managed MinGit from the TeamClu mirror (Windows).
+    InstallGit,
+
     /// Start the daemon (writes ~/.amuxd/amuxd.pid while running).
     Start {
         /// Accepted and ignored: `start` always runs in the foreground and

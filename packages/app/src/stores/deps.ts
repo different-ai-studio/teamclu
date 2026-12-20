@@ -78,7 +78,7 @@ interface DepsState {
   isInstalled: (name: string) => boolean
 
   /** Install dependencies serially in priority order */
-  installDependencies: (names: string[]) => Promise<void>
+  installDependencies: (names: string[]) => Promise<Record<string, InstallResult> | undefined>
 
   /** Update an already-installed dependency (the managed runtime → `amuxd install-pi`) */
   updateDependency: (name: string) => Promise<void>
@@ -108,7 +108,7 @@ const isDebugForceSetup = () => {
 function getMockDependencies(): DependencyInfo[] {
   return [
     { name: 'brew', installed: false, version: null, required: false, description: 'Package manager - needed to install other tools on macOS', install_commands: { macos: '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"', windows: '', linux: '' }, affected_features: ['Package Management'], priority: 0 },
-    { name: 'git', installed: true, version: '2.43.0', required: false, description: 'Version control - needed for team Git sync', install_commands: { macos: 'xcode-select --install', windows: 'winget install Git.Git', linux: 'sudo apt install -y git' }, affected_features: ['Team Git Sync', 'Version Control'], priority: 1 },
+    { name: 'git', installed: true, version: '2.43.0', required: false, description: 'Version control - needed for team Git sync', install_commands: { macos: 'xcode-select --install', windows: 'amuxd install-git', linux: 'sudo apt install git' }, affected_features: ['Apps'], priority: 1 },
     { name: 'gh', installed: false, version: null, required: false, description: 'GitHub CLI - needed for spec-plan, spec-pr, and issue management', install_commands: { macos: 'brew install gh', windows: 'winget install GitHub.cli', linux: 'sudo apt install -y gh' }, affected_features: ['spec-plan', 'spec-pr', 'GitHub Issues'], priority: 1 },
     { name: 'python3', installed: false, version: null, required: false, description: 'Python runtime - needed for uvx-based MCP servers and data analysis', install_commands: { macos: 'brew install python3', windows: 'winget install Python.Python.3', linux: 'sudo apt install -y python3' }, affected_features: ['MCP Servers (uvx-based)', 'Data Analysis'], priority: 1 },
     { name: 'node', installed: true, version: '24.20.0', required: true, description: 'Node.js runtime, installed and managed by the app', install_commands: { macos: '', windows: '', linux: '' }, affected_features: ['Local Agent'], priority: 1 },
@@ -165,10 +165,7 @@ export const useDepsStore = create<DepsState>((set, get) => ({
   },
 
   installDependencies: async (names: string[]) => {
-    if (!isTauri() || names.length === 0) return
-
-    const { invoke } = await import('@tauri-apps/api/core')
-    const { listen } = await import('@tauri-apps/api/event')
+    if (!isTauri() || names.length === 0 || get().installing) return
 
     // Sort names by priority using current dependency data
     const deps = get().dependencies
@@ -196,42 +193,45 @@ export const useDepsStore = create<DepsState>((set, get) => ({
     })
 
     // Listen for progress events
-    const unlisten = await listen<DepInstallProgressEvent>('dep-install-progress', (event) => {
-      const { name, status, outputLine, error } = event.payload
-      const state = get()
-
-      if (status === 'started') {
-        set({ currentInstalling: name })
-      } else if (status === 'installing' && outputLine) {
-        const currentOutput = state.installOutput[name] || []
-        set({
-          installOutput: {
-            ...state.installOutput,
-            [name]: [...currentOutput, outputLine],
-          },
-        })
-      } else if (status === 'done') {
-        set({
-          installResults: {
-            ...state.installResults,
-            [name]: { success: true },
-          },
-        })
-      } else if (status === 'failed') {
-        set({
-          installResults: {
-            ...state.installResults,
-            [name]: { success: false, error: error ?? 'Installation failed' },
-          },
-        })
-      }
-    })
-
-    // Install each dependency serially
+    let unlisten: (() => void) | undefined
     try {
+      const { invoke } = await import('@tauri-apps/api/core')
+      const { listen } = await import('@tauri-apps/api/event')
+      unlisten = await listen<DepInstallProgressEvent>('dep-install-progress', (event) => {
+        const { name: eventName, status, outputLine, error } = event.payload
+        const state = get()
+        // The Node row runs the managed Pi installer, which reports "pi".
+        const name = eventName === 'pi' && state.currentInstalling === 'node' ? 'node' : eventName
+        if (name !== state.currentInstalling || status === 'done') return
+
+        if (status === 'installing' && outputLine) {
+          const currentOutput = state.installOutput[name] || []
+          set({
+            installOutput: {
+              ...state.installOutput,
+              [name]: [...currentOutput, outputLine],
+            },
+          })
+        } else if (status === 'failed') {
+          set({
+            installResults: {
+              ...state.installResults,
+              [name]: { success: false, error: error ?? 'Installation failed' },
+            },
+          })
+        }
+      })
+
+      // The command result is authoritative. Progress can arrive before or after it.
       for (const name of sorted) {
+        set({ currentInstalling: name })
         try {
-          await invoke<boolean>('install_dependency', { name })
+          const success = await invoke<boolean>('install_dependency', { name })
+          const previous = get().installResults[name]
+          const result = success
+            ? { success: true }
+            : { success: false, error: previous?.error ?? 'Installation failed' }
+          set({ installResults: { ...get().installResults, [name]: result } })
         } catch (err) {
           console.error(`[DepsStore] Failed to install ${name}:`, err)
           const state = get()
@@ -243,8 +243,9 @@ export const useDepsStore = create<DepsState>((set, get) => ({
           })
         }
       }
+      return get().installResults
     } finally {
-      unlisten()
+      unlisten?.()
       set({ installing: false, currentInstalling: null })
     }
   },
@@ -314,6 +315,7 @@ export const useDepsStore = create<DepsState>((set, get) => ({
   },
 
   resetInstallState: () => {
+    if (get().installing) return
     set({
       installing: false,
       currentInstalling: null,

@@ -114,7 +114,17 @@ fn check_single_dependency(spec: &DependencySpec) -> DependencyInfo {
     // Finding the file is not always enough to run it: an npm-installed shim
     // starts with `#!/usr/bin/env node`, which needs node itself on the PATH of
     // the child. Same augmentation amuxd spawns its tools with.
-    let output = Command::new(probe_program(spec.name))
+    let program = if spec.name == "git" {
+        let home = crate::commands::amuxd_home_dir();
+        let managed = teamclu_runtime_env::amuxd_layout::cache_dir(&home).join("git");
+        let Some(git) = teamclu_binpath::find_git(&managed) else {
+            return dependency_info(spec, false, None);
+        };
+        git
+    } else {
+        PathBuf::from(probe_program(spec.name))
+    };
+    let output = Command::new(program)
         .no_window()
         .env("PATH", teamclu_binpath::augmented_path())
         .args(spec.version_args)
@@ -193,6 +203,11 @@ fn get_install_commands_map(name: &str) -> Option<PlatformInstallCommands> {
             macos: r#"/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)""#.to_string(),
             windows: String::new(),
             linux: String::new(),
+        }),
+        "git" => Some(PlatformInstallCommands {
+            macos: "xcode-select --install".to_string(),
+            windows: "amuxd install-git".to_string(),
+            linux: "sudo apt install git".to_string(),
         }),
         "gh" => Some(PlatformInstallCommands {
             macos: "brew install gh".to_string(),
@@ -299,7 +314,7 @@ pub async fn pi_versions<R: Runtime>(app: AppHandle<R>) -> Result<DependencyVers
 /// their rows are answered by `amuxd doctor` rather than by probing PATH, and
 /// they are the only required rows.
 fn dependency_specs() -> Vec<DependencySpec> {
-    let mut specs = Vec::with_capacity(5);
+    let mut specs = Vec::with_capacity(6);
 
     // Homebrew — macOS only, priority 0 so it installs first
     if cfg!(target_os = "macos") {
@@ -312,6 +327,15 @@ fn dependency_specs() -> Vec<DependencySpec> {
             priority: 0,
         });
     }
+
+    specs.push(DependencySpec {
+        name: "git",
+        version_args: &["--version"],
+        required: false,
+        description: "Version control for downloading and building Apps",
+        affected_features: &["Apps"],
+        priority: 1,
+    });
 
     specs.push(DependencySpec {
         name: "gh",
@@ -472,6 +496,10 @@ async fn install_dependency_inner<R: Runtime>(
     app: &AppHandle<R>,
     name: &str,
 ) -> Result<bool, String> {
+    if name == "git" {
+        return install_git(app).await;
+    }
+
     // The managed runtime: `amuxd install-pi` installs the pinned Node.js and
     // pi on it, idempotently, so either row repairs both.
     if name == "pi" || name == "node" {
@@ -503,6 +531,75 @@ async fn install_dependency_inner<R: Runtime>(
 
     let success = run_install(app, name).await;
     Ok(success)
+}
+
+async fn install_git<R: Runtime>(app: &AppHandle<R>) -> Result<bool, String> {
+    let emit = |status: &str, output_line, error| {
+        let _ = app.emit(
+            "dep-install-progress",
+            DepInstallProgress {
+                name: "git".to_string(),
+                status: status.to_string(),
+                output_line,
+                error,
+            },
+        );
+    };
+    let result = if cfg!(windows) {
+        crate::commands::setup::run_amuxd_install_command(
+            app,
+            "install-git",
+            &|status, line, error| {
+                emit(
+                    if status == "running" {
+                        "installing"
+                    } else {
+                        status
+                    },
+                    line,
+                    error,
+                );
+            },
+        )
+        .await
+    } else if cfg!(target_os = "macos") {
+        emit("started", None, None);
+        let spec = dependency_specs()
+            .into_iter()
+            .find(|spec| spec.name == "git")
+            .unwrap();
+        let result = async {
+            if !check_single_dependency(&spec).installed {
+                let status = AsyncCommand::new("/usr/bin/xcode-select").arg("--install")
+                    .status().await.map_err(|e| e.to_string())?;
+                if !status.success() {
+                    return Err("Open Software Update to install Xcode Command Line Tools, then retry.".to_string());
+                }
+                emit("installing", Some("Waiting for Xcode Command Line Tools. Follow the macOS installation prompt.".to_string()), None);
+                tokio::time::timeout(Duration::from_secs(900), async {
+                    loop {
+                        if check_single_dependency(&spec).installed {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                    }
+                }).await.map_err(|_| "Git is still missing. Complete the macOS installation and retry.".to_string())?;
+            }
+            emit("done", None, None);
+            Ok(())
+        }.await;
+        result
+    } else {
+        Err(
+            "Install Git in a terminal (for example: sudo apt install git), then retry."
+                .to_string(),
+        )
+    };
+    if let Err(error) = result {
+        emit("failed", None, Some(error));
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 /// Update an already-installed dependency.

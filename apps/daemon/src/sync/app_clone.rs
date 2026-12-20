@@ -167,7 +167,7 @@ fn run_clone(
     ssh: Option<&app_git::SshEnv>,
     helper: Option<&CloneHelper<'_>>,
 ) -> anyhow::Result<()> {
-    let git = crate::runtime::well_known_bin::resolve_binary("git", None, &[]);
+    let git = app_git::app_git_binary()?;
     let mut cmd = Command::new(&git);
     cmd.no_window();
     if let Some(helper) = helper {
@@ -193,7 +193,11 @@ fn run_clone(
     } else {
         cmd.env("GIT_SSH_COMMAND", "ssh -oBatchMode=yes");
     }
-    let out = run_bounded(cmd, CLONE_TIMEOUT, ERR_CLONE_TIMEOUT)?;
+    let out = run_bounded(cmd, CLONE_TIMEOUT, ERR_CLONE_TIMEOUT).or_else(|error| {
+        app_git::app_git_binary()?;
+        Err(error)
+    })?;
+    let out = app_git::check_git_output(out)?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         // git prints the URL back in most failures; that is the user's own

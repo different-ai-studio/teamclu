@@ -136,6 +136,79 @@ pub fn find(name: &str, extra: &[PathBuf]) -> Option<PathBuf> {
     find_with(name, extra, &search_dirs())
 }
 
+/// Locate Git without launching Apple's on-demand Command Line Tools installer.
+pub fn find_git(managed: &Path) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut dirs = search_dirs();
+    if cfg!(windows) {
+        dirs.insert(0, managed.join("cmd"));
+        for key in [
+            "ProgramFiles",
+            "ProgramW6432",
+            "ProgramFiles(x86)",
+            "LOCALAPPDATA",
+        ] {
+            if let Some(root) = std::env::var_os(key) {
+                let root = PathBuf::from(root);
+                let root = if key == "LOCALAPPDATA" {
+                    root.join("Programs")
+                } else {
+                    root
+                };
+                dirs.push(root.join("Git").join("cmd"));
+            }
+        }
+    }
+    dirs.extend(std::env::split_paths(&path).filter(|dir| dir.is_absolute()));
+    if cfg!(target_os = "macos") {
+        dirs.push(PathBuf::from("/usr/bin"));
+    }
+    let candidate = dirs
+        .into_iter()
+        .filter_map(|dir| find_with("git", &[], &[dir]))
+        .find(|candidate| {
+            if cfg!(target_os = "macos")
+                && (candidate == Path::new("/usr/bin/git")
+                    || candidate.canonicalize().ok().as_deref() == Some(Path::new("/usr/bin/git")))
+            {
+                return apple_git_available();
+            }
+            true
+        });
+    #[cfg(windows)]
+    let candidate = candidate.or_else(find_registered_git);
+    candidate
+}
+
+#[cfg(windows)]
+fn find_registered_git() -> Option<PathBuf> {
+    use winreg::{enums::*, RegKey};
+
+    [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE]
+        .into_iter()
+        .flat_map(|hive| [KEY_WOW64_64KEY, KEY_WOW64_32KEY].map(move |view| (hive, view)))
+        .find_map(|(hive, view)| {
+            let key = RegKey::predef(hive)
+                .open_subkey_with_flags(r"SOFTWARE\GitForWindows", KEY_READ | view)
+                .ok()?;
+            let root: String = key.get_value("InstallPath").ok()?;
+            let git = PathBuf::from(root).join("cmd").join("git.exe");
+            (git.is_absolute() && git.is_file()).then_some(git)
+        })
+}
+
+fn apple_git_available() -> bool {
+    std::process::Command::new("/usr/bin/xcode-select")
+        .arg("--print-path")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .is_some_and(|output| {
+            let path = String::from_utf8_lossy(&output.stdout);
+            Path::new(path.trim()).join("usr/bin/git").is_file()
+        })
+}
+
 /// Sort key for a version-named directory (`v24.18.0`, `20.20.2`).
 ///
 /// Ordering only. Whether a version is *good enough* stays in

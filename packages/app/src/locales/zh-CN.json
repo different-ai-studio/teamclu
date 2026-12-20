@@ -1801,6 +1801,10 @@
     "viewHistory": "查看历史"
   },
   "apps": {
+    "gitRequired": "需要先安装 Git",
+    "installGit": "安装 Git",
+    "gitInstallBusy": "正在安装其他依赖，请等安装结束后重试。",
+    "gitInstallLinux": "请在终端安装 Git（例如 sudo apt install git），然后重试。",
     "mainSession": {
       "group": "智能体",
       "label": "主会话",

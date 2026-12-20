@@ -160,6 +160,68 @@ function mergeDomain(set: SetState, appId: string, domain: AppCustomDomain): voi
   }));
 }
 
+async function promptToInstallGit(app: AppRow): Promise<void> {
+  const { toast } = await import("sonner");
+  const { useDepsStore } = await import("./deps");
+  const id = `apps-install-git-${app.id}`;
+  const platform = navigator.platform.toLowerCase();
+  const canInstall = /win|mac|darwin/.test(platform);
+  const title = i18n.t("apps.gitRequired");
+  const retryDownload = () => useAppsStore.getState().download(app);
+
+  const install = async () => {
+    const installing = i18n.t("settings.deps.installing", "Installing...");
+    const showProgress = (line?: string) => {
+      let description = line;
+      if (line?.startsWith("{")) {
+        try {
+          const progress = JSON.parse(line) as { message?: string; percent?: number };
+          description = progress.percent === undefined ? progress.message : `${progress.percent}%`;
+        } catch {
+          // A plain output line can start with a brace.
+        }
+      }
+      toast.loading(installing, { id, description, duration: Infinity });
+    };
+    showProgress();
+    const unsubscribe = useDepsStore.subscribe((state, previous) => {
+      if (state.installOutput.git !== previous.installOutput.git) {
+        const lines = state.installOutput.git;
+        showProgress(lines?.[lines.length - 1]);
+      }
+    });
+    let error: string | undefined;
+    try {
+      const result = await useDepsStore.getState().installDependencies(["git"]);
+      if (result?.git?.success) {
+        toast.dismiss(id);
+        await retryDownload();
+        return;
+      }
+      error = result?.git?.error;
+    } catch (e) {
+      error = String(e);
+    } finally {
+      unsubscribe();
+    }
+    toast.error(i18n.t("settings.deps.installFailed", "Install failed"), {
+      id,
+      duration: Infinity,
+      description: error ?? i18n.t("apps.gitInstallBusy"),
+      action: { label: i18n.t("settings.deps.retry", "Retry"), onClick: install },
+    });
+  };
+
+  toast.error(title, {
+    id,
+    duration: Infinity,
+    description: canInstall ? undefined : i18n.t("apps.gitInstallLinux"),
+    action: canInstall
+      ? { label: i18n.t("apps.installGit"), onClick: install }
+      : { label: i18n.t("settings.deps.retry", "Retry"), onClick: retryDownload },
+  });
+}
+
 async function toastError(title: string, description?: string): Promise<void> {
   const { toast } = await import("sonner");
   toast.error(title, description ? { description } : undefined);
@@ -741,7 +803,9 @@ export async function ensureAppCheckout(
     }
     return result.workdir;
   }
-  if (result.outcome === "failed") {
+  if (result.errorCode === "git_not_installed") {
+    if (surfaceErrors) await promptToInstallGit(app);
+  } else if (result.outcome === "failed") {
     await toastError("仓库克隆失败", mapSeedErrorReason(result.error));
   }
   return null;
@@ -918,6 +982,8 @@ export const useAppsStore = create<AppsState>((set, get) => ({
       const result = await runSeed(set, app);
       if (result.outcome === "unreachable") {
         await toastError("下载失败", mapDeployErrorReason("amuxd daemon is not connected"));
+      } else if (result.errorCode === "git_not_installed") {
+        await promptToInstallGit(app);
       } else if (result.outcome === "failed") {
         await toastError(
           i18n.t("apps.seedFailed", "初始化失败"),

@@ -6,5 +6,8 @@ edition = "2021"
 [dependencies]
 dirs = "6"
 
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"
+
 [dev-dependencies]
 tempfile = "3"

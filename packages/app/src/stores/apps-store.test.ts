@@ -28,6 +28,10 @@ const mocks = vi.hoisted(() => ({
   bindAppWorkdir: vi.fn(),
   bindDaemonAppWorkdir: vi.fn(),
   toastError: vi.fn(),
+  toastLoading: vi.fn(),
+  toastDismiss: vi.fn(),
+  invoke: vi.fn(),
+  listen: vi.fn(),
   workdirExists: vi.fn(),
   readDir: vi.fn(),
   reportAppProvisionFailure: vi.fn(),
@@ -79,6 +83,9 @@ vi.mock("@/lib/daemon/daemon-local-client", () => ({
   bindDaemonAppWorkdir: mocks.bindDaemonAppWorkdir,
 }));
 
+vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: mocks.listen }));
+
 vi.mock("@tauri-apps/plugin-fs", () => ({
   exists: mocks.workdirExists,
   readDir: mocks.readDir,
@@ -88,7 +95,7 @@ vi.mock("@/lib/utils", () => ({
   isTauri: () => true,
 }));
 
-vi.mock("sonner", () => ({ toast: { error: mocks.toastError, success: vi.fn() } }));
+vi.mock("sonner", () => ({ toast: { error: mocks.toastError, loading: mocks.toastLoading, dismiss: mocks.toastDismiss, success: vi.fn() } }));
 
 vi.mock("@/lib/apps/app-session", () => ({ bindAppWorkdir: mocks.bindAppWorkdir }));
 
@@ -796,6 +803,59 @@ describe("ensureAppCheckout", () => {
       expect.objectContaining({ id: "app-1" }),
       "/home/.amuxd/teams/team-1/apps/app-1",
     );
+  });
+
+  it("installs Git on request, retries failed installation, and resumes the original download", async () => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    const { useDepsStore } = await import("./deps");
+    useDepsStore.getState().resetInstallState();
+    mocks.listen.mockResolvedValue(vi.fn());
+    mocks.invoke.mockImplementationOnce(async () => {
+      const report = mocks.listen.mock.lastCall?.[1];
+      report({ payload: { name: "git", status: "failed", error: "mirror unavailable" } });
+      return false;
+    }).mockImplementationOnce(async () => {
+      const report = mocks.listen.mock.lastCall?.[1];
+      report({
+        payload: { name: "git", status: "installing", outputLine: '{"percent":50}' },
+      });
+      return true;
+    });
+    const row = readyGitea();
+
+    try {
+      mocks.cloneDaemonApp.mockResolvedValueOnce({
+        ...seedResult("failed"),
+        errorCode: "git_not_installed",
+      });
+      const { useAppsStore } = await import("./apps-store");
+      await useAppsStore.getState().download(row);
+      expect(mocks.cloneDaemonApp).toHaveBeenCalledTimes(1);
+
+      await mocks.toastError.mock.lastCall?.[1].action.onClick();
+      expect(mocks.invoke).toHaveBeenCalledWith("install_dependency", { name: "git" });
+      expect(mocks.cloneDaemonApp).toHaveBeenCalledTimes(1);
+      expect(mocks.toastError.mock.lastCall?.[1].description).toBe("mirror unavailable");
+
+      await mocks.toastError.mock.lastCall?.[1].action.onClick();
+      expect(mocks.cloneDaemonApp).toHaveBeenCalledTimes(2);
+      expect(mocks.cloneDaemonApp.mock.calls[0]).toEqual(mocks.cloneDaemonApp.mock.calls[1]);
+      expect(mocks.bindAppWorkdir).toHaveBeenCalledOnce();
+      expect(mocks.toastLoading).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ description: "50%" }),
+      );
+    } finally {
+      useDepsStore.getState().resetInstallState();
+      platform.mockRestore();
+    }
+  });
+
+  it("shows regular clone errors without an installation action", async () => {
+    mocks.cloneDaemonApp.mockResolvedValueOnce(seedResult("failed", { error: "Connection refused" }));
+    const { ensureAppCheckout } = await import("./apps-store");
+    await ensureAppCheckout(readyGitea(), { surfaceErrors: true });
+    expect(mocks.toastError).toHaveBeenCalledWith("仓库克隆失败", { description: "Connection refused" });
   });
 
   it("returns the deploy key once the clone is done", async () => {
