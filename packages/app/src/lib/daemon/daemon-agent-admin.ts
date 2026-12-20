@@ -15,28 +15,12 @@ export interface CurrentDaemonAgent {
   visibility: AgentVisibility
   permissionLevel: AgentPermissionLevel | null
   isOwner: boolean
+  canManage: boolean
   status: string | null
   agentTypes: string[]
   defaultAgentType: string | null
   defaultWorkspaceId: string | null
   lastActiveAt: string | null
-}
-
-export interface AgentAccessRow {
-  id: string
-  agentId: string
-  memberId: string
-  memberName: string
-  permissionLevel: AgentPermissionLevel
-  grantedByMemberId: string | null
-  createdAt: string
-  updatedAt: string
-}
-
-export interface TeamMemberOption {
-  id: string
-  displayName: string
-  role: string | null
 }
 
 function normalizeAgentTypes(value: unknown): string[] {
@@ -124,6 +108,7 @@ type ConnectedAgentListRow = {
   permission_level: AgentPermissionLevel | null
   visibility: AgentVisibility
   is_owner: boolean
+  can_manage?: boolean | null
   last_active_at: string | null
 }
 
@@ -140,6 +125,7 @@ async function mapConnectedAgentRow(
     visibility: row.visibility,
     permissionLevel: row.permission_level,
     isOwner: row.is_owner,
+    canManage: row.is_owner || row.can_manage === true,
     status: directoryRow?.agent_status ?? null,
     agentTypes: normalizeAgentTypes(directoryRow?.agent_types ?? row.agent_types),
     defaultAgentType: directoryRow?.default_agent_type ?? row.default_agent_type ?? null,
@@ -190,35 +176,4 @@ export async function updateCurrentDaemonAgent(input: {
     displayName: input.displayName,
     visibility: input.visibility,
   })
-}
-
-export async function listAgentAccess(agentId: string): Promise<AgentAccessRow[]> {
-  const rows = await getBackend().actors.listAgentAccess(agentId)
-  return rows.map((row) => ({
-    id: row.id,
-    agentId: row.agentId,
-    memberId: row.memberId,
-    memberName: row.memberName,
-    permissionLevel: row.permissionLevel,
-    grantedByMemberId: row.grantedByMemberId,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
-  }))
-}
-
-export async function listTeamMembersForAccess(teamId: string): Promise<TeamMemberOption[]> {
-  return getBackend().actors.listTeamMembersForAccess(teamId)
-}
-
-export async function upsertAgentAccess(input: {
-  agentId: string
-  memberId: string
-  permissionLevel: AgentPermissionLevel
-  grantedByMemberId: string | null
-}): Promise<void> {
-  await getBackend().actors.upsertAgentAccess(input)
-}
-
-export async function removeAgentAccess(accessId: string): Promise<void> {
-  await getBackend().actors.removeAgentAccess(accessId)
 }

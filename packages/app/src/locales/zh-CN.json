@@ -1431,7 +1431,9 @@
       "goodResponse": "回答不错",
       "poorResponse": "回答较差"
     },
-    "openAgentSettings": "打开智能体设置"
+    "openAgentSettings": "打开智能体设置",
+    "agentNotPermitted": "你没有使用 {{agentNames}} 的权限",
+    "agentNamesSeparator": "、"
   },
   "onboarding": {
     "common": {
@@ -2957,11 +2959,6 @@
       "endpointOpenFailed": "连不上本机服务。",
       "endpointUnavailable": "本机服务没在运行，还没有端口。",
       "ownerOnly": "只有智能体拥有者 可以编辑基本信息和访问权限。",
-      "accessTitle": "成员访问权限",
-      "accessDesc": "数据来自当前本机智能体的访问权限。",
-      "addAccess": "添加",
-      "selectMember": "选择成员",
-      "noAccess": "暂无成员访问权限。",
       "mqttSection": "MQTT 连接",
       "mqttStatus": "状态",
       "mqttConnected": "已连接",
@@ -4242,6 +4239,30 @@
       "documentLibraryActorAudience": "当前仍按成员授权",
       "documentLibraryWriters": "全员可读。可修改：{{roles}}",
       "writersCount": "全员可读。{{count}} 人可修改。"
+    },
+    "agentAccess": {
+      "title": "谁可以使用",
+      "description": "决定团队里谁能 @ 它、和它开始会话。",
+      "modeEveryone": "全团队可用",
+      "modeRestricted": "指定成员和角色",
+      "everyoneHint": "团队里的每个人都能使用。下面只列出可以管理它的成员和角色。",
+      "restrictedHint": "只有下面的成员和角色能使用。",
+      "rolesTitle": "角色",
+      "membersTitle": "成员",
+      "teamOwnerAlways": "团队拥有者始终可以使用",
+      "noRoles": "团队还没有可以选的角色。",
+      "inactiveRole": "已停用",
+      "ownerTag": "拥有者",
+      "levelPrompt": "可使用",
+      "levelAdmin": "可管理",
+      "selectMember": "选择成员",
+      "addMember": "添加成员",
+      "addManager": "添加管理者",
+      "readOnly": "只有 Agent 的拥有者和管理员能修改",
+      "personalOnly": "仅自己可用",
+      "personalHint": "这是个人 Agent，只有你能使用。要让团队里的人使用，请先「与团队共享」。",
+      "saved": "已保存",
+      "menuEntry": "权限"
     }
   },
   "knowledgeReview": {
