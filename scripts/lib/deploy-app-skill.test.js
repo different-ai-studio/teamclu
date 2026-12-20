@@ -69,6 +69,11 @@ test('data apps route local database work to an installed data-app skill', () =>
   assert.doesNotMatch(local, /docker (run|exec|volume (create|rm))/);
   assert.match(guide, /docker run/);
   assert.match(guide, /--single-transaction/);
+  assert.match(local, /local PostgreSQL installation[\s\S]*?PGlite/);
+  const nativeWindows = guide.split('### Windows with native PostgreSQL')[1]?.split('###')[0] ?? '';
+  assert.match(nativeWindows, /initdb\.exe/);
+  assert.match(nativeWindows, /127\.0\.0\.1/);
+  assert.match(nativeWindows, /psql\.exe[^\n]*--single-transaction/);
 
   const supervisor = read('apps/daemon/src/runtime/supervisor.rs');
   assert.match(supervisor, /dirname: "data-app",\s+content: include_str!\("\.\.\/.*\/skills\/data-app\/SKILL\.md"\)/);
