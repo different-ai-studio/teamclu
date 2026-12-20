@@ -65,6 +65,11 @@ jobs:
             "plugins": { "updater": { "endpoints": [] } }
           }
           CONFIG
+          # CI packages the workspace sidecars explicitly, as the release workflow does.
+          cargo build --locked -p amuxd -p teamclu-introspect
+          mkdir -p apps/desktop/binaries
+          cp target/debug/amuxd.exe apps/desktop/binaries/amuxd-x86_64-pc-windows-msvc.exe
+          cp target/debug/teamclu-introspect.exe apps/desktop/binaries/teamclu-introspect-x86_64-pc-windows-msvc.exe
           node scripts/tauri-cli.js build --debug --bundles nsis --config tauri.qa2642.conf.json
           shopt -s nullglob
           candidates=(target/debug/bundle/nsis/*-setup.exe)
