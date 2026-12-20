@@ -203,6 +203,22 @@ QA stopped both test listeners. The run used these PostgreSQL steps with a
 separately launched Vite process. Docker and native ARM64 binaries were outside
 this run.
 
+**PowerShell example replay (2026-12-20, source `a49898eac`).** QA ran the
+exact block above in Windows PowerShell 5.1 on the Windows 11 Pro ARM64 guest,
+using PostgreSQL 17.12 x64 under emulation and two fresh data directories.
+
+- **Success.** The empty-database check and the original migration passed.
+  QA added one item through the form in Windows Edge and read it back after
+  reloading. Ctrl+C stopped the foreground Vite process and the block
+  shut down PostgreSQL.
+- **Migration failure.** In the second fixture, an added test-only migration
+  raised a division-by-zero error. The block reported the failed filename,
+  returned to the PowerShell prompt before installing dependencies or starting
+  Vite, and shut down PostgreSQL.
+- **Cleanup.** Neither run left listeners on ports 3000 or 55432, a PostgreSQL
+  PID file, a temporary password file, or `DATABASE_URL` in the shell. Both
+  stopped clusters retained their data directories.
+
 ### PGlite fallback
 
 If neither Docker nor a host-native PostgreSQL instance is usable, the starter's
