@@ -19,6 +19,12 @@ impl LocalDaemonClient {
     /// Connect with `workspace:read` + `workspace:write`. `label` names the
     /// session token in `GET /v1/auth/tokens`.
     pub(crate) async fn connect(label: &str) -> anyhow::Result<Self> {
+        Self::connect_with_scopes(label, &["workspace:read", "workspace:write"]).await
+    }
+
+    /// Connect with an explicit scope list. `admin` is required for
+    /// `/v1/mqtt/recover` and `/v1/config/reload`.
+    pub(crate) async fn connect_with_scopes(label: &str, scopes: &[&str]) -> anyhow::Result<Self> {
         let port_path = DaemonConfig::http_port_path();
         let token_path = DaemonConfig::http_token_path();
         let port = std::fs::read_to_string(&port_path)
@@ -44,7 +50,7 @@ impl LocalDaemonClient {
             .post(format!("{base}/v1/auth/exchange"))
             .bearer_auth(&root_token)
             .json(&serde_json::json!({
-                "scopes": ["workspace:read", "workspace:write"],
+                "scopes": scopes,
                 "ttl_seconds": 300,
                 "label": label,
             }))
@@ -112,6 +118,38 @@ impl LocalDaemonClient {
             Ok(Ok(info)) => info["version"].as_str().map(str::to_owned),
             _ => None,
         }
+    }
+
+    /// Unauthenticated GET of a loopback route (`/v1/healthz`, `/v1/info`).
+    /// These two need no session token.
+    pub(crate) async fn get_unauthenticated(path: &str) -> anyhow::Result<serde_json::Value> {
+        let port_path = DaemonConfig::http_port_path();
+        let port = std::fs::read_to_string(&port_path)
+            .map_err(|e| {
+                anyhow::anyhow!("read {} ({e}). Is the daemon running?", port_path.display())
+            })?
+            .trim()
+            .to_string();
+        if port.is_empty() {
+            anyhow::bail!("daemon HTTP port file is empty; restart amuxd");
+        }
+        let client = reqwest::Client::new();
+        let response = client
+            .get(format!("http://127.0.0.1:{port}{path}"))
+            .send()
+            .await
+            .map_err(|e| anyhow::anyhow!("connect to running daemon: {e}"))?;
+        let status = response.status();
+        let bytes = response.bytes().await?;
+        if !status.is_success() {
+            anyhow::bail!(
+                "daemon request {path} returned {}: {}",
+                status.as_u16(),
+                String::from_utf8_lossy(&bytes)
+            );
+        }
+        serde_json::from_slice(&bytes)
+            .map_err(|e| anyhow::anyhow!("decode daemon response {path}: {e}"))
     }
 
     /// `POST /v1/app-ops`. On unix over the runtime-context socket, where the

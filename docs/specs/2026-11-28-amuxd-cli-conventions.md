@@ -6,7 +6,7 @@
 
 ## 1. 范围
 
-面向 agent 的命令树：`app`、`cron`、`skill`、`role`、`session`、`member`、`workspace`、`knowledge`、`channel`、`config`、`team`。
+面向 agent 的命令树：`app`、`cron`、`skill`、`role`、`session`、`member`、`workspace`、`knowledge`、`channel`、`config`、`team`、`provider`、`tools`、`mcp`、`system-prompt`、`mqtt`。
 
 生命周期和人工引导类命令（`start`、`stop`、`status`、`init`、`setup`、`manage`、`clear`、`doctor`、`install-*`、`update`）给人用，不在本约定内。
 
@@ -70,9 +70,9 @@
 |---|---|---|
 | `session` | `ls` `show` `messages` `create` `send` `update` `archive` `unarchive` `participant add/rm` | daemon `/v1/team/sessions*` → Cloud API，以本 daemon 的 agent 账号身份调用 |
 | `member` | `ls [--kind] [--name]` `show <who>` `whoami` | daemon `/v1/team/members*` → Cloud API |
-| `workspace` | `ls` `show` `reload` `diagnose` `models` `mcp`（只读） | daemon `/v1/workspaces*` |
+| `workspace` | `ls` `show` `create` `ensure-default` `reload` `diagnose` `models` `mcp`（只读） | daemon `/v1/workspaces*` |
 | `knowledge` | `search` `read` `inbox ls/show/propose/publish/rm` | daemon 控制 socket `cmd: knowledge`（和 MCP 工具共用同一个处理函数） |
-| `channel` | `send wecom` `chats wecom` `bots wecom`（另有既有的 `ls` `show` `set` `rm` `test` `reload`） | daemon 控制 socket `channel-send` / `wecom-chat-list` / `wecom-bots-status`。`send` 的 `data.delivery` 为 `sent` 才是长连接已确认；断线文本进内存 outbox 时退出码 8、`error.code` 为 `queued`，不是已送达 |
+| `channel` | `send wecom\|seatalk` `chats wecom` `bots wecom\|seatalk`（另有既有的 `ls` `show` `set` `rm` `test` `reload`） | daemon 控制 socket `channel-send` / `wecom-chat-list` / `wecom-bots-status` / `seatalk-bots-status`。`send` 的 `data.delivery` 为 `sent` 才是长连接已确认；断线文本进内存 outbox 时退出码 8、`error.code` 为 `queued`，不是已送达 |
 
 `/v1/team/sessions*` 和 `/v1/team/members*` 的每条路由只调用一个 Cloud API 接口，路径由路由自己拼，调用方传不进任意路径，所以这不是开放代理。拒绝时原样保留状态码（403 仍是 403，404 仍是 404），CLI 才能给出对应的退出码。
 
@@ -82,4 +82,4 @@
 
 - 本机运行时会话的 `cancel`、`restart`、`model` 没做。daemon 的 `/v1/sessions/*` 按 token 归属隔离，而 CLI 每次调用都会换一个新的会话 token，查不到上一次调用建的会话。
 - workspace 的 MCP 配置只读，agent 不允许改（见 CLAUDE.md）。
-- `skill` 没有个人 skill 的 `ls`。
+- 团队 MCP 的安装 / 卸载走 `amuxd mcp team install|uninstall`（`/v1/team/mcp-servers/:name/install`），不改 workspace MCP。

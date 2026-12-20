@@ -109,6 +109,21 @@ pub enum CronAction {
     ///
     /// Example: amuxd cron runs <job-id>
     Runs { job: String },
+    /// Whether a job is running, and the store revisions.
+    ///
+    /// Example: amuxd cron status
+    Status,
+    /// Import jobs from a JSON file (`{ "jobs": [ ... ] }` or a job array).
+    ///
+    /// Example: amuxd cron import --file jobs.json
+    Import {
+        /// JSON file (`-` for stdin).
+        #[arg(long)]
+        file: String,
+        /// Attach imported jobs to this workspace path.
+        #[arg(long)]
+        workspace_path: Option<String>,
+    },
 }
 
 /// A bad command line, as the envelope says it.
@@ -219,6 +234,9 @@ fn request_body(action: &CronAction, cwd: Option<&std::path::Path>) -> Result<Va
         CronAction::Rm { job } => job_action("delete", job),
         CronAction::Run { job } => job_action("run", job),
         CronAction::Runs { job } => job_action("get_runs", job),
+        CronAction::Status | CronAction::Import { .. } => {
+            unreachable!("status and import use dedicated HTTP routes")
+        }
         CronAction::Add {
             name,
             message,
@@ -347,6 +365,41 @@ fn to_envelope(outcome: anyhow::Result<Result<Value, (u16, String)>>) -> Value {
 
 /// Run one command; returns the process exit status.
 pub fn run(args: CronArgs) -> anyhow::Result<i32> {
+    match &args.action {
+        CronAction::Status => {
+            return super::envelope::run_http(
+                &args.output,
+                "cron-cli",
+                reqwest::Method::GET,
+                "/v1/cron/status",
+                None,
+                None,
+            );
+        }
+        CronAction::Import {
+            file,
+            workspace_path,
+        } => {
+            let body = match import_body(file, workspace_path.as_deref()) {
+                Ok(body) => body,
+                Err(u) => {
+                    return Ok(emit(
+                        &args.output,
+                        error_envelope(u.code, &u.message, u.next.as_deref(), 2, false),
+                    ))
+                }
+            };
+            return super::envelope::run_http(
+                &args.output,
+                "cron-cli",
+                reqwest::Method::POST,
+                "/v1/cron/import",
+                Some(body),
+                None,
+            );
+        }
+        _ => {}
+    }
     let cwd = std::env::current_dir().ok();
     let body = match request_body(&args.action, cwd.as_deref()) {
         Ok(body) => body,
@@ -370,6 +423,39 @@ pub fn run(args: CronArgs) -> anyhow::Result<i32> {
         )
     });
     Ok(emit(&args.output, envelope))
+}
+
+fn import_body(file: &str, workspace_path: Option<&str>) -> Result<Value, Usage> {
+    let text = if file == "-" {
+        let mut s = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)
+            .map_err(|e| usage("unreadable_file", format!("read stdin: {e}"), None))?;
+        s
+    } else {
+        std::fs::read_to_string(file)
+            .map_err(|e| usage("unreadable_file", format!("read {file}: {e}"), None))?
+    };
+    let value: Value = serde_json::from_str(&text)
+        .map_err(|e| usage("invalid_json", format!("not JSON: {e}"), None))?;
+    let jobs = if let Some(jobs) = value.get("jobs").cloned() {
+        jobs
+    } else if value.is_array() {
+        value
+    } else {
+        return Err(usage(
+            "invalid_json",
+            "import wants a JSON array of jobs, or {\"jobs\": [...]}",
+            Some("amuxd cron import --help"),
+        ));
+    };
+    if !jobs.is_array() {
+        return Err(usage("invalid_json", "jobs must be an array", None));
+    }
+    let mut body = json!({ "jobs": jobs });
+    if let Some(path) = workspace_path.map(str::trim).filter(|p| !p.is_empty()) {
+        body["workspacePath"] = json!(path);
+    }
+    Ok(body)
 }
 
 #[cfg(test)]
@@ -553,5 +639,34 @@ mod tests {
         assert_eq!(missing["error"]["exit"], 5);
         let invalid = to_envelope(Ok(Err((422, "bad cron".into()))));
         assert_eq!(invalid["error"]["exit"], 2);
+    }
+
+    #[test]
+    fn status_and_import_parse() {
+        assert!(matches!(
+            parse(&["amuxd", "cron", "status"]),
+            CronAction::Status
+        ));
+        match parse(&["amuxd", "cron", "import", "--file", "jobs.json"]) {
+            CronAction::Import { file, .. } => assert_eq!(file, "jobs.json"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn import_accepts_an_array_or_a_jobs_object() {
+        let dir = tempfile::tempdir().unwrap();
+        let array = dir.path().join("a.json");
+        std::fs::write(&array, r#"[{"id":"j1"}]"#).unwrap();
+        assert_eq!(
+            import_body(array.to_str().unwrap(), None).unwrap()["jobs"],
+            json!([{ "id": "j1" }])
+        );
+        let wrapped = dir.path().join("b.json");
+        std::fs::write(&wrapped, r#"{"jobs":[{"id":"j2"}]}"#).unwrap();
+        assert_eq!(
+            import_body(wrapped.to_str().unwrap(), Some("/ws")).unwrap(),
+            json!({ "jobs": [{ "id": "j2" }], "workspacePath": "/ws" })
+        );
     }
 }

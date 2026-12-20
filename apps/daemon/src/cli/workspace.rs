@@ -36,6 +36,18 @@ pub enum WorkspaceAction {
     /// Example: amuxd workspace ls -o table
     #[command(alias = "list")]
     Ls,
+    /// Register a folder as a workspace (creates it if missing).
+    ///
+    /// Example: amuxd workspace create --path /home/me/proj
+    Create {
+        /// Absolute path. `~` is not expanded; pass a resolved path.
+        #[arg(long)]
+        path: std::path::PathBuf,
+    },
+    /// Make sure this agent has a default workspace on this machine.
+    ///
+    /// Example: amuxd workspace ensure-default
+    EnsureDefault,
     /// This workspace's runtime: running or not, backend, current model,
     /// changes waiting to be applied.
     ///
@@ -78,13 +90,42 @@ pub fn run(args: WorkspaceArgs) -> anyhow::Result<i32> {
         }
         return Ok(emit(&args.output, envelope));
     }
+    if let WorkspaceAction::Create { path } = &args.action {
+        let path = if path.is_absolute() {
+            path.clone()
+        } else {
+            std::env::current_dir()
+                .unwrap_or_else(|_| std::path::PathBuf::from("."))
+                .join(path)
+        };
+        let envelope = call_http(
+            "workspace-cli",
+            Method::POST,
+            "/v1/workspaces",
+            Some(json!({ "path": path.to_string_lossy() })),
+            None,
+        )?;
+        return Ok(emit(&args.output, envelope));
+    }
+    if matches!(args.action, WorkspaceAction::EnsureDefault) {
+        let envelope = call_http(
+            "workspace-cli",
+            Method::POST,
+            "/v1/workspaces/ensure-default",
+            None,
+            None,
+        )?;
+        return Ok(emit(&args.output, envelope));
+    }
     let id = match workspace_id(args.workspace.as_deref()) {
         Ok(id) => id,
         Err(u) => return Ok(emit(&args.output, u.envelope())),
     };
     let base = format!("/v1/workspaces/{id}");
     let (method, path) = match &args.action {
-        WorkspaceAction::Ls => unreachable!("handled above"),
+        WorkspaceAction::Ls | WorkspaceAction::Create { .. } | WorkspaceAction::EnsureDefault => {
+            unreachable!("handled above")
+        }
         WorkspaceAction::Show => (Method::GET, format!("{base}/runtime")),
         WorkspaceAction::Reload => (Method::POST, format!("{base}/runtime/reload")),
         WorkspaceAction::Diagnose => (Method::GET, format!("{base}/runtime/env-diagnostics")),
@@ -110,6 +151,7 @@ pub fn run(args: WorkspaceArgs) -> anyhow::Result<i32> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use clap::Parser;
 
     #[test]
@@ -124,6 +166,37 @@ mod tests {
                 }
                 _ => unreachable!(),
             }
+        }
+    }
+
+    #[test]
+    fn create_and_ensure_default_parse() {
+        match crate::cli::Cli::try_parse_from([
+            "amuxd",
+            "workspace",
+            "create",
+            "--path",
+            "/home/me/proj",
+        ])
+        .unwrap()
+        .command
+        {
+            crate::cli::Commands::Workspace(args) => match args.action {
+                WorkspaceAction::Create { path } => {
+                    assert_eq!(path, std::path::PathBuf::from("/home/me/proj"));
+                }
+                _ => unreachable!(),
+            },
+            _ => unreachable!(),
+        }
+        match crate::cli::Cli::try_parse_from(["amuxd", "workspace", "ensure-default"])
+            .unwrap()
+            .command
+        {
+            crate::cli::Commands::Workspace(args) => {
+                assert!(matches!(args.action, WorkspaceAction::EnsureDefault));
+            }
+            _ => unreachable!(),
         }
     }
 }

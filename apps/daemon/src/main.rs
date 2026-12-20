@@ -55,6 +55,14 @@ fn main() -> anyhow::Result<()> {
         .mut_subcommand("channel", cli::app::compact_help)
         .mut_subcommand("config", cli::app::compact_help)
         .mut_subcommand("team", cli::app::compact_help)
+        .mut_subcommand("info", cli::app::compact_help)
+        .mut_subcommand("logs", cli::app::compact_help)
+        .mut_subcommand("restart", cli::app::compact_help)
+        .mut_subcommand("mqtt", cli::app::compact_help)
+        .mut_subcommand("provider", cli::app::compact_help)
+        .mut_subcommand("tools", cli::app::compact_help)
+        .mut_subcommand("mcp", cli::app::compact_help)
+        .mut_subcommand("system-prompt", cli::app::compact_help)
         .try_get_matches_from(&args)
         .and_then(|m| <Cli as clap::FromArgMatches>::from_arg_matches(&m));
     let cli = match parsed {
@@ -256,8 +264,35 @@ fn main() -> anyhow::Result<()> {
         Commands::Stop => {
             cli::process::run_stop()?;
         }
-        Commands::Status => {
-            cli::process::run_status()?;
+        Commands::Status(args) => {
+            let code = cli::ops::run_status(args)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Commands::Info(args) => {
+            let code = cli::ops::run_info(args)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Commands::Logs(args) => {
+            let code = cli::ops::run_logs(args)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Commands::Restart(args) => {
+            let code = cli::ops::run_restart(args)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Commands::Mqtt(args) => {
+            let code = cli::ops::run_mqtt(args)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
         }
         Commands::App(args) => {
             let code = cli::app::run(args)?;
@@ -303,6 +338,30 @@ fn main() -> anyhow::Result<()> {
         }
         Commands::Knowledge(args) => {
             let code = cli::knowledge::run(args)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Commands::Provider(args) => {
+            let code = cli::provider::run(args)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Commands::Tools(args) => {
+            let code = cli::tools_cmd::run(args)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Commands::Mcp(args) => {
+            let code = cli::mcp::run(args)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Commands::SystemPrompt(args) => {
+            let code = cli::system_prompt::run(args)?;
             if code != 0 {
                 std::process::exit(code);
             }
