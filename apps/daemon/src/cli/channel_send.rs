@@ -10,7 +10,9 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::envelope::{error_envelope, success, unreachable, usage, Usage};
-use super::{ChannelBotsPlatform, ChannelChatsPlatform, ChannelSendPlatform, WecomSendArgs};
+use super::{
+    ChannelBotsPlatform, ChannelChatsPlatform, ChannelSendPlatform, SeatalkSendArgs, WecomSendArgs,
+};
 use crate::config::DaemonConfig;
 
 const SEND_READ_TIMEOUT: Duration = Duration::from_secs(180);
@@ -21,6 +23,7 @@ const MAX_MEDIA_BYTES: usize = 32 * 1024 * 1024;
 pub(crate) fn send(platform: ChannelSendPlatform) -> Value {
     match platform {
         ChannelSendPlatform::Wecom(args) => send_wecom(&args),
+        ChannelSendPlatform::Seatalk(args) => send_seatalk(&args),
     }
 }
 
@@ -33,6 +36,7 @@ pub(crate) fn chats(platform: ChannelChatsPlatform) -> Value {
 pub(crate) fn bots(platform: ChannelBotsPlatform) -> Value {
     match platform {
         ChannelBotsPlatform::Wecom => list_bots(),
+        ChannelBotsPlatform::Seatalk => list_seatalk_bots(),
     }
 }
 
@@ -143,6 +147,190 @@ fn list_bots() -> Value {
     match sock_line("wecom-bots-status") {
         Ok(raw) => bots_envelope(&raw),
         Err(envelope) => envelope,
+    }
+}
+
+fn list_seatalk_bots() -> Value {
+    match sock_line("seatalk-bots-status") {
+        Ok(raw) => seatalk_bots_envelope(&raw),
+        Err(envelope) => envelope,
+    }
+}
+
+pub(crate) fn seatalk_bots_envelope(raw: &str) -> Value {
+    let v: Value = match serde_json::from_str(raw) {
+        Ok(v) => v,
+        Err(e) => {
+            return error_envelope(
+                "daemon_error",
+                &format!("seatalk-bots-status: {e}"),
+                Some("restart amuxd so it runs this version"),
+                7,
+                false,
+            )
+        }
+    };
+    let rows = v.as_array().cloned().unwrap_or_default();
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "appId": row.get("appId").cloned().unwrap_or(Value::Null),
+                "connected": row.get("connected").cloned().unwrap_or(json!(false)),
+                "error": row.get("error").cloned().unwrap_or(Value::Null),
+            })
+        })
+        .collect();
+    success(json!({ "items": items }))
+}
+
+/// `(bot app id embedded in --to, dispatch route `user:`/`chat:`)`.
+pub(crate) fn normalize_seatalk_target(to: &str) -> Result<(Option<String>, String), String> {
+    let to = to.trim();
+    if to.is_empty() {
+        return Err("SeaTalk target is empty".into());
+    }
+    let (embedded, body) = if let Some(rest) = to.strip_prefix("bot:") {
+        match rest.split_once('/') {
+            Some((bot, rest)) if !bot.trim().is_empty() && !rest.trim().is_empty() => {
+                (Some(bot.trim().to_string()), rest.trim())
+            }
+            _ => return Err("SeaTalk bot selector must be bot:<app_id>/<target>".into()),
+        }
+    } else {
+        (None, to)
+    };
+    let route = if let Some(id) = body.strip_prefix("single:") {
+        format!("user:{id}")
+    } else if let Some(id) = body.strip_prefix("group:") {
+        format!("chat:{id}")
+    } else if body.starts_with("user:") || body.starts_with("chat:") {
+        body.to_string()
+    } else {
+        format!("user:{body}")
+    };
+    let id = route.split_once(':').map(|(_, id)| id).unwrap_or("");
+    if id.trim().is_empty() {
+        return Err(format!("SeaTalk target {to:?} has an empty id"));
+    }
+    Ok((embedded, route))
+}
+
+fn send_seatalk(args: &SeatalkSendArgs) -> Value {
+    let text = match read_send_text(args.message.as_deref(), args.message_file.as_deref(), false) {
+        Ok(text) => text,
+        Err(u) => return u.envelope(),
+    };
+    let (embedded, route) = match normalize_seatalk_target(&args.to) {
+        Ok(parsed) => parsed,
+        Err(message) => {
+            return error_envelope(
+                "invalid_target",
+                &message,
+                Some("amuxd channel send seatalk --help"),
+                2,
+                false,
+            )
+        }
+    };
+    let raw = match sock_line("seatalk-bots-status") {
+        Ok(raw) => raw,
+        Err(envelope) => return envelope,
+    };
+    let bots = match serde_json::from_str::<Value>(&raw) {
+        Ok(Value::Array(rows)) => rows,
+        Ok(_) | Err(_) => {
+            return error_envelope(
+                "daemon_error",
+                "seatalk-bots-status: expected a JSON array",
+                Some("restart amuxd so it runs this version"),
+                7,
+                false,
+            )
+        }
+    };
+    let ids: Vec<String> = bots
+        .iter()
+        .filter_map(|row| row.get("appId").and_then(|v| v.as_str()).map(str::to_owned))
+        .collect();
+    let requested = args
+        .bot
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or(embedded);
+    let bot = match (requested, ids.as_slice()) {
+        (Some(want), _) if ids.iter().any(|id| id == &want) => want,
+        (Some(want), _) => {
+            let mut envelope = error_envelope(
+                "unknown_bot",
+                &format!("no running SeaTalk bot {want:?}"),
+                Some("amuxd channel bots seatalk"),
+                5,
+                false,
+            );
+            envelope["error"]["candidates"] = json!(ids);
+            return envelope;
+        }
+        (None, [only]) => only.clone(),
+        (None, []) => {
+            return error_envelope(
+                "not_found",
+                "no SeaTalk bot is running",
+                Some("amuxd channel bots seatalk"),
+                5,
+                false,
+            )
+        }
+        (None, _) => {
+            let mut envelope = error_envelope(
+                "ambiguous",
+                "more than one SeaTalk bot is running; pass --bot",
+                Some("amuxd channel bots seatalk"),
+                5,
+                false,
+            );
+            envelope["error"]["candidates"] = json!(ids);
+            return envelope;
+        }
+    };
+    let target = format!("bot:{bot}/{route}");
+    let payload = json!({
+        "cmd": "channel-send",
+        "channel": "seatalk",
+        "target": target,
+        "message": text,
+    });
+    let raw = match sock_json(&payload) {
+        Ok(raw) => raw,
+        Err(err) => {
+            return error_envelope("daemon_unreachable", &err, Some("amuxd status"), 7, true)
+        }
+    };
+    match interpret_channel_send_reply(&raw) {
+        Ok(part) if part.delivery == "sent" => success(json!({
+            "channel": "seatalk",
+            "to": args.to.trim(),
+            "target": target,
+            "botId": part.bot_id.unwrap_or(bot),
+            "delivery": "sent",
+            "sent": true,
+        })),
+        Ok(part) => error_envelope(
+            "delivery_unknown",
+            &format!("SeaTalk send finished with delivery {}", part.delivery),
+            Some("amuxd channel bots seatalk"),
+            8,
+            false,
+        ),
+        Err(err) => error_envelope(
+            "send_failed",
+            &err,
+            Some("amuxd channel bots seatalk"),
+            7,
+            false,
+        ),
     }
 }
 
@@ -706,6 +894,7 @@ pub(crate) fn bots_envelope(raw: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser;
     use serde_json::json;
 
     fn bot(id: &str, connected: bool) -> WecomBotStatus {
@@ -968,6 +1157,70 @@ mod tests {
                     assert_eq!(args.file.unwrap(), std::path::PathBuf::from("note.txt"));
                 }
                 _ => panic!("expected channel send wecom"),
+            },
+            _ => panic!("expected channel command"),
+        }
+    }
+
+    #[test]
+    fn seatalk_targets_accept_single_group_and_bot_prefix() {
+        assert_eq!(
+            normalize_seatalk_target("single:E001").unwrap(),
+            (None, "user:E001".into())
+        );
+        assert_eq!(
+            normalize_seatalk_target("group:g1").unwrap(),
+            (None, "chat:g1".into())
+        );
+        assert_eq!(
+            normalize_seatalk_target("bot:app1/user:E2").unwrap(),
+            (Some("app1".into()), "user:E2".into())
+        );
+        assert!(normalize_seatalk_target("").is_err());
+    }
+
+    #[test]
+    fn seatalk_bots_status_becomes_items() {
+        let envelope = seatalk_bots_envelope(r#"[{"appId":"app1","connected":true,"error":null}]"#);
+        assert_eq!(envelope["ok"], true);
+        assert_eq!(envelope["data"]["items"][0]["appId"], "app1");
+        assert_eq!(envelope["data"]["items"][0]["connected"], true);
+    }
+
+    #[test]
+    fn seatalk_send_and_bots_parse() {
+        let cli = crate::cli::Cli::try_parse_from([
+            "amuxd",
+            "channel",
+            "send",
+            "seatalk",
+            "--to",
+            "single:E001",
+            "--message",
+            "hello",
+        ])
+        .unwrap();
+        match cli.command {
+            crate::cli::Commands::Channel(args) => match args.action {
+                crate::cli::ChannelAction::Send {
+                    platform: ChannelSendPlatform::Seatalk(args),
+                } => {
+                    assert_eq!(args.to, "single:E001");
+                    assert_eq!(args.message.as_deref(), Some("hello"));
+                }
+                _ => panic!("expected channel send seatalk"),
+            },
+            _ => panic!("expected channel command"),
+        }
+        match crate::cli::Cli::try_parse_from(["amuxd", "channel", "bots", "seatalk"])
+            .unwrap()
+            .command
+        {
+            crate::cli::Commands::Channel(args) => match args.action {
+                crate::cli::ChannelAction::Bots {
+                    platform: ChannelBotsPlatform::Seatalk,
+                } => {}
+                _ => panic!("expected channel bots seatalk"),
             },
             _ => panic!("expected channel command"),
         }

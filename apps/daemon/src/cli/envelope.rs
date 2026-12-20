@@ -78,6 +78,86 @@ pub(crate) fn http_envelope(
     }
 }
 
+/// A successful envelope whose `data` is a JSON array becomes `{items: […]}`.
+pub(crate) fn wrap_ok_list(mut envelope: Value) -> Value {
+    if envelope["ok"] == true {
+        envelope["data"] = wrap_list(envelope["data"].take());
+    }
+    envelope
+}
+
+/// A JSON array becomes `{items: […]}`, as every `ls` answers.
+pub(crate) fn wrap_list(value: Value) -> Value {
+    match value {
+        Value::Array(items) => json!({ "items": items }),
+        Value::Null => json!({}),
+        other => other,
+    }
+}
+
+/// Percent-encode a query-string value.
+pub(crate) fn urlencode(value: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => {
+                let _ = write!(out, "%{byte:02X}");
+            }
+        }
+    }
+    out
+}
+
+/// Read a text file, or stdin for `-`. Trailing newlines from a pipe are kept
+/// except when `trim` is set (secrets).
+pub(crate) fn read_text_file(path: &str, trim: bool) -> Result<String, Usage> {
+    let text = if path == "-" {
+        let mut s = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)
+            .map_err(|e| usage("unreadable_file", format!("read stdin: {e}"), None))?;
+        s
+    } else {
+        std::fs::read_to_string(path)
+            .map_err(|e| usage("unreadable_file", format!("read {path}: {e}"), None))?
+    };
+    Ok(if trim { text.trim().to_string() } else { text })
+}
+
+/// The onboarded team id: `--team-id`, else daemon.toml.
+pub(crate) fn resolve_team_id(explicit: Option<&str>) -> Result<String, Usage> {
+    if let Some(id) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        return Ok(id.to_string());
+    }
+    let path = crate::config::DaemonConfig::default_path();
+    let config = crate::config::DaemonConfig::load(&path).map_err(|e| {
+        usage(
+            "no_team",
+            format!(
+                "read {}: {e}. Run `amuxd init <teamclu://invite?token=...>` first, or pass --team-id.",
+                path.display()
+            ),
+            Some("amuxd init <invite-url>"),
+        )
+    })?;
+    config
+        .team_id
+        .filter(|t| !t.trim().is_empty())
+        .ok_or_else(|| {
+            usage(
+                "no_team",
+                format!(
+                    "no team_id in {}. Run `amuxd init` first, or pass --team-id.",
+                    path.display()
+                ),
+                Some("amuxd init <invite-url>"),
+            )
+        })
+}
+
 /// Send one request to the running daemon; its answer as an envelope.
 pub(crate) fn call_http(
     label: &str,
@@ -86,9 +166,28 @@ pub(crate) fn call_http(
     body: Option<Value>,
     not_found_next: Option<&str>,
 ) -> anyhow::Result<Value> {
+    call_http_scoped(
+        label,
+        &["workspace:read", "workspace:write"],
+        method,
+        path,
+        body,
+        not_found_next,
+    )
+}
+
+/// Same as [`call_http`], with an explicit scope list (`admin` for recover/reload).
+pub(crate) fn call_http_scoped(
+    label: &str,
+    scopes: &[&str],
+    method: reqwest::Method,
+    path: &str,
+    body: Option<Value>,
+    not_found_next: Option<&str>,
+) -> anyhow::Result<Value> {
     let rt = tokio::runtime::Runtime::new()?;
     Ok(rt.block_on(async {
-        match LocalDaemonClient::connect(label).await {
+        match LocalDaemonClient::connect_with_scopes(label, scopes).await {
             Ok(daemon) => http_envelope(daemon.send(method, path, body).await, not_found_next),
             Err(e) => unreachable(e),
         }
@@ -182,5 +281,17 @@ mod tests {
             workspace_root(std::path::Path::new("/repo/sub")),
             std::path::PathBuf::from("/repo/sub")
         );
+    }
+
+    #[test]
+    fn arrays_become_items_and_null_becomes_an_empty_object() {
+        assert_eq!(wrap_list(json!([{"a": 1}])), json!({ "items": [{"a": 1}] }));
+        assert_eq!(wrap_list(Value::Null), json!({}));
+        assert_eq!(wrap_list(json!({ "ok": true })), json!({ "ok": true }));
+    }
+
+    #[test]
+    fn query_values_are_percent_encoded() {
+        assert_eq!(urlencode("knowledge/a b.md"), "knowledge%2Fa%20b.md");
     }
 }
