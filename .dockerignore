@@ -21,3 +21,4 @@ packages/app/
 # (apps/daemon/src/runtime/supervisor.rs). Excluding them broke the daemon
 # image build.
 !packages/app/src/lib/skills/*/SKILL.md
+!packages/app/src/lib/skills/*/.metadata
