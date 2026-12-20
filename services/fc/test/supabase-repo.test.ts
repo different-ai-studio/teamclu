@@ -4262,7 +4262,17 @@ test("copied app requires explicit admin confirmation before provider work", asy
   const calls: any[] = [];
   const db = appsSupabase({ calls, seed: { apps: [{ ...APP_ROW, provision_status: "ready", copy_deployment_pending: true }] } });
   let escalations = 0;
-  const repo = appsRepo(db, { createServiceRoleClient: () => { escalations++; return db.serviceRole(); } });
+  let stillAuthorized = true;
+  const admin = db.serviceRole();
+  const rpc = admin.rpc;
+  admin.rpc = async (name: string, args: any) => {
+    if (name !== "confirm_app_copy_deployment") return rpc(name, args);
+    assert.deepEqual(args, { p_app: "app-1", p_user: "user-app-1" });
+    if (!stillAuthorized) return { data: false, error: null };
+    await admin.from("apps").update({ copy_deployment_pending: false }).eq("id", "app-1");
+    return { data: true, error: null };
+  };
+  const repo = appsRepo(db, { createServiceRoleClient: () => { escalations++; return admin; } });
   const blocked = (e: any) => e.statusCode === 409 && e.code === "app_copy_setup_required";
   assert.equal((await repo.getApp("app-1"))?.copyDeploymentPending, true);
   await assert.rejects(() => repo.preflightAppDeploy("app-1", APP_DEPLOY), blocked);
@@ -4271,6 +4281,9 @@ test("copied app requires explicit admin confirmation before provider work", asy
   assert.equal(escalations, 0);
   assert.equal((await repo.updateApp("app-1", { copyDeploymentConfirmed: true }))?.copyDeploymentPending, undefined);
   assert.equal(escalations, 1);
+  // A grant can be revoked between the caller-scoped check and the privileged RPC.
+  stillAuthorized = false;
+  assert.equal(await repo.updateApp("app-1", { copyDeploymentConfirmed: true }), null);
   assert.equal((await repo.getApp("app-1"))?.copyDeploymentPending, undefined);
 });
 

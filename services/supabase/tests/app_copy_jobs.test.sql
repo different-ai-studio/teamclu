@@ -1,5 +1,5 @@
 begin;
-select plan(60);
+select plan(67);
 
 insert into public.orgs (id, name) values
   ('00000000-0000-0000-0064-0000000000fa', 'P2.3 org A'),
@@ -212,5 +212,25 @@ select is(amux.app_copy_worker_snapshot((select id from worker_expired), (select
 select is(amux.app_copy_sweep_expired_snapshots(),1,'bounded sweep removes expired schema payload');
 select is((select status from amux.app_copy_jobs where id in (select id from worker_expired)), 'running',
   'expiry preserves active task metadata for reconciliation');
+update amux.apps set copy_deployment_pending = true where id = '00000000-0000-0000-0064-000000000301';
+insert into amux.app_grants (app_id, principal_user_id, level) values
+  ('00000000-0000-0000-0064-000000000301', '00000000-0000-0000-0064-000000000102', 'admin')
+  on conflict do nothing;
+delete from amux.app_grants where app_id = '00000000-0000-0000-0064-000000000301'
+  and principal_user_id = '00000000-0000-0000-0064-000000000102';
+select ok(not has_function_privilege('authenticated', 'amux.confirm_app_copy_deployment(uuid,uuid)', 'EXECUTE'),
+  'clients cannot invoke deployment confirmation RPC');
+select is(amux.confirm_app_copy_deployment('00000000-0000-0000-0064-000000000301','00000000-0000-0000-0064-000000000102'),
+  false, 'revoked direct admin cannot clear setup flag');
+select ok((select copy_deployment_pending from amux.apps where id = '00000000-0000-0000-0064-000000000301'),
+  'revocation leaves deployment setup pending');
+select is(amux.confirm_app_copy_deployment('00000000-0000-0000-0064-000000000301','00000000-0000-0000-0064-000000000112'),
+  false, 'agent cannot confirm setup');
+select is(amux.confirm_app_copy_deployment('00000000-0000-0000-0064-000000000301','00000000-0000-0000-0064-000000000101'),
+  true, 'active direct admin confirms setup');
+select ok(not (select copy_deployment_pending from amux.apps where id = '00000000-0000-0000-0064-000000000301'),
+  'authorized confirmation clears setup flag');
+select is(amux.confirm_app_copy_deployment('00000000-0000-0000-0064-000000000301','00000000-0000-0000-0064-000000000101'),
+  true, 'confirmation is idempotent');
 select * from finish();
 rollback;

@@ -8,24 +8,46 @@ import { CloudApiError } from '@/lib/backend/cloud-api/http'
 import { useAppsStore } from '@/stores/apps-store'
 
 const copyErrors: Record<string, string> = {
-  app_copy_not_authorized: 'permission',
-  app_copy_unavailable: 'unavailable',
-  app_copy_source_unavailable: 'unavailable',
-  app_copy_source_reader_unavailable: 'unavailable',
-  app_copy_worker_unavailable: 'unavailable',
-  app_copy_unmanaged_source: 'unsupported',
-  app_copy_name_conflict: 'conflict',
-  app_copy_sensitive_content: 'sensitive',
-  app_copy_unsupported_git_object: 'unsupported',
-  app_copy_schema_unsupported: 'unsupported',
-  app_copy_migration_mismatch: 'baseline',
-  app_copy_pending_database_mode: 'baseline',
+  app_copy_not_authorized: 'apps.copy.error.permission',
+  app_copy_unavailable: 'apps.copy.error.unavailable',
+  app_copy_source_unavailable: 'apps.copy.error.unavailable',
+  app_copy_source_reader_unavailable: 'apps.copy.error.unavailable',
+  app_copy_worker_unavailable: 'apps.copy.error.unavailable',
+  app_copy_unmanaged_source: 'apps.copy.error.unsupported',
+  app_copy_name_conflict: 'apps.copy.error.conflict',
+  app_copy_sensitive_content: 'apps.copy.error.sensitive',
+  app_copy_unsupported_git_object: 'apps.copy.error.unsupported',
+  app_copy_schema_unsupported: 'apps.copy.error.unsupported',
+  app_copy_migration_mismatch: 'apps.copy.error.baseline',
+  app_copy_pending_database_mode: 'apps.copy.error.baseline',
 }
 
+const copyStatus: Record<AppCopyJob['status'], string> = {
+  queued: 'apps.copy.status.queued',
+  running: 'apps.copy.status.running',
+  cleanup_pending: 'apps.copy.status.cleanup_pending',
+  failed: 'apps.copy.status.failed',
+  succeeded: 'apps.copy.status.succeeded',
+}
+
+const copyStage: Record<AppCopyJob['stage'], string> = {
+  queued: 'apps.copy.stage.queued',
+  snapshot_pinned: 'apps.copy.stage.snapshot_pinned',
+  snapshot_validated: 'apps.copy.stage.snapshot_validated',
+  git_ready: 'apps.copy.stage.git_ready',
+  schema_ready: 'apps.copy.stage.schema_ready',
+  verified: 'apps.copy.stage.verified',
+  cleanup: 'apps.copy.stage.cleanup',
+  complete: 'apps.copy.stage.complete',
+}
+
+const permissionError = 'apps.copy.error.permission'
+const genericError = 'apps.copy.error.generic'
+
 function errorKey(error: unknown) {
-  if (!(error instanceof CloudApiError)) return 'generic'
-  if (error.status === 401 || error.status === 403 || error.status === 404) return 'permission'
-  return copyErrors[error.code] ?? 'generic'
+  if (!(error instanceof CloudApiError)) return genericError
+  if (error.status === 401 || error.status === 403 || error.status === 404) return permissionError
+  return copyErrors[error.code] ?? genericError
 }
 
 export function AppCopyDialog({ app, open, onOpenChange }: {
@@ -38,7 +60,7 @@ export function AppCopyDialog({ app, open, onOpenChange }: {
   const [teams, setTeams] = React.useState<AppCopyTarget[]>([])
   const [cursor, setCursor] = React.useState<string | null>(null)
   const [teamId, setTeamId] = React.useState('')
-  const [name, setName] = React.useState(() => t('apps.copy.defaultName', { name: app.name }).slice(0, 120))
+  const [name, setName] = React.useState(() => t('apps.copy.defaultName', '{{name}} copy', { name: app.name }).slice(0, 120))
   const [confirmed, setConfirmed] = React.useState(false)
   const [job, setJob] = React.useState<AppCopyJob | null>(null)
   const [error, setError] = React.useState<string | null>(null)
@@ -47,6 +69,7 @@ export function AppCopyDialog({ app, open, onOpenChange }: {
   const [refresh, setRefresh] = React.useState(0)
   const request = React.useRef<{ fingerprint: string; key: string } | null>(null)
   const action = React.useRef(false)
+  const targetGeneration = React.useRef(0)
   const hasJob = job !== null
 
   React.useEffect(() => {
@@ -67,7 +90,7 @@ export function AppCopyDialog({ app, open, onOpenChange }: {
         setError(errorKey(failure))
       },
     ).finally(() => { if (!cancelled) setLoading(false) })
-    return () => { cancelled = true }
+    return () => { cancelled = true; targetGeneration.current++ }
   }, [app.id, open, refresh, hasJob])
 
   React.useEffect(() => {
@@ -86,7 +109,7 @@ export function AppCopyDialog({ app, open, onOpenChange }: {
     if (action.current || busy || !teamId || !name.trim() || !confirmed) return
     const input = { targetTeamId: teamId, name: name.trim(), sharedContentConfirmed: true as const }
     const fingerprint = JSON.stringify(input)
-    if (request.current?.fingerprint !== fingerprint) request.current = { fingerprint, key: crypto.randomUUID() }
+    if (request.current?.fingerprint !== fingerprint) request.current = { fingerprint, key: Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('') }
     action.current = true
     setBusy(true)
     setError(null)
@@ -102,16 +125,18 @@ export function AppCopyDialog({ app, open, onOpenChange }: {
 
   const loadMore = async () => {
     if (loading || !cursor) return
+    const generation = targetGeneration.current
     setLoading(true)
     setError(null)
     try {
       const page = await useAppsStore.getState().listAppCopyTargets(app.id, cursor)
+      if (targetGeneration.current !== generation) return
       setTeams((existing) => [...existing, ...page.items.filter((item) => !existing.some((team) => team.id === item.id))])
       setCursor(page.nextCursor)
     } catch (failure) {
-      setError(errorKey(failure))
+      if (targetGeneration.current === generation) setError(errorKey(failure))
     } finally {
-      setLoading(false)
+      if (targetGeneration.current === generation) setLoading(false)
     }
   }
 
@@ -171,15 +196,15 @@ export function AppCopyDialog({ app, open, onOpenChange }: {
         )}
         {job && (
           <div className="space-y-2 text-[13px]">
-            <p role="status">{t(`apps.copy.status.${job.status}`)}</p>
-            {job.status === 'running' && <p className="text-muted-foreground">{t(`apps.copy.stage.${job.stage}`)}</p>}
+            <p role="status">{t(copyStatus[job.status])}</p>
+            {job.status === 'running' && <p className="text-muted-foreground">{t(copyStage[job.stage])}</p>}
             {job.status === 'succeeded' && <p>{t('apps.copy.setup')}</p>}
             {job.status === 'failed' && job.errorCode && (
-              <p>{t(`apps.copy.error.${copyErrors[job.errorCode] ?? 'generic'}`)}</p>
+              <p>{t(copyErrors[job.errorCode] ?? genericError)}</p>
             )}
           </div>
         )}
-        {error && <p role="alert" className="text-[13px] text-destructive">{t(`apps.copy.error.${error}`)}</p>}
+        {error && <p role="alert" className="text-[13px] text-destructive">{t(error)}</p>}
         <DialogFooter>
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('common.close')}</Button>
           {!job && (
@@ -192,7 +217,7 @@ export function AppCopyDialog({ app, open, onOpenChange }: {
               </Button>
             </>
           )}
-          {job && error && (job.status === 'queued' || job.status === 'running' || job.status === 'cleanup_pending') && error !== 'permission' && (
+          {job && error && (job.status === 'queued' || job.status === 'running' || job.status === 'cleanup_pending') && error !== permissionError && (
             <Button type="button" variant="outline" onClick={() => setError(null)}>{t('apps.copy.retry')}</Button>
           )}
           {job?.status === 'failed' && (

@@ -319,6 +319,23 @@ interface AppControlPanelProps {
 function AppCopyMenu({ app }: { app: AppRow }) {
   const { t } = useTranslation()
   const [open, setOpen] = React.useState(false)
+  const [invitedAdmin, setInvitedAdmin] = React.useState(false)
+  const needsPermission = app.canManageDeployment === undefined && app.relationship === 'invited'
+  React.useEffect(() => {
+    if (!needsPermission) return
+    let cancelled = false
+    void (async () => {
+      try {
+        const detail = await getBackend().apps.getApp(app.id)
+        if (!cancelled) setInvitedAdmin(detail?.canManageDeployment === true)
+      } catch {
+        if (!cancelled) setInvitedAdmin(false)
+      }
+    })()
+    return () => { cancelled = true }
+  }, [app.id, needsPermission])
+
+  if (needsPermission && !invitedAdmin) return null
 
   return (
     <>
@@ -534,7 +551,7 @@ export function AppControlPanel({ app }: AppControlPanelProps) {
               </Button>
             </>
           )}
-          {isGiteaManaged(app) && (app.canManageDeployment ?? app.relationship === 'owner') && (
+          {isGiteaManaged(app) && (app.canManageDeployment ?? (app.relationship === 'owner' || app.relationship === 'invited')) && (
             <AppCopyMenu key={app.id} app={app} />
           )}
         </div>

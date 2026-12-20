@@ -971,10 +971,11 @@ export function makeAppsRepo(host: any) {
           throw new ApiError(400, "validation_failed", "confirm copy deployment separately with copyDeploymentConfirmed: true");
         }
         const admin = await serviceRoleClient("confirm first deployment of a copy");
-        const { data, error } = await admin.from("apps").update({ copy_deployment_pending: false })
-          .eq("id", appId).eq("copy_deployment_pending", true).select(APP_COLUMNS).maybeSingle();
+        const { data: confirmed, error } = await admin.rpc("confirm_app_copy_deployment", {
+          p_app: appId, p_user: callerPermission.callerUserId,
+        });
         if (error) throw error;
-        return data ? this.presentApp(data) : this.getApp(appId);
+        return confirmed === true ? this.getApp(appId) : null;
       }
       if (patch.fcStatus === "deploy_error") {
         if (!patch.deployToken || patch.deployToken !== cur.deploy_token) {

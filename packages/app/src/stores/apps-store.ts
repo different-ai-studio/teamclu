@@ -786,21 +786,24 @@ export const useAppsStore = create<AppsState>((set, get) => ({
   openAppCopy: async (teamId, appId) => {
     const { useCurrentTeamStore } = await import("@/stores/current-team");
     const { useUIStore } = await import("@/stores/ui");
+    const key = appsCacheKey(teamId);
     if (useCurrentTeamStore.getState().team?.id !== teamId) {
       await useCurrentTeamStore.getState().switchToTeam(teamId);
     }
     const ensureActiveTeam = () => {
-      if (useCurrentTeamStore.getState().team?.id !== teamId) throw new Error("Destination team is no longer active");
+      if (useCurrentTeamStore.getState().team?.id !== teamId || appsCacheKey(teamId) !== key) {
+        throw new Error("Destination team is no longer active");
+      }
     };
     ensureActiveTeam();
-    await get().load(teamId, { force: true });
+    const copy = await getBackend().apps.getApp(appId);
     ensureActiveTeam();
-    if (!get().items.some((app) => app.id === appId)) {
-      const copy = await getBackend().apps.getApp(appId);
-      ensureActiveTeam();
-      if (!copy || copy.teamId !== teamId) throw new Error("Copied app is unavailable");
-      set((state) => ({ items: [...state.items.filter((app) => app.id !== appId), copy] }));
-    }
+    if (!copy || copy.teamId !== teamId) throw new Error("Copied app is unavailable");
+    set((state) => ({
+      teamId,
+      items: [copy, ...state.items.filter((app) => app.teamId === teamId && app.id !== appId)],
+      loadedKey: state.loadedKey === key ? state.loadedKey : null,
+    }));
     get().selectApp(appId);
     useUIStore.getState().setSidebarFilter({ kind: "apps" });
   },
