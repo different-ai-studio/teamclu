@@ -10,7 +10,8 @@ import {
 import {
   APP_MIGRATION_ADVISORY_NAMESPACE, appRoleName, appSchemaName, orgDatabaseName,
 } from "../provisioning/pg-name.js";
-import { ident, inspectSchema, literal, unsupported, type SchemaObject } from "./postgres-catalog.js";
+import { ident, inspectSchema, literal, type SchemaObject } from "./postgres-catalog.js";
+import { unsupported, validateSchemaDdl } from "./postgres-ddl.js";
 
 export interface CopyDatabaseApp { appId: string; orgId: string; slug: string }
 export interface SchemaSnapshot {
@@ -19,7 +20,8 @@ export interface SchemaSnapshot {
 }
 type Tx = postgres.TransactionSql;
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-const TIMEOUT = "15s";
+const TIMEOUT_MS = 15_000;
+const TIMEOUT = `${TIMEOUT_MS}ms`;
 
 function ownership(): never {
   throw new ApiError(409, "app_copy_schema_ownership", "The copy could not confirm database resource ownership.");
@@ -47,6 +49,8 @@ export function schemaSnapshotDigest(snapshot: SchemaSnapshot): string {
 }
 
 async function usingConnection<T>(url: string, signal: AbortSignal | undefined, fn: (db: ReturnType<typeof postgres>) => Promise<T>): Promise<T> {
+  const deadline = AbortSignal.timeout(TIMEOUT_MS);
+  signal = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const db = connectForProvisioning(url);
   const close = () => { void db.end({ timeout: 0 }).catch(() => {}); };
   signal?.addEventListener("abort", close, {once:true});
@@ -67,7 +71,9 @@ async function usingConnection<T>(url: string, signal: AbortSignal | undefined, 
 async function configure(tx: Tx) {
   // All interpolated catalog string literals use standard SQL escaping.
   await tx`select set_config('statement_timeout', ${TIMEOUT}, true),
-    set_config('transaction_timeout', ${TIMEOUT}, true), set_config('lock_timeout', '3s', true),
+    case when current_setting('transaction_timeout', true) is not null
+      then set_config('transaction_timeout', ${TIMEOUT}, true) end,
+    set_config('lock_timeout', '3s', true),
     set_config('standard_conforming_strings', 'on', true), set_config('search_path', 'pg_catalog', true)`;
 }
 async function lock(tx: Tx, schema: string) {
@@ -156,6 +162,7 @@ export async function restoreSchemaSnapshot(
   const {schema, role, database} = names(app);
   const tag = marker(jobId);
   signal?.throwIfAborted();
+  await validateSchemaDdl(snapshot.objects);
   // CREATE DATABASE is not transactional. It is the shared org database and
   // is never dropped by a copy, including on failure.
   await usingConnection(adminUrl, signal, async db => {

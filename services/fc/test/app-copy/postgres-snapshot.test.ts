@@ -130,3 +130,26 @@ test("aborts a fenced restore without writing a target after the fence is releas
   });
   assert.equal((await sql`select to_regnamespace(${sch}) is null as absent`)[0].absent, true);
 }));
+
+test("rejects late-bound catalog references and unverified functions in defaults and views", pg, () => fixture(async ({source, sql}) => {
+  const sch = appSchemaName(source.slug, source.appId);
+  await sql.unsafe(`alter table ${sch}.items add column dynamic_id bigint default nextval(to_regclass('${sch}.parent_id_seq'))`);
+  await assert.rejects(captureSchemaSnapshot(url!, source, [migration]), /unsupported/i);
+  await sql.unsafe(`alter table ${sch}.items drop column dynamic_id;
+    create view ${sch}.late_lookup as select pg_catalog.to_regclass('${sch}.items') as resolved`);
+  await assert.rejects(captureSchemaSnapshot(url!, source, [migration]), /unsupported/i);
+  await sql.unsafe(`drop view ${sch}.late_lookup;
+    create view ${sch}.late_lookup as select concat('${sch}', '.items')::regclass as resolved`);
+  await assert.rejects(captureSchemaSnapshot(url!, source, [migration]), /unsupported/i);
+  await sql.unsafe(`drop view ${sch}.late_lookup;
+    create view ${sch}.safe_projection as select count(*), max(id) from ${sch}.items`);
+  assert.ok(await captureSchemaSnapshot(url!, source, [migration]));
+}));
+
+test("rejects clustered indexes and custom replica identity instead of dropping those settings", pg, () => fixture(async ({source, sql}) => {
+  const sch = appSchemaName(source.slug, source.appId);
+  await sql.unsafe(`alter table ${sch}.items replica identity full`);
+  await assert.rejects(captureSchemaSnapshot(url!, source, [migration]), /unsupported/i);
+  await sql.unsafe(`alter table ${sch}.items replica identity default; alter table ${sch}.items cluster on items_pkey`);
+  await assert.rejects(captureSchemaSnapshot(url!, source, [migration]), /unsupported/i);
+}));

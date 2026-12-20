@@ -1,7 +1,7 @@
 import type postgres from "postgres";
-import { ApiError } from "../http-utils.js";
 import { LEDGER_TABLE } from "../provisioning/app-migrations.js";
 import { assertShareableCopyText } from "./git-snapshot.js";
+import { unsupported, validateSchemaDdl } from "./postgres-ddl.js";
 
 type Tx = postgres.TransactionSql;
 export const ident = (name: string) => '"' + name.replaceAll('"', '""') + '"';
@@ -10,10 +10,6 @@ export interface SchemaObject {
   kind: "enum" | "sequence" | "table" | "ownership" | "constraint" | "index" | "view";
   name: string;
   ddl: string;
-}
-
-export function unsupported(reason: string): never {
-  throw new ApiError(422, "app_copy_schema_unsupported", `Unsupported database schema: ${reason}.`);
 }
 
 export async function inspectSchema(tx: Tx, schema: string): Promise<SchemaObject[]> {
@@ -37,7 +33,7 @@ export async function inspectSchema(tx: Tx, schema: string): Promise<SchemaObjec
     )
     select (
       exists(select 1 from relations where relkind not in ('r','S','v','i') or relispartition
-        or relpersistence <> 'p' or relrowsecurity or relforcerowsecurity
+        or relpersistence <> 'p' or relrowsecurity or relforcerowsecurity or (relkind = 'r' and relreplident <> 'd')
         or reloptions is not null or reltablespace <> 0 or reloftype <> 0
         or (relkind = 'r' and relam <> (select oid from pg_am where amname = 'heap')))
       or exists(select 1 from types where typcategory <> 'A' and typtype <> 'e'
@@ -47,7 +43,7 @@ export async function inspectSchema(tx: Tx, schema: string): Promise<SchemaObjec
       or exists(select 1 from pg_policy p join relations r on r.oid = p.polrelid)
       or exists(select 1 from pg_attribute a join relations r on r.oid = a.attrelid join pg_type t on t.oid = a.atttypid
         where r.relkind = 'r' and a.attnum > 0 and not a.attisdropped
-        and (a.attoptions is not null or a.attstattarget is not null or a.attstorage <> t.typstorage or a.attcompression <> ''))
+        and (a.attoptions is not null or coalesce(a.attstattarget,-1) <> -1 or a.attstorage <> t.typstorage or a.attcompression <> ''))
       or exists(select 1 from pg_rewrite w join relations r on r.oid = w.ev_class where w.rulename <> '_RETURN')
       or exists(select 1 from pg_inherits i join relations r on r.oid in (i.inhrelid, i.inhparent))
       or exists(select 1 from pg_statistic_ext s join ns on ns.oid = s.stxnamespace)
@@ -61,7 +57,7 @@ export async function inspectSchema(tx: Tx, schema: string): Promise<SchemaObjec
       or exists(select 1 from pg_ts_dict d join ns on ns.oid = d.dictnamespace)
       or exists(select 1 from pg_ts_parser p join ns on ns.oid = p.prsnamespace)
       or exists(select 1 from pg_ts_template t join ns on ns.oid = t.tmplnamespace)
-      or exists(select 1 from pg_index i join relations r on r.oid = i.indexrelid where not i.indisvalid)
+      or exists(select 1 from pg_index i join relations r on r.oid = i.indexrelid where not i.indisvalid or i.indisclustered)
     ) as unsupported, exists(
       select 1 from roots x join pg_depend d on (d.classid,d.objid) = (x.classid,x.objid)
       cross join lateral pg_identify_object(d.refclassid,d.refobjid,d.refobjsubid) ref
@@ -179,5 +175,6 @@ export async function inspectSchema(tx: Tx, schema: string): Promise<SchemaObjec
     }
     if (initial === emitted.size) unsupported("view dependency");
   }
+  await validateSchemaDdl(objects);
   return objects;
 }
