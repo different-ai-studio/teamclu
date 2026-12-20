@@ -103,10 +103,11 @@ async function databasePresence(adminUrl: string, database: string, role: string
   });
 }
 
-async function readBaseline(tx: Tx, schema: string) {
+async function readBaseline(tx: Tx, schema: string, sourceRole?: string) {
   const table = `${ident(schema)}.${ident(LEDGER_TABLE)}`;
-  const [kind] = await tx<{ kind: string; inherited: boolean }[]>`select c.relkind as kind,
-    exists(select from pg_inherits i where i.inhrelid = c.oid or i.inhparent = c.oid) as inherited
+  const [kind] = await tx<{ kind: string; inherited: boolean; readable: boolean }[]>`select c.relkind as kind,
+    exists(select from pg_inherits i where i.inhrelid = c.oid or i.inhparent = c.oid) as inherited,
+    has_table_privilege(c.oid, 'SELECT') as readable
     from pg_class c where c.oid = to_regclass(${table})`;
   if (!kind) return [];
   if (kind.kind !== "r" || kind.inherited) invalidBaseline();
@@ -115,6 +116,9 @@ async function readBaseline(tx: Tx, schema: string) {
       and a.attnum > 0 and not a.attisdropped and a.atttypid = 'text'::regtype
       and a.attname in ('name','checksum')`;
   if (columns.length !== 2) invalidBaseline();
+  // A previously copied App owns its ledger. Use an existing SET grant only
+  // when the provisioner cannot read that source ledger directly.
+  if (!kind.readable && sourceRole) await asApp(tx,schema,sourceRole);
   return [...await tx.unsafe<SchemaSnapshot["migrations"]>(
     `select name, checksum from only ${table} order by name collate "C" limit 501`,
   )];
@@ -132,7 +136,7 @@ export async function captureSchemaSnapshot(
       if (!state.schemaExists && !state.roleExists) return null;
       if (!state.schemaExists || !state.roleExists || !state.applicationUsage) ownership();
       if (state.publicUsage) unsupported("public access to the source schema");
-      const baseline = await readBaseline(tx,schema);
+      const baseline = await readBaseline(tx,schema,role);
       const locked = new Map(migrations.map(file => [file.name, migrationChecksum(file.sql)]));
       if (baseline.length > 500 || new Set(baseline.map(row => row.name)).size !== baseline.length
         || baseline.some(row => !/^[0-9a-f]{64}$/.test(row.checksum) || locked.get(row.name) !== row.checksum)) invalidBaseline();
@@ -145,9 +149,9 @@ async function asApp(tx: Tx, schema: string, role: string) {
   await tx`select set_config('search_path', ${ident(schema)}, true)`;
 }
 async function checkRestored(tx: Tx, schema: string, role: string, snapshot: SchemaSnapshot) {
+  await asApp(tx,schema,role);
   const actual = {objects:await inspectSchema(tx,schema), migrations:await readBaseline(tx,schema)};
   if (schemaSnapshotDigest(actual) !== schemaSnapshotDigest(snapshot)) changed();
-  await asApp(tx,schema,role);
   for (const table of actual.objects.filter(o => o.kind === "table")) {
     const [result] = await tx.unsafe<{ occupied: boolean }[]>(
       `select exists (select 1 from only ${ident(schema)}.${ident(table.name)}) as occupied`,
@@ -185,7 +189,19 @@ export async function restoreSchemaSnapshot(
     // A concurrent foreign resource must never receive permissions or a new
     // password. Ordinary deployment enables login with a fresh password later.
     await tx.unsafe(`create schema ${ident(schema)}`);
+    const [{selfGrant}] = await tx<{selfGrant: string | null}[]>`
+      select current_setting('createrole_self_grant', true) as "selfGrant"
+    `;
+    // PostgreSQL 16+ grants the creator ADMIN, but not SET, by default.
+    // Grant SET for this new role only, without inheriting its privileges.
+    if (selfGrant !== null) await tx`select set_config('createrole_self_grant', 'set', true)`;
     await tx.unsafe(`create role ${ident(role)} nologin`);
+    if (selfGrant === null) {
+      // Older versions have no separate SET membership option.
+      await tx.unsafe(`grant ${ident(role)} to current_user`);
+    } else {
+      await tx`select set_config('createrole_self_grant', ${selfGrant}, true)`;
+    }
     await ensureAppSchema(async ddl => { await tx.unsafe(ddl); }, {
       appId:app.appId,slug:app.slug,baseUrl:url,password:"",preserveExistingPassword:true,
     });
