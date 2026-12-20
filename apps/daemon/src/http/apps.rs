@@ -40,7 +40,7 @@ use axum::{extract::State, Json};
 use serde::{Deserialize, Serialize};
 
 use super::auth::{require_scope, Principal};
-use super::errors::HttpError;
+use super::errors::{ErrorCode, HttpError};
 use super::state::HttpState;
 
 /// The daemon's data root for per-app checkouts: `teams/<active>/apps`.
@@ -720,8 +720,25 @@ pub async fn seed_app(
     }))
 }
 
+#[cfg(test)]
+#[test]
+fn missing_git_has_a_dedicated_problem_code() {
+    let err = anyhow::anyhow!(crate::sync::app_git::GIT_NOT_INSTALLED)
+        .context("could not initialize app");
+    assert_eq!(map_seed_error(err).code, ErrorCode::GitNotInstalled);
+}
+
 fn map_seed_error(err: anyhow::Error) -> HttpError {
     let msg = format!("{err}");
+    if err
+        .chain()
+        .any(|e| e.to_string() == crate::sync::app_git::GIT_NOT_INSTALLED)
+    {
+        return HttpError::new(
+            ErrorCode::GitNotInstalled,
+            "Git is required to download app code",
+        );
+    }
     if msg.contains("deployKeyPem requires")
         || msg.contains("git repo URL")
         || msg.starts_with("git clone failed")

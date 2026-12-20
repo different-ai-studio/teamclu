@@ -785,6 +785,8 @@ export interface SeedAppResult {
   outcome: SeedAppOutcome
   /** Where the app's files landed. Null unless the seed succeeded. */
   workdir: string | null
+  /** Stable problem code when the daemon identifies a recoverable failure. */
+  errorCode?: string
   /** Why it failed, for the toast. Null unless the outcome is `failed`. */
   error: string | null
 }
@@ -855,7 +857,8 @@ export async function cloneDaemonApp(
       return { outcome: "unreachable", workdir: null, error: null }
     }
     console.warn('[daemon-local-client] app clone failed:', result.error)
-    return { outcome: "failed", workdir: null, error: problemDetailFromErrorBody(result.error).detail || null }
+    const { code, detail } = problemDetailFromErrorBody(result.error)
+    return { outcome: "failed", workdir: null, error: detail || null, ...(code === 'git_not_installed' ? { errorCode: code } : {}) }
   } catch (err) {
     console.warn('[daemon-local-client] app clone unavailable (non-fatal):', err)
     return { outcome: "unreachable", workdir: null, error: null }
@@ -906,7 +909,8 @@ export async function seedDaemonApp(
       return { outcome: "unreachable", workdir: null, error: null }
     }
     console.warn('[daemon-local-client] app seed failed (non-fatal):', result.error)
-    return { outcome: "failed", workdir: null, error: problemDetailFromErrorBody(result.error).detail || null }
+    const { code, detail } = problemDetailFromErrorBody(result.error)
+    return { outcome: "failed", workdir: null, error: detail || null, ...(code === 'git_not_installed' ? { errorCode: code } : {}) }
   } catch (err) {
     console.warn('[daemon-local-client] app seed unavailable (non-fatal):', err)
     return { outcome: "unreachable", workdir: null, error: null }

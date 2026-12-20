@@ -1801,6 +1801,10 @@
     "viewHistory": "View history"
   },
   "apps": {
+    "gitRequired": "Git is required",
+    "installGit": "Install Git",
+    "gitInstallBusy": "Another dependency installation is in progress. Try again when it finishes.",
+    "gitInstallLinux": "Install Git in a terminal (for example, sudo apt install git), then retry.",
     "copy": {
       "actions": "App actions",
       "title": "Copy to team",

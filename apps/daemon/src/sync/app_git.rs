@@ -20,8 +20,10 @@ pub const ERR_DIRTY: &str = "uncommitted or unpushed changes; commit and push fi
 pub const ERR_PUSH_REJECTED: &str =
     "origin has commits this checkout does not; pull and resolve them, then deploy again";
 pub const ERR_DEPLOY_DIRTY: &str = "The app checkout has uncommitted changes.";
-pub const ERR_DEPLOY_CHECKOUT_MOVED: &str = "The app checkout is no longer at the commit checked for this deployment.";
-pub const ERR_DEPLOY_REMOTE_MOVED: &str = "The remote repository changed after the deployment check.";
+pub const ERR_DEPLOY_CHECKOUT_MOVED: &str =
+    "The app checkout is no longer at the commit checked for this deployment.";
+pub const ERR_DEPLOY_REMOTE_MOVED: &str =
+    "The remote repository changed after the deployment check.";
 pub const ERR_SHA_NOT_ON_REMOTE: &str = "git commit not found on remote";
 pub const ERR_INVALID_SHA: &str = "gitCommitSha must be a 7–40 character hex object id";
 
@@ -96,8 +98,27 @@ fn git_bin() -> PathBuf {
     ))
 }
 
-fn base_command(cwd: &Path, ssh: Option<&SshEnv>) -> Command {
-    let mut cmd = Command::new(git_bin());
+pub const GIT_NOT_INSTALLED: &str = "git_not_installed";
+
+pub fn app_git_binary() -> anyhow::Result<PathBuf> {
+    crate::runtime::well_known_bin::find_app_git().ok_or_else(|| anyhow::anyhow!(GIT_NOT_INSTALLED))
+}
+
+pub fn check_git_output(out: Output) -> anyhow::Result<Output> {
+    if cfg!(target_os = "macos") && !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if stderr.lines().any(|line| {
+            line.starts_with("xcrun: error: invalid active developer path")
+                || line.starts_with("xcode-select: note: No developer tools were found")
+        }) {
+            anyhow::bail!(GIT_NOT_INSTALLED);
+        }
+    }
+    Ok(out)
+}
+
+fn base_command(cwd: &Path, ssh: Option<&SshEnv>) -> anyhow::Result<Command> {
+    let mut cmd = Command::new(app_git_binary()?);
     cmd.no_window()
         .current_dir(cwd)
         .env("PATH", crate::runtime::well_known_bin::augmented_path())
@@ -119,7 +140,7 @@ fn base_command(cwd: &Path, ssh: Option<&SshEnv>) -> Command {
     } else {
         cmd.env("GIT_SSH_COMMAND", "ssh -oBatchMode=yes");
     }
-    cmd
+    Ok(cmd)
 }
 
 /// `remote.origin.url` exactly as stored — before any `insteadOf` rewrite.
@@ -145,15 +166,25 @@ fn raw_origin_url(cwd: &Path) -> Option<String> {
 }
 
 fn run_git(cwd: &Path, ssh: Option<&SshEnv>, args: &[&str]) -> anyhow::Result<Output> {
-    output_of(base_command(cwd, ssh), args)
+    output_of(base_command(cwd, ssh)?, args)
 }
 
 fn output_of(mut cmd: Command, args: &[&str]) -> anyhow::Result<Output> {
-    cmd.args(args)
+    let out = cmd
+        .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
-        .map_err(|e| anyhow::anyhow!("could not run git: {e}"))
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound
+                && crate::runtime::well_known_bin::find_app_git().is_none()
+            {
+                anyhow::anyhow!(GIT_NOT_INSTALLED)
+            } else {
+                anyhow::anyhow!("could not run git: {e}")
+            }
+        })?;
+    check_git_output(out)
 }
 
 fn ensure_success(out: &Output, context: &str) -> anyhow::Result<()> {
@@ -207,7 +238,7 @@ const CONFIG_LOCK_RETRY_DELAY: Duration = Duration::from_millis(150);
 fn run_git_config_write(cwd: &Path, ssh: Option<&SshEnv>, args: &[&str]) -> anyhow::Result<Output> {
     retry_on_config_lock(
         || {
-            let mut cmd = base_command(cwd, ssh);
+            let mut cmd = base_command(cwd, ssh)?;
             cmd.env("LC_ALL", "C");
             output_of(cmd, args)
         },

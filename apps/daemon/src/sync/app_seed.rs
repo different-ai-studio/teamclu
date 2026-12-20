@@ -57,6 +57,9 @@ pub fn seed_app_repo(
     vars: &TemplateVars<'_>,
     git_push: Option<&SeedGitPush<'_>>,
 ) -> anyhow::Result<SeedOutcome> {
+    if git_push.is_some() {
+        app_git::app_git_binary()?;
+    }
     write_template(workdir, vars)?;
     let Some(push) = git_push else {
         return Ok(SeedOutcome {
