@@ -1,5 +1,7 @@
 import { ApiError } from "../http-utils.js";
 import { slugify } from "../supabase-repo/shared.js";
+import type { SchemaSnapshot } from "./postgres-snapshot.js";
+import type { CopySource } from "./runner.js";
 import type { CopyJob, CopyRequest, CopyResources, CopyStage, CopyStatus } from "./contract.js";
 
 interface StoreResponse {
@@ -90,6 +92,11 @@ function read({ data, error }: StoreResponse): unknown {
       throw new ApiError(409, "app_copy_idempotency_conflict", "This key was used for a different request.");
     case "app_copy_pending_database_mode":
       throw new ApiError(409, "app_copy_pending_database_mode", "Deploy the current app database type before copying.");
+    case "app_copy_invalid_checkpoint":
+    case "app_copy_immutable_resources":
+      throw new ApiError(409, "app_copy_invalid_checkpoint", "Invalid copy job checkpoint.");
+    case "app_copy_snapshot_invalid":
+      throw new ApiError(409, "app_copy_snapshot_invalid", "Stored copy snapshot could not be verified.");
     case "app_copy_source_changed":
       throw new ApiError(409, "app_copy_source_changed", "Source app configuration changed during copying.");
     case "app_copy_lease_lost":
@@ -134,18 +141,26 @@ export class CopyStore {
     return jobFrom(read(await this.client.rpc("app_copy_claim", { p_until: leaseUntil.toISOString() })));
   }
 
-  async checkpoint(id: string, leaseToken: string, stage: CopyStage, resources: CopyResources): Promise<CopyJob> {
-    return requireJob(read(await this.client.rpc("app_copy_checkpoint", {
-      p_id: id, p_token: leaseToken, p_stage: stage, p_resources: resources,
+  async source(id: string): Promise<CopySource | null> {
+    return read(await this.client.rpc("app_copy_worker_source", {p_app: id})) as CopySource | null;
+  }
+
+  async snapshot(id: string, leaseToken: string): Promise<SchemaSnapshot | null> {
+    return read(await this.client.rpc("app_copy_worker_snapshot", {p_id: id, p_token: leaseToken})) as SchemaSnapshot | null;
+  }
+
+  async checkpoint(id: string, leaseToken: string, stage: CopyStage, resources: CopyResources, snapshot?: SchemaSnapshot): Promise<CopyJob> {
+    return requireJob(read(await this.client.rpc("app_copy_worker_checkpoint", {
+      p_id: id, p_token: leaseToken, p_stage: stage, p_resources: resources, p_snapshot: snapshot ?? null,
     })));
   }
 
   async publish(id: string, leaseToken: string): Promise<CopyJob> {
-    return requireJob(read(await this.client.rpc("app_copy_publish", { p_id: id, p_token: leaseToken })));
+    return requireJob(read(await this.client.rpc("app_copy_worker_publish", { p_id: id, p_token: leaseToken })));
   }
 
-  async fail(id: string, leaseToken: string, errorCode: string): Promise<CopyJob> {
-    return this.transition(id, leaseToken, "fail", errorCode, null);
+  async fail(id: string, leaseToken: string, errorCode: string, nextRun?: Date): Promise<CopyJob> {
+    return this.transition(id, leaseToken, "fail", errorCode, nextRun?.toISOString() ?? null);
   }
 
   async retry(id: string, leaseToken: string, nextRun: Date): Promise<CopyJob> {

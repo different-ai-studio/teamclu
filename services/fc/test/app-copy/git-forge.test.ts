@@ -65,3 +65,19 @@ test("refuses a missing, reused, or privileged source credential before pinning 
     assert.ok(calls.every(url => url === `${config.url}/api/v1/repos/${owner}/${repo}`));
   }
 });
+
+test("waits for the owned target repository to become readable in Gitea REST", async () => {
+  let empty = true;
+  let branch = "1".repeat(40);
+  const target = {appId, orgId, jobId, owner};
+  const forge = makeGitCopyForge(config, {sourceReadToken, fetch: async (url, init) => {
+    assert.equal(new Headers(init?.headers).get("authorization"), `token ${config.token}`);
+    if (String(url).endsWith("/branches/main")) return Response.json({commit: {id:branch}});
+    return Response.json({name:repo, private:true, empty, default_branch:"main", description:`TeamClu app copy job ${jobId}`});
+  }});
+  await assert.rejects(() => forge.verifyTarget(target, branch), {code:"app_copy_git_unavailable"});
+  empty = false;
+  await forge.verifyTarget(target, branch);
+  branch = "2".repeat(40);
+  await assert.rejects(() => forge.verifyTarget(target, "1".repeat(40)), {code:"app_copy_target_conflict"});
+});

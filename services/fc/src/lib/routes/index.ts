@@ -1,3 +1,4 @@
+import type { AppCopyTick } from "../app-copy/runtime.js";
 import { registerDiagnostics } from "./diagnostics.js";
 import { registerAuth } from "./auth.js";
 import { registerSso } from "./sso.js";
@@ -37,7 +38,7 @@ import { registerOrgRoles } from "./org-roles.js";
 import { registerAdmin } from "./admin.js";
 import { registerWikiMaintainer } from "./wiki-maintainer.js";
 
-export function registerAllRoutes(router, appCopyAvailable?: () => boolean) {
+export function registerAllRoutes(router, appCopyAvailable?: () => boolean, appCopyTick?: AppCopyTick) {
   registerAuth(router);
   // Owns /v1/auth/sso/* and /v1/teams/:teamId/sso/*; the team-scoped half must
   // precede workspaces' broader team match, like every team module below.
@@ -46,7 +47,7 @@ export function registerAllRoutes(router, appCopyAvailable?: () => boolean) {
   registerAccount(router);
   registerTeams(router);
   registerSessions(router);
-  registerApps(router, appTickDeps({ forgeHeartbeat: forgeHeartbeatFromEnv(), appCopyAvailable }));
+  registerApps(router, appTickDeps({ forgeHeartbeat: forgeHeartbeatFromEnv(), appCopyAvailable, appCopyTick }));
   registerAppGitRoutes(router);
   registerGit(router);
   registerMessages(router);

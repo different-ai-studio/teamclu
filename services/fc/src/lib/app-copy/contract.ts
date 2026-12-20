@@ -22,6 +22,10 @@ export interface CopyResources {
   sourceCommitSha?: string;
   sourceOrgId?: string;
   sourceSlug?: string;
+  sourceInfraProfile?: string | null;
+  sourceGitOwner?: string;
+  targetInfraProfile?: string | null;
+  targetGitOwner?: string;
   snapshotRef?: string;
   snapshotChecksum?: string;
   remoteUrl?: string;

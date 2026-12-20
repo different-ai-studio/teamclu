@@ -494,8 +494,8 @@ export function makeAppsRepo(host: any) {
    * no cloud resources anywhere is placed: once a function exists, the column
    * says where, and only an explicit relocation moves it.
    */
-  async function placeFirstDeploy(app: { id: string; org_id?: string | null; infra_profile?: string | null; fc_function_name?: string | null; fc_endpoint?: string | null }) {
-    if (app.fc_function_name || app.fc_endpoint || normalizeInfraProfile(app.infra_profile)) return;
+  async function placeFirstDeploy(app: { id: string; copy_infra_pinned?: boolean; org_id?: string | null; infra_profile?: string | null; fc_function_name?: string | null; fc_endpoint?: string | null }) {
+    if (app.copy_infra_pinned || app.fc_function_name || app.fc_endpoint || normalizeInfraProfile(app.infra_profile)) return;
     const profile = orgInfraProfile(app.org_id);
     if (!profile) return;
     envFor({ infra_profile: profile });
@@ -1306,7 +1306,7 @@ export function makeAppsRepo(host: any) {
 
     async preflightAppDeploy(appId: string, input: { revision?: string; gitCommitSha?: string; declaration?: unknown; migrationIntent?: boolean }) {
       const { data: found, error } = await supabase.from("apps")
-        .select("id, org_id, infra_profile, slug, app_code, function_naming_mode, fc_function_name, fc_endpoint, env_deployed_at, start_spec, provision_status, deployed_revision, fc_status, deploy_started_at, deploy_token, deploy_attempt_id")
+        .select("id, org_id, infra_profile, copy_infra_pinned, slug, app_code, function_naming_mode, fc_function_name, fc_endpoint, env_deployed_at, start_spec, provision_status, deployed_revision, fc_status, deploy_started_at, deploy_token, deploy_attempt_id")
         .eq("id", appId).maybeSingle();
       if (error) throw error;
       if (!found) return null;

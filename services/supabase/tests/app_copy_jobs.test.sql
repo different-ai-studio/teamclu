@@ -1,5 +1,5 @@
 begin;
-select plan(42);
+select plan(54);
 
 insert into public.orgs (id, name) values
   ('00000000-0000-0000-0064-0000000000fa', 'P2.3 org A'),
@@ -148,5 +148,41 @@ update amux.app_copy_jobs set status = 'running', stage = 'verified', lease_toke
 delete from amux.app_grants where principal_user_id = '00000000-0000-0000-0064-000000000102';
 select throws_ok($$ select amux.app_copy_publish((select id from copy_revoked),
   (select lease_token from amux.app_copy_jobs where id in (select id from copy_revoked))) $$, '42501', 'app_copy_not_authorized');
+
+select ok(not has_table_privilege('authenticated', 'amux.app_copy_snapshots', 'SELECT'), 'schema artifact is private');
+select ok(not has_function_privilege('service_role', 'amux.app_copy_publish(uuid,uuid)', 'EXECUTE'), 'worker cannot bypass fitted publish RPC');
+select ok(not has_function_privilege('service_role', 'amux.app_copy_checkpoint(uuid,uuid,text,jsonb)', 'EXECUTE'), 'worker cannot bypass atomic snapshot checkpoint RPC');
+select set_config('request.jwt.claim.sub','00000000-0000-0000-0064-000000000101',true);
+set local role authenticated;
+select throws_ok($$ update amux.apps set copy_infra_pinned = true where id = '00000000-0000-0000-0064-000000000301' $$,
+  '42501', 'app_copy_flags_platform_only');
+select throws_ok($$ update amux.apps set copy_deployment_pending = true where id = '00000000-0000-0000-0064-000000000301' $$,
+  '42501', 'app_copy_flags_platform_only');
+reset role;
+
+create temp table copy_worker as select * from pg_temp.enqueue('worker', 'Worker');
+create temp table worker_claim as select * from amux.app_copy_claim(clock_timestamp() + interval '1 minute');
+select is((select id from worker_claim), (select id from copy_worker), 'worker claim belongs to prepared job');
+select is((amux.app_copy_worker_checkpoint((select id from worker_claim), (select lease_token from worker_claim), 'snapshot_pinned',
+  '{"sourceCommitSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sourceOrgId":"00000000-0000-0000-0064-0000000000fa","sourceSlug":"copy-source","sourceInfraProfile":null,"sourceGitOwner":"source","targetInfraProfile":null,"targetGitOwner":"target"}',
+  null)).attempts, 0, 'successful stage resets retry allowance');
+select throws_ok($$ select amux.app_copy_worker_checkpoint((select id from worker_claim), (select lease_token from worker_claim), 'snapshot_validated',
+  '{"targetGitOwner":"foreign","treeId":"cccccccccccccccccccccccccccccccccccccccc"}',null) $$, '22023','app_copy_invalid_checkpoint');
+select is((amux.app_copy_worker_checkpoint((select id from worker_claim), (select lease_token from worker_claim), 'snapshot_validated',
+  jsonb_build_object('treeId',repeat('c',40),'snapshotRef',(select id from worker_claim)::text,'snapshotChecksum',repeat('d',64)),
+  '{"objects":[],"migrations":[]}')).stage, 'snapshot_validated', 'artifact committed with checkpoint');
+select is(amux.app_copy_worker_snapshot((select id from worker_claim), (select lease_token from worker_claim)),
+  '{"objects":[],"migrations":[]}'::jsonb, 'current lease can read stored artifact');
+select amux.app_copy_worker_checkpoint((select id from worker_claim), (select lease_token from worker_claim), 'git_ready',
+  '{"remoteUrl":"ssh://git@git.example.test/target","targetCommitSha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}',null);
+select amux.app_copy_worker_checkpoint((select id from worker_claim), (select lease_token from worker_claim), 'schema_ready',
+  '{"schemaProvisioned":true}',null);
+select amux.app_copy_worker_checkpoint((select id from worker_claim), (select lease_token from worker_claim), 'verified', '{}',null);
+select is((amux.app_copy_worker_publish((select id from worker_claim), (select lease_token from worker_claim))).status,
+  'succeeded', 'worker publishes verified pinned database copy');
+select ok((select copy_infra_pinned and copy_deployment_pending and infra_profile is null
+  from amux.apps where id = (select target_app_id from worker_claim))
+  and not exists(select 1 from amux.app_copy_snapshots where job_id = (select id from worker_claim)),
+  'publication pins even a default profile, sets the deployment gate, and releases snapshot');
 select * from finish();
 rollback;

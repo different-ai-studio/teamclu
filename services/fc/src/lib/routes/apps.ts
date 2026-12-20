@@ -727,6 +727,11 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     const client = tickDeps.createServiceRoleClient();
     // Background jobs share the existing 55-second heartbeat request window.
     const started = Date.now();
+    // Copy has independent leases and provider deadlines. Running it alongside
+    // the existing work preserves the cron/undeploy/forge sequence and budgets.
+    const copy = tickDeps.appCopyTick?.(started + 54_000).catch(() => {
+      console.warn("App copy heartbeat could not advance its jobs.");
+    });
     // The forge's first slot (deploy key expiry) runs before the platform's jobs.
     const forgeBefore = forgeHeartbeat?.before ? await forgeHeartbeat.before(client, started) : {};
     const cleanup = await runAppUndeployTick({ store: makeUndeployStore(client), deps: (profile: string | null) => tickDeps.makeAppUndeployDeps(profile), maxTickMs: 25_000 });
@@ -735,6 +740,7 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     const forgeAfter = forgeHeartbeat?.after
       ? await forgeHeartbeat.after(client, started, tickDeps.now?.() ?? new Date())
       : {};
+    await copy;
     return { body: { ...out, cleanup, ...forgeBefore, ...forgeAfter } };
   });
 

@@ -1,0 +1,133 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { CopyLeaseLost } from "../../src/lib/app-copy/store.js";
+import { ApiError } from "../../src/lib/http-utils.js";
+import type { SchemaSnapshot } from "../../src/lib/app-copy/postgres-snapshot.js";
+import type { CopyJob } from "../../src/lib/app-copy/contract.js";
+import { runAppCopyTick, type CopyRunnerDeps, type CopyRunnerStore } from "../../src/lib/app-copy/runner.js";
+
+function fixture() {
+  let job = {
+    id: "job", userId: "user", sourceAppId: "source", targetAppId: "target", targetTeamId: "team",
+    targetOrgId: "target-org", targetSlug: "target-slug", sourceType: "data_app", status: "queued", stage: "queued",
+    leaseToken: "lease", leaseUntil: new Date(Date.now() + 120_000).toISOString(), attempts: 0, resources: {},
+  } as CopyJob;
+  let schema: SchemaSnapshot | null = null;
+  let released = false;
+  const calls: string[] = [];
+  const store: CopyRunnerStore = {
+    async claim() { released = false; job = {...job, status: job.status === "cleanup_pending" ? job.status : "running", attempts: job.attempts + 1}; return job; },
+    async authorize() { return true; },
+    async source() { return {appId:"source",orgId:"source-org",slug:"source-slug",infraProfile:null,gitRemoteUrl:"ssh://git@git.example/owner/source.git",gitAuthKind:"gitea_deploy_key"}; },
+    async checkpoint(_id, _lease, stage, resources, artifact) {
+      if (artifact) schema = artifact;
+      job = {...job, stage, resources: {...job.resources,...resources}, attempts: 0};
+      calls.push(stage);
+      return job;
+    },
+    async snapshot() { return schema; },
+    async get() { return job; },
+    async publish() { calls.push("publish"); job = {...job,status:"succeeded",stage:"complete"}; return job; },
+    async fail(_id,_lease,errorCode) { calls.push("fail"); job = {...job,status:"cleanup_pending",stage:"cleanup",errorCode}; return job; },
+    async retry() { released = true; calls.push("retry"); return job; },
+    async markCleaned() { calls.push("cleaned"); job = {...job,status:"failed"}; return job; },
+  };
+  const expected: SchemaSnapshot = { objects: [], migrations: [] };
+  const deps: CopyRunnerDeps = {
+    store, targetProfile: () => "target-profile", adminUrl: () => "pg",
+    git: {
+      targetOwner: () => "target-owner",
+      async pinSource() { calls.push("pin"); return { commitSha:"a".repeat(40), defaultBranch:"main" }; },
+      async inspectSource() { calls.push("inspect"); return { treeId:"b".repeat(40), migrations:[] }; },
+      async transfer(source,sha,target,tree) {
+        assert.equal(source.appId,"source"); assert.equal(target.appId,"target");
+        assert.equal(target.owner,"target-owner"); assert.equal(sha,"a".repeat(40)); assert.equal(tree,"b".repeat(40));
+        calls.push("transfer"); return { treeId:tree,targetCommitSha:"c".repeat(40),remoteUrl:"ssh://git@git.example/target-owner/target.git" };
+      },
+      async verifyTarget(target, sha) { assert.equal(target.appId,"target"); assert.equal(sha,"c".repeat(40)); calls.push("git verify"); },
+      async cleanup(target) { assert.equal(target.appId,"target"); calls.push("git cleanup"); },
+    },
+    db: {
+      async captureSchemaSnapshot() { calls.push("capture"); return structuredClone(expected); },
+      async restoreSchemaSnapshot(_url, target) { assert.equal(target.appId,"target"); calls.push("restore"); },
+      async verifySchemaSnapshot() { calls.push("verify"); },
+      async cleanupSchemaSnapshot(_url, target) { assert.equal(target.appId,"target"); calls.push("schema cleanup"); },
+    },
+  };
+  return {deps, calls, tick: () => runAppCopyTick(deps, Date.now()+60_000), job: () => job,
+    release: () => released};
+}
+
+test("copy reuses pinned source and artifact after unknown Git write and database restore results", async () => {
+  const f = fixture();
+  const transfer = f.deps.git.transfer;
+  const restore = f.deps.db.restoreSchemaSnapshot;
+  let transferLost = true, restoreLost = true;
+  f.deps.git.transfer = async (...args) => {
+    const result = await transfer(...args);
+    if (transferLost) { transferLost = false; throw new Error("response lost"); }
+    return result;
+  };
+  f.deps.db.restoreSchemaSnapshot = async (...args) => {
+    await restore(...args);
+    if (restoreLost) { restoreLost = false; throw new Error("response lost"); }
+  };
+  await f.tick();
+  assert.equal(f.job().stage,"snapshot_validated");
+  await f.tick();
+  assert.equal(f.job().stage,"git_ready");
+  await f.tick();
+  assert.equal(f.job().status,"succeeded");
+  assert.equal(f.calls.filter(x=>x==="pin").length,1);
+  assert.equal(f.calls.filter(x=>x==="capture").length,1);
+  assert.equal(f.calls.filter(x=>x==="transfer").length,2);
+  assert.equal(f.calls.filter(x=>x==="restore").length,2);
+});
+
+test("unknown publication result cannot trigger cleanup after publication committed", async () => {
+  const f = fixture();
+  const publish = f.deps.store.publish;
+  f.deps.store.publish = async (...args) => { await publish(...args); throw new Error("response lost"); };
+  await f.tick();
+  assert.equal(f.job().status,"succeeded");
+  assert.ok(!f.calls.includes("git cleanup") && !f.calls.includes("fail"));
+});
+
+test("revoked requester stops before reading source and ownership conflict holds cleanup", async () => {
+  const f = fixture();
+  const transfer = f.deps.git.transfer;
+  f.deps.git.transfer = async (...args) => { await transfer(...args); throw new ApiError(409,"app_copy_target_conflict","foreign repo"); };
+  await f.tick();
+  assert.equal(f.job().status,"cleanup_pending");
+  f.deps.store.authorize = async () => false;
+  f.deps.git.cleanup = async () => { throw new ApiError(409,"app_copy_target_conflict","foreign repo"); };
+  await f.tick();
+  assert.equal(f.job().status,"cleanup_pending");
+  assert.ok(f.release());
+  assert.ok(!f.calls.includes("publish"));
+  const revoked = fixture();
+  revoked.deps.store.authorize = async () => false;
+  await revoked.tick();
+  assert.ok(!revoked.calls.includes("pin"));
+  assert.equal(revoked.job().errorCode,"app_copy_not_authorized");
+});
+
+test("stale worker and failed verification never publish, unknown delete results retain the cleanup stage", async () => {
+  const stale = fixture();
+  stale.deps.store.checkpoint = async () => { throw new CopyLeaseLost(); };
+  await stale.tick();
+  assert.ok(!stale.calls.includes("publish") && !stale.calls.includes("fail"));
+  const f = fixture();
+  f.deps.git.verifyTarget = async () => { throw new ApiError(409,"app_copy_target_conflict","target changed"); };
+  await f.tick();
+  assert.equal(f.job().status,"cleanup_pending");
+  const cleanGit = f.deps.git.cleanup;
+  f.deps.git.cleanup = async (...args) => { await cleanGit(...args); throw new Error("delete response lost"); };
+  await f.tick();
+  assert.equal(f.job().status,"cleanup_pending");
+  f.deps.git.cleanup = cleanGit;
+  await f.tick();
+  assert.equal(f.job().status,"failed");
+  assert.ok(!f.calls.includes("publish"));
+  assert.equal(f.calls.filter(x=>x==="schema cleanup").length,2);
+});

@@ -521,6 +521,7 @@ services:
       # entrance. A value in .env would be either unreachable or 404.
       GITEA_URL: "http://caddy:8081"
       GITEA_TOKEN: "${GITEA_TOKEN:-}"
+      GITEA_APP_COPY_READ_TOKEN: "${GITEA_APP_COPY_READ_TOKEN:-}"
       GITEA_OWNER: "${GITEA_OWNER:-}"
       # Per-account Gitea auth (docs/specs/2026-11-16-app-platform-identity-design.md).
       # "on": new apps get their repo under their TeamClu org, app access is

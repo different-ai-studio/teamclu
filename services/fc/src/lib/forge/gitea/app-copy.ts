@@ -27,6 +27,7 @@ type Repo = {
   private?: boolean;
   ssh_url?: string;
   default_branch?: string;
+  empty?: boolean;
   permissions?: { pull?: boolean; push?: boolean; admin?: boolean };
 };
 
@@ -198,6 +199,16 @@ export function makeGitCopyForge(config: GiteaConfig, options: {
         gitRemote(owner, source.appId, "source"), sha, gitRemote(target.owner, target.appId, "target"), TARGET_BRANCH, expectedTree, signal,
       );
       return { ...result, remoteUrl };
+    },
+
+    async verifyTarget(target: GitCopyTarget, expectedCommit: string, signal?: AbortSignal): Promise<void> {
+      const repo = await readTarget(target, signal);
+      if (!repo || repo.empty === true) unavailable();
+      if (repo.default_branch !== TARGET_BRANCH || !COPY_GIT_OBJECT_ID.test(expectedCommit)) targetConflict();
+      const response = await api(`${apiRepo(target.owner, target.appId)}/branches/${TARGET_BRANCH}`, signal);
+      if (!response.ok) unavailable();
+      const branch = await response.json().catch(() => unavailable()) as { commit?: { id?: string } };
+      if (branch.commit?.id !== expectedCommit) targetConflict();
     },
 
     async cleanup(target: GitCopyTarget, signal?: AbortSignal): Promise<void> {
