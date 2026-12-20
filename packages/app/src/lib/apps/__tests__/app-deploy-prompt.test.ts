@@ -1,7 +1,6 @@
 import { createElement } from 'react'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { AppDeployActions } from '@/components/apps/AppDeployActions'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createStore } from 'zustand/vanilla'
 import { buildStructuredMentionLines } from '@/lib/actor/outgoing-mention-content'
@@ -111,6 +110,7 @@ describe('requestAgentDeploy', () => {
   it('sends the safe deployment instructions when the desktop button is clicked', async () => {
     mocks.activeSessionId = 's-open'
     apps.setState({ appIdBySessionId: { 's-open': app.id } })
+    const { AppDeployActions } = await import('@/components/apps/AppDeployActions')
     render(createElement(AppDeployActions, { app: { ...app, provisionStatus: 'ready' } }))
 
     await userEvent.click(screen.getByTestId('app-deploy-actions-deploy'))

@@ -4325,6 +4325,62 @@ const APP_GIT_TOKEN = preflightAppDeploy("app-1", APP_GIT_SHA, APP_DECLARATION, 
   { region: "cn-hangzhou", capabilities: [{ arn: "acs:fc:cn-hangzhou:official:layers/Nodejs20/versions/3", region: "cn-hangzhou", compatibleRuntime: ["custom.debian10"], teamcluDeployable: "teamcluDeployable" } as any], catalogComplete: true }).token;
 const APP_GIT_DEPLOY = { gitCommitSha: APP_GIT_SHA, revision: APP_GIT_SHA, declaration: APP_DECLARATION, preflightToken: APP_GIT_TOKEN };
 Object.assign(APP_ROW, { start_spec: null, deploy_token: APP_PREFLIGHT_TOKEN });
+test("copied app requires explicit admin confirmation before provider work", async () => {
+  const calls: any[] = [];
+  const db = appsSupabase({ calls, seed: { apps: [{ ...APP_ROW, provision_status: "ready", copy_deployment_pending: true }] } });
+  let escalations = 0;
+  let stillAuthorized = true;
+  const admin = db.serviceRole();
+  const rpc = admin.rpc;
+  admin.rpc = async (name: string, args: any) => {
+    if (name !== "confirm_app_copy_deployment") return rpc(name, args);
+    assert.deepEqual(args, { p_app: "app-1", p_user: "user-app-1" });
+    if (!stillAuthorized) return { data: false, error: null };
+    await admin.from("apps").update({ copy_deployment_pending: false }).eq("id", "app-1");
+    return { data: true, error: null };
+  };
+  const repo = appsRepo(db, { createServiceRoleClient: () => { escalations++; return admin; } });
+  const blocked = (e: any) => e.statusCode === 409 && e.code === "app_copy_setup_required";
+  assert.equal((await repo.getApp("app-1"))?.copyDeploymentPending, true);
+  assert.equal(escalations, 1); // The restricted setup preview.
+  escalations = 0;
+  await assert.rejects(() => repo.preflightAppDeploy("app-1", APP_DEPLOY), blocked);
+  await assert.rejects(() => repo.deployApp("app-1", APP_DEPLOY), blocked);
+  assert.equal(calls.some(c => c.table === "apps" && c.op === "update"), false);
+  assert.equal(escalations, 0);
+  assert.equal((await repo.updateApp("app-1", { copyDeploymentConfirmed: true }))?.copyDeploymentPending, undefined);
+  assert.equal(escalations, 1);
+  // A grant can be revoked between the caller-scoped check and the privileged RPC.
+  stillAuthorized = false;
+  assert.equal(await repo.updateApp("app-1", { copyDeploymentConfirmed: true }), null);
+  assert.equal((await repo.getApp("app-1"))?.copyDeploymentPending, undefined);
+});
+
+test("copy deployment confirmation keeps ordinary edits and unauthorized users from clearing the guard", async () => {
+  const app = { ...APP_ROW, copy_deployment_pending: true };
+  const db = appsSupabase({ seed: { apps: [app] } });
+  const repo = appsRepo(db);
+  await assert.rejects(() => repo.updateApp("app-1", { copyDeploymentConfirmed: true, name: "Other" }),
+    (error: any) => error.code === "validation_failed");
+  await assert.rejects(() => repo.updateApp("app-1", { copyDeploymentConfirmed: false }),
+    (error: any) => error.code === "validation_failed");
+  assert.equal((await repo.getApp("app-1"))?.copyDeploymentPending, true);
+  let escalations = 0;
+  const outsider = appsRepo(appsSupabase({ seed: { apps: [] }, actorRow: { id: "member-other" } }), {
+    createServiceRoleClient: () => { escalations++; return db.serviceRole(); },
+  });
+  assert.equal(await outsider.updateApp("app-1", { copyDeploymentConfirmed: true }), null);
+  const viewer = appsRepo(appsSupabase({
+    seed: { apps: [app], app_member_access: [{ app_id: "app-1", member_id: "viewer", permission_level: "view" }] },
+    actorRow: { id: "viewer" },
+  }), { createServiceRoleClient: () => { escalations++; return db.serviceRole(); } });
+  const denied = { statusCode: 403, code: "app_admin_required" };
+  await assert.rejects(() => viewer.updateApp("app-1", { copyDeploymentConfirmed: true }), denied);
+  await assert.rejects(() => viewer.preflightAppDeploy("app-1", APP_DEPLOY), denied);
+  await assert.rejects(() => viewer.deployApp("app-1", APP_DEPLOY), denied);
+  assert.equal(escalations, 0);
+});
+
 test("preflight cannot overwrite an active deploy token", async () => {
   const calls: any[] = [];
   const repo = appsRepo(appsSupabase({ calls, seed: { apps: [{ ...APP_ROW, provision_status: "ready", fc_status: "awaiting_build", deploy_started_at: new Date().toISOString(), deploy_token: "active-token" }] } }));
@@ -8101,4 +8157,25 @@ test("auth rule role codes are checked against the app org catalog, not public.r
  assert.equal(calls.some(c=>c.table==="roles"),false);
  await repo.updateApp("app",{authScope:"paths",authRules:rules(["reviewer"])}).catch((e: any)=>assert.doesNotMatch(String(e?.message),/unknown auth rule role codes/));
  assert.ok(calls.some(c=>c.table==="apps" && c.op==="update"));
+});
+
+test("pending copy detail shows snapshot filenames only to direct admins, never scripts or arbitrary strings", async () => {
+  const app = { ...APP_ROW, copy_deployment_pending: true };
+  const db = appsSupabase({ seed: { apps: [app] } });
+  const admin = db.serviceRole();
+  const rpc = admin.rpc;
+  let preview: any = ["002_more.sql"];
+  admin.rpc = async (name: string, args: any) => {
+    if (name !== "app_copy_pending_migration_names") return rpc(name, args);
+    assert.deepEqual(args, { p_app: "app-1", p_user: "user-app-1" });
+    return { data: preview, error: null };
+  };
+  const repo = appsRepo(db, { createServiceRoleClient: () => admin });
+  assert.deepEqual((await repo.getApp("app-1"))?.copyPendingMigrationNames, ["002_more.sql"]);
+  preview = ["../../file.sql", { sql: "select 1" }];
+  assert.equal((await repo.getApp("app-1"))?.copyPendingMigrationNames, undefined);
+  const reader = appsRepo(appsSupabase({ seed: { apps: [app], app_member_access: [
+    { app_id: "app-1", member_id: "reader", permission_level: "read" },
+  ] }, actorRow: { id: "reader" } }), { createServiceRoleClient: () => assert.fail("unexpected elevation") });
+  assert.equal((await reader.getApp("app-1"))?.copyPendingMigrationNames, undefined);
 });

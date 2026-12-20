@@ -2,6 +2,7 @@ import { serve } from "@hono/node-server";
 import { createApp } from "./app.js";
 import {
   makeBusinessRepoFactory,
+  appCopyRuntimeFromEnv,
   configuredSsoService,
   makeAuthRepoFactory,
   makeSystemRepoFactory,
@@ -15,6 +16,7 @@ import {
 } from "./index.js";
 
 const app = createApp({
+  ...appCopyRuntimeFromEnv(),
   createRepository: makeBusinessRepoFactory(),
   createAuthRepository: makeAuthRepoFactory(),
   // Marketplace admin (shared-secret). Without this, POST

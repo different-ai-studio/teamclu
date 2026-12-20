@@ -1801,6 +1801,58 @@
     "viewHistory": "View history"
   },
   "apps": {
+    "copy": {
+      "actions": "App actions",
+      "title": "Copy to team",
+      "scope": "Copies the committed code and, for initialized data apps, the database structure and migration baseline. Business data and credentials stay with the source app. The source remains available.",
+      "defaultName": "{{name}} copy",
+      "team": "Destination team",
+      "selectTeam": "Select a team",
+      "noTeams": "There are no other teams where you can create this copy.",
+      "more": "Load more teams",
+      "name": "Copy name",
+      "confirm": "I confirm that the code and database definitions being shared contain no credentials or real business data.",
+      "submit": "Start copy",
+      "open": "Open copy",
+      "retry": "Try again",
+      "setup": "Review the destination app’s access settings and configure its environment and external services before deploying.",
+      "again": "Make another copy",
+      "pendingMigrations": "Database migrations pending at copy time",
+      "noPendingMigrations": "No migrations were pending at copy time.",
+      "previewUnavailable": "Could not load migration filenames. Check your direct admin access to the copy.",
+      "reviewRepo": "No migration list is available for this snapshot. Review migration files in the destination repository before confirming setup.",
+      "snapshotNote": "The list reflects the snapshot at copy time. If the destination repository has changed, review migrations again before deploying.",
+      "setupTitle": "Review deployment setup",
+      "setupConfirm": "I have reviewed access and configured the destination environment.",
+      "setupConfirmButton": "Confirm setup",
+      "confirmSetupFailed": "Could not confirm deployment setup.",
+      "status": {
+        "queued": "Waiting to copy",
+        "running": "Copying app",
+        "cleanup_pending": "Copy failed. Cleaning up the destination resources.",
+        "failed": "Could not copy the app",
+        "succeeded": "Copy ready"
+      },
+      "stage": {
+        "queued": "Preparing the copy",
+        "snapshot_pinned": "Checking code and database structure",
+        "snapshot_validated": "Writing the destination repository",
+        "git_ready": "Restoring the destination database structure",
+        "schema_ready": "Verifying the copy",
+        "verified": "Opening the copy to the destination team",
+        "cleanup": "Cleaning up",
+        "complete": "Copy ready"
+      },
+      "error": {
+        "generic": "The copy request could not be completed. Try again.",
+        "permission": "You no longer have permission to access this copy or create it in the destination team.",
+        "unavailable": "Copying is unavailable for this source right now.",
+        "unsupported": "The source contains code or database objects this copy cannot safely transfer.",
+        "conflict": "An app with this name or address already exists. Choose a different name.",
+        "sensitive": "The source contains credentials or business data that cannot be shared.",
+        "baseline": "The source database and repository migration baseline do not match."
+      }
+    },
     "mainSession": {
       "group": "Agent",
       "label": "Main session",
