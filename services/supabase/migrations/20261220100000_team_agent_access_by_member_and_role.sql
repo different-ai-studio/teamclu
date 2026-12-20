@@ -237,33 +237,10 @@ begin
 end;
 $$;
 
-revoke all on function amux.effective_agent_permission(uuid, uuid) from public, anon;
-grant execute on function amux.effective_agent_permission(uuid, uuid) to authenticated, service_role;
-
--- The team agents among p_agent_ids that p_actor_id may not use. Ids that are
--- not team agents (members, externals, personal agents) are never returned,
--- and a channel's external sender is not judged at all: channel config
--- decides for them.
-create or replace function amux.agents_not_permitted(p_actor_id uuid, p_agent_ids uuid[])
-returns uuid[]
-language sql
-stable
-security definer
-set search_path to 'public', 'amux', 'auth'
-as $$
-  select coalesce(array_agg(ag.id order by ag.id), '{}'::uuid[])
-    from amux.agents ag
-   where ag.id = any(coalesce(p_agent_ids, '{}'::uuid[]))
-     and ag.visibility = 'team'
-     and p_actor_id is not null
-     and not exists (
-       select 1 from amux.actors s where s.id = p_actor_id and s.actor_type = 'external'
-     )
-     and coalesce(amux.effective_agent_permission(ag.id, p_actor_id), '') not in ('prompt', 'admin')
-$$;
-
-revoke all on function amux.agents_not_permitted(uuid, uuid[]) from public, anon;
-grant execute on function amux.agents_not_permitted(uuid, uuid[]) to authenticated, service_role;
+-- Callers go through check_agent_permission / agents_not_permitted, which
+-- decide who may ask.
+revoke all on function amux.effective_agent_permission(uuid, uuid) from public, anon, authenticated;
+grant execute on function amux.effective_agent_permission(uuid, uuid) to service_role;
 
 -- Who may read and rewrite an agent's rules: its owner, a member holding admin
 -- on it (directly or through a role), or an org owner/admin. Only member
@@ -323,8 +300,99 @@ $$;
 revoke all on function amux.can_manage_agent_access(uuid) from public, anon;
 grant execute on function amux.can_manage_agent_access(uuid) to authenticated, service_role;
 
+-- Whether the caller may learn p_actor_id's level on p_agent_id. Answering
+-- anyone would let a member rebuild the rule set by asking about each
+-- teammate, which only managers may read. Asking is open to: the actor about
+-- themselves, the owner about their own agent, any agent token of the team
+-- (a daemon judges its senders and relays gateway messages for others), the
+-- agent's managers, and the service role or a direct database session.
+create or replace function amux.may_read_agent_permission(p_agent_id uuid, p_actor_id uuid)
+returns boolean
+language plpgsql
+stable
+security definer
+set search_path to 'public', 'amux', 'auth'
+as $$
+declare
+  v_team uuid;
+  v_caller uuid;
+  v_caller_type text;
+begin
+  if coalesce(current_setting('role', true), 'none') not in ('authenticated', 'anon') then
+    return true;
+  end if;
+  select a.team_id into v_team from amux.actors a where a.id = p_agent_id;
+  if v_team is null or auth.uid() is null then
+    return false;
+  end if;
+  select a.id, a.actor_type into v_caller, v_caller_type
+    from amux.actors a
+   where a.user_id = auth.uid() and a.team_id = v_team
+   order by (a.actor_type = 'member') desc, a.created_at
+   limit 1;
+  if v_caller is null then
+    return false;
+  end if;
+  if v_caller = p_actor_id or v_caller_type = 'agent' then
+    return true;
+  end if;
+  if exists (select 1 from amux.agents ag where ag.id = p_actor_id and ag.owner_member_id = v_caller) then
+    return true;
+  end if;
+  return amux.can_manage_agent_access(p_agent_id);
+end;
+$$;
+
+revoke all on function amux.may_read_agent_permission(uuid, uuid) from public, anon, authenticated;
+grant execute on function amux.may_read_agent_permission(uuid, uuid) to service_role;
+
+-- The team agents among p_agent_ids that p_actor_id may not use. Ids that are
+-- not team agents of the sender's team (members, externals, personal agents,
+-- other teams' agents) are never returned, and a channel's external sender is
+-- not judged at all: channel config decides for them.
+create or replace function amux.agents_not_permitted(p_actor_id uuid, p_agent_ids uuid[])
+returns uuid[]
+language plpgsql
+stable
+security definer
+set search_path to 'public', 'amux', 'auth'
+as $$
+declare
+  v_team uuid;
+  v_type text;
+  v_ids uuid[];
+begin
+  select s.team_id, s.actor_type into v_team, v_type from amux.actors s where s.id = p_actor_id;
+  if v_team is null or v_type = 'external' then
+    return '{}'::uuid[];
+  end if;
+
+  select coalesce(array_agg(ag.id order by ag.id), '{}'::uuid[])
+    into v_ids
+    from amux.agents ag
+    join amux.actors a on a.id = ag.id
+   where ag.id = any(coalesce(p_agent_ids, '{}'::uuid[]))
+     and a.team_id = v_team
+     and ag.visibility = 'team';
+
+  if exists (select 1 from unnest(v_ids) id where not amux.may_read_agent_permission(id, p_actor_id)) then
+    raise exception 'cannot check agent permissions for another actor' using errcode = '42501';
+  end if;
+
+  return coalesce((
+    select array_agg(id order by id)
+      from unnest(v_ids) id
+     where coalesce(amux.effective_agent_permission(id, p_actor_id), '') not in ('prompt', 'admin')
+  ), '{}'::uuid[]);
+end;
+$$;
+
+revoke all on function amux.agents_not_permitted(uuid, uuid[]) from public, anon;
+grant execute on function amux.agents_not_permitted(uuid, uuid[]) to authenticated, service_role;
+
 -- ── Existing functions read the judgment ────────────────────────────────────
 
+-- Callers who may not ask (see may_read_agent_permission) get null.
 create or replace function amux.check_agent_permission(p_agent_id uuid, p_actor_id uuid)
 returns text
 language sql
@@ -332,7 +400,10 @@ stable
 security definer
 set search_path to 'public'
 as $$
-  select amux.effective_agent_permission(p_agent_id, p_actor_id);
+  select case
+           when amux.may_read_agent_permission(p_agent_id, p_actor_id)
+             then amux.effective_agent_permission(p_agent_id, p_actor_id)
+         end;
 $$;
 
 create or replace function amux.can_prompt_agent(target_agent_id uuid)

@@ -9,7 +9,7 @@
 
 begin;
 
-select plan(100);
+select plan(108);
 
 create or replace function pg_temp.as_user(p_user uuid)
 returns void language plpgsql as $$
@@ -265,6 +265,54 @@ select is(
   '{}'::uuid[],
   'a message with no sender (App identity) is not judged'
 );
+
+-- ── Who may ask about a level ───────────────────────────────────────────────
+select pg_temp.as_user(pg_temp.fx('u_plain'));
+select is(
+  amux.check_agent_permission(pg_temp.fx('B'), pg_temp.fx('m_sales')),
+  null,
+  'a member cannot learn a teammate''s level on a restricted agent'
+);
+select is(
+  amux.check_agent_permission(pg_temp.fx('E'), pg_temp.fx('m_plain')),
+  'prompt',
+  'a member can learn their own level'
+);
+select throws_ok(
+  $$ select amux.agents_not_permitted(pg_temp.fx('m_sales'), array[pg_temp.fx('B')]) $$,
+  '42501', null,
+  'a member cannot batch-check on behalf of a teammate'
+);
+select is(
+  amux.agents_not_permitted(pg_temp.fx('A1'), array[pg_temp.fx('B')]),
+  array[pg_temp.fx('B')],
+  'an owner can check on behalf of their own agent'
+);
+-- A privilege check, not throws_ok: calling a function without EXECUTE inside
+-- throws_ok crashes the Supabase Postgres image's backend.
+select ok(
+  not has_function_privilege('authenticated', 'amux.effective_agent_permission(uuid, uuid)', 'execute'),
+  'authenticated cannot call the judgment directly'
+);
+select pg_temp.as_user(pg_temp.fx('u_A3'));
+select is(
+  amux.check_agent_permission(pg_temp.fx('B'), pg_temp.fx('m_sales')),
+  'prompt',
+  'an agent token can judge a sender'
+);
+select pg_temp.as_user(pg_temp.fx('u_other'));
+select is(
+  amux.check_agent_permission(pg_temp.fx('E'), pg_temp.fx('m_plain')),
+  null,
+  'a caller outside the team gets no answer'
+);
+select pg_temp.as_user(pg_temp.fx('u_orgadmin'));
+select is(
+  amux.check_agent_permission(pg_temp.fx('B'), pg_temp.fx('m_sales')),
+  'prompt',
+  'a manager can read any member''s level'
+);
+reset role;
 
 -- ── can_prompt_agent (caller-relative) ──────────────────────────────────────
 select pg_temp.as_user(pg_temp.fx('u_sales'));
