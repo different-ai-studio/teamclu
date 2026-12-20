@@ -64,21 +64,60 @@ See the [migration runner contract](../../deploy/db-migrate-psql/README.md).
 
 ### Ops MCP and daemon
 
-On a protected dev push, **Release Hangzhou dev** uses the Ops MCP and amuxd
-image artifacts selected by the same build run. Each selected workload opens
-its own GitOps PR for the dev image digest and release receipt. The job merges
-after GitOps validation passes for that PR revision. If the run also selects
-Cloud API and Platform DB, their migration steps run first.
+On a protected `dev` push with `HANGZHOU_DEV_GITOPS_RELEASE_ENABLED=true`,
+**Release Hangzhou dev** uses the successful `ops-mcp` and `amuxd` build
+artifacts selected for that run. Cloud API and migrations run first if selected.
 
-The release job verifies Argo synchronization and health, Deployment readiness
-and the actual image digest of Ready Pods. Ops MCP checks include Pod readiness and the public OAuth discovery endpoints. The isolated dev amuxd Deployment checks
-startup and its loopback health probe. Desktop QA uses a separately built Desktop
+1. Match the build's `image.json` source SHA and digest to the GitOps PR for
+   each workload. The bot updates `workload.yaml` and `release.json` in
+   `teamclu-service/<service>/dev/`, then merges after **validate** passes
+   for that PR head.
+2. Record the GitOps merge SHA. Verify Argo is Synced and Healthy and the
+   Ready Pods' actual `imageID` values match the build digest. Look for
+   `Ready Pod imageID verified` in the release log. For Ops MCP, run the
+   [dev smoke](#ops-mcp-dev-smoke). For amuxd, check the loopback readiness probe.
+3. If GitOps CI fails, the PR stays unmerged. Resolve the cause and use
+   **Re-run all jobs**. If the PR already merged, check Argo and the running
+   digest before retrying. A replay of the same SHA and digest rechecks the
+   rollout without opening another PR.
+4. To verify the old-build guard, re-run an older build after a newer digest
+   is Ready. Expect `Dev <service> source predates the current release.`,
+   no new PR for that workload, and the same newer Ready Pod digest.
+   [Ops MCP replay](https://github.com/different-ai-studio/teamclu/actions/runs/50439593667/attempts/3)
+   · [Daemon replay](https://github.com/different-ai-studio/teamclu/actions/runs/50435296494/attempts/4)
+
+The `hangzhou_dev_dry_run` preview still publishes the selected image to ACR
+and uses read-only GitOps credentials. Desktop QA uses a separately built
 candidate for its bundled daemon.
 
-A failed GitOps check leaves the PR unmerged. A queued or retried run cannot
-replace a newer release of the same workload. To preview, select `ops-mcp`
-or `amuxd` with `hangzhou_dev_dry_run` enabled. The preview publishes the
-selected build to ACR and checks the plan with read-only GitOps credentials.
+#### Rotate the Argo CD read-only tokens
+
+Both secrets are in the TeamClu GitHub environment `hangzhou-dev-release`.
+Each AppProject's `github-actions-observer` grants `applications, get` only.
+
+| Secret | AppProject | Applications |
+| --- | --- | --- |
+| `ARGOCD_DEV_OPS_MCP_AUTH_TOKEN` | `teamclu-dev-ops-mcp` | `teamclu-dev-ops-mcp` |
+| `ARGOCD_DEV_AUTH_TOKEN` | `teamclu-dev-workloads` | `teamclu-dev-amuxd`, `teamclu-dev-cloud-api`, `teamclu-dev-db-migrations` |
+
+1. Before expiry, use the authorized private Argo admin session to issue a
+   fresh token for the same role. Set a unique ID and finite expiry
+   (90 days is `2160h`). Save the value securely at creation.
+2. On `https://argocd.teamclu.cn`, verify the new token can read each allowed
+   Application and the workload resource trees. Use
+   `appNamespace=argocd&project=<project>` on requests under
+   `/api/v1/applications/<app>`. DB migrations expose the Application and
+   individual resources only. A read of an exposed app in the other
+   project with its actual project parameter must return 403.
+3. Update only the matching secret in `hangzhou-dev-release`. Keep the old
+   token valid until in-flight runs finish and a real dev release verifies
+   the rollout with the new secret. A dry-run does not load the secret.
+4. Revoke the old token in the private admin session. With Argo CD 3.6.1,
+   CLI deletion uses the old token's Unix issued-at time. If tokens share
+   that second, have the k8s owner revoke by exact ID. Verify the old ID is
+   gone and the new token still passes the read checks.
+   [Argo CD project token commands](https://argo-cd.readthedocs.io/en/stable/user-guide/projects/)
+   · [Argo CD 3.6.1 CLI](https://github.com/argoproj/argo-cd/blob/v3.6.1/cmd/argocd/commands/project_role.go)
 
 ### Other dev workloads and configuration
 
