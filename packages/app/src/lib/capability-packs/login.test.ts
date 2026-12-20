@@ -6,6 +6,8 @@ import {
   loginFieldsFor,
   normalizeLoginArgs,
   splitArgv,
+  loginStatusLine,
+  verificationQrUrl,
 } from "./login";
 
 describe("capability pack login helpers", () => {
@@ -20,6 +22,38 @@ describe("capability pack login helpers", () => {
       "https://github.com/login/device",
     ]);
     expect(extractLoginLinks("no links here")).toEqual([]);
+  });
+
+  test("a device-flow QR uses the verification URL, not a later documentation link", () => {
+    const verify = "https://accounts.feishu.cn/oauth/v1/device/verify?user_code=ABCD-EF12";
+    const text = [
+      "在浏览器中打开以下链接进行认证:",
+      "",
+      ` ${verify}`,
+      "",
+      "See https://open.feishu.cn/document/home/index",
+    ].join("\n");
+    expect(verificationQrUrl(text)).toBe(verify);
+    const json = JSON.stringify({
+      verification_uri: "https://accounts.feishu.cn/oauth/v1/device/verify",
+      verification_uri_complete: verify,
+      hint: "docs https://open.feishu.cn/document/home/index",
+    });
+    expect(verificationQrUrl(json)).toBe(verify);
+    const initUrl = "https://open.feishu.cn/page/cli?user_code=7F4X-9Q2R&lpv=1.0.101&from=cli";
+    expect(verificationQrUrl(`████\n打开以下链接配置应用:\n\n  ${initUrl}\n\n等待配置应用...`)).toBe(initUrl);
+    expect(verificationQrUrl("no links here")).toBeNull();
+  });
+
+  test("the status line is the latest short line, skipping the URL and the agent essay", () => {
+    const output = [
+      "在浏览器中打开以下链接进行认证:",
+      "https://accounts.feishu.cn/oauth/v1/device/verify?user_code=ABCD-EF12",
+      "[AI agent] MUST generate QR code AND display it to the user. Then run lark-cli auth login --no-wait --json",
+      "Waiting for user authorization...",
+    ].join("\n");
+    expect(loginStatusLine(output)).toBe("Waiting for user authorization...");
+    expect(loginStatusLine("https://accounts.feishu.cn/only-a-url")).toBeNull();
   });
 
   test("a device code is found, but not inside a URL or in lowercase hex", () => {

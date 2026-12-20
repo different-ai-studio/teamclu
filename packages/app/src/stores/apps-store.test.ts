@@ -28,6 +28,10 @@ const mocks = vi.hoisted(() => ({
   bindAppWorkdir: vi.fn(),
   bindDaemonAppWorkdir: vi.fn(),
   toastError: vi.fn(),
+  toastLoading: vi.fn(),
+  toastDismiss: vi.fn(),
+  invoke: vi.fn(),
+  listen: vi.fn(),
   workdirExists: vi.fn(),
   readDir: vi.fn(),
   reportAppProvisionFailure: vi.fn(),
@@ -37,6 +41,18 @@ const mocks = vi.hoisted(() => ({
     bytes.forEach((b) => (binary += String.fromCharCode(b)));
     return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
   },
+}));
+
+const copyNavigation = vi.hoisted(() => ({
+  team: "source",
+  switchToTeam: vi.fn(),
+  setSidebarFilter: vi.fn(),
+}));
+vi.mock("@/stores/current-team", () => ({
+  useCurrentTeamStore: { getState: () => ({ team: { id: copyNavigation.team }, switchToTeam: copyNavigation.switchToTeam }) },
+}));
+vi.mock("@/stores/ui", () => ({
+  useUIStore: { getState: () => ({ setSidebarFilter: copyNavigation.setSidebarFilter }) },
 }));
 
 vi.mock("@/lib/backend", () => ({
@@ -79,6 +95,9 @@ vi.mock("@/lib/daemon/daemon-local-client", () => ({
   bindDaemonAppWorkdir: mocks.bindDaemonAppWorkdir,
 }));
 
+vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: mocks.listen }));
+
 vi.mock("@tauri-apps/plugin-fs", () => ({
   exists: mocks.workdirExists,
   readDir: mocks.readDir,
@@ -88,7 +107,7 @@ vi.mock("@/lib/utils", () => ({
   isTauri: () => true,
 }));
 
-vi.mock("sonner", () => ({ toast: { error: mocks.toastError, success: vi.fn() } }));
+vi.mock("sonner", () => ({ toast: { error: mocks.toastError, loading: mocks.toastLoading, dismiss: mocks.toastDismiss, success: vi.fn() } }));
 
 vi.mock("@/lib/apps/app-session", () => ({ bindAppWorkdir: mocks.bindAppWorkdir }));
 
@@ -798,6 +817,63 @@ describe("ensureAppCheckout", () => {
     );
   });
 
+  it("installs Git on request, retries failed installation, and resumes the original download", async () => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    const { useDepsStore } = await import("./deps");
+    useDepsStore.getState().resetInstallState();
+    mocks.listen.mockResolvedValue(vi.fn());
+    mocks.invoke.mockImplementationOnce(async () => {
+      const report = mocks.listen.mock.lastCall?.[1];
+      report({ payload: { name: "git", status: "failed", error: "mirror unavailable" } });
+      return false;
+    }).mockImplementationOnce(async () => {
+      const report = mocks.listen.mock.lastCall?.[1];
+      report({
+        payload: { name: "git", status: "installing", outputLine: '{"percent":50}' },
+      });
+      return true;
+    });
+    const row = readyGitea();
+
+    try {
+      mocks.cloneDaemonApp.mockResolvedValueOnce({
+        ...seedResult("failed"),
+        errorCode: "git_not_installed",
+      });
+      const { useAppsStore } = await import("./apps-store");
+      await useAppsStore.getState().download(row);
+      expect(mocks.cloneDaemonApp).toHaveBeenCalledTimes(1);
+
+      const installClick = { preventDefault: vi.fn() };
+      await mocks.toastError.mock.lastCall?.[1].action.onClick(installClick);
+      expect(installClick.preventDefault).toHaveBeenCalledOnce();
+      expect(mocks.invoke).toHaveBeenCalledWith("install_dependency", { name: "git" });
+      expect(mocks.cloneDaemonApp).toHaveBeenCalledTimes(1);
+      expect(mocks.toastError.mock.lastCall?.[1].description).toBe("mirror unavailable");
+
+      const retryClick = { preventDefault: vi.fn() };
+      await mocks.toastError.mock.lastCall?.[1].action.onClick(retryClick);
+      expect(retryClick.preventDefault).toHaveBeenCalledOnce();
+      expect(mocks.cloneDaemonApp).toHaveBeenCalledTimes(2);
+      expect(mocks.cloneDaemonApp.mock.calls[0]).toEqual(mocks.cloneDaemonApp.mock.calls[1]);
+      expect(mocks.bindAppWorkdir).toHaveBeenCalledOnce();
+      expect(mocks.toastLoading).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ description: "50%", action: undefined }),
+      );
+    } finally {
+      useDepsStore.getState().resetInstallState();
+      platform.mockRestore();
+    }
+  });
+
+  it("shows regular clone errors without an installation action", async () => {
+    mocks.cloneDaemonApp.mockResolvedValueOnce(seedResult("failed", { error: "Connection refused" }));
+    const { ensureAppCheckout } = await import("./apps-store");
+    await ensureAppCheckout(readyGitea(), { surfaceErrors: true });
+    expect(mocks.toastError).toHaveBeenCalledWith("仓库克隆失败", { description: "Connection refused" });
+  });
+
   it("returns the deploy key once the clone is done", async () => {
     // The server only revokes expired keys when something asks the same repo
     // for another one, so a repo that is cloned and then left alone would keep
@@ -1248,3 +1324,29 @@ describe('auth policy save outcomes', () => {
     expect(useAppsStore.getState().items[0].authRules).toEqual(server.authRules)
   })
 })
+
+
+it("does not publish an open-copy response after the active team changes", async () => {
+  const { useAppsStore } = await import("./apps-store");
+  copyNavigation.team = "source";
+  copyNavigation.switchToTeam.mockImplementation(async (id: string) => { copyNavigation.team = id; });
+  copyNavigation.setSidebarFilter.mockClear();
+  const copy = { id: "copy", teamId: "destination" };
+  let release!: () => void;
+  let entered!: () => void;
+  const signal = new Promise<void>((resolve) => { entered = resolve; });
+  const result = new Promise<void>((resolve) => { release = resolve; });
+  mocks.listApps.mockImplementationOnce(async () => { entered(); await result; return [copy]; });
+  mocks.getApp.mockImplementationOnce(async () => { entered(); await result; return copy; });
+  const opening = useAppsStore.getState().openAppCopy("destination", "copy");
+  await signal;
+  copyNavigation.team = "unrelated";
+  const unrelated = { id: "unrelated-app", teamId: "unrelated" } as never;
+  useAppsStore.setState({ teamId: "unrelated", items: [unrelated], selectedAppId: null });
+  release();
+  await expect(opening).rejects.toThrow("Destination team is no longer active");
+  expect(useAppsStore.getState().items).toEqual([unrelated]);
+  expect(useAppsStore.getState().teamId).toBe("unrelated");
+  expect(useAppsStore.getState().selectedAppId).toBeNull();
+  expect(copyNavigation.setSidebarFilter).not.toHaveBeenCalled();
+});

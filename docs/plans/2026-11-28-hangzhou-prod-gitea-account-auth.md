@@ -17,7 +17,7 @@ The Cloud API endpoint returns 503 whenever `GITEA_ACCOUNT_AUTH` is off **or** `
 
 ## Release order and gates
 
-1. Confirm production migration ledger and actual objects for `20261117000000`, `20261120120000`, `20261125200000`, `20261126100000`, `20261126200000`, `20261127100000`, and `20261127200000`. If absent, stop: those migrations backfill existing App permissions and need a separately reviewed data-change scope. The currently exposed Supabase MCP has no Hangzhou project.
+1. Confirm production migration ledger and actual objects for `20261117000000`, `20261120120000`, `20261125200000`, `20261126100000`, `20261126200000`, `20261127100000`, and `20261127200000`. If absent, stop: those migrations backfill existing App permissions and need a separately reviewed data-change scope. Use the approved DBA connection described in the [Hangzhou Prod runbook](../release/hangzhou-production.md) for the migration ledger.
 2. Keep the existing Cloud API image pinned. The org-wide read projection fix was excluded from this release.
 3. Deploy and verify a private Gitea HTTP boundary: only the trusted Git proxy can reach Gitea port 3000. Cloud API's management calls use a separate header-stripping internal endpoint. Preserve SSH `32222`, its service and NetworkPolicy. Run negative connectivity and forged-header probes before changing Gitea authentication.
 4. Route public HTTPS Git and the specifically approved PR API paths through trusted auth. Validate unauthorized, forged-header, non-Git-path and Basic-password requests are rejected. Verify auth failure prompts the Git credential helper and that upstream never receives the client's Basic credential.

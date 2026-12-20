@@ -115,6 +115,12 @@ pub enum MsgKey<'a> {
     /// daemon's user-actionable cause (for example, a missing model key), not
     /// a generic transport status.
     TurnFailed(&'a str),
+    /// The bot is still reachable, but it must not take new turns. Shown
+    /// instead of storing the message and going quiet.
+    BotDisabled,
+    /// The inbound row is already stored and the runtime has not accepted a
+    /// prompt within the start deadline.
+    TurnNotStarted,
     /// The AI gateway refused the turn because the team's credit balance is
     /// exhausted (`insufficient_credits`). Fixed by a top-up, not a retry.
     TeamCreditsExhausted,
@@ -383,6 +389,12 @@ pub fn t(key: MsgKey, locale: Locale) -> String {
 
         (TurnFailed(detail), En) => format!("Request failed: {detail}"),
         (TurnFailed(detail), ZhCN) => format!("请求失败：{detail}"),
+
+        (BotDisabled, En) => "This bot has been disabled. Please contact an administrator.".into(),
+        (BotDisabled, ZhCN) => "该机器人已停用，请联系管理员。".into(),
+
+        (TurnNotStarted, En) => "Your message was received, but processing has not started. Please try again shortly, or contact an administrator.".into(),
+        (TurnNotStarted, ZhCN) => "这条消息已收到，但还没有开始处理。请稍后重试，或联系管理员。".into(),
 
         (TeamCreditsExhausted, En) => "The team's AI balance is used up, so this request was not run. Ask a team owner to add credits in Settings → Billing; it works again right after, no restart needed.".into(),
         (TeamCreditsExhausted, ZhCN) => "团队 AI 余额已用完，本轮没有执行。请联系团队所有者在「设置 → 账单」充值，充值后立即恢复，不需要重启。".into(),

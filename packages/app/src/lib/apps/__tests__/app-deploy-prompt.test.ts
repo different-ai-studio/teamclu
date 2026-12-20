@@ -1,15 +1,33 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createElement } from 'react'
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createStore } from 'zustand/vanilla'
+import { buildStructuredMentionLines } from '@/lib/actor/outgoing-mention-content'
+import { MessageKind } from '@/lib/proto/teamclu_pb'
+import type { Message } from '@/lib/proto/teamclu_pb'
+import type { OutboxEntry } from '@/stores/outbox-store'
+import { useAppDeployRequestStore } from '../app-deploy-request-state'
 import type { AppRow } from '@/lib/backend/types'
+import en from '@/locales/en.json'
+import zhCN from '@/locales/zh-CN.json'
 
 const mocks = vi.hoisted(() => ({
   activeSessionId: null as string | null,
-  appIdBySessionId: {} as Record<string, string>,
   recordAppSession: vi.fn(),
   switchToSession: vi.fn(),
   ensureAppSession: vi.fn(),
   createAppSessionShell: vi.fn(),
   send: vi.fn(),
+  refreshApp: vi.fn(),
+  toastError: vi.fn(),
 }))
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string, fallback?: string) => fallback ?? key }),
+}))
+vi.mock('@/lib/tabs/app-tabs', () => ({ openAppPreview: vi.fn() }))
+vi.mock('@/components/apps/AppDeploymentControl', () => ({ AppDeploymentControl: () => null }))
 
 vi.mock('@/lib/i18n', () => ({
   default: {
@@ -20,14 +38,19 @@ vi.mock('@/lib/i18n', () => ({
 vi.mock('@/stores/session-selection-store', () => ({
   useSessionSelectionStore: { getState: () => ({ activeSessionId: mocks.activeSessionId }) },
 }))
-vi.mock('@/stores/apps-store', () => ({
-  useAppsStore: {
-    getState: () => ({
-      appIdBySessionId: mocks.appIdBySessionId,
-      recordAppSession: mocks.recordAppSession,
-    }),
-  },
+const apps = createStore(() => ({
+  items: [] as AppRow[],
+  appIdBySessionId: {} as Record<string, string>,
+  recordAppSession: mocks.recordAppSession,
+  refreshApp: mocks.refreshApp,
 }))
+const outbox = createStore(() => ({ byId: {} as Record<string, Partial<OutboxEntry>> }))
+const messages = createStore(() => ({ messages: {} as Record<string, Partial<Message>[]> }))
+
+vi.mock('@/stores/apps-store', () => ({ useAppsStore: apps }))
+vi.mock('@/stores/outbox-store', () => ({ useOutboxStore: outbox }))
+vi.mock('@/stores/session-message-store', () => ({ useSessionMessageStore: messages }))
+vi.mock('sonner', () => ({ toast: { error: mocks.toastError } }))
 vi.mock('@/stores/ui', () => ({
   useUIStore: { getState: () => ({ switchToSession: mocks.switchToSession }) },
 }))
@@ -41,16 +64,29 @@ vi.mock('@/lib/session/session-send-agent', () => ({
 
 import { deployPromptForApp, requestAgentDeploy } from '../app-deploy-prompt'
 
-const app = { id: 'app-1', teamId: 't', name: ' Alpha ' } as AppRow
+const app = { id: 'app-1', teamId: 't', name: ' Alpha ', updatedAt: '2026-12-15T00:00:00Z' } as AppRow
 
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.activeSessionId = null
-  mocks.appIdBySessionId = {}
+  mocks.ensureAppSession.mockImplementation(async (row: AppRow, active: string | null) =>
+    active && apps.getState().appIdBySessionId[active] === row.id ? active : null,
+  )
+  apps.setState({ items: [app], appIdBySessionId: {} })
+  outbox.setState({ byId: {} })
+  messages.setState({ messages: {} })
+  mocks.refreshApp.mockResolvedValue(undefined)
   mocks.send.mockResolvedValue('msg-1')
   mocks.switchToSession.mockImplementation(async (id: string) => {
     mocks.activeSessionId = id
   })
+})
+
+afterEach(() => {
+  // Complete any deployment left active by a send-routing test.
+  apps.setState({ items: apps.getState().items.map(row => ({ ...row, fcStatus: 'building' })) })
+  apps.setState({ items: apps.getState().items.map(row => ({ ...row, fcStatus: 'live' })) })
+  vi.useRealTimers()
 })
 
 describe('deployPromptForApp', () => {
@@ -58,16 +94,287 @@ describe('deployPromptForApp', () => {
     const text = deployPromptForApp(app)
     expect(text).toContain('「Alpha」')
     expect(text).toContain('amuxd app deploy')
+    expect(text).toBe(zhCN.apps.deployPrompt.replace('{{name}}', 'Alpha'))
+    expect(text).toContain('若工作区干净且分支仅落后，建议运行 git pull --ff-only')
+    expect(text).toContain('若有本地改动，先建议提交或暂存以保留改动')
+    expect(text).toContain('若分支已分叉，建议手动处理分叉和冲突')
+    expect(text).toContain('不要自动合并、变基或强推')
+    expect(en.apps.deployPrompt).toContain('If the checkout is clean and only behind, suggest git pull --ff-only')
+    expect(en.apps.deployPrompt).toContain('If there are local changes, first suggest saving them in a commit or stash')
+    expect(en.apps.deployPrompt).toContain('If the branches have diverged, suggest reconciling them and resolving conflicts manually')
     expect(text).not.toContain('manage_app')
   })
 })
 
 describe('requestAgentDeploy', () => {
+  it('sends the safe deployment instructions when the desktop button is clicked', async () => {
+    mocks.activeSessionId = 's-open'
+    apps.setState({ appIdBySessionId: { 's-open': app.id } })
+    const { AppDeployActions } = await import('@/components/apps/AppDeployActions')
+    render(createElement(AppDeployActions, { app: { ...app, provisionStatus: 'ready' } }))
+
+    await userEvent.click(screen.getByTestId('app-deploy-actions-deploy'))
+
+    await waitFor(() => expect(mocks.send).toHaveBeenCalledWith(
+      expect.stringContaining('若工作区干净且分支仅落后，建议运行 git pull --ff-only'),
+    ))
+  })
+
+  it('sends once for rapid requests from the app panel and a redeploy entry', async () => {
+    mocks.activeSessionId = 's-open'
+    apps.setState({ appIdBySessionId: { 's-open': 'app-1' } })
+
+    await Promise.all([
+      requestAgentDeploy(app),
+      requestAgentDeploy({ ...app, envPendingRedeploy: true }),
+    ])
+
+    expect(mocks.send).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the request pending after enqueue while the server is still idle', async () => {
+    mocks.activeSessionId = 's-open'
+    apps.setState({ appIdBySessionId: { 's-open': 'app-1' } })
+
+    await requestAgentDeploy(app)
+    await requestAgentDeploy({ ...app, authModePendingRedeploy: true })
+
+    expect(mocks.send).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets different apps enqueue independently to their own sessions', async () => {
+    const other = { ...app, id: 'app-2', name: 'Beta' }
+    apps.setState({ items: [app, other] })
+    mocks.ensureAppSession.mockImplementation(async (row: AppRow) => row.id)
+    const destinations: [string | null, string][] = []
+    mocks.send.mockImplementation(async (prompt: string) => {
+      destinations.push([mocks.activeSessionId, prompt.includes('Alpha') ? 'Alpha' : 'Beta'])
+      return crypto.randomUUID()
+    })
+
+    await expect(Promise.all([requestAgentDeploy(app), requestAgentDeploy(other)]))
+      .resolves.toEqual(['app-1', 'app-2'])
+    expect(destinations).toEqual(expect.arrayContaining([['app-1', 'Alpha'], ['app-2', 'Beta']]))
+  })
+
+  it('releases the app to retry after an enqueue error', async () => {
+    mocks.activeSessionId = 's-open'
+    apps.setState({ appIdBySessionId: { 's-open': app.id } })
+    mocks.send.mockRejectedValueOnce(new Error('enqueue failed'))
+
+    await expect(requestAgentDeploy(app)).resolves.toBeNull()
+    expect(mocks.toastError).toHaveBeenCalledTimes(1)
+    await expect(requestAgentDeploy(app)).resolves.toBe('s-open')
+    expect(mocks.send).toHaveBeenCalledTimes(2)
+  })
+
+  it('releases the app if the outbox cannot deliver the prompt', async () => {
+    mocks.activeSessionId = 's-open'
+    apps.setState({ appIdBySessionId: { 's-open': app.id } })
+    await requestAgentDeploy(app)
+
+    outbox.setState({ byId: { 'msg-1': { state: 'failed' } } })
+    mocks.send.mockResolvedValueOnce('msg-2')
+    expect(mocks.toastError).toHaveBeenCalledTimes(1)
+    await expect(requestAgentDeploy(app)).resolves.toBe('s-open')
+  })
+
+  it.each(['live', 'deploy_error'])('allows retries after the server reaches %s', async fcStatus => {
+    mocks.activeSessionId = 's-open'
+    apps.setState({ appIdBySessionId: { 's-open': app.id } })
+    await requestAgentDeploy(app)
+    apps.setState({ items: [{ ...app, fcStatus: 'building' }] })
+
+    await expect(requestAgentDeploy(app)).resolves.toBeNull()
+    expect(mocks.send).toHaveBeenCalledTimes(1)
+
+    const completed = { ...app, fcStatus }
+    apps.setState({ items: [completed] })
+    await expect(requestAgentDeploy(completed)).resolves.toBe('s-open')
+    expect(mocks.send).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps blocking while an older app snapshot briefly replaces a building row', async () => {
+    const live = { ...app, fcStatus: 'live', updatedAt: '2026-12-15T10:00:00Z' }
+    mocks.activeSessionId = 's-open'
+    apps.setState({ items: [live], appIdBySessionId: { 's-open': app.id } })
+    await requestAgentDeploy(live)
+
+    apps.setState({ items: [{ ...live, fcStatus: 'building', updatedAt: '2026-12-15T10:00:01Z' }] })
+    apps.setState({ items: [live] })
+    await expect(requestAgentDeploy(live)).resolves.toBeNull()
+
+    const completed = { ...live, updatedAt: '2026-12-15T10:00:02Z' }
+    apps.setState({ items: [completed] })
+    await expect(requestAgentDeploy(completed)).resolves.toBe('s-open')
+  })
+
+  it('recognizes a fast failed redeploy even when the previous deployment also failed', async () => {
+    const previousFailure = {
+      ...app,
+      fcStatus: 'deploy_error',
+      deployProgress: {
+        attemptId: 'old-attempt',
+        phase: 'failed',
+        approval: 'unknown',
+        startedAt: null,
+        lastPublishedAt: null,
+        lastPublishedRevision: null,
+      },
+    } satisfies AppRow
+    mocks.activeSessionId = 's-open'
+    apps.setState({ items: [previousFailure], appIdBySessionId: { 's-open': app.id } })
+    await requestAgentDeploy(previousFailure)
+
+    const preflight = {
+      ...previousFailure,
+      deployProgress: { ...previousFailure.deployProgress, attemptId: 'next-attempt', phase: 'preflight_pending' },
+    } satisfies AppRow
+    apps.setState({ items: [preflight] })
+    await expect(requestAgentDeploy(preflight)).resolves.toBeNull()
+
+    const failed: AppRow = { ...preflight, deployProgress: { ...preflight.deployProgress, phase: 'failed' } }
+    apps.setState({ items: [failed] })
+    await expect(requestAgentDeploy(failed)).resolves.toBe('s-open')
+    expect(mocks.send).toHaveBeenCalledTimes(2)
+  })
+
+  it('polls until deployment completes even after leaving the app’s team', async () => {
+    vi.useFakeTimers()
+    mocks.activeSessionId = 's-open'
+    apps.setState({ appIdBySessionId: { 's-open': app.id } })
+    await requestAgentDeploy(app)
+
+    apps.setState({ items: [] })
+    mocks.refreshApp.mockResolvedValueOnce({ ...app, fcStatus: 'building' })
+    await vi.advanceTimersByTimeAsync(5_000)
+    await expect(requestAgentDeploy(app)).resolves.toBeNull()
+
+    mocks.refreshApp.mockResolvedValueOnce({ ...app, fcStatus: 'live' })
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(useAppDeployRequestStore.getState().pendingByAppId[app.id]).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(mocks.refreshApp).toHaveBeenCalledTimes(2)
+  })
+
+  it('refreshes the app when the agent replies and allows retry if deployment never started', async () => {
+    mocks.activeSessionId = 's-open'
+    apps.setState({ appIdBySessionId: { 's-open': app.id } })
+    mocks.refreshApp.mockResolvedValue(app)
+    await requestAgentDeploy(app)
+
+    messages.setState({ messages: {
+      's-open': [{ kind: MessageKind.AGENT_REPLY, replyToMessageId: 'another-prompt' }],
+    } })
+    await expect(requestAgentDeploy(app)).resolves.toBeNull()
+
+    messages.setState({ messages: {
+      's-open': [{ kind: MessageKind.AGENT_REPLY, replyToMessageId: 'msg-1' }],
+    } })
+    await vi.waitFor(() => {
+      expect(mocks.refreshApp).toHaveBeenCalledWith(app.id)
+      expect(useAppDeployRequestStore.getState().pendingByAppId[app.id]).toBeUndefined()
+    })
+    await expect(requestAgentDeploy(app)).resolves.toBe('s-open')
+  })
+
+  describe('deploy cancellation in chat', () => {
+    const deployment = { ...app, slug: 'alpha' }
+    const deployMessage = {
+      messageId: 'msg-1', kind: MessageKind.TEXT, senderActorId: 'requester',
+      metadataJson: JSON.stringify({ mention_actor_ids: ['deploy-agent'] }),
+    }
+    const cancelMessage = {
+      messageId: 'cancel-1', kind: MessageKind.TEXT, senderActorId: 'requester',
+      content: '取消本轮 alpha 部署验收。请停止当前部署任务，不要运行部署、提交、推送或其他工具。只回复已取消。',
+    }
+    const acknowledgement = {
+      kind: MessageKind.AGENT_REPLY, senderActorId: 'deploy-agent',
+      replyToMessageId: 'cancel-1', content: '已取消。',
+    }
+
+    beforeEach(async () => {
+      vi.useFakeTimers()
+      mocks.activeSessionId = 's-open'
+      apps.setState({ items: [deployment], appIdBySessionId: { 's-open': deployment.id } })
+      mocks.refreshApp.mockResolvedValue(deployment)
+      messages.setState({ messages: { 's-open': [deployMessage] } })
+      await requestAgentDeploy(deployment)
+    })
+
+    it.each(['cancel-1', ''])('allows retry after the agent confirms cancellation (reply link %j)', async replyToMessageId => {
+      messages.setState({ messages: {
+        's-open': [deployMessage, cancelMessage, { ...acknowledgement, replyToMessageId }],
+      } })
+      await vi.waitFor(() => expect(useAppDeployRequestStore.getState().pendingByAppId[deployment.id]).toBeUndefined())
+      mocks.send.mockResolvedValueOnce('msg-2')
+      await expect(requestAgentDeploy(deployment)).resolves.toBe('s-open')
+      expect(mocks.send).toHaveBeenCalledTimes(2)
+    })
+
+    it('reopens retry when the chat composer prefixes the cancellation with an agent mention', async () => {
+      const addressing = buildStructuredMentionLines({ displayName: 'Dev QA Local' })
+      const content = [...addressing, cancelMessage.content].join('\n\n')
+      messages.setState({ messages: {
+        's-open': [deployMessage, { ...cancelMessage, content }, acknowledgement],
+      } })
+      await vi.waitFor(() => expect(useAppDeployRequestStore.getState().pendingByAppId[deployment.id]).toBeUndefined())
+      mocks.send.mockResolvedValueOnce('msg-2')
+      await expect(requestAgentDeploy(deployment)).resolves.toBe('s-open')
+      expect(mocks.send).toHaveBeenCalledTimes(2)
+    })
+
+    it.each([
+      ['an unrelated cancel command', { content: '取消下载。' }, {}],
+      ['cancellation mentioned after an unrelated first clause', {
+        content: [...buildStructuredMentionLines({ displayName: 'Dev QA Local' }), '取消下载。如何取消部署？'].join('\n\n'),
+      }, {}],
+      ['another app', { content: '取消本轮 beta 部署。' }, {}],
+      ['a different requester', { senderActorId: 'other-user' }, {}],
+      ['an acknowledgement from a different agent', {}, { senderActorId: 'other-agent' }],
+      ['an acknowledgement linked to another message', {}, { replyToMessageId: 'other-1' }],
+      ['a refusal to cancel', {}, { content: '未取消，部署正在继续。' }],
+    ])('holds the request for %s', async (_label, commandPatch, replyPatch) => {
+      messages.setState({ messages: {
+        's-open': [deployMessage, { ...cancelMessage, ...commandPatch }, { ...acknowledgement, ...replyPatch }],
+      } })
+      await expect(requestAgentDeploy(deployment)).resolves.toBeNull()
+      expect(mocks.refreshApp).not.toHaveBeenCalled()
+      expect(mocks.send).toHaveBeenCalledTimes(1)
+    })
+
+    it('waits for a successful server read before reopening retry', async () => {
+      mocks.refreshApp.mockResolvedValueOnce(undefined)
+      messages.setState({ messages: { 's-open': [deployMessage, cancelMessage, acknowledgement] } })
+      await vi.advanceTimersByTimeAsync(0)
+      await expect(requestAgentDeploy(deployment)).resolves.toBeNull()
+
+      await vi.advanceTimersByTimeAsync(5_000)
+      mocks.send.mockResolvedValueOnce('msg-2')
+      await expect(requestAgentDeploy(deployment)).resolves.toBe('s-open')
+    })
+
+    it('waits for the server to clear preflight before retry is allowed', async () => {
+      mocks.refreshApp.mockResolvedValueOnce({
+        ...deployment,
+        deployProgress: { phase: 'preflight_pending', attemptId: 'attempt-1' },
+      })
+      messages.setState({ messages: { 's-open': [deployMessage, cancelMessage, acknowledgement] } })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mocks.refreshApp).toHaveBeenCalledWith(deployment.id)
+      await expect(requestAgentDeploy(deployment)).resolves.toBeNull()
+
+      await vi.advanceTimersByTimeAsync(5_000)
+      mocks.send.mockResolvedValueOnce('msg-2')
+      await expect(requestAgentDeploy(deployment)).resolves.toBe('s-open')
+    })
+  })
+
   it('sends into the open session when it belongs to this app', async () => {
     mocks.activeSessionId = 's-open'
-    mocks.appIdBySessionId = { 's-open': 'app-1' }
+    apps.setState({ appIdBySessionId: { 's-open': 'app-1' } })
     await expect(requestAgentDeploy(app)).resolves.toBe('s-open')
-    expect(mocks.ensureAppSession).not.toHaveBeenCalled()
+    expect(mocks.ensureAppSession).toHaveBeenCalledWith(app, 's-open')
     expect(mocks.switchToSession).not.toHaveBeenCalled()
     expect(mocks.send).toHaveBeenCalledWith(expect.stringContaining('amuxd app deploy'))
   })
@@ -81,11 +388,18 @@ describe('requestAgentDeploy', () => {
     expect(mocks.send).toHaveBeenCalled()
   })
 
-  it('creates a session for an app that has none', async () => {
+  it('does not create a shell when no deploy session is visible, even with concurrent requests', async () => {
     mocks.ensureAppSession.mockResolvedValue(null)
     mocks.createAppSessionShell.mockResolvedValue('s-new')
-    await expect(requestAgentDeploy(app)).resolves.toBe('s-new')
-    expect(mocks.send).toHaveBeenCalled()
+    await expect(Promise.all([requestAgentDeploy(app), requestAgentDeploy(app)]))
+      .resolves.toEqual([null, null])
+    expect(mocks.ensureAppSession).toHaveBeenCalledTimes(1)
+    expect(mocks.createAppSessionShell).not.toHaveBeenCalled()
+    expect(mocks.send).not.toHaveBeenCalled()
+    expect(mocks.toastError).toHaveBeenCalledTimes(1)
+
+    mocks.ensureAppSession.mockResolvedValue('s-explicit')
+    await expect(requestAgentDeploy(app)).resolves.toBe('s-explicit')
   })
 
   it('does not send into a session the user moved away from', async () => {
@@ -95,5 +409,6 @@ describe('requestAgentDeploy', () => {
     })
     await expect(requestAgentDeploy(app)).resolves.toBeNull()
     expect(mocks.send).not.toHaveBeenCalled()
+    expect(mocks.createAppSessionShell).not.toHaveBeenCalled()
   })
 })

@@ -670,7 +670,7 @@ function TeamEnvDiagnosticsCard({
                 <ul className="list-disc pl-4 text-xs text-muted-foreground space-y-0.5">
                   <li>{t('settings.envVars.diag.other1', '本机服务未运行，或写完后没能把云端配置同步下来，缓存尚未更新。')}</li>
                   <li>{t('settings.envVars.diag.other2', '本机团队密钥与加密时用的密钥不一致（成员看到「未解密」标记）。')}</li>
-                  <li>{t('settings.envVars.diag.other3', '团队变量只在新建 Agent 会话时注入，改动后需要重启会话才生效。')}</li>
+                  <li>{t('settings.envVars.diag.other3', '团队变量只在新建智能体会话时注入，改动后需要重启会话才生效。')}</li>
                   <li>{t('settings.envVars.diag.other4', '变量名不合法（团队变量仅支持小写字母、数字、下划线，最长 64 字符）。')}</li>
                 </ul>
               </div>
@@ -950,7 +950,7 @@ export const EnvVarsSection = React.memo(function EnvVarsSection() {
               {t('settings.envVars.teamUnavailableTitle', 'Team variables are not available to this agent')}
             </p>
             <p className="mt-0.5 text-amber-800 dark:text-amber-200">
-              {t('settings.envVars.teamUnavailableBody', '本机服务没有解密团队变量所需的团队密钥。请在设置 → 本机智能体 → 通用中填写正确的团队密钥，然后新建一个 Agent 会话。')}
+              {t('settings.envVars.teamUnavailableBody', '本机服务没有解密团队变量所需的团队密钥。请在设置 → 本机智能体 → 通用中填写正确的团队密钥，然后新建一个智能体会话。')}
             </p>
           </div>
         </div>

@@ -27,6 +27,7 @@ pub enum ErrorCode {
     RuntimeUnavailable,
     RateLimited,
     ValidationFailed,
+    GitNotInstalled,
     EventGone,
     Conflict,
     BadRequest,
@@ -44,7 +45,9 @@ impl ErrorCode {
             ErrorCode::SessionBusy | ErrorCode::Conflict => StatusCode::CONFLICT,
             ErrorCode::RuntimeUnavailable => StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::RateLimited => StatusCode::TOO_MANY_REQUESTS,
-            ErrorCode::ValidationFailed => StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::ValidationFailed | ErrorCode::GitNotInstalled => {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
             ErrorCode::EventGone => StatusCode::GONE,
             ErrorCode::BadRequest => StatusCode::BAD_REQUEST,
             ErrorCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
@@ -62,6 +65,7 @@ impl ErrorCode {
             ErrorCode::RuntimeUnavailable => "Runtime unavailable",
             ErrorCode::RateLimited => "Too many requests",
             ErrorCode::ValidationFailed => "Validation failed",
+            ErrorCode::GitNotInstalled => "Git is not installed",
             ErrorCode::EventGone => "Event window expired",
             ErrorCode::Conflict => "Conflict",
             ErrorCode::BadRequest => "Bad request",

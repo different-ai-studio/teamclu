@@ -39,7 +39,6 @@ pub mod events;
 pub mod knowledge_inbox;
 pub mod limit;
 pub mod live_events;
-pub mod live_ingest;
 pub mod observ;
 pub mod pi_auth;
 pub mod pi_transcript;

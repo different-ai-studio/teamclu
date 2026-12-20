@@ -1,0 +1,6 @@
+{
+  "title": "Data app",
+  "title_zh": "数据应用",
+  "summary": "Develop and test data apps with an isolated local database, shared SQL migrations, and real read/write checks.",
+  "summary_zh": "使用隔离的本地数据库开发和测试数据应用，复用 SQL 迁移文件并验证实际读写路径。"
+}

@@ -1085,3 +1085,25 @@ test("WeCom sign-in returns to the original URL and uses the standard permission
     }
   });
 });
+
+test("old WeCom app cookies refresh linked visitors and omit unlinked placeholder emails", async () => {
+  await withEnv({}, async () => {
+    for (const linkedAt of [undefined, "2026-12-13T04:00:00Z"]) {
+      const { token } = await mintAppSession({
+        sub: "member", email: "member@teamclu.wecom", appId: APP_ID,
+        wecom: { orgId: ORG_A, tenantId: "bound-corp", ...(linkedAt ? { linkedAt } : {}) },
+      });
+      const request = req("/", { cookie: `${APP_COOKIE}=${token}` });
+      const outcome = await applyAuthGate(request, app(), deps({ checkWecomLink: async () => true }));
+      if (linkedAt) {
+        assert.equal(outcome.response?.status, 302);
+        assert.equal(new URL(outcome.response!.headers.get("location")!).hostname, "login.example.com");
+      } else {
+        assert.equal(outcome.identity?.userId, "member");
+        const response = await proxyToApp(request, "https://up.example", async (_url, init) =>
+          Response.json(new Headers(init?.headers).get("x-teamclu-user-email")), outcome.identity);
+        assert.equal(await response.json(), null);
+      }
+    }
+  });
+});

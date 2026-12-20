@@ -40,6 +40,7 @@ vi.mock('@/stores/ui', () => ({
     selector({ sidebarFilter: { kind: 'sessions' }, setSidebarFilter }),
 }))
 
+import { applyRemoteFeatures, __resetFeaturesForTest } from '@/lib/config/remote-features'
 import { TeamShareNavSection, useTeamShareCountsLoader } from '../TeamShareNavSection'
 
 function CountsLoaderHarness() {
@@ -102,5 +103,17 @@ describe('TeamShareNavSection', () => {
     expect(getByText('Docs')).toBeTruthy()
     expect(queryByText('MCP')).toBeNull()
     expect(queryByText('Team Env')).toBeNull()
+  })
+
+  it('drops the capability packs row when the deployment turns them off', () => {
+    applyRemoteFeatures('session', { capabilityPacks: false })
+    try {
+      const { getByText, queryByText } = render(<TeamShareNavSection sections={['skills', 'packs']} />)
+      expect(getByText('Skills')).toBeTruthy()
+      expect(queryByText('Capability packs')).toBeNull()
+    } finally {
+      window.localStorage.clear()
+      __resetFeaturesForTest()
+    }
   })
 })

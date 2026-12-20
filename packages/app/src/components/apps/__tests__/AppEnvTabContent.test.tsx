@@ -1,3 +1,4 @@
+import { useAppDeployRequestStore } from '@/lib/apps/app-deploy-request-state'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -179,6 +180,19 @@ describe('AppEnvTabContent', () => {
     await waitFor(() => expect(screen.getAllByTestId('app-env-edit').length).toBe(2))
     await userEvent.setup().click(screen.getAllByTestId('app-env-edit')[0])
     expect(screen.getByTestId('app-env-key')).toHaveProperty('disabled', true)
+  })
+
+  it('shows a pending deploy started from another entry', async () => {
+    const { begin, finish } = useAppDeployRequestStore.getState()
+    begin(app.id)
+    try {
+      renderTab({ envPendingRedeploy: true })
+      const button = await screen.findByTestId('app-env-redeploy-now')
+      expect(button).toBeDisabled()
+      expect(button).toHaveTextContent('部署中…')
+    } finally {
+      finish(app.id)
+    }
   })
 
   it('offers a redeploy exactly while the running function lags', async () => {

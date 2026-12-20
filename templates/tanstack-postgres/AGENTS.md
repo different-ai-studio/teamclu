@@ -9,8 +9,7 @@
 - `src/lib/platform-auth.ts` — 读平台转发过来的访客身份（登录本身由代理完成）
 - `src/lib/teamclu-action.ts` / `src/lib/server-action.ts` — 页面 / 后端请 agent 做事（见「让 agent 参与这个应用」）
 - `src/db.ts` — 数据库连接
-- `db/schema.sql` — 建表语句；首次部署冷启动时对本 app 自己的 schema 执行
-- `migrations/` — 之后的表结构改动，部署时由平台执行（见下）
+- `migrations/` — 初始建表与后续结构改动，本地验证和平台部署共用
 
 ## 数据库
 
@@ -18,8 +17,7 @@
 密码**。这个角色只能访问本 app 自己的 schema，`search_path` 已经固定好了 ——
 正常写 `select * from your_table` 即可，不需要也不应该加 schema 前缀。
 
-每次部署平台都会轮换这个角色的密码并同步更新环境变量，所以本地跑不通、线上跑得通
-是正常的。
+每次部署平台都会轮换角色密码并更新环境变量。开发和测试只使用为当前 app 单独创建的本地库。
 
 ### 改表结构：写进 `migrations/`
 
@@ -35,7 +33,11 @@
   删列 / 改名分两次部署。
 - 文件里不要写 `BEGIN` / `COMMIT`，也不要用 `CREATE INDEX CONCURRENTLY`。
 
-`db/schema.sql` 仍是首次冷启动的建表语句；之后的改动走 `migrations/`。
+### 本地数据库验证
+
+开发或测试涉及数据库的功能前，先读内置 `data-app` skill。按 [README.md](README.md) 的
+步骤创建隔离的本地库并执行迁移。本模板至少验证首页能新增条目并重新加载读回。报告使用的
+数据库与版本、迁移结果、读写结果和未验证项。
 
 ## 文件存储
 

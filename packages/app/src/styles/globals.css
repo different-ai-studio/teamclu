@@ -418,29 +418,99 @@ html[data-content-column-resizing] * {
     overflow: visible;
 }
 
-/* Session list — Radix scrollbar: thin at rest, expands on hover (macOS-like). */
-.session-list-scroll-area [data-slot=scroll-area-scrollbar] {
+/*
+ * The only scrollbar skin. Session list, other ScrollAreas, and native
+ * overflow share these rules on Windows and macOS.
+ */
+:root {
+    --tc-scrollbar-thumb: rgba(26, 26, 20, 0.14);
+    --tc-scrollbar-thumb-hover: rgba(26, 26, 20, 0.22);
+}
+html,
+html * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--tc-scrollbar-thumb) transparent;
+}
+.dark {
+    --tc-scrollbar-thumb: rgba(255, 255, 255, 0.12);
+    --tc-scrollbar-thumb-hover: rgba(255, 255, 255, 0.20);
+}
+
+[data-slot=scroll-area-scrollbar][data-orientation=vertical] {
     width: 4px;
     padding: 0;
     border: none !important;
     background: transparent;
     transition: width 160ms ease, background-color 160ms ease;
 }
-.session-list-scroll-area [data-slot=scroll-area-scrollbar]:hover {
+[data-slot=scroll-area-scrollbar][data-orientation=vertical]:hover {
     width: 10px;
 }
-.session-list-scroll-area [data-slot=scroll-area-thumb] {
-    background: rgba(26, 26, 20, 0.14);
+[data-slot=scroll-area-scrollbar][data-orientation=horizontal] {
+    height: 4px;
+    padding: 0;
+    border: none !important;
+    background: transparent;
+    transition: height 160ms ease, background-color 160ms ease;
+}
+[data-slot=scroll-area-scrollbar][data-orientation=horizontal]:hover {
+    height: 10px;
+}
+[data-slot=scroll-area-thumb] {
+    background: var(--tc-scrollbar-thumb);
     transition: background-color 160ms ease;
 }
-.session-list-scroll-area [data-slot=scroll-area-scrollbar]:hover [data-slot=scroll-area-thumb] {
-    background: rgba(26, 26, 20, 0.22);
+[data-slot=scroll-area-scrollbar]:hover [data-slot=scroll-area-thumb] {
+    background: var(--tc-scrollbar-thumb-hover);
 }
-.dark .session-list-scroll-area [data-slot=scroll-area-thumb] {
-    background: rgba(255, 255, 255, 0.12);
+
+html::-webkit-scrollbar,
+html *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
 }
-.dark .session-list-scroll-area [data-slot=scroll-area-scrollbar]:hover [data-slot=scroll-area-thumb] {
-    background: rgba(255, 255, 255, 0.20);
+html::-webkit-scrollbar-track,
+html *::-webkit-scrollbar-track {
+    background: transparent;
+}
+html::-webkit-scrollbar-thumb,
+html *::-webkit-scrollbar-thumb {
+    background-color: var(--tc-scrollbar-thumb);
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+}
+html::-webkit-scrollbar-thumb:hover,
+html *::-webkit-scrollbar-thumb:hover {
+    background-color: var(--tc-scrollbar-thumb-hover);
+}
+html::-webkit-scrollbar-button,
+html *::-webkit-scrollbar-button,
+html::-webkit-scrollbar-corner,
+html *::-webkit-scrollbar-corner {
+    display: none;
+    width: 0;
+    height: 0;
+}
+
+/* Radix draws its own thumb; keep the viewport's native bar hidden. */
+[data-radix-scroll-area-viewport] {
+    scrollbar-width: none;
+}
+[data-radix-scroll-area-viewport]::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+}
+
+/* Intentionally hidden native bars, e.g. idea status chips. */
+[class*="scrollbar-width:none"] {
+    scrollbar-width: none;
+}
+[class*="scrollbar-width:none"]::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
 }
 
 /* Agent highlight styles — decorations for agent-modified text */

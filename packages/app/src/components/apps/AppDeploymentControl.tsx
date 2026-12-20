@@ -5,6 +5,8 @@ import { Button } from '@/components/ui/button'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { getBackend } from '@/lib/backend/provider'
 import { useAppsStore } from '@/stores/apps-store'
+import { isDeployInFlight } from '@/lib/apps/app-list-helpers'
+import { useAppDeployRequestPending } from '@/lib/apps/app-deploy-request-state'
 import { requestAgentDeploy } from '@/lib/apps/app-deploy-prompt'
 import type { AppRow } from '@/lib/backend/types'
 
@@ -34,7 +36,7 @@ export function AppDeploymentControl({ app, compact = false, disabled = false }:
     return () => { stopped = true; clearTimeout(timer) }
   }, [app.id, app.fcStatus, busy, syncApp])
   const pending = disabled || busy || current.fcStatus === 'uninstalling'
-  const conflict = ['awaiting_build', 'building', 'deploying'].includes(current.fcStatus ?? '')
+  const deploying = useAppDeployRequestPending(app.id) || isDeployInFlight(current)
   const deployed = !!current.fcStatus && !['not_deployed', 'uninstalled'].includes(current.fcStatus)
   const approve = async () => {
     setBusy(true)
@@ -62,8 +64,14 @@ export function AppDeploymentControl({ app, compact = false, disabled = false }:
     </details>}
     {current.undeployOperation?.error && <p role="alert">{current.undeployOperation.error}</p>}
     {readError && <p role="alert">{t('apps.undeploy.checkFailed', '无法读取卸载状态，请刷新重试。')}</p>}
-    {current.canManageDeployment === true && current.fcStatus === 'uninstalled' && !compact && <Button variant="outline" size="sm" className="h-8 rounded-[7px] text-[12px]" disabled={pending || readError} onClick={() => void requestAgentDeploy(current)}>{t('apps.undeploy.redeploy', '重新部署')}</Button>}
-    {current.canManageDeployment === true && current.fcStatus !== 'uninstalled' && !(compact && current.fcStatus === 'uninstalling') && <Button variant={compact ? "ghost" : "outline"} size="sm" className={compact ? "h-auto p-0 text-[12px] font-normal text-muted-foreground hover:bg-transparent hover:text-destructive" : "mt-1 h-8 rounded-[7px] text-[12px]"} disabled={pending || conflict || !deployed || readError} onClick={() => setOpen(true)}>
+    {!compact && deploying && current.fcStatus !== 'uninstalled' && <p role="status" className="flex items-center gap-1.5 font-medium text-foreground">
+      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+      {t('apps.deploying', '部署中…')}
+    </p>}
+    {current.canManageDeployment === true && current.fcStatus === 'uninstalled' && !compact && <Button variant="outline" size="sm" className="h-8 rounded-[7px] text-[12px]" disabled={pending || deploying || readError} onClick={() => void requestAgentDeploy(current)}>
+      {deploying && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+      {deploying ? t('apps.deploying', '部署中…') : t('apps.undeploy.redeploy', '重新部署')}</Button>}
+    {current.canManageDeployment === true && current.fcStatus !== 'uninstalled' && !(compact && current.fcStatus === 'uninstalling') && <Button variant={compact ? "ghost" : "outline"} size="sm" className={compact ? "h-auto p-0 text-[12px] font-normal text-muted-foreground hover:bg-transparent hover:text-destructive" : "mt-1 h-8 rounded-[7px] text-[12px]"} disabled={pending || deploying || !deployed || readError} onClick={() => setOpen(true)}>
       {current.fcStatus === 'uninstall_failed' ? t('apps.undeploy.retry', '重试清理') : t('apps.undeploy.title', '卸载部署')}
     </Button>}
     <AlertDialog open={open} onOpenChange={value => { if (!busy) setOpen(value) }}>

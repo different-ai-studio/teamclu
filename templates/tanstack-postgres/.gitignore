@@ -6,6 +6,7 @@ dist/
 .tanstack/
 src/routeTree.gen.ts
 .env
+.pglite/
 
 # TeamClu runtime files — written per machine by the daemon and the agents it
 # runs, never part of the app. A deploy commits the workdir, so anything here

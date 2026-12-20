@@ -33,8 +33,9 @@ vi.mock('@/hooks/use-quick-chat-readiness', () => ({
     target: { agentId: 'a1', displayName: 'Bot', source: 'local' },
   }),
 }))
+const features = vi.hoisted(() => ({ apps: true, capabilityPacks: true }))
 vi.mock('@/lib/config/remote-features', () => ({
-  useFeatures: () => ({ apps: true }),
+  useFeatures: () => features,
 }))
 vi.mock('@/components/sidebar/AppsNavSection', () => ({
   AppsNavSection: () => <div data-testid="apps-nav-section" />,
@@ -52,6 +53,8 @@ function expandMore() {
 
 describe('NavRail', () => {
   beforeEach(() => {
+    features.apps = true
+    features.capabilityPacks = true
     useUIStore.setState({
       sidebarFilter: { kind: 'all' },
       embedMode: false,
@@ -89,11 +92,12 @@ describe('NavRail', () => {
     expect(sessions.textContent).not.toMatch(/\d/)
   })
 
-  it('shows only Sessions, Contacts, Skills and Apps by default', () => {
+  it('shows Sessions, Contacts, Skills, Capability packs and Apps by default', () => {
     render(<NavRail />)
     expect(screen.getByRole('button', { name: /会话|Sessions/ })).toBeInTheDocument()
     expect(screen.getByTestId('contacts-nav-entry')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /技能|Skills/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /能力包|Capability packs/ })).toBeInTheDocument()
     expect(screen.getByTestId('apps-nav-section')).toBeInTheDocument()
 
     expect(screen.queryByRole('button', { name: /文档|Docs/ })).not.toBeInTheDocument()
@@ -101,6 +105,13 @@ describe('NavRail', () => {
     expect(screen.queryByRole('button', { name: /快捷方式|Shortcuts/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /MCP/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /密钥保险箱|Secret Vault/ })).not.toBeInTheDocument()
+  })
+
+  it('hides capability packs when the deployment turns them off', () => {
+    features.capabilityPacks = false
+    render(<NavRail />)
+    expect(screen.queryByRole('button', { name: /能力包|Capability packs/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /技能|Skills/ })).toBeInTheDocument()
   })
 
   it('reveals Knowledge, Ideas, Shortcuts, MCP and 密钥保险箱 once 更多 is expanded', () => {

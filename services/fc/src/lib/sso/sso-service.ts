@@ -527,7 +527,7 @@ export function createSsoService(deps: SsoServiceDeps) {
     mode: "qr" | "silent";
     code: string;
     tenantId?: string;
-  }): Promise<{ sub: string; email: string }> {
+  }): Promise<{ sub: string }> {
     const { config, client } = wecom();
     const suite = args.mode === "qr" ? config.loginSuite ?? config.suite : config.suite;
     const who = await client.loginIdentity(suite, args.code);
@@ -541,7 +541,7 @@ export function createSsoService(deps: SsoServiceDeps) {
         subject: who.openUserId,
         expectedOrgId: args.orgId,
       });
-      return { sub, email: `${sub}@teamclu.wecom` };
+      return { sub };
     } catch (error) {
       if (error instanceof SsoTenantNotBoundError) {
         throw new ApiError(403, "forbidden", "This WeCom company is not connected to the app organization");
@@ -562,7 +562,7 @@ export function createSsoService(deps: SsoServiceDeps) {
       throw new ApiError(403, "forbidden", "Only members of the connected WeCom company can sign in");
     }
     const mapped = await deps.wecomLink.mappedUser(who.corpId, who.openUserId, args.orgId);
-    if (mapped) return { sub: mapped.id, email: `${mapped.id}@teamclu.wecom`, linkedAt: mapped.linkedAt };
+    if (mapped) return { sub: mapped.id, linkedAt: mapped.linkedAt };
     return deps.wecomLink.beginBrowser({
       tenantId: who.corpId, orgId: args.orgId, subject: who.openUserId, bindingCreatedAt: binding.createdAt, appState: state,
     });
@@ -593,6 +593,7 @@ export function createSsoService(deps: SsoServiceDeps) {
         bindingForOrg: (orgId) => store.bindingForOrg("wecom", orgId),
         resolveIdentity: resolveAppLink,
         checkLink: deps.wecomLink?.checkAppLink,
+        verifiedEmail: deps.wecomLink?.verifiedEmail,
         now: nowMs,
       })
     : null;

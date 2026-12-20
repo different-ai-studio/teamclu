@@ -8,9 +8,6 @@ import {
   composerStackRowDividerClass,
 } from "./composer-glass";
 
-const planListScrollbarClass =
-  "[scrollbar-width:thin] [scrollbar-color:rgba(113,113,122,0.42)_transparent] [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-muted-foreground/35";
-
 /** Neutral gray — avoid warm --selected / --foreground tints on paper. */
 const planRowHoverClass = "hover:bg-black/[0.04] dark:hover:bg-white/[0.06]";
 
@@ -139,7 +136,7 @@ export function ComposerPlanSlot({
             <div className="min-h-0 overflow-hidden">
               <div
                 data-testid="todo-list-inline-scroll"
-                className={cn("max-h-[7.5rem] overflow-y-auto px-3 pb-2", planListScrollbarClass)}
+                className="max-h-[7.5rem] overflow-y-auto px-3 pb-2"
               >
                 {todos.map((todo, index) => (
                   <div
@@ -206,10 +203,7 @@ export function ComposerPlanSlot({
             <div className="min-h-0 overflow-hidden">
               <div
                 data-testid="todo-list-inline-queue-body"
-                className={cn(
-                  "max-h-[8.5rem] space-y-1.5 overflow-y-auto px-3 pb-2.5",
-                  planListScrollbarClass,
-                )}
+                className="max-h-[8.5rem] space-y-1.5 overflow-y-auto px-3 pb-2.5"
               >
                 {queue.map((msg, index) => (
                   <div

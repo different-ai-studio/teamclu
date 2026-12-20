@@ -697,10 +697,7 @@ fn run_default_build(kind: &str, output: &str, workdir: &Path) -> anyhow::Result
 /// Prepare the workdir for a deploy build: fetch and verify the exact clean
 /// remote HEAD selected at preflight, then check it out.
 ///
-/// The fetch runs **before** anything reads ahead/behind state on purpose. That
-/// state compares HEAD against remote-tracking refs, and refs left over from
-/// the previous deploy report a commit that was pushed minutes ago as unpushed
-/// local work — every deploy after the first one was refused as dirty.
+/// Fetch first so the pinned revision is available locally for checkout.
 ///
 /// Returns the full SHA actually built for the response's revision check.
 pub fn prepare_git_build(
@@ -718,9 +715,7 @@ pub fn prepare_git_build(
     app_git::set_remote_origin(workdir, git.remote_url, Some(&ssh))?;
     app_git::fetch_origin(workdir, Some(&ssh))?;
 
-    // Before anything is staged: the deploy commits the workdir now, and the
-    // daemon's own runtime files sit in it untracked. Best-effort — a checkout
-    // we cannot write an exclude file into should still deploy.
+    // Exclude the daemon's own runtime files from the cleanliness check.
     if let Err(e) = app_git::ensure_runtime_excludes(workdir) {
         tracing::warn!(app_id = git.app_id, error = %e, "could not write .git/info/exclude");
     }
@@ -1057,10 +1052,7 @@ pub struct BuildOutput {
     /// can start the function the way the app expects instead of the one way it
     /// used to assume.
     pub declaration: AppDeclaration,
-    /// Set only when the deploy published pending work and so built a commit
-    /// the caller did not know about. The caller must finalize with this one:
-    /// recording the sha it started with would name a commit that is not what
-    /// is now running.
+    /// The pinned commit built by a managed Git deployment.
     pub git_commit_sha: Option<String>,
     /// The checkout's `migrations/*.sql` at the revision built, in run order.
     /// Finalize hands them to the Cloud API, which runs them against the app's
@@ -1070,7 +1062,7 @@ pub struct BuildOutput {
 
 /// Build the app, however this app is built.
 ///
-/// When `git` is present the workdir is fetched, published and checked out
+/// When `git` is present the pinned remote commit is fetched and checked out
 /// first (see [`prepare_git_build`]). What happens after that is the app's own
 /// declaration: `container` builds and pushes an image; the five archive kinds
 /// use their row in the build table (or `build.command`) and zip `build.output`.

@@ -35,6 +35,11 @@ pub struct SkillArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum SkillAction {
+    /// Personal skills under ~/.agents/skills (not team or built-in packs).
+    ///
+    /// Example: amuxd skill ls -o table
+    #[command(alias = "list")]
+    Ls,
     /// A personal skill's path and digest.
     ///
     /// Example: amuxd skill show weekly-report
@@ -366,6 +371,11 @@ fn build(action: &SkillAction, workspace: &Path) -> Result<Request, Usage> {
     };
     let http = |method, path: String, body| Request::Http { method, path, body };
     Ok(match action {
+        SkillAction::Ls => {
+            let mut v = json!({ "action": "list" });
+            v["cmd"] = json!("skills-manage");
+            Request::Sock(v)
+        }
         SkillAction::Show { slug } => sock(json!({ "action": "get", "slug": slug })),
         SkillAction::Create { slug, from_dir } => {
             let pack = read_pack(from_dir, false)?;
@@ -1126,6 +1136,16 @@ mod tests {
     fn skills_is_an_alias_of_skill() {
         let action = parse(&["amuxd", "skills", "team", "ls"]);
         assert!(matches!(action, SkillAction::Team(TeamSkillAction::Ls)));
+    }
+
+    #[test]
+    fn ls_lists_personal_skills_over_the_socket() {
+        let action = parse(&["amuxd", "skill", "ls"]);
+        let Request::Sock(line) = build(&action, Path::new("/ws")).unwrap() else {
+            panic!("ls goes over the socket")
+        };
+        assert_eq!(line["cmd"], "skills-manage");
+        assert_eq!(line["action"], "list");
     }
 
     #[test]

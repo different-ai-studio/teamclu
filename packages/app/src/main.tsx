@@ -18,6 +18,7 @@ import { readExtensionDiagnosticsOptIn } from '@/lib/extension/page-access'
 import { ensureBundledAmuxdCurrent } from '@/lib/daemon/daemon-version-upgrade'
 import { installConsoleCapture, redactSentryBreadcrumb } from '@/lib/diagnostics/console-capture'
 import { markStartup } from '@/lib/telemetry/startup-perf'
+import { isWindowsPlatform } from '@/lib/platform'
 import { isTauri, removeStartupSkeleton } from './lib/utils'
 
 markStartup('main:start')
@@ -121,6 +122,9 @@ installConsoleCapture()
   const palette = buildConfig.app?.palette
   if (palette && palette !== 'default') {
     root.setAttribute('data-palette', palette)
+  }
+  if (isWindowsPlatform()) {
+    root.classList.add('platform-windows')
   }
 })()
 

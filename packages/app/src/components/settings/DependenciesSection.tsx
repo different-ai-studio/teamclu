@@ -116,7 +116,7 @@ function InstallButton({ dep }: { dep: DependencyInfo }) {
 
   if (isFailed) {
     return (
-      <Button variant="outline" size="sm" onClick={handleInstall} className="gap-1.5 text-red-500 hover:text-red-600">
+      <Button variant="outline" size="sm" onClick={handleInstall} disabled={installing} className="gap-1.5 text-red-500 hover:text-red-600">
         <RefreshCw className="h-3 w-3" />
         {t('settings.deps.retry', 'Retry')}
       </Button>
@@ -417,7 +417,7 @@ export function DependenciesSection() {
                           </span>
                         )}
                         {/* Install button for missing deps */}
-                        {!dep.installed && (
+                        {!dep.installed && !(dep.name === 'git' && command === dep.install_commands.linux) && (
                           <div className="ml-auto">
                             <InstallButton dep={dep} />
                           </div>

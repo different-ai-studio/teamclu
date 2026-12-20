@@ -8,7 +8,7 @@ import type {
   RoleSkillLink,
   RolesSkillsWorkspaceState,
 } from "@/lib/roles/types"
-import { loadAllSkills } from "@/lib/skills/loader"
+import { loadAllSkills, loadSkillDisplayMeta } from "@/lib/skills/loader"
 import type { SkillSource } from "@/lib/skills/types"
 import { isTauri } from "@/lib/utils"
 import { encodeWorkspaceId, getDaemonRolesSkillsState } from "@/lib/daemon/daemon-local-client"
@@ -208,7 +208,8 @@ async function loadRoleManagedSkills(workspacePath: string): Promise<ManagedSkil
     const entries = await readDir(roleSkillRoot)
     for (const entry of entries) {
       if (!entry.isDirectory || !entry.name || seenSkillNames.has(entry.name)) continue
-      const skillPath = `${roleSkillRoot}/${entry.name}/SKILL.md`
+      const skillRoot = `${roleSkillRoot}/${entry.name}`
+      const skillPath = `${skillRoot}/SKILL.md`
       if (!(await exists(skillPath))) continue
       const content = await readTextFile(skillPath)
       seenSkillNames.add(entry.name)
@@ -221,6 +222,7 @@ async function loadRoleManagedSkills(workspacePath: string): Promise<ManagedSkil
         dirPath: roleSkillRoot,
         linkedRoles: [],
         isRoleSkill: true,
+        display: await loadSkillDisplayMeta(skillRoot),
       })
     }
   }
@@ -289,6 +291,7 @@ export async function loadRolesSkillsWorkspaceStateFromFs(
       dirPath: skill.dirPath,
       linkedRoles: roleUsageBySkill[skill.filename] ?? [],
       isRoleSkill: false,
+      display: skill.display,
     })
   }
 

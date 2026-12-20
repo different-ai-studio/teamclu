@@ -1,9 +1,10 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { ChevronRight, Loader2, Save, Pencil, X } from 'lucide-react'
+import { ChevronRight, Loader2, Save, Pencil, X, MoreHorizontal, Copy } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { cn } from '@/lib/utils'
 import { getBackend } from '@/lib/backend'
 import {
@@ -24,6 +25,7 @@ import {
 } from '@/lib/tabs/app-tabs'
 import { isGiteaManaged, useAppsStore } from '@/stores/apps-store'
 import { AppStatusDot } from './AppStatusDot'
+import { AppCopyDialog } from './AppCopyDialog'
 import { AppDeployActions } from './AppDeployActions'
 import { AppLocalPathRow } from './AppLocalPathRow'
 import { AppGitUrlRow, appGitCloneUrl } from './AppGitUrlRow'
@@ -314,6 +316,47 @@ interface AppControlPanelProps {
  * identifiers, visibility, type, deletion — lives on the settings tab
  * (`AppSettingsPanel`), which has the width to show it.
  */
+function AppCopyMenu({ app }: { app: AppRow }) {
+  const { t } = useTranslation()
+  const [open, setOpen] = React.useState(false)
+  const [invitedAdmin, setInvitedAdmin] = React.useState(false)
+  const needsPermission = app.canManageDeployment === undefined && app.relationship === 'invited'
+  React.useEffect(() => {
+    if (!needsPermission) return
+    let cancelled = false
+    void (async () => {
+      try {
+        const detail = await getBackend().apps.getApp(app.id)
+        if (!cancelled) setInvitedAdmin(detail?.canManageDeployment === true)
+      } catch {
+        if (!cancelled) setInvitedAdmin(false)
+      }
+    })()
+    return () => { cancelled = true }
+  }, [app.id, needsPermission])
+
+  if (needsPermission && !invitedAdmin) return null
+
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button type="button" variant="ghost" size="icon" className="h-7 w-7 shrink-0" aria-label={t('apps.copy.actions')}>
+            <MoreHorizontal className="h-3.5 w-3.5" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem onSelect={() => setOpen(true)}>
+            <Copy className="h-3.5 w-3.5" />
+            {t('apps.copy.title')}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <AppCopyDialog app={app} open={open} onOpenChange={setOpen} />
+    </>
+  )
+}
+
 export function AppControlPanel({ app }: AppControlPanelProps) {
   const { t } = useTranslation()
   const rename = useAppsStore((s) => s.rename)
@@ -508,6 +551,9 @@ export function AppControlPanel({ app }: AppControlPanelProps) {
               </Button>
             </>
           )}
+          {isGiteaManaged(app) && (app.canManageDeployment ?? (app.relationship === 'owner' || app.relationship === 'invited')) && (
+            <AppCopyMenu key={app.id} app={app} />
+          )}
         </div>
         <p className="mt-1 text-[11px] text-muted-foreground">{t(status.key, status.fallback)}</p>
         <div className="mt-2">
@@ -534,7 +580,7 @@ export function AppControlPanel({ app }: AppControlPanelProps) {
 
       <div className="min-h-0 flex-1 overflow-auto px-3.5 py-3.5">
         <Group title={t('apps.controlPanel.deployGroup', '部署')}>
-          <AppDeployActions app={app} />
+          <AppDeployActions key={app.id} app={app} />
         </Group>
         <Group title={t('apps.localPath.title', '本地路径')}>
           <AppLocalPathRow app={app} />

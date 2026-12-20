@@ -30,6 +30,17 @@ fn failed(e: anyhow::Error) -> Value {
 }
 
 fn act(action: ConfigAction, path: &std::path::Path) -> Value {
+    if matches!(action, ConfigAction::Reload) {
+        return super::envelope::call_http_scoped(
+            "config-cli",
+            &["admin"],
+            reqwest::Method::POST,
+            "/v1/config/reload",
+            None,
+            None,
+        )
+        .unwrap_or_else(super::envelope::unreachable);
+    }
     match action {
         ConfigAction::Path => success(json!({ "path": path.display().to_string() })),
         ConfigAction::Ls => match edit::flatten_config(path) {
@@ -65,6 +76,7 @@ fn act(action: ConfigAction, path: &std::path::Path) -> Value {
             Ok(()) => success(json!({ "key": key, "removed": true })),
             Err(e) => failed(e),
         },
+        ConfigAction::Reload => unreachable!("reload talks to the running daemon"),
     }
 }
 

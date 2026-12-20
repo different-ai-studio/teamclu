@@ -717,6 +717,17 @@ pub trait Backend: Send + Sync {
         session_id: &str,
     ) -> BackendResult<BackendSessionAndParticipants>;
 
+    /// Whether a cloud session row can back a cron job's shared thread.
+    async fn cron_reuse_session_eligible(
+        &self,
+        session_id: &str,
+        team_id: &str,
+        cron_job_id: &str,
+    ) -> BackendResult<bool> {
+        let _ = (session_id, team_id, cron_job_id);
+        Ok(false)
+    }
+
     /// Paginated sessions for the calling actor (`GET /v1/sessions?kind=regular`).
     /// Excludes archived and cron sessions server-side; used for offline catch-up
     /// scans instead of a local on-disk session index.

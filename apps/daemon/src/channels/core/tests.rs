@@ -137,6 +137,7 @@ impl SessionWriter for FakeWriter {
         Ok(SessionAttachment {
             filename: upload.filename.clone(),
             mime: upload.mime.clone(),
+            size: upload.bytes.len(),
             bucket_path: format!("bucket/{}", upload.filename),
             local_path: None,
         })
@@ -264,6 +265,12 @@ struct FakeDriver {
     /// When set, this non-streaming channel keeps a placeholder and records
     /// each reply preview before the final close.
     preview_log: Option<Arc<Mutex<Vec<String>>>>,
+    /// When set, every inbound is refused with this text and not stored.
+    decline: Option<String>,
+    /// Fail the empty delivery that opens a streaming bubble.
+    fail_empty_deliver: bool,
+    /// Fail `update`, so a streamed failure has to fall back to a plain send.
+    fail_updates: bool,
 }
 
 struct RecordingReply {
@@ -330,6 +337,9 @@ impl ChannelDriver for FakeDriver {
                     .into(),
             ));
         }
+        if self.fail_empty_deliver && msg.text.trim().is_empty() {
+            return Err(DriverError::Transport("stream open failed".into()));
+        }
         self.delivered
             .lock()
             .unwrap()
@@ -343,12 +353,21 @@ impl ChannelDriver for FakeDriver {
         self.steps.lock().unwrap().push(step.to_string());
         Ok(())
     }
+    async fn decline_inbound(
+        &self,
+        _conversation: &teamclu_gateway::driver::Conversation,
+    ) -> Option<String> {
+        self.decline.clone()
+    }
     async fn update(
         &self,
         _id: &DeliveryId,
         text: &str,
         end: Option<TurnEnd>,
     ) -> Result<(), DriverError> {
+        if self.fail_updates {
+            return Err(DriverError::Transport("edit failed".into()));
+        }
         self.updates
             .lock()
             .unwrap()
@@ -419,6 +438,7 @@ fn fixture(reply: &'static str, deltas: Vec<&'static str>, commands: FakeCommand
             }),
             commands: commands.clone(),
             approvals: None,
+            turn_start_deadline: TURN_START_DEADLINE,
         },
         writer,
         identity,
@@ -689,6 +709,7 @@ async fn a_failed_turn_closes_the_stream_bubble_with_the_real_error() {
         turns: Arc::new(FailingTurns),
         commands: Arc::new(FakeCommands::default()),
         approvals: None,
+        turn_start_deadline: TURN_START_DEADLINE,
     };
     let d = driver(IM);
 
@@ -713,6 +734,14 @@ async fn a_failed_turn_closes_the_stream_bubble_with_the_real_error() {
             .contains("pi extension error"),
         "the sender receives the actual turn error"
     );
+    assert!(
+        d.delivered
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(text, _)| !text.contains("pi extension error")),
+        "a stream that accepted the failure frame is not followed by a second copy"
+    );
 }
 
 #[tokio::test]
@@ -725,6 +754,7 @@ async fn a_buffered_gateway_receives_the_real_turn_error() {
         turns: Arc::new(FailingTurns),
         commands: Arc::new(FakeCommands::default()),
         approvals: None,
+        turn_start_deadline: TURN_START_DEADLINE,
     };
     let d = driver(MAIL);
 
@@ -736,6 +766,167 @@ async fn a_buffered_gateway_receives_the_real_turn_error() {
             .0
             .contains("pi extension error"),
         "non-streaming gateways receive the actual turn error too"
+    );
+}
+
+#[tokio::test]
+async fn a_disabled_bot_replies_and_stores_nothing() {
+    let f = plain("should not run");
+    let d = FakeDriver {
+        caps: Some(IM),
+        decline: Some("该机器人已停用，请联系管理员。".into()),
+        ..Default::default()
+    };
+
+    let outcome = f.core.handle(&d, inbound("hello")).await.unwrap();
+
+    assert_eq!(outcome, Outcome::Declined);
+    assert!(
+        f.writer.inbound.lock().unwrap().is_empty(),
+        "a refused bot must not write the message into a session"
+    );
+    assert!(f.turn_log.lock().unwrap().is_empty());
+    assert_eq!(
+        d.delivered.lock().unwrap()[0].0,
+        "该机器人已停用，请联系管理员。"
+    );
+}
+
+#[tokio::test]
+async fn a_stream_that_never_opens_still_tells_the_sender() {
+    // WeCom writes the inbound row, then opens a progress bubble. If that
+    // open fails, streaming_edit used to skip the plain failure notice, so
+    // the session had the message and the chat had nothing.
+    let writer = Arc::new(FakeWriter::default());
+    let core = Core {
+        dedup: Arc::new(FakeDedup::default()),
+        router: Arc::new(FakeRouter::default()),
+        identity: Arc::new(FakeIdentity::default()),
+        writer: writer.clone(),
+        turns: Arc::new(FailingTurns),
+        commands: Arc::new(FakeCommands::default()),
+        approvals: None,
+        turn_start_deadline: TURN_START_DEADLINE,
+    };
+    let d = FakeDriver {
+        caps: Some(IM),
+        fail_empty_deliver: true,
+        ..Default::default()
+    };
+
+    let err = core.handle(&d, inbound("今天的数据")).await.unwrap_err();
+    assert!(err.to_string().contains("stream open failed"), "{err}");
+    assert_eq!(writer.inbound.lock().unwrap().len(), 1);
+    assert!(
+        d.delivered
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(text, _)| text.contains("stream open failed")),
+        "the sender is told even though the stream never opened"
+    );
+}
+
+#[tokio::test]
+async fn a_stream_that_rejects_the_failure_frame_falls_back_to_a_plain_send() {
+    let core = Core {
+        dedup: Arc::new(FakeDedup::default()),
+        router: Arc::new(FakeRouter::default()),
+        identity: Arc::new(FakeIdentity::default()),
+        writer: Arc::new(FakeWriter::default()),
+        turns: Arc::new(FailingTurns),
+        commands: Arc::new(FakeCommands::default()),
+        approvals: None,
+        turn_start_deadline: TURN_START_DEADLINE,
+    };
+    let d = FakeDriver {
+        caps: Some(IM),
+        fail_updates: true,
+        ..Default::default()
+    };
+
+    let err = core.handle(&d, inbound("今天的数据")).await.unwrap_err();
+    assert!(err.to_string().contains("pi extension error"), "{err}");
+    assert!(
+        d.delivered
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(text, _)| text.contains("pi extension error")),
+        "when the bubble cannot be closed, the notice goes out as its own message"
+    );
+}
+
+struct LateStart;
+
+#[async_trait]
+impl TurnRunner for LateStart {
+    async fn run(
+        &self,
+        _acp: &str,
+        _sender_display: &str,
+        _prompt: &str,
+        _attachment_urls: &[String],
+        _on_delta: Option<tokio::sync::mpsc::Sender<teamclu_gateway::TurnUpdate>>,
+    ) -> Result<String, CoreError> {
+        Ok("done".into())
+    }
+
+    async fn run_notifying(
+        &self,
+        _acp: &str,
+        _sender_display: &str,
+        _prompt: &str,
+        _attachment_urls: &[String],
+        _on_delta: Option<tokio::sync::mpsc::Sender<teamclu_gateway::TurnUpdate>>,
+        on_started: Option<tokio::sync::oneshot::Sender<()>>,
+    ) -> Result<String, CoreError> {
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        if let Some(tx) = on_started {
+            let _ = tx.send(());
+        }
+        Ok("done".into())
+    }
+}
+
+#[tokio::test]
+async fn a_stored_message_with_no_turn_start_tells_the_sender() {
+    let writer = Arc::new(FakeWriter::default());
+    let core = Core {
+        dedup: Arc::new(FakeDedup::default()),
+        router: Arc::new(FakeRouter::default()),
+        identity: Arc::new(FakeIdentity::default()),
+        writer: writer.clone(),
+        turns: Arc::new(LateStart),
+        commands: Arc::new(FakeCommands::default()),
+        approvals: None,
+        turn_start_deadline: std::time::Duration::from_millis(20),
+    };
+    let d = driver(IM);
+    let notice = teamclu_gateway::i18n::t(
+        teamclu_gateway::i18n::MsgKey::TurnNotStarted,
+        teamclu_gateway::i18n::locale(),
+    );
+
+    let outcome = core.handle(&d, inbound("hello")).await.unwrap();
+
+    assert!(matches!(outcome, Outcome::Handled { .. }));
+    assert_eq!(writer.inbound.lock().unwrap().len(), 1);
+    assert!(
+        d.delivered
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(text, _)| text == &notice),
+        "the sender is told when the stored message does not start a turn"
+    );
+    assert!(
+        d.updates
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(text, _)| text == "done"),
+        "the late turn still finishes"
     );
 }
 
@@ -1010,6 +1201,7 @@ impl TurnRunner for AttachingTurns {
             SessionAttachment {
                 filename: self.filename.into(),
                 mime: "text/markdown".into(),
+                size: 1,
                 bucket_path: format!("bucket/{}", self.filename),
                 local_path: Some(format!("/tmp/{}", self.filename)),
             },
@@ -1042,6 +1234,7 @@ fn attaching_fixture(
             }),
             commands: Arc::new(FakeCommands::default()),
             approvals: None,
+            turn_start_deadline: TURN_START_DEADLINE,
         },
         writer,
     )
@@ -1324,6 +1517,7 @@ fn asking_core_with(desk: Arc<ApprovalDesk>, request: ApprovalRequest) -> (Core,
         }),
         commands: Arc::new(FakeCommands::default()),
         approvals: Some(desk),
+        turn_start_deadline: TURN_START_DEADLINE,
     };
     (core, writer)
 }
@@ -1427,6 +1621,7 @@ async fn steps_reach_the_driver_and_do_not_count_as_reply_edits() {
         turns: Arc::new(SteppingTurns),
         commands: Arc::new(FakeCommands::default()),
         approvals: None,
+        turn_start_deadline: TURN_START_DEADLINE,
     };
     let d = driver(IM);
     core.handle(&d, inbound("go")).await.unwrap();

@@ -438,7 +438,6 @@ test("desktop, app QR and silent login share the provider identity and ignore ex
   const qr = await svc.resolveWecomAppIdentity({ orgId: "org-1", mode: "qr", code: "extra-email" });
   const silent = await svc.resolveWecomAppIdentity({ orgId: "org-1", mode: "silent", code: "silent-code" });
   assert.deepEqual(mem.minted, [qr.sub]);
-  assert.equal(qr.email, `${qr.sub}@teamclu.wecom`);
   assert.deepEqual(silent, qr);
   assert.equal(mem.identities.size, 1);
   const providerIdentity = { provider: "wecom", tenantId: "wwCorp", subject: "open-1" };

@@ -1,7 +1,7 @@
 /**
  * 资料库 can be filled without a right-click or a drag.
  *
- * The tab header's Upload file and New folder buttons are what
+ * The column header's icon-only Upload file and New folder buttons are what
  * TeamShareListColumn renders above this tree. Upload opens the same add
  * dialog an empty-library right-click opens, for an empty library and for one
  * that already has files. A folder that a teammate uploaded but this machine
@@ -169,8 +169,10 @@ describe('documents library header actions', () => {
   it('uploads and creates a folder in an empty library without a right-click or a drag', async () => {
     render(<Library nodes={[]} />)
 
-    expect(screen.getByTestId('documents-upload-file')).toHaveTextContent('Upload file')
-    expect(screen.getByTestId('documents-new-folder')).toHaveTextContent('New Folder')
+    expect(screen.getByTestId('documents-upload-file')).toHaveAttribute('aria-label', 'Upload file')
+    expect(screen.getByTestId('documents-new-folder')).toHaveAttribute('aria-label', 'New Folder')
+    expect(screen.getByTestId('documents-upload-file').textContent).toBe('')
+    expect(screen.getByTestId('documents-new-folder').textContent).toBe('')
     expect(screen.queryByRole('dialog')).toBeNull()
 
     fireEvent.click(screen.getByTestId('documents-upload-file'))

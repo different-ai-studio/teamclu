@@ -16,6 +16,12 @@ Use the shared [Git workflow](docs/release/git-workflow.md) for branch targets,
 review, merge strategy, and agent authorization. Read `SDLC.md` before editing
 when it exists in the checkout.
 
+## Database Access
+
+Follow [Database access and schema changes](AGENTS.md#database-access-and-schema-changes).
+Use TeamClu Ops MCP for read-only queries in Hangzhou Dev and Prod. Apply schema
+changes through the target environment's release procedure.
+
 ## Project Overview
 
 TeamClu is an AI Agent Desktop Platform built with Tauri 2.0 + React 19. Three-column layout chat/collaboration tool with local AI agents, team sync (Git / OSS, owned by the amuxd daemon), and multi-channel gateways.

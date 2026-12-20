@@ -2088,6 +2088,14 @@ pub fn exit_on_parse_error(e: clap::Error, args: &[String]) -> ! {
                 | "channel"
                 | "config"
                 | "team"
+                | "info"
+                | "logs"
+                | "restart"
+                | "mqtt"
+                | "provider"
+                | "tools"
+                | "mcp"
+                | "system-prompt"
         )
     });
     let Some(tree) = tree else { e.exit() };

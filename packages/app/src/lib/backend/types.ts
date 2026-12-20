@@ -279,6 +279,8 @@ export interface SessionDetailRow {
   thread_root_message_id?: string | null;
   created_at: string | null;
   updated_at: string | null;
+  /** Set when archived; absent on older FC responses (treat as live). */
+  archived_at?: string | null;
 }
 
 export interface SessionsBackend {
@@ -1362,6 +1364,9 @@ export interface AppUndeployOperation {
 export interface AppUndeployResult { app: AppRow; operation: AppUndeployOperation }
 
 export interface AppRow {
+  copyDeploymentPending?: true;
+  /** Direct target admins only, from the pinned snapshot while setup is pending. */
+  copyPendingMigrationNames?: string[];
   canManageDeployment?: boolean;
   undeployOperation?: AppUndeployOperation;
   id: string;
@@ -1840,7 +1845,32 @@ export interface AppAuthInfo {
   organizationStatus: "configured" | "unconfigured";
 }
 
+export interface AppCopyTarget {
+  id: string;
+  name: string;
+}
+export interface AppCopyTargetsPage {
+  items: AppCopyTarget[];
+  nextCursor: string | null;
+}
+export interface AppCopyInput {
+  targetTeamId: string;
+  name: string;
+  sharedContentConfirmed: true;
+}
+export interface AppCopyJob {
+  id: string;
+  status: "queued" | "running" | "cleanup_pending" | "failed" | "succeeded";
+  stage: "queued" | "snapshot_pinned" | "snapshot_validated" | "git_ready" | "schema_ready" | "verified" | "cleanup" | "complete";
+  targetAppId?: string;
+  errorCode?: string;
+}
+
 export interface AppsBackend {
+  listAppCopyTargets(appId: string, cursor?: string | null): Promise<AppCopyTargetsPage>;
+  startAppCopy(appId: string, input: AppCopyInput, idempotencyKey: string): Promise<AppCopyJob>;
+  getAppCopy(appId: string, jobId: string): Promise<AppCopyJob>;
+  confirmAppCopyDeployment(appId: string): Promise<AppRow>;
   getAppAuthInfo(appId: string): Promise<AppAuthInfo>;
   listApps(teamId: string): Promise<AppRow[]>;
   createApp(input: {

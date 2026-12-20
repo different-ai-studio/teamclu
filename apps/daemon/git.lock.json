@@ -1,0 +1,9 @@
+{
+  "tag": "v2.56.1.windows.2",
+  "version": "2.56.1.2",
+  "assets": {
+    "MinGit-2.56.1.2-64-bit.zip": "e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28",
+    "MinGit-2.56.1.2-arm64.zip": "84ae1d8b39131a6ad363004a3681cc9fa7490ce8eb82bc4f956fa047a2701caf",
+    "MinGit-2.56.1.2-32-bit.zip": "b6bd0d1622437f11bb9183b9eea50ef0b1d5f172bc2f4b645f774473b51b0036"
+  }
+}
