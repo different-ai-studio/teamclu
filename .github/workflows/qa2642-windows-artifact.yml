@@ -1,0 +1,86 @@
+name: Build Windows QA installer for PR 2642
+
+on:
+  push:
+    branches: [codex/qa2642-windows-artifact]
+    paths: [.github/workflows/qa2642-windows-artifact.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  package-windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      SOURCE_SHA: 5fd9fa6aa84943bc77f7627feb5e71bada69034a
+      BUILD_ENV: qa2642
+      VITE_CLOUD_API_URL: https://api.dev.teamclu.cn
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 5fd9fa6aa84943bc77f7627feb5e71bada69034a
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+      - uses: pnpm/action-setup@v6.1.1
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.1"
+      - uses: arduino/setup-protoc@v3
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+      - run: pnpm install --frozen-lockfile
+      - name: Build isolated Windows NSIS installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')" = x86_64-pc-windows-msvc
+          cat > build.config.qa2642.json <<'CONFIG'
+          {
+            "cloudApiUrl": "https://api.dev.teamclu.cn",
+            "mqttWsUrl": "wss://mqtt.dev.teamclu.cn/mqtt",
+            "app": {
+              "name": "TeamClu Git QA 2642",
+              "displayName": "TeamClu Git QA 2642",
+              "shortName": "teamcluqa2642",
+              "identifier": "com.teamclu.git.qa2642",
+              "scheme": "teamcluqa2642"
+            },
+            "features": { "updater": false }
+          }
+          CONFIG
+          cat > apps/desktop/tauri.qa2642.conf.json <<'CONFIG'
+          {
+            "identifier": "com.teamclu.git.qa2642",
+            "productName": "TeamClu Git QA 2642",
+            "bundle": { "createUpdaterArtifacts": false },
+            "plugins": { "updater": { "endpoints": [] } }
+          }
+          CONFIG
+          node scripts/tauri-cli.js build --debug --bundles nsis --config tauri.qa2642.conf.json
+          shopt -s nullglob
+          candidates=(target/debug/bundle/nsis/*-setup.exe)
+          test "${#candidates[@]}" -eq 1
+          mkdir published
+          cp "${candidates[0]}" published/TeamClu-Git-QA-2642-x64-setup.exe
+          (
+            cd published
+            sha256sum TeamClu-Git-QA-2642-x64-setup.exe > SHA256SUMS
+            printf 'source_sha=%s\ntarget=x86_64-pc-windows-msvc\ncloud_api=%s\n' "$SOURCE_SHA" "$VITE_CLOUD_API_URL" > provenance.txt
+          )
+          sha256sum apps/desktop/binaries/amuxd-x86_64-pc-windows-msvc.exe >> published/provenance.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: teamclu-qa2642-windows-x64-5fd9fa6aa
+          path: published/
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 0

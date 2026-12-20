@@ -4,7 +4,7 @@ on:
   workflow_call: {}
   workflow_dispatch: {}
   push:
-    branches: [main]
+    branches: [codex/qa2642-windows-artifact]
     paths:
       - apps/daemon/git.lock.json
       - .github/workflows/mirror-git-oss.yml
