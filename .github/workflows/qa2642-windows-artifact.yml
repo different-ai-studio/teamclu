@@ -13,15 +13,15 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     env:
-      SOURCE_SHA: 5fd9fa6aa84943bc77f7627feb5e71bada69034a
-      BUILD_ENV: qa2642
+      SOURCE_SHA: 350034e598324cdeb7cbb8ba15dc01f95388aed4
+      BUILD_ENV: qa2642fix
       VITE_CLOUD_API_URL: https://api.dev.teamclu.cn
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 5fd9fa6aa84943bc77f7627feb5e71bada69034a
+          ref: 350034e598324cdeb7cbb8ba15dc01f95388aed4
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
@@ -43,24 +43,24 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           test "$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')" = x86_64-pc-windows-msvc
-          cat > build.config.qa2642.json <<'CONFIG'
+          cat > build.config.qa2642fix.json <<'CONFIG'
           {
             "cloudApiUrl": "https://api.dev.teamclu.cn",
             "mqttWsUrl": "wss://mqtt.dev.teamclu.cn/mqtt",
             "app": {
-              "name": "TeamClu Git QA 2642",
-              "displayName": "TeamClu Git QA 2642",
-              "shortName": "teamcluqa2642",
-              "identifier": "com.teamclu.git.qa2642",
-              "scheme": "teamcluqa2642"
+              "name": "TeamClu Git QA 2642 Fix",
+              "displayName": "TeamClu Git QA 2642 Fix",
+              "shortName": "teamcluqa2642fix",
+              "identifier": "com.teamclu.git.qa2642fix",
+              "scheme": "teamcluqa2642fix"
             },
             "features": { "updater": false }
           }
           CONFIG
-          cat > apps/desktop/tauri.qa2642.conf.json <<'CONFIG'
+          cat > apps/desktop/tauri.qa2642fix.conf.json <<'CONFIG'
           {
-            "identifier": "com.teamclu.git.qa2642",
-            "productName": "TeamClu Git QA 2642",
+            "identifier": "com.teamclu.git.qa2642fix",
+            "productName": "TeamClu Git QA 2642 Fix",
             "bundle": { "createUpdaterArtifacts": false },
             "plugins": { "updater": { "endpoints": [] } }
           }
@@ -70,7 +70,7 @@ jobs:
           mkdir -p apps/desktop/binaries
           cp target/debug/amuxd.exe apps/desktop/binaries/amuxd-x86_64-pc-windows-msvc.exe
           cp target/debug/teamclu-introspect.exe apps/desktop/binaries/teamclu-introspect-x86_64-pc-windows-msvc.exe
-          node scripts/tauri-cli.js build --debug --bundles nsis --config tauri.qa2642.conf.json
+          node scripts/tauri-cli.js build --debug --bundles nsis --config tauri.qa2642fix.conf.json
           shopt -s nullglob
           candidates=(target/debug/bundle/nsis/*-setup.exe)
           test "${#candidates[@]}" -eq 1
@@ -84,7 +84,7 @@ jobs:
           sha256sum apps/desktop/binaries/amuxd-x86_64-pc-windows-msvc.exe >> published/provenance.txt
       - uses: actions/upload-artifact@v7
         with:
-          name: teamclu-qa2642-windows-x64-5fd9fa6aa
+          name: teamclu-qa2642-windows-x64-350034e59
           path: published/
           retention-days: 7
           if-no-files-found: error
