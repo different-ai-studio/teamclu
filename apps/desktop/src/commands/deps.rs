@@ -9,6 +9,9 @@ use tokio::process::Command as AsyncCommand;
 
 use crate::process_util::CommandNoWindow;
 
+#[cfg(target_os = "macos")]
+mod git_macos;
+
 /// Installation commands for each platform
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlatformInstallCommands {
@@ -545,56 +548,38 @@ async fn install_git<R: Runtime>(app: &AppHandle<R>) -> Result<bool, String> {
             },
         );
     };
-    let result = if cfg!(windows) {
-        crate::commands::setup::run_amuxd_install_command(
-            app,
-            "install-git",
-            &|status, line, error| {
-                emit(
-                    if status == "running" {
-                        "installing"
-                    } else {
-                        status
-                    },
-                    line,
-                    error,
-                );
-            },
-        )
-        .await
-    } else if cfg!(target_os = "macos") {
-        emit("started", None, None);
+    #[cfg(windows)]
+    let result = crate::commands::setup::run_amuxd_install_command(
+        app,
+        "install-git",
+        &|status, line, error| {
+            emit(
+                if status == "running" {
+                    "installing"
+                } else {
+                    status
+                },
+                line,
+                error,
+            );
+        },
+    )
+    .await;
+
+    #[cfg(target_os = "macos")]
+    let result = {
         let spec = dependency_specs()
             .into_iter()
             .find(|spec| spec.name == "git")
             .unwrap();
-        let result = async {
-            if !check_single_dependency(&spec).installed {
-                let status = AsyncCommand::new("/usr/bin/xcode-select").arg("--install")
-                    .status().await.map_err(|e| e.to_string())?;
-                if !status.success() {
-                    return Err("Open Software Update to install Xcode Command Line Tools, then retry.".to_string());
-                }
-                emit("installing", Some("Waiting for Xcode Command Line Tools. Follow the macOS installation prompt.".to_string()), None);
-                tokio::time::timeout(Duration::from_secs(900), async {
-                    loop {
-                        if check_single_dependency(&spec).installed {
-                            break;
-                        }
-                        tokio::time::sleep(Duration::from_secs(2)).await;
-                    }
-                }).await.map_err(|_| "Git is still missing. Complete the macOS installation and retry.".to_string())?;
-            }
-            emit("done", None, None);
-            Ok(())
-        }.await;
-        result
-    } else {
-        Err(
-            "Install Git in a terminal (for example: sudo apt install git), then retry."
-                .to_string(),
-        )
+        git_macos::install(|| check_single_dependency(&spec).installed, &emit).await
     };
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let result: Result<(), String> = Err(
+        "Install Git in a terminal (for example: sudo apt install git), then retry.".to_string(),
+    );
+
     if let Err(error) = result {
         emit("failed", None, Some(error));
         return Ok(false);

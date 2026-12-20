@@ -832,18 +832,22 @@ describe("ensureAppCheckout", () => {
       await useAppsStore.getState().download(row);
       expect(mocks.cloneDaemonApp).toHaveBeenCalledTimes(1);
 
-      await mocks.toastError.mock.lastCall?.[1].action.onClick();
+      const installClick = { preventDefault: vi.fn() };
+      await mocks.toastError.mock.lastCall?.[1].action.onClick(installClick);
+      expect(installClick.preventDefault).toHaveBeenCalledOnce();
       expect(mocks.invoke).toHaveBeenCalledWith("install_dependency", { name: "git" });
       expect(mocks.cloneDaemonApp).toHaveBeenCalledTimes(1);
       expect(mocks.toastError.mock.lastCall?.[1].description).toBe("mirror unavailable");
 
-      await mocks.toastError.mock.lastCall?.[1].action.onClick();
+      const retryClick = { preventDefault: vi.fn() };
+      await mocks.toastError.mock.lastCall?.[1].action.onClick(retryClick);
+      expect(retryClick.preventDefault).toHaveBeenCalledOnce();
       expect(mocks.cloneDaemonApp).toHaveBeenCalledTimes(2);
       expect(mocks.cloneDaemonApp.mock.calls[0]).toEqual(mocks.cloneDaemonApp.mock.calls[1]);
       expect(mocks.bindAppWorkdir).toHaveBeenCalledOnce();
       expect(mocks.toastLoading).toHaveBeenCalledWith(
         expect.any(String),
-        expect.objectContaining({ description: "50%" }),
+        expect.objectContaining({ description: "50%", action: undefined }),
       );
     } finally {
       useDepsStore.getState().resetInstallState();

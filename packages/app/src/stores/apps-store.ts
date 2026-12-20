@@ -169,7 +169,9 @@ async function promptToInstallGit(app: AppRow): Promise<void> {
   const title = i18n.t("apps.gitRequired");
   const retryDownload = () => useAppsStore.getState().download(app);
 
-  const install = async () => {
+  const install = async (event: { preventDefault(): void }) => {
+    // The progress toast replaces this action toast under the same ID.
+    event.preventDefault();
     const installing = i18n.t("settings.deps.installing", "Installing...");
     const showProgress = (line?: string) => {
       let description = line;
@@ -181,7 +183,7 @@ async function promptToInstallGit(app: AppRow): Promise<void> {
           // A plain output line can start with a brace.
         }
       }
-      toast.loading(installing, { id, description, duration: Infinity });
+      toast.loading(installing, { id, description, duration: Infinity, action: undefined });
     };
     showProgress();
     const unsubscribe = useDepsStore.subscribe((state, previous) => {
