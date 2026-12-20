@@ -33,6 +33,30 @@ end $$;
 comment on column amux.agents.use_policy is
   'Who may use a team agent: everyone in the team, or only the members and org roles granted in agent_member_access / agent_role_access. Ignored while visibility = personal, and kept so sharing the agent again restores the rule.';
 
+-- agents_self_update lets an agent's own token write its row, and the table
+-- grant covers every column, so without this an agent (or whatever drives its
+-- token) could open itself to everyone. set_agent_access_policy runs as the
+-- function owner, which is why current_user tells the two apart.
+create or replace function amux.guard_agent_use_policy()
+returns trigger
+language plpgsql
+set search_path to 'public', 'amux'
+as $$
+begin
+  if new.use_policy is distinct from old.use_policy
+     and current_user in ('authenticated', 'anon') then
+    raise exception 'use_policy is changed through set_agent_access_policy'
+      using errcode = '42501';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists agents_use_policy_guard on amux.agents;
+create trigger agents_use_policy_guard
+  before update of use_policy on amux.agents
+  for each row execute function amux.guard_agent_use_policy();
+
 -- ── Role grants ─────────────────────────────────────────────────────────────
 
 create table if not exists amux.agent_role_access (

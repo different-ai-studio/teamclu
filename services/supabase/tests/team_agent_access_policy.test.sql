@@ -9,7 +9,7 @@
 
 begin;
 
-select plan(108);
+select plan(111);
 
 create or replace function pg_temp.as_user(p_user uuid)
 returns void language plpgsql as $$
@@ -639,6 +639,23 @@ update amux.org_roles_users set status = 'inactive'
 select is(pg_temp.perm('B', 'm_sales'), null, 'losing the role removes use right away');
 update amux.org_roles_users set status = 'active'
  where user_id = pg_temp.fx('u_sales') and role_id = pg_temp.fx('sales');
+
+-- ── use_policy is only written through set_agent_access_policy ─────────────
+select pg_temp.as_user(pg_temp.fx('u_A3'));
+select throws_ok(
+  $$ update amux.agents set use_policy = 'restricted' where id = pg_temp.fx('A3') $$,
+  '42501', null, 'an agent cannot change its own use_policy through its row'
+);
+select lives_ok(
+  $$ update amux.agents set use_policy = use_policy, updated_at = now() where id = pg_temp.fx('A3') $$,
+  'an agent still writes its own row when use_policy is unchanged'
+);
+reset role;
+select is(
+  (select use_policy from amux.agents where id = pg_temp.fx('A3')),
+  'everyone',
+  'the refused write left use_policy alone'
+);
 
 -- ── Rules survive team -> personal -> team ──────────────────────────────────
 select pg_temp.as_user(pg_temp.fx('u_aowner'));
