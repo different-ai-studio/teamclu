@@ -1,5 +1,9 @@
 //! Install the pinned MinGit release into the branded daemon cache.
-use std::{collections::BTreeMap, path::Path, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -44,24 +48,66 @@ pub fn run() -> Result<()> {
         .context("Unsupported Windows architecture")?;
     let staging = tempfile::tempdir_in(&root)?;
     download_and_stage(BASE, &pinned, &asset, staging.path())?;
-    anyhow::ensure!(
-        git_works(&staging.path().join("cmd/git.exe")),
-        "The staged MinGit cannot run"
-    );
-    if dest.exists() {
-        let aside = tempfile::tempdir_in(&root)?;
+    install_staged(staging.path(), &dest, git_works)
+}
+
+fn install_staged(staging: &Path, dest: &Path, probe: impl FnOnce(&Path) -> bool) -> Result<()> {
+    let previous = if dest.exists() {
+        let parent = dest
+            .parent()
+            .context("Managed MinGit has no parent directory")?;
+        let aside = tempfile::tempdir_in(parent)?;
         let backup = aside.path().join("git");
-        std::fs::rename(&dest, &backup)?;
-        if let Err(error) = std::fs::rename(staging.path(), &dest) {
-            if std::fs::rename(&backup, &dest).is_err() {
-                let _ = aside.keep();
-            }
-            return Err(error.into());
-        }
+        std::fs::rename(dest, &backup).context("Could not move the previous MinGit aside")?;
+        Some((aside, backup))
     } else {
-        std::fs::rename(staging.path(), &dest)?;
+        None
+    };
+
+    // Windows can keep an executable mapped briefly after exit. Move the
+    // verified tree into place before launching Git for the first time.
+    let result: Result<()> = (|| {
+        std::fs::rename(staging, dest)
+            .context("Could not publish MinGit to its managed directory")?;
+        if probe(&dest.join("cmd/git.exe")) {
+            return Ok(());
+        }
+        retract_failed_install(dest, staging)
+            .context("The installed MinGit could not run and could not be moved out of the managed directory")?;
+        anyhow::bail!("The installed MinGit could not run");
+    })();
+
+    let Err(error) = result else {
+        return Ok(());
+    };
+    let Some((aside, backup)) = previous else {
+        return Err(error);
+    };
+    if let Err(restore_error) = std::fs::rename(&backup, dest) {
+        let _ = aside.keep();
+        return Err(error.context(format!(
+            "Could not restore the previous MinGit from {}: {restore_error}",
+            backup.display()
+        )));
     }
-    Ok(())
+    Err(error)
+}
+
+fn retract_failed_install(dest: &Path, staging: &Path) -> std::io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        match std::fs::rename(dest, staging) {
+            Err(error)
+                if cfg!(windows)
+                    // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION.
+                    && matches!(error.raw_os_error(), Some(5 | 32 | 33))
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            result => return result,
+        }
+    }
 }
 
 fn download_and_stage(base: &str, pinned: &Manifest, asset: &str, dest: &Path) -> Result<()> {
@@ -144,6 +190,56 @@ mod tests {
             std::fs::read(dir.path().join("cmd/git.exe")).unwrap(),
             b"fixture"
         );
+    }
+
+    #[test]
+    fn probes_git_only_after_moving_it_to_the_managed_location() {
+        let root = tempfile::tempdir().unwrap();
+        let staging = root.path().join("staging");
+        let dest = root.path().join("git");
+        std::fs::create_dir_all(staging.join("cmd")).unwrap();
+        std::fs::write(staging.join("cmd/git.exe"), b"new git").unwrap();
+
+        install_staged(&staging, &dest, |path| {
+            assert_eq!(path, dest.join("cmd/git.exe"));
+            assert!(
+                !staging.exists(),
+                "staging must be moved before launching Git"
+            );
+            std::fs::read(path).unwrap() == b"new git"
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(dest.join("cmd/git.exe")).unwrap(), b"new git");
+    }
+
+    #[test]
+    fn failed_probe_removes_the_candidate_and_restores_the_previous_directory() {
+        let root = tempfile::tempdir().unwrap();
+        for had_previous in [false, true] {
+            let staging = root.path().join(format!("staging-{had_previous}"));
+            let dest = root.path().join(format!("git-{had_previous}"));
+            std::fs::create_dir_all(staging.join("cmd")).unwrap();
+            std::fs::write(staging.join("cmd/git.exe"), b"broken git").unwrap();
+            if had_previous {
+                std::fs::create_dir_all(dest.join("cmd")).unwrap();
+                std::fs::write(dest.join("cmd/git.exe"), b"previous git").unwrap();
+            }
+
+            assert!(install_staged(&staging, &dest, |path| {
+                assert_eq!(path, dest.join("cmd/git.exe"));
+                assert_eq!(std::fs::read(path).unwrap(), b"broken git");
+                false
+            })
+            .is_err());
+            if had_previous {
+                assert_eq!(
+                    std::fs::read(dest.join("cmd/git.exe")).unwrap(),
+                    b"previous git"
+                );
+            } else {
+                assert!(!dest.exists());
+            }
+        }
     }
 
     #[test]
