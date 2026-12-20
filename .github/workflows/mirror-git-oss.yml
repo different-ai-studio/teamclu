@@ -15,6 +15,8 @@ concurrency:
 
 jobs:
   mirror:
+    # A Hangzhou-only promotion does not publish to the shared Desktop OSS.
+    if: github.event_name != 'push' || !startsWith(github.event.head_commit.message, '[hangzhou-only] ')
     runs-on: ubuntu-latest
     env:
       OSS_BASE: https://teamclaw.ucar.cc/git
