@@ -369,3 +369,5 @@ export function forgeHeartbeatFromEnv(env: NodeJS.ProcessEnv = process.env): For
       : null,
   });
 }
+
+export { makeGitCopyForge, type GitCopyForge, type GitCopySource, type GitCopyTarget } from "./gitea/app-copy.js";
