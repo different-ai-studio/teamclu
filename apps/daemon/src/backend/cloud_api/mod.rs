@@ -3,7 +3,7 @@ mod gateway;
 mod messages;
 
 use super::{
-    AgentDefaults, AppGitCredential, Backend, BackendError, BackendResult,
+    AgentDefaults, AgentUse, AppGitCredential, Backend, BackendError, BackendResult,
     BackendSessionAndParticipants, BootstrapMqttOverride, CloudAuthSnapshot, CloudReply,
     GatewaySessionRow, ManagedLlmConfig, ManagedLlmModelInfo, StoredMessage, TeamEnvSecretRow,
     TeamSkillBlobPrepare, TeamSkillDownload, TeamSkillRow, TurnTraceStatus, TurnTraceUpload,
@@ -43,6 +43,17 @@ impl CloudAuthHealth {
         CloudAuthSnapshot {
             terminal_failure: self.terminal_failure.load(Ordering::Relaxed),
         }
+    }
+}
+
+/// `canPrompt` / `usePolicy` of `GET /v1/agents/{id}/permission`. An FC
+/// that predates use policies sends neither, and a personal agent has no
+/// use policy; both leave the turn ungated.
+fn agent_use_from(can_prompt: Option<bool>, use_policy: Option<&str>) -> AgentUse {
+    match (can_prompt, use_policy) {
+        (Some(true), Some(_)) => AgentUse::Permitted,
+        (Some(false), Some(_)) => AgentUse::Denied,
+        _ => AgentUse::NotGoverned,
     }
 }
 
@@ -1207,6 +1218,22 @@ impl Backend for CloudApiBackend {
             ))
             .await?;
         Ok(if r.allowed { r.role } else { None })
+    }
+
+    async fn agent_use(&self, agent_id: &str, actor_id: &str) -> BackendResult<AgentUse> {
+        #[derive(serde::Deserialize)]
+        struct Resp {
+            #[serde(rename = "canPrompt")]
+            can_prompt: Option<bool>,
+            #[serde(rename = "usePolicy")]
+            use_policy: Option<String>,
+        }
+        let r: Resp = self
+            .get(&format!(
+                "/v1/agents/{agent_id}/permission?actorId={actor_id}"
+            ))
+            .await?;
+        Ok(agent_use_from(r.can_prompt, r.use_policy.as_deref()))
     }
 
     async fn report_client_version(&self, device_id: &str) -> BackendResult<()> {
@@ -2969,6 +2996,47 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(role, Some("admin".to_string()));
+    }
+
+    #[tokio::test]
+    async fn agent_use_reads_can_prompt_for_a_team_agent_only() {
+        let cases = [
+            (
+                serde_json::json!({ "allowed": true, "canPrompt": true, "role": "prompt", "usePolicy": "restricted" }),
+                AgentUse::Permitted,
+            ),
+            (
+                serde_json::json!({ "allowed": false, "canPrompt": false, "role": null, "usePolicy": "restricted" }),
+                AgentUse::Denied,
+            ),
+            (
+                serde_json::json!({ "allowed": false, "canPrompt": false, "role": null, "usePolicy": "everyone" }),
+                AgentUse::Denied,
+            ),
+            // A personal agent: the use policy does not govern it.
+            (
+                serde_json::json!({ "allowed": false, "canPrompt": false, "role": null, "usePolicy": null }),
+                AgentUse::NotGoverned,
+            ),
+            // An FC that predates use policies.
+            (
+                serde_json::json!({ "allowed": false, "role": null }),
+                AgentUse::NotGoverned,
+            ),
+        ];
+        for (body, expected) in cases {
+            let server = MockServer::start().await;
+            mount_refresh(&server).await;
+            Mock::given(method("GET"))
+                .and(path("/v1/agents/agent-1/permission"))
+                .and(wiremock::matchers::query_param("actorId", "actor-1"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body.clone()))
+                .mount(&server)
+                .await;
+            let backend = CloudApiBackend::new(config(&server));
+            let got = backend.agent_use("agent-1", "actor-1").await.unwrap();
+            assert_eq!(got, expected, "{body}");
+        }
     }
 
     #[tokio::test]
