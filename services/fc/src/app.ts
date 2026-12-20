@@ -1,3 +1,4 @@
+import type { AppCopyTick } from "./lib/app-copy/runtime.js";
 import type { WecomAppFlow } from "./lib/sso/wecom-app-flow.js";
 import { wecomDomainVerifyBody } from "./lib/sso/domain-verify.js";
 import { Hono } from "hono";
@@ -27,6 +28,9 @@ import { renderJoinLinkPage } from "./lib/join-link-page.js";
 import { renderDeviceLoginPage } from "./lib/device-login-page.js";
 
 export type AppDeps = {
+  /** App-copy discovery and enqueue require a configured background worker. */
+  appCopyAvailable?: () => boolean;
+  appCopyTick?: AppCopyTick;
   createRepository: (args: { accessToken: string }) => unknown;
   createAuthRepository: () => unknown;
   createSystemRepository?: () => unknown | Promise<unknown>;
@@ -302,7 +306,7 @@ export function createApp(deps: AppDeps): Hono {
 
   // /v1 business routes — registered through the adapter so routes/*.ts are unchanged.
   const v1Router = createHonoRouterAdapter(app, deps);
-  registerAllRoutes(v1Router as any);
+  registerAllRoutes(v1Router as any, deps.appCopyAvailable, deps.appCopyTick);
 
   // Public join page — registered before the non-v1 limiter so a WeChat group
   // that shares one address cannot 429 the HTML itself. /join/ is also skipped

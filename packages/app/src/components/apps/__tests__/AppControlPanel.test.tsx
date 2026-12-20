@@ -13,6 +13,7 @@ const backendMocks = vi.hoisted(() => ({
   listAppCronJobs: vi.fn(),
   listAppEnv: vi.fn(),
   getGitHead: vi.fn(),
+  getApp: vi.fn(),
 }))
 
 const tabMocks = vi.hoisted(() => ({
@@ -545,4 +546,13 @@ describe('AppControlPanel', () => {
       expect(out.key).toBe('apps.controlPanel.codeVersionUnavailable')
     })
   })
+})
+
+
+it('shows the copy menu for an invited admin when the app list has no permission detail', async () => {
+  const app = { ...baseApp, relationship: 'invited' } as AppRow
+  backendMocks.getApp.mockResolvedValueOnce({ ...app, canManageDeployment: true })
+  render(<AppControlPanel app={app} />)
+  expect(await screen.findByRole('button', { name: 'apps.copy.actions' })).toBeVisible()
+  expect(backendMocks.getApp).toHaveBeenCalledWith(app.id)
 })

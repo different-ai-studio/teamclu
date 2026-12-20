@@ -60,7 +60,7 @@ const app = (over: Partial<AppRow> = {}): AppRow =>
     ...over,
   }) as AppRow
 
-const deployment = vi.hoisted(() => ({ getApp: vi.fn(), undeployApp: vi.fn(), refreshApp: vi.fn(), syncApp: vi.fn() }))
+const deployment = vi.hoisted(() => ({ getApp: vi.fn(), undeployApp: vi.fn(), refreshApp: vi.fn(), syncApp: vi.fn(), confirmAppCopyDeployment: vi.fn() }))
 vi.mock('@/lib/backend/provider', () => ({ getBackend: () => ({ apps: { getApp: deployment.getApp } }) }))
 
 beforeEach(() => {
@@ -74,10 +74,53 @@ beforeEach(() => {
     undeployApp: deployment.undeployApp,
     refreshApp: deployment.refreshApp,
     syncApp: deployment.syncApp,
+    confirmAppCopyDeployment: deployment.confirmAppCopyDeployment,
   } as never)
 })
 
 describe('AppDeployActions', () => {
+  it('requires review before confirming a copied app and does not deploy on confirmation', async () => {
+    deployment.getApp.mockResolvedValue(app({ copyDeploymentPending: true, copyPendingMigrationNames: ['002_more.sql'] }))
+    render(<AppDeployActions app={app({ copyDeploymentPending: true })} />)
+    const deploy = screen.getByTestId('app-deploy-actions-deploy')
+    const { begin, finish } = useAppDeployRequestStore.getState()
+    act(() => { begin('app-1') })
+    expect(deploy).toBeDisabled()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    act(() => finish('app-1'))
+    await userEvent.click(deploy)
+    expect(await screen.findByText('002_more.sql')).toBeVisible()
+    expect(screen.getByText('apps.copy.snapshotNote')).toBeVisible()
+    expect(deployment.getApp).toHaveBeenCalledWith('app-1')
+    const confirm = screen.getByRole('button', { name: 'apps.copy.setupConfirmButton' })
+    expect(confirm).toBeDisabled()
+    await userEvent.click(screen.getByRole('checkbox'))
+    await userEvent.click(confirm)
+    expect(deployment.confirmAppCopyDeployment).toHaveBeenCalledWith('app-1')
+    expect(requestAgentDeploy).not.toHaveBeenCalled()
+  })
+
+  it('distinguishes no pending migrations from an unavailable review', async () => {
+    deployment.getApp.mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(app({ copyDeploymentPending: true, copyPendingMigrationNames: [] }))
+    render(<AppDeployActions app={app({ copyDeploymentPending: true })} />)
+    await userEvent.click(screen.getByTestId('app-deploy-actions-deploy'))
+    expect(await screen.findByText('apps.copy.previewUnavailable')).toBeVisible()
+    expect(screen.getByRole('checkbox')).toBeDisabled()
+    await userEvent.click(screen.getByRole('button', { name: 'apps.copy.retry' }))
+    expect(await screen.findByText('apps.copy.noPendingMigrations')).toBeVisible()
+    expect(screen.getByRole('checkbox')).toBeEnabled()
+  })
+
+  it('requests a manual review when an admin opens a copy without a data snapshot preview', async () => {
+    deployment.getApp.mockResolvedValue(app({ copyDeploymentPending: true, canManageDeployment: true }))
+    render(<AppDeployActions app={app({ copyDeploymentPending: true })} />)
+    await userEvent.click(screen.getByTestId('app-deploy-actions-deploy'))
+    expect(await screen.findByText('apps.copy.reviewRepo')).toBeVisible()
+    expect(screen.queryByText('apps.copy.noPendingMigrations')).toBeNull()
+    expect(screen.getByRole('checkbox')).toBeEnabled()
+  })
+
   it('asks the agent to deploy instead of calling the deploy API', async () => {
     const a = app()
     render(<AppDeployActions app={a} />)

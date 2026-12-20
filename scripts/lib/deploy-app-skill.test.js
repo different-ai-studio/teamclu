@@ -45,3 +45,38 @@ test('uninstall guidance requires explicit intent, an explicit app and verified 
   assert.match(section, /waits for the uninstall itself/);
   assert.match(section, /`complete: false`/);
 });
+
+test('data apps route local database work to an installed data-app skill', () => {
+  const read = path => readFileSync(resolve(root, path), 'utf8');
+  const template = 'templates/tanstack-postgres';
+  const agents = read(`${template}/AGENTS.md`);
+  const guide = read(`${template}/README.md`);
+  const deploy = readFileSync(skillPath, 'utf8');
+  const database = agents.split('### 本地数据库验证')[1]?.split('## 文件存储')[0] ?? '';
+
+  assert.match(database, /`data-app`/);
+  assert.match(database, /\(README\.md\)/);
+  assert.doesNotMatch(database, /`deploy-app`/);
+  assert.match(deploy, /Before publishing a data app.{0,220}`data-app`/);
+  assert.doesNotMatch(deploy, /PGlite|docker info|\.pglite/);
+
+  const local = read('packages/app/src/lib/skills/data-app/SKILL.md');
+  assert.match(local, /^name: data-app$/m);
+  assert.match(local, /^description: Use when /m);
+  for (const term of ['DATABASE_URL', '127.0.0.1', 'PGlite', 'migrations/*.sql', 'README.md']) {
+    assert.ok(local.includes(term), term);
+  }
+  assert.doesNotMatch(local, /docker (run|exec|volume (create|rm))/);
+  assert.match(guide, /docker run/);
+  assert.match(guide, /--single-transaction/);
+  assert.match(local, /local PostgreSQL installation[\s\S]*?PGlite/);
+  const nativeWindows = guide.split('### Windows with native PostgreSQL')[1]?.split('###')[0] ?? '';
+  assert.match(nativeWindows, /initdb\.exe/);
+  assert.match(nativeWindows, /127\.0\.0\.1/);
+  assert.match(nativeWindows, /psql\.exe[^\n]*--single-transaction/);
+
+  const supervisor = read('apps/daemon/src/runtime/supervisor.rs');
+  assert.match(supervisor, /dirname: "data-app",\s+content: include_str!\("\.\.\/.*\/skills\/data-app\/SKILL\.md"\)/);
+  assert.match(read('apps/daemon/src/config/roles_skills.rs'), /"data-app"/);
+  assert.match(read('packages/app/src/lib/skills/types.ts'), /'data-app'/);
+});

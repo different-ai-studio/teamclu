@@ -14,6 +14,9 @@
  * Spread into the business repository like the other modules, so `this` is
  * the whole repository and the platform's methods are reached through it.
  */
+import { AppCopyService } from "../app-copy/service.js";
+import { CopyStore } from "../app-copy/store.js";
+import type { AppCopyRepository } from "../repository-contract.js";
 import { ApiError } from "../http-utils.js";
 import {
   appLevelAtLeast,
@@ -54,6 +57,24 @@ export function makeTeamCluAppsRepo(host: TeamCluAppsHost) {
     if (!userId) throw new ApiError(401, "unauthorized", "no authenticated user");
     return userId;
   }
+
+  const appCopy: AppCopyRepository = {
+    async listAppCopyTargets(appId, { cursor, limit }) {
+      const userId = await currentUserId();
+      const store = new CopyStore(await serviceRoleClient("list app copy targets"));
+      return store.listTargets(userId, appId, cursor, limit);
+    },
+    async startAppCopy(appId, input) {
+      const userId = await currentUserId();
+      const store = new CopyStore(await serviceRoleClient("enqueue app copy"));
+      return new AppCopyService(store).start({ ...input, sourceAppId: appId, userId });
+    },
+    async getAppCopy(appId, copyId) {
+      const userId = await currentUserId();
+      const store = new CopyStore(await serviceRoleClient("read app copy status"));
+      return new AppCopyService(store).status(userId, appId, copyId);
+    },
+  };
 
   /** The caller's actor (member or agent) in `teamId`, or null. */
   async function callerActorIn(repo: any, teamId: string): Promise<{ id: string; actorType?: string | null } | null> {
@@ -142,6 +163,7 @@ export function makeTeamCluAppsRepo(host: TeamCluAppsHost) {
   }
 
   return {
+    ...appCopy,
     async listAppSessions(appId: string) {
       // RLS on sessions governs visibility; a caller who cannot see the app's
       // sessions gets an empty list.

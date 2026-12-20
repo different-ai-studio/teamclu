@@ -129,6 +129,8 @@ import {
   type AppLogKind,
 } from "../../provisioning/app-logs.js";
 import {
+  MAX_MIGRATIONS,
+  MIGRATION_NAME,
   parseAppMigrations,
 } from "../../provisioning/app-migrations.js";
 import {
@@ -494,8 +496,8 @@ export function makeAppsRepo(host: any) {
    * no cloud resources anywhere is placed: once a function exists, the column
    * says where, and only an explicit relocation moves it.
    */
-  async function placeFirstDeploy(app: { id: string; org_id?: string | null; infra_profile?: string | null; fc_function_name?: string | null; fc_endpoint?: string | null }) {
-    if (app.fc_function_name || app.fc_endpoint || normalizeInfraProfile(app.infra_profile)) return;
+  async function placeFirstDeploy(app: { id: string; copy_infra_pinned?: boolean; org_id?: string | null; infra_profile?: string | null; fc_function_name?: string | null; fc_endpoint?: string | null }) {
+    if (app.copy_infra_pinned || app.fc_function_name || app.fc_endpoint || normalizeInfraProfile(app.infra_profile)) return;
     const profile = orgInfraProfile(app.org_id);
     if (!profile) return;
     envFor({ infra_profile: profile });
@@ -791,7 +793,20 @@ export function makeAppsRepo(host: any) {
       const fields = await tenant.fields([data]);
       const [extra] = await tenant.decorate([data], fields);
       const permission = await this.resolveAppCallerPermissionForApp(data);
+      let copyPendingMigrationNames: string[] | undefined;
+      if (data.copy_deployment_pending && permission?.level === "admin" && !permission.inherited) {
+        const admin = await serviceRoleClient("review pending copy migrations");
+        const { data: names, error } = await admin.rpc("app_copy_pending_migration_names", {
+          p_app: appId, p_user: permission.callerUserId,
+        });
+        if (error) throw error;
+        if (Array.isArray(names) && names.length <= MAX_MIGRATIONS
+          && names.every(name => typeof name === "string" && MIGRATION_NAME.test(name))) {
+          copyPendingMigrationNames = names;
+        }
+      }
       return { ...appView(data), ...fields[0], canManageDeployment: permission?.level === "admin", ...extra,
+        ...(copyPendingMigrationNames ? { copyPendingMigrationNames } : {}),
         originSecurity: projectOriginSecurity(await readAppOriginSecurity(data)) };
     },
 
@@ -913,6 +928,7 @@ export function makeAppsRepo(host: any) {
       appId: string,
       patch: {
         name?: string;
+        copyDeploymentConfirmed?: unknown;
         visibility?: string;
         provisionStatus?: string;
         /**
@@ -948,6 +964,18 @@ export function makeAppsRepo(host: any) {
       // or other settings that may require a service-role write.
       if (!cur) return null;
       const callerPermission = await this.requireVisibleAppAdmin({ id: appId });
+      if (Object.hasOwn(patch, "copyDeploymentConfirmed")) {
+        if (callerPermission.inherited) return null;
+        if (patch.copyDeploymentConfirmed !== true || Object.keys(patch).length !== 1) {
+          throw new ApiError(400, "validation_failed", "confirm copy deployment separately with copyDeploymentConfirmed: true");
+        }
+        const admin = await serviceRoleClient("confirm first deployment of a copy");
+        const { data: confirmed, error } = await admin.rpc("confirm_app_copy_deployment", {
+          p_app: appId, p_user: callerPermission.callerUserId,
+        });
+        if (error) throw error;
+        return confirmed === true ? this.getApp(appId) : null;
+      }
       if (patch.fcStatus === "deploy_error") {
         if (!patch.deployToken || patch.deployToken !== cur.deploy_token) {
           throw new ApiError(409, "deploy_token_mismatch", "failure must match the current deployment attempt");
@@ -1290,12 +1318,15 @@ export function makeAppsRepo(host: any) {
 
     async preflightAppDeploy(appId: string, input: { revision?: string; gitCommitSha?: string; declaration?: unknown; migrationIntent?: boolean }) {
       const { data: found, error } = await supabase.from("apps")
-        .select("id, org_id, infra_profile, slug, app_code, function_naming_mode, fc_function_name, fc_endpoint, env_deployed_at, start_spec, provision_status, deployed_revision, fc_status, deploy_started_at, deploy_token, deploy_attempt_id")
+        .select("id, org_id, infra_profile, copy_infra_pinned, copy_deployment_pending, slug, app_code, function_naming_mode, fc_function_name, fc_endpoint, env_deployed_at, start_spec, provision_status, deployed_revision, fc_status, deploy_started_at, deploy_token, deploy_attempt_id")
         .eq("id", appId).maybeSingle();
       if (error) throw error;
       if (!found) return null;
       await this.requireVisibleAppAdmin(found);
       const existing = await withRepo(found);
+      if (existing.copy_deployment_pending === true) {
+        throw new ApiError(409, "app_copy_setup_required", "Confirm the copied app's access settings and environment before deployment.");
+      }
       const target = appFunctionTargetFromRow(existing);
       validateAllocatedAppIdentity(existing);
       await placeFirstDeploy(existing);
@@ -1381,13 +1412,16 @@ export function makeAppsRepo(host: any) {
       // app is not visible to the caller → surface null so the route 404s.
       const { data: found, error: selErr } = await supabase
         .from("apps")
-        .select("id, infra_profile, slug, app_code, function_naming_mode, uses_app_code_domain, provision_status, runtime, auth_mode, fc_status, fc_function_name, fc_region, deploy_started_at, deploy_token, deployed_revision")
+        .select("id, infra_profile, copy_deployment_pending, slug, app_code, function_naming_mode, uses_app_code_domain, provision_status, runtime, auth_mode, fc_status, fc_function_name, fc_region, deploy_started_at, deploy_token, deployed_revision")
         .eq("id", appId)
         .maybeSingle();
       if (selErr) throw selErr;
       if (!found) return null;
       await this.requireVisibleAppAdmin(found);
       const existing = await withRepo(found);
+      if (existing.copy_deployment_pending === true) {
+        throw new ApiError(409, "app_copy_setup_required", "Confirm the copied app's access settings and environment before deployment.");
+      }
       if (!input?.preflightToken || existing.deploy_token !== input.preflightToken) {
         throw new ApiError(409, "preflight_mismatch", "preflight token does not match this app");
       }

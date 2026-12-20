@@ -1,14 +1,13 @@
 import { createFileRoute, useRouter } from '@tanstack/react-router'
 import { createServerFn } from '@tanstack/react-start'
 import { useState } from 'react'
-import { ensureSchema, sql } from '../db'
+import { sql } from '../db'
 
 type Item = { id: string; title: string; created_at: string }
 
 // SELECT the items table. Runs only on the server (createServerFn) and is
 // invoked from the route loader during SSR.
 const getItems = createServerFn({ method: 'GET' }).handler(async () => {
-  await ensureSchema()
   const rows = await sql<Item[]>`
     select id, title, created_at
     from items
@@ -27,7 +26,6 @@ const addItem = createServerFn({ method: 'POST' })
     return trimmed
   })
   .handler(async ({ data }) => {
-    await ensureSchema()
     await sql`insert into items (title) values (${data})`
   })
 

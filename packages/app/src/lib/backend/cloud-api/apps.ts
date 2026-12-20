@@ -1,5 +1,7 @@
 import type {
   AppsBackend,
+  AppCopyTargetsPage,
+  AppCopyJob,
   AppUndeployResult,
   AppAuthInfo,
   AppFilesPage,
@@ -43,6 +45,19 @@ const MAX_APP_PAGES = 50;
 
 export function createAppsModule(client: CloudApiClient): AppsBackend {
   return {
+    async listAppCopyTargets(appId, cursor) {
+      const suffix = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+      return client.get<AppCopyTargetsPage>(`/v1/apps/${encodeURIComponent(appId)}/copy-targets${suffix}`);
+    },
+    async startAppCopy(appId, input, idempotencyKey) {
+      return client.post<AppCopyJob>(`/v1/apps/${encodeURIComponent(appId)}/copies`, input, { idempotencyKey });
+    },
+    async getAppCopy(appId, jobId) {
+      return client.get<AppCopyJob>(`/v1/apps/${encodeURIComponent(appId)}/copies/${encodeURIComponent(jobId)}`);
+    },
+    async confirmAppCopyDeployment(appId) {
+      return client.patch<AppRow>(`/v1/apps/${encodeURIComponent(appId)}`, { copyDeploymentConfirmed: true });
+    },
     async getAppAuthInfo(appId) {
       return client.get<AppAuthInfo>(`/v1/apps/${encodeURIComponent(appId)}/auth-info`);
     },

@@ -19,6 +19,7 @@ const EXCLUDED_DIRS: &[&str] = &[
     ".output",
     ".nitro",
     ".tanstack",
+    ".pglite",
     "dist",
     ".git",
 ];

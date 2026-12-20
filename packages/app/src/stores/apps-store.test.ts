@@ -43,6 +43,18 @@ const mocks = vi.hoisted(() => ({
   },
 }));
 
+const copyNavigation = vi.hoisted(() => ({
+  team: "source",
+  switchToTeam: vi.fn(),
+  setSidebarFilter: vi.fn(),
+}));
+vi.mock("@/stores/current-team", () => ({
+  useCurrentTeamStore: { getState: () => ({ team: { id: copyNavigation.team }, switchToTeam: copyNavigation.switchToTeam }) },
+}));
+vi.mock("@/stores/ui", () => ({
+  useUIStore: { getState: () => ({ setSidebarFilter: copyNavigation.setSidebarFilter }) },
+}));
+
 vi.mock("@/lib/backend", () => ({
   getBackend: () => ({
     apps: {
@@ -1312,3 +1324,29 @@ describe('auth policy save outcomes', () => {
     expect(useAppsStore.getState().items[0].authRules).toEqual(server.authRules)
   })
 })
+
+
+it("does not publish an open-copy response after the active team changes", async () => {
+  const { useAppsStore } = await import("./apps-store");
+  copyNavigation.team = "source";
+  copyNavigation.switchToTeam.mockImplementation(async (id: string) => { copyNavigation.team = id; });
+  copyNavigation.setSidebarFilter.mockClear();
+  const copy = { id: "copy", teamId: "destination" };
+  let release!: () => void;
+  let entered!: () => void;
+  const signal = new Promise<void>((resolve) => { entered = resolve; });
+  const result = new Promise<void>((resolve) => { release = resolve; });
+  mocks.listApps.mockImplementationOnce(async () => { entered(); await result; return [copy]; });
+  mocks.getApp.mockImplementationOnce(async () => { entered(); await result; return copy; });
+  const opening = useAppsStore.getState().openAppCopy("destination", "copy");
+  await signal;
+  copyNavigation.team = "unrelated";
+  const unrelated = { id: "unrelated-app", teamId: "unrelated" } as never;
+  useAppsStore.setState({ teamId: "unrelated", items: [unrelated], selectedAppId: null });
+  release();
+  await expect(opening).rejects.toThrow("Destination team is no longer active");
+  expect(useAppsStore.getState().items).toEqual([unrelated]);
+  expect(useAppsStore.getState().teamId).toBe("unrelated");
+  expect(useAppsStore.getState().selectedAppId).toBeNull();
+  expect(copyNavigation.setSidebarFilter).not.toHaveBeenCalled();
+});

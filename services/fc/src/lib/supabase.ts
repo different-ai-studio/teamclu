@@ -21,7 +21,7 @@ const REALTIME_TRANSPORT_OPTS: any = { transport: WebSocket };
  * Callers should NOT cache this across invocations; FC is stateless and ENV
  * may change between warm-starts in local dev.
  */
-export function createServiceRoleClient() {
+export function createServiceRoleClient(fetchImpl?: typeof fetch) {
   const url  = process.env.SUPABASE_URL            || '';
   const key  = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
   return createClient(url, key, {
@@ -33,5 +33,6 @@ export function createServiceRoleClient() {
     // refresh anyway.
     auth: { persistSession: false, autoRefreshToken: false },
     db: { schema: "amux" }, realtime: REALTIME_TRANSPORT_OPTS,
+    ...(fetchImpl ? {global: {fetch: fetchImpl}} : {}),
   });
 }

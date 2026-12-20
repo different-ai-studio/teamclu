@@ -32,8 +32,9 @@ pub use daemon_config::{
 #[cfg(test)]
 pub use daemon_config::{ActorConfig, AgentsConfig, MqttConfig};
 pub use managed_skill_writer::{
-    create_pack, get_pack, pack_digest, update_pack, ClaimedTeamContext, CreatePackRequest,
-    ManageSkillResponse, ManagedSkillError, ManagedSkillErrorCode, UpdatePackRequest,
+    create_pack, get_pack, list_personal_packs, pack_digest, update_pack, ClaimedTeamContext,
+    CreatePackRequest, ManageSkillResponse, ManagedSkillError, ManagedSkillErrorCode,
+    UpdatePackRequest,
 };
 pub use model_catalog::DeviceModelCatalog;
 pub use model_resolution::first_available;
