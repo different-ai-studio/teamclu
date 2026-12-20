@@ -4,6 +4,7 @@ import { ApiError } from "../src/lib/http-utils.js";
 import { installOriginEnv, ORIGIN_ENV } from "./fixtures/apps-origin-auth/config.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createClient } from "@supabase/supabase-js";
 import { SignJWT } from "jose";
 import {
   createSupabaseBusinessRepository,
@@ -205,6 +206,64 @@ test("listSessions keeps the page when the participant read fails", async () => 
     assert.deepEqual(rows[0].participantActorIds, []);
   } finally {
     console.warn = warn;
+  }
+});
+
+test("listSessions batches participant previews and preserves page order and fallback", async (t) => {
+  const cases = [
+    { count: 0, batches: [] },
+    { count: 1, batches: [1] },
+    { count: 50, batches: [50] },
+    { count: 51, batches: [51] },
+    { count: 52, batches: [51, 1] },
+    { count: 100, batches: [51, 49] },
+    { count: 101, batches: [51, 50] },
+    { count: 101, batches: [51, 50], failSecond: true },
+  ];
+  for (const { count, batches, failSecond } of cases) {
+    await t.test(`${count} sessions${failSecond ? ", second batch fails" : ""}`, async (t) => {
+      const sessionIds = Array.from({ length: count }, (_, index) =>
+        `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`).reverse();
+      const emptyPreviewId = count > 1 ? sessionIds.at(-1) : undefined;
+      const requestedIds: string[][] = [];
+      const orders: Array<string | null> = [];
+      const repo = createRepo(null, {
+        createClient(url, key, options) {
+          return createClient(url, key, {
+            ...options,
+            global: {
+              ...options.global,
+              async fetch(input) {
+                const request = new URL(String(input));
+                if (request.pathname === "/rest/v1/rpc/list_current_actor_sessions") {
+                  return Response.json(sessionIds.map((id) => ({ id, team_id: "team-1" })));
+                }
+                assert.equal(request.pathname, "/rest/v1/session_participants");
+                const ids = request.searchParams.get("session_id")!.slice(4, -1).split(",");
+                requestedIds.push(ids);
+                orders.push(request.searchParams.get("order"));
+                if (failSecond && requestedIds.length === 2) {
+                  return new Response("Bad Gateway", { status: 502 });
+                }
+                return Response.json(ids.filter((id) => id !== emptyPreviewId).sort().flatMap((session_id) =>
+                  Array.from({ length: 5 }, (_, index) => ({ session_id, actor_id: `${session_id}/${index}` }))));
+              },
+            },
+          });
+        },
+      });
+      const warn = t.mock.method(console, "warn", () => {});
+
+      const rows = await repo.listSessions({ limit: Math.max(count, 1), teamId: "team-1" });
+
+      assert.deepEqual(requestedIds.map((ids) => ids.length), batches);
+      assert.deepEqual(requestedIds.flat(), sessionIds);
+      assert.deepEqual(orders, batches.map(() => "joined_at.asc,actor_id.asc"));
+      assert.deepEqual(rows.map((row) => row.id), sessionIds);
+      assert.deepEqual(rows.map((row) => row.participantActorIds), sessionIds.map((id) =>
+        failSecond || id === emptyPreviewId ? [] : Array.from({ length: 4 }, (_, index) => `${id}/${index}`)));
+      assert.equal(warn.mock.callCount(), failSecond ? 1 : 0);
+    });
   }
 });
 

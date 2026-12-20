@@ -482,6 +482,11 @@ async function findUniqueWorkspaceName(
  */
 export const LIST_PARTICIPANT_PREVIEW_LIMIT = 4;
 
+// PostgREST echoes the query in Content-Location. Keep each batch below the
+// internal Kong response-header limit while fitting the default 50-row page
+// and its pagination lookahead in one read (#2585).
+const LIST_PARTICIPANT_PREVIEW_BATCH_SIZE = 51;
+
 /**
  * Adds `participantActorIds` (earliest joined first, capped) to list rows.
  *
@@ -496,16 +501,20 @@ async function attachParticipantPreviews(supabase, sessions: any[]): Promise<any
   if (sessions.length === 0) return sessions;
   const byId = new Map<string, string[]>();
   try {
-    const rows = await chunkedIn(sessions.map((s) => s.id), async (chunk) => {
-      const { data, error } = await supabase
-        .from("session_participants")
-        .select("session_id, actor_id, joined_at")
-        .in("session_id", chunk)
-        .order("joined_at", { ascending: true })
-        .order("actor_id", { ascending: true });
-      if (error) throw error;
-      return data ?? [];
-    });
+    const rows = await chunkedIn(
+      sessions.map((s) => s.id),
+      async (chunk) => {
+        const { data, error } = await supabase
+          .from("session_participants")
+          .select("session_id, actor_id, joined_at")
+          .in("session_id", chunk)
+          .order("joined_at", { ascending: true })
+          .order("actor_id", { ascending: true });
+        if (error) throw error;
+        return data ?? [];
+      },
+      LIST_PARTICIPANT_PREVIEW_BATCH_SIZE,
+    );
     for (const row of rows) {
       if (typeof row?.session_id !== "string" || typeof row?.actor_id !== "string") continue;
       const ids = byId.get(row.session_id) ?? [];
