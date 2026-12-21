@@ -113,7 +113,7 @@ jobs:
               # inventory from one SHA, even if only one of them changed.
               selected = list(dict.fromkeys([*selected, "cloud-api", "db-migrate"]))
 
-          deployable = platform_services | {"ops-mcp", "amuxd"}
+          deployable = platform_services | {"ai-gateway", "ops-mcp", "amuxd"}
           dev_services = [service for service in selected if dev and service in deployable]
 
           matrix = [
@@ -283,7 +283,7 @@ jobs:
             ${{ format('{0}-release-{1}-{2}{3}',
             github.ref_name == 'dev' && 'dev' || 'prod', matrix.image, github.sha,
             github.ref_name == 'dev' && (matrix.service == 'cloud-api' || matrix.service == 'db-migrate' ||
-            matrix.service == 'ops-mcp' || matrix.service == 'amuxd')
+            matrix.service == 'ai-gateway' || matrix.service == 'ops-mcp' || matrix.service == 'amuxd')
             && format('-attempt-{0}', github.run_attempt) || '') }}
           path: ${{ runner.temp }}/release/
           if-no-files-found: error
@@ -344,6 +344,7 @@ jobs:
           TEAMCLU_GITOPS_TOKEN: ${{ steps.gitops.outputs.token }}
           ARGOCD_DEV_AUTH_TOKEN: ${{ github.event_name == 'push' && secrets.ARGOCD_DEV_AUTH_TOKEN || '' }}
           ARGOCD_DEV_OPS_MCP_AUTH_TOKEN: ${{ github.event_name == 'push' && secrets.ARGOCD_DEV_OPS_MCP_AUTH_TOKEN || '' }}
+          ARGOCD_DEV_AI_GATEWAY_AUTH_TOKEN: ${{ github.event_name == 'push' && secrets.ARGOCD_DEV_AI_GATEWAY_AUTH_TOKEN || '' }}
           DEV_RELEASE_SERVICES: ${{ needs.plan.outputs.dev_services }}
           DEV_RDS_IPV4: ${{ vars.HANGZHOU_DEV_RDS_IPV4 }}
           DEV_RELEASE_MIN_SOURCE_SHA: ${{ vars.HANGZHOU_DEV_RELEASE_MIN_SOURCE_SHA }}

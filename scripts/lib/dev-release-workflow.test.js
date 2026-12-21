@@ -50,28 +50,30 @@ test("independent dev workloads release only their own image", () => {
   for (const [file, service] of [
     ["services/ops-mcp/src/server.ts", "ops-mcp"],
     ["apps/daemon/src/main.rs", "amuxd"],
+    ["services/ai-gateway/src/index.ts", "ai-gateway"],
   ]) {
     assert.deepEqual(releasePlan("dev", [file]), { built: [service], released: service });
     assert.deepEqual(releasePlan("dev", [], service), { built: [service], released: service });
   }
 });
 
-test("platform inputs retain the paired images alongside an independent workload", () => {
+test("platform inputs retain the paired images alongside independent workloads", () => {
   assert.deepEqual(releasePlan("dev", [
     "services/ops-mcp/src/server.ts",
+    "services/ai-gateway/src/index.ts",
     "services/supabase/migrations/20261213000000_example.sql",
   ]), {
-    built: ["ops-mcp", "db-migrate", "cloud-api"],
-    released: "ops-mcp,db-migrate,cloud-api",
+    built: ["ops-mcp", "db-migrate", "ai-gateway", "cloud-api"],
+    released: "ops-mcp,db-migrate,ai-gateway,cloud-api",
   });
 });
 
-test("main and dev AI Gateway builds do not select a Hangzhou dev rollout", () => {
+test("main builds do not select a Hangzhou dev rollout", () => {
   assert.deepEqual(releasePlan("main", ["services/ops-mcp/src/server.ts"]), {
     built: ["ops-mcp"],
     released: "",
   });
-  assert.deepEqual(releasePlan("dev", ["services/ai-gateway/src/index.ts"]), {
+  assert.deepEqual(releasePlan("main", [], "ai-gateway"), {
     built: ["ai-gateway"],
     released: "",
   });
