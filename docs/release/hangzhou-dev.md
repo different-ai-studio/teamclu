@@ -62,16 +62,18 @@ selection is path-based, so even a README change under
 `deploy/db-migrate-psql/` selects the migration image.
 See the [migration runner contract](../../deploy/db-migrate-psql/README.md).
 
-### Ops MCP and daemon
+### AI Gateway, Ops MCP and daemon
 
 On a protected `dev` push with `HANGZHOU_DEV_GITOPS_RELEASE_ENABLED=true`,
-**Release Hangzhou dev** uses the successful `ops-mcp` and `amuxd` build
-artifacts selected for that run. Cloud API and migrations run first if selected.
+**Release Hangzhou dev** uses the successful `ai-gateway`, `ops-mcp`, and
+`amuxd` build artifacts selected for that run. Cloud API and migrations run
+first if selected.
 
 1. Match the build's `image.json` source SHA and digest to the GitOps PR for
-   each workload. The bot updates `workload.yaml` and `release.json` in
-   `teamclu-service/<service>/dev/`, then merges after **validate** passes
-   for that PR head.
+   each workload. The bot updates the dev manifest and `release.json`, then
+   merges after **validate** passes for that PR head. AI Gateway uses the
+   `teamclu-service/model-gateway/dev/` overlay and the
+   `teamclu-dev-model-gateway` Argo Application.
 2. Record the GitOps merge SHA. Verify Argo is Synced and Healthy and the
    Ready Pods' actual `imageID` values match the build digest. Look for
    `Ready Pod imageID verified` in the release log. For Ops MCP, run the
@@ -92,11 +94,14 @@ candidate for its bundled daemon.
 
 #### Rotate the Argo CD read-only tokens
 
-Both secrets are in the TeamClu GitHub environment `hangzhou-dev-release`.
-Each AppProject's `github-actions-observer` grants `applications, get` only.
+The secrets are in the TeamClu GitHub environment `hangzhou-dev-release`.
+The Argo roles grant `applications, get` only for the listed apps. Use
+`github-actions-ai-gateway-observer` for AI Gateway and
+`github-actions-observer` for the other tokens.
 
 | Secret | AppProject | Applications |
 | --- | --- | --- |
+| `ARGOCD_DEV_AI_GATEWAY_AUTH_TOKEN` | `teamclu-dev-workloads` | `teamclu-dev-model-gateway` |
 | `ARGOCD_DEV_OPS_MCP_AUTH_TOKEN` | `teamclu-dev-ops-mcp` | `teamclu-dev-ops-mcp` |
 | `ARGOCD_DEV_AUTH_TOKEN` | `teamclu-dev-workloads` | `teamclu-dev-amuxd`, `teamclu-dev-cloud-api`, `teamclu-dev-db-migrations` |
 
@@ -107,8 +112,8 @@ Each AppProject's `github-actions-observer` grants `applications, get` only.
    Application and the workload resource trees. Use
    `appNamespace=argocd&project=<project>` on requests under
    `/api/v1/applications/<app>`. DB migrations expose the Application and
-   individual resources only. A read of an exposed app in the other
-   project with its actual project parameter must return 403.
+   individual resources only. A read of an exposed app outside the role
+   allowlist with its actual project parameter must return 403.
 3. Update only the matching secret in `hangzhou-dev-release`. Keep the old
    token valid until in-flight runs finish and a real dev release verifies
    the rollout with the new secret. A dry-run does not load the secret.
@@ -121,7 +126,6 @@ Each AppProject's `github-actions-observer` grants `applications, get` only.
 
 ### Other dev workloads and configuration
 
-AI Gateway follows its reviewed dev GitOps rollout through `teamclu-k8s`.
 Apply standalone RAM, Kubernetes configuration and Secret changes through the
 relevant owner and PR. Check that rendered changes target the intended dev
 workload and namespace.
