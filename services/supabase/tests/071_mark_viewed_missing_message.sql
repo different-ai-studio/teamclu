@@ -3,7 +3,7 @@
 
 begin;
 
-select plan(10);
+select plan(13);
 
 insert into auth.users (id, email)
 values
@@ -28,10 +28,11 @@ values
   ('27100000-0000-0000-0000-000000000001', '07100000-0000-0000-0000-000000000001', '17100000-0000-0000-0000-000000000001', 'member'),
   ('27100000-0000-0000-0000-000000000002', '07100000-0000-0000-0000-000000000001', '17100000-0000-0000-0000-000000000002', 'member');
 
+-- Past timestamps: last_read_at is now(), and has_unread is last_message_at > last_read_at.
 insert into amux.sessions (id, team_id, created_by_actor_id, mode, title, last_message_at, created_at)
 values
-  ('57100000-0000-0000-0000-000000000001', '07100000-0000-0000-0000-000000000001', '17100000-0000-0000-0000-000000000001', 'collab', 'viewed', '2026-12-21 01:00:00+00', '2026-12-21 00:00:00+00'),
-  ('57100000-0000-0000-0000-000000000002', '07100000-0000-0000-0000-000000000001', '17100000-0000-0000-0000-000000000001', 'collab', 'other',  '2026-12-21 01:00:00+00', '2026-12-21 00:00:00+00');
+  ('57100000-0000-0000-0000-000000000001', '07100000-0000-0000-0000-000000000001', '17100000-0000-0000-0000-000000000001', 'collab', 'viewed', '2026-05-17 11:00:00+00', '2026-05-17 10:00:00+00'),
+  ('57100000-0000-0000-0000-000000000002', '07100000-0000-0000-0000-000000000001', '17100000-0000-0000-0000-000000000001', 'collab', 'other',  '2026-05-17 11:00:00+00', '2026-05-17 10:00:00+00');
 
 insert into amux.session_participants (session_id, actor_id, role)
 values
@@ -42,12 +43,43 @@ values
 
 insert into amux.messages (id, team_id, session_id, sender_actor_id, kind, content, created_at)
 values
-  ('67100000-0000-0000-0000-000000000001', '07100000-0000-0000-0000-000000000001', '57100000-0000-0000-0000-000000000001', '17100000-0000-0000-0000-000000000002', 'text', 'hello', '2026-12-21 01:00:00+00'),
-  ('67100000-0000-0000-0000-000000000002', '07100000-0000-0000-0000-000000000001', '57100000-0000-0000-0000-000000000002', '17100000-0000-0000-0000-000000000002', 'text', 'elsewhere', '2026-12-21 01:00:00+00');
+  ('67100000-0000-0000-0000-000000000001', '07100000-0000-0000-0000-000000000001', '57100000-0000-0000-0000-000000000001', '17100000-0000-0000-0000-000000000002', 'text', 'hello', '2026-05-17 11:00:00+00'),
+  ('67100000-0000-0000-0000-000000000002', '07100000-0000-0000-0000-000000000001', '57100000-0000-0000-0000-000000000002', '17100000-0000-0000-0000-000000000002', 'text', 'elsewhere', '2026-05-17 11:00:00+00');
+
+update amux.sessions
+set last_message_at = '2026-05-17 11:00:00+00'
+where id in (
+  '57100000-0000-0000-0000-000000000001',
+  '57100000-0000-0000-0000-000000000002'
+);
 
 set local role authenticated;
 set local request.jwt.claim.role = 'authenticated';
 set local request.jwt.claim.sub = '97100000-0000-0000-0000-000000000001';
+
+select lives_ok(
+  $$ select amux.mark_current_actor_session_viewed(
+       '57100000-0000-0000-0000-000000000002',
+       '67100000-0000-0000-0000-00000000dead'
+     ) $$,
+  'a first mark with a missing message id still succeeds'
+);
+
+select is(
+  (select last_read_message_id from amux.session_read_markers
+    where session_id = '57100000-0000-0000-0000-000000000002'
+      and actor_id = '17100000-0000-0000-0000-000000000001'),
+  null,
+  'first missing id inserts a marker with no pin'
+);
+
+select ok(
+  (select last_read_at > '2026-05-17 11:00:00+00'::timestamptz
+     from amux.session_read_markers
+    where session_id = '57100000-0000-0000-0000-000000000002'
+      and actor_id = '17100000-0000-0000-0000-000000000001'),
+  'first missing id still advances last_read_at'
+);
 
 select lives_ok(
   $$ select amux.mark_current_actor_session_viewed(
@@ -82,7 +114,7 @@ select is(
 );
 
 select ok(
-  (select last_read_at > '2026-12-21 01:00:00+00'::timestamptz
+  (select last_read_at > '2026-05-17 11:00:00+00'::timestamptz
      from amux.session_read_markers
     where session_id = '57100000-0000-0000-0000-000000000001'
       and actor_id = '17100000-0000-0000-0000-000000000001'),

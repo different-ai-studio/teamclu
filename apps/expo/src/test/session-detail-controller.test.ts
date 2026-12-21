@@ -701,7 +701,7 @@ describe("createSessionDetailController", () => {
     ]);
   });
 
-  it("marks a live text message with its persisted id", async () => {
+  it("marks a live text message without pinning its id", async () => {
     const { createSessionDetailController } = await import(
       "../features/sessions/session-detail-controller"
     );
@@ -737,7 +737,7 @@ describe("createSessionDetailController", () => {
       }),
     );
 
-    expect(api.markSessionRead).toHaveBeenCalledWith("session-1", "actor-1", "text-1");
+    expect(api.markSessionRead).toHaveBeenCalledWith("session-1", "actor-1", null);
     await controller.dispose();
   });
 

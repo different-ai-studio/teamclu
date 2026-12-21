@@ -1,4 +1,3 @@
-import { MessageKind } from "@/lib/proto/teamclu_pb";
 import { useSessionListStore } from "@/stores/session-list-store";
 import { useSessionSelectionStore } from "@/stores/session-selection-store";
 
@@ -16,19 +15,6 @@ export function isSessionActivelyViewed(sessionId: string): boolean {
 
 export function shouldMarkSessionUnread(sessionId: string): boolean {
   return !isSessionActivelyViewed(sessionId);
-}
-
-/**
- * Live AGENT_REPLY ids are published on MQTT before Cloud persist. Pinning
- * that id on mark-viewed trips the last_read_message_id FK. Unread uses
- * last_read_at, so omit the pin until a persisted id is known.
- */
-export function lastReadMessageIdForLiveMessage(
-  kind: MessageKind,
-  messageId: string | null | undefined,
-): string | null {
-  if (kind === MessageKind.AGENT_REPLY) return null;
-  return messageId && messageId !== "" ? messageId : null;
 }
 
 interface PendingRead {

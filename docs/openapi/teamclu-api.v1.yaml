@@ -1162,7 +1162,8 @@ paths:
                     Optional persisted message id in this session. Unknown,
                     missing, or other-session ids are ignored: the session is
                     still marked viewed (`last_read_at` advances) and an
-                    existing pinned id is kept. Explicit null clears the pin.
+                    existing pinned id is kept. Omitted or explicit null
+                    clears the pin.
       responses:
         "204":
           description: OK

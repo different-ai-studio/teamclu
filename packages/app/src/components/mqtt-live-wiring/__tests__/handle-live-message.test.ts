@@ -183,10 +183,10 @@ describe("handleLiveMessage mark-viewed ids", () => {
     expect(scheduleMarkActiveSessionRead).toHaveBeenCalledWith(SESSION_ID, null);
   });
 
-  it("pins a live TEXT message id", () => {
+  it("does not pin a live TEXT message id", () => {
     const ctx = mockCtx();
     handleLiveMessage(ctx, textEvent("hello"), SESSION_ID);
-    expect(scheduleMarkActiveSessionRead).toHaveBeenCalledWith(SESSION_ID, "text-1");
+    expect(scheduleMarkActiveSessionRead).toHaveBeenCalledWith(SESSION_ID, null);
   });
 
   it("does not mark viewed for a parked mid-turn AGENT_REPLY", () => {

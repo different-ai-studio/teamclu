@@ -906,12 +906,10 @@ export function createSessionDetailController(
           deps.currentMemberActorId &&
           nextMessage.senderActorId !== deps.currentMemberActorId
         ) {
-          // Live AGENT_REPLY ids are published before Cloud persist. Unread
-          // uses last_read_at, so mark viewed without pinning that id.
-          const lastReadMessageId =
-            nextMessage.kind === "agent_reply" ? null : nextMessage.messageId;
+          // Daemon live publish can precede Cloud persist for any kind.
+          // Unread uses last_read_at, so mark viewed without pinning.
           void deps.api
-            .markSessionRead(deps.sessionId, deps.currentMemberActorId, lastReadMessageId)
+            .markSessionRead(deps.sessionId, deps.currentMemberActorId, null)
             .catch(() => {
               // best-effort
             });

@@ -36,10 +36,7 @@ import { acquireRemoteToolsRpcServer, registerPlatformExecutors } from "@/lib/re
 import { acquireMqttModuleLeaseGroup, type MqttModuleLeaseGroup } from "@/lib/mqtt/mqtt-module-wiring";
 import { decodeLiveEvent, sessionIdFromLiveEvent} from "@/lib/daemon/teamclu-events";
 import { handleSessionEventPermissionResolved } from "@/lib/teamclu/handle-session-event-permission-resolved";
-import {
-  lastReadMessageIdForLiveMessage,
-  scheduleMarkActiveSessionRead,
-} from "@/lib/session/active-session-read";
+import { scheduleMarkActiveSessionRead } from "@/lib/session/active-session-read";
 import {
   ensureInboxSubscribed,
   handleInboxEnvelope,
@@ -769,13 +766,9 @@ export function MqttLiveWiring({ userId, teamId, onMyActorId }: MqttLiveWiringPr
                     ? unixTimestampSecondsToIso(createdAtSec)
                     : undefined,
                 });
-                scheduleMarkActiveSessionRead(
-                  sid,
-                  lastReadMessageIdForLiveMessage(
-                    decoded.message.kind,
-                    decoded.message.messageId,
-                  ),
-                );
+                // Daemon live publish can precede Cloud persist for any kind.
+                // Unread uses last_read_at, so mark viewed without pinning.
+                scheduleMarkActiveSessionRead(sid, null);
               }
             }
             return;
