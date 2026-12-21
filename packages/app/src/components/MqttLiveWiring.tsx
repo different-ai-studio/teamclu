@@ -766,7 +766,9 @@ export function MqttLiveWiring({ userId, teamId, onMyActorId }: MqttLiveWiringPr
                     ? unixTimestampSecondsToIso(createdAtSec)
                     : undefined,
                 });
-                scheduleMarkActiveSessionRead(sid, decoded.message.messageId);
+                // Daemon live publish can precede Cloud persist for any kind.
+                // Unread uses last_read_at, so mark viewed without pinning.
+                scheduleMarkActiveSessionRead(sid, null);
               }
             }
             return;
