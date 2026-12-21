@@ -3,7 +3,7 @@ import type { Config } from "./config.js";
 import type { Catalog } from "./catalog.js";
 import { pickRoute } from "./catalog.js";
 import { TokenCache, bearer } from "./auth.js";
-import { resolveActor, recordUsage, getBalance, type Sql } from "./db.js";
+import { resolveActor, recordUsage, getBalance, getLowBalanceThreshold, type Sql } from "./db.js";
 import {
   acceptChatCompletion, computeCredits, countImages, estimateTokens, generatedBytes,
   prepareImageUpstream, pricePerImage, prepareUpstream, readImageUsage, readUsage, teeSseUsage,
@@ -23,6 +23,10 @@ import {
   topUp,
   orgCredits,
   orgOwnsTeam,
+  claimLowBalanceAlerts,
+  ackLowBalanceAlerts,
+  releaseLowBalanceAlerts,
+  DEFAULT_LOW_BALANCE_CREDITS,
   SIGNUP_GRANT_CREDITS,
 } from "./credits.js";
 
@@ -130,7 +134,14 @@ export function createApp(deps: Deps) {
   app.get("/v1/teams/:teamId/credits/balance", async (c) => {
     const a = await authed(c);
     if ("error" in a) return a.error;
-    return c.json({ teamId: a.teamId, balanceCredits: await getBalance(sql, a.teamId) });
+    const threshold = await getLowBalanceThreshold(sql, a.teamId, DEFAULT_LOW_BALANCE_CREDITS);
+    const balanceCredits = await getBalance(sql, a.teamId);
+    return c.json({
+      teamId: a.teamId,
+      balanceCredits,
+      lowBalanceThresholdCredits: threshold,
+      lowBalance: balanceCredits < threshold,
+    });
   });
 
   app.post("/v1/teams/:teamId/chat/completions", async (c) => {
@@ -486,7 +497,38 @@ export function createApp(deps: Deps) {
 
   internal.get("/teams/:teamId/credits/summary", async (c) => {
     const teamId = c.req.param("teamId");
-    return c.json({ teamId, balanceCredits: await getBalance(sql, teamId) });
+    const threshold = await getLowBalanceThreshold(sql, teamId, DEFAULT_LOW_BALANCE_CREDITS);
+    const balanceCredits = await getBalance(sql, teamId);
+    return c.json({
+      teamId,
+      balanceCredits,
+      lowBalanceThresholdCredits: threshold,
+      lowBalance: balanceCredits < threshold,
+    });
+  });
+
+  internal.post("/credits/low-balance-alerts/claim", async (c) => {
+    const limit = Number(c.req.query("limit") ?? 50);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) {
+      return c.json(err("invalid_request", "limit must be an integer from 1 to 200", 400), 400);
+    }
+    return c.json({ items: await claimLowBalanceAlerts(sql, limit) });
+  });
+
+  internal.post("/credits/low-balance-alerts/ack", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { teamIds?: unknown } | null;
+    const teamIds = Array.isArray(body?.teamIds)
+      ? body.teamIds.filter((id): id is string => typeof id === "string" && id.length > 0)
+      : [];
+    return c.json({ acked: await ackLowBalanceAlerts(sql, teamIds) });
+  });
+
+  internal.post("/credits/low-balance-alerts/release", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { teamIds?: unknown } | null;
+    const teamIds = Array.isArray(body?.teamIds)
+      ? body.teamIds.filter((id): id is string => typeof id === "string" && id.length > 0)
+      : [];
+    return c.json({ released: await releaseLowBalanceAlerts(sql, teamIds) });
   });
 
   // Adding credits. FC calls this for manual top-ups today and for payment

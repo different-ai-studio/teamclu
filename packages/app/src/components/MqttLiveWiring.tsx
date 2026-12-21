@@ -23,6 +23,7 @@ import { useSessionMessageStore } from "@/stores/session-message-store";
 import { useSessionParticipantStore } from "@/stores/session-participant-store";
 import { syncParticipantsForSession } from "@/lib/sync/session-participant-sync";
 import { noteAppAccessChanged } from "@/lib/apps/app-access-inbox";
+import { noteLowBalanceAlert } from "@/lib/team/low-balance-alert";
 import { useSessionSelectionStore } from "@/stores/session-selection-store";
 import { useAuthStore } from "@/stores/auth-store";
 import { listenForEnvelopes } from "@/lib/mqtt/mqtt-bridge";
@@ -712,6 +713,7 @@ export function MqttLiveWiring({ userId, teamId, onMyActorId }: MqttLiveWiringPr
                 void syncParticipantsForSession(sessionId, teamId);
               },
               onAppAccessChanged: (teamId, appId) => noteAppAccessChanged(teamId, appId),
+              onLowBalance: (input) => { void noteLowBalanceAlert(input); },
             });
             return;
           }

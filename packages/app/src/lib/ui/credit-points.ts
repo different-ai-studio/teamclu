@@ -10,8 +10,19 @@
  */
 export const CREDITS_PER_POINT = 100_000
 
+/** Default wallet alert, in UI points. Matches the gateway (#2656). */
+export const DEFAULT_LOW_BALANCE_POINTS = 1000
+export const DEFAULT_LOW_BALANCE_CREDITS = DEFAULT_LOW_BALANCE_POINTS * CREDITS_PER_POINT
+
 export function creditsToPoints(credits: number): number {
   return credits / CREDITS_PER_POINT
+}
+
+export function isLowBalance(
+  balanceCredits: number,
+  thresholdCredits: number = DEFAULT_LOW_BALANCE_CREDITS,
+): boolean {
+  return balanceCredits < thresholdCredits
 }
 
 export function formatPoints(credits: number): string {

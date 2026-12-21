@@ -1630,11 +1630,16 @@ export function createSupabaseBusinessRepository(options) {
         aiGateway.creditsSummary(teamId),
         aiGateway.usage(teamId, { range: "month" }),
       ]);
+      const balanceCredits = summary.balanceCredits ?? 0;
+      const threshold = summary.lowBalanceThresholdCredits;
       return {
         teamId,
-        balanceCredits: summary.balanceCredits ?? 0,
+        balanceCredits,
         period: { range: usage.range, startUtc: usage.startUtc, endUtc: usage.endUtc },
         usedCredits: usage.summary?.credits ?? 0,
+        lowBalanceThresholdCredits: typeof threshold === "number" ? threshold : null,
+        lowBalance: summary.lowBalance === true
+          || (typeof threshold === "number" && balanceCredits < threshold),
       };
     },
     async getCreditUsage(teamId: string, opts: { range?: string; date?: string } = {}) {

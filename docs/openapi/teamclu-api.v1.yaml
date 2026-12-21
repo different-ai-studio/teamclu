@@ -15067,6 +15067,12 @@ components:
         teamId: { type: string }
         balanceCredits: { type: integer }
         usedCredits: { type: integer, description: Credits spent in the current period }
+        lowBalance:
+          type: boolean
+          description: True when the wallet is below the team's low-balance threshold (default 1000 UI points).
+        lowBalanceThresholdCredits:
+          type: ["integer", "null"]
+          description: Stored-credit threshold used for the low-balance check. Default is 1000 points × 100_000.
         period:
           type: object
           properties:
