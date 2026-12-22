@@ -152,10 +152,7 @@ mod tests {
     async fn search_defaults_limit_and_forwards_cmd() {
         let dir = tempfile::tempdir().unwrap();
         let sock = dir.path().join("amuxd.sock");
-        let rx = serve_once(
-            &sock,
-            r#"{"ok":true,"result":{"results":[]}}"#,
-        );
+        let rx = serve_once(&sock, r#"{"ok":true,"result":{"results":[]}}"#);
         let result = handle(&sock, "knowledge_search", &json!({ "query": "渠道" }))
             .await
             .unwrap();
