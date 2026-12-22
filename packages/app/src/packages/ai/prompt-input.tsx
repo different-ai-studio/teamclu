@@ -95,6 +95,8 @@ export function PromptInput({
   onCommandClose,
   onHashTrigger,
   onHashClose,
+  overlayOpen = false,
+  onOverlayEscape,
   multiple = false,
   value,
   onValueChange,
@@ -111,6 +113,8 @@ export function PromptInput({
   onCommandClose?: () => void
   onHashTrigger?: (query: string) => void
   onHashClose?: () => void
+  overlayOpen?: boolean
+  onOverlayEscape?: () => void
   multiple?: boolean
   globalDrop?: boolean
   value?: string
@@ -378,6 +382,8 @@ export function PromptInput({
       mentionStartRef: mentionStartRefState,
       commandStartRef: commandStartRefState,
       hashStartRef: hashStartRefState,
+      overlayOpen,
+      onOverlayEscape,
       undoScope,
     }}>
       <form
@@ -451,6 +457,8 @@ export function PromptInputTextarea({
     mentionStartRef,
     commandStartRef,
     hashStartRef,
+    overlayOpen,
+    onOverlayEscape,
     undoScope,
   } = usePromptInputContext()
 
@@ -672,11 +680,16 @@ export function PromptInputTextarea({
         onHashClose?.()
         return
       }
+      if (overlayOpen) {
+        event.preventDefault()
+        onOverlayEscape?.()
+        return
+      }
     }
     
     // When a popover is open, prevent ArrowUp/Down from moving the textarea cursor
     if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') &&
-        (mentionStartRef.current !== null || commandStartRef.current !== null || hashStartRef.current !== null)) {
+        (mentionStartRef.current !== null || commandStartRef.current !== null || hashStartRef.current !== null || overlayOpen)) {
       event.preventDefault()
       return
     }
@@ -692,7 +705,7 @@ export function PromptInputTextarea({
       }
       
       // If mention, command, or hash popover is open, don't submit (let popover handle it)
-      if (mentionStartRef.current !== null || commandStartRef.current !== null || hashStartRef.current !== null) {
+      if (mentionStartRef.current !== null || commandStartRef.current !== null || hashStartRef.current !== null || overlayOpen) {
         return
       }
       

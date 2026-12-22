@@ -863,6 +863,14 @@
       "declaredHint": "Declared by the app's backend; the platform did not verify it"
     },
     "attachFiles": "Attach files",
+    "composerPlus": {
+      "title": "Add",
+      "back": "Back",
+      "upload": "Upload local files",
+      "mention": "Mention people or agents",
+      "file": "Reference a file",
+      "command": "Skills or commands"
+    },
     "selectFiles": "Select files",
     "attachmentReadFailed": "Could not read \"{{name}}\"",
     "attachmentsReadFailed": "Could not read {{count}} files",
@@ -1283,7 +1291,7 @@
       "workspaceDefaultFailed": "Failed to set default workspace: {{msg}}"
     },
     "commandPopover": {
-      "prompt": "Select role, skill, or command",
+      "prompt": "Select skill or command",
       "itemCount": "{{count}} item",
       "itemCount_other": "{{count}} items",
       "noMatch": "No match for \"{{query}}\"",

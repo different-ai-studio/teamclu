@@ -16,6 +16,7 @@ import { useActorPresenceStore } from '@/stores/actor-presence-store'
 import { isSupersededLocalAgent } from '@/lib/daemon/local-daemon-identity'
 import { type MentionedPerson } from '@/packages/ai/prompt-input'
 import type { AttachedAgent } from '@/packages/ai/prompt-input-insert-hooks'
+import { ComposerPopoverBackButton } from './ComposerPlusMenu'
 
 export type { MentionedPerson }
 
@@ -35,6 +36,7 @@ interface MentionPopoverProps {
   engagedAgentIds?: readonly string[]
   onSelectMember: (person: MentionedPerson, options?: MemberMentionSelectOptions) => void
   onSelectAgent: (agent: AttachedAgent) => void
+  onBack?: () => void
 }
 
 type ParticipantRow = {
@@ -122,6 +124,7 @@ export function MentionPopover({
   engagedAgentIds,
   onSelectMember,
   onSelectAgent,
+  onBack,
 }: MentionPopoverProps) {
   const { t } = useTranslation()
   const selectedSessionId = useSessionSelectionStore(s => s.currentSessionId)
@@ -309,6 +312,14 @@ export function MentionPopover({
         return
       }
 
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        if (onBack) onBack()
+        else onOpenChange(false)
+        return
+      }
+
       const currentItems = allItemsRef.current
       if (currentItems.length === 0) return
 
@@ -334,16 +345,12 @@ export function MentionPopover({
         e.stopPropagation()
         const item = currentItems[highlightedIndexRef.current]
         if (item) handleSelect(item)
-      } else if (e.key === 'Escape') {
-        e.preventDefault()
-        e.stopPropagation()
-        onOpenChange(false)
       }
     }
 
     document.addEventListener('keydown', onKeyDown, true)
     return () => document.removeEventListener('keydown', onKeyDown, true)
-  }, [open, handleSelect, onOpenChange, finalizeMember, resetConfirmState])
+  }, [open, handleSelect, onOpenChange, finalizeMember, resetConfirmState, onBack])
 
   if (!open) return null
 
@@ -357,7 +364,8 @@ export function MentionPopover({
   return (
     <div className="absolute bottom-full left-0 mb-2 w-80 rounded-lg border bg-popover shadow-lg z-50 animate-in fade-in slide-in-from-bottom-2 duration-200">
       <div className="flex items-center justify-between px-3 py-2 text-[10px] text-muted-foreground border-b bg-muted/30">
-        <span className="font-medium">
+        <span className="flex items-center gap-1 font-medium">
+          {onBack && step !== 'confirm' ? <ComposerPopoverBackButton onBack={onBack} /> : null}
           {step === 'confirm'
             ? t('chat.mentionAgentClearConfirm.title')
             : t('chat.mentionPopoverTitle')}

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { encodeMemberMentionToken } from '@/lib/actor/member-mention-token'
-import { createInsertHashFile, createInsertHashSessionAttachment, createInsertAgentMention, createInsertMention } from '../prompt-input-insert-hooks'
+import { createInsertHashFile, createInsertHashSessionAttachment, createInsertAgentMention, createInsertMention, createInsertSkillMention } from '../prompt-input-insert-hooks'
 import { encodeSessionAttachmentToken } from '@/lib/attachments/session-attachment-token'
 
 function makeContext(initialText: string, hashAt: number) {
@@ -124,5 +124,77 @@ describe('createInsertMention', () => {
     expect(setText).toHaveBeenCalledWith(`Hi ${encodeMemberMentionToken(person)} `)
     expect(mentionStartRef.current).toBeNull()
     expect(onMentionClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('appends a member mention when the picker opened without @', () => {
+    let text = 'Hello'
+    const setText = vi.fn((next: string) => { text = next })
+    const onMentionClose = vi.fn()
+    const mentionStartRef = { current: null as number | null }
+    const person = { id: 'member-1', name: 'Haigang Ye' }
+    const insert = createInsertMention({
+      get text() { return text },
+      setText,
+      onMentionClose,
+      mentionStartRef,
+      textareaRef: { current: null },
+    } as any)
+    insert(person)
+    expect(setText).toHaveBeenCalledWith(`Hello ${encodeMemberMentionToken(person)} `)
+    expect(onMentionClose).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('createInsertHashFile without trigger', () => {
+  it('appends @{path} when the picker opened without #', () => {
+    const { ctx, spies } = makeContext('Notes', -1)
+    ctx.hashStartRef.current = null
+    const insert = createInsertHashFile({
+      get text() { return ctx.text() },
+      setText: ctx.setText,
+      onHashClose: ctx.onHashClose,
+      textareaRef: ctx.textareaRef,
+      hashStartRef: ctx.hashStartRef,
+    } as any)
+    insert('src/main.ts')
+    expect(spies.setText).toHaveBeenCalledWith('Notes @{src/main.ts} ')
+    expect(spies.onHashClose).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('createInsertSkillMention', () => {
+  it('replaces /query with a slash chip', () => {
+    let text = 'Hi /rev'
+    const setText = vi.fn((next: string) => { text = next })
+    const onCommandClose = vi.fn()
+    const commandStartRef = { current: 3 as number | null }
+    const insert = createInsertSkillMention({
+      get text() { return text },
+      setText,
+      onCommandClose,
+      commandStartRef,
+      textareaRef: { current: null },
+    } as any)
+    insert('review', 'skill')
+    expect(setText).toHaveBeenCalledWith('Hi /{skill:review} ')
+    expect(commandStartRef.current).toBeNull()
+    expect(onCommandClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('appends a slash chip when the picker opened without /', () => {
+    let text = 'Hi'
+    const setText = vi.fn((next: string) => { text = next })
+    const onCommandClose = vi.fn()
+    const commandStartRef = { current: null as number | null }
+    const insert = createInsertSkillMention({
+      get text() { return text },
+      setText,
+      onCommandClose,
+      commandStartRef,
+      textareaRef: { current: null },
+    } as any)
+    insert('review', 'skill')
+    expect(setText).toHaveBeenCalledWith('Hi /{skill:review} ')
+    expect(onCommandClose).toHaveBeenCalledTimes(1)
   })
 })

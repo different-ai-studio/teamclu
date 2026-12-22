@@ -12,6 +12,22 @@ function encodeSlashChip(type: 'role' | 'skill' | 'command', name: string) {
   return `/{${type}:${name}}`
 }
 
+/** Append a chip/token when the picker was opened without a typed trigger. */
+export function appendComposerToken(text: string, token: string): string {
+  if (!text) return token
+  return /\s$/.test(text) ? `${text}${token}` : `${text} ${token}`
+}
+
+function focusComposerAt(textareaRef: PromptInputContextValue["textareaRef"], targetPos: number) {
+  setTimeout(() => {
+    const editable = textareaRef.current
+    if (editable) {
+      editable.focus()
+      setCursorAtPosition(editable, targetPos)
+    }
+  }, 10)
+}
+
 // Shared cursor-positioning helper for contenteditable
 // Walks through the DOM tree to find the target position, accounting for file/role/skill/command chips
 function walkToPosition(
@@ -222,6 +238,7 @@ export function createInsertMention(context: PromptInputContextValue) {
       }
     }
 
+    const mentionText = `${encodeMemberMentionToken(person)} `
     if (lastValidAtIndex !== -1) {
       const beforeAt = text.slice(0, lastValidAtIndex)
       const afterAt = text.slice(lastValidAtIndex)
@@ -229,19 +246,13 @@ export function createInsertMention(context: PromptInputContextValue) {
       const queryEnd = queryEndMatch ? queryEndMatch[0].length : 1
       const afterQuery = text.slice(lastValidAtIndex + queryEnd).trimStart()
 
-      const mentionText = `${encodeMemberMentionToken(person)} `
       const newText = `${beforeAt}${mentionText}${afterQuery}`
       setText(newText)
-
-      const targetPos = beforeAt.length + mentionText.length
-
-      setTimeout(() => {
-        const editable = textareaRef.current
-        if (editable) {
-          editable.focus()
-          setCursorAtPosition(editable, targetPos)
-        }
-      }, 10)
+      focusComposerAt(textareaRef, beforeAt.length + mentionText.length)
+    } else {
+      const newText = appendComposerToken(text, mentionText)
+      setText(newText)
+      focusComposerAt(textareaRef, newText.length)
     }
 
     mentionStartRef.current = null
@@ -265,6 +276,7 @@ export function createInsertFileMention(context: PromptInputContextValue) {
       }
     }
 
+    const mentionText = `@{${filePath}} `
     if (lastValidAtIndex !== -1) {
       const beforeAt = text.slice(0, lastValidAtIndex)
       const afterAt = text.slice(lastValidAtIndex)
@@ -272,18 +284,13 @@ export function createInsertFileMention(context: PromptInputContextValue) {
       const queryEnd = queryEndMatch ? queryEndMatch[0].length : 1
       const afterQuery = text.slice(lastValidAtIndex + queryEnd)
 
-      const mentionText = `@{${filePath}} `
       const newText = `${beforeAt}${mentionText}${afterQuery}`
       setText(newText)
-
-      setTimeout(() => {
-        const editable = textareaRef.current
-        if (editable) {
-          editable.focus()
-          const targetPos = beforeAt.length + mentionText.length
-          setCursorAtPosition(editable, targetPos)
-        }
-      }, 10)
+      focusComposerAt(textareaRef, beforeAt.length + mentionText.length)
+    } else {
+      const newText = appendComposerToken(text, mentionText)
+      setText(newText)
+      focusComposerAt(textareaRef, newText.length)
     }
 
     mentionStartRef.current = null
@@ -291,7 +298,7 @@ export function createInsertFileMention(context: PromptInputContextValue) {
   }
 }
 
-function createInsertSkillMention(context: PromptInputContextValue) {
+export function createInsertSkillMention(context: PromptInputContextValue) {
   const { text, setText, onCommandClose, textareaRef, commandStartRef } = context
 
   return (skillName: string, type: 'role' | 'skill' | 'command' = 'skill') => {
@@ -307,6 +314,7 @@ function createInsertSkillMention(context: PromptInputContextValue) {
       }
     }
 
+    const mentionText = `${encodeSlashChip(type, skillName)} `
     if (lastValidSlashIndex !== -1) {
       const beforeSlash = text.slice(0, lastValidSlashIndex)
       const afterSlash = text.slice(lastValidSlashIndex)
@@ -314,19 +322,13 @@ function createInsertSkillMention(context: PromptInputContextValue) {
       const queryEnd = queryEndMatch ? queryEndMatch[0].length : 1
       const afterQuery = text.slice(lastValidSlashIndex + queryEnd)
 
-      const mentionText = `${encodeSlashChip(type, skillName)} `
       const newText = `${beforeSlash}${mentionText}${afterQuery}`
-
       setText(newText)
-
-      setTimeout(() => {
-        const editable = textareaRef.current
-        if (editable) {
-          editable.focus()
-          const targetPos = beforeSlash.length + mentionText.length
-          setCursorAtPosition(editable, targetPos)
-        }
-      }, 10)
+      focusComposerAt(textareaRef, beforeSlash.length + mentionText.length)
+    } else {
+      const newText = appendComposerToken(text, mentionText)
+      setText(newText)
+      focusComposerAt(textareaRef, newText.length)
     }
 
     commandStartRef.current = null
@@ -365,6 +367,7 @@ export function createInsertHashSessionAttachment(context: PromptInputContextVal
       }
     }
 
+    const mentionText = `${encodeSessionAttachmentToken(attachment)} `
     if (lastValidHashIndex !== -1) {
       const beforeHash = text.slice(0, lastValidHashIndex)
       const afterHash = text.slice(lastValidHashIndex)
@@ -372,18 +375,13 @@ export function createInsertHashSessionAttachment(context: PromptInputContextVal
       const queryEnd = queryEndMatch ? queryEndMatch[0].length : 1
       const afterQuery = text.slice(lastValidHashIndex + queryEnd)
 
-      const mentionText = `${encodeSessionAttachmentToken(attachment)} `
       const newText = `${beforeHash}${mentionText}${afterQuery}`
       setText(newText)
-
-      setTimeout(() => {
-        const editable = textareaRef.current
-        if (editable) {
-          editable.focus()
-          const targetPos = beforeHash.length + mentionText.length
-          setCursorAtPosition(editable, targetPos)
-        }
-      }, 10)
+      focusComposerAt(textareaRef, beforeHash.length + mentionText.length)
+    } else {
+      const newText = appendComposerToken(text, mentionText)
+      setText(newText)
+      focusComposerAt(textareaRef, newText.length)
     }
 
     hashStartRef.current = null
@@ -403,6 +401,9 @@ export function createInsertHashFile(context: PromptInputContextValue) {
       }
     }
 
+    // Wire format keeps the @{path} chip token (existing serializer in
+    // ChatPanel/editable-with-file-chips already handles it).
+    const mentionText = `@{${filePath}} `
     if (lastValidHashIndex !== -1) {
       const beforeHash = text.slice(0, lastValidHashIndex)
       const afterHash = text.slice(lastValidHashIndex)
@@ -410,20 +411,13 @@ export function createInsertHashFile(context: PromptInputContextValue) {
       const queryEnd = queryEndMatch ? queryEndMatch[0].length : 1
       const afterQuery = text.slice(lastValidHashIndex + queryEnd)
 
-      // Wire format keeps the @{path} chip token (existing serializer in
-      // ChatPanel/editable-with-file-chips already handles it).
-      const mentionText = `@{${filePath}} `
       const newText = `${beforeHash}${mentionText}${afterQuery}`
       setText(newText)
-
-      setTimeout(() => {
-        const editable = textareaRef.current
-        if (editable) {
-          editable.focus()
-          const targetPos = beforeHash.length + mentionText.length
-          setCursorAtPosition(editable, targetPos)
-        }
-      }, 10)
+      focusComposerAt(textareaRef, beforeHash.length + mentionText.length)
+    } else {
+      const newText = appendComposerToken(text, mentionText)
+      setText(newText)
+      focusComposerAt(textareaRef, newText.length)
     }
 
     hashStartRef.current = null
@@ -491,14 +485,9 @@ export function createInsertAgentMention(
       const queryEnd = queryEndMatch ? queryEndMatch[0].length : 1
       const afterQuery = text.slice(lastValidAtIndex + queryEnd).trimStart()
       setText(`${beforeAt}${afterQuery}`)
-
-      setTimeout(() => {
-        const editable = textareaRef.current
-        if (editable) {
-          editable.focus()
-          setCursorAtPosition(editable, beforeAt.length)
-        }
-      }, 10)
+      focusComposerAt(textareaRef, beforeAt.length)
+    } else {
+      focusComposerAt(textareaRef, text.length)
     }
 
     try {
