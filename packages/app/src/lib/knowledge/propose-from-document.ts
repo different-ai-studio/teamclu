@@ -3,6 +3,7 @@ import {
   distillFromDocument,
   documentFileKind,
 } from '@/lib/knowledge/document-knowledge-draft'
+import { extractDocumentText } from '@/lib/knowledge/document-extract'
 import { proposeKnowledgeCandidate } from '@/lib/knowledge/inbox-client'
 import { distillDocumentWithTeamLlm } from '@/lib/knowledge/session-knowledge-llm'
 import { openKnowledgeReview } from '@/lib/tabs/knowledge-tabs'
@@ -19,32 +20,61 @@ export type ProposeDocumentInput = {
   readText: (workspacePath: string, absPath: string) => Promise<string | undefined>
 }
 
+export type ProposeDocumentProgress = {
+  stage: 'fetch' | 'extract' | 'ocr' | 'distill'
+  documentPath: string
+}
+
 function fileNameOf(documentPath: string, absPath: string): string {
   const fromKey = documentPath.split('/').pop()
   if (fromKey) return fromKey
   return absPath.split(/[/\\]/).pop() || 'untitled'
 }
 
-export async function proposeDocumentToKnowledge(input: ProposeDocumentInput): Promise<string> {
+export async function proposeDocumentToKnowledge(
+  input: ProposeDocumentInput,
+  onProgress?: (progress: ProposeDocumentProgress) => void,
+): Promise<string> {
   if (input.needsFetch) {
     if (!input.teamId) {
       throw new Error('Cannot fetch this document without a current team')
     }
+    onProgress?.({ stage: 'fetch', documentPath: input.documentPath })
     await fetchDocuments(input.teamId, [input.documentPath])
   }
 
   const fileName = fileNameOf(input.documentPath, input.absPath)
   const kind = documentFileKind(fileName)
   let content: string | null = null
-  if (kind !== 'binary') {
+  let degradedReason = ''
+  if (kind === 'extractable') {
+    if (!input.teamId) {
+      throw new Error('Cannot extract this document without a current team')
+    }
+    onProgress?.({ stage: 'extract', documentPath: input.documentPath })
+    const extracted = await extractDocumentText({
+      teamId: input.teamId,
+      workspacePath: input.workspacePath,
+      absPath: input.absPath,
+      documentPath: input.documentPath,
+      ocr: true,
+    })
+    if (extracted.usedOcr) {
+      onProgress?.({ stage: 'ocr', documentPath: input.documentPath })
+    }
+    content = extracted.ok && extracted.text.trim() ? extracted.text : null
+    degradedReason = extracted.degradedReason || extracted.quality
+  } else if (kind !== 'binary') {
     const text = await input.readText(input.workspacePath, input.absPath)
     content = text ?? null
   }
 
+  onProgress?.({ stage: 'distill', documentPath: input.documentPath })
   const heuristic = distillFromDocument({
     fileName,
     documentPath: input.documentPath,
     content,
+    extractNote: content ? undefined : degradedReason,
   })
   const draft =
     content != null

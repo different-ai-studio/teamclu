@@ -865,21 +865,35 @@ export function FileTree({
     (path: string) => {
       const key = teamSyncKeyForPath(path, { syncRoot, workspacePath });
       if (!key || !key.startsWith('documents/') || !workspacePath) return;
-      void proposeDocumentToKnowledge({
-        absPath: path,
-        documentPath: key,
-        workspacePath,
-        needsFetch: knownDocs.has(key),
-        teamId: aclTeamId ?? undefined,
-        readText: readFileContent,
-      })
+      const toastId = `knowledge-extract-${key}`;
+      toast.loading(t('knowledgeReview.extracting', '正在抽出资料正文…'), { id: toastId });
+      void proposeDocumentToKnowledge(
+        {
+          absPath: path,
+          documentPath: key,
+          workspacePath,
+          needsFetch: knownDocs.has(key),
+          teamId: aclTeamId ?? undefined,
+          readText: readFileContent,
+        },
+        (progress) => {
+          if (progress.stage === 'ocr') {
+            toast.loading(t('knowledgeReview.ocrRunning', '正在识别扫描件文字…'), { id: toastId });
+          } else if (progress.stage === 'extract') {
+            toast.loading(t('knowledgeReview.extracting', '正在抽出资料正文…'), { id: toastId });
+          } else if (progress.stage === 'distill') {
+            toast.loading(t('knowledgeReview.distilling', '正在提炼知识库草稿…'), { id: toastId });
+          }
+        },
+      )
         .then(() => {
           toast.success(
             t('knowledgeReview.opened', '已打开审稿页，确认后才会写入知识库'),
+            { id: toastId },
           );
         })
         .catch((err: unknown) => {
-          toast.error(err instanceof Error ? err.message : String(err));
+          toast.error(err instanceof Error ? err.message : String(err), { id: toastId });
         });
     },
     [aclTeamId, knownDocs, syncRoot, workspacePath, t],
