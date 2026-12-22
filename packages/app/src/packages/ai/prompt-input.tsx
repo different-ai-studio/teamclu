@@ -129,6 +129,16 @@ export function PromptInput({
   const mentionStartRefState = React.useRef<number | null>(null)
   const commandStartRefState = React.useRef<number | null>(null)
   const hashStartRefState = React.useRef<number | null>(null)
+  const clearTriggerRefs = React.useCallback(() => {
+    mentionStartRefState.current = null
+    commandStartRefState.current = null
+    hashStartRefState.current = null
+  }, [])
+
+  React.useEffect(() => {
+    if (overlayOpen) clearTriggerRefs()
+  }, [overlayOpen, clearTriggerRefs])
+
   const text = value ?? internalText
   const setText = React.useCallback(
     (next: string) => {
@@ -384,6 +394,7 @@ export function PromptInput({
       hashStartRef: hashStartRefState,
       overlayOpen,
       onOverlayEscape,
+      clearTriggerRefs,
       undoScope,
     }}>
       <form
@@ -706,6 +717,7 @@ export function PromptInputTextarea({
       
       // If mention, command, or hash popover is open, don't submit (let popover handle it)
       if (mentionStartRef.current !== null || commandStartRef.current !== null || hashStartRef.current !== null || overlayOpen) {
+        event.preventDefault()
         return
       }
       
@@ -854,6 +866,12 @@ export function PromptInputTextarea({
     // Get cursor position from contenteditable
     const cursorPos = getCaretPosition(textareaRef.current)
     
+    // The + overlay owns the composer until it closes. Typed triggers resume
+    // after the next edit once the overlay is gone.
+    if (overlayOpen) {
+      return
+    }
+
     // Check for @ mention trigger, / command trigger, or # hash trigger.
     // @ takes precedence: if cursor is inside @filepath (no space between @ and cursor),
     // slashes in the path must NOT trigger the command popover.

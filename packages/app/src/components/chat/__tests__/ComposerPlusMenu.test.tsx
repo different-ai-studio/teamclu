@@ -35,4 +35,12 @@ describe('ComposerPlusMenu', () => {
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
+
+  it('hides mention when the redesign flag is off', () => {
+    render(
+      <ComposerPlusMenu open onOpenChange={vi.fn()} onSelect={vi.fn()} showMention={false} />,
+    )
+    expect(screen.queryByTestId('composer-plus-mention')).toBeNull()
+    expect(screen.getByTestId('composer-plus-file')).toBeInTheDocument()
+  })
 })

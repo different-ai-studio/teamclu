@@ -11,7 +11,7 @@ import {
   collectSessionAttachments,
   type SessionAttachmentRef,
 } from "@/lib/attachments/session-attachments"
-import { ComposerPopoverBackButton } from "./ComposerPlusMenu"
+import { ComposerPopoverBackButton, useComposerPopoverOutsideClose } from "./ComposerPlusMenu"
 
 interface FileMentionPopoverProps {
   activeSessionId: string | null
@@ -135,6 +135,8 @@ export function FileMentionPopover({
   onBack,
 }: FileMentionPopoverProps) {
   const { t } = useTranslation()
+  const rootRef = React.useRef<HTMLDivElement>(null)
+  useComposerPopoverOutsideClose(open, rootRef, () => onOpenChange(false))
   const workspacePath = useWorkspaceStore(s => s.workspacePath)
   const sessionMessages = useSessionMessageStore((s) =>
     activeSessionId ? s.messages[activeSessionId] : undefined,
@@ -260,10 +262,10 @@ export function FileMentionPopover({
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (!onBack) return
         e.preventDefault()
         e.stopPropagation()
-        if (onBack) onBack()
-        else onOpenChange(false)
+        onBack()
         return
       }
 
@@ -306,7 +308,7 @@ export function FileMentionPopover({
   const showWorkspaceSection = isTauri()
 
   return (
-    <div className="absolute bottom-full left-0 mb-2 w-96 rounded-lg border bg-popover shadow-lg z-50 animate-in fade-in slide-in-from-bottom-2 duration-200">
+    <div ref={rootRef} data-testid="file-mention-popover" className="absolute bottom-full left-0 mb-2 w-96 rounded-lg border bg-popover shadow-lg z-50 animate-in fade-in slide-in-from-bottom-2 duration-200">
       <div className="flex items-center justify-between px-3 py-2 text-[10px] text-muted-foreground border-b bg-muted/30">
         <span className="flex items-center gap-1 font-medium">
           {onBack ? <ComposerPopoverBackButton onBack={onBack} /> : null}
@@ -422,7 +424,7 @@ export function FileMentionPopover({
       <div className="flex items-center gap-3 px-3 py-1.5 text-[10px] text-muted-foreground/60 border-t">
         <span><kbd className="px-1 py-0.5 rounded bg-muted text-[9px] font-mono">↑↓</kbd> {t("chat.fileMention.keyboardNavigate", "navigate")}</span>
         <span><kbd className="px-1 py-0.5 rounded bg-muted text-[9px] font-mono">↵/Tab</kbd> {t("chat.fileMention.keyboardSelect", "select")}</span>
-        <span><kbd className="px-1 py-0.5 rounded bg-muted text-[9px] font-mono">Esc</kbd> {t("chat.fileMention.keyboardClose", "close")}</span>
+        <span><kbd className="px-1 py-0.5 rounded bg-muted text-[9px] font-mono">Esc</kbd> {onBack ? t("chat.composerPlus.back", "Back") : t("chat.fileMention.keyboardClose", "close")}</span>
       </div>
     </div>
   )

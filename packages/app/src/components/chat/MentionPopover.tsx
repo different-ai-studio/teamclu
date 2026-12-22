@@ -16,7 +16,7 @@ import { useActorPresenceStore } from '@/stores/actor-presence-store'
 import { isSupersededLocalAgent } from '@/lib/daemon/local-daemon-identity'
 import { type MentionedPerson } from '@/packages/ai/prompt-input'
 import type { AttachedAgent } from '@/packages/ai/prompt-input-insert-hooks'
-import { ComposerPopoverBackButton } from './ComposerPlusMenu'
+import { ComposerPopoverBackButton, useComposerPopoverOutsideClose } from './ComposerPlusMenu'
 
 export type { MentionedPerson }
 
@@ -127,6 +127,8 @@ export function MentionPopover({
   onBack,
 }: MentionPopoverProps) {
   const { t } = useTranslation()
+  const rootRef = React.useRef<HTMLDivElement>(null)
+  useComposerPopoverOutsideClose(open, rootRef, () => onOpenChange(false))
   const selectedSessionId = useSessionSelectionStore(s => s.currentSessionId)
   const sessionId = sessionIdProp ?? selectedSessionId
   const currentMemberActorId = useCurrentTeamStore(s => s.currentMember?.id ?? null)
@@ -313,10 +315,10 @@ export function MentionPopover({
       }
 
       if (e.key === 'Escape') {
+        if (!onBack) return
         e.preventDefault()
         e.stopPropagation()
-        if (onBack) onBack()
-        else onOpenChange(false)
+        onBack()
         return
       }
 
@@ -362,7 +364,7 @@ export function MentionPopover({
   const memberName = pendingMember?.name ?? ''
 
   return (
-    <div className="absolute bottom-full left-0 mb-2 w-80 rounded-lg border bg-popover shadow-lg z-50 animate-in fade-in slide-in-from-bottom-2 duration-200">
+    <div ref={rootRef} data-testid="mention-popover" className="absolute bottom-full left-0 mb-2 w-80 rounded-lg border bg-popover shadow-lg z-50 animate-in fade-in slide-in-from-bottom-2 duration-200">
       <div className="flex items-center justify-between px-3 py-2 text-[10px] text-muted-foreground border-b bg-muted/30">
         <span className="flex items-center gap-1 font-medium">
           {onBack && step !== 'confirm' ? <ComposerPopoverBackButton onBack={onBack} /> : null}

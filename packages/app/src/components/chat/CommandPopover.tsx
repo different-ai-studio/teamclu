@@ -20,7 +20,7 @@ import { isTauri } from '@/lib/utils'
 import { loadAllRoles, loadRolesSkillsWorkspaceState } from '@/lib/roles/loader'
 import { pickSkillDisplaySummary, pickSkillDisplayTitle } from '@/lib/skills/skill-display'
 import { NATIVE_SCROLLBAR_CLASS } from '@/lib/ui/native-scrollbar'
-import { ComposerPopoverBackButton } from './ComposerPlusMenu'
+import { ComposerPopoverBackButton, useComposerPopoverOutsideClose } from './ComposerPlusMenu'
 
 // Roles stay loadable; the slash picker only hides them in the UI.
 const SHOW_ROLES_IN_COMMAND_PICKER = false
@@ -206,6 +206,8 @@ export function CommandPopover({
 }: CommandPopoverProps) {
   const { t, i18n } = useTranslation()
   const language = i18n.language
+  const rootRef = React.useRef<HTMLDivElement>(null)
+  useComposerPopoverOutsideClose(open, rootRef, () => onOpenChange(false))
   const sessionWorkspacePath = useWorkspaceStore(s => s.workspacePath)?.trim() || ''
   // A new chat has no seat yet, so the window folder is cleared. The first
   // message still runs in the daemon's default workspace; the slash menu
@@ -409,10 +411,10 @@ export function CommandPopover({
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (!onBack) return
         e.preventDefault()
         e.stopPropagation()
-        if (onBack) onBack()
-        else onOpenChange(false)
+        onBack()
         return
       }
       if (allItems.length === 0) return
@@ -444,7 +446,7 @@ export function CommandPopover({
   let currentIndex = 0
   
   return (
-    <div className="absolute bottom-full left-0 mb-2 rounded-lg border bg-popover shadow-lg z-50 animate-in fade-in slide-in-from-bottom-2 duration-200 flex">
+    <div ref={rootRef} data-testid="command-popover" className="absolute bottom-full left-0 mb-2 rounded-lg border bg-popover shadow-lg z-50 animate-in fade-in slide-in-from-bottom-2 duration-200 flex">
       {/* Left: List */}
       <div className="w-64 flex flex-col">
         {/* Header */}
@@ -591,7 +593,7 @@ export function CommandPopover({
         <div className="flex items-center gap-3 px-3 py-1.5 text-[10px] text-muted-foreground/60 border-t">
           <span><kbd className="px-1 py-0.5 rounded bg-muted text-[9px] font-mono">↑↓</kbd> {t('chat.commandPopover.navigate', 'navigate')}</span>
           <span><kbd className="px-1 py-0.5 rounded bg-muted text-[9px] font-mono">{t('chat.commandPopover.enterOrTab', '↵/Tab')}</kbd> {t('chat.commandPopover.select', 'select')}</span>
-          <span><kbd className="px-1 py-0.5 rounded bg-muted text-[9px] font-mono">Esc</kbd> {t('chat.commandPopover.close', 'close')}</span>
+          <span><kbd className="px-1 py-0.5 rounded bg-muted text-[9px] font-mono">Esc</kbd> {onBack ? t('chat.composerPlus.back', 'Back') : t('chat.commandPopover.close', 'close')}</span>
         </div>
       </div>
 

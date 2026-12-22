@@ -107,4 +107,29 @@ describe('FileMentionPopover', () => {
     })
     now.mockRestore()
   })
+
+  it('closes the whole picker when clicking outside', async () => {
+    const onOpenChange = vi.fn()
+    render(
+      <div>
+        <FileMentionPopover
+          open={true}
+          activeSessionId={null}
+          onOpenChange={onOpenChange}
+          searchQuery=""
+          onSearchChange={vi.fn()}
+          onSelect={vi.fn()}
+          onSelectSessionAttachment={vi.fn()}
+          onBack={vi.fn()}
+        />
+        <button type="button">outside</button>
+      </div>,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('file-mention-popover')).toBeInTheDocument()
+    })
+    fireEvent.mouseDown(screen.getByText('outside'))
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
 })

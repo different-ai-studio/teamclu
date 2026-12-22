@@ -9,6 +9,7 @@ interface ComposerPlusMenuProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   onSelect: (action: ComposerPlusAction) => void
+  showMention?: boolean
 }
 
 const ITEMS: Array<{
@@ -23,6 +24,25 @@ const ITEMS: Array<{
   { id: "file", icon: File, labelKey: "chat.composerPlus.file", fallback: "Reference a file", hint: "#" },
   { id: "command", icon: Command, labelKey: "chat.composerPlus.command", fallback: "Skills or commands", hint: "/" },
 ]
+
+export function useComposerPopoverOutsideClose(
+  open: boolean,
+  rootRef: React.RefObject<HTMLElement | null>,
+  onClose: () => void,
+) {
+  React.useEffect(() => {
+    if (!open) return
+    const onMouseDown = (event: MouseEvent) => {
+      const target = event.target
+      if (!(target instanceof Node)) return
+      if (rootRef.current?.contains(target)) return
+      if (target instanceof Element && target.closest("[data-composer-plus-trigger]")) return
+      onClose()
+    }
+    document.addEventListener("mousedown", onMouseDown)
+    return () => document.removeEventListener("mousedown", onMouseDown)
+  }, [open, rootRef, onClose])
+}
 
 export function ComposerPopoverBackButton({ onBack }: { onBack: () => void }) {
   const { t } = useTranslation()
@@ -39,10 +59,14 @@ export function ComposerPopoverBackButton({ onBack }: { onBack: () => void }) {
   )
 }
 
-export function ComposerPlusMenu({ open, onOpenChange, onSelect }: ComposerPlusMenuProps) {
+export function ComposerPlusMenu({ open, onOpenChange, onSelect, showMention = true }: ComposerPlusMenuProps) {
   const { t } = useTranslation()
   const [highlightedIndex, setHighlightedIndex] = React.useState(0)
   const listRef = React.useRef<HTMLDivElement>(null)
+  const items = React.useMemo(
+    () => ITEMS.filter((item) => showMention || item.id !== "mention"),
+    [showMention],
+  )
 
   React.useEffect(() => {
     if (!open) setHighlightedIndex(0)
@@ -54,16 +78,16 @@ export function ComposerPlusMenu({ open, onOpenChange, onSelect }: ComposerPlusM
       if (event.key === "ArrowDown") {
         event.preventDefault()
         event.stopPropagation()
-        setHighlightedIndex((index) => (index + 1) % ITEMS.length)
+        setHighlightedIndex((index) => (index + 1) % items.length)
       } else if (event.key === "ArrowUp") {
         event.preventDefault()
         event.stopPropagation()
-        setHighlightedIndex((index) => (index - 1 + ITEMS.length) % ITEMS.length)
+        setHighlightedIndex((index) => (index - 1 + items.length) % items.length)
       } else if ((event.key === "Enter" || event.key === "Tab") && !event.shiftKey) {
         if (event.key === "Enter" && (event.isComposing || event.keyCode === 229)) return
         event.preventDefault()
         event.stopPropagation()
-        const item = ITEMS[highlightedIndex]
+        const item = items[highlightedIndex]
         if (item) onSelect(item.id)
       } else if (event.key === "Escape") {
         event.preventDefault()
@@ -73,7 +97,7 @@ export function ComposerPlusMenu({ open, onOpenChange, onSelect }: ComposerPlusM
     }
     document.addEventListener("keydown", onKeyDown, true)
     return () => document.removeEventListener("keydown", onKeyDown, true)
-  }, [open, highlightedIndex, onSelect, onOpenChange])
+  }, [open, highlightedIndex, onSelect, onOpenChange, items])
 
   React.useEffect(() => {
     if (!open) return
@@ -100,7 +124,7 @@ export function ComposerPlusMenu({ open, onOpenChange, onSelect }: ComposerPlusM
         <span className="font-medium">{t("chat.composerPlus.title", "Add")}</span>
       </div>
       <div className="p-1">
-        {ITEMS.map((item, index) => {
+        {items.map((item, index) => {
           const Icon = item.icon
           return (
             <div

@@ -14,8 +14,11 @@ function encodeSlashChip(type: 'role' | 'skill' | 'command', name: string) {
 
 /** Append a chip/token when the picker was opened without a typed trigger. */
 export function appendComposerToken(text: string, token: string): string {
-  if (!text) return token
-  return /\s$/.test(text) ? `${text}${token}` : `${text} ${token}`
+  // Contenteditable drafts can end with a placeholder newline. Treat that as
+  // empty space so the chip stays on the same line after one separating space.
+  const base = text.replace(/[\r\n]+$/g, "")
+  if (!base) return token
+  return /\s$/.test(base) ? `${base}${token}` : `${base} ${token}`
 }
 
 function focusComposerAt(textareaRef: PromptInputContextValue["textareaRef"], targetPos: number) {
@@ -239,7 +242,7 @@ export function createInsertMention(context: PromptInputContextValue) {
     }
 
     const mentionText = `${encodeMemberMentionToken(person)} `
-    if (lastValidAtIndex !== -1) {
+    if (mentionStartRef.current !== null && lastValidAtIndex !== -1) {
       const beforeAt = text.slice(0, lastValidAtIndex)
       const afterAt = text.slice(lastValidAtIndex)
       const queryEndMatch = afterAt.match(/^@[^\s]*/)
@@ -277,7 +280,7 @@ export function createInsertFileMention(context: PromptInputContextValue) {
     }
 
     const mentionText = `@{${filePath}} `
-    if (lastValidAtIndex !== -1) {
+    if (mentionStartRef.current !== null && lastValidAtIndex !== -1) {
       const beforeAt = text.slice(0, lastValidAtIndex)
       const afterAt = text.slice(lastValidAtIndex)
       const queryEndMatch = afterAt.match(/^@[^\s]*/)
@@ -315,7 +318,7 @@ export function createInsertSkillMention(context: PromptInputContextValue) {
     }
 
     const mentionText = `${encodeSlashChip(type, skillName)} `
-    if (lastValidSlashIndex !== -1) {
+    if (commandStartRef.current !== null && lastValidSlashIndex !== -1) {
       const beforeSlash = text.slice(0, lastValidSlashIndex)
       const afterSlash = text.slice(lastValidSlashIndex)
       const queryEndMatch = afterSlash.match(/^\/[^\s]*/)
@@ -368,7 +371,7 @@ export function createInsertHashSessionAttachment(context: PromptInputContextVal
     }
 
     const mentionText = `${encodeSessionAttachmentToken(attachment)} `
-    if (lastValidHashIndex !== -1) {
+    if (hashStartRef.current !== null && lastValidHashIndex !== -1) {
       const beforeHash = text.slice(0, lastValidHashIndex)
       const afterHash = text.slice(lastValidHashIndex)
       const queryEndMatch = afterHash.match(/^#[^\s]*/)
@@ -404,7 +407,7 @@ export function createInsertHashFile(context: PromptInputContextValue) {
     // Wire format keeps the @{path} chip token (existing serializer in
     // ChatPanel/editable-with-file-chips already handles it).
     const mentionText = `@{${filePath}} `
-    if (lastValidHashIndex !== -1) {
+    if (hashStartRef.current !== null && lastValidHashIndex !== -1) {
       const beforeHash = text.slice(0, lastValidHashIndex)
       const afterHash = text.slice(lastValidHashIndex)
       const queryEndMatch = afterHash.match(/^#[^\s]*/)
@@ -478,7 +481,7 @@ export function createInsertAgentMention(
       }
     }
 
-    if (lastValidAtIndex !== -1) {
+    if (mentionStartRef.current !== null && lastValidAtIndex !== -1) {
       const beforeAt = text.slice(0, lastValidAtIndex)
       const afterAt = text.slice(lastValidAtIndex)
       const queryEndMatch = afterAt.match(/^@[^\s]*/)

@@ -457,6 +457,61 @@ describe('CommandPopover', () => {
     expect(screen.queryByText('chat.commandPopover.roles:1')).not.toBeInTheDocument()
   })
 
+  it('goes back on Escape only when opened from the plus menu', async () => {
+    const onBack = vi.fn()
+    const onOpenChange = vi.fn()
+    render(
+      <CommandPopover
+        open={true}
+        activeSessionId={null}
+        onOpenChange={onOpenChange}
+        searchQuery=""
+        onSelect={vi.fn()}
+        onBack={onBack}
+      />,
+    )
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(onBack).toHaveBeenCalledTimes(1)
+    expect(onOpenChange).not.toHaveBeenCalled()
+  })
+
+  it('leaves typed Escape for the composer so trigger refs can clear', async () => {
+    const onOpenChange = vi.fn()
+    render(
+      <CommandPopover
+        open={true}
+        activeSessionId={null}
+        onOpenChange={onOpenChange}
+        searchQuery=""
+        onSelect={vi.fn()}
+      />,
+    )
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(onOpenChange).not.toHaveBeenCalled()
+  })
+
+  it('closes the whole picker when clicking outside', async () => {
+    const onOpenChange = vi.fn()
+    render(
+      <div>
+        <CommandPopover
+          open={true}
+          activeSessionId={null}
+          onOpenChange={onOpenChange}
+          searchQuery=""
+          onSelect={vi.fn()}
+          onBack={vi.fn()}
+        />
+        <button type="button">outside</button>
+      </div>,
+    )
+
+    fireEvent.mouseDown(screen.getByText('outside'))
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
   it('reloads skills once when daemon refresh timestamp changes without noteLocalRefresh', async () => {
     const noteLocalRefresh = vi.spyOn(
       useWorkspaceRuntimeRefreshStore.getState(),

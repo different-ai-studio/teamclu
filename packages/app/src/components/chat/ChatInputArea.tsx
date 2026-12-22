@@ -94,12 +94,16 @@ function FileMentionPopoverWrapper({
     () => createInsertHashSessionAttachment(context),
     [context],
   );
+  const handleOpenChange = React.useCallback((next: boolean) => {
+    if (!next) context.clearTriggerRefs?.();
+    onOpenChange(next);
+  }, [context, onOpenChange]);
 
   return (
     <FileMentionPopover
       activeSessionId={activeSessionId}
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={handleOpenChange}
       searchQuery={searchQuery}
       onSearchChange={onSearchChange}
       onSelect={insertFileMention}
@@ -137,10 +141,14 @@ function MentionPopoverWrapper({
     [context, onEngageAgent, onAgentPlaced],
   );
   const engagedAgent = engagedAgents[0] ?? null;
+  const handleOpenChange = React.useCallback((next: boolean) => {
+    if (!next) context.clearTriggerRefs?.();
+    onOpenChange(next);
+  }, [context, onOpenChange]);
   return (
     <MentionPopover
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={handleOpenChange}
       searchQuery={searchQuery}
       sessionId={mentionSessionId}
       engagedAgent={engagedAgent}
@@ -170,21 +178,26 @@ function CommandPopoverWrapper({
   searchQuery: string;
   onBack?: () => void;
 }) {
+  const context = usePromptInputContext();
   const insertSkillMention = useInsertSkillMention();
+  const handleOpenChange = React.useCallback((next: boolean) => {
+    if (!next) context.clearTriggerRefs?.();
+    onOpenChange(next);
+  }, [context, onOpenChange]);
 
   const handleSelect = React.useCallback((command: ChatCommand & { _type?: 'role' | 'skill' | 'command' }) => {
     console.log('[CommandPopoverWrapper] 🎯 handleSelect called, command:', command.name, 'type:', command._type);
     const type = command._type || 'skill'; // Default to skill for backward compatibility
     insertSkillMention(command.name, type);
     console.log('[CommandPopoverWrapper] ✅ insertSkillMention called');
-    onOpenChange(false);
-  }, [insertSkillMention, onOpenChange]);
+    handleOpenChange(false);
+  }, [insertSkillMention, handleOpenChange]);
 
   return (
     <CommandPopover
       activeSessionId={activeSessionId}
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={handleOpenChange}
       searchQuery={searchQuery}
       onSelect={handleSelect}
       onBack={onBack}
@@ -741,6 +754,7 @@ export function ChatInputArea({
             open={plusMenuOpen}
             onOpenChange={setPlusMenuOpen}
             onSelect={handlePlusSelect}
+            showMention={REDESIGN_ON}
           />
           <FileMentionPopoverWrapper
             activeSessionId={activeSessionId}
