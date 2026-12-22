@@ -5,6 +5,7 @@ mod cron;
 mod daemon_http;
 mod daemon_sock;
 mod desktop_api;
+mod documents;
 mod env_vars;
 mod knowledge;
 mod participants;
@@ -217,6 +218,7 @@ fn tool_definitions() -> Value {
     // The knowledge tools live with their handlers.
     if let Value::Array(list) = &mut tools {
         list.extend(knowledge::tool_definitions());
+        list.extend(documents::tool_definitions());
     }
     tools
 }
@@ -388,6 +390,15 @@ async fn handle_request(
                 }
                 "knowledge_search" | "knowledge_read" => {
                     match knowledge::handle(sock, tool_name, &arguments).await {
+                        Ok(v) => {
+                            let text = serde_json::to_string_pretty(&v).unwrap_or_default();
+                            tool_ok(&text)
+                        }
+                        Err(e) => tool_err(&e),
+                    }
+                }
+                "document_search" | "document_read" => {
+                    match documents::handle(sock, tool_name, &arguments).await {
                         Ok(v) => {
                             let text = serde_json::to_string_pretty(&v).unwrap_or_default();
                             tool_ok(&text)
@@ -610,6 +621,8 @@ mod tests {
         assert!(!names.iter().any(|n| n.contains("_app")), "{names:?}");
         assert!(names.contains(&"knowledge_search"));
         assert!(names.contains(&"knowledge_read"));
+        assert!(names.contains(&"document_search"));
+        assert!(names.contains(&"document_read"));
     }
 
     #[test]

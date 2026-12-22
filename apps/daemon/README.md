@@ -169,6 +169,7 @@ amuxd workspace models                            # models this workspace can us
 amuxd workspace create --path ~/proj              # register a folder
 amuxd workspace ensure-default                    # ~/TeamClu on a fresh install
 amuxd knowledge search 渠道 接入                    # the team vault
+amuxd knowledge documents search 年假               # the documents library
 amuxd knowledge inbox propose --title … --file page.md
 amuxd skill ls                                    # personal skills
 amuxd cron status

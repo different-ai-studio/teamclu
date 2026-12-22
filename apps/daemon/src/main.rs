@@ -13,6 +13,8 @@ mod http;
 // Knowledge vault handlers live at crate root so `http::knowledge_inbox` (and
 // integration-test crate roots that paste `crate_modules`) can reach them
 // without pulling the full `daemon::server` tree.
+#[path = "daemon/server/documents.rs"]
+mod documents;
 mod git_install;
 #[path = "daemon/server/knowledge.rs"]
 mod knowledge;
