@@ -863,6 +863,14 @@
       "declaredHint": "由 App 后端声明，平台没有验证"
     },
     "attachFiles": "添加附件",
+    "composerPlus": {
+      "title": "添加",
+      "back": "返回",
+      "upload": "上传本地文件",
+      "mention": "提及人或智能体",
+      "file": "引用文件",
+      "command": "技能或命令"
+    },
     "selectFiles": "选择文件",
     "attachmentReadFailed": "「{{name}}」读不到",
     "attachmentsReadFailed": "{{count}} 个文件读不到",
@@ -1283,7 +1291,7 @@
       "workspaceDefaultFailed": "设置默认工作目录失败：{{msg}}"
     },
     "commandPopover": {
-      "prompt": "选择角色、技能或命令",
+      "prompt": "选择技能或命令",
       "itemCount": "{{count}} 项",
       "itemCount_other": "{{count}} 项",
       "noMatch": "没有匹配 \"{{query}}\" 的结果",

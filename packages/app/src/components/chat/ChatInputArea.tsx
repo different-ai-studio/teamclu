@@ -1,6 +1,7 @@
 import * as React from "react";
 import { useTranslation } from 'react-i18next';
-import { X } from "lucide-react";
+import { Plus, X } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
   PromptInput,
@@ -36,7 +37,8 @@ import { ComposerStack, type ActiveStreamingAgent } from "./ComposerStack";
 import type { Todo, PendingQuestionState } from "@/stores/session-types";
 import { CommandPopover } from "./CommandPopover";
 import type { Command as ChatCommand } from "./CommandPopover";
-import { FileInputButton } from "./FileInputButton";
+import { FileInputButton, type FileInputButtonHandle } from "./FileInputButton";
+import { ComposerPlusMenu, type ComposerPlusAction } from "./ComposerPlusMenu";
 import { ContextUsageBadge } from "./ContextUsageBadge";
 import { PermissionApprovalModeSelect } from "./PermissionApprovalModeSelect";
 import { type QueuedMessage } from "@/stores/session-types";
@@ -73,6 +75,7 @@ function FileMentionPopoverWrapper({
   searchQuery,
   onSearchChange,
   useHashTrigger,
+  onBack,
 }: {
   activeSessionId: string | null;
   open: boolean;
@@ -80,6 +83,7 @@ function FileMentionPopoverWrapper({
   searchQuery: string;
   onSearchChange: (query: string) => void;
   useHashTrigger: boolean;
+  onBack?: () => void;
 }) {
   const context = usePromptInputContext();
   const insertFileMention = React.useMemo(
@@ -90,16 +94,21 @@ function FileMentionPopoverWrapper({
     () => createInsertHashSessionAttachment(context),
     [context],
   );
+  const handleOpenChange = React.useCallback((next: boolean) => {
+    if (!next) context.clearTriggerRefs?.();
+    onOpenChange(next);
+  }, [context, onOpenChange]);
 
   return (
     <FileMentionPopover
       activeSessionId={activeSessionId}
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={handleOpenChange}
       searchQuery={searchQuery}
       onSearchChange={onSearchChange}
       onSelect={insertFileMention}
       onSelectSessionAttachment={insertSessionAttachment}
+      onBack={onBack}
     />
   );
 }
@@ -113,6 +122,7 @@ function MentionPopoverWrapper({
   onEngageAgent,
   onRemoveAgent,
   onAgentPlaced,
+  onBack,
 }: {
   open: boolean;
   onOpenChange: (next: boolean) => void;
@@ -122,6 +132,7 @@ function MentionPopoverWrapper({
   onEngageAgent: (agent: AttachedAgent) => void;
   onRemoveAgent: (agentId: string) => void;
   onAgentPlaced: (agent: AttachedAgent, placement: { fromRect: DOMRect | null }) => void;
+  onBack?: () => void;
 }) {
   const context = usePromptInputContext();
   const insertMember = React.useMemo(() => createInsertMention(context), [context]);
@@ -130,10 +141,14 @@ function MentionPopoverWrapper({
     [context, onEngageAgent, onAgentPlaced],
   );
   const engagedAgent = engagedAgents[0] ?? null;
+  const handleOpenChange = React.useCallback((next: boolean) => {
+    if (!next) context.clearTriggerRefs?.();
+    onOpenChange(next);
+  }, [context, onOpenChange]);
   return (
     <MentionPopover
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={handleOpenChange}
       searchQuery={searchQuery}
       sessionId={mentionSessionId}
       engagedAgent={engagedAgent}
@@ -145,6 +160,7 @@ function MentionPopoverWrapper({
         insertMember(person);
       }}
       onSelectAgent={(agent) => insertAgent(agent)}
+      onBack={onBack}
     />
   );
 }
@@ -154,29 +170,37 @@ function CommandPopoverWrapper({
   open,
   onOpenChange,
   searchQuery,
+  onBack,
 }: {
   activeSessionId: string | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   searchQuery: string;
+  onBack?: () => void;
 }) {
+  const context = usePromptInputContext();
   const insertSkillMention = useInsertSkillMention();
+  const handleOpenChange = React.useCallback((next: boolean) => {
+    if (!next) context.clearTriggerRefs?.();
+    onOpenChange(next);
+  }, [context, onOpenChange]);
 
   const handleSelect = React.useCallback((command: ChatCommand & { _type?: 'role' | 'skill' | 'command' }) => {
     console.log('[CommandPopoverWrapper] 🎯 handleSelect called, command:', command.name, 'type:', command._type);
     const type = command._type || 'skill'; // Default to skill for backward compatibility
     insertSkillMention(command.name, type);
     console.log('[CommandPopoverWrapper] ✅ insertSkillMention called');
-    onOpenChange(false);
-  }, [insertSkillMention, onOpenChange]);
+    handleOpenChange(false);
+  }, [insertSkillMention, handleOpenChange]);
 
   return (
     <CommandPopover
       activeSessionId={activeSessionId}
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={handleOpenChange}
       searchQuery={searchQuery}
       onSelect={handleSelect}
+      onBack={onBack}
     />
   );
 }
@@ -378,6 +402,50 @@ export function ChatInputArea({
   // / command states
   const [commandPopoverOpen, setCommandPopoverOpen] = React.useState(false);
   const [commandSearchQuery, setCommandSearchQuery] = React.useState("");
+  const [plusMenuOpen, setPlusMenuOpen] = React.useState(false);
+  const [plusPicker, setPlusPicker] = React.useState<Exclude<ComposerPlusAction, "upload"> | null>(null);
+  const filePickerRef = React.useRef<FileInputButtonHandle>(null);
+
+  const closePlusUi = React.useCallback(() => {
+    setPlusMenuOpen(false);
+    setPlusPicker(null);
+  }, []);
+
+  const closeTypedPickers = React.useCallback(() => {
+    setFilePopoverOpen(false);
+    setHashSearchQuery("");
+    setMentionPopoverOpen(false);
+    setMentionSearchQuery("");
+    setCommandPopoverOpen(false);
+    setCommandSearchQuery("");
+  }, []);
+
+  const overlayOpen = plusMenuOpen || plusPicker !== null;
+
+  const handleOverlayEscape = React.useCallback(() => {
+    if (plusPicker) {
+      setPlusPicker(null);
+      setPlusMenuOpen(true);
+      return;
+    }
+    setPlusMenuOpen(false);
+  }, [plusPicker]);
+
+  const handlePlusSelect = React.useCallback((action: ComposerPlusAction) => {
+    setPlusMenuOpen(false);
+    if (action === "upload") {
+      setPlusPicker(null);
+      filePickerRef.current?.openPicker();
+      return;
+    }
+    closeTypedPickers();
+    setPlusPicker(action);
+  }, [closeTypedPickers]);
+
+  const handlePlusBack = React.useCallback(() => {
+    setPlusPicker(null);
+    setPlusMenuOpen(true);
+  }, []);
 
   // v2: Plan mode removed.
 
@@ -567,29 +635,35 @@ export function ChatInputArea({
             onFilesChange={handleIncomingFiles}
             onLocalPathsChange={handleLocalPaths}
             onFilePathsDrop={handleFilePathsDrop}
+            overlayOpen={overlayOpen}
+            onOverlayEscape={handleOverlayEscape}
             onHashTrigger={REDESIGN_ON ? (query) => {
+              closePlusUi();
               setHashSearchQuery(query);
               setFilePopoverOpen(true);
             } : undefined}
             onHashClose={REDESIGN_ON ? () => {
               setFilePopoverOpen(false);
               setHashSearchQuery("");
+              setPlusPicker((current) => current === "file" ? null : current);
             } : undefined}
             onMentionTrigger={REDESIGN_ON
-              ? (query) => { setMentionSearchQuery(query); setMentionPopoverOpen(true); }
-              : (query) => { setHashSearchQuery(query); setFilePopoverOpen(true); }
+              ? (query) => { closePlusUi(); setMentionSearchQuery(query); setMentionPopoverOpen(true); }
+              : (query) => { closePlusUi(); setHashSearchQuery(query); setFilePopoverOpen(true); }
             }
             onMentionClose={REDESIGN_ON
-              ? () => { setMentionPopoverOpen(false); setMentionSearchQuery(""); }
-              : () => { setFilePopoverOpen(false); setHashSearchQuery(""); }
+              ? () => { setMentionPopoverOpen(false); setMentionSearchQuery(""); setPlusPicker((current) => current === "mention" ? null : current); }
+              : () => { setFilePopoverOpen(false); setHashSearchQuery(""); setPlusPicker((current) => current === "file" ? null : current); }
             }
             onCommandTrigger={(query) => {
+              closePlusUi();
               setCommandSearchQuery(query);
               setCommandPopoverOpen(true);
             }}
             onCommandClose={() => {
               setCommandPopoverOpen(false);
               setCommandSearchQuery("");
+              setPlusPicker((current) => current === "command" ? null : current);
             }}
             multiple
             className="relative z-10 w-full"
@@ -676,36 +750,79 @@ export function ChatInputArea({
           </PromptInputBody>
 
           {/* Popovers (inside PromptInput for context) */}
+          <ComposerPlusMenu
+            open={plusMenuOpen}
+            onOpenChange={setPlusMenuOpen}
+            onSelect={handlePlusSelect}
+            showMention={REDESIGN_ON}
+          />
           <FileMentionPopoverWrapper
             activeSessionId={activeSessionId}
-            open={filePopoverOpen}
-            onOpenChange={setFilePopoverOpen}
-            searchQuery={hashSearchQuery}
+            open={filePopoverOpen || plusPicker === "file"}
+            onOpenChange={(open) => {
+              setFilePopoverOpen(open);
+              if (!open) setPlusPicker((current) => current === "file" ? null : current);
+            }}
+            searchQuery={plusPicker === "file" ? "" : hashSearchQuery}
             onSearchChange={setHashSearchQuery}
             useHashTrigger={REDESIGN_ON}
+            onBack={plusPicker === "file" ? handlePlusBack : undefined}
           />
           {REDESIGN_ON && (
             <MentionPopoverWrapper
-              open={mentionPopoverOpen}
-              onOpenChange={setMentionPopoverOpen}
-              searchQuery={mentionSearchQuery}
+              open={mentionPopoverOpen || plusPicker === "mention"}
+              onOpenChange={(open) => {
+                setMentionPopoverOpen(open);
+                if (!open) setPlusPicker((current) => current === "mention" ? null : current);
+              }}
+              searchQuery={plusPicker === "mention" ? "" : mentionSearchQuery}
               mentionSessionId={mentionSessionId}
               engagedAgents={engagedAgents}
               onEngageAgent={onEngageAgent}
               onRemoveAgent={onRemoveAgent}
               onAgentPlaced={handleAgentPlaced}
+              onBack={plusPicker === "mention" ? handlePlusBack : undefined}
             />
           )}
           <CommandPopoverWrapper
             activeSessionId={activeSessionId}
-            open={commandPopoverOpen}
-            onOpenChange={setCommandPopoverOpen}
-            searchQuery={commandSearchQuery}
+            open={commandPopoverOpen || plusPicker === "command"}
+            onOpenChange={(open) => {
+              setCommandPopoverOpen(open);
+              if (!open) setPlusPicker((current) => current === "command" ? null : current);
+            }}
+            searchQuery={plusPicker === "command" ? "" : commandSearchQuery}
+            onBack={plusPicker === "command" ? handlePlusBack : undefined}
           />
 
           <PromptInputFooter>
             <PromptInputTools>
-              <FileInputButton onFilesSelected={handleIncomingFiles} onLocalPaths={handleLocalPaths} />
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                data-composer-plus-trigger=""
+                data-testid="composer-plus-button"
+                className="h-8 w-8 shrink-0 text-muted-foreground hover:text-foreground"
+                aria-label={t("chat.composerPlus.title", "Add")}
+                aria-expanded={plusMenuOpen || plusPicker !== null}
+                onClick={() => {
+                  if (plusMenuOpen || plusPicker) {
+                    closePlusUi();
+                    return;
+                  }
+                  closeTypedPickers();
+                  setPlusMenuOpen(true);
+                }}
+              >
+                <Plus className="h-4 w-4" />
+              </Button>
+              <FileInputButton
+                ref={filePickerRef}
+                showTrigger={false}
+                onFilesSelected={handleIncomingFiles}
+                onLocalPaths={handleLocalPaths}
+              />
               <VoiceInputControl
                 sessionId={activeSessionId}
                 engagedAgents={engagedAgents}

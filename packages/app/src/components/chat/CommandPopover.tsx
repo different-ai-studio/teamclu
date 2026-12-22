@@ -20,6 +20,10 @@ import { isTauri } from '@/lib/utils'
 import { loadAllRoles, loadRolesSkillsWorkspaceState } from '@/lib/roles/loader'
 import { pickSkillDisplaySummary, pickSkillDisplayTitle } from '@/lib/skills/skill-display'
 import { NATIVE_SCROLLBAR_CLASS } from '@/lib/ui/native-scrollbar'
+import { ComposerPopoverBackButton, useComposerPopoverOutsideClose } from './ComposerPlusMenu'
+
+// Roles stay loadable; the slash picker only hides them in the UI.
+const SHOW_ROLES_IN_COMMAND_PICKER = false
 
 interface CommandPopoverProps {
   activeSessionId: string | null
@@ -27,6 +31,7 @@ interface CommandPopoverProps {
   onOpenChange: (open: boolean) => void
   searchQuery: string
   onSelect: (command: Command) => void
+  onBack?: () => void
 }
 
 interface SkillEntry {
@@ -197,9 +202,12 @@ export function CommandPopover({
   onOpenChange,
   searchQuery,
   onSelect,
+  onBack,
 }: CommandPopoverProps) {
   const { t, i18n } = useTranslation()
   const language = i18n.language
+  const rootRef = React.useRef<HTMLDivElement>(null)
+  useComposerPopoverOutsideClose(open && Boolean(onBack), rootRef, () => onOpenChange(false))
   const sessionWorkspacePath = useWorkspaceStore(s => s.workspacePath)?.trim() || ''
   // A new chat has no seat yet, so the window folder is cleared. The first
   // message still runs in the daemon's default workspace; the slash menu
@@ -350,6 +358,7 @@ export function CommandPopover({
   
   // Filter commands and skills based on search query
   const filteredRoles = React.useMemo(() => {
+    if (!SHOW_ROLES_IN_COMMAND_PICKER) return []
     return filterItems(roles, searchQuery, 20)
   }, [roles, searchQuery])
 
@@ -398,9 +407,17 @@ export function CommandPopover({
   
   // Keyboard navigation
   React.useEffect(() => {
-    if (!open || allItems.length === 0) return
+    if (!open) return
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault()
+        e.stopPropagation()
+        if (onBack) onBack()
+        else onOpenChange(false)
+        return
+      }
+      if (allItems.length === 0) return
       if (e.key === "ArrowDown") {
         e.preventDefault()
         e.stopPropagation()
@@ -420,7 +437,7 @@ export function CommandPopover({
 
     document.addEventListener("keydown", onKeyDown, true)
     return () => document.removeEventListener("keydown", onKeyDown, true)
-  }, [open, allItems, highlightedIndex, handleSelect])
+  }, [open, allItems, highlightedIndex, handleSelect, onBack, onOpenChange])
   
   if (!open) return null
   
@@ -429,13 +446,14 @@ export function CommandPopover({
   let currentIndex = 0
   
   return (
-    <div className="absolute bottom-full left-0 mb-2 rounded-lg border bg-popover shadow-lg z-50 animate-in fade-in slide-in-from-bottom-2 duration-200 flex">
+    <div ref={rootRef} data-testid="command-popover" className="absolute bottom-full left-0 mb-2 rounded-lg border bg-popover shadow-lg z-50 animate-in fade-in slide-in-from-bottom-2 duration-200 flex">
       {/* Left: List */}
       <div className="w-64 flex flex-col">
         {/* Header */}
         <div className="flex items-center justify-between px-3 py-2 text-[10px] text-muted-foreground border-b bg-muted/30">
-          <span className="font-medium">
-            {t('chat.commandPopover.prompt', 'Select role, skill, or command')}
+          <span className="flex items-center gap-1 font-medium">
+            {onBack ? <ComposerPopoverBackButton onBack={onBack} /> : null}
+            {t('chat.commandPopover.prompt', 'Select skill or command')}
           </span>
           {searchQuery && (
             <span className="text-[9px] text-primary font-mono">
@@ -575,7 +593,7 @@ export function CommandPopover({
         <div className="flex items-center gap-3 px-3 py-1.5 text-[10px] text-muted-foreground/60 border-t">
           <span><kbd className="px-1 py-0.5 rounded bg-muted text-[9px] font-mono">↑↓</kbd> {t('chat.commandPopover.navigate', 'navigate')}</span>
           <span><kbd className="px-1 py-0.5 rounded bg-muted text-[9px] font-mono">{t('chat.commandPopover.enterOrTab', '↵/Tab')}</kbd> {t('chat.commandPopover.select', 'select')}</span>
-          <span><kbd className="px-1 py-0.5 rounded bg-muted text-[9px] font-mono">Esc</kbd> {t('chat.commandPopover.close', 'close')}</span>
+          <span><kbd className="px-1 py-0.5 rounded bg-muted text-[9px] font-mono">Esc</kbd> {onBack ? t('chat.composerPlus.back', 'Back') : t('chat.commandPopover.close', 'close')}</span>
         </div>
       </div>
 

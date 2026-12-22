@@ -414,6 +414,123 @@ describe('CommandPopover', () => {
     expect(screen.getByText('Explore intent before coding')).toBeInTheDocument()
   })
 
+  it('hides loaded roles from the picker list', async () => {
+    mocks.loadAllRoles.mockResolvedValue([
+      {
+        name: 'Reviewer',
+        slug: 'reviewer',
+        description: 'Reviews changes',
+      },
+    ])
+    mocks.loadRolesSkillsWorkspaceState.mockResolvedValue({
+      roles: [],
+      skills: [
+        {
+          filename: 'brainstorming',
+          name: 'Brainstorming',
+          invocationName: 'brainstorming',
+          description: 'Explore intent before coding',
+          content: '---\nname: brainstorming\n---\n',
+          source: 'global-agent',
+          dirPath: '/home/me/.agents/skills',
+          linkedRoles: [],
+          isRoleSkill: false,
+        },
+      ],
+      roleUsageBySkill: {},
+      skillNamesByRole: {},
+      metrics: { rolesCount: 1, skillsCount: 1, linkedSkillsCount: 0, unlinkedSkillsCount: 1 },
+    })
+
+    render(
+      <CommandPopover
+        open={true}
+        activeSessionId={null}
+        onOpenChange={vi.fn()}
+        searchQuery=""
+        onSelect={vi.fn()}
+      />,
+    )
+
+    expect(await screen.findByText('Brainstorming')).toBeInTheDocument()
+    expect(screen.queryByText('Reviewer')).not.toBeInTheDocument()
+    expect(screen.queryByText('chat.commandPopover.roles:1')).not.toBeInTheDocument()
+  })
+
+  it('goes back on Escape only when opened from the plus menu', async () => {
+    const onBack = vi.fn()
+    const onOpenChange = vi.fn()
+    render(
+      <CommandPopover
+        open={true}
+        activeSessionId={null}
+        onOpenChange={onOpenChange}
+        searchQuery=""
+        onSelect={vi.fn()}
+        onBack={onBack}
+      />,
+    )
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(onBack).toHaveBeenCalledTimes(1)
+    expect(onOpenChange).not.toHaveBeenCalled()
+  })
+
+  it('closes a typed picker on Escape even if the composer lost focus', async () => {
+    const onOpenChange = vi.fn()
+    render(
+      <CommandPopover
+        open={true}
+        activeSessionId={null}
+        onOpenChange={onOpenChange}
+        searchQuery=""
+        onSelect={vi.fn()}
+      />,
+    )
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('keeps a typed picker open when clicking outside', async () => {
+    const onOpenChange = vi.fn()
+    render(
+      <div>
+        <CommandPopover
+          open={true}
+          activeSessionId={null}
+          onOpenChange={onOpenChange}
+          searchQuery=""
+          onSelect={vi.fn()}
+        />
+        <button type="button">outside</button>
+      </div>,
+    )
+
+    fireEvent.mouseDown(screen.getByText('outside'))
+    expect(onOpenChange).not.toHaveBeenCalled()
+  })
+
+  it('closes the whole picker when clicking outside', async () => {
+    const onOpenChange = vi.fn()
+    render(
+      <div>
+        <CommandPopover
+          open={true}
+          activeSessionId={null}
+          onOpenChange={onOpenChange}
+          searchQuery=""
+          onSelect={vi.fn()}
+          onBack={vi.fn()}
+        />
+        <button type="button">outside</button>
+      </div>,
+    )
+
+    fireEvent.mouseDown(screen.getByText('outside'))
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
   it('reloads skills once when daemon refresh timestamp changes without noteLocalRefresh', async () => {
     const noteLocalRefresh = vi.spyOn(
       useWorkspaceRuntimeRefreshStore.getState(),
