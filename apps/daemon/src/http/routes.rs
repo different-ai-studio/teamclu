@@ -362,6 +362,10 @@ pub fn build(state: HttpState) -> Router {
         .route("/v1/team/documents/known", get(team_sync::list_known))
         .route("/v1/team/documents/fetch", post(team_sync::fetch_known))
         .route("/v1/team/documents/release", post(team_sync::release_local))
+        .route(
+            "/v1/team/documents/search",
+            get(team_sync::search_documents),
+        )
         .route("/v1/team/skills", get(team_sync::list_team_skills))
         .route(
             "/v1/team/skills/publish",

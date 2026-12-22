@@ -6,6 +6,7 @@ mod config;
 mod cron;
 mod daemon;
 mod device_id;
+mod documents_search;
 mod download_progress;
 mod error;
 mod history;

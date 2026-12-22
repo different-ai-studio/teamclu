@@ -1244,6 +1244,44 @@ export async function releaseDocuments(teamId: string, paths: string[]): Promise
   return out.released ?? []
 }
 
+/** One 资料库 full-text hit. Paths are sync keys such as `documents/hr/a.md`. */
+export interface DocumentsSearchHit {
+  path: string
+  name: string
+  folder: string
+  snippet: string
+  matchKind: 'filename' | 'path' | 'content' | string
+  materialized: boolean
+  score: number
+}
+
+export interface DocumentsSearchResponse {
+  results: DocumentsSearchHit[]
+  indexed: number
+  query: string
+}
+
+/**
+ * Search 资料库 filenames and extracted file text on this device.
+ *
+ * The daemon reconciles its index first. Lazy files that are listed but not
+ * downloaded match on filename only and come back with `materialized: false`.
+ */
+export async function searchDocuments(
+  teamId: string,
+  query: string,
+  limit = 30,
+): Promise<DocumentsSearchResponse> {
+  const params = new URLSearchParams({
+    teamId,
+    q: query,
+    limit: String(limit),
+  })
+  return daemonFetchData<DocumentsSearchResponse>(
+    `/v1/team/documents/search?${params.toString()}`,
+  )
+}
+
 /** Re-fetch the daemon actor's team MCP/env cache immediately. */
 export async function reconcileDaemonTeamCloudConfig(): Promise<DaemonTeamCloudReconcileOutcome> {
   return daemonFetchData<DaemonTeamCloudReconcileOutcome>(
