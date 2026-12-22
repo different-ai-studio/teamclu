@@ -445,4 +445,56 @@ mod tests {
         assert_eq!(got.extractor, "pdf-text");
         assert!(got.body.contains("payroll calendar"));
     }
+
+    #[test]
+    fn encrypted_pdf_is_filename_only() {
+        let pdf = b"%PDF-1.1\n/Encrypt 1 0 R\nBT (secret payroll) Tj ET\n";
+        let got = extract_bytes("documents/finance/locked.pdf", pdf);
+        assert_eq!(got.extractor, "pdf-encrypted");
+        assert!(got.body.is_empty());
+    }
+
+    #[test]
+    fn xlsx_reads_shared_strings() {
+        let bytes = zip_with(&[(
+            "xl/sharedStrings.xml",
+            "<sst><si><t>差旅报销上限</t></si></sst>",
+        )]);
+        let got = extract_bytes("documents/finance/budget.xlsx", &bytes);
+        assert_eq!(got.extractor, "office-xlsx");
+        assert!(got.body.contains("差旅报销上限"));
+    }
+
+    #[test]
+    fn pptx_reads_slide_text() {
+        let bytes = zip_with(&[(
+            "ppt/slides/slide1.xml",
+            "<p:sld><a:t>入职培训第一天</a:t></p:sld>",
+        )]);
+        let got = extract_bytes("documents/hr/onboard.pptx", &bytes);
+        assert_eq!(got.extractor, "office-pptx");
+        assert!(got.body.contains("入职培训第一天"));
+    }
+
+    #[test]
+    fn json_and_csv_bodies_are_extracted() {
+        let json = extract_bytes("documents/config.json", br#"{"owner":"finance-team"}"#);
+        assert_eq!(json.extractor, "utf8");
+        assert!(json.body.contains("finance-team"));
+        let csv = extract_bytes("documents/budget.csv", "item,amount\nrent,1200".as_bytes());
+        assert!(csv.body.contains("rent"));
+    }
+
+    fn zip_with(files: &[(&str, &str)]) -> Vec<u8> {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zip = ZipWriter::new(&mut buf);
+            for (name, body) in files {
+                zip.start_file(*name, SimpleFileOptions::default()).unwrap();
+                zip.write_all(body.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        buf.into_inner()
+    }
 }

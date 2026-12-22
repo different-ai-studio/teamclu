@@ -19,7 +19,7 @@ use walkdir::WalkDir;
 use crate::config::global_team_store::sync_content_root;
 use crate::config::layout::team_state_dir;
 use crate::sync::oss::crypto::sha256_hex;
-use crate::sync::oss::state::LocalSyncState;
+use crate::sync::oss::state::{ForbiddenPaths, LocalSyncState};
 
 pub use extract::{extract_bytes, Extracted};
 pub use query::{search_index, SearchHit, SearchResponse};
@@ -69,24 +69,56 @@ pub(crate) fn reconcile_team(team_id: &str) -> Result<IndexFile, String> {
     }
     let documents_root = sync_content_root(team_id).join("documents");
     let index_path = index_path(team_id);
-    let known = load_known_documents(team_id);
-    reconcile_at(&documents_root, &index_path, &known)
+    let state = LocalSyncState::load_at(team_id).ok();
+    let known = known_documents(state.as_ref());
+    let mut index = reconcile_at(&documents_root, &index_path, &known)?;
+    // Leftover copies of a restricted file can remain on disk after a revoke.
+    // The agent catalog already drops those paths; desktop search must too,
+    // or a snippet would leak content this member is no longer allowed to read.
+    if let Some(state) = state.as_ref() {
+        let forbidden = ForbiddenPaths::from_entries(
+            state
+                .forbidden
+                .iter()
+                .map(|(path, entry)| (path.clone(), entry.clone())),
+        );
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let before = index.entries.len();
+        index.entries.retain(|path, _| !forbidden.blocks(path, now));
+        if index.entries.len() != before {
+            save_index(&index_path, &index)?;
+        }
+    }
+    Ok(index)
 }
 
 pub fn index_path(team_id: &str) -> PathBuf {
     team_state_dir(team_id).join(INDEX_FILE)
 }
 
-fn load_known_documents(team_id: &str) -> HashMap<String, u64> {
-    match LocalSyncState::load_at(team_id) {
-        Ok(state) => state
-            .known
-            .into_iter()
-            .filter(|(path, _)| is_documents_key(path))
-            .map(|(path, known)| (path, known.size))
-            .collect(),
-        Err(_) => HashMap::new(),
-    }
+fn known_documents(state: Option<&LocalSyncState>) -> HashMap<String, u64> {
+    let Some(state) = state else {
+        return HashMap::new();
+    };
+    let forbidden = ForbiddenPaths::from_entries(
+        state
+            .forbidden
+            .iter()
+            .map(|(path, entry)| (path.clone(), entry.clone())),
+    );
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    state
+        .known
+        .iter()
+        .filter(|(path, _)| is_documents_key(path) && !forbidden.blocks(path, now))
+        .map(|(path, known)| (path.clone(), known.size))
+        .collect()
 }
 
 /// Reconcile an index against a documents root and lazy known paths.
@@ -459,5 +491,149 @@ mod tests {
         assert!(!is_documents_key("documents/../secret.md"));
         assert!(!is_documents_key("documents/"));
         assert!(is_documents_key("documents/hr/a.md"));
+    }
+
+    #[test]
+    fn releasing_a_local_copy_drops_body_but_keeps_filename() {
+        let dir = tempdir().unwrap();
+        let docs = dir.path().join("documents");
+        write(&docs.join("hr/合同.md"), "保密条款适用于全员");
+        let index_path = dir.path().join("index.json");
+        reconcile_at(&docs, &index_path, &HashMap::new()).unwrap();
+        assert_eq!(
+            search_index(
+                &reconcile_at(&docs, &index_path, &HashMap::new())
+                    .unwrap()
+                    .entries,
+                "保密条款",
+                10
+            )
+            .results
+            .len(),
+            1
+        );
+
+        fs::remove_file(docs.join("hr/合同.md")).unwrap();
+        let mut known = HashMap::new();
+        known.insert("documents/hr/合同.md".into(), 24);
+        let released = reconcile_at(&docs, &index_path, &known).unwrap();
+        assert!(search_index(&released.entries, "保密条款", 10)
+            .results
+            .is_empty());
+        let name_hits = search_index(&released.entries, "合同", 10);
+        assert_eq!(name_hits.results.len(), 1);
+        assert!(!name_hits.results[0].materialized);
+    }
+
+    #[test]
+    fn skips_hidden_files_and_conflict_sidecars() {
+        let dir = tempdir().unwrap();
+        let docs = dir.path().join("documents");
+        write(&docs.join("visible.md"), "public phrase");
+        write(&docs.join(".secret.md"), "hidden phrase");
+        write(&docs.join(".conflicts/leave.md"), "conflict phrase");
+        let index = reconcile_at(&docs, &dir.path().join("index.json"), &HashMap::new()).unwrap();
+        assert!(search_index(&index.entries, "hidden", 10)
+            .results
+            .is_empty());
+        assert!(search_index(&index.entries, "conflict", 10)
+            .results
+            .is_empty());
+        assert_eq!(
+            search_index(&index.entries, "public", 10).results[0].path,
+            "documents/visible.md"
+        );
+    }
+
+    #[test]
+    fn moving_a_file_updates_its_search_path() {
+        let dir = tempdir().unwrap();
+        let docs = dir.path().join("documents");
+        write(&docs.join("inbox/note.md"), "moved token");
+        let index_path = dir.path().join("index.json");
+        reconcile_at(&docs, &index_path, &HashMap::new()).unwrap();
+        fs::create_dir_all(docs.join("archive")).unwrap();
+        fs::rename(docs.join("inbox/note.md"), docs.join("archive/note.md")).unwrap();
+        let moved = reconcile_at(&docs, &index_path, &HashMap::new()).unwrap();
+        let hits = search_index(&moved.entries, "moved", 10);
+        assert_eq!(hits.results.len(), 1);
+        assert_eq!(hits.results[0].path, "documents/archive/note.md");
+    }
+
+    #[test]
+    fn corrupt_index_is_rebuilt_from_disk() {
+        let dir = tempdir().unwrap();
+        let docs = dir.path().join("documents");
+        write(&docs.join("a.md"), "rebuild me");
+        let index_path = dir.path().join("index.json");
+        fs::write(&index_path, "{not json").unwrap();
+        let index = reconcile_at(&docs, &index_path, &HashMap::new()).unwrap();
+        assert_eq!(
+            search_index(&index.entries, "rebuild", 10).results[0].path,
+            "documents/a.md"
+        );
+    }
+
+    #[test]
+    fn search_team_reads_lazy_known_from_sync_state() {
+        let home = tempdir().unwrap();
+        let _guard = BrandEnvGuard::set_amuxd_home(home.path());
+        let team = "team-known";
+        let mut state = LocalSyncState::load_at(team).unwrap();
+        state.known.insert(
+            "documents/hr/合同.pdf".into(),
+            crate::sync::oss::state::KnownFile {
+                version: 1,
+                cipher_hash: "c".into(),
+                size: 12,
+            },
+        );
+        state.save_at(team).unwrap();
+        let hits = search_team(team, "合同", 5).unwrap();
+        assert_eq!(hits.results.len(), 1);
+        assert!(!hits.results[0].materialized);
+        assert!(search_team(team, "正文里才有的词", 5)
+            .unwrap()
+            .results
+            .is_empty());
+    }
+
+    #[test]
+    fn forbidden_leftover_files_are_not_searchable() {
+        let home = tempdir().unwrap();
+        let _guard = BrandEnvGuard::set_amuxd_home(home.path());
+        let team = "team-forbidden";
+        let docs = sync_content_root(team).join("documents");
+        write(&docs.join("财务/工资.md"), "机密薪资数字 99999");
+        write(&docs.join("公开/readme.md"), "public note");
+        let mut state = LocalSyncState::load_at(team).unwrap();
+        state.forbidden.insert(
+            "documents/财务/工资.md".into(),
+            crate::sync::oss::state::ForbiddenPath {
+                last_tried_at: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs(),
+                reason: "PathForbidden".into(),
+            },
+        );
+        state.save_at(team).unwrap();
+
+        let leaked = search_team(team, "99999", 5).unwrap();
+        assert!(leaked.results.is_empty(), "{leaked:?}");
+        assert!(search_team(team, "工资", 5).unwrap().results.is_empty());
+        assert_eq!(
+            search_team(team, "public", 5).unwrap().results[0].path,
+            "documents/公开/readme.md"
+        );
+        let saved = fs::read_to_string(index_path(team)).unwrap();
+        assert!(!saved.contains("99999"));
+        assert!(!saved.contains("工资"));
+    }
+
+    #[test]
+    fn rejects_unsafe_team_id() {
+        assert!(search_team("../etc", "x", 5).is_err());
+        assert!(search_team("", "x", 5).is_err());
     }
 }

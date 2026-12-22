@@ -13,6 +13,12 @@ describe('documentsSearchAbsPath', () => {
     expect(documentsSearchAbsPath('/team/documents', 'knowledge/a.md')).toBeNull()
     expect(documentsSearchAbsPath('/team/documents', 'documents/../secret.md')).toBeNull()
   })
+
+  it('keeps Windows separators when the documents root uses them', () => {
+    expect(documentsSearchAbsPath('C:\\team\\documents', 'documents/hr/leave.md')).toBe(
+      'C:\\team\\documents\\hr\\leave.md',
+    )
+  })
 })
 
 describe('highlightSnippet', () => {
@@ -21,6 +27,14 @@ describe('highlightSnippet', () => {
       { text: '渠道', hit: false },
       { text: '对账', hit: true },
       { text: '口径说明', hit: false },
+    ])
+  })
+
+  it('highlights every term and ignores case', () => {
+    expect(highlightSnippet('Payroll calendar', 'payroll CALENDAR')).toEqual([
+      { text: 'Payroll', hit: true },
+      { text: ' ', hit: false },
+      { text: 'calendar', hit: true },
     ])
   })
 })
