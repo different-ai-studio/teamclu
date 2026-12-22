@@ -439,6 +439,13 @@ pub(crate) enum SockCommand {
         payload: serde_json::Value,
         reply_tx: oneshot::Sender<String>,
     },
+    /// Documents-library search/read for agents. Separate from `Knowledge`
+    /// because a search may fetch cloud-only files and must not block the
+    /// control-socket loop on that download.
+    Documents {
+        payload: serde_json::Value,
+        reply_tx: oneshot::Sender<String>,
+    },
     /// A JIT Gitea deploy key for one app, asked for by
     /// `amuxd git-ssh` — the `core.sshCommand` shim that stands behind every
     /// `git push` an agent runs in an app checkout. Minted per ssh connection
@@ -2130,6 +2137,15 @@ impl DaemonServer {
                             Some(SockCommand::Knowledge { payload, reply_tx }) => {
                                 crate::knowledge::spawn_knowledge(payload, reply_tx);
                             }
+                            Some(SockCommand::Documents { payload, reply_tx }) => {
+                                let dispatcher = self.sync_dispatcher.clone();
+                                tokio::spawn(async move {
+                                    let fetcher =
+                                        crate::documents::DispatcherFetcher::new(dispatcher);
+                                    let reply = crate::documents::handle(payload, &fetcher).await;
+                                    let _ = reply_tx.send(reply);
+                                });
+                            }
                             Some(SockCommand::LocalRpc { payload, reply_tx }) => {
                                 let reply = self.dispatch_local_rpc(&payload).await;
                                 let _ = reply_tx.send(reply);
@@ -2651,6 +2667,32 @@ where
                                 }
                                 Err(_) => {
                                     warn!("amuxd.sock: knowledge reply dropped");
+                                }
+                            }
+                        } else if cmd == "documents" {
+                            let (reply_tx, reply_rx) = oneshot::channel();
+                            if tx
+                                .send(SockCommand::Documents {
+                                    payload: v,
+                                    reply_tx,
+                                })
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                            match reply_rx.await {
+                                Ok(body) => {
+                                    let mut stream = reader.into_inner();
+                                    if let Err(e) = stream.write_all(body.as_bytes()).await {
+                                        warn!("amuxd.sock: documents write failed: {e}");
+                                        return;
+                                    }
+                                    let _ = stream.write_all(b"\n").await;
+                                    let _ = stream.shutdown().await;
+                                }
+                                Err(_) => {
+                                    warn!("amuxd.sock: documents reply dropped");
                                 }
                             }
                         } else if cmd == "prompt-await" {
