@@ -476,7 +476,7 @@ describe('CommandPopover', () => {
     expect(onOpenChange).not.toHaveBeenCalled()
   })
 
-  it('leaves typed Escape for the composer so trigger refs can clear', async () => {
+  it('closes a typed picker on Escape even if the composer lost focus', async () => {
     const onOpenChange = vi.fn()
     render(
       <CommandPopover
@@ -489,6 +489,25 @@ describe('CommandPopover', () => {
     )
 
     fireEvent.keyDown(document, { key: 'Escape' })
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('keeps a typed picker open when clicking outside', async () => {
+    const onOpenChange = vi.fn()
+    render(
+      <div>
+        <CommandPopover
+          open={true}
+          activeSessionId={null}
+          onOpenChange={onOpenChange}
+          searchQuery=""
+          onSelect={vi.fn()}
+        />
+        <button type="button">outside</button>
+      </div>,
+    )
+
+    fireEvent.mouseDown(screen.getByText('outside'))
     expect(onOpenChange).not.toHaveBeenCalled()
   })
 

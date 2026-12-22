@@ -207,7 +207,7 @@ export function CommandPopover({
   const { t, i18n } = useTranslation()
   const language = i18n.language
   const rootRef = React.useRef<HTMLDivElement>(null)
-  useComposerPopoverOutsideClose(open, rootRef, () => onOpenChange(false))
+  useComposerPopoverOutsideClose(open && Boolean(onBack), rootRef, () => onOpenChange(false))
   const sessionWorkspacePath = useWorkspaceStore(s => s.workspacePath)?.trim() || ''
   // A new chat has no seat yet, so the window folder is cleared. The first
   // message still runs in the daemon's default workspace; the slash menu
@@ -411,10 +411,10 @@ export function CommandPopover({
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (!onBack) return
         e.preventDefault()
         e.stopPropagation()
-        onBack()
+        if (onBack) onBack()
+        else onOpenChange(false)
         return
       }
       if (allItems.length === 0) return

@@ -128,7 +128,7 @@ export function MentionPopover({
 }: MentionPopoverProps) {
   const { t } = useTranslation()
   const rootRef = React.useRef<HTMLDivElement>(null)
-  useComposerPopoverOutsideClose(open, rootRef, () => onOpenChange(false))
+  useComposerPopoverOutsideClose(open && Boolean(onBack), rootRef, () => onOpenChange(false))
   const selectedSessionId = useSessionSelectionStore(s => s.currentSessionId)
   const sessionId = sessionIdProp ?? selectedSessionId
   const currentMemberActorId = useCurrentTeamStore(s => s.currentMember?.id ?? null)
@@ -315,10 +315,10 @@ export function MentionPopover({
       }
 
       if (e.key === 'Escape') {
-        if (!onBack) return
         e.preventDefault()
         e.stopPropagation()
-        onBack()
+        if (onBack) onBack()
+        else onOpenChange(false)
         return
       }
 

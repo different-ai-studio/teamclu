@@ -136,7 +136,7 @@ export function FileMentionPopover({
 }: FileMentionPopoverProps) {
   const { t } = useTranslation()
   const rootRef = React.useRef<HTMLDivElement>(null)
-  useComposerPopoverOutsideClose(open, rootRef, () => onOpenChange(false))
+  useComposerPopoverOutsideClose(open && Boolean(onBack), rootRef, () => onOpenChange(false))
   const workspacePath = useWorkspaceStore(s => s.workspacePath)
   const sessionMessages = useSessionMessageStore((s) =>
     activeSessionId ? s.messages[activeSessionId] : undefined,
@@ -262,10 +262,10 @@ export function FileMentionPopover({
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (!onBack) return
         e.preventDefault()
         e.stopPropagation()
-        onBack()
+        if (onBack) onBack()
+        else onOpenChange(false)
         return
       }
 
