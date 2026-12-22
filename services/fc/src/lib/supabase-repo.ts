@@ -145,6 +145,7 @@ import { makeSupabaseMarketplaceMethods } from "./supabase-repo/marketplace.js";
 import { makeCapabilityPacksRepo } from "./supabase-repo/capability-packs.js";
 import { makeDocumentLibrariesRepo } from "./supabase-repo/document-libraries.js";
 import { makeTeamDocumentsRepo } from "./supabase-repo/team-documents.js";
+import { makeDocumentTrashRepo } from "./supabase-repo/document-trash.js";
 import { makeKnowledgeAclRepo } from "./supabase-repo/knowledge-acl.js";
 import { makeWikiMaintainerRepo } from "./supabase-repo/wiki-maintainer.js";
 import { makeAppsRepo } from "./app-platform/service/apps.js";
@@ -5783,6 +5784,11 @@ export function createSupabaseBusinessRepository(options) {
     // Read-only document browse for clients with no sync engine (mobile).
     // Same ACL and blob path as /sync/manifest + /sync/download.
     ...makeTeamDocumentsRepo({
+      serviceRoleClient,
+      resolveCallerActorForTeam: callerActorForTeam,
+    }),
+
+    ...makeDocumentTrashRepo({
       serviceRoleClient,
       resolveCallerActorForTeam: callerActorForTeam,
     }),

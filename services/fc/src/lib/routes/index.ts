@@ -35,6 +35,7 @@ import { registerWecomBotLeases } from "./wecom-bot-leases.js";
 import { registerKnowledgeAcl } from "./knowledge-acl.js";
 import { registerDocumentLibraries } from "./document-libraries.js";
 import { registerTeamDocuments } from "./team-documents.js";
+import { registerDocumentTrash } from "./document-trash.js";
 import { registerOrgRoles } from "./org-roles.js";
 import { registerAdmin } from "./admin.js";
 import { registerWikiMaintainer } from "./wiki-maintainer.js";
@@ -89,6 +90,7 @@ export function registerAllRoutes(router, appCopyAvailable?: () => boolean, appC
   registerDocumentLibraries(router);
   // Owns /v1/teams/:teamId/documents* and must precede workspaces' broader match.
   registerTeamDocuments(router);
+  registerDocumentTrash(router);
   // Owns /v1/teams/:teamId/wiki-maintainer* and must precede workspaces'
   // broader team route.
   registerWikiMaintainer(router);
