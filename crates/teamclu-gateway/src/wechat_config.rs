@@ -85,3 +85,32 @@ pub struct WeChatQrStatusResponse {
     #[serde(default, alias = "ilink_user_id")]
     pub ilink_user_id: Option<String>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_json_uses_the_public_ilink_host() {
+        let config: WeChatConfig = serde_json::from_str("{}").unwrap();
+        assert!(!config.enabled);
+        assert_eq!(config.base_url, "https://ilinkai.weixin.qq.com");
+        assert!(config.bot_token.is_empty());
+    }
+
+    #[test]
+    fn qr_status_accepts_snake_case_aliases() {
+        let status: WeChatQrStatusResponse = serde_json::from_str(
+            r#"{
+                "status": "confirmed",
+                "bot_token": "tok",
+                "ilink_bot_id": "bot",
+                "ilink_user_id": "user"
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(status.bot_token.as_deref(), Some("tok"));
+        assert_eq!(status.ilink_bot_id.as_deref(), Some("bot"));
+        assert_eq!(status.ilink_user_id.as_deref(), Some("user"));
+    }
+}

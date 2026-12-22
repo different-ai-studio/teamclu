@@ -156,3 +156,41 @@ fn default_smtp_port() -> u16 {
 fn default_display_name() -> String {
     "TeamClu Agent".to_string()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_json_gets_safe_defaults() {
+        let config: EmailConfig = serde_json::from_str("{}").unwrap();
+        assert!(!config.enabled);
+        assert_eq!(config.provider, EmailProvider::Gmail);
+        assert_eq!(config.imap_port, 993);
+        assert_eq!(config.smtp_port, 465);
+        assert!(!config.reply_all_new);
+        assert_eq!(config.display_name, "TeamClu Agent");
+        assert!(config.allowed_senders.is_empty());
+    }
+
+    #[test]
+    fn camel_case_round_trip_keeps_filters() {
+        let raw = r#"{
+            "enabled": true,
+            "provider": "custom",
+            "username": "bot@example.com",
+            "allowedSenders": ["*@corp.com"],
+            "recipientAlias": "agent",
+            "replyAllNew": true
+        }"#;
+        let config: EmailConfig = serde_json::from_str(raw).unwrap();
+        assert!(config.enabled);
+        assert_eq!(config.provider, EmailProvider::Custom);
+        assert_eq!(config.allowed_senders, vec!["*@corp.com"]);
+        assert_eq!(config.recipient_alias, "agent");
+        assert!(config.reply_all_new);
+        let again: EmailConfig =
+            serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
+        assert_eq!(again.username, "bot@example.com");
+    }
+}
