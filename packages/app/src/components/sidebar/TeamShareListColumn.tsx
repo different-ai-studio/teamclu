@@ -74,6 +74,7 @@ import { TrafficLights } from '@/components/ui/traffic-lights'
 import { useSidebar } from '@/components/ui/sidebar'
 import { useEnvVarsStore } from '@/stores/env-vars'
 import { FileBrowser } from '@/components/workspace/FileBrowser'
+import { DocumentsSearchResults } from '@/components/workspace/DocumentsSearchResults'
 import { TeamDirInitPanel } from '@/components/teamshare/TeamDirInitPanel'
 import { isPathUnder, joinPathLike } from '@/lib/fs-path'
 import { fileNameError } from '@/lib/file-name'
@@ -1338,7 +1339,11 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={t('common.search', 'Search')}
+            placeholder={
+              section === 'knowledge' && knowledgeTab === 'documents'
+                ? t('documentsSearch.placeholder', '搜索资料库文件名和正文...')
+                : t('common.search', 'Search')
+            }
             className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-[13px] outline-none focus:border-coral/60"
           />
         </div>
@@ -1519,6 +1524,13 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
             // and clicking a file opens it exactly as it does in the workspace.
             <>
             {knowledgeTab === 'knowledge' && <KnowledgeInboxStrip />}
+            {knowledgeTab === 'documents' && query.trim() ? (
+              <DocumentsSearchResults
+                teamId={currentTeamId}
+                documentsRoot={knowledgeTabRoot ?? syncRoot}
+                query={query}
+              />
+            ) : (
             <FileBrowser
               key={knowledgeTab}
               variant="panel"
@@ -1536,6 +1548,7 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
                 void handleRootCreate(name)
               }}
             />
+            )}
             </>
           ) : (
             // The directory is missing locally. Sync is on regardless — this is

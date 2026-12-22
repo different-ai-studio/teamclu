@@ -1574,6 +1574,12 @@
     "openFolderInExplorer": "在资源管理器中打开",
     "openFolderInFileManager": "在文件管理器中打开"
   },
+  "documentsSearch": {
+    "placeholder": "搜索资料库文件名和正文...",
+    "searching": "正在搜索资料库…",
+    "empty": "没有匹配的资料",
+    "failed": "资料库搜索失败"
+  },
   "sessions": {
     "list": {
       "refreshFailed": "会话列表刷新失败"

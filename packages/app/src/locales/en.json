@@ -1574,6 +1574,12 @@
     "openFolderInExplorer": "Open in Explorer",
     "openFolderInFileManager": "Open in file manager"
   },
+  "documentsSearch": {
+    "placeholder": "Search document names and contents...",
+    "searching": "Searching the documents library…",
+    "empty": "No matching documents",
+    "failed": "Documents search failed"
+  },
   "sessions": {
     "list": {
       "refreshFailed": "Couldn't refresh the session list"

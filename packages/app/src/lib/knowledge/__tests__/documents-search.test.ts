@@ -1,0 +1,26 @@
+import { describe, expect, it } from 'vitest'
+
+import { documentsSearchAbsPath, highlightSnippet } from '../documents-search'
+
+describe('documentsSearchAbsPath', () => {
+  it('joins a sync key under the documents root', () => {
+    expect(documentsSearchAbsPath('/team/documents', 'documents/hr/leave.md')).toBe(
+      '/team/documents/hr/leave.md',
+    )
+  })
+
+  it('rejects paths outside documents and parent traversal', () => {
+    expect(documentsSearchAbsPath('/team/documents', 'knowledge/a.md')).toBeNull()
+    expect(documentsSearchAbsPath('/team/documents', 'documents/../secret.md')).toBeNull()
+  })
+})
+
+describe('highlightSnippet', () => {
+  it('marks the query in the snippet', () => {
+    expect(highlightSnippet('渠道对账口径说明', '对账')).toEqual([
+      { text: '渠道', hit: false },
+      { text: '对账', hit: true },
+      { text: '口径说明', hit: false },
+    ])
+  })
+})
