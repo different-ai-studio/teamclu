@@ -48,12 +48,15 @@ describe('createInsertHashSessionAttachment', () => {
       url: 'https://example.com/hiclaw-install.log',
       isImage: false,
     }
+    const mentionStartRef = { current: null as number | null }
     const insert = createInsertHashSessionAttachment({
       get text() { return ctx.text() },
       setText: ctx.setText,
       onHashClose: ctx.onHashClose,
+      onMentionClose: vi.fn(),
       textareaRef: ctx.textareaRef,
       hashStartRef: ctx.hashStartRef,
+      mentionStartRef,
     } as any)
     insert(attachment)
     expect(spies.setText).toHaveBeenCalledWith(
@@ -61,6 +64,32 @@ describe('createInsertHashSessionAttachment', () => {
     )
     expect(spies.hashStartRef.current).toBeNull()
     expect(spies.onHashClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('replaces a typed @query when the file picker was opened from @', () => {
+    let text = 'Hello @log'
+    const setText = vi.fn((next: string) => { text = next })
+    const onMentionClose = vi.fn()
+    const mentionStartRef = { current: 6 as number | null }
+    const hashStartRef = { current: null as number | null }
+    const attachment = {
+      name: 'hiclaw-install.log',
+      url: 'https://example.com/hiclaw-install.log',
+      isImage: false,
+    }
+    const insert = createInsertHashSessionAttachment({
+      get text() { return text },
+      setText,
+      onHashClose: vi.fn(),
+      onMentionClose,
+      textareaRef: { current: null },
+      hashStartRef,
+      mentionStartRef,
+    } as any)
+    insert(attachment)
+    expect(setText).toHaveBeenCalledWith(`Hello ${encodeSessionAttachmentToken(attachment)} `)
+    expect(mentionStartRef.current).toBeNull()
+    expect(onMentionClose).toHaveBeenCalledTimes(1)
   })
 })
 

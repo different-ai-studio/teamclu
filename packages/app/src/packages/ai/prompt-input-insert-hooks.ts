@@ -359,28 +359,58 @@ function createInsertPageLink(context: PromptInputContextValue) {
 }
 
 export function createInsertHashSessionAttachment(context: PromptInputContextValue) {
-  const { text, setText, onHashClose, textareaRef, hashStartRef } = context
+  const { text, setText, onHashClose, onMentionClose, textareaRef, hashStartRef, mentionStartRef } = context
 
   return (attachment: SessionAttachmentPayload) => {
-    let lastValidHashIndex = -1
-    for (let i = text.length - 1; i >= 0; i--) {
-      if (text[i] === "#") {
-        lastValidHashIndex = i
-        break
-      }
-    }
-
     const mentionText = `${encodeSessionAttachmentToken(attachment)} `
-    if (hashStartRef.current !== null && lastValidHashIndex !== -1) {
-      const beforeHash = text.slice(0, lastValidHashIndex)
-      const afterHash = text.slice(lastValidHashIndex)
-      const queryEndMatch = afterHash.match(/^#[^\s]*/)
-      const queryEnd = queryEndMatch ? queryEndMatch[0].length : 1
-      const afterQuery = text.slice(lastValidHashIndex + queryEnd)
 
-      const newText = `${beforeHash}${mentionText}${afterQuery}`
-      setText(newText)
-      focusComposerAt(textareaRef, beforeHash.length + mentionText.length)
+    if (hashStartRef.current !== null) {
+      let lastValidHashIndex = -1
+      for (let i = text.length - 1; i >= 0; i--) {
+        if (text[i] === "#") {
+          lastValidHashIndex = i
+          break
+        }
+      }
+      if (lastValidHashIndex !== -1) {
+        const beforeHash = text.slice(0, lastValidHashIndex)
+        const afterHash = text.slice(lastValidHashIndex)
+        const queryEndMatch = afterHash.match(/^#[^\s]*/)
+        const queryEnd = queryEndMatch ? queryEndMatch[0].length : 1
+        const afterQuery = text.slice(lastValidHashIndex + queryEnd)
+        const newText = `${beforeHash}${mentionText}${afterQuery}`
+        setText(newText)
+        focusComposerAt(textareaRef, beforeHash.length + mentionText.length)
+      } else {
+        const newText = appendComposerToken(text, mentionText)
+        setText(newText)
+        focusComposerAt(textareaRef, newText.length)
+      }
+    } else if (mentionStartRef.current !== null) {
+      let lastValidAtIndex = -1
+      for (let i = text.length - 1; i >= 0; i--) {
+        if (text[i] === "@") {
+          const afterAt = text.slice(i + 1)
+          if (!afterAt.match(/^\{[^}]*\}/)) {
+            lastValidAtIndex = i
+            break
+          }
+        }
+      }
+      if (lastValidAtIndex !== -1) {
+        const beforeAt = text.slice(0, lastValidAtIndex)
+        const afterAt = text.slice(lastValidAtIndex)
+        const queryEndMatch = afterAt.match(/^@[^\s]*/)
+        const queryEnd = queryEndMatch ? queryEndMatch[0].length : 1
+        const afterQuery = text.slice(lastValidAtIndex + queryEnd)
+        const newText = `${beforeAt}${mentionText}${afterQuery}`
+        setText(newText)
+        focusComposerAt(textareaRef, beforeAt.length + mentionText.length)
+      } else {
+        const newText = appendComposerToken(text, mentionText)
+        setText(newText)
+        focusComposerAt(textareaRef, newText.length)
+      }
     } else {
       const newText = appendComposerToken(text, mentionText)
       setText(newText)
@@ -388,7 +418,9 @@ export function createInsertHashSessionAttachment(context: PromptInputContextVal
     }
 
     hashStartRef.current = null
+    mentionStartRef.current = null
     onHashClose?.()
+    onMentionClose?.()
   }
 }
 
