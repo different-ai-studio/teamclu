@@ -148,7 +148,7 @@ async function ingestOne({ action, item, opts, config, state, wikiRoot, rawRoot,
     promptVersion: config.models?.visionPromptVersion || "v1",
     maxVisionPages: config.limits?.maxVisionPages,
     cache: opts.extractCache,
-    cacheDir: path.join(opts.workRoot, "state", "vision-cache"),
+    cacheDir: path.join(opts.workRoot, "state", "extract-cache"),
   });
   if (extracted.quality !== "accepted") {
     throw new Error(`extraction ${extracted.quality}`);

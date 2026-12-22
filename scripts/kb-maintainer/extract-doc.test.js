@@ -96,7 +96,8 @@ test("extractSource still dispatches a real .docx through the docx extractor", a
   });
   assert.equal(office.extractorName, "office-docx-v1");
   assert.match(office.markdown, /制度/);
-  assert.equal(extractOffice({ sourcePath: "documents/handbook/leave.docx", bytes, sourceSha256: SHA }).extractorName, "office-docx-v1");
+  const direct = await extractOffice({ sourcePath: "documents/handbook/leave.docx", bytes, sourceSha256: SHA });
+  assert.equal(direct.extractorName, "office-docx-v1");
 });
 
 test("extractDoc skips a password-protected or obfuscated Word file", () => {

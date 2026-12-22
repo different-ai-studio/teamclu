@@ -17,6 +17,8 @@ export type DocumentKnowledgeInput = {
   documentPath: string
   /** UTF-8 text. `null` means binary / unreadable — never dump bytes. */
   content: string | null
+  /** Why extraction produced no text, when the file was a PDF, Office file, or image. */
+  extractNote?: string
 }
 
 function clip(text: string, max: number): string {
@@ -54,8 +56,9 @@ function withSource(
 
 /**
  * Distill a 资料库 file into reviewable suggestions. Long notes are mined for
- * bullets and headings; they are never copied in full. Binaries become a
- * pointer back to the original path — the file itself stays in documents/.
+ * bullets and headings; they are never copied in full. PDF / Office / image
+ * files are extracted first; if extraction or OCR yields no text, the draft
+ * stays a pointer back to the original path — the file itself stays in documents/.
  */
 export function distillFromDocument(input: DocumentKnowledgeInput): SessionKnowledgeDraft {
   const title = titleFromFileName(input.fileName)
@@ -67,7 +70,7 @@ export function distillFromDocument(input: DocumentKnowledgeInput): SessionKnowl
       {
         id: 'followup-fill',
         kind: 'followup',
-        text: '如需把原文要点写入知识库，请在审稿页补写',
+        text: extractFollowup(input.extractNote),
       },
     ]
   } else if (text.length <= SHORT_NOTE_CHARS) {
@@ -96,6 +99,20 @@ export function distillFromDocument(input: DocumentKnowledgeInput): SessionKnowl
   }
 }
 
+function extractFollowup(note?: string): string {
+  if (!note) return '如需把原文要点写入知识库，请在审稿页补写'
+  if (note === 'vision_declined' || note === 'vision_unsupported' || note === 'unavailable') {
+    return '未能识别扫描件或图片中的文字。请在审稿页补写要点，或改用可复制文字的文件'
+  }
+  if (note.startsWith('vision_') || note.startsWith('Compiler model failed:')) {
+    return '扫描件识别没有完成。请在审稿页补写要点，或稍后重试'
+  }
+  if (note.endsWith('_encrypted') || note === 'pdf_encrypted' || note === 'doc_encrypted') {
+    return '这份资料有密码，读不出正文。请解密后再整理到知识库'
+  }
+  return '未能抽出正文。请在审稿页补写要点，原文件仍留在资料库'
+}
+
 const TEXT_EXTENSIONS = new Set([
   'md',
   'markdown',
@@ -114,36 +131,42 @@ const TEXT_EXTENSIONS = new Set([
   'css',
 ])
 
-const BINARY_EXTENSIONS = new Set([
+const EXTRACTABLE_EXTENSIONS = new Set([
   'pdf',
   'png',
   'jpg',
   'jpeg',
-  'gif',
   'webp',
+  'doc',
+  'docx',
+  'xlsx',
+  'pptx',
+])
+
+const BINARY_EXTENSIONS = new Set([
+  'gif',
   'heic',
   'svg',
   'zip',
   'gz',
   'dmg',
-  'doc',
-  'docx',
   'xls',
-  'xlsx',
   'ppt',
-  'pptx',
   'mp3',
   'mp4',
   'mov',
   'wav',
 ])
 
-export function documentFileKind(fileName: string): 'text' | 'binary' | 'unknown' {
+export function documentFileKind(
+  fileName: string,
+): 'text' | 'extractable' | 'binary' | 'unknown' {
   const base = fileName.trim().split(/[/\\]/).pop() ?? fileName
   const dot = base.lastIndexOf('.')
   if (dot <= 0 || dot === base.length - 1) return 'unknown'
   const ext = base.slice(dot + 1).toLowerCase()
   if (TEXT_EXTENSIONS.has(ext)) return 'text'
+  if (EXTRACTABLE_EXTENSIONS.has(ext)) return 'extractable'
   if (BINARY_EXTENSIONS.has(ext)) return 'binary'
   return 'unknown'
 }

@@ -5,6 +5,7 @@ const openKnowledgeReview = vi.fn()
 const inboxLoad = vi.fn()
 const distillDocumentWithTeamLlm = vi.fn()
 const fetchDocuments = vi.fn()
+const extractDocumentText = vi.fn()
 const readText = vi.fn()
 
 vi.mock('@/lib/knowledge/inbox-client', () => ({
@@ -29,6 +30,10 @@ vi.mock('@/lib/daemon/daemon-local-client', () => ({
   fetchDocuments: (...args: unknown[]) => fetchDocuments(...args),
 }))
 
+vi.mock('@/lib/knowledge/document-extract', () => ({
+  extractDocumentText: (...args: unknown[]) => extractDocumentText(...args),
+}))
+
 describe('proposeDocumentToKnowledge', () => {
   beforeEach(() => {
     proposeKnowledgeCandidate.mockReset()
@@ -36,6 +41,7 @@ describe('proposeDocumentToKnowledge', () => {
     inboxLoad.mockReset()
     distillDocumentWithTeamLlm.mockReset()
     fetchDocuments.mockReset()
+    extractDocumentText.mockReset()
     readText.mockReset()
     inboxLoad.mockResolvedValue(undefined)
     distillDocumentWithTeamLlm.mockResolvedValue(null)
@@ -73,25 +79,67 @@ describe('proposeDocumentToKnowledge', () => {
     expect(fetchDocuments).not.toHaveBeenCalled()
   })
 
-  it('does not read bytes for a known binary; proposes a pointer page', async () => {
+  it('extracts PDF text and distills it instead of proposing a pointer-only page', async () => {
+    extractDocumentText.mockResolvedValue({
+      ok: true,
+      quality: 'accepted',
+      text: '员工请假需提前三天申请。年假十五天，病假需要主管审批。',
+      markdown: '',
+      sourceSha256: 'abc',
+      extractorName: 'pdf-text-v1',
+      usedOcr: false,
+      cached: false,
+      degradedReason: '',
+    })
     const { proposeDocumentToKnowledge } = await import('@/lib/knowledge/propose-from-document')
     await proposeDocumentToKnowledge({
       absPath: '/vault/documents/hr/合同.pdf',
       documentPath: 'documents/hr/合同.pdf',
       workspacePath: '/vault',
+      teamId: 'team-1',
       readText,
     })
     expect(readText).not.toHaveBeenCalled()
-    expect(distillDocumentWithTeamLlm).not.toHaveBeenCalled()
-    expect(proposeKnowledgeCandidate).toHaveBeenCalledWith(
+    expect(extractDocumentText).toHaveBeenCalledWith(
       expect.objectContaining({
-        title: '合同',
-        source: 'document',
+        teamId: 'team-1',
         documentPath: 'documents/hr/合同.pdf',
+        ocr: true,
       }),
     )
+    expect(distillDocumentWithTeamLlm).toHaveBeenCalled()
     const payload = proposeKnowledgeCandidate.mock.calls[0][0] as { content: string }
     expect(payload.content).toContain('documents/hr/合同.pdf')
+    expect(payload.content).toMatch(/请假|年假/)
+  })
+
+  it('falls back to a pointer page when scan OCR is unavailable', async () => {
+    extractDocumentText.mockResolvedValue({
+      ok: false,
+      quality: 'vision_declined',
+      text: '',
+      markdown: '',
+      sourceSha256: 'abc',
+      extractorName: 'pdf-text-v1',
+      usedOcr: false,
+      cached: false,
+      degradedReason: 'vision_declined',
+    })
+    const { proposeDocumentToKnowledge } = await import('@/lib/knowledge/propose-from-document')
+    await proposeDocumentToKnowledge({
+      absPath: '/vault/documents/hr/扫描合同.pdf',
+      documentPath: 'documents/hr/扫描合同.pdf',
+      workspacePath: '/vault',
+      teamId: 'team-1',
+      readText,
+    })
+    expect(distillDocumentWithTeamLlm).not.toHaveBeenCalled()
+    const payload = proposeKnowledgeCandidate.mock.calls[0][0] as {
+      content: string
+      suggestions: Array<{ text: string }>
+    }
+    expect(payload.content).toContain('documents/hr/扫描合同.pdf')
+    expect(payload.suggestions.some((item) => item.text.includes('未能识别扫描件'))).toBe(true)
   })
 
   it('fetches a listed-only document before reading', async () => {
