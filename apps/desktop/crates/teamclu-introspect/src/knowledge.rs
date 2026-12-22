@@ -101,4 +101,109 @@ mod tests {
         let names: Vec<&str> = defs.iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert_eq!(names, ["knowledge_search", "knowledge_read"]);
     }
+
+    #[test]
+    fn tool_schemas_cap_search_and_read() {
+        let defs = tool_definitions();
+        let search = &defs[0]["inputSchema"];
+        assert_eq!(search["required"], json!(["query"]));
+        assert_eq!(search["properties"]["limit"]["maximum"], 8);
+        let read = &defs[1]["inputSchema"];
+        assert_eq!(read["required"], json!(["sourceRefs"]));
+        assert_eq!(read["properties"]["sourceRefs"]["maxItems"], 8);
+        assert_eq!(read["properties"]["maxChars"]["maximum"], 12000);
+    }
+
+    #[tokio::test]
+    async fn unknown_tool_is_rejected_before_the_daemon() {
+        let err = handle(
+            std::path::Path::new("/tmp/does-not-matter.sock"),
+            "knowledge_write",
+            &json!({}),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("Unknown knowledge tool"), "{err}");
+    }
+
+    #[cfg(unix)]
+    fn serve_once(
+        sock: &std::path::Path,
+        reply: &'static str,
+    ) -> std::sync::mpsc::Receiver<String> {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+        let listener = UnixListener::bind(sock).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            tx.send(line).unwrap();
+            let mut stream = stream;
+            writeln!(stream, "{reply}").unwrap();
+        });
+        rx
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn search_defaults_limit_and_forwards_cmd() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("amuxd.sock");
+        let rx = serve_once(
+            &sock,
+            r#"{"ok":true,"result":{"results":[]}}"#,
+        );
+        let result = handle(&sock, "knowledge_search", &json!({ "query": "渠道" }))
+            .await
+            .unwrap();
+        assert_eq!(result["results"], json!([]));
+        let sent: Value = serde_json::from_str(rx.recv().unwrap().trim()).unwrap();
+        assert_eq!(sent["cmd"], "knowledge");
+        assert_eq!(sent["action"], "search");
+        assert_eq!(sent["query"], "渠道");
+        assert_eq!(sent["limit"], 8);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn search_keeps_an_explicit_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("amuxd.sock");
+        let rx = serve_once(&sock, r#"{"ok":true,"result":{"results":[]}}"#);
+        handle(
+            &sock,
+            "knowledge_search",
+            &json!({ "query": "渠道", "limit": 3 }),
+        )
+        .await
+        .unwrap();
+        let sent: Value = serde_json::from_str(rx.recv().unwrap().trim()).unwrap();
+        assert_eq!(sent["limit"], 3);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn read_forwards_source_refs_and_maps_daemon_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("amuxd.sock");
+        let rx = serve_once(
+            &sock,
+            r#"{"ok":false,"errorCode":"invalid_query","error":"sourceRefs is capped at 8"}"#,
+        );
+        let err = handle(
+            &sock,
+            "knowledge_read",
+            &json!({ "sourceRefs": ["40-runbooks/a.md"] }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err, "invalid_query: sourceRefs is capped at 8");
+        let sent: Value = serde_json::from_str(rx.recv().unwrap().trim()).unwrap();
+        assert_eq!(sent["action"], "read");
+        assert_eq!(sent["sourceRefs"], json!(["40-runbooks/a.md"]));
+        assert!(sent.get("limit").is_none());
+    }
 }

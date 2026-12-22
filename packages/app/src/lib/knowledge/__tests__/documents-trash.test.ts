@@ -15,4 +15,12 @@ describe('knownDocumentKeysUnder', () => {
       'documents/hr/nested/b.pdf',
     ])
   })
+
+  it('does not treat a sibling whose name shares a prefix as inside the folder', () => {
+    const keys = [...known, 'documents/hr-archive/secret.pdf']
+    expect(knownDocumentKeysUnder('documents/hr', keys, true).sort()).toEqual([
+      'documents/hr/a.pdf',
+      'documents/hr/nested/b.pdf',
+    ])
+  })
 })

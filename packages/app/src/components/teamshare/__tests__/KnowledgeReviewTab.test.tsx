@@ -1,9 +1,11 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { toast } from 'sonner'
 import { KnowledgeReviewTab } from '../KnowledgeReviewTab'
 
 const getKnowledgeCandidate = vi.fn()
 const publishKnowledgeCandidate = vi.fn()
+const isAlreadyExistsError = vi.fn(() => false)
 const closeWhere = vi.fn()
 const inboxLoad = vi.fn()
 const inboxRemove = vi.fn()
@@ -19,7 +21,7 @@ vi.mock('sonner', () => ({
 vi.mock('@/lib/knowledge/inbox-client', () => ({
   getKnowledgeCandidate: (...args: unknown[]) => getKnowledgeCandidate(...args),
   publishKnowledgeCandidate: (...args: unknown[]) => publishKnowledgeCandidate(...args),
-  isAlreadyExistsError: () => false,
+  isAlreadyExistsError: (...args: unknown[]) => isAlreadyExistsError(...args),
 }))
 
 vi.mock('@/stores/tabs', () => ({
@@ -45,9 +47,14 @@ describe('KnowledgeReviewTab', () => {
   beforeEach(() => {
     getKnowledgeCandidate.mockReset()
     publishKnowledgeCandidate.mockReset()
+    isAlreadyExistsError.mockReset()
+    isAlreadyExistsError.mockReturnValue(false)
     closeWhere.mockReset()
     inboxLoad.mockReset()
     inboxRemove.mockReset()
+    vi.mocked(toast.success).mockReset()
+    vi.mocked(toast.error).mockReset()
+    vi.mocked(toast.message).mockReset()
     getKnowledgeCandidate.mockResolvedValue({
       id: 'cand-1',
       teamId: 't',
@@ -114,5 +121,78 @@ describe('KnowledgeReviewTab', () => {
     expect(textarea.value).not.toContain('人手改过的正文')
     expect(textarea.value).not.toContain('补一条 runbook')
     expect(textarea.value).toContain('以渠道单号为准')
+  })
+
+  it('publishes the reviewed title, body, and path, then reloads the inbox', async () => {
+    publishKnowledgeCandidate.mockResolvedValue({ path: '20-domains/对账口径.md' })
+    inboxLoad.mockResolvedValue(undefined)
+    render(<KnowledgeReviewTab candidateId="cand-1" />)
+    await screen.findByDisplayValue('对账口径')
+
+    fireEvent.click(screen.getByRole('button', { name: '写入知识库' }))
+    await waitFor(() => expect(publishKnowledgeCandidate).toHaveBeenCalledTimes(1))
+    expect(publishKnowledgeCandidate).toHaveBeenCalledWith(
+      'cand-1',
+      expect.objectContaining({
+        title: '对账口径',
+        path: '20-domains/对账口径.md',
+        overwrite: false,
+      }),
+    )
+    expect(inboxLoad).toHaveBeenCalled()
+    expect(toast.success).toHaveBeenCalled()
+    expect(closeWhere).toHaveBeenCalled()
+  })
+
+  it('refuses to publish when the vault path is blank', async () => {
+    render(<KnowledgeReviewTab candidateId="cand-1" />)
+    const path = await screen.findByDisplayValue('20-domains/对账口径.md')
+    fireEvent.change(path, { target: { value: '   ' } })
+    fireEvent.click(screen.getByRole('button', { name: '写入知识库' }))
+    expect(publishKnowledgeCandidate).not.toHaveBeenCalled()
+    expect(toast.error).toHaveBeenCalled()
+  })
+
+  it('asks the reviewer to tick overwrite when the target page already exists', async () => {
+    publishKnowledgeCandidate.mockRejectedValue(new Error('already exists'))
+    isAlreadyExistsError.mockReturnValue(true)
+    render(<KnowledgeReviewTab candidateId="cand-1" />)
+    await screen.findByDisplayValue('对账口径')
+    fireEvent.click(screen.getByRole('button', { name: '写入知识库' }))
+    await waitFor(() => expect(toast.error).toHaveBeenCalled())
+    expect(closeWhere).not.toHaveBeenCalled()
+    expect(inboxLoad).not.toHaveBeenCalled()
+  })
+
+  it('discards the candidate and closes the tab', async () => {
+    inboxRemove.mockResolvedValue(undefined)
+    render(<KnowledgeReviewTab candidateId="cand-1" />)
+    await screen.findByDisplayValue('对账口径')
+    fireEvent.click(screen.getByRole('button', { name: '丢弃' }))
+    await waitFor(() => expect(inboxRemove).toHaveBeenCalledWith('cand-1'))
+    expect(closeWhere).toHaveBeenCalled()
+  })
+
+  it('later closes the tab without discarding the draft', async () => {
+    render(<KnowledgeReviewTab candidateId="cand-1" />)
+    await screen.findByDisplayValue('对账口径')
+    fireEvent.click(screen.getByRole('button', { name: '稍后' }))
+    expect(closeWhere).toHaveBeenCalled()
+    expect(inboxRemove).not.toHaveBeenCalled()
+    expect(publishKnowledgeCandidate).not.toHaveBeenCalled()
+  })
+
+  it('tells the reviewer when the page stayed local because team storage is full', async () => {
+    publishKnowledgeCandidate.mockResolvedValue({
+      path: '20-domains/对账口径.md',
+      teamSync: 'quota-exceeded',
+      teamSyncNote: 'team storage is full',
+    })
+    inboxLoad.mockResolvedValue(undefined)
+    render(<KnowledgeReviewTab candidateId="cand-1" />)
+    await screen.findByDisplayValue('对账口径')
+    fireEvent.click(screen.getByRole('button', { name: '写入知识库' }))
+    await waitFor(() => expect(toast.message).toHaveBeenCalled())
+    expect(toast.success).not.toHaveBeenCalled()
   })
 })
