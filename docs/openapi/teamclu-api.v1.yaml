@@ -4424,6 +4424,164 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/documents/trash:
+    get:
+      operationId: listTeamDocumentTrash
+      summary: List 资料库 recycle-bin items
+      description: >
+        Deleted `documents/` files and fully deleted folders. Items the caller
+        cannot see under the document-library ACL are absent. Expired items
+        (30 days) are purged before the list is built. Recycled bytes still
+        count toward the team sync quota.
+      tags: [TeamDocuments]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      responses:
+        "200":
+          description: Recoverable items, newest deletion first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, retentionDays]
+                properties:
+                  retentionDays: { type: integer }
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/TeamDocumentTrashItem"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: trashTeamDocuments
+      summary: Move 资料库 files into the recycle bin
+      description: >
+        Tombstones live `documents/` paths and records them in the recycle bin.
+        Used for files this device has not downloaded, which a local delete
+        cannot reach. Already-deleted paths succeed as a no-op. A path the
+        caller cannot write is reported as not found.
+      tags: [TeamDocuments]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [paths]
+              properties:
+                paths:
+                  type: array
+                  items: { type: string }
+      responses:
+        "200":
+          description: Per-path outcome.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results]
+                properties:
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      required: [path, ok]
+                      properties:
+                        path: { type: string }
+                        ok: { type: boolean }
+                        error: { type: string }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/documents/trash/restore:
+    post:
+      operationId: restoreTeamDocumentTrash
+      summary: Restore recycle-bin items to their original paths
+      description: >
+        Restores files, or every recoverable file under a folder id
+        (`folder:documents/…/`). If the original path is live, the restored
+        name gets a ` copy` suffix. Missing parent folders reappear because
+        folders are implicit in the file path. Requires write access.
+      tags: [TeamDocuments]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ids:
+                  type: array
+                  items: { type: string }
+                paths:
+                  type: array
+                  items: { type: string }
+      responses:
+        "200":
+          description: Restored files and the path each landed on.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [restored]
+                properties:
+                  restored:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, originalPath, path, renamed]
+                      properties:
+                        id: { type: string }
+                        originalPath: { type: string }
+                        path: { type: string }
+                        renamed: { type: boolean }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/documents/trash/purge:
+    post:
+      operationId: purgeTeamDocumentTrash
+      summary: Permanently delete recycle-bin items
+      description: >
+        Drops recovery records. The sync tombstone stays. `empty: true` purges
+        every item the caller can write. Requires write access.
+      tags: [TeamDocuments]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ids:
+                  type: array
+                  items: { type: string }
+                paths:
+                  type: array
+                  items: { type: string }
+                empty: { type: boolean }
+      responses:
+        "200":
+          description: How many items were purged.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [purged]
+                properties:
+                  purged: { type: integer }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /v1/teams/{teamId}/document-libraries:
     get:
       operationId: listDocumentLibraries
@@ -12566,6 +12724,22 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorEnvelope"
   schemas:
+    TeamDocumentTrashItem:
+      type: object
+      required: [id, kind, path, name, size, fileCount, deletedAt, expiresAt, fileIds]
+      properties:
+        id: { type: string }
+        kind: { type: string, enum: [file, folder] }
+        path: { type: string }
+        name: { type: string }
+        size: { type: integer }
+        fileCount: { type: integer }
+        deletedAt: { type: string, format: date-time }
+        deletedBy: { type: [string, "null"] }
+        expiresAt: { type: string, format: date-time }
+        fileIds:
+          type: array
+          items: { type: string }
     DeviceLoginStatus:
       type: object
       required: [status, expiresAt]

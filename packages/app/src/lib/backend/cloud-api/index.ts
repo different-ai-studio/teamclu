@@ -26,6 +26,7 @@ import { createTeamMcpModule } from "@/lib/backend/cloud-api/team-mcp";
 import { createCapabilityPacksModule } from "@/lib/backend/cloud-api/capability-packs";
 import { createKnowledgeAclModule } from "@/lib/backend/cloud-api/knowledge-acl";
 import { createDocumentLibrariesModule } from "@/lib/backend/cloud-api/document-libraries";
+import { createDocumentTrashModule } from "@/lib/backend/cloud-api/document-trash";
 import { createTeamEnvSecretsModule } from "@/lib/backend/cloud-api/team-env-secrets";
 import { createOrgRolesModule } from "@/lib/backend/cloud-api/org-roles";
 import { createOrgSsoModule } from "@/lib/backend/cloud-api/org-sso";
@@ -75,6 +76,7 @@ export function createCloudApiBackend(
     capabilityPacks: createCapabilityPacksModule(client),
     knowledgeAcl: createKnowledgeAclModule(client),
     documentLibraries: createDocumentLibrariesModule(client),
+    documentTrash: createDocumentTrashModule(client),
     wikiMaintainer: createWikiMaintainerModule(client),
     teamEnvSecrets: createTeamEnvSecretsModule(client),
     orgRoles: createOrgRolesModule(client),

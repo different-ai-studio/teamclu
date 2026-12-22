@@ -8,6 +8,7 @@ import { useCapabilityPackAuthStore } from '@/stores/capability-pack-auth'
 import { CapabilityPackAuthDialogHost } from '@/components/teamshare/CapabilityPackAuthDialog'
 import { QuickFilterChips } from '@/components/ui/quick-filter-chips'
 import { DocumentsLibraryToolbar } from '@/components/workspace/DocumentsLibraryToolbar'
+import { DocumentsRecycleBinDialog } from '@/components/teamshare/DocumentsRecycleBinDialog'
 import { KnowledgeLibraryTabBar } from '@/components/workspace/KnowledgeLibraryTabBar'
 import { useTranslation } from 'react-i18next'
 import { useTeamSkillCategoryLabel } from '@/lib/skills/team-skill-category'
@@ -440,6 +441,7 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
   // is what the tree watches, so a remount does not reopen a dialog the user
   // already dismissed.
   const [documentsAddRequest, setDocumentsAddRequest] = React.useState(0)
+  const [recycleBinOpen, setRecycleBinOpen] = React.useState(false)
   const openExternalRoot = useWorkspaceStore((s) => s.openExternalRoot)
   const selectFile = useWorkspaceStore((s) => s.selectFile)
   const workspacePath = useWorkspaceStore((s) => s.workspacePath)
@@ -1171,6 +1173,7 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
             <DocumentsLibraryToolbar
               onUpload={() => setDocumentsAddRequest((n) => n + 1)}
               onNewFolder={() => setRootCreating('folder')}
+              onOpenRecycleBin={() => setRecycleBinOpen(true)}
             />
           )}
           {section === 'knowledge' ? (
@@ -1650,6 +1653,11 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
         <WikiMaintainerCard published={wikiPublished} />
       )}
       {section === 'knowledge' && <KnowledgeSyncFooter />}
+      <DocumentsRecycleBinDialog
+        teamId={currentTeamId}
+        open={recycleBinOpen}
+        onOpenChange={setRecycleBinOpen}
+      />
       <CapabilityPackAuthDialogHost />
     </div>
   )
