@@ -1,5 +1,7 @@
 # Stage 1 首批实施记录
 
+> 后续授权清单 API 已在独立切片实施，见 [授权清单 API 本地验证](2026-12-23-app-api-stage-one-authorization-api.md)。本文保留首批当时的范围与结果。
+
 本轮范围：FC两类JWT兼容验证、最小Stage1基座移植、香蕉手动Kong安装包。后续完整授权API、持续publisher、GitOps发布及真实FC验收仍需对应任务。没有访问香蕉或应用真实迁移。
 
 ## 基线

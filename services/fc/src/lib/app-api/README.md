@@ -1,8 +1,10 @@
-# Stage 1 service-only foundation
+# Stage 1 App API authorization
 
 This directory is a minimal reusable library on the current Hono/jose6 baseline.
-No business authorization endpoints, runtime HTTP endpoints, automatic publisher,
-background worker, or existing App deployment switch is installed.
+The management routes persist direct, same-team, method/exact-path authorization
+lists. Runtime HTTP endpoints, an automatic publisher, a background worker, and
+an existing App deployment switch are not installed. Saving desired state does
+not change Kong or establish effective access.
 
 `createStageOneFeature(env, create)` returns `null` when the flag is absent or
 `false`, ignores malformed feature-specific values, and does not invoke `create`.
@@ -10,6 +12,36 @@ A true flag requires one canonical deployment-global environment UUID and one
 service identity/token. It does not register routes or start a publisher.
 After the SQL migration, existing App lifecycle invalidation triggers remain
 active even when this application flag is off; disabling the flag does not undo DDL.
+
+
+## Authorization list management
+
+The human management API is separate from the service factory above. It defaults
+to off: absent/`false` `APP_API_STAGE_ONE_ENABLED` means no management route
+registration or new-schema repository access. Enabled management binds requests
+to the trusted `APP_API_GATEWAY_ENVIRONMENT_ID`; it does not require the
+publisher machine token.
+
+- `GET /v1/apps/{appId}/internal-api/routes?environmentId=...`
+- `PUT /v1/apps/{appId}/internal-api/routes/{routeId}` with `Idempotency-Key`
+  and body `{ environmentId, expectedVersion, method, path, callerAppIds, enabled }`.
+
+The repository resolves a verified current user before service-role escalation.
+Service-only SQL RPCs recheck the provider's canonical current admin permission
+and same-team App identities inside the mutation transaction. Creation uses
+version `0`; updates require the current version. Route method/path identity is
+immutable. Changing it requires disabling the old route and creating a new ID.
+Empty caller lists are permitted only on disabled routes; limits are 100 callers
+per route, 1,000 routes per environment and 64 KiB per PUT body.
+
+Responses are desired-state receipts: `state: "pending"`,
+`appliedGeneration: null`, `riskCodes: ["publication_pending"]`, including disable.
+Replaying an idempotency key checks current admin permission again and returns
+the original receipt, not a fresh read of effective state. Read the list for
+current desired configuration. App deletion/undeploy invalidates related routes
+and queues a newer reconcile job; actual withdrawal still needs the future
+publisher. No passwords, private key paths or client-supplied upstreams pass
+through these endpoints.
 
 ## Internal boundaries
 
@@ -21,7 +53,7 @@ active even when this application flag is off; disabling the flag does not undo 
   assertion before credential management writes and injected verified live
   deployment receipt before ACK. Later business transactions must recheck human
   authorization within the write transaction; these callbacks alone do not
-  close a permission-revocation race. No human management API is supplied.
+  close a permission-revocation race. No human credential-management API is supplied.
 - `runtime-jobs.ts`: exact reviewed `app_api_*` RPC named arguments, current
   environment validation, claim/renew/valid/finish. `ServiceRpc` returns unwrapped
   RPC data, or throws on a transport/PostgREST error. It must use the service-role
