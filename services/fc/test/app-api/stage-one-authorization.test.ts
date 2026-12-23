@@ -5,7 +5,16 @@ import {PGlite} from '@electric-sql/pglite';
 const id=(n:number)=>`00000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
 const E=id(101), A=id(11), B=id(12), U=id(201), V=id(202), R=id(301);
 const migration=new URL('../../../supabase/migrations/20261223090000_app_api_stage_one.sql',import.meta.url);
-const original=(await readFile(new URL('../../../supabase/migrations/20261126100000_app_platform_p2_switch.sql',import.meta.url),'utf8')).split('create or replace function amux.caller_app_access')[1].split('-- ── 2)')[0];
+const historicalPath='services/supabase/migrations/20261126100000_app_platform_p2_switch.sql';
+const historical=await readFile(new URL('../../../supabase/migrations/20261126100000_app_platform_p2_switch.sql',import.meta.url),'utf8');
+const startMarker='create or replace function amux.caller_app_access',endMarker='-- ── 2)';
+const start=historical.indexOf(startMarker),end=historical.indexOf(endMarker);
+assert.ok(start>=0,`${historicalPath}: missing start marker ${JSON.stringify(startMarker)}`);
+assert.ok(end>=0,`${historicalPath}: missing end marker ${JSON.stringify(endMarker)}`);
+assert.equal(historical.lastIndexOf(startMarker),start,`${historicalPath}: duplicate start marker ${JSON.stringify(startMarker)}`);
+assert.equal(historical.lastIndexOf(endMarker),end,`${historicalPath}: duplicate end marker ${JSON.stringify(endMarker)}`);
+assert.ok(end>start,`${historicalPath}: end marker ${JSON.stringify(endMarker)} must follow start marker ${JSON.stringify(startMarker)}`);
+const original=historical.slice(start+startMarker.length,end);
 async function setup(before?: (db:PGlite)=>Promise<void>){
  const db=new PGlite();
  await db.exec(await readFile(new URL('../fixtures/app-api-stage-one/current-schema.sql',import.meta.url),'utf8'));

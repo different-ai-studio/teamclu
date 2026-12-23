@@ -11,10 +11,19 @@ const fixture=async(name:string)=>readFile(new URL(`../fixtures/app-api-stage-on
 const migration=async(name:string)=>readFile(new URL(`../../../supabase/migrations/${name}.sql`,import.meta.url),'utf8');
 // Opt in: isolated temporary PG17, Unix socket only, never a system service/live DB.
 test('native PG17 authorization revoke fences and optimistic/idempotent concurrency',{skip:process.env.STAGE_ONE_NATIVE_PG!=='1',timeout:60000},async()=>{
+ const historicalPath='services/supabase/migrations/20261126100000_app_platform_p2_switch.sql';
+ const historical=await migration('20261126100000_app_platform_p2_switch');
+ const startMarker='create or replace function amux.caller_app_access',endMarker='-- ── 2)';
+ const start=historical.indexOf(startMarker),end=historical.indexOf(endMarker);
+ assert.ok(start>=0,`${historicalPath}: missing start marker ${JSON.stringify(startMarker)}`);
+ assert.ok(end>=0,`${historicalPath}: missing end marker ${JSON.stringify(endMarker)}`);
+ assert.equal(historical.lastIndexOf(startMarker),start,`${historicalPath}: duplicate start marker ${JSON.stringify(startMarker)}`);
+ assert.equal(historical.lastIndexOf(endMarker),end,`${historicalPath}: duplicate end marker ${JSON.stringify(endMarker)}`);
+ assert.ok(end>start,`${historicalPath}: end marker ${JSON.stringify(endMarker)} must follow start marker ${JSON.stringify(startMarker)}`);
+ const original=historical.slice(start+startMarker.length,end);
  const dir=await mkdtemp('/tmp/teamclu-stage-one-pg-');let started=false;
  const options={host:dir,port:55439,database:'postgres',username:process.env.USER,max:1,onnotice:()=>{}};
  const db=postgres(options),other=postgres(options),monitor=postgres(options);
- const original=(await migration('20261126100000_app_platform_p2_switch')).split('create or replace function amux.caller_app_access')[1].split('-- ── 2)')[0];
  const payload={method:'GET',path:'/internal/api/v1/items',callerAppIds:[A],enabled:true};
  const put=(sql:typeof db,version=0,key='one',who=V)=>sql.unsafe('select amux.app_api_stage_one_put_route($1,$2,$3,$4,$5,$6::text::jsonb,$7) v',[who,E,B,R,version,JSON.stringify(payload),key]);
  async function waiting(){
