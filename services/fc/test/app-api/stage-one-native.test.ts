@@ -10,7 +10,7 @@ const E=id(101),A=id(11),B=id(12),U=id(201),V=id(202),R=id(301);
 const fixture=async(name:string)=>readFile(new URL(`../fixtures/app-api-stage-one/${name}.sql`,import.meta.url),'utf8');
 const migration=async(name:string)=>readFile(new URL(`../../../supabase/migrations/${name}.sql`,import.meta.url),'utf8');
 // Opt in: isolated temporary PG17, Unix socket only, never a system service/live DB.
-test('native PG17 authorization revoke fences and optimistic/idempotent concurrency',{skip:process.env.STAGE_ONE_NATIVE_PG!=='1',timeout:60000},async()=>{
+test('native PG17 authorization revoke fences and optimistic/idempotent concurrency',{skip:process.env.STAGE_ONE_NATIVE_PG!=='1',timeout:60000},async context=>{
  const historicalPath='services/supabase/migrations/20261126100000_app_platform_p2_switch.sql';
  const historical=await migration('20261126100000_app_platform_p2_switch');
  const startMarker='create or replace function amux.caller_app_access',endMarker='-- ── 2)';
@@ -91,6 +91,36 @@ test('native PG17 authorization revoke fences and optimistic/idempotent concurre
  assert.equal((await db`select enabled from amux.app_api_stage_one_routes`)[0].enabled,false);
  assert.equal((await db`select count(*)::int n from amux.app_api_jobs`)[0].n,8);
  assert.equal((await db`select count(*)::int n from amux.app_api_jobs where state='queued' and generation=8`)[0].n,1);
+ await context.test('publisher snapshot serializes with the environment and stale leases cannot publish', async () => {
+  await db.unsafe(await migration('20261223091000_app_api_stage_one_fencing'));
+  await db`update amux.apps set fc_status='live',fc_endpoint='https://fixture.invalid' where id=${A}`;
+  await db`select amux.app_api_ensure_caller(${E},${A},'native-caller','exact-kind-ciphertext')`;
+  await db`select amux.app_api_ack_caller_deploy(${E},${A},1,'deploy-1')`;
+  await db`insert into amux.app_api_signing_keys(environment_id,team_id,app_id,key_id,public_key_pem,deployed_revision,deployed_app_revision)
+    values (${E},${id(1)},${B},${B + '-v1'},'-----BEGIN PUBLIC KEY----- test',1,'deploy-1')`;
+  const [{version}] = await db`select version from amux.app_api_stage_one_routes where id=${R}`;
+  await put(db,version,'publisher-ready',U);
+
+  await db.unsafe('begin');
+  const [job] = await db`select * from amux.app_api_stage_one_publisher_claim(${E},'native-1',60)`;
+  const competingClaim = other`select * from amux.app_api_stage_one_publisher_claim(${E},'native-2',60)`.then(rows => rows.length);
+  await waiting();
+  await db.unsafe('commit');
+  assert.equal(await competingClaim,0);
+
+  const snapshot = (sql: typeof db, lease = job) =>
+    sql`select amux.app_api_stage_one_publisher_snapshot(${E},${lease.id},${lease.generation},${lease.lease_token}) result`;
+  assert.equal((await snapshot(db))[0].result.routes.length,1);
+  await other.unsafe('begin');
+  await other`update amux.apps set fc_status='uninstalled',fc_endpoint=null where id=${A}`;
+  const blockedSnapshot = snapshot(db).then(rows => rows[0].result);
+  await waiting();
+  await other.unsafe('commit');
+  assert.equal(await blockedSnapshot,null);
+  assert.equal((await db`select amux.app_api_stage_one_publisher_prepare(${E},${job.id},${job.generation},${job.lease_token},${'a'.repeat(64)}) ok`)[0].ok,false);
+  const [replacement] = await db`select * from amux.app_api_stage_one_publisher_claim(${E},'native-1',60)`;
+  assert.deepEqual((await snapshot(db,replacement))[0].result,{ routes: [], callers: [] });
+ });
  }finally{
  await Promise.allSettled([db.unsafe('rollback'),other.unsafe('rollback')]);
  await Promise.all([db.end({timeout:1}),other.end({timeout:1}),monitor.end({timeout:1})]);

@@ -1,10 +1,9 @@
 # Stage 1 App API authorization
 
-This directory is a minimal reusable library on the current Hono/jose6 baseline.
 The management routes persist direct, same-team, method/exact-path authorization
-lists. Runtime HTTP endpoints, an automatic publisher, a background worker, and
-an existing App deployment switch are not installed. Saving desired state does
-not change Kong or establish effective access.
+lists. Cloud API can serve a separately enabled publisher feed. Saving desired
+state creates a job, and the internal publisher must reconcile and acknowledge
+it before there is gateway release evidence.
 
 `createStageOneFeature(env, create)` returns `null` when the flag is absent or
 `false`, ignores malformed feature-specific values, and does not invoke `create`.
@@ -39,8 +38,7 @@ Responses are desired-state receipts: `state: "pending"`,
 Replaying an idempotency key checks current admin permission again and returns
 the original receipt, not a fresh read of effective state. Read the list for
 current desired configuration. App deletion/undeploy invalidates related routes
-and queues a newer reconcile job; actual withdrawal still needs the future
-publisher. No passwords, private key paths or client-supplied upstreams pass
+and queues a newer reconcile job for the publisher to withdraw. No passwords, private key paths or client-supplied upstreams pass
 through these endpoints.
 
 ## Internal boundaries
@@ -71,6 +69,78 @@ through these endpoints.
   using standard Node crypto. SQL key identity/material is immutable. No key
   rotation, private key delivery, key write/ACK wrapper or deployment wiring is
   implemented.
+
+## Publisher feed
+
+The feed registers only when `APP_API_STAGE_ONE_ENABLED=true` and
+`APP_API_STAGE_ONE_PUBLISHER_ENABLED=true`. It uses
+`APP_API_GATEWAY_ENVIRONMENT_ID`, `APP_API_RUNTIME_SERVICE_ID`, and
+`APP_API_RUNTIME_SERVICE_TOKEN` from trusted Cloud API configuration. The token
+is a canonical base64url encoding of at least 32 bytes. Credential decryption
+uses the existing `APP_SECRETS_ENCRYPTION_KEY`.
+
+Set `APP_API_STAGE_ONE_PUBLISHER_INVENTORY` to an operator-managed JSON object
+keyed by canonical target App UUID. Each value has exactly two properties.
+
+```json
+{
+  "00000000-0000-4000-8000-000000000012": {
+    "gatewayHost": "provider.internal.example.net",
+    "upstreamOrigin": "https://function.example.net"
+  }
+}
+```
+
+The gateway hostname defines the literal Kong route boundary. The canonical
+HTTPS origin must equal the target's current live `fc_endpoint` exactly,
+without an explicit default port, trailing slash, path, or credentials. Verify
+the target's origin ownership, network reachability, and support for the Stage 1
+JWT with the provider before changing the inventory. Missing or mismatched
+entries contribute no routes. An explicit `{}` inventory produces an empty
+snapshot for withdrawal. Inventory changes and newly ready bindings need a
+new desired generation to publish any changed snapshot after that generation's
+previous hash has been pinned.
+
+The internal endpoints only accept JSON POSTs under
+`/internal/app-api/stage-one/`. Each body includes `environmentId` and
+`serviceId` matching the configuration, and the request has an
+`Authorization: Bearer <service-token>` header. The service client is
+constructed after bearer, scope, and body validation. Responses use
+`Cache-Control: no-store`. The request limit is 4 KiB, with a five-second
+body read and a separate five-second budget for the database RPCs.
+
+| Endpoint | Additional fields | Success response |
+| --- | --- | --- |
+| `claim` | `publisherInstance`, `leaseSeconds` (1–300) | `{ job: null }` or `{ job: { id, environmentId, generation, leaseToken, mode: "stage-one-internal", requiredRoles: ["internal"] } }` |
+| `snapshot` | `id`, `generation`, `leaseToken` | `{ snapshot, signingKeys }` |
+| `prepare` | lease fields and `snapshotHash` | `{ ok: true }` |
+| `renew` | lease fields and `leaseSeconds` | `{ ok: true }` |
+| `finish` | lease fields plus `success: true, snapshotHash` or `success: false, errorCode` | `{ ok: true }` |
+
+SQL takes one environment-wide snapshot behind the generation/lease fence,
+joining enabled same-team grants to live caller and target deployment revisions,
+caller credential ACKs, exact-kind ciphertext, and provider signing-key ACKs.
+Cloud API verifies operator origins and canonical v1 public keys and opens only
+credentials associated with eligible grants. `signingKeys` provides public SPKI
+PEM metadata for the runtime's local key projection check.
+
+The first publisher claim durably assigns the environment to the Stage 1 mode.
+The previous foundation claim, renew, and finish RPCs remain compatible in
+unassigned environments. Use an instance ID unique to the publisher boot and
+stable through its retries. A replacement instance can reconcile the current
+successful generation with the same hash. Each lease must prepare that hash
+before it acknowledges a release. Failure retries back off from two seconds to
+one minute. Known failure codes are `PUBLISH_FAILED`, `SIGNING_KEY_UNAVAILABLE`,
+`SNAPSHOT_UNAVAILABLE`. A duplicate finish after an uncertain HTTP response returns the
+original success for the same token and hash while its successful job is still
+current. Each completed attempt is audited. The release row records the latest
+successful instance per generation. Run the internal publisher as the physically
+exclusive writer to Kong Admin and stop the previous instance before takeover.
+
+The job feed returns `409` on stale leases and hash conflicts. Errors from
+storage and validation use bounded, redacted response codes. The management
+route list remains pending because environment-level ACKs can cover snapshots
+that omit individual routes or callers.
 
 ## Publication contract
 
@@ -179,10 +249,7 @@ ownership, Admin transport/pagination/redirects, realistic Service GET fields,
 opaque credential receipt, complete security readback, failure and stale fences.
 The runtime mirror is generated; run its `contract:sync` after canonical edits.
 
-No native Kong/Postgres data-plane run, Docker build, real FC entry verification,
-multi-process fence, Secret projection, key generation/delivery, environment
-snapshot loader, direct-grant transaction or continuous job driver is provided or
-verified here. SQL lifecycle updates supersede jobs and clear deployment ACKs but
-**do not automatically enqueue a higher-generation revoke publication**. Old Kong
-state can remain until a later Task 6 reconciler publishes. This foundation is not
-production-ready authorization/revocation or readiness evidence.
+Control-plane tests cover gated HTTP registration, service-bound lease calls,
+snapshot scope, exact credential joins, state transitions and PostgreSQL race
+serialization. Kong data-plane acceptance, Docker builds, live FC entry
+verification and Secret projection are separate verification steps.
