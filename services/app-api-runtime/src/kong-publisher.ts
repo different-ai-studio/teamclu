@@ -15,6 +15,7 @@ export interface KongPublicationAdmin {
   environmentId: string;
   listManaged(kind: 'routes'|'services'|'consumers'): Promise<string[]>;
   deleteRoute(name: string): Promise<void>;
+  withdrawRoute?(name: string): Promise<void>;
   putService(spec: KongRouteSpec['service']): Promise<void>;
   replaceServicePlugins(name: string, plugins: KongRouteSpec['plugins']): Promise<void>;
   putConsumer(caller: ApprovedCaller): Promise<void>;
@@ -64,11 +65,22 @@ export function prepareKongSnapshot(snapshot: ApprovedKongSnapshot): { specs: Ko
     for(const id of route.callerAppIds) if(!callers.has(id)||callers.get(id)!.teamId!==route.teamId)throw Error('missing caller or cross-team grant');
     return spec;
   });
-  if(!/^[a-f0-9]{64}$/.test(snapshot.snapshotHash)||hashKongSnapshot(snapshot)!==snapshot.snapshotHash)throw Error('snapshot hash mismatch');
+  if(typeof snapshot.snapshotHash!=='string'||!/^[a-f0-9]{64}$/.test(snapshot.snapshotHash)||hashKongSnapshot(snapshot)!==snapshot.snapshotHash)throw Error('snapshot hash mismatch');
   return {specs:specs.sort((a,b)=>compare(a.route.name,b.route.name)),callers:[...callers.values()].sort((a,b)=>compare(a.appId,b.appId))};
 }
+/** Withdraw routes without authorizing parent cascades. The adapter verifies each inert expression. */
+export async function withdrawManagedKongRoutes(admin: KongPublicationAdmin): Promise<void> {
+  const withdraw = admin.withdrawRoute?.bind(admin);
+  if (!withdraw) throw Error('Kong route withdrawal support required');
+  for (const name of (await admin.listManaged('routes')).sort()) await withdraw(name);
+}
+export interface KongPublicationOptions {
+  /** Withdraw using verified in-place route updates and retain inactive owned entities. */
+  retainInactiveEntities?: true;
+  beforeOpeningRoutes?(): Promise<void>;
+}
 /** Library only. Selected withdrawal-first ordering from 6d0c369e2; no job ACK or worker is implied. */
-export async function publishApprovedKongSnapshot(snapshot: ApprovedKongSnapshot, createAdmin: (assertCurrent: () => Promise<void>) => KongPublicationAdmin, fence: PublicationFence): Promise<{generation:number;routeNames:string[]}> {
+export async function publishApprovedKongSnapshot(snapshot: ApprovedKongSnapshot, createAdmin: (assertCurrent: () => Promise<void>) => KongPublicationAdmin, fence: PublicationFence, options?: KongPublicationOptions): Promise<{generation:number;routeNames:string[]}> {
   // Defensive clone before awaits: caller mutation cannot change validated inputs mid-publication.
   const stable=structuredClone(snapshot), {specs,callers}=prepareKongSnapshot(stable);
   if(!fence||typeof fence.withExclusivePublication!=='function')throw Error('external publication fence required');
@@ -76,11 +88,16 @@ export async function publishApprovedKongSnapshot(snapshot: ApprovedKongSnapshot
     const admin=createAdmin(assertCurrent);
     if(admin.environmentId!==stable.environmentId)throw Error('Admin environment mismatch');
     const step=async<T>(run:()=>Promise<T>)=>{await assertCurrent();return run();};
-    for(const name of (await step(()=>admin.listManaged('routes'))).sort())await step(()=>admin.deleteRoute(name));
-    const services=new Set(specs.map(s=>s.service.name));
-    for(const name of (await step(()=>admin.listManaged('services'))).sort())if(!services.has(name))await step(()=>admin.deleteService(name));
-    const consumers=new Set(callers.map(c=>c.appId));
-    for(const name of (await step(()=>admin.listManaged('consumers'))).sort())if(!consumers.has(name))await step(()=>admin.deleteConsumer(name));
+    if (options?.retainInactiveEntities) {
+      await assertCurrent();
+      await withdrawManagedKongRoutes(admin);
+    } else {
+      for(const name of (await step(()=>admin.listManaged('routes'))).sort())await step(()=>admin.deleteRoute(name));
+      const services=new Set(specs.map(s=>s.service.name));
+      for(const name of (await step(()=>admin.listManaged('services'))).sort())if(!services.has(name))await step(()=>admin.deleteService(name));
+      const consumers=new Set(callers.map(c=>c.appId));
+      for(const name of (await step(()=>admin.listManaged('consumers'))).sort())if(!consumers.has(name))await step(()=>admin.deleteConsumer(name));
+    }
     for(const spec of specs){await step(()=>admin.putService(spec.service));await step(()=>admin.replaceServicePlugins(spec.service.name,spec.plugins));}
     for(const caller of callers){await step(()=>admin.putConsumer(caller));await step(()=>admin.replaceCallerCredential(caller));await step(()=>admin.replaceCallerGroups(caller.appId,[`app-${caller.appId}`]));}
     const verifySecurity=async()=>{
@@ -88,6 +105,7 @@ export async function publishApprovedKongSnapshot(snapshot: ApprovedKongSnapshot
       for(const caller of callers)if(!await step(()=>admin.readCaller(caller)))throw Error('Kong caller readback failed');
     };
     await verifySecurity();
+    await options?.beforeOpeningRoutes?.();
     const opened:string[]=[];
     try {
       for(const spec of specs){opened.push(spec.route.name);await step(()=>admin.putRoute(spec.route));if(!await step(()=>admin.readRoute(spec.route)))throw Error('Kong route readback failed');}
@@ -95,7 +113,11 @@ export async function publishApprovedKongSnapshot(snapshot: ApprovedKongSnapshot
       return {generation:stable.generation,routeNames:specs.map(s=>s.route.name)};
     } catch(error) {
       // Only remove this publication's routes while its external fence is still current.
-      for(const name of opened) {try{await step(()=>admin.deleteRoute(name));}catch{break;}}
+      for (const name of opened) {
+        try {
+          await step(() => options?.retainInactiveEntities ? admin.withdrawRoute!(name) : admin.deleteRoute(name));
+        } catch { break; }
+      }
       throw error;
     }
   });

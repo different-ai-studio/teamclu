@@ -1,5 +1,5 @@
 # Supply the deployment's reviewed multi-platform Node 20+ image@sha256:digest.
-# No floating default: this artifact validates snapshots; it is not a publisher daemon.
+# The default entrypoint validates a snapshot. Publishing requires an explicit override.
 ARG NODE_IMAGE
 FROM ${NODE_IMAGE} AS build
 ARG NODE_IMAGE

@@ -4,6 +4,8 @@ import { assertUuid, environmentOwnerTags } from './runtime-types.js';
 import type { KongPublicationAdmin, ApprovedCaller } from './kong-publisher.js';
 import type { KongRouteSpec } from './kong-route-spec.js';
 const ORIGIN='http://127.0.0.1:8001';
+const INERT_ROUTE_EXPRESSION = 'http.method == "GET" && http.method == "POST"';
+const ADMIN_BODY_LIMIT = 4 * 1024 * 1024;
 const segment=(value:string)=>encodeURIComponent(value);
 type Row=Record<string,any>;
 const object=(value:unknown):value is Row=>!!value&&typeof value==='object'&&!Array.isArray(value);
@@ -25,7 +27,7 @@ export interface KongParentDeleteSupport {
   assertSupportedSchema(environmentId: string, schemaProfile: typeof KONG_PARENT_DELETE_SCHEMA_PROFILE): Promise<void>;
 }
 /** Loopback only. Construct INSIDE the supplied external fence so each mutation checks its authority. */
-export function createLoopbackKongAdmin(environmentId:string, assertCurrent:()=>Promise<void>, fetcher:typeof fetch=fetch, parentDeleteSupport?:KongParentDeleteSupport):KongPublicationAdmin {
+export function createLoopbackKongAdmin(environmentId:string, assertCurrent:()=>Promise<void>, fetcher:typeof fetch=fetch, parentDeleteSupport?:KongParentDeleteSupport, options?: { updatePluginsInPlace: true }):KongPublicationAdmin {
   assertUuid(environmentId);
   if(typeof assertCurrent!=='function')throw Error('publication assertion required');
   const tags=environmentOwnerTags(environmentId);
@@ -44,14 +46,39 @@ export function createLoopbackKongAdmin(environmentId:string, assertCurrent:()=>
     try{response=await fetcher(url.toString(),{...init,redirect:'error',signal:AbortSignal.timeout(10000)});}catch{throw Error('Kong Admin transport unavailable');}
     if(allowMissing&&response.status===404)return response;
     // Never consume an error body (it can contain credentials or private configuration).
-    if(!response.ok||response.redirected)throw Error(`Kong Admin request rejected (${response.status})`);
+    if(!response.ok||response.redirected) {
+      void response.body?.cancel().catch(() => {});
+      throw Error(`Kong Admin request rejected (${response.status})`);
+    }
     return response;
   }
   async function json(path:string,init?:RequestInit,allowMissing=false):Promise<Row|null> {
     const response=await request(path,init,allowMissing);
-    if(allowMissing&&response.status===404)return null;
-    let value:unknown;try{value=await response.json();}catch{throw Error('invalid Kong Admin response');}
-    if(!object(value))throw Error('invalid Kong Admin response');return value;
+    if (allowMissing && response.status === 404) {
+      void response.body?.cancel().catch(() => {});
+      return null;
+    }
+    const reader = response.body?.getReader();
+    if (!reader) throw Error('invalid Kong Admin response');
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    try {
+      if (Number(response.headers.get('content-length')) > ADMIN_BODY_LIMIT) throw Error();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > ADMIN_BODY_LIMIT) throw Error();
+        chunks.push(value);
+      }
+      const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size)));
+      if (!object(value)) throw Error();
+      return value;
+    } catch { throw Error('invalid Kong Admin response'); }
+    finally {
+      void reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
   }
   async function pages(path:string):Promise<Row[]> {
     const initial=urlFor(path),seen=new Set<string>(),rows:Row[]=[];
@@ -68,7 +95,10 @@ export function createLoopbackKongAdmin(environmentId:string, assertCurrent:()=>
     }
     throw Error('Kong pagination limit exceeded');
   }
-  const write=(method:string,path:string,body?:unknown)=>request(path,{method,...(body===undefined?{}:{headers:{'content-type':'application/json'},body:JSON.stringify(body)})});
+  async function write(method:string,path:string,body?:unknown): Promise<void> {
+    const response = await request(path, { method, ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }) });
+    void response.body?.cancel().catch(() => {});
+  }
   const writeJson=(method:string,path:string,body:unknown)=>json(path,{method,headers:{'content-type':'application/json'},body:JSON.stringify(body)});
   async function entity(kind:string,name:string,missing=false):Promise<Row|null> {
     const row=await json(`/${kind}/${segment(name)}`,undefined,missing);
@@ -131,13 +161,40 @@ export function createLoopbackKongAdmin(environmentId:string, assertCurrent:()=>
       return rows.map(row=>{requireOwned(row);const name=kind==='consumers'?row.username:row.name;if(typeof name!=='string')throw Error('invalid managed Kong entity');if(kind==='consumers')assertUuid(name);else if(!/^tc-app-api-[a-f0-9]{24}$/.test(name))throw Error('invalid managed Kong entity');return name;});
     },
     deleteRoute:name=>remove('routes',name),deleteService:name=>remove('services',name),deleteConsumer:name=>remove('consumers',name),
+    async withdrawRoute(name) {
+      if (!/^tc-app-api-[a-f0-9]{24}$/.test(name)) throw Error('invalid managed Kong route');
+      const route = await entity('routes', name, true);
+      if (!route) return;
+      if (route.name !== name || typeof route.id !== 'string' || !route.id) throw Error('invalid Kong route identity');
+      if (route.expression === INERT_ROUTE_EXPRESSION) return;
+      await write('PATCH', `/routes/${segment(route.id)}`, { expression: INERT_ROUTE_EXPRESSION });
+      const readback = await requireEntity('routes', name);
+      if (readback.id !== route.id || readback.name !== name || readback.expression !== INERT_ROUTE_EXPRESSION) throw Error('Kong route withdrawal readback failed');
+    },
     putService:spec=>put('services',spec.name,spec),
     async replaceServicePlugins(name,plugins){
       const service=await requireEntity('services',name),path=`/services/${segment(name)}/plugins`;
       for(const plugin of plugins){tagSpec(plugin);if(plugin.service.name!==name)throw Error('plugin service mismatch');}
       const old=await collection(path);
-      for(const plugin of old)await write('DELETE',`/plugins/${segment(plugin.id)}`);
-      for(const plugin of plugins)await write('POST',path,{name:plugin.name,config:plugin.config,enabled:true,protocols:plugin.protocols,tags,service:{id:service.id}});
+      if (options?.updatePluginsInPlace) {
+        const byName = new Map<string, Row>();
+        for (const row of old) {
+          if (!plugins.some(plugin => plugin.name === row.name) || byName.has(row.name) ||
+              relation(row, 'service') !== service.id || !inert(row.route) || !inert(row.consumer)) {
+            throw Error('unexpected Kong service plugin');
+          }
+          byName.set(row.name, row);
+        }
+        for (const plugin of plugins) {
+          const existing = byName.get(plugin.name);
+          const body = { name: plugin.name, config: plugin.config, enabled: true, protocols: plugin.protocols, tags, service: { id: service.id } };
+          if (existing) await write('PATCH', `/plugins/${segment(existing.id)}`, body);
+          else await write('POST', path, body);
+        }
+      } else {
+        for(const plugin of old)await write('DELETE',`/plugins/${segment(plugin.id)}`);
+        for(const plugin of plugins)await write('POST',path,{name:plugin.name,config:plugin.config,enabled:true,protocols:plugin.protocols,tags,service:{id:service.id}});
+      }
     },
     async putConsumer(caller){checkCaller(caller);await put('consumers',caller.appId,{username:caller.appId,tags});},
     async replaceCallerCredential(caller){

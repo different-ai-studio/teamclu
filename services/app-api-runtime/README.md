@@ -1,132 +1,117 @@
-# App API runtime foundation (validate-only)
+# Stage One App API runtime
 
-Node 20+ library/artifact for Stage 1 internal Postgres Kong. **No continuous
-publisher, HTTP listener, readiness server, private-key writer or job loop is
-implemented or started.** Installing this package or starting Kong does not claim
-that pending authorization/revocation converges. Existing Apps are not switched.
+This Node 20+ runtime reconciles private App API grants to a dedicated
+Postgres-backed Kong 3.9.4 deployment. The publisher claims only Stage One
+internal jobs. The existing snapshot validator remains available. The runtime
+has no HTTP listener or private-key writer.
 
-## Build and contract ownership
+## Build and commands
 
-FC `services/fc/src/lib/app-api/` owns the canonical modules. Runtime contains
-byte-exact generated mirrors, avoiding imports outside TypeScript `rootDir` and
-independent compiler implementations. It has **no runtime npm dependencies**;
-Node crypto handles public RSA metadata, with no custom cryptographic algorithm.
-Dev TypeScript/Node types and their lock entries match the current FC lockfile.
-
-From this directory:
+FC `services/fc/src/lib/app-api/` owns the shared contracts. This package
+contains byte-exact generated copies and uses only Node standard libraries
+at runtime.
 
 ```sh
 npm ci --ignore-scripts
-npm run contract:sync   # after intentional FC canonical changes
-npm run contract:check  # fails if any canonical/generated module differs
-npm test               # contract check, strict build, runtime tests
+npm run contract:sync
+npm run contract:check
+npm run build
 npm run typecheck
+npm test
 node dist/main.js validate /protected/path/snapshot.json
+node dist/main.js publish
 ```
 
-Validate prints only environment UUID, generation, metadata hash and route/caller
-counts. It does not print snapshot JSON, credentials, key material, errors from
-input parsing, or paths. No `worker`/`serve` mode exists. Input containing secrets
-must remain in a protected local file and must not enter logs or shared artifacts.
+Validation prints the environment UUID, generation, metadata hash, and
+route and caller counts. Keep snapshot input files in protected local storage.
+The optional Dockerfile retains its validate entrypoint. To run `publish`
+from that artifact, explicitly set the entrypoint to
+`node dist/main.js publish` and supply the mounts and configuration below.
+Supply a reviewed immutable Node image using the Dockerfile's `NODE_IMAGE`
+build argument. Run the contract check in the monorepo before building the image.
 
-## Exports / manual Compose handoff
+## Publisher configuration
 
-The package root `dist/index.js` exports:
+With either enable flag absent or set to `false`, the `publish` command exits
+successfully without inspecting state, reading keys, or connecting to a service.
+To start the publisher, configure both enable flags with the exact string
+`true` and supply the following values.
 
-- `appJwtSigningKey`, `APP_JWT_SECRET_DIRECTORY`, `assertUuid`,
-  `environmentOwnerTags`, `APP_API_OWNER_TAG`, `assertServiceEnvironment`;
-- `APP_INTERNAL_JWT_ISSUER = teamclu-app-internal-kong`,
-  `APP_INTERNAL_JWT_HEADER = X-TeamClu-Origin-Token`,
-  `APP_INTERNAL_JWT_TTL_SECONDS = 60`;
-- `compileKongRoute`, `hashKongSnapshot`, `prepareKongSnapshot`,
-  `publishApprovedKongSnapshot`, `createLoopbackKongAdmin`,
-  `KONG_PARENT_DELETE_SCHEMA_PROFILE`;
-- `validatePublicKeyMetadata`, `makeRuntimeJobs`, and the corresponding exported
-  TypeScript interfaces, including `ApprovedRoute`, `ApprovedCaller`,
-  `ApprovedKongSnapshot`, `StageOneSnapshot`, `PublicationFence`,
-  `KongParentDeleteSupport`, `ServiceIdentity`,
-  `JobLease`, `ServiceRpc`, `PublicKeyMetadata`, and future route DTOs.
-
-`appJwtSigningKey(appId)` requires a lowercase canonical UUID and returns
-`{ keyId: '<App-UUID>-v1', filename: '<App-UUID>-v1', privateKeyPath:
-'/run/secrets/app-jwt/<App-UUID>-v1' }`. **No `.pem` suffix.** Mount the whole
-protected key directory read-only into Kong for future additions. No code here
-writes or distributes private files; public SPKI PEM metadata validation/export
-is separate. No keys, passwords or service tokens are baked into the image.
-
-Service-only trusted identity is `{ environmentId: '<canonical UUID>', serviceId:
-'<configured service ID>' }`, created only after authentication. It is not an
-untrusted request body or credential. FC feature factory uses:
-
-| Variable | Contract |
+| Variable | Value |
 | --- | --- |
-| `APP_API_STAGE_ONE_ENABLED` | Absent or `false`: no dependency construction. `true`: validate the following. Does not itself start routes/worker. |
-| `APP_API_GATEWAY_ENVIRONMENT_ID` | One canonical UUID per shared gateway deployment, globally across teams. |
-| `APP_API_RUNTIME_SERVICE_ID` | Exact service identity, `[A-Za-z0-9._-]`, 1–100 chars. |
-| `APP_API_RUNTIME_SERVICE_TOKEN` | Canonical unpadded base64url, encoding >=32 random bytes; send `Authorization: Bearer <token>`. |
+| `APP_API_STAGE_ONE_ENABLED` | `true` |
+| `APP_API_STAGE_ONE_PUBLISHER_ENABLED` | `true` |
+| `APP_API_GATEWAY_ENVIRONMENT_ID` | Canonical lowercase UUID of this gateway environment. |
+| `APP_API_RUNTIME_SERVICE_ID` | FC-configured service ID, 1–100 characters from letters, digits, dot, underscore and hyphen. |
+| `APP_API_RUNTIME_SERVICE_TOKEN` | FC-configured bearer token, canonical unpadded base64url encoding at least 32 random bytes. Pass via environment. |
+| `APP_API_RUNTIME_CONTROL_PLANE_URL` | Exact trusted HTTPS origin hosting the matching FC publisher feed. Plain HTTP is allowed only at the literal `127.0.0.1` for local fixtures. |
+| `APP_API_RUNTIME_STATE_DIRECTORY` | Absolute path to a persistent local directory owned by the publisher UID with mode `0700`. Use the same physical directory for every eligible process for the dedicated Kong database and Admin endpoint. |
+| `APP_API_RUNTIME_SIGNING_KEY_DIRECTORY` | Absolute path to the read-only projection of the whole operator-managed signing Secret. Mount the same Secret contents in Kong under `/run/secrets/app-jwt`. |
 
-Names only are added to Belayo/self-host deployment allowlists and examples.
-Malformed scoped config is ignored when off. Feature flag does not disable already
-installed SQL lifecycle triggers. Existing public HS256 origin signing remains
-separate. Basic username is persisted `app-<caller-metadata-UUID>`; trusted Kong
-Consumer username is the **bare App UUID** for the RS256 guard's `consumername`.
+Use Kong's expressions router and the pinned plugins `acl`, `basic-auth`,
+`kong-upstream-jwt` and `request-transformer`. The publisher shares Kong's
+network namespace. Its Admin transport is fixed to `http://127.0.0.1:8001`
+and follows no redirects. Restrict Admin access to this publisher and quiesced
+operator maintenance. The publisher uses the environment and service bearer for
+the private `claim`, `snapshot`, `prepare`, `renew`, and `finish` feed only.
+The feed has a 12-second request deadline, a 10 MiB snapshot limit and a 4 KiB
+limit for other responses. Admin requests have a 10-second deadline and a 4 MiB
+per-response JSON limit. Logs record fixed status messages and failure codes.
 
-Manual gateway packages should start only their approved Kong/Postgres services.
-Do not add an imaginary auto-publisher container using this CLI. A future caller
-must supply an exclusive, persistent external publication fence; SQL lease checks
-alone do not serialize external Admin effects. For correct mutation fencing:
+## Publication and recovery
 
-```ts
-await publishApprovedKongSnapshot(snapshot,
-  assertCurrent => createLoopbackKongAdmin(
-    environmentId, assertCurrent, fetch, externallyVerifiedParentDeleteSupport,
-  ),
-  externalFence);
-```
+1. The process acquires a private exclusive `publisher.lock` with
+   `O_CREAT | O_EXCL`. It synchronizes the file and containing directory before
+   any network call. The persistent `publisher.environment` binds the directory
+   to one environment. Configure one local filesystem on one host with trusted
+   ancestors and working exclusive creation and directory synchronization.
+   Preserve the same mount and directory across restarts. Multi-host replicas,
+   separate state directories, and concurrent manual Admin writers are outside
+   this fence.
+2. The publisher validates the internal-only job and binds its snapshot to the
+   environment and generation. It compares the validated v1 public PEM to the
+   public key derived with Node crypto from the projected private file. The
+   canonical filename is `<App-UUID>-v1` with no extension. Projection
+   symlinks must resolve inside the configured mount. The publisher checks the
+   projection again before opening routes. Keep v1 keys immutable.
+3. FC pins the canonical hash under the current lease before normal Admin
+   writes. The publisher obtains a fresh lease renewal immediately before each
+   Admin mutation. A missing or invalid snapshot or signing projection triggers
+   managed route withdrawal if the lease is still current. A superseded lease
+   cannot continue writing or send an acknowledgment.
+4. The publisher patches owned routes to an inert expression and verifies
+   each result, then configures and verifies the desired Services, plugins,
+   Consumers, credentials and ACLs before opening the desired routes. Existing
+   Service plugins are updated in place so a route still in Kong's proxy cache
+   keeps its security controls during the transition. Inactive owned routes,
+   Services and Consumers are retained. Removal requires separately attested
+   cleanup. Unrelated Kong entities remain outside the environment's ownership.
+5. The publisher reports success after Admin readback and authority checks.
+   Kong's proxy cache can converge after that receipt. After a lost success
+   response, the publisher retries the exact receipt without renewing the
+   possibly completed lease.
 
-The adapter is fixed to loopback Admin `http://127.0.0.1:8001`, so the future
-publisher must share Kong's network namespace. It scopes ownership tags, rejects
-foreign PUT collisions, never follows redirects and verifies Service GET using
-`protocol/host/port/path`, TLS settings, plugin configs, consumer identity, opaque
-credential receipt/ACL, route expression and absence of overriding scoped plugins.
-This does **not** prove plaintext credentials authenticate on native Kong.
+SIGTERM and SIGINT stop new claims and drain the in-progress job before
+unlocking. An unexpected process exit or unknown Admin write outcome leaves
+`publisher.lock` on disk. A transport failure during a mutation or an
+ambiguous response, including a 5xx, immediately stops writes and
+acknowledgments. A recorded lock requires operator recovery even when the PID
+is gone. Quiesce every eligible process and any other Admin writer, establish
+that Kong and its database have finished any outstanding mutations, and inspect
+the affected configuration and current control-plane state. With the gateway
+quiesced, remove only `publisher.lock` from the same directory and restart one
+publisher to reconcile the current generation. Keep `publisher.environment`.
+Use the gateway's maintenance process if the uncertain writes or data-plane
+state cannot be established.
 
-The optional fourth constructor argument is `KongParentDeleteSupport`, whose
-`assertSupportedSchema(environmentId, KONG_PARENT_DELETE_SCHEMA_PROFILE)` must be
-implemented by a trusted future deployment preflight. There is **no default**:
-existing Route/Service/Consumer DELETE is denied without verified schema support.
-The profile is `teamclu-stage-one-kong-3.9.4-cascades-v1`; its external preflight
-must establish pinned dedicated DB schema/migration lineage with no unenumerated
-cascade dependencies, including retained tables from previously loaded plugins.
-The adapter independently checks live 3.9.4 and exactly four enabled plugins:
-`acl,basic-auth,kong-upstream-jwt,request-transformer`. A plugin list alone cannot
-attest database schema. Existing `KONG_PLUGINS=bundled,kong-upstream-jwt` does not
-satisfy this gate; a fresh four-plugin manual package must **not auto-attest** or
-execute publisher code.
+## Library contract
 
-Before parent deletion, Route plugins; Service plugins/routes and their Route
-plugins; and Consumer plugins/Basic credentials/ACLs are all inventoried without
-tag filtering. Every child requires ownership and a well formed exact parent-ID
-relation; extra plugin parent relations must resolve to owned entities. A single
-foreign/malformed dependency or unavailable inventory aborts before parent DELETE.
-No arbitrary plugin credential-schema protection is claimed. Compiler/validate-
-only and non-destructive operations remain available without this new preflight.
-Read the [canonical boundary notes](../fc/src/lib/app-api/README.md) before use.
-
-## Image and limitations
-
-The optional Dockerfile is a validate-only artifact. Supply an explicitly reviewed
-immutable multi-platform Node image, for example via `--build-arg
-NODE_IMAGE=<reviewed-image>@sha256:<reviewed-digest>`; there is no floating default
-and no invented digest. Run `npm run contract:check` from the monorepo before
-building with this directory as build context. Docker build/native image execution
-were not run in this slice.
-
-No native Kong data-plane test, real FC lookup/entry acceptance, key projection,
-automatic publisher, distributed fence, snapshot DB loader or live deployment was
-run. Unknown nonempty Kong plugin config defaults fail readback closed and require
-validation against the pinned real fork/image. Lifecycle SQL invalidates ACK/jobs
-but does **not enqueue automatic revoke reconciliation**; cached Kong state may
-remain until Task 6 implements it. Human authorization must still be rechecked
-inside future business write transactions. This package is a foundation, not a
-production-ready authorization or readiness claim.
+The package root exports the compiler, public-key helpers, snapshot preparation
+and publication functions, the loopback Admin adapter and their shared types.
+The legacy publication API defaults to parent DELETE, with mandatory external
+schema attestation for any existing Route, Service, or Consumer deletion.
+`KONG_PARENT_DELETE_SCHEMA_PROFILE` names the pinned migration and cascade
+profile. The adapter verifies its supported Kong version, loaded plugin set and
+owned dependencies independently of that attestation. The continuous publisher
+selects in-place withdrawal, so it requires no cascade schema attestation.
+See the [canonical boundary notes](../fc/src/lib/app-api/README.md).

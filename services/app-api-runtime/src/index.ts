@@ -1,4 +1,4 @@
-/** Library exports only. No continuous publisher or no-op production fence. */
+/** Shared contract library. The process entrypoint is dist/main.js. */
 export * from './runtime-types.js';
 export * from './stage-one-types.js';
 export * from './kong-route-spec.js';

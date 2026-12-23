@@ -17,7 +17,7 @@ export interface KongRouteSpec {
 /** Selected from 6d0c369e2, tightened for immutable v1 keys, deployment scope and HTTPS. */
 export function compileKongRoute(input: ApprovedRoute): KongRouteSpec {
   assertUuid(input.environmentId); assertUuid(input.teamId); assertUuid(input.targetAppId);
-  if (!HOST.test(input.gatewayHost)) throw Error('invalid gateway host');
+  if (typeof input.gatewayHost !== 'string' || !HOST.test(input.gatewayHost)) throw Error('invalid gateway host');
   if (!METHODS.has(input.method)) throw Error('unsupported HTTP method');
   // Deliberately narrow literals: no encodings, slash aliases, trailing slash or dot segments.
   if (typeof input.path !== 'string' || !/^\/internal\/api\/v1\/[A-Za-z0-9_~-]+(?:\/[A-Za-z0-9_~.-]+)*$/.test(input.path) || input.path.split('/').some(s=>s==='.'||s==='..')) throw Error('literal internal API path required');
@@ -25,6 +25,7 @@ export function compileKongRoute(input: ApprovedRoute): KongRouteSpec {
   input.callerAppIds.forEach(assertUuid);
   const key = appJwtSigningKey(input.targetAppId);
   if (input.keyId !== key.keyId || input.privateKeyPath !== key.privateKeyPath) throw Error('invalid v1 signing key binding');
+  if (typeof input.upstreamOrigin !== 'string') throw Error('invalid trusted upstream');
   let upstream: URL;
   try { upstream = new URL(input.upstreamOrigin); } catch { throw Error('invalid trusted upstream'); }
   if (upstream.protocol !== 'https:' || !HOST.test(upstream.hostname) || upstream.username || upstream.password || upstream.pathname !== '/' || upstream.search || upstream.hash || (upstream.port && upstream.port !== '443')) throw Error('trusted HTTPS origin required');
@@ -34,7 +35,7 @@ export function compileKongRoute(input: ApprovedRoute): KongRouteSpec {
   const tags = environmentOwnerTags(input.environmentId), service = { name, url: upstream.origin, tls_verify: true as const, tls_verify_depth: 5, tags }, serviceRef = { name };
   const plugin = (name: string, config: Record<string, unknown>) => ({ name, service: serviceRef, enabled: true as const, protocols: ['http'] as ['http'], config, tags });
   return { service, route: { name, service: serviceRef, expression: `http.host == ${JSON.stringify(input.gatewayHost)} && http.method == ${JSON.stringify(input.method)} && http.path == ${JSON.stringify(input.path)}`, priority: 100, strip_path: false, preserve_host: false, protocols: ['http'], tags }, plugins: [
-    plugin('basic-auth', { hide_credentials: true, anonymous: null, realm: 'service', run_on_preflight: true }),
+    plugin('basic-auth', { hide_credentials: true, anonymous: null, realm: 'service' }),
     plugin('acl', { allow: input.callerAppIds.map(id=>`app-${id}`).sort(), deny: null, hide_groups_header: true }),
     // Installed fork fixes RS256 / TTL=60. Its schema has no algorithm/TTL option.
     plugin('kong-upstream-jwt', { issuer: APP_INTERNAL_JWT_ISSUER, target_app_id: input.targetAppId, key_id: input.keyId, private_key_location: input.privateKeyPath, header: APP_INTERNAL_JWT_HEADER, include_credential_type: false }),
