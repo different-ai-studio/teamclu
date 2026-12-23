@@ -37,6 +37,6 @@ export function compileKongRoute(input: ApprovedRoute): KongRouteSpec {
     plugin('acl', { allow: input.callerAppIds.map(id=>`app-${id}`).sort(), deny: null, hide_groups_header: true }),
     // Installed fork fixes RS256 / TTL=60. Its schema has no algorithm/TTL option.
     plugin('kong-upstream-jwt', { issuer: APP_INTERNAL_JWT_ISSUER, target_app_id: input.targetAppId, key_id: input.keyId, private_key_location: input.privateKeyPath, header: APP_INTERNAL_JWT_HEADER, include_credential_type: false }),
-    plugin('request-transformer', { remove: { headers: ['X-TeamClu-Caller-App','X-TeamClu-User-Id','X-TeamClu-User-Email'] } }),
+    plugin('request-transformer', { remove: { headers: ['X-TeamClu-Caller-App','X-TeamClu-User-Id','X-TeamClu-User-Email','X-TeamClu-Org-Id'] } }),
   ] };
 }

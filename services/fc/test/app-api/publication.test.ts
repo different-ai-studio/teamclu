@@ -14,6 +14,13 @@ test('compiler emits exact boundary, HTTPS verification and separate internal JW
  const jwt=spec.plugins.find(p=>p.name==='kong-upstream-jwt')!.config;assert.equal(jwt.target_app_id,B);assert.equal(jwt.issuer,'teamclu-app-internal-kong');assert.equal(jwt.header,'X-TeamClu-Origin-Token');assert.equal(jwt.include_credential_type,false);
  assert.equal(spec.service.tags.includes('teamclu-app-api-env-'+E),true);
 });
+test('compiler removes the complete reserved platform identity headers and preserves signed token and business authorization',()=>{
+ const spec=compileKongRoute(route);
+ const remove=spec.plugins.find(p=>p.name==='request-transformer')!.config.remove as {headers:string[]};
+ assert.deepEqual(remove.headers,['X-TeamClu-Caller-App','X-TeamClu-User-Id','X-TeamClu-User-Email','X-TeamClu-Org-Id']);
+ assert.equal(remove.headers.includes('X-TeamClu-Origin-Token'),false);
+ assert.equal(remove.headers.includes('Authorization'),false);
+});
 test('compiler rejects ambiguous paths, unsupported methods and weak or conflicting key bindings',()=>{
  for(const path of ['/internal/api/v1/a%2fb','/internal/api/v1/a//b','/internal/api/v1/../b','/internal/api/v1/a?b=1','/internal/api/v1/{id}','/INTERNAL/api/v1/a','/internal/api/v1/a/','/internal/api/v1/'])assert.throws(()=>compileKongRoute({...route,path}));
  for(const patch of [{method:'get'},{callerAppIds:[]},{callerAppIds:[A,A]},{privateKeyPath:route.privateKeyPath+'.pem'},{upstreamOrigin:'http://fc.example.com'},{upstreamOrigin:'https://fc.example.com/path'},{gatewayHost:'b.apps.internal:80'}])assert.throws(()=>compileKongRoute({...route,...patch}));
