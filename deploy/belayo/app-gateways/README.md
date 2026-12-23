@@ -55,7 +55,12 @@ Nginx upstream TLS verification and configures both proxy and Lua trust bundles;
 future Services must also require tls_verify/SNI. Verify this image-specific
 startup contract natively.
 
-All host input paths must be absolute, canonical (no symlinks), and protected. Verify the
+All host input paths must be absolute, canonical (no symlinks), and protected.
+Every ancestor, including the filesystem root, must be a directory owned by root
+or the invoking UID and must reject group/other writes. The only writable-ancestor
+exception is a **root-owned, mode1777** system temporary directory at `/tmp`,
+`/private/tmp`, `/var/tmp` or `/private/var/tmp`; sticky mode alone does not make a
+foreign-owned or arbitrary writable ancestor trusted. Verify the
 chosen Kong entrypoint is `/docker-entrypoint.sh` and chosen image users/UIDs.
 Grant **only** the actual Kong UID read/search on Kong password/config/key files
 and directory, and actual Postgres UID read on both password files. Use audited

@@ -79,3 +79,31 @@ test('actual Compose shell prefixes preserve password bytes without output', () 
     assert.equal(result.status,0); assert.equal(result.stdout,''); assert.equal(result.stderr,'');
   }
 });
+test('ancestor guard rejects foreign owners even with safe or sticky mode', async () => {
+  const { isTrustedAncestor } = await import(new URL('../../../deploy/belayo/app-gateways/protected-path.mjs', import.meta.url));
+  const stat = (uid, mode, directory = true) => ({ uid, mode, isDirectory: () => directory });
+  const invokingUid = 1234;
+  assert.equal(isTrustedAncestor('/protected',stat(9876,0o755),invokingUid),false);
+  for (const owner of [0, invokingUid]) {
+    assert.equal(isTrustedAncestor('/protected',stat(owner,0o755),invokingUid),true);
+    assert.equal(isTrustedAncestor('/',stat(owner,0o755),invokingUid),true);
+    assert.equal(isTrustedAncestor('/protected',stat(owner,0o775),invokingUid),false);
+    assert.equal(isTrustedAncestor('/protected',stat(owner,0o755,false),invokingUid),false);
+  }
+  assert.equal(isTrustedAncestor('/protected',stat(9876,0o755),invokingUid),false);
+  assert.equal(isTrustedAncestor('/tmp',stat(9876,0o1777),invokingUid),false);
+  assert.equal(isTrustedAncestor('/tmp',stat(invokingUid,0o1777),invokingUid),false);
+  assert.equal(isTrustedAncestor('/protected',stat(0,0o1777),invokingUid),false);
+  assert.equal(isTrustedAncestor('/tmp',stat(0,0o1777),invokingUid),true);
+  assert.equal(isTrustedAncestor('/private/tmp',stat(0,0o1777),invokingUid),true);
+  assert.equal(isTrustedAncestor('/var/tmp',stat(0,0o1777),invokingUid),true);
+  assert.equal(isTrustedAncestor('/tmp',stat(0,0o777),invokingUid),false);
+  assert.equal(isTrustedAncestor('/tmp',stat(0,0o1775),invokingUid),false);
+});
+test('copied launcher refuses unsafe ancestor before Docker and accepts restored protection', () => {
+  const f=fixture();
+  chmodSync(f.dir,0o775);
+  assert.notEqual(f.run('preflight').status,0); assert.equal(f.calls(),'');
+  chmodSync(f.dir,0o700);
+  assert.equal(f.run('validate').status,0);
+});

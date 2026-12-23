@@ -1,25 +1,14 @@
 #!/usr/bin/env node
 // Portable Node 20+ installer. Does not import monorepo modules or start a publisher.
-import { lstatSync, readFileSync, realpathSync, openSync, closeSync, unlinkSync, writeFileSync, fsyncSync, linkSync } from 'node:fs';
-import { isAbsolute, dirname, join } from 'node:path';
+import { lstatSync, readFileSync, openSync, closeSync, unlinkSync, writeFileSync, fsyncSync, linkSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { protectedPath } from './protected-path.mjs';
 const base = dirname(fileURLToPath(import.meta.url));
 const fail = () => { throw Error('Package operation refused; check protected inputs, Docker prerequisites and dedicated database state.'); };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-function protectedPath(path, directory = false) {
-  if (typeof path !== 'string' || !isAbsolute(path) || /[\r\n\0]/.test(path) || realpathSync(path) !== path) fail();
-  const st = lstatSync(path);
-  if (directory ? !st.isDirectory() : !st.isFile()) fail();
-  if ((st.mode & (directory ? 0o027 : 0o037)) !== 0 || ![0, process.getuid?.()].includes(st.uid)) fail();
-  // Every ancestor must resist replacement by other users. Sticky /tmp is allowed.
-  for (let parent = dirname(path); parent !== dirname(parent); parent = dirname(parent)) {
-    const p = lstatSync(parent);
-    if ((p.mode & 0o022) && !(p.mode & 0o1000)) fail();
-  }
-  return path;
-}
 function config(path) {
   protectedPath(path);
   const c = JSON.parse(readFileSync(path, 'utf8'));
