@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { request } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -57,12 +58,34 @@ test('continuous publisher applies and withdraws a real Kong route', {
     const { rows } = await db.query<Record<string, unknown>>(sql, entries.map(([, value]) => value));
     return name.endsWith('_claim') ? rows : rows[0].value;
   }
-  async function callProxy(method: string, pathname: string, auth?: string) {
-    return await fetch(proxy + pathname, {
-      method,
-      headers: { Host: gatewayHost, ...(auth ? { Authorization: auth } : {}) },
-      signal: AbortSignal.timeout(3000),
+  function callProxy(method: string, pathname: string, auth?: string) {
+    // Use raw HTTP to preserve the authority independently of the loopback dial.
+    return new Promise<{ status: number | undefined; text: string }>((resolve, reject) => {
+      const req = request(proxy + pathname, {
+        method,
+        headers: { Host: gatewayHost, ...(auth ? { Authorization: auth } : {}) },
+        signal: AbortSignal.timeout(3000),
+      }, res => {
+        let text = '';
+        res.setEncoding('utf8');
+        res.on('data', chunk => { text += chunk; });
+        res.on('error', reject);
+        res.on('end', () => resolve({ status: res.statusCode, text }));
+      });
+      req.on('error', reject);
+      req.end();
     });
+  }
+  async function waitForProxyStatus(status: number, auth: string) {
+    // Admin readback and proxy worker visibility are distinct in PostgreSQL mode.
+    let lastStatus: number | undefined;
+    for (let attempt = 0; attempt < 80; attempt++) {
+      const response = await callProxy('GET', path, auth);
+      if (response.status === status) return response;
+      lastStatus = response.status;
+      await delay(125);
+    }
+    assert.fail(`Kong proxy did not converge to HTTP ${status} (last status ${lastStatus})`);
   }
   try {
     for (const file of ['current-schema.sql', 'authorization-schema.sql']) {
@@ -155,27 +178,26 @@ test('continuous publisher applies and withdraws a real Kong route', {
       assert.fail(`publisher did not acknowledge generation ${generation}`);
     }
     await waitForRelease(grant.desiredGeneration);
-    const allowed = await callProxy('GET', path, auth);
-    assert.equal(allowed.status, 200);
-    assert.deepEqual(await allowed.json(), { caller, verified: true });
+    const allowed = await waitForProxyStatus(200, auth);
+    assert.deepEqual(JSON.parse(allowed.text), { caller, verified: true });
     assert.equal((await callProxy('GET', path)).status, 401);
     assert.equal((await callProxy('HEAD', path, auth)).status, 404);
     assert.equal((await callProxy('GET', path + '/other', auth)).status, 404);
 
     const second = await callProxy('GET', path, otherAuth);
     assert.equal(second.status, 200);
-    assert.deepEqual(await second.json(), { caller: otherCaller, verified: true });
+    assert.deepEqual(JSON.parse(second.text), { caller: otherCaller, verified: true });
 
     const revoked = await put(grant.version, [otherCaller]);
     await waitForRelease(revoked.desiredGeneration);
-    assert.equal((await callProxy('GET', path, auth)).status, 403);
+    await waitForProxyStatus(403, auth);
     const stillAllowed = await callProxy('GET', path, otherAuth);
     assert.equal(stillAllowed.status, 200);
-    assert.deepEqual(await stillAllowed.json(), { caller: otherCaller, verified: true });
+    assert.deepEqual(JSON.parse(stillAllowed.text), { caller: otherCaller, verified: true });
 
     const disabled = await put(revoked.version, []);
     await waitForRelease(disabled.desiredGeneration);
-    assert.equal((await callProxy('GET', path, otherAuth)).status, 404);
+    await waitForProxyStatus(404, otherAuth);
     assert.ok(disabled.desiredGeneration > revoked.desiredGeneration);
   } finally {
     if (child?.pid && child.exitCode === null && child.signalCode === null) {
