@@ -97,9 +97,9 @@ without an explicit default port, trailing slash, path, or credentials. Verify
 the target's origin ownership, network reachability, and support for the Stage 1
 JWT with the provider before changing the inventory. Missing or mismatched
 entries contribute no routes. An explicit `{}` inventory produces an empty
-snapshot for withdrawal. Inventory changes and newly ready bindings need a
-new desired generation to publish any changed snapshot after that generation's
-previous hash has been pinned.
+snapshot for withdrawal. An inventory-only change to a pinned snapshot requires
+a new desired generation. The publisher detects changes to database-backed
+readiness during lease operations and creates a new generation on its next claim.
 
 The internal endpoints only accept JSON POSTs under
 `/internal/app-api/stage-one/`. Each body includes `environmentId` and
@@ -121,15 +121,23 @@ SQL takes one environment-wide snapshot behind the generation/lease fence,
 joining enabled same-team grants to live caller and target deployment revisions,
 caller credential ACKs, exact-kind ciphertext, and provider signing-key ACKs.
 Cloud API verifies operator origins and canonical v1 public keys and opens only
-credentials associated with eligible grants. `signingKeys` provides public SPKI
-PEM metadata for the runtime's local key projection check.
+credentials associated with eligible grants. Invalid encryption configuration or
+an unreadable eligible credential returns a retryable storage error.
+`signingKeys` provides public SPKI PEM metadata for the runtime's local key
+projection check.
 
 The first publisher claim durably assigns the environment to the Stage 1 mode.
-The previous foundation claim, renew, and finish RPCs remain compatible in
-unassigned environments. Use an instance ID unique to the publisher boot and
-stable through its retries. A replacement instance can reconcile the current
-successful generation with the same hash. Each lease must prepare that hash
-before it acknowledges a release. Failure retries back off from two seconds to
+The previous foundation claim, validity, renew, and finish RPCs remain
+compatible in unassigned environments. A previously completed legacy job
+produces a fresh Stage One generation and retains its existing release record.
+Use an instance ID unique to the publisher boot and stable through its retries.
+A replacement instance can reconcile the current successful stage-one generation
+with the same hash. Each lease must snapshot and prepare that hash before it
+acknowledges a release. The service-only database source fingerprint covers the
+exact snapshot rows, including sealed credentials. Prepare, renew, and success
+ACK revalidate this fingerprint against current source data. The next claim
+advances the generation when database inputs change and keeps previous releases
+for audit. Failure retries back off from two seconds to
 one minute. Known failure codes are `PUBLISH_FAILED`, `SIGNING_KEY_UNAVAILABLE`,
 `SNAPSHOT_UNAVAILABLE`. A duplicate finish after an uncertain HTTP response returns the
 original success for the same token and hash while its successful job is still

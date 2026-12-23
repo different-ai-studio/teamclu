@@ -73,9 +73,11 @@ test('current leased generation snapshots all teams, exact enabled grants and ex
     assert.equal(await snapshot(db, [...args(job).slice(0, 3), uuid(999)]), null);
 
     await db.query('update amux.app_api_signing_keys set deployed_app_revision=$1 where environment_id=$2 and app_id=$3', ['stale', environment, target]);
-    assert.deepEqual((await snapshot(db, args(job))).routes.map((row: any) => row.targetAppId), [target2]);
+    const reduced = await claim(db);
+    assert.deepEqual((await snapshot(db, args(reduced))).routes.map((row: any) => row.targetAppId), [target2]);
     await db.query('update amux.app_api_callers set deployed_app_revision=$1 where environment_id=$2 and app_id=$3', ['stale', environment, caller2]);
-    assert.deepEqual(await snapshot(db, args(job)), { routes: [], callers: [] });
+    const empty = await claim(db);
+    assert.deepEqual(await snapshot(db, args(empty)), { routes: [], callers: [] });
     await db.query('update amux.apps set fc_status=$1 where id=$2', ['idle', target]);
     assert.equal(await snapshot(db, args(job)), null);
     assert.equal(await prepare(db, args(job), hash), false);
@@ -98,6 +100,8 @@ test('lease fencing, pin, failure backoff and same-hash replacement instance rep
     const retry = await claim(db);
     assert.notEqual(retry.lease_token, first.lease_token);
     assert.equal(await prepare(db, args(first), hash), false);
+    assert.equal(await prepare(db, args(retry), hash), false);
+    assert.ok(await snapshot(db, args(retry)));
     assert.equal(await prepare(db, args(retry), hash), true);
     assert.equal(await prepare(db, args(retry), hash), true);
     assert.equal(await prepare(db, args(retry), changed), false);
@@ -108,6 +112,7 @@ test('lease fencing, pin, failure backoff and same-hash replacement instance rep
     await db.exec("update amux.app_api_jobs set lease_until=clock_timestamp() - interval '1 second'");
     assert.equal(await finish(db, args(retry), hash), false);
     const expiredRetry = await claim(db);
+    assert.ok(await snapshot(db, args(expiredRetry)));
     assert.equal(await prepare(db, args(expiredRetry), changed), false);
     assert.equal(await finish(db, args(expiredRetry), hash), false);
     assert.equal(await prepare(db, args(expiredRetry), hash), true);
@@ -120,6 +125,7 @@ test('lease fencing, pin, failure backoff and same-hash replacement instance rep
 
     const replacement = await claim(db, 'publisher-2');
     assert.equal(replacement.generation, retry.generation);
+    assert.ok(await snapshot(db, args(replacement)));
     assert.equal(await finish(db, args(expiredRetry), hash), false);
     assert.equal(await finish(db, args(replacement), hash), false);
     assert.equal(await prepare(db, args(replacement), changed), false);
@@ -157,5 +163,65 @@ test('startup marks a publisher-managed environment and restricts all private RP
     assert.equal((await snapshot(db, args(job))).routes.length, 1);
     assert.equal(await prepare(db, args(job), hash), true);
     assert.equal(await finish(db, args(job), hash), true);
+  } finally { await db.close(); }
+});
+
+test('legacy succeeded takeover creates a fresh job while preserving prior release history', async () => {
+  const db = await setup();
+  try {
+    await grantRoute(db, environment, caller, target, route, 1);
+    const { rows: [legacy] } = await db.query<Record<string, any>>('select * from amux.app_api_claim($1,$2,60)', [environment, 'legacy']);
+    assert.equal(await scalar(db, 'amux.app_api_finish($1,$2,$3,$4,true,$5,null)', [...args(legacy), hash]), true);
+    const takeover = await claim(db);
+    assert.ok(takeover && Number(takeover.generation) === Number(legacy.generation) + 1);
+    assert.equal(await scalar(db, '(select count(*)::int from amux.app_api_gateway_releases)'), 1);
+    assert.equal(await scalar(db, '(select state from amux.app_api_jobs where id=$1)', [legacy.id]), 'succeeded');
+    assert.equal(await scalar(db, "(select count(*)::int from amux.app_api_audit_events where generation=$1 and event_code='JOB_QUEUED')", [takeover.generation]), 1);
+  } finally { await db.close(); }
+});
+
+test('readiness and exact sealed inputs invalidate stale proof before prepare, renew, finish and on claim', async () => {
+  const db = await setup();
+  try {
+    await grantRoute(db, environment, caller, target, route, 1);
+    const original = await claim(db);
+    assert.equal((await snapshot(db, args(original))).routes.length, 1);
+
+    // Caller readiness disappears after snapshot delivery, before prepare.
+    await db.query('update amux.app_api_callers set deployed_app_revision=$1 where environment_id=$2 and app_id=$3', ['stale', environment, caller]);
+    assert.equal(await prepare(db, args(original), hash), false);
+    assert.equal(await snapshot(db, args(original)), null);
+    const withdrawal = await claim(db);
+    assert.equal(Number(withdrawal.generation), Number(original.generation) + 1);
+    assert.deepEqual(await snapshot(db, args(withdrawal)), { routes: [], callers: [] });
+    assert.equal(await prepare(db, args(withdrawal), changed), true);
+    assert.equal(await finish(db, args(withdrawal), changed), true);
+
+    // A caller ACK changes a successful generation. The same publisher must see new work.
+    await db.query('select amux.app_api_ack_caller_deploy($1,$2,1,$3)', [environment, caller, 'deploy-1']);
+    assert.equal(await finish(db, args(withdrawal), changed), false);
+    const restored = await claim(db);
+    assert.equal(Number(restored.generation), Number(withdrawal.generation) + 1);
+    assert.equal((await snapshot(db, args(restored))).routes.length, 1);
+    assert.equal(await prepare(db, args(restored), hash), true);
+    assert.equal(await scalar(db, 'amux.app_api_lease_valid($1,$2,$3,$4)', args(restored)), false);
+    assert.equal(await scalar(db, 'amux.app_api_stage_one_publisher_renew($1,$2,$3,$4,60)', args(restored)), true);
+
+    // Signing readiness disappears after prepare.
+    await db.query('update amux.app_api_signing_keys set deployed_app_revision=$1 where environment_id=$2 and app_id=$3', ['stale', environment, target]);
+    assert.equal(await scalar(db, 'amux.app_api_stage_one_publisher_renew($1,$2,$3,$4,60)', args(restored)), false);
+    assert.equal(await finish(db, args(restored), hash), false);
+    const keyWithdrawal = await claim(db);
+    assert.deepEqual(await snapshot(db, args(keyWithdrawal)), { routes: [], callers: [] });
+
+    await db.query('update amux.app_api_signing_keys set deployed_app_revision=$1 where environment_id=$2 and app_id=$3', ['deploy-1', environment, target]);
+    const resealed = await claim(db);
+    assert.equal((await snapshot(db, args(resealed))).callers[0].ciphertext, 'only-exact-kind');
+    await db.query("update amux.app_secrets set ciphertext='updated-exact-kind' where app_id=$1", [caller]);
+    assert.equal(await prepare(db, args(resealed), hash), false);
+    const fresh = await claim(db);
+    assert.equal((await snapshot(db, args(fresh))).callers[0].ciphertext, 'updated-exact-kind');
+    assert.equal(await scalar(db, '(select count(*)::int from amux.app_api_gateway_releases)'), 1);
+    assert.equal(await scalar(db, "(select count(*)::int from amux.app_api_audit_events where generation=$1 and event_code='JOB_QUEUED')", [fresh.generation]), 1);
   } finally { await db.close(); }
 });

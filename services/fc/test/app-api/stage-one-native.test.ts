@@ -111,13 +111,24 @@ test('native PG17 authorization revoke fences and optimistic/idempotent concurre
   const snapshot = (sql: typeof db, lease = job) =>
     sql`select amux.app_api_stage_one_publisher_snapshot(${E},${lease.id},${lease.generation},${lease.lease_token}) result`;
   assert.equal((await snapshot(db))[0].result.routes.length,1);
+  const pin = async (lease: typeof job) =>
+    (await db`select amux.app_api_stage_one_publisher_prepare(${E},${lease.id},${lease.generation},${lease.lease_token},${'a'.repeat(64)}) ok`)[0].ok;
+  await other`update amux.app_api_signing_keys set deployed_app_revision='stale' where app_id=${B}`;
+  assert.equal(await pin(job),false);
+  const [keyWithdrawal] = await db`select * from amux.app_api_stage_one_publisher_claim(${E},'native-1',60)`;
+  assert.deepEqual((await snapshot(db,keyWithdrawal))[0].result,{ routes: [], callers: [] });
+  await other`update amux.app_api_signing_keys set deployed_app_revision='deploy-1' where app_id=${B}`;
+  const [restored] = await db`select * from amux.app_api_stage_one_publisher_claim(${E},'native-1',60)`;
+  assert.equal((await snapshot(db,restored))[0].result.routes.length,1);
+  assert.equal(await pin(restored),true);
+
   await other.unsafe('begin');
   await other`update amux.apps set fc_status='uninstalled',fc_endpoint=null where id=${A}`;
-  const blockedSnapshot = snapshot(db).then(rows => rows[0].result);
+  const blockedSnapshot = snapshot(db,restored).then(rows => rows[0].result);
   await waiting();
   await other.unsafe('commit');
   assert.equal(await blockedSnapshot,null);
-  assert.equal((await db`select amux.app_api_stage_one_publisher_prepare(${E},${job.id},${job.generation},${job.lease_token},${'a'.repeat(64)}) ok`)[0].ok,false);
+  assert.equal(await pin(restored),false);
   const [replacement] = await db`select * from amux.app_api_stage_one_publisher_claim(${E},'native-1',60)`;
   assert.deepEqual((await snapshot(db,replacement))[0].result,{ routes: [], callers: [] });
  });

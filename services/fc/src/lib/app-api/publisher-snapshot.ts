@@ -1,4 +1,4 @@
-import { open } from '../provisioning/app-secrets.js';
+import { open, readAppSecretsEncryptionKey, requireAppSecretsEncryptionKey } from '../provisioning/app-secrets.js';
 import { callerCredentialKind } from './caller-credentials.js';
 import { compileKongRoute, type ApprovedRoute } from './kong-route-spec.js';
 import { hashKongSnapshot, prepareKongSnapshot, type ApprovedCaller } from './kong-publisher.js';
@@ -54,22 +54,31 @@ export function buildPublisherSnapshot(
   const keys = new Map<string, PublicKeyMetadata>();
   const routes: ApprovedRoute[] = [];
 
+  let encryptionKeyChecked = false;
   function verifyCaller(appId: string): ApprovedCaller | null {
     if (verifiedCallers.has(appId)) return verifiedCallers.get(appId) ?? null;
     const source = sourceCallers.get(appId);
     let caller = null;
     if (source) {
-      try {
-        const { id, username, credentialRevision, teamId, secretKind, ciphertext } = source;
-        assertUuid(id); assertUuid(teamId);
-        if (source.environmentId !== environmentId || username !== `app-${id}` || credentialRevision !== 1 ||
-            secretKind !== callerCredentialKind(environmentId, appId) ||
-            typeof ciphertext !== 'string' || ciphertext.length > 1500) throw Error();
+      const { id, username, credentialRevision, teamId, secretKind, ciphertext } = source;
+      assertUuid(id); assertUuid(teamId);
+      if (source.environmentId === environmentId && username === `app-${id}` && credentialRevision === 1 &&
+          secretKind === callerCredentialKind(environmentId, appId)) {
+        // SQL reported an eligible binding. A storage/decryption failure must
+        // retry the job instead of turning a valid grant into a withdrawal.
+        if (typeof ciphertext !== 'string' || ciphertext.length > 1500) throw Error('Publisher credential unavailable');
+        if (!encryptionKeyChecked) {
+          const value = readAppSecretsEncryptionKey(env);
+          const encryptionKey = requireAppSecretsEncryptionKey(env);
+          const base64 = encryptionKey.toString('base64');
+          const base64url = encryptionKey.toString('base64url');
+          if (value !== base64 && value !== base64.slice(0, -1) &&
+              value !== base64url && value !== base64url + '=') throw Error('Publisher encryption key unavailable');
+          encryptionKeyChecked = true;
+        }
         const password = open(secretKind, ciphertext, env);
-        if (password.length < 20 || password.length > 256 || /[\x00-\x20\x7f]/.test(password)) throw Error();
+        if (password.length < 20 || password.length > 256 || /[\x00-\x20\x7f]/.test(password)) throw Error('Publisher credential unavailable');
         caller = { environmentId, teamId, appId, id, username, credentialRevision, password };
-      } catch {
-        // Exclude the unavailable grant. Continue processing possible withdrawals.
       }
     }
     verifiedCallers.set(appId, caller);

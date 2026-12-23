@@ -119,7 +119,6 @@ test('snapshot allowlists the projected signer and opens only the joined credent
     [[{ ...routeRow, fcEndpoint: upstreamOrigin + '/' }], [callerRow]],
     [[routeRow], [{ ...callerRow, secretKind: 'storage_token' }]],
     [[routeRow], [{ ...callerRow, teamId: uuid(99) }]],
-    [[routeRow], [{ ...callerRow, ciphertext: 'invalid' }]],
     [[{ ...routeRow, publicKeyPem: 'invalid' }], [callerRow]],
   ]) {
     const unavailable = harness(() => ({ routes, callers }));
@@ -139,4 +138,28 @@ test('stale handles and storage errors are bounded and redacted', async () => {
     assert.ok(!body.includes(token) && !body.includes(password));
   }
   assert.deepEqual(await (await harness(() => []).request('claim', claim)).json(), { job: null });
+});
+
+test('eligible caller decryption failures never produce an empty success or allow a pin', async () => {
+  for (const [encryptionKey, ciphertext] of [
+    [undefined, callerRow.ciphertext],
+    ['malformed', callerRow.ciphertext],
+    [sealEnv.APP_SECRETS_ENCRYPTION_KEY + '?', callerRow.ciphertext],
+    [Buffer.alloc(32, 3).toString('base64'), callerRow.ciphertext],
+    [sealEnv.APP_SECRETS_ENCRYPTION_KEY, 'malformed-ciphertext'],
+    [sealEnv.APP_SECRETS_ENCRYPTION_KEY, seal(secretKind, '', sealEnv)],
+  ] as const) {
+    const h = harness(() => ({ routes: [routeRow], callers: [{ ...callerRow, ciphertext }] }),
+      { ...env, APP_SECRETS_ENCRYPTION_KEY: encryptionKey });
+    for (const operation of ['snapshot', 'prepare']) {
+      const body = operation === 'prepare' ? { ...base, ...lease, snapshotHash: 'a'.repeat(64) } : { ...base, ...lease };
+      const response = await h.request(operation, body);
+      assert.equal(response.status, 503);
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      assert.deepEqual(await response.json(), { error: 'publisher_unavailable' });
+    }
+    assert.ok(h.rpcCalls.every(([name]) => name.endsWith('_snapshot')));
+  }
+  const withdrawal = harness(() => ({ routes: [], callers: [] }), { ...env, APP_SECRETS_ENCRYPTION_KEY: undefined });
+  assert.equal((await withdrawal.request('snapshot', { ...base, ...lease })).status, 200);
 });

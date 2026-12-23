@@ -17,7 +17,7 @@ select is((
   select count(*)::int from pg_proc p join pg_namespace n on n.oid=p.pronamespace
   where n.nspname='amux' and p.proname like 'app_api_stage_one_publisher_%'
     and p.prosecdef and p.proconfig @> array['search_path=pg_catalog, amux']
-),6,'publisher functions fix their search path');
+),8,'publisher functions fix their search path');
 select ok(not has_column_privilege('service_role','amux.app_api_jobs','publisher_snapshot_hash','UPDATE'),'hash pin can only be written by RPC');
 select ok(not has_column_privilege('service_role','amux.app_api_environments','stage_one_publisher_managed','UPDATE'),'publisher mode can only be written by RPC');
 select is(amux.app_api_stage_one_publisher_snapshot(gen_random_uuid(),gen_random_uuid(),1,gen_random_uuid()),null::jsonb,'unknown lease cannot read a snapshot');
