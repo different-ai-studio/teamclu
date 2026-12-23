@@ -1213,6 +1213,35 @@
       "placeholderModelHint": "No live runtime — dropdown will default to this model",
       "searchModelPlaceholder": "Search models…",
       "noMatchingModels": "No matching models",
+      "teamTier": {
+        "suitable": "Good for",
+        "unsuitable": "Less suitable",
+        "cost": "Cost",
+        "default": {
+          "lead": "Everyday light work.",
+          "use1": "Q&A, notes, rewrite, translate",
+          "use2": "Todos and simple follow-ups",
+          "use3": "Short everyday chats",
+          "avoid": "Long proposals, complex code, multi-step debugging",
+          "costLevel": "Lower"
+        },
+        "pro": {
+          "lead": "Drafts that need structure and tone.",
+          "use1": "Proposals and long drafts",
+          "use2": "External wording and polish",
+          "use3": "Documents that need clear structure",
+          "avoid": "Simple Q&A is enough on Mini",
+          "costLevel": "Medium"
+        },
+        "max": {
+          "lead": "Coding and complex tasks.",
+          "use1": "Read and edit code, debug failures",
+          "use2": "Multi-step reasoning and long tasks",
+          "use3": "When Mini or Pro is not enough",
+          "avoid": "Everyday Q&A and ordinary writing",
+          "costLevel": "Higher"
+        }
+      },
       "removeMention": "Remove mention",
       "modelChangeFailed": "Failed to change model",
       "modelChangeWillRetry": "Pick saved; will reapply on next send. Detail: {{message}}"

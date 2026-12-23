@@ -1213,6 +1213,35 @@
       "placeholderModelHint": "暂无在线运行时，列表将默认使用此模型",
       "searchModelPlaceholder": "搜索模型…",
       "noMatchingModels": "没有匹配的模型",
+      "teamTier": {
+        "suitable": "适合",
+        "unsuitable": "不太适合",
+        "cost": "成本",
+        "default": {
+          "lead": "日常轻量工作。",
+          "use1": "问答、纪要、改写、翻译",
+          "use2": "整理待办、跟进简单事项",
+          "use3": "日常短对话",
+          "avoid": "长方案、复杂代码、多步排查",
+          "costLevel": "较低"
+        },
+        "pro": {
+          "lead": "要结构和语气的文稿。",
+          "use1": "写方案、起草长文",
+          "use2": "对外口径、润色表达",
+          "use3": "需要完整结构和层次的稿件",
+          "avoid": "简单问答用办公就够",
+          "costLevel": "中等"
+        },
+        "max": {
+          "lead": "写代码和复杂任务。",
+          "use1": "读改代码、排查故障",
+          "use2": "多步骤推理和长链路任务",
+          "use3": "办公、创作不够用时",
+          "avoid": "日常问答和普通写作",
+          "costLevel": "较高"
+        }
+      },
       "removeMention": "移除提及",
       "modelChangeFailed": "切换模型失败",
       "modelChangeWillRetry": "选择已保存，将在下次发送消息时重新应用。详情：{{message}}"
@@ -2908,9 +2937,9 @@
       "teamProviderDesc": "由团队统一提供并计费，无需配置",
       "availableModels": "可用模型",
       "teamModelTier": {
-        "default": "标准",
-        "pro": "高级",
-        "max": "旗舰"
+        "default": "办公",
+        "pro": "创作",
+        "max": "代码"
       }
     },
     "piLlm": {

@@ -11,9 +11,9 @@ const TIER_I18N_KEY: Record<TeamGatewayTier, string> = {
 }
 
 const ZH_TIER_FALLBACK: Record<TeamGatewayTier, string> = {
-  default: '标准',
-  pro: '高级',
-  max: '旗舰',
+  default: '办公',
+  pro: '创作',
+  max: '代码',
 }
 const EN_TIER_FALLBACK: Record<TeamGatewayTier, string> = {
   default: 'Mini',
@@ -75,6 +75,9 @@ export function teamProviderModelDisplayName(modelId: string, fallback: string):
 }
 
 const LEGACY_TIER_DISPLAY: Record<string, TeamGatewayTier> = {
+  办公: 'default',
+  创作: 'pro',
+  代码: 'max',
   标准: 'default',
   高级: 'pro',
   旗舰: 'max',
