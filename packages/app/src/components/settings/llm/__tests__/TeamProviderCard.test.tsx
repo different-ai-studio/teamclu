@@ -28,7 +28,7 @@ describe('TeamProviderCard', () => {
     expect(screen.queryByText('default')).toBeNull()
 
     fireEvent.click(screen.getByText('团队模型'))
-    for (const label of ['标准', '高级', '旗舰']) {
+    for (const label of ['办公', '创作', '代码']) {
       expect(screen.getByText(label)).toBeTruthy()
     }
     for (const id of ['default', 'pro', 'max']) {

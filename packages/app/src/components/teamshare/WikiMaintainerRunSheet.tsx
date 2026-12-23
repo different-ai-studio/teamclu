@@ -5,6 +5,7 @@ import { AlertTriangle, Check, ChevronRight, Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { ModalShell } from '@/components/teamshare/skill-detail/ModalShell'
 import { groupModelsByProvider } from '@/lib/agent/selectable-models'
+import { formatModelIdForDisplay } from '@/lib/agent/team-model-label'
 import type { TranslateWithFallback } from '@/lib/translate-fn'
 import {
   toggleWikiSourceSelection,
@@ -628,14 +629,14 @@ export function WikiMaintainerRunSheet({
                   <optgroup key={group.label} label={group.label}>
                     {group.models.map((model) => (
                       <option key={model.id} value={model.id}>
-                        {model.name || model.id}
+                        {model.name || formatModelIdForDisplay(model.id)}
                       </option>
                     ))}
                   </optgroup>
                 ) : (
                   group.models.map((model) => (
                     <option key={model.id} value={model.id}>
-                      {model.name || model.id}
+                      {model.name || formatModelIdForDisplay(model.id)}
                     </option>
                   ))
                 ),
