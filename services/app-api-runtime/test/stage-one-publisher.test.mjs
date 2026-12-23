@@ -199,16 +199,26 @@ test('stale pin or expired mutation lease cannot restore routes and never acknow
   }
 });
 
-test('lost lease during an Admin write blocks opening and acknowledgement', async () => {
-  const sim = simulator();
-  let patched = false;
-  sim.hooks.admin = method => { if (method === 'PATCH') patched = true; };
-  sim.hooks.renew = () => {
-    if (patched) { sim.abort.abort(); return json({ error: 'stale' }, 409); }
-  };
-  await fixture(async ({ env }) => start(env, sim));
-  assert.deepEqual(mutations(sim.calls).map(({ method }) => method), ['PATCH']);
-  assert.deepEqual(finishes(sim.calls), []);
+test('lost lease during an Admin write blocks further withdrawals, opening and acknowledgement', async () => {
+  for (const rejected of [false, true]) {
+    const sim = simulator();
+    const later = 'tc-app-api-222222222222222222222222';
+    sim.routes.set(later, { name: later, id: uuid(23), expression: 'previous', tags });
+    let patched = false;
+    sim.hooks.admin = method => {
+      if (method !== 'PATCH') return;
+      patched = true;
+      if (rejected) return json({}, 400);
+    };
+    sim.hooks.renew = () => {
+      if (patched) { sim.abort.abort(); return json({ error: 'stale' }, 409); }
+    };
+    await fixture(async ({ env }) => start(env, sim));
+    assert.deepEqual(mutations(sim.calls).map(({ method }) => method), ['PATCH']);
+    assert.equal(sim.routes.get(later).expression, 'previous');
+    assert.deepEqual(finishes(sim.calls), []);
+    assert.ok(sim.calls.at(-1).path.endsWith('/renew'));
+  }
 });
 
 test('ambiguous successful finish retries only the exact receipt without renewing after the initial ACK', async () => {
@@ -225,13 +235,32 @@ test('ambiguous successful finish retries only the exact receipt without renewin
   assert.deepEqual(sim.calls.slice(-2).map(({ path }) => path.split('/').at(-1)), ['finish', 'finish']);
 });
 
+test('withdrawal continues past a rejected route without reopening or acknowledging success', async () => {
+  const sim = simulator();
+  const later = 'tc-app-api-222222222222222222222222';
+  sim.routes.set(later, { name: later, id: uuid(23), expression: 'previous', tags });
+  sim.hooks.admin = (method, url) => {
+    if (method === 'PATCH' && url.pathname === `/routes/${uuid(8)}`) return json({}, 400);
+  };
+  await fixture(async ({ env }) => start(env, sim));
+  assert.equal(sim.routes.get(oldRoute).expression, 'previous');
+  assert.equal(sim.routes.get(later).expression, 'http.method == "GET" && http.method == "POST"');
+  assert.ok(mutations(sim.calls).every(({ method }) => method === 'PATCH'));
+  assert.deepEqual(finishes(sim.calls).map(({ success, errorCode }) => ({ success, errorCode })), [
+    { success: false, errorCode: 'PUBLISH_FAILED' },
+  ]);
+});
+
 test('unknown Kong write stops all mutations and retains fence across restart', async () => {
   for (const result of [() => { throw Error('private payload'); }, () => json({ secret: 'private payload' }, 503)]) {
     const sim = simulator();
+    const later = 'tc-app-api-222222222222222222222222';
+    sim.routes.set(later, { name: later, id: uuid(23), expression: 'previous', tags });
     sim.hooks.admin = method => { if (method === 'PATCH') return result(); };
     await fixture(async ({ env, state }) => {
       await assert.rejects(start(env, sim), /outcome unknown/);
       assert.deepEqual(mutations(sim.calls).map(({ method }) => method), ['PATCH']);
+      assert.equal(sim.routes.get(later).expression, 'previous');
       assert.deepEqual(finishes(sim.calls), []);
       assert.ok((await readdir(state)).includes('publisher.lock'));
       const successor = simulator({ claim: null });

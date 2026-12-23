@@ -39,16 +39,22 @@ async function publishJob(
   fence: LocalPublicationFence,
   adminFetch: typeof fetch,
 ): Promise<PublicationError | null> {
+  let superseded: FeedError | undefined;
   const assertCurrent = async () => {
     fence.requireCertain();
-    await feed.renew(job);
+    if (superseded) throw superseded;
+    try {
+      await feed.renew(job);
+    } catch (error) {
+      if (error instanceof FeedError && error.stale) superseded = error;
+      throw error;
+    }
   };
   const makeAdmin = () => createLoopbackKongAdmin(job.environmentId, assertCurrent, adminFetch, undefined, { updatePluginsInPlace: true });
   const failJob = async (reason: PublicationError) => {
     fence.requireCertain();
     try {
-      await assertCurrent();
-      await withdrawManagedKongRoutes(makeAdmin());
+      await withdrawManagedKongRoutes(makeAdmin(), assertCurrent);
     } catch (error) {
       fence.requireCertain();
       if (isStale(error)) throw error;

@@ -69,10 +69,27 @@ export function prepareKongSnapshot(snapshot: ApprovedKongSnapshot): { specs: Ko
   return {specs:specs.sort((a,b)=>compare(a.route.name,b.route.name)),callers:[...callers.values()].sort((a,b)=>compare(a.appId,b.appId))};
 }
 /** Withdraw routes without authorizing parent cascades. The adapter verifies each inert expression. */
-export async function withdrawManagedKongRoutes(admin: KongPublicationAdmin): Promise<void> {
+export async function withdrawManagedKongRoutes(
+  admin: KongPublicationAdmin,
+  assertCurrent: () => Promise<void>,
+): Promise<void> {
   const withdraw = admin.withdrawRoute?.bind(admin);
   if (!withdraw) throw Error('Kong route withdrawal support required');
-  for (const name of (await admin.listManaged('routes')).sort()) await withdraw(name);
+  await assertCurrent();
+  const names = (await admin.listManaged('routes')).sort();
+  let failed = false;
+  for (const name of names) {
+    await assertCurrent();
+    try {
+      await withdraw(name);
+    } catch {
+      // A stale lease or uncertain write must escape immediately. Continue
+      // withdrawing unrelated routes only if the physical and SQL fences hold.
+      await assertCurrent();
+      failed = true;
+    }
+  }
+  if (failed) throw Error('Kong managed route withdrawal incomplete');
 }
 export interface KongPublicationOptions {
   /** Withdraw using verified in-place route updates and retain inactive owned entities. */
@@ -89,8 +106,7 @@ export async function publishApprovedKongSnapshot(snapshot: ApprovedKongSnapshot
     if(admin.environmentId!==stable.environmentId)throw Error('Admin environment mismatch');
     const step=async<T>(run:()=>Promise<T>)=>{await assertCurrent();return run();};
     if (options?.retainInactiveEntities) {
-      await assertCurrent();
-      await withdrawManagedKongRoutes(admin);
+      await withdrawManagedKongRoutes(admin, assertCurrent);
     } else {
       for(const name of (await step(()=>admin.listManaged('routes'))).sort())await step(()=>admin.deleteRoute(name));
       const services=new Set(specs.map(s=>s.service.name));
