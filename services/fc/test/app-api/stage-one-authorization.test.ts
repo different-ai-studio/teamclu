@@ -1,0 +1,180 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {PGlite} from '@electric-sql/pglite';
+const id=(n:number)=>`00000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
+const E=id(101), A=id(11), B=id(12), U=id(201), V=id(202), R=id(301);
+const migration=new URL('../../../supabase/migrations/20261223090000_app_api_stage_one.sql',import.meta.url);
+const original=(await readFile(new URL('../../../supabase/migrations/20261126100000_app_platform_p2_switch.sql',import.meta.url),'utf8')).split('create or replace function amux.caller_app_access')[1].split('-- ── 2)')[0];
+async function setup(before?: (db:PGlite)=>Promise<void>){
+ const db=new PGlite();
+ await db.exec(await readFile(new URL('../fixtures/app-api-stage-one/current-schema.sql',import.meta.url),'utf8'));
+ await db.exec(await readFile(new URL('../fixtures/app-api-stage-one/authorization-schema.sql',import.meta.url),'utf8'));
+ await db.exec(await readFile(new URL('../../../supabase/migrations/20261005000000_app_undeploy_lifecycle.sql',import.meta.url),'utf8'));
+ await db.exec(await readFile(new URL('../../../supabase/migrations/20261125200000_app_platform_p2_expand.sql',import.meta.url),'utf8'));
+ await db.exec('create or replace function amux.caller_app_access'+original);
+ await db.exec(await readFile(new URL('../../../supabase/migrations/20261223080000_app_api_stage_one_foundations.sql',import.meta.url),'utf8'));
+ await db.exec(`insert into amux.app_api_environments(id,name) values ('${E}','test')`);
+ if(before)await before(db);
+ await db.exec(await readFile(migration,'utf8'));
+ return db;
+}
+const input=(over:Record<string,unknown>={})=>({method:'GET',path:'/internal/api/v1/items',callerAppIds:[A],enabled:true,...over});
+async function put(db:PGlite,who=U,version=0,key='one',value=input(),route=R){
+ return (await db.query<{v:any}>('select amux.app_api_stage_one_put_route($1,$2,$3,$4,$5,$6,$7) v',[who,E,B,route,version,value,key])).rows[0].v;
+}
+async function denied(db:PGlite,code:string,action:()=>Promise<unknown>){
+ const before=(await db.query('select (select generation from amux.app_api_environments) generation,(select count(*) from amux.app_api_jobs) jobs,(select count(*) from amux.app_api_audit_events) audit,(select count(*) from amux.app_api_stage_one_routes) routes,(select count(*) from amux.app_api_stage_one_route_callers) callers,(select count(*) from amux.app_api_stage_one_idempotency) receipts,(select count(*) from amux.app_secrets) secrets')).rows;
+ await assert.rejects(action,(e:any)=>e.code===code);
+ assert.deepEqual((await db.query('select (select generation from amux.app_api_environments) generation,(select count(*) from amux.app_api_jobs) jobs,(select count(*) from amux.app_api_audit_events) audit,(select count(*) from amux.app_api_stage_one_routes) routes,(select count(*) from amux.app_api_stage_one_route_callers) callers,(select count(*) from amux.app_api_stage_one_idempotency) receipts,(select count(*) from amux.app_secrets) secrets')).rows,before);
+}
+test('stage_one_requires_current_provider_admin and rejects revoked idempotent retry',async()=>{
+ const db=await setup();try{
+ await denied(db,'PT403',()=>put(db,V));
+ const row=await put(db);assert.equal(row.state,'pending');assert.equal(row.appliedGeneration,null);
+ assert.deepEqual(row.callerAppIds,[A]);assert.deepEqual(await put(db),row);
+ await db.exec(`update amux.teams set oid='${id(2)}' where id='${id(1)}'`);
+ await denied(db,'PT403',()=>put(db));
+ }finally{await db.close();}
+});
+test('stage_one_rejects_cross_team; strict literal input and immutable identity',async()=>{
+ const db=await setup();try{
+ await denied(db,'PT403',()=>put(db,U,0,'cross',input({callerAppIds:[id(21)]})));
+ for(const value of [input({method:'get'}),input({path:'/internal/api/v1/a/../b'}),input({path:'/internal/api/v1/a%2fb'}),input({path:'/internal/api/v1/a/'}),input({path:'/internal/api/v1/a?q=1'}),input({callerAppIds:[]}),input({extra:true}),input({enabled:'true'}),input({callerAppIds:[A,A]})])await denied(db,'PT422',()=>put(db,U,0,'bad',value));
+ await put(db);
+ await denied(db,'PT409',()=>put(db,U,1,'identity',input({method:'HEAD'})));
+ await denied(db,'PT409',()=>put(db,U,0,'one',input({enabled:false})));
+ await denied(db,'PT409',()=>put(db,U,0,'stale'));
+ const off=await put(db,U,1,'off',input({callerAppIds:[],enabled:false}));assert.equal(off.version,2);assert.equal(off.state,'pending');
+ }finally{await db.close();}
+});
+test('stage_one_app_delete_and_undeploy_invalidates_routes without reactivation',async()=>{
+ for(const op of ['undeploy','delete']){const db=await setup();try{
+ await put(db);await db.exec(op==='delete'?`delete from amux.apps where id='${A}'`:`update amux.apps set fc_status='idle',fc_endpoint=null where id='${A}'`);
+ const row=(await db.query<any>('select * from amux.app_api_stage_one_routes')).rows[0];assert.equal(row.enabled,false);assert.equal(row.version,2);
+ assert.equal((await db.query<any>('select generation from amux.app_api_environments')).rows[0].generation,2);
+ assert.equal((await db.query<any>("select count(*)::int n from amux.app_api_jobs where state='queued'")).rows[0].n,1);
+ if(op==='undeploy'){await db.exec(`update amux.apps set fc_status='live',fc_endpoint='https://fixture.invalid' where id='${A}'`);assert.equal((await db.query<any>('select enabled from amux.app_api_stage_one_routes')).rows[0].enabled,false);}
+ }finally{await db.close();}}
+});
+test('canonical authorization parity against original CTE; service boundary',async()=>{
+ const db=await setup();try{
+ // Compare actual original function, captured before factoring, across direct and one-hop delegated ranks.
+ await db.exec(('create or replace function amux.caller_app_access'+original).replace('amux.caller_app_access(', 'amux.original_app_access('));
+ for(const grant of [null,'read','write','admin'])for(const delegated of [false,true]){
+ await db.exec(`delete from amux.app_grants; delete from amux.app_delegations;`);
+ if(grant)await db.exec(`insert into amux.app_grants(app_id,principal_user_id,level) values ('${B}','${V}','${grant}')`);
+ if(delegated)await db.exec(`insert into amux.app_delegations(delegate_user_id,principal_user_id) values ('${V}','${U}')`);
+ for(const who of [U,V,id(999),null]){
+ await db.query("select set_config('request.jwt.claim.sub',$1,false)",[who??'']);
+ const before=(await db.query('select * from amux.original_app_access($1)',[B])).rows;
+ assert.deepEqual((await db.query('select * from amux.app_access_for_user($1,$2)',[B,who])).rows,before);
+ assert.deepEqual((await db.query('select * from amux.caller_app_access($1)',[B])).rows,before);
+ }
+ }
+ for(const role of ['anon','authenticated']){await db.exec(`set role ${role}`);await assert.rejects(put(db), (e:any)=>e.code==='42501');await db.exec('reset role');}
+ await db.exec('set role service_role');assert.equal((await put(db)).version,1);
+ const list=(await db.query<any>('select amux.app_api_stage_one_list_routes($1,$2,$3) v',[U,B,E])).rows[0].v;assert.equal(list.length,1);
+ }finally{await db.close();}
+});
+test('canonical projection parity: inactive member, agent disable/owner change and legacy grant revoke',async()=>{
+ const db=await setup();try{
+ const AG=id(204);
+ const access=async(who:string,app=B)=>(await db.query<any>('select * from amux.app_access_for_user($1,$2)',[app,who])).rows;
+ assert.equal((await access(AG))[0].delegated,true);
+ await db.exec(`update amux.members set status='inactive' where id='${id(401)}'`);
+ assert.equal((await access(U))[0].level,'admin'); // preserve existing rule, no active-human restriction
+ await db.exec(`update amux.agents set status='disabled' where id='${id(404)}'`);
+ assert.deepEqual(await access(AG),[]);
+ await db.exec(`insert into amux.app_grants(app_id,principal_user_id,level) values ('${B}','${AG}','admin')`);
+ assert.equal((await access(AG))[0].delegated,false); // disabled agent's own grant still counts
+ await db.exec(`delete from amux.app_grants; update amux.agents set status='active',owner_member_id='${id(402)}' where id='${id(404)}'`);
+ assert.deepEqual(await access(AG),[]);
+ await db.exec(`insert into amux.app_member_access(app_id,member_id,permission_level) values ('${B}','${id(402)}','admin')`);
+ assert.equal((await access(AG))[0].level,'admin');
+ await db.exec(`delete from amux.app_member_access`);assert.deepEqual(await access(AG),[]);
+ // Org-only visibility never makes a provider admin; other team in same org still qualifies.
+ await db.exec(`insert into amux.app_grants(app_id,principal_org_id,level) values ('${B}','${id(1)}','read')`);
+ assert.deepEqual(await access(V),[]);
+ await db.exec(`insert into amux.teams(id,oid) values ('${id(3)}','${id(1)}'); update amux.actors set team_id='${id(3)}' where user_id='${U}'`);
+ assert.equal((await access(U))[0].level,'admin');
+ assert.deepEqual(await access(U,id(999)),[]);
+ // Explicit-user RPC leaves both identity GUCs unchanged on success and denial.
+ await db.exec(`select set_config('request.jwt.claim.sub','${V}',false); select set_config('request.jwt.claims','{"sub":"${U}"}',false)`);
+ assert.deepEqual((await db.query('select * from amux.caller_app_access($1)',[B])).rows,[]);
+ await put(db);
+ await denied(db,'PT403',()=>put(db,V,1,'no-admin'));
+ assert.equal((await db.query<any>("select current_setting('request.jwt.claim.sub') sub")).rows[0].sub,V);
+ assert.equal(JSON.parse((await db.query<any>("select current_setting('request.jwt.claims') claims")).rows[0].claims).sub,U);
+ }finally{await db.close();}
+});
+test('boundaries: exact methods, sorted receipt, max callers/routes and SQL composite FKs',async()=>{
+ const db=await setup();try{
+ for(const method of ['HEAD','OPTIONS'])assert.equal((await put(db,U,0,method,input({method}),method==='HEAD'?id(302):id(303))).method,method);
+ assert.equal((await db.query<any>('select count(*)::int n from amux.app_api_stage_one_routes')).rows[0].n,2);
+ const row=await put(db,U,0,'sorted',input({callerAppIds:[B,A]}));
+ assert.deepEqual(row.callerAppIds,[A,B]);assert.deepEqual(await put(db,U,0,'sorted',input({callerAppIds:[A,B]})),row);
+ await denied(db,'PT422',()=>put(db,U,0,'key',input({callerAppIds:Array(101).fill(A)})));
+ await denied(db,'PT422',()=>put(db,U,0,' '.repeat(2)));
+ await denied(db,'PT422',()=>put(db,U,0,'a'.repeat(201)));
+ await assert.rejects(db.query('insert into amux.app_api_stage_one_route_callers values($1,$2,$3)',[R,id(1),id(21)]),(e:any)=>e.code==='23503');
+ await assert.rejects(db.query('insert into amux.app_api_stage_one_route_callers values($1,$2,$3)',[R,id(2),id(21)]),(e:any)=>e.code==='23503');
+ await db.exec(`insert into amux.app_api_stage_one_routes(id,environment_id,team_id,target_app_id,method,path,enabled,version,desired_generation,created_by,updated_by)
+ select gen_random_uuid(),'${E}','${id(1)}','${B}','GET','/internal/api/v1/capacity/'||n,false,1,1,'${U}','${U}' from generate_series(1,997) n`);
+ await denied(db,'PT422',()=>put(db,U,0,'limit',input({path:'/internal/api/v1/new'}),id(399)));
+ }finally{await db.close();}
+});
+test('actual uninstall RPCs retain operation history and do not reactivate direct authorizations',async()=>{
+ const db=await setup();try{
+ await put(db);
+ const start=(await db.query<any>("select amux.begin_app_lifecycle($1,'undeploy',null) op",[A])).rows[0].op;
+ assert.deepEqual((await db.query<any>("select amux.begin_app_lifecycle($1,'undeploy',null) op",[A])).rows[0].op,start);
+ assert.equal((await db.query<any>('select enabled from amux.app_api_stage_one_routes')).rows[0].enabled,false);
+ const claim=(await db.query<any>('select amux.claim_app_undeploy($1) op',[start.id])).rows[0].op;
+ const steps=Object.fromEntries(['httpTrigger','originDomain','function','artifact','oauthClient'].map(k=>[k,{status:'succeeded'}]));
+ await db.query('select amux.finish_app_undeploy($1,$2,$3)',[start.id,claim.lease_owner,steps]);
+ assert.equal((await db.query<any>('select status from amux.app_lifecycle_operations')).rows[0].status,'succeeded');
+ assert.equal((await db.query<any>('select undeploy_operation from amux.apps where id=$1',[A])).rows[0].undeploy_operation.status,'succeeded');
+ await db.exec(`update amux.apps set fc_status='live',fc_endpoint='https://fixture.invalid' where id='${A}'`);
+ assert.equal((await db.query<any>('select enabled from amux.app_api_stage_one_routes')).rows[0].enabled,false);
+ await db.exec(`delete from amux.apps where id='${B}'`);
+ assert.equal((await db.query<any>('select count(*)::int n from amux.app_api_stage_one_routes')).rows[0].n,0);
+ assert.ok((await db.query<any>('select count(*)::int n from amux.app_api_audit_events')).rows[0].n>0);
+ }finally{await db.close();}
+});
+test('lifecycle preserves queued removals after explicit disable and after last provider deletion',async()=>{
+ const db=await setup();try{
+ await put(db);
+ await put(db,U,1,'disable',input({enabled:false}));
+ await db.exec(`update amux.apps set fc_status='uninstalled',fc_endpoint=null where id='${B}'`);
+ const current=async()=> (await db.query<any>("select e.generation,j.generation job_generation,j.state from amux.app_api_environments e left join amux.app_api_jobs j on j.environment_id=e.id and j.generation=e.generation")).rows[0];
+ let row=await current();assert.equal(row.state,'queued');assert.equal(row.job_generation,row.generation);
+ await db.exec(`delete from amux.apps where id='${B}'`);
+ row=await current();assert.equal(row.state,'queued');assert.equal(row.job_generation,row.generation);
+ assert.equal((await db.query<any>('select count(*)::int n from amux.app_api_stage_one_routes')).rows[0].n,0);
+ }finally{await db.close();}
+});
+test('additive upgrade preserves existing credentials, idempotency and job semantics',async()=>{
+ let caller:any;
+ const db=await setup(async db=>{
+ caller=(await db.query<any>('select * from amux.app_api_ensure_caller($1,$2,$3,$4)',[E,A,'existing','sealed-existing'])).rows[0];
+ await db.query('select amux.app_api_enqueue($1,$2,$3)',[E,A,'existing-job']);
+ });try{
+ assert.deepEqual((await db.query<any>('select * from amux.app_api_ensure_caller($1,$2,$3,$4)',[E,A,'existing','different'])).rows[0],caller);
+ assert.equal((await db.query<any>('select ciphertext from amux.app_secrets')).rows[0].ciphertext,'sealed-existing');
+ await db.query('select amux.app_api_enqueue($1,$2,$3)',[E,A,'existing-job']);
+ assert.equal((await put(db)).desiredGeneration,2);
+ const states=(await db.query<any>('select state from amux.app_api_jobs order by generation')).rows.map(r=>r.state);
+ assert.deepEqual(states,['superseded','queued']);
+ const audit=(await db.query<any>('select actor_user_id,route_id,route_version from amux.app_api_audit_events where route_id is not null')).rows[0];
+ assert.deepEqual(audit,{actor_user_id:U,route_id:R,route_version:1});
+ }finally{await db.close();}
+});
+test('downstream audit failure rolls back route, callers, generation, jobs and receipt together',async()=>{
+ const db=await setup();try{
+ await db.exec("create function amux.test_audit_failure() returns trigger language plpgsql as $$begin raise exception 'test audit unavailable';end$$; create trigger test_audit_failure before insert on amux.app_api_audit_events for each row execute function amux.test_audit_failure()");
+ await denied(db,'P0001',()=>put(db));
+ await db.exec('drop trigger test_audit_failure on amux.app_api_audit_events');
+ assert.equal((await put(db)).version,1);
+ }finally{await db.close();}
+});
