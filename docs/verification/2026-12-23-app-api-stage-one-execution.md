@@ -89,3 +89,13 @@ Superpowers子Agent逐任务实现；每个交付做独立的规格符合性与�
 ## 下一批任务边界
 
 直接授权清单/Cloud API业务端点、可信快照加载、外部持久fence与持续publisher、自动生命周期撤权、App凭据/公钥部署接线、真实FC入口兼容与数据面验收仍未完成。安装Kong或通过本地测试均不表示这些条件已经满足。全链迁移/nativepgTAP/并发与现场网络等验证保持待执行。
+
+## 整分支审查与首批交付结论
+
+- 整分支审查发现唯一Important/P2：私网compiler漏清理平台组织身份头。修复提交`5f18f668e`补齐Caller-App/User-Id/User-Email/Org-Id，并保留新签发的OriginToken与业务Authorization；生成runtime同步。
+- 新回归RED为9通过/1失败（缺Org-Id），GREEN10/10；相关FC聚焦183/183，build/typecheck通过。
+- 独立最终复核确认该发现ADDRESSED；本批未解决Critical/Important/Minor均为0。本结论只适用于首批默认关闭代码与手动安装包准备。
+- Controller在最终代码`5f18f668e`上运行完整FC：**2,890项，2,856通过，0失败，34环境依赖跳过**，42.6秒。没有把skip计作通过。
+- 最终runtime完整suite：**11/11通过**，包含strict build/生成契约校验；typecheck通过。
+- 真实Compose5.8.1配置解析exit0；最终修复未改Compose文件。没有启动Docker daemon/容器、访问香蕉、运行真实迁移或部署。
+- 当前分支`codex/app-api-stage-one-reassessment-20261223`保留，按Git workflow等待明确push/PR指令；未合并或推送。未完成的完整计划继续保留SDD ledger，供后续恢复，不删除工作区。

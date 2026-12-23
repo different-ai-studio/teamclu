@@ -22,7 +22,7 @@
 | Task0B最小基座 | 服务级SQL、默认off核心库、Postgres发布库、validate-only runtime；独立评审通过 | 无业务HTTP/持续publisher/自动撤权或数据库部署 |
 | Task10B手动安装包准备 | 可复制目录、严格preflight、空库bootstrap、原子v1 key helper；11项runtime/包测试通过、Compose配置解析通过 | 无香蕉访问、无容器启动/真实KongFC验收 |
 
-以上仅记录用户指定首批，后续任务及原始复选框保持待实施/待验证，不以本地单测替代现场验收。
+首批任务级和整分支规格/质量审查均已通过，发现的问题已修复；最终FC全量2,890项（2,856通过、0失败、34跳过），runtime11/11。以上仅记录用户指定首批，后续任务及原始复选框保持待实施/待验证，不以本地单测替代现场验收。
 
 ## Global Constraints
 
