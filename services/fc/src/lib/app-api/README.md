@@ -1,0 +1,117 @@
+# Stage 1 service-only foundation
+
+This directory is a minimal reusable library on the current Hono/jose6 baseline.
+No business authorization endpoints, runtime HTTP endpoints, automatic publisher,
+background worker, or existing App deployment switch is installed.
+
+`createStageOneFeature(env, create)` returns `null` when the flag is absent or
+`false`, ignores malformed feature-specific values, and does not invoke `create`.
+A true flag requires one canonical deployment-global environment UUID and one
+service identity/token. It does not register routes or start a publisher.
+After the SQL migration, existing App lifecycle invalidation triggers remain
+active even when this application flag is off; disabling the flag does not undo DDL.
+
+## Internal boundaries
+
+- `config.ts`: lazy feature factory and exact environment/service Bearer
+  authentication. Only an authenticated service may construct the trusted
+  `ServiceIdentity` passed to internal read/job helpers. The TypeScript object
+  itself is not a bearer credential and must never be accepted from request JSON.
+- `caller-credentials.ts`: requires injected **current `caller_app_access` admin**
+  assertion before credential management writes and injected verified live
+  deployment receipt before ACK. Later business transactions must recheck human
+  authorization within the write transaction; these callbacks alone do not
+  close a permission-revocation race. No human management API is supplied.
+- `runtime-jobs.ts`: exact reviewed `app_api_*` RPC named arguments, current
+  environment validation, claim/renew/valid/finish. `ServiceRpc` returns unwrapped
+  RPC data, or throws on a transport/PostgREST error. It must use the service-role
+  client in the `amux` schema. Scalar boolean `false` is authoritative failure.
+- Credential host readers must filter by both environment and App; output is
+  checked again before decrypting. Basic username comes from the persisted
+  `app_api_callers.username = app-<caller-row-UUID>`, **not** from App UUID.
+  Secret kind/AAD is `app_api_caller:<environment-UUID>:<App-UUID>:v1` using the
+  existing `provisioning/app-secrets.ts` sealing implementation and
+  `APP_SECRETS_ENCRYPTION_KEY`. SQL retains the first ciphertext on every retry.
+  Metadata responses are an explicit non-secret allowlist. `readEnv` is only for
+  service deployment/publisher input and contains plaintext credentials.
+- `public-keys.ts`: validates immutable v1 **public SPKI PEM**, rejects private
+  material/unknown input fields, requires RSA >=2048 bits and exports public JWK
+  using standard Node crypto. SQL key identity/material is immutable. No key
+  rotation, private key delivery, key write/ACK wrapper or deployment wiring is
+  implemented.
+
+## Publication contract
+
+`kong-route-spec.ts` and `kong-publisher.ts` select and harden the compiler and
+withdrawal-first publisher from `6d0c369e2`. Inputs must be server-inventory/direct-
+grant derived. This library does not establish that provenance. Full snapshot
+validation runs before Admin construction/writes, checks environment/team/caller
+bindings and exact route collisions, and verifies a deterministic metadata hash.
+Hash input includes credential row identity and revision, never plaintext password.
+SQL environment UUID is shared by all teams in the deployment. Snapshot loading
+must include the **whole environment**, not only the team on the triggering job.
+
+Routes match literal host/method/internal path; no query/percent encoding,
+trailing-slash aliases, dot segments, wildcard or implicit HEAD/OPTIONS. Empty
+caller ACLs are rejected. Upstream is canonical HTTPS/443, certificate verification
+is enabled and SNI derives from its trusted hostname. This is not proof of network
+isolation or provider origin ownership; later trusted inventory/entry validation
+must establish both. Consumer username is bare canonical caller App UUID for JWT
+`consumername`; Basic credential username remains the separate persisted value.
+
+`publishApprovedKongSnapshot(snapshot, createAdmin, externalFence)` requires an
+external `PublicationFence` held across the entire callback. It is not implemented
+here; no no-op production fence exists. SQL `app_api_lease_valid` is only a
+point-in-time generation/token check and **cannot provide external exclusion**.
+The fence must prevent concurrent/old Admin writers and check supersession before
+each mutation. Admin must share the Kong network namespace and is fixed to
+`http://127.0.0.1:8001`; redirects and foreign pagination are denied.
+
+```ts
+await publishApprovedKongSnapshot(
+  trustedSnapshot,
+  assertCurrent => createLoopbackKongAdmin(environmentId, assertCurrent),
+  externallyImplementedFence,
+);
+```
+
+The adapter tags entities with `teamclu-app-api-stage-one` and
+`teamclu-app-api-env-<environment-UUID>`. Every existing named parent and child is
+checked for ownership before replacement/deletion, including PUT collisions.
+The assertion is rechecked on every individual Admin write. Routes are withdrawn
+first. Service TLS/upstream/plugins and Consumer/credential/ACL state are read
+before reopening; route-level and Consumer-level plugin overrides are rejected.
+All security state is read again before publication returns. Credential readback
+checks the **opaque creation receipt**, not plaintext equality; native Kong must
+still prove actual authentication. Unknown nonempty plugin config fields fail
+closed; supported Kong/fork defaults must be validated against the pinned image.
+If route readback fails, newly opened routes are withdrawn while the fence remains
+current. A stale fence does not issue further cleanup writes into a new generation.
+A failed publication never returns success or marks a SQL job applied. The future
+job driver must ACK only after current fencing/readback and handle bounded failures.
+
+JWT contract: issuer `teamclu-app-internal-kong`, RS256, fixed fork TTL **60s**,
+exact target App UUID audience, authenticated bare Consumer UUID `consumername`,
+`iat/exp/jti`; header `X-TeamClu-Origin-Token` without Bearer. These constants are
+shared with the generated runtime. The current public HS256 origin header
+`X-Teamclu-Origin-Authorization` remains a separate mechanism.
+
+Canonical signing identity is `<lowercase-App-UUID>-v1`, file name identical,
+private path `/run/secrets/app-jwt/<lowercase-App-UUID>-v1` **without `.pem`**.
+Only public PEM/JWK metadata belongs in control-plane rows/business responses.
+
+## Verification and release gaps
+
+Focused tests cover disabled construction, service isolation, actual SQL RPC
+compatibility, sealed retry/ACK, PEM constraints, exact scope/compiler validation,
+ownership, Admin transport/pagination/redirects, realistic Service GET fields,
+opaque credential receipt, complete security readback, failure and stale fences.
+The runtime mirror is generated; run its `contract:sync` after canonical edits.
+
+No native Kong/Postgres data-plane run, Docker build, real FC entry verification,
+multi-process fence, Secret projection, key generation/delivery, environment
+snapshot loader, direct-grant transaction or continuous job driver is provided or
+verified here. SQL lifecycle updates supersede jobs and clear deployment ACKs but
+**do not automatically enqueue a higher-generation revoke publication**. Old Kong
+state can remain until a later Task 6 reconciler publishes. This foundation is not
+production-ready authorization/revocation or readiness evidence.
