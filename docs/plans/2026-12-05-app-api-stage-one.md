@@ -10,9 +10,19 @@
 
 **Tech Stack:** 现有 Hono/TypeScript Cloud API、Supabase/PostgreSQL、Node 20 app-api-runtime、Kong OSS 3.9.4 兼容基线及自研 kong-upstream-jwt。部署适配覆盖香蕉 Docker Compose（宿主机受保护目录）和杭州 ACK/Argo CD/ACR（Kubernetes Secret），共享业务与发布器契约。具体生产镜像以执行前 GitOps digest 清单为准，不使用浮动 tag。
 
-**Status:** 2026-12-23 已按最新 dev/Git workflow 修订，待重新评审；香蕉只假设可手动安装 Kong，无现场访问或部署权限；本文件中的测试和部署命令是执行步骤，不是已执行记录。
+**Status:** 2026-12-23 用户已授权首批实施：Task0A兼容验证、Task0B最小基座移植、Task10B手动安装包准备。实际进度与测试见[本批实施记录](../verification/2026-12-23-app-api-stage-one-execution.md)。香蕉无现场访问/部署权限，其余任务仍待后续实施；本计划的命令不自动代表已执行。
 
 **Spec:** [App 双 Kong 网关与 FC 授权路径](../specs/2026-11-02-app-gateway-fc-authorization-paths.md)，尤其“Stage 1 范围修订 · 2026-12-04”。本计划替代旧第二阶段计划中与 Stage 1、Postgres 或当前部署拓扑冲突的执行步骤，保留其历史测试记录。
+
+## 首批实施进度 · 2026-12-23
+
+| 交付 | 本地结果 | 现场状态 |
+| --- | --- | --- |
+| Task0A两类JWT兼容 | 27项新增真实JOSE/provider边界测试；App guard参考实现；独立评审通过 | FC独立入口能力未验证，生产配置未改 |
+| Task0B最小基座 | 服务级SQL、默认off核心库、Postgres发布库、validate-only runtime；独立评审通过 | 无业务HTTP/持续publisher/自动撤权或数据库部署 |
+| Task10B手动安装包准备 | 可复制目录、严格preflight、空库bootstrap、原子v1 key helper；11项runtime/包测试通过、Compose配置解析通过 | 无香蕉访问、无容器启动/真实KongFC验收 |
+
+以上仅记录用户指定首批，后续任务及原始复选框保持待实施/待验证，不以本地单测替代现场验收。
 
 ## Global Constraints
 
@@ -24,7 +34,7 @@
 - 参与安全闭环验收的 B 必须在内部 handler 前验签。保留用户先前的“App 自选接入，显示风险”；未接入的 App 只可标记风险接入，不可声称已完成 App JWT 防护。
 - 保留两个独立网关，不向公网网关写入内部 Consumer、ACL 或签名私钥。复用现有完整 app_code，不生成 public_code。
 - 不恢复已停止的个人 ECS/跨账号 dev 联网工作，不使用客户 `apps.mx5.cn` 验收。历史 dev 账号为 `1457752404144823`，个人账号为 `1317424610922997`；当前杭州架构记录账号为 `1664167993086068`。实际发布前须核对目标，不按“dev”别名推定账号或数据库。
-- 本轮只更新代码基线、评估条件与修订文档，不实施或部署。Git遵循 `docs/release/git-workflow.md`：任务分支从最新upstream dev建立、PR目标dev且squash；prod晋升用已验收dev SHA→main的merge commit；push/PR仍需明确授权。
+- 本轮授权首批代码实施与香蕉安装包准备，未授权真实部署。Git遵循 `docs/release/git-workflow.md`：任务分支从最新upstream dev建立、PR目标dev且squash；prod晋升用已验收dev SHA→main的merge commit；push/PR仍需明确授权。
 - 如需先集成未完成能力，使用 `APP_API_STAGE_ONE_ENABLED=false` 默认关闭，显式分环境启用；关闭时不触发路由注册、DB查询、密钥写入或自动切换现有App。
 - 执行保留旧未提交工作；迁移只追加，不修改历史 SQL。业务客户端只调用 Cloud API。
 - 香蕉环境按用户确认采用 Docker Compose，不要求迁移到 ACK。技能/runbook 中 Belayo 的 Swarm/Traefik 是历史记录，执行前核对实际 compose project、主机、数据库和边缘入口，不把 Swarm rollout 当作 Compose 发布命令。
