@@ -9708,6 +9708,107 @@ paths:
           $ref: "#/components/responses/Error"
         "404":
           $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/internal-api/routes:
+    get:
+      operationId: listAppInternalApiRoutes
+      summary: List desired direct internal API authorizations
+      description: |
+        Requires current provider App admin. Default off (404) unless
+        APP_API_STAGE_ONE_ENABLED=true. environmentId must equal trusted
+        APP_API_GATEWAY_ENVIRONMENT_ID. Accepts exactly one environmentId
+        query parameter and no other query fields. UUIDs use canonical
+        lowercase syntax. This management-only response does
+        not prove gateway publication or enforcement; publication_pending
+        indicates desired state awaiting a future publisher.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - in: query
+          name: environmentId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Desired route collection (at most 1000 per environment).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 1000
+                    items: { $ref: "#/components/schemas/StageOneRouteView" }
+                  nextCursor: { type: "null" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/internal-api/routes/{routeId}:
+    put:
+      operationId: putAppInternalApiRoute
+      summary: Create or replace a desired direct internal API authorization
+      description: |
+        Requires current provider App admin, rechecked transactionally. Only
+        same-team callers are allowed. Default off; environmentId must equal
+        trusted APP_API_GATEWAY_ENVIRONMENT_ID. Maximum JSON body 65536 bytes.
+        expectedVersion=0 creates; updates require current version. Route
+        method/path/target/environment identity is immutable. Paths are exact
+        literal /internal/api/v1/... paths without encoding, aliases, dot
+        segments, query, fragment, wildcard or templates. HEAD and OPTIONS
+        require explicit entries. Enabled routes require at least one caller.
+        Idempotent replay returns the original receipt after fresh admin
+        validation. enabled=false requests disable; state remains pending and
+        appliedGeneration remains null, without claiming enforced revocation.
+        UUIDs use canonical lowercase syntax. No credentials, upstreams or
+        key paths are accepted or returned.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - in: path
+          name: routeId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 200, pattern: '\S' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [method, path, callerAppIds, enabled, expectedVersion, environmentId]
+              properties:
+                method: { type: string, enum: [GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS] }
+                path:
+                  type: string
+                  pattern: '^/internal/api/v1/[A-Za-z0-9_~-]+(/[A-Za-z0-9_~.-]+)*$'
+                callerAppIds:
+                  type: array
+                  maxItems: 100
+                  uniqueItems: true
+                  items: { type: string, format: uuid }
+                enabled: { type: boolean }
+                expectedVersion: { type: integer, minimum: 0, maximum: 2147483647 }
+                environmentId: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Stored desired state or original idempotent receipt.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StageOneRouteView" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /v1/apps/{appId}/copy-targets:
     get:
       operationId: listAppCopyTargets
@@ -12724,6 +12825,30 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorEnvelope"
   schemas:
+    StageOneRouteView:
+      type: object
+      additionalProperties: false
+      required: [id, targetAppId, method, path, callerAppIds, enabled, version, desiredGeneration, appliedGeneration, state, riskCodes, errorCode]
+      properties:
+        id: { type: string, format: uuid }
+        targetAppId: { type: string, format: uuid }
+        method: { type: string, enum: [GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS] }
+        path: { type: string }
+        callerAppIds:
+          type: array
+          maxItems: 100
+          uniqueItems: true
+          items: { type: string, format: uuid }
+        enabled: { type: boolean }
+        version: { type: integer, minimum: 1 }
+        desiredGeneration: { type: integer, minimum: 1 }
+        appliedGeneration: { type: "null" }
+        state: { type: string, const: pending }
+        riskCodes:
+          type: array
+          description: publication_pending means no publication or enforcement proof.
+          items: { type: string, const: publication_pending }
+        errorCode: { type: "null" }
     TeamDocumentTrashItem:
       type: object
       required: [id, kind, path, name, size, fileCount, deletedAt, expiresAt, fileIds]

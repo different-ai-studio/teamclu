@@ -1,3 +1,5 @@
+import { registerAppApiStageOne } from "./app-api-stage-one.js";
+import { readStageOneManagementConfig, type StageOneManagementConfig } from "../app-api/stage-one.js";
 import type { AppCopyTick } from "../app-copy/runtime.js";
 import { registerDiagnostics } from "./diagnostics.js";
 import { registerAuth } from "./auth.js";
@@ -40,7 +42,8 @@ import { registerOrgRoles } from "./org-roles.js";
 import { registerAdmin } from "./admin.js";
 import { registerWikiMaintainer } from "./wiki-maintainer.js";
 
-export function registerAllRoutes(router, appCopyAvailable?: () => boolean, appCopyTick?: AppCopyTick) {
+export function registerAllRoutes(router, appCopyAvailable?: () => boolean, appCopyTick?: AppCopyTick, stageOneManagement: StageOneManagementConfig | null = readStageOneManagementConfig()) {
+  registerAppApiStageOne(router, stageOneManagement);
   registerAuth(router);
   // Owns /v1/auth/sso/* and /v1/teams/:teamId/sso/*; the team-scoped half must
   // precede workspaces' broader team match, like every team module below.
