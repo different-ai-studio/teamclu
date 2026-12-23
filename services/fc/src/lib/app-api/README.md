@@ -70,14 +70,53 @@ each mutation. Admin must share the Kong network namespace and is fixed to
 ```ts
 await publishApprovedKongSnapshot(
   trustedSnapshot,
-  assertCurrent => createLoopbackKongAdmin(environmentId, assertCurrent),
+  assertCurrent => createLoopbackKongAdmin(
+    environmentId, assertCurrent, fetch, externallyVerifiedParentDeleteSupport,
+  ),
   externallyImplementedFence,
 );
 ```
 
 The adapter tags entities with `teamclu-app-api-stage-one` and
-`teamclu-app-api-env-<environment-UUID>`. Every existing named parent and child is
-checked for ownership before replacement/deletion, including PUT collisions.
+`teamclu-app-api-env-<environment-UUID>`. Existing named parents and supported
+children are checked for ownership before replacement/deletion, including PUT
+collisions. Parent deletion first inventories the complete **declared** cascade
+profile below; it does not claim generic protection for arbitrary plugin schemas.
+
+`createLoopbackKongAdmin(environmentId, assertCurrent, fetcher = fetch,
+parentDeleteSupport?)` takes an optional fourth argument. **Without this argument,
+existing Route/Service/Consumer deletion is denied**; non-destructive/compiler/
+validate-only operations remain available. No production support implementation
+is included. `KongParentDeleteSupport.assertSupportedSchema(environmentId,
+KONG_PARENT_DELETE_SCHEMA_PROFILE)` is a trusted deployment preflight, not a
+Boolean flag, request claim or automatic attestation. The profile string is
+`teamclu-stage-one-kong-3.9.4-cascades-v1`.
+
+Before every parent DELETE, the external preflight must verify the pinned dedicated
+Kong/DB schema and migration lineage have **no other dependent cascade relations**,
+including credential tables retained from previously loaded plugins. The adapter
+also checks live Kong version **3.9.4** and `/plugins/enabled` contains exactly
+`acl`, `basic-auth`, `kong-upstream-jwt`, `request-transformer`. These live checks
+alone are not proof of the DB schema. Existing `KONG_PLUGINS=bundled,kong-upstream-jwt`
+manifests do **not** satisfy this new deletion gate. A fresh manual package may
+choose only the four supported plugins, but must not auto-attest the schema or
+start publication. Expanding the profile requires separately reviewed schema and
+regression coverage; this library does not discover arbitrary credentials.
+
+| Parent | Unfiltered dependent collections checked before DELETE |
+| --- | --- |
+| Route | `/routes/:id/plugins` |
+| Service | `/services/:id/plugins`, `/services/:id/routes`, and each dependent Route's `/routes/:id/plugins` |
+| Consumer | `/consumers/:id/plugins`, `/consumers/:id/basic-auth`, `/consumers/:id/acls` |
+
+Every enumerated child must have the owner/environment tags, a valid ID and the
+exact required parent-ID relation. Additional plugin Route/Service/Consumer
+relations must be well formed and resolve to owned parents. A foreign/malformed
+child, relation, unavailable inventory endpoint, unknown profile, unsupported live
+capability or failed external preflight blocks the parent DELETE without changing
+any of that parent's entities. The existing external fence is rechecked immediately
+before the final parent write. Its exclusive authority must cover other Admin
+writers and keep schema/preflight assumptions valid throughout publication.
 The assertion is rechecked on every individual Admin write. Routes are withdrawn
 first. Service TLS/upstream/plugins and Consumer/credential/ACL state are read
 before reopening; route-level and Consumer-level plugin overrides are rejected.

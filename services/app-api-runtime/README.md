@@ -39,10 +39,12 @@ The package root `dist/index.js` exports:
   `APP_INTERNAL_JWT_HEADER = X-TeamClu-Origin-Token`,
   `APP_INTERNAL_JWT_TTL_SECONDS = 60`;
 - `compileKongRoute`, `hashKongSnapshot`, `prepareKongSnapshot`,
-  `publishApprovedKongSnapshot`, `createLoopbackKongAdmin`;
+  `publishApprovedKongSnapshot`, `createLoopbackKongAdmin`,
+  `KONG_PARENT_DELETE_SCHEMA_PROFILE`;
 - `validatePublicKeyMetadata`, `makeRuntimeJobs`, and the corresponding exported
   TypeScript interfaces, including `ApprovedRoute`, `ApprovedCaller`,
-  `ApprovedKongSnapshot`, `StageOneSnapshot`, `PublicationFence`, `ServiceIdentity`,
+  `ApprovedKongSnapshot`, `StageOneSnapshot`, `PublicationFence`,
+  `KongParentDeleteSupport`, `ServiceIdentity`,
   `JobLease`, `ServiceRpc`, `PublicKeyMetadata`, and future route DTOs.
 
 `appJwtSigningKey(appId)` requires a lowercase canonical UUID and returns
@@ -76,7 +78,9 @@ alone do not serialize external Admin effects. For correct mutation fencing:
 
 ```ts
 await publishApprovedKongSnapshot(snapshot,
-  assertCurrent => createLoopbackKongAdmin(environmentId, assertCurrent),
+  assertCurrent => createLoopbackKongAdmin(
+    environmentId, assertCurrent, fetch, externallyVerifiedParentDeleteSupport,
+  ),
   externalFence);
 ```
 
@@ -86,6 +90,27 @@ foreign PUT collisions, never follows redirects and verifies Service GET using
 `protocol/host/port/path`, TLS settings, plugin configs, consumer identity, opaque
 credential receipt/ACL, route expression and absence of overriding scoped plugins.
 This does **not** prove plaintext credentials authenticate on native Kong.
+
+The optional fourth constructor argument is `KongParentDeleteSupport`, whose
+`assertSupportedSchema(environmentId, KONG_PARENT_DELETE_SCHEMA_PROFILE)` must be
+implemented by a trusted future deployment preflight. There is **no default**:
+existing Route/Service/Consumer DELETE is denied without verified schema support.
+The profile is `teamclu-stage-one-kong-3.9.4-cascades-v1`; its external preflight
+must establish pinned dedicated DB schema/migration lineage with no unenumerated
+cascade dependencies, including retained tables from previously loaded plugins.
+The adapter independently checks live 3.9.4 and exactly four enabled plugins:
+`acl,basic-auth,kong-upstream-jwt,request-transformer`. A plugin list alone cannot
+attest database schema. Existing `KONG_PLUGINS=bundled,kong-upstream-jwt` does not
+satisfy this gate; a fresh four-plugin manual package must **not auto-attest** or
+execute publisher code.
+
+Before parent deletion, Route plugins; Service plugins/routes and their Route
+plugins; and Consumer plugins/Basic credentials/ACLs are all inventoried without
+tag filtering. Every child requires ownership and a well formed exact parent-ID
+relation; extra plugin parent relations must resolve to owned entities. A single
+foreign/malformed dependency or unavailable inventory aborts before parent DELETE.
+No arbitrary plugin credential-schema protection is claimed. Compiler/validate-
+only and non-destructive operations remain available without this new preflight.
 Read the [canonical boundary notes](../fc/src/lib/app-api/README.md) before use.
 
 ## Image and limitations
