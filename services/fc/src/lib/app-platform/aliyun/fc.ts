@@ -122,6 +122,7 @@ export function readAppsFcVpcConfig(env: NodeJS.ProcessEnv = process.env): AppsF
 }
 
 export interface FcOpsConfig {
+  readArchiveChecksum?: (key: string, signal?: AbortSignal) => Promise<string | undefined>;
   /** Server-only origin credentials. Required only for entrypoint operations. */
   originAuth?: OriginAuthConfig;
   bucket: string;
@@ -411,6 +412,9 @@ function acknowledgedArchiveWrite(functionName: string, expected: any, response:
   if (written.state === "Failed" || written.lastUpdateStatus === "Failed") {
     throw new Error("Function deployment write acknowledgement failed");
   }
+  if (written.codeChecksum != null && written.codeChecksum !== expected.code.checksum) {
+    throw new Error("Function deployment write acknowledgement checksum mismatch");
+  }
   if (validFunctionId(written.functionId) && validArchiveChecksum(written.codeChecksum)) {
     return {
       functionId: written.functionId,
@@ -447,16 +451,6 @@ function deploymentVerifier(
         const functionId = current.functionId;
         const artifactIdentity = digest ?? current.codeChecksum;
         if (validFunctionId(functionId) && (digest || validArchiveChecksum(artifactIdentity))) {
-          if (!digest && (archive || !wait)) {
-            const request = new $fc.GetFunctionCodeRequest({});
-            const code = await readDeploymentProvider(signal, async () => {
-              const response: any = await verificationCall(signal, () => signal
-                ? client.getFunctionCodeWithOptions(functionName, request, {}, VERIFICATION_READ_RUNTIME)
-                : client.getFunctionCode(functionName, request));
-              return response?.body;
-            });
-            if (code?.checksum !== artifactIdentity) throw new Error("Function archive checksum mismatch");
-          }
           if (signal?.aborted) throw new FunctionReadbackTimeoutError();
           return { functionId, deployMarker: marker, artifactKind: digest ? "image-sha256" : "fc-zip-checksum", artifactIdentity };
         }
@@ -505,6 +499,7 @@ function functionMatchesWrite(observed: any, expected: any, functionName: string
   if (!observed || observed.functionName !== functionName || !deploymentStatusMatches(observed, allowNullStatus)) return false;
   if (!containsExpected(observed.environmentVariables, expected.environmentVariables)
     || observed.environmentVariables?.[DEPLOY_MARKER] !== expected.environmentVariables?.[DEPLOY_MARKER]) return false;
+  if (expected.code?.checksum !== undefined && observed.codeChecksum !== expected.code.checksum) return false;
   for (const field of ["runtime", "internetAccess", "role", "handler", "memorySize", "cpu", "timeout", "diskSize"] as const) {
     if (expected[field] !== undefined && observed[field] !== expected[field]) return false;
   }
@@ -738,8 +733,21 @@ export function functionReadiness(body: any): Exclude<FunctionReadiness, { statu
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function makeFcOps(client: any, cfg: FcOpsConfig) {
-  function codeLocation(ossObjectName: string) {
-    return new $fc.InputCodeLocation({ ossBucketName: cfg.bucket, ossObjectName });
+  async function codeLocation(args: EnsureFunctionArgs, signal?: AbortSignal) {
+    let checksum: string | undefined;
+    if (args.verifyDeployment && args.declaration && !isContainerKind(args.declaration.build.kind)) {
+      try {
+        checksum = await verificationCall(signal, async () => cfg.readArchiveChecksum?.(args.ossObjectName, signal));
+      } catch {
+        if (signal?.aborted) throw new FunctionReadbackTimeoutError();
+      }
+      if (!validArchiveChecksum(checksum)) {
+        throw Object.assign(new Error("App archive checksum unavailable before Function Compute write"), { code: "ArchiveChecksumUnavailable" });
+      }
+    }
+    return (ossObjectName: string) => new $fc.InputCodeLocation({
+      ossBucketName: cfg.bucket, ossObjectName, ...(checksum !== undefined ? { checksum } : {}),
+    });
   }
   async function functionExists(functionName: string, signal?: AbortSignal): Promise<boolean> {
     if (cfg.resourceGroupId) {
@@ -844,6 +852,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
       const tagEnvironment = cfg.tagEnvironment;
       const signal = args.verifyDeployment ? args.verificationSignal : undefined;
       if (!await functionExists(functionName, signal)) {
+        const archiveLocation = await codeLocation(args, signal);
         const body = new $fc.CreateFunctionInput({
           environmentVariables: { ...args.env, [DEPLOY_MARKER]: randomBytes(16).toString("hex") },
           functionName,
@@ -853,7 +862,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
           role: cfg.role,
           // The daemon zips the contents of the output directory, so the
           // start command is relative to that directory.
-          ...runtimeInput(cfg, args, codeLocation),
+          ...runtimeInput(cfg, args, archiveLocation),
           ...functionNetworkInput(cfg.vpc),
           ...functionLogInput(cfg.logs?.()),
           ...(tagEnvironment ? { tags: [new $fc.Tag({ key: "t-env", value: tagEnvironment })] } : {}),
@@ -883,13 +892,14 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
       // config for the same reason again — the nine functions deployed before
       // it existed have no logs, and a code-only update would leave them with
       // none no matter how many times their owner redeployed.
+      const signal = args.verifyDeployment ? args.verificationSignal : undefined;
+      const archiveLocation = await codeLocation(args, signal);
       const body = new $fc.UpdateFunctionInput({
         environmentVariables: { ...args.env, [DEPLOY_MARKER]: randomBytes(16).toString("hex") },
-        ...runtimeInput(cfg, args, codeLocation),
+        ...runtimeInput(cfg, args, archiveLocation),
         ...functionNetworkInput(cfg.vpc),
         ...functionLogInput(cfg.logs?.()),
       });
-      const signal = args.verifyDeployment ? args.verificationSignal : undefined;
       let response;
       try {
         response = await verificationCall(signal, () => client.updateFunctionWithOptions(
