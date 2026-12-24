@@ -13,6 +13,7 @@ import {
   encodeWorkspaceId,
 } from '@/lib/daemon/daemon-local-client'
 import { resolveAgentAvailableModels } from '@/lib/agent/agent-available-models'
+import { teamModelDisplayLabelForId } from '@/lib/agent/team-model-label'
 import { AgentType } from '@/lib/proto/amux_pb'
 import { useRuntimeStateStore, type RuntimeStateEntry } from '@/stores/runtime-state-store'
 import { workspacePathsMatch } from '@/stores/session-utils'
@@ -95,6 +96,11 @@ export function findRuntimeForWorkspace(workspacePath: string): RuntimeStateEntr
   return best
 }
 
+/** UI label only — `ref` stays the stored ACP id (`team/default`, …). */
+function cronModelDisplayName(ref: string, fallback: string | undefined): string {
+  return teamModelDisplayLabelForId(ref) || fallback?.trim() || ref
+}
+
 function groupFromAcpModels(
   models: Array<{ id: string; displayName: string; providerName?: string }>,
   backend: string,
@@ -106,7 +112,7 @@ function groupFromAcpModels(
       label: '',
       models: models.map((m) => ({
         ref: m.id,
-        name: m.displayName?.trim() || m.id,
+        name: cronModelDisplayName(m.id, m.displayName),
         providerName: m.providerName?.trim() || undefined,
       })),
     },
@@ -148,7 +154,7 @@ async function modelsFromCatalogFallback(
         label: '',
         models: slice.models.map((m) => ({
           ref: m.ref,
-          name: m.display_name,
+          name: cronModelDisplayName(m.ref, m.display_name),
         })),
       },
     ],

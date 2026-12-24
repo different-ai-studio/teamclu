@@ -34,7 +34,7 @@ export const TEAM_SHARED_PROVIDER_ID = 'team'
  * model menu depend on a round-trip that could come back stale or empty, for a
  * list that has not changed in the product's lifetime.
  *
- * **Display** is locale-driven in `team-model-label.ts` (标准/高级/旗舰 vs
+ * **Display** is locale-driven in `team-model-label.ts` (办公/创作/代码 vs
  * Mini/Pro/Max). Wire format and billing still use these ids only.
  */
 export const TEAM_MODEL_TIERS: ReadonlyArray<string> = ['default', 'pro', 'max']

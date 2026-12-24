@@ -13,6 +13,7 @@ import {
   resolveAgentDevicePresenceSync,
 } from '@/lib/agent/agent-device-reachability'
 import { useActorPresenceStore } from '@/stores/actor-presence-store'
+import { useUnusableTeamAgentIds } from '@/stores/usable-agents-store'
 import { isSupersededLocalAgent } from '@/lib/daemon/local-daemon-identity'
 import { type MentionedPerson } from '@/packages/ai/prompt-input'
 import type { AttachedAgent } from '@/packages/ai/prompt-input-insert-hooks'
@@ -132,6 +133,9 @@ export function MentionPopover({
   const selectedSessionId = useSessionSelectionStore(s => s.currentSessionId)
   const sessionId = sessionIdProp ?? selectedSessionId
   const currentMemberActorId = useCurrentTeamStore(s => s.currentMember?.id ?? null)
+  const teamId = useCurrentTeamStore(s => s.team?.id ?? null)
+  // Someone else may have seated a restricted agent this member cannot use.
+  const unusableAgentIds = useUnusableTeamAgentIds(teamId, open)
   const ensureParticipants = useSessionParticipantStore(s => s.ensureParticipants)
   const sessionParticipants = useSessionParticipantStore(s =>
     sessionId ? s.participantsBySession[sessionId] : undefined,
@@ -181,8 +185,8 @@ export function MentionPopover({
     [filtered],
   )
   const agents = React.useMemo(
-    () => filtered.filter(r => r.actor_type === 'agent'),
-    [filtered],
+    () => filtered.filter(r => r.actor_type === 'agent' && !unusableAgentIds.has(r.id)),
+    [filtered, unusableAgentIds],
   )
   const externals = React.useMemo(
     () => filtered.filter(r => r.actor_type === 'external'),

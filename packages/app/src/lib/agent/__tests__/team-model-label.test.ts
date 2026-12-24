@@ -32,8 +32,8 @@ describe('team-model-label', () => {
 
   it('labels tiers in Chinese', () => {
     language.current = 'zh-CN'
-    expect(teamGatewayTierLabel('pro')).toBe('高级')
-    expect(teamModelDisplayLabelForId('team/pro')).toBe('高级')
+    expect(teamGatewayTierLabel('pro')).toBe('创作')
+    expect(teamModelDisplayLabelForId('team/pro')).toBe('创作')
   })
 
   it('labels tiers in English', () => {
@@ -45,8 +45,9 @@ describe('team-model-label', () => {
 
   it('formats billing refs and team/* message stamps', () => {
     language.current = 'zh-CN'
-    expect(formatModelIdForDisplay('default')).toBe('标准')
-    expect(formatModelIdForDisplay('team/default')).toBe('标准')
+    expect(formatModelIdForDisplay('default')).toBe('办公')
+    expect(formatModelIdForDisplay('team/default')).toBe('办公')
+    expect(formatModelIdForDisplay('标准')).toBe('办公')
     language.current = 'en'
     expect(formatModelIdForDisplay('team/pro')).toBe('Pro')
   })
@@ -54,7 +55,7 @@ describe('team-model-label', () => {
   it('overrides catalog display names for team models', () => {
     language.current = 'en'
     const out = withTeamModelDisplayLabels([
-      { id: 'team/pro', displayName: '高级' },
+      { id: 'team/pro', displayName: '创作' },
       { id: 'deepseek/foo', displayName: 'Bar' },
     ])
     expect(out[0].displayName).toBe('Pro')

@@ -89,6 +89,8 @@ import {
   type VoiceSendIntent,
 } from "@/lib/messages/voice-send-intent";
 import { parseSlashToken } from "@/lib/messages/slash-token";
+import { describeSendRejection, permanentSendRejection } from "@/lib/messages/send-rejection";
+import { rememberSentDraft, useAgentNotPermittedStore } from "@/stores/agent-not-permitted-store";
 
 interface ChatSendDeps {
   t: ReturnType<typeof useTranslation>["t"];
@@ -194,6 +196,7 @@ export function useChatSend({
       if (!composerPayload.clearComposer) return;
       useComposerDraftStore.getState().restore(sid, draftSnapshot, currentPendingFiles);
     };
+    useAgentNotPermittedStore.getState().clear(sid);
 
     // WYSIWYG: pill in footer, typed @, or explicit extra on first send.
     const engagedFromStore = useEngagedAgentStore.getState().get(sid);
@@ -604,6 +607,7 @@ export function useChatSend({
             messageId,
             workspaceIdHint: null,
           });
+          rememberSentDraft(messageId, draftSnapshot);
           await useOutboxStore.getState().enqueue({
             messageId,
             teamId: teamIdForSend,
@@ -907,7 +911,13 @@ export function useChatSend({
       });
       console.error('[ChatPanel] session creation failed:', e);
       const { toast } = await import('sonner');
-      toast.error(t('chat.newSessionPicker.createError', 'Failed to create session'));
+      const refusal = permanentSendRejection(e);
+      toast.error(
+        t('chat.newSessionPicker.createError', 'Failed to create session'),
+        refusal?.agentNotPermitted
+          ? { description: describeSendRejection(refusal, (key, options) => t(key, options)) }
+          : undefined,
+      );
       return false;
     }
   };

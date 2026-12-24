@@ -229,4 +229,44 @@ mod tests {
         let hits = search_index(&entries, "alpha beta", 10);
         assert!(hits.results.is_empty());
     }
+
+    #[test]
+    fn empty_query_returns_no_hits() {
+        let mut entries = HashMap::new();
+        entries.insert(
+            "documents/a.md".into(),
+            entry("documents/a.md", "anything", true),
+        );
+        let hits = search_index(&entries, "   ", 10);
+        assert!(hits.results.is_empty());
+        assert_eq!(hits.indexed, 1);
+    }
+
+    #[test]
+    fn search_is_case_insensitive_and_limit_truncates() {
+        let mut entries = HashMap::new();
+        entries.insert(
+            "documents/Payroll.md".into(),
+            entry("documents/Payroll.md", "calendar", true),
+        );
+        entries.insert(
+            "documents/notes.md".into(),
+            entry("documents/notes.md", "payroll notes", true),
+        );
+        let hits = search_index(&entries, "PAYROLL", 1);
+        assert_eq!(hits.results.len(), 1);
+        assert_eq!(hits.results[0].path, "documents/Payroll.md");
+    }
+
+    #[test]
+    fn folder_path_can_match_when_filename_does_not() {
+        let mut entries = HashMap::new();
+        entries.insert(
+            "documents/财务/readme.md".into(),
+            entry("documents/财务/readme.md", "unrelated", true),
+        );
+        let hits = search_index(&entries, "财务", 10);
+        assert_eq!(hits.results.len(), 1);
+        assert_eq!(hits.results[0].match_kind, "path");
+    }
 }

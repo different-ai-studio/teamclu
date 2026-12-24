@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { resolveAgentDevicePresenceSync } from '@/lib/agent/agent-device-reachability'
-import { capabilityPacksVisibleToMembers, isPendingBuiltinPack } from '@/lib/capability-packs/builtins'
+import { capabilityPacksVisibleToMembers } from '@/lib/capability-packs/builtins'
+import { packsDetailOccupiesPane } from '@/lib/capability-packs/detail-pane'
 import { capabilityPackMatchesQuery } from '@/lib/capability-packs/list-filter'
 import { connectorsNeedingAuth } from '@/lib/capability-packs/auth-prompt'
 import { probeManagedConnector, type ConnectorProbe } from '@/lib/daemon/capability-connectors'
@@ -557,12 +558,17 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
         if (next !== selectedNow) await setSubjectActor(next)
         if (cancelled) return
         agentEntrySectionRef.current = section
-        if (section !== 'skills') return
-        // Selecting an agent used to blank the main column. The store icon is
-        // the way back to the catalog; show it when nothing else is open.
         const detail = useTeamShareBrowserStore.getState().detailTarget
-        if (!skillsDetailOccupiesPane(detail)) {
-          useTeamShareBrowserStore.getState().openDetail({ kind: 'marketplace' })
+        if (section === 'skills') {
+          // Selecting an agent used to blank the main column. The store icon is
+          // the way back to the catalog; show it when nothing else is open.
+          if (!skillsDetailOccupiesPane(detail)) {
+            useTeamShareBrowserStore.getState().openDetail({ kind: 'marketplace' })
+          }
+          return
+        }
+        if (section === 'packs' && !packsDetailOccupiesPane(detail)) {
+          useTeamShareBrowserStore.getState().openDetail({ kind: 'pack-catalog' })
         }
       } catch {
         if (!cancelled) setManageableAgents([])
@@ -692,8 +698,8 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
             ? knowledge.loading
             : false
 
-  // Official packs stay in this list for every member. The add form is
-  // owner/admin only, so a pack that lived only there was invisible to the rest.
+  // The list is the team catalog. Official packs that have not been added
+  // stay in the admin catalog pane, so members never see them.
   const visiblePacks = React.useMemo(
     () =>
       packs.loaded && !packs.loading
@@ -1165,6 +1171,22 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
               <Store className="h-4 w-4" />
             </Button>
           ) : null}
+          {section === 'packs' ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className={cn(
+                'h-7 w-7 text-muted-foreground hover:text-foreground',
+                detailTarget?.kind === 'pack-catalog' && 'bg-selected text-foreground',
+              )}
+              onClick={() => openDetail({ kind: 'pack-catalog' })}
+              title={t('teamShare.packsBrowseCatalog', '浏览能力包目录')}
+              data-testid="teamshare-pack-catalog"
+            >
+              <Package className="h-4 w-4" />
+            </Button>
+          ) : null}
           {/*
             资料库's upload and new-folder sit on this strip as icons, and
             only while that tab is showing. They act on the documents root.
@@ -1361,10 +1383,26 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
           </div>
         ) : section === 'packs' ? (
           packRows.length === 0 ? (
-            <div className="px-6 py-10 text-center text-[13px] text-muted-foreground">
-              {q
-                ? t('teamShare.packsNoMatch', 'No matching capability packs')
-                : t('teamShare.packsEmpty', 'No capability packs in this team yet.')}
+            <div className="flex flex-col items-center gap-2 px-6 py-10 text-center">
+              <Package className="h-5 w-5 text-faint" />
+              <p className="text-[13px] text-muted-foreground">
+                {q
+                  ? t('teamShare.packsNoMatch', 'No matching capability packs')
+                  : t('teamShare.packsEmpty', 'No capability packs in this team yet.')}
+              </p>
+              {!q && canManageTeam ? (
+                <button
+                  type="button"
+                  className="text-[12.5px] text-ink-2 underline-offset-2 hover:underline"
+                  onClick={() => openDetail({ kind: 'pack-catalog' })}
+                >
+                  {t('teamShare.packsBrowseCatalog', '浏览能力包目录')}
+                </button>
+              ) : !q ? (
+                <p className="text-[12px] text-faint">
+                  {t('teamShare.packsEmptyMemberHint', '管理员加入后会出现在这里')}
+                </p>
+              ) : null}
             </div>
           ) : (
             packRows.map((pack) => (
@@ -1375,9 +1413,7 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
                 title={pack.displayName}
                 subtitle={pack.summary || undefined}
                 badge={
-                  isPendingBuiltinPack(pack) ? (
-                    t('teamShare.packsNotInCatalog', 'Not in the team yet')
-                  ) : connectorsNeedingAuth(pack, packProbes[pack.slug] ?? {}).length > 0 ? (
+                  connectorsNeedingAuth(pack, packProbes[pack.slug] ?? {}).length > 0 ? (
                     <span
                       role="button"
                       tabIndex={0}

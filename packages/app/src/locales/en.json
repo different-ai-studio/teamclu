@@ -142,6 +142,19 @@
     "skills": "Skills",
     "packs": "Capability packs",
     "packsEmpty": "No capability packs in this team yet.",
+    "packsEmptyMemberHint": "They appear here after an admin adds them",
+    "packsBrowseCatalog": "Browse the capability pack catalog",
+    "packsCatalogTitle": "Capability pack catalog",
+    "packsInTeam": "Already in the team",
+    "packsEmptyHero": {
+      "title": "Add official packs to the team so members can install them",
+      "subtitleAdmin": "A capability pack binds skills to a locked CLI. Add it from the catalog, then each member installs and signs in for themselves.",
+      "subtitleMember": "A capability pack binds skills to a locked CLI. After an admin adds it to the team, you can install it on this machine and sign in.",
+      "capInstall": "Skills and CLI together",
+      "capLocal": "Credentials stay on this machine",
+      "capSelf": "Each member installs",
+      "capAuth": "Sign in after install"
+    },
     "packsAdd": "Add a capability pack",
     "packsAddWecom": "Add the WeCom pack",
     "packsAdded": "Added to the team catalog. Each member installs it for themselves.",
@@ -1213,6 +1226,35 @@
       "placeholderModelHint": "No live runtime — dropdown will default to this model",
       "searchModelPlaceholder": "Search models…",
       "noMatchingModels": "No matching models",
+      "teamTier": {
+        "suitable": "Good for",
+        "unsuitable": "Less suitable",
+        "cost": "Cost",
+        "default": {
+          "lead": "Everyday light work.",
+          "use1": "Q&A, notes, rewrite, translate",
+          "use2": "Todos and simple follow-ups",
+          "use3": "Short everyday chats",
+          "avoid": "Long proposals, complex code, multi-step debugging",
+          "costLevel": "Lower"
+        },
+        "pro": {
+          "lead": "Drafts that need structure and tone.",
+          "use1": "Proposals and long drafts",
+          "use2": "External wording and polish",
+          "use3": "Documents that need clear structure",
+          "avoid": "Simple Q&A is enough on Mini",
+          "costLevel": "Medium"
+        },
+        "max": {
+          "lead": "Coding and complex tasks.",
+          "use1": "Read and edit code, debug failures",
+          "use2": "Multi-step reasoning and long tasks",
+          "use3": "When Mini or Pro is not enough",
+          "avoid": "Everyday Q&A and ordinary writing",
+          "costLevel": "Higher"
+        }
+      },
       "removeMention": "Remove mention",
       "modelChangeFailed": "Failed to change model",
       "modelChangeWillRetry": "Pick saved; will reapply on next send. Detail: {{message}}"
@@ -1439,7 +1481,9 @@
       "goodResponse": "Good response",
       "poorResponse": "Poor response"
     },
-    "openAgentSettings": "Open agent settings"
+    "openAgentSettings": "Open agent settings",
+    "agentNotPermitted": "You don't have permission to use {{agentNames}}",
+    "agentNamesSeparator": ", "
   },
   "onboarding": {
     "common": {
@@ -3000,11 +3044,6 @@
       "endpointOpenFailed": "Could not reach the local service.",
       "endpointUnavailable": "The local service is not running, so it has no port yet.",
       "ownerOnly": "Only the agent owner can edit profile and access settings.",
-      "accessTitle": "Member access",
-      "accessDesc": "Rows are read from this local agent's access settings.",
-      "addAccess": "Add",
-      "selectMember": "Select member",
-      "noAccess": "No member access rows yet.",
       "mqttSection": "MQTT connection",
       "mqttStatus": "Status",
       "mqttConnected": "Connected",
@@ -4106,6 +4145,12 @@
       "days": "days",
       "emptyTitle": "Balance is used up — the team's AI requests have stopped",
       "emptyBody": "Topping up restores service immediately; no restart needed. Sessions already running stop at their current step.",
+      "lowBalanceTitle": "Team credits are below {{threshold}} points",
+      "lowBalanceBody": "Add credits soon so members are not interrupted when the wallet runs out.",
+      "lowBalanceAlertTitle": "Team credits are running low",
+      "lowBalanceAlertBody": "Available balance is below {{threshold}} points. Add credits so the team can keep using AI.",
+      "lowBalanceAlertBodyWithBalance": "Available balance is {{points}} points, below {{threshold}}. Add credits so the team can keep using AI.",
+      "lowBalanceAlertAction": "Open billing",
       "usageTitle": "This period's usage",
       "usageSub": "{{tokens}} tokens · {{requests}} requests",
       "noUsage": "No usage in this period.",
@@ -4285,6 +4330,30 @@
       "documentLibraryActorAudience": "Still granted by member.",
       "documentLibraryWriters": "Everyone can read. Can modify: {{roles}}",
       "writersCount": "Everyone can read. {{count}} member(s) can modify."
+    },
+    "agentAccess": {
+      "title": "Who can use this agent",
+      "description": "Decide who in the team can @mention it or start a session with it.",
+      "modeEveryone": "Everyone in the team",
+      "modeRestricted": "Specific members and roles",
+      "everyoneHint": "Everyone in the team can use it. Only the members and roles who can manage it are listed below.",
+      "restrictedHint": "Only the members and roles below can use it.",
+      "rolesTitle": "Roles",
+      "membersTitle": "Members",
+      "teamOwnerAlways": "Team owners can always use it",
+      "noRoles": "This team has no roles to choose from yet.",
+      "inactiveRole": "Inactive",
+      "ownerTag": "Owner",
+      "levelPrompt": "Can use",
+      "levelAdmin": "Can manage",
+      "selectMember": "Select a member",
+      "addMember": "Add member",
+      "addManager": "Add manager",
+      "readOnly": "Only the agent's owner and managers can change this",
+      "personalOnly": "Only you",
+      "personalHint": "This is a personal agent, so only you can use it. Share it with the team first to let others use it.",
+      "saved": "Saved",
+      "menuEntry": "Access"
     }
   },
   "knowledgeReview": {

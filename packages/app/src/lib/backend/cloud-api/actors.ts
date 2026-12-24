@@ -1,7 +1,7 @@
 import type {
   ActorDirectoryEntry,
   ActorsBackend,
-  AgentAccessBackendRow,
+  AgentAccessPolicy,
   ClientVersionEntry,
   ConnectedAgentRow,
   TeamMemberOptionBackendRow,
@@ -49,17 +49,7 @@ type CloudConnectedAgent = CloudActor & {
   agentId?: string | null;
   permissionLevel?: string | null;
   isOwner?: boolean | null;
-};
-
-type CloudAgentAccess = {
-  id: string;
-  agentId: string;
-  memberId: string;
-  memberName?: string;
-  permissionLevel: "view" | "prompt" | "admin";
-  grantedByMemberId: string | null;
-  createdAt: string;
-  updatedAt: string;
+  canManage?: boolean | null;
 };
 
 type Page<T> = { items: T[]; nextCursor: string | null };
@@ -102,19 +92,7 @@ function mapConnectedAgent(row: CloudConnectedAgent, teamId: string): ConnectedA
     // === caller's team actor). Without forwarding it, the onboarding "bind existing"
     // filter (rows.filter(r => r.is_owner)) silently drops every owned agent.
     is_owner: row.isOwner === true,
-  };
-}
-
-function mapAgentAccess(row: CloudAgentAccess): AgentAccessBackendRow {
-  return {
-    id: row.id,
-    agentId: row.agentId,
-    memberId: row.memberId,
-    memberName: row.memberName ?? row.memberId,
-    permissionLevel: row.permissionLevel,
-    grantedByMemberId: row.grantedByMemberId,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
+    can_manage: row.canManage === true,
   };
 }
 
@@ -239,9 +217,14 @@ export function createActorsModule(client: CloudApiClient): ActorsBackend {
       if (input.defaultWorkspaceId !== undefined) body.defaultWorkspaceId = input.defaultWorkspaceId;
       await afterWrite(client.patch<void>(`/v1/agents/${encodeURIComponent(input.agentId)}/defaults`, body));
     },
-    async listAgentAccess(agentId) {
-      const out = await client.get<{ items: CloudAgentAccess[] }>(`/v1/agents/${encodeURIComponent(agentId)}/access`);
-      return out.items.map(mapAgentAccess);
+    async getAgentAccessPolicy(agentId) {
+      return client.get<AgentAccessPolicy>(`/v1/agents/${encodeURIComponent(agentId)}/access-policy`);
+    },
+    async setAgentAccessPolicy(agentId, update) {
+      // Who sees an agent in the connected list follows its policy.
+      return afterWrite(
+        client.put<AgentAccessPolicy>(`/v1/agents/${encodeURIComponent(agentId)}/access-policy`, update),
+      );
     },
     async listTeamMembersForAccess(teamId) {
       // `kind` is matched against actor_type verbatim by both backends, and the
@@ -280,17 +263,6 @@ export function createActorsModule(client: CloudApiClient): ActorsBackend {
           connected: true,
         })),
       ];
-    },
-    async upsertAgentAccess(input) {
-      await afterWrite(
-        client.post<CloudAgentAccess>(`/v1/agents/${encodeURIComponent(input.agentId)}/access`, {
-          actorId: input.memberId,
-          role: input.permissionLevel,
-        }),
-      );
-    },
-    async removeAgentAccess(accessId) {
-      await afterWrite(client.delete<void>(`/v1/actors/access/${encodeURIComponent(accessId)}`));
     },
     async makeAgentPersonal(agentActorId: string): Promise<void> {
       await afterWrite(

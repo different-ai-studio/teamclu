@@ -364,6 +364,10 @@ impl Backend for DeferredBackend {
             .await
     }
 
+    async fn agent_use(&self, agent_id: &str, actor_id: &str) -> BackendResult<super::AgentUse> {
+        self.inner()?.agent_use(agent_id, actor_id).await
+    }
+
     async fn heartbeat(&self) -> BackendResult<()> {
         self.inner()?.heartbeat().await
     }

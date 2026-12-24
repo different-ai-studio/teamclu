@@ -41,4 +41,12 @@ describe('highlightSnippet', () => {
       { text: ' status page', hit: false },
     ])
   })
+
+  it('highlights every term and ignores case', () => {
+    expect(highlightSnippet('Payroll calendar', 'payroll CALENDAR')).toEqual([
+      { text: 'Payroll', hit: true },
+      { text: ' ', hit: false },
+      { text: 'calendar', hit: true },
+    ])
+  })
 })

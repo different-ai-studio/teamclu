@@ -142,6 +142,19 @@
     "skills": "技能",
     "packs": "能力包",
     "packsEmpty": "团队里还没有能力包。",
+    "packsEmptyMemberHint": "管理员加入后会出现在这里",
+    "packsBrowseCatalog": "浏览能力包目录",
+    "packsCatalogTitle": "能力包目录",
+    "packsInTeam": "已在团队里",
+    "packsEmptyHero": {
+      "title": "把官方能力包装进团队，成员就能装到本机",
+      "subtitleAdmin": "能力包把技能和锁定的命令行绑在一起。从目录里加入团队后，每位成员再给自己安装、授权。",
+      "subtitleMember": "能力包把技能和锁定的命令行绑在一起。管理员加入团队后，你就可以安装到本机并授权。",
+      "capInstall": "技能和命令行一次装上",
+      "capLocal": "凭证留在本机",
+      "capSelf": "成员各自安装",
+      "capAuth": "装好再授权"
+    },
     "packsAdd": "添加能力包",
     "packsAddWecom": "添加企业微信能力包",
     "packsAdded": "已加入团队目录。成员需要各自安装。",
@@ -1213,6 +1226,35 @@
       "placeholderModelHint": "暂无在线运行时，列表将默认使用此模型",
       "searchModelPlaceholder": "搜索模型…",
       "noMatchingModels": "没有匹配的模型",
+      "teamTier": {
+        "suitable": "适合",
+        "unsuitable": "不太适合",
+        "cost": "成本",
+        "default": {
+          "lead": "日常轻量工作。",
+          "use1": "问答、纪要、改写、翻译",
+          "use2": "整理待办、跟进简单事项",
+          "use3": "日常短对话",
+          "avoid": "长方案、复杂代码、多步排查",
+          "costLevel": "较低"
+        },
+        "pro": {
+          "lead": "要结构和语气的文稿。",
+          "use1": "写方案、起草长文",
+          "use2": "对外口径、润色表达",
+          "use3": "需要完整结构和层次的稿件",
+          "avoid": "简单问答用办公就够",
+          "costLevel": "中等"
+        },
+        "max": {
+          "lead": "写代码和复杂任务。",
+          "use1": "读改代码、排查故障",
+          "use2": "多步骤推理和长链路任务",
+          "use3": "办公、创作不够用时",
+          "avoid": "日常问答和普通写作",
+          "costLevel": "较高"
+        }
+      },
       "removeMention": "移除提及",
       "modelChangeFailed": "切换模型失败",
       "modelChangeWillRetry": "选择已保存，将在下次发送消息时重新应用。详情：{{message}}"
@@ -1439,7 +1481,9 @@
       "goodResponse": "回答不错",
       "poorResponse": "回答较差"
     },
-    "openAgentSettings": "打开智能体设置"
+    "openAgentSettings": "打开智能体设置",
+    "agentNotPermitted": "你没有使用 {{agentNames}} 的权限",
+    "agentNamesSeparator": "、"
   },
   "onboarding": {
     "common": {
@@ -2908,9 +2952,9 @@
       "teamProviderDesc": "由团队统一提供并计费，无需配置",
       "availableModels": "可用模型",
       "teamModelTier": {
-        "default": "标准",
-        "pro": "高级",
-        "max": "旗舰"
+        "default": "办公",
+        "pro": "创作",
+        "max": "代码"
       }
     },
     "piLlm": {
@@ -3000,11 +3044,6 @@
       "endpointOpenFailed": "连不上本机服务。",
       "endpointUnavailable": "本机服务没在运行，还没有端口。",
       "ownerOnly": "只有智能体拥有者 可以编辑基本信息和访问权限。",
-      "accessTitle": "成员访问权限",
-      "accessDesc": "数据来自当前本机智能体的访问权限。",
-      "addAccess": "添加",
-      "selectMember": "选择成员",
-      "noAccess": "暂无成员访问权限。",
       "mqttSection": "MQTT 连接",
       "mqttStatus": "状态",
       "mqttConnected": "已连接",
@@ -4106,6 +4145,12 @@
       "days": "天",
       "emptyTitle": "余额已用完，团队的 AI 请求已停止",
       "emptyBody": "充值后立即恢复，不需要重启。已经在跑的会话会停在当前一步。",
+      "lowBalanceTitle": "团队积分已低于 {{threshold}}",
+      "lowBalanceBody": "请尽快充值，避免额度耗尽后成员无法继续使用 AI。",
+      "lowBalanceAlertTitle": "团队积分余额偏低",
+      "lowBalanceAlertBody": "当前可用额度已低于 {{threshold}} 积分。请充值，以免影响团队继续使用 AI。",
+      "lowBalanceAlertBodyWithBalance": "当前可用额度 {{points}} 积分，已低于 {{threshold}}。请充值，以免影响团队继续使用 AI。",
+      "lowBalanceAlertAction": "打开账单",
       "usageTitle": "本周期用量",
       "usageSub": "{{tokens}} tokens · {{requests}} 次请求",
       "noUsage": "本周期暂无用量。",
@@ -4285,6 +4330,30 @@
       "documentLibraryActorAudience": "当前仍按成员授权",
       "documentLibraryWriters": "全员可读。可修改：{{roles}}",
       "writersCount": "全员可读。{{count}} 人可修改。"
+    },
+    "agentAccess": {
+      "title": "谁可以使用",
+      "description": "决定团队里谁能 @ 它、和它开始会话。",
+      "modeEveryone": "全团队可用",
+      "modeRestricted": "指定成员和角色",
+      "everyoneHint": "团队里的每个人都能使用。下面只列出可以管理它的成员和角色。",
+      "restrictedHint": "只有下面的成员和角色能使用。",
+      "rolesTitle": "角色",
+      "membersTitle": "成员",
+      "teamOwnerAlways": "团队拥有者始终可以使用",
+      "noRoles": "团队还没有可以选的角色。",
+      "inactiveRole": "已停用",
+      "ownerTag": "拥有者",
+      "levelPrompt": "可使用",
+      "levelAdmin": "可管理",
+      "selectMember": "选择成员",
+      "addMember": "添加成员",
+      "addManager": "添加管理者",
+      "readOnly": "只有 Agent 的拥有者和管理员能修改",
+      "personalOnly": "仅自己可用",
+      "personalHint": "这是个人 Agent，只有你能使用。要让团队里的人使用，请先「与团队共享」。",
+      "saved": "已保存",
+      "menuEntry": "权限"
     }
   },
   "knowledgeReview": {

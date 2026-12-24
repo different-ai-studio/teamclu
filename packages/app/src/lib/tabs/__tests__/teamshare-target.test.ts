@@ -32,6 +32,7 @@ describe('team-share tab targets', () => {
       { kind: 'create', section: 'env' },
       { kind: 'pack', slug: 'wecom' },
       { kind: 'pack-create' },
+      { kind: 'pack-catalog' },
     ]
     for (const c of cases) expect(round(c)).toEqual(c)
   })

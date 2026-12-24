@@ -1271,8 +1271,12 @@ impl DaemonServer {
 
             // Never run here, but this daemon is mentioned: start on its seat
             // in the session (spec 2026-11-29 D10) and deliver. When that is
-            // not possible, say so in the session instead of going quiet.
-            if mention_actor_ids.iter().any(|m| m == &self.actor_id) {
+            // not possible, say so in the session instead of going quiet. A
+            // sender who may not use this agent starts nothing, and is told
+            // nothing either: the Cloud API already refused them.
+            if mention_actor_ids.iter().any(|m| m == &self.actor_id)
+                && self.cold_start_sender_may_use_agent(message).await
+            {
                 let started = self.cold_start_runtime_on_seat(session_id).await;
                 if started.is_started() {
                     let runtime_ids = self.coalesce_session_runtimes(session_id).await;
@@ -1376,6 +1380,18 @@ impl DaemonServer {
                 message_id = %message.message_id,
                 sender_actor_id = %message.sender_actor_id,
                 "route_session_message: support mode; only the support account may start a turn, silent-queued"
+            );
+            mentioned_actor = false;
+        }
+        if mentioned_actor
+            && !self
+                .sender_may_use_agent(&message.sender_actor_id, &sender.kind)
+                .await
+        {
+            info!(
+                message_id = %message.message_id,
+                sender_actor_id = %message.sender_actor_id,
+                "route_session_message: sender may not use this agent; silent-queued"
             );
             mentioned_actor = false;
         }
@@ -1507,6 +1523,51 @@ impl DaemonServer {
                     .await;
             }
         }
+    }
+
+    /// Whether the sender of a message that mentions this agent may start a
+    /// turn on it (team agent use policy). Not asked about an empty sender
+    /// (an App action), this agent itself, or an external chat user: those
+    /// are outside the policy.
+    async fn sender_may_use_agent(&mut self, sender_actor_id: &str, sender_kind: &str) -> bool {
+        if sender_actor_id.is_empty()
+            || sender_actor_id == self.actor_id
+            || sender_kind == "external"
+        {
+            return true;
+        }
+        self.agent_use
+            .permits(
+                self.backend.as_ref(),
+                &self.actor_id,
+                sender_actor_id,
+                std::time::Instant::now(),
+            )
+            .await
+    }
+
+    /// [`Self::sender_may_use_agent`] for the cold-start branch, which has
+    /// not looked the sender up yet.
+    async fn cold_start_sender_may_use_agent(
+        &mut self,
+        message: &crate::proto::teamclu::Message,
+    ) -> bool {
+        if message.sender_actor_id.is_empty() {
+            return true;
+        }
+        let sender = self.lookup_inbound_sender(&message.sender_actor_id).await;
+        let permitted = self
+            .sender_may_use_agent(&message.sender_actor_id, &sender.kind)
+            .await;
+        if !permitted {
+            info!(
+                session_id = %message.session_id,
+                message_id = %message.message_id,
+                sender_actor_id = %message.sender_actor_id,
+                "route_session_message: sender may not use this agent; not starting a runtime"
+            );
+        }
+        permitted
     }
 
     /// Display name and kind for the person who sent `actor_id`.
@@ -2746,6 +2807,217 @@ mod undelivered_notice_tests {
             .await;
 
         assert!(mock.state().messages_inserted.is_empty());
+    }
+}
+
+/// Spec 2026-12-18 §5.2: a mention from someone the team agent's use policy
+/// leaves out reaches the agent as silent context and starts nothing.
+#[cfg(test)]
+mod agent_use_gate_tests {
+    use std::sync::Arc;
+
+    use crate::backend::mock::MockBackend;
+    use crate::backend::records::ActorDirectoryRow;
+    use crate::backend::AgentUse;
+    use crate::daemon::server::tests::{test_server_with_cloud_api, TestServer};
+
+    const AGENT: &str = "agent-actor";
+    const SESSION: &str = "sess-1";
+
+    fn mention_from(id: &str, sender: &str) -> crate::proto::teamclu::Message {
+        crate::proto::teamclu::Message {
+            message_id: id.to_string(),
+            session_id: SESSION.to_string(),
+            sender_actor_id: sender.to_string(),
+            kind: crate::proto::teamclu::MessageKind::Text as i32,
+            content: "帮我看看这份报表".to_string(),
+            ..Default::default()
+        }
+    }
+
+    fn backend_with(senders: &[(&str, &str, Option<AgentUse>)]) -> MockBackend {
+        let mock = MockBackend::with_identity("team-test", AGENT);
+        let mut st = mock.state();
+        for (id, kind, answer) in senders {
+            st.actors_by_id.insert(
+                id.to_string(),
+                ActorDirectoryRow {
+                    id: id.to_string(),
+                    display_name: Some(format!("name-{id}")),
+                    kind: Some(kind.to_string()),
+                },
+            );
+            if let Some(answer) = answer {
+                st.agent_uses
+                    .insert((AGENT.to_string(), id.to_string()), *answer);
+            }
+        }
+        drop(st);
+        mock
+    }
+
+    async fn server_with_runtime(mock: &MockBackend) -> TestServer {
+        let fixture = test_server_with_cloud_api(Arc::new(mock.clone()));
+        fixture.server.agents.lock().await.add_test_runtime(SESSION);
+        fixture
+    }
+
+    async fn route(fixture: &mut TestServer, message: &crate::proto::teamclu::Message) {
+        fixture
+            .server
+            .route_session_message_to_runtimes(
+                SESSION,
+                message,
+                &[AGENT.to_string()],
+                vec![SESSION.to_string()],
+            )
+            .await;
+    }
+
+    async fn prompted(fixture: &TestServer) -> bool {
+        fixture.server.agents.lock().await.sent_count_to(SESSION) > 0
+    }
+
+    async fn silent_ids(fixture: &TestServer) -> Vec<String> {
+        let agents = fixture.server.agents.lock().await;
+        agents
+            .get_handle(SESSION)
+            .unwrap()
+            .pending_silent
+            .iter()
+            .map(|m| m.message_id.clone())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_sender_the_policy_leaves_out_is_silent_queued() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
+        let mock = backend_with(&[("member-1", "member", Some(AgentUse::Denied))]);
+        let mut fixture = server_with_runtime(&mock).await;
+
+        route(&mut fixture, &mention_from("m-1", "member-1")).await;
+
+        assert!(!prompted(&fixture).await, "no turn for a refused sender");
+        assert_eq!(silent_ids(&fixture).await, vec!["m-1".to_string()]);
+        let st = mock.state();
+        assert_eq!(
+            st.agent_use_lookups,
+            vec![(AGENT.to_string(), "member-1".to_string())]
+        );
+        assert!(
+            st.messages_inserted.is_empty(),
+            "nothing is posted to the session"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_permitted_sender_starts_a_turn() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
+        let mock = backend_with(&[("member-1", "member", Some(AgentUse::Permitted))]);
+        let mut fixture = server_with_runtime(&mock).await;
+
+        route(&mut fixture, &mention_from("m-1", "member-1")).await;
+
+        assert!(prompted(&fixture).await);
+        assert!(silent_ids(&fixture).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_ungoverned_agent_is_prompted_as_before() {
+        // A personal agent, or a Cloud API that predates use policies.
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
+        let mock = backend_with(&[("member-1", "member", Some(AgentUse::NotGoverned))]);
+        let mut fixture = server_with_runtime(&mock).await;
+
+        route(&mut fixture, &mention_from("m-1", "member-1")).await;
+
+        assert!(prompted(&fixture).await);
+    }
+
+    #[tokio::test]
+    async fn external_and_app_senders_are_not_asked_about() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
+        // Denied answers that must never be read.
+        let mock = backend_with(&[("wecom-1", "external", Some(AgentUse::Denied))]);
+        let mut fixture = server_with_runtime(&mock).await;
+
+        route(&mut fixture, &mention_from("m-1", "wecom-1")).await;
+        assert_eq!(fixture.server.agents.lock().await.sent_count_to(SESSION), 1);
+        route(&mut fixture, &mention_from("m-2", "")).await;
+        assert_eq!(fixture.server.agents.lock().await.sent_count_to(SESSION), 2);
+
+        assert!(mock.state().agent_use_lookups.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_failed_lookup_with_no_earlier_answer_refuses() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
+        let mock = backend_with(&[("member-1", "member", Some(AgentUse::Permitted))]);
+        mock.state().agent_use_error = Some("cloud api down".into());
+        let mut fixture = server_with_runtime(&mock).await;
+
+        route(&mut fixture, &mention_from("m-1", "member-1")).await;
+
+        assert!(!prompted(&fixture).await);
+        assert_eq!(silent_ids(&fixture).await, vec!["m-1".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn one_lookup_covers_repeated_mentions_inside_the_ttl() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
+        let mock = backend_with(&[("member-1", "member", Some(AgentUse::Denied))]);
+        let mut fixture = server_with_runtime(&mock).await;
+
+        route(&mut fixture, &mention_from("m-1", "member-1")).await;
+        route(&mut fixture, &mention_from("m-2", "member-1")).await;
+
+        assert_eq!(mock.state().agent_use_lookups.len(), 1);
+        assert_eq!(
+            silent_ids(&fixture).await,
+            vec!["m-1".to_string(), "m-2".to_string()]
+        );
+    }
+
+    /// No runtime here yet: a refused sender's mention does not start one.
+    /// The undelivered notice is the observable — it is only written after a
+    /// cold start was attempted (and, with no seat, failed).
+    #[tokio::test]
+    async fn a_refused_sender_does_not_cold_start_the_agent() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
+        let mock = backend_with(&[
+            ("member-1", "member", Some(AgentUse::Denied)),
+            ("member-2", "member", Some(AgentUse::Permitted)),
+        ]);
+        let mut fixture = test_server_with_cloud_api(Arc::new(mock.clone()));
+        let mentions = vec![AGENT.to_string()];
+
+        fixture
+            .server
+            .route_session_message(SESSION, &mention_from("m-1", "member-1"), &mentions)
+            .await;
+        assert!(
+            mock.state().messages_inserted.is_empty(),
+            "no cold start, so no notice either"
+        );
+
+        fixture
+            .server
+            .route_session_message(SESSION, &mention_from("m-2", "member-2"), &mentions)
+            .await;
+        let st = mock.state();
+        assert_eq!(
+            st.messages_inserted.len(),
+            1,
+            "a permitted sender's mention tries to start"
+        );
+        assert_eq!(st.messages_inserted[0].reply_to_message_id, "m-2");
     }
 }
 

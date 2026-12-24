@@ -242,6 +242,8 @@ public final class SessionListViewModel {
                 switch parseInboxEnvelope(topic: msg.topic, payload: msg.payload, expectedUserID: userID) {
                 case .success(let ping):
                     await self.applyInboxPing(ping, teamID: teamID, sessionsRepo: sessionsRepo, modelContext: ctx)
+                case .failure(.ignoredHint):
+                    break
                 case .failure(let err):
                     NSLog("[SessionListVM] inbox: parse failed (%@)", String(describing: err))
                 }

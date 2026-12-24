@@ -385,6 +385,80 @@ describe('outbox sender', () => {
     expect(mocks.insertOutgoingMessage).toHaveBeenCalledTimes(1)
   })
 
+  it('gives the typed text back and names the agent when its use policy leaves the sender out', async () => {
+    const { CloudApiError } = await import('@/lib/backend/cloud-api/http')
+    mocks.insertOutgoingMessage.mockRejectedValue(
+      new CloudApiError(403, 'agent_not_permitted', "You don't have permission to use 销售助手", null, {
+        agentIds: ['agent-sales'],
+        agentNames: ['销售助手'],
+      }),
+    )
+
+    const { useOutboxStore } = await import('@/stores/outbox-store')
+    const { useComposerDraftStore } = await import('@/stores/composer-draft-store')
+    const { rememberSentDraft, useAgentNotPermittedStore } = await import('@/stores/agent-not-permitted-store')
+    const { startOutboxSender } = await import('../outbox-sender')
+
+    useComposerDraftStore.getState().clear('session-1')
+    rememberSentDraft('msg-not-permitted', '@销售助手 帮我查一下本季度的单子')
+    await useOutboxStore.getState().enqueue({
+      messageId: 'msg-not-permitted',
+      teamId: 'team-1',
+      sessionId: 'session-1',
+      senderActorId: 'member-1',
+      content: '@销售助手 帮我查一下本季度的单子\n\n[mention instructions]',
+      model: null,
+      mentionActorIds: ['agent-sales'],
+      attachmentUrls: [],
+    })
+
+    startOutboxSender()
+
+    await vi.waitFor(() => {
+      expect(useOutboxStore.getState().byId['msg-not-permitted'].state).toBe('failed')
+    })
+    const entry = useOutboxStore.getState().byId['msg-not-permitted']
+    expect(entry.nextAttemptAt).toBeNull()
+    expect(entry.lastError).toContain('销售助手')
+    expect(mocks.insertOutgoingMessage).toHaveBeenCalledTimes(1)
+    expect(useComposerDraftStore.getState().text('session-1')).toBe('@销售助手 帮我查一下本季度的单子')
+    expect(useAgentNotPermittedStore.getState().bySession['session-1']).toEqual({
+      messageId: 'msg-not-permitted',
+      agentIds: ['agent-sales'],
+      agentNames: ['销售助手'],
+    })
+  })
+
+  it('does not overwrite what the user typed after a refused send', async () => {
+    const { CloudApiError } = await import('@/lib/backend/cloud-api/http')
+    mocks.insertOutgoingMessage.mockRejectedValue(
+      new CloudApiError(403, 'agent_not_permitted', 'denied', null, { agentIds: ['agent-sales'], agentNames: ['销售助手'] }),
+    )
+    const { useOutboxStore } = await import('@/stores/outbox-store')
+    const { useComposerDraftStore } = await import('@/stores/composer-draft-store')
+    const { rememberSentDraft } = await import('@/stores/agent-not-permitted-store')
+    const { startOutboxSender } = await import('../outbox-sender')
+
+    useComposerDraftStore.getState().setText('session-2', 'something new')
+    rememberSentDraft('msg-not-permitted-2', 'the refused one')
+    await useOutboxStore.getState().enqueue({
+      messageId: 'msg-not-permitted-2',
+      teamId: 'team-1',
+      sessionId: 'session-2',
+      senderActorId: 'member-1',
+      content: 'the refused one',
+      model: null,
+      mentionActorIds: ['agent-sales'],
+      attachmentUrls: [],
+    })
+    startOutboxSender()
+
+    await vi.waitFor(() => {
+      expect(useOutboxStore.getState().byId['msg-not-permitted-2'].state).toBe('failed')
+    })
+    expect(useComposerDraftStore.getState().text('session-2')).toBe('something new')
+  })
+
   it('kickOutboxSender flushes a pending row without waiting for the interval', async () => {
     vi.useFakeTimers()
     const { useOutboxStore } = await import('@/stores/outbox-store')
