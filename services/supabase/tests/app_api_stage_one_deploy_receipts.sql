@@ -36,7 +36,8 @@ begin
  update amux.apps set fc_status='awaiting_build',deploy_attempt_id=p_attempt,deploy_token=p_token where id=p_app;
  operation := (amux.begin_app_lifecycle(p_app,'deploy',p_token)->>'id')::uuid;
  update amux.apps set fc_status='deploying' where id=p_app;
- update amux.app_lifecycle_operations set in_flight=true where id=operation;
+ update amux.app_lifecycle_operations set in_flight=true,
+  snapshot=snapshot||jsonb_build_object('archiveAttemptId',p_attempt) where id=operation;
  return operation;
 end $$;
 create temporary table receipt_test_attempts(label text primary key, operation uuid, attempt uuid, token text);
@@ -54,7 +55,7 @@ returns jsonb language sql as $$
   case when p_role='a' then '00000000-0000-0010-0000-000000000011'::uuid else '00000000-0000-0010-0000-000000000012' end,
   '00000000-0000-0010-0000-000000000202', t.operation, t.token, 'receipt-'||p_role,
   case when p_bad='attempt' then gen_random_uuid() else t.attempt end,
-  'sha256:'||repeat('a',64),
+  case when p_role='a' then 'sha256:'||repeat('a',64) else repeat('b',40) end,
   case when p_role='a' then (select jsonb_build_object('id',c.id,'revision',c.credential_revision,
     'ciphertextHash',encode(sha256(convert_to(case when p_bad='secret' then 'mismatch' else 'synthetic ciphertext' end,'UTF8')),'hex'))
     from amux.app_api_callers c where c.app_id='00000000-0000-0010-0000-000000000011') end,
@@ -64,7 +65,9 @@ returns jsonb language sql as $$
   case when p_bad <> 'evidence' then jsonb_build_object('functionId','provider-'||p_role,'deployMarker',md5(t.label),
     'artifactKind','fc-zip-checksum','artifactIdentity','1234567890') end,
   jsonb_build_object('fc_endpoint','https://fixture.invalid','runtime','node','uses_app_code_domain',false,'start_spec','{}'::jsonb,
-    'env_deployed_at',now(),'deployed_revision',repeat('b',40),'deployed_auth_mode','none','deployed_type','static_web')
+    'env_deployed_at',now(),'deployed_revision',case when p_role='a' then 'sha256:'||repeat('a',64) else repeat('b',40) end,
+    'git_commit_sha',case when p_bad='spoof_git' then repeat('x',40) when p_role='b' then repeat('b',40) end,
+    'deployed_auth_mode','none','deployed_type','static_web')
  )
  from receipt_test_attempts t where t.label=p_label;
 $$;
@@ -80,11 +83,19 @@ select throws_ok($$select pg_temp.stage_finish('a-first','a','environment')$$,'P
 select throws_ok($$select pg_temp.stage_finish('a-first','a','secret')$$,'PT409','app_api_deployment_caller_mismatch','ciphertext change defeats old credential receipt');
 select throws_ok($$select pg_temp.stage_finish('b-key','b','key')$$,'PT409','app_api_deployment_key_mismatch','key change defeats old projection receipt');
 select throws_ok($$select pg_temp.stage_finish('a-first','a','evidence')$$,'PT409','app_api_deployment_evidence_missing','missing provider evidence rejected');
+select throws_ok($$select pg_temp.stage_finish('a-first','a','spoof_git')$$,'PT409','app_api_deployment_revision_mismatch','imported revision cannot carry a spoofed commit');
+update amux.app_lifecycle_operations set snapshot=snapshot-'archiveAttemptId'
+ where id=(select operation from receipt_test_attempts where label='a-first');
+select throws_ok($$select pg_temp.stage_finish('a-first')$$,'PT409','app_api_deployment_archive_mismatch','archive requires attempt-scoped reservation');
+update amux.app_lifecycle_operations set snapshot=snapshot||jsonb_build_object('archiveAttemptId',t.attempt)
+ from receipt_test_attempts t where id=t.operation and t.label='a-first';
 select is((select count(*)::int from amux.app_api_stage_one_deploy_receipts),0,'failed attempts leave no receipt');
 select is((select count(*)::int from amux.apps where id in (
   '00000000-0000-0010-0000-000000000011','00000000-0000-0010-0000-000000000012') and fc_status='deploying'),2,'failed receipt writes leave attempt in progress');
 select is(pg_temp.stage_finish('a-first')->>'fc_status','live','delegated App admin commits caller deployment');
 select is(pg_temp.stage_finish('b-key','b')->>'fc_status','live','provider public key deployment commits');
+select is((select git_commit_sha from amux.apps where id='00000000-0000-0010-0000-000000000011'),null::text,'imported App digest stays outside git_commit_sha');
+select is((select git_commit_sha from amux.apps where id='00000000-0000-0010-0000-000000000012'),repeat('b',40),'hosted App retains its verified git SHA');
 select is((select deployed_revision from amux.app_api_callers where environment_id='00000000-0000-0010-0000-000000000101'),1,'caller revision acknowledged');
 select is((select deployed_revision from amux.app_api_signing_keys where environment_id='00000000-0000-0010-0000-000000000101'),null::integer,'env public key does not acknowledge RS256 entry');
 select is((select public_key_thumbprint from amux.app_api_stage_one_deploy_receipts where signing_key_id is not null),repeat('w',43),'public thumbprint persists');
@@ -102,6 +113,18 @@ update amux.app_api_signing_keys set deployed_revision=1,deployed_app_revision=r
   where environment_id='00000000-0000-0010-0000-000000000101';
 select is(jsonb_array_length(amux.app_api_stage_one_publisher_source('00000000-0000-0010-0000-000000000101',2147483647)->'routes'),1,
  'normal caller receipt is consumed when an independent B entry fixture is ready');
+update amux.app_secrets set ciphertext='post-receipt replacement'
+ where app_id='00000000-0000-0010-0000-000000000011';
+select is(amux.app_api_stage_one_publisher_source('00000000-0000-0010-0000-000000000101',2147483647)->'routes','[]'::jsonb,
+ 'publisher omits the route when its caller ciphertext changes after verified deployment');
+update amux.app_secrets set ciphertext='synthetic ciphertext'
+ where app_id='00000000-0000-0010-0000-000000000011';
+create temporary table receipt_test_saved as
+ select * from amux.app_api_stage_one_deploy_receipts where caller_id is not null;
+delete from amux.app_api_stage_one_deploy_receipts where caller_id is not null;
+select is(amux.app_api_stage_one_publisher_source('00000000-0000-0010-0000-000000000101',2147483647)->'routes','[]'::jsonb,
+ 'publisher omits revision-only historical ACK without a receipt');
+insert into amux.app_api_stage_one_deploy_receipts select * from receipt_test_saved;
 
 insert into receipt_test_attempts
  select 'a-second',pg_temp.stage_start('00000000-0000-0010-0000-000000000011','00000000-0000-0010-0000-000000000303','second-token'),
@@ -112,7 +135,7 @@ delete from amux.app_delegations where delegate_user_id='00000000-0000-0010-0000
 select throws_ok($$select pg_temp.stage_finish('a-second')$$,'PT403','app_api_forbidden','admin revoke fences final receipt');
 insert into amux.app_delegations(delegate_user_id,principal_user_id) values
  ('00000000-0000-0010-0000-000000000202','00000000-0000-0010-0000-000000000201');
-select is(pg_temp.stage_finish('a-second')->>'deployed_revision',repeat('b',40),'new same-SHA deployment commits its own verified attempt');
+select is(pg_temp.stage_finish('a-second')->>'deployed_revision','sha256:'||repeat('a',64),'new same-revision deployment commits its own verified attempt');
 select is((select count(distinct provider_deploy_marker)::int from amux.app_api_stage_one_deploy_receipts
  where app_id='00000000-0000-0010-0000-000000000011'),2,'same-SHA deployments retain distinct durable markers');
 select is(amux.app_api_stage_one_publisher_source('00000000-0000-0010-0000-000000000101',2147483647)->'routes','[]'::jsonb,'new caller readiness does not restore disabled authorization');

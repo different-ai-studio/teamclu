@@ -34,6 +34,7 @@ type DeploymentAttempt = {
   buildRevision: string;
 };
 type Enrollment = {
+  appRevision: string;
   env: Record<string, string>;
   caller: null | { id: string; revision: 1; ciphertextHash: string };
   signingKey: null | { keyId: string; revision: 1; pemHash: string; thumbprint: string };
@@ -51,9 +52,9 @@ export async function readStageOneDeploymentEnrollment(
     const { caller, signingKey } = data;
     if (caller === null && signingKey === null) return null;
     if (!appRevision) {
-      throw new ApiError(409, "stage_one_deploy_revision_required", "An enrolled App requires a deploy commit SHA");
+      throw new ApiError(409, "stage_one_deploy_revision_required", "An enrolled App requires a verified deployment revision");
     }
-    const enrollment: Enrollment = { env: { [REVISION]: appRevision, [BUILD_REVISION]: buildRevision.toLowerCase() }, caller: null, signingKey: null };
+    const enrollment: Enrollment = { appRevision, env: { [REVISION]: appRevision, [BUILD_REVISION]: buildRevision.toLowerCase() }, caller: null, signingKey: null };
     if (caller) {
       assertUuid(caller.id);
       const kind = callerCredentialKind(environmentId, appId);
@@ -84,9 +85,10 @@ export async function finishStageOneDeployment(
   enrollment: Enrollment,
   evidence: FunctionDeployEvidence | undefined,
   deployment: Record<string, unknown>,
+  readCommittedDeployment: (attempt: DeploymentAttempt, evidence: FunctionDeployEvidence) => Promise<unknown>,
 ) {
   if (!evidence) throw new ApiError(502, "stage_one_deploy_unverified", "Function deployment could not be verified");
-  let result: Awaited<ReturnType<RpcClient["rpc"]>>;
+  let result: Awaited<ReturnType<RpcClient["rpc"]>> | undefined;
   try {
     result = await admin.rpc("app_api_stage_one_finalize_deploy", {
       p_environment_id: attempt.environmentId, p_app_id: attempt.appId, p_user_id: attempt.userId,
@@ -95,15 +97,21 @@ export async function finishStageOneDeployment(
       p_caller: enrollment.caller, p_signing_key: enrollment.signingKey, p_evidence: evidence, p_deployment: deployment,
     });
   } catch {
-    throw unknownReceiptOutcome();
+    // Transport failure can race a transaction that already committed.
   }
-  const { data, error } = result;
+  const { data, error } = result ?? {};
   if (error?.code === "PT403") throw new ApiError(403, "app_admin_required", "This operation requires app admin access");
   if (error?.code === "PT409" || /^23[0-9A-Z]{3}$/.test(error?.code ?? "")) {
     throw new ApiError(409, "stage_one_deploy_receipt_conflict", "App deployment receipt could not be committed");
   }
-  if (error || !data) throw unknownReceiptOutcome();
-  return data;
+  if (!error && data) return data;
+  try {
+    const committed = await readCommittedDeployment(attempt, evidence);
+    if (committed) return committed;
+  } catch {
+    // When a read also fails, keep the attempt fenced for reconciliation.
+  }
+  throw unknownReceiptOutcome();
 }
 
 function unknownReceiptOutcome() {

@@ -117,6 +117,7 @@ import {
   deployUnavailable,
   needsDatabase,
   parseAppDeployDeclaration,
+  isContainerKind,
   parseArtifactVerification,
   parseDeployToken,
   parseDeployedImage,
@@ -1418,7 +1419,7 @@ export function makeAppsRepo(host: any) {
       // app is not visible to the caller → surface null so the route 404s.
       const { data: found, error: selErr } = await supabase
         .from("apps")
-        .select("id, infra_profile, copy_deployment_pending, slug, app_code, function_naming_mode, uses_app_code_domain, provision_status, runtime, auth_mode, fc_status, fc_function_name, fc_region, deploy_started_at, deploy_token, deployed_revision")
+        .select("id, infra_profile, copy_deployment_pending, slug, app_code, function_naming_mode, uses_app_code_domain, provision_status, runtime, auth_mode, fc_status, fc_function_name, fc_region, deploy_started_at, deploy_token, deployed_revision, deploy_attempt_id")
         .eq("id", appId)
         .maybeSingle();
       if (selErr) throw selErr;
@@ -1460,21 +1461,38 @@ export function makeAppsRepo(host: any) {
       if (!cloud.startDeploy) throw deployUnavailable(cloud.deployUnavailableReason);
       const writer = await this.appDeployWriter(existing);
       const lifecycleAdmin = await serviceRoleClient("app deployment lifecycle");
-      await lifecycleRpc(lifecycleAdmin, "begin_app_lifecycle", { p_app_id: appId, p_kind: "deploy", p_token: input.preflightToken });
+      const stageOne = readStageOneManagementConfig();
+      const scopedArchive = !!stageOne && !isContainerKind(declaredBuildKind);
+      const archiveAttemptId = scopedArchive ? existing.deploy_attempt_id : undefined;
+      if (scopedArchive && !archiveAttemptId) {
+        throw new ApiError(409, "stage_one_deploy_attempt_required", "An App archive requires a current deploy preflight");
+      }
+      const lifecycle = await lifecycleRpc(lifecycleAdmin, "begin_app_lifecycle", { p_app_id: appId, p_kind: "deploy", p_token: input.preflightToken });
       const deployToken = input.preflightToken;
       const deployStartedAt = new Date().toISOString();
       try {
+        if (archiveAttemptId) {
+          const { data, error } = await lifecycleAdmin.from("app_lifecycle_operations")
+            .update({ snapshot: { ...lifecycle.snapshot, archiveAttemptId } })
+            .eq("id", lifecycle.id).eq("app_id", appId).eq("token", deployToken).eq("status", "pending")
+            .select("id").maybeSingle();
+          if (error || !data) throw new ApiError(409, "stage_one_deploy_archive_conflict", "App archive attempt could not be reserved");
+        }
         const r = await cloud.startDeploy({
           ...appFunctionTargetFromRow(existing),
           appId,
           region: existing.fc_region || appsRegion(envFor(existing)),
           fcFunctionName: existing.fc_function_name,
           buildKind: declaredBuildKind,
+          ...(archiveAttemptId ? { archiveAttemptId } : {}),
           gitCommitSha,
           // Only consulted when a function is first minted, so an app that has
           // already deployed keeps the name stored on its row.
           slug: existing.slug,
         });
+        if (archiveAttemptId && r.ossObjectName !== appOssObjectName(appId, archiveAttemptId)) {
+          throw new ApiError(409, "stage_one_deploy_archive_conflict", "App archive upload did not match the reserved attempt");
+        }
         let update = writer
           .from("apps")
           .update({
@@ -1568,11 +1586,12 @@ export function makeAppsRepo(host: any) {
       if (!info) return null;
       assertNoUnexpectedOriginEntries(info.originSecurity);
       verifyAppDeployPreflight(deployToken, appId, revision, declaration, info.currentDeployment);
-      if (forge.hostsRepo(existing)) await forge.deployGuard(existing, "finalize", { revision, gitCommitSha });
+      const forgeHosted = forge.hostsRepo(existing);
+      if (forgeHosted) await forge.deployGuard(existing, "finalize", { revision, gitCommitSha });
       const writer = await this.appDeployWriter(existing);
       const lifecycleAdmin = await serviceRoleClient("app deployment lifecycle");
       let { data: lifecycle, error: lifecycleError } = await lifecycleAdmin.from("app_lifecycle_operations")
-        .select("id, token, kind, status").eq("app_id", appId).neq("status", "succeeded").maybeSingle();
+        .select("id, token, kind, status, snapshot").eq("app_id", appId).neq("status", "succeeded").maybeSingle();
       if (lifecycleError) throw lifecycleError;
       if (!lifecycle) lifecycle = await lifecycleRpc(lifecycleAdmin, "begin_app_lifecycle", { p_app_id: appId, p_kind: "deploy", p_token: deployToken });
       if (!lifecycle || lifecycle.kind !== "deploy" || lifecycle.token !== deployToken) throw new ApiError(409, "lifecycle_conflict", "this deploy no longer owns the app lifecycle");
@@ -1591,11 +1610,18 @@ export function makeAppsRepo(host: any) {
       try {
         const stageOne = readStageOneManagementConfig();
         const enrollment = stageOne
-          ? await readStageOneDeploymentEnrollment(lifecycleAdmin, stageOne.environmentId, appId, gitCommitSha, revision)
+          ? await readStageOneDeploymentEnrollment(lifecycleAdmin, stageOne.environmentId, appId,
+            forgeHosted ? gitCommitSha : revision.toLowerCase(), revision)
           : null;
         if (enrollment && !existing.deploy_attempt_id) {
           throw new ApiError(409, "stage_one_deploy_attempt_required", "An enrolled App requires a current deploy preflight");
         }
+        const archiveAttemptId = lifecycle.snapshot?.archiveAttemptId;
+        if ((archiveAttemptId && archiveAttemptId !== existing.deploy_attempt_id) ||
+          (enrollment && !isContainerKind(declaration.build.kind) && !archiveAttemptId)) {
+          throw new ApiError(409, "stage_one_deploy_archive_conflict", "App archive requires a new deployment reservation");
+        }
+        const deployedGitSha = enrollment && !forgeHosted ? null : gitCommitSha;
         // Convenience env for the app's own code. The login wall does not
         // depend on it: the proxy gateway enforces the wall before a request
         // reaches the function at all, so an app that has never been redeployed
@@ -1647,7 +1673,7 @@ export function makeAppsRepo(host: any) {
           orgId,
           appType: existing.type,
           fcFunctionName: existing.fc_function_name,
-          ossObjectName: appOssObjectName(appId),
+          ossObjectName: appOssObjectName(appId, archiveAttemptId),
           platformAuthEnv,
           ...(enrollment ? { stageOneEnv: enrollment.env } : {}),
           // Both are platform-injected env; finalizeDeploy merges this map
@@ -1664,14 +1690,15 @@ export function makeAppsRepo(host: any) {
           // The repo's migrations/*.sql at the built revision; run before the
           // function is touched (app-migrations.ts).
           migrations,
-          gitCommitSha: gitCommitSha ?? null,
+          gitCommitSha: deployedGitSha,
         });
         const deployment = {
           fc_status: "live",
           uses_app_code_domain: usesAppCodeDomain,
           fc_endpoint: r.fcEndpoint,
           // Both until P3.4 drops git_commit_sha (an older FC reads it).
-          ...(gitCommitSha ? { deployed_revision: gitCommitSha, git_commit_sha: gitCommitSha } : {}),
+          ...(enrollment ? { deployed_revision: enrollment.appRevision, git_commit_sha: deployedGitSha }
+            : deployedGitSha ? { deployed_revision: deployedGitSha, git_commit_sha: deployedGitSha } : {}),
           // What is now running, as opposed to what the deploy set out to
           // build. They differ when an app's declaration changed mid-deploy.
           runtime: declaration.build.kind,
@@ -1722,7 +1749,20 @@ export function makeAppsRepo(host: any) {
             functionName: existing.fc_function_name,
             attemptId: existing.deploy_attempt_id,
             buildRevision: revision,
-          }, enrollment, r.deploymentEvidence, deployment);
+          }, enrollment, r.deploymentEvidence, deployment, async (attempt, evidence) => {
+            const { data: receipt, error } = await lifecycleAdmin.from("app_api_stage_one_deploy_receipts")
+              .select("operation_id").eq("operation_id", attempt.operationId).eq("attempt_id", attempt.attemptId)
+              .eq("environment_id", attempt.environmentId).eq("app_id", appId).eq("app_revision", enrollment.appRevision)
+              .eq("build_revision", attempt.buildRevision.toLowerCase()).eq("function_name", attempt.functionName)
+              .eq("provider_function_id", evidence.functionId).eq("provider_deploy_marker", evidence.deployMarker)
+              .eq("artifact_kind", evidence.artifactKind).eq("artifact_identity", evidence.artifactIdentity).maybeSingle();
+            if (error || !receipt) return null;
+            const { data, error: appError } = await supabase.from("apps").select(APP_COLUMNS)
+              .eq("id", appId).eq("deploy_attempt_id", attempt.attemptId).eq("deployed_revision", enrollment.appRevision)
+              .eq("fc_status", "live").eq("fc_function_name", attempt.functionName).eq("fc_endpoint", deployment.fc_endpoint)
+              .is("deploy_token", null).maybeSingle();
+            return appError ? null : data;
+          });
         } else {
           const { data, error } = await writer.from("apps").update(deployment)
             .eq("id", appId).eq("deploy_token", deployToken)
@@ -1736,6 +1776,9 @@ export function makeAppsRepo(host: any) {
         invalidateAppHosts({ id: appId, slug: existing.slug, appCode: existing.app_code, usesAppCodeDomain: row.uses_app_code_domain, customDomain: existing.custom_domain });
         return this.presentApp(row);
       } catch (e: any) {
+        // This attempt can still commit. A deploy_error write would discard
+        // the token needed to reconcile the surviving in-flight operation.
+        if (e?.providerOutcomeUnknown) throw e;
         await writer
           .from("apps")
           .update({
@@ -1745,7 +1788,7 @@ export function makeAppsRepo(host: any) {
             updated_at: new Date().toISOString(),
           })
           .eq("id", appId).eq("deploy_token", deployToken).eq("fc_status", "deploying");
-        if (!e?.providerOutcomeUnknown && !/timeout|timedout|etimedout|econnreset/i.test(String(e?.code ?? ""))) {
+        if (!/timeout|timedout|etimedout|econnreset/i.test(String(e?.code ?? ""))) {
           await lifecycleRpc(lifecycleAdmin, "finish_app_lifecycle", { p_operation_id: lifecycle.id, p_token: deployToken });
         }
         if (e instanceof ApiError) throw e;

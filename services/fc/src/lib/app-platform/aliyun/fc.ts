@@ -330,12 +330,23 @@ function isNotFound(e: any): boolean {
 // writes with up to four reads at the defaults and 3.5 s of backoff.
 const FUNCTION_WRITE_RUNTIME = { connectTimeout: 15_000, readTimeout: 90_000, autoretry: false, maxAttempts: 1 };
 const DEPLOY_MARKER = "TEAMCLU_DEPLOY_MARKER";
+async function readDeploymentProvider<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch {
+    // The write already completed or was reconciled. An unavailable read
+    // cannot distinguish a successful deployment from a failed update.
+    throw Object.assign(new Error("Function deployment readback unavailable"), { code: "FunctionReadbackUnavailable" });
+  }
+}
+
 function deploymentVerifier(client: any, functionName: string, expected: any): FunctionDeployVerifier {
   const marker = expected.environmentVariables[DEPLOY_MARKER];
   return async wait => {
     const deadline = Date.now() + (wait ? 120_000 : 0);
     for (;;) {
-      const current = (await client.getFunction(functionName, new $fc.GetFunctionRequest({})))?.body;
+      const current = await readDeploymentProvider(async () =>
+        (await client.getFunction(functionName, new $fc.GetFunctionRequest({})))?.body);
       const currentEnv = current?.environmentVariables;
       const noSurplusStageOneEnv = Object.keys(currentEnv ?? {}).every(key =>
         !key.startsWith("TEAMCLU_INTERNAL_API_") || Object.hasOwn(expected.environmentVariables, key));
@@ -346,7 +357,8 @@ function deploymentVerifier(client: any, functionName: string, expected: any): F
         if (typeof functionId === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(functionId)
           && typeof artifactIdentity === "string" && (digest || /^[0-9]{1,20}$/.test(artifactIdentity))) {
           if (!digest && !wait) {
-            const code = (await client.getFunctionCode(functionName, new $fc.GetFunctionCodeRequest({})))?.body;
+            const code = await readDeploymentProvider(async () =>
+              (await client.getFunctionCode(functionName, new $fc.GetFunctionCodeRequest({})))?.body);
             if (code?.checksum !== artifactIdentity) throw new Error("Function archive checksum mismatch");
           }
           return { functionId, deployMarker: marker, artifactKind: digest ? "image-sha256" : "fc-zip-checksum", artifactIdentity };

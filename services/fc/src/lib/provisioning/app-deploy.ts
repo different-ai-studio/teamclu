@@ -226,7 +226,9 @@ export function checkDeployInProgress(row: DeployProgressRow): "ok" | "stale" | 
 export function appFunctionName(appId: string, slug?: string | null): string {
   return resolveAppFunctionName({ appId, slug: slug ?? null });
 }
-export function appOssObjectName(appId: string): string { return `apps/${appId}/code.zip`; }
+export function appOssObjectName(appId: string, archiveAttemptId?: string): string {
+  return archiveAttemptId ? `apps/${appId}/deploys/${archiveAttemptId}/code.zip` : `apps/${appId}/code.zip`;
+}
 
 /**
  * 503 for a deploy attempt on a deployment that cannot provision.
@@ -299,6 +301,7 @@ export interface StartDeployInput {
    */
   buildKind?: string;
   gitCommitSha?: string | null;
+  archiveAttemptId?: string;
 }
 export interface StartDeployResult {
   fcFunctionName: string;
@@ -337,7 +340,7 @@ export async function startDeploy(deps: StartDeployDeps, input: StartDeployInput
     }
     return { ...base, image: await deps.mintImagePush(input.appId, input.gitCommitSha) };
   }
-  const ossObjectName = appOssObjectName(input.appId);
+  const ossObjectName = appOssObjectName(input.appId, input.archiveAttemptId);
   const presignedPut = await deps.mintUploadUrl(ossObjectName);
   return { ...base, ossObjectName, presignedPut };
 }
@@ -682,7 +685,8 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
 
 function unverifiedFunctionDeployment(error: unknown) {
   // SDK errors can retain request bodies containing the entire App env.
-  const ambiguous = /timeout|timedout|econnreset/i.test(String((error as { code?: string })?.code ?? ""));
+  const code = String((error as { code?: string })?.code ?? "");
+  const ambiguous = code === "FunctionReadbackUnavailable" || /timeout|timedout|econnreset|econnaborted/i.test(code);
   return Object.assign(new ApiError(502, "stage_one_deploy_unverified", "Function deployment could not be verified"),
     { providerOutcomeUnknown: ambiguous });
 }

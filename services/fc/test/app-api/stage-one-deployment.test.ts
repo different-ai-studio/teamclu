@@ -20,8 +20,12 @@ const declaration = { build: { kind: "node", output: ".output" }, start: {
   fcRuntime: "custom.debian10", command: ["/opt/nodejs20/bin/node"], args: ["server/index.mjs"], port: 9000, layers: ["Nodejs20:3"],
 } };
 
-type Mode = "verified" | "caller-only" | "off" | "unenrolled" | "wrong-password" | "wrong-key" | "surplus-key" | "failed" | "timeout" | "late-timeout" | "missing-status" | "wrong-revision" | "stale-marker" | "wrong-archive";
-for (const mode of ["verified", "caller-only", "off", "unenrolled", "wrong-password", "wrong-key", "surplus-key", "failed", "timeout", "late-timeout", "missing-status", "wrong-revision", "stale-marker", "wrong-archive"] satisfies Mode[]) {
+const modes = [
+  "verified", "caller-only", "off", "unenrolled", "wrong-password", "wrong-key", "surplus-key", "failed",
+  "timeout", "late-timeout", "read-unavailable", "missing-status", "wrong-revision", "stale-marker", "wrong-archive",
+  "missing-upload", "previous-upload", "flag-changed", "loss-before-commit", "loss-after-commit", "loss-wrong-receipt",
+] as const;
+for (const mode of modes) {
   test(`normal App finalize Stage 1 receipt: ${mode}`, async t => {
     const restoreOrigin = installOriginEnv();
     t.after(restoreOrigin);
@@ -41,12 +45,15 @@ for (const mode of ["verified", "caller-only", "off", "unenrolled", "wrong-passw
     let readbacks = 0;
     let readyBeforeOrigin = false;
     let writes = 0;
+    const uploadUrls = new Map<string, string>();
+    const uploaded = new Set<string>([`apps/${appId}/code.zip`]);
     const ops = makeFcOps({
       async getFunction(functionName: string) {
         if (!body) throw { statusCode: 404 };
         readbacks++;
         assert.equal(functionName, body.functionName);
         if (mode === "timeout" || (mode === "late-timeout" && readbacks > 1)) throw Object.assign(new Error(secret), { code: "TimedOut" });
+        if (mode === "read-unavailable") throw new Error(secret);
         const env = { ...body.environmentVariables };
         if (mode === "wrong-password") env.TEAMCLU_INTERNAL_API_PASSWORD = "wrong";
         if (mode === "wrong-key") env.TEAMCLU_INTERNAL_API_JWKS = "{}";
@@ -61,8 +68,11 @@ for (const mode of ["verified", "caller-only", "off", "unenrolled", "wrong-passw
         } };
       },
       async createFunctionWithOptions(request: any) {
-        body = request.body;
         writes++;
+        if (!uploaded.has(request.body.code.ossObjectName)) {
+          throw Object.assign(new Error("provider archive details"), { code: "NoSuchKey" });
+        }
+        body = request.body;
       },
       async getFunctionCode(functionName: string) {
         assert.equal(functionName, body.functionName);
@@ -75,6 +85,18 @@ for (const mode of ["verified", "caller-only", "off", "unenrolled", "wrong-passw
     const db = appsSupabase({ appInsertDefaults: { app_code: "a-p35cg2kk6bh3", provision_status: "ready" }, appInsertId: appId });
     const baseRpc = db.rpc.bind(db);
     const ciphertext = seal(secretKind, secret);
+    const commit = async (args: any) => {
+      const { data } = await db.from("apps").update(args.p_deployment).eq("id", appId).select("*").single();
+      await db.from("app_api_stage_one_deploy_receipts").insert({
+        operation_id: args.p_operation_id, attempt_id: args.p_attempt_id, environment_id: args.p_environment_id,
+        app_id: appId, app_revision: args.p_deployment.deployed_revision, build_revision: args.p_build_revision,
+        function_name: args.p_function_name, provider_function_id: args.p_evidence.functionId,
+        provider_deploy_marker: mode === "loss-wrong-receipt" ? "f".repeat(32) : args.p_evidence.deployMarker,
+        artifact_kind: args.p_evidence.artifactKind, artifact_identity: args.p_evidence.artifactIdentity,
+      });
+      await baseRpc("finish_app_lifecycle", { p_operation_id: args.p_operation_id, p_token: args.p_token });
+      return data;
+    };
     db.rpc = async (name, args) => {
       readerCalls.push(name);
       if (name === "app_api_stage_one_deploy_enrollment") {
@@ -86,8 +108,9 @@ for (const mode of ["verified", "caller-only", "off", "unenrolled", "wrong-passw
       }
       if (name === "app_api_stage_one_finalize_deploy") {
         committed = args;
-        const { data } = await db.from("apps").update(args.p_deployment).eq("id", appId).select("*").single();
-        await baseRpc("finish_app_lifecycle", { p_operation_id: args.p_operation_id, p_token: args.p_token });
+        if (mode === "loss-before-commit") return { data: null, error: { code: "" } };
+        const data = await commit(args);
+        if (mode === "loss-after-commit" || mode === "loss-wrong-receipt") throw new Error("response lost");
         return { data, error: null };
       }
       return baseRpc(name, args);
@@ -95,7 +118,11 @@ for (const mode of ["verified", "caller-only", "off", "unenrolled", "wrong-passw
     const repo = appsRepo(db, {
       readAppOriginSecurity: async () => ({ status: "protected", internetUrlDisabled: true, customDomainAuth: "jwt", httpsOnly: false, driftFields: [] }),
       readRuntimeCatalog: async () => ({ candidates: [{ arn: "acs:fc:cn-hangzhou:official:layers/Nodejs20/versions/3", region: "cn-hangzhou", compatibleRuntime: ["custom.debian10"], teamcluDeployable: "teamcluDeployable" }], sourceStatus: { officialLayers: { complete: true } } }),
-      startDeploy: (input: any) => startDeploy({ mintUploadUrl: async () => "https://oss.test/put" }, input),
+      startDeploy: (input: any) => startDeploy({ mintUploadUrl: async key => {
+        const url = `https://oss.test/${key}?signature=fixture`;
+        uploadUrls.set(url, key);
+        return url;
+      } }, input),
       finalizeDeploy: (input: any) => finalizeDeploy({ readOriginAuth: () => ORIGIN_CONFIG, fcOps: {
         ensureFunction: ops.ensureFunction.bind(ops),
         waitUntilReady: ops.waitUntilReady.bind(ops),
@@ -107,20 +134,46 @@ for (const mode of ["verified", "caller-only", "off", "unenrolled", "wrong-passw
       } }, input),
     });
     const app = await repo.createApp({ teamId: "team-1", name: "App", type: "static_web", localOnly: true });
-    const preflight = await repo.preflightAppDeploy(app.id, { revision, declaration });
-    await repo.deployApp(app.id, { revision, declaration, gitCommitSha, preflightToken: preflight.token });
-    const finish = () => repo.finalizeDeploy(app.id, { revision, declaration, gitCommitSha, deployToken: preflight.token });
-    if (["verified", "caller-only", "off", "unenrolled"].includes(mode)) {
+    const source = { revision, declaration, ...(mode === "off" ? { gitCommitSha } : {}) };
+    const reserve = async () => {
+      const preflight = await repo.preflightAppDeploy(app.id, source);
+      const started = await repo.deployApp(app.id, { ...source, preflightToken: preflight.token });
+      return { preflight, started };
+    };
+    let previous: Awaited<ReturnType<typeof reserve>> | undefined;
+    if (mode === "previous-upload") {
+      previous = await reserve();
+      const { data: active } = await db.from("app_lifecycle_operations").select("*").eq("token", previous.preflight.token).single();
+      await baseRpc("finish_app_lifecycle", { p_operation_id: active.id, p_token: active.token });
+      await db.from("apps").update({ fc_status: "deploy_error", deploy_token: null }).eq("id", app.id);
+    }
+    const { preflight, started } = await reserve();
+    const expectedKey = mode === "off" ? `apps/${appId}/code.zip` : `apps/${appId}/deploys/${preflight.attemptId}/code.zip`;
+    assert.equal(started.ossObjectName, expectedKey);
+    if (previous) {
+      const oldKey = uploadUrls.get(previous.started.presignedPut!)!;
+      assert.notEqual(oldKey, expectedKey);
+      uploaded.add(oldKey);
+    } else if (mode !== "missing-upload") {
+      uploaded.add(uploadUrls.get(started.presignedPut!)!);
+    }
+    if (mode === "flag-changed") process.env.APP_API_STAGE_ONE_ENABLED = "false";
+    const { data: beforeFinalize } = await db.from("apps").select("deploy_started_at").eq("id", appId).single();
+    const finish = () => repo.finalizeDeploy(app.id, { ...source, deployToken: preflight.token });
+    if (["verified", "caller-only", "off", "unenrolled", "flag-changed", "loss-after-commit"].includes(mode)) {
       const live = await finish();
       assert.equal(live.fcStatus, "live");
-      assert.equal(live.gitCommitSha, gitCommitSha);
+      assert.equal(live.gitCommitSha, mode === "off" ? gitCommitSha : null);
+      assert.equal(body.code.ossObjectName, expectedKey);
       assert.equal(JSON.stringify(live).includes(secret), false);
-      if (mode === "verified" || mode === "caller-only") {
+      if (["verified", "caller-only", "loss-after-commit"].includes(mode)) {
         assert.ok(readyBeforeOrigin);
         assert.equal(readbacks, 2);
         assert.equal(body.environmentVariables.TEAMCLU_INTERNAL_API_USERNAME, `app-${callerId}`);
         assert.ok(body.environmentVariables.TEAMCLU_INTERNAL_API_PASSWORD === secret, "must inject original v1 password");
-        assert.equal(body.environmentVariables.TEAMCLU_INTERNAL_API_DEPLOY_REVISION, gitCommitSha);
+        assert.equal(body.environmentVariables.TEAMCLU_INTERNAL_API_DEPLOY_REVISION, revision);
+        assert.equal(committed.p_deployment.deployed_revision, revision);
+        assert.equal(committed.p_deployment.git_commit_sha, null);
         assert.equal(body.environmentVariables.TEAMCLU_INTERNAL_API_BUILD_REVISION, revision);
         assert.equal(committed.p_attempt_id, preflight.attemptId);
         assert.equal(committed.p_function_name, body.functionName);
@@ -130,7 +183,7 @@ for (const mode of ["verified", "caller-only", "off", "unenrolled", "wrong-passw
         const commitText = JSON.stringify(committed);
         assert.ok(!commitText.includes(secret) && !commitText.includes(ciphertext) &&
           !commitText.includes(publicKeyPem) && !commitText.includes("synthetic-short-lived-url.test"));
-        if (mode === "verified") {
+        if (mode !== "caller-only") {
           const jwks = JSON.parse(body.environmentVariables.TEAMCLU_INTERNAL_API_JWKS);
           assert.deepEqual(Object.keys(jwks.keys[0]).sort(), ["alg", "e", "kid", "kty", "n", "use"]);
           assert.equal(jwks.keys[0].kid, `${appId}-v1`);
@@ -146,16 +199,30 @@ for (const mode of ["verified", "caller-only", "off", "unenrolled", "wrong-passw
         assert.equal(Object.keys(body.environmentVariables).some(key => key.startsWith("TEAMCLU_INTERNAL_API_")), false);
       }
     } else {
+      const lost = mode === "loss-before-commit" || mode === "loss-wrong-receipt";
       await assert.rejects(finish, (error: any) =>
-        error.code === "stage_one_deploy_unverified" && !JSON.stringify(error).includes(secret));
-      assert.equal(committed, undefined);
-      assert.equal(readerCalls.includes("finish_app_lifecycle"), mode !== "timeout" && mode !== "late-timeout");
-      const failed = await repo.getApp(app.id);
-      assert.equal(failed.fcStatus, "deploy_error");
-      assert.equal(JSON.stringify(failed).includes(secret), false);
+        error.code === (lost ? "stage_one_deploy_receipt_unknown" : "stage_one_deploy_unverified") &&
+          !JSON.stringify(error).includes(secret));
+      assert.equal(!!committed, lost);
+      const inFlight = ["timeout", "late-timeout", "read-unavailable", "loss-before-commit"].includes(mode);
+      const { data: state } = await db.from("apps").select("*").eq("id", appId).single();
+      const { data: operation } = await db.from("app_lifecycle_operations").select("*").eq("token", preflight.token).single();
+      assert.equal(state.fc_status, inFlight ? "deploying" : mode === "loss-wrong-receipt" ? "live" : "deploy_error");
+      if (inFlight) {
+        assert.equal(state.deploy_token, preflight.token);
+        assert.equal(state.deploy_started_at, beforeFinalize.deploy_started_at);
+        assert.equal(operation.in_flight, true);
+        assert.equal(operation.status, "pending");
+        if (mode === "loss-before-commit") {
+          // The delayed transaction can still compare the original token and complete.
+          await commit(committed);
+          assert.equal((await repo.getApp(appId)).fcStatus, "live");
+        }
+      }
+      assert.equal(JSON.stringify(state).includes(secret), false);
     }
     assert.equal(writes, 1);
-    assert.equal(readerCalls.includes("app_api_stage_one_deploy_enrollment"), mode !== "off");
+    assert.equal(readerCalls.includes("app_api_stage_one_deploy_enrollment"), mode !== "off" && mode !== "flag-changed");
   });
 }
 

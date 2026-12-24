@@ -200,6 +200,7 @@ export function makeDeployDeps(profile?: InfraProfile) {
       appId: string;
       region: string;
       buildKind?: string;
+      archiveAttemptId?: string;
       gitCommitSha?: string | null;
     }) =>
       startDeployImpl(
