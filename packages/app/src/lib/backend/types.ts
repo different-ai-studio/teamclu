@@ -629,6 +629,9 @@ export interface TeamCredits {
   balanceCredits: number;
   usedCredits: number;
   period: { range: string; startUtc: string; endUtc: string };
+  /** True when the wallet is below the low-balance threshold. */
+  lowBalance?: boolean;
+  lowBalanceThresholdCredits?: number | null;
 }
 
 export interface CreditLedgerEntry {

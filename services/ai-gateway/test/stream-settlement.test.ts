@@ -48,6 +48,12 @@ function ledgerSql() {
       return Promise.resolve([{ id: "22222222-2222-4222-8222-222222222222", actor_type: "member" }]);
     }
     if (q.includes("select balance_credits")) return Promise.resolve([{ balance_credits: "999999999999" }]);
+    if (q.includes("insert into amux.team_credit_balance")) {
+      return Promise.resolve([{ balance_credits: "999999999999" }]);
+    }
+    if (q.includes("low_balance_alerted") || q.includes("low_balance_credits")) {
+      return Promise.resolve([]);
+    }
     if (q.includes("insert into amux.credit_reservation")) {
       ops.push("reserve");
       state.held = vals[2] as number;

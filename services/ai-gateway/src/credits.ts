@@ -2,6 +2,96 @@ import type { Queryable, Sql } from "./db.js";
 import { periodStart, type Period } from "./period.js";
 
 /**
+ * UI「积分」vs stored credits. Must stay aligned with
+ * `packages/app/src/lib/ui/credit-points.ts`: changing one without the other
+ * makes the 1000-point alert fire at the wrong wallet size.
+ */
+export const CREDITS_PER_POINT = 100_000;
+/** Default low-balance alert, in UI points (#2656). */
+export const DEFAULT_LOW_BALANCE_POINTS = 1000;
+export const DEFAULT_LOW_BALANCE_CREDITS = DEFAULT_LOW_BALANCE_POINTS * CREDITS_PER_POINT;
+
+export type LowBalanceTransition = "claim" | "reset" | "none";
+
+/**
+ * One alert per downward crossing. Staying below the threshold does nothing;
+ * recovering to the threshold (or above) ends the episode so a later drop
+ * can alert again. A team that is already below at deploy time never
+ * "crosses", so it is not retroactively notified.
+ */
+export function lowBalanceTransition(
+  previousCredits: number,
+  nextCredits: number,
+  thresholdCredits: number,
+  alreadyAlerted: boolean,
+): LowBalanceTransition {
+  if (nextCredits >= thresholdCredits) return alreadyAlerted ? "reset" : "none";
+  if (previousCredits >= thresholdCredits && nextCredits < thresholdCredits && !alreadyAlerted) {
+    return "claim";
+  }
+  return "none";
+}
+
+async function thresholdCreditsFor(tx: Queryable, teamId: string): Promise<number> {
+  const [row] = await tx<{ low_balance_credits: string | null }[]>`
+    select low_balance_credits::text as low_balance_credits
+      from amux.team_credit_settings
+     where team_id = ${teamId}::uuid`;
+  if (row?.low_balance_credits == null) return DEFAULT_LOW_BALANCE_CREDITS;
+  const n = Number(row.low_balance_credits);
+  return Number.isFinite(n) ? n : DEFAULT_LOW_BALANCE_CREDITS;
+}
+
+async function syncLowBalanceAlert(
+  tx: Queryable,
+  teamId: string,
+  previousCredits: number,
+  nextCredits: number,
+): Promise<void> {
+  const [flag] = await tx<{ low_balance_alerted: boolean }[]>`
+    select low_balance_alerted from amux.team_credit_balance
+     where team_id = ${teamId}::uuid`;
+  const threshold = await thresholdCreditsFor(tx, teamId);
+  const transition = lowBalanceTransition(
+    previousCredits,
+    nextCredits,
+    threshold,
+    flag?.low_balance_alerted === true,
+  );
+  if (transition === "claim") {
+    await tx`
+      update amux.team_credit_balance
+         set low_balance_alerted = true,
+             low_balance_alert_pending = true,
+             low_balance_alert_claimed_at = null
+       where team_id = ${teamId}::uuid
+         and low_balance_alerted = false`;
+  } else if (transition === "reset") {
+    await tx`
+      update amux.team_credit_balance
+         set low_balance_alerted = false,
+             low_balance_alert_pending = false,
+             low_balance_alert_claimed_at = null
+       where team_id = ${teamId}::uuid`;
+  }
+}
+
+/** Settlement must not fail if the alert columns are not migrated yet. */
+async function syncLowBalanceAlertSafe(
+  tx: Queryable,
+  teamId: string,
+  previousCredits: number,
+  nextCredits: number,
+): Promise<void> {
+  try {
+    await syncLowBalanceAlert(tx, teamId, previousCredits, nextCredits);
+  } catch (err) {
+    if ((err as { code?: string })?.code === "42703") return;
+    throw err;
+  }
+}
+
+/**
  * Credits enforcement: reserve before the upstream call, settle after it.
  *
  * The naive shape — check the balance, call upstream, subtract — overspends
@@ -59,12 +149,20 @@ async function grantSignupInTx(tx: Queryable, teamId: string): Promise<void> {
       returning id`;
     if (inserted.length === 0) return; // already granted; balance is authoritative
 
-    await tx`
+    const [before] = await tx<{ balance_credits: string }[]>`
+      select balance_credits from amux.team_credit_balance
+       where team_id = ${teamId}::uuid
+         for update`;
+    const previous = before ? Number(before.balance_credits) : 0;
+    const [after] = await tx<{ balance_credits: string }[]>`
       insert into amux.team_credit_balance (team_id, balance_credits)
       values (${teamId}::uuid, ${SIGNUP_GRANT_CREDITS})
       on conflict (team_id) do update
         set balance_credits = amux.team_credit_balance.balance_credits + ${SIGNUP_GRANT_CREDITS},
-            updated_at = now()`;
+            updated_at = now()
+      returning balance_credits`;
+    const next = after ? Number(after.balance_credits) : previous + SIGNUP_GRANT_CREDITS;
+    await syncLowBalanceAlertSafe(tx, teamId, previous, next);
   } catch (err) {
     // The team vanished between the membership check and here. Fall through
     // with no balance, which reads as `insufficient_credits` — refusing to
@@ -203,18 +301,26 @@ export type SettleInput = {
 export async function settle(sql: Sql, input: SettleInput): Promise<void> {
   await sql.begin(async (tx) => {
     if (input.credits > 0) {
-      await tx`
+      const [before] = await tx<{ balance_credits: string }[]>`
+        select balance_credits from amux.team_credit_balance
+         where team_id = ${input.teamId}::uuid
+           for update`;
+      const previous = before ? Number(before.balance_credits) : 0;
+      const [after] = await tx<{ balance_credits: string }[]>`
         insert into amux.team_credit_balance (team_id, balance_credits)
         values (${input.teamId}::uuid, ${-input.credits})
         on conflict (team_id) do update
           set balance_credits = amux.team_credit_balance.balance_credits - ${input.credits},
-              updated_at = now()`;
+              updated_at = now()
+        returning balance_credits`;
       await tx`
         insert into amux.credit_ledger
           (team_id, actor_id, kind, amount_credits, usage_log_id)
         values
           (${input.teamId}::uuid, ${input.actorId}::uuid, 'usage',
            ${-input.credits}, ${input.usageLogId}::uuid)`;
+      const next = after ? Number(after.balance_credits) : previous - input.credits;
+      await syncLowBalanceAlertSafe(tx, input.teamId, previous, next);
     }
     if (input.reservationId) {
       await tx`
@@ -297,6 +403,11 @@ export async function topUp(sql: Sql, input: TopUpInput): Promise<TopUpResult> {
       return { applied: false, balanceCredits: Number(row?.balance_credits ?? 0) };
     }
 
+    const [before] = await tx<{ balance_credits: string }[]>`
+      select balance_credits from amux.team_credit_balance
+       where team_id = ${input.teamId}::uuid
+         for update`;
+    const previous = before ? Number(before.balance_credits) : 0;
     const [row] = await tx<{ balance_credits: string }[]>`
       insert into amux.team_credit_balance (team_id, balance_credits)
       values (${input.teamId}::uuid, ${input.amountCredits})
@@ -304,7 +415,9 @@ export async function topUp(sql: Sql, input: TopUpInput): Promise<TopUpResult> {
         set balance_credits = amux.team_credit_balance.balance_credits + ${input.amountCredits},
             updated_at = now()
       returning balance_credits`;
-    return { applied: true, balanceCredits: Number(row.balance_credits) };
+    const next = Number(row.balance_credits);
+    await syncLowBalanceAlertSafe(tx, input.teamId, previous, next);
+    return { applied: true, balanceCredits: next };
   });
 }
 
@@ -451,6 +564,76 @@ export async function orgCredits(sql: Sql, orgId: string): Promise<OrgCredits> {
     balanceCredits: Number(r.balance),
   }));
   return { orgId, balanceCredits: teams.reduce((s, t) => s + t.balanceCredits, 0), teams };
+}
+
+export type LowBalanceAlertClaim = {
+  teamId: string;
+  balanceCredits: number;
+  thresholdCredits: number;
+};
+
+/**
+ * Lease pending low-balance alerts for FC to deliver. `skip locked` lets two
+ * replicas drain without waiting on each other; a claim older than two
+ * minutes is treated as abandoned so a crashed replica cannot strand it.
+ */
+export async function claimLowBalanceAlerts(sql: Sql, limit = 50): Promise<LowBalanceAlertClaim[]> {
+  return sql.begin(async (tx) => {
+    const rows = await tx<{
+      team_id: string;
+      balance_credits: string;
+      threshold_credits: string;
+    }[]>`
+      with picked as (
+        select b.team_id
+          from amux.team_credit_balance b
+         where b.low_balance_alert_pending
+           and (b.low_balance_alert_claimed_at is null
+                or b.low_balance_alert_claimed_at < now() - interval '2 minutes')
+         order by b.updated_at
+         limit ${limit}
+         for update skip locked
+      )
+      update amux.team_credit_balance b
+         set low_balance_alert_claimed_at = now()
+        from picked
+       where b.team_id = picked.team_id
+      returning b.team_id,
+                b.balance_credits::text as balance_credits,
+                coalesce(
+                  (select s.low_balance_credits from amux.team_credit_settings s
+                    where s.team_id = b.team_id),
+                  ${DEFAULT_LOW_BALANCE_CREDITS}
+                )::text as threshold_credits`;
+    return rows.map((r) => ({
+      teamId: r.team_id,
+      balanceCredits: Number(r.balance_credits),
+      thresholdCredits: Number(r.threshold_credits),
+    }));
+  });
+}
+
+export async function ackLowBalanceAlerts(sql: Sql, teamIds: readonly string[]): Promise<number> {
+  if (teamIds.length === 0) return 0;
+  const rows = await sql`
+    update amux.team_credit_balance
+       set low_balance_alert_pending = false,
+           low_balance_alert_claimed_at = null
+     where team_id = any(${teamIds as string[]}::uuid[])
+       and low_balance_alert_pending
+    returning team_id`;
+  return rows.length;
+}
+
+export async function releaseLowBalanceAlerts(sql: Sql, teamIds: readonly string[]): Promise<number> {
+  if (teamIds.length === 0) return 0;
+  const rows = await sql`
+    update amux.team_credit_balance
+       set low_balance_alert_claimed_at = null
+     where team_id = any(${teamIds as string[]}::uuid[])
+       and low_balance_alert_pending
+    returning team_id`;
+  return rows.length;
 }
 
 export async function orgOwnsTeam(sql: Sql, orgId: string, teamId: string): Promise<boolean> {
