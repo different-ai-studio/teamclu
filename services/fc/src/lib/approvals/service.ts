@@ -45,7 +45,12 @@ export interface ApprovalStore {
   insertRequest(row: Omit<RequestRow, "id" | "created_at" | "decided_by_actor_id" | "decided_at"
     | "decision_note" | "executed_at" | "result_summary">): Promise<RequestRow>;
   getRequest(teamId: string, id: string): Promise<RequestRow | null>;
-  listRequests(teamId: string, opts: { statuses?: string[]; limit: number }): Promise<RequestRow[]>;
+  listRequests(teamId: string, opts: {
+    statuses?: string[];
+    limit: number;
+    requesterUserId?: string | null;
+    agentActorId?: string | null;
+  }): Promise<RequestRow[]>;
   settle(teamId: string): Promise<void>;
   claim(id: string, userId: string, actorId: string, note: string | null): Promise<string>;
   reject(id: string, userId: string, actorId: string, note: string | null): Promise<string>;
@@ -207,7 +212,15 @@ export function makeApprovalService(deps: ServiceDeps) {
             await store.finish(requestId, "stale", { reason: "data_changed", current });
           } else if (current) {
             const out = await executeWrite(send, t, action.write_request, req.params, requestId);
-            await store.finish(requestId, out.status, out);
+            try {
+              await store.finish(requestId, out.status, out);
+            } catch {
+              try {
+                await store.finish(requestId, out.status, out);
+              } catch {
+                // Leave the row executing so settle can mark it unknown.
+              }
+            }
           }
         }
       } catch {
@@ -222,6 +235,8 @@ export function makeApprovalService(deps: ServiceDeps) {
       const note = noteOf(body);
       if (!note) throw new ApiError(400, "validation_failed", "note is required when rejecting");
       await store.settle(teamId);
+      const req = await store.getRequest(teamId, requestId);
+      if (!req) throw new ApiError(404, "not_found", "approval request not found");
       const outcome = await store.reject(requestId, me.userId, me.actorId, note);
       if (outcome !== "rejected") throw claimError(outcome);
       return view((await store.getRequest(teamId, requestId))!);
@@ -240,7 +255,11 @@ export function makeApprovalService(deps: ServiceDeps) {
       if (!caller.actorId) throw new ApiError(403, "forbidden", "not a member of this team");
       await store.settle(teamId);
       if (which === "mine") {
-        const rows = await store.listRequests(teamId, { limit: 200 });
+        const rows = await store.listRequests(teamId, {
+          limit: 200,
+          agentActorId: caller.actorId,
+          requesterUserId: caller.actorType === "member" ? caller.userId : null,
+        });
         const mine = rows.filter(
           (r) => r.agent_actor_id === caller.actorId || (caller.userId && r.requester_user_id === caller.userId && caller.actorType === "member"),
         );

@@ -30,11 +30,13 @@ const people: Record<string, Who> = {
   lead: { userId: "u-lead", actorId: "a-lead", actorType: "member" },
 };
 
-function world(opts: { currentPhone?: string; writeStatus?: number; noOtherApprover?: boolean } = {}) {
+function world(opts: { currentPhone?: string; writeStatus?: number; noOtherApprover?: boolean; finishThrowsOnce?: boolean } = {}) {
   let caller: Who = people.agent;
   let phone = opts.currentPhone ?? "13800000000";
   const rows = new Map<string, RequestRow>();
   const writes: OutboundRequest[] = [];
+  const rejectCalls: string[] = [];
+  let finishCalls = 0;
   const store: ApprovalStore = {
     callerIdentity: async () => caller,
     isTeamAdmin: async () => false,
@@ -56,8 +58,22 @@ function world(opts: { currentPhone?: string; writeStatus?: number; noOtherAppro
       rows.set(full.id, full);
       return full;
     },
-    getRequest: async (_t, id) => rows.get(id) ?? null,
-    listRequests: async () => [...rows.values()],
+    getRequest: async (teamId, id) => {
+      const row = rows.get(id);
+      return row && row.team_id === teamId ? row : null;
+    },
+    listRequests: async (_t, opts) => {
+      let list = [...rows.values()];
+      if (opts.statuses) list = list.filter((r) => opts.statuses!.includes(r.status));
+      if (opts.requesterUserId || opts.agentActorId) {
+        list = list.filter(
+          (r) =>
+            (opts.agentActorId && r.agent_actor_id === opts.agentActorId) ||
+            (opts.requesterUserId && r.requester_user_id === opts.requesterUserId),
+        );
+      }
+      return list.slice(0, opts.limit);
+    },
     settle: async () => {},
     claim: async (id, userId, actorId) => {
       const r = rows.get(id);
@@ -69,11 +85,14 @@ function world(opts: { currentPhone?: string; writeStatus?: number; noOtherAppro
       return "claimed";
     },
     reject: async (id) => {
+      rejectCalls.push(id);
       const r = rows.get(id)!;
       rows.set(id, { ...r, status: "rejected" });
       return "rejected";
     },
     finish: async (id, status, result) => {
+      finishCalls += 1;
+      if (opts.finishThrowsOnce && finishCalls === 1) throw new Error("finish failed");
       const r = rows.get(id)!;
       if (r.status !== "executing") return false;
       rows.set(id, { ...r, status, result_summary: result });
@@ -87,9 +106,23 @@ function world(opts: { currentPhone?: string; writeStatus?: number; noOtherAppro
   };
   const service = makeApprovalService({ store, send, openSecret: () => "Bearer s", now: () => new Date("2026-12-24T00:00:00Z") });
   return {
-    service, rows, writes,
+    service, rows, writes, rejectCalls,
     as: (who: keyof typeof people) => (caller = people[who]),
     changePhone: (p: string) => (phone = p),
+    seedUnrelated: (n: number) => {
+      for (let i = 0; i < n; i++) {
+        const id = `other-${i + 1}`;
+        rows.set(id, {
+          id, team_id: TEAM, action_id: action.id, action_version: 1,
+          requester_user_id: "u-other", requester_actor_id: "a-other", agent_actor_id: null,
+          session_id: null, trigger_message_id: null,
+          params: { customerId: "C999", phone: "13700000000" }, before_values: { phone: "13600000000" },
+          reason: "other", status: "pending", decided_by_actor_id: null, decided_at: null, decision_note: null,
+          executed_at: null, result_summary: null, expires_at: "2026-12-25T00:00:00.000Z",
+          created_at: "2026-12-24T00:00:00Z",
+        });
+      }
+    },
   };
 }
 
@@ -169,4 +202,35 @@ test("a 5xx answer is recorded as unknown", async () => {
   const { request } = await w.service.submit(TEAM, submitBody);
   w.as("lead");
   assert.equal((await w.service.approve(TEAM, request.id, {})).status, "unknown");
+});
+
+test("rejecting a request that getRequest does not return for this team is 404", async () => {
+  const w = world();
+  const { request } = await w.service.submit(TEAM, submitBody);
+  w.as("lead");
+  await assert.rejects(
+    w.service.reject("team-other", request.id, { note: "no" }),
+    (e: any) => e.statusCode === 404 && e.code === "not_found",
+  );
+  assert.deepEqual(w.rejectCalls, []);
+  assert.equal(w.rows.get(request.id)!.status, "pending");
+});
+
+test("a finish error after a successful write does not record the request as failed", async () => {
+  const w = world({ finishThrowsOnce: true });
+  const { request } = await w.service.submit(TEAM, submitBody);
+  w.as("lead");
+  const done = await w.service.approve(TEAM, request.id, {});
+  assert.equal(w.writes.length, 1);
+  assert.notEqual(done.status, "failed");
+  assert.notEqual(w.rows.get(request.id)!.status, "failed");
+});
+
+test("list mine still returns the caller's request when 200 unrelated rows fill the team cap", async () => {
+  const w = world();
+  w.seedUnrelated(200);
+  const { request } = await w.service.submit(TEAM, submitBody);
+  w.as("requester");
+  const mine = await w.service.list(TEAM, "mine");
+  assert.equal(mine.some((r) => r.id === request.id), true);
 });
