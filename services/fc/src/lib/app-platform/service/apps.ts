@@ -1,3 +1,9 @@
+import {
+  finishStageOneDeployment,
+  readStageOneDeploymentEnrollment,
+  stripStageOneDeployEnv,
+} from "../../app-api/deploy-receipt.js";
+import { readStageOneManagementConfig } from "../../app-api/stage-one.js";
 import { getAppRdsEvidence, parseRdsWindow } from "../aliyun/rds-diagnostics.js";
 /**
  * The app platform's business operations: create, read, update and delete
@@ -1534,12 +1540,12 @@ export function makeAppsRepo(host: any) {
       // visible to the caller → surface null so the route 404s.
       const { data: found, error: selErr } = await supabase
         .from("apps")
-        .select("id, infra_profile, slug, app_code, function_naming_mode, uses_app_code_domain, deploy_use_app_code_domain, org_id, type, fc_function_name, fc_status, runtime, auth_mode, oauth_client_id, deploy_token, oss_bucket, custom_domain, deployed_revision")
+        .select("id, infra_profile, slug, app_code, function_naming_mode, uses_app_code_domain, deploy_use_app_code_domain, org_id, type, fc_function_name, fc_status, runtime, auth_mode, oauth_client_id, deploy_token, oss_bucket, custom_domain, deployed_revision, deploy_attempt_id")
         .eq("id", appId)
         .maybeSingle();
       if (selErr) throw selErr;
       if (!found) return null;
-      await this.requireVisibleAppAdmin(found);
+      const { callerUserId } = await this.requireVisibleAppAdmin(found);
       const existing = await withRepo(found);
       if (!existing.deploy_token || existing.deploy_token !== deployToken) {
         throw new ApiError(409, "deploy_token_mismatch", "deployToken does not match the in-progress deploy");
@@ -1583,6 +1589,13 @@ export function makeAppsRepo(host: any) {
       const { error: flightError } = await lifecycleAdmin.from("app_lifecycle_operations").update({ in_flight: true, updated_at: new Date().toISOString() }).eq("id", lifecycle.id).neq("status", "succeeded");
       if (flightError) throw flightError;
       try {
+        const stageOne = readStageOneManagementConfig();
+        const enrollment = stageOne
+          ? await readStageOneDeploymentEnrollment(lifecycleAdmin, stageOne.environmentId, appId, gitCommitSha, revision)
+          : null;
+        if (enrollment && !existing.deploy_attempt_id) {
+          throw new ApiError(409, "stage_one_deploy_attempt_required", "An enrolled App requires a current deploy preflight");
+        }
         // Convenience env for the app's own code. The login wall does not
         // depend on it: the proxy gateway enforces the wall before a request
         // reaches the function at all, so an app that has never been redeployed
@@ -1625,6 +1638,7 @@ export function makeAppsRepo(host: any) {
         // reading it earlier would ship the previous values under a deploy the
         // operator watched succeed after their change.
         const userEnv = await buildUserEnvForFinalize(appId);
+        if (stageOne) stripStageOneDeployEnv(userEnv);
         const envDeployedAt = new Date().toISOString();
         const r = await cloud.finalizeDeploy({
           ...appFunctionTargetFromRow(existing),
@@ -1635,6 +1649,7 @@ export function makeAppsRepo(host: any) {
           fcFunctionName: existing.fc_function_name,
           ossObjectName: appOssObjectName(appId),
           platformAuthEnv,
+          ...(enrollment ? { stageOneEnv: enrollment.env } : {}),
           // Both are platform-injected env; finalizeDeploy merges this map
           // whole, so the action env rides it whether or not storage is on.
           storageEnv: storageEnv || actionEnv ? { ...storageEnv, ...actionEnv } : undefined,
@@ -1651,59 +1666,72 @@ export function makeAppsRepo(host: any) {
           migrations,
           gitCommitSha: gitCommitSha ?? null,
         });
-        const { data: row, error: updErr } = await writer
-          .from("apps")
-          .update({
-            fc_status: "live",
-            uses_app_code_domain: usesAppCodeDomain,
-            fc_endpoint: r.fcEndpoint,
-            // Both until P3.4 drops git_commit_sha (an older FC reads it).
-            ...(gitCommitSha ? { deployed_revision: gitCommitSha, git_commit_sha: gitCommitSha } : {}),
-            // What is now running, as opposed to what the deploy set out to
-            // build. They differ when an app's declaration changed mid-deploy.
-            runtime: declaration.build.kind,
-            start_spec: declaration.start,
-            artifact_verification: artifactVerification,
-            // The function that just went live carries this auth_mode's env.
-            // Recording it here is what lets `authModePendingRedeploy` clear —
-            // and what makes the pending state a property of the row rather
-            // than of one desktop's memory.
-            deployed_auth_mode: existing.auth_mode ?? "none",
-            // And the type this finalize actually built with — the value read
-            // above and handed to needsDatabase, not whatever the row says by
-            // now: a PATCH that lands while the function is being written did
-            // not reach it. Clears `typePendingRedeploy`.
-            deployed_type: existing.type,
-            // Same idea for the environment: what is baked into the function
-            // that just went live. Compared against env_updated_at to tell the
-            // operator their last env change is not live yet.
-            env_deployed_at: envDeployedAt,
-            // Backfill for rows created before createApp settled the tenant.
-            //
-            // This used to be gated on `needsDatabase(existing.type)`, because
-            // org_id then meant "the org database this app's schema lives in"
-            // and a static app has no schema anywhere. Under the live-tenant
-            // meaning (20260923200000) every app has a tenant, static ones
-            // included — they have a login wall like any other.
-            //
-            // The data plane does not get confused by that: it gates on the
-            // app TYPE before it ever reads org_id (the `app_has_no_database`
-            // 409 above the read in appDataTarget, and the same check in
-            // app-deploy), so a non-null org_id on a static app never sends
-            // anyone looking for a schema.
-            ...(orgId ? { org_id: orgId } : {}),
-            provision_error: null,
-            deploy_token: null,
-            deploy_use_app_code_domain: null,
-            deploy_started_at: null,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", appId).eq("deploy_token", deployToken)
-          .select(APP_COLUMNS)
-          .maybeSingle();
-        if (updErr) throw updErr;
-        if (!row) throw new ApiError(409, "deploy_token_mismatch", "deployToken no longer owns the in-progress deploy");
-        await lifecycleRpc(lifecycleAdmin, "finish_app_lifecycle", { p_operation_id: lifecycle.id, p_token: deployToken });
+        const deployment = {
+          fc_status: "live",
+          uses_app_code_domain: usesAppCodeDomain,
+          fc_endpoint: r.fcEndpoint,
+          // Both until P3.4 drops git_commit_sha (an older FC reads it).
+          ...(gitCommitSha ? { deployed_revision: gitCommitSha, git_commit_sha: gitCommitSha } : {}),
+          // What is now running, as opposed to what the deploy set out to
+          // build. They differ when an app's declaration changed mid-deploy.
+          runtime: declaration.build.kind,
+          start_spec: declaration.start,
+          artifact_verification: artifactVerification,
+          // The function that just went live carries this auth_mode's env.
+          // Recording it here is what lets `authModePendingRedeploy` clear —
+          // and what makes the pending state a property of the row rather
+          // than of one desktop's memory.
+          deployed_auth_mode: existing.auth_mode ?? "none",
+          // And the type this finalize actually built with — the value read
+          // above and handed to needsDatabase, not whatever the row says by
+          // now: a PATCH that lands while the function is being written did
+          // not reach it. Clears `typePendingRedeploy`.
+          deployed_type: existing.type,
+          // Same idea for the environment: what is baked into the function
+          // that just went live. Compared against env_updated_at to tell the
+          // operator their last env change is not live yet.
+          env_deployed_at: envDeployedAt,
+          // Backfill for rows created before createApp settled the tenant.
+          //
+          // This used to be gated on `needsDatabase(existing.type)`, because
+          // org_id then meant "the org database this app's schema lives in"
+          // and a static app has no schema anywhere. Under the live-tenant
+          // meaning (20260923200000) every app has a tenant, static ones
+          // included — they have a login wall like any other.
+          //
+          // The data plane does not get confused by that: it gates on the
+          // app TYPE before it ever reads org_id (the `app_has_no_database`
+          // 409 above the read in appDataTarget, and the same check in
+          // app-deploy), so a non-null org_id on a static app never sends
+          // anyone looking for a schema.
+          ...(orgId ? { org_id: orgId } : {}),
+          provision_error: null,
+          deploy_token: null,
+          deploy_use_app_code_domain: null,
+          deploy_started_at: null,
+          updated_at: new Date().toISOString(),
+        };
+        let row;
+        if (stageOne && enrollment) {
+          row = await finishStageOneDeployment(lifecycleAdmin, {
+            environmentId: stageOne.environmentId,
+            appId,
+            userId: callerUserId,
+            operationId: lifecycle.id,
+            token: deployToken,
+            functionName: existing.fc_function_name,
+            attemptId: existing.deploy_attempt_id,
+            buildRevision: revision,
+          }, enrollment, r.deploymentEvidence, deployment);
+        } else {
+          const { data, error } = await writer.from("apps").update(deployment)
+            .eq("id", appId).eq("deploy_token", deployToken)
+            .select(APP_COLUMNS).maybeSingle();
+          if (error) throw error;
+          if (!data) throw new ApiError(409, "deploy_token_mismatch", "deployToken no longer owns the in-progress deploy");
+          row = data;
+          await lifecycleRpc(lifecycleAdmin, "finish_app_lifecycle", { p_operation_id: lifecycle.id, p_token: deployToken });
+        }
         // The proxy caches fc_endpoint/fc_status per host.
         invalidateAppHosts({ id: appId, slug: existing.slug, appCode: existing.app_code, usesAppCodeDomain: row.uses_app_code_domain, customDomain: existing.custom_domain });
         return this.presentApp(row);
@@ -1717,7 +1745,7 @@ export function makeAppsRepo(host: any) {
             updated_at: new Date().toISOString(),
           })
           .eq("id", appId).eq("deploy_token", deployToken).eq("fc_status", "deploying");
-        if (!/timeout|timedout|etimedout|econnreset/i.test(String(e?.code ?? ""))) {
+        if (!e?.providerOutcomeUnknown && !/timeout|timedout|etimedout|econnreset/i.test(String(e?.code ?? ""))) {
           await lifecycleRpc(lifecycleAdmin, "finish_app_lifecycle", { p_operation_id: lifecycle.id, p_token: deployToken });
         }
         if (e instanceof ApiError) throw e;

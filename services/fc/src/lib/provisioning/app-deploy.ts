@@ -11,7 +11,7 @@ import {
   resolveAppConnectionString,
 } from "./app-postgres.js";
 import { runAppMigrations, type AppMigration } from "./app-migrations.js";
-import { FunctionNotReadyError } from "../app-platform/provider.js";
+import { FunctionNotReadyError, type FunctionDeployEvidence, type FunctionDeployVerifier } from "../app-platform/provider.js";
 import {
   BUILD_KINDS,
   isContainerKind,
@@ -387,8 +387,9 @@ export interface FinalizeDeps {
         env: Record<string, string>;
         declaration?: AppDeployDeclaration;
         image?: string;
+        verifyDeployment?: boolean;
       },
-    ) => Promise<void>;
+    ) => Promise<void | FunctionDeployVerifier>;
     /**
      * Resolve once FC can serve the function `ensureFunction` just wrote, or
      * report `timeout`; throw when FC says it failed. Absent on a target that
@@ -433,6 +434,8 @@ export interface FinalizeInput {
    * code only — the login wall itself lives in the proxy. Never a service role.
    */
   platformAuthEnv?: Record<string, string>;
+  /** Server-only values for an enrolled Stage 1 deployment requiring provider readback. */
+  stageOneEnv?: Record<string, string>;
   /**
    * File-storage wiring for the app, built by the repo because minting the
    * token needs the service role (app_secrets). Same division of labour as
@@ -494,7 +497,7 @@ export {
   type AppStartSpec,
 } from "./app-runtime-spec.js";
 
-export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): Promise<{ fcEndpoint: string }> {
+export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): Promise<{ fcEndpoint: string; deploymentEvidence?: FunctionDeployEvidence }> {
   // First, before anything is provisioned. `parseDeployedImage` has already
   // checked that an image is present iff the runtime is `container`, but not
   // *which* image — and this value is what the function is pointed at. An
@@ -507,6 +510,10 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
       "validation_failed",
       "image must name this app's own repository in this deployment's registry — finalize with the reference the build reported",
     );
+  }
+
+  if (input.stageOneEnv && input.image && !/@sha256:[a-f0-9]{64}$/i.test(input.image)) {
+    throw new ApiError(409, "stage_one_deploy_image_digest_required", "An enrolled App requires an immutable container image digest");
   }
 
   const target = { appId: input.appId, slug: input.slug,
@@ -587,6 +594,7 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
   if (input.storageEnv) Object.assign(platform, input.storageEnv);
   if (input.cronSigningEnv) Object.assign(platform, input.cronSigningEnv);
   if (deps.extraEnv) Object.assign(platform, deps.extraEnv(input));
+  if (input.stageOneEnv) Object.assign(platform, input.stageOneEnv);
 
   if (input.userEnv) {
     for (const [k, v] of Object.entries(input.userEnv)) {
@@ -609,18 +617,44 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
     }
   }
 
-  await deps.fcOps.ensureFunction(input.fcFunctionName, {
-    ossObjectName: input.ossObjectName,
-    env,
-    declaration: input.declaration,
-    image: input.image,
-  });
-  await waitForFunction(deps, input.fcFunctionName);
+  let verify: void | FunctionDeployVerifier;
+  let readyEvidence: FunctionDeployEvidence | undefined;
+  try {
+    verify = await deps.fcOps.ensureFunction(input.fcFunctionName, {
+      ossObjectName: input.ossObjectName,
+      env,
+      declaration: input.declaration,
+      image: input.image,
+      ...(input.stageOneEnv ? { verifyDeployment: true } : {}),
+    });
+    if (input.stageOneEnv) {
+      if (!verify) throw new Error("Provider deployment verification unavailable");
+      readyEvidence = await verify(true);
+    } else {
+      await waitForFunction(deps, input.fcFunctionName);
+    }
+  } catch (error) {
+    if (!input.stageOneEnv) throw error;
+    throw unverifiedFunctionDeployment(error);
+  }
+  const complete = async (endpoint: string) => {
+    await applyAlwaysOn(deps, input);
+    if (!input.stageOneEnv || !verify) return { fcEndpoint: endpoint };
+    try {
+      const deploymentEvidence = await verify(false);
+      if (!readyEvidence || deploymentEvidence.functionId !== readyEvidence.functionId ||
+          deploymentEvidence.deployMarker !== readyEvidence.deployMarker ||
+          deploymentEvidence.artifactKind !== readyEvidence.artifactKind ||
+          deploymentEvidence.artifactIdentity !== readyEvidence.artifactIdentity) throw Error();
+      return { fcEndpoint: endpoint, deploymentEvidence };
+    } catch (error) {
+      throw unverifiedFunctionDeployment(error);
+    }
+  };
   try {
     if (privateOrigin) {
       const endpoint = await deps.fcOps.ensurePrivateOrigin!(input.fcFunctionName, target);
-      await applyAlwaysOn(deps, input);
-      return { fcEndpoint: endpoint };
+      return await complete(endpoint);
     }
     const trigger = await deps.fcOps.ensureHttpTrigger(input.fcFunctionName);
     if (trigger?.internetUrlDisabled !== true) {
@@ -632,8 +666,7 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
     if (endpoint !== `http://${routeHost}`) {
       throw new ApiError(409, "origin_security_drift", "origin security drift: originEndpoint");
     }
-    await applyAlwaysOn(deps, input);
-    return { fcEndpoint: endpoint };
+    return await complete(endpoint);
   } catch (error) {
     if (error instanceof ApiError) throw error;
     const prefix = "FC origin security drift:";
@@ -645,6 +678,13 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
     }
     throw new ApiError(503, "origin_security_unavailable", "origin security unavailable: routeConfig");
   }
+}
+
+function unverifiedFunctionDeployment(error: unknown) {
+  // SDK errors can retain request bodies containing the entire App env.
+  const ambiguous = /timeout|timedout|econnreset/i.test(String((error as { code?: string })?.code ?? ""));
+  return Object.assign(new ApiError(502, "stage_one_deploy_unverified", "Function deployment could not be verified"),
+    { providerOutcomeUnknown: ambiguous });
 }
 
 /**
@@ -742,6 +782,7 @@ async function applyAlwaysOn(deps: FinalizeDeps, input: FinalizeInput): Promise<
     const { changed } = await deps.fcOps.setMinInstances(input.fcFunctionName, minInstances);
     if (changed) console.info(`[apps] ${input.fcFunctionName}: minimum instances set to ${minInstances}`);
   } catch (e) {
-    console.warn(`[apps] ${input.fcFunctionName}: could not set minimum instances to ${minInstances}: ${e}`);
+    const detail = input.stageOneEnv ? "" : `: ${e}`;
+    console.warn(`[apps] ${input.fcFunctionName}: could not set minimum instances to ${minInstances}${detail}`);
   }
 }
