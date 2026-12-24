@@ -50,6 +50,8 @@ export interface ApprovalStore {
     limit: number;
     requesterUserId?: string | null;
     agentActorId?: string | null;
+    excludeRequesterUserId?: string | null;
+    approverUserId?: string | null;
   }): Promise<RequestRow[]>;
   settle(teamId: string): Promise<void>;
   claim(id: string, userId: string, actorId: string, note: string | null): Promise<string>;
@@ -127,6 +129,22 @@ export function makeApprovalService(deps: ServiceDeps) {
     return store.isTeamAdmin(teamId);
   }
 
+  async function finishDecided(
+    id: string,
+    status: "succeeded" | "failed" | "unknown" | "stale",
+    result: Record<string, unknown>,
+  ) {
+    try {
+      await store.finish(id, status, result);
+    } catch {
+      try {
+        await store.finish(id, status, result);
+      } catch {
+        // Leave the row executing so settle can mark it unknown.
+      }
+    }
+  }
+
   return {
     async submit(teamId: string, body: unknown) {
       const b = (body ?? {}) as Record<string, unknown>;
@@ -199,32 +217,24 @@ export function makeApprovalService(deps: ServiceDeps) {
         const action = await store.getAction(req.action_id);
         const conn = action ? await store.getConnection(action.connection_id) : null;
         if (!action || action.status !== "active" || action.version !== req.action_version || !conn || conn.status !== "active") {
-          await store.finish(requestId, "stale", { reason: "action_changed" });
+          await finishDecided(requestId, "stale", { reason: "action_changed" });
         } else {
           const t = target(conn);
           let current: Record<string, unknown> | null = null;
           try {
             current = await readCurrent(send, t, action.read_request, req.params);
           } catch {
-            await store.finish(requestId, "failed", { reason: "read_failed" });
+            await finishDecided(requestId, "failed", { reason: "read_failed" });
           }
           if (current && stableJson(current) !== stableJson(req.before_values)) {
-            await store.finish(requestId, "stale", { reason: "data_changed", current });
+            await finishDecided(requestId, "stale", { reason: "data_changed", current });
           } else if (current) {
             const out = await executeWrite(send, t, action.write_request, req.params, requestId);
-            try {
-              await store.finish(requestId, out.status, out);
-            } catch {
-              try {
-                await store.finish(requestId, out.status, out);
-              } catch {
-                // Leave the row executing so settle can mark it unknown.
-              }
-            }
+            await finishDecided(requestId, out.status, out);
           }
         }
       } catch {
-        await store.finish(requestId, "failed", { reason: "internal_error" });
+        await finishDecided(requestId, "failed", { reason: "internal_error" });
       }
       const done = await store.getRequest(teamId, requestId);
       return view(done!);
@@ -266,7 +276,12 @@ export function makeApprovalService(deps: ServiceDeps) {
         return Promise.all(mine.map(view));
       }
       if (caller.actorType !== "member" || !caller.userId) return [];
-      const pending = await store.listRequests(teamId, { statuses: ["pending"], limit: 200 });
+      const pending = await store.listRequests(teamId, {
+        statuses: ["pending"],
+        limit: 200,
+        excludeRequesterUserId: caller.userId,
+        approverUserId: caller.userId,
+      });
       const out: ApprovalRequestView[] = [];
       for (const r of pending) {
         if (r.requester_user_id === caller.userId) continue;

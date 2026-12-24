@@ -43,8 +43,9 @@ function world(opts: { currentPhone?: string; writeStatus?: number; noOtherAppro
     getActionByCode: async (_t, code) => (code === action.code ? { ...action } : null),
     getAction: async () => ({ ...action }),
     getConnection: async () => ({ ...connection }),
-    memberReason: async (_t, userId, _a, ability) =>
-      (ability === "submit" && userId === "u-req") || (ability === "approve" && userId === "u-lead")
+    memberReason: async (_t, userId, actionId, ability) =>
+      actionId === action.id &&
+      ((ability === "submit" && userId === "u-req") || (ability === "approve" && userId === "u-lead"))
         ? null
         : "role_missing",
     hasOtherApprover: async (_t, _a, exclude) => !opts.noOtherApprover && exclude !== "u-lead",
@@ -62,7 +63,7 @@ function world(opts: { currentPhone?: string; writeStatus?: number; noOtherAppro
       const row = rows.get(id);
       return row && row.team_id === teamId ? row : null;
     },
-    listRequests: async (_t, opts) => {
+    listRequests: async (teamId, opts) => {
       let list = [...rows.values()];
       if (opts.statuses) list = list.filter((r) => opts.statuses!.includes(r.status));
       if (opts.requesterUserId || opts.agentActorId) {
@@ -71,6 +72,16 @@ function world(opts: { currentPhone?: string; writeStatus?: number; noOtherAppro
             (opts.agentActorId && r.agent_actor_id === opts.agentActorId) ||
             (opts.requesterUserId && r.requester_user_id === opts.requesterUserId),
         );
+      }
+      if (opts.excludeRequesterUserId) {
+        list = list.filter((r) => r.requester_user_id !== opts.excludeRequesterUserId);
+      }
+      if (opts.approverUserId) {
+        const kept: RequestRow[] = [];
+        for (const r of list) {
+          if ((await store.memberReason(teamId, opts.approverUserId, r.action_id, "approve")) === null) kept.push(r);
+        }
+        list = kept;
       }
       return list.slice(0, opts.limit);
     },
@@ -109,11 +120,11 @@ function world(opts: { currentPhone?: string; writeStatus?: number; noOtherAppro
     service, rows, writes, rejectCalls,
     as: (who: keyof typeof people) => (caller = people[who]),
     changePhone: (p: string) => (phone = p),
-    seedUnrelated: (n: number) => {
+    seedUnrelated: (n: number, actionId = action.id) => {
       for (let i = 0; i < n; i++) {
         const id = `other-${i + 1}`;
         rows.set(id, {
-          id, team_id: TEAM, action_id: action.id, action_version: 1,
+          id, team_id: TEAM, action_id: actionId, action_version: 1,
           requester_user_id: "u-other", requester_actor_id: "a-other", agent_actor_id: null,
           session_id: null, trigger_message_id: null,
           params: { customerId: "C999", phone: "13700000000" }, before_values: { phone: "13600000000" },
@@ -222,8 +233,8 @@ test("a finish error after a successful write does not record the request as fai
   w.as("lead");
   const done = await w.service.approve(TEAM, request.id, {});
   assert.equal(w.writes.length, 1);
-  assert.notEqual(done.status, "failed");
-  assert.notEqual(w.rows.get(request.id)!.status, "failed");
+  assert.equal(done.status, "succeeded");
+  assert.equal(w.rows.get(request.id)!.status, "succeeded");
 });
 
 test("list mine still returns the caller's request when 200 unrelated rows fill the team cap", async () => {
@@ -233,4 +244,24 @@ test("list mine still returns the caller's request when 200 unrelated rows fill 
   w.as("requester");
   const mine = await w.service.list(TEAM, "mine");
   assert.equal(mine.some((r) => r.id === request.id), true);
+});
+
+test("list to_approve still returns a request the caller can approve when 200 other pending rows fill the team cap", async () => {
+  const w = world();
+  w.seedUnrelated(200, "act-other");
+  const { request } = await w.service.submit(TEAM, submitBody);
+  w.as("lead");
+  const queue = await w.service.list(TEAM, "to_approve");
+  assert.equal(queue.some((r) => r.id === request.id), true);
+});
+
+test("a finish error after a stale re-read does not record the request as failed", async () => {
+  const w = world({ finishThrowsOnce: true });
+  const { request } = await w.service.submit(TEAM, submitBody);
+  w.changePhone("13700000000");
+  w.as("lead");
+  const done = await w.service.approve(TEAM, request.id, {});
+  assert.equal(w.writes.length, 0);
+  assert.notEqual(done.status, "failed");
+  assert.notEqual(w.rows.get(request.id)!.status, "failed");
 });
