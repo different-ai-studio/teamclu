@@ -37,7 +37,9 @@ where `origin` is upstream, fetch and branch from `origin/dev`.
 - Link the relevant issue on task and release PRs. Use `Fixes #123` to close
   it or `Refs #123` to link it without closing. TeamClu's
   [dev issue-closing workflow](../../.github/workflows/close-issues-on-dev-merge.yml)
-  handles closing keywords when a PR merges into `dev`.
+  runs after a push to `dev` and verifies the PR's merge commit before closing
+  issues. Use closing keywords in the PR title or body before merging. The
+  workflow skips references in code examples and PR text edited after merge.
 - Fill in **Deployment Dependencies** for PRs into `dev`. Report required
   checks and how you tested the change. Follow the [contribution checklist](../../CONTRIBUTING.md#pull-request-checklist).
 - Keep `main` PRs up to date and pass their required checks. Follow GitHub's

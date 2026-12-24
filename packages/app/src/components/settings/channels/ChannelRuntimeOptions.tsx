@@ -5,6 +5,7 @@ import { cn } from '@/lib/utils'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import type { DaemonWorkspace } from '@/lib/daemon/daemon-workspaces'
 import { groupModelsByProvider, type SelectableModel } from '@/lib/agent/selectable-models'
+import { formatModelIdForDisplay } from '@/lib/agent/team-model-label'
 import type { ChannelRuntimeSelection } from './channel-runtime'
 
 const fieldClass =
@@ -168,7 +169,11 @@ function modelOptions(
   }))
   for (const id of [selectedId, inheritedModel ?? '']) {
     if (id && !options.some((option) => option.id === id)) {
-      options.unshift({ id, displayName: id, providerName: providerOf(id) })
+      options.unshift({
+        id,
+        displayName: formatModelIdForDisplay(id) || id,
+        providerName: providerOf(id),
+      })
     }
   }
   return options

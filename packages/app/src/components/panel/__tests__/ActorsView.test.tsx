@@ -5,11 +5,13 @@ import { patchActorAvatar, useActorDirectoryStore, type ActorRow } from '@/store
 import { useActorDetailStore } from '@/stores/actor-detail-store'
 import { usePinnedAgentsStore } from '@/stores/pinned-agents-store'
 import { useUIStore } from '@/stores/ui'
+import { useUsableAgentsStore } from '@/stores/usable-agents-store'
 
 const listActorDirectory = vi.fn()
+const listConnectedAgents = vi.fn()
 vi.mock('@/lib/backend', () => ({
   getBackend: () => ({
-    actors: { listActorDirectory },
+    actors: { listActorDirectory, listConnectedAgents },
     auth: { getSession: vi.fn().mockResolvedValue({ user: { id: 'u-1' } }) },
     directory: { resolveFirstMemberActorForUser: vi.fn().mockResolvedValue({ team_id: 'team-1' }) },
   }),
@@ -35,6 +37,9 @@ vi.mock('react-i18next', () => ({
 
 beforeEach(() => {
   listActorDirectory.mockReset()
+  listConnectedAgents.mockReset()
+  listConnectedAgents.mockResolvedValue([])
+  useUsableAgentsStore.setState({ byTeam: {} })
   useActorDetailStore.setState({ actorId: null })
   useUIStore.setState({ draftPreselectedActor: null })
   usePinnedAgentsStore.setState({ teamId: null, pinnedIds: [] })
@@ -60,6 +65,36 @@ function mockActorsRows(rows: any[]) {
 }
 
 describe('ActorsView', () => {
+  it('offers 权限 on the agents the member may manage, and only on those', async () => {
+    listConnectedAgents.mockResolvedValue([
+      { id: 'ag-managed', agent_id: 'ag-managed', permission_level: 'admin', is_owner: false, can_manage: true },
+      { id: 'ag-used', agent_id: 'ag-used', permission_level: 'prompt', is_owner: false, can_manage: false },
+    ])
+    const agent = (id: string, name: string) => ({
+      id,
+      actor_type: 'agent',
+      display_name: name,
+      visibility: 'team',
+      member_status: null,
+      agent_status: 'online',
+      last_active_at: null,
+    })
+    mockActorsRows([agent('ag-managed', 'Managed bot'), agent('ag-used', 'Used bot')])
+    render(<ActorsView />)
+    await waitFor(() => expect(screen.getByTestId('actor-tab-agent')).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId('actor-tab-agent'))
+    await waitFor(() => expect(listConnectedAgents).toHaveBeenCalled())
+
+    fireEvent.contextMenu(await screen.findByText('Managed bot'))
+    expect(await screen.findByTestId('actor-access-ag-managed')).toBeInTheDocument()
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('actor-access-ag-managed')).toBeNull())
+
+    fireEvent.contextMenu(screen.getByText('Used bot'))
+    await waitFor(() => expect(screen.getByRole('menu')).toBeInTheDocument())
+    expect(screen.queryByTestId('actor-access-ag-used')).toBeNull()
+  })
+
   it('renders the actor list surface with team and agent rows', async () => {
     mockActorsRows([
       {

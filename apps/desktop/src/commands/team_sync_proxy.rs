@@ -386,6 +386,9 @@ fn map_sync_result(status: &serde_json::Value) -> serde_json::Value {
         // believe it went up.
         "oversize": status.get("oversize").cloned().unwrap_or(serde_json::Value::Array(vec![])),
         "blockedNewFiles": status.get("blockedNewFiles").cloned().unwrap_or(serde_json::Value::Null),
+        // Team storage / file ceiling. Missing means "not over", which the
+        // store treats as null. Dropping it made a full team look synced.
+        "quotaExceeded": status.get("quotaExceeded").cloned().unwrap_or(serde_json::Value::Null),
     })
 }
 
@@ -663,6 +666,7 @@ mod tests {
         assert_eq!(mapped["failed"], 0);
         assert_eq!(mapped["oversize"], serde_json::json!([]));
         assert_eq!(mapped["blockedNewFiles"], serde_json::Value::Null);
+        assert_eq!(mapped["quotaExceeded"], serde_json::Value::Null);
     }
 
     #[test]
@@ -689,6 +693,17 @@ mod tests {
         assert_eq!(
             mapped["blockedNewFiles"],
             serde_json::json!({ "count": 40, "sample": ["a", "b"] })
+        );
+    }
+
+    #[test]
+    fn map_sync_result_passes_quota_exceeded_through() {
+        let mapped = map_sync_result(&serde_json::json!({
+            "quotaExceeded": { "kind": "bytes", "used": 10, "limit": 8 }
+        }));
+        assert_eq!(
+            mapped["quotaExceeded"],
+            serde_json::json!({ "kind": "bytes", "used": 10, "limit": 8 })
         );
     }
 

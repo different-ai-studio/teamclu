@@ -145,8 +145,22 @@ describe("workspace selectFile", () => {
     );
   });
 
+  it("hands a PPTX to the viewer as an asset URL for that one granted file", async () => {
+    mockInvoke.mockResolvedValue("/real/docs/deck.pptx");
+
+    await useWorkspaceStore.getState().selectFile("/workspace/docs/deck.pptx");
+
+    expect(mockInvoke).toHaveBeenCalledWith("allow_workspace_preview_file", {
+      workspacePath: "/workspace",
+      path: "/workspace/docs/deck.pptx",
+    });
+    expect(useWorkspaceStore.getState().fileContent).toMatch(
+      /^asset:\/\/localhost\/%2Freal%2Fdocs%2Fdeck\.pptx\?v=\d+$/,
+    );
+  });
+
   it("reads nothing for a Quick Look format", async () => {
-    await useWorkspaceStore.getState().selectFile("/workspace/deck.pptx");
+    await useWorkspaceStore.getState().selectFile("/workspace/deck.key");
 
     expect(mockInvoke).not.toHaveBeenCalled();
     expect(useWorkspaceStore.getState().fileContent).toBe("");

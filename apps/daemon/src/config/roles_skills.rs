@@ -52,6 +52,62 @@ pub struct ManagedSkillDto {
     pub dir_path: String,
     pub linked_roles: Vec<String>,
     pub is_role_skill: bool,
+    /// UI-only copy from a sibling `.metadata` file. Agent never reads this.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display: Option<SkillDisplayDto>,
+}
+
+/// Human-facing title / summary. Lives in `<skill>/.metadata`, not SKILL.md.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillDisplayDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, alias = "title_zh", skip_serializing_if = "Option::is_none")]
+    pub title_zh: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, alias = "summary_zh", skip_serializing_if = "Option::is_none")]
+    pub summary_zh: Option<String>,
+}
+
+pub const SKILL_DISPLAY_FILE: &str = ".metadata";
+
+fn nonempty_display_field(value: Option<String>) -> Option<String> {
+    value.and_then(|s| {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        }
+    })
+}
+
+impl SkillDisplayDto {
+    fn trimmed(self) -> Option<Self> {
+        let title = nonempty_display_field(self.title);
+        let title_zh = nonempty_display_field(self.title_zh);
+        let summary = nonempty_display_field(self.summary);
+        let summary_zh = nonempty_display_field(self.summary_zh);
+        if title.is_none() && title_zh.is_none() && summary.is_none() && summary_zh.is_none() {
+            None
+        } else {
+            Some(Self {
+                title,
+                title_zh,
+                summary,
+                summary_zh,
+            })
+        }
+    }
+}
+
+fn read_skill_display(skill_dir: &Path) -> Option<SkillDisplayDto> {
+    let raw = std::fs::read_to_string(skill_dir.join(SKILL_DISPLAY_FILE)).ok()?;
+    serde_json::from_str::<SkillDisplayDto>(&raw)
+        .ok()
+        .and_then(SkillDisplayDto::trimmed)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -77,10 +133,10 @@ pub struct RolesSkillsStateDto {
 
 const ROLE_SKILL_DIR: &str = "skills";
 const INHERENT_SKILL_NAMES: &[&str] = &[
-    "create-role",
     "deploy-app",
     "app-auth",
     "app-actions",
+    "data-app",
     "open-computer-use",
 ];
 
@@ -114,6 +170,7 @@ struct RawSkill {
     source: String,
     dir_path: String,
     is_role_skill: bool,
+    display: Option<SkillDisplayDto>,
 }
 
 struct SkillDirSpec {
@@ -222,6 +279,7 @@ fn try_load_skill_from_root(
         source: source.to_owned(),
         dir_path: parent_dir.to_string_lossy().into_owned(),
         is_role_skill: false,
+        display: read_skill_display(skill_root),
     }))
 }
 
@@ -554,6 +612,7 @@ fn load_role_managed_skills(workspace_path: &Path) -> Result<Vec<RawSkill>, Work
                 source: "local".to_owned(),
                 dir_path: role_skill_root.to_string_lossy().into_owned(),
                 is_role_skill: true,
+                display: read_skill_display(&path),
             });
         }
     }
@@ -604,6 +663,7 @@ pub fn scan_roles_skills_state(
                     .cloned()
                     .unwrap_or_default(),
                 is_role_skill: false,
+                display: skill.display,
             },
         );
     }
@@ -625,6 +685,7 @@ pub fn scan_roles_skills_state(
                     .cloned()
                     .unwrap_or_default(),
                 is_role_skill: true,
+                display: skill.display,
             },
         );
     }
@@ -882,6 +943,7 @@ pub fn upsert_skill(
         dir_path: skills_dir.to_string_lossy().into_owned(),
         linked_roles,
         is_role_skill: false,
+        display: written.display,
     })
 }
 
@@ -1061,6 +1123,38 @@ mod tests {
             team_skill.invocation_name.as_deref(),
             Some("superpowers/brainstorming")
         );
+        assert!(team_skill.display.is_none());
+    }
+
+    #[test]
+    fn scan_reads_optional_display_metadata_next_to_skill_md() {
+        let _guard = crate::test_brand_env::BrandEnvGuard::set("teamclu");
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        let skill_dir = ws.join(".agents/skills/demo");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: demo\ndescription: Use when testing.\n---\n",
+        )
+        .unwrap();
+        std::fs::write(
+            skill_dir.join(".metadata"),
+            r#"{"title":"Demo","title_zh":"演示","summary":"A demo.","summary_zh":"演示技能。"}"#,
+        )
+        .unwrap();
+
+        let state = scan_roles_skills_state(ws).unwrap();
+        let skill = state
+            .skills
+            .iter()
+            .find(|row| row.filename == "demo")
+            .expect("demo skill");
+        let display = skill.display.as_ref().expect("display metadata");
+        assert_eq!(display.title.as_deref(), Some("Demo"));
+        assert_eq!(display.title_zh.as_deref(), Some("演示"));
+        assert_eq!(display.summary.as_deref(), Some("A demo."));
+        assert_eq!(display.summary_zh.as_deref(), Some("演示技能。"));
     }
 
     /// The team drive's `skills/` is deliberately NOT a root any more.
@@ -1285,7 +1379,7 @@ mod tests {
     fn inherent_skills_are_labelled_builtin_whatever_root_they_sit_in() {
         let _guard = crate::test_brand_env::BrandEnvGuard::set("teamclu");
         let ws = tempfile::tempdir().unwrap();
-        seed_skill(ws.path(), ".agents/skills", "create-role", "inherent");
+        seed_skill(ws.path(), ".agents/skills", "open-computer-use", "inherent");
         seed_skill(ws.path(), ".agents/skills", "app-auth", "auth guidance");
         seed_skill(ws.path(), ".agents/skills", "elsewhere", "shared root");
         seed_skill(ws.path(), ".claude/skills", "claude-one", "claude root");
@@ -1299,7 +1393,7 @@ mod tests {
                 .and_then(|s| s.source.clone())
         };
 
-        assert_eq!(source_of("create-role").as_deref(), Some("builtin"));
+        assert_eq!(source_of("open-computer-use").as_deref(), Some("builtin"));
         assert_eq!(source_of("app-auth").as_deref(), Some("builtin"));
         // Everything else keeps its root's own label.
         assert_eq!(source_of("elsewhere").as_deref(), Some("shared"));

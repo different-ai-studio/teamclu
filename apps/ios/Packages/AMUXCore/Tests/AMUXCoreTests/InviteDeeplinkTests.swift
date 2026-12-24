@@ -54,4 +54,18 @@ final class InviteDeeplinkTests: XCTestCase {
             URL(string: "https://api.acme.test")
         )
     }
+
+    func testLoginLinkParsing() {
+        XCTAssertEqual(InviteURL.parseLoginLink("teamclu://login?code=abc123")?.code, "abc123")
+        XCTAssertNil(InviteURL.parseLoginLink("teamclu://login?code=abc123")?.cloudAPIURL)
+        let custom = InviteURL.parseLoginLink("teamclu://login?code=abc123&cloud_api_url=https%3A%2F%2Fapi.dev.test")
+        XCTAssertEqual(custom?.code, "abc123")
+        XCTAssertEqual(custom?.cloudAPIURL, URL(string: "https://api.dev.test"))
+        let web = InviteURL.parseLoginLink("https://api.teamclu.cn/login/tok_9")
+        XCTAssertEqual(web?.code, "tok_9")
+        XCTAssertEqual(web?.cloudAPIURL, URL(string: "https://api.teamclu.cn"))
+        XCTAssertNil(InviteURL.parseLoginLink("teamclu://invite?token=abc"))
+        XCTAssertNil(InviteURL.parseLoginLink("teamclu://join?token=abc"))
+        XCTAssertNil(InviteURL.parseLoginLink("teamclu://login?code="))
+    }
 }

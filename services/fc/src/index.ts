@@ -1,3 +1,5 @@
+import { createAppCopyRuntime } from "./lib/app-copy/runtime.js";
+import { copyForgeFromEnv } from "./lib/forge/copy-config.js";
 import {
   createSupabaseAuthRepository,
   createSupabaseBusinessRepository,
@@ -377,4 +379,8 @@ export function makeSystemRepoFactory() {
       ...makeGotrueOAuthDeps(),
     });
   };
+}
+
+export function appCopyRuntimeFromEnv(env = process.env) {
+  return createAppCopyRuntime(env, copyForgeFromEnv(env));
 }

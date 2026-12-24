@@ -40,6 +40,11 @@ export type PromptInputContextValue = {
   commandStartRef: React.MutableRefObject<number | null>
   // Ref to track hash (#) start position
   hashStartRef: React.MutableRefObject<number | null>
+  /** True while the + menu or a picker opened from + is showing. */
+  overlayOpen?: boolean
+  onOverlayEscape?: () => void
+  /** Drop typed `/` `@` `#` trigger tracking without changing the draft. */
+  clearTriggerRefs?: () => void
   /** Changes when the draft identity changes, so undo does not cross chats. */
   undoScope?: string
 }

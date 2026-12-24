@@ -1,3 +1,4 @@
+import { teamModelDisplayLabelForId } from "@/lib/agent/team-model-label";
 import { RuntimeLifecycle } from "@/lib/proto/amux_pb";
 import {
   attachmentsForSession,
@@ -365,6 +366,8 @@ export function agentModelDisplayLabel(
 ): string {
   const trimmed = modelId.trim();
   if (!trimmed) return "";
+  const teamLabel = teamModelDisplayLabelForId(trimmed);
+  if (teamLabel) return teamLabel;
   const exact = available.find((m) => m.id === trimmed);
   if (exact) return exact.displayName || exact.id;
   const match = available.find((m) =>

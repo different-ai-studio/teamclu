@@ -4,6 +4,7 @@ import type { TeamMcpBackend } from "@/lib/backend/cloud-api/team-mcp";
 import type { CapabilityPacksBackend } from "@/lib/backend/cloud-api/capability-packs";
 import type { KnowledgeAclBackend } from "@/lib/backend/cloud-api/knowledge-acl";
 import type { DocumentLibrariesBackend } from "@/lib/backend/cloud-api/document-libraries";
+import type { DocumentTrashBackend } from "@/lib/backend/cloud-api/document-trash";
 import type { WikiMaintainerBackend } from "@/lib/backend/cloud-api/wiki-maintainer";
 import type { TeamEnvSecretsBackend } from "@/lib/backend/cloud-api/team-env-secrets";
 import type { MemberRoleRef, OrgRolesBackend } from "@/lib/backend/cloud-api/org-roles";
@@ -155,6 +156,8 @@ export interface AuthBackend {
   /** A one-time sign-in URL for `url` when it is on a partner web console this
    *  deployment hands sessions to (POST /v1/auth/web-handoff); null otherwise. */
   webHandoffUrl(url: string): Promise<string | null>;
+  /** Redeem a one-time partner login handoff code (`POST /v1/auth/sso/handoff/redeem`). */
+  redeemLoginHandoff?(code: string): Promise<AuthSession | null>;
   /** Device login (#2322): open a QR code another device of this account can
    *  scan (POST /v1/auth/device-login). */
   startDeviceLogin(): Promise<DeviceLoginTicket>;
@@ -279,6 +282,8 @@ export interface SessionDetailRow {
   thread_root_message_id?: string | null;
   created_at: string | null;
   updated_at: string | null;
+  /** Set when archived; absent on older FC responses (treat as live). */
+  archived_at?: string | null;
 }
 
 export interface SessionsBackend {
@@ -626,6 +631,9 @@ export interface TeamCredits {
   balanceCredits: number;
   usedCredits: number;
   period: { range: string; startUtc: string; endUtc: string };
+  /** True when the wallet is below the low-balance threshold. */
+  lowBalance?: boolean;
+  lowBalanceThresholdCredits?: number | null;
 }
 
 export interface CreditLedgerEntry {
@@ -866,17 +874,28 @@ export interface ConnectedAgentRow extends ActorDirectoryEntry {
   permission_level?: string | null;
   visibility?: string | null;
   is_owner?: boolean | null;
+  /** The caller may edit who can use this agent (owner, its managers, team owner/admin). */
+  can_manage?: boolean | null;
 }
 
-export interface AgentAccessBackendRow {
-  id: string;
+export type AgentAccessLevel = "prompt" | "admin";
+
+/** `GET /v1/agents/:id/access-policy` — readable by the agent's managers only. */
+export interface AgentAccessPolicy {
   agentId: string;
-  memberId: string;
-  memberName: string;
-  permissionLevel: "view" | "prompt" | "admin";
-  grantedByMemberId: string | null;
-  createdAt: string;
-  updatedAt: string;
+  visibility: "personal" | "team";
+  mode: "everyone" | "restricted";
+  owner: { actorId: string; displayName: string | null };
+  members: Array<{ actorId: string; displayName: string | null; level: AgentAccessLevel }>;
+  roles: Array<{ roleId: string; code: string; name: string; status: string; level: AgentAccessLevel }>;
+  canEdit: boolean;
+}
+
+/** `PUT /v1/agents/:id/access-policy` — replaces the whole grant set. */
+export interface AgentAccessPolicyUpdate {
+  mode: "everyone" | "restricted";
+  members: Array<{ actorId: string; level: AgentAccessLevel }>;
+  roles: Array<{ roleId: string; level: AgentAccessLevel }>;
 }
 
 export interface TeamMemberOptionBackendRow {
@@ -971,17 +990,11 @@ export interface ActorsBackend {
     defaultAgentType?: string | null;
     defaultWorkspaceId?: string | null;
   }): Promise<void>;
-  listAgentAccess(agentId: string): Promise<AgentAccessBackendRow[]>;
+  getAgentAccessPolicy(agentId: string): Promise<AgentAccessPolicy>;
+  setAgentAccessPolicy(agentId: string, update: AgentAccessPolicyUpdate): Promise<AgentAccessPolicy>;
   listTeamMembersForAccess(teamId: string): Promise<TeamMemberOptionBackendRow[]>;
   /** Members and agents of the team, for the app access picker. */
   listTeamActorsForAppAccess(teamId: string): Promise<AppAccessCandidate[]>;
-  upsertAgentAccess(input: {
-    agentId: string;
-    memberId: string;
-    permissionLevel: "view" | "prompt" | "admin";
-    grantedByMemberId: string | null;
-  }): Promise<void>;
-  removeAgentAccess(accessId: string): Promise<void>;
   makeAgentPersonal(agentActorId: string): Promise<void>;
   /** Returns the calling member's default agent id for a team (null if unset). */
   getMemberDefaultAgent(teamId: string): Promise<string | null>;
@@ -1362,6 +1375,9 @@ export interface AppUndeployOperation {
 export interface AppUndeployResult { app: AppRow; operation: AppUndeployOperation }
 
 export interface AppRow {
+  copyDeploymentPending?: true;
+  /** Direct target admins only, from the pinned snapshot while setup is pending. */
+  copyPendingMigrationNames?: string[];
   canManageDeployment?: boolean;
   undeployOperation?: AppUndeployOperation;
   id: string;
@@ -1840,7 +1856,32 @@ export interface AppAuthInfo {
   organizationStatus: "configured" | "unconfigured";
 }
 
+export interface AppCopyTarget {
+  id: string;
+  name: string;
+}
+export interface AppCopyTargetsPage {
+  items: AppCopyTarget[];
+  nextCursor: string | null;
+}
+export interface AppCopyInput {
+  targetTeamId: string;
+  name: string;
+  sharedContentConfirmed: true;
+}
+export interface AppCopyJob {
+  id: string;
+  status: "queued" | "running" | "cleanup_pending" | "failed" | "succeeded";
+  stage: "queued" | "snapshot_pinned" | "snapshot_validated" | "git_ready" | "schema_ready" | "verified" | "cleanup" | "complete";
+  targetAppId?: string;
+  errorCode?: string;
+}
+
 export interface AppsBackend {
+  listAppCopyTargets(appId: string, cursor?: string | null): Promise<AppCopyTargetsPage>;
+  startAppCopy(appId: string, input: AppCopyInput, idempotencyKey: string): Promise<AppCopyJob>;
+  getAppCopy(appId: string, jobId: string): Promise<AppCopyJob>;
+  confirmAppCopyDeployment(appId: string): Promise<AppRow>;
   getAppAuthInfo(appId: string): Promise<AppAuthInfo>;
   listApps(teamId: string): Promise<AppRow[]>;
   createApp(input: {
@@ -2206,6 +2247,7 @@ export interface TeamCluBackend {
   capabilityPacks: CapabilityPacksBackend;
   knowledgeAcl: KnowledgeAclBackend;
   documentLibraries: DocumentLibrariesBackend;
+  documentTrash: DocumentTrashBackend;
   wikiMaintainer: WikiMaintainerBackend;
   teamEnvSecrets: TeamEnvSecretsBackend;
   orgRoles: OrgRolesBackend;

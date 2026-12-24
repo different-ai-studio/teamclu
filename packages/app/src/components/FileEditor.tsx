@@ -32,7 +32,13 @@ import {
 } from "@/lib/team/team-skill-paths";
 import { isLlmWikiSyncKey } from "@/lib/knowledge/wiki-vault";
 import { getEditorType } from "@/components/editors/utils";
-import { getPreviewKind, LOAD_ERROR_PREFIX, type PreviewKind } from "@/lib/file-preview-kind";
+import {
+  getPreviewKind,
+  LOAD_ERROR_PREFIX,
+  previewUsesQuickLook,
+  type PreviewKind,
+} from "@/lib/file-preview-kind";
+import { isMacPlatform } from "@/lib/platform";
 import { supportsPreview } from "@/components/editors/utils";
 import { useAutoSave } from "@/components/editors/useAutoSave";
 import { ConflictBanner } from "@/components/editors/ConflictBanner";
@@ -73,6 +79,10 @@ const LazyMediaViewer = lazy(() => import("@/components/viewers/MediaViewer"));
 const LazyDocxViewer = lazy(() => import("@/components/viewers/DocxViewer"));
 const LazySheetViewer = lazy(() => import("@/components/viewers/SheetViewer"));
 const LazyQuickLookViewer = lazy(() => import("@/components/viewers/QuickLookViewer"));
+const LazyPptxViewer = lazy(() => import("@/components/viewers/PptxViewer"));
+const LazyLegacyDocViewer = lazy(() => import("@/components/viewers/LegacyDocViewer"));
+const LazyLegacyPptViewer = lazy(() => import("@/components/viewers/LegacyPptViewer"));
+const LazyOfficeTextViewer = lazy(() => import("@/components/viewers/OfficeTextViewer"));
 const LazyCsvPreview = lazy(() => import("@/components/viewers/CsvPreview"));
 
 // Helper to detect file type — see lib/file-preview-kind.ts for the table.
@@ -382,10 +392,42 @@ export function FileContentViewer({
     );
   }
 
-  if (fileType === "quicklook") {
+  if (previewUsesQuickLook(fileType, isMacPlatform())) {
     return (
       <Suspense fallback={<ViewerFallback />}>
         <LazyQuickLookViewer filename={filename} filePath={selectedFile!} />
+      </Suspense>
+    );
+  }
+
+  if (fileType === "pptx") {
+    return (
+      <Suspense fallback={<ViewerFallback />}>
+        <LazyPptxViewer src={fileContent} filePath={selectedFile!} />
+      </Suspense>
+    );
+  }
+
+  if (fileType === "legacyDoc") {
+    return (
+      <Suspense fallback={<ViewerFallback />}>
+        <LazyLegacyDocViewer src={fileContent} filePath={selectedFile!} />
+      </Suspense>
+    );
+  }
+
+  if (fileType === "ppt") {
+    return (
+      <Suspense fallback={<ViewerFallback />}>
+        <LazyLegacyPptViewer src={fileContent} filePath={selectedFile!} />
+      </Suspense>
+    );
+  }
+
+  if (fileType === "rtf" || fileType === "odt" || fileType === "odp") {
+    return (
+      <Suspense fallback={<ViewerFallback />}>
+        <LazyOfficeTextViewer src={fileContent} filePath={selectedFile!} kind={fileType} />
       </Suspense>
     );
   }

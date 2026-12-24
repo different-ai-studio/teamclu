@@ -42,6 +42,7 @@ pub(crate) mod runtime_env;
 // Cron-style prompt-await handling (`handle_prompt_await` + the cron session
 // cache) lives in `server/cron.rs` as a child module so it can reach the
 // server's private fields directly.
+mod agent_use;
 mod app_git_credential;
 mod channels;
 mod command_executor;
@@ -202,6 +203,9 @@ pub struct DaemonServer {
     /// cloud row inside [`peers_workspaces::RECENT_WORKSPACE_ADD_TTL`] only
     /// re-runs the cloud upsert. See `apply_add_workspace`.
     recent_workspace_adds: HashMap<String, peers_workspaces::RecentWorkspaceAdd>,
+    /// Who may start a turn on this agent by mentioning it, per sender, on
+    /// a short TTL. See `agent_use`.
+    agent_use: agent_use::AgentUseCache,
     /// Shared flag written by the MQTT event loop and read by `/v1/info`.
     mqtt_connected_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// Recovery signal receiver is installed into the supervisor exactly once.
@@ -381,6 +385,8 @@ pub(crate) enum SockCommand {
         payload: serde_json::Value,
         reply_tx: oneshot::Sender<String>,
     },
+    /// Renew WeCom bot leases and drop a connection this device no longer holds.
+    WecomLeaseTick,
     /// Replace `daemon_config.channels.model` — the model every gateway session
     /// starts on when the chat has not set its own with `/model` — persist to
     /// team.toml, and reload the channel manager. An empty string clears it,
@@ -425,13 +431,6 @@ pub(crate) enum SockCommand {
         payload: Vec<u8>,
         reply_tx: oneshot::Sender<Result<Vec<u8>, String>>,
     },
-    /// Local fast-path session/live ingest from `POST /v1/session-live/ingest`.
-    /// `payload` is the raw `teamclu.LiveEventEnvelope` protobuf bytes.
-    LocalLiveIngest {
-        session_id: String,
-        payload: Vec<u8>,
-        reply_tx: oneshot::Sender<Result<(), String>>,
-    },
     /// Agent-managed personal skill create/update/get from teamclu-introspect.
     SkillsManage {
         payload: serde_json::Value,
@@ -441,6 +440,13 @@ pub(crate) enum SockCommand {
     /// from the MCP bridge and the desktop review tab. Vault writes stay in
     /// `shared/knowledge/`; `propose` writes the local inbox under `state/`.
     Knowledge {
+        payload: serde_json::Value,
+        reply_tx: oneshot::Sender<String>,
+    },
+    /// Documents-library search/read for agents. Separate from `Knowledge`
+    /// because a search may fetch cloud-only files and must not block the
+    /// control-socket loop on that download.
+    Documents {
         payload: serde_json::Value,
         reply_tx: oneshot::Sender<String>,
     },
@@ -790,6 +796,7 @@ impl DaemonServer {
             runtime_supervisor: None,
             refresh_auto_apply_task: None,
             recent_workspace_adds: HashMap::new(),
+            agent_use: agent_use::AgentUseCache::default(),
             mqtt_connected_flag: None,
             // Built without a token source: the HTTP layer owns the TokenStore
             // and has not started yet. HTTP spawn binds tokens + the local
@@ -1087,8 +1094,6 @@ impl DaemonServer {
         // loop, which owns the same dispatch the MQTT `rpc/req` topic feeds.
         let (local_rpc_tx, mut local_rpc_rx) =
             mpsc::channel::<crate::http::state::LocalRpcRequest>(32);
-        let (local_live_ingest_tx, mut local_live_ingest_rx) =
-            mpsc::channel::<crate::http::state::LocalLiveIngestRequest>(32);
         // Shared status for the background agent_types advertise (below). Held
         // here so `/v1/info` (via `meta`) and the advertise task both reference
         // the same cell — a failed advertise surfaces instead of being swallowed.
@@ -1191,7 +1196,6 @@ impl DaemonServer {
                     deferred: self.deferred_backend.clone(),
                 })),
                 Some(local_rpc_tx),
-                Some(local_live_ingest_tx),
                 Some(team_skill_reconciler.clone()),
                 self.refresh_watch_registry.clone(),
                 Some(self.runtime_context.clone()),
@@ -1492,28 +1496,6 @@ impl DaemonServer {
             });
         }
 
-        // Forward HTTP `/v1/session-live/ingest` into the command loop, where
-        // they land on the same `ingest_session_live` the MQTT session/live
-        // path uses (message_id dedup included).
-        {
-            let bridge_tx = sock_tx.clone();
-            tokio::spawn(async move {
-                while let Some(req) = local_live_ingest_rx.recv().await {
-                    if bridge_tx
-                        .send(SockCommand::LocalLiveIngest {
-                            session_id: req.session_id,
-                            payload: req.payload,
-                            reply_tx: req.reply_tx,
-                        })
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            });
-        }
-
         // Forward HTTP config-reload requests into the command loop, where they
         // land on the same handler as `amuxd channel reload`.
         {
@@ -1538,6 +1520,20 @@ impl DaemonServer {
                     tick.tick().await;
                     if let Err(e) = sb.heartbeat().await {
                         warn!("cloud heartbeat error: {e}");
+                    }
+                }
+            });
+        }
+
+        {
+            let lease_tx = sock_tx.clone();
+            tokio::spawn(async move {
+                let mut tick = tokio::time::interval(Duration::from_secs(45));
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    tick.tick().await;
+                    if lease_tx.send(SockCommand::WecomLeaseTick).await.is_err() {
+                        break;
                     }
                 }
             });
@@ -2096,11 +2092,26 @@ impl DaemonServer {
                             Some(SockCommand::ChannelSet { payload, reply_tx }) => {
                                 let platform = payload["platform"].as_str().unwrap_or("").to_string();
                                 let config_json = payload["config"].to_string();
-                                let resp = match self.try_save_channel_config(&platform, &config_json).await {
+                                let force = payload["force"].as_bool().unwrap_or(false);
+                                let resp = match self
+                                    .try_save_channel_config(&platform, &config_json, force)
+                                    .await
+                                {
                                     Ok(()) => serde_json::json!({ "ok": true, "platform": platform }),
-                                    Err(e) => serde_json::json!({ "ok": false, "error": e }),
+                                    Err(e) => {
+                                        let conflict = e.contains("already served")
+                                            || e.contains("Pass --force");
+                                        serde_json::json!({
+                                            "ok": false,
+                                            "error": e,
+                                            "code": if conflict { "conflict" } else { "invalid_config" },
+                                        })
+                                    }
                                 };
                                 let _ = reply_tx.send(resp.to_string());
+                            }
+                            Some(SockCommand::WecomLeaseTick) => {
+                                self.tick_wecom_leases().await;
                             }
                             Some(SockCommand::GatewayModelSave { model }) => {
                                 self.save_gateway_model(&model).await;
@@ -2131,16 +2142,17 @@ impl DaemonServer {
                             Some(SockCommand::Knowledge { payload, reply_tx }) => {
                                 crate::knowledge::spawn_knowledge(payload, reply_tx);
                             }
+                            Some(SockCommand::Documents { payload, reply_tx }) => {
+                                let dispatcher = self.sync_dispatcher.clone();
+                                tokio::spawn(async move {
+                                    let fetcher =
+                                        crate::documents::DispatcherFetcher::new(dispatcher);
+                                    let reply = crate::documents::handle(payload, &fetcher).await;
+                                    let _ = reply_tx.send(reply);
+                                });
+                            }
                             Some(SockCommand::LocalRpc { payload, reply_tx }) => {
                                 let reply = self.dispatch_local_rpc(&payload).await;
-                                let _ = reply_tx.send(reply);
-                            }
-                            Some(SockCommand::LocalLiveIngest {
-                                session_id,
-                                payload,
-                                reply_tx,
-                            }) => {
-                                let reply = self.ingest_session_live(&session_id, &payload).await;
                                 let _ = reply_tx.send(reply);
                             }
                             Some(SockCommand::PromptAwait { payload, reply_tx }) => {
@@ -2660,6 +2672,32 @@ where
                                 }
                                 Err(_) => {
                                     warn!("amuxd.sock: knowledge reply dropped");
+                                }
+                            }
+                        } else if cmd == "documents" {
+                            let (reply_tx, reply_rx) = oneshot::channel();
+                            if tx
+                                .send(SockCommand::Documents {
+                                    payload: v,
+                                    reply_tx,
+                                })
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                            match reply_rx.await {
+                                Ok(body) => {
+                                    let mut stream = reader.into_inner();
+                                    if let Err(e) = stream.write_all(body.as_bytes()).await {
+                                        warn!("amuxd.sock: documents write failed: {e}");
+                                        return;
+                                    }
+                                    let _ = stream.write_all(b"\n").await;
+                                    let _ = stream.shutdown().await;
+                                }
+                                Err(_) => {
+                                    warn!("amuxd.sock: documents reply dropped");
                                 }
                             }
                         } else if cmd == "prompt-await" {
@@ -3633,6 +3671,7 @@ pub(crate) mod tests {
                 runtime_supervisor: None,
                 refresh_auto_apply_task: None,
                 recent_workspace_adds: HashMap::new(),
+                agent_use: agent_use::AgentUseCache::default(),
                 mqtt_connected_flag: None,
                 mqtt_recovery_rx: None,
                 mqtt_recovery_handle: crate::mqtt::MqttRecoveryHandle::channel().0,
@@ -3670,6 +3709,12 @@ pub(crate) mod tests {
         }
     }
 
+    /// Prompt text when the actor directory has no row for the sender.
+    fn labeled_without_directory(actor_id: &str, content: &str) -> String {
+        let sender = crate::daemon::server::messaging::inbound_sender(actor_id, None);
+        crate::daemon::server::messaging::label_inbound_message(&sender, content)
+    }
+
     pub(crate) fn live_message(
         session_id: &str,
         message_id: &str,
@@ -3694,6 +3739,44 @@ pub(crate) mod tests {
             event_type: "message.created".to_string(),
             session_id: session_id.to_string(),
             actor_id: "human-actor".to_string(),
+            sent_at: 1,
+            body: msg_env.encode_to_vec(),
+        };
+        subscriber::IncomingMessage::TeamcluSessionLive {
+            session_id: session_id.to_string(),
+            payload: live.encode_to_vec(),
+        }
+    }
+
+    fn live_message_from(
+        session_id: &str,
+        message_id: &str,
+        sender_actor_id: &str,
+        content: &str,
+        mention_actor_ids: &[&str],
+    ) -> subscriber::IncomingMessage {
+        let msg = crate::proto::teamclu::Message {
+            message_id: message_id.to_string(),
+            session_id: session_id.to_string(),
+            sender_actor_id: sender_actor_id.to_string(),
+            kind: 0,
+            content: content.to_string(),
+            created_at: 1,
+            ..Default::default()
+        };
+        let msg_env = crate::proto::teamclu::SessionMessageEnvelope {
+            message: Some(msg),
+            mention_actor_ids: mention_actor_ids
+                .iter()
+                .map(|id| (*id).to_string())
+                .collect(),
+            ..Default::default()
+        };
+        let live = crate::proto::teamclu::LiveEventEnvelope {
+            event_id: format!("event-{message_id}"),
+            event_type: "message.created".to_string(),
+            session_id: session_id.to_string(),
+            actor_id: sender_actor_id.to_string(),
             sent_at: 1,
             body: msg_env.encode_to_vec(),
         };
@@ -4248,6 +4331,20 @@ pub(crate) mod tests {
                 "refreshToken": "rt",
                 "expiresAt": 9999999999_i64
             })))
+            .mount(srv)
+            .await;
+        // The permission check answered the way a Cloud API without use
+        // policies did, so routing tests meet no use-policy gate. Lowest
+        // priority: a test that mounts its own answer gets that one.
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path_regex(
+                r"^/v1/agents/[^/]+/permission$",
+            ))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "allowed": false, "role": null })),
+            )
+            .with_priority(u8::MAX)
             .mount(srv)
             .await;
     }
@@ -4817,7 +4914,7 @@ pub(crate) mod tests {
             let agents = fixture.server.agents.lock().await;
             assert_eq!(
                 agents.last_sent_to("session-1").as_deref(),
-                Some("ask once"),
+                Some(labeled_without_directory("human-1", "ask once").as_str()),
             );
             assert_eq!(
                 agents
@@ -4834,7 +4931,7 @@ pub(crate) mod tests {
         let agents = fixture.server.agents.lock().await;
         assert_eq!(
             agents.last_sent_to("session-1").as_deref(),
-            Some("ask once")
+            Some(labeled_without_directory("human-1", "ask once").as_str())
         );
     }
 
@@ -4949,7 +5046,7 @@ pub(crate) mod tests {
         assert_eq!(agents.sent_count_to("session-1"), 1);
         assert_eq!(
             agents.last_sent_to("session-1").as_deref(),
-            Some("route to Huailai?")
+            Some(labeled_without_directory("human-1", "route to Huailai?").as_str())
         );
     }
 
@@ -5023,7 +5120,7 @@ pub(crate) mod tests {
         assert_eq!(agents.sent_count_to("session-2"), 1);
         assert_eq!(
             agents.last_sent_to("session-2").as_deref(),
-            Some("first question")
+            Some(labeled_without_directory("human-1", "first question").as_str())
         );
     }
 
@@ -5248,7 +5345,9 @@ pub(crate) mod tests {
 
     #[tokio::test]
     pub(crate) async fn duplicate_live_message_id_is_not_sent_to_runtime_twice() {
-        let mut fixture = test_server();
+        let srv = MockServer::start().await;
+        auth_token_mock(&srv).await;
+        let mut fixture = test_server_with_cloud_api(test_cloud_api_with_url(srv.uri()));
 
         fixture
             .server
@@ -5260,12 +5359,70 @@ pub(crate) mod tests {
             .await;
 
         let agents = fixture.server.agents.lock().await;
-        assert_eq!(agents.last_sent_to("session-1").as_deref(), Some("first"));
+        assert_eq!(
+            agents.last_sent_to("session-1").as_deref(),
+            Some(labeled_without_directory("human-actor", "first").as_str())
+        );
+    }
+
+    /// A member who was not in the opening roster still has to be named on
+    /// the next thing they send (#2403). The directory, not the cached system
+    /// prompt, is what the label is built from.
+    #[tokio::test]
+    pub(crate) async fn a_members_message_is_labeled_with_their_name_and_kind() {
+        let srv = MockServer::start().await;
+        auth_token_mock(&srv).await;
+        Mock::given(method("POST"))
+            .and(path("/v1/actors/by-ids"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "items": [
+                    { "id": "member-b", "displayName": "周金亮", "kind": "member" }
+                ]
+            })))
+            .mount(&srv)
+            .await;
+
+        let mut fixture = test_server_with_cloud_api(test_cloud_api_with_url(srv.uri()));
+        fixture
+            .server
+            .handle_incoming(live_message_from(
+                "session-1",
+                "m-silent",
+                "member-b",
+                "先看一下",
+                &[],
+            ))
+            .await;
+        fixture
+            .server
+            .handle_incoming(live_message_from(
+                "session-1",
+                "m-ask",
+                "member-b",
+                "可以",
+                &["agent-actor"],
+            ))
+            .await;
+
+        let agents = fixture.server.agents.lock().await;
+        let last = agents
+            .last_sent_to("session-1")
+            .expect("mention starts a turn");
+        assert!(
+            last.contains("[From: 周金亮 (member)]\n可以"),
+            "the turn that B started must name B; got: {last}"
+        );
+        assert!(
+            last.contains("周金亮 (member): 先看一下"),
+            "the earlier unmentioned line must name B too; got: {last}"
+        );
     }
 
     #[tokio::test]
     pub(crate) async fn live_message_model_override_is_applied_before_prompt_routing() {
-        let mut fixture = test_server();
+        let srv = MockServer::start().await;
+        auth_token_mock(&srv).await;
+        let mut fixture = test_server_with_cloud_api(test_cloud_api_with_url(srv.uri()));
 
         let msg = crate::proto::teamclu::Message {
             message_id: "msg-model-1".to_string(),
@@ -5306,7 +5463,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             agents.last_sent_to("session-1").as_deref(),
-            Some("which model?")
+            Some(labeled_without_directory("human-actor", "which model?").as_str())
         );
     }
 

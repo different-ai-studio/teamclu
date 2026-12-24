@@ -27,6 +27,13 @@ export interface VersionInfo {
   message: string | null
 }
 
+/** Team sync ceiling from the daemon (`quotaExceeded` on sync status). */
+export interface QuotaExceeded {
+  kind: 'bytes' | 'files'
+  used?: number | null
+  limit?: number | null
+}
+
 /** How far the running daemon tick has got (`GET /v1/team/sync/status`). */
 interface SyncProgress {
   phase: 'checking' | 'pulling' | 'pushing' | 'deleting'
@@ -78,6 +85,11 @@ interface OssSyncState {
    * bar has to ask rather than just report.
    */
   blockedNewFiles: number | null
+  /**
+   * The team is at its byte or file ceiling. Null when the last tick did not
+   * report one — including a tick that uploaded again after space was freed.
+   */
+  quotaExceeded: QuotaExceeded | null
   lastError: string | null
   /**
    * Live progress of the running tick, `null` when nothing is running. The
@@ -132,6 +144,7 @@ interface SyncStatusResult {
   conflicts: number
   failed?: number
   progress?: SyncProgress | null
+  quotaExceeded?: QuotaExceeded | null
 }
 
 interface SyncNowResult {
@@ -141,6 +154,7 @@ interface SyncNowResult {
   failed?: number
   oversize?: string[]
   blockedNewFiles?: number | null
+  quotaExceeded?: QuotaExceeded | null
 }
 
 // ---------------------------------------------------------------------------
@@ -165,6 +179,7 @@ export const useOssSyncStore = create<OssSyncState>((set, get) => ({
   failed: 0,
   oversize: [],
   blockedNewFiles: null,
+  quotaExceeded: null,
   lastError: null,
   progress: null,
 
@@ -173,7 +188,15 @@ export const useOssSyncStore = create<OssSyncState>((set, get) => ({
     const teamId = activeTeamId()
     if (!teamId) {
       // No active team → nothing to report; keep an empty, non-error status.
-      set({ teamId: null, mode: null, pulled: 0, pushed: 0, conflicts: 0, progress: null })
+      set({
+        teamId: null,
+        mode: null,
+        pulled: 0,
+        pushed: 0,
+        conflicts: 0,
+        progress: null,
+        quotaExceeded: null,
+      })
       return
     }
     try {
@@ -195,6 +218,7 @@ export const useOssSyncStore = create<OssSyncState>((set, get) => ({
         conflicts: status.conflicts ?? 0,
         failed: status.failed ?? 0,
         lastError: status.lastError ?? null,
+        quotaExceeded: status.quotaExceeded ?? null,
       })
     } catch (e) {
       set({ lastError: String(e) })
@@ -223,6 +247,7 @@ export const useOssSyncStore = create<OssSyncState>((set, get) => ({
         failed: result.failed ?? 0,
         oversize: result.oversize ?? [],
         blockedNewFiles: result.blockedNewFiles ?? null,
+        quotaExceeded: result.quotaExceeded ?? null,
       })
       // Re-fetch status to get fresh lastSyncAt / mode from the daemon.
       await get().refresh(workspacePath)
@@ -288,6 +313,7 @@ if (isTauri()) {
     pushed?: number
     conflicts?: number
     lastError?: string | null
+    quotaExceeded?: QuotaExceeded | null
   }>('oss-sync-status', (e) => {
     useOssSyncStore.setState((s) => ({
       ...s,
@@ -303,6 +329,9 @@ if (isTauri()) {
         : {}),
       ...(e.payload.lastError !== undefined
         ? { lastError: e.payload.lastError }
+        : {}),
+      ...(e.payload.quotaExceeded !== undefined
+        ? { quotaExceeded: e.payload.quotaExceeded }
         : {}),
     }))
   }).catch((err) => console.warn('[oss-sync] event subscribe failed', err))

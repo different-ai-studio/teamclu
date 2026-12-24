@@ -127,7 +127,8 @@ export function registerSessions(router) {
       ? body.lastReadMessageId
       : null;
     // The actor is resolved server-side from the authenticated user inside the
-    // repo — the route never supplies a client actorId.
+    // repo — the route never supplies a client actorId. Unknown lastReadMessageId
+    // values are ignored by the RPC so unread still clears.
     await ctx.repository.markSessionViewed(sessionId, lastReadMessageId);
     return { statusCode: 204, body: null };
   });

@@ -89,6 +89,8 @@ import {
   type VoiceSendIntent,
 } from "@/lib/messages/voice-send-intent";
 import { parseSlashToken } from "@/lib/messages/slash-token";
+import { describeSendRejection, permanentSendRejection } from "@/lib/messages/send-rejection";
+import { rememberSentDraft, useAgentNotPermittedStore } from "@/stores/agent-not-permitted-store";
 
 interface ChatSendDeps {
   t: ReturnType<typeof useTranslation>["t"];
@@ -194,6 +196,7 @@ export function useChatSend({
       if (!composerPayload.clearComposer) return;
       useComposerDraftStore.getState().restore(sid, draftSnapshot, currentPendingFiles);
     };
+    useAgentNotPermittedStore.getState().clear(sid);
 
     // WYSIWYG: pill in footer, typed @, or explicit extra on first send.
     const engagedFromStore = useEngagedAgentStore.getState().get(sid);
@@ -440,10 +443,10 @@ export function useChatSend({
         resolvedMentionActorIds: mentionActorIds,
       }, "warn");
       void import("sonner").then(({ toast }) => {
-        toast.warning(t("chat.toast.mentionRouteFailedTitle", "已 @Agent 但无法路由消息"), {
+        toast.warning(t("chat.toast.mentionRouteFailedTitle", "已 @智能体 但无法路由消息"), {
           description: t(
             "chat.toast.mentionRouteFailedBody",
-            "消息未包含可解析的 Agent @-mention，本机服务不会回复。请确认 Agent 已加入此会话。",
+            "消息未包含可解析的智能体 @提及，本机服务不会回复。请确认智能体已加入此会话。",
           ),
         });
       });
@@ -604,6 +607,7 @@ export function useChatSend({
             messageId,
             workspaceIdHint: null,
           });
+          rememberSentDraft(messageId, draftSnapshot);
           await useOutboxStore.getState().enqueue({
             messageId,
             teamId: teamIdForSend,
@@ -907,7 +911,13 @@ export function useChatSend({
       });
       console.error('[ChatPanel] session creation failed:', e);
       const { toast } = await import('sonner');
-      toast.error(t('chat.newSessionPicker.createError', 'Failed to create session'));
+      const refusal = permanentSendRejection(e);
+      toast.error(
+        t('chat.newSessionPicker.createError', 'Failed to create session'),
+        refusal?.agentNotPermitted
+          ? { description: describeSendRejection(refusal, (key, options) => t(key, options)) }
+          : undefined,
+      );
       return false;
     }
   };

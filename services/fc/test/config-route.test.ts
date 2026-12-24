@@ -518,6 +518,12 @@ test("seatalk is on only for the copilot361 profile", () => {
   assert.equal(FEATURE_PROFILES.copilot361.channels?.seatalk, true);
 });
 
+test("capability packs are off only for the copilot361 profile", () => {
+  assert.equal(FEATURE_PROFILES["self-host"].capabilityPacks, true);
+  assert.equal(FEATURE_PROFILES.belayo.capabilityPacks, true);
+  assert.equal(FEATURE_PROFILES.copilot361.capabilityPacks, false);
+});
+
 test("no shipped profile tries to control the updater", () => {
   for (const [name, profile] of Object.entries(FEATURE_PROFILES)) {
     assert.equal("updater" in profile, false, `profile ${name} must not set updater`);

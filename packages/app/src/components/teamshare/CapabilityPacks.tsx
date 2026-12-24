@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { Copy, ExternalLink, LogIn, Package, QrCode } from 'lucide-react'
+import { ArrowLeft, LogIn, Package, QrCode } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import {
@@ -11,25 +11,32 @@ import {
   type CapabilityPackLoginMode,
   type CapabilityPackWrite,
 } from '@/lib/backend/cloud-api/capability-packs'
+import { probeManagedConnector, type ConnectorProbe } from '@/lib/daemon/capability-connectors'
+import { loginFieldsFor, normalizeLoginArgs, splitArgv } from '@/lib/capability-packs/login'
+import { connectorsNeedingAuth } from '@/lib/capability-packs/auth-prompt'
+import { openCapabilityPackTest } from '@/lib/capability-packs/open-pack-test'
+import { assembleCapabilityPackTestPrompt, packReadyToTest } from '@/lib/capability-packs/test-prompt'
 import {
-  cancelManagedConnectorLogin,
-  probeManagedConnector,
-  readManagedConnectorLogin,
-  startManagedConnectorLogin,
-  type ConnectorLogin,
-  type ConnectorProbe,
-} from '@/lib/daemon/capability-connectors'
-import {
-  extractDeviceCode,
-  extractLoginLinks,
-  loginFieldsFor,
-  normalizeLoginArgs,
-  splitArgv,
-} from '@/lib/capability-packs/login'
-import { resolveWecomCapabilityPack, WECOM_SKILL_SLUGS } from '@/lib/capability-packs/wecom'
-import { openExternalUrl } from '@/lib/utils'
+  isPendingBuiltinPack,
+  mergeBuiltinSkillPins,
+  resolveBuiltinCapabilityPack,
+} from '@/lib/capability-packs/builtins'
+import { BAIDU_DRIVE_PACK_SLUG } from '@/lib/capability-packs/baidu-drive'
+import { DOUYIN_PACK_SLUG } from '@/lib/capability-packs/douyin'
+import { ELEVENLABS_PACK_SLUG } from '@/lib/capability-packs/elevenlabs'
+import { JIANYING_MCP_SERVER, JIANYING_PACK_SLUG } from '@/lib/capability-packs/jianying'
+import { JIMENG_PACK_SLUG } from '@/lib/capability-packs/jimeng'
+import { OPS_MCP_PACK_SLUG, OPS_MCP_SERVERS } from '@/lib/capability-packs/ops-mcp'
+import { QUARK_PACK_SLUG } from '@/lib/capability-packs/quarkclouddrive'
+import { remoteMcpPackServers } from '@/lib/capability-packs/remote-mcp-packs'
+import { resolveWecomCapabilityPack } from '@/lib/capability-packs/wecom'
+import { XIAOHONGSHU_PACK_SLUG } from '@/lib/capability-packs/xiaohongshu'
+import { ZHIHU_PACK_SLUG } from '@/lib/capability-packs/zhihu'
 import { useTeamPermissions } from '@/lib/team/team-permissions'
 import { useTeamShareBrowserStore } from '@/stores/team-share-browser'
+import { EMPTY_PROBES, useCapabilityPackAuthStore } from '@/stores/capability-pack-auth'
+import { describeQuickSessionFailure } from '@/lib/session/create-quick-session'
+import { confirmLoginLabel, connectorLoginHint, LoginOutput, loginCopy, useConnectorLogin } from './capability-pack-login'
 
 function statusText(status: ConnectorProbe['status'] | 'unknown'): { key: string; fallback: string } {
   switch (status) {
@@ -88,185 +95,6 @@ function loginModeHint(mode: CapabilityPackLoginMode): { key: string; fallback: 
   }
 }
 
-const LOGIN_POLL_MS = 1000
-const LOGIN_WATCH_MS = 5 * 60 * 1000
-
-function loginCopy(mode: CapabilityPackLoginMode): {
-  hint: { key: string; fallback: string }
-  action: { key: string; fallback: string }
-} {
-  switch (mode) {
-    case 'browser':
-      return {
-        hint: {
-          key: 'teamShare.packsLoginHintBrowser',
-          fallback: 'Sign-in opens a browser on this machine. If it does not, use a link below. The credential stays in the CLI’s own file.',
-        },
-        action: { key: 'teamShare.packsLoginBrowser', fallback: 'Sign in with browser' },
-      }
-    case 'device_code':
-      return {
-        hint: {
-          key: 'teamShare.packsLoginHintDevice',
-          fallback: 'Open the link and enter the code shown below. The credential stays in the CLI’s own file.',
-        },
-        action: { key: 'teamShare.packsLoginDevice', fallback: 'Get a sign-in code' },
-      }
-    case 'token':
-      return {
-        hint: {
-          key: 'teamShare.packsLoginHintToken',
-          fallback: 'This CLI signs in with a token from an environment variable. Add it in the key vault, then check again.',
-        },
-        action: { key: 'teamShare.packsCheckAgain', fallback: 'Check again' },
-      }
-    default:
-      return {
-        hint: {
-          key: 'teamShare.packsLoginHint',
-          fallback: 'Scan the QR code. The credential stays in the CLI’s own file on this machine.',
-        },
-        action: { key: 'teamShare.packsLogin', fallback: 'Scan to sign in' },
-      }
-  }
-}
-
-/**
- * One login run on the local daemon. The process is killed when the card
- * unmounts or the user cancels: a browser login holds a local callback port,
- * so a forgotten one makes the next attempt fail.
- */
-function useConnectorLogin(connector: CapabilityPackConnector, onFinished: () => void) {
-  const [view, setView] = React.useState<ConnectorLogin | null>(null)
-  const [starting, setStarting] = React.useState(false)
-  const runningId = React.useRef<string | null>(null)
-  const onFinishedRef = React.useRef(onFinished)
-  onFinishedRef.current = onFinished
-
-  React.useEffect(
-    () => () => {
-      const id = runningId.current
-      runningId.current = null
-      if (id) void cancelManagedConnectorLogin(id).catch(() => {})
-    },
-    [],
-  )
-
-  const start = React.useCallback(async () => {
-    const previous = runningId.current
-    runningId.current = null
-    if (previous) await cancelManagedConnectorLogin(previous).catch(() => {})
-    setStarting(true)
-    setView(null)
-    let id: string
-    try {
-      id = await startManagedConnectorLogin(connector)
-    } catch (err) {
-      setStarting(false)
-      toast.error(err instanceof Error ? err.message : String(err))
-      return
-    }
-    runningId.current = id
-    setStarting(false)
-    const started = Date.now()
-    let last: ConnectorLogin | null = null
-    try {
-      while (runningId.current === id && Date.now() - started < LOGIN_WATCH_MS) {
-        const next = await readManagedConnectorLogin(id)
-        if (runningId.current !== id) return
-        last = next
-        setView(next)
-        if (next.state === 'exited') break
-        await new Promise((resolve) => setTimeout(resolve, LOGIN_POLL_MS))
-      }
-    } catch (err) {
-      if (runningId.current === id) toast.error(err instanceof Error ? err.message : String(err))
-    }
-    if (runningId.current !== id) return
-    runningId.current = null
-    if (last?.state !== 'exited') {
-      await cancelManagedConnectorLogin(id).catch(() => {})
-      setView(null)
-    } else if (last.exitCode === 0) {
-      setView(null)
-    }
-    onFinishedRef.current()
-  }, [connector])
-
-  const cancel = React.useCallback(async () => {
-    const id = runningId.current
-    runningId.current = null
-    setView(null)
-    if (id) await cancelManagedConnectorLogin(id).catch(() => {})
-  }, [])
-
-  const running = starting || view?.state === 'running'
-  return { view, running, start, cancel }
-}
-
-function LoginOutput({ view }: { view: ConnectorLogin }) {
-  const { t } = useTranslation()
-  const links = extractLoginLinks(view.output)
-  const code = view.loginMode === 'device_code' ? extractDeviceCode(view.output) : null
-  const failed = view.state === 'exited' && view.exitCode !== 0
-  const showOutput = view.output.trim() && (view.loginMode !== 'qrcode' || failed)
-  return (
-    <div className="space-y-2">
-      {code ? (
-        <div className="flex items-center gap-2">
-          <span className="text-[12px] text-muted-foreground">
-            {t('teamShare.packsDeviceCode', 'Code')}
-          </span>
-          <span className="rounded-[4px] border border-border bg-paper px-2 py-0.5 font-mono text-[15px] font-semibold tracking-wider text-foreground">
-            {code}
-          </span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              void navigator.clipboard
-                .writeText(code)
-                .then(() => toast.success(t('teamShare.packsDeviceCodeCopied', 'Code copied')))
-                .catch(() => {})
-            }}
-          >
-            <Copy className="h-3.5 w-3.5" />
-          </Button>
-        </div>
-      ) : null}
-      {view.loginMode !== 'qrcode' && links.length ? (
-        <ul className="space-y-1">
-          {links.map((url) => (
-            <li key={url} className="min-w-0">
-              <button
-                type="button"
-                onClick={() => void openExternalUrl(url)}
-                className="flex max-w-full items-center gap-1 text-left font-mono text-[11.5px] text-ink-2 underline decoration-border underline-offset-2 hover:text-foreground"
-              >
-                <ExternalLink className="h-3 w-3 shrink-0" />
-                <span className="truncate">{url}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      {failed ? (
-        <p className="text-[12.5px] text-destructive">
-          {view.exitCode === null
-            ? t('teamShare.packsLoginStopped', 'Sign-in stopped before it finished.')
-            : t('teamShare.packsLoginFailed', 'Sign-in exited with code {{code}}.', { code: view.exitCode })}
-        </p>
-      ) : null}
-      {showOutput ? (
-        <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-border-soft bg-background px-2.5 py-2 font-mono text-[11px] leading-relaxed text-muted-foreground">
-          {view.output.trim()}
-        </pre>
-      ) : null}
-    </div>
-  )
-}
-
 function ConnectorCard({
   connector,
   probe,
@@ -281,6 +109,17 @@ function ConnectorCard({
   const label = statusText(status)
   const login = useConnectorLogin(connector, () => void onRefresh())
   const copy = loginCopy(connector.loginMode)
+  const hint = connectorLoginHint(connector)
+  const source =
+    connector.key === 'douyin-open-cli' ||
+    connector.key === 'dreamina' ||
+    connector.key === 'bdpan' ||
+    connector.key === 'quarkclouddrive' ||
+    connector.key === 'zhihu-cli'
+      ? { key: 'teamShare.packsSourceOfficial', fallback: 'Source official installer · {{bin}}' }
+      : connector.key === 'xhs'
+        ? { key: 'teamShare.packsSourceUv', fallback: 'Source uv · {{bin}}' }
+        : { key: 'teamShare.packsSource', fallback: 'Source npm · {{bin}} {{args}}' }
   const interactive = isInteractiveLoginMode(connector.loginMode)
   const [checking, setChecking] = React.useState(false)
   return (
@@ -298,7 +137,7 @@ function ConnectorCard({
         <span className="shrink-0 text-[12px] text-ink-2">{t(label.key, label.fallback)}</span>
       </div>
       <div className="mt-2 text-[12px] text-muted-foreground">
-        {t('teamShare.packsSource', 'Source npm · {{bin}} {{args}}', {
+        {t(source.key, source.fallback, {
           bin: connector.detectBin,
           args: connector.detectArgs.join(' '),
         })}
@@ -310,9 +149,12 @@ function ConnectorCard({
           {t('teamShare.packsUpdateAvailable', 'A newer locked version is in the catalog. Upgrade only when you choose to.')}
         </div>
       ) : null}
+      {probe?.detail ? (
+        <div className="mt-2 text-[12.5px] text-muted-foreground">{probe.detail}</div>
+      ) : null}
       {status === 'not_logged_in' || login.view ? (
         <div className="mt-3 space-y-2">
-          <p className="text-[12.5px] text-muted-foreground">{t(copy.hint.key, copy.hint.fallback)}</p>
+          <p className="text-[12.5px] text-muted-foreground">{t(hint.key, hint.fallback)}</p>
           <div className="flex flex-wrap gap-2">
             {interactive ? (
               <Button
@@ -345,20 +187,28 @@ function ConnectorCard({
                 {t(copy.action.key, copy.action.fallback)}
               </Button>
             ) : null}
+            {login.awaitingScan ? (
+              <Button type="button" size="sm" onClick={() => void login.confirm()} disabled={login.running}>
+                {t(
+                  confirmLoginLabel(login.awaitingScan, login.view?.output ?? '').key,
+                  confirmLoginLabel(login.awaitingScan, login.view?.output ?? '').fallback,
+                )}
+              </Button>
+            ) : null}
             {login.running ? (
               <Button type="button" variant="ghost" size="sm" onClick={() => void login.cancel()}>
                 {t('common.cancel', 'Cancel')}
               </Button>
             ) : null}
           </div>
-          {login.view?.qrPngBase64 && login.view.state === 'running' ? (
+          {login.view?.qrPngBase64 && login.view.exitCode !== null && login.view.exitCode !== 0 ? null : login.view?.qrPngBase64 ? (
             <img
               alt={t('teamShare.packsQrCaption', 'Sign-in QR code')}
               src={`data:image/png;base64,${login.view.qrPngBase64}`}
               className="h-40 w-40 rounded-md border border-border bg-paper"
             />
           ) : null}
-          {login.view ? <LoginOutput view={login.view} /> : null}
+          {login.view ? <LoginOutput view={login.view} note={login.note} /> : null}
         </div>
       ) : null}
     </div>
@@ -366,17 +216,47 @@ function ConnectorCard({
 }
 
 export function CapabilityPackDetail({ slug }: { slug: string }) {
-  const { t } = useTranslation()
-  const pack = useTeamShareBrowserStore((s) => s.packs.items.find((item) => item.slug === slug) ?? null)
+  const { t, i18n } = useTranslation()
+  const catalogPack = useTeamShareBrowserStore((s) => s.packs.items.find((item) => item.slug === slug) ?? null)
+  const packsLoaded = useTeamShareBrowserStore((s) => s.packs.loaded && !s.packs.loading)
   const install = useTeamShareBrowserStore((s) => s.installCapabilityPack)
   const uninstall = useTeamShareBrowserStore((s) => s.uninstallCapabilityPack)
   const remove = useTeamShareBrowserStore((s) => s.deleteCapabilityPack)
   const update = useTeamShareBrowserStore((s) => s.updateCapabilityPack)
+  const create = useTeamShareBrowserStore((s) => s.createCapabilityPack)
   const skillRegistry = useTeamShareBrowserStore((s) => s.skillRegistry)
   const loadSection = useTeamShareBrowserStore((s) => s.loadSection)
+  const openDetail = useTeamShareBrowserStore((s) => s.openDetail)
   const { canManageTeam } = useTeamPermissions()
-  const [probes, setProbes] = React.useState<Record<string, ConnectorProbe>>({})
+  const pack = React.useMemo((): CapabilityPack | null => {
+    if (catalogPack) return catalogPack
+    if (!packsLoaded) return null
+    // Pending official packs are an admin catalog row. Members must not open
+    // a pack the team has not added.
+    if (!canManageTeam) return null
+    const resolved = resolveBuiltinCapabilityPack(slug, skillRegistry)
+    if (!resolved?.pack.displayName) return null
+    return {
+      id: `builtin:${slug}`,
+      teamId: '',
+      slug,
+      displayName: resolved.pack.displayName,
+      summary: resolved.pack.summary ?? '',
+      skills: resolved.pack.skills ?? [],
+      connectors: resolved.pack.connectors ?? [],
+      installed: false,
+      createdBy: null,
+      updatedBy: null,
+      createdAt: null,
+      updatedAt: null,
+    }
+  }, [catalogPack, packsLoaded, slug, skillRegistry, canManageTeam])
+  const pendingCatalog = pack != null && isPendingBuiltinPack(pack)
+  const noteProbes = useCapabilityPackAuthStore((s) => s.noteProbes)
+  const openAuth = useCapabilityPackAuthStore((s) => s.open)
+  const probes = useCapabilityPackAuthStore((s) => s.probesByPack[slug] ?? EMPTY_PROBES)
   const [busy, setBusy] = React.useState(false)
+  const [testing, setTesting] = React.useState(false)
 
   const refresh = React.useCallback(async (connectors: CapabilityPackConnector[]) => {
     const next: Record<string, ConnectorProbe> = {}
@@ -384,18 +264,18 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
       connectors.map(async (connector) => {
         try {
           next[connector.key] = await probeManagedConnector(connector)
-        } catch {
+        } catch (err) {
           next[connector.key] = {
             status: 'not_installed',
             installedVersion: null,
             updateAvailable: false,
-            detail: null,
+            detail: err instanceof Error ? err.message : String(err),
           }
         }
       }),
     )
-    setProbes(next)
-  }, [])
+    noteProbes(slug, next)
+  }, [noteProbes, slug])
 
   React.useEffect(() => {
     void loadSection('skills', { force: false })
@@ -438,6 +318,16 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto">
       <div className="flex items-center gap-3 border-b border-border px-5 py-3">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="h-7 w-7"
+          onClick={() => openDetail({ kind: 'pack-catalog' })}
+          title={t('common.back', '返回')}
+        >
+          <ArrowLeft className="h-4 w-4" />
+        </Button>
         <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
           <Package className="h-[17px] w-[17px]" />
         </span>
@@ -447,6 +337,58 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
           </div>
           <div className="truncate text-[15px] font-bold text-foreground">{pack.displayName}</div>
         </div>
+        {connectorsNeedingAuth(pack, probes).length > 0 ? (
+          <Button type="button" size="sm" onClick={() => openAuth(pack.slug)}>
+            {t('teamShare.packsAuthorize', 'Authorize')}
+          </Button>
+        ) : packReadyToTest(pack, probes) ? (
+          <Button
+            type="button"
+            size="sm"
+            disabled={testing}
+            onClick={() => {
+              const chinese = i18n.language.toLowerCase().startsWith('zh')
+              const bins = [...new Set(pack.connectors.map((connector) => connector.detectBin).filter(Boolean))]
+              const named = bins.join(chinese ? '、' : ', ')
+              const skills = pack.skills.map((skill) => skill.slug)
+              const prompt = assembleCapabilityPackTestPrompt({
+                bins,
+                skillSlugs: skills,
+                separator: chinese ? '：' : ': ',
+                intro:
+                  skills.length === 0
+                    ? t(
+                        'teamShare.packsTestIntroBare',
+                        'Use the signed-in {{bins}} on this machine for a read-only connectivity check. Do not change any data',
+                        { bins: named },
+                      )
+                    : t(
+                        'teamShare.packsTestIntro',
+                        'Use the signed-in {{bins}} on this machine for a read-only connectivity check. Do not change any data.',
+                        { bins: named },
+                      ),
+                identity: t('teamShare.packsTestIdentity', 'Confirm who is signed in.'),
+                checklistLead: t(
+                  'teamShare.packsTestChecklist',
+                  'Run one read-only check for each item below, then summarize:',
+                ),
+              })
+              setTesting(true)
+              void openCapabilityPackTest(prompt)
+                .then((result) => {
+                  if (result.ok) return
+                  const failure = describeQuickSessionFailure(result.reason, (key, fallback) => t(key, fallback))
+                  toast.error(failure.title, { description: failure.description })
+                })
+                .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
+                .finally(() => setTesting(false))
+            }}
+          >
+            {testing
+              ? t('teamShare.packsTesting', 'Opening…')
+              : t('teamShare.packsTest', 'Test')}
+          </Button>
+        ) : null}
       </div>
       <div className="space-y-5 px-6 py-5">
         {pack.summary ? <p className="text-[13.5px] leading-relaxed text-ink-2">{pack.summary}</p> : null}
@@ -471,32 +413,129 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
               ))}
             </ul>
           )}
-          {pack.slug === 'wecom' ? (
-            <WecomMissing
-              registrySlugs={pack.skills.map((skill) => skill.slug)}
-              canSync={
-                canManageTeam &&
-                resolveWecomCapabilityPack(skillRegistry).pack.skills?.some(
-                  (skill) => !pack.skills.some((pinned) => pinned.slug === skill.slug),
-                ) === true
-              }
-              onSync={() => {
-                const resolved = resolveWecomCapabilityPack(skillRegistry)
-                void update(slug, { skills: resolved.pack.skills ?? [] })
-                  .then(() => toast.success(t('teamShare.packsSkillsSynced', 'Pinned the WeCom skills that are in the registry.')))
-                  .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
-              }}
-            />
+          <TemplateSkillGaps
+            slug={pack.slug}
+            pinned={pack.skills}
+            registry={skillRegistry}
+            canManage={canManageTeam && !pendingCatalog}
+            onSync={(skills) => {
+              void update(slug, { skills })
+                .then(() => toast.success(t('teamShare.packsSkillsSynced', 'Pinned the registry skills that belong in this pack.')))
+                .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
+            }}
+          />
+          {pack.slug === DOUYIN_PACK_SLUG ? (
+            <p className="mt-2 text-[12px] text-muted-foreground">
+              {t(
+                'teamShare.packsDouyinNote',
+                'Install runs the official Douyin installer. The command is douyin-open-cli. After you scan, click “I have scanned”. The sign-in lasts about a day and stays on this machine.',
+              )}
+            </p>
+          ) : pack.slug === XIAOHONGSHU_PACK_SLUG ? (
+            <p className="mt-2 text-[12px] text-muted-foreground">
+              {t(
+                'teamShare.packsXhsNote',
+                'Install needs uv on this machine. Sign-in draws a QR code in the panel; scan it with the Xiaohongshu app. This is a community CLI, and the site sometimes asks for a verification check.',
+              )}
+            </p>
+          ) : pack.slug === JIMENG_PACK_SLUG ? (
+            <p className="mt-2 text-[12px] text-muted-foreground">
+              {t(
+                'teamShare.packsJimengNote',
+                'Install runs the official Dreamina installer. The command is dreamina. Authorize in the browser, then click “I have authorized”. On Windows, Git Bash has to be installed first. The sign-in stays on this machine.',
+              )}
+            </p>
+          ) : pack.slug === ELEVENLABS_PACK_SLUG ? (
+            <p className="mt-2 text-[12px] text-muted-foreground">
+              {t(
+                'teamShare.packsElevenlabsNote',
+                'Install adds the official ElevenLabs CLI. Sign-in opens a browser on this machine. Official skills are pinned when the team registry already has them. The hosted MCP needs a client metadata document TeamClu does not publish, so this pack uses the CLI.',
+              )}
+            </p>
+          ) : pack.slug === BAIDU_DRIVE_PACK_SLUG ? (
+            <p className="mt-2 text-[12px] text-muted-foreground">
+              {t(
+                'teamShare.packsBaiduDriveNote',
+                'Install adds the official baidu-drive skill and the bdpan CLI. Confirm the security notice, open the authorization link, and finish in the browser. File operations stay in /apps/bdpan/. Supported on macOS, Linux, and Windows WSL. Native Windows is not supported.',
+              )}
+            </p>
+          ) : pack.slug === QUARK_PACK_SLUG ? (
+            <p className="mt-2 text-[12px] text-muted-foreground">
+              {t(
+                'teamShare.packsQuarkNote',
+                'Install adds the official quarkclouddrive skill and its CLI. Sign-in opens a browser for OAuth and does not store the password. Supported on macOS, Linux, and Windows WSL. Native Windows is not supported.',
+              )}
+            </p>
+          ) : pack.slug === ZHIHU_PACK_SLUG ? (
+            <p className="mt-2 text-[12px] text-muted-foreground">
+              {t(
+                'teamShare.packsZhihuNote',
+                'Install downloads the official Zhihu skill and runs its setup. The command is zhihu-cli. Sign-in opens a Zhihu authorize page and shows a user code; approve it in the browser. The credential is an Access Secret, stored in this machine’s keychain. Windows ARM64 is not supported. A machine with no system keychain needs ZHIHU_ACCESS_SECRET.',
+              )}
+            </p>
           ) : null}
-          <p className="mt-2 text-[12px] text-muted-foreground">
-            {t('teamShare.packsSkillInstallNote', 'Install uses the same team skill install as the skills list, onto this machine’s agent. Shared team agents are not installed for you.')}
-          </p>
+          {pack.slug === OPS_MCP_PACK_SLUG ? (
+            <p className="mt-2 text-[12px] text-muted-foreground">
+              {t(
+                'teamShare.packsOpsMcpNote',
+                'Install adds both remote MCP servers for this machine’s agent. Sign in with WeCom. TeamClu does not keep that login.',
+              )}
+            </p>
+          ) : pack.slug === JIANYING_PACK_SLUG ? (
+            <p className="mt-2 text-[12px] text-muted-foreground">
+              {t(
+                'teamShare.packsJianyingNote',
+                'Install adds the local 剪映 MCP for this machine’s agent. It runs on the macOS or Windows computer where 剪映 is installed. Sign-in stays in the 剪映 app. The companion skill is pinned when the team registry already has jianying-create. The official guide does not publish a download URL for the skill zip, so this pack does not fetch it.',
+              )}
+            </p>
+          ) : remoteMcpPackServers(pack.slug) ? (
+            <p className="mt-2 text-[12px] text-muted-foreground">
+              {t(
+                'teamShare.packsRemoteOauthMcpNote',
+                'Install adds the official remote MCP for this machine’s agent. The first connection opens the vendor’s browser sign-in. Tokens stay on this machine.',
+              )}
+            </p>
+          ) : (
+            <p className="mt-2 text-[12px] text-muted-foreground">
+              {t('teamShare.packsSkillInstallNote', 'Install uses the same team skill install as the skills list, onto this machine’s agent. Shared team agents are not installed for you.')}
+            </p>
+          )}
         </section>
         <section className="space-y-2">
           <h2 className="text-[12px] font-semibold text-foreground">
             {t('teamShare.packsConnectors', 'Connectors')}
           </h2>
-          {pack.connectors.length === 0 ? (
+          {pack.slug === OPS_MCP_PACK_SLUG ? (
+            <ul className="space-y-2">
+              {OPS_MCP_SERVERS.map((server) => (
+                <li key={server.name} className="text-[12.5px] text-ink-2">
+                  <span className="font-mono">{server.name}</span>
+                  <span className="text-faint"> · {server.description}</span>
+                  <div className="font-mono text-[11px] text-muted-foreground">{server.url}</div>
+                </li>
+              ))}
+            </ul>
+          ) : pack.slug === JIANYING_PACK_SLUG ? (
+            <ul className="space-y-2">
+              <li className="text-[12.5px] text-ink-2">
+                <span className="font-mono">{JIANYING_MCP_SERVER.name}</span>
+                <span className="text-faint"> · {JIANYING_MCP_SERVER.description}</span>
+                <div className="font-mono text-[11px] text-muted-foreground">
+                  {JIANYING_MCP_SERVER.command} {JIANYING_MCP_SERVER.args.join(' ')}
+                </div>
+              </li>
+            </ul>
+          ) : remoteMcpPackServers(pack.slug) ? (
+            <ul className="space-y-2">
+              {remoteMcpPackServers(pack.slug)?.map((server) => (
+                <li key={server.name} className="text-[12.5px] text-ink-2">
+                  <span className="font-mono">{server.name}</span>
+                  <span className="text-faint"> · {server.description}</span>
+                  <div className="font-mono text-[11px] text-muted-foreground">{server.url}</div>
+                </li>
+              ))}
+            </ul>
+          ) : pack.connectors.length === 0 ? (
             <p className="text-[12.5px] text-muted-foreground">
               {t('teamShare.packsEmptyConnectors', 'This pack has no CLI connector.')}
             </p>
@@ -511,6 +550,46 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
             ))
           )}
         </section>
+        {pendingCatalog ? (
+          <div className="space-y-2">
+            <p className="text-[12.5px] text-muted-foreground">
+              {t(
+                'teamShare.packsPendingCatalog',
+                'This pack is not in the team catalog yet. After an admin adds it, each member installs it for themselves.',
+              )}
+            </p>
+            {canManageTeam ? (
+              <Button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  const resolved = resolveBuiltinCapabilityPack(slug, skillRegistry)
+                  if (!resolved) return
+                  setBusy(true)
+                  void create(resolved.pack)
+                    .then(() => {
+                      toast.success(
+                        t('teamShare.packsAdded', 'Added to the team catalog. Each member installs it for themselves.'),
+                      )
+                      if (resolved.missingSkillSlugs.length) {
+                        toast.message(
+                          t('teamShare.packsMissingSkills', '{{count}} skills are not in the team registry yet: {{slugs}}', {
+                            count: resolved.missingSkillSlugs.length,
+                            slugs: resolved.missingSkillSlugs.join(', '),
+                          }),
+                        )
+                      }
+                    })
+                    .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
+                    .finally(() => setBusy(false))
+                }}
+              >
+                {t('teamShare.packsSave', 'Add to team')}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+        {pendingCatalog ? null : (
         <div className="flex flex-wrap gap-2">
           <Button type="button" onClick={() => void onInstall()} disabled={busy}>
             {busy
@@ -552,34 +631,48 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
             </Button>
           ) : null}
         </div>
+        )}
       </div>
     </div>
   )
 }
 
-function WecomMissing({
-  registrySlugs,
-  canSync,
+function TemplateSkillGaps({
+  slug,
+  pinned,
+  registry,
+  canManage,
   onSync,
 }: {
-  registrySlugs: string[]
-  canSync: boolean
-  onSync: () => void
+  slug: string
+  pinned: { slug: string; version: number }[]
+  registry: { slug: string; latestVersion: number | null }[]
+  canManage: boolean
+  onSync: (skills: { slug: string; version: number }[]) => void
 }) {
   const { t } = useTranslation()
-  const pinned = new Set(registrySlugs)
-  const missing = WECOM_SKILL_SLUGS.filter((slug) => !pinned.has(slug))
-  if (missing.length === 0) return null
+  const gaps = mergeBuiltinSkillPins(slug, pinned, registry)
+  if (!gaps || (gaps.missingFromRegistry.length === 0 && gaps.unpinnedSlugs.length === 0)) return null
   return (
     <div className="mt-2 space-y-2">
-      <p className="text-[12.5px] text-muted-foreground">
-        {t('teamShare.packsMissingSkills', '{{count}} WeCom skills are not in the team registry yet: {{slugs}}', {
-          count: missing.length,
-          slugs: missing.join(', '),
-        })}
-      </p>
-      {canSync ? (
-        <Button type="button" variant="outline" size="sm" onClick={onSync}>
+      {gaps.missingFromRegistry.length > 0 ? (
+        <p className="text-[12.5px] text-muted-foreground">
+          {t('teamShare.packsMissingSkills', '{{count}} skills are not in the team registry yet: {{slugs}}', {
+            count: gaps.missingFromRegistry.length,
+            slugs: gaps.missingFromRegistry.join(', '),
+          })}
+        </p>
+      ) : null}
+      {gaps.unpinnedSlugs.length > 0 ? (
+        <p className="text-[12.5px] text-muted-foreground">
+          {t('teamShare.packsUnpinnedSkills', '{{count}} skills are in the registry but not pinned yet: {{slugs}}', {
+            count: gaps.unpinnedSlugs.length,
+            slugs: gaps.unpinnedSlugs.join(', '),
+          })}
+        </p>
+      ) : null}
+      {canManage && gaps.unpinnedSlugs.length > 0 ? (
+        <Button type="button" variant="outline" size="sm" onClick={() => onSync(gaps.skills)}>
           {t('teamShare.packsSyncSkills', 'Pin registry skills')}
         </Button>
       ) : null}
@@ -589,8 +682,9 @@ function WecomMissing({
 
 export function CapabilityPackCreate() {
   const { t } = useTranslation()
+  const { canManageTeam } = useTeamPermissions()
   const create = useTeamShareBrowserStore((s) => s.createCapabilityPack)
-  const clearDetail = useTeamShareBrowserStore((s) => s.clearDetail)
+  const openDetail = useTeamShareBrowserStore((s) => s.openDetail)
   const skillRegistry = useTeamShareBrowserStore((s) => s.skillRegistry)
   const loadSection = useTeamShareBrowserStore((s) => s.loadSection)
   const [slug, setSlug] = React.useState('')
@@ -611,6 +705,14 @@ export function CapabilityPackCreate() {
   React.useEffect(() => {
     void loadSection('skills', { force: true })
   }, [loadSection])
+
+  if (!canManageTeam) {
+    return (
+      <div className="px-6 py-10 text-[13px] text-muted-foreground">
+        {t('teamShare.packsAdminOnly', 'Only a team owner or admin can add a pack. Members install it for themselves.')}
+      </div>
+    )
+  }
 
   async function submit(input: CapabilityPackWrite): Promise<boolean> {
     setBusy(true)
@@ -680,7 +782,7 @@ export function CapabilityPackCreate() {
             void submit(resolved.pack).then((ok) => {
               if (ok && resolved.missingSkillSlugs.length) {
                 toast.message(
-                  t('teamShare.packsMissingSkills', '{{count}} WeCom skills are not in the team registry yet: {{slugs}}', {
+                  t('teamShare.packsMissingSkills', '{{count}} skills are not in the team registry yet: {{slugs}}', {
                     count: resolved.missingSkillSlugs.length,
                     slugs: resolved.missingSkillSlugs.join(', '),
                   }),
@@ -778,7 +880,7 @@ export function CapabilityPackCreate() {
           <Button type="submit" disabled={busy}>
             {t('teamShare.packsSave', 'Add to team')}
           </Button>
-          <Button type="button" variant="ghost" onClick={() => clearDetail()}>
+          <Button type="button" variant="ghost" onClick={() => openDetail({ kind: 'pack-catalog' })}>
             {t('common.cancel', 'Cancel')}
           </Button>
         </div>

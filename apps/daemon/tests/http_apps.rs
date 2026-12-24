@@ -15,6 +15,8 @@ mod cron;
 // Same reason: `http::server` names `crate::device_id` for /v1/info.
 #[path = "../src/device_id.rs"]
 mod device_id;
+#[path = "../src/documents_search/mod.rs"]
+mod documents_search;
 // Streaming download helper shared by runtime installers; integration-test
 // crate roots only have the modules they declare here.
 #[path = "../src/download_progress.rs"]
@@ -108,7 +110,6 @@ async fn test_app_inner(backend: Option<Arc<dyn Backend>>) -> (TestApp, tempfile
         dispatcher,
         None,
         backend,
-        None,
         None,
         None,
         None,
@@ -858,6 +859,307 @@ async fn app_ops_long_operations_run_in_the_daemon() {
     )
     .await;
     assert_eq!(error_of(status, &body, 5)["code"], "no_such_op");
+}
+
+/// Exercise the real CLI and in-process build handlers against a local forge
+/// and a loopback Cloud API. The provider fixture serves the last finalized
+/// revision so a failed deploy cannot pass by merely changing status.
+#[cfg(unix)]
+#[tokio::test]
+async fn app_cli_deploy_refuses_stale_checkouts_and_head_changes() {
+    use axum::{
+        routing::{get, post, put},
+        Json, Router,
+    };
+    use serde_json::json;
+    use std::{
+        io::{Cursor, Read},
+        path::Path,
+        process::Command,
+    };
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    fn advance(dir: &Path, body: &str) -> String {
+        std::fs::write(dir.join("app.py"), body).unwrap();
+        git(dir, &["add", "app.py"]);
+        git(dir, &["commit", "-m", "advance"]);
+        git(dir, &["push", "origin", "main"]);
+        git(dir, &["rev-parse", "HEAD"])
+    }
+
+    // Give the daemon and CLI the same home without changing the environment
+    // of the other integration tests, which run in parallel.
+    const CHILD_HOME: &str = "TEAMCLU_TEST_DEPLOY_CHILD_HOME";
+    let Some(amuxd_home) = std::env::var_os(CHILD_HOME) else {
+        let home = tempfile::tempdir().unwrap();
+        let amuxd_home = home.path().join("daemon");
+        let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "app_cli_deploy_refuses_stale_checkouts_and_head_changes",
+                "--nocapture",
+            ])
+            .env(CHILD_HOME, &amuxd_home)
+            .env("AMUXD_HOME", &amuxd_home)
+            .output()
+            .await
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{stderr}"
+        );
+        return;
+    };
+    let amuxd_home = std::path::PathBuf::from(amuxd_home);
+    let root = amuxd_home.parent().unwrap();
+    let bare = root.join("origin.git");
+    git(
+        root,
+        &["init", "--bare", "--initial-branch=main", "origin.git"],
+    );
+    git(root, &["clone", bare.to_str().unwrap(), "a"]);
+    let a = root.join("a");
+    git(&a, &["config", "user.name", "Deploy test"]);
+    git(&a, &["config", "user.email", "deploy@example.test"]);
+    git(&a, &["config", "commit.gpgsign", "false"]);
+    std::fs::write(a.join(".gitignore"), ".output/\n").unwrap();
+    std::fs::write(
+        a.join("teamclu.app.json"),
+        json!({
+            "build": {"kind":"python","output":".output","command":"mkdir -p .output && cp app.py .output/"},
+            "start": {"fcRuntime":"custom.debian12","command":["python3"],"args":["app.py"],"port":9000,"layers":[]}
+        }).to_string(),
+    ).unwrap();
+    git(&a, &["add", ".gitignore", "teamclu.app.json"]);
+    let original = advance(&a, "print('baseline')");
+    git(root, &["clone", bare.to_str().unwrap(), "b"]);
+    let b = root.join("b");
+    let remote = "https://deploy-test.invalid/app.git";
+    git(
+        &b,
+        &[
+            "config",
+            &format!("url.{}.insteadOf", bare.display()),
+            remote,
+        ],
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cloud = format!("http://{}", listener.local_addr().unwrap());
+    let upload = format!("{cloud}/upload");
+    let a = Arc::new(a);
+    let events = Arc::new(std::sync::Mutex::new(Vec::<(&str, String)>::new()));
+    let live = Arc::new(std::sync::Mutex::new(String::new()));
+    let uploaded = Arc::new(std::sync::Mutex::new(None));
+    let advance_at_start = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let advance_at_credential = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let router = Router::new()
+        .route("/v1/apps/a1", get(|| async { Json(json!({
+            "id":"a1","teamId":"team-mock","name":"Deploy test","provisionStatus":"ready",
+            "gitAuthKind":"gitea_deploy_key","fcStatus":"live",
+        })) }).patch(|| async { Json(json!({})) }))
+        .route("/v1/apps/a1/git-head", get({
+            let bare = bare.clone();
+            move || async move { Json(json!({"sha":git(&bare, &["rev-parse","HEAD"])})) }
+        }))
+        .route("/v1/apps/a1/deploy/preflight", post({
+            let events = events.clone();
+            move |Json(body): Json<Value>| async move {
+                assert_eq!(body["revision"], body["gitCommitSha"]);
+                events.lock().unwrap().push(("preflight", body["revision"].as_str().unwrap().into()));
+                Json(json!({"token":"test-deploy","preview":{}}))
+            }
+        }))
+        .route("/v1/apps/a1/deploy", post({
+            let events = events.clone();
+            let a = a.clone();
+            let advance_at_start = advance_at_start.clone();
+            move |Json(body): Json<Value>| async move {
+                assert_eq!(body["preflightToken"], "test-deploy");
+                if advance_at_start.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    advance(&a, "print('pushed before deploy start')");
+                }
+                let revision = body["revision"].as_str().unwrap();
+                if git(&a, &["ls-remote", "origin", "HEAD"]).split_whitespace().next() != Some(revision) {
+                    return (axum::http::StatusCode::CONFLICT, Json(json!({
+                        "error": {"code":"revision_mismatch","message":"Gitea HEAD changed after preflight"}
+                    })));
+                }
+                events.lock().unwrap().push(("start", revision.into()));
+                (axum::http::StatusCode::OK, Json(json!({
+                    "deployToken":"test-deploy", "presignedPut":upload
+                })))
+            }
+        }))
+        .route("/v1/apps/a1/git-credential", get({
+            let a = a.clone();
+            let advance_at_credential = advance_at_credential.clone();
+            move || async move {
+                if advance_at_credential.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    advance(&a, "print('racing push')");
+                }
+                Json(json!({"remoteUrl":remote,"privateKeyPem":"unused by local Git transport"}))
+            }
+        }))
+        .route("/upload", put({
+                let events = events.clone();
+                let uploaded = uploaded.clone();
+                move |body: axum::body::Bytes| async move {
+                    let mut archive = zip::ZipArchive::new(Cursor::new(body)).unwrap();
+                    let mut source = String::new();
+                    archive.by_name("app.py").unwrap().read_to_string(&mut source).unwrap();
+                    *uploaded.lock().unwrap() = Some(source);
+                events.lock().unwrap().push(("upload", String::new()));
+                axum::http::StatusCode::OK
+            }
+        }))
+        .route("/v1/apps/a1/deploy/finalize", post({
+            let events = events.clone();
+                let live = live.clone();
+                let uploaded = uploaded.clone();
+                move |Json(body): Json<Value>| async move {
+                assert_eq!(body["gitCommitSha"], body["revision"]);
+                let revision = body["revision"].as_str().unwrap();
+                events.lock().unwrap().push(("finalize", revision.into()));
+                    *live.lock().unwrap() = uploaded.lock().unwrap().take().unwrap();
+                Json(json!({"id":"a1","fcStatus":"live","gitCommitSha":revision}))
+            }
+        }))
+        .route("/live", get(move || async move { live.lock().unwrap().clone() }));
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    let backend = backend::mock::MockBackend::new();
+    backend.state().cloud_base_url = Some(cloud.clone());
+    let (app, control) = test_app_inner(Some(Arc::new(backend))).await;
+    sync::app_workdir::set_override("team-mock", "a1", &b).unwrap();
+    let port = config::DaemonConfig::http_port_path();
+    let token = config::DaemonConfig::http_token_path();
+    std::fs::create_dir_all(port.parent().unwrap()).unwrap();
+    std::fs::copy(control.path().join("port"), port).unwrap();
+    std::fs::copy(control.path().join("token"), token).unwrap();
+
+    let deploy = || async {
+        let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_amuxd"))
+            .current_dir(&b)
+            .env("AMUXD_HOME", &amuxd_home)
+            .env_remove(teamclu_runtime_env::TEAMCLU_RUNTIME_CONTEXT_SOCK_ENV)
+            .args(["app", "deploy", "--id", "a1"])
+            .output()
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
+        (out.status.code(), body)
+    };
+
+    let (status, published) = deploy().await;
+    assert_eq!(status, Some(0), "{published}");
+    assert_eq!(published["data"]["app"]["git_commit_sha"], original);
+    assert_eq!(
+        events.lock().unwrap().drain(..).collect::<Vec<_>>(),
+        [
+            ("preflight", original.clone()),
+            ("start", original.clone()),
+            ("upload", String::new()),
+            ("finalize", original.clone()),
+        ]
+    );
+
+    let remote_head = advance(&a, "print('new remote version')");
+    let mut stale_errors = Vec::new();
+    for dirty in [false, true] {
+        if dirty {
+            std::fs::write(b.join("app.py"), "print('local edits')").unwrap();
+        }
+        let (status, rejected) = deploy().await;
+        assert_eq!(status, Some(6), "{rejected}");
+        assert_eq!(
+            rejected["error"]["code"], "checkout_not_pushed",
+            "{rejected}"
+        );
+        assert!(events.lock().unwrap().is_empty(), "{rejected}");
+        assert_eq!(git(&b, &["rev-parse", "HEAD"]), original);
+        assert_eq!(
+            git(&a, &["ls-remote", "origin", "HEAD"])
+                .split_whitespace()
+                .next(),
+            Some(remote_head.as_str())
+        );
+        assert_eq!(
+            std::fs::read_to_string(b.join("app.py")).unwrap(),
+            if dirty {
+                "print('local edits')"
+            } else {
+                "print('baseline')"
+            }
+        );
+        eprintln!("stale checkout (dirty={dirty}): remote={remote_head}, local={original}, before preflight, {}", rejected["error"]["code"]);
+        stale_errors.push(rejected);
+    }
+
+    std::fs::write(b.join("app.py"), "print('baseline')").unwrap();
+    git(&b, &["pull", "--ff-only"]);
+    advance_at_start.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (status, start_race) = deploy().await;
+    assert_eq!(status, Some(6), "{start_race}");
+    assert_eq!(
+        start_race["error"]["code"], "revision_mismatch",
+        "{start_race}"
+    );
+    assert_eq!(
+        events.lock().unwrap().drain(..).collect::<Vec<_>>(),
+        [("preflight", remote_head.clone()),]
+    );
+    assert_eq!(git(&b, &["rev-parse", "HEAD"]), remote_head);
+    git(&b, &["pull", "--ff-only"]);
+    let build_revision = git(&b, &["rev-parse", "HEAD"]);
+    advance_at_credential.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (status, raced) = deploy().await;
+    assert_eq!(status, Some(6), "{raced}");
+    assert_eq!(
+        events.lock().unwrap().as_slice(),
+        [
+            ("preflight", build_revision.clone()),
+            ("start", build_revision.clone()),
+        ]
+    );
+    assert_eq!(git(&b, &["rev-parse", "HEAD"]), build_revision);
+    assert_eq!(raced["error"]["code"], "build_failed", "{raced}");
+    assert_eq!(
+        app.client
+            .get(format!("{cloud}/live"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+        "print('baseline')"
+    );
+
+    eprintln!("start refused pinned {remote_head}; build refused pinned {build_revision}; still serving {original}");
+    for rejected in stale_errors.iter().chain([&start_race, &raced]) {
+        let message = rejected["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("git pull --ff-only") && message.contains("local changes"),
+            "{rejected}"
+        );
+    }
 }
 
 /// `runtime`, `sessions` and `checkout where|bind|move` — the app as this

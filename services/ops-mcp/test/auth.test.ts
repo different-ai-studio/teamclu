@@ -205,7 +205,7 @@ test(`authorization code and PKCE flow with ${databaseUrl ? 'PostgreSQL' : 'in-m
   const tokens = await tokenResult.json() as AccessTokenResponse;
   assert.equal(tokenResult.status, 200, JSON.stringify(tokens));
   assert.equal(tokens.scope, 'ops:read');
-  assert.equal(tokens.expires_in, 7 * 24 * 60 * 60);
+  assert.equal(tokens.expires_in, 30 * 24 * 60 * 60);
   assert.equal(tokens.refresh_token, undefined);
   const token = tokens.access_token;
   assert.ok(token);
@@ -298,7 +298,7 @@ test(`authorization code and PKCE flow with ${databaseUrl ? 'PostgreSQL' : 'in-m
   } else {
     await assert.rejects(createOAuth(oauthConfig, dependencies).verify(`Bearer ${expiring.access_token}`), /invalid_bearer/);
   }
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 6 * 24 * 60 * 60 * 1000 });
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 29 * 24 * 60 * 60 * 1000 });
   assert.equal((await list(expiring.access_token)).status, 200);
   t.mock.timers.tick((24 * 60 * 60 + 1) * 1000);
   assert.equal((await list(expiring.access_token)).status, 401);

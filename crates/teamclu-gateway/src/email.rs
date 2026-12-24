@@ -2460,3 +2460,219 @@ fn send_notification_email_sync(
     );
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::email_config::{EmailConfig, EmailProvider};
+
+    fn mail(from: &str, recipients: &[&str]) -> EmailMessage {
+        EmailMessage {
+            uid: 42,
+            from: from.to_string(),
+            recipients: recipients.iter().map(|s| s.to_string()).collect(),
+            subject: "Hello".into(),
+            message_id: "<ABC@Example.COM>".into(),
+            in_reply_to: String::new(),
+            references: String::new(),
+            body_text: "Need a quote".into(),
+        }
+    }
+
+    fn custom_config() -> EmailConfig {
+        EmailConfig {
+            provider: EmailProvider::Custom,
+            username: "TeamClu@Example.COM".into(),
+            gmail_email: "bot@gmail.com".into(),
+            ..EmailConfig::default()
+        }
+    }
+
+    #[test]
+    fn caps_are_honest_about_mail() {
+        let caps = email_caps();
+        assert!(!caps.streaming_edit, "SMTP cannot edit a sent mail");
+        assert!(!caps.media_upload);
+        assert!(!caps.interactive);
+        assert_eq!(caps.threading, crate::driver::Threading::MailHeaders);
+        assert_eq!(caps.turn_timeout_secs, 900);
+    }
+
+    #[test]
+    fn subject_prefixes_are_stripped_repeatedly() {
+        assert_eq!(normalize_subject("  Re: Fwd: FW: Quote  "), "Quote");
+        assert_eq!(normalize_subject("RE:hello"), "hello");
+        assert_eq!(normalize_subject("no prefix"), "no prefix");
+        assert!(has_reply_prefix("Re: hi"));
+        assert!(has_reply_prefix("fwd: hi"));
+        assert!(!has_reply_prefix("Quote request"));
+    }
+
+    #[test]
+    fn message_ids_lose_brackets_and_case() {
+        assert_eq!(
+            normalize_message_id("  <ABC@Example.COM>  "),
+            "abc@example.com"
+        );
+        assert_eq!(
+            extract_message_ids("<a@x> <B@Y>"),
+            vec!["a@x".to_string(), "b@y".to_string()]
+        );
+        assert_eq!(
+            extract_message_ids("plain@id other"),
+            vec!["plain@id".to_string()]
+        );
+    }
+
+    #[test]
+    fn alias_is_built_from_the_base_mailbox_not_an_existing_plus_tag() {
+        let mut config = custom_config();
+        config.recipient_alias = "Agent".into();
+        config.username = "team+old@Example.COM".into();
+        assert_eq!(
+            build_expected_alias_recipient(&config).as_deref(),
+            Some("team+agent@example.com")
+        );
+        config.recipient_alias.clear();
+        assert!(build_expected_alias_recipient(&config).is_none());
+    }
+
+    #[test]
+    fn allowlist_and_alias_gate_inbound_mail() {
+        let mut config = custom_config();
+        let inbound = mail("Alice@Corp.com", &["teamclu+agent@example.com"]);
+
+        // No alias, no senders, reply_all_new=false → ignore strangers.
+        assert!(matches!(
+            check_email_filter(&config, &inbound),
+            FilterResult::Ignore
+        ));
+
+        config.reply_all_new = true;
+        assert!(matches!(
+            check_email_filter(&config, &inbound),
+            FilterResult::Allow
+        ));
+
+        config.reply_all_new = false;
+        config.allowed_senders = vec!["alice@corp.com".into(), "*@partner.com".into()];
+        assert!(matches!(
+            check_email_filter(&config, &inbound),
+            FilterResult::Allow
+        ));
+        assert!(matches!(
+            check_email_filter(&config, &mail("bob@other.com", &[])),
+            FilterResult::SenderNotAllowed
+        ));
+        assert!(matches!(
+            check_email_filter(&config, &mail("x@partner.com", &[])),
+            FilterResult::Allow
+        ));
+
+        config.recipient_alias = "agent".into();
+        config.username = "teamclu@example.com".into();
+        assert!(matches!(
+            check_email_filter(&config, &inbound),
+            FilterResult::Allow
+        ));
+        assert!(matches!(
+            check_email_filter(&config, &mail("alice@corp.com", &["teamclu@example.com"])),
+            FilterResult::RecipientAliasNotMatched
+        ));
+    }
+
+    #[test]
+    fn quoted_history_and_signature_are_stripped_from_the_body() {
+        let body = "Please quote Shanghai to LA.\n\nOn Mon, Alice wrote:\n> old thread\n-- \nAlice";
+        assert_eq!(clean_email_body(body), "Please quote Shanghai to LA.");
+
+        let chinese = "收到\n张三 <a@b.com> 于2026年2月12日周四 00:10写道：\n> 原文";
+        assert_eq!(clean_email_body(chinese), "收到");
+
+        // Cleaning everything away falls back to the raw body rather than "".
+        let only_quote = "> nothing new";
+        assert_eq!(clean_email_body(only_quote), only_quote);
+    }
+
+    #[test]
+    fn parse_email_reads_from_to_cc_and_threading_headers() {
+        let raw = b"From: Alice <Alice@Corp.com>\r\n\
+To: Bot <bot@example.com>\r\n\
+Cc: Ops <ops@example.com>\r\n\
+Subject: Re: Quote\r\n\
+Message-ID: <Mid-1@Corp.com>\r\n\
+In-Reply-To: <Mid-0@Corp.com>\r\n\
+References: <Mid-0@Corp.com>\r\n\
+\r\n\
+Need a quote\r\n";
+        let parsed = parse_email(7, raw).expect("parse");
+        assert_eq!(parsed.uid, 7);
+        assert_eq!(parsed.from, "Alice@Corp.com");
+        assert!(parsed.recipients.contains(&"bot@example.com".to_string()));
+        assert!(parsed.recipients.contains(&"ops@example.com".to_string()));
+        assert_eq!(parsed.subject, "Re: Quote");
+        assert_eq!(parsed.message_id, "Mid-1@Corp.com");
+        assert!(parsed.body_text.contains("Need a quote"));
+    }
+
+    #[test]
+    fn normalize_email_keys_the_thread_and_falls_back_to_uid() {
+        let mut email = mail("alice@corp.com", &["bot@example.com"]);
+        let inbound = normalize_email("acct", &email, "email:thread:abc@example.com");
+        assert_eq!(inbound.conversation.channel, "email");
+        assert_eq!(inbound.conversation.bot_id.as_deref(), Some("acct"));
+        assert_eq!(
+            inbound.conversation.kind,
+            crate::driver::ConversationKind::MailThread
+        );
+        assert!(inbound.addressed_to_bot);
+        assert_eq!(inbound.external_message_id, "abc@example.com");
+        assert_eq!(inbound.sender.email.as_deref(), Some("alice@corp.com"));
+
+        email.message_id.clear();
+        email.from.clear();
+        email.body_text.clear();
+        let fallback = normalize_email("acct", &email, "email:thread:uid:42");
+        assert_eq!(fallback.external_message_id, "uid:42");
+        assert_eq!(fallback.sender.display_name, "Email user");
+        assert_eq!(fallback.text, "(empty body)");
+    }
+
+    #[test]
+    fn thread_key_prefers_message_id_over_uid() {
+        let email = mail("a@b.c", &[]);
+        assert_eq!(
+            build_thread_session_key(&email),
+            "email:thread:abc@example.com"
+        );
+        let mut no_id = email;
+        no_id.message_id.clear();
+        assert_eq!(build_thread_session_key(&no_id), "email:thread:uid:42");
+    }
+
+    #[test]
+    fn smtp_headers_keep_rfc_angle_brackets() {
+        assert_eq!(ensure_angle_brackets("id@x"), "<id@x>");
+        assert_eq!(ensure_angle_brackets("<id@x>"), "<id@x>");
+        assert_eq!(ensure_angle_brackets("  "), "");
+        assert_eq!(ensure_references_brackets("a@x <b@y>"), "<a@x> <b@y>");
+    }
+
+    #[test]
+    fn login_failures_are_not_retried() {
+        assert!(is_non_retriable_email_error("AUTHENTICATIONFAILED"));
+        assert!(is_non_retriable_email_error("Invalid credentials"));
+        assert!(!is_non_retriable_email_error("connection reset"));
+        assert!(is_netease_imap_server("imap.163.com"));
+        assert!(!is_netease_imap_server("imap.gmail.com"));
+        assert_eq!(quote_imap_string(r#"a"b\c"#), r#""a\"b\\c""#);
+    }
+
+    #[test]
+    fn support_address_falls_back_when_the_mailbox_is_unset() {
+        let mut config = EmailConfig::default();
+        assert_eq!(build_support_email(&config), "support@teamclu.local");
+        config.gmail_email = "bot@gmail.com".into();
+        assert_eq!(build_support_email(&config), "bot@gmail.com");
+    }
+}

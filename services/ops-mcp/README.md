@@ -1,14 +1,19 @@
 # TeamClu Ops MCP
 
-TeamClu Ops MCP gives authorized AI agents read-only access to Hangzhou Prod through MCP.
-Ask a TeamClu operator to enable access for your WeCom account.
+TeamClu Ops MCP gives authorized AI agents read-only access to Hangzhou Dev and
+Prod. Ask a TeamClu operator to enable access for your WeCom account.
 
-## Use Hangzhou Prod from Codex
+| Environment | Server name | Streamable HTTP URL |
+| --- | --- | --- |
+| Hangzhou Dev | `ops-mcp-dev` | `https://ops-mcp.dev.teamclu.cn/mcp` |
+| Hangzhou Prod | `ops-mcp` | `https://ops-mcp.teamclu.cn/mcp` |
+
+## Codex
 
 **Codex desktop**
 
 1. Open **Settings → MCP servers → Add server**.
-2. Name the server `ops-mcp`, select **Streamable HTTP**, and enter `https://ops-mcp.teamclu.cn/mcp`.
+2. Select **Streamable HTTP** and enter the server name and URL for your environment from the table above.
 3. Save and restart when prompted. Select **Authenticate** and scan the QR code with your enterprise WeCom account.
 
 **Codex CLI**
@@ -16,13 +21,16 @@ Ask a TeamClu operator to enable access for your WeCom account.
 ```sh
 codex mcp add ops-mcp --url https://ops-mcp.teamclu.cn/mcp
 codex mcp login ops-mcp
+
+codex mcp add ops-mcp-dev --url https://ops-mcp.dev.teamclu.cn/mcp
+codex mcp login ops-mcp-dev
 ```
 
-After signing in, ask Codex to use `ops-mcp` to inspect Hangzhou Prod. If Codex asks you to sign in again, repeat the WeCom login.
+After signing in, tell Codex which environment to inspect. If Codex asks you to sign in again, repeat the WeCom login.
 
 ## Cursor and Grok Bot
 
-Add `https://ops-mcp.teamclu.cn/mcp` as a remote HTTP MCP server and sign in with WeCom. If Grok Bot asks for an OAuth Client ID, use `https://cursor.com/oauth/mcp-client.json`. In Cursor, you can set the same ID as `auth.CLIENT_ID` in the server entry in `mcp.json`.
+Add the URL for your environment as a remote HTTP MCP server and sign in with WeCom. If Grok Bot asks for an OAuth Client ID, use `https://cursor.com/oauth/mcp-client.json`. In Cursor, you can set the same ID as `auth.CLIENT_ID` in the server entry in `mcp.json`.
 
 ## Claude Code
 
@@ -30,7 +38,18 @@ Add `https://ops-mcp.teamclu.cn/mcp` as a remote HTTP MCP server and sign in wit
 claude mcp add --transport http --client-id teamclu-claude-code --callback-port 8788 ops-mcp https://ops-mcp.teamclu.cn/mcp
 ```
 
-Open `/mcp` in Claude Code and authenticate with WeCom.
+For Dev, use the Dev server name and URL from the table. Open `/mcp` in Claude Code and authenticate with WeCom.
+
+## Hangzhou dev rollouts
+
+Follow the [Hangzhou dev release guide](../../docs/release/hangzhou-dev.md#ops-mcp-and-daemon)
+to find the generated GitOps PR and compare the Ready Pod digest with the
+build receipt. After a Pod replacement, authenticate again with WeCom before
+running the [Ops MCP smoke check](../../docs/release/hangzhou-dev.md#ops-mcp-dev-smoke).
+
+To verify stale-run protection, rerun all jobs from an earlier release after
+the newer rollout is healthy. Check that the release summary reports the
+older source and compare the Ready Pod digest with the newer release receipt.
 
 ## Verify the Cloud API image after a rollout
 

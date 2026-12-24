@@ -18,14 +18,25 @@ pub(crate) const MAX_UNREAD_MESSAGES: usize = 50;
 
 pub(crate) const MAX_THREAD_PAGES: usize = 5;
 
+/// One image already named for the history line. Not persisted: the cursor
+/// file stores [`StoredCursor`] only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HistoryImage {
+    pub url: String,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HistoryMessage {
     pub message_id: String,
     pub sent_time: i64,
     pub sender: String,
     pub body: String,
-    pub image_url: Option<String>,
-    pub image_name: Option<String>,
+    pub images: Vec<HistoryImage>,
+    /// A standalone `image` message. A failed download replaces `body` with
+    /// `[image]`. `media_text` keeps its caption and rewrites only the failed
+    /// marker.
+    pub standalone_image: bool,
 }
 
 /// A bot reply that is already read, but newer than the watermark. The
@@ -326,8 +337,8 @@ mod tests {
             sent_time: sent,
             sender: "a@b.com".into(),
             body: body.into(),
-            image_url: None,
-            image_name: None,
+            images: Vec::new(),
+            standalone_image: false,
         }
     }
 
@@ -476,5 +487,29 @@ mod tests {
         assert!(cursor.read_ahead.is_empty());
         assert!(!is_unread(&msg("reply", 30, "bot"), Some(&cursor)));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_cursor_file_does_not_store_history_images() {
+        let cursor = StoredCursor {
+            sent_time: 10,
+            message_ids: vec!["asked".into()],
+            read_ahead: vec![ReadAhead {
+                message_id: "reply".into(),
+                sent_time: 30,
+            }],
+        };
+        let json = serde_json::to_value(&cursor).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "sentTime": 10,
+                "messageIds": ["asked"],
+                "readAhead": [{ "messageId": "reply", "sentTime": 30 }]
+            })
+        );
+        let text = json.to_string();
+        assert!(!text.contains("image"));
+        assert!(!text.contains("media_text"));
     }
 }

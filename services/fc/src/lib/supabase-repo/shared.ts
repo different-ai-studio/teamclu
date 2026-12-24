@@ -141,7 +141,7 @@ export function mapSetTeamMemberRoleError(error: any) {
 // the client contract. Selecting it keeps finalizeDeploy and the data browser
 // from needing a second round trip.
 export const APP_COLUMNS =
-  "id, org_id, name, slug, app_code, function_naming_mode, uses_app_code_domain, type, deployed_revision, runtime, start_spec, artifact_verification, auth_mode, auth_audience, auth_scope, auth_rules, deployed_auth_mode, deployed_type, env_updated_at, env_deployed_at, oauth_client_id, undeploy_operation, provision_status, fc_status, fc_endpoint, fc_function_name, fc_region, deploy_token, deploy_attempt_id, deploy_started_at, custom_domain, custom_domain_verified_at, infra_profile, created_at, updated_at";
+  "id, org_id, name, slug, app_code, function_naming_mode, uses_app_code_domain, type, deployed_revision, runtime, start_spec, artifact_verification, auth_mode, auth_audience, auth_scope, auth_rules, deployed_auth_mode, deployed_type, env_updated_at, env_deployed_at, oauth_client_id, undeploy_operation, provision_status, fc_status, fc_endpoint, fc_function_name, fc_region, deploy_token, deploy_attempt_id, deploy_started_at, custom_domain, custom_domain_verified_at, infra_profile, copy_deployment_pending, created_at, updated_at";
 
 export function slugify(name: string): string {
   return (
@@ -164,6 +164,7 @@ export function mapApp(r: any, forgeFields: Record<string, unknown> = NO_FORGE_F
   if (!appCode) throw new ApiError(502, "upstream_unavailable", "apps.mapApp returned invalid app_code");
   return {
     id: r.id,
+    ...(r.copy_deployment_pending === true ? { copyDeploymentPending: true } : {}),
     ...(r.undeploy_operation ? { undeployOperation: r.undeploy_operation } : {}),
     name: r.name,
     slug: r.slug,
@@ -270,7 +271,7 @@ export function mapApp(r: any, forgeFields: Record<string, unknown> = NO_FORGE_F
 }
 
 export const SESSION_FULL_COLUMNS =
-  "id, team_id, title, mode, idea_id, primary_agent_id, created_by_actor_id, summary, last_message_preview, last_message_at, acp_session_id, binding, gateway_key, source, cron_job_id, parent_session_id, thread_root_message_id, created_at, updated_at";
+  "id, team_id, title, mode, idea_id, primary_agent_id, created_by_actor_id, summary, last_message_preview, last_message_at, acp_session_id, binding, gateway_key, source, cron_job_id, parent_session_id, thread_root_message_id, archived_at, created_at, updated_at";
 
 // `source` / `source_id` identify the gateway an EXTERNAL actor came in through
 // (wecom / wechat / feishu / discord / kook / seatalk / email + the id in that
@@ -306,6 +307,7 @@ export function mapSessionFull(row) {
     cronJobId: row?.cron_job_id ?? null,
     parentSessionId: row?.parent_session_id ?? null,
     threadRootMessageId: row?.thread_root_message_id ?? null,
+    archivedAt: appIso(row?.archived_at),
     createdAt: row?.created_at ?? null,
     updatedAt: row?.updated_at ?? null,
   };

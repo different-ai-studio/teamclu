@@ -10,9 +10,10 @@
 
 use chrono::{DateTime, Local, Utc};
 use chrono_tz::Tz;
+use std::collections::HashSet;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use super::delivery::DeliveryManager;
 use super::storage::CronStorage;
@@ -38,7 +39,14 @@ pub struct CronScheduler {
     /// Set ahead of a planned restart so no new run starts in the last
     /// seconds. Cooperative: a run already in flight is not aborted.
     restart_imminent: Arc<AtomicBool>,
+    /// Jobs with `reuse_session` that are mid-`execute_job` in this process.
+    /// Prevents overlapping runs from sharing one `cron/<jobId>` session key.
+    reuse_jobs_in_flight: Arc<Mutex<HashSet<String>>>,
 }
+
+/// Returned when a manual run is requested while a reuse-session job is active.
+pub(crate) const REUSE_JOB_ALREADY_RUNNING: &str =
+    "This job is already running; wait for the current run to finish";
 
 /// Increments on creation, decrements on drop — every exit path of
 /// `execute_job`, a panic included, decrements exactly once.
@@ -57,6 +65,23 @@ impl Drop for RunningGuard {
     }
 }
 
+struct ReuseJobGuard {
+    scheduler: CronScheduler,
+    job_id: String,
+}
+
+impl ReuseJobGuard {
+    fn new(scheduler: CronScheduler, job_id: String) -> Self {
+        Self { scheduler, job_id }
+    }
+}
+
+impl Drop for ReuseJobGuard {
+    fn drop(&mut self) {
+        self.scheduler.release_reuse_job(&self.job_id);
+    }
+}
+
 impl CronScheduler {
     pub(crate) fn new(
         storage: CronStorage,
@@ -70,7 +95,22 @@ impl CronScheduler {
             generation: Arc::new(AtomicU64::new(0)),
             running_count: Arc::new(AtomicUsize::new(0)),
             restart_imminent: Arc::new(AtomicBool::new(false)),
+            reuse_jobs_in_flight: Arc::new(Mutex::new(HashSet::new())),
         }
+    }
+
+    pub(crate) fn try_claim_reuse_job(&self, job_id: &str) -> bool {
+        self.reuse_jobs_in_flight
+            .lock()
+            .expect("reuse_jobs_in_flight lock")
+            .insert(job_id.to_string())
+    }
+
+    fn release_reuse_job(&self, job_id: &str) {
+        self.reuse_jobs_in_flight
+            .lock()
+            .expect("reuse_jobs_in_flight lock")
+            .remove(job_id);
     }
 
     pub fn is_running(&self) -> bool {
@@ -83,6 +123,18 @@ impl CronScheduler {
 
     pub fn set_restart_imminent(&self, imminent: bool) {
         self.restart_imminent.store(imminent, Ordering::SeqCst);
+    }
+
+    /// Caller must have called [`Self::try_claim_reuse_job`] first when
+    /// `job.reuse_session` is true.
+    pub(crate) fn spawn_execute_job(&self, job: CronJob) {
+        let scheduler = self.clone();
+        let job_id = job.id.clone();
+        let release_reuse = job.reuse_session;
+        tokio::spawn(async move {
+            let _reuse = release_reuse.then(|| ReuseJobGuard::new(scheduler.clone(), job_id));
+            scheduler.execute_job(job).await;
+        });
     }
 
     async fn persist_run(&self, record: &CronRunRecord) {
@@ -177,16 +229,34 @@ impl CronScheduler {
                 // Leave next_run_at alone so the job fires after the restart.
                 continue;
             }
+            if job.reuse_session && !self.try_claim_reuse_job(&job.id) {
+                tracing::info!(
+                    job = %job.id,
+                    name = %job.name,
+                    "cron: reuse-session job still running, skipping this slot"
+                );
+                continue;
+            }
+
             tracing::info!(job = %job.id, name = %job.name, "cron: job is due");
-            // Advance next_run_at before spawning, so the next tick does not
-            // fire the same slot again while this run is still going.
-            let next_run = compute_next_run(&job, Some(now));
-            self.storage
-                .update_run_timestamps(&job.id, now, next_run)
-                .await;
-            self.revisions.bump_jobs();
-            let scheduler = self.clone();
-            tokio::spawn(async move { scheduler.execute_job(job).await });
+            if job.reuse_session {
+                let next_run = compute_next_run(&job, Some(now));
+                self.storage
+                    .update_run_timestamps(&job.id, now, next_run)
+                    .await;
+                self.revisions.bump_jobs();
+                self.spawn_execute_job(job);
+            } else {
+                // Advance next_run_at before spawning, so the next tick does not
+                // fire the same slot again while this run is still going.
+                let next_run = compute_next_run(&job, Some(now));
+                self.storage
+                    .update_run_timestamps(&job.id, now, next_run)
+                    .await;
+                self.revisions.bump_jobs();
+                let scheduler = self.clone();
+                tokio::spawn(async move { scheduler.execute_job(job).await });
+            }
         }
     }
 
@@ -225,7 +295,16 @@ impl CronScheduler {
         self.storage.append_run(&record).await;
         self.revisions.bump_runs();
 
-        let session_key = format!("cron/{}/{}", job.id, run_id);
+        let session_key = if job.reuse_session {
+            format!("cron/{}", job.id)
+        } else {
+            format!("cron/{}/{}", job.id, run_id)
+        };
+        let prepare_opts = CronPrepareSessionOpts {
+            reuse_session: job.reuse_session,
+            shared_session_id: job.shared_session_id.clone(),
+            cron_job_id: Some(job.id.clone()),
+        };
         let working_directory = job
             .workspace_path
             .as_deref()
@@ -237,12 +316,16 @@ impl CronScheduler {
         // the UI can open it seconds after "Run now". Refused when no local
         // runtime is up, so that case does not leave an empty session.
         // Best effort otherwise: prompt-await creates it later if this fails.
+        let mut prompt_shared_session_id = job.shared_session_id.clone();
         match executor
-            .prepare_session(&session_key, Some(&job.name))
+            .prepare_session(&session_key, Some(&job.name), prepare_opts.clone())
             .await
         {
             Ok(session_id) => {
-                record.session_id = Some(session_id);
+                record.session_id = Some(session_id.clone());
+                if job.reuse_session {
+                    prompt_shared_session_id = Some(session_id);
+                }
                 self.persist_run(&record).await;
             }
             Err(e) => {
@@ -279,6 +362,9 @@ impl CronScheduler {
         let request = PromptAwaitRequest {
             session_key: session_key.clone(),
             message: job.payload.message.clone(),
+            reuse_session: job.reuse_session,
+            shared_session_id: prompt_shared_session_id,
+            cron_job_id: Some(job.id.clone()),
             job_name: Some(job.name.clone()),
             workspace_root: working_directory.clone(),
             working_directory,
@@ -528,6 +614,8 @@ mod tests {
             last_run_at: None,
             next_run_at: None,
             workspace_path: None,
+            reuse_session: false,
+            shared_session_id: None,
         }
     }
 
@@ -593,6 +681,16 @@ mod tests {
     }
 
     // ── restart safety ──────────────────────────────────────────────────────
+
+    #[test]
+    fn reuse_job_claim_is_exclusive_per_job_id() {
+        let scheduler = make_scheduler();
+        assert!(scheduler.try_claim_reuse_job("job-a"));
+        assert!(!scheduler.try_claim_reuse_job("job-a"));
+        assert!(scheduler.try_claim_reuse_job("job-b"));
+        scheduler.release_reuse_job("job-a");
+        assert!(scheduler.try_claim_reuse_job("job-a"));
+    }
 
     #[test]
     fn running_guard_tracks_concurrent_executions() {

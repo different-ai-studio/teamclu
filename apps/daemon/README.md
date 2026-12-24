@@ -46,7 +46,11 @@ onboarding and every daemon setting (`--print-only` on a headless host).
 | Command | What it does |
 |---|---|
 | `start [-d] [--config <path>]` | Run the daemon; writes `amuxd.pid` while running |
-| `stop` / `status` | Stop it (SIGTERM via the pidfile) / report whether it runs |
+| `stop` / `status` | Stop it (SIGTERM via the pidfile) / report whether it runs. `status -o json` adds `/v1/info` |
+| `info` | Running daemon: version, actor, MQTT, cloud auth, uptime, device id (`GET /v1/info`, `/v1/healthz`) |
+| `logs [--follow] [--lines N]` | Last lines of `$AMUXD_HOME/logs/amuxd.log`; `-f` tails |
+| `restart` | Restart the installed service, or stop and start an unsupervised daemon |
+| `mqtt recover --reason <reason>` | Ask the running daemon to recover MQTT (`POST /v1/mqtt/recover`) |
 | `install-service` / `uninstall-service` | Register as a launchd / systemd-user / scheduled-task service and start it; or remove it |
 | `update [--check] [--force] [--no-restart]` | Replace `<amuxd home>/bin/amuxd` with the latest build on its channel and restart. A running daemon checks by itself unless `[update] auto = false` |
 | `init [<invite-url>]` | Onboard this daemon onto a team |
@@ -99,6 +103,7 @@ amuxd config show mqtt.broker_url
 amuxd config set mqtt.broker_url mqtts://broker.example.com:8883
 amuxd config set idle_runtime_timeout_secs 1800
 amuxd config rm idle_runtime_timeout_secs
+amuxd config reload               # running daemon re-reads daemon.toml
 ```
 
 Values are parsed as TOML literals. If a value is not valid TOML, it is written
@@ -128,6 +133,9 @@ amuxd channel chats wecom         # conversations; each row's `to` is a --to val
 amuxd channel send wecom --to single:zhangsan --message "hello"
 amuxd channel send wecom --to group:wr123 --message-file ./note.md --bot <bot_id>
 amuxd channel send wecom --to user:zhangsan --file ./report.pdf --bot <bot_id>
+
+amuxd channel bots seatalk
+amuxd channel send seatalk --to single:E001 --message "hello"
 ```
 
 `amuxd channel send wecom` exits 0 only when WeCom acked the message
@@ -158,8 +166,25 @@ amuxd session send <id> --message-file -          # post into it
 amuxd member show 海港                             # a name → an actor id
 amuxd workspace show                              # runtime status here
 amuxd workspace models                            # models this workspace can use
+amuxd workspace create --path ~/proj              # register a folder
+amuxd workspace ensure-default                    # ~/TeamClu on a fresh install
 amuxd knowledge search 渠道 接入                    # the team vault
+amuxd knowledge documents search 年假               # the documents library
 amuxd knowledge inbox propose --title … --file page.md
+amuxd skill ls                                    # personal skills
+amuxd cron status
+amuxd cron import --file jobs.json
+amuxd team sync status
+amuxd team documents ls
+amuxd team conflicts ls
+amuxd team versions --path knowledge/notes.md
+amuxd team file get --path knowledge/notes.md
+printf %s "$KEY" | amuxd provider set anthropic --api-key-file -
+amuxd provider custom ls
+amuxd tools connector status --config-file ./connector.json
+amuxd mcp team install github                     # team MCP; workspace MCP stays read-only
+amuxd system-prompt show
+amuxd system-prompt set --file prompt.md
 ```
 
 ## Apps from the command line

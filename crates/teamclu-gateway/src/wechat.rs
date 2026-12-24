@@ -825,3 +825,136 @@ impl WeChatGateway {
         println!("[WeChat] Poll loop ended");
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text_item(text: &str, quote: Option<&str>) -> ILinkMessageItem {
+        ILinkMessageItem {
+            item_type: Some(MSG_ITEM_TEXT),
+            text_item: Some(ILinkTextItem {
+                text: Some(text.into()),
+            }),
+            voice_item: None,
+            ref_msg: quote.map(|title| ILinkRefMsg {
+                title: Some(title.into()),
+            }),
+        }
+    }
+
+    fn voice_item(text: &str) -> ILinkMessageItem {
+        ILinkMessageItem {
+            item_type: Some(MSG_ITEM_VOICE),
+            text_item: None,
+            voice_item: Some(ILinkVoiceItem {
+                text: Some(text.into()),
+            }),
+            ref_msg: None,
+        }
+    }
+
+    #[test]
+    fn caps_are_dm_text_only() {
+        let caps = wechat_caps();
+        assert!(!caps.streaming_edit);
+        assert!(!caps.media_upload);
+        assert_eq!(caps.threading, crate::driver::Threading::Inline);
+        assert_eq!(caps.max_chars, 2000);
+    }
+
+    #[test]
+    fn text_and_voice_payloads_are_extracted() {
+        let msg = ILinkMessage {
+            from_user_id: Some("wx-1".into()),
+            to_user_id: None,
+            client_id: Some("c-1".into()),
+            message_type: Some(MSG_TYPE_USER),
+            item_list: Some(vec![text_item("  hello  ", None)]),
+            context_token: None,
+        };
+        assert_eq!(extract_text_from_message(&msg), "hello");
+
+        let quoted = ILinkMessage {
+            item_list: Some(vec![text_item("yes", Some("earlier"))]),
+            ..msg.clone()
+        };
+        assert_eq!(extract_text_from_message(&quoted), "[引用: earlier]\nyes");
+
+        let voice = ILinkMessage {
+            item_list: Some(vec![voice_item(" spoken ")]),
+            ..msg.clone()
+        };
+        assert_eq!(extract_text_from_message(&voice), "spoken");
+
+        let empty = ILinkMessage {
+            item_list: None,
+            ..msg
+        };
+        assert_eq!(extract_text_from_message(&empty), "");
+    }
+
+    #[test]
+    fn unknown_item_types_still_read_text_payloads() {
+        let msg = ILinkMessage {
+            from_user_id: Some("wx-1".into()),
+            to_user_id: None,
+            client_id: None,
+            message_type: Some(MSG_TYPE_USER),
+            item_list: Some(vec![ILinkMessageItem {
+                item_type: Some(99),
+                text_item: Some(ILinkTextItem {
+                    text: Some("fallback".into()),
+                }),
+                voice_item: None,
+                ref_msg: None,
+            }]),
+            context_token: None,
+        };
+        assert_eq!(extract_text_from_message(&msg), "fallback");
+    }
+
+    #[test]
+    fn client_id_is_the_dedup_key_when_present() {
+        let inbound = normalize_message("acct", "wx-1", "ok", Some("client-9"));
+        assert_eq!(inbound.external_message_id, "client-9");
+        assert_eq!(inbound.conversation.channel, "wechat");
+        assert_eq!(inbound.conversation.bot_id.as_deref(), Some("acct"));
+        assert_eq!(
+            inbound.conversation.kind,
+            crate::driver::ConversationKind::Direct
+        );
+        assert_eq!(inbound.conversation.id, "wx-1");
+        assert!(inbound.addressed_to_bot);
+    }
+
+    #[test]
+    fn missing_client_id_does_not_collapse_repeated_short_texts() {
+        let a = normalize_message("acct", "wx-1", "ok", None);
+        let b = normalize_message("acct", "wx-1", "ok", Some(""));
+        assert!(a.external_message_id.starts_with("wechat-derived:"));
+        assert!(b.external_message_id.starts_with("wechat-derived:"));
+        // Same second + same sender + same text hashes equal, which is the
+        // redelivery case. A different sender must not collide.
+        let other = normalize_message("acct", "wx-2", "ok", None);
+        assert_ne!(a.external_message_id, other.external_message_id);
+    }
+
+    #[test]
+    fn empty_sender_gets_a_display_fallback() {
+        let inbound = normalize_message("acct", "", "hi", Some("c"));
+        assert_eq!(inbound.sender.display_name, "WeChat user");
+    }
+
+    #[test]
+    fn ilink_headers_carry_the_bot_token_when_present() {
+        let headers = build_ilink_headers(Some("tok"));
+        assert_eq!(
+            headers.get("Authorization").and_then(|v| v.to_str().ok()),
+            Some("Bearer tok")
+        );
+        let bare = build_ilink_headers(None);
+        assert!(bare.get("Authorization").is_none());
+        assert!(bare.get("X-WECHAT-UIN").is_some());
+    }
+}

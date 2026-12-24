@@ -23,8 +23,15 @@ vi.mock('../AppsColumn', () => ({
   AppsColumn: () => <div data-testid="apps-column" />,
 }))
 
+const features = vi.hoisted(() => ({ apps: true, capabilityPacks: true }))
 vi.mock('@/lib/config/remote-features', () => ({
-  useFeatures: () => ({ apps: true }),
+  useFeatures: () => features,
+}))
+
+vi.mock('../TeamShareListColumn', () => ({
+  TeamShareListColumn: ({ section }: { section: string }) => (
+    <div data-testid="team-share-list" data-section={section} />
+  ),
 }))
 
 // The column lazy-loads these from their leaf modules (not the panel barrel),
@@ -89,6 +96,8 @@ describe('SidebarSecondColumn', () => {
     )
 
   beforeEach(() => {
+    features.apps = true
+    features.capabilityPacks = true
     useUIStore.setState({ sidebarFilter: { kind: 'all' }, embedMode: false })
     useShortcutsStore.setState({
       personalNodes: [
@@ -151,6 +160,21 @@ describe('SidebarSecondColumn', () => {
     useUIStore.setState({ embedMode: true, sidebarFilter: { kind: 'ideas' } })
     renderWithSidebar()
     expect(screen.getAllByTestId('session-list-column').length).toBeGreaterThan(0)
+  })
+
+  it('renders the capability packs list when that section is selected', async () => {
+    useUIStore.setState({ sidebarFilter: { kind: 'teamShare', section: 'packs' } })
+    renderWithSidebar()
+    expect(await screen.findByTestId('team-share-list')).toHaveAttribute('data-section', 'packs')
+    expect(screen.queryByTestId('session-list-column')).not.toBeInTheDocument()
+  })
+
+  it('falls back to sessions when capability packs are off', () => {
+    features.capabilityPacks = false
+    useUIStore.setState({ sidebarFilter: { kind: 'teamShare', section: 'packs' } })
+    renderWithSidebar()
+    expect(screen.getByTestId('session-list-column')).toBeInTheDocument()
+    expect(screen.queryByTestId('team-share-list')).not.toBeInTheDocument()
   })
 
   it('renders the apps column for the apps filter', async () => {

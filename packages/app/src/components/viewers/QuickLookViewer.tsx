@@ -8,10 +8,12 @@ import { ViewerHeader, ViewerSpinner } from "./ViewerHeader";
 import UnsupportedFileViewer from "./UnsupportedFileViewer";
 
 /**
- * pptx, legacy doc/ppt, rtf, OpenDocument text/slides, Keynote/Numbers/Pages:
- * no JavaScript renderer gets these right, macOS Quick Look does. The pane
- * shows Quick Look's first-page thumbnail, and a button opens the system Quick
- * Look panel for the whole document. Elsewhere: "open with default app".
+ * Keynote/Numbers/Pages, and on macOS also pptx / legacy Office / RTF /
+ * OpenDocument: Quick Look remains the macOS path so existing preview
+ * behaviour does not change. The pane shows Quick Look's first-page thumbnail,
+ * and a button opens the system Quick Look panel for the whole document.
+ * Elsewhere those Office formats use the in-app JS viewers; iWork files fall
+ * back to "open with default app".
  */
 export default function QuickLookViewer({
   filename,

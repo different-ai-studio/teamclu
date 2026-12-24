@@ -58,6 +58,7 @@ function page(items: SessionMessage[], nextCursor: string | null = null): Messag
 function createLivePayload(input: {
   content: string;
   createdAtSeconds?: bigint;
+  kind?: MessageKind;
   messageId: string;
   senderActorId: string;
 }) {
@@ -65,7 +66,7 @@ function createLivePayload(input: {
     messageId: input.messageId,
     sessionId: "session-1",
     senderActorId: input.senderActorId,
-    kind: MessageKind.TEXT,
+    kind: input.kind ?? MessageKind.TEXT,
     content: input.content,
     createdAt: input.createdAtSeconds ?? BigInt(1_747_642_000),
   });
@@ -698,6 +699,87 @@ describe("createSessionDetailController", () => {
         senderActorId: "actor-agent",
       }),
     ]);
+  });
+
+  it("marks a live text message without pinning its id", async () => {
+    const { createSessionDetailController } = await import(
+      "../features/sessions/session-detail-controller"
+    );
+    const mqtt = createMockMqtt();
+    const api = {
+      getSession: vi.fn().mockResolvedValue(createSession()),
+      insertOutgoingMessage: vi.fn(),
+      listMessagesPage: vi.fn().mockResolvedValue(page([])),
+      resolveMemberActorId: vi.fn().mockResolvedValue("actor-1"),
+      markSessionRead: vi.fn().mockResolvedValue(undefined),
+    };
+
+    const controller = createSessionDetailController({
+      api: api as any,
+      currentMemberActorId: "actor-1",
+      getAuth: vi.fn().mockResolvedValue({
+        accessToken: "jwt-token",
+        userId: "user-1",
+      }),
+      mqtt: mqtt as any,
+      mqttUrl: "wss://broker.example.com/mqtt",
+      sessionId: "session-1",
+      teamId: "team-1",
+    });
+
+    await controller.load();
+    mqtt.emit(
+      "amux/team-1/session/session-1/live",
+      createLivePayload({
+        content: "hello",
+        messageId: "text-1",
+        senderActorId: "actor-other",
+      }),
+    );
+
+    expect(api.markSessionRead).toHaveBeenCalledWith("session-1", "actor-1", null);
+    await controller.dispose();
+  });
+
+  it("marks a live agent reply without pinning its unpersisted id", async () => {
+    const { createSessionDetailController } = await import(
+      "../features/sessions/session-detail-controller"
+    );
+    const mqtt = createMockMqtt();
+    const api = {
+      getSession: vi.fn().mockResolvedValue(createSession()),
+      insertOutgoingMessage: vi.fn(),
+      listMessagesPage: vi.fn().mockResolvedValue(page([])),
+      resolveMemberActorId: vi.fn().mockResolvedValue("actor-1"),
+      markSessionRead: vi.fn().mockResolvedValue(undefined),
+    };
+
+    const controller = createSessionDetailController({
+      api: api as any,
+      currentMemberActorId: "actor-1",
+      getAuth: vi.fn().mockResolvedValue({
+        accessToken: "jwt-token",
+        userId: "user-1",
+      }),
+      mqtt: mqtt as any,
+      mqttUrl: "wss://broker.example.com/mqtt",
+      sessionId: "session-1",
+      teamId: "team-1",
+    });
+
+    await controller.load();
+    mqtt.emit(
+      "amux/team-1/session/session-1/live",
+      createLivePayload({
+        content: "agent reply",
+        kind: MessageKind.AGENT_REPLY,
+        messageId: "agent-reply-live",
+        senderActorId: "actor-agent",
+      }),
+    );
+
+    expect(api.markSessionRead).toHaveBeenCalledWith("session-1", "actor-1", null);
+    await controller.dispose();
   });
 
   it("streams acp output events into the agent buffer", async () => {

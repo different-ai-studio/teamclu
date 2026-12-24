@@ -107,4 +107,74 @@ describe('FileMentionPopover', () => {
     })
     now.mockRestore()
   })
+
+  it('closes the whole picker when clicking outside', async () => {
+    const onOpenChange = vi.fn()
+    render(
+      <div>
+        <FileMentionPopover
+          open={true}
+          activeSessionId={null}
+          onOpenChange={onOpenChange}
+          searchQuery=""
+          onSearchChange={vi.fn()}
+          onSelect={vi.fn()}
+          onSelectSessionAttachment={vi.fn()}
+          onBack={vi.fn()}
+        />
+        <button type="button">outside</button>
+      </div>,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('file-mention-popover')).toBeInTheDocument()
+    })
+    fireEvent.mouseDown(screen.getByText('outside'))
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('keeps a typed picker open when clicking outside', async () => {
+    const onOpenChange = vi.fn()
+    render(
+      <div>
+        <FileMentionPopover
+          open={true}
+          activeSessionId={null}
+          onOpenChange={onOpenChange}
+          searchQuery=""
+          onSearchChange={vi.fn()}
+          onSelect={vi.fn()}
+          onSelectSessionAttachment={vi.fn()}
+        />
+        <button type="button">outside</button>
+      </div>,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('file-mention-popover')).toBeInTheDocument()
+    })
+    fireEvent.mouseDown(screen.getByText('outside'))
+    expect(onOpenChange).not.toHaveBeenCalled()
+  })
+
+  it('closes a typed picker on Escape even if the composer lost focus', async () => {
+    const onOpenChange = vi.fn()
+    render(
+      <FileMentionPopover
+        open={true}
+        activeSessionId={null}
+        onOpenChange={onOpenChange}
+        searchQuery=""
+        onSearchChange={vi.fn()}
+        onSelect={vi.fn()}
+        onSelectSessionAttachment={vi.fn()}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('file-mention-popover')).toBeInTheDocument()
+    })
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
 })

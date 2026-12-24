@@ -239,6 +239,48 @@ pub struct LocalSyncState {
     /// so an older state file still loads.
     #[serde(default)]
     pub write_denied_prefixes: Vec<String>,
+    /// The team ceiling last observed on an upload, when one is in force.
+    ///
+    /// Held so the next ticks do not prepare every pending file again. The
+    /// server's answer does not change until somebody deletes files or an
+    /// operator raises the limit. `serde(default)` so an older state file
+    /// still loads, and an older daemon still reads a newer one.
+    #[serde(default)]
+    pub quota_block: Option<QuotaBlock>,
+}
+
+/// How long to wait before asking the server about uploads again.
+///
+/// A quota answer changes when someone deletes files or an operator raises
+/// the limit. Asking every tick — and once per pending file — is what filled
+/// the log. A quarter hour stops that, and a manual sync probes immediately
+/// rather than waiting it out.
+pub const QUOTA_RETRY_SECS: u64 = 15 * 60;
+
+/// A team ceiling remembered across ticks. The status endpoint and the
+/// knowledge-write reply both read this; only the engine writes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaBlock {
+    pub kind: crate::sync::oss::error::QuotaKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
+    /// Unix seconds of the observation.
+    pub observed_at: u64,
+    /// Do not probe uploads before this instant, unless a person asked.
+    pub retry_at: u64,
+}
+
+impl QuotaBlock {
+    pub fn snapshot(&self) -> crate::sync::oss::error::QuotaExceeded {
+        crate::sync::oss::error::QuotaExceeded {
+            kind: self.kind,
+            used: self.used,
+            limit: self.limit,
+        }
+    }
 }
 
 /// Split paths the server will not accept a write for.
@@ -247,7 +289,9 @@ pub struct LocalSyncState {
 /// `documents/hr-public/`. An exact path (no trailing slash) matches only itself,
 /// which is how a one-off refusal is remembered until the next manifest.
 pub fn is_write_denied_path(path: &str, prefixes: &[String]) -> bool {
-    prefixes.iter().any(|prefix| write_deny_covers(prefix, path))
+    prefixes
+        .iter()
+        .any(|prefix| write_deny_covers(prefix, path))
 }
 
 pub fn split_write_denied(paths: Vec<String>, prefixes: &[String]) -> (Vec<String>, Vec<String>) {
@@ -344,6 +388,7 @@ impl LocalSyncState {
             known: HashMap::new(),
             push_failures: HashMap::new(),
             write_denied_prefixes: Vec::new(),
+            quota_block: None,
         };
         let body = match std::fs::read_to_string(&path) {
             Ok(body) => body,
@@ -403,6 +448,50 @@ impl LocalSyncState {
             known: HashMap::new(),
             push_failures: HashMap::new(),
             write_denied_prefixes: Vec::new(),
+            quota_block: None,
+        }
+    }
+
+    /// The quota block on disk, read WITHOUT [`Self::load_at`]'s recovery.
+    ///
+    /// Same reason as [`Self::peek_forbidden`]: a tool asking whether a page
+    /// will reach the team must not quarantine a corrupt state file.
+    pub fn peek_quota(team_id: &str) -> Option<QuotaBlock> {
+        let path = crate::config::global_team_store::global_sync_state_path(team_id);
+        std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|body| serde_json::from_str::<Self>(&body).ok())
+            .and_then(|s| s.quota_block)
+    }
+
+    /// Record a team ceiling and hold uploads until [`QUOTA_RETRY_SECS`] elapses.
+    pub fn note_quota(&mut self, quota: &crate::sync::oss::error::QuotaExceeded, now: u64) {
+        self.quota_block = Some(QuotaBlock {
+            kind: quota.kind,
+            used: quota.used,
+            limit: quota.limit,
+            observed_at: now,
+            retry_at: now.saturating_add(QUOTA_RETRY_SECS),
+        });
+    }
+
+    /// The ceiling no longer applies. A probe that the server accepted clears it.
+    pub fn clear_quota(&mut self) {
+        self.quota_block = None;
+    }
+
+    /// True while uploads should not be offered again.
+    pub fn quota_holding(&self, now: u64) -> bool {
+        self.quota_block
+            .as_ref()
+            .is_some_and(|block| now < block.retry_at)
+    }
+
+    /// A delete freed server bytes. The next tick may ask again, but the
+    /// banner stays until a probe says the ceiling is gone.
+    pub fn release_quota_hold(&mut self) {
+        if let Some(block) = self.quota_block.as_mut() {
+            block.retry_at = 0;
         }
     }
 
@@ -708,6 +797,31 @@ mod tests {
         assert_eq!(state.last_server_seq, 5);
         assert!(state.quarantined.is_empty());
         assert!(state.push_failures.is_empty());
+        assert!(state.quota_block.is_none());
+    }
+
+    #[test]
+    fn a_quota_block_holds_uploads_until_the_retry_or_a_delete() {
+        let mut state = LocalSyncState::new("t");
+        let quota = crate::sync::oss::error::QuotaExceeded {
+            kind: crate::sync::oss::error::QuotaKind::Bytes,
+            used: Some(2_147_485_553),
+            limit: Some(2_147_483_648),
+        };
+        state.note_quota(&quota, 1_000);
+        assert!(state.quota_holding(1_000));
+        assert!(state.quota_holding(1_000 + QUOTA_RETRY_SECS - 1));
+        assert!(!state.quota_holding(1_000 + QUOTA_RETRY_SECS));
+        let snap = state.quota_block.as_ref().unwrap().snapshot();
+        assert_eq!(snap, quota);
+
+        // A tombstone may have freed bytes. The banner stays; the next tick asks.
+        state.release_quota_hold();
+        assert!(!state.quota_holding(1_000));
+        assert!(state.quota_block.is_some());
+
+        state.clear_quota();
+        assert!(state.quota_block.is_none());
     }
 
     #[test]
@@ -924,7 +1038,10 @@ mod tests {
                 "knowledge/note.md".to_string(),
             ]
         );
-        assert!(!is_write_denied_path("documents/handbook-public/a.md", &prefixes));
+        assert!(!is_write_denied_path(
+            "documents/handbook-public/a.md",
+            &prefixes
+        ));
     }
 
     #[test]

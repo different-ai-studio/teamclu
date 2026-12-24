@@ -364,6 +364,10 @@ impl Backend for DeferredBackend {
             .await
     }
 
+    async fn agent_use(&self, agent_id: &str, actor_id: &str) -> BackendResult<super::AgentUse> {
+        self.inner()?.agent_use(agent_id, actor_id).await
+    }
+
     async fn heartbeat(&self) -> BackendResult<()> {
         self.inner()?.heartbeat().await
     }
@@ -410,6 +414,17 @@ impl Backend for DeferredBackend {
     ) -> BackendResult<BackendSessionAndParticipants> {
         self.inner()?
             .fetch_session_with_participants(session_id)
+            .await
+    }
+
+    async fn cron_reuse_session_eligible(
+        &self,
+        session_id: &str,
+        team_id: &str,
+        cron_job_id: &str,
+    ) -> BackendResult<bool> {
+        self.inner()?
+            .cron_reuse_session_eligible(session_id, team_id, cron_job_id)
             .await
     }
 

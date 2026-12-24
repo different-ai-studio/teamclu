@@ -712,9 +712,18 @@ fn validate_existing_directory(path: &Path, expected_parent: &Path) -> Result<()
 }
 
 fn script_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    maintainer_script_path(app, "desktop-runner.js")
+}
+
+fn extract_cli_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    maintainer_script_path(app, "extract-cli.js")
+}
+
+fn maintainer_script_path(app: &tauri::AppHandle, file_name: &str) -> Result<PathBuf, String> {
     let development = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
-        .join("scripts/kb-maintainer/desktop-runner.js");
+        .join("scripts/kb-maintainer")
+        .join(file_name);
     if cfg!(debug_assertions) && development.is_file() {
         return Ok(development);
     }
@@ -722,7 +731,8 @@ fn script_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
         .path()
         .resource_dir()
         .map_err(|e| format!("Cannot locate application resources: {e}"))?
-        .join("kb-maintainer/desktop-runner.js");
+        .join("kb-maintainer")
+        .join(file_name);
     if resource.is_file() {
         Ok(resource)
     } else {
@@ -1615,6 +1625,153 @@ pub async fn kb_maintainer_adopt_wiki(
     result
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtractDocumentRequest {
+    team_id: String,
+    workspace_path: String,
+    path: String,
+    source_path: String,
+    ocr: Option<bool>,
+    compiler_model: Option<String>,
+}
+
+fn documents_source_path(source_path: &str) -> Result<String, String> {
+    let normalized = source_path.replace('\\', "/");
+    if !normalized.starts_with("documents/") || normalized.contains("..") {
+        return Err("Document extraction only reads files inside team documents.".to_string());
+    }
+    Ok(normalized)
+}
+
+async fn run_extract_cli(app: &tauri::AppHandle, input_path: &Path) -> Result<Value, String> {
+    let node = teamclu_runtime_env::path_for_node(&node_path()?);
+    let script = teamclu_runtime_env::path_for_node(&extract_cli_path(app)?);
+    let input_path = teamclu_runtime_env::path_for_node(input_path);
+    let amuxd_home = teamclu_runtime_env::path_for_node(&super::amuxd_home_dir());
+    let app = app.clone();
+
+    tokio::task::spawn_blocking(move || {
+        sanitize_node_input(&input_path)?;
+        let mut cmd = StdCommand::new(&node);
+        cmd.arg(&script)
+            .arg(&input_path)
+            .env(teamclu_runtime_env::AMUXD_HOME_ENV, &amuxd_home)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(dir) = script.parent() {
+            if dir.is_dir() {
+                cmd.current_dir(dir);
+            }
+        }
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Cannot start document extraction: {e}"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| "Document extraction stderr is unavailable.".to_string())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "Document extraction stdout is unavailable.".to_string())?;
+        let progress_app = app.clone();
+        let stderr_thread = thread::spawn(move || {
+            let mut other = String::new();
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                if let Some(payload) = line.strip_prefix("EXTRACT_PROGRESS ") {
+                    if let Ok(value) = serde_json::from_str::<Value>(payload) {
+                        let _ = progress_app.emit("document-extract:progress", value);
+                        continue;
+                    }
+                }
+                if !other.is_empty() {
+                    other.push('\n');
+                }
+                other.push_str(&line);
+            }
+            other
+        });
+        let stdout_text = {
+            let mut buf = String::new();
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if !buf.is_empty() {
+                    buf.push('\n');
+                }
+                buf.push_str(&line);
+            }
+            buf
+        };
+        let status = child
+            .wait()
+            .map_err(|e| format!("Document extraction stopped unexpectedly: {e}"))?;
+        let stderr_text = stderr_thread
+            .join()
+            .unwrap_or_else(|_| "Document extraction stderr reader failed.".to_string());
+        if !status.success() {
+            let stderr = stderr_text.trim();
+            return Err(if stderr.is_empty() {
+                "Document extraction stopped unexpectedly.".to_string()
+            } else {
+                stderr.to_string()
+            });
+        }
+        let line = stdout_text
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .ok_or_else(|| "Document extraction returned no result.".to_string())?;
+        serde_json::from_str(line).map_err(|e| format!("Invalid document extraction result: {e}"))
+    })
+    .await
+    .map_err(|e| format!("Document extraction task failed: {e}"))?
+}
+
+/// Extract structured text from a 资料库 PDF, Office file, or image so
+/// 「整理到知识库」 can distill the body instead of a binary pointer.
+#[tauri::command]
+pub async fn kb_extract_document(
+    app: tauri::AppHandle,
+    request: ExtractDocumentRequest,
+) -> Result<Value, String> {
+    let source_path = documents_source_path(&request.source_path)?;
+    super::daemon_workspaces::ensure_known_root(&request.workspace_path).await?;
+    let workspace = PathBuf::from(&request.workspace_path)
+        .canonicalize()
+        .map_err(|e| format!("Workspace is unavailable: {e}"))?;
+    let target = PathBuf::from(&request.path)
+        .canonicalize()
+        .map_err(|_| "This document is not on this computer yet.".to_string())?;
+    if !target.starts_with(&workspace) {
+        return Err(format!(
+            "Path is outside workspace view: {}",
+            target.display()
+        ));
+    }
+    if !target.is_file() {
+        return Err("This document is not on this computer yet.".to_string());
+    }
+    let root = work_root(&request.team_id)?;
+    fs::create_dir_all(root.join("state/extract-cache"))
+        .map_err(|e| format!("Cannot create extract cache: {e}"))?;
+    let input_path = root.join(format!("state/extract-{}.json", uuid::Uuid::new_v4()));
+    write_json(
+        &input_path,
+        &json!({
+            "filePath": target,
+            "sourcePath": source_path,
+            "ocr": request.ocr.unwrap_or(true),
+            "compilerModel": request.compiler_model.unwrap_or_default(),
+            "workRoot": root,
+            "cacheDir": root.join("state/extract-cache"),
+            "promptVersion": "v1",
+        }),
+    )?;
+    let result = run_extract_cli(&app, &input_path).await;
+    let _ = fs::remove_file(&input_path);
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -1637,6 +1794,16 @@ mod tests {
         assert_eq!(input["sources"][0], "documents/AI行业应用/");
         assert_eq!(input["compilerModel"], "team/旗舰");
         assert!(!rewrite_verbatim_node_paths(&mut input));
+    }
+
+    #[test]
+    fn extract_document_only_accepts_documents_paths() {
+        assert_eq!(
+            documents_source_path("documents/hr/合同.pdf").unwrap(),
+            "documents/hr/合同.pdf"
+        );
+        assert!(documents_source_path("knowledge/wiki/index.md").is_err());
+        assert!(documents_source_path("documents/../secret.pdf").is_err());
     }
 
     #[test]

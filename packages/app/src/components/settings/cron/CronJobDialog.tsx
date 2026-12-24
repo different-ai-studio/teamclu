@@ -52,6 +52,7 @@ import { useWorkspaceStore } from '@/stores/workspace'
 import { useCurrentTeamStore } from '@/stores/current-team'
 import { automationDefaultForBackends } from '@/stores/automation-default-model'
 import { loadCronDialogModels, type CronModelGroup } from '@/lib/cron/cron-workspace-models'
+import { formatModelIdForDisplay } from '@/lib/agent/team-model-label'
 import {
   Popover,
   PopoverContent,
@@ -244,6 +245,13 @@ export function CronJobDialog({
     [modelOptions],
   )
 
+  // Stored value stays `form.model` (the ACP id). The closed trigger only
+  // swaps in the same scene label the picker list already shows.
+  const selectedModelLabel = form.model
+    ? pickerModels.find((m) => m.id === form.model)?.displayName ||
+      formatModelIdForDisplay(form.model)
+    : ''
+
   React.useEffect(() => {
     if (!open) return
     let cancelled = false
@@ -434,6 +442,7 @@ export function CronJobDialog({
           payload: formStateToPayload(payloadForm),
           delivery: form.deliveryEnabled ? formStateToDelivery(form) : null,
           deleteAfterRun: form.deleteAfterRun,
+          reuseSession: form.reuseSession,
         }
         await updateJob(request)
       } else {
@@ -445,6 +454,7 @@ export function CronJobDialog({
           payload: formStateToPayload(payloadForm),
           delivery: formStateToDelivery(form),
           deleteAfterRun: form.deleteAfterRun,
+          reuseSession: form.reuseSession,
         }
         const newJob = await addJob(request)
 
@@ -525,7 +535,7 @@ export function CronJobDialog({
                           type="button"
                           title={
                             form.model
-                              ? t('settings.cron.modelSelected', 'Using: {{model}}', { model: form.model })
+                              ? t('settings.cron.modelSelected', 'Using: {{model}}', { model: selectedModelLabel })
                               : t('settings.cron.modelRequiredHint', 'Pick the model this job runs on.')
                           }
                           className={cn(
@@ -535,7 +545,7 @@ export function CronJobDialog({
                           )}
                         >
                           <span className="truncate">
-                            {form.model || t('settings.cron.selectModel', 'Select a model')}
+                            {selectedModelLabel || t('settings.cron.selectModel', 'Select a model')}
                           </span>
                           <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground" />
                         </button>
@@ -544,7 +554,7 @@ export function CronJobDialog({
                         align="start"
                         sideOffset={6}
                         container={dialogContentRef.current ?? undefined}
-                        className="w-[18rem] p-0"
+                        className="w-[18rem] overflow-visible p-0"
                         // This popover is nested inside a Radix Dialog. The
                         // command input's default autofocus moves focus into
                         // content portaled to `document.body`, outside the
@@ -802,6 +812,22 @@ export function CronJobDialog({
                 <ToggleSwitch
                   enabled={form.permissionMode === 'full_access'}
                   onChange={(v) => update({ permissionMode: v ? 'full_access' : 'default' })}
+                />
+              </div>
+              <div className="flex items-center justify-between">
+                <div>
+                  <label className="text-[13px] font-medium">
+                    {t('settings.cron.reuseSession')}
+                  </label>
+                  <p className="text-xs text-muted-foreground">
+                    {form.reuseSession
+                      ? t('settings.cron.reuseSessionOnDesc')
+                      : t('settings.cron.reuseSessionOffDesc')}
+                  </p>
+                </div>
+                <ToggleSwitch
+                  enabled={form.reuseSession}
+                  onChange={(v) => update({ reuseSession: v })}
                 />
               </div>
 

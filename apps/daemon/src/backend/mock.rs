@@ -130,12 +130,23 @@ pub struct MockState {
 
     // ── Pre-seeded responses for reads ─────────────────────────────────
     pub sessions: HashMap<String, BackendSessionAndParticipants>,
+    /// Sessions that should fail `cron_reuse_session_eligible` as archived.
+    pub cron_reuse_archived_session_ids: std::collections::HashSet<String>,
+    /// Optional `cron_job_id` stamp per session for reuse eligibility checks.
+    pub cron_reuse_job_id_by_session: HashMap<String, String>,
     pub messages_by_session: HashMap<String, Vec<StoredMessage>>,
     pub gateway_session_index: HashMap<String, (String, Option<String>)>,
     /// cloud session_id → chat binding, as `get_session_binding` reads it.
     pub session_bindings: HashMap<String, String>,
     pub admin_member_actor_ids: HashMap<String, Vec<String>>,
     pub agent_permissions: HashMap<(String, String), Option<String>>,
+    /// `(agent, sender)` → what `agent_use` answers; missing pairs are
+    /// `NotGoverned`, so tests that never set it see no gate.
+    pub agent_uses: HashMap<(String, String), super::AgentUse>,
+    /// When set, `agent_use` fails with this message (a Cloud API blip).
+    pub agent_use_error: Option<String>,
+    /// Every `(agent, sender)` pair `agent_use` was asked about, in order.
+    pub agent_use_lookups: Vec<(String, String)>,
     pub external_actor_results: HashMap<(String, String, String), String>,
     pub ensure_gateway_session_result: Option<(String, String, bool)>,
     /// One chat's session lineage, keyed by gateway_key (the chat's binding).
@@ -579,6 +590,24 @@ impl Backend for MockBackend {
             .unwrap_or(None))
     }
 
+    async fn agent_use(&self, agent_id: &str, actor_id: &str) -> BackendResult<super::AgentUse> {
+        let mut st = self.state.lock().unwrap();
+        st.agent_use_lookups
+            .push((agent_id.to_string(), actor_id.to_string()));
+        if let Some(message) = &st.agent_use_error {
+            return Err(BackendError::Provider {
+                provider: "mock",
+                code: None,
+                message: message.clone(),
+            });
+        }
+        Ok(st
+            .agent_uses
+            .get(&(agent_id.to_string(), actor_id.to_string()))
+            .copied()
+            .unwrap_or(super::AgentUse::NotGoverned))
+    }
+
     async fn heartbeat(&self) -> BackendResult<()> {
         self.state.lock().unwrap().heartbeats += 1;
         Ok(())
@@ -681,6 +710,28 @@ impl Backend for MockBackend {
                 code: Some("404".into()),
                 message: format!("MockBackend: session {session_id} not seeded"),
             })
+    }
+
+    async fn cron_reuse_session_eligible(
+        &self,
+        session_id: &str,
+        team_id: &str,
+        cron_job_id: &str,
+    ) -> BackendResult<bool> {
+        let st = self.state.lock().unwrap();
+        let Some(row) = st.sessions.get(session_id) else {
+            return Ok(false);
+        };
+        if row.session.team_id != team_id {
+            return Ok(false);
+        }
+        if st.cron_reuse_archived_session_ids.contains(session_id) {
+            return Ok(false);
+        }
+        match st.cron_reuse_job_id_by_session.get(session_id) {
+            Some(expected) if expected == cron_job_id => Ok(true),
+            _ => Ok(false),
+        }
     }
 
     async fn list_actor_session_ids(
@@ -1041,6 +1092,30 @@ impl Backend for MockBackend {
             .unwrap_or_default();
         for actor in admins {
             st.session_participants_upserted.push((sid.clone(), actor));
+        }
+        let now = chrono::Utc::now();
+        st.sessions.insert(
+            sid.clone(),
+            super::BackendSessionAndParticipants {
+                session: super::records::BackendSessionRow {
+                    id: sid.clone(),
+                    team_id: team_id.to_string(),
+                    created_by_actor_id: None,
+                    primary_agent_id: Some(primary_agent_actor_id.to_string()),
+                    mode: "solo".into(),
+                    title: title.to_string(),
+                    summary: String::new(),
+                    idea_id: None,
+                    parent_session_id: None,
+                    thread_root_message_id: None,
+                    created_at: now,
+                },
+                participants: vec![],
+            },
+        );
+        if let Some(job_id) = cron_job_id {
+            st.cron_reuse_job_id_by_session
+                .insert(sid.clone(), job_id.to_string());
         }
         Ok(sid)
     }

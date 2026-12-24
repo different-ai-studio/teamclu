@@ -1,7 +1,9 @@
 import { serve } from "@hono/node-server";
 import { createApp } from "./app.js";
+import { startLowBalanceAlertDrain } from "./lib/low-balance-alert-runtime.js";
 import {
   makeBusinessRepoFactory,
+  appCopyRuntimeFromEnv,
   configuredSsoService,
   makeAuthRepoFactory,
   makeSystemRepoFactory,
@@ -15,6 +17,7 @@ import {
 } from "./index.js";
 
 const app = createApp({
+  ...appCopyRuntimeFromEnv(),
   createRepository: makeBusinessRepoFactory(),
   createAuthRepository: makeAuthRepoFactory(),
   // Marketplace admin (shared-secret). Without this, POST
@@ -41,3 +44,5 @@ const hostname = process.env.HOST ?? "0.0.0.0";
 serve({ fetch: app.fetch, port, hostname }, (info) => {
   console.log(`[fc] listening on http://${hostname}:${info.port}`);
 });
+
+startLowBalanceAlertDrain();

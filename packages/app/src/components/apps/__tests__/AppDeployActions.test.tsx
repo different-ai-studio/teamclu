@@ -1,8 +1,10 @@
+import { useAppDeployRequestStore } from '@/lib/apps/app-deploy-request-state'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import React from 'react'
 import { AppDeployActions } from '../AppDeployActions'
+import { AppDeploymentControl } from '../AppDeploymentControl'
 import { useAppsStore } from '@/stores/apps-store'
 import type { AppRow } from '@/lib/backend/types'
 
@@ -16,10 +18,21 @@ vi.mock('@/lib/tabs/app-tabs', () => ({
 }))
 
 const requestAgentDeploy = vi.hoisted(() => vi.fn())
+const session = vi.hoisted(() => ({ send: vi.fn(), ensure: vi.fn() }))
+vi.mock('@/lib/apps/app-session', () => ({ ensureAppSession: session.ensure }))
 vi.mock('@/lib/apps/app-deploy-prompt', () => ({
   requestAgentDeploy: (...args: unknown[]) => requestAgentDeploy(...args),
 }))
+vi.mock('@/lib/session/session-send-agent', () => ({
+  sendAgentPromptInActiveSession: session.send,
+}))
+vi.mock('@/stores/session-selection-store', () => ({
+  useSessionSelectionStore: { getState: () => ({ activeSessionId: 'session-1' }) },
+}))
 
+vi.mock('@/stores/ui', () => ({
+  useUIStore: { getState: () => ({ switchToSession: vi.fn() }) },
+}))
 const app = (over: Partial<AppRow> = {}): AppRow =>
   ({
     id: 'app-1',
@@ -47,28 +60,120 @@ const app = (over: Partial<AppRow> = {}): AppRow =>
     ...over,
   }) as AppRow
 
-const deployment = vi.hoisted(() => ({ getApp: vi.fn(), undeployApp: vi.fn(), refreshApp: vi.fn(), syncApp: vi.fn() }))
+const deployment = vi.hoisted(() => ({ getApp: vi.fn(), undeployApp: vi.fn(), refreshApp: vi.fn(), syncApp: vi.fn(), confirmAppCopyDeployment: vi.fn() }))
 vi.mock('@/lib/backend/provider', () => ({ getBackend: () => ({ apps: { getApp: deployment.getApp } }) }))
 
 beforeEach(() => {
   vi.clearAllMocks()
   deployment.getApp.mockResolvedValue(null)
   deployment.undeployApp.mockResolvedValue(true)
+  deployment.refreshApp.mockResolvedValue(undefined)
   requestAgentDeploy.mockResolvedValue('session-1')
   useAppsStore.setState({
     deployingIds: [],
     undeployApp: deployment.undeployApp,
     refreshApp: deployment.refreshApp,
     syncApp: deployment.syncApp,
+    confirmAppCopyDeployment: deployment.confirmAppCopyDeployment,
   } as never)
 })
 
 describe('AppDeployActions', () => {
+  it('requires review before confirming a copied app and does not deploy on confirmation', async () => {
+    deployment.getApp.mockResolvedValue(app({ copyDeploymentPending: true, copyPendingMigrationNames: ['002_more.sql'] }))
+    render(<AppDeployActions app={app({ copyDeploymentPending: true })} />)
+    const deploy = screen.getByTestId('app-deploy-actions-deploy')
+    const { begin, finish } = useAppDeployRequestStore.getState()
+    act(() => { begin('app-1') })
+    expect(deploy).toBeDisabled()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    act(() => finish('app-1'))
+    await userEvent.click(deploy)
+    expect(await screen.findByText('002_more.sql')).toBeVisible()
+    expect(screen.getByText('apps.copy.snapshotNote')).toBeVisible()
+    expect(deployment.getApp).toHaveBeenCalledWith('app-1')
+    const confirm = screen.getByRole('button', { name: 'apps.copy.setupConfirmButton' })
+    expect(confirm).toBeDisabled()
+    await userEvent.click(screen.getByRole('checkbox'))
+    await userEvent.click(confirm)
+    expect(deployment.confirmAppCopyDeployment).toHaveBeenCalledWith('app-1')
+    expect(requestAgentDeploy).not.toHaveBeenCalled()
+  })
+
+  it('distinguishes no pending migrations from an unavailable review', async () => {
+    deployment.getApp.mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(app({ copyDeploymentPending: true, copyPendingMigrationNames: [] }))
+    render(<AppDeployActions app={app({ copyDeploymentPending: true })} />)
+    await userEvent.click(screen.getByTestId('app-deploy-actions-deploy'))
+    expect(await screen.findByText('apps.copy.previewUnavailable')).toBeVisible()
+    expect(screen.getByRole('checkbox')).toBeDisabled()
+    await userEvent.click(screen.getByRole('button', { name: 'apps.copy.retry' }))
+    expect(await screen.findByText('apps.copy.noPendingMigrations')).toBeVisible()
+    expect(screen.getByRole('checkbox')).toBeEnabled()
+  })
+
+  it('requests a manual review when an admin opens a copy without a data snapshot preview', async () => {
+    deployment.getApp.mockResolvedValue(app({ copyDeploymentPending: true, canManageDeployment: true }))
+    render(<AppDeployActions app={app({ copyDeploymentPending: true })} />)
+    await userEvent.click(screen.getByTestId('app-deploy-actions-deploy'))
+    expect(await screen.findByText('apps.copy.reviewRepo')).toBeVisible()
+    expect(screen.queryByText('apps.copy.noPendingMigrations')).toBeNull()
+    expect(screen.getByRole('checkbox')).toBeEnabled()
+  })
+
   it('asks the agent to deploy instead of calling the deploy API', async () => {
     const a = app()
     render(<AppDeployActions app={a} />)
     await userEvent.click(screen.getByTestId('app-deploy-actions-deploy'))
     expect(requestAgentDeploy).toHaveBeenCalledWith(a)
+  })
+
+  it('shows pending feedback until the shared request ends and keeps other apps enabled', () => {
+    const a = app()
+    const { begin, finish } = useAppDeployRequestStore.getState()
+    render(<>
+      <AppDeployActions app={a} />
+      <AppDeployActions app={app({ id: 'app-2' })} />
+    </>)
+    const [first, second] = screen.getAllByTestId('app-deploy-actions-deploy')
+    act(() => { begin(a.id) })
+    expect(first).toHaveTextContent('部署中…')
+    expect(first).toBeDisabled()
+    expect(second).toBeEnabled()
+    act(() => finish(a.id))
+    expect(first).toBeEnabled()
+  })
+
+  it('blocks settings redeploy after the panel queues a prompt for the same app', async () => {
+    const { requestAgentDeploy: realRequest } = await vi.importActual<
+      typeof import('@/lib/apps/app-deploy-prompt')
+    >('@/lib/apps/app-deploy-prompt')
+    requestAgentDeploy.mockImplementation(realRequest)
+    session.ensure.mockResolvedValue('session-1')
+    session.send.mockResolvedValue('msg-1')
+    const a = app({ id: 'cross-entry-app', fcStatus: 'uninstalled', canManageDeployment: true })
+    deployment.getApp.mockResolvedValue(a)
+    useAppsStore.setState({ items: [a], appIdBySessionId: { 'session-1': a.id } })
+    render(<>
+      <AppDeployActions app={a} />
+      <AppDeploymentControl app={a} />
+    </>)
+
+    const redeploy = await screen.findByRole('button', { name: '重新部署' })
+    fireEvent.click(screen.getByTestId('app-deploy-actions-deploy'))
+    await waitFor(() => {
+      expect(session.send).toHaveBeenCalledTimes(1)
+      expect(requestAgentDeploy).toHaveReturnedTimes(1)
+    })
+    await act(async () => { await requestAgentDeploy.mock.results[0].value })
+    expect(redeploy).toHaveTextContent('部署中…')
+    expect(redeploy).toBeDisabled()
+    fireEvent.click(redeploy)
+    expect(session.send).toHaveBeenCalledTimes(1)
+
+    act(() => useAppsStore.setState({ items: [{ ...a, fcStatus: 'building' }] }))
+    act(() => useAppsStore.setState({ items: [{ ...a, fcStatus: 'deploy_error' }] }))
+    expect(redeploy).toBeEnabled()
   })
 
   it('opens preview in a webview tab when live', async () => {

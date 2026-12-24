@@ -337,6 +337,34 @@ describe("handleInboxEnvelope", () => {
     expect(onAppAccessChanged).not.toHaveBeenCalled();
   });
 
+  it("hands a low-balance hint to owners/admins without message side effects", () => {
+    const store = makeStore(["s1"]);
+    const onLowBalance = vi.fn();
+    const logger = { warn: vi.fn() };
+    handleInboxEnvelope(
+      makeEnv("inbox/u1", {
+        v: 2,
+        type: "credits.low_balance",
+        team_id: "team-1",
+        balance_credits: 50,
+        threshold_credits: 100_000_000,
+        ts: 9,
+      }),
+      "u1",
+      store,
+      logger,
+      { onLowBalance },
+    );
+    expect(onLowBalance).toHaveBeenCalledWith({
+      teamId: "team-1",
+      balanceCredits: 50,
+      thresholdCredits: 100_000_000,
+      ts: 9,
+    });
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(store.noteInboxMessage).not.toHaveBeenCalled();
+  });
+
   it("handles a roster hint before unread and message side effects", () => {
     const store = makeStore(["s1"]);
     const onMessagePing = vi.fn();

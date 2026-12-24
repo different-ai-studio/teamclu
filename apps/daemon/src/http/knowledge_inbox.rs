@@ -36,7 +36,7 @@ fn map_inbox_error(code: &str, message: &str) -> HttpError {
         "not_found" => HttpError::not_found(message.to_string()),
         "already_exists" => HttpError::new(ErrorCode::Conflict, message.to_string()),
         "no_team" | "not_pending" | "invalid_id" | "invalid_path" | "invalid_content"
-        | "corrupt" => HttpError::validation(message.to_string()),
+        | "corrupt" | "wiki_read_only" => HttpError::validation(message.to_string()),
         _ => HttpError::internal(message.to_string()),
     }
 }
@@ -172,11 +172,15 @@ pub async fn publish_inbox(
     }
     payload.insert("overwrite".into(), Value::Bool(body.overwrite));
     let blocked = LocalSyncState::peek_forbidden(&team_id);
-    inbox_reply(inbox::publish(
-        &inbox::inbox_dir(&team_id),
-        &vault_root(&team_id),
-        &Value::Object(payload),
-        &blocked,
+    let quota = LocalSyncState::peek_quota(&team_id);
+    inbox_reply(crate::knowledge::annotate_quota(
+        inbox::publish(
+            &inbox::inbox_dir(&team_id),
+            &vault_root(&team_id),
+            &Value::Object(payload),
+            &blocked,
+        ),
+        quota.as_ref(),
     ))
 }
 
@@ -195,5 +199,27 @@ mod tests {
     fn missing_candidate_is_not_found() {
         let err = map_inbox_error("not_found", "gone");
         assert_eq!(err.code, ErrorCode::NotFound);
+    }
+
+    #[test]
+    fn bad_inbox_input_is_validation_not_internal() {
+        for code in [
+            "no_team",
+            "not_pending",
+            "invalid_id",
+            "invalid_path",
+            "invalid_content",
+            "corrupt",
+            "wiki_read_only",
+        ] {
+            let err = map_inbox_error(code, "nope");
+            assert_eq!(err.code, ErrorCode::ValidationFailed, "{code}");
+        }
+    }
+
+    #[test]
+    fn unknown_inbox_errors_stay_internal() {
+        let err = map_inbox_error("disk_failed", "io");
+        assert_eq!(err.code, ErrorCode::Internal);
     }
 }

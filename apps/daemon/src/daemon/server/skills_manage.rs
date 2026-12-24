@@ -7,8 +7,8 @@ use serde_json::{json, Value};
 use tokio::sync::oneshot;
 
 use crate::config::{
-    create_pack, get_pack, update_pack, ClaimedTeamContext, CreatePackRequest, ManageSkillResponse,
-    ManagedSkillErrorCode, UpdatePackRequest,
+    create_pack, get_pack, list_personal_packs, update_pack, ClaimedTeamContext, CreatePackRequest,
+    ManageSkillResponse, ManagedSkillErrorCode, UpdatePackRequest,
 };
 use crate::runtime::refresh::{RefreshChangeKind, RefreshSource};
 use crate::runtime::skills_bridge::{
@@ -164,6 +164,26 @@ impl DaemonServer {
     }
 
     async fn handle_skills_manage_inner(&self, payload: Value) -> String {
+        let action = payload.get("action").and_then(Value::as_str).unwrap_or("");
+        let home = match dirs::home_dir() {
+            Some(home) => home,
+            None => {
+                return sock_error(
+                    ManagedSkillErrorCode::SkillWriteFailed,
+                    "home directory not found",
+                );
+            }
+        };
+
+        // Listing personal packs is a read of `~/.agents/skills`; it does not
+        // need a workspace the way create/update (runtime refresh) do.
+        if action == "list" {
+            return match list_personal_packs(&home) {
+                Ok(items) => json!({ "ok": true, "result": { "items": items } }).to_string(),
+                Err(err) => sock_error(err.code, err.message),
+            };
+        }
+
         let workspace_path = payload
             .get("workspace_path")
             .and_then(Value::as_str)
@@ -183,16 +203,6 @@ impl DaemonServer {
             );
         }
 
-        let action = payload.get("action").and_then(Value::as_str).unwrap_or("");
-        let home = match dirs::home_dir() {
-            Some(home) => home,
-            None => {
-                return sock_error(
-                    ManagedSkillErrorCode::SkillWriteFailed,
-                    "home directory not found",
-                );
-            }
-        };
         let ownership = load_team_ownership(self).await;
 
         match action {
@@ -235,7 +245,7 @@ impl DaemonServer {
             }
             _ => sock_error(
                 ManagedSkillErrorCode::InvalidSkillFilePath,
-                "action must be create, update, or get",
+                "action must be create, update, get, or list",
             ),
         }
     }

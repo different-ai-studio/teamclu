@@ -50,6 +50,11 @@ interface ResolvedFeatures {
   auth: AuthFeatures;
   channels: ChannelsFeatureConfig;
   apps: boolean;
+  /**
+   * On when the server omits the key. See `capabilityPacksVisible` for the
+   * copilot361 brand, which hides the surface even before this answer arrives.
+   */
+  capabilityPacks: boolean;
   lockLlmConfig: boolean;
   /**
    * Kill switch for the auto-restart update mode's *action*, not the updater
@@ -71,12 +76,13 @@ interface ResolvedFeatures {
 // update out of it. It stays build-time.
 const AUTH_KEYS = ["google", "wechat", "wecom", "phone", "password", "webSSO"] as const;
 const CHANNEL_KEYS = ["discord", "feishu", "email", "kook", "wecom", "wechat", "wechatpad", "seatalk"] as const;
-const BOOL_KEYS = ["apps", "lockLlmConfig", "autoRestartPaused"] as const;
+const BOOL_KEYS = ["apps", "capabilityPacks", "lockLlmConfig", "autoRestartPaused"] as const;
 
 interface RemoteFeaturePatch {
   auth?: Partial<AuthFeatures>;
   channels?: Partial<ChannelsFeatureConfig>;
   apps?: boolean;
+  capabilityPacks?: boolean;
   lockLlmConfig?: boolean;
   autoRestartPaused?: boolean;
 }
@@ -216,6 +222,12 @@ function resolveFrom(patches: RemoteFeaturePatch[]): ResolvedFeatures {
       seatalk: merged.channels?.seatalk ?? false,
     },
     apps: merged.apps ?? false,
+    // On when the server omits the key. The surface already ships, and an
+    // absent key must not hide it on deployments whose flags live only in
+    // APP_FEATURES_JSON (Hangzhou) and therefore never name a new key.
+    // copilot361 sends false. The copilot361 binary hides it regardless —
+    // see capabilityPacksVisible.
+    capabilityPacks: merged.capabilityPacks ?? true,
     lockLlmConfig: merged.lockLlmConfig ?? false,
     autoRestartPaused: merged.autoRestartPaused ?? false,
   };

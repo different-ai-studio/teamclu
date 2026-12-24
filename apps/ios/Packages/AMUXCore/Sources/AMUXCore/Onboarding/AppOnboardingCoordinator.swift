@@ -150,6 +150,10 @@ public protocol AppOnboardingStore: Sendable {
     func claimInvite(token: String) async throws -> ClaimResult
     /// Redeem a team join link. Defaulted so test fakes compile.
     func joinByLink(token: String, cloudAPIURL: URL?) async throws -> JoinByLinkResult
+    /// Read-only preview of a partner login handoff link (does not consume code).
+    func previewLoginHandoff(code: String, cloudAPIURL: URL?) async throws -> LoginHandoffPreview
+    /// Atomically redeem a partner login handoff code and install its session.
+    func redeemLoginHandoff(code: String, cloudAPIURL: URL?) async throws
     /// Invites addressed to the caller's verified email/phone
     /// (`GET /v1/invites/pending`). Defaulted so non-cloud stores and test
     /// fakes report none.
@@ -282,6 +286,31 @@ public struct PendingInvite: Identifiable, Equatable, Sendable {
     }
 }
 
+public struct LoginHandoffPreview: Decodable, Sendable, Equatable {
+    public let provider: String
+    public let orgName: String
+    public let displayName: String
+    public let role: String
+    public let willProvisionOrg: Bool
+    public let expiresAt: String
+
+    public init(
+        provider: String,
+        orgName: String,
+        displayName: String,
+        role: String,
+        willProvisionOrg: Bool,
+        expiresAt: String
+    ) {
+        self.provider = provider
+        self.orgName = orgName
+        self.displayName = displayName
+        self.role = role
+        self.willProvisionOrg = willProvisionOrg
+        self.expiresAt = expiresAt
+    }
+}
+
 /// Defaults so non-cloud stores (previews, failing store, test fakes) don't
 /// have to know about pending invites: they report none, and accept/decline
 /// fail loudly rather than pretending to succeed.
@@ -290,6 +319,18 @@ public extension AppOnboardingStore {
         throw NSError(
             domain: "AppOnboardingStore", code: 0,
             userInfo: [NSLocalizedDescriptionKey: String(localized: "Join links are not supported by this backend.")]
+        )
+    }
+    func previewLoginHandoff(code: String, cloudAPIURL: URL?) async throws -> LoginHandoffPreview {
+        throw NSError(
+            domain: "AppOnboardingStore", code: 0,
+            userInfo: [NSLocalizedDescriptionKey: String(localized: "Login links are not supported by this backend.")]
+        )
+    }
+    func redeemLoginHandoff(code: String, cloudAPIURL: URL?) async throws {
+        throw NSError(
+            domain: "AppOnboardingStore", code: 0,
+            userInfo: [NSLocalizedDescriptionKey: String(localized: "Login links are not supported by this backend.")]
         )
     }
     func listPendingInvites() async throws -> [PendingInvite] { [] }
@@ -501,6 +542,33 @@ public final class AppOnboardingCoordinator {
         } catch {
             errorMessage = error.localizedDescription
             isBusy = false
+        }
+    }
+
+    /// Read-only preview of a partner login handoff link (never consumes the code).
+    public func previewLoginHandoff(code: String, cloudAPIURL: URL?) async throws -> LoginHandoffPreview {
+        try await store.previewLoginHandoff(code: code, cloudAPIURL: cloudAPIURL)
+    }
+
+    /// Redeem a partner login handoff link, replacing any existing session if
+    /// already signed in, then run bootstrap so the user lands in their team.
+    @discardableResult
+    public func redeemLoginHandoff(code: String, cloudAPIURL: URL?) async -> Bool {
+        guard !isBusy else { return false }
+        isBusy = true
+        errorMessage = nil
+        do {
+            if route == .ready || route == .selectTeam || route == .noTeam || route == .createTeam {
+                try? await store.signOut()
+            }
+            try await store.redeemLoginHandoff(code: code, cloudAPIURL: cloudAPIURL)
+            isBusy = false
+            await bootstrap()
+            return route == .ready || route == .selectTeam || route == .createTeam || route == .noTeam
+        } catch {
+            errorMessage = error.localizedDescription
+            isBusy = false
+            return false
         }
     }
 

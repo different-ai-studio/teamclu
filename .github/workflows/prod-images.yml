@@ -13,7 +13,7 @@ on:
         options: [all, cloud-api, db-migrate, ai-gateway, amuxd, ops-mcp, dev-cloud-api-app-fc]
         default: all
       hangzhou_dev_dry_run:
-        description: On dev, verify the paired build and plan without updating GitOps
+        description: On dev, verify the selected builds and release plan without updating GitOps
         type: boolean
         default: false
       dev_app_fc_patch_commit:
@@ -36,7 +36,7 @@ jobs:
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       publish: ${{ steps.plan.outputs.publish }}
-      dev_release: ${{ steps.plan.outputs.dev_release }}
+      dev_services: ${{ steps.plan.outputs.dev_services }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -107,11 +107,14 @@ jobs:
                   raise SystemExit("The fixed dev-cloud-api-app-fc patch build must run from main")
               selected = standard_images if requested == "all" else [requested]
 
-          dev_release = dev and bool({"cloud-api", "db-migrate"}.intersection(selected))
-          if dev_release:
+          platform_services = {"cloud-api", "db-migrate"}
+          if dev and platform_services.intersection(selected):
               # A queued or retried release must carry a complete image and SQL
               # inventory from one SHA, even if only one of them changed.
               selected = list(dict.fromkeys([*selected, "cloud-api", "db-migrate"]))
+
+          deployable = platform_services | {"ai-gateway", "ops-mcp", "amuxd"}
+          dev_services = [service for service in selected if dev and service in deployable]
 
           matrix = [
               {"service": service, "image": "teamclu-prod-" + ("cloud-api" if service == "dev-cloud-api-app-fc" else service),
@@ -121,7 +124,7 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               print("matrix=" + json.dumps({"include": matrix}), file=output)
               print("publish=" + str(bool(matrix)).lower(), file=output)
-              print("dev_release=" + str(dev_release).lower(), file=output)
+              print("dev_services=" + ",".join(dev_services), file=output)
           PY
 
   publish:
@@ -279,7 +282,8 @@ jobs:
           name: >-
             ${{ format('{0}-release-{1}-{2}{3}',
             github.ref_name == 'dev' && 'dev' || 'prod', matrix.image, github.sha,
-            github.ref_name == 'dev' && (matrix.service == 'cloud-api' || matrix.service == 'db-migrate')
+            github.ref_name == 'dev' && (matrix.service == 'cloud-api' || matrix.service == 'db-migrate' ||
+            matrix.service == 'ai-gateway' || matrix.service == 'ops-mcp' || matrix.service == 'amuxd')
             && format('-attempt-{0}', github.run_attempt) || '') }}
           path: ${{ runner.temp }}/release/
           if-no-files-found: error
@@ -291,7 +295,7 @@ jobs:
     if: >-
       github.repository == 'different-ai-studio/teamclu' &&
       github.ref == 'refs/heads/dev' && github.ref_protected &&
-      needs.plan.outputs.dev_release == 'true' &&
+      needs.plan.outputs.dev_services != '' &&
       ((github.event_name == 'push' && vars.HANGZHOU_DEV_GITOPS_RELEASE_ENABLED == 'true') ||
        (github.event_name == 'workflow_dispatch' && inputs.hangzhou_dev_dry_run))
     runs-on: ubuntu-latest
@@ -333,18 +337,21 @@ jobs:
           "$RUNNER_TEMP/dev-release-python/bin/pip" install 'PyYAML==6.0.2'
           kubectl version --client
 
-      - name: Migrate, update the image through GitOps, and verify Argo CD
+      - name: Apply pending platform migrations, release workloads, and verify Argo CD
         working-directory: gitops
         env:
           TEAMCLU_SOURCE_TOKEN: ${{ github.token }}
           TEAMCLU_GITOPS_TOKEN: ${{ steps.gitops.outputs.token }}
           ARGOCD_DEV_AUTH_TOKEN: ${{ github.event_name == 'push' && secrets.ARGOCD_DEV_AUTH_TOKEN || '' }}
+          ARGOCD_DEV_OPS_MCP_AUTH_TOKEN: ${{ github.event_name == 'push' && secrets.ARGOCD_DEV_OPS_MCP_AUTH_TOKEN || '' }}
+          ARGOCD_DEV_AI_GATEWAY_AUTH_TOKEN: ${{ github.event_name == 'push' && secrets.ARGOCD_DEV_AI_GATEWAY_AUTH_TOKEN || '' }}
+          DEV_RELEASE_SERVICES: ${{ needs.plan.outputs.dev_services }}
           DEV_RDS_IPV4: ${{ vars.HANGZHOU_DEV_RDS_IPV4 }}
           DEV_RELEASE_MIN_SOURCE_SHA: ${{ vars.HANGZHOU_DEV_RELEASE_MIN_SOURCE_SHA }}
         run: |
           args=(--work-dir "$RUNNER_TEMP/hangzhou-dev-release"
             --source-commit "$GITHUB_SHA" --source-run-id "$GITHUB_RUN_ID"
-            --source-run-attempt "$GITHUB_RUN_ATTEMPT")
+            --source-run-attempt "$GITHUB_RUN_ATTEMPT" --services "$DEV_RELEASE_SERVICES")
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             args+=(--dry-run)
           fi

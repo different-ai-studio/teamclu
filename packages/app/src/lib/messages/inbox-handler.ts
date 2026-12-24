@@ -4,9 +4,11 @@
 // after each message INSERT or mark-viewed). The payload shape:
 //   { type?: "message" | "read", session_id, kind?, mentioned?, ts }
 // `type` is optional for backward compatibility — absent means "message".
-// Two hints carry no message: `session.participants` (a roster changed) and
+// Hints that carry no message: `session.participants` (a roster changed),
 // `app.access` (`{ team_id, app_id }`, no session_id — this user was granted or
-// lost access to an app, so re-read the app list).
+// lost access to an app, so re-read the app list), and `credits.low_balance`
+// (`{ team_id }`, no session_id — owners/admins are told the wallet crossed
+// below the alert threshold).
 // Any other `type` is ignored: only "message" (or no type) is a new message.
 // Older builds read every type they did not know as a message and lit a false
 // unread badge, which is why FC has held back new ping types (e.g. a pin
@@ -27,10 +29,12 @@ interface InboxPing {
   session_id: string;
   team_id?: string;
   app_id?: string;
-  type?: "message" | "read" | "session.participants" | "app.access";
+  type?: "message" | "read" | "session.participants" | "app.access" | "credits.low_balance";
   kind?: string;
   mentioned?: boolean;
   ts?: number;
+  balance_credits?: number;
+  threshold_credits?: number;
 }
 
 interface InboxEnvelope {
@@ -45,6 +49,7 @@ const KNOWN_INBOX_TYPES: ReadonlySet<unknown> = new Set<InboxPing["type"]>([
   "read",
   "session.participants",
   "app.access",
+  "credits.low_balance",
 ]);
 
 /** Debounce window for coalescing burst list-refresh triggers into one fetch. */
@@ -216,6 +221,13 @@ interface HandleInboxEnvelopeOptions {
   onParticipantsChanged?: (sessionId: string, teamId: string) => void;
   /** This user's access to an app changed. Carries no session. */
   onAppAccessChanged?: (teamId: string, appId: string | null) => void;
+  /** Team wallet crossed below the low-balance threshold. Owners/admins only. */
+  onLowBalance?: (input: {
+    teamId: string;
+    balanceCredits?: number;
+    thresholdCredits?: number;
+    ts?: number;
+  }) => void;
 }
 
 /**
@@ -263,6 +275,18 @@ export function handleInboxEnvelope(
     if (typeof payload.team_id === "string" && payload.team_id.length > 0) {
       const appId = typeof payload.app_id === "string" && payload.app_id ? payload.app_id : null;
       options?.onAppAccessChanged?.(payload.team_id, appId);
+    }
+    return;
+  }
+
+  if (payload && payload.type === "credits.low_balance") {
+    if (typeof payload.team_id === "string" && payload.team_id.length > 0) {
+      options?.onLowBalance?.({
+        teamId: payload.team_id,
+        balanceCredits: typeof payload.balance_credits === "number" ? payload.balance_credits : undefined,
+        thresholdCredits: typeof payload.threshold_credits === "number" ? payload.threshold_credits : undefined,
+        ts: typeof payload.ts === "number" ? payload.ts : undefined,
+      });
     }
     return;
   }

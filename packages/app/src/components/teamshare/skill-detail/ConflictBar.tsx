@@ -153,7 +153,7 @@ export function ConflictBar({
         )}
         <p className="mt-1 text-[11.5px] text-faint">
           {source === 'hosted-agent'
-            ? t('teamShare.skillConflictSourceHosted', '修改来源：本机 Hosted Agent')
+            ? t('teamShare.skillConflictSourceHosted', '修改来源：本机托管智能体')
             : t('teamShare.skillConflictSourceMember', '修改来源：本机成员目录')}
         </p>
         <button

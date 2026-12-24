@@ -327,6 +327,15 @@ pub trait ChannelDriver: Send + Sync {
         false
     }
 
+    /// Refuse this inbound before it is stored or given to an agent.
+    ///
+    /// `Some` is the text to send back. A disabled bot uses it so a message
+    /// cannot land in the old session and then be dropped with no reply.
+    /// `None` means the message is welcome.
+    async fn decline_inbound(&self, _conversation: &Conversation) -> Option<String> {
+        None
+    }
+
     /// Prepare a placeholder for a buffered agent turn. Ordinary deliveries,
     /// commands and live-streaming channels continue through `deliver`.
     async fn prepare_buffered_reply(

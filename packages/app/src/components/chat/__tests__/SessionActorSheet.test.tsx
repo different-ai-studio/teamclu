@@ -537,7 +537,7 @@ describe('SessionActorSheet', () => {
 
     expect(screen.getByText('团队')).toBeInTheDocument()
     expect(screen.getByText('邀请加入')).toBeInTheDocument()
-    expect(screen.getByPlaceholderText('搜索成员或 Agent...')).toBeInTheDocument()
+    expect(screen.getByPlaceholderText('搜索成员或智能体...')).toBeInTheDocument()
     expect(screen.getByText('ShipReview')).toBeInTheDocument()
     expect(screen.getByText('Jinliang')).toBeInTheDocument()
     expect(screen.getAllByRole('button', { name: /\+ 加入/ })).toHaveLength(2)

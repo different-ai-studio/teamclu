@@ -1,5 +1,6 @@
 import { getBackend } from '@/lib/backend/provider'
 import { loadDeviceModelOptions } from '@/lib/agent/device-default-models'
+import { teamModelDisplayLabelForId } from '@/lib/agent/team-model-label'
 
 /**
  * Models a person can pick for a run on this team: the device catalog, then
@@ -41,11 +42,17 @@ async function loadTeamModels(teamId: string): Promise<SelectableModel[]> {
   if (!llm?.enabled) return []
   return (llm.models ?? [])
     .filter((model) => typeof model?.id === 'string' && model.id.trim() !== '')
-    .map((model) => ({
-      id: teamModelId(model.id),
-      displayName: model.name?.trim() || model.id.trim(),
-      providerName: 'team',
-    }))
+    .map((model) => {
+      const id = teamModelId(model.id)
+      return {
+        id,
+        displayName:
+          teamModelDisplayLabelForId(id) ??
+          teamModelDisplayLabelForId(model.id.trim()) ??
+          (model.name?.trim() || model.id.trim()),
+        providerName: 'team',
+      }
+    })
 }
 
 export interface SelectableModelCatalog {
