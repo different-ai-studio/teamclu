@@ -119,6 +119,7 @@ const FRIENDLY_AUTH_ERRORS: Record<string, { key: string; fallback: string }> = 
   email_not_confirmed: { key: "auth.errors.emailNotConfirmed", fallback: "This email address has not been verified yet." },
   rate_limited: { key: "auth.errors.rateLimited", fallback: "Too many attempts. Please wait a minute and try again." },
   upstream_unavailable: { key: "auth.errors.serverUnavailable", fallback: "The sign-in service is temporarily unavailable. Please try again." },
+  wecom_sign_in_timeout: { key: "auth.errors.wecomSignInTimeout", fallback: "WeCom sign-in timed out. Scan again to continue. If your email is already linked, you can sign in directly." },
 };
 
 function errorMessageFor(error: unknown): string {

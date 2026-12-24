@@ -133,7 +133,17 @@ async function countLiveFiles(
     .eq('team_id', teamId)
     .eq('deleted', false);
   if (error) return null;
-  return typeof count === 'number' ? count : null;
+  const live = typeof count === 'number' ? count : null;
+  if (live === null) return null;
+  // Recycled 资料库 files still occupy a slot until they are purged.
+  const trash = await supabase
+    .from('amuxc_document_trash')
+    .select('id', { count: 'exact', head: true })
+    .eq('team_id', teamId)
+    .is('restored_at', null)
+    .is('purged_at', null);
+  if (trash.error) return live;
+  return live + (typeof trash.count === 'number' ? trash.count : 0);
 }
 
 /**
@@ -587,9 +597,13 @@ export async function handleSyncUploadPrepare(
   // A count that could not be established allows the write — see `liveFileCount`.
   const count = await liveFileCount(teamId, (id) => countLiveFiles(id, deps));
   if (isOverFileQuota(count)) {
+    const limit = maxFilesPerTeam();
     return json(422, {
-      error: `team is at its file limit (${count} of ${maxFilesPerTeam()}); remove files or raise SYNC_MAX_FILES_PER_TEAM`,
+      error: `team is at its file limit (${count} of ${limit}); remove files or raise SYNC_MAX_FILES_PER_TEAM`,
       code: 'QuotaExceeded',
+      kind: 'files',
+      used: count,
+      limit,
     });
   }
 
@@ -598,10 +612,13 @@ export async function handleSyncUploadPrepare(
   if (!deps.skipByteQuota) {
     const sum = await liveByteSum(teamId, (id) => sumLiveBytes(id, deps));
     if (isOverByteQuota(sum === null ? null : sum + size)) {
+      const limit = maxBytesPerTeam();
       return json(422, {
-        error: `team is at its byte limit (${sum} + ${size} of ${maxBytesPerTeam()}); remove files or raise SYNC_MAX_BYTES_PER_TEAM`,
+        error: `team is at its byte limit (${sum} + ${size} of ${limit}); remove files or raise SYNC_MAX_BYTES_PER_TEAM`,
         code: 'QuotaExceeded',
         kind: 'bytes',
+        used: sum,
+        limit,
       });
     }
   }
@@ -1155,10 +1172,13 @@ export async function handleSyncUploadPrepareBatch(
 
     if (crossed || (charge > 0 && isOverByteQuota(running + charge))) {
       crossed = true;
+      const limit = maxBytesPerTeam();
       return json(422, {
-        error: `team is at its byte limit (${running} + ${charge} of ${maxBytesPerTeam()}); remove files or raise SYNC_MAX_BYTES_PER_TEAM`,
+        error: `team is at its byte limit (${running} + ${charge} of ${limit}); remove files or raise SYNC_MAX_BYTES_PER_TEAM`,
         code: 'QuotaExceeded',
         kind: 'bytes',
+        used: running,
+        limit,
       });
     }
 

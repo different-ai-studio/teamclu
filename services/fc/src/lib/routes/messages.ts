@@ -13,6 +13,24 @@ import {
   prepareTurnTraceUpload,
 } from "../turn-trace.js";
 
+/// A message needs text unless it carries files: a picture sent on its own has
+/// `content: ""` and its files in `metadata.attachment_urls` /
+/// `metadata.attachments`. Refusing it made every picture-only send from iOS
+/// fail after the upload had already succeeded.
+function requireMessageContent(body) {
+  if (typeof body.content === "string" && body.content === "" && messageHasAttachments(body.metadata)) {
+    return;
+  }
+  requireString(body.content, "content");
+}
+
+export function messageHasAttachments(metadata) {
+  if (!metadata || typeof metadata !== "object") return false;
+  const urls = metadata.attachment_urls;
+  const refs = metadata.attachments;
+  return (Array.isArray(urls) && urls.length > 0) || (Array.isArray(refs) && refs.length > 0);
+}
+
 export function registerMessages(router) {
   // Paginated backward from the newest message. `nextCursor` was hardcoded to
   // null here while the repository fetched the entire history unbounded, so a
@@ -35,7 +53,7 @@ export function registerMessages(router) {
     requireString(body.id, "id");
     requireString(body.teamId, "teamId");
     requireString(body.senderActorId, "senderActorId");
-    requireString(body.content, "content");
+    requireMessageContent(body);
 
     const idempotencyKey = ctx.getHeader("idempotency-key");
     if (idempotencyKey && idempotencyKey !== body.id) {

@@ -614,7 +614,7 @@ mod branded_amuxd_sidecar_tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("src/commands/setup.rs"),
         )
         .unwrap();
-        for needle in ["fn run_doctor", "fn run_amuxd_install_pi"] {
+        for needle in ["fn run_doctor", "fn run_amuxd_install_command"] {
             let start = setup
                 .find(needle)
                 .unwrap_or_else(|| panic!("missing {needle}"));

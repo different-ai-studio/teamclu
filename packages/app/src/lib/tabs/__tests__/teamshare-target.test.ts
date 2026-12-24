@@ -6,6 +6,10 @@ import {
   decodeVersionHistoryTarget,
   encodeKnowledgeReviewTarget,
   decodeKnowledgeReviewTarget,
+  encodeKnowledgeConflictTarget,
+  decodeKnowledgeConflictTarget,
+  encodeCloudVersionTarget,
+  decodeCloudVersionTarget,
   isTeamShareOwnedTarget,
   tabSelectionForSection,
   type TeamShareTabTarget,
@@ -28,6 +32,7 @@ describe('team-share tab targets', () => {
       { kind: 'create', section: 'env' },
       { kind: 'pack', slug: 'wecom' },
       { kind: 'pack-create' },
+      { kind: 'pack-catalog' },
     ]
     for (const c of cases) expect(round(c)).toEqual(c)
   })
@@ -59,6 +64,17 @@ describe('team-share tab targets', () => {
     expect(isTeamShareOwnedTarget('knowledge-review/abc')).toBe(true)
     expect(decodeKnowledgeReviewTarget(encodeKnowledgeReviewTarget('abc-1'))).toBe('abc-1')
     expect(decodeKnowledgeReviewTarget('knowledge-cloud/x.md')).toBeUndefined()
+  })
+
+  test('conflict and cloud-version targets keep the document path, including slashes', () => {
+    const path = '/team/knowledge/guides/setup.md'
+    expect(decodeKnowledgeConflictTarget(encodeKnowledgeConflictTarget(path))).toBe(path)
+    expect(decodeCloudVersionTarget(encodeCloudVersionTarget(path))).toBe(path)
+    expect(decodeKnowledgeConflictTarget('knowledge-conflict')).toBeUndefined()
+    expect(decodeCloudVersionTarget('knowledge-cloud/')).toBeUndefined()
+    expect(decodeKnowledgeConflictTarget('knowledge-cloud/x.md')).toBeUndefined()
+    expect(isTeamShareOwnedTarget(encodeKnowledgeConflictTarget(path))).toBe(true)
+    expect(isTeamShareOwnedTarget(encodeCloudVersionTarget(path))).toBe(true)
   })
 
   test('a file inside a package keeps its skill row selected', () => {

@@ -185,6 +185,40 @@ pub fn absorb_emitted(
     flushed
 }
 
+/// Body to store on the session for a finished cron turn.
+///
+/// Delivery text omits agent-facing status notices, so a tool-only or empty
+/// stop arrives here with an empty body and `turn_status` still set. Chat
+/// persists the notice itself and the session page renders a localized strip
+/// from that metadata; cron has to store the same body or the shared thread
+/// shows only the prompt.
+pub fn session_persist_content(delivery_text: &str, metadata_json: &str) -> String {
+    if !delivery_text.trim().is_empty() {
+        return delivery_text.to_string();
+    }
+    match turn_status(metadata_json).as_deref() {
+        Some("no_final_reply") => {
+            crate::runtime::turn_aggregator::NO_FINAL_REPLY_AGENT_CONTENT.to_string()
+        }
+        Some("failed") => crate::runtime::turn_aggregator::FAILED_AGENT_REPLY_CONTENT.to_string(),
+        Some("interrupted") => {
+            crate::runtime::turn_aggregator::INTERRUPTED_AGENT_REPLY_CONTENT.to_string()
+        }
+        Some("approval_timeout") => {
+            crate::runtime::turn_aggregator::APPROVAL_TIMEOUT_AGENT_REPLY_CONTENT.to_string()
+        }
+        Some("idle_timeout") => {
+            crate::runtime::turn_aggregator::IDLE_TIMEOUT_AGENT_REPLY_CONTENT.to_string()
+        }
+        _ => String::new(),
+    }
+}
+
+fn turn_status(metadata_json: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(metadata_json).ok()?;
+    v.get("turn_status")?.as_str().map(str::to_string)
+}
+
 /// Build the turn-final `AgentReply` cron/gateway callers return after
 /// Active→Idle, stitching mid-turn flushes into one delivery string while
 /// keeping turn metadata from the aggregator's cloud-persistent slice.
@@ -372,6 +406,21 @@ mod tests {
         assert!(out.content.is_empty());
         assert_eq!(out.turn_id, "turn-tool");
         assert!(out.metadata_json.contains("no_final_reply"));
+        assert_eq!(
+            session_persist_content(&out.content, &out.metadata_json),
+            NO_FINAL_REPLY_AGENT_CONTENT,
+            "the session stores the same notice chat does; delivery text stays empty"
+        );
+    }
+
+    #[test]
+    fn session_persist_keeps_real_prose_and_skips_a_bare_turn() {
+        assert_eq!(
+            session_persist_content("今日结论", r#"{"turn_status":"no_final_reply"}"#),
+            "今日结论"
+        );
+        assert!(session_persist_content("", "").is_empty());
+        assert!(session_persist_content("   ", "{}").is_empty());
     }
 
     #[test]

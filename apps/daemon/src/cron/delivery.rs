@@ -281,7 +281,7 @@ impl DeliveryManager {
             wecom_cron_target_to_dispatch(target)?
         };
 
-        let chunks = split_message(message, 4000);
+        let chunks = split_message(message, WECOM_PROACTIVE_CHUNK_BYTES);
         for chunk in chunks {
             self.executor
                 .channel_send("wecom", &dispatch_target, &chunk)
@@ -420,9 +420,13 @@ pub(crate) fn seatalk_cron_target_to_dispatch(target: &str) -> Result<String, St
     })
 }
 
+/// WeCom proactive markdown is split at this size before `channel-send`.
+/// The direct `amuxd channel send` path uses the same cut as cron delivery.
+pub(crate) const WECOM_PROACTIVE_CHUNK_BYTES: usize = 4000;
+
 /// Split a message into chunks, respecting UTF-8 character boundaries.
 /// `max_len` is measured in bytes.
-fn split_message(text: &str, max_len: usize) -> Vec<String> {
+pub(crate) fn split_message(text: &str, max_len: usize) -> Vec<String> {
     if text.len() <= max_len {
         return vec![text.to_string()];
     }

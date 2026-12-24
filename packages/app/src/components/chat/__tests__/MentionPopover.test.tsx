@@ -380,4 +380,62 @@ describe('MentionPopover', () => {
     )
     expect(screen.getByText(/failed to load participants/i)).toBeInTheDocument()
   })
+
+  it('closes a typed picker on Escape even if the composer lost focus', async () => {
+    const onOpenChange = vi.fn()
+    seedParticipants([])
+    render(
+      <MentionPopover
+        open={true}
+        onOpenChange={onOpenChange}
+        searchQuery=""
+        onSelectMember={vi.fn()}
+        onSelectAgent={vi.fn()}
+      />,
+    )
+    expect(screen.getByTestId('mention-popover')).toBeInTheDocument()
+    fireEvent.keyDown(document, { key: 'Escape', bubbles: true })
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('keeps a typed picker open when clicking outside', async () => {
+    const onOpenChange = vi.fn()
+    seedParticipants([])
+    render(
+      <div>
+        <MentionPopover
+          open={true}
+          onOpenChange={onOpenChange}
+          searchQuery=""
+          onSelectMember={vi.fn()}
+          onSelectAgent={vi.fn()}
+        />
+        <button type="button">outside</button>
+      </div>,
+    )
+    expect(screen.getByTestId('mention-popover')).toBeInTheDocument()
+    fireEvent.mouseDown(screen.getByText('outside'))
+    expect(onOpenChange).not.toHaveBeenCalled()
+  })
+
+  it('closes the whole picker when clicking outside a plus-menu picker', async () => {
+    const onOpenChange = vi.fn()
+    seedParticipants([])
+    render(
+      <div>
+        <MentionPopover
+          open={true}
+          onOpenChange={onOpenChange}
+          searchQuery=""
+          onSelectMember={vi.fn()}
+          onSelectAgent={vi.fn()}
+          onBack={vi.fn()}
+        />
+        <button type="button">outside</button>
+      </div>,
+    )
+    expect(screen.getByTestId('mention-popover')).toBeInTheDocument()
+    fireEvent.mouseDown(screen.getByText('outside'))
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
 })

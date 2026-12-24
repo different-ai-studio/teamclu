@@ -283,6 +283,15 @@ impl GenerationTokenStore {
         Ok(())
     }
 
+    /// The (backend kind, host generation) a live token was minted for.
+    pub fn generation_of(&self, token: &str) -> Option<(String, String)> {
+        let token = token.trim();
+        if token.is_empty() {
+            return None;
+        }
+        self.by_token.get(token).cloned()
+    }
+
     pub fn revoke_generation(&mut self, backend_kind: &str, generation_id: &str) {
         let key = (backend_kind.to_string(), generation_id.to_string());
         if let Some(record) = self.by_generation.remove(&key) {

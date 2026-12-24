@@ -1,18 +1,24 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
 import * as Clipboard from "expo-clipboard";
+import * as ImagePicker from "expo-image-picker";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Alert, Share } from "react-native";
 
 import { useConnectedAgentsStore, useOnboarding, useTeamMqtt } from "../_layout";
-import { createActorsApi } from "../../src/features/actors/actor-api";
+import { createActorsApi, type ActorClientVersion } from "../../src/features/actors/actor-api";
 import { createAgentAccessApi } from "../../src/features/actors/agent-access-api";
 import {
   canManageAuthorizedHumans,
+  canEditAgentAvatar,
   canRemoveActor,
 } from "../../src/features/actors/actor-management";
 import type { Actor } from "../../src/features/actors/actor-types";
 import type { AgentAuthorizedHuman } from "../../src/features/actors/connected-agent-types";
+import {
+  daemonClientVersions,
+  requestDaemonUpdate,
+} from "../../src/features/actors/daemon-update";
 import { createLeaderboardApi } from "../../src/features/actors/leaderboard-api";
 import {
   loadMemberActivityStats,
@@ -35,6 +41,11 @@ import { cloudAuth } from "../../src/lib/auth/cloud-auth";
 import { cloudAccessToken } from "../../src/lib/cloud-api/client";
 import { createRuntimeRpcClient } from "../../src/lib/teamclu/runtime-rpc";
 import { showToast } from "../../src/ui/Toast";
+import { uploadAvatar } from "../../src/features/sessions/attachment-upload";
+import { toUploadableJpeg } from "../../src/features/sessions/recent-photo-jpeg";
+
+/** Same cap as the profile editor and iOS `AvatarImagePreparation`. */
+const AVATAR_UPLOAD_MAX_DIMENSION = 1024;
 
 type RecentSession = {
   sessionId: string;
@@ -55,12 +66,18 @@ export default function ActorDetailRoute() {
   // Agents the viewer can reach — the new-session screen can only seat one of
   // those, so the "start a chat" button hides for the rest.
   const [reachableAgentIds, setReachableAgentIds] = useState<ReadonlySet<string>>(new Set());
+  // `isOwner` from `GET /v1/teams/:id/agents/connected` — the same owner bit
+  // FC checks before minting a `daemon:update` grant.
+  const [ownedAgentIds, setOwnedAgentIds] = useState<ReadonlySet<string>>(new Set());
   useEffect(() => {
     if (!connectedAgentsStore) return;
-    const read = () =>
-      setReachableAgentIds(
-        new Set(connectedAgentsStore.getState().agents.map((agent) => agent.agentId)),
+    const read = () => {
+      const agents = connectedAgentsStore.getState().agents;
+      setReachableAgentIds(new Set(agents.map((agent) => agent.agentId)));
+      setOwnedAgentIds(
+        new Set(agents.filter((agent) => agent.isOwner).map((agent) => agent.agentId)),
       );
+    };
     read();
     return connectedAgentsStore.subscribe(read);
   }, [connectedAgentsStore]);
@@ -99,11 +116,13 @@ export default function ActorDetailRoute() {
   const [isRemovingAgentWorkspace, setIsRemovingAgentWorkspace] = useState(false);
   const [isSavingAgentDefaults, setIsSavingAgentDefaults] = useState(false);
   const [isUpdatingAgentVisibility, setIsUpdatingAgentVisibility] = useState(false);
+  const [isUpdatingAgentAvatar, setIsUpdatingAgentAvatar] = useState(false);
   const [recentSessions, setRecentSessions] = useState<RecentSession[]>([]);
   const [memberStats, setMemberStats] = useState<MemberActivityStats | null>(null);
   const [resourceCounts, setResourceCounts] = useState<TeamResourceCounts | null>(null);
   const [myDefaultAgentId, setMyDefaultAgentId] = useState<string | null>(null);
   const [isSavingMyDefaultAgent, setIsSavingMyDefaultAgent] = useState(false);
+  const [daemonVersions, setDaemonVersions] = useState<ActorClientVersion[] | null>(null);
   const canRemove = canRemoveActor({
     actorId,
     currentMemberActorId: state.currentMemberActorId,
@@ -141,6 +160,60 @@ export default function ActorDetailRoute() {
       cancelled = true;
     };
   }, [actor?.actorType, actorId, teamId, teamResourcesApi]);
+
+  // The agent's daemon version(s), for everyone who can open the page.
+  const reloadDaemonVersions = useCallback(async () => {
+    if (!actorId) return;
+    try {
+      setDaemonVersions(daemonClientVersions(await actorsApi.getActorClientVersions(actorId)));
+    } catch {
+      setDaemonVersions([]);
+    }
+  }, [actorId, actorsApi]);
+
+  useEffect(() => {
+    setDaemonVersions(null);
+    if (!actorId || actor?.actorType !== "agent") return;
+    let cancelled = false;
+    void actorsApi
+      .getActorClientVersions(actorId)
+      .then((rows) => {
+        if (!cancelled) setDaemonVersions(daemonClientVersions(rows));
+      })
+      .catch(() => {
+        if (!cancelled) setDaemonVersions([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [actor?.actorType, actorId, actorsApi]);
+
+  const ownsAgent =
+    actor?.actorType === "agent" &&
+    (agentIsOwner || (actorId !== null && ownedAgentIds.has(actorId)));
+
+  const runDaemonUpdate = useCallback(
+    async (install: boolean) => {
+      if (!actorId || !teamId || !teamMqtt || !state.currentMemberActorId) {
+        throw new Error(t("Daemon routing is unavailable."));
+      }
+      const rpc = createRuntimeRpcClient({
+        mqtt: teamMqtt,
+        teamId,
+        requesterActorId: state.currentMemberActorId,
+      });
+      // Each call mints its own grant: they are single-use and bound to one
+      // request id, so the install after a check cannot reuse the check's.
+      return requestDaemonUpdate({
+        agentId: actorId,
+        teamId,
+        install,
+        mintGrant: agentAccessApi.mintManagementGrant,
+        rpc,
+      });
+    },
+    [actorId, agentAccessApi, state.currentMemberActorId, t, teamId, teamMqtt],
+  );
 
   // A person's equivalent: tokens this month and ideas still on the board
   // (iOS #1568). Null until loaded, so the row shows "—", not a fake zero.
@@ -604,6 +677,79 @@ export default function ActorDetailRoute() {
     [actor, actorId, agentAccessApi, isUpdatingAgentVisibility, refresh],
   );
 
+  // Owner of the agent, or a team owner/admin. The image goes into the
+  // signed-in member's own avatars folder — the only one the storage policy
+  // lets a member write — so it needs their member actor id.
+  const mayEditAgentAvatar = canEditAgentAvatar({
+    actorType: actor?.actorType,
+    currentMemberActorId: state.currentMemberActorId,
+    currentTeamRole: state.currentTeam?.role,
+    ownsAgent,
+  });
+
+  const setAgentAvatar = useCallback(
+    async (pick: boolean) => {
+      const uploaderId = state.currentMemberActorId;
+      if (!actorId || !uploaderId || isUpdatingAgentAvatar) return;
+      try {
+        let avatarUrl: string | null = null;
+        if (pick) {
+          const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+          if (!permission.granted) {
+            showToast("error", t("Photo library permission denied."));
+            return;
+          }
+          const picked = await ImagePicker.launchImageLibraryAsync({
+            allowsEditing: true,
+            aspect: [1, 1],
+            mediaTypes: ["images"],
+            quality: 0.9,
+          });
+          if (picked.canceled || picked.assets.length === 0) return;
+          const asset = picked.assets[0];
+          setIsUpdatingAgentAvatar(true);
+          const prepared = await toUploadableJpeg(
+            {
+              uri: asset.uri,
+              width: asset.width,
+              height: asset.height,
+              mime: asset.mimeType ?? undefined,
+            },
+            AVATAR_UPLOAD_MAX_DIMENSION,
+          );
+          avatarUrl = await uploadAvatar({
+            getAccessToken: cloudAccessToken(cloudAuth),
+            actorId: uploaderId,
+            localUri: prepared.uri,
+            fallbackMime: prepared.mime ?? asset.mimeType ?? "image/jpeg",
+          });
+        } else {
+          setIsUpdatingAgentAvatar(true);
+        }
+        await actorsApi.updateOwnedAgentAvatar(actorId, avatarUrl);
+        setActor((prev) => (prev?.actorId === actorId ? { ...prev, avatarUrl } : prev));
+        await refresh();
+      } catch (err) {
+        showToast("error", err instanceof Error ? err.message : t("Could not update the photo."));
+      } finally {
+        setIsUpdatingAgentAvatar(false);
+      }
+    },
+    [actorId, actorsApi, isUpdatingAgentAvatar, refresh, state.currentMemberActorId, t],
+  );
+
+  const editAgentAvatar = useCallback(() => {
+    if (!actor?.avatarUrl) {
+      void setAgentAvatar(true);
+      return;
+    }
+    Alert.alert(t("Change Photo"), undefined, [
+      { text: t("Choose Photo"), onPress: () => void setAgentAvatar(true) },
+      { text: t("Remove Photo"), style: "destructive", onPress: () => void setAgentAvatar(false) },
+      { text: t("Cancel"), style: "cancel" },
+    ]);
+  }, [actor?.avatarUrl, setAgentAvatar, t]);
+
   return (
     <ActorDetailScreen
       actor={actor}
@@ -624,6 +770,10 @@ export default function ActorDetailRoute() {
       isSavingAgentDefaults={isSavingAgentDefaults}
       isSavingMyDefaultAgent={isSavingMyDefaultAgent}
       isUpdatingAgentVisibility={isUpdatingAgentVisibility}
+      isUpdatingAgentAvatar={isUpdatingAgentAvatar}
+      onEditAgentAvatar={mayEditAgentAvatar ? editAgentAvatar : undefined}
+      daemonVersions={actor?.actorType === "agent" ? daemonVersions : null}
+      onDaemonUpdate={ownsAgent && teamMqtt ? runDaemonUpdate : undefined}
       onClose={() => router.back()}
       onAddAgentWorkspace={canManageWorkspaces ? addAgentWorkspace : undefined}
       onCreateReinvite={canRemove ? createReinvite : undefined}
@@ -634,7 +784,7 @@ export default function ActorDetailRoute() {
           : undefined
       }
       onRefresh={() => {
-        void Promise.all([refresh(), reloadAuthorizedHumans()]);
+        void Promise.all([refresh(), reloadAuthorizedHumans(), reloadDaemonVersions()]);
       }}
       onRemoveActor={canRemove ? removeActor : undefined}
       onRemoveAgentWorkspace={canManageWorkspaces ? removeAgentWorkspace : undefined}

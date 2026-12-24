@@ -956,7 +956,10 @@ fn reply_channel_note(token: &str) -> String {
 Pass it as `reply_token` to attach a FILE to your reply, e.g. \
 `send_channel_message(reply_token=\"{token}\", file_path=\"/tmp/report.pdf\")`. \
 Your text reply needs no tool — it is delivered on its own.\n\
-To schedule a job that delivers back here, pass this same token: \
+To push a WeCom message now, without a scheduled job and without the desktop app, \
+run `amuxd channel send wecom --help`. Exit 0 means WeCom acked it; exit 8 with \
+`queued` means it is waiting for the long connection and was not delivered.\n\
+To schedule a job that delivers back here later, pass this same token: \
 `amuxd cron create … --to {token}`. An empty `--to` is not this chat."
     )
 }
@@ -995,6 +998,7 @@ impl AmuxdAgentHandle {
         text: &str,
         attachment_urls: &[String],
         on_update: Option<tokio::sync::mpsc::Sender<teamclu_gateway::TurnUpdate>>,
+        on_started: Option<tokio::sync::oneshot::Sender<()>>,
         turn_timeout: std::time::Duration,
     ) -> Result<TurnOutcome, AgentError> {
         let outcome = self.resolve_or_spawn(session).await?;
@@ -1113,6 +1117,11 @@ impl AmuxdAgentHandle {
                     queued.extend(later);
                 }
                 return Err(AgentError::Send(e.to_string()));
+            }
+            // The runtime has the prompt. Anything after this is the turn
+            // itself, not "no turn started".
+            if let Some(tx) = on_started {
+                let _ = tx.send(());
             }
             (turn.agent_id, turn.event_rx)
         };
@@ -1491,6 +1500,31 @@ impl AgentHandle for AmuxdAgentHandle {
             text,
             attachment_urls,
             None,
+            None,
+            timeout,
+        )
+        .await
+    }
+
+    async fn send_prompt_reporting_start(
+        &self,
+        session: &AmuxSessionId,
+        sender_display: &str,
+        text: &str,
+        attachment_urls: &[String],
+        on_update: Option<tokio::sync::mpsc::Sender<teamclu_gateway::TurnUpdate>>,
+        on_started: Option<tokio::sync::oneshot::Sender<()>>,
+        timeout: std::time::Duration,
+    ) -> Result<TurnOutcome, AgentError> {
+        // Do not signal here. `run_turn` signals after the prompt is accepted,
+        // so a hang in spawn still counts as the turn not having started.
+        self.run_turn(
+            session,
+            sender_display,
+            text,
+            attachment_urls,
+            on_update,
+            on_started,
             timeout,
         )
         .await
@@ -1511,6 +1545,7 @@ impl AgentHandle for AmuxdAgentHandle {
             text,
             attachment_urls,
             Some(on_update),
+            None,
             timeout,
         )
         .await
@@ -3021,6 +3056,15 @@ pub(crate) mod tests {
         assert!(p.contains("你是法务助手"));
         assert!(p.contains("[Alice] 你好"));
         assert!(p.contains("amuxd-send"), "keeps the send-tool note");
+    }
+
+    #[test]
+    fn a_wecom_turn_is_told_it_can_push_without_a_cron_job() {
+        let note = super::reply_channel_note("tok-1");
+        assert!(note.contains("amuxd channel send wecom"));
+        assert!(note.contains("queued"));
+        assert!(note.contains("amuxd cron create"));
+        assert!(note.contains("tok-1"));
     }
 
     #[test]

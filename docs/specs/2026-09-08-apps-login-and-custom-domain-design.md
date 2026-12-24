@@ -59,7 +59,7 @@
 `static_web` 和 `slides` 也照样显示登录方式选择器，而它们连一个能跑登录逻辑的地方都没有
 （纯静态 `server.mjs`）。这个 UI 现在是纯粹的空承诺。
 
-### 1.2 线上两个硬堵点（2026-09-08 在 `47.112.210.217` 实测）
+### 1.2 线上两个硬堵点（2026-09-08 在 原 self-host ECS（已释放）上实测）
 
 1. **GoTrue 的 OAuth server 是关的。** 版本 v2.188.1，二进制里有
    `envconfig:"OAUTH_SERVER"`、`AllowDynamicRegistration`、`/oauth/clients/register`，
@@ -437,9 +437,11 @@ SUPABASE_ANON_KEY   # 新
 
 ```
 X-Teamclu-User-Id:    <auth.users.id>
-X-Teamclu-User-Email: <email>
+X-Teamclu-User-Email: <email，无则省略>
 X-Teamclu-Org-Id:     <visitorOrgId，无则省略>
 ```
+
+企微登录使用已绑定账号的已验证邮箱。未绑定或没有可用的已验证邮箱时，网关省略邮箱头。应用可用 `X-Teamclu-User-Id` 识别用户，邮箱头缺失时应保留已有的邮箱记录。
 
 **必须先删除客户端同名请求头再写入**，否则任何人都能伪造身份。这条写进代码注释。
 

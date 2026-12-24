@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 
+import { WECOM_APP_COMPLETE, WECOM_APP_FLOW_TTL_SECONDS, type WecomAppFlow, type WecomAppMode } from "./sso/wecom-app-flow.js";
 import { appOrigins } from "./apps-public-host.js";
 import { esc, mark, page, redirect, safeNext, statusIcon, type PageApp } from "./apps-auth-page.js";
 import {
@@ -9,6 +10,7 @@ import {
   SSO_COOKIE,
   SSO_TTL_SECONDS,
   clearSessionCookie,
+  isWecomPlaceholderEmail,
   mintLoginState,
   mintAuthCode,
   mintSsoSession,
@@ -16,6 +18,7 @@ import {
   serializeSessionCookie,
   verifyLoginState,
   verifySsoSession,
+  type SsoSessionClaims,
 } from "./apps-auth-session.js";
 import { appAdmitsAnyAudience } from "./apps-auth-paths.js";
 import type { TenantIdentity, TenantVisitor } from "./apps-tenant-identity.js";
@@ -41,8 +44,8 @@ import { resolveFeatures } from "./routes/config.js";
  * Which methods the page offers is not decided here: it is the same
  * `features.auth` block `/v1/config/public` hands the desktop login screen, so
  * turning Google off or phone on changes both at once. Email has no flag on
- * either side and is always offered. Web SSO is not offered at all — it is a
- * desktop sign-in path, not one for an app's visitors.
+ * either side and is always offered. Enterprise WeCom is available for apps
+ * whose organization has a binding when app WeCom login is enabled.
  *
  * Every step is a plain `<form>` POST or a redirect.
  */
@@ -166,6 +169,7 @@ async function readTeamName(client: any, appId: string): Promise<string | null> 
 
 export type LoginServiceDeps = {
   lookupApp: LookupLoginApp;
+  wecomApps?: WecomAppFlow | null;
   /** The same auth repository used by /v1/auth/*, needed for phone login. */
   createAuthRepository?: () => unknown | Promise<unknown>;
   fetchImpl?: typeof fetch;
@@ -184,9 +188,16 @@ export type LoginServiceDeps = {
 /** Verification codes per IP+email per minute. GoTrue also limits sending. */
 const OTP_RATE_LIMIT = 5;
 const PHONE_OTP_RATE_LIMIT = 3;
+/** GoTrue's per-address send cooldown when its 429 does not name a wait. */
+const OTP_RESEND_COOLDOWN_SECONDS = 60;
+/** Any GoTrue 429 that is not a verification-code send. */
+const RATE_LIMIT_MESSAGE = "尝试过于频繁，请稍后再试。";
 /** Password attempts per IP+email per minute. GoTrue limits behind this too. */
 const PASSWORD_RATE_LIMIT = 10;
 const OAUTH_CALLBACK_PATH = "/oauth/callback";
+const WECOM_APP_START = "/oauth/wecom";
+const WECOM_APP_NONCE_COOKIE = "__teamclu_wecom_nonce";
+const isWecomBrowser = (request: Request) => /\bwxwork\//i.test(request.headers.get("user-agent") ?? "");
 
 type OAuthProvider = "google" | "wechat";
 /** Methods filled in on this page, as opposed to handed off to a provider. */
@@ -225,6 +236,7 @@ type LoginContext = {
   origin: string;
   /** Path inside the app to land on. Always starts with a single `/`. */
   next: string;
+  wecomTenantId?: string;
 };
 
 /**
@@ -289,7 +301,10 @@ async function loadContext(
   const resolved = resolveOrigin(app, params.get("r"), env);
   if ("error" in resolved) return { error: resolved.error, status: 400 };
 
-  return { app, origin: resolved.origin, next: safeNext(params.get("next")) };
+  const binding = app.authMode === "platform" && app.orgId && deps.wecomApps
+    ? await deps.wecomApps.bindingForOrg(app.orgId).catch(() => null)
+    : null;
+  return { app, origin: resolved.origin, next: safeNext(params.get("next")), wecomTenantId: binding?.tenantId };
 }
 
 // ---------------------------------------------------------------------------
@@ -306,8 +321,16 @@ async function loadContext(
 type GotrueResult = {
   kind: "ok" | "rejected" | "unavailable";
   body: any;
-  /** Visitor-facing text; only set for `unavailable`. */
+  /**
+   * Visitor-facing text for `unavailable`, and for a 429. Empty for every
+   * other rejection — those callers have their own sentence.
+   */
   message: string;
+  /**
+   * Nonzero only when GoTrue returned 429. A code send uses it for the resend
+   * countdown. Other steps show `message` and do not start that countdown.
+   */
+  retryAfterSeconds: number;
 };
 
 /**
@@ -375,10 +398,78 @@ function userFromAuthBody(body: any, fallbackEmail = ""): { sub: string; email: 
 
 function authFailure(error: unknown): { status: number; message: string } {
   const statusCode = Number((error as any)?.statusCode ?? (error as any)?.status);
-  if (statusCode === 429) return { status: 429, message: "尝试过于频繁，请稍后再试。" };
+  if (statusCode === 429) return { status: 429, message: RATE_LIMIT_MESSAGE };
   if (statusCode >= 500) return { status: 503, message: "登录服务暂时不可用，请稍后再试。" };
   const message = typeof (error as any)?.message === "string" ? (error as any).message : "登录失败，请稍后再试。";
   return { status: statusCode >= 400 && statusCode < 500 ? statusCode : 400, message };
+}
+
+/** A positive wait of at most an hour. Anything else is treated as "not said". */
+function boundedSeconds(value: number): number {
+  if (!Number.isFinite(value) || value <= 0 || value > 3600) return 0;
+  return Math.floor(value);
+}
+
+/**
+ * Seconds named by GoTrue ("after 57 seconds") or by our own SMS copy
+ * ("请60秒后重试"). The raw sentence is never shown.
+ */
+function parseRetrySeconds(text: string): number {
+  const match = /(?:after\s+|(?:请|等待?)\s*)(\d+)\s*(?:seconds?|秒)/i.exec(text);
+  return boundedSeconds(Number(match?.[1]));
+}
+
+function otpRateLimitMessage(seconds: number): string {
+  const wait = seconds > 0 ? seconds : OTP_RESEND_COOLDOWN_SECONDS;
+  return `验证码发送太频繁，请 ${wait} 秒后再重新发送。`;
+}
+
+/** A resend stays on the code step. The first send never left the address form. */
+function emailSendRateLimited(
+  ctx: LoginContext,
+  env: NodeJS.ProcessEnv,
+  email: string,
+  seconds: number,
+  resend: boolean,
+): Response {
+  const message = otpRateLimitMessage(seconds);
+  if (resend) return codePage(ctx, email, message, 429, "", seconds);
+  return emailPage(ctx, env, email, message, 429);
+}
+
+function phoneSendRateLimited(
+  ctx: LoginContext,
+  env: NodeJS.ProcessEnv,
+  phone: string,
+  seconds: number,
+  resend: boolean,
+): Response {
+  const message = otpRateLimitMessage(seconds);
+  if (resend) return phoneCodePage(ctx, phone, message, 429, "", seconds);
+  return phonePage(ctx, env, phone, message, 429);
+}
+
+function thrownRateLimitSeconds(error: unknown): number {
+  const message = typeof (error as any)?.message === "string" ? (error as any).message : "";
+  return parseRetrySeconds(message) || OTP_RESEND_COOLDOWN_SECONDS;
+}
+
+function gotrueRateLimitSeconds(res: Response, body: any): number {
+  const header = boundedSeconds(Number.parseInt(res.headers.get("retry-after") ?? "", 10));
+  if (header > 0) return header;
+  const text = [body?.msg, body?.message, body?.error_description]
+    .filter((part) => typeof part === "string")
+    .join(" ");
+  return parseRetrySeconds(text) || OTP_RESEND_COOLDOWN_SECONDS;
+}
+
+function gotrueResult(
+  kind: GotrueResult["kind"],
+  message = "",
+  body: any = null,
+  retryAfterSeconds = 0,
+): GotrueResult {
+  return { kind, body, message, retryAfterSeconds };
 }
 
 /**
@@ -386,6 +477,9 @@ function authFailure(error: unknown): { status: number; message: string } {
  * act on; `unavailable` is ours. They are separated here so no caller has to
  * interpret an HTTP status, and so GoTrue's own wording never reaches the page
  * — upstream error text can name internals and is written for operators.
+ * A 429 stays `rejected`. `retryAfterSeconds` tells a code send how long to
+ * wait; `message` is the generic sentence. Only the send handlers replace it
+ * with "请 N 秒后再重新发送".
  */
 async function callGotrue(
   path: string,
@@ -396,7 +490,7 @@ async function callGotrue(
   const base = gotrueBase(env);
   const key = anonKey(env);
   if (!base || !key) {
-    return { kind: "unavailable", body: null, message: "登录服务尚未配置。" };
+    return gotrueResult("unavailable", "登录服务尚未配置。");
   }
   const fetchImpl = deps.fetchImpl ?? fetch;
   let res: Response;
@@ -407,7 +501,7 @@ async function callGotrue(
       body: JSON.stringify(body),
     });
   } catch {
-    return { kind: "unavailable", body: null, message: "登录服务暂时不可用，请稍后再试。" };
+    return gotrueResult("unavailable", "登录服务暂时不可用，请稍后再试。");
   }
 
   const text = await res.text().catch(() => "");
@@ -419,11 +513,15 @@ async function callGotrue(
       parsed = null;
     }
   }
-  if (res.ok) return { kind: "ok", body: parsed ?? {}, message: "" };
+  if (res.ok) return gotrueResult("ok", "", parsed ?? {});
   if (res.status >= 500) {
-    return { kind: "unavailable", body: null, message: "登录服务暂时不可用，请稍后再试。" };
+    return gotrueResult("unavailable", "登录服务暂时不可用，请稍后再试。");
   }
-  return { kind: "rejected", body: parsed, message: "" };
+  if (res.status === 429) {
+    const seconds = gotrueRateLimitSeconds(res, parsed);
+    return gotrueResult("rejected", RATE_LIMIT_MESSAGE, parsed, seconds);
+  }
+  return gotrueResult("rejected", "", parsed);
 }
 
 // ---------------------------------------------------------------------------
@@ -445,6 +543,37 @@ function errorBlock(message: string): string {
 
 function noteBlock(message: string): string {
   return message ? `<p class="note" role="status">${esc(message)}</p>` : "";
+}
+
+function codeHint(channel: "email" | "phone"): string {
+  const latest = channel === "email" ? "最新一封邮件" : "最新一条短信";
+  return `<p class="hint">重新发送后，请使用${latest}里的验证码。</p>`;
+}
+
+/**
+ * The resend control. While `cooldownSeconds` is positive the button is
+ * disabled and counts down; the shell script re-enables it. A no-script
+ * visitor still gets a plain submit, and the server rejects a send that is
+ * still inside the cooldown.
+ */
+function resendRow(
+  backHref: string,
+  backLabel: string,
+  action: string,
+  ctx: LoginContext,
+  hidden: string,
+  cooldownSeconds: number,
+): string {
+  const seconds = boundedSeconds(cooldownSeconds);
+  const waiting = seconds > 0;
+  const button = waiting
+    ? `<button class="link js-resend" type="submit" data-cooldown="${seconds}" disabled>${seconds} 秒后可重新发送</button>` +
+      `<noscript><style>.js-resend{display:none}</style><button class="link" type="submit">重新发送</button></noscript>`
+    : `<button class="link" type="submit">重新发送</button>`;
+  return (
+    `<div class="row"><a class="link link-muted" href="${esc(backHref)}">${backLabel}</a>` +
+    `<form method="post" action="${esc(action)}">${carried(ctx)}${hidden}${button}</form></div>`
+  );
 }
 
 function appName(app: LoginApp): string {
@@ -505,8 +634,25 @@ const WECHAT_ICON =
   `<path d="M22.25 14.07c0-2.7-2.62-4.9-5.85-4.9-3.34 0-5.86 2.32-5.86 4.96 0 2.65 2.52 4.9 5.86 4.9.72 0 1.42-.12 2.07-.32l1.86.93-.52-1.6c1.45-.94 2.44-2.36 2.44-3.97Zm-7.74-1.06a.72.72 0 1 1 0-1.44.72.72 0 0 1 0 1.44Zm3.78 0a.72.72 0 1 1 0-1.44.72.72 0 0 1 0 1.44Z"/>` +
   `</svg>`;
 
+const WECOM_ICON =
+  `<svg viewBox="0 0 80 80" aria-hidden="true">` +
+  `<rect width="80" height="80" rx="22" fill="#FFF"/>` +
+  `<path d="M60 36c-1-10-11-18-23-18-13 0-23 9-23 20 0 6 3 11 8 15l-1 7 9-5c4 2 9 2 13 1" fill="none" stroke="#0086F4" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/>` +
+  `<path d="m51 50-3 3" stroke="#FFBE00" stroke-width="3"/>` +
+  `<path d="m58 43 5 5" stroke="#7BC900" stroke-width="3"/>` +
+  `<path d="m68 53-5 5" stroke="#00A5F5" stroke-width="3"/>` +
+  `<path d="m53 58 5 5" stroke="#FF6500" stroke-width="3"/>` +
+  `<circle cx="48" cy="53" r="3.8" fill="#FFBE00"/>` +
+  `<circle cx="58" cy="43" r="3.8" fill="#7BC900"/>` +
+  `<circle cx="68" cy="53" r="3.8" fill="#00A5F5"/>` +
+  `<circle cx="58" cy="63" r="3.8" fill="#FF6500"/>` +
+  `</svg>`;
+
 function providerButtons(ctx: LoginContext, env: NodeJS.ProcessEnv): string {
   const buttons: string[] = [];
+  if (ctx.wecomTenantId) {
+    buttons.push(`<a class="btn btn-outline" href="${esc(flowUrl(WECOM_APP_START, ctx))}">${WECOM_ICON}<span>企业微信登录</span></a>`);
+  }
   if (authMethodEnabled("google", env)) {
     buttons.push(
       `<a class="btn btn-outline" href="${esc(flowUrl("/oauth/google", ctx))}">${GOOGLE_ICON}<span>使用 Google 登录</span></a>`,
@@ -537,7 +683,7 @@ function consent(ctx: LoginContext): string {
     `<div class="consent-who"><strong>${esc(name)}</strong>` +
     (team ? `<span>${esc(team)}</span>` : "") +
     `<span class="host">${esc(hostOf(ctx.origin))}</span></div></div>` +
-    `<p>登录后将返回该应用，应用会获得你的账号 ID 和邮箱地址。</p></div>`
+    `<p>登录后将返回该应用，应用会获得你的账号 ID。有可用的邮箱地址时，也会提供给应用。</p></div>`
   );
 }
 
@@ -594,11 +740,19 @@ function passwordPage(
   );
 }
 
-function codePage(ctx: LoginContext, email: string, error = "", status = 200, note = ""): Response {
+function codePage(
+  ctx: LoginContext,
+  email: string,
+  error = "",
+  status = 200,
+  note = "",
+  cooldownSeconds = 0,
+): Response {
   return appPage(
     ctx,
     "输入验证码",
     `<p class="eyebrow">验证码已发送至 <strong>${esc(email)}</strong></p><h1>输入验证码</h1>` +
+      codeHint("email") +
       noteBlock(note) +
       errorBlock(error) +
       `<form method="post" action="/verify">${carried(ctx)}` +
@@ -607,10 +761,14 @@ function codePage(ctx: LoginContext, email: string, error = "", status = 200, no
       `<input name="code" type="text" inputmode="numeric" autocomplete="one-time-code" ` +
       `class="code-input" placeholder="······" autofocus required maxlength="10"></label>` +
       `<button class="btn btn-primary" type="submit">登录</button></form>` +
-      `<div class="row"><a class="link link-muted" href="${esc(flowUrl("/", ctx))}">← 换一个邮箱</a>` +
-      `<form method="post" action="/otp">${carried(ctx)}` +
-      `<input type="hidden" name="email" value="${esc(email)}"><input type="hidden" name="resend" value="1">` +
-      `<button class="link" type="submit">重新发送</button></form></div>`,
+      resendRow(
+        flowUrl("/", ctx),
+        "← 换一个邮箱",
+        "/otp",
+        ctx,
+        `<input type="hidden" name="email" value="${esc(email)}"><input type="hidden" name="resend" value="1">`,
+        cooldownSeconds,
+      ),
     status,
   );
 }
@@ -639,11 +797,19 @@ function phonePage(
   );
 }
 
-function phoneCodePage(ctx: LoginContext, phone: string, error = "", status = 200, note = ""): Response {
+function phoneCodePage(
+  ctx: LoginContext,
+  phone: string,
+  error = "",
+  status = 200,
+  note = "",
+  cooldownSeconds = 0,
+): Response {
   return appPage(
     ctx,
     "输入验证码",
     `<p class="eyebrow">验证码已发送至 <strong>${esc(phone)}</strong></p><h1>输入验证码</h1>` +
+      codeHint("phone") +
       noteBlock(note) +
       errorBlock(error) +
       `<form method="post" action="/phone/verify">${carried(ctx)}` +
@@ -652,10 +818,14 @@ function phoneCodePage(ctx: LoginContext, phone: string, error = "", status = 20
       `<input name="code" type="text" inputmode="numeric" autocomplete="one-time-code" ` +
       `class="code-input" placeholder="······" autofocus required maxlength="6" pattern="[0-9]{6}"></label>` +
       `<button class="btn btn-primary" type="submit">登录</button></form>` +
-      `<div class="row"><a class="link link-muted" href="${esc(methodUrl(ctx, "phone"))}">← 换一个手机号</a>` +
-      `<form method="post" action="/phone">${carried(ctx)}` +
-      `<input type="hidden" name="phone" value="${esc(phone)}"><input type="hidden" name="resend" value="1">` +
-      `<button class="link" type="submit">重新发送</button></form></div>`,
+      resendRow(
+        methodUrl(ctx, "phone"),
+        "← 换一个手机号",
+        "/phone",
+        ctx,
+        `<input type="hidden" name="phone" value="${esc(phone)}"><input type="hidden" name="resend" value="1">`,
+        cooldownSeconds,
+      ),
     status,
   );
 }
@@ -788,7 +958,7 @@ async function asTenant(ctx: LoginContext, user: TenantVisitor, deps: LoginServi
 
 async function bounceWithSso(
   ctx: LoginContext,
-  user: { sub: string; email: string },
+  user: SsoSessionClaims,
   secure: boolean,
   cookies: string[] = [],
 ): Promise<Response> {
@@ -818,8 +988,9 @@ async function handlePhoneStart(
 
   const limiter = deps.rateLimited ?? isRateLimited;
   const { ip } = resolveClientIp((n) => req.headers.get(n) ?? undefined);
+  const resend = form.get("resend") === "1";
   if (limiter(`apps-login:phone:${ip ?? "unknown"}:${phone}`, PHONE_OTP_RATE_LIMIT)) {
-    return phonePage(ctx, env, phone, "尝试过于频繁，请稍后再试。", 429);
+    return phoneSendRateLimited(ctx, env, phone, OTP_RESEND_COOLDOWN_SECONDS, resend);
   }
 
   try {
@@ -828,8 +999,10 @@ async function handlePhoneStart(
     // The desktop client uses the same non-empty captcha placeholder until the
     // partner captcha is wired. The repository remains the single validator.
     await repository.phoneSendCode({ phone, captchaVerify: "fc-app-login" });
-    return phoneCodePage(ctx, phone, "", 200, form.get("resend") === "1" ? "新的验证码已发送。" : "");
+    return phoneCodePage(ctx, phone, "", 200, resend ? "新的验证码已发送。" : "", OTP_RESEND_COOLDOWN_SECONDS);
   } catch (error) {
+    const wait = Number((error as any)?.statusCode ?? (error as any)?.status) === 429 ? thrownRateLimitSeconds(error) : 0;
+    if (wait > 0) return phoneSendRateLimited(ctx, env, phone, wait, resend);
     const failure = authFailure(error);
     return phonePage(ctx, env, phone, failure.message, failure.status);
   }
@@ -980,8 +1153,13 @@ async function handleOAuthCallback(
     env,
   );
   if (result.kind !== "ok") {
+    const limited = result.retryAfterSeconds > 0;
     return clearLoginState(
-      retryPage(ctx, result.kind === "unavailable" ? result.message : "登录未完成，请重试。", result.kind === "unavailable" ? 503 : 400),
+      retryPage(
+        ctx,
+        limited || result.kind === "unavailable" ? result.message : "登录未完成，请重试。",
+        limited ? 429 : result.kind === "unavailable" ? 503 : 400,
+      ),
       secure,
     );
   }
@@ -997,7 +1175,7 @@ async function handleOAuthCallback(
 /** Hand the visitor back to the app with a code it can exchange for a session. */
 async function bounceWithCode(
   ctx: LoginContext,
-  user: { sub: string; email: string },
+  user: SsoSessionClaims,
   cookies: string[] = [],
 ): Promise<Response> {
   const { token } = await mintAuthCode({
@@ -1005,11 +1183,55 @@ async function bounceWithCode(
     email: user.email,
     appId: ctx.app.id,
     redirect: ctx.origin,
+    wecom: user.wecom,
   });
   const target =
     `${ctx.origin}${APP_AUTH_CALLBACK_PATH}` +
     `?code=${encodeURIComponent(token)}&next=${encodeURIComponent(ctx.next)}`;
   return redirect(target, cookies);
+}
+
+async function startWecom(ctx: LoginContext, deps: LoginServiceDeps, mode: WecomAppMode): Promise<Response> {
+  if (!ctx.app.orgId || !ctx.wecomTenantId || !deps.wecomApps) {
+    return noticePage("该应用未配置企业微信登录。", 404);
+  }
+  const nonce = randomBytes(32).toString("hex");
+  try {
+    const location = await deps.wecomApps.start({
+      appId: ctx.app.id, orgId: ctx.app.orgId, origin: ctx.origin, next: ctx.next,
+      mode, browserNonce: nonce,
+    });
+    return redirect(location, [serializeSessionCookie(WECOM_APP_NONCE_COOKIE, nonce, WECOM_APP_FLOW_TTL_SECONDS, deps.secureCookies ?? true)]);
+  } catch {
+    return redirect(flowUrl("/", ctx, { wecom_failed: "1" }));
+  }
+}
+
+async function completeWecom(url: URL, req: Request, deps: LoginServiceDeps, env: NodeJS.ProcessEnv, secure: boolean) {
+  if (!deps.wecomApps) return noticePage("企业微信应用登录未启用。", 404);
+  const nonce = readCookie(req.headers.get("cookie"), WECOM_APP_NONCE_COOKIE) ?? "";
+  const handoff = url.searchParams.get("handoff") ?? "";
+  const flow = await deps.wecomApps.handoff(handoff, nonce);
+  if (!flow) return noticePage("企业微信登录已失效，请从应用重新发起。", 400);
+
+  const ctx = await loadContext(new URLSearchParams({ app: flow.appId, r: flow.origin, next: flow.next }), deps, env);
+  if ("error" in ctx) return noticePage(ctx.error, ctx.status);
+  if (ctx.app.authMode !== "platform" || ctx.app.orgId !== flow.orgId || ctx.wecomTenantId !== flow.tenantId ||
+      ctx.origin !== flow.origin || ctx.next !== flow.next || !(await deps.wecomApps.consume(handoff, nonce))) {
+    return noticePage("企业微信登录已失效，请从应用重新发起。", 400);
+  }
+  const clear = clearSessionCookie(WECOM_APP_NONCE_COOKIE, secure);
+  if (!flow.userId) return redirect(flowUrl("/", ctx, { wecom_failed: "1" }), [clear]);
+  if (flow.linkedAt && !(await deps.wecomApps.checkLink?.(flow.userId, {
+    orgId: flow.orgId, tenantId: flow.tenantId, linkedAt: flow.linkedAt,
+  }).catch(() => false))) return redirect(flowUrl("/", ctx, { wecom_failed: "1" }), [clear]);
+  const email = flow.linkedAt
+    ? await deps.wecomApps.verifiedEmail?.(flow.userId).catch(() => null)
+    : null;
+  return bounceWithSso(ctx, {
+    sub: flow.userId, email: email ?? "",
+    wecom: { orgId: flow.orgId, tenantId: flow.tenantId, ...(flow.linkedAt ? { linkedAt: flow.linkedAt } : {}) },
+  }, secure, [clear]);
 }
 
 async function handleRoot(
@@ -1022,11 +1244,13 @@ async function handleRoot(
   // are rather than 404 — this hostname is a real thing they can bookmark.
   if (!url.searchParams.get("app")) {
     const session = await verifySsoSession(readCookie(req.headers.get("cookie"), SSO_COOKIE) ?? "");
+    const email = session?.email && !isWecomPlaceholderEmail(session.email) ? session.email : null;
     return page(
       "登录",
       session
-        ? `${statusIcon("ok")}<h1>已登录</h1><p class="sub">当前账号 <strong>${esc(session.email)}</strong>。` +
-            `请从应用的地址进入。</p>` +
+        ? `${statusIcon("ok")}<h1>已登录</h1>` +
+            (email ? `<p class="sub">当前账号 <strong>${esc(email)}</strong>。</p>` : "") +
+            `<p class="sub">请从应用的地址进入。</p>` +
             `<form method="post" action="/logout"><button class="btn btn-outline" type="submit">退出登录</button></form>`
         : `${statusIcon("lock")}<h1>从应用进入</h1>` +
             `<p class="sub">请从你要访问的应用地址进入，这里会引导你完成登录。</p>`,
@@ -1040,7 +1264,21 @@ async function handleRoot(
   // service: the second app a visitor opens costs them two redirects and no
   // typing.
   const session = await verifySsoSession(readCookie(req.headers.get("cookie"), SSO_COOKIE) ?? "");
-  if (session) {
+  const silent = !!ctx.wecomTenantId && isWecomBrowser(req);
+  const wecomFailed = url.searchParams.get("wecom_failed") === "1";
+  if (!wecomFailed && session?.wecom?.orgId === ctx.app.orgId &&
+      session.wecom.tenantId === ctx.wecomTenantId && ctx.wecomTenantId &&
+      (!session.wecom.linkedAt || await deps.wecomApps?.checkLink?.(session.sub, session.wecom).catch(() => false))) {
+    if (session.wecom.linkedAt && isWecomPlaceholderEmail(session.email)) {
+      const email = await deps.wecomApps?.verifiedEmail?.(session.sub).catch(() => null);
+      return bounceWithSso(ctx, { ...session, email: email ?? "" }, deps.secureCookies ?? true);
+    }
+    return bounceWithCode(ctx, session);
+  }
+  if (silent && !wecomFailed && !url.searchParams.has("method")) {
+    return startWecom(ctx, deps, "silent");
+  }
+  if (session && !session.wecom && !silent && !wecomFailed) {
     // The previous app may have been another org's, where this person is a
     // different account. Carry them over as their identity here; if they have
     // none and this app requires one, let them sign in as someone who does
@@ -1054,7 +1292,7 @@ async function handleRoot(
   const method = url.searchParams.get("method");
   if (method === "phone" && authMethodEnabled("phone", env)) return phonePage(ctx, env);
   if (method === "password" && authMethodEnabled("password", env)) return passwordPage(ctx, env);
-  return emailPage(ctx, env);
+  return emailPage(ctx, env, "", wecomFailed ? "企业微信登录未完成，请重试或选择其他登录方式。" : "");
 }
 
 async function handleOtp(
@@ -1075,12 +1313,16 @@ async function handleOtp(
   // one victim from many hosts, or many victims from one.
   const limiter = deps.rateLimited ?? isRateLimited;
   const { ip } = resolveClientIp((n) => req.headers.get(n) ?? undefined);
+  const resend = form.get("resend") === "1";
   if (limiter(`apps-login:otp:${ip ?? "unknown"}:${email}`, OTP_RATE_LIMIT)) {
-    return emailPage(ctx, env, email, "尝试过于频繁，请等一分钟再试。", 429);
+    return emailSendRateLimited(ctx, env, email, OTP_RESEND_COOLDOWN_SECONDS, resend);
   }
 
   const result = await callGotrue("/auth/v1/otp", { email, create_user: true }, deps, env);
   if (result.kind !== "ok") {
+    if (result.retryAfterSeconds > 0) {
+      return emailSendRateLimited(ctx, env, email, result.retryAfterSeconds, resend);
+    }
     const down = result.kind === "unavailable";
     return emailPage(
       ctx,
@@ -1090,7 +1332,7 @@ async function handleOtp(
       down ? 503 : 400,
     );
   }
-  return codePage(ctx, email, "", 200, form.get("resend") === "1" ? "新的验证码已发送。" : "");
+  return codePage(ctx, email, "", 200, resend ? "新的验证码已发送。" : "", OTP_RESEND_COOLDOWN_SECONDS);
 }
 
 async function handleVerify(
@@ -1114,6 +1356,10 @@ async function handleVerify(
     env,
   );
   if (result.kind !== "ok") {
+    if (result.retryAfterSeconds > 0) {
+      // The wait belongs to submitting this code, not to sending another one.
+      return codePage(ctx, email, result.message, 429);
+    }
     const down = result.kind === "unavailable";
     return codePage(
       ctx,
@@ -1172,6 +1418,9 @@ async function handlePassword(
     env,
   );
   if (result.kind !== "ok") {
+    if (result.retryAfterSeconds > 0) {
+      return passwordPage(ctx, env, email, result.message, 429);
+    }
     const down = result.kind === "unavailable";
     return passwordPage(
       ctx,
@@ -1209,6 +1458,15 @@ export async function handleLoginRequest(
   const path = url.pathname.replace(/\/+$/, "") || "/";
 
   if (req.method === "GET" && path === "/") return handleRoot(url, req, deps, env);
+
+  if (req.method === "GET" && path === WECOM_APP_START) {
+    const ctx = await loadContext(url.searchParams, deps, env);
+    if ("error" in ctx) return noticePage(ctx.error, ctx.status);
+    return startWecom(ctx, deps, "qr");
+  }
+  if (req.method === "GET" && path === WECOM_APP_COMPLETE) {
+    return completeWecom(url, req, deps, env, secure);
+  }
 
   if (req.method === "GET" && (path === "/oauth/google" || path === "/oauth/wechat")) {
     return handleOAuthStart(path.slice("/oauth/".length) as OAuthProvider, url, req, deps, env, secure);

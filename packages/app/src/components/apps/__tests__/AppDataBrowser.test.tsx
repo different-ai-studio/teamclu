@@ -1,8 +1,10 @@
 import { beforeEach, expect, it, vi } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import React from 'react'
 import { AppDataBrowser } from '../AppDataBrowser'
+import { AppDataTabContent } from '../AppDataTabContent'
+import { CloudApiError } from '@/lib/backend/cloud-api/http'
 import type { AppDataRowsPage, AppDataTable, AppRow } from '@/lib/backend/types'
 
 const backend = vi.hoisted(() => ({
@@ -10,10 +12,20 @@ const backend = vi.hoisted(() => ({
   updateAppDataRow: vi.fn(),
   insertAppDataRow: vi.fn(),
   deleteAppDataRow: vi.fn(),
+  getAppDataTableDetails: vi.fn(),
+  runAppDataSql: vi.fn(),
+  cancelAppDataSql: vi.fn(),
+  listAppAccess: vi.fn(),
+  listAppDataTables: vi.fn(),
 }))
 
 vi.mock('@/lib/backend', () => ({
   getBackend: () => ({ apps: backend }),
+}))
+
+vi.mock('@/stores/apps-store', () => ({
+  useAppsStore: (select: (store: { items: AppRow[] }) => unknown) =>
+    select({ items: [APP, { ...APP, id: 'app-2', name: 'Other app' }] }),
 }))
 
 vi.mock('sonner', () => ({
@@ -91,8 +103,122 @@ function page(over: Partial<AppDataRowsPage> = {}): AppDataRowsPage {
 }
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  vi.resetAllMocks()
   backend.readAppDataRows.mockResolvedValue(page())
+})
+
+it('opens an empty app schema and runs one draft from the editor keyboard shortcut', async () => {
+  backend.runAppDataSql.mockResolvedValue({
+    mode: 'query',
+    columns: ['value', 'value'],
+    rows: [['one', 'two']],
+    elapsedMs: 42,
+    truncated: true,
+  })
+  render(<AppDataBrowser app={APP} tables={[]} canEdit={false} />)
+
+  const editor = screen.getByRole('textbox', { name: 'SQL 查询' })
+  fireEvent.change(editor, { target: { value: 'select 1 as value, 2 as value' } })
+  fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true })
+
+  expect(backend.runAppDataSql).toHaveBeenCalledWith(APP.id, {
+    operationId: expect.stringMatching(/^[\da-f-]{36}$/),
+    sql: 'select 1 as value, 2 as value',
+    mode: 'query',
+  })
+  const grid = await screen.findByRole('table', { name: '查询结果' })
+  expect(within(grid).getAllByRole('columnheader', { name: 'value' })).toHaveLength(2)
+  expect(within(grid).getByRole('cell', { name: 'one' })).toBeTruthy()
+  expect(within(grid).getByRole('cell', { name: 'two' })).toBeTruthy()
+  expect(screen.getByText('结果已截断')).toBeTruthy()
+  expect(backend.readAppDataRows).not.toHaveBeenCalled()
+})
+
+it('loads structure and indexes for the selected table without executing SQL', async () => {
+  backend.getAppDataTableDetails.mockResolvedValue({
+    table: ITEMS,
+    indexes: [{ name: 'items_pkey', definition: 'CREATE UNIQUE INDEX items_pkey' }],
+  })
+  render(<AppDataBrowser app={APP} tables={[ITEMS]} canEdit={false} />)
+  await userEvent.click(screen.getByRole('button', { name: '结构' }))
+  const structure = await screen.findByRole('table', { name: '表结构' })
+  expect(within(structure).getByRole('cell', { name: 'integer' })).toBeTruthy()
+  await userEvent.click(screen.getByRole('button', { name: '索引' }))
+  expect(await screen.findByText('CREATE UNIQUE INDEX items_pkey')).toBeTruthy()
+  expect(backend.getAppDataTableDetails).toHaveBeenCalledExactlyOnceWith(APP.id, ITEMS.name)
+  expect(backend.runAppDataSql).not.toHaveBeenCalled()
+})
+
+it('keeps the app SQL draft when selecting a different table, and shows the estimated plan', async () => {
+  backend.runAppDataSql.mockResolvedValue({
+    mode: 'estimate',
+    plan: [{ Plan: { 'Node Type': 'Seq Scan', 'Relation Name': 'items', 'Plan Rows': 2 } }],
+    elapsedMs: 13,
+  })
+  render(<AppDataBrowser app={APP} tables={[ITEMS, AUDIT]} canEdit={false} />)
+  await userEvent.click(screen.getByRole('button', { name: 'SQL', exact: true }))
+  fireEvent.change(screen.getByRole('textbox', { name: 'SQL 查询' }), {
+    target: { value: 'select * from items' },
+  })
+  await userEvent.click(screen.getByTestId('app-data-table-audit_log'))
+  await userEvent.click(screen.getByRole('button', { name: 'SQL', exact: true }))
+  expect((screen.getByRole('textbox', { name: 'SQL 查询' }) as HTMLTextAreaElement).value)
+    .toBe('select * from items')
+
+  await userEvent.click(screen.getByRole('button', { name: '估算计划' }))
+  expect(backend.runAppDataSql).toHaveBeenCalledWith(APP.id, expect.objectContaining({
+    sql: 'select * from items',
+    mode: 'estimate',
+  }))
+  expect(await screen.findByText('Seq Scan')).toBeTruthy()
+})
+
+it('waits for the running request to confirm cancellation', async () => {
+  let terminateRequest!: (error: Error) => void
+  backend.runAppDataSql.mockReturnValue(new Promise((_, reject) => { terminateRequest = reject }))
+  backend.cancelAppDataSql.mockResolvedValue({ accepted: true })
+  render(<AppDataBrowser app={APP} tables={[]} canEdit={false} />)
+  fireEvent.change(screen.getByRole('textbox', { name: 'SQL 查询' }), {
+    target: { value: 'select 1' },
+  })
+  await userEvent.click(screen.getByRole('button', { name: '运行' }))
+  await userEvent.click(screen.getByRole('button', { name: '取消查询' }))
+
+  const operationId = backend.runAppDataSql.mock.calls[0][1].operationId
+  expect(backend.cancelAppDataSql).toHaveBeenCalledExactlyOnceWith(APP.id, operationId)
+  expect(await screen.findByText('正在取消…')).toBeTruthy()
+  expect(screen.queryByText('查询已取消')).toBeNull()
+  terminateRequest(new CloudApiError(409, 'query_cancelled', 'Cancelled', null))
+  expect(await screen.findByText('查询已取消')).toBeTruthy()
+})
+
+it('does not carry SQL, results or table metadata to a different app', async () => {
+  let releaseQuery!: (result: unknown) => void
+  backend.runAppDataSql.mockReturnValue(new Promise((resolve) => { releaseQuery = resolve }))
+  backend.listAppAccess.mockResolvedValue(null)
+  backend.listAppDataTables.mockImplementation((appId: string) => Promise.resolve({
+    status: 'ok',
+    tables: appId === APP.id ? [ITEMS] : [],
+  }))
+  const { rerender } = render(<AppDataTabContent target="app-data:app-1/items" />)
+  await userEvent.click(await screen.findByRole('button', { name: 'SQL', exact: true }))
+  fireEvent.change(screen.getByRole('textbox', { name: 'SQL 查询' }), {
+    target: { value: 'select title from items' },
+  })
+  await userEvent.click(screen.getByRole('button', { name: '运行' }))
+
+  rerender(<AppDataTabContent target="app-data:app-2/" />)
+  const editor = await screen.findByRole('textbox', { name: 'SQL 查询' }) as HTMLTextAreaElement
+  expect(editor.value).toBe('')
+  expect(screen.queryByTestId('app-data-table-items')).toBeNull()
+  await act(async () => releaseQuery({
+    mode: 'query',
+    columns: ['title'],
+    rows: [['other app’s data']],
+    elapsedMs: 42,
+    truncated: false,
+  }))
+  expect(screen.queryByText('other app’s data')).toBeNull()
 })
 
 it('loads rows for the initial table', async () => {

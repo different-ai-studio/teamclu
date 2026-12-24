@@ -191,7 +191,7 @@ No new failures or unhandled frontend errors were observed.
 | Unit and controlled integration | PASS for the commands above, including complete/raw server mapping, strict formatter, scoped search, UUID management, supplied one-prefix candidate URL, React confirmation and eligibility. Synthetic fixtures are not deployed/account evidence. |
 | Isolated final-schema SQL | PASS on the retained task-only **native Supabase PostgreSQL 17.11 (aarch64 Darwin)** with all migrations including `20261025110255_apps_public_code_full_format.sql` applied. The helper guards loopback/native runtime and task data directory. This is not the exact CI PostgreSQL 17.6.1.106 image; no Docker/runtime-image verification occurred. |
 | Main/implementation real desktop | **PENDING Task 7** for complete-code settings/copy/search and supplied deployment/native URLs. The earlier 112 old-format checks and historical browser/native observations below remain historical, not validation of this 14-character change. The existing personal-account desktop fixture was left running without UI control, account/auth changes or restart. |
-| Live Supabase MCP migration/readback | **PENDING Task 7** for M. The 2026-10-20 MCP application below concerns the old migration only. No new live/dev schema or data write was made. |
+| Live migration and readback | **PENDING Task 7** for M. The 2026-10-20 MCP application below concerns the old migration only. No new live/dev schema or data write was made. |
 | Online routing/auth/custom-domain/cron | **PENDING Task 7** on the intended environment; raw/full compatibility tests and local pgTAP do not establish real routing, login/callback/cookie or deployment behavior. |
 | Historical transient provider failure | One historical provider attempt returned `origin_security_unavailable:routeConfig`; a normal retry succeeded. Cause remains unknown; no claim of a fix or complete-format validation follows from the retry. |
 | Independent whole-branch review | **APPROVED** for local Tasks 1–6 at `aa378b07` (base `f429b465`), with specification compliance and code quality approved; Task 1–6 scoped reviews also approved. No Critical/Important defects or new Minor issues. This is not immediate whole-branch deployment or release acceptance. |
@@ -210,8 +210,10 @@ existing tokens or pending/running/in-flight operations. Preserve all random
 tails, UUIDs, references, resource/auth identifiers, permissions, legacy-mode
 choices and byte-identical existing code URLs. Name-domain apps activate code
 mode only after an explicit successful opt-in deployment, retaining the old alias.
-Any future live M must use Supabase MCP first and read-only MCP verification;
-this record grants no publication or live-write authorization.
+For a future rollout of M, follow the
+[TeamClu database workflow](../../AGENTS.md#database-access-and-schema-changes)
+and verify the result with read-only checks. This record grants no
+publication or live-write authorization.
 
 ## Historical 2026-10-19–20 acceptance — raw 12-character storage
 
@@ -556,7 +558,7 @@ visibility could not be inspected, so no stale-notification claim is made.
 ## Live dev migration addendum — 2026-10-20
 
 Applied and verified at approximately 20:33 Asia/Shanghai, after the user explicitly
-requested review and application. Target: self-hosted dev ECS `47.112.210.217`,
+requested review and application. Target: the former self-hosted dev ECS (released 2026-12),
 bundled `postgres` database, `amux.apps`. The running FC uses bundled Kong;
 Studio uses the same API target and pg-meta points to `db` / `postgres`.
 Remote checkout observed during connection setup: `e4525dd780595641bc7591d65e352e9bdfc0e36f`;

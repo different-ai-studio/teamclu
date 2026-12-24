@@ -90,6 +90,17 @@ describe("active-session-read", () => {
     expect(markSessionViewed).not.toHaveBeenCalled();
   });
 
+  it("keeps a previously captured persisted id when a later call omits it", () => {
+    selectionState.activeSessionId = "s1";
+    scheduleMarkActiveSessionRead("s1", "msg-1");
+    vi.advanceTimersByTime(100);
+    scheduleMarkActiveSessionRead("s1", null);
+
+    vi.advanceTimersByTime(MARK_ACTIVE_SESSION_READ_MS);
+    expect(markSessionViewed).toHaveBeenCalledOnce();
+    expect(markSessionViewed).toHaveBeenCalledWith("s1", "msg-1");
+  });
+
   it("runs afterMarkRead once mark-viewed completes", async () => {
     selectionState.activeSessionId = "s1";
     const afterMarkRead = vi.fn();

@@ -588,6 +588,18 @@ export function createOnboardingController(
     }
   };
 
+  /**
+   * 扫码登录 (#2322): the desktop approved this phone and the server handed
+   * back a refresh token for the desktop's account. Adopt it through the same
+   * path an identity switch uses, then the normal bootstrap. No org picker —
+   * the desktop already decided which account this is.
+   */
+  const signInWithDeviceLogin = async (refreshToken: string) => {
+    await runThenBootstrap(async () => {
+      await api.adoptRefreshSession(refreshToken);
+    });
+  };
+
   // ── Onboarding intent ──────────────────────────────────────────────────
 
   /** Recorded on the pre-login choice screen; read by every bootstrap. */
@@ -839,6 +851,7 @@ export function createOnboardingController(
     verifyOtp,
     signInWithPassword,
     signInWithOAuth,
+    signInWithDeviceLogin,
     completeOAuthFromUrl,
     linkIdentityWithOAuth,
     resetPendingEmail,

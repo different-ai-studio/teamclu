@@ -53,6 +53,38 @@ impl LogsArgs {
 }
 
 impl AppOps<'_> {
+    pub async fn fc_observability(&self, row: &Value, args: &Value) -> Result<Value, OpError> {
+        let app_id = row_id(row)?;
+        let fields = [
+            "kind",
+            "from",
+            "to",
+            "limit",
+            "cursor",
+            "instanceId",
+            "requestId",
+            "path",
+            "statusCode",
+            "coldStart",
+            "minExecutionMs",
+            "qualifier",
+            "eventType",
+        ];
+        let query = fields
+            .into_iter()
+            .filter_map(|key| {
+                args[key]
+                    .as_str()
+                    .map(|value| format!("{key}={}", urlencoding::encode(value)))
+            })
+            .collect::<Vec<_>>()
+            .join("&");
+        let path = app_path(&app_id, &format!("/fc-observability?{query}"));
+        let mut page = self.get(&path, "Reading the app's FC telemetry").await?;
+        page["action"] = json!("fc");
+        Ok(page)
+    }
+
     pub async fn logs(&self, row: &Value, args: &LogsArgs) -> Result<Value, OpError> {
         let app_id = row_id(row)?;
         let fc_status = row_str(row, "fcStatus").unwrap_or("");

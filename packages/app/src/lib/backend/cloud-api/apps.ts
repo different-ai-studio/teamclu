@@ -1,5 +1,7 @@
 import type {
   AppsBackend,
+  AppCopyTargetsPage,
+  AppCopyJob,
   AppUndeployResult,
   AppAuthInfo,
   AppFilesPage,
@@ -9,9 +11,13 @@ import type {
   AppDataRowsPage,
   AppDataRowsQuery,
   AppDataTable,
+  AppDataTableDetails,
+  AppDataSqlResult,
   AppLogEntry,
   AppLogsQuery,
   AppLogsResult,
+  AppFcPage,
+  AppRdsObservability,
   AppSessionRow,
   AppMainSessionRow,
   AppGitCredential,
@@ -39,6 +45,19 @@ const MAX_APP_PAGES = 50;
 
 export function createAppsModule(client: CloudApiClient): AppsBackend {
   return {
+    async listAppCopyTargets(appId, cursor) {
+      const suffix = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+      return client.get<AppCopyTargetsPage>(`/v1/apps/${encodeURIComponent(appId)}/copy-targets${suffix}`);
+    },
+    async startAppCopy(appId, input, idempotencyKey) {
+      return client.post<AppCopyJob>(`/v1/apps/${encodeURIComponent(appId)}/copies`, input, { idempotencyKey });
+    },
+    async getAppCopy(appId, jobId) {
+      return client.get<AppCopyJob>(`/v1/apps/${encodeURIComponent(appId)}/copies/${encodeURIComponent(jobId)}`);
+    },
+    async confirmAppCopyDeployment(appId) {
+      return client.patch<AppRow>(`/v1/apps/${encodeURIComponent(appId)}`, { copyDeploymentConfirmed: true });
+    },
     async getAppAuthInfo(appId) {
       return client.get<AppAuthInfo>(`/v1/apps/${encodeURIComponent(appId)}/auth-info`);
     },
@@ -312,6 +331,22 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
       }
     },
 
+    async getAppDataTableDetails(appId, table) {
+      return client.get<AppDataTableDetails>(
+        `/v1/apps/${encodeURIComponent(appId)}/data/tables/${encodeURIComponent(table)}/details`,
+      );
+    },
+
+    async runAppDataSql(appId, input) {
+      return client.post<AppDataSqlResult>(`/v1/apps/${encodeURIComponent(appId)}/data/sql`, input);
+    },
+
+    async cancelAppDataSql(appId, operationId) {
+      return client.post<{ accepted: true }>(
+        `/v1/apps/${encodeURIComponent(appId)}/data/sql/${encodeURIComponent(operationId)}/cancel`, {},
+      );
+    },
+
     async readAppDataRows(appId, table, query: AppDataRowsQuery = {}) {
       const params = new URLSearchParams();
       if (query.after) params.set("after", query.after);
@@ -571,6 +606,19 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
         if (e instanceof CloudApiError && e.status === 404) return null;
         throw e;
       }
+    },
+
+    async readAppFcObservability(appId, query) {
+      const params = new URLSearchParams();
+      for (const [field, value] of Object.entries(query)) {
+        if (value !== undefined) params.set(field, String(value));
+      }
+      return client.get<AppFcPage>(`/v1/apps/${encodeURIComponent(appId)}/fc-observability?${params}`);
+    },
+
+    async readAppRdsObservability(appId, { from, to }) {
+      const params = new URLSearchParams({ from, to });
+      return client.get<AppRdsObservability>(`/v1/apps/${encodeURIComponent(appId)}/diagnostics/rds?${params}`);
     },
 
     async readAppLogs(appId, query: AppLogsQuery = {}): Promise<AppLogsResult | null> {

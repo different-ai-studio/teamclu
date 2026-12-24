@@ -1,3 +1,4 @@
+import { appSqlWorkbenchConfig, automaticWorkbenchPassword } from "./app-sql-reader-config.js";
 import { resolveAppFunctionName, type FunctionNamingMode } from "../apps-function-identity.js";
 import { appCurrentPublicUrl } from "../apps-public-host.js";
 import { validateAppOrigin, projectOriginSecurity } from "./app-runtime-info.js";
@@ -543,6 +544,7 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
     if (!orgId) {
       throw new Error("data_app deploy requires the app's org (apps.org_id)");
     }
+    const workbenchReaderPassword = automaticWorkbenchPassword(appSqlWorkbenchConfig(deps.env ?? process.env), { orgId, appId: input.appId });
     // Migrations first, while the live function's password still works: a
     // file that fails here leaves the previous version serving untouched.
     // Provisioning below rotates that password, so it must come after.
@@ -553,6 +555,7 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
         slug: input.slug,
         migrations,
         gitCommitSha: input.gitCommitSha ?? null,
+        workbenchReaderPassword,
       });
     }
     // provisionAppPostgres creates tc_org_<orgId> if needed, then a schema +
@@ -565,6 +568,7 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
       appId: input.appId,
       slug: input.slug,
       password,
+      workbenchReaderPassword,
     });
     env.DATABASE_URL = resolveAppConnectionString(
       conn.connectionString,

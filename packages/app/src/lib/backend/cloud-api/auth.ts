@@ -1,4 +1,15 @@
-import type { AuthBackend, AuthClaimResult, AuthSession, MyIdentity, PendingInvite, Unsubscribe } from "@/lib/backend/types";
+import type {
+  AuthBackend,
+  AuthClaimResult,
+  AuthSession,
+  DeviceLoginState,
+  DeviceLoginTicket,
+  MyIdentity,
+  PendingInvite,
+  Unsubscribe,
+  StepUpChallenge,
+  WecomAccountLinkStatus,
+} from "@/lib/backend/types";
 import { BackendError } from "@/lib/backend/errors";
 import type { CloudApiClient } from "@/lib/backend/cloud-api/http";
 import { isChromeExtension } from "@/lib/config/platform";
@@ -89,6 +100,22 @@ export function createAuthModule(
     async updatePassword(password: string): Promise<void> {
       await authClient.updateUser({ password });
     },
+    wecomLink: {
+      status: () => client.get<WecomAccountLinkStatus>("/v1/auth/sso/wecom/link"),
+      authorize: () => client.post<{ url: string }>("/v1/auth/sso/wecom/link/authorize", {}),
+      sendUnlinkCode: () => client.post<{ flowId: string; challengeId: string; maskedEmail: string }>(
+        "/v1/auth/sso/wecom/link/unlink/send", {},
+      ),
+      async unlink(input) {
+        await client.post("/v1/auth/sso/wecom/link/unlink", input);
+      },
+    },
+    stepUp: {
+      sendCode: () => client.post<StepUpChallenge>("/v1/auth/step-up/send", {}),
+      async verify(input) {
+        await client.post("/v1/auth/step-up/verify", input);
+      },
+    },
     async adoptSession(refreshToken: string): Promise<AuthSession | null> {
       const next = await adoptRefreshToken(refreshToken);
       return mapSession(next);
@@ -118,6 +145,39 @@ export function createAuthModule(
     async redeemLoginHandoff(code: string): Promise<AuthSession | null> {
       const next = await authClient.redeemLoginHandoff(code);
       return mapSession(next);
+    },
+    async startDeviceLogin(): Promise<DeviceLoginTicket> {
+      const out = await client.post<DeviceLoginTicket>("/v1/auth/device-login", {});
+      if (!out?.id || !out.qr) {
+        throw new BackendError({
+          category: "Unknown",
+          operation: "auth.startDeviceLogin",
+          message: "Device login returned no QR code.",
+        });
+      }
+      return out;
+    },
+    async getDeviceLogin(id: string): Promise<DeviceLoginState> {
+      const out = await client.get<DeviceLoginState>(`/v1/auth/device-login/${encodeURIComponent(id)}`);
+      if (!out?.status) {
+        throw new BackendError({
+          category: "Unknown",
+          operation: "auth.getDeviceLogin",
+          message: "Device login returned no status.",
+        });
+      }
+      return { status: out.status, deviceLabel: out.deviceLabel ?? null, expiresAt: out.expiresAt };
+    },
+    async decideDeviceLogin(
+      id: string,
+      approve: boolean,
+      matchCode?: string,
+    ): Promise<{ status: string; mismatch: boolean }> {
+      const out = await client.post<{ status: string; mismatch?: boolean }>(
+        `/v1/auth/device-login/${encodeURIComponent(id)}/decision`,
+        approve ? { approve, matchCode } : { approve },
+      );
+      return { status: out?.status ?? (approve ? "approved" : "denied"), mismatch: out?.mismatch === true };
     },
     async claimInvite(token: string): Promise<AuthClaimResult> {
       const claim = await client.post<AuthClaimResult>("/v1/invites/claim", { token });

@@ -339,6 +339,13 @@ export function createWecomClient(deps: WecomClientDeps) {
 
 export type WecomClient = ReturnType<typeof createWecomClient>;
 
+export function normalizeWecomLinkEmail(address: string): string | null {
+  const email = address.trim().toLowerCase();
+  if (email.length > 254 || !/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+$/.test(email) ||
+      /@teamclu\.(?:wecom|dingtalk|feishu|email|mobile|support)$/.test(email)) return null;
+  return email;
+}
+
 export function wecomLoginUrl(args: { appId: string; redirectUri: string; state: string; lang?: string }): string {
   const u = new URL("https://login.work.weixin.qq.com/wwlogin/sso/login");
   u.searchParams.set("login_type", "ServiceApp");
@@ -347,6 +354,19 @@ export function wecomLoginUrl(args: { appId: string; redirectUri: string; state:
   u.searchParams.set("state", args.state);
   if (args.lang) u.searchParams.set("lang", args.lang);
   return u.toString();
+}
+
+export function wecomSilentLoginUrl(args: { appId: string; redirectUri: string; state: string }): string {
+  const url = new URL("https://open.weixin.qq.com/connect/oauth2/authorize");
+  url.search = new URLSearchParams({
+    appid: args.appId,
+    redirect_uri: args.redirectUri,
+    response_type: "code",
+    scope: "snsapi_base",
+    state: args.state,
+  }).toString();
+  url.hash = "wechat_redirect";
+  return url.toString();
 }
 
 export function wecomInstallUrl(args: { suiteId: string; preAuthCode: string; redirectUri: string; state: string }): string {

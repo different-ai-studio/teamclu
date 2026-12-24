@@ -107,7 +107,9 @@ describe('FileEditor', () => {
   it('getFileType routes office, media and unknown-binary formats', () => {
     expect(getFileType('合同.docx')).toBe('docx')
     expect(getFileType('budget.XLSX')).toBe('sheet')
-    expect(getFileType('deck.pptx')).toBe('quicklook')
+    expect(getFileType('deck.pptx')).toBe('pptx')
+    expect(getFileType('notes.doc')).toBe('legacyDoc')
+    expect(getFileType('deck.key')).toBe('quicklook')
     expect(getFileType('clip.mov')).toBe('video')
     expect(getFileType('memo.m4a')).toBe('audio')
     expect(getFileType('IMG_0001.HEIC')).toBe('image')

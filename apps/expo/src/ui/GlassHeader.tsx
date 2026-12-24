@@ -17,6 +17,9 @@ import { colors, spacing } from "./theme";
  * `paddingTop`, or the first row starts underneath the bar.
  */
 
+/** Horizontal inset of a sheet header's button slots (see `row`). */
+export const SHEET_HEADER_INSET = spacing.md;
+
 /** Matches the `minHeight: 48` every hand-rolled `headerBar` already used. */
 export const GLASS_HEADER_HEIGHT = 48;
 
@@ -27,7 +30,7 @@ export type GlassHeaderProps = {
 
 export function GlassHeader({ children, style }: GlassHeaderProps) {
   return (
-    <View style={[styles.header, style]}>
+    <View collapsable={false} style={[styles.header, style]}>
       {/* Mist at 85%, the tint iOS puts on the bar — heavier than the tab
           bar's 14% because a title has to stay readable over any content. */}
       <GlassSurface tint={colors.mist} tintOpacity={0.85} />
@@ -59,7 +62,10 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     justifyContent: "space-between",
     minHeight: GLASS_HEADER_HEIGHT,
-    paddingHorizontal: spacing.xs,
+    // Every sheet header puts its 40pt button slots 12pt from the edge, so a
+    // 26pt close glyph lands ~19pt in, the same as the sheets that roll their
+    // own header. At 4pt it sat visibly closer to the edge than those.
+    paddingHorizontal: SHEET_HEADER_INSET,
   },
 });
 

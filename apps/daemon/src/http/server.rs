@@ -207,7 +207,6 @@ pub async fn spawn(
     channel_reload_tx: Option<tokio::sync::mpsc::Sender<()>>,
     onboarding: Option<Arc<dyn crate::http::setup::OnboardingService>>,
     local_rpc_tx: Option<crate::http::state::LocalRpcTx>,
-    local_live_ingest_tx: Option<crate::http::state::LocalLiveIngestTx>,
     team_skills: Option<Arc<crate::runtime::team_skills::TeamSkillReconciler>>,
     runtime_context: Option<Arc<crate::runtime::context_service::RuntimeContextService>>,
     session_prompt: Option<Arc<crate::runtime::session_prompt::SessionPromptService>>,
@@ -227,7 +226,6 @@ pub async fn spawn(
         channel_reload_tx,
         onboarding,
         local_rpc_tx,
-        local_live_ingest_tx,
         team_skills,
         None,
         runtime_context,
@@ -256,7 +254,6 @@ pub async fn spawn_with_refresh_watch_registry(
     channel_reload_tx: Option<tokio::sync::mpsc::Sender<()>>,
     onboarding: Option<Arc<dyn crate::http::setup::OnboardingService>>,
     local_rpc_tx: Option<crate::http::state::LocalRpcTx>,
-    local_live_ingest_tx: Option<crate::http::state::LocalLiveIngestTx>,
     team_skills: Option<Arc<crate::runtime::team_skills::TeamSkillReconciler>>,
     refresh_watch_registry: Option<
         Arc<crate::runtime::refresh::refresh_watch::RefreshWatchRegistry>,
@@ -352,8 +349,7 @@ pub async fn spawn_with_refresh_watch_registry(
     .with_team_cloud(team_cloud)
     .with_team_skills(team_skills)
     .with_refresh_watch_registry(refresh_watch_registry)
-    .with_local_rpc(local_rpc_tx)
-    .with_local_live_ingest(local_live_ingest_tx);
+    .with_local_rpc(local_rpc_tx);
     let state = if let Some(service) = runtime_context {
         state.with_runtime_context(service)
     } else {
@@ -561,7 +557,6 @@ mod tests {
             None,
             None,
             None,
-            None,
         )
         .await
         .unwrap();
@@ -591,7 +586,6 @@ mod tests {
             None,
             None,
             test_dispatcher(),
-            None,
             None,
             None,
             None,
@@ -649,7 +643,6 @@ mod tests {
             None,
             None,
             test_dispatcher(),
-            None,
             None,
             None,
             None,
@@ -921,7 +914,6 @@ mod tests {
             None,
             None,
             None,
-            None,
         )
         .await
         .unwrap();
@@ -996,7 +988,6 @@ mod tests {
             None,
             None,
             test_dispatcher(),
-            None,
             None,
             None,
             None,
@@ -1087,7 +1078,6 @@ mod tests {
             None,
             None,
             test_dispatcher(),
-            None,
             None,
             None,
             None,
@@ -1193,7 +1183,6 @@ mod tests {
             None,
             None,
             test_dispatcher(),
-            None,
             None,
             None,
             None,
@@ -1326,7 +1315,6 @@ mod tests {
             None,
             None,
             None,
-            None,
         )
         .await
         .unwrap();
@@ -1430,7 +1418,6 @@ mod tests {
             None,
             None,
             None,
-            None,
         )
         .await
         .unwrap();
@@ -1453,9 +1440,11 @@ mod tests {
         let created = client
             .post(format!("{base}/v1/team/sessions"))
             .bearer_auth(token)
-            .json(
-                &serde_json::json!({ "title": "周报", "participantActorIds": ["m-1", "agent-me"] }),
-            )
+            .json(&serde_json::json!({
+                "title": "周报",
+                "participantActorIds": ["m-1", "agent-me"],
+                "workspaceId": "ws-1",
+            }))
             .send()
             .await
             .unwrap();
@@ -1508,6 +1497,11 @@ mod tests {
             body["participantActorIds"],
             serde_json::json!(["agent-me", "m-1"])
         );
+        // Only this agent's seat is bound to the folder.
+        assert_eq!(
+            body["workspaceByActorId"],
+            serde_json::json!({ "agent-me": "ws-1" })
+        );
         let (_, path, body) = &sent[1];
         assert_eq!(path, "/v1/sessions/s-1/messages");
         let body = body.as_ref().unwrap();
@@ -1545,6 +1539,7 @@ mod tests {
                     latest_version: 2,
                     installed: false,
                     installed_version: None,
+                    created_by: None,
                 }],
             );
         }
@@ -1571,7 +1566,6 @@ mod tests {
             test_dispatcher(),
             None,
             Some(backend_dyn),
-            None,
             None,
             None,
             None,
@@ -1724,7 +1718,6 @@ mod tests {
             None,
             None,
             test_dispatcher(),
-            None,
             None,
             None,
             None,
@@ -2009,7 +2002,6 @@ mod tests {
             None,
             None,
             None,
-            None,
             Some(Arc::clone(&service)),
             Some(prompt_service),
             None,
@@ -2035,12 +2027,36 @@ mod tests {
         assert_eq!(ok["teamcluSessionId"], "teamclu-prompt");
         assert_eq!(ok["agentDisplayName"], "小助手");
         assert_eq!(ok["rosterResolved"], true);
+        assert_eq!(ok["rosterUnchanged"], false);
+        let version = ok["rosterVersion"].as_str().unwrap();
+        assert!(version.contains("Alice"));
         assert!(ok["appendSystemPrompt"]
             .as_str()
             .unwrap()
             .contains("Your display name is \"小助手\""));
         let participants = ok["participants"].as_array().unwrap();
         assert_eq!(participants.len(), 2);
+
+        let mut body = serde_json::to_value(ResolveRuntimeContextRequest {
+            backend_session_id: "backend-pi".into(),
+            host_generation_id: "gen-prompt".into(),
+            backend_kind: "pi".into(),
+        })
+        .unwrap();
+        body["knownRosterVersion"] = serde_json::Value::String(version.to_string());
+        let unchanged: serde_json::Value = client
+            .post(format!("{base}/internal/runtime-context/session-prompt"))
+            .bearer_auth(&token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(unchanged["rosterUnchanged"], true);
+        assert_eq!(unchanged["rosterVersion"], version);
+        assert_eq!(unchanged["appendSystemPrompt"], "");
 
         handle.shutdown().await;
     }
@@ -2081,7 +2097,6 @@ mod tests {
             None,
             None,
             test_dispatcher(),
-            None,
             None,
             None,
             None,

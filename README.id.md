@@ -142,7 +142,7 @@ Pengaturan utama adalah `cloudApiUrl`, yang mengarahkan aplikasi ke deployment T
 
 ```json
 {
-  "cloudApiUrl": "https://api.teamclu-dev.ucar.cc",
+  "cloudApiUrl": "https://api.dev.teamclu.cn",
   "features": {
     "channels": { "discord": true, "feishu": true, "email": true }
   }

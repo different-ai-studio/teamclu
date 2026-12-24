@@ -4,6 +4,9 @@
 // here.
 const MAX_LEN = 63;
 
+/** Shared advisory lock namespace for App schema migrations and reader grants. */
+export const APP_MIGRATION_ADVISORY_NAMESPACE = 0x7c11;
+
 function sanitize(input: string, prefix: string): string {
   const body = input.toLowerCase().replace(/[^a-z0-9]+/g, "_");
   return `${prefix}${body}`.slice(0, MAX_LEN);
@@ -18,6 +21,10 @@ function idHex(id: string): string {
 // across the whole Postgres cluster (roles are cluster-scoped).
 export function appRoleName(appId: string): string {
   return sanitize(appId, "app_");
+}
+
+export function workbenchReaderRole(appId: string): string {
+  return sanitize(appId, "app_sql_");
 }
 
 // One schema per app, inside the org's database. Layout:

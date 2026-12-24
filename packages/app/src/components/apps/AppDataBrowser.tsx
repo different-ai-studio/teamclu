@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { Database, Loader2, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react'
+import { Database, Loader2, Pencil, Plus, RotateCcw, Terminal, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   AlertDialog,
@@ -19,6 +19,8 @@ import { getBackend } from '@/lib/backend'
 import { formatAppDataCell, cellEditValue, parseCellInput } from '@/lib/apps/app-data-cell'
 import { appDataRowKey } from '@/lib/apps/app-data-row-key'
 import type { AppDataRowsPage, AppDataTable, AppRow } from '@/lib/backend/types'
+import { AppDataSqlWorkbench } from './AppDataSqlWorkbench'
+import { AppDataTableMetadata } from './AppDataTableMetadata'
 
 interface AppDataBrowserProps {
   app: AppRow
@@ -29,6 +31,7 @@ interface AppDataBrowserProps {
 }
 
 type RowEdit = { rowKey: string; draft: Record<string, string> }
+type DataView = 'data' | 'structure' | 'indexes' | 'sql'
 
 /**
  * Full-width browser for one app's live Postgres tables.
@@ -39,8 +42,9 @@ type RowEdit = { rowKey: string; draft: Record<string, string> }
 export function AppDataBrowser({ app, tables, canEdit, initialTable }: AppDataBrowserProps) {
   const { t } = useTranslation()
   const [selected, setSelected] = React.useState<string | null>(
-    initialTable ?? tables[0]?.name ?? null,
+    () => tables.find((table) => table.name === initialTable)?.name ?? tables[0]?.name ?? null,
   )
+  const [view, setView] = React.useState<DataView>(tables.length ? 'data' : 'sql')
   const [page, setPage] = React.useState<AppDataRowsPage | null>(null)
   const [rows, setRows] = React.useState<Array<Record<string, unknown>>>([])
   const [loading, setLoading] = React.useState(false)
@@ -55,7 +59,7 @@ export function AppDataBrowser({ app, tables, canEdit, initialTable }: AppDataBr
   const [inserting, setInserting] = React.useState(false)
 
   React.useEffect(() => {
-    setSelected(initialTable ?? tables[0]?.name ?? null)
+    setSelected(tables.find((table) => table.name === initialTable)?.name ?? tables[0]?.name ?? null)
   }, [initialTable, tables])
 
   const table = React.useMemo(
@@ -198,32 +202,63 @@ export function AppDataBrowser({ app, tables, canEdit, initialTable }: AppDataBr
   }
 
   const rowActionsDisabled = !canEdit || !table?.editable
+  const activeView = table ? view : 'sql'
+  const tableViews = [
+    { value: 'data', label: t('apps.data.rowsView', '数据') },
+    { value: 'structure', label: t('apps.data.structureView', '结构') },
+    { value: 'indexes', label: t('apps.data.indexesView', '索引') },
+  ] as const
 
   return (
     <>
       <div className="flex h-full min-h-0 flex-col bg-background">
         <header className="shrink-0 border-b border-border-soft px-4 py-3">
-          <h2 className="flex items-center gap-2 text-[13px] font-semibold text-foreground">
-            <Database className="h-4 w-4" />
-            {t('apps.data.title', '线上数据')}
-          </h2>
-          <p className="mt-0.5 text-[12px] text-muted-foreground">
-            {t('apps.data.subtitle', '{{name}} 的线上数据库。修改会立即生效。', {
-              name: app.name,
-            })}
-          </p>
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <h2 className="flex items-center gap-2 text-[13px] font-semibold text-foreground">
+                <Database className="size-4 shrink-0" aria-hidden="true" />
+                {t('apps.data.title', '线上数据')}
+              </h2>
+              <p className="mt-0.5 truncate text-[12px] text-muted-foreground">
+                {activeView === 'sql'
+                  ? t('apps.data.sql.appTarget', '{{name}} 的线上数据库', { name: app.name })
+                  : t('apps.data.subtitle', '{{name}} 的线上数据库。修改会立即生效。', { name: app.name })}
+              </p>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant={activeView === 'sql' ? 'secondary' : 'outline'}
+              aria-pressed={activeView === 'sql'}
+              className="h-7 shrink-0 gap-1.5 rounded-[7px] text-[12px]"
+              onClick={() => setView('sql')}
+            >
+              <Terminal className="size-3.5" aria-hidden="true" />
+              SQL
+            </Button>
+          </div>
         </header>
 
-        <div className="flex min-h-0 flex-1">
-          <nav className="w-48 shrink-0 overflow-auto border-r border-border-soft py-2">
+        <div className="grid min-h-0 flex-1 grid-cols-[clamp(7rem,25%,12rem)_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
+          <nav aria-label={t('apps.data.tables', '数据表')} className="col-start-1 row-[1/3] overflow-auto border-r border-border-soft py-2">
+            {!tables.length && (
+              <p className="px-3 py-1.5 text-[12px] text-muted-foreground">
+                {t('apps.data.noTablesShort', '暂无数据表')}
+              </p>
+            )}
             {tables.map((tb) => (
               <button
                 key={tb.name}
                 type="button"
-                onClick={() => setSelected(tb.name)}
+                title={tb.name}
+                aria-current={tb.name === selected && activeView !== 'sql' ? true : undefined}
+                onClick={() => {
+                  setSelected(tb.name)
+                  if (view === 'sql') setView('data')
+                }}
                 className={cn(
                   'block w-full truncate px-3 py-1.5 text-left font-mono text-[12px]',
-                  tb.name === selected
+                  tb.name === selected && activeView !== 'sql'
                     ? 'bg-paper font-semibold text-foreground'
                     : 'text-muted-foreground hover:bg-paper/60',
                 )}
@@ -239,7 +274,37 @@ export function AppDataBrowser({ app, tables, canEdit, initialTable }: AppDataBr
             ))}
           </nav>
 
-          <div className="flex min-w-0 flex-1 flex-col">
+          {table && activeView !== 'sql' && (
+            <div role="group" aria-label={table.name} className="col-start-2 row-start-1 flex flex-wrap items-center gap-1 border-b border-border-soft px-3 py-1.5">
+              {tableViews.map(({ value, label }) => (
+                <Button
+                  key={value}
+                  type="button"
+                  size="sm"
+                  variant={activeView === value ? 'secondary' : 'ghost'}
+                  aria-pressed={activeView === value}
+                  className="h-7 rounded-[7px] text-[12px]"
+                  onClick={() => setView(value)}
+                >
+                  {label}
+                </Button>
+              ))}
+            </div>
+          )}
+          <div
+            hidden={activeView === 'data'}
+            className={cn('col-start-2 row-start-2 min-h-0 min-w-0 flex-col', activeView === 'data' ? 'hidden' : 'flex')}
+          >
+            <AppDataSqlWorkbench key={app.id} appId={app.id} visible={activeView === 'sql'} />
+            {table && (activeView === 'structure' || activeView === 'indexes') && (
+              <AppDataTableMetadata key={JSON.stringify([app.id, table.name])} appId={app.id} table={table.name} view={activeView} />
+            )}
+          </div>
+
+          <div
+            hidden={activeView !== 'data'}
+            className={cn('col-start-2 row-start-2 min-h-0 min-w-0 flex-col', activeView === 'data' ? 'flex' : 'hidden')}
+          >
             <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border-soft px-3 py-2">
               <p className="truncate text-[11.5px] text-muted-foreground">
                 {table && !table.editable

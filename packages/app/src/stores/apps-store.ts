@@ -19,6 +19,7 @@ import type { AppTypeId } from "@/lib/apps/app-types";
 import { reportAppProvisionFailure, type AppProvisionStage } from "@/lib/telemetry/app-provision-report";
 import type {
   AppRow,
+  AppsBackend,
   AppAuthPatch,
   AppCustomDomain,
   AppGitCredential,
@@ -28,6 +29,11 @@ import type {
 } from "@/lib/backend/types";
 
 interface AppsState {
+  listAppCopyTargets: AppsBackend["listAppCopyTargets"];
+  startAppCopy: AppsBackend["startAppCopy"];
+  getAppCopy: AppsBackend["getAppCopy"];
+  confirmAppCopyDeployment: (appId: string) => Promise<void>;
+  openAppCopy: (teamId: string, appId: string) => Promise<void>;
   items: AppRow[];
   syncApp: (app: AppRow) => void;
   loaded: boolean;
@@ -107,14 +113,14 @@ interface AppsState {
   summaryRevision: number;
   invalidateAppSummary: () => void;
   /**
-   * Re-read one app row from the server and merge it.
+   * Re-read one app row from the server and merge it. Returns undefined on a read error.
    *
    * For the server-DERIVED fields a mutation cannot return: `envPendingRedeploy`
    * is computed from two timestamps the env write moved, and the PUT answers
    * with the variable, not the app. Best-effort — a failed refresh must not turn
    * a successful write into an error.
    */
-  refreshApp: (appId: string) => Promise<void>;
+  refreshApp: (appId: string) => Promise<AppRow | null | undefined>;
   /** Who on the team can see this app. True when the change stuck. */
   setVisibility: (appId: string, visibility: "personal" | "team") => Promise<boolean>;
   /** What kind of app this is. Admin only. True when the change stuck. */
@@ -158,6 +164,70 @@ function mergeDomain(set: SetState, appId: string, domain: AppCustomDomain): voi
         : a,
     ),
   }));
+}
+
+async function promptToInstallGit(app: AppRow): Promise<void> {
+  const { toast } = await import("sonner");
+  const { useDepsStore } = await import("./deps");
+  const id = `apps-install-git-${app.id}`;
+  const platform = navigator.platform.toLowerCase();
+  const canInstall = /win|mac|darwin/.test(platform);
+  const title = i18n.t("apps.gitRequired");
+  const retryDownload = () => useAppsStore.getState().download(app);
+
+  const install = async (event: { preventDefault(): void }) => {
+    // The progress toast replaces this action toast under the same ID.
+    event.preventDefault();
+    const installing = i18n.t("settings.deps.installing", "Installing...");
+    const showProgress = (line?: string) => {
+      let description = line;
+      if (line?.startsWith("{")) {
+        try {
+          const progress = JSON.parse(line) as { message?: string; percent?: number };
+          description = progress.percent === undefined ? progress.message : `${progress.percent}%`;
+        } catch {
+          // A plain output line can start with a brace.
+        }
+      }
+      toast.loading(installing, { id, description, duration: Infinity, action: undefined });
+    };
+    showProgress();
+    const unsubscribe = useDepsStore.subscribe((state, previous) => {
+      if (state.installOutput.git !== previous.installOutput.git) {
+        const lines = state.installOutput.git;
+        showProgress(lines?.[lines.length - 1]);
+      }
+    });
+    let error: string | undefined;
+    try {
+      const result = await useDepsStore.getState().installDependencies(["git"]);
+      if (result?.git?.success) {
+        toast.dismiss(id);
+        await retryDownload();
+        return;
+      }
+      error = result?.git?.error;
+    } catch (e) {
+      error = String(e);
+    } finally {
+      unsubscribe();
+    }
+    toast.error(i18n.t("settings.deps.installFailed", "Install failed"), {
+      id,
+      duration: Infinity,
+      description: error ?? i18n.t("apps.gitInstallBusy"),
+      action: { label: i18n.t("settings.deps.retry", "Retry"), onClick: install },
+    });
+  };
+
+  toast.error(title, {
+    id,
+    duration: Infinity,
+    description: canInstall ? undefined : i18n.t("apps.gitInstallLinux"),
+    action: canInstall
+      ? { label: i18n.t("apps.installGit"), onClick: install }
+      : { label: i18n.t("settings.deps.retry", "Retry"), onClick: retryDownload },
+  });
 }
 
 async function toastError(title: string, description?: string): Promise<void> {
@@ -318,7 +388,7 @@ export function mapDeployErrorReason(raw: string): string {
   ) {
     return i18n.t(
       "apps.deployErrorReason.daemonNotConnected",
-      "The local amuxd is not connected, so nothing can build. Make sure the daemon is running, then retry.",
+      "The local service is not connected, so nothing can build. Make sure it is running, then retry.",
     );
   }
   return raw;
@@ -741,7 +811,9 @@ export async function ensureAppCheckout(
     }
     return result.workdir;
   }
-  if (result.outcome === "failed") {
+  if (result.errorCode === "git_not_installed") {
+    if (surfaceErrors) await promptToInstallGit(app);
+  } else if (result.outcome === "failed") {
     await toastError("仓库克隆失败", mapSeedErrorReason(result.error));
   }
   return null;
@@ -771,7 +843,37 @@ function appsCacheKey(teamId: string): string {
 
 export const useAppsStore = create<AppsState>((set, get) => ({
   items: [],
-  syncApp: (app) => set((state) => ({ items: state.items.map((row) => row.id === app.id ? { ...row, ...app } : row) })),
+  listAppCopyTargets: (...args) => getBackend().apps.listAppCopyTargets(...args),
+  startAppCopy: (...args) => getBackend().apps.startAppCopy(...args),
+  getAppCopy: (...args) => getBackend().apps.getAppCopy(...args),
+  confirmAppCopyDeployment: async (appId) => {
+    mergeRow(set, await getBackend().apps.confirmAppCopyDeployment(appId));
+  },
+  openAppCopy: async (teamId, appId) => {
+    const { useCurrentTeamStore } = await import("@/stores/current-team");
+    const { useUIStore } = await import("@/stores/ui");
+    const key = appsCacheKey(teamId);
+    if (useCurrentTeamStore.getState().team?.id !== teamId) {
+      await useCurrentTeamStore.getState().switchToTeam(teamId);
+    }
+    const ensureActiveTeam = () => {
+      if (useCurrentTeamStore.getState().team?.id !== teamId || appsCacheKey(teamId) !== key) {
+        throw new Error("Destination team is no longer active");
+      }
+    };
+    ensureActiveTeam();
+    const copy = await getBackend().apps.getApp(appId);
+    ensureActiveTeam();
+    if (!copy || copy.teamId !== teamId) throw new Error("Copied app is unavailable");
+    set((state) => ({
+      teamId,
+      items: [copy, ...state.items.filter((app) => app.teamId === teamId && app.id !== appId)],
+      loadedKey: state.loadedKey === key ? state.loadedKey : null,
+    }));
+    get().selectApp(appId);
+    useUIStore.getState().setSidebarFilter({ kind: "apps" });
+  },
+  syncApp: (app) => set((state) => ({ items: state.items.map((row) => row.id === app.id ? { ...row, ...app, copyDeploymentPending: app.copyDeploymentPending } : row) })),
   loaded: false,
   loading: false,
   error: null,
@@ -918,6 +1020,8 @@ export const useAppsStore = create<AppsState>((set, get) => ({
       const result = await runSeed(set, app);
       if (result.outcome === "unreachable") {
         await toastError("下载失败", mapDeployErrorReason("amuxd daemon is not connected"));
+      } else if (result.errorCode === "git_not_installed") {
+        await promptToInstallGit(app);
       } else if (result.outcome === "failed") {
         await toastError(
           i18n.t("apps.seedFailed", "初始化失败"),
@@ -962,6 +1066,7 @@ export const useAppsStore = create<AppsState>((set, get) => ({
     try {
       const row = await getBackend().apps.getApp(appId);
       if (row) mergeRow(set, row);
+      return row;
     } catch (e) {
       console.warn("app row refresh failed (non-fatal)", e);
     }

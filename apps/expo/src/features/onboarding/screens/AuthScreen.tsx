@@ -60,6 +60,8 @@ type AuthScreenProps = {
   onDismissPhoneAccounts?: () => void;
   /** Opened from an invite link: say the team is joined after sign-in. */
   showInviteNotice?: boolean;
+  /** 扫码登录 (#2322): scan the desktop's QR code. Hidden when absent. */
+  onScanDeviceLogin?: () => void;
 };
 
 function isValidEmail(value: string) {
@@ -96,6 +98,7 @@ export function AuthScreen({
   onSelectPhoneAccount,
   onDismissPhoneAccounts,
   showInviteNotice = false,
+  onScanDeviceLogin,
 }: AuthScreenProps) {
   const { t } = useTranslation();
   const [email, setEmail] = useState(pendingEmail ?? "");
@@ -409,7 +412,7 @@ export function AuthScreen({
           <Text style={styles.error}>{errorMessage}</Text>
         ) : null}
 
-        {showApple || authFlags.google ? (
+        {showApple || authFlags.google || onScanDeviceLogin ? (
           <>
             <View style={styles.divider}>
               <View style={styles.dividerLine} />
@@ -432,6 +435,14 @@ export function AuthScreen({
                   icon="globe-outline"
                   label={t("Sign in with Google")}
                   onPress={handleGoogle}
+                />
+              ) : null}
+              {onScanDeviceLogin ? (
+                <SocialButton
+                  disabled={isBusy}
+                  icon="qr-code-outline"
+                  label={t("Scan to sign in")}
+                  onPress={onScanDeviceLogin}
                 />
               ) : null}
             </View>

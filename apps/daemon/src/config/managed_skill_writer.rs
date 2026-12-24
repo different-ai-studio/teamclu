@@ -737,6 +737,54 @@ pub fn update_pack(
     })
 }
 
+/// Personal packs under `~/.agents/skills`: a folder with `SKILL.md` that is
+/// neither an inherent (built-in) skill nor a team-skill working copy
+/// (those carry `.clawhub/origin.json`). Sorted by slug.
+pub fn list_personal_packs(home: &Path) -> Result<Vec<ManageSkillResponse>, ManagedSkillError> {
+    let root = global_skills_root(home);
+    let entries = match fs::read_dir(&root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(io_managed(e)),
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(io_managed)?;
+        let name = entry.file_name();
+        let Some(slug) = name.to_str() else {
+            continue;
+        };
+        if slug.starts_with('.') || !is_valid_slug(slug) {
+            continue;
+        }
+        let path = entry.path();
+        if !path.is_dir() || !path.join(SKILL_MD).is_file() {
+            continue;
+        }
+        if is_inherent_skill(slug) {
+            continue;
+        }
+        if path.join(".clawhub").join("origin.json").is_file() {
+            continue;
+        }
+        if reject_symlink(&path).is_err() {
+            continue;
+        }
+        let digest = pack_digest(&path)?;
+        out.push(ManageSkillResponse {
+            slug: slug.to_owned(),
+            path: path.to_string_lossy().into_owned(),
+            source: "global-agent".into(),
+            created: false,
+            runtime_activation: RuntimeActivation::NextStart,
+            digest,
+            warnings: vec![],
+        });
+    }
+    out.sort_by(|a, b| a.slug.cmp(&b.slug));
+    Ok(out)
+}
+
 pub fn get_pack(home: &Path, slug: &str) -> Result<ManageSkillResponse, ManagedSkillError> {
     if !is_valid_slug(slug) {
         return Err(ManagedSkillError::new(
@@ -1429,5 +1477,40 @@ mod tests {
             .unwrap()
             .contains("# Keep"));
         assert_eq!(fs::read_to_string(root.join("notes.md")).unwrap(), "v2\n");
+    }
+
+    #[test]
+    fn list_personal_packs_skips_inherent_team_and_incomplete() {
+        let home = tempfile::tempdir().unwrap();
+        let _guard = crate::test_brand_env::BrandEnvGuard::set_with_home("teamclu", home.path());
+        let root = home.path().join(".agents/skills");
+        fs::create_dir_all(root.join("weekly-report")).unwrap();
+        fs::write(
+            root.join("weekly-report/SKILL.md"),
+            "---\nname: weekly-report\ndescription: d\n---\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("deploy-app")).unwrap();
+        fs::write(
+            root.join("deploy-app/SKILL.md"),
+            "---\nname: deploy-app\ndescription: d\n---\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("team-review/.clawhub")).unwrap();
+        fs::write(
+            root.join("team-review/SKILL.md"),
+            "---\nname: team-review\ndescription: d\n---\n",
+        )
+        .unwrap();
+        fs::write(root.join("team-review/.clawhub/origin.json"), "{}").unwrap();
+        fs::create_dir_all(root.join("no-md")).unwrap();
+        fs::write(root.join("no-md/notes.md"), "x").unwrap();
+
+        let items = list_personal_packs(home.path()).unwrap();
+        assert_eq!(
+            items.iter().map(|i| i.slug.as_str()).collect::<Vec<_>>(),
+            vec!["weekly-report"]
+        );
+        assert!(items[0].digest.starts_with("sha256:") || !items[0].digest.is_empty());
     }
 }

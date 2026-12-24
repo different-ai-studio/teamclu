@@ -98,7 +98,7 @@ function num(raw: string | undefined): number | undefined {
 
 /** FC's requestURI can contain one-time credentials. Expose only the route;
  * the query is not needed to correlate a request with its status/requestId. */
-function safeRequestPath(requestUri: string | undefined): string | undefined {
+export function safeRequestPath(requestUri: string | undefined): string | undefined {
   if (!requestUri) return undefined;
   if (/^(?:[a-z][a-z0-9+.-]*:)?\/\//i.test(requestUri)) {
     try {

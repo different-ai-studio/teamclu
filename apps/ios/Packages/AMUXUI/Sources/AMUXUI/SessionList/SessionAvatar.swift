@@ -137,12 +137,10 @@ struct SessionAvatar: View {
         return ZStack {
             Rectangle().fill(style.background)
             if let urlString = p.avatarURL, let url = URL(string: urlString) {
-                AsyncImage(url: url) { phase in
-                    if case .success(let image) = phase {
-                        image.resizable().scaledToFill()
-                    } else {
-                        glyph(p, style: style, fontSize: fontSize)
-                    }
+                // A grid tile is a fraction of the avatar; the whole diameter
+                // still lands on a small cached step.
+                RemoteAvatarImage(url: url, pointSize: diameter) {
+                    glyph(p, style: style, fontSize: fontSize)
                 }
             } else {
                 glyph(p, style: style, fontSize: fontSize)

@@ -84,7 +84,7 @@
 
 ### Task 6: Selected-host artifact checks and end-to-end validation
 
-**Files:** `apps/daemon/src/sync/app_build.rs` and build tests; `docs/specs/2026-09-27-app-deploy-test-rollout-plan.md` or a linked test report; PR description.
+**Files:** `apps/daemon/src/sync/app_build.rs` and build tests; a linked test report; PR description.
 
 **Interfaces:** Before upload, the selected daemon returns an artifact/host verification result associated with the pinned revision. A mismatch is a build error, not a successful publish.
 

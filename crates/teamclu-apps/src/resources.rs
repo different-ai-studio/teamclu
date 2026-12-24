@@ -654,6 +654,20 @@ impl AppOps<'_> {
 
     // ─── data ────────────────────────────────────────────────────────────────
 
+    pub async fn data_rds(&self, row: &Value, from: &str, to: &str) -> Result<Value, OpError> {
+        let app_id = row_id(row)?;
+        let path = app_path(&app_id, "/diagnostics/rds");
+        self.get(
+            &format!(
+                "{path}?from={}&to={}",
+                urlencoding::encode(from),
+                urlencoding::encode(to)
+            ),
+            "Reading app RDS diagnostics (needs write on the app)",
+        )
+        .await
+    }
+
     fn rows_path(app_id: &str, table: &str) -> String {
         app_path(
             app_id,

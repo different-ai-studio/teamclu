@@ -5,6 +5,7 @@ import * as FileSystem from "expo-file-system/legacy";
 
 import { cloudApiBaseUrl } from "../../lib/cloud-api/client";
 import { uuidV4 } from "../../lib/uuid";
+import { rememberLocalAttachmentFile } from "./local-attachment-files";
 
 export type UploadedAttachment = {
   path: string;
@@ -123,7 +124,8 @@ async function postBytesToCloud(opts: CloudUploadOptions): Promise<{ path: strin
  * `message_attachments` can be read interchangeably.
  *
  * Returns the storage path, the public object URL, the resolved MIME, and the
- * size when available.
+ * size when available, and remembers `localUri` for the sender's own bubble
+ * (`local-attachment-files`).
  */
 export async function uploadAttachment(args: {
   getAccessToken: () => Promise<string | null>;
@@ -150,6 +152,8 @@ export async function uploadAttachment(args: {
     fetchImpl: args.fetchImpl,
   });
 
+  // The sender's bubble shows this file instead of downloading it back.
+  rememberLocalAttachmentFile({ path, publicUrl: url }, args.localUri);
   return { path, publicUrl: url, mime, size };
 }
 

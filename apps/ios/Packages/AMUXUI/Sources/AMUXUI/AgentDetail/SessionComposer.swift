@@ -32,6 +32,9 @@ struct SessionComposer: View {
     let attachmentForAgent: (MemberSheetAgent) -> AgentAttachment?
     /// Called when the user selects a different model for an agent in AgentsSheet.
     let onApplyModelForAgent: (MemberSheetAgent, String) -> Void
+    /// The session's permission mode and its setter, for AgentsSheet.
+    let permissionMode: SessionPermissionMode
+    let onSetPermissionMode: (SessionPermissionMode) -> Void
 
     let onSend: ([URL]) -> Void
     let onAgentMention: (MentionTarget) -> Void
@@ -134,7 +137,9 @@ struct SessionComposer: View {
                     candidates: mentionCandidates,
                     onTap: { target in pickMention(target) }
                 )
-                .padding(.horizontal, 16)
+                // Same inset as the composer pill, so the card sits flush
+                // over it.
+                .padding(.horizontal, 12)
                 .animation(AMUXAnimation.fast, value: mentionCandidates)
                 .transition(Self.trayTransition)
             }
@@ -244,7 +249,9 @@ struct SessionComposer: View {
                 onApplyModel: onApplyModelForAgent,
                 onInterrupt: { agent in
                     onAgentInterrupt(agent.id)
-                }
+                },
+                permissionMode: permissionMode,
+                onSetPermissionMode: onSetPermissionMode
             )
         }
     }
@@ -330,7 +337,15 @@ struct SessionComposer: View {
             agent: first,
             extraCount: max(0, selected.count - 1),
             accessibilityLabel: Text("Agents, \(selected.count) selected"),
-            action: { showAgentsSheet = true }
+            action: {
+                // Put the keyboard away before the sheet comes up. TestFlight
+                // build 89 crashed in UIKit (BSSimpleAssertion from
+                // UIScrollToDismissSupport, Sentry TEAMCLU-IOS-1D) when the
+                // keyboard reloaded its input views under this sheet right
+                // after a rotation. A mitigation, not a confirmed fix.
+                inputFocused = false
+                showAgentsSheet = true
+            }
         )
         .accessibilityIdentifier("composer.agentButton")
     }
@@ -378,6 +393,14 @@ struct SessionComposer: View {
                     let storageURLs = uploadingAttachments.values
                         .compactMap { $0.storageURL }
                         .compactMap { URL(string: $0) }
+                    // The bubble shows each picture from the file on this
+                    // phone, not by downloading what was just uploaded.
+                    for (local, upload) in uploadingAttachments {
+                        guard let remote = upload.storageURL.flatMap(URL.init(string:)),
+                              let file = URL(string: local), file.isFileURL
+                        else { continue }
+                        IdeaThumbnailLoader.localCopies.register(file, for: remote)
+                    }
                     // The keyboard stays up, as in IM apps. What dropping
                     // focus used to buy — the IME committing marked text
                     // (pinyin mid-composition), so the host's
@@ -470,11 +493,8 @@ struct SessionComposer: View {
     private func addImageAttachment(_ data: Data) {
         Task {
             // Decode + re-encode off the main actor.
-            let url = await Task.detached(priority: .userInitiated) { () -> URL? in
-                let compressed = AttachmentDrawerSheet.compressedJPEGData(from: data)
-                let url = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("pasted-\(UUID().uuidString).jpg")
-                return (try? compressed.write(to: url)) != nil ? url : nil
+            let url = await Task.detached(priority: .userInitiated) {
+                ChatImagePreparation.writeTemporary(data, prefix: "pasted")
             }.value
             guard let url else { return }
             addAttachment(url)

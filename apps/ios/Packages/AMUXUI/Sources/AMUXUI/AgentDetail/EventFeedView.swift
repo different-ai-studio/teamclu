@@ -212,7 +212,9 @@ public struct EventBubbleView: View {
     }
 
     private var selfUserBubble: some View {
-        let parsed = ParsedMessageContent.parse(event.text ?? "")
+        // Files named in the text (desktop tokens, bucket URLs) render from
+        // `event.attachments`; only what is left is parsed for other links.
+        let parsed = ParsedMessageContent.parse(MessageFiles.displayText(event.text ?? ""))
         // No "You" caption: the right edge and the cinnabar already say it,
         // and no IM labels your own messages.
         return VStack(alignment: .trailing, spacing: 2) {
@@ -231,7 +233,14 @@ public struct EventBubbleView: View {
                                 onTap: onTapQuote
                             )
                         }
-                        if let outboxID = event.outboxMessageID {
+                        if showsAttachments, !event.attachments.isEmpty {
+                            // The persisted refs: a new session's first
+                            // message, another device's send, a reload.
+                            MessageAttachmentsView(
+                                attachments: event.attachments,
+                                onTapImage: { fullscreenAttachment = $0 }
+                            )
+                        } else if let outboxID = event.outboxMessageID {
                             SentAttachmentsView(outboxMessageID: outboxID) { url, sid in
                                 fullscreenImageContext = FullscreenImageContext(
                                     initialURL: url, sessionID: sid
@@ -313,14 +322,25 @@ public struct EventBubbleView: View {
                             onTap: onTapQuote
                         )
                     }
-                    Text(Self.displayText(event.text ?? ""))
+                    // Their pictures, from wherever their client put them
+                    // (`MessageFiles`); the token lines naming them are not
+                    // shown as text.
+                    if showsAttachments, !event.attachments.isEmpty {
+                        MessageAttachmentsView(
+                            attachments: event.attachments,
+                            onTapImage: { fullscreenAttachment = $0 }
+                        )
+                    }
+                    let shownText = MessageFiles.displayText(event.text ?? "")
+                    if !shownText.isEmpty || event.attachments.isEmpty {
+                    Text(Self.displayText(shownText))
                         .font(.subheadline)
                         .foregroundStyle(Color.amux.onyx)
                         .textSelection(.enabled)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
                         .liquidGlass(in: RoundedRectangle(cornerRadius: 18),
-                                     tint: Color.amux.slate,
+                                     tint: Color.amux.pebble,
                                      interactive: false)
                         .contextMenu {
                             if let onReply {
@@ -328,13 +348,14 @@ public struct EventBubbleView: View {
                                     Label("Reply", systemImage: "arrowshape.turn.up.left")
                                 }
                             }
-                            MessageContextMenu(text: MentionDisplayText.plainText(event.text ?? ""))
+                            MessageContextMenu(text: MentionDisplayText.plainText(shownText))
                             if let onSelect {
                                 Button { onSelect() } label: {
                                     Label("Select", systemImage: "checkmark.circle")
                                 }
                             }
                         }
+                    }
                 }
                 .frame(maxWidth: sizeClass == .regular ? 500 : 260, alignment: .leading)
                 Spacer(minLength: 0)
@@ -347,7 +368,7 @@ public struct EventBubbleView: View {
     /// A human message with the desktop's mention/skill tokens rewritten
     /// (`[Mentioned: X|instruction: …]` → `@X`). The tokens are set in
     /// semibold rather than a color: the bubble tint already carries color,
-    /// and weight reads on both the cinnabar and the slate glass.
+    /// and weight reads on both the cinnabar and the pebble glass.
     static func displayText(_ raw: String) -> AttributedString {
         var result = AttributedString()
         for segment in MentionDisplayText.segments(raw) {
@@ -893,10 +914,14 @@ struct ErrorBlockView: View {
             if plain {
                 content.padding(.vertical, 4)
             } else {
+                // Pebble glass, like other people's bubbles: the icon and
+                // text carry the error colour. A cinnabarDeep tint renders
+                // as a solid block on iOS 26 glass and swallows the
+                // same-coloured text.
                 content
                     .padding(12)
                     .liquidGlass(in: RoundedRectangle(cornerRadius: 12),
-                                 tint: Color.amux.cinnabarDeep,
+                                 tint: Color.amux.pebble,
                                  interactive: false)
             }
         }
@@ -978,7 +1003,6 @@ private struct FullscreenImageContext: Identifiable {
 /// Internal, not private: `StreamingDetailView` opens the same viewer for
 /// the files it lists at the end of a turn.
 struct FullScreenSessionImageViewer: View {
-    @Environment(\.dismiss) private var dismiss
     let sessionID: String
     let initialURL: URL
 
@@ -1006,9 +1030,7 @@ struct FullScreenSessionImageViewer: View {
     }
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
-            Color.black.ignoresSafeArea()
-
+        ImageViewerScaffold {
             if allURLs.isEmpty {
                 AsyncImage(url: initialURL) { phase in
                     imagePhaseView(phase)
@@ -1026,18 +1048,6 @@ struct FullScreenSessionImageViewer: View {
                 .tabViewStyle(.page(indexDisplayMode: allURLs.count > 1 ? .always : .never))
                 .ignoresSafeArea()
             }
-
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.title2)
-                    .symbolRenderingMode(.palette)
-                    .foregroundStyle(.white, Color.black.opacity(0.5))
-            }
-            .buttonStyle(.plain)
-            .padding(.top, 56)
-            .padding(.trailing, 20)
         }
         .onAppear { seekToInitial() }
         .onChange(of: allURLs) { _, _ in seekToInitial() }

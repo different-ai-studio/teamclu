@@ -9,13 +9,18 @@ afterEach(() => {
 });
 
 describe("GateHold", () => {
-  it("renders nothing while the startup skeleton still covers the window", () => {
+  it("stays mounted under the startup skeleton so a late cover removal is not a blank window", () => {
     const skeleton = document.createElement("div");
     skeleton.id = "skeleton";
     document.body.appendChild(skeleton);
 
-    const { container } = render(<GateHold />);
-    expect(container).toBeEmptyDOMElement();
+    render(<GateHold />);
+    expect(screen.getByTestId("auth-gate-hold")).toBeInTheDocument();
+
+    // main.tsx removes #skeleton after 20s without a React render. The hold
+    // has to already be in the tree or the window goes blank.
+    skeleton.remove();
+    expect(screen.getByTestId("auth-gate-hold")).toHaveTextContent("正在进入工作区…");
   });
 
   it("shows a loading screen once the skeleton is gone", () => {

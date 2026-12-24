@@ -171,6 +171,21 @@ pub struct TeamSkillRow {
     pub installed: bool,
     #[serde(default)]
     pub installed_version: Option<i64>,
+    /// Who published the row (`createdBy`). Used to resume a first share that
+    /// stored the registry row and then failed before the local install.
+    #[serde(default)]
+    pub created_by: Option<String>,
+}
+
+/// `POST /v1/teams/:id/skill-blobs/prepare`.
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamSkillBlobPrepare {
+    pub content_hash: String,
+    pub size: u64,
+    pub requires_upload: bool,
+    #[serde(default)]
+    pub presigned_put: Option<String>,
 }
 
 /// A short-lived signed URL for one version's package
@@ -275,6 +290,19 @@ pub struct AgentDefaults {
     /// The agent's default workspace UUID (the daemon resolves it to a local
     /// path via `WorkspaceResolver`); `None` when unset.
     pub default_workspace_id: Option<String>,
+}
+
+/// What the Cloud API says about one sender starting a turn on an agent
+/// (docs/specs/2026-12-18-team-agent-access-by-member-and-role-design.md §5.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentUse {
+    /// A team agent the sender may use.
+    Permitted,
+    /// A team agent whose use policy leaves the sender out.
+    Denied,
+    /// Nothing to enforce: a personal agent, which the use policy does not
+    /// govern, or a Cloud API that predates use policies.
+    NotGoverned,
 }
 
 /// Health of the cloud-auth session, surfaced over the local HTTP `/v1/info`
@@ -503,6 +531,46 @@ pub trait Backend: Send + Sync {
         ))
     }
 
+    /// Reserve a content-addressed package blob
+    /// (`POST /v1/teams/:id/skill-blobs/prepare`). The cloud API returns 403
+    /// when the caller is not a member of the team — the same gate desktop
+    /// Share hits before it uploads.
+    async fn prepare_team_skill_blob(
+        &self,
+        _team_id: &str,
+        _content_hash: &str,
+        _size: u64,
+    ) -> BackendResult<TeamSkillBlobPrepare> {
+        Err(BackendError::NotFound(
+            "team skill publish unavailable on this backend".to_string(),
+        ))
+    }
+
+    /// Mark a package blob verified (`POST /v1/teams/:id/skill-blobs/complete`).
+    async fn complete_team_skill_blob(
+        &self,
+        _team_id: &str,
+        _content_hash: &str,
+        _size: u64,
+    ) -> BackendResult<()> {
+        Err(BackendError::NotFound(
+            "team skill publish unavailable on this backend".to_string(),
+        ))
+    }
+
+    /// First publish (`POST /v1/teams/:id/skills`). `body` is the desktop Share
+    /// payload: slug, displayName, summary, category, guidance, changelog,
+    /// contentHash, size, requires.
+    async fn create_team_skill(
+        &self,
+        _team_id: &str,
+        _body: &serde_json::Value,
+    ) -> BackendResult<TeamSkillRow> {
+        Err(BackendError::NotFound(
+            "team skill publish unavailable on this backend".to_string(),
+        ))
+    }
+
     /// Tell the server which version this actor is now on
     /// (`PUT /v1/teams/:id/skills/:slug/install`).
     ///
@@ -590,13 +658,19 @@ pub trait Backend: Send + Sync {
         default_agent_type: Option<&str>,
     ) -> BackendResult<()>;
 
-    /// Look up `agent_member_access.permission_level` for a caller.
-    /// Returns `Some("admin" | "write" | "view")` or `None`.
+    /// The caller's effective level on the agent (`amux.check_agent_permission`):
+    /// `Some("admin" | "prompt")`, or `None` for no use. Org roles and the
+    /// team agent use policy are already folded in.
     async fn check_agent_permission(
         &self,
         agent_id: &str,
         actor_id: &str,
     ) -> BackendResult<Option<String>>;
+
+    /// Whether `actor_id` may start a turn on `agent_id` by mentioning it,
+    /// under the team agent use policy. Read from the same permission endpoint
+    /// as [`Self::check_agent_permission`].
+    async fn agent_use(&self, agent_id: &str, actor_id: &str) -> BackendResult<AgentUse>;
 
     /// Touch `actor_last_active` for the current daemon actor.
     async fn heartbeat(&self) -> BackendResult<()>;
@@ -661,6 +735,17 @@ pub trait Backend: Send + Sync {
         &self,
         session_id: &str,
     ) -> BackendResult<BackendSessionAndParticipants>;
+
+    /// Whether a cloud session row can back a cron job's shared thread.
+    async fn cron_reuse_session_eligible(
+        &self,
+        session_id: &str,
+        team_id: &str,
+        cron_job_id: &str,
+    ) -> BackendResult<bool> {
+        let _ = (session_id, team_id, cron_job_id);
+        Ok(false)
+    }
 
     /// Paginated sessions for the calling actor (`GET /v1/sessions?kind=regular`).
     /// Excludes archived and cron sessions server-side; used for offline catch-up

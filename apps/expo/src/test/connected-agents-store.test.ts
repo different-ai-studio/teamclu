@@ -14,6 +14,7 @@ function fakeApi(agents: ConnectedAgent[]): AgentAccessApi {
     revokeAuthorizedHuman: vi.fn().mockResolvedValue(undefined),
     canManageAgent: vi.fn().mockResolvedValue(false),
     agentAccessRole: vi.fn().mockResolvedValue(null),
+    mintManagementGrant: vi.fn(),
   };
 }
 

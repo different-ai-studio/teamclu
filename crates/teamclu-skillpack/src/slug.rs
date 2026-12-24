@@ -36,6 +36,9 @@ pub fn skill_slug_is_publishable(slug: &str) -> bool {
 }
 
 /// `Err` when the id must not become a path. Installers call this.
+///
+/// A Windows device name that is already in the registry still installs.
+/// New publishes must use [`assert_publishable_slug`], which rejects them.
 pub fn validate_skill_slug(slug: &str) -> Result<(), &'static str> {
     if skill_slug_is_installable(slug) {
         Ok(())
@@ -44,6 +47,40 @@ pub fn validate_skill_slug(slug: &str) -> Result<(), &'static str> {
     } else {
         Err("slug must be 2-64 letters or digits, any language, NFC, with hyphens only in the middle")
     }
+}
+
+pub const PUBLISH_SLUG_INVALID: &str =
+    "slug must be 2-64 letters or digits, any language, NFC, with hyphens only in the middle";
+pub const PUBLISH_SLUG_RESERVED: &str =
+    "slug is reserved on Windows and cannot be a skill folder name";
+
+/// NFC, trimmed, ASCII letters lowercased.
+///
+/// `Deploy-Check` and `deploy-check` are one directory on macOS and Windows.
+/// Chinese is unchanged. This is the registry id desktop Share stores.
+pub fn canonical_publish_slug(raw: &str) -> String {
+    let nfc: String = raw.trim().nfc().collect();
+    nfc.chars()
+        .map(|ch| {
+            if ch.is_ascii_uppercase() {
+                ch.to_ascii_lowercase()
+            } else {
+                ch
+            }
+        })
+        .collect()
+}
+
+/// Refuse a new registry id. Unlike [`validate_skill_slug`], a Windows
+/// device name is an error here even when an old row could still be installed.
+pub fn assert_publishable_slug(slug: &str) -> Result<(), &'static str> {
+    if skill_slug_is_publishable(slug) {
+        return Ok(());
+    }
+    if slug_shape_ok(slug) && is_windows_reserved(slug) {
+        return Err(PUBLISH_SLUG_RESERVED);
+    }
+    Err(PUBLISH_SLUG_INVALID)
 }
 
 fn is_legacy_ascii(slug: &str) -> bool {
@@ -169,6 +206,25 @@ mod tests {
         }
         assert!(validate_skill_slug("..").is_err());
         assert!(validate_skill_slug("a/b").is_err());
+    }
+
+    #[test]
+    fn publish_canonicalizes_ascii_case_and_rejects_device_names() {
+        assert_eq!(canonical_publish_slug("  Deploy-Check  "), "deploy-check");
+        assert_eq!(canonical_publish_slug(CHINESE), CHINESE);
+        assert_eq!(canonical_publish_slug(" CON "), "con");
+        assert!(assert_publishable_slug("deploy-check").is_ok());
+        assert!(assert_publishable_slug(CHINESE).is_ok());
+        assert_eq!(
+            assert_publishable_slug("con"),
+            Err(super::PUBLISH_SLUG_RESERVED)
+        );
+        assert_eq!(
+            assert_publishable_slug("a/b"),
+            Err(super::PUBLISH_SLUG_INVALID)
+        );
+        // Installers still accept a device name that is already stored.
+        assert!(validate_skill_slug("con").is_ok());
     }
 
     #[test]

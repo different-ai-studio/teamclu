@@ -276,6 +276,29 @@ export function makeSlsOps(client: any, cfg: AppsSlsConfig) {
       return (resp?.body?.data ?? []) as SlsRow[];
     },
 
+    /** Observability pages retain SLS completeness metadata and use explicit search pagination. */
+    async fetchLogPage(args: {
+      topic: string;
+      from: number;
+      to: number;
+      line: number;
+      offset: number;
+    }): Promise<{ rows: SlsRow[]; complete: boolean }> {
+      const { body, headers } = await client.getLogs(
+        cfg.project,
+        cfg.logstore,
+        new $sls.GetLogsRequest({
+          ...args,
+          line: Math.min(args.line, MAX_LINES_PER_CALL),
+          query: "*",
+          reverse: true,
+          isAccurate: true,
+        }),
+      );
+      const progress = body?.meta?.progress ?? headers?.["x-log-progress"];
+      return { rows: body?.data ?? [], complete: String(progress).toLowerCase() === "complete" };
+    },
+
     /** Read a whole time window for one topic, up to `maxRows`. */
     async fetchWindow(args: FetchWindowArgs): Promise<SlsRow[]> {
       const out: SlsRow[] = [];

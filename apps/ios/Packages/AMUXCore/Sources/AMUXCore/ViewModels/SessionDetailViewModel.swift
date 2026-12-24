@@ -671,6 +671,68 @@ public final class SessionDetailViewModel {
         }
     }
 
+    // MARK: - Permission mode
+
+    /// The mode the user chose for this session; nil when never chosen on
+    /// this device (the daemon then decides — its record, then its default).
+    public var permissionMode: SessionPermissionMode? {
+        guard let session else { return nil }
+        if let mode = SessionPermissionMode(wire: session.permissionMode) { return mode }
+        // Rows from before `permissionMode`: the old local toggle was the
+        // only way to pick full access.
+        return session.autoApprovePermissions ? .fullAccess : nil
+    }
+
+    /// The mode the agents sheet shows: the chosen one, else ask.
+    public var displayedPermissionMode: SessionPermissionMode { permissionMode ?? .ask }
+
+    /// Applies `mode` to every agent of this session. Stored on the session
+    /// first so the sheet reflects it at once and the next runtime start
+    /// carries it; then sent live to each agent's daemon. A daemon that holds
+    /// no runtime for the session (cold) rejects it — that is not a failure,
+    /// the start path delivers it. A daemon whose own rules force another
+    /// mode (channel sessions are always full access) wins.
+    public func setPermissionMode(_ mode: SessionPermissionMode) {
+        guard let binding = sessionBinding else { return }
+        let session = binding.session
+        storePermissionMode(mode, on: session, context: binding.modelContext)
+
+        let sessionID = session.sessionId
+        let actorIDs = Array(Set(memberSheetAgents.map(\.id) + agentChipParticipants.map(\.id)))
+            .filter { !$0.isEmpty }
+        guard let teamcluService, !sessionID.isEmpty, !actorIDs.isEmpty else { return }
+
+        Task { [weak self] in
+            var effective: SessionPermissionMode?
+            await withTaskGroup(of: (Bool, SessionPermissionMode?, String).self) { group in
+                for actorID in actorIDs {
+                    group.addTask {
+                        await teamcluService.sessionPermissionModeRpc(
+                            targetActorID: actorID, sessionID: sessionID, mode: mode)
+                    }
+                }
+                for await (accepted, applied, error) in group {
+                    if accepted, let applied, applied != mode { effective = applied }
+                    if !accepted {
+                        print("[SessionDetailVM] setPermissionMode not applied live: \(error)")
+                    }
+                }
+            }
+            guard let self else { return }
+            if let effective, let binding = self.sessionBinding, binding.session.sessionId == sessionID {
+                self.storePermissionMode(effective, on: binding.session, context: binding.modelContext)
+            }
+        }
+    }
+
+    private func storePermissionMode(_ mode: SessionPermissionMode, on session: Session, context: ModelContext) {
+        session.permissionMode = mode.wireValue
+        // The client-side fallback: answers requests from a daemon that has
+        // not applied the mode, while this session is open.
+        session.autoApprovePermissions = mode == .fullAccess
+        try? context.save()
+    }
+
     /// Session agents named inline as `@Name` in `text` — the desktop's
     /// send-time resolution. An `@Name` typed without the picker (a CJK IME
     /// often never surfaces it) used to leave the chip unlit and
@@ -1072,10 +1134,14 @@ public final class SessionDetailViewModel {
     /// Adds an agent to the session and starts a runtime for it on the agent's
     /// daemon. Order matches NewSessionSheet's flow: insert participant first,
     /// then RPC into the daemon to spawn its runtime, then refresh the sheet.
+    /// `modelID` nil = the agent's default. `permissionMode` is what was
+    /// picked when inviting this agent; nil falls back to the session's mode.
     public func addAgent(actorID: String,
                          workspaceID: String,
                          worktreePath: String,
-                         agentType: Amux_AgentType) async {
+                         agentType: Amux_AgentType,
+                         modelID: String? = nil,
+                         permissionMode: SessionPermissionMode? = nil) async {
         guard let session else { return }
         let sessionID = session.sessionId
         guard !sessionID.isEmpty else { return }
@@ -1125,7 +1191,9 @@ public final class SessionDetailViewModel {
                 workspaceId: workspaceID,
                 worktree: worktreePath,
                 sessionId: sessionID,
-                initialPrompt: ""
+                initialPrompt: "",
+                permissionMode: permissionMode ?? self.permissionMode,
+                modelID: modelID ?? ""
             )
             if case .rejected(let reason, _) = outcome {
                 print("[SessionDetailVM] addAgent: runtimeStart rejected: \(reason)")
@@ -1225,7 +1293,8 @@ public final class SessionDetailViewModel {
                 worktree: worktreePath,
                 sessionId: sessionID,
                 initialPrompt: "",
-                resetBackendBinding: true
+                resetBackendBinding: true,
+                permissionMode: self.permissionMode
             )
             if case .rejected(let reason, _) = outcome {
                 print("[SessionDetailVM] restartAgent: runtimeStart rejected: \(reason)")
@@ -1997,28 +2066,45 @@ public final class SessionDetailViewModel {
     /// account sent from the desktop through. A content+type fallback is
     /// used only when the id cannot decide (no id, or currentHumanActorId not
     /// resolved yet).
+    /// `attachments` from a live message's `metadata_json`; empty when the
+    /// producer wrote none or the JSON does not parse.
+    static func structuredAttachments(inMetadataJSON json: String) -> [MessageAttachment] {
+        guard !json.isEmpty, let data = json.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = object["attachments"],
+              let listData = try? JSONSerialization.data(withJSONObject: list)
+        else { return [] }
+        return (try? JSONDecoder().decode([MessageAttachment].self, from: listData)) ?? []
+    }
+
     private func handleIncomingChatMessage(_ message: Teamclu_Message, modelContext: ModelContext) {
         // Pre-filters: only render text messages, and drop our own
         // loopbacks + content-equal duplicates before feeding the
         // reducer so its identity-dedup doesn't conflate a fresh
         // message with a re-arrival under a different messageID.
         if message.kind == .agentReply {
-            // Not drawn (the ACP output is the bubble); only its row id is
-            // taken, so the reply can be quoted and rated without a reload.
+            // Not drawn (the ACP output is the bubble); its row id and files
+            // are taken, so the reply can be quoted and rated, and shows its
+            // attachments, without a reload.
             guard !message.messageID.isEmpty, !message.senderActorID.isEmpty else { return }
             let dirty = applyTimelineInput(
                 .persistedReply(PersistedReplyInput(
                     messageID: message.messageID,
                     senderActorID: message.senderActorID,
                     content: message.content,
-                    turnID: message.turnID.isEmpty ? nil : message.turnID
+                    turnID: message.turnID.isEmpty ? nil : message.turnID,
+                    attachments: Self.structuredAttachments(inMetadataJSON: message.metadataJson)
                 )),
                 modelContext: modelContext
             )
             if dirty { recomputeGroups() }
             return
         }
-        guard message.kind == .text else { return }
+        // A `system` message is a daemon notice (a mention it could not
+        // deliver, an approval nobody answered). Dropping it left the sender
+        // with no reply at all while the session list showed the notice.
+        let isSystemNotice = message.kind == .system
+        guard message.kind == .text || isSystemNotice else { return }
         // An app page's action (kind `app_action` in the database) reaches
         // live as text with no sender, which would draw as the reader's own
         // bubble. History skips the kind, so live does too until it has a
@@ -2051,7 +2137,13 @@ public final class SessionDetailViewModel {
                 createdAt: message.createdAt > 0
                     ? Date(timeIntervalSince1970: TimeInterval(message.createdAt))
                     : .now,
-                replyToMessageID: message.replyToMessageID.isEmpty ? nil : message.replyToMessageID
+                replyToMessageID: message.replyToMessageID.isEmpty ? nil : message.replyToMessageID,
+                isSystemNotice: isSystemNotice,
+                attachments: MessageFiles.resolve(
+                    content: content,
+                    attachments: Self.structuredAttachments(inMetadataJSON: message.metadataJson),
+                    attachmentURLs: message.attachmentUrls
+                )
             )),
             modelContext: modelContext
         )
@@ -2064,11 +2156,23 @@ public final class SessionDetailViewModel {
     /// replay: no auto-approve, no "agent working" heartbeat, and the reducer
     /// drops a request it already holds. A later resolution arrives on the
     /// live topic this view is subscribed to.
-    public func restorePendingPermissions(from attachments: [AgentAttachment], modelContext: ModelContext) {
+    ///
+    /// The other direction too: a request this device holds as unanswered
+    /// that its agent's presence no longer lists was answered elsewhere,
+    /// timed out or cancelled while the resolution went by unseen (QoS0, app
+    /// in the background). It is closed with an unknown outcome; left open it
+    /// kept a dead Approve card in the chat and held the Live Activity at
+    /// "Needs your approval" for every later turn.
+    public func restorePendingPermissions(from attachments: [AgentAttachment],
+                                          modelContext: ModelContext,
+                                          now: Date = .now) {
         guard let sessionID = session?.sessionId else { return }
         var dirty = false
+        var pendingByAgent: [String: Set<String>] = [:]
         for attachment in attachments where attachment.sessionID == sessionID {
+            var pending = pendingByAgent[attachment.actorID] ?? []
             for record in attachment.pendingPermissions where !record.requestID.isEmpty {
+                pending.insert(record.requestID)
                 if handleAcpEvent(record.acpEvent,
                                   sequence: 0,
                                   runtimeID: attachment.actorID,
@@ -2077,12 +2181,38 @@ public final class SessionDetailViewModel {
                     dirty = true
                 }
             }
+            pendingByAgent[attachment.actorID] = pending
+        }
+        // Only agents whose presence this device holds, and only requests
+        // older than the grace: a live request can land a moment before the
+        // retained presence that lists it.
+        let stale = timelineState.entries.compactMap { entry -> String? in
+            guard entry.eventType == "permission_request", !entry.isComplete,
+                  let requestID = entry.toolID, !requestID.isEmpty,
+                  let agent = entry.senderActorID, let pending = pendingByAgent[agent],
+                  !pending.contains(requestID),
+                  now.timeIntervalSince(entry.timestamp) > Self.stalePermissionGrace
+            else { return nil }
+            return requestID
+        }
+        for requestID in stale {
+            permissionOptionsByRequestID[requestID] = nil
+            if applyTimelineInput(
+                .permissionResolution(PermissionResolutionInput(requestID: requestID, granted: nil)),
+                modelContext: modelContext
+            ) {
+                dirty = true
+            }
         }
         if dirty {
             try? modelContext.save()
             recomputeGroups()
         }
     }
+
+    /// How old an unanswered request must be before its absence from the
+    /// agent's presence counts as "no longer pending".
+    static let stalePermissionGrace: TimeInterval = 30
 
     /// Whether a live message's metadata marks it as an app page's action.
     nonisolated static func isAppActionMetadata(_ json: String) -> Bool {
@@ -2500,8 +2630,14 @@ public final class SessionDetailViewModel {
     public func seedFromSupabaseMessages(modelContext: ModelContext) async {
         guard let session else { return }
         // Fixture sessions are local only; a fetch would 404 and add network
-        // noise to exactly the numbers they exist to measure.
-        guard !PerfFixtures.isFixture(session.sessionId) else { return }
+        // noise to exactly the numbers they exist to measure. The seeded ones
+        // stand in for the network with their own history, late.
+        if let spec = PerfFixtures.spec(for: session.sessionId) {
+            #if DEBUG
+            await _seedPerfFixture(spec, modelContext: modelContext)
+            #endif
+            return
+        }
         guard let repo = messagesRepository else { return }
         // Own key per run: the open-time seed and the subscribe-time seed
         // can overlap, and must not end each other's interval.
@@ -2579,6 +2715,7 @@ public final class SessionDetailViewModel {
             // to "user_message" still rehydrate. Drop once those rows
             // age out.
             case "user_message", "user_prompt", "text": kind = .userPrompt
+            case "system": kind = .systemNotice
             // Everything else, `app_action` included, has no view here.
             default: continue
             }
@@ -2658,6 +2795,12 @@ public final class SessionDetailViewModel {
     /// so they land in the local cache and are there next time offline. A
     /// failed fetch keeps the cursor, so the next scroll to the top retries.
     public func loadOlderHistory(modelContext: ModelContext) async {
+        #if DEBUG
+        if let session, let spec = PerfFixtures.spec(for: session.sessionId), spec.olderPageTurns > 0 {
+            await _loadOlderPerfPage(spec, modelContext: modelContext)
+            return
+        }
+        #endif
         guard let session, let repo = messagesRepository,
               let cursor = olderHistoryCursor, !isLoadingOlderHistory else { return }
         isLoadingOlderHistory = true
@@ -4204,11 +4347,51 @@ extension SessionDetailViewModel {
     #if DEBUG
     /// Fills this session with `PerfFixtures.history` through the reducer, so
     /// the rows are the ones a real seed leaves behind.
-    public func _installPerfFixture(turns: Int, modelContext: ModelContext) {
-        _ = applyTimelineInputs(PerfFixtures.history(turns: turns).map { .historyMessage($0) },
+    public func _installPerfFixture(turns: Int, cachedTurns: Int? = nil, cachedNewest: Bool = false,
+                                    modelContext: ModelContext) {
+        let history = PerfFixtures.history(turns: turns)
+        let count = (cachedTurns ?? turns) * 2
+        let rows = cachedNewest ? Array(history.suffix(count)) : Array(history.prefix(count))
+        _ = applyTimelineInputs(rows.map { .historyMessage($0) },
                                 modelContext: modelContext)
         try? modelContext.save()
         recomputeGroups()
+    }
+
+    /// The network seed of a seeded fixture: its full history, after the
+    /// spec's delay, through the same apply as a real page.
+    private func _seedPerfFixture(_ spec: PerfFixtures.Spec, modelContext: ModelContext) async {
+        if spec.olderPageTurns > 0, !hasResolvedOlderHistoryCursor {
+            // The cursor is the oldest loaded turn's index.
+            hasResolvedOlderHistoryCursor = true
+            let oldestLoaded = spec.turns - spec.cachedTurns
+            olderHistoryCursor = oldestLoaded > 0 ? String(oldestLoaded) : nil
+            hasOlderHistory = oldestLoaded > 0
+        }
+        guard let delay = spec.seedDelay else { return }
+        try? await Task.sleep(for: delay)
+        if Task.isCancelled { return }
+        if !hasResolvedOlderHistoryCursor {
+            hasResolvedOlderHistoryCursor = true
+            hasOlderHistory = false
+        }
+        let inputs = PerfFixtures.history(turns: spec.turns).map { TimelineInput.historyMessage($0) }
+        if applyTimelineInputs(inputs, modelContext: modelContext) { recomputeGroups() }
+    }
+
+    /// An older-history page of a paged fixture: the `olderPageTurns` turns
+    /// before the cursor, a moment later, through the same apply as a page.
+    private func _loadOlderPerfPage(_ spec: PerfFixtures.Spec, modelContext: ModelContext) async {
+        guard let cursor = olderHistoryCursor, let end = Int(cursor), !isLoadingOlderHistory else { return }
+        isLoadingOlderHistory = true
+        defer { isLoadingOlderHistory = false }
+        // Long enough for a UI test to note where the rows sit first.
+        try? await Task.sleep(for: .seconds(3))
+        let start = max(0, end - spec.olderPageTurns)
+        let page = PerfFixtures.history(turns: spec.turns)[(start * 2)..<(end * 2)]
+        if applyTimelineInputs(page.map { .historyMessage($0) }, modelContext: modelContext) { recomputeGroups() }
+        olderHistoryCursor = start > 0 ? String(start) : nil
+        hasOlderHistory = start > 0
     }
 
     /// Plays `PerfFixtures.streamedTurn` through the live-envelope path —

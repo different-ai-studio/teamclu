@@ -107,6 +107,8 @@ const DYNAMIC_PREFIXES = [
   // Keyed by the reason a provider key is benched (exhausted | rate_limited |
   // invalid) in ProviderKeysSection.
   'settings.providerKeys.class.',
+  // Team gateway tier detail in the shared model picker, keyed by default|pro|max.
+  'chat.agentSelector.teamTier.',
 ]
 // i18next plural/context suffixes resolve from the base key at runtime.
 const PLURAL_SUFFIX = /_(plural|one|two|few|many|other|zero|\d+)$/

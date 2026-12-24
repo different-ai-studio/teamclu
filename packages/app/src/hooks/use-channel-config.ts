@@ -8,6 +8,7 @@
  */
 import * as React from 'react'
 import { toast } from 'sonner'
+import { describeChannelError } from '@/stores/channels/describe-error'
 import i18n from '@/lib/i18n'
 
 interface GatewayStatusLike {
@@ -124,7 +125,7 @@ export function useChannelConfig<TConfig extends object>(
       toast.success(i18n.t('settings.channels.saveSuccess', 'Changes saved'))
     } catch (err) {
       toast.error(i18n.t('settings.channels.saveError', 'Failed to save changes'), {
-        description: err instanceof Error ? err.message : undefined,
+        description: err instanceof Error ? describeChannelError(err) : undefined,
       })
     } finally {
       setIsSaving(false)

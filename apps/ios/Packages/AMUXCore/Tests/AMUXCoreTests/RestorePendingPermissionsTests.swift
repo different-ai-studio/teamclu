@@ -56,4 +56,46 @@ struct RestorePendingPermissionsTests {
         #expect(vm.permissionOptionsByRequestID["r1"]?.first?.kind == "allow_once")
         #expect(!vm.isAgentWorking, "a restored approval is not a sign of new work")
     }
+
+    @Test("an approval the presence stops listing closes with an unknown outcome, after the grace")
+    func prunesStale() throws {
+        let container = try ModelContainer(
+            for: AgentEvent.self, Session.self, SessionMessage.self, AgentAttachment.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+        )
+        let ctx = ModelContext(container)
+        let session = Session(sessionId: sessionID, teamId: "team-1")
+        ctx.insert(session)
+        try ctx.save()
+        let mqtt = MQTTService()
+        let vm = SessionDetailViewModel(runtime: nil, mqtt: mqtt, hub: MQTTMessageHub(mqtt: mqtt),
+                                        teamID: "team-1", peerId: "peer", session: session)
+        vm._test_start(modelContext: ctx)
+
+        let pending = AgentAttachment(
+            actorID: "agent-1", sessionID: sessionID,
+            pendingPermissionsJSON: PendingPermissionRecord.encode([request("r1")])
+        )
+        let otherAgent = AgentAttachment(
+            actorID: "agent-2", sessionID: sessionID,
+            pendingPermissionsJSON: PendingPermissionRecord.encode([request("r2")])
+        )
+        vm.restorePendingPermissions(from: [pending, otherAgent], modelContext: ctx)
+
+        // agent-1 answered elsewhere; agent-2's presence is gone from this device.
+        let answered = AgentAttachment(actorID: "agent-1", sessionID: sessionID)
+        func card(_ id: String) -> AgentEvent? {
+            vm.events.first { $0.eventType == "permission_request" && $0.toolId == id }
+        }
+
+        vm.restorePendingPermissions(from: [answered], modelContext: ctx, now: .now)
+        #expect(card("r1")?.isComplete != true, "a request inside the grace stays open")
+
+        vm.restorePendingPermissions(from: [answered], modelContext: ctx,
+                                     now: .now.addingTimeInterval(SessionDetailViewModel.stalePermissionGrace + 5))
+        #expect(card("r1")?.isComplete == true)
+        #expect(card("r1")?.success == nil, "outcome unknown: neither allowed nor denied")
+        #expect(vm.permissionOptionsByRequestID["r1"] == nil)
+        #expect(card("r2")?.isComplete != true, "no presence for agent-2 here: left alone")
+    }
 }

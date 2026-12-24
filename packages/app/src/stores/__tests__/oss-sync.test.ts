@@ -42,6 +42,7 @@ function resetState() {
     pushed: 0,
     conflicts: 0,
     lastError: null,
+    quotaExceeded: null,
   })
 }
 
@@ -85,6 +86,38 @@ describe('useOssSyncStore', () => {
       expect(state.pushed).toBe(1)
       expect(state.conflicts).toBe(0)
       expect(state.lastError).toBeNull()
+      expect(state.quotaExceeded).toBeNull()
+    })
+
+    it('keeps a quota ceiling and clears it when the next status omits it', async () => {
+      mockInvoke.mockResolvedValueOnce({
+        mode: 'oss',
+        lastSyncAt: '2026-05-27T12:00:00Z',
+        syncing: false,
+        lastError: null,
+        pulled: 0,
+        pushed: 0,
+        conflicts: 0,
+        quotaExceeded: { kind: 'bytes', used: 2147485553, limit: 2147483648 },
+      })
+      await useOssSyncStore.getState().refresh('/workspace/path')
+      expect(useOssSyncStore.getState().quotaExceeded).toEqual({
+        kind: 'bytes',
+        used: 2147485553,
+        limit: 2147483648,
+      })
+
+      mockInvoke.mockResolvedValueOnce({
+        mode: 'oss',
+        lastSyncAt: '2026-05-27T12:05:00Z',
+        syncing: false,
+        lastError: null,
+        pulled: 0,
+        pushed: 1,
+        conflicts: 0,
+      })
+      await useOssSyncStore.getState().refresh('/workspace/path')
+      expect(useOssSyncStore.getState().quotaExceeded).toBeNull()
     })
 
     it('sets lastError on failure', async () => {

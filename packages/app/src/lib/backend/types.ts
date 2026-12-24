@@ -4,6 +4,7 @@ import type { TeamMcpBackend } from "@/lib/backend/cloud-api/team-mcp";
 import type { CapabilityPacksBackend } from "@/lib/backend/cloud-api/capability-packs";
 import type { KnowledgeAclBackend } from "@/lib/backend/cloud-api/knowledge-acl";
 import type { DocumentLibrariesBackend } from "@/lib/backend/cloud-api/document-libraries";
+import type { DocumentTrashBackend } from "@/lib/backend/cloud-api/document-trash";
 import type { WikiMaintainerBackend } from "@/lib/backend/cloud-api/wiki-maintainer";
 import type { TeamEnvSecretsBackend } from "@/lib/backend/cloud-api/team-env-secrets";
 import type { MemberRoleRef, OrgRolesBackend } from "@/lib/backend/cloud-api/org-roles";
@@ -98,6 +99,13 @@ export interface MyIdentity {
   isCurrent: boolean;
 }
 
+export type WecomAccountLinkStatus = {
+  enabled: boolean;
+  binding: { companyName: string | null; maskedMemberId: string; linkedAt: string } | null;
+};
+
+export type StepUpChallenge = { flowId: string; challengeId: string; maskedEmail: string };
+
 export interface AuthBackend {
   getSession(): Promise<AuthSession | null>;
   onAuthStateChange(listener: (session: AuthSession | null) => void): Unsubscribe;
@@ -120,6 +128,18 @@ export interface AuthBackend {
    * the proof; the previous password is not sent.
    */
   updatePassword(password: string): Promise<void>;
+  /** Current account only. The optional module is absent on older clients or backends. */
+  wecomLink?: {
+    status(): Promise<WecomAccountLinkStatus>;
+    authorize(): Promise<{ url: string }>;
+    sendUnlinkCode(): Promise<{ flowId: string; challengeId: string; maskedEmail: string }>;
+    unlink(input: { flowId: string; challengeId: string; code: string }): Promise<void>;
+  };
+  /** Mailbox re-verification for sessions minted by WeCom sign-in. */
+  stepUp?: {
+    sendCode(): Promise<StepUpChallenge>;
+    verify(input: { flowId: string; challengeId: string; code: string }): Promise<void>;
+  };
   claimInvite(token: string): Promise<AuthClaimResult>;
   /** Invites matched to the signed-in user's verified email/phone. */
   listPendingInvites(): Promise<PendingInvite[]>;
@@ -138,6 +158,30 @@ export interface AuthBackend {
   webHandoffUrl(url: string): Promise<string | null>;
   /** Redeem a one-time partner login handoff code (`POST /v1/auth/sso/handoff/redeem`). */
   redeemLoginHandoff?(code: string): Promise<AuthSession | null>;
+  /** Device login (#2322): open a QR code another device of this account can
+   *  scan (POST /v1/auth/device-login). */
+  startDeviceLogin(): Promise<DeviceLoginTicket>;
+  /** Where a device login stands (GET /v1/auth/device-login/:id). */
+  getDeviceLogin(id: string): Promise<DeviceLoginState>;
+  /** Approve (with the 2-digit number the scanning phone shows) or deny the
+   *  device that scanned it. A wrong number denies the login: mismatch true. */
+  decideDeviceLogin(id: string, approve: boolean, matchCode?: string): Promise<{ status: string; mismatch: boolean }>;
+}
+
+export interface DeviceLoginTicket {
+  id: string;
+  /** The QR payload, `teamclu://device-login?code=…`. */
+  qr: string;
+  expiresAt: string;
+}
+
+export type DeviceLoginStatus = "pending" | "claimed" | "approved" | "denied" | "consumed" | "expired";
+
+export interface DeviceLoginState {
+  status: DeviceLoginStatus;
+  /** The phone that scanned it, e.g. "iPhone"; set once claimed. */
+  deviceLabel: string | null;
+  expiresAt: string;
 }
 
 export interface SessionListEntry {
@@ -238,6 +282,8 @@ export interface SessionDetailRow {
   thread_root_message_id?: string | null;
   created_at: string | null;
   updated_at: string | null;
+  /** Set when archived; absent on older FC responses (treat as live). */
+  archived_at?: string | null;
 }
 
 export interface SessionsBackend {
@@ -585,6 +631,9 @@ export interface TeamCredits {
   balanceCredits: number;
   usedCredits: number;
   period: { range: string; startUtc: string; endUtc: string };
+  /** True when the wallet is below the low-balance threshold. */
+  lowBalance?: boolean;
+  lowBalanceThresholdCredits?: number | null;
 }
 
 export interface CreditLedgerEntry {
@@ -825,17 +874,28 @@ export interface ConnectedAgentRow extends ActorDirectoryEntry {
   permission_level?: string | null;
   visibility?: string | null;
   is_owner?: boolean | null;
+  /** The caller may edit who can use this agent (owner, its managers, team owner/admin). */
+  can_manage?: boolean | null;
 }
 
-export interface AgentAccessBackendRow {
-  id: string;
+export type AgentAccessLevel = "prompt" | "admin";
+
+/** `GET /v1/agents/:id/access-policy` — readable by the agent's managers only. */
+export interface AgentAccessPolicy {
   agentId: string;
-  memberId: string;
-  memberName: string;
-  permissionLevel: "view" | "prompt" | "admin";
-  grantedByMemberId: string | null;
-  createdAt: string;
-  updatedAt: string;
+  visibility: "personal" | "team";
+  mode: "everyone" | "restricted";
+  owner: { actorId: string; displayName: string | null };
+  members: Array<{ actorId: string; displayName: string | null; level: AgentAccessLevel }>;
+  roles: Array<{ roleId: string; code: string; name: string; status: string; level: AgentAccessLevel }>;
+  canEdit: boolean;
+}
+
+/** `PUT /v1/agents/:id/access-policy` — replaces the whole grant set. */
+export interface AgentAccessPolicyUpdate {
+  mode: "everyone" | "restricted";
+  members: Array<{ actorId: string; level: AgentAccessLevel }>;
+  roles: Array<{ roleId: string; level: AgentAccessLevel }>;
 }
 
 export interface TeamMemberOptionBackendRow {
@@ -930,17 +990,11 @@ export interface ActorsBackend {
     defaultAgentType?: string | null;
     defaultWorkspaceId?: string | null;
   }): Promise<void>;
-  listAgentAccess(agentId: string): Promise<AgentAccessBackendRow[]>;
+  getAgentAccessPolicy(agentId: string): Promise<AgentAccessPolicy>;
+  setAgentAccessPolicy(agentId: string, update: AgentAccessPolicyUpdate): Promise<AgentAccessPolicy>;
   listTeamMembersForAccess(teamId: string): Promise<TeamMemberOptionBackendRow[]>;
   /** Members and agents of the team, for the app access picker. */
   listTeamActorsForAppAccess(teamId: string): Promise<AppAccessCandidate[]>;
-  upsertAgentAccess(input: {
-    agentId: string;
-    memberId: string;
-    permissionLevel: "view" | "prompt" | "admin";
-    grantedByMemberId: string | null;
-  }): Promise<void>;
-  removeAgentAccess(accessId: string): Promise<void>;
   makeAgentPersonal(agentActorId: string): Promise<void>;
   /** Returns the calling member's default agent id for a team (null if unset). */
   getMemberDefaultAgent(teamId: string): Promise<string | null>;
@@ -1321,6 +1375,9 @@ export interface AppUndeployOperation {
 export interface AppUndeployResult { app: AppRow; operation: AppUndeployOperation }
 
 export interface AppRow {
+  copyDeploymentPending?: true;
+  /** Direct target admins only, from the pinned snapshot while setup is pending. */
+  copyPendingMigrationNames?: string[];
   canManageDeployment?: boolean;
   undeployOperation?: AppUndeployOperation;
   id: string;
@@ -1567,6 +1624,27 @@ export interface AppDataTable {
   editable: boolean;
 }
 
+export interface AppDataTableDetails {
+  table: AppDataTable;
+  indexes: Array<{ name: string; definition: string }>;
+}
+
+export interface AppDataSqlInput {
+  operationId: string;
+  mode: "query" | "estimate";
+  sql: string;
+}
+
+export type AppDataSqlResult =
+  | {
+    mode: "query";
+    columns: string[];
+    rows: Array<Array<string | null>>;
+    truncated: boolean;
+    elapsedMs: number;
+  }
+  | { mode: "estimate"; plan: unknown[]; elapsedMs: number };
+
 export interface AppDataRowsPage {
   table: string;
   columns: AppDataColumn[];
@@ -1607,6 +1685,124 @@ export interface AppLogEntry {
   method?: string | null;
   path?: string | null;
   coldStart?: boolean | null;
+}
+
+export interface AppRdsWindow {
+  from: string;
+  to: string;
+}
+
+export interface AppRdsSeries {
+  name: string;
+  sourceKey: string;
+  unit: string;
+  granularitySeconds: number | null;
+  points: { at: string; value: number }[];
+}
+
+export interface AppRdsSlowSample {
+  at: string;
+  templateId: string | null;
+  template: string | null;
+  sql: string | null;
+  durationMs: number | null;
+}
+
+export interface AppRdsObservability {
+  window: AppRdsWindow;
+  observedAt: string;
+  metrics: {
+    scope: "shared_rds_instance";
+    instanceId: string;
+    status: "available" | "unavailable";
+    series: AppRdsSeries[];
+    unavailable: string[];
+  };
+  capacity: { min: number | null; max: number | null };
+  slow: {
+    status: "available" | "partial" | "unavailable";
+    samples: AppRdsSlowSample[];
+  };
+}
+
+export interface AppFcQuery {
+  kind: AppFcEntry["kind"];
+  from: string;
+  to: string;
+  limit?: number;
+  cursor?: string;
+  instanceId?: string;
+  requestId?: string;
+  path?: string;
+  statusCode?: number;
+  coldStart?: boolean;
+  minExecutionMs?: number;
+  qualifier?: string;
+  eventType?: string;
+}
+
+export interface AppFcInvocation {
+  kind: "invocations";
+  ts: string;
+  requestId: string;
+  instanceId?: string;
+  startedAt?: string;
+  executionStartedAt?: string;
+  endedAt?: string;
+  endEstimated?: boolean;
+  scheduleMs?: number;
+  executionMs?: number;
+  durationMs?: number;
+  path?: string;
+  method?: string;
+  statusCode?: number;
+  coldStart?: boolean;
+  coldStartMs?: number;
+  functionError?: boolean;
+  errorType?: string;
+  qualifier?: string;
+  versionId?: string;
+  invocationType?: string;
+  retryCount?: number;
+  memoryUsageMB?: number;
+  memoryMB?: number;
+}
+
+export interface AppFcInstanceMetric {
+  kind: "instance-metrics";
+  ts: string;
+  instanceId: string;
+  agePeriodSeconds?: number;
+  cpuPercent?: number;
+  cpuQuotaPercent?: number;
+  memoryUsageMB?: number;
+  memoryLimitMB?: number;
+  concurrentRequests?: number;
+  rxBytes?: number;
+  txBytes?: number;
+  rxTotalBytes?: number;
+  txTotalBytes?: number;
+}
+
+export interface AppFcInstanceEvent {
+  kind: "instance-events";
+  ts: string;
+  instanceId: string;
+  eventType: string;
+  reason?: string;
+}
+
+export type AppFcEntry = AppFcInvocation | AppFcInstanceMetric | AppFcInstanceEvent;
+
+export interface AppFcPage {
+  kind: AppFcEntry["kind"];
+  from: string;
+  to: string;
+  status: "ok" | "no_data" | "not_collected" | "partial";
+  truncated: boolean;
+  partialReason?: "scan_budget" | "sls_incomplete";
+  nextCursor: string | null;
+  items: AppFcEntry[];
 }
 
 export interface AppLogsQuery {
@@ -1660,7 +1856,32 @@ export interface AppAuthInfo {
   organizationStatus: "configured" | "unconfigured";
 }
 
+export interface AppCopyTarget {
+  id: string;
+  name: string;
+}
+export interface AppCopyTargetsPage {
+  items: AppCopyTarget[];
+  nextCursor: string | null;
+}
+export interface AppCopyInput {
+  targetTeamId: string;
+  name: string;
+  sharedContentConfirmed: true;
+}
+export interface AppCopyJob {
+  id: string;
+  status: "queued" | "running" | "cleanup_pending" | "failed" | "succeeded";
+  stage: "queued" | "snapshot_pinned" | "snapshot_validated" | "git_ready" | "schema_ready" | "verified" | "cleanup" | "complete";
+  targetAppId?: string;
+  errorCode?: string;
+}
+
 export interface AppsBackend {
+  listAppCopyTargets(appId: string, cursor?: string | null): Promise<AppCopyTargetsPage>;
+  startAppCopy(appId: string, input: AppCopyInput, idempotencyKey: string): Promise<AppCopyJob>;
+  getAppCopy(appId: string, jobId: string): Promise<AppCopyJob>;
+  confirmAppCopyDeployment(appId: string): Promise<AppRow>;
   getAppAuthInfo(appId: string): Promise<AppAuthInfo>;
   listApps(teamId: string): Promise<AppRow[]>;
   createApp(input: {
@@ -1781,6 +2002,9 @@ export interface AppsBackend {
 
   /** Tables in the app's own database, or why there are none. Null on 404. */
   listAppDataTables(appId: string): Promise<AppDataTablesResult | null>;
+  getAppDataTableDetails(appId: string, table: string): Promise<AppDataTableDetails>;
+  runAppDataSql(appId: string, input: AppDataSqlInput): Promise<AppDataSqlResult>;
+  cancelAppDataSql(appId: string, operationId: string): Promise<{ accepted: true }>;
   /** One page of rows, keyset-paged over the primary key. */
   readAppDataRows(appId: string, table: string, query?: AppDataRowsQuery): Promise<AppDataRowsPage>;
   /** Update one row by key; returns the row **re-read after the write**, so
@@ -1869,6 +2093,8 @@ export interface AppsBackend {
    * Same tier as the data browser: a log line carries whatever the app decided
    * to print, which is its users' data.
    */
+  readAppFcObservability(appId: string, query: AppFcQuery): Promise<AppFcPage>;
+  readAppRdsObservability(appId: string, query: AppRdsWindow): Promise<AppRdsObservability>;
   readAppLogs(appId: string, query?: AppLogsQuery): Promise<AppLogsResult | null>;
 }
 
@@ -2021,6 +2247,7 @@ export interface TeamCluBackend {
   capabilityPacks: CapabilityPacksBackend;
   knowledgeAcl: KnowledgeAclBackend;
   documentLibraries: DocumentLibrariesBackend;
+  documentTrash: DocumentTrashBackend;
   wikiMaintainer: WikiMaintainerBackend;
   teamEnvSecrets: TeamEnvSecretsBackend;
   orgRoles: OrgRolesBackend;

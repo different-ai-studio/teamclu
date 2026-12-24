@@ -25,6 +25,11 @@ const MAX_CONNECTORS = 10;
 const MAX_ARGS = 16;
 const MAX_ARG_LEN = 200;
 
+export const CAPABILITY_PACK_LOGIN_MODES = ["none", "qrcode", "browser", "device_code", "token"] as const;
+export type CapabilityPackLoginMode = (typeof CAPABILITY_PACK_LOGIN_MODES)[number];
+
+const QR_FLAG = "--output-qrcode";
+
 export interface CapabilityPackSkillInput {
   slug: string;
   version: number;
@@ -39,6 +44,7 @@ export interface CapabilityPackConnectorInput {
   minVersion: string;
   loginCheckArgs: string[];
   loginArgs: string[];
+  loginMode: CapabilityPackLoginMode;
   source: "npm";
   registryUrl: string | null;
 }
@@ -100,6 +106,7 @@ export function readCapabilityPackConnector(raw: unknown): CapabilityPackConnect
   const detectArgs = assertArgv("detectArgs", row.detectArgs ?? ["--version"], { allowEmpty: false });
   const loginCheckArgs = assertArgv("loginCheckArgs", row.loginCheckArgs ?? [], { allowEmpty: true });
   const loginArgs = assertArgv("loginArgs", row.loginArgs ?? [], { allowEmpty: true });
+  const loginMode = readLoginMode(key, row.loginMode, loginCheckArgs, loginArgs);
   if (row.source !== undefined && row.source !== "npm") {
     fail("phase 1 connectors are npm packages only");
   }
@@ -119,9 +126,54 @@ export function readCapabilityPackConnector(raw: unknown): CapabilityPackConnect
     minVersion,
     loginCheckArgs,
     loginArgs,
+    loginMode,
     source: "npm",
     registryUrl,
   };
+}
+
+/** The mode a connector written before `loginMode` existed is read as. */
+export function deriveLoginMode(
+  loginCheckArgs: readonly string[],
+  loginArgs: readonly string[],
+): CapabilityPackLoginMode {
+  if (loginArgs.length === 0) return loginCheckArgs.length ? "token" : "none";
+  return loginArgs[loginArgs.length - 1] === QR_FLAG ? "qrcode" : "browser";
+}
+
+function readLoginMode(
+  key: string,
+  raw: unknown,
+  loginCheckArgs: string[],
+  loginArgs: string[],
+): CapabilityPackLoginMode {
+  if (raw !== undefined && raw !== null && !CAPABILITY_PACK_LOGIN_MODES.includes(raw as CapabilityPackLoginMode)) {
+    fail(`connector ${key} loginMode must be one of ${CAPABILITY_PACK_LOGIN_MODES.join(", ")}`);
+  }
+  const mode = (raw as CapabilityPackLoginMode | null | undefined) ?? deriveLoginMode(loginCheckArgs, loginArgs);
+  const endsWithQr = loginArgs[loginArgs.length - 1] === QR_FLAG;
+  switch (mode) {
+    case "none":
+      if (loginArgs.length || loginCheckArgs.length) {
+        fail(`connector ${key} has no login, so loginArgs and loginCheckArgs must be empty`);
+      }
+      break;
+    case "token":
+      if (loginArgs.length) fail(`connector ${key} signs in with a token, so loginArgs must be empty`);
+      break;
+    case "qrcode":
+      if (!endsWithQr) fail(`connector ${key} qrcode login needs loginArgs ending in ${QR_FLAG}`);
+      break;
+    case "browser":
+    case "device_code":
+      if (!loginArgs.length) fail(`connector ${key} ${mode} login needs loginArgs`);
+      if (endsWithQr) fail(`connector ${key} loginArgs end in ${QR_FLAG}; use loginMode qrcode`);
+      break;
+  }
+  if (mode !== "none" && mode !== "token" && !loginCheckArgs.length) {
+    fail(`connector ${key} ${mode} login needs loginCheckArgs to tell a member they are signed out`);
+  }
+  return mode;
 }
 
 export function readCapabilityPackWrite(
@@ -171,7 +223,10 @@ export function readCapabilityPackWrite(
   if (!opts.partial) {
     const skills = out.skills ?? [];
     const connectors = out.connectors ?? [];
-    if (skills.length === 0 && connectors.length === 0) {
+    // These official packs are MCP servers, not npm CLIs. The client installs
+    // the official URLs or local command through the team MCP catalog.
+    const mcpOnly = new Set(["ops-mcp", "jianying", "notion", "linear", "canva"]);
+    if (skills.length === 0 && connectors.length === 0 && !mcpOnly.has(out.slug ?? "")) {
       fail("a pack needs at least one skill or one connector");
     }
   }

@@ -1,9 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fromBinary } from '@bufbuild/protobuf'
-import {
-  LiveEventEnvelopeSchema,
-  SessionMessageEnvelopeSchema,
-} from '@/lib/proto/teamclu_pb'
 
 const mocks = vi.hoisted(() => ({
   mqttPublish: vi.fn(),
@@ -14,12 +9,6 @@ const mocks = vi.hoisted(() => ({
   maybeAutoTitleSessionFromFirstMessage: vi.fn().mockResolvedValue(true),
   isTauri: vi.fn(() => false),
   getLocalDaemonActorId: vi.fn(async () => null as string | null),
-  ingestSessionLiveLocally: vi.fn(async () => undefined),
-  runtimeStart: vi.fn(async () => ({})),
-  getDaemonLocalAgent: vi.fn(async () => 'opencode' as const),
-  cachedSessionWorkspaceForLocalDaemon: vi.fn(
-    async () => null as { workspaceId: string; workspacePath: string } | null,
-  ),
   bumpSessionListLastMessage: vi.fn(),
   markSessionViewed: vi.fn().mockResolvedValue(undefined),
   listParticipants: vi.fn(),
@@ -51,15 +40,6 @@ vi.mock('@/lib/utils', () => ({
 
 vi.mock('@/lib/daemon/daemon-agent-admin', () => ({
   getLocalDaemonActorId: () => mocks.getLocalDaemonActorId(),
-}))
-
-vi.mock('@/lib/daemon/daemon-local-client', () => ({
-  ingestSessionLiveLocally: (...args: unknown[]) => mocks.ingestSessionLiveLocally(...args),
-  getDaemonLocalAgent: () => mocks.getDaemonLocalAgent(),
-}))
-
-vi.mock('@/lib/daemon/teamclu-rpc', () => ({
-  runtimeStart: (...args: unknown[]) => mocks.runtimeStart(...args),
 }))
 
 vi.mock('@/lib/backend', () => {
@@ -94,14 +74,6 @@ vi.mock('@/lib/teamclu/ensure-agent-runtime', () => ({
 
 vi.mock('@/lib/teamclu/resolve-runtime-start-workspace', () => ({
   resolveSessionWorkspaceHintForRuntimeStart: vi.fn().mockResolvedValue(''),
-  cachedSessionWorkspaceForLocalDaemon: (...args: unknown[]) =>
-    mocks.cachedSessionWorkspaceForLocalDaemon(...args),
-}))
-
-vi.mock('@/stores/workspace', () => ({
-  useWorkspaceStore: {
-    getState: () => ({ workspacePath: '/tmp/workspace' }),
-  },
 }))
 
 vi.mock('@/lib/cache/local-cache', () => ({
@@ -121,10 +93,6 @@ describe('outbox sender', () => {
     mocks.listAllOutbox.mockResolvedValue([])
     mocks.isTauri.mockReturnValue(false)
     mocks.getLocalDaemonActorId.mockResolvedValue(null)
-    mocks.ingestSessionLiveLocally.mockResolvedValue(undefined)
-    mocks.runtimeStart.mockResolvedValue({})
-    mocks.getDaemonLocalAgent.mockResolvedValue('opencode')
-    mocks.cachedSessionWorkspaceForLocalDaemon.mockResolvedValue(null)
     mocks.listParticipants.mockResolvedValue([
       { id: 'agent-1', actor_type: 'agent' },
       { id: 'agent-local', actor_type: 'agent' },
@@ -417,6 +385,80 @@ describe('outbox sender', () => {
     expect(mocks.insertOutgoingMessage).toHaveBeenCalledTimes(1)
   })
 
+  it('gives the typed text back and names the agent when its use policy leaves the sender out', async () => {
+    const { CloudApiError } = await import('@/lib/backend/cloud-api/http')
+    mocks.insertOutgoingMessage.mockRejectedValue(
+      new CloudApiError(403, 'agent_not_permitted', "You don't have permission to use 销售助手", null, {
+        agentIds: ['agent-sales'],
+        agentNames: ['销售助手'],
+      }),
+    )
+
+    const { useOutboxStore } = await import('@/stores/outbox-store')
+    const { useComposerDraftStore } = await import('@/stores/composer-draft-store')
+    const { rememberSentDraft, useAgentNotPermittedStore } = await import('@/stores/agent-not-permitted-store')
+    const { startOutboxSender } = await import('../outbox-sender')
+
+    useComposerDraftStore.getState().clear('session-1')
+    rememberSentDraft('msg-not-permitted', '@销售助手 帮我查一下本季度的单子')
+    await useOutboxStore.getState().enqueue({
+      messageId: 'msg-not-permitted',
+      teamId: 'team-1',
+      sessionId: 'session-1',
+      senderActorId: 'member-1',
+      content: '@销售助手 帮我查一下本季度的单子\n\n[mention instructions]',
+      model: null,
+      mentionActorIds: ['agent-sales'],
+      attachmentUrls: [],
+    })
+
+    startOutboxSender()
+
+    await vi.waitFor(() => {
+      expect(useOutboxStore.getState().byId['msg-not-permitted'].state).toBe('failed')
+    })
+    const entry = useOutboxStore.getState().byId['msg-not-permitted']
+    expect(entry.nextAttemptAt).toBeNull()
+    expect(entry.lastError).toContain('销售助手')
+    expect(mocks.insertOutgoingMessage).toHaveBeenCalledTimes(1)
+    expect(useComposerDraftStore.getState().text('session-1')).toBe('@销售助手 帮我查一下本季度的单子')
+    expect(useAgentNotPermittedStore.getState().bySession['session-1']).toEqual({
+      messageId: 'msg-not-permitted',
+      agentIds: ['agent-sales'],
+      agentNames: ['销售助手'],
+    })
+  })
+
+  it('does not overwrite what the user typed after a refused send', async () => {
+    const { CloudApiError } = await import('@/lib/backend/cloud-api/http')
+    mocks.insertOutgoingMessage.mockRejectedValue(
+      new CloudApiError(403, 'agent_not_permitted', 'denied', null, { agentIds: ['agent-sales'], agentNames: ['销售助手'] }),
+    )
+    const { useOutboxStore } = await import('@/stores/outbox-store')
+    const { useComposerDraftStore } = await import('@/stores/composer-draft-store')
+    const { rememberSentDraft } = await import('@/stores/agent-not-permitted-store')
+    const { startOutboxSender } = await import('../outbox-sender')
+
+    useComposerDraftStore.getState().setText('session-2', 'something new')
+    rememberSentDraft('msg-not-permitted-2', 'the refused one')
+    await useOutboxStore.getState().enqueue({
+      messageId: 'msg-not-permitted-2',
+      teamId: 'team-1',
+      sessionId: 'session-2',
+      senderActorId: 'member-1',
+      content: 'the refused one',
+      model: null,
+      mentionActorIds: ['agent-sales'],
+      attachmentUrls: [],
+    })
+    startOutboxSender()
+
+    await vi.waitFor(() => {
+      expect(useOutboxStore.getState().byId['msg-not-permitted-2'].state).toBe('failed')
+    })
+    expect(useComposerDraftStore.getState().text('session-2')).toBe('something new')
+  })
+
   it('kickOutboxSender flushes a pending row without waiting for the interval', async () => {
     vi.useFakeTimers()
     const { useOutboxStore } = await import('@/stores/outbox-store')
@@ -486,329 +528,5 @@ describe('outbox sender', () => {
       )
     })
     expect(resolveSessionWorkspaceHintForRuntimeStart).toHaveBeenCalled()
-  })
-
-  it('local fast path carries a workspace id rather than an empty one', async () => {
-    // It used to hardcode `workspaceId: ''`. The daemon skips its workspace
-    // resolver for an empty id and starts in whatever `worktree` says, so the
-    // slow path landing on a different directory ~0.8s later superseded this
-    // runtime and respawned the backend — a 5.5s cold start paid twice on a
-    // first message, by the very path that exists to be fast.
-    mocks.isTauri.mockReturnValue(true)
-    mocks.getLocalDaemonActorId.mockResolvedValue('agent-local')
-    mocks.runtimeStart.mockResolvedValue({})
-    mocks.cachedSessionWorkspaceForLocalDaemon.mockResolvedValue({
-      workspaceId: 'ws-session-cache',
-      workspacePath: '/Users/me/copilot',
-    })
-
-    const { useOutboxStore } = await import('@/stores/outbox-store')
-    const { startOutboxSender } = await import('../outbox-sender')
-
-    await useOutboxStore.getState().enqueue({
-      messageId: 'msg-ws-hint',
-      teamId: 'team-1',
-      sessionId: 'session-1',
-      senderActorId: 'member-1',
-      content: '@Local hi',
-      model: 'opencode/qwen',
-      mentionActorIds: ['agent-local'],
-      attachmentUrls: [],
-      workspaceIdHint: 'ws-from-enqueue',
-    })
-    startOutboxSender()
-
-    await vi.waitFor(() => {
-      expect(mocks.runtimeStart).toHaveBeenCalled()
-    })
-    expect(mocks.runtimeStart).toHaveBeenCalledWith(
-      expect.objectContaining({
-        workspaceId: 'ws-session-cache',
-        worktree: '/Users/me/copilot',
-      }),
-    )
-  })
-
-  it('local fast path does not start from enqueue hint, device default, or window path', async () => {
-    mocks.isTauri.mockReturnValue(true)
-    mocks.getLocalDaemonActorId.mockResolvedValue('agent-local')
-    mocks.runtimeStart.mockResolvedValue({})
-    mocks.cachedSessionWorkspaceForLocalDaemon.mockResolvedValue(null)
-
-    const { ensureAgentRuntimesForSession } = await import('@/lib/teamclu/ensure-agent-runtime')
-    const { useOutboxStore } = await import('@/stores/outbox-store')
-    const { startOutboxSender } = await import('../outbox-sender')
-
-    await useOutboxStore.getState().enqueue({
-      messageId: 'msg-no-cache',
-      teamId: 'team-1',
-      sessionId: 'session-1',
-      senderActorId: 'member-1',
-      content: '@Local hi',
-      model: 'opencode/qwen',
-      mentionActorIds: ['agent-local'],
-      attachmentUrls: [],
-      workspaceIdHint: 'ws-from-enqueue',
-    })
-    startOutboxSender()
-
-    await vi.waitFor(() => {
-      expect(mocks.insertOutgoingMessage).toHaveBeenCalled()
-    })
-    expect(mocks.runtimeStart).not.toHaveBeenCalled()
-    await vi.waitFor(() => {
-      expect(ensureAgentRuntimesForSession).toHaveBeenCalledWith(
-        expect.objectContaining({
-          sessionId: 'session-1',
-          agentActorIds: ['agent-local'],
-        }),
-      )
-    })
-  })
-
-  it("local fast path runs in the session's own workspace, not the agent's device default", async () => {
-    // The device default belongs to the agent, not to one session. Sending the
-    // first message in a just-created app started the runtime in whichever app
-    // was open before it, so the agent edited that app's files and the new one
-    // deployed as the untouched seed template.
-    mocks.isTauri.mockReturnValue(true)
-    mocks.getLocalDaemonActorId.mockResolvedValue('agent-local')
-    mocks.runtimeStart.mockResolvedValue({})
-    mocks.cachedSessionWorkspaceForLocalDaemon.mockResolvedValue({
-      workspaceId: 'ws-this-session',
-      workspacePath: '/apps/this-session',
-    })
-
-    const { useOutboxStore } = await import('@/stores/outbox-store')
-    const { startOutboxSender } = await import('../outbox-sender')
-
-    await useOutboxStore.getState().enqueue({
-      messageId: 'msg-session-ws',
-      teamId: 'team-1',
-      sessionId: 'session-1',
-      senderActorId: 'member-1',
-      content: '@Local hi',
-      model: 'opencode/qwen',
-      mentionActorIds: ['agent-local'],
-      attachmentUrls: [],
-    })
-    startOutboxSender()
-
-    await vi.waitFor(() => {
-      expect(mocks.runtimeStart).toHaveBeenCalled()
-    })
-    expect(mocks.runtimeStart).toHaveBeenCalledWith(
-      expect.objectContaining({
-        workspaceId: 'ws-this-session',
-        // Not '/tmp/workspace' — the folder the desktop happens to have open.
-        worktree: '/apps/this-session',
-      }),
-    )
-  })
-
-  it('local-only mentions: runtimeStart → ingest → Cloud; a Cloud failure keeps the row for retry', async () => {
-    const order: string[] = []
-    mocks.isTauri.mockReturnValue(true)
-    mocks.getLocalDaemonActorId.mockResolvedValue('agent-local')
-    mocks.cachedSessionWorkspaceForLocalDaemon.mockResolvedValue({
-      workspaceId: 'ws-session-cache',
-      workspacePath: '/Users/me/copilot',
-    })
-    mocks.runtimeStart.mockImplementation(async () => {
-      order.push('runtimeStart')
-      return {}
-    })
-    mocks.ingestSessionLiveLocally.mockImplementation(async () => {
-      order.push('ingest')
-    })
-    mocks.insertOutgoingMessage.mockImplementation(async () => {
-      order.push('cloud')
-      throw new Error('cloud down')
-    })
-
-    const { ensureAgentRuntimesForSession } = await import('@/lib/teamclu/ensure-agent-runtime')
-    const { useOutboxStore } = await import('@/stores/outbox-store')
-    const { startOutboxSender } = await import('../outbox-sender')
-
-    await useOutboxStore.getState().enqueue({
-      messageId: 'msg-local-fast',
-      teamId: 'team-1',
-      sessionId: 'session-1',
-      senderActorId: 'member-1',
-      content: '@Local hi',
-      model: 'opencode/qwen',
-      mentionActorIds: ['agent-local'],
-      attachmentUrls: [],
-    })
-
-    startOutboxSender()
-
-    await vi.waitFor(() => {
-      const entry = useOutboxStore.getState().byId['msg-local-fast']
-      expect(entry?.localDeliveredAt).toBeTruthy()
-      expect(entry?.attemptCount).toBe(1)
-      expect(entry?.state).toBe('pending')
-    })
-
-    expect(order.slice(0, 3)).toEqual(['runtimeStart', 'ingest', 'cloud'])
-    expect(mocks.mqttPublish).not.toHaveBeenCalled()
-    expect(mocks.runtimeStart).toHaveBeenCalledWith(
-      expect.objectContaining({
-        targetActorId: 'agent-local',
-        sessionId: 'session-1',
-        worktree: '/Users/me/copilot',
-        workspaceId: 'ws-session-cache',
-        modelId: 'opencode/qwen',
-      }),
-    )
-    expect(mocks.ingestSessionLiveLocally).toHaveBeenCalledWith(
-      'session-1',
-      expect.any(Uint8Array),
-    )
-    const ingestBytes = mocks.ingestSessionLiveLocally.mock.calls[0][1] as Uint8Array
-    const live = fromBinary(LiveEventEnvelopeSchema, ingestBytes)
-    const sessionMessage = fromBinary(SessionMessageEnvelopeSchema, live.body)
-    expect(sessionMessage.message?.content).toBe('@Local hi')
-    expect(sessionMessage.message?.model).toBe('opencode/qwen')
-    expect(ensureAgentRuntimesForSession).not.toHaveBeenCalled()
-  })
-
-  it('local fast path passes thread forkFrom to runtimeStart', async () => {
-    mocks.isTauri.mockReturnValue(true)
-    mocks.getLocalDaemonActorId.mockResolvedValue('agent-local')
-    mocks.runtimeStart.mockResolvedValue({})
-    mocks.cachedSessionWorkspaceForLocalDaemon.mockResolvedValue({
-      workspaceId: 'ws-session-cache',
-      workspacePath: '/Users/me/copilot',
-    })
-
-    const { rememberThreadForkMetadata, clearThreadForkMetadataForTests } =
-      await import('@/lib/session/thread-fork-metadata')
-    clearThreadForkMetadataForTests()
-    rememberThreadForkMetadata('thread-session-1', 'parent-session-1', 'anchor-msg-1')
-
-    const { useOutboxStore } = await import('@/stores/outbox-store')
-    const { startOutboxSender } = await import('../outbox-sender')
-
-    await useOutboxStore.getState().enqueue({
-      messageId: 'msg-thread-fork',
-      teamId: 'team-1',
-      sessionId: 'thread-session-1',
-      senderActorId: 'member-1',
-      content: '@Local follow-up',
-      model: 'opencode/qwen',
-      mentionActorIds: ['agent-local'],
-      attachmentUrls: [],
-    })
-    startOutboxSender()
-
-    await vi.waitFor(() => {
-      expect(mocks.runtimeStart).toHaveBeenCalled()
-    })
-    expect(mocks.runtimeStart).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionId: 'thread-session-1',
-        forkFrom: {
-          parentSessionId: 'parent-session-1',
-          rootMessageId: 'anchor-msg-1',
-        },
-      }),
-    )
-
-    clearThreadForkMetadataForTests()
-  })
-
-  it('a fast-path send whose Cloud insert failed retries the insert only', async () => {
-    mocks.isTauri.mockReturnValue(true)
-    mocks.getLocalDaemonActorId.mockResolvedValue('agent-local')
-    mocks.cachedSessionWorkspaceForLocalDaemon.mockResolvedValue({
-      workspaceId: 'ws-session-cache',
-      workspacePath: '/Users/me/copilot',
-    })
-    mocks.insertOutgoingMessage.mockRejectedValueOnce(new Error('cloud down'))
-
-    const { useOutboxStore } = await import('@/stores/outbox-store')
-    const { startOutboxSender } = await import('../outbox-sender')
-
-    await useOutboxStore.getState().enqueue({
-      messageId: 'msg-local-offline',
-      teamId: 'team-1',
-      sessionId: 'session-1',
-      senderActorId: 'member-1',
-      content: '@Local hi',
-      model: 'opencode/qwen',
-      mentionActorIds: ['agent-local'],
-      attachmentUrls: [],
-    })
-
-    startOutboxSender()
-
-    await vi.waitFor(
-      () => {
-        expect(useOutboxStore.getState().byId['msg-local-offline']?.state).toBe('delivered')
-      },
-      { timeout: 5000 },
-    )
-    // The agent got the prompt once; only the Cloud insert was repeated.
-    expect(mocks.ingestSessionLiveLocally).toHaveBeenCalledTimes(1)
-    expect(mocks.runtimeStart).toHaveBeenCalledTimes(1)
-    expect(mocks.insertOutgoingMessage).toHaveBeenCalledTimes(2)
-    expect(mocks.insertOutgoingMessage.mock.calls[1][0]).toMatchObject({
-      id: 'msg-local-offline',
-      content: '@Local hi',
-      metadata: { mention_actor_ids: ['agent-local'] },
-    })
-    // The stamp reached libsql, so a restart in between would not re-deliver.
-    expect(mocks.upsertOutbox).toHaveBeenCalledWith(
-      expect.objectContaining({
-        messageId: 'msg-local-offline',
-        localDeliveredAt: expect.any(String),
-      }),
-    )
-  })
-
-  it('a row hydrated with localDeliveredAt is not handed to the daemon again', async () => {
-    mocks.isTauri.mockReturnValue(true)
-    mocks.getLocalDaemonActorId.mockResolvedValue('agent-local')
-    mocks.cachedSessionWorkspaceForLocalDaemon.mockResolvedValue({
-      workspaceId: 'ws-session-cache',
-      workspacePath: '/Users/me/copilot',
-    })
-    mocks.listAllOutbox.mockResolvedValue([
-      {
-        messageId: 'msg-after-restart',
-        teamId: 'team-1',
-        sessionId: 'session-1',
-        senderActorId: 'member-1',
-        content: '@Local hi',
-        mentionActorIdsJson: JSON.stringify(['agent-local']),
-        state: 'pending',
-        attemptCount: 3,
-        nextAttemptAt: null,
-        localDeliveredAt: '2026-12-02T09:00:00.000Z',
-        createdAt: '2026-12-02T09:00:00.000Z',
-        updatedAt: '2026-12-02T09:00:05.000Z',
-      },
-    ])
-
-    const { useOutboxStore } = await import('@/stores/outbox-store')
-    const { startOutboxSender } = await import('../outbox-sender')
-    await useOutboxStore.getState().hydrate()
-    startOutboxSender()
-
-    await vi.waitFor(() => {
-      expect(useOutboxStore.getState().byId['msg-after-restart']?.state).toBe('delivered')
-    })
-    expect(mocks.insertOutgoingMessage).toHaveBeenCalledTimes(1)
-    expect(mocks.ingestSessionLiveLocally).not.toHaveBeenCalled()
-    expect(mocks.runtimeStart).not.toHaveBeenCalled()
-  })
-
-  it('isLocalOnlyAgentMention requires every mention to be the local daemon', async () => {
-    const { isLocalOnlyAgentMention } = await import('../outbox-sender')
-    expect(isLocalOnlyAgentMention(['agent-local'], 'agent-local')).toBe(true)
-    expect(isLocalOnlyAgentMention(['agent-local', 'agent-remote'], 'agent-local')).toBe(false)
-    expect(isLocalOnlyAgentMention([], 'agent-local')).toBe(false)
-    expect(isLocalOnlyAgentMention(['agent-local'], null)).toBe(false)
   })
 })

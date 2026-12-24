@@ -40,7 +40,7 @@ async function studioCatalog(studio: StudioSession, localTools: ReadonlyMap<stri
   const reserved = new Set([...localTools.keys(), ...source.map((tool) => tool.name)]);
   const upstreamNames = new Set<string>();
   for (const tool of source) {
-    if (tool.name === blockedMigrationTool) continue;
+    if (tool.name === blockedMigrationTool || (tool.name === 'execute_sql' && localTools.has('execute_sql'))) continue;
     let name = tool.name;
     if (upstreamNames.has(name)) throw new Error('invalid_studio_catalog');
     upstreamNames.add(name);
@@ -53,9 +53,11 @@ async function studioCatalog(studio: StudioSession, localTools: ReadonlyMap<stri
   return catalog;
 }
 
-export function createToolRouter(withStudio?: WithStudio, slsTool?: LocalTool) {
+export function createToolRouter(withStudio?: WithStudio, ...registered: (LocalTool | undefined)[]) {
   const localTools = new Map(baseTools);
-  if (slsTool) localTools.set(slsTool.definition.name, slsTool);
+  for (const tool of registered) {
+    if (tool) localTools.set(tool.definition.name, tool);
+  }
   return {
     async list(identity: OpsIdentity, policy: OpsPolicy, onStudioUnavailable: (error: unknown) => void = () => {}): Promise<Tool[]> {
       const local = [...localTools.values()]

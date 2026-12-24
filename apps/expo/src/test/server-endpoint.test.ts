@@ -108,7 +108,7 @@ describe("cloud API URL override", () => {
   beforeEach(() => {
     (AsyncStorage as unknown as { _reset: () => void })._reset();
     _resetCloudApiUrlCacheForTests();
-    vi.stubEnv("EXPO_PUBLIC_CLOUD_API_URL", "https://api.teamclu-dev.ucar.cc");
+    vi.stubEnv("EXPO_PUBLIC_CLOUD_API_URL", "https://api.example.com");
     vi.clearAllMocks();
   });
 
@@ -126,8 +126,8 @@ describe("cloud API URL override", () => {
   it("falls back to the bundled env URL when no override", async () => {
     await hydrateCloudApiUrl();
     expect(hasCloudApiUrlOverride()).toBe(false);
-    expect(cloudApiBaseUrl()).toBe("https://api.teamclu-dev.ucar.cc");
-    expect(bundledCloudApiUrl()).toBe("https://api.teamclu-dev.ucar.cc");
+    expect(cloudApiBaseUrl()).toBe("https://api.example.com");
+    expect(bundledCloudApiUrl()).toBe("https://api.example.com");
   });
 
   it("round-trips set/clear and treats bundled default as clear", async () => {
@@ -139,9 +139,9 @@ describe("cloud API URL override", () => {
       "https://self.example.com",
     );
 
-    await setCloudApiUrlOverride("https://api.teamclu-dev.ucar.cc");
+    await setCloudApiUrlOverride("https://api.example.com");
     expect(hasCloudApiUrlOverride()).toBe(false);
-    expect(cloudApiBaseUrl()).toBe("https://api.teamclu-dev.ucar.cc");
+    expect(cloudApiBaseUrl()).toBe("https://api.example.com");
     expect(AsyncStorage.removeItem).toHaveBeenCalledWith(
       "teamclu.cloudApiUrl.override",
     );
@@ -151,6 +151,6 @@ describe("cloud API URL override", () => {
     await AsyncStorage.setItem("teamclu.cloudApiUrl.override", "ftp://nope");
     await hydrateCloudApiUrl();
     expect(hasCloudApiUrlOverride()).toBe(false);
-    expect(cloudApiBaseUrl()).toBe("https://api.teamclu-dev.ucar.cc");
+    expect(cloudApiBaseUrl()).toBe("https://api.example.com");
   });
 });

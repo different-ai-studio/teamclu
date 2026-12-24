@@ -38,6 +38,7 @@ import { resolveActorOnlineStatus } from '@/lib/actor/actor-online'
 import { patchActorAvatar, useActorDirectory, type ActorRow } from '@/stores/actor-directory-store'
 import { AvatarImageError, AVATAR_SOURCE_TYPES, prepareAvatarImage } from '@/lib/actor/avatar-image'
 import { cn } from '@/lib/utils'
+import { NATIVE_SCROLLBAR_CLASS } from '@/lib/ui/native-scrollbar'
 import { useCurrentTeamStore } from '@/stores/current-team'
 import { canRemoveTeamActor, useTeamPermissions } from '@/lib/team/team-permissions'
 import { externalSourceLabel } from '@/lib/actor/external-actor-source'
@@ -434,7 +435,7 @@ export function ActorDetailContent({ actor, teamId, onRemoved, onClose, extraSec
 
   return (
     <>
-      <div className="min-h-0 flex-1 overflow-y-auto px-8 pb-8 pt-12">
+      <div className={cn('min-h-0 flex-1 overflow-y-auto px-8 pb-8 pt-12', NATIVE_SCROLLBAR_CLASS)}>
           <div className="flex flex-col items-center text-center">
             <div className="relative">
               <div
@@ -703,7 +704,7 @@ export function ActorDetailContent({ actor, teamId, onRemoved, onClose, extraSec
                 {t('actors.reinvite.title', 'Re-invite')}
               </div>
               <p className="mb-4 text-[12px] leading-5 text-muted-foreground">
-                {t('actors.reinvite.agentHint', 'Use this if the daemon was wiped and needs to re-pair.')}
+                {t('actors.reinvite.agentHint', 'Use this if the local service was wiped and needs to pair again.')}
               </p>
               {reinvite ? (
                 <div className="flex flex-col gap-2">

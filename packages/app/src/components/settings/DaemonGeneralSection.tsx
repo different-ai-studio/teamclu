@@ -1,9 +1,8 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlertCircle, AlertTriangle, Bot, Copy, ExternalLink, Loader2, RefreshCw, RotateCcw, Save, Trash2, UserPlus, WifiOff } from 'lucide-react'
+import { AlertCircle, AlertTriangle, Bot, Copy, ExternalLink, Loader2, RefreshCw, RotateCcw, Save, WifiOff } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { DaemonOnboardingWizard } from '@/components/auth/DaemonOnboardingWizard'
 import { LocalAgentRequiredCard } from '@/components/daemon/LocalAgentRequiredCard'
 import { useLocalAgentSectionGate } from '@/hooks/use-local-agent-install'
@@ -12,16 +11,9 @@ import { useCurrentTeamStore } from '@/stores/current-team'
 import {
   getLocalDaemonAgent,
   getDaemonVersion,
-  listAgentAccess,
-  listTeamMembersForAccess,
-  removeAgentAccess,
   updateCurrentDaemonAgent,
-  upsertAgentAccess,
-  type AgentAccessRow,
-  type AgentPermissionLevel,
   type AgentVisibility,
   type CurrentDaemonAgent,
-  type TeamMemberOption,
 } from '@/lib/daemon/daemon-agent-admin'
 import {
   encodeWorkspaceId,
@@ -51,8 +43,7 @@ import { SectionHeader, SettingCard } from './shared'
 import { formatRelative } from './format-relative'
 import { DaemonManualResetCard } from './DaemonManualResetCard'
 import { TeamSecretEntry } from './team/TeamSecretEntry'
-
-const permissionLevels: AgentPermissionLevel[] = ['view', 'prompt', 'admin']
+import { AgentAccessPolicyPanel } from './AgentAccessPolicyPanel'
 
 export function DaemonGeneralSection() {
   const gate = useLocalAgentSectionGate()
@@ -64,14 +55,9 @@ export function DaemonGeneralSection() {
 function DaemonGeneralSectionBody() {
   const { t } = useTranslation()
   const team = useCurrentTeamStore((s) => s.team)
-  const currentMember = useCurrentTeamStore((s) => s.currentMember)
   const [agent, setAgent] = React.useState<CurrentDaemonAgent | null>(null)
-  const [accessRows, setAccessRows] = React.useState<AgentAccessRow[]>([])
-  const [members, setMembers] = React.useState<TeamMemberOption[]>([])
   const [displayName, setDisplayName] = React.useState('')
   const [visibility, setVisibility] = React.useState<AgentVisibility>('team')
-  const [memberId, setMemberId] = React.useState('')
-  const [permissionLevel, setPermissionLevel] = React.useState<AgentPermissionLevel>('prompt')
   const [loading, setLoading] = React.useState(false)
   const [saving, setSaving] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -155,13 +141,6 @@ function DaemonGeneralSectionBody() {
       if (nextAgent) clearDaemonGeneralPrompt()
       setDisplayName(nextAgent?.displayName ?? '')
       setVisibility(nextAgent?.visibility ?? 'team')
-      const [nextMembers, nextAccessRows] = await Promise.all([
-        listTeamMembersForAccess(team.id),
-        nextAgent ? listAgentAccess(nextAgent.id) : Promise.resolve([]),
-      ])
-      setMembers(nextMembers)
-      setAccessRows(nextAccessRows)
-      setMemberId((current) => nextMembers.some((member) => member.id === current) ? current : nextMembers[0]?.id ?? '')
     } catch (err) {
       reportError(err)
     } finally {
@@ -213,68 +192,18 @@ function DaemonGeneralSectionBody() {
     }
   }
 
-  const handleAddAccess = async () => {
-    if (!agent || !memberId) return
-    setSaving(true)
-    setError(null)
-    try {
-      await upsertAgentAccess({
-        agentId: agent.id,
-        memberId,
-        permissionLevel,
-        grantedByMemberId: currentMember?.id ?? null,
-      })
-      await load()
-    } catch (err) {
-      reportError(err)
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const handleUpdateAccess = async (row: AgentAccessRow, nextLevel: AgentPermissionLevel) => {
-    setSaving(true)
-    setError(null)
-    try {
-      await upsertAgentAccess({
-        agentId: row.agentId,
-        memberId: row.memberId,
-        permissionLevel: nextLevel,
-        grantedByMemberId: currentMember?.id ?? row.grantedByMemberId,
-      })
-      await load()
-    } catch (err) {
-      reportError(err)
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const handleRemoveAccess = async (row: AgentAccessRow) => {
-    setSaving(true)
-    setError(null)
-    try {
-      await removeAgentAccess(row.id)
-      await load()
-    } catch (err) {
-      reportError(err)
-    } finally {
-      setSaving(false)
-    }
-  }
-
   if (!team) {
     return (
       <div className="space-y-6">
         <SectionHeader
           icon={Bot}
           title={t('settings.daemonGeneral.title', 'General')}
-          description={t('settings.daemonGeneral.description', 'Maintain this machine daemon agent and access')}
+          description={t('settings.daemonGeneral.description', 'Maintain the agent run by the local service on this machine, and its access')}
           iconColor="text-slate-500"
         />
         <SettingCard>
           <p className="text-[13px] text-muted-foreground">
-            {t('settings.daemonGeneral.noTeam', 'Join or create a team before configuring daemon agent settings.')}
+            {t('settings.daemonGeneral.noTeam', 'Join or create a team before configuring the local agent.')}
           </p>
         </SettingCard>
       </div>
@@ -288,7 +217,7 @@ function DaemonGeneralSectionBody() {
         <SectionHeader
           icon={Bot}
           title={t('settings.daemonGeneral.title', 'General')}
-          description={t('settings.daemonGeneral.description', 'Maintain this machine daemon agent and access')}
+          description={t('settings.daemonGeneral.description', 'Maintain the agent run by the local service on this machine, and its access')}
           iconColor="text-slate-500"
         />
         <Button variant="ghost" size="sm" className="h-8 gap-1.5 text-xs text-muted-foreground" onClick={load} disabled={loading}>
@@ -341,7 +270,7 @@ function DaemonGeneralSectionBody() {
               <p className="text-[12px] leading-5 text-muted-foreground">
                 {t(
                   'settings.daemonGeneral.quickChatBlockedDesc',
-                  '本机 Agent 尚未加入当前团队。完成下方绑定后，即可使用侧边栏的「新聊天」与本机 Agent 开聊。',
+                  '本机智能体尚未加入当前团队。完成下方绑定后，即可使用侧边栏的「新聊天」与本机智能体开聊。',
                 )}
               </p>
               <div className="pt-1">
@@ -354,7 +283,7 @@ function DaemonGeneralSectionBody() {
                   }}
                 >
                   <Bot className="h-3.5 w-3.5" />
-                  {t('settings.daemonGeneral.bindLocalAgent', '绑定本机 Agent')}
+                  {t('settings.daemonGeneral.bindLocalAgent', '绑定本机智能体')}
                 </Button>
               </div>
             </div>
@@ -368,17 +297,17 @@ function DaemonGeneralSectionBody() {
             <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400" />
             <div className="min-w-0 space-y-1.5">
               <p className="text-[13px] font-medium text-amber-700 dark:text-amber-400">
-                {t('settings.daemonGeneral.teamMismatchTitle', '本机 Daemon 与当前团队不一致')}
+                {t('settings.daemonGeneral.teamMismatchTitle', '本机服务与当前团队不一致')}
               </p>
               <p className="text-[12px] leading-5 text-amber-700/80 dark:text-amber-400/80">
                 {t(
                   'settings.daemonGeneral.teamMismatchDesc',
-                  'Daemon 绑定的团队与 App 当前选中的团队不同。团队共享内容会同步并软链到 Daemon 的团队，而非当前团队。如需让本机参与当前团队的共享，请用当前团队的邀请重新初始化 Daemon。',
+                  '本机服务绑定的团队与应用当前选中的团队不同。团队共享会同步到本机服务所属的团队，而不是当前团队。如需让这台电脑参与当前团队的共享，请用当前团队的邀请重新初始化本机服务。',
                 )}
               </p>
               <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-0.5 pt-0.5 text-[11px]">
                 <dt className="text-amber-700/70 dark:text-amber-400/70">
-                  {t('settings.daemonGeneral.daemonTeam', 'Daemon 团队')}
+                  {t('settings.daemonGeneral.daemonTeam', '本机服务的团队')}
                 </dt>
                 <dd className="truncate font-mono text-amber-800 dark:text-amber-300">{daemonTeamId}</dd>
                 <dt className="text-amber-700/70 dark:text-amber-400/70">
@@ -413,19 +342,19 @@ function DaemonGeneralSectionBody() {
             )}
             <div className="min-w-0 space-y-1.5">
               <p className="text-[13px] font-medium text-amber-700 dark:text-amber-400">
-                {t('settings.daemonGeneral.cloudExpiredTitle', '本机 Daemon 云端会话已过期')}
+                {t('settings.daemonGeneral.cloudExpiredTitle', '本机服务的云端登录已过期')}
               </p>
               <p className="text-[12px] leading-5 text-amber-700/80 dark:text-amber-400/80">
                 {healing
                   ? t(
                       'settings.daemonGeneral.cloudExpiredReconnecting',
-                      '正在自动重新连接 Daemon（重新签发凭证并重启）…',
+                      '正在自动重新连接本机服务（重新签发凭证并重启）…',
                     )
                   : healError
                     ? healError
                     : t(
                         'settings.daemonGeneral.cloudExpiredDesc',
-                        'Daemon 的登录凭证已失效，无法上报后端类型或同步。正在尝试自动重新连接。',
+                        '本机服务的登录凭证已失效，无法同步或上报状态。正在尝试自动重新连接。',
                       )}
               </p>
               {!healing && (
@@ -477,7 +406,7 @@ function DaemonGeneralSectionBody() {
       ) : offline && !agent ? null : !agent ? (
         <SettingCard>
           <p className="text-[13px] text-muted-foreground">
-            {t('settings.daemonGeneral.noAgent', 'No daemon agent is associated with this machine yet.')}
+            {t('settings.daemonGeneral.noAgent', 'No local agent is associated with this machine yet.')}
           </p>
           {daemonGeneralPrompt !== 'quick_chat' && (
             <div className="mt-3">
@@ -488,7 +417,7 @@ function DaemonGeneralSectionBody() {
                 onClick={() => setRebinding(true)}
               >
                 <Bot className="h-3.5 w-3.5" />
-                {t('settings.daemonGeneral.bindLocalAgent', '绑定本机 Agent')}
+                {t('settings.daemonGeneral.bindLocalAgent', '绑定本机智能体')}
               </Button>
             </div>
           )}
@@ -517,7 +446,7 @@ function DaemonGeneralSectionBody() {
             <div className="space-y-5">
               <div>
                 <p className="text-[13px] font-semibold">{t('settings.daemonGeneral.basicInfo', 'Agent info')}</p>
-                <p className="mt-0.5 text-[12px] text-muted-foreground">{t('settings.daemonGeneral.basicInfoDesc', 'This is the daemon agent running on this machine.')}</p>
+                <p className="mt-0.5 text-[12px] text-muted-foreground">{t('settings.daemonGeneral.basicInfoDesc', 'This is the agent running on the local service on this machine.')}</p>
               </div>
 
               <div className="grid gap-4 sm:grid-cols-2">
@@ -545,7 +474,7 @@ function DaemonGeneralSectionBody() {
                 <dd className="truncate font-mono text-foreground">{agent.id}</dd>
                 <dt className="text-muted-foreground">{t('settings.daemonGeneral.lastActive', 'Last active')}</dt>
                 <dd className="font-mono text-ink-2">{formatRelative(agent.lastActiveAt)}</dd>
-                <dt className="text-muted-foreground">{t('settings.daemonGeneral.daemonVersion', 'Daemon version')}</dt>
+                <dt className="text-muted-foreground">{t('settings.daemonGeneral.daemonVersion', 'Local service version')}</dt>
                 <dd className="font-mono text-ink-2">{daemonVersion ? `v${daemonVersion}` : '—'}</dd>
               </dl>
 
@@ -564,85 +493,8 @@ function DaemonGeneralSectionBody() {
           </SettingCard>
 
           <SettingCard>
-            <div className="space-y-5">
-              <div>
-                <p className="text-[13px] font-semibold">{t('settings.daemonGeneral.accessTitle', 'Member access')}</p>
-                <p className="mt-0.5 text-[12px] text-muted-foreground">{t('settings.daemonGeneral.accessDesc', 'Rows are read from agent_member_access for this daemon agent.')}</p>
-              </div>
-
-              <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_140px_auto]">
-                <Select
-                  value={memberId || undefined}
-                  onValueChange={setMemberId}
-                  disabled={saving || !agent.isOwner || members.length === 0}
-                >
-                  <SelectTrigger className="h-11">
-                    <SelectValue placeholder={t('settings.daemonGeneral.selectMember', 'Select member')} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {members.map((member) => (
-                      <SelectItem key={member.id} value={member.id}>
-                        {member.displayName}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                <Select
-                  value={permissionLevel}
-                  onValueChange={(value) => setPermissionLevel(value as AgentPermissionLevel)}
-                  disabled={saving || !agent.isOwner}
-                >
-                  <SelectTrigger className="h-11">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {permissionLevels.map((level) => (
-                      <SelectItem key={level} value={level}>
-                        {level}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                <Button size="sm" className="h-11 gap-1.5" onClick={handleAddAccess} disabled={saving || !agent.isOwner || !memberId}>
-                  <UserPlus className="h-3.5 w-3.5" />
-                  {t('settings.daemonGeneral.addAccess', 'Add')}
-                </Button>
-              </div>
-
-              <div className="space-y-2">
-                {accessRows.length === 0 ? (
-                  <p className="text-[13px] text-muted-foreground">{t('settings.daemonGeneral.noAccess', 'No member access rows yet.')}</p>
-                ) : accessRows.map((row) => (
-                  <div key={row.id} className="flex items-center justify-between gap-3 rounded-[10px] border border-border-soft bg-background/40 px-3.5 py-2.5">
-                    <div className="min-w-0">
-                      <p className="text-[13px] text-foreground">{row.memberName}</p>
-                      <code className="block truncate font-mono text-[11px] text-faint">{row.memberId}</code>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      <Select
-                        value={row.permissionLevel}
-                        onValueChange={(value) => handleUpdateAccess(row, value as AgentPermissionLevel)}
-                        disabled={saving || !agent.isOwner}
-                      >
-                        <SelectTrigger className="h-9 w-[120px]">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {permissionLevels.map((level) => (
-                            <SelectItem key={level} value={level}>
-                              {level}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <Button variant="ghost" size="sm" className="h-8 text-destructive hover:text-destructive" onClick={() => handleRemoveAccess(row)} disabled={saving || !agent.isOwner || row.memberId === agent.id}>
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </Button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
+            {/* Keyed by visibility: sharing with the team is what makes the policy editable. */}
+            <AgentAccessPolicyPanel key={`${agent.id}:${agent.visibility}`} agentId={agent.id} teamId={team.id} />
           </SettingCard>
         </>
       )}
@@ -655,12 +507,12 @@ function DaemonGeneralSectionBody() {
           <div className="space-y-4">
             <div>
               <p className="text-[13px] font-semibold">
-                {t('settings.daemonGeneral.endpointTitle', 'Local daemon service')}
+                {t('settings.daemonGeneral.endpointTitle', 'Local service')}
               </p>
               <p className="mt-0.5 text-[12px] text-muted-foreground">
                 {t(
                   'settings.daemonGeneral.endpointDesc',
-                  'Where amuxd listens on this machine. The system assigns the port, so it changes every time the daemon restarts.',
+                  'Where the local service listens on this machine. The system assigns the port, so it changes every time the service restarts.',
                 )}
               </p>
             </div>
@@ -710,7 +562,7 @@ function DaemonGeneralSectionBody() {
                       // had one to use.
                       if (!(await openDaemonSetupConsole())) {
                         toast.error(
-                          t('settings.daemonGeneral.endpointOpenFailed', 'Could not reach the local daemon.'),
+                          t('settings.daemonGeneral.endpointOpenFailed', 'Could not reach the local service.'),
                         )
                       }
                     }}
@@ -724,7 +576,7 @@ function DaemonGeneralSectionBody() {
               <p className="text-[12px] text-muted-foreground">
                 {t(
                   'settings.daemonGeneral.endpointUnavailable',
-                  'The local daemon is not running, so it has no port yet.',
+                  'The local service is not running, so it has no port yet.',
                 )}
               </p>
             )}
@@ -737,7 +589,7 @@ function DaemonGeneralSectionBody() {
           <div className="space-y-3">
             <div>
               <p className="text-[13px] font-semibold">
-                {t('settings.daemonGeneral.forceReloadTitle', '强制重载 Agent 运行时')}
+                {t('settings.daemonGeneral.forceReloadTitle', '强制重载智能体运行时')}
               </p>
               <p className="mt-0.5 text-[12px] text-muted-foreground">
                 {t(
@@ -785,7 +637,7 @@ function DaemonGeneralSectionBody() {
             <AlertDialogDescription>
               {t(
                 'settings.daemonGeneral.forceReloadConfirmDesc',
-                '将停止本工作区活跃的 Agent runtime。进行中的回复可能中断；之后需再发消息或新建会话才会使用最新环境变量。一般情况下可等待空闲后自动生效。',
+                '将停止本工作区活跃的智能体运行时。进行中的回复可能中断；之后需再发消息或新建会话才会使用最新环境变量。一般情况下可等待空闲后自动生效。',
               )}
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -816,7 +668,7 @@ function DaemonGeneralSectionBody() {
                       toast.error(t('settings.daemonGeneral.forceReloadFailed', '重载失败'), {
                         description: t(
                           'settings.daemonGeneral.forceReloadDaemonUnavailable',
-                          '本地 amuxd 不可用。',
+                          '本机服务不可用。',
                         ),
                       })
                       return

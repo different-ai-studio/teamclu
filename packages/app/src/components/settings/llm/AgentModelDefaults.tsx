@@ -16,6 +16,7 @@ import { useCronStore } from '@/stores/cron'
 import { clientMruModels } from '@/stores/client-model-mru'
 import { useAutomationDefaultModelStore } from '@/stores/automation-default-model'
 import { useUIStore } from '@/stores/ui'
+import { formatModelIdForDisplay } from '@/lib/agent/team-model-label'
 
 /**
  * Every "which model" answer on this device, in one card.
@@ -143,10 +144,10 @@ export function AgentModelDefaults() {
       case 'no-default-workspace':
         return t(
           'settings.modelDefaults.noDefaultWorkspace',
-          'Set a default workspace in Daemon settings first.',
+          'Set a default workspace in Local Agent settings first.',
         )
       case 'daemon-unavailable':
-        return t('settings.modelDefaults.daemonUnavailable', 'Daemon is not ready yet.')
+        return t('settings.modelDefaults.daemonUnavailable', 'The local service is not ready yet.')
       case 'no-models':
         return t(
           'settings.modelDefaults.noModels',
@@ -190,6 +191,17 @@ export function AgentModelDefaults() {
   const pickerFor = (selectedId: string, onSelect: (id: string) => void) => (
     <ModelPickerCommand models={pickerModels} selectedId={selectedId} onSelect={onSelect} />
   )
+
+  // Pickers still select and persist the ACP id. Only the closed-row text
+  // uses the same scene label as chat.
+  const displayModelLabel = (id: string | null | undefined) => {
+    const trimmed = id?.trim()
+    if (!trimmed) return ''
+    return (
+      pickerModels.find((model) => model.id === trimmed)?.displayName ||
+      formatModelIdForDisplay(trimmed)
+    )
+  }
 
   const trigger = (label: string | null, unsetLabel: string, enabled: boolean) => (
     <button
@@ -258,12 +270,12 @@ export function AgentModelDefaults() {
               <Popover open={gatewayOpen} onOpenChange={setGatewayOpen}>
                 <PopoverTrigger asChild>
                   {trigger(
-                    gatewayModel,
+                    displayModelLabel(gatewayModel) || null,
                     t('settings.modelDefaults.gatewayUnset', 'Let the backend choose'),
                     canPickGateway,
                   )}
                 </PopoverTrigger>
-                <PopoverContent container={portalHost} align="end" sideOffset={6} className="w-[20rem] p-0">
+                <PopoverContent container={portalHost} align="end" sideOffset={6} className="w-[20rem] overflow-visible p-0">
                   {pickerFor(gatewayModel ?? '', (id) => void applyGateway(id))}
                 </PopoverContent>
               </Popover>
@@ -311,9 +323,13 @@ export function AgentModelDefaults() {
             <>
               <Popover open={cronOpen} onOpenChange={setCronOpen}>
                 <PopoverTrigger asChild>
-                  {trigger(cronDefault, t('settings.modelDefaults.cronUnset', 'Not set'), canPickCron)}
+                  {trigger(
+                    displayModelLabel(cronDefault) || null,
+                    t('settings.modelDefaults.cronUnset', 'Not set'),
+                    canPickCron,
+                  )}
                 </PopoverTrigger>
-                <PopoverContent container={portalHost} align="end" sideOffset={6} className="w-[20rem] p-0">
+                <PopoverContent container={portalHost} align="end" sideOffset={6} className="w-[20rem] overflow-visible p-0">
                   {pickerFor(cronDefault, (id) => {
                     setCronOpen(false)
                     if (backend && teamId) setDefault(backend, teamId, id)
@@ -337,7 +353,7 @@ export function AgentModelDefaults() {
             chatNext
               ? t('settings.modelDefaults.chatShort', 'Follows your last pick in chat')
               : t('settings.modelDefaults.chatNone', 'Nothing picked yet — the first send will ask'),
-            <span className="font-mono text-[11.5px] text-muted-foreground">{chatNext || '—'}</span>,
+            <span className="font-mono text-[11.5px] text-muted-foreground">{displayModelLabel(chatNext) || '—'}</span>,
           )}
         </div>
       </SettingCard>

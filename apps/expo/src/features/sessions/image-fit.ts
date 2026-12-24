@@ -1,5 +1,10 @@
-/** Longest edge an uploaded photo keeps — the iOS app's cap (#710). */
-export const MAX_UPLOAD_IMAGE_DIMENSION = 2048;
+/**
+ * Longest edge an uploaded photo keeps, and the JPEG quality it is written
+ * at — the iOS app's `ChatImagePreparation`. About 300–600KB for a phone
+ * photo, still sharper than the widest phone screen when opened full size.
+ */
+export const MAX_UPLOAD_IMAGE_DIMENSION = 1600;
+export const UPLOAD_JPEG_QUALITY = 0.75;
 
 /**
  * The resize that brings a photo's longest edge down to `max`, as the one

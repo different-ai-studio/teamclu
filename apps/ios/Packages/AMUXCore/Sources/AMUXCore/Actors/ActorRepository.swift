@@ -177,6 +177,10 @@ public protocol ActorRepository: Sendable {
     func removeActor(actorID: String) async throws
     func uploadAvatar(actorID: String, imageData: Data, contentType: String) async throws -> String
     func updateCurrentActorProfile(actorID: String, displayName: String, avatarURL: String?) async throws -> ActorRecord
+    /// Set (`avatarURL`) or clear (nil) an agent's avatar
+    /// (`PATCH /v1/agents/{id}` with only `avatarUrl`). 403 unless the caller
+    /// owns the agent or is an owner/admin of its team.
+    func updateOwnedAgentAvatar(agentID: String, avatarURL: String?) async throws
     func updateAgentDefaults(actorID: String, defaultWorkspaceID: String?, agentKind: String?,
                              defaultAgentType: String?) async throws -> AgentDefaults
     /// The calling member's default agent id for a team (nil if unset).
@@ -189,4 +193,11 @@ public protocol ActorRepository: Sendable {
     func setTeamDefaultAgent(teamID: String, agentID: String?) async throws -> String?
     /// The calling member's effective default (member default, else team default, else nil).
     func getEffectiveDefaultAgent(teamID: String) async throws -> String?
+    /// Client builds the actor has reported (`GET /v1/actors/{id}` → `clientVersions`).
+    /// Empty when the server sends none.
+    func listClientVersions(actorID: String) async throws -> [ActorClientVersion]
+    /// Mint a single-use management grant for `agentID` in `teamID`
+    /// (`POST /v1/agents/{id}/management-grants`). 403 unless the caller may
+    /// manage the agent for these scopes (`daemon:update` is owner-only).
+    func createManagementGrant(agentID: String, teamID: String, scopes: [String]) async throws -> AgentManagementGrant
 }

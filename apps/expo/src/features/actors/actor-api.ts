@@ -32,6 +32,36 @@ type CloudActor = {
   createdAt?: string | null;
 };
 
+/** One client's last reported version (`GET /v1/actors/:id` `clientVersions[]`). */
+export type ActorClientVersion = {
+  /** "daemon" for an agent's amuxd; also "ios", "desktop", … for members. */
+  clientType: string;
+  version: string;
+  deviceId: string;
+  build: string | null;
+  lastReportedAt: string | null;
+};
+
+type CloudClientVersion = {
+  clientType?: string | null;
+  version?: string | null;
+  deviceId?: string | null;
+  build?: string | null;
+  lastReportedAt?: string | null;
+};
+
+function toClientVersion(row: CloudClientVersion): ActorClientVersion | null {
+  const version = row.version?.trim();
+  if (!row.clientType || !version) return null;
+  return {
+    clientType: row.clientType,
+    version,
+    deviceId: row.deviceId ?? "",
+    build: row.build ?? null,
+    lastReportedAt: row.lastReportedAt ?? null,
+  };
+}
+
 export type ActorInviteResult = {
   token: string;
   deeplink: string;
@@ -84,6 +114,11 @@ function buildInviteDeeplink(token: string): string {
 export type ActorsApi = {
   listActors: (teamId: string) => Promise<Actor[]>;
   listActorSessionIds: (actorId: string) => Promise<string[]>;
+  /**
+   * The versions the actor's clients last reported (`GET /v1/actors/:id`
+   * `clientVersions`). An agent's daemons are the `clientType: "daemon"` rows.
+   */
+  getActorClientVersions: (actorId: string) => Promise<ActorClientVersion[]>;
   removeActor: (actorId: string) => Promise<void>;
   updateAgentDefaults: (
     agentId: string,
@@ -93,6 +128,11 @@ export type ActorsApi = {
     actorId: string,
     patch: { displayName: string; avatarUrl: string | null },
   ) => Promise<void>;
+  /**
+   * Set or clear (null) an agent's avatar — `PATCH /v1/agents/:id` with only
+   * `avatarUrl`. The server allows the agent's owner or a team owner/admin.
+   */
+  updateOwnedAgentAvatar: (agentId: string, avatarUrl: string | null) => Promise<void>;
   createReinvite: (input: {
     teamId: string;
     actor: Actor;
@@ -157,6 +197,16 @@ export function createActorsApi(args: {
       return result.items ?? [];
     },
 
+    async getActorClientVersions(actorId) {
+      if (!actorId) return [];
+      const row = await client.get<{ clientVersions?: CloudClientVersion[] | null }>(
+        `/v1/actors/${encodeURIComponent(actorId)}`,
+      );
+      return (row?.clientVersions ?? [])
+        .map(toClientVersion)
+        .filter((v): v is ActorClientVersion => v !== null);
+    },
+
     async removeActor(actorId) {
       await client.del(`/v1/actors/${encodeURIComponent(actorId)}`);
     },
@@ -174,6 +224,11 @@ export function createActorsApi(args: {
         displayName: patch.displayName,
         avatarUrl: patch.avatarUrl,
       });
+    },
+
+    async updateOwnedAgentAvatar(agentId, avatarUrl) {
+      // The key is always sent: a missing avatarUrl means "leave it alone".
+      await client.patch(`/v1/agents/${encodeURIComponent(agentId)}`, { avatarUrl });
     },
 
     async createReinvite({ teamId, actor, ttlSeconds = 60 * 60 * 24 * 7 }) {

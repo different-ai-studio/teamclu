@@ -163,6 +163,11 @@ export function mapSupabaseError(error) {
     });
   }
 
+  // amux.guard_privileged_role_change: a WeCom-minted session changing an
+  // owner/admin grant must re-verify the account mailbox first.
+  if (pgCode === "42501" && message === "step_up_required") {
+    return new ApiError(403, "step_up_required", "Verify your email again before this change", { cause: error });
+  }
   if (pgCode === "42501" || httpStatus === 403) {
     return new ApiError(403, "forbidden", message, { cause: error });
   }

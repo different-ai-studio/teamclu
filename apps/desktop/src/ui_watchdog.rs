@@ -30,6 +30,15 @@
 //! - the IPC commands dispatched last, and the one executing inside the
 //!   dispatch right now. A sync (non-async) Tauri command runs inline there,
 //!   on the main thread, so a long one shows up as `main_thread_command`.
+//! - what the page itself saw: IPC calls still pending and recent slow ones
+//!   (`page_pending_invokes` / `page_slow_invokes`). The hook above sees only
+//!   the app's commands; plugin commands — plugin-fs's sync `stat`/`exists`
+//!   among them, which also run on the main thread — show up only here.
+//!
+//! A native file dialog (`safe_open_dialog` / `safe_save_dialog`) holds the
+//! main thread while the user picks a file. Heartbeats stop then too, but that
+//! is the user taking their time, not a freeze; the clock restarts when the
+//! dialog closes.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -55,6 +64,8 @@ const RECENT_COMMANDS: usize = 8;
 /// Sent every couple of seconds by the page itself: it would push every other
 /// command out of the recent list.
 const UNTRACKED_COMMANDS: &[&str] = &["ui_heartbeat"];
+/// Sync commands that wait for the user in a native modal dialog.
+const MODAL_COMMANDS: &[&str] = &["safe_open_dialog", "safe_save_dialog"];
 
 /// The most recent long task the page observed before this heartbeat.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
@@ -75,6 +86,12 @@ pub struct UiBeat {
     pub last_long_task: Option<LongTaskInfo>,
     #[serde(default)]
     pub long_tasks_last_minute: u32,
+    /// IPC calls the page is still waiting on, oldest first.
+    #[serde(default)]
+    pub pending_invokes: Vec<String>,
+    /// Recent IPC calls that took long, most recent last.
+    #[serde(default)]
+    pub slow_invokes: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -84,6 +101,8 @@ struct WatchState {
     route: String,
     last_long_task: Option<LongTaskInfo>,
     long_tasks_last_minute: u32,
+    pending_invokes: Vec<String>,
+    slow_invokes: Vec<String>,
     /// Set once a stall has been reported, so one freeze is one event.
     stalled_since: Option<Instant>,
 }
@@ -120,16 +139,19 @@ impl WatchState {
         }
         self.last_long_task = beat.last_long_task;
         self.long_tasks_last_minute = beat.long_tasks_last_minute;
+        self.pending_invokes = beat.pending_invokes;
+        self.slow_invokes = beat.slow_invokes;
         self.stalled_since = None;
         action
     }
 
-    fn on_poll(&mut self, now: Instant, slept: bool) -> PollAction {
+    fn on_poll(&mut self, now: Instant, slept: bool, in_modal: bool) -> PollAction {
         let Some(last) = self.last_beat else {
             return PollAction::Nothing; // page has not loaded yet
         };
-        if slept {
-            // Restart the clock instead of reporting the sleep as a freeze.
+        if slept || (in_modal && self.stalled_since.is_none()) {
+            // Restart the clock instead of reporting the sleep, or the time
+            // the user spends in a file dialog, as a freeze.
             self.last_beat = Some(now);
             return PollAction::Nothing;
         }
@@ -180,6 +202,10 @@ struct Snapshot {
     main_thread_command: Option<String>,
     #[serde(default)]
     recent_commands: Vec<String>,
+    #[serde(default)]
+    page_pending_invokes: Vec<String>,
+    #[serde(default)]
+    page_slow_invokes: Vec<String>,
 }
 
 fn snapshot() -> Snapshot {
@@ -189,6 +215,8 @@ fn snapshot() -> Snapshot {
             route: s.route.clone(),
             last_long_task: s.last_long_task.clone(),
             long_tasks_last_minute: s.long_tasks_last_minute,
+            page_pending_invokes: s.pending_invokes.clone(),
+            page_slow_invokes: s.slow_invokes.clone(),
             ..Snapshot::default()
         })
         .unwrap_or_default();
@@ -231,6 +259,12 @@ impl MainThreadDiag {
         self.running = Some((name.to_string(), now));
         self.recent.push_front((name.to_string(), now));
         self.recent.truncate(RECENT_COMMANDS);
+    }
+
+    fn in_modal(&self) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(|(name, _)| MODAL_COMMANDS.contains(&name.as_str()))
     }
 
     fn command_finished(&mut self, name: &str) {
@@ -363,6 +397,18 @@ fn report(kind: &str, level: sentry::Level, snap: &Snapshot, duration: Option<Du
             if !snap.recent_commands.is_empty() {
                 scope.set_extra("recent_commands", snap.recent_commands.join(", ").into());
             }
+            if !snap.page_pending_invokes.is_empty() {
+                scope.set_extra(
+                    "page_pending_invokes",
+                    snap.page_pending_invokes.join(", ").into(),
+                );
+            }
+            if !snap.page_slow_invokes.is_empty() {
+                scope.set_extra(
+                    "page_slow_invokes",
+                    snap.page_slow_invokes.join(", ").into(),
+                );
+            }
             // One issue per kind and page, not one per duration.
             scope.set_fingerprint(Some(&[kind, route]));
         },
@@ -421,8 +467,9 @@ pub fn spawn(app: tauri::AppHandle) {
                 if !slept {
                     probe_main_thread(&app, now);
                 }
+                let in_modal = main_thread().lock().is_ok_and(|d| d.in_modal());
                 let action = match state().lock() {
-                    Ok(mut guard) => guard.on_poll(now, slept),
+                    Ok(mut guard) => guard.on_poll(now, slept, in_modal),
                     Err(_) => return,
                 };
                 if let PollAction::ReportStall { silent_for } = action {
@@ -458,6 +505,8 @@ mod tests {
             route: Some("skills".into()),
             last_long_task: None,
             long_tasks_last_minute: 0,
+            pending_invokes: Vec::new(),
+            slow_invokes: Vec::new(),
         }
     }
 
@@ -466,7 +515,7 @@ mod tests {
         let mut s = WatchState::default();
         let t0 = Instant::now();
         assert_eq!(
-            s.on_poll(t0 + Duration::from_secs(60), false),
+            s.on_poll(t0 + Duration::from_secs(60), false, false),
             PollAction::Nothing
         );
     }
@@ -477,18 +526,18 @@ mod tests {
         let t0 = Instant::now();
         s.on_beat(beat(true), t0);
         assert_eq!(
-            s.on_poll(t0 + Duration::from_secs(10), false),
+            s.on_poll(t0 + Duration::from_secs(10), false, false),
             PollAction::Nothing
         );
         assert_eq!(
-            s.on_poll(t0 + Duration::from_secs(16), false),
+            s.on_poll(t0 + Duration::from_secs(16), false, false),
             PollAction::ReportStall {
                 silent_for: Duration::from_secs(16)
             }
         );
         // Still frozen: not reported again.
         assert_eq!(
-            s.on_poll(t0 + Duration::from_secs(40), false),
+            s.on_poll(t0 + Duration::from_secs(40), false, false),
             PollAction::Nothing
         );
         assert_eq!(
@@ -499,7 +548,7 @@ mod tests {
         );
         // A later freeze is a new event.
         assert!(matches!(
-            s.on_poll(t0 + Duration::from_secs(70), false),
+            s.on_poll(t0 + Duration::from_secs(70), false, false),
             PollAction::ReportStall { .. }
         ));
     }
@@ -510,7 +559,7 @@ mod tests {
         let t0 = Instant::now();
         s.on_beat(beat(false), t0);
         assert_eq!(
-            s.on_poll(t0 + Duration::from_secs(120), false),
+            s.on_poll(t0 + Duration::from_secs(120), false, false),
             PollAction::Nothing
         );
         assert_eq!(
@@ -525,13 +574,66 @@ mod tests {
         let t0 = Instant::now();
         s.on_beat(beat(true), t0);
         assert_eq!(
-            s.on_poll(t0 + Duration::from_secs(600), true),
+            s.on_poll(t0 + Duration::from_secs(600), true, false),
             PollAction::Nothing
         );
         assert_eq!(
-            s.on_poll(t0 + Duration::from_secs(605), false),
+            s.on_poll(t0 + Duration::from_secs(605), false, false),
             PollAction::Nothing
         );
+    }
+
+    #[test]
+    fn a_file_dialog_is_not_a_freeze() {
+        let mut s = WatchState::default();
+        let t0 = Instant::now();
+        s.on_beat(beat(true), t0);
+        // The user spends a minute in the dialog: no beats, no report.
+        for secs in [10, 30, 60] {
+            assert_eq!(
+                s.on_poll(t0 + Duration::from_secs(secs), false, true),
+                PollAction::Nothing
+            );
+        }
+        // Dialog closed: the clock starts from the last modal poll, so a real
+        // freeze right after still reports once its own threshold passes.
+        assert_eq!(
+            s.on_poll(t0 + Duration::from_secs(70), false, false),
+            PollAction::Nothing
+        );
+        assert_eq!(
+            s.on_poll(t0 + Duration::from_secs(76), false, false),
+            PollAction::ReportStall {
+                silent_for: Duration::from_secs(16)
+            }
+        );
+    }
+
+    #[test]
+    fn modal_is_read_from_the_running_command() {
+        let mut d = MainThreadDiag::default();
+        let t0 = Instant::now();
+        assert!(!d.in_modal());
+        d.command_started("safe_open_dialog", t0);
+        assert!(d.in_modal());
+        d.command_finished("safe_open_dialog");
+        assert!(!d.in_modal());
+        d.command_started("voice_input_start", t0);
+        assert!(!d.in_modal());
+    }
+
+    #[test]
+    fn page_invoke_timing_reaches_the_snapshot() {
+        let t0 = Instant::now();
+        let mut b = beat(true);
+        b.pending_invokes = vec!["plugin:fs|exists 5300ms".into()];
+        b.slow_invokes = vec!["plugin:fs|stat 9700ms -300ms".into()];
+        state().lock().unwrap().on_beat(b, t0);
+        let snap = snapshot();
+        assert_eq!(snap.page_pending_invokes, vec!["plugin:fs|exists 5300ms"]);
+        assert_eq!(snap.page_slow_invokes, vec!["plugin:fs|stat 9700ms -300ms"]);
+        let back: Snapshot = serde_json::from_slice(&serde_json::to_vec(&snap).unwrap()).unwrap();
+        assert_eq!(back.page_slow_invokes, snap.page_slow_invokes);
     }
 
     #[test]

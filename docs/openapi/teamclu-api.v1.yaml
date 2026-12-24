@@ -778,8 +778,9 @@ paths:
       description: |
         Requires team owner or admin. System roles cannot be deleted — returns
         403 (系统角色不可修改). Returns 409 when the role still has member
-        bindings (response includes binding count). Use `PATCH` with
-        `status: inactive` to retire a role without deleting it.
+        bindings (response includes binding count), or is still granted on a
+        document library or an agent. Use `PATCH` with `status: inactive` to
+        retire a role without deleting it.
       tags: [Teams]
       parameters:
         - $ref: "#/components/parameters/TeamId"
@@ -845,6 +846,9 @@ paths:
         with `{ roleIds }`. Returns 403 when the caller lacks `canManageTeam`,
         or when an admin attempts to grant or revoke `owner`. Returns 409 when
         the update would remove the org's last active `owner` assignment.
+        Returns 403 `step_up_required` when a session minted by WeCom sign-in
+        grants or revokes `owner`/`admin` without a recent mailbox
+        re-verification (`/v1/auth/step-up`).
       tags: [Teams]
       parameters:
         - $ref: "#/components/parameters/TeamId"
@@ -1030,6 +1034,10 @@ paths:
     post:
       operationId: createSession
       summary: Create session
+      description: |
+        Every team agent in `additionalActorIds` / `participantActorIds` must
+        be usable by the caller; otherwise no session is created and the
+        answer is 403 `agent_not_permitted`.
       tags: [Sessions]
       requestBody:
         required: true
@@ -1051,6 +1059,8 @@ paths:
           $ref: "#/components/responses/Error"
         "401":
           $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/AgentNotPermitted"
   /v1/sessions/{sessionId}:
     get:
       operationId: getSession
@@ -1155,7 +1165,12 @@ paths:
                   type:
                     - string
                     - "null"
-                  description: Pin the read marker to a specific message id. If omitted, the marker advances to the most recent message.
+                  description: >
+                    Optional persisted message id in this session. Unknown,
+                    missing, or other-session ids are ignored: the session is
+                    still marked viewed (`last_read_at` advances) and an
+                    existing pinned id is kept. Omitted or explicit null
+                    clears the pin.
       responses:
         "204":
           description: OK
@@ -1255,6 +1270,10 @@ paths:
         Re-joining also used to rewrite `role`, which silently demoted an owner
         to `member` each time they spoke through a channel. Use a dedicated
         role-change path if promotion is needed.
+
+        Seating a team agent the caller may not use is 403
+        `agent_not_permitted`. An agent already in the session stays, and
+        re-joining it is a no-op as before.
       tags: [Sessions]
       parameters:
         - $ref: "#/components/parameters/SessionId"
@@ -1285,6 +1304,8 @@ paths:
           $ref: "#/components/responses/Error"
         "401":
           $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/AgentNotPermitted"
   /v1/sessions/{sessionId}/roster:
     get:
       operationId: listSessionRoster
@@ -1988,6 +2009,11 @@ paths:
         attempt already landed (same `id`, same session, same sender) answers
         200 with the stored row and does not notify anyone a second time. An
         `id` already used by a different session or sender is 409.
+
+        Every team agent in `metadata.mention_actor_ids` must be usable by
+        `senderActorId` (an agent sender is judged as its owner); otherwise the
+        message is not written and the answer is 403 `agent_not_permitted`.
+        External senders and messages with no sender are not judged.
       tags: [Messages]
       parameters:
         - $ref: "#/components/parameters/SessionId"
@@ -2014,6 +2040,8 @@ paths:
                 $ref: "#/components/schemas/Message"
         "400":
           $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/AgentNotPermitted"
         "409":
           description: The message id is already used by another session or sender.
           content:
@@ -4335,6 +4363,245 @@ paths:
         "204": { description: Removed. }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/documents:
+    get:
+      operationId: listTeamDocuments
+      summary: List the team's shared documents or knowledge files
+      description: >
+        Read-only browse for clients with no sync engine (iOS, Expo). Serves the
+        same live rows `/sync/manifest` does for one root — `documents/` or
+        `knowledge/` — with the caller's document-library and knowledge ACL
+        applied: a restricted folder the caller may not see is absent, not
+        marked. Sorted by path; the client builds the folder tree. At most 5000
+        rows; past that `truncated` is true.
+      tags: [TeamDocuments]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - name: root
+          in: query
+          required: false
+          schema: { type: string, enum: [documents, knowledge], default: documents }
+      responses:
+        "200":
+          description: Live files under the root, sorted by path.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [root, items, truncated]
+                properties:
+                  root: { type: string, enum: [documents, knowledge] }
+                  truncated: { type: boolean }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [path, size, version]
+                      properties:
+                        path: { type: string, description: "Full sync path, e.g. documents/财务/报表.xlsx" }
+                        size: { type: integer }
+                        version: { type: integer }
+                        updatedAt: { type: [string, "null"], format: date-time }
+                        updatedBy: { type: [string, "null"], description: Actor id of the last writer. }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/documents/download:
+    get:
+      operationId: getTeamDocumentDownload
+      summary: Get a short-lived download URL for one team document
+      description: >
+        Returns a signed URL (900 s) for the file's current bytes. A path the
+        caller may not see answers 404, the same as one that does not exist, so
+        the response never confirms a restricted folder name. Reads on
+        restricted ground are audited. The bytes are returned as stored: a blob
+        written before knowledge went plaintext (ADR-0008) still begins with the
+        `AMXC` envelope and cannot be read without the team key.
+      tags: [TeamDocuments]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - name: path
+          in: query
+          required: true
+          schema: { type: string }
+          description: Full sync path under `documents/` or `knowledge/`.
+      responses:
+        "200":
+          description: Signed download URL.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [path, size, version, downloadUrl, ttlSec]
+                properties:
+                  path: { type: string }
+                  size: { type: integer }
+                  version: { type: integer }
+                  updatedAt: { type: [string, "null"], format: date-time }
+                  downloadUrl: { type: string, format: uri }
+                  ttlSec: { type: integer }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/documents/trash:
+    get:
+      operationId: listTeamDocumentTrash
+      summary: List 资料库 recycle-bin items
+      description: >
+        Deleted `documents/` files and fully deleted folders. Items the caller
+        cannot see under the document-library ACL are absent. Expired items
+        (30 days) are purged before the list is built. Recycled bytes still
+        count toward the team sync quota.
+      tags: [TeamDocuments]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      responses:
+        "200":
+          description: Recoverable items, newest deletion first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, retentionDays]
+                properties:
+                  retentionDays: { type: integer }
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/TeamDocumentTrashItem"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: trashTeamDocuments
+      summary: Move 资料库 files into the recycle bin
+      description: >
+        Tombstones live `documents/` paths and records them in the recycle bin.
+        Used for files this device has not downloaded, which a local delete
+        cannot reach. Already-deleted paths succeed as a no-op. A path the
+        caller cannot write is reported as not found.
+      tags: [TeamDocuments]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [paths]
+              properties:
+                paths:
+                  type: array
+                  items: { type: string }
+      responses:
+        "200":
+          description: Per-path outcome.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results]
+                properties:
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      required: [path, ok]
+                      properties:
+                        path: { type: string }
+                        ok: { type: boolean }
+                        error: { type: string }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/documents/trash/restore:
+    post:
+      operationId: restoreTeamDocumentTrash
+      summary: Restore recycle-bin items to their original paths
+      description: >
+        Restores files, or every recoverable file under a folder id
+        (`folder:documents/…/`). If the original path is live, the restored
+        name gets a ` copy` suffix. Missing parent folders reappear because
+        folders are implicit in the file path. Requires write access.
+      tags: [TeamDocuments]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ids:
+                  type: array
+                  items: { type: string }
+                paths:
+                  type: array
+                  items: { type: string }
+      responses:
+        "200":
+          description: Restored files and the path each landed on.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [restored]
+                properties:
+                  restored:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, originalPath, path, renamed]
+                      properties:
+                        id: { type: string }
+                        originalPath: { type: string }
+                        path: { type: string }
+                        renamed: { type: boolean }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/documents/trash/purge:
+    post:
+      operationId: purgeTeamDocumentTrash
+      summary: Permanently delete recycle-bin items
+      description: >
+        Drops recovery records. The sync tombstone stays. `empty: true` purges
+        every item the caller can write. Requires write access.
+      tags: [TeamDocuments]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ids:
+                  type: array
+                  items: { type: string }
+                paths:
+                  type: array
+                  items: { type: string }
+                empty: { type: boolean }
+      responses:
+        "200":
+          description: How many items were purged.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [purged]
+                properties:
+                  purged: { type: integer }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /v1/teams/{teamId}/document-libraries:
     get:
       operationId: listDocumentLibraries
@@ -4858,6 +5125,141 @@ paths:
         "204": { description: Deleted. }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/wecom/bot-leases:
+    get:
+      operationId: listWecomBotLeases
+      summary: List which agent currently serves each WeCom bot
+      description: >
+        Team-wide WeCom bot holders. A lease is live while its heartbeat is
+        within three minutes. Members and agents of the team may read this.
+      tags: [Actors]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      responses:
+        "200":
+          description: Current leases, including expired ones still on record.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/WecomBotLease" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/wecom/bot-leases/heartbeat:
+    post:
+      operationId: heartbeatWecomBotLeases
+      summary: Renew this device's WeCom bot leases
+      description: >
+        The calling agent renews the listed bot ids it still holds. The
+        response reports whether each bot is still held by this device so a
+        daemon that lost a takeover can drop the long connection.
+      tags: [Actors]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [deviceId]
+              properties:
+                deviceId: { type: string, minLength: 1 }
+                botIds:
+                  type: array
+                  items: { type: string }
+      responses:
+        "200":
+          description: Lease status for the requested bots.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/WecomBotLeaseHeartbeat" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/wecom/bot-leases/{botId}:
+    get:
+      operationId: getWecomBotLease
+      summary: Show who currently serves one WeCom bot
+      tags: [Actors]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - $ref: "#/components/parameters/WecomBotId"
+      responses:
+        "200":
+          description: The lease, or an empty holder when nobody has claimed the bot.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WecomBotLease" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: claimWecomBotLease
+      summary: Claim or renew a WeCom bot lease
+      description: >
+        The calling agent claims `botId` for `deviceId`. If another agent
+        holds a live lease, the call returns 409 unless `force` is true, in
+        which case the holder is replaced.
+      tags: [Actors]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - $ref: "#/components/parameters/WecomBotId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [deviceId]
+              properties:
+                deviceId: { type: string, minLength: 1 }
+                force:
+                  type: boolean
+                  default: false
+      responses:
+        "200":
+          description: The lease is now held by this device.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WecomBotLeaseClaim" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: releaseWecomBotLease
+      summary: Release this device's WeCom bot lease
+      tags: [Actors]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - $ref: "#/components/parameters/WecomBotId"
+        - name: deviceId
+          in: query
+          required: false
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                deviceId: { type: string }
+      responses:
+        "204": { description: "Released, or already unheld by this device." }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
   /v1/stripe/return:
     get:
       operationId: stripeCheckoutReturn
@@ -5346,10 +5748,14 @@ paths:
       operationId: listConnectedAgents
       summary: List connected agents
       description: >-
-        Team-visible agents plus the caller's own personal ones. Retired agents
-        (`status` of `disabled` or `archived`) are omitted, matching
-        `GET /v1/teams/{teamId}/actors` and the device-binding endpoints, which
-        have always required an active agent.
+        Team agents the caller may use, plus the caller's own personal ones and
+        personal ones they hold a grant on. A team agent open to everyone is
+        listed to every member; a restricted one only to members who may use
+        it, so every agent picker built on this list leaves it out (org admins
+        who may only manage it see it through `access-policy`, not here).
+        Retired agents (`status` of `disabled` or `archived`) are omitted,
+        matching `GET /v1/teams/{teamId}/actors` and the device-binding
+        endpoints, which have always required an active agent.
       tags: [Actors]
       parameters:
         - $ref: "#/components/parameters/TeamId"
@@ -5563,6 +5969,12 @@ paths:
     patch:
       operationId: updateOwnedAgentProfile
       summary: Update owned agent profile
+      description: |
+        `displayName`/`visibility` may be changed only by the agent's owner
+        (`agents.owner_member_id`); `avatarUrl` by the owner or an owner/admin
+        of the agent's team. The two are applied independently:
+        omit `avatarUrl` to leave the avatar unchanged, send `null` or `""` to
+        clear it. An avatar-only patch needs no `displayName`.
       tags: [Actors]
       parameters:
         - name: agentActorId
@@ -5583,6 +5995,8 @@ paths:
         "400":
           $ref: "#/components/responses/Error"
         "401":
+          $ref: "#/components/responses/Error"
+        "403":
           $ref: "#/components/responses/Error"
   /v1/agents/{agentActorId}/defaults:
     patch:
@@ -5613,6 +6027,16 @@ paths:
     get:
       operationId: checkAgentPermission
       summary: Check agent permission
+      description: |
+        `actorId`'s effective level on the agent (`amux.check_agent_permission`):
+        `admin`, `prompt`, or null. It combines the agent's use policy
+        (`everyone` | `restricted`), member grants, org-role grants, the org
+        owner rule, and — when `actorId` is an agent — that agent's owner's
+        level. A legacy `view` grant counts as no use and is not returned.
+
+        Only the actor itself, the owner of an agent actor, any agent of the
+        team, and the agent's managers learn a level; anyone else gets
+        `role: null`, so the endpoint cannot be used to rebuild the rules.
       tags: [Actors]
       parameters:
         - name: agentActorId
@@ -5637,22 +6061,145 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [allowed]
+                required: [allowed, canPrompt, usePolicy]
                 properties:
                   allowed:
+                    description: "`role` is not null. Kept for old clients."
+                    type: boolean
+                  canPrompt:
+                    description: |
+                      `role` is `prompt` or `admin`: the actor may pull the agent
+                      into a session and start turns by mentioning it.
                     type: boolean
                   role:
                     type:
                       - string
                       - "null"
+                    enum: [admin, prompt, null]
+                  usePolicy:
+                    description: |
+                      The agent's use policy when it is a team agent the caller
+                      can see; `null` for a personal agent, which the use
+                      policy does not govern. A daemon gates a mention's turn on
+                      `canPrompt` only when this is not null, and enforces
+                      nothing when the field is absent (an FC that predates use
+                      policies).
+                    type:
+                      - string
+                      - "null"
+                    enum: [everyone, restricted, null]
         "400":
           $ref: "#/components/responses/Error"
         "401":
           $ref: "#/components/responses/Error"
+  /v1/agents/{agentActorId}/access-policy:
+    get:
+      operationId: getAgentAccessPolicy
+      summary: Read who may use and manage an agent
+      description: |
+        The agent's use policy and grants (`amux.get_agent_access_policy`).
+        Managers only: the agent's owner, a member holding `admin` on it
+        directly or through an org role, or an org owner/admin. Members and
+        roles appear only at `prompt` or `admin`; the owner is reported
+        separately and always manages the agent. Org owners can always use a
+        team agent, whatever the rules say.
+      tags: [Actors]
+      parameters:
+        - name: agentActorId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The agent's access policy.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentAccessPolicy"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          description: The caller may not manage this agent's access (`forbidden`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      operationId: setAgentAccessPolicy
+      summary: Replace who may use and manage an agent
+      description: |
+        Replaces the whole rule set in one transaction
+        (`amux.set_agent_access_policy`): the use policy, every member grant
+        (legacy `view` rows included) and every role grant. The owner's own
+        `admin` grant is always written back. With `mode: everyone` the lists
+        are still stored: `admin` entries keep managing the agent and `prompt`
+        entries come back into force when the agent is restricted again.
+        Changes apply at once; daemons may keep a sender's answer for up to 60
+        seconds.
+      tags: [Actors]
+      parameters:
+        - name: agentActorId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AgentAccessPolicyUpdate"
+      responses:
+        "200":
+          description: The saved policy.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentAccessPolicy"
+        "400":
+          description: |
+            `validation_failed`: unknown mode or level, a member who is not a
+            member actor of the agent's team, or a role outside the team's
+            org, inactive, or the `owner` / `member` system role.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          description: The caller may not manage this agent's access (`forbidden`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: "`conflict`: a personal agent cannot be restricted; share it with the team first."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /v1/agents/{agentActorId}/access:
     get:
       operationId: listAgentAccess
       summary: List agent access
+      description: |
+        Legacy per-member grants. Managers (see `GET …/access-policy`) see
+        every row; anyone else sees only their own. New clients read
+        `access-policy`.
       tags: [Actors]
       parameters:
         - name: agentActorId
@@ -5682,6 +6229,10 @@ paths:
     post:
       operationId: grantAgentAccess
       summary: Grant agent access
+      description: |
+        Legacy: upserts one member grant (`amux.grant_agent_member_access`).
+        Managers only. The owner's grant is always `admin`. New clients use
+        `PUT …/access-policy`.
       tags: [Actors]
       parameters:
         - name: agentActorId
@@ -5703,6 +6254,7 @@ paths:
                   format: uuid
                 role:
                   type: string
+                  enum: [view, prompt, admin]
       responses:
         "200":
           description: Granted access.
@@ -5717,10 +6269,17 @@ paths:
           $ref: "#/components/responses/Error"
         "401":
           $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /v1/agents/{agentActorId}/access/{actorId}:
     delete:
       operationId: revokeAgentAccess
       summary: Revoke agent access
+      description: |
+        Legacy: removes one member grant (`amux.revoke_agent_member_access`).
+        Managers only. The owner's own grant is never removed.
       tags: [Actors]
       parameters:
         - name: agentActorId
@@ -5740,13 +6299,18 @@ paths:
           description: OK
         "401":
           $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /v1/agents/{agentActorId}/share-to-team:
     post:
       operationId: shareAgentToTeam
       summary: Make an agent team-visible
       description: |
         Sets the agent's visibility to `team` (`amux.share_agent_to_team`).
-        Only the agent's owner may call this; anyone else gets 403.
+        Its use policy and grants come back as they were before it was made
+        personal. Only the agent's owner may call this; anyone else gets 403.
       tags: [Actors]
       parameters:
         - name: agentActorId
@@ -5767,10 +6331,11 @@ paths:
       operationId: makeAgentPersonal
       summary: Make an agent personal
       description: |
-        Sets the agent's visibility to `personal` (`amux.make_agent_personal`),
-        deletes every other member's access grant on it, and leaves the owner
-        with an `admin` grant. Only the agent's owner may call this; anyone
-        else (or an agent with no owner) gets 403.
+        Sets the agent's visibility to `personal` (`amux.make_agent_personal`)
+        and makes sure the owner holds an `admin` grant. While personal only the
+        owner can use it; other grants, role grants and the use policy are kept
+        so sharing it again restores them. Only the agent's owner may call
+        this; anyone else (or an agent with no owner) gets 403.
       tags: [Actors]
       parameters:
         - name: agentActorId
@@ -5828,7 +6393,9 @@ paths:
         requester, the target Agent, the requested scopes, a short expiry, and
         one RPC request id (returned as `nonce`), which the requester must send
         as the `request_id` of the call it spends the grant on. User bearer
-        tokens are never forwarded to the target Agent.
+        tokens are never forwarded to the target Agent. `daemon:update`
+        (the `DaemonUpdate` RPC: check for and install a newer amuxd) is
+        granted to the Agent's owner only; an admin asking for it gets 403.
       tags: [Actors]
       parameters:
         - name: agentActorId
@@ -5861,6 +6428,7 @@ paths:
                       - mcp:install
                       - mcp:uninstall
                       - mcp:retry
+                      - daemon:update
       responses:
         "200":
           description: Short-lived management grant.
@@ -8243,6 +8811,174 @@ paths:
           $ref: "#/components/responses/Error"
         "409":
           $ref: "#/components/responses/Error"
+  /v1/auth/device-login:
+    post:
+      operationId: startDeviceLogin
+      summary: Open a QR-code sign-in for another device of the caller
+      description: |
+        The signed-in desktop opens a two-minute device login and shows
+        `qr` as a QR code. A phone scans it (POST /v1/auth/device-login/claim),
+        the desktop confirms (POST /v1/auth/device-login/{id}/decision), and
+        the phone collects a session (POST /v1/auth/device-login/redeem).
+        The QR code alone never yields a session. Starting again replaces the
+        caller's earlier pending login. 403 for a support account.
+      tags: [Auth]
+      responses:
+        "200":
+          description: The login to show and poll
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, qr, expiresAt]
+                properties:
+                  id: { type: string, format: uuid }
+                  qr:
+                    type: string
+                    description: |
+                      QR payload, `<api origin>/device-login?code=<one-time code>`
+                      (`teamclu://device-login?code=…` when the request carries no
+                      usable origin). The mobile apps read `code` from either form;
+                      any other scanner (WeChat, the system camera) opens the
+                      landing page at `GET /device-login`, which explains how to
+                      sign in with the app and never claims the code.
+                  expiresAt: { type: string, format: date-time }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/auth/device-login/{id}:
+    get:
+      operationId: getDeviceLogin
+      summary: Where one of the caller's device logins stands
+      description: |
+        `claimed` means a phone scanned the code and is waiting for the
+        desktop to confirm; `deviceLabel` names it. 404 when the login is
+        not the caller's or no longer exists.
+      tags: [Auth]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeviceLoginStatus"
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/auth/device-login/{id}/decision:
+    post:
+      operationId: decideDeviceLogin
+      summary: Approve or deny the phone that claimed a device login
+      description: |
+        Approving takes `matchCode`, the 2-digit number the claiming phone
+        shows (400 without one). A wrong number denies the login and answers
+        `status: denied, mismatch: true`; there is one guess. This binds the
+        approval to the phone the user is holding rather than to whoever
+        claimed the code first.
+      tags: [Auth]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [approve]
+              properties:
+                approve: { type: boolean }
+                matchCode: { type: string, pattern: "^[0-9]{2}$", description: Required when approve is true }
+      responses:
+        "200":
+          description: The new status
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, mismatch]
+                properties:
+                  status: { type: string, enum: [approved, denied] }
+                  mismatch: { type: boolean, description: True when an approval was refused for a wrong matchCode }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/auth/device-login/claim:
+    post:
+      operationId: claimDeviceLogin
+      summary: Phone side — claim a scanned device-login QR code
+      description: |
+        Each code is claimed once. Returns a claim token for polling
+        /v1/auth/device-login/redeem and the account the phone will sign in
+        as. 404 for an unknown, used or expired code.
+      tags: [Auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string, description: The `code` parameter of the QR payload }
+                deviceLabel: { type: string, description: 'Shown to the desktop, e.g. "iPhone"' }
+      responses:
+        "200":
+          description: Claimed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [claimToken, expiresAt, matchCode]
+                properties:
+                  claimToken: { type: string }
+                  matchCode:
+                    type: string
+                    pattern: "^[1-9][0-9]$"
+                    description: Show this on the phone; the desktop types it to approve
+                  displayName: { type: [string, "null"] }
+                  orgName: { type: [string, "null"] }
+                  expiresAt: { type: string, format: date-time }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/auth/device-login/redeem:
+    post:
+      operationId: redeemDeviceLogin
+      summary: Phone side — poll a claimed device login for its session
+      description: |
+        Until the desktop approves, answers the status with no token. Once
+        approved, the first call answers `consumed` with a refresh token to
+        exchange through POST /v1/auth/refresh; later calls get no token.
+        404 for an unknown claim token.
+      tags: [Auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [claimToken]
+              properties:
+                claimToken: { type: string }
+      responses:
+        "200":
+          description: Status, with the refresh token once
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [claimed, denied, consumed, expired] }
+                  refreshToken: { type: [string, "null"] }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /v1/auth/signin-idtoken:
     post:
       operationId: signInWithIdToken
@@ -8419,15 +9155,238 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "501": { $ref: "#/components/responses/Error" }
+  /v1/auth/sso/wecom/link:
+    get:
+      operationId: getMyWecomBinding
+      summary: Read the current account's WeCom binding
+      tags: [Auth]
+      responses:
+        "200":
+          description: WeCom binding availability and masked linked-account information
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enabled, binding]
+                properties:
+                  enabled: { type: boolean }
+                  binding:
+                    type: [object, "null"]
+                    required: [companyName, maskedMemberId, linkedAt]
+                    properties:
+                      companyName: { type: [string, "null"] }
+                      maskedMemberId: { type: string }
+                      linkedAt: { type: string, format: date-time }
+        "401": { $ref: "#/components/responses/Error" }
+  /v1/auth/sso/wecom/link/authorize:
+    post:
+      operationId: authorizeMyWecomBinding
+      summary: Start WeCom QR authorization for the currently signed-in account
+      tags: [Auth]
+      responses:
+        "200":
+          description: Open the WeCom QR authorization URL in a browser
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url]
+                properties:
+                  url: { type: string, format: uri }
+        "401": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/auth/step-up:
+    get:
+      operationId: getStepUpStatus
+      summary: Whether this session must re-verify its mailbox before privileged changes
+      description: >-
+        Sessions minted by WeCom sign-in must re-verify the account mailbox
+        before granting or revoking owner/admin roles or connecting or
+        disconnecting the organization's WeCom company. Those requests answer
+        403 `step_up_required` until a verification within the last 15 minutes.
+        Email sign-in sessions never require it.
+      tags: [Auth]
+      responses:
+        "200":
+          description: Step-up state of the calling session
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [required]
+                properties:
+                  required: { type: boolean }
+        "401": { $ref: "#/components/responses/Error" }
+  /v1/auth/step-up/send:
+    post:
+      operationId: sendStepUpCode
+      summary: Send a verification code to the signed-in account's mailbox for step-up
+      tags: [Auth]
+      responses:
+        "200":
+          description: Challenge to submit with the code
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [flowId, challengeId, maskedEmail]
+                properties:
+                  flowId: { type: string, format: uuid }
+                  challengeId: { type: string, format: uuid }
+                  maskedEmail: { type: string }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+  /v1/auth/step-up/verify:
+    post:
+      operationId: verifyStepUp
+      summary: Verify the step-up code for the calling session
+      tags: [Auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [flowId, challengeId, code]
+              properties:
+                flowId: { type: string, format: uuid }
+                challengeId: { type: string, format: uuid }
+                code: { type: string, pattern: "^[0-9]{6}$" }
+      responses:
+        "204": { description: The session may make privileged changes for 15 minutes }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+  /v1/auth/sso/wecom/link/unlink/send:
+    post:
+      operationId: sendMyWecomUnlinkCode
+      summary: Request an unlink verification code at the current account's mailbox
+      tags: [Auth]
+      responses:
+        "200":
+          description: Transaction and challenge for verifying the unlink
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [flowId, challengeId, maskedEmail]
+                properties:
+                  flowId: { type: string, format: uuid }
+                  challengeId: { type: string, format: uuid }
+                  maskedEmail: { type: string }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+  /v1/auth/sso/wecom/link/unlink:
+    post:
+      operationId: unlinkMyWecomAccount
+      summary: Verify the current account mailbox and remove its WeCom binding
+      tags: [Auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [flowId, challengeId, code]
+              properties:
+                flowId: { type: string, format: uuid }
+                challengeId: { type: string, format: uuid }
+                code: { type: string, pattern: '^[0-9]{6}$' }
+      responses:
+        "204": { description: WeCom disconnected }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+  /v1/auth/sso/wecom/email:
+    get:
+      operationId: getWecomEmailLinkPage
+      summary: Render the mailbox linking form for the browser's pending WeCom flow
+      tags: [Auth]
+      security: []
+      responses:
+        "200":
+          description: Email linking form
+          content:
+            text/html:
+              schema: { type: string }
+        "400": { $ref: "#/components/responses/Error" }
+  /v1/auth/sso/wecom/email/send:
+    post:
+      operationId: sendWecomLinkEmailCode
+      summary: Send a code to the chosen email address
+      tags: [Auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [csrf, email]
+              properties:
+                csrf: { type: string }
+                email: { type: string, format: email }
+      responses:
+        "200":
+          description: Verification code form
+          content:
+            text/html:
+              schema: { type: string }
+        "302": { description: Continue the authorization or the completed login }
+        "400": { $ref: "#/components/responses/Error" }
+  /v1/auth/sso/wecom/email/verify:
+    post:
+      operationId: verifyWecomLinkEmailCode
+      summary: Verify the code and link the mailbox to the previously authenticated WeCom identity
+      tags: [Auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [csrf, challenge, code]
+              properties:
+                csrf: { type: string }
+                challenge: { type: string, format: uuid }
+                code: { type: string, pattern: '^[0-9]{6}$' }
+      responses:
+        "200":
+          description: Link confirmation or retry form
+          content:
+            text/html:
+              schema: { type: string }
+        "302": { description: Continue the authorization or the completed login }
+        "400": { $ref: "#/components/responses/Error" }
+  /v1/auth/sso/wecom/app-callback:
+    get:
+      operationId: ssoWecomAppCallback
+      summary: Return from WeCom authorization for a TeamClu app
+      description: |
+        Exchanges the WeCom authorization code for the enterprise member's
+        identity. Redirects to the email linking form for an unlinked member
+        when mandatory linking is enabled. Otherwise returns a browser-bound
+        handoff to the configured login hostname.
+      tags: [Auth]
+      security: []
+      parameters:
+        - { name: state, in: query, required: true, schema: { type: string } }
+        - { name: code, in: query, required: false, schema: { type: string } }
+      responses:
+        "302": { description: Continue on the configured login hostname }
+        "400": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
   /v1/auth/sso/{provider}/callback:
     get:
       operationId: ssoCallback
       summary: Provider redirect after a scan
       description: |
         Resolves the scanning user (WeCom `getuserinfo3rd`), signs them in as
-        their member identity in the org their company is bound to (created on
-        first sign-in, admin_type 2), and redirects to the client's `redirect`
-        with `code` and `state`. Failures redirect there with `error` and
+        their member identity in the org their company is bound to. When
+        mandatory email linking is enabled, an unlinked member must first verify
+        a TeamClu mailbox. The client redirect carries `code` and `state`. Failures redirect there with `error` and
         `error_description` (`org_not_connected` when the company is not bound,
         `access_denied` for a non-member or a cancelled scan). An unknown or
         expired `state` gets an HTML page instead, since there is no redirect to
@@ -8704,7 +9663,10 @@ paths:
     delete:
       operationId: deleteTeamOrgSsoBinding
       summary: Disconnect the org's company
-      description: Org owner/admin only. Existing identities stay; the company's members can no longer sign in by scan.
+      description: >-
+        Org owner/admin only. Existing identities stay; the company's members can
+        no longer sign in by scan. 403 `step_up_required` from a session minted by
+        WeCom sign-in without a recent mailbox re-verification (`/v1/auth/step-up`).
       tags: [Auth]
       parameters:
         - { name: teamId, in: path, required: true, schema: { type: string } }
@@ -8726,7 +9688,9 @@ paths:
       operationId: startTeamOrgSsoInstall
       summary: URL for a company admin to install the TeamClu WeCom app
       description: |
-        Org owner/admin only. Open the returned URL in a browser; a WeCom admin
+        Org owner/admin only; 403 `step_up_required` from a session minted by
+        WeCom sign-in without a recent mailbox re-verification (`/v1/auth/step-up`).
+        Open the returned URL in a browser; a WeCom admin
         of the company completes the install there, which binds the company to
         this org (see `GET /v1/auth/sso/wecom/install-callback`). 409 when the
         org is already bound.
@@ -8907,8 +9871,10 @@ paths:
       operationId: updateApp
       summary: Update an app (admin required)
       description: |
-        Requires `admin` permission (the creator is treated as admin); anyone
-        else receives 404 and nothing is written.
+        Requires `admin` permission (the creator is treated as admin). Returns
+        404 for an app the caller cannot see and 403 `app_admin_required` for a
+        visible app when the caller lacks admin. Changing visibility via
+        delegated admin returns 403 `inherited_access_not_allowed`.
         Renames, changes visibility or type, or reports a lifecycle status the
         client owns. `provisionStatus` carries the repo/seed lifecycle the desktop
         drives via the local daemon; `fcStatus` carries the deploy lifecycle —
@@ -8925,6 +9891,10 @@ paths:
             schema:
               type: object
               properties:
+                copyDeploymentConfirmed:
+                  type: boolean
+                  enum: [true]
+                  description: Standalone PATCH field. A direct app admin confirms the copied app's access and environment before first deployment.
                 name: { type: string }
                 visibility: { type: string, enum: [personal, team] }
                 provisionStatus: { type: string, enum: [pending, repo_created, seeding, ready, error] }
@@ -8984,6 +9954,8 @@ paths:
               schema: { $ref: "#/components/schemas/App" }
         "400":
           $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
         "404":
           $ref: "#/components/responses/Error"
     delete:
@@ -9020,6 +9992,102 @@ paths:
           $ref: "#/components/responses/Error"
         "404":
           $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/copy-targets:
+    get:
+      operationId: listAppCopyTargets
+      summary: List teams eligible to receive a copy of the app
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - in: query
+          name: cursor
+          schema: { type: string, format: uuid }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+      responses:
+        "200":
+          description: Teams where the caller can create an app.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name]
+                      properties:
+                        id: { type: string, format: uuid }
+                        name: { type: string }
+                  nextCursor: { type: [string, "null"], format: uuid }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/copies:
+    post:
+      operationId: startAppCopy
+      summary: Start copying an app to another team
+      description: >-
+        Requires direct source app admin access and permission to create an app
+        in the destination team. Reusing the idempotency key with the same
+        request returns the same copy job. Reusing it for different input returns 409.
+        An existing destination slug returns 409 app_copy_name_conflict. A racing
+        publication can also fail the job with that code.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, pattern: '^[A-Za-z0-9._:-]{1,128}$' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [targetTeamId, name, sharedContentConfirmed]
+              properties:
+                targetTeamId: { type: string, format: uuid }
+                name: { type: string, minLength: 1, maxLength: 120 }
+                sharedContentConfirmed: { type: boolean, const: true }
+      responses:
+        "202":
+          description: Copy job accepted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCopyJob" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/copies/{copyId}:
+    get:
+      operationId: getAppCopy
+      summary: Get the status of an app copy requested by the caller
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - in: path
+          name: copyId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Current copy job status.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCopyJob" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
   /v1/apps/{appId}/undeploy:
     post:
       operationId: undeployApp
@@ -9116,6 +10184,8 @@ paths:
                             field: { type: string }
                             from: {}
                             to: {}
+        "403":
+          $ref: "#/components/responses/AppAdminRequired"
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
@@ -9149,6 +10219,8 @@ paths:
                 properties:
                   cancelled: { type: boolean }
         "400": { $ref: "#/components/responses/Error" }
+        "403":
+          $ref: "#/components/responses/AppAdminRequired"
         "404": { $ref: "#/components/responses/Error" }
   /v1/apps/{appId}/deploy:
     post:
@@ -9156,8 +10228,8 @@ paths:
       summary: Start a deploy — mint the artifact upload handle (admin required)
       description: |
         Requires `provisionStatus: ready` and `admin` permission on the app
-        (the creator is treated as admin). Actors with `write` or `read`
-        receive 404. Moves `fcStatus` to `awaiting_build` and returns a
+        (the creator is treated as admin). Returns 404 for an app the caller
+        cannot see. Moves `fcStatus` to `awaiting_build` and returns a
         short-lived presigned OSS PUT URL. The caller then kicks its local
         daemon to build the app and upload the artifact there, and calls
         `/deploy/finalize` once the upload succeeds.
@@ -9217,6 +10289,8 @@ paths:
                         description: >-
                           Echo of the requested commit SHA for this deploy
                           attempt; null when none was supplied.
+        "403":
+          $ref: "#/components/responses/AppAdminRequired"
         "404":
           $ref: "#/components/responses/Error"
         "409":
@@ -9231,7 +10305,7 @@ paths:
       summary: Finish a deploy — provision the schema, publish the code, return the live URL
       description: |
         Requires `admin` permission on the app (the creator is treated as
-        admin); actors with `write` or `read` receive 404. Provisions
+        admin). Returns 404 for an app the caller cannot see. Provisions
         (idempotently) the app's Postgres schema and scoped role, points the
         FC function at the uploaded artifact with a matching `DATABASE_URL`,
         disables the default public URL and verifies HTTP JWT origin routing
@@ -9307,6 +10381,8 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/App" }
+        "403":
+          $ref: "#/components/responses/AppAdminRequired"
         "404":
           $ref: "#/components/responses/Error"
         "409":
@@ -10186,6 +11262,95 @@ paths:
           $ref: "#/components/responses/Error"
         "503":
           $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/fc-observability:
+    get:
+      operationId: readAppFcObservability
+      summary: Read Function Compute telemetry for an app
+      description: |
+        Requires write or admin on the app. Callers with read access receive
+        403; callers who cannot see the app receive 404. The server resolves
+        the function and logstore. Results follow SLS log time, newest first,
+        using a fixed whole-second UTC window of at most 14 days.
+        Continue while nextCursor is present, even if items is empty. Repeat
+        the same window and filters on subsequent requests. For sls_incomplete,
+        retry the request or narrow the window. Late ingestion can shift SLS
+        offsets; rerun the window to include late arrivals.
+        Look up an invocation by requestId, then use its instanceId with
+        instance-metrics and instance-events.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - name: kind
+          in: query
+          required: true
+          schema: { type: string, enum: [invocations, instance-metrics, instance-events] }
+        - name: from
+          in: query
+          required: true
+          description: Inclusive whole-second RFC 3339 start.
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          required: true
+          description: Exclusive whole-second RFC 3339 end.
+          schema: { type: string, format: date-time }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+        - name: cursor
+          in: query
+          description: Continuation from a previous page.
+          schema: { type: string, maxLength: 128 }
+        - name: instanceId
+          in: query
+          description: Exact instance ID.
+          schema: { type: string, maxLength: 1024 }
+        - name: requestId
+          in: query
+          description: Exact request ID. Invocations only.
+          schema: { type: string, maxLength: 1024 }
+        - name: path
+          in: query
+          description: Exact path without query or fragment. Invocations only.
+          schema: { type: string, maxLength: 1024 }
+        - name: statusCode
+          in: query
+          description: Exact HTTP status code. Invocations only.
+          schema: { type: integer, minimum: 100, maximum: 599 }
+        - name: coldStart
+          in: query
+          description: Filter by cold-start flag. Invocations only.
+          schema: { type: boolean }
+        - name: minExecutionMs
+          in: query
+          description: Inclusive lower bound on FC execution latency. Invocations only.
+          schema: { type: number, minimum: 0 }
+        - name: qualifier
+          in: query
+          description: Exact version or alias qualifier. Invocations only.
+          schema: { type: string, maxLength: 1024 }
+        - name: eventType
+          in: query
+          description: Exact event type. Instance events only.
+          schema: { type: string, maxLength: 1024 }
+      responses:
+        "200":
+          description: A page of raw, unaggregated app telemetry.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppFcObservabilityPage" }
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "502":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
   /v1/apps/{appId}/membership:
     get:
       operationId: getAppMembership
@@ -10776,6 +11941,108 @@ paths:
             who has access or deletes the app.
         "404":
           $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/diagnostics/rds:
+    get:
+      operationId: getAppRdsDiagnostics
+      summary: Read shared RDS metrics and App-attributed slow queries
+      description: |
+        Requires write or admin on the App. Slow samples are returned when both
+        the database and login role match the App.
+        Capacity bounds are current configuration at observedAt. Time-series
+        values are shared-instance observations. Logs cover the bounded pages
+        read from their sources and may omit records without role attribution.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - name: from
+          in: query
+          required: true
+          description: Inclusive UTC start aligned to a minute.
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          required: true
+          description: Exclusive UTC end, two minutes to six hours after from.
+          schema: { type: string, format: date-time }
+      responses:
+        "200":
+          description: Evidence window with provenance and per-source status.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [window, observedAt, metrics, capacity, slow]
+                properties:
+                  window:
+                    type: object
+                    required: [from, to]
+                    properties:
+                      from: { type: string, format: date-time }
+                      to: { type: string, format: date-time }
+                  observedAt: { type: string, format: date-time }
+                  metrics:
+                    type: object
+                    required: [scope, source, status, instanceId, series, unavailable]
+                    properties:
+                      scope: { type: string, enum: [shared_rds_instance] }
+                      source: { type: string }
+                      status: { type: string, enum: [available, unavailable] }
+                      instanceId: { type: string }
+                      unavailable: { type: array, items: { type: string } }
+                      series:
+                        type: array
+                        items:
+                          type: object
+                          required: [name, sourceKey, unit, granularitySeconds, points]
+                          properties:
+                            name: { type: string }
+                            sourceKey: { type: string }
+                            unit: { type: string }
+                            granularitySeconds: { type: [number, "null"] }
+                            points:
+                              type: array
+                              items:
+                                type: object
+                                required: [at, value]
+                                properties:
+                                  at: { type: string, format: date-time }
+                                  value: { type: number }
+                  capacity:
+                    type: object
+                    required: [scope, source, min, max]
+                    properties:
+                      scope: { type: string, enum: [shared_rds_instance] }
+                      source: { type: string }
+                      min: { type: [number, "null"] }
+                      max: { type: [number, "null"] }
+                  slow:
+                    type: object
+                    required: [scope, source, status, samples]
+                    properties:
+                      scope: { type: string, enum: [app_database_role] }
+                      source: { type: string }
+                      status: { type: string, enum: [available, partial, unavailable] }
+                      samples:
+                        type: array
+                        items:
+                          type: object
+                          required: [at, templateId, template, sql, durationMs]
+                          properties:
+                            at: { type: string, format: date-time }
+                            templateId: { type: [string, "null"] }
+                            template: { type: [string, "null"] }
+                            sql: { type: [string, "null"] }
+                            durationMs: { type: [number, "null"] }
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
   /v1/apps/{appId}/data/tables:
     get:
       operationId: listAppDataTables
@@ -10818,6 +12085,128 @@ paths:
           $ref: "#/components/responses/Error"
         "503":
           $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/data/sql:
+    post:
+      operationId: runAppDataSql
+      summary: Run or estimate a single read-only SELECT for this app
+      description: Requires App write or admin access. SQL is limited to 16 KiB UTF-8. Estimate only plans the statement. Query output is capped at 200 rows and 512 KiB.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operationId, mode, sql]
+              properties:
+                operationId: { type: string, format: uuid }
+                mode: { type: string, enum: [query, estimate] }
+                sql: { type: string, minLength: 1, maxLength: 16384 }
+      responses:
+        "200":
+          description: A bounded result grid or estimated plan.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [mode, columns, rows, truncated, elapsedMs]
+                    properties:
+                      mode: { type: string, enum: [query] }
+                      columns:
+                        type: array
+                        items: { type: string }
+                      rows:
+                        type: array
+                        maxItems: 200
+                        items:
+                          type: array
+                          items: { type: [string, "null"] }
+                      truncated: { type: boolean }
+                      elapsedMs: { type: integer, minimum: 0 }
+                  - type: object
+                    required: [mode, plan, elapsedMs]
+                    properties:
+                      mode: { type: string, enum: [estimate] }
+                      plan:
+                        type: array
+                        items: { type: object, additionalProperties: true }
+                      elapsedMs: { type: integer, minimum: 0 }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+        "504": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/data/sql/{operationId}/cancel:
+    post:
+      operationId: cancelAppDataSql
+      summary: Request cancellation of the caller's active operation
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - name: operationId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "202":
+          description: Cancellation requested. The original request reports the terminal outcome.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accepted]
+                properties:
+                  accepted: { type: boolean, enum: [true] }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/data/tables/{table}/details:
+    get:
+      operationId: getAppDataTableDetails
+      summary: Read the current table structure and indexes
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - $ref: "#/components/parameters/AppDataTable"
+      responses:
+        "200":
+          description: Table metadata with index definitions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [table, indexes]
+                properties:
+                  table:
+                    $ref: "#/components/schemas/AppDataTable"
+                  indexes:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, definition]
+                      properties:
+                        name: { type: string }
+                        definition: { type: string }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+        "504": { $ref: "#/components/responses/Error" }
   /v1/apps/{appId}/data/tables/{table}/rows:
     get:
       operationId: readAppDataRows
@@ -11487,6 +12876,14 @@ components:
       schema:
         type: string
         pattern: "^[a-z0-9_]{1,64}$"
+    WecomBotId:
+      name: botId
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
     InviteId:
       name: inviteId
       in: path
@@ -11593,6 +12990,14 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/ErrorEnvelope"
+    AppAdminRequired:
+      description: The app is visible to the caller but the operation requires app admin access (`app_admin_required`).
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/RequestId"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
     Error:
       description: Error response.
       headers:
@@ -11602,7 +13007,43 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/ErrorEnvelope"
+    AgentNotPermitted:
+      description: |
+        `agent_not_permitted`: the request names one or more team agents the
+        caller may not use (`details.agentIds`, with display names in the same
+        order in `details.agentNames`). Nothing was written. Any other 403 on
+        the same endpoint carries `forbidden`.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/RequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/AgentNotPermittedEnvelope"
   schemas:
+    TeamDocumentTrashItem:
+      type: object
+      required: [id, kind, path, name, size, fileCount, deletedAt, expiresAt, fileIds]
+      properties:
+        id: { type: string }
+        kind: { type: string, enum: [file, folder] }
+        path: { type: string }
+        name: { type: string }
+        size: { type: integer }
+        fileCount: { type: integer }
+        deletedAt: { type: string, format: date-time }
+        deletedBy: { type: [string, "null"] }
+        expiresAt: { type: string, format: date-time }
+        fileIds:
+          type: array
+          items: { type: string }
+    DeviceLoginStatus:
+      type: object
+      required: [status, expiresAt]
+      properties:
+        status: { type: string, enum: [pending, claimed, approved, denied, consumed, expired] }
+        deviceLabel: { type: [string, "null"] }
+        expiresAt: { type: string, format: date-time }
     AppMainSession:
       type: object
       required: [appId, sessionId, agentActorId, enabled, dailyActionCap, createdAt, updatedAt]
@@ -12156,6 +13597,20 @@ components:
         loginArgs:
           type: array
           items: { type: string }
+        loginMode:
+          type: string
+          enum: [none, qrcode, browser, device_code, token]
+          description: >
+            How a member signs the CLI in. `qrcode` needs `loginArgs` ending in
+            `--output-qrcode`; `browser` and `device_code` need non-empty
+            `loginArgs`; `none` and `token` need empty `loginArgs` (a `token`
+            CLI reads its credential from an environment variable). The three
+            interactive modes need `loginCheckArgs`, since that check is what
+            tells a member they are signed out; `none` must have none, and
+            `token` may have one. Omitted on write, it is
+            derived: no `loginArgs` is `none`, or `token` when there is a
+            `loginCheckArgs`; a trailing `--output-qrcode` is `qrcode`;
+            anything else is `browser`. Always present on read.
         source: { type: string, enum: [npm] }
         registryUrl:
           type: [string, "null"]
@@ -12275,6 +13730,34 @@ components:
         v: { type: integer, minimum: 1 }
         nonce: { type: string, description: Base64 12-byte nonce. }
         ciphertext: { type: string, description: Base64 ciphertext including the GCM tag. }
+    WecomBotLease:
+      type: object
+      required: [botId, live]
+      properties:
+        botId: { type: string }
+        agentActorId: { type: [string, "null"], format: uuid }
+        agentDisplayName: { type: [string, "null"] }
+        deviceId: { type: [string, "null"] }
+        claimedAt: { type: [string, "null"], format: date-time }
+        heartbeatAt: { type: [string, "null"], format: date-time }
+        live: { type: boolean }
+        heldByThisDevice: { type: boolean }
+    WecomBotLeaseClaim:
+      allOf:
+        - $ref: "#/components/schemas/WecomBotLease"
+        - type: object
+          required: [claimed, conflict, heldByThisDevice]
+          properties:
+            claimed: { type: boolean }
+            conflict: { type: boolean }
+            heldByThisDevice: { type: boolean }
+    WecomBotLeaseHeartbeat:
+      allOf:
+        - $ref: "#/components/schemas/WecomBotLease"
+        - type: object
+          required: [heldByThisDevice]
+          properties:
+            heldByThisDevice: { type: boolean }
     TeamEnvSecret:
       type: object
       description: >
@@ -12426,6 +13909,23 @@ components:
             properties:
               status: { type: string, enum: [succeeded, failed, skipped] }
               error: { type: string }
+    AppCopyJob:
+      type: object
+      additionalProperties: false
+      required: [id, status, stage]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [queued, running, cleanup_pending, failed, succeeded] }
+        stage:
+          type: string
+          enum: [queued, snapshot_pinned, snapshot_validated, git_ready, schema_ready, verified, cleanup, complete]
+        targetAppId:
+          type: string
+          format: uuid
+          description: Present only after publication succeeds.
+        errorCode:
+          type: string
+          description: Stable error identifier when available.
     AppUndeployResult:
       type: object
       required: [app, operation]
@@ -12599,6 +14099,20 @@ components:
             edit does nothing until the next deploy. Server-derived from
             `fc_status` and the two env timestamps; false for an app that has
             never been live.
+        copyPendingMigrationNames:
+          type: array
+          maxItems: 500
+          items:
+            type: string
+            pattern: '^[0-9]{1,16}_[A-Za-z0-9][A-Za-z0-9_.-]{0,100}[.]sql$'
+          description: >-
+            Detail only for a copied data app's direct target admin while setup
+            is pending. Names are from the pinned Git snapshot minus the applied
+            baseline. Review later target repository changes before deployment.
+        copyDeploymentPending:
+          type: boolean
+          enum: [true]
+          description: Present while a copied app needs setup confirmation before first deployment. Preflight and deploy return 409 app_copy_setup_required while pending.
         typePendingRedeploy:
           type: boolean
           description: >-
@@ -12759,6 +14273,89 @@ components:
         to:
           type: [string, "null"]
           format: date-time
+    AppFcObservabilityPage:
+      type: object
+      required: [kind, from, to, status, truncated, nextCursor, items]
+      properties:
+        kind: { type: string, enum: [invocations, instance-metrics, instance-events] }
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        status:
+          type: string
+          enum: [ok, no_data, not_collected, partial]
+          description: >-
+            no_data means no matching rows on a complete page; not_collected
+            means no rows and the app or its configured destination lacks
+            collection. This is based on current configuration; old data may
+            still exist. partial means the scan budget or SLS incomplete
+            response limited this page. Client or provider permission errors use 403.
+        truncated: { type: boolean, description: True when the scan budget or SLS incomplete response limited the page. }
+        partialReason:
+          type: string
+          enum: [scan_budget, sls_incomplete]
+          description: A scan budget cutoff has a continuation. A persistently incomplete SLS page requires a retry or a narrower window.
+        nextCursor: { type: [string, "null"], description: Repeat the window and filters with this cursor to continue. }
+        items:
+          type: array
+          items:
+            oneOf:
+              - $ref: "#/components/schemas/AppFcInvocation"
+              - $ref: "#/components/schemas/AppFcInstanceMetric"
+              - $ref: "#/components/schemas/AppFcInstanceEvent"
+    AppFcInvocation:
+      type: object
+      required: [kind, ts, requestId]
+      properties:
+        kind: { const: invocations }
+        ts: { type: string, format: date-time, description: SLS log time. }
+        requestId: { type: string }
+        instanceId: { type: string }
+        startedAt: { type: string, format: date-time }
+        executionStartedAt: { type: string, format: date-time }
+        endedAt: { type: string, format: date-time }
+        endEstimated: { type: boolean, description: True if calculated from execution start and FC execution latency. }
+        scheduleMs: { type: number }
+        executionMs: { type: number }
+        durationMs: { type: number, description: FC durationMs field. }
+        path: { type: string, description: Request path with query and fragment removed. }
+        method: { type: string }
+        coldStart: { type: boolean }
+        coldStartMs: { type: number }
+        statusCode: { type: integer }
+        functionError: { type: boolean }
+        errorType: { type: string }
+        qualifier: { type: string }
+        versionId: { type: string }
+        invocationType: { type: string }
+        retryCount: { type: integer }
+        memoryUsageMB: { type: number }
+        memoryMB: { type: number }
+    AppFcInstanceMetric:
+      type: object
+      required: [kind, ts, instanceId]
+      properties:
+        kind: { const: instance-metrics }
+        ts: { type: string, format: date-time, description: Original sample time. Samples are returned at FC's native cadence. }
+        instanceId: { type: string }
+        agePeriodSeconds: { type: number, description: Native collection interval in seconds when reported by FC. }
+        cpuPercent: { type: number, description: Percent of vCPU. }
+        cpuQuotaPercent: { type: number, description: Percent of vCPU. }
+        memoryUsageMB: { type: number, description: MB as reported by FC. }
+        memoryLimitMB: { type: number, description: MB as reported by FC. }
+        concurrentRequests: { type: integer, description: Request count at sample time. }
+        rxBytes: { type: number, description: Inbound bytes during this sample interval. }
+        txBytes: { type: number, description: Outbound bytes during this sample interval. }
+        rxTotalBytes: { type: number, description: Cumulative inbound bytes since instance start. }
+        txTotalBytes: { type: number, description: Cumulative outbound bytes since instance start. }
+    AppFcInstanceEvent:
+      type: object
+      required: [kind, ts, instanceId, eventType]
+      properties:
+        kind: { const: instance-events }
+        ts: { type: string, format: date-time, description: FC event occurrence time or the SLS row time if unavailable. }
+        instanceId: { type: string }
+        eventType: { type: string }
+        reason: { type: string }
     AppGitHead:
       type: object
       required: [sha, branch, deployedSha, undeployedCommits]
@@ -13342,6 +14939,14 @@ components:
         channels:
           $ref: "#/components/schemas/ChannelFeatures"
         apps: { type: boolean }
+        capabilityPacks:
+          type: boolean
+          description: >-
+            Capability packs (能力包) nav entry, list, and detail. Off hides
+            that surface; the catalog API stays. Clients treat an omitted key
+            as on, because the surface already ships. The copilot361 profile
+            sends false. The copilot361 binary also hides the surface before
+            this answer arrives.
         lockLlmConfig:
           type: boolean
           description: >-
@@ -13406,10 +15011,40 @@ components:
                 - upgrade_required
                 - upstream_unavailable
                 - internal
+                - agent_not_permitted
             message:
               type: string
             requestId:
               type: string
+    AgentNotPermittedEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, requestId, details]
+          properties:
+            code:
+              type: string
+              const: agent_not_permitted
+            message:
+              type: string
+            requestId:
+              type: string
+            details:
+              type: object
+              required: [agentIds, agentNames]
+              properties:
+                agentIds:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+                agentNames:
+                  description: Display names, in the order of `agentIds`.
+                  type: array
+                  items:
+                    type: string
     Team:
       type: object
       required: [id, name]
@@ -13615,6 +15250,16 @@ components:
             to be derived by a follow-up query that listed every session id in a
             URL, which is what outgrew the gateway's request-line limit.
           type: integer
+        archivedAt:
+          description: >-
+            When the session was archived (`PATCH` with `archivedAt`), or `null`
+            while live. Omitted on FC builds that predate this field; clients
+            should treat omission like `null`. Session list RPCs still return
+            only live rows.
+          type:
+            - string
+            - "null"
+          format: date-time
         createdAt:
           type:
             - string
@@ -13712,6 +15357,10 @@ components:
           type: string
         content:
           type: string
+          description: >-
+            Must not be blank, except that a message carrying files
+            (non-empty `metadata.attachment_urls` or `metadata.attachments`)
+            may send an empty string, as a picture sent on its own does.
         kind:
           type: string
           default: text
@@ -13924,6 +15573,12 @@ components:
         teamId: { type: string }
         balanceCredits: { type: integer }
         usedCredits: { type: integer, description: Credits spent in the current period }
+        lowBalance:
+          type: boolean
+          description: True when the wallet is below the team's low-balance threshold (default 1000 UI points).
+        lowBalanceThresholdCredits:
+          type: ["integer", "null"]
+          description: Stored-credit threshold used for the low-balance check. Default is 1000 points × 100_000.
         period:
           type: object
           properties:
@@ -14170,12 +15825,35 @@ components:
               format: date-time
             agentType:
               type: string
+            permissionLevel:
+              description: |
+                The caller's level. For a team agent: `admin`, `prompt`, or
+                null for a non-member. For a personal agent: the caller's grant
+                (`view` included), or `view` for other members.
+              type:
+                - string
+                - "null"
+              enum: [admin, prompt, view, null]
+            visibility:
+              type:
+                - string
+                - "null"
+              enum: [personal, team, null]
+            isOwner:
+              type: boolean
+            canManage:
+              description: The caller may read and change this agent's access policy.
+              type: boolean
     AgentProfilePatch:
       type: object
       properties:
         displayName:
           type: string
+        visibility:
+          type: string
+          enum: [personal, team]
         avatarUrl:
+          description: An http(s) URL. Omit to keep the avatar; null or empty clears it.
           type:
             - string
             - "null"
@@ -14192,6 +15870,100 @@ components:
           type: array
           items:
             type: string
+    AgentAccessPolicyLevel:
+      type: string
+      enum: [prompt, admin]
+      description: "`prompt`: may use the agent. `admin`: may also start/stop it and manage its access."
+    AgentAccessPolicy:
+      type: object
+      required: [agentId, visibility, mode, owner, members, roles, canEdit]
+      properties:
+        agentId:
+          type: string
+          format: uuid
+        visibility:
+          type: string
+          enum: [personal, team]
+        mode:
+          description: "`everyone`: every team member may use it. `restricted`: only the listed members and roles (and org owners)."
+          type: string
+          enum: [everyone, restricted]
+        owner:
+          type: object
+          required: [actorId, displayName]
+          properties:
+            actorId:
+              type: string
+              format: uuid
+            displayName:
+              type:
+                - string
+                - "null"
+        members:
+          type: array
+          items:
+            type: object
+            required: [actorId, displayName, level]
+            properties:
+              actorId:
+                type: string
+                format: uuid
+              displayName:
+                type:
+                  - string
+                  - "null"
+              level:
+                $ref: "#/components/schemas/AgentAccessPolicyLevel"
+        roles:
+          type: array
+          items:
+            type: object
+            required: [roleId, code, name, status, level]
+            properties:
+              roleId:
+                type: string
+                format: uuid
+              code:
+                type: string
+              name:
+                type: string
+              status:
+                description: A role made inactive after it was granted stays listed but grants nothing.
+                type: string
+                enum: [active, inactive]
+              level:
+                $ref: "#/components/schemas/AgentAccessPolicyLevel"
+        canEdit:
+          type: boolean
+    AgentAccessPolicyUpdate:
+      type: object
+      required: [mode]
+      properties:
+        mode:
+          type: string
+          enum: [everyone, restricted]
+        members:
+          type: array
+          items:
+            type: object
+            required: [actorId, level]
+            properties:
+              actorId:
+                type: string
+                format: uuid
+              level:
+                $ref: "#/components/schemas/AgentAccessPolicyLevel"
+        roles:
+          type: array
+          items:
+            type: object
+            required: [roleId, level]
+            properties:
+              roleId:
+                type: string
+                format: uuid
+              level:
+                $ref: "#/components/schemas/AgentAccessPolicyLevel"
     AgentAccess:
       type: object
       required: [agentActorId, actorId, role]

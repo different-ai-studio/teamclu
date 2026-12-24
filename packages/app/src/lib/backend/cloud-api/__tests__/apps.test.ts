@@ -81,3 +81,23 @@ describe("apps module · listApps", () => {
     expect(get).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("apps module · SQL workbench", () => {
+  it("uses app-scoped endpoints and sends SQL only in the POST body", async () => {
+    const operationId = "dfdbb03c-2bf8-4bea-92e9-e4bf6e20f456";
+    const input = { operationId, mode: "query" as const, sql: "select 1" };
+    const result = { mode: "query", columns: ["?column?"], rows: [["1"]], elapsedMs: 1, truncated: false };
+    const accepted = { accepted: true };
+    const details = { table: { name: "order/items" }, indexes: [] };
+    const get = vi.fn(async () => details);
+    const post = vi.fn().mockResolvedValueOnce(result).mockResolvedValueOnce(accepted);
+    const apps = createAppsModule({ get, post } as unknown as CloudApiClient);
+
+    await expect(apps.runAppDataSql("app 1", input)).resolves.toBe(result);
+    expect(post).toHaveBeenNthCalledWith(1, "/v1/apps/app%201/data/sql", input);
+    await expect(apps.cancelAppDataSql("app 1", operationId)).resolves.toBe(accepted);
+    expect(post).toHaveBeenNthCalledWith(2, `/v1/apps/app%201/data/sql/${operationId}/cancel`, {});
+    await expect(apps.getAppDataTableDetails("app 1", "order/items")).resolves.toBe(details);
+    expect(get).toHaveBeenCalledWith("/v1/apps/app%201/data/tables/order%2Fitems/details");
+  });
+});

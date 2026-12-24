@@ -3,6 +3,8 @@
  *
  * Shipped inside amuxd (include_str!), materialized to
  * `~/.amuxd/pi/extensions/teamclu.ts` at pi spawn and loaded via `-e <path>`.
+ * `readonly-allow.mjs` is materialized beside it; this file imports that
+ * allowlist, so the two files must stay in the same directory.
  *
  * ## Env contract (set by amuxd `pi_rpc/process.rs` at spawn)
  *
@@ -44,10 +46,15 @@
  * official `@modelcontextprotocol/sdk`, which `amuxd pi install` installs into
  * this file's directory (`pi_install::mcp_sdk`). Local (stdio) and remote
  * (streamable HTTP, falling back to SSE) servers are both supported.
+ * A remote server that answers 401 starts browser OAuth on a loopback
+ * callback; tokens stay in `~/.amuxd/mcp-oauth/`.
  *
  * ## Permission flow
  *
- * `tool_call` hook: on "ask" the extension calls `ctx.ui.confirm(title, message, { signal })`.
+ * `tool_call` hook: on "ask" a built-in read-only allowlist
+ * (`readonly-allow.mjs`) auto-allows workspace `read` and a fixed set of
+ * bash / powershell commands. Everything else calls
+ * `ctx.ui.confirm(title, message, { signal })`.
  * The turn abort signal must be wired through so a user interrupt can dismiss the
  * dialog; otherwise `session.abort()` waits forever on this await (#1331).
  * In `pi --mode rpc` that surfaces as `extension_ui_request{method:"confirm"}`
@@ -60,6 +67,12 @@
 import * as fs from "node:fs";
 import * as http from "node:http";
 import * as path from "node:path";
+import { isReadonlyAutoAllowed } from "./readonly-allow.mjs";
+import {
+  headersHaveAuthorization,
+  isMcpUnauthorized,
+  startMcpOAuth,
+} from "./mcp-oauth.mjs";
 
 // Loose ExtensionAPI typing: the real types live in
 // @earendil-works/pi-coding-agent, which is not a dependency of this directory
@@ -202,7 +215,59 @@ const SESSION_SCOPED_TOOLS = new Set([
 ]);
 
 const KNOWLEDGE_VAULT_PROMPT =
-  "Team knowledge is a Markdown vault whose main body is a Wiki compiled from the team's documents. For any question about the team's knowledge, knowledge_read wiki/index.md first (maxChars 12000), then knowledge_read the listed pages or knowledge_search with pathPrefix wiki/. Pages elsewhere in the vault are written by hand: search them when the Wiki does not answer, and when they disagree with the Wiki, the Wiki wins. Only treat knowledge_read content as fact; if nothing matches, say you do not know. Never write under wiki/ — it is rebuilt from documents. Do not read documents/ or browse team-knowledge/ with file tools.";
+  "Team knowledge is a Markdown vault whose main body is a Wiki compiled from the team's documents. For any question about the team's knowledge, knowledge_read wiki/index.md first (maxChars 12000), then knowledge_read the listed pages or knowledge_search with pathPrefix wiki/. Pages elsewhere in the vault are written by hand: search them when the Wiki does not answer, and when they disagree with the Wiki, the Wiki wins. For a source file in the documents library (资料库), use document_search then document_read; those tools enforce directory ACL and fetch cloud-only files. Cite the document path they return. Only treat knowledge_read or document_read content as fact; if nothing matches, say you do not know. Never write under wiki/ — it is rebuilt from documents. Do not read documents/, team-documents/, or team-knowledge/ with file tools.";
+
+const TEAM_LIBRARY_FILE_TOOLS = new Set([
+  "read",
+  "write",
+  "edit",
+  "grep",
+  "glob",
+  "find",
+  "list",
+  "ls",
+  "bash",
+]);
+
+function collectToolPathStrings(value: unknown, out: string[]): void {
+  if (typeof value === "string") {
+    out.push(value);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectToolPathStrings(item, out);
+    return;
+  }
+  if (value && typeof value === "object") {
+    for (const item of Object.values(value as Record<string, unknown>)) {
+      collectToolPathStrings(item, out);
+    }
+  }
+}
+
+function touchesTeamLibrary(text: string): boolean {
+  const normalized = text.replace(/\\/g, "/");
+  return (
+    /(^|\/)team-documents(\/|$)/.test(normalized) ||
+    /(^|\/)team-knowledge(\/|$)/.test(normalized) ||
+    normalized.includes("/team-sync/documents") ||
+    normalized.includes("/team-sync/knowledge")
+  );
+}
+
+/** Keep agents on document_search / knowledge_search. File tools see only
+ *  whatever happens to be downloaded on this machine, and they skip ACL. */
+function teamLibraryToolBlock(toolName: string, input: unknown): string | undefined {
+  const name = normalizeSessionScopedToolName(toolName);
+  if (!TEAM_LIBRARY_FILE_TOOLS.has(name)) return undefined;
+  const parts: string[] = [];
+  collectToolPathStrings(input, parts);
+  if (!parts.some(touchesTeamLibrary)) return undefined;
+  if (name === "write" || name === "edit") {
+    return "Do not write team-knowledge/ or team-documents/ with file tools. Propose vault pages through the knowledge inbox.";
+  }
+  return "Do not open team-knowledge/ or team-documents/ with file tools. Use knowledge_search / knowledge_read for the vault, and document_search / document_read for the documents library.";
+}
 
 function normalizeSessionScopedToolName(name: string): string {
   const raw = name.trim();
@@ -444,7 +509,16 @@ function redactToolResult(
   return { content: nextContent, structuredContent: nextStructured };
 }
 
-const sessionPromptAppendByCacheKey = new Map<string, string>();
+interface CachedSessionPrompt {
+  rosterVersion: string;
+  append: string;
+}
+
+// One append per host generation and backend session. The value stays put
+// until the roster fingerprint changes: rewriting the system prompt drops the
+// provider prompt cache (#1821), and a join/leave/rename is the only change
+// that has to show up in `Participants:` (#2403).
+const sessionPromptAppendByCacheKey = new Map<string, CachedSessionPrompt>();
 
 function sessionPromptCacheKey(backendSessionId: string): string | undefined {
   const generationId = process.env.TEAMCLU_HOST_GENERATION_ID?.trim();
@@ -455,10 +529,7 @@ function sessionPromptCacheKey(backendSessionId: string): string | undefined {
 
 async function fetchSessionPromptAppend(backendSessionId: string): Promise<string | undefined> {
   const cacheKey = sessionPromptCacheKey(backendSessionId);
-  if (cacheKey) {
-    const cached = sessionPromptAppendByCacheKey.get(cacheKey);
-    if (cached) return cached;
-  }
+  const cached = cacheKey ? sessionPromptAppendByCacheKey.get(cacheKey) : undefined;
 
   const baseUrl = process.env.TEAMCLU_RUNTIME_CONTEXT_URL?.trim()?.replace(/\/$/, "");
   const token = process.env.TEAMCLU_RUNTIME_CONTEXT_TOKEN?.trim();
@@ -466,7 +537,7 @@ async function fetchSessionPromptAppend(backendSessionId: string): Promise<strin
   const backendKind = process.env.TEAMCLU_AGENT_BACKEND?.trim();
   const sessionId = backendSessionId.trim();
   if (!baseUrl || !token || !generationId || !backendKind || !sessionId) {
-    return undefined;
+    return cached?.append;
   }
   try {
     const resp = await fetch(`${baseUrl}/internal/runtime-context/session-prompt`, {
@@ -479,25 +550,35 @@ async function fetchSessionPromptAppend(backendSessionId: string): Promise<strin
         backendSessionId: sessionId,
         hostGenerationId: generationId,
         backendKind,
+        ...(cached?.rosterVersion ? { knownRosterVersion: cached.rosterVersion } : {}),
       }),
     });
     if (!resp.ok) {
-      return undefined;
+      return cached?.append;
     }
     const body = (await resp.json()) as {
       appendSystemPrompt?: string;
       rosterResolved?: boolean;
+      rosterVersion?: string;
+      rosterUnchanged?: boolean;
     };
-    const append = String(body?.appendSystemPrompt ?? "").trim();
-    if (!append) {
-      return undefined;
+    const version = String(body?.rosterVersion ?? "").trim();
+    // Same roster: keep the bytes already injected. A freshly built append can
+    // differ in the app-workspace snapshot even when the seats did not, and
+    // that would bust the prompt cache on a turn that changed nothing.
+    if (cached && version && version === cached.rosterVersion) {
+      return cached.append;
     }
-    if (cacheKey && body.rosterResolved === true) {
-      sessionPromptAppendByCacheKey.set(cacheKey, append);
+    const append = String(body?.appendSystemPrompt ?? "").trim();
+    if (!append || body?.rosterResolved !== true || !version) {
+      return cached?.append;
+    }
+    if (cacheKey) {
+      sessionPromptAppendByCacheKey.set(cacheKey, { rosterVersion: version, append });
     }
     return append;
   } catch {
-    return undefined;
+    return cached?.append;
   }
 }
 
@@ -653,7 +734,7 @@ function registerTeamProvider(pi: ExtensionAPI): void {
       // Every team tier shares this entry. pi omits images unless "image" is listed.
       input: ["text", "image"] as string[],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      contextWindow: 256000,
+      contextWindow: 235000,
       maxTokens: 16000,
     }));
   if (models.length === 0) {
@@ -823,19 +904,41 @@ class McpBridge {
       new sdk.Client({ name: "teamclu-pi-extension", version: "1.0.0" }, { capabilities: {} });
     if (isRemote(spec)) {
       const url = new URL(spec.url);
-      const requestInit = { headers: resolveVars(spec.headers) };
+      const headers = resolveVars(spec.headers);
+      const requestInit = { headers };
+      const oauth = headersHaveAuthorization(headers) ? null : await startMcpOAuth(label, spec.url);
+      const transportOpts = oauth ? { requestInit, authProvider: oauth.provider } : { requestInit };
+      const connectRemote = async (Transport: any) => {
+        const client = make();
+        const transport = new Transport(url, transportOpts);
+        try {
+          await client.connect(transport);
+          return client;
+        } catch (e) {
+          if (!oauth || !isMcpUnauthorized(e)) throw e;
+          const code = await oauth.waitForCode();
+          await transport.finishAuth(code);
+          const retry = make();
+          await retry.connect(new Transport(url, transportOpts));
+          return retry;
+        }
+      };
       try {
-        const client = make();
-        await client.connect(new sdk.StreamableHTTPClientTransport(url, { requestInit }));
-        return new McpBridge(client, label);
-      } catch (e) {
-        // Servers that only speak the older HTTP+SSE transport reject the
-        // streamable POST. A fresh Client per attempt: one whose connect threw
-        // already holds a dead transport.
-        const client = make();
-        await client.connect(new sdk.SSEClientTransport(url, { requestInit }));
-        console.error(`[teamclu] MCP ${label}: streamable HTTP failed, using SSE (${e})`);
-        return new McpBridge(client, label);
+        try {
+          return new McpBridge(await connectRemote(sdk.StreamableHTTPClientTransport), label);
+        } catch (e) {
+          // A 401 is an OAuth challenge, not a transport mismatch. Falling
+          // through to SSE would hide the sign-in the member still needs.
+          if (oauth && isMcpUnauthorized(e)) throw e;
+          // Servers that only speak the older HTTP+SSE transport reject the
+          // streamable POST. A fresh Client per attempt: one whose connect threw
+          // already holds a dead transport.
+          const client = await connectRemote(sdk.SSEClientTransport);
+          console.error(`[teamclu] MCP ${label}: streamable HTTP failed, using SSE (${e})`);
+          return new McpBridge(client, label);
+        }
+      } finally {
+        oauth?.close();
       }
     }
     const [command, ...args] = spec.command;
@@ -2271,8 +2374,22 @@ export default async function (pi: ExtensionAPI) {
     try {
       if (ownTools.has(event.toolName)) return undefined;
 
+      const libraryBlock = teamLibraryToolBlock(event.toolName, event.input ?? {});
+      if (libraryBlock) {
+        return { block: true, reason: libraryBlock };
+      }
+
       const rules = loadRules(); // re-read per call: daemon appends "always" grants
       if (rules.defaultAction === "allow") return undefined;
+
+      // Ask mode still runs read-only commands. A throw fails closed (ask).
+      let readonly = false;
+      try {
+        readonly = isReadonlyAutoAllowed(event.toolName, event.input ?? {}, process.cwd());
+      } catch (err) {
+        console.error(`[teamclu] read-only allowlist failed closed: ${err}`);
+      }
+      if (readonly) return undefined;
 
       const key = matchKey(event.toolName, event.input ?? {});
       if (rules.alwaysAllowed.some((p) => patternMatches(p, key))) return undefined;

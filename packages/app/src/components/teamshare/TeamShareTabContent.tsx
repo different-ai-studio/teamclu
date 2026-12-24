@@ -4,6 +4,9 @@ import { Plug, Box } from 'lucide-react'
 import { toast } from 'sonner'
 import { useCurrentTeamStore } from '@/stores/current-team'
 import { useTeamShareBrowserStore } from '@/stores/team-share-browser'
+import { capabilityPacksVisible } from '@/lib/config/capability-packs-visibility'
+import { useFeatures } from '@/lib/config/remote-features'
+import { useTeamPermissions } from '@/lib/team/team-permissions'
 import { type TeamShareTarget } from '@/lib/tabs/teamshare-target'
 import { lazyNamed } from '@/lib/lazy-component'
 import { PaneLoading } from '@/components/ui/pane-loading'
@@ -12,6 +15,7 @@ import { MarketplacePane } from './MarketplacePane'
 import { McpDetail, McpEditForm } from './McpDetail'
 import { EnvDetail, EnvCreateForm } from './EnvDetail'
 import { CapabilityPackCreate, CapabilityPackDetail } from './CapabilityPacks'
+import { CapabilityPackCatalog } from './CapabilityPackCatalog'
 
 // SkillDetail is the largest team-share view by a wide margin (2,200+ lines with
 // eight private components); it loads when a skill is first opened.
@@ -129,6 +133,12 @@ function CreatePane({ section }: { section: 'mcp' | 'env' }) {
 
 /** Renders the one team-share view currently selected beside the sidebar list. */
 export function TeamShareDetailContent({ target }: { target: TeamShareTarget }) {
+  const packsVisible = capabilityPacksVisible(useFeatures())
+  const { canManageTeam } = useTeamPermissions()
+  if (!packsVisible && (target.kind === 'pack' || target.kind === 'pack-create' || target.kind === 'pack-catalog')) {
+    return null
+  }
+  if (target.kind === 'pack-create' && !canManageTeam) return <CapabilityPackCatalog key="pack-catalog" />
   switch (target.kind) {
     case 'skill':
       return (
@@ -156,6 +166,8 @@ export function TeamShareDetailContent({ target }: { target: TeamShareTarget }) 
       return <CapabilityPackDetail key={target.slug} slug={target.slug} />
     case 'pack-create':
       return <CapabilityPackCreate key="pack-create" />
+    case 'pack-catalog':
+      return <CapabilityPackCatalog key="pack-catalog" />
     case 'create':
       return <CreatePane key={target.section} section={target.section} />
   }

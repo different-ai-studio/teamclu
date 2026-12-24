@@ -5,6 +5,9 @@ import {
   APP_TTL_SECONDS,
   clearSessionCookie,
   consumeAuthCode,
+  isWecomPlaceholderEmail,
+  type ConsumeWecomAppCode,
+  type AppSessionClaims,
   mintAppSession,
   readCookie,
   serializeSessionCookie,
@@ -55,6 +58,8 @@ export type GateApp = {
 };
 
 export type GateDeps = {
+  consumeWecomAppCode?: ConsumeWecomAppCode;
+  checkWecomLink?: (userId: string, scope: NonNullable<AppSessionClaims["wecom"]>) => Promise<boolean>;
   /**
    * Live `public.users.id` rows for this auth account with active role bindings
    * in the app org. The row's default `org_id` can differ: team creation and
@@ -175,6 +180,7 @@ async function handleCallback(
   origin: string,
   env: NodeJS.ProcessEnv,
   secure: boolean,
+  deps: GateDeps,
 ): Promise<Response> {
   const next = safeNext(url.searchParams.get("next"));
 
@@ -182,13 +188,14 @@ async function handleCallback(
     readCookie(req.headers.get("cookie"), APP_COOKIE) ?? "",
     app.id,
   );
-  if (existing) return redirect(`${origin}${next}`);
+  if (existing && await liveWecomSession(existing, deps)) return redirect(`${origin}${next}`);
 
   const claims = await consumeAuthCode(url.searchParams.get("code") ?? "", {
     appId: app.id,
     redirect: origin,
-  });
-  if (!claims) {
+    orgId: app.orgId,
+  }, deps.consumeWecomAppCode);
+  if (!claims || !(await liveWecomSession(claims, deps))) {
     // Deliberately a page with a link, not an automatic bounce back to the
     // login service. An expired or replayed code that redirected itself could
     // loop forever if the two sides ever disagreed about the signing key; one
@@ -205,6 +212,7 @@ async function handleCallback(
     sub: claims.sub,
     email: claims.email,
     appId: app.id,
+    wecom: claims.wecom,
   });
   return redirect(`${origin}${next}`, [
     serializeSessionCookie(APP_COOKIE, session.token, APP_TTL_SECONDS, secure),
@@ -227,11 +235,12 @@ function handleLogout(app: GateApp, origin: string, env: NodeJS.ProcessEnv, secu
 function accessDeniedPage(email: string, missingRole: boolean): Response {
   const message = missingRole
     ? "当前账号没有访问此页面所需的组织角色，请联系管理员。"
-    : "当前账号在应用所属组织中没有有效角色，请联系管理员。";
+    : "当前账号在应用所属组织中没有有效角色，请联系组织管理员获取邀请。";
   return page(
     "无权访问",
     `${statusIcon("lock")}<h1>无权访问</h1>` +
-      `<p class="sub">当前账号：<strong>${esc(email)}</strong></p><p class="sub">${message}</p>` +
+      (email && !isWecomPlaceholderEmail(email) ? `<p class="sub">当前账号：<strong>${esc(email)}</strong></p>` : "") +
+      `<p class="sub">${message}</p>` +
       `<form method="post" action="${esc(APP_AUTH_LOGOUT_PATH)}">` +
       `<button class="btn btn-primary" type="submit">换一个账号</button></form>`,
     403,
@@ -267,7 +276,7 @@ export async function applyAuthGate(
     }
     if (!needsLogin && !app.actionLogin) return answered(redirect(`${origin}/`));
     if (!loginDomain(env)) return answered(misconfigured("未配置登录域名"));
-    return answered(await handleCallback(url, req, app, origin, env, secure));
+    return answered(await handleCallback(url, req, app, origin, env, secure, deps));
   }
 
   if (!needsLogin) return PROCEED_ANONYMOUS;
@@ -282,10 +291,11 @@ export async function applyAuthGate(
   const policy = resolvePathPolicy(url.pathname, app.authScope, app.authRules);
   const protectedPath = policy.requiresLogin;
 
-  const session = await verifyAppSession(
+  const candidateSession = await verifyAppSession(
     readCookie(req.headers.get("cookie"), APP_COOKIE) ?? "",
     app.id,
   );
+  const session = candidateSession && await liveWecomSession(candidateSession, deps) ? candidateSession : null;
 
   // Admission is decided before it is acted on, because a public path and a
   // protected one need the SAME answer to "may this person be named to the
@@ -411,13 +421,23 @@ async function admitByRoles(
  * means that only happens to someone who was away for a week.
  */
 async function renewalCookie(
-  session: { sub: string; email: string; expiresAt: number },
+  session: AppSessionClaims,
   app: GateApp,
   secure: boolean,
 ): Promise<string | null> {
   if (!shouldRenew(session.expiresAt)) return null;
-  const fresh = await mintAppSession({ sub: session.sub, email: session.email, appId: app.id });
+  const fresh = await mintAppSession({ sub: session.sub, email: session.email, appId: app.id, wecom: session.wecom });
   return serializeSessionCookie(APP_COOKIE, fresh.token, APP_TTL_SECONDS, secure);
+}
+
+async function liveWecomSession(
+  session: Pick<AppSessionClaims, "sub" | "email" | "wecom">,
+  deps: GateDeps,
+): Promise<boolean> {
+  if (!session.wecom?.linkedAt) return true;
+  // A pre-upgrade linked session needs a fresh app code with the verified email.
+  if (isWecomPlaceholderEmail(session.email)) return false;
+  return (await deps.checkWecomLink?.(session.sub, session.wecom).catch(() => false)) === true;
 }
 
 /**
@@ -460,7 +480,7 @@ export async function resolveActionVisitor(
     readCookie(req.headers.get("cookie"), APP_COOKIE) ?? "",
     app.id,
   );
-  if (!session) {
+  if (!session || !(await liveWecomSession(session, deps))) {
     return { identity: null, loginUrl: loginUrl(app, origin, safeNext(pagePath), env), denied: null };
   }
 

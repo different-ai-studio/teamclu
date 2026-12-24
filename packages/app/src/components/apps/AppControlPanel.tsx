@@ -1,9 +1,10 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { ChevronRight, Loader2, Save, Pencil, X } from 'lucide-react'
+import { ChevronRight, Loader2, Save, Pencil, X, MoreHorizontal, Copy } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { cn } from '@/lib/utils'
 import { getBackend } from '@/lib/backend'
 import {
@@ -16,13 +17,15 @@ import {
   openAppAccess,
   openAppAuth,
   openAppCron,
+  openAppData,
   openAppDataTable,
   openAppEnv,
   openAppFiles,
-  openAppLogs,
+  openAppObservability,
 } from '@/lib/tabs/app-tabs'
 import { isGiteaManaged, useAppsStore } from '@/stores/apps-store'
 import { AppStatusDot } from './AppStatusDot'
+import { AppCopyDialog } from './AppCopyDialog'
 import { AppDeployActions } from './AppDeployActions'
 import { AppLocalPathRow } from './AppLocalPathRow'
 import { AppGitUrlRow, appGitCloneUrl } from './AppGitUrlRow'
@@ -313,6 +316,47 @@ interface AppControlPanelProps {
  * identifiers, visibility, type, deletion — lives on the settings tab
  * (`AppSettingsPanel`), which has the width to show it.
  */
+function AppCopyMenu({ app }: { app: AppRow }) {
+  const { t } = useTranslation()
+  const [open, setOpen] = React.useState(false)
+  const [invitedAdmin, setInvitedAdmin] = React.useState(false)
+  const needsPermission = app.canManageDeployment === undefined && app.relationship === 'invited'
+  React.useEffect(() => {
+    if (!needsPermission) return
+    let cancelled = false
+    void (async () => {
+      try {
+        const detail = await getBackend().apps.getApp(app.id)
+        if (!cancelled) setInvitedAdmin(detail?.canManageDeployment === true)
+      } catch {
+        if (!cancelled) setInvitedAdmin(false)
+      }
+    })()
+    return () => { cancelled = true }
+  }, [app.id, needsPermission])
+
+  if (needsPermission && !invitedAdmin) return null
+
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button type="button" variant="ghost" size="icon" className="h-7 w-7 shrink-0" aria-label={t('apps.copy.actions')}>
+            <MoreHorizontal className="h-3.5 w-3.5" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem onSelect={() => setOpen(true)}>
+            <Copy className="h-3.5 w-3.5" />
+            {t('apps.copy.title')}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <AppCopyDialog app={app} open={open} onOpenChange={setOpen} />
+    </>
+  )
+}
+
 export function AppControlPanel({ app }: AppControlPanelProps) {
   const { t } = useTranslation()
   const rename = useAppsStore((s) => s.rename)
@@ -403,9 +447,6 @@ export function AppControlPanel({ app }: AppControlPanelProps) {
   })()
 
   const deployed = Boolean(app.fcStatus) && app.fcStatus !== 'not_deployed'
-  const logsValue = deployed
-    ? t('apps.logs.open', '查看日志')
-    : t('apps.controlPanel.summaryNotDeployed', '未部署')
 
   const cronValue =
     summary.cronJobs === null
@@ -435,10 +476,9 @@ export function AppControlPanel({ app }: AppControlPanelProps) {
     // a request that is still in flight.
     if (summaryLoading.tables) return
     const tables = summary.tables
-    // "The first table" is as good a start as any — the browser switches from
-    // there. With nothing to open, say why rather than opening an empty tab.
-    if (tables && !('reason' in tables) && tables.first) {
-      openAppDataTable(app, tables.first)
+    if (tables && !('reason' in tables)) {
+      if (tables.first) openAppDataTable(app, tables.first)
+      else openAppData(app, t('apps.data.title', '线上数据'))
       return
     }
     toast.info(tablesValue)
@@ -511,6 +551,9 @@ export function AppControlPanel({ app }: AppControlPanelProps) {
               </Button>
             </>
           )}
+          {isGiteaManaged(app) && (app.canManageDeployment ?? (app.relationship === 'owner' || app.relationship === 'invited')) && (
+            <AppCopyMenu key={app.id} app={app} />
+          )}
         </div>
         <p className="mt-1 text-[11px] text-muted-foreground">{t(status.key, status.fallback)}</p>
         <div className="mt-2">
@@ -537,7 +580,7 @@ export function AppControlPanel({ app }: AppControlPanelProps) {
 
       <div className="min-h-0 flex-1 overflow-auto px-3.5 py-3.5">
         <Group title={t('apps.controlPanel.deployGroup', '部署')}>
-          <AppDeployActions app={app} />
+          <AppDeployActions key={app.id} app={app} />
         </Group>
         <Group title={t('apps.localPath.title', '本地路径')}>
           <AppLocalPathRow app={app} />
@@ -553,23 +596,17 @@ export function AppControlPanel({ app }: AppControlPanelProps) {
             value={tablesValue}
             loading={summaryLoading.tables}
             testId="app-control-open-data"
-            disabled={!summary.tables || 'reason' in summary.tables || !summary.tables.first}
+            disabled={!summary.tables || 'reason' in summary.tables}
             onOpen={openData}
           />
           <SummaryRow
-            label={t('apps.logs.section', '运行日志')}
-            value={logsValue}
-            testId="app-control-open-logs"
+            label={t('apps.observability.title', 'Observability')}
+            value={deployed
+              ? t('apps.observability.open', 'View metrics and logs')
+              : t('apps.controlPanel.summaryNotDeployed', 'Not deployed')}
+            testId="app-control-open-observability"
             disabled={!deployed}
-            onOpen={() => {
-              if (!deployed) {
-                toast.info(
-                  t('apps.logs.notDeployed', '这个应用还没有部署过，部署之后才会有日志。'),
-                )
-                return
-              }
-              openAppLogs(app, t('apps.logs.tabLabel', '日志'))
-            }}
+            onOpen={() => openAppObservability(app, t('apps.observability.title', 'Observability'))}
           />
           <SummaryRow
             label={t('apps.files.tabTitle', '应用附件')}

@@ -117,6 +117,7 @@ export const MIGRATION_TABLES = [
   { group: "G2", schema: "amux", table: "team_members", whereSql: "t.team_id IN (SELECT id FROM target_teams)" },
   { group: "G2", schema: "amux", table: "team_member_roles", whereSql: "t.team_id IN (SELECT id FROM target_teams)", optional: true },
   { group: "G2", schema: "amux", table: "agent_member_access", whereSql: "t.agent_actor_id IN (SELECT id FROM target_actors) OR t.member_id IN (SELECT id FROM target_actors)", optional: true },
+  { group: "G2", schema: "amux", table: "agent_role_access", whereSql: "t.agent_actor_id IN (SELECT id FROM target_actors)", optional: true },
   { group: "G2", schema: "amux", table: "workspaces", whereSql: "t.team_id IN (SELECT id FROM target_teams)" },
 
   // ── G3: Collaboration, Ideas, Sessions, Messages ───────────────────────
@@ -140,6 +141,7 @@ export const MIGRATION_TABLES = [
   { group: "G4", schema: "amux", table: "amuxc_path_acl", whereSql: "t.id IN (SELECT id FROM target_path_acls)", optional: true },
   { group: "G4", schema: "amux", table: "amuxc_path_acl_grants", whereSql: "t.acl_id IN (SELECT id FROM target_path_acls)", optional: true },
   { group: "G4", schema: "amux", table: "amuxc_path_acl_role_grants", whereSql: "t.acl_id IN (SELECT id FROM target_path_acls)", optional: true },
+  { group: "G4", schema: "amux", table: "amuxc_document_trash", whereSql: "t.team_id IN (SELECT id FROM target_teams)", optional: true },
   { group: "G4", schema: "amux", table: "wiki_maintainer_configs", whereSql: "t.team_id IN (SELECT id FROM target_teams)", optional: true },
   { group: "G4", schema: "amux", table: "wiki_maintainer_checkpoints", whereSql: "t.team_id IN (SELECT id FROM target_teams)", optional: true },
   { group: "G4", schema: "amux", table: "wiki_maintainer_state", whereSql: "t.team_id IN (SELECT id FROM target_teams)", optional: true },
@@ -190,7 +192,17 @@ export const SKIPPED_AMUX_TABLES = new Set([
   "sso_flows",
   "sso_suite_tickets",
   "sso_directory_apps",
+  "wecom_app_login_flows",
+  "wecom_app_login_spent_codes",
+  "wecom_email_link_flows",
+  "wecom_revoked_subjects",
+  "wecom_email_link_challenges",
+  "wecom_account_sessions",
+  "wecom_bot_leases",
   // Ephemeral / device-bound runtime tables
+  "device_logins",
+  "app_copy_jobs",
+  "app_copy_snapshots",
   "client_presence",
   "device_push_tokens",
   "live_activity_tokens",

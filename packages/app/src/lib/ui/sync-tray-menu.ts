@@ -44,8 +44,8 @@ export async function syncTrayMenuLabels(): Promise<void> {
     const { invoke } = await import('@tauri-apps/api/core')
     await invoke('update_tray_menu_labels', {
       showMain: i18n.t('tray.showMain', '打开主窗口'),
-      agentSettings: i18n.t('tray.agentSettings', '本地 Agent 设置…'),
-      quit: i18n.t('tray.quitAndStopAgent', '退出并停止 Agent'),
+      agentSettings: i18n.t('tray.agentSettings', '本机智能体设置…'),
+      quit: i18n.t('tray.quitAndStopAgent', '退出并停止智能体'),
     })
     await invoke('update_app_menu_labels', { labels: appMenuLabels() })
   } catch {

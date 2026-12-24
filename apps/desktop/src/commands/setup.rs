@@ -517,27 +517,28 @@ fn install_error_event(line: &str) -> Option<String> {
     (!message.is_empty()).then(|| message.to_string())
 }
 
-/// The error a failed `install-pi` is reported with.
+/// Format a failed sidecar install using its report or stderr.
 ///
 /// It used to be the last stderr line alone, which for a Node crash is
 /// `Node.js v24.20.0` and nothing else (a fresh machine, 2026-11-04). amuxd's
 /// own report wins; without one, the stderr tail stands in, whole.
 fn install_failure_message(
+    command: &str,
     reported: Option<&str>,
     stderr_tail: &[String],
     code: Option<i32>,
 ) -> String {
     if let Some(message) = reported {
-        return format!("amuxd install-pi failed: {message}");
+        return format!("amuxd {command} failed: {message}");
     }
     if stderr_tail.is_empty() {
-        return format!("amuxd install-pi exited with code {code:?}");
+        return format!("amuxd {command} exited with code {code:?}");
     }
     let tail = stderr_tail.join("\n");
     // `main` prints the same chain anyhow-style; drop its `Error: ` prefix so
     // the message does not read "failed: Error: …".
     let tail = tail.strip_prefix("Error: ").unwrap_or(&tail);
-    format!("amuxd install-pi failed: {tail}")
+    format!("amuxd {command} failed: {tail}")
 }
 
 async fn spawn_amuxd_install_pi<R, F>(app: &AppHandle<R>, emit: &F) -> Result<(), String>
@@ -545,70 +546,16 @@ where
     R: Runtime,
     F: Fn(&str, Option<String>, Option<String>) + Send + Sync,
 {
-    use tauri_plugin_shell::process::CommandEvent;
-
     // Windows: install with amuxd and its pi hosts stopped, or the files they
     // hold keep the install from replacing their tree.
     #[cfg(windows)]
     let was_running =
         crate::commands::amuxd_supervisor::AmuxdSupervisor::pause_for_pi_install(app).await?;
 
-    let result = async {
-        emit("started", None, None);
-        // `_child_guard` must stay alive until `rx` is drained: dropping the
-        // CommandChild early can kill the sidecar mid-install.
-        let (mut rx, _child_guard) = crate::commands::branded_amuxd_sidecar(app, ["install-pi"])?
-            .spawn()
-            .map_err(|e| format!("spawn amuxd: {e}"))?;
-
-        let mut last_err: Option<String> = None;
-        let mut reported: Option<String> = None;
-        let mut stderr_tail: std::collections::VecDeque<String> =
-            std::collections::VecDeque::with_capacity(STDERR_TAIL_LINES);
-        while let Some(event) = rx.recv().await {
-            match event {
-                CommandEvent::Stdout(bytes) => {
-                    let line = String::from_utf8_lossy(&bytes).trim().to_string();
-                    if !line.is_empty() {
-                        if let Some(message) = install_error_event(&line) {
-                            reported = Some(message);
-                        }
-                        emit("running", Some(line), None);
-                    }
-                }
-                CommandEvent::Stderr(bytes) => {
-                    let line = String::from_utf8_lossy(&bytes).trim().to_string();
-                    if !line.is_empty() {
-                        if stderr_tail.len() == STDERR_TAIL_LINES {
-                            stderr_tail.pop_front();
-                        }
-                        stderr_tail.push_back(line.clone());
-                        // Forwarded, not just remembered: amuxd narrates a slow
-                        // install (registry probes, mirror fallbacks) on stderr, and
-                        // holding those back is most of why an install row could sit
-                        // on "installing…" with nothing under it. Mirrors the
-                        // opencode path, which has always emitted both pipes.
-                        emit("running", Some(line), None);
-                    }
-                }
-                CommandEvent::Terminated(payload) if payload.code.unwrap_or(-1) != 0 => {
-                    last_err = Some(install_failure_message(
-                        reported.as_deref(),
-                        stderr_tail.make_contiguous(),
-                        payload.code,
-                    ));
-                }
-                _ => {}
-            }
-        }
-        if let Some(e) = last_err {
-            emit("failed", None, Some(e.clone()));
-            return Err(e);
-        }
-        emit("done", None, None);
-        Ok(())
+    let result = run_amuxd_install_command(app, "install-pi", emit).await;
+    if let Err(error) = &result {
+        emit("failed", None, Some(error.clone()));
     }
-    .await;
 
     #[cfg(windows)]
     crate::commands::amuxd_supervisor::AmuxdSupervisor::resume_after_pi_install(
@@ -618,6 +565,72 @@ where
     )
     .await;
     result
+}
+
+pub(crate) async fn run_amuxd_install_command<R, F>(
+    app: &AppHandle<R>,
+    command: &str,
+    emit: &F,
+) -> Result<(), String>
+where
+    R: Runtime,
+    F: Fn(&str, Option<String>, Option<String>) + Send + Sync,
+{
+    use tauri_plugin_shell::process::CommandEvent;
+    emit("started", None, None);
+    // `_child_guard` must stay alive until `rx` is drained: dropping the
+    // CommandChild early can kill the sidecar mid-install.
+    let (mut rx, _child_guard) = crate::commands::branded_amuxd_sidecar(app, [command])?
+        .spawn()
+        .map_err(|e| format!("spawn amuxd: {e}"))?;
+
+    let mut exit = None;
+    let mut reported: Option<String> = None;
+    let mut stderr_tail: std::collections::VecDeque<String> =
+        std::collections::VecDeque::with_capacity(STDERR_TAIL_LINES);
+    while let Some(event) = rx.recv().await {
+        match event {
+            CommandEvent::Stdout(bytes) => {
+                let line = String::from_utf8_lossy(&bytes).trim().to_string();
+                if !line.is_empty() {
+                    if let Some(message) = install_error_event(&line) {
+                        reported = Some(message);
+                    }
+                    emit("running", Some(line), None);
+                }
+            }
+            CommandEvent::Stderr(bytes) => {
+                let line = String::from_utf8_lossy(&bytes).trim().to_string();
+                if !line.is_empty() {
+                    if stderr_tail.len() == STDERR_TAIL_LINES {
+                        stderr_tail.pop_front();
+                    }
+                    stderr_tail.push_back(line.clone());
+                    // Forwarded, not just remembered: amuxd narrates a slow
+                    // install (registry probes, mirror fallbacks) on stderr, and
+                    // holding those back is most of why an install row could sit
+                    // on "installing…" with nothing under it. Mirrors the
+                    // opencode path, which has always emitted both pipes.
+                    emit("running", Some(line), None);
+                }
+            }
+            CommandEvent::Terminated(payload) => exit = Some(payload.code),
+            _ => {}
+        }
+    }
+    match exit {
+        Some(Some(0)) => {
+            emit("done", None, None);
+            Ok(())
+        }
+        Some(code) => Err(install_failure_message(
+            command,
+            reported.as_deref(),
+            stderr_tail.make_contiguous(),
+            code,
+        )),
+        None => Err(format!("amuxd {command} exited without reporting a status")),
+    }
 }
 
 /// Install pi for the first-run wizard and the post-login runtime check
@@ -735,7 +748,7 @@ mod tests {
         let line = r#"{"event":"error","message":"pi install failed (exit status: 1): Error: boom\n\nNode.js v24.20.0","log":"/x"}"#;
         let reported = install_error_event(line);
         let tail = vec!["Node.js v24.20.0".to_string()];
-        let message = install_failure_message(reported.as_deref(), &tail, Some(1));
+        let message = install_failure_message("install-pi", reported.as_deref(), &tail, Some(1));
         assert!(message.contains("Error: boom"), "{message}");
         assert!(message.starts_with("amuxd install-pi failed: pi install failed"));
     }
@@ -763,7 +776,7 @@ mod tests {
         ]
         .map(String::from)
         .to_vec();
-        let message = install_failure_message(None, &tail, Some(1));
+        let message = install_failure_message("install-pi", None, &tail, Some(1));
         assert!(
             message.contains("Cannot find module '/x/npm-cli.js'"),
             "{message}"
@@ -773,7 +786,7 @@ mod tests {
             "{message}"
         );
         assert_eq!(
-            install_failure_message(None, &[], Some(3)),
+            install_failure_message("install-pi", None, &[], Some(3)),
             "amuxd install-pi exited with code Some(3)"
         );
     }

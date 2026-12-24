@@ -11,15 +11,21 @@ function encodeAppDataTarget(appId: string, table: string): string {
 
 export function decodeAppDataTarget(
   target: string,
-): { appId: string; table: string } | null {
+): { appId: string; table: string | null } | null {
   if (!target.startsWith(APP_DATA_PREFIX)) return null
   const body = target.slice(APP_DATA_PREFIX.length)
   const slash = body.indexOf('/')
   if (slash <= 0) return null
   const appId = body.slice(0, slash)
-  const table = body.slice(slash + 1)
-  if (!appId || !table) return null
-  return { appId, table }
+  return { appId, table: body.slice(slash + 1) || null }
+}
+
+export function openAppData(app: AppRow, label: string): void {
+  useTabsStore.getState().openTab({
+    type: 'native',
+    target: encodeAppDataTarget(app.id, ''),
+    label: `${app.name} · ${label}`,
+  })
 }
 
 export function openAppDataTable(app: AppRow, table: string): void {
@@ -82,11 +88,17 @@ const APP_FILES_PREFIX = 'app-files:'
 const APP_CRON_PREFIX = 'app-cron:'
 const APP_ENV_PREFIX = 'app-env:'
 const APP_SETTINGS_PREFIX = 'app-settings:'
+const APP_OBSERVABILITY_PREFIX = 'app-observability:'
 
 export const decodeAppSettingsTarget = (target: string) =>
   decodeAppScopedTarget(APP_SETTINGS_PREFIX, target)
 export const openAppSettings = (app: AppRow, label: string) =>
   openAppScopedTab(APP_SETTINGS_PREFIX, app, label)
+
+export const decodeAppObservabilityTarget = (target: string) =>
+  decodeAppScopedTarget(APP_OBSERVABILITY_PREFIX, target)
+export const openAppObservability = (app: AppRow, label: string) =>
+  openAppScopedTab(APP_OBSERVABILITY_PREFIX, app, label)
 
 function decodeAppScopedTarget(prefix: string, target: string): { appId: string } | null {
   if (!target.startsWith(prefix)) return null

@@ -126,6 +126,9 @@ export function createFakeAppPlatform(options: FakeAppPlatformOptions = {}): {
           async ensureLogStore() {
             state.logStoreEnsured = true;
           },
+          async fetchLogPage({ topic, offset, line }) {
+            return { complete: true, rows: state.logRows.filter(row => row.__topic__ === topic).slice(offset, offset + line) };
+          },
           async fetchWindow({ topic, maxRows }) {
             return state.logRows.filter(row => row.__topic__ === topic).slice(0, maxRows);
           },

@@ -13,8 +13,8 @@ import {
   loadChannelConfig,
   saveChannelConfig,
   reloadChannels,
-  AmuxdUnreachableError,
 } from '@/lib/daemon/amuxd-channels'
+import { describeChannelError as describe } from './describe-error'
 import { invoke } from '@tauri-apps/api/core'
 
 type ChannelsSet = (fn: ((state: ChannelsState) => Partial<ChannelsState>) | Partial<ChannelsState>) => void
@@ -26,11 +26,6 @@ function statusFor(platform: 'wecom', list: Awaited<ReturnType<typeof listChanne
   if (entry.connected) return { status: 'connected' }
   if (entry.enabled) return { status: 'connecting' }
   return { status: 'disconnected' }
-}
-
-function describe(e: unknown): string {
-  if (e instanceof AmuxdUnreachableError) return 'amuxd not running. Start amuxd and try again.'
-  return e instanceof Error ? e.message : String(e)
 }
 
 /**
@@ -69,10 +64,10 @@ export function createWecomActions(set: ChannelsSet) {
       }
     },
 
-    saveWecomConfig: async (config: WeComConfig) => {
+    saveWecomConfig: async (config: WeComConfig, force = false) => {
       set({ wecomIsLoading: true, error: null })
       try {
-        await saveChannelConfig('wecom', config)
+        await saveChannelConfig('wecom', config, force)
         await reloadChannels()
         set({ wecom: config, wecomHasChanges: false, wecomIsLoading: false, error: null })
       } catch (e) {
@@ -158,7 +153,7 @@ export function createWecomActions(set: ChannelsSet) {
         wecomIsTesting: false,
         wecomTestResult: {
           success: false,
-          message: 'Credential test is unavailable. Save the config — amuxd will validate it when the gateway starts.',
+          message: '暂时不能测试凭证。请先保存，本机服务会在通道启动时检查。',
         },
       })
       return false

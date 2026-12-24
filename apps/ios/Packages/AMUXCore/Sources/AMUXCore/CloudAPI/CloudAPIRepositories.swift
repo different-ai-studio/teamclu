@@ -361,7 +361,11 @@ public actor CloudAPIMessagesRepository: MessagesRepository {
                 mentionActorIDs: row.metadata?.mentionActorIds ?? [],
                 sequence: 0,
                 trace: row.metadata?.trace,
-                attachments: row.metadata?.attachments ?? []
+                attachments: MessageFiles.resolve(
+                    content: row.content,
+                    attachments: row.metadata?.attachments ?? [],
+                    attachmentURLs: row.metadata?.attachmentUrls ?? []
+                )
             )
         }
         return MessagePage(messages: messages, nextCursor: page.nextCursor)
@@ -591,6 +595,27 @@ public actor CloudAPIActorRepository: ActorRepository {
         try await client.postVoid("/v1/heartbeat", body: CloudEmptyBody())
     }
 
+    public func listClientVersions(actorID: String) async throws -> [ActorClientVersion] {
+        let row: CloudActor = try await client.get("/v1/actors/\(Self.enc(actorID))")
+        return row.clientVersionRecords
+    }
+
+    public func createManagementGrant(agentID: String, teamID: String, scopes: [String]) async throws -> AgentManagementGrant {
+        let body = CloudManagementGrantRequest(teamId: teamID, scopes: scopes)
+        let row: CloudManagementGrant = try await client.post(
+            "/v1/agents/\(Self.enc(agentID))/management-grants",
+            body: body
+        )
+        return AgentManagementGrant(
+            grant: row.grant,
+            expiresAt: parseCloudDate(row.expiresAt),
+            nonce: row.nonce,
+            requesterActorID: row.requesterActorId,
+            targetAgentID: row.targetAgentId,
+            scopes: row.scopes ?? []
+        )
+    }
+
     public func removeActor(actorID: String) async throws {
         try await client.deleteVoid("/v1/actors/\(Self.enc(actorID))")
     }
@@ -619,6 +644,13 @@ public actor CloudAPIActorRepository: ActorRepository {
         let body = CloudUpdateProfileRequest(displayName: name, avatarUrl: avatarURL)
         let row: CloudActor = try await client.patch("/v1/actors/\(Self.enc(actorID))/profile", body: body)
         return row.record
+    }
+
+    public func updateOwnedAgentAvatar(agentID: String, avatarURL: String?) async throws {
+        try await client.patchVoid(
+            "/v1/agents/\(Self.enc(agentID))",
+            body: CloudUpdateAgentAvatarRequest(avatarUrl: avatarURL)
+        )
     }
 
     public func updateAgentDefaults(actorID: String, defaultWorkspaceID: String?, agentKind: String?,
@@ -1009,6 +1041,15 @@ public enum CloudAPIRepositoryFactory {
         )
     }
 
+    public static func teamDocumentRepository(
+        configuration: CloudAPIConfiguration,
+        accessToken: @escaping @Sendable () async throws -> String
+    ) -> any TeamDocumentRepository {
+        CloudAPITeamDocumentRepository(
+            client: client(configuration: configuration, accessToken: accessToken)
+        )
+    }
+
     public static func actorRepository(
         configuration: CloudAPIConfiguration,
         accessToken: @escaping @Sendable () async throws -> String
@@ -1056,11 +1097,16 @@ private struct CloudMessageMetadata: Decodable, Sendable {
     /// `metadata.attachments` — where every producer actually puts a
     /// message's files (see `MessageAttachment`).
     let attachments: [MessageAttachment]?
+    /// `metadata.attachment_urls` — public object URLs. The only place a
+    /// desktop message, or an iOS new session's first message, names its
+    /// files; `MessageFiles` turns them into refs.
+    let attachmentUrls: [String]?
 
     private enum CodingKeys: String, CodingKey {
         case mentionActorIds = "mention_actor_ids"
         case trace
         case attachments
+        case attachmentUrls = "attachment_urls"
     }
 
     init(from decoder: Decoder) throws {
@@ -1069,6 +1115,7 @@ private struct CloudMessageMetadata: Decodable, Sendable {
         // Same tolerance as `trace`: a malformed list costs the files, not
         // the whole message page.
         attachments = try? container.decodeIfPresent([MessageAttachment].self, forKey: .attachments)
+        attachmentUrls = try? container.decodeIfPresent([String].self, forKey: .attachmentUrls)
         // A malformed pointer must not fail the whole message page; the turn
         // detail just falls back to asking the daemon.
         trace = try? container.decodeIfPresent(TurnTracePointer.self, forKey: .trace)
@@ -1175,6 +1222,20 @@ private struct CloudActor: Decodable, Sendable {
     let lastActiveAt: String?
     let createdAt: String?
     let updatedAt: String?
+    /// Only on `GET /v1/actors/{id}`; absent from list rows.
+    let clientVersions: [CloudClientVersion]?
+
+    var clientVersionRecords: [ActorClientVersion] {
+        (clientVersions ?? []).map {
+            ActorClientVersion(
+                clientType: $0.clientType,
+                version: $0.version,
+                deviceID: $0.deviceId ?? "",
+                build: $0.build,
+                lastReportedAt: parseCloudDate($0.lastReportedAt)
+            )
+        }
+    }
 
     var record: ActorRecord {
         ActorRecord(
@@ -1200,6 +1261,28 @@ private struct CloudActor: Decodable, Sendable {
             phone: phone
         )
     }
+}
+
+private struct CloudClientVersion: Decodable, Sendable {
+    let clientType: String
+    let version: String
+    let deviceId: String?
+    let build: String?
+    let lastReportedAt: String?
+}
+
+private struct CloudManagementGrantRequest: Encodable, Sendable {
+    let teamId: String
+    let scopes: [String]
+}
+
+private struct CloudManagementGrant: Decodable, Sendable {
+    let grant: String
+    let expiresAt: String?
+    let nonce: String
+    let requesterActorId: String
+    let targetAgentId: String
+    let scopes: [String]?
 }
 
 private struct CloudInviteCreated: Decodable, Sendable {
@@ -1245,6 +1328,24 @@ private struct CloudCreateInviteRequest: Encodable, Sendable {
 private struct CloudUpdateProfileRequest: Encodable, Sendable {
     let displayName: String
     let avatarUrl: String?
+}
+
+/// `avatarUrl` is always on the wire: the server reads a missing key as
+/// "leave the avatar alone", so clearing it has to send an explicit null
+/// (synthesized Encodable would drop the key).
+private struct CloudUpdateAgentAvatarRequest: Encodable, Sendable {
+    let avatarUrl: String?
+
+    private enum CodingKeys: String, CodingKey { case avatarUrl }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        if let avatarUrl {
+            try container.encode(avatarUrl, forKey: .avatarUrl)
+        } else {
+            try container.encodeNil(forKey: .avatarUrl)
+        }
+    }
 }
 
 private struct CloudUpgradeAccountRequest: Encodable, Sendable {

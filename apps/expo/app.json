@@ -39,6 +39,14 @@
       ],
       "expo-localization",
       [
+        "expo-camera",
+        {
+          "cameraPermission": "TeamClu uses the camera to scan the QR code on your computer to sign in, and to take photos you attach to a message.",
+          "recordAudioAndroid": false,
+          "barcodeScannerEnabled": true
+        }
+      ],
+      [
         "expo-media-library",
         {
           "photosPermission": "TeamClu shows your recent photos so you can attach them to a message.",

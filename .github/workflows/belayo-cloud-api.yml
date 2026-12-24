@@ -3,8 +3,10 @@
 # The source directory keeps its historical `services/fc` name, but this
 # workflow deploys a container to Dokploy; it does not deploy Alibaba Cloud FC.
 # The production application is pinned to the amd64 worker dokploy-worker-2.
-# Images are immutable and are pushed through the Dokploy manager's existing
-# Alibaba ACR login, so no registry password is stored in GitHub.
+# Images are immutable. The runner pushes them straight to ACR's public
+# endpoint as the RAM user gha-belayo-acr-push (push/pull on this repo and
+# teamclu-ai-gateway only; BELAYO_ACR_ACCESS_KEY_*), and the worker pulls the
+# same tag through the VPC endpoint.
 #
 # IMPORTANT: this workflow never applies Belayo database migrations. Migrations
 # under services/supabase/migrations remain a separate, manual production step
@@ -26,28 +28,21 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    # 60, not 30, because the image ships over SSH.
-    #
-    # The push step streams the whole image tar from the GitHub runner to the
-    # Dokploy manager in China (`docker save | gzip | ssh … docker load`),
-    # which it does because IMAGE_REPO is an ACR *VPC* address the runner
-    # cannot reach. That transfer is the entire cost of this job, it grows with
-    # the image, and it is not something a retry makes faster.
-    #
-    # 30 was never headroom, it was the answer. The last green run took 29m55s
-    # — five seconds under — and the next two both died at 29.7m in that step,
-    # with the rollout step never reached. A deploy that half-lands is worse
-    # than a slow one: on 2026-09-23 it left belayo with the migrations applied
-    # and the old image still serving, which is a broken app-create until
-    # someone notices.
+    # Until 2026-12-13 the image went `docker save | gzip | ssh` through the
+    # company VPN, whose only DERP relay is in Shenzhen. About a third of those
+    # runs stalled at ~10 KB/s and hit the limit (see #2398). The push now goes
+    # over HTTPS to ACR and only sends changed layers; just the rollout script
+    # still rides SSH. 60 stays as headroom for a slow day, not as the norm.
     timeout-minutes: 60
     env:
       APP_ID: AyIydhRyN4pMT0_Y0TXvq
       SERVICE: teamclu-cloud-api-shadow-qjau6z
       WORKER: dokploy-worker-2
-      # Belayo manager, worker and ACR are in one VPC. Keep this internal
-      # endpoint; `shadow-<sha>` below identifies the switched environment.
+      # Belayo manager, worker and ACR are in one VPC: the worker pulls from
+      # the internal endpoint. The runner pushes the same repo through the
+      # public one. `shadow-<sha>` below identifies the switched environment.
       IMAGE_REPO: registry-vpc.cn-shenzhen.aliyuncs.com/betlysaas/teamclu-cloud-api
+      PUSH_REPO: registry.cn-shenzhen.aliyuncs.com/betlysaas/teamclu-cloud-api
     steps:
       - uses: actions/checkout@v4
 
@@ -84,20 +79,23 @@ jobs:
           mkdir -p ~/.ssh
           printf 'Host *\n  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n' > ~/.ssh/config
 
-      - name: Build amd64 and push through the Dokploy manager
+      - name: Sign in to ACR
+        uses: aliyun/acr-login@v1
+        with:
+          login-server: https://registry.cn-shenzhen.aliyuncs.com
+          region-id: cn-shenzhen
+          access-key-id: ${{ secrets.BELAYO_ACR_ACCESS_KEY_ID }}
+          access-key-secret: ${{ secrets.BELAYO_ACR_ACCESS_KEY_SECRET }}
+
+      - name: Build amd64 and push to ACR
         env:
-          MGR: ${{ secrets.BELAYO_DOKPLOY_HOST }}
           TAG: ${{ github.sha }}
         run: |
-          IMG="$IMAGE_REPO:shadow-${TAG::9}"
+          IMG="$PUSH_REPO:shadow-${TAG::9}"
           docker build --platform linux/amd64 -t "$IMG" services/fc
           docker run --rm --entrypoint sh "$IMG" -c 'test -s dist/server.js'
-          # Keep load, inspect and push in one checked remote command.  A
-          # separate best-effort SSH invocation previously let Actions report
-          # success while the worker could not pull the tag.
-          docker save "$IMG" | gzip \
-            | ssh "root@$MGR" \
-                "set -eu; gunzip | docker load; docker image inspect '$IMG'; docker push '$IMG'; echo deployed-image=\"$IMG\" manager=\"\$(hostname)\""
+          docker push "$IMG"
+          echo "deployed-image=$IMAGE_REPO:shadow-${TAG::9}"
 
       - name: Roll the Cloud API and record the desired image
         env:

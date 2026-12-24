@@ -34,7 +34,7 @@ describe("runDesktopOAuth", () => {
 
     const session = await runDesktopOAuth(client, "wechat");
 
-    expect(invoke).toHaveBeenNthCalledWith(1, "oauth_loopback_start");
+    expect(invoke).toHaveBeenNthCalledWith(1, "oauth_loopback_start", { wecom: false });
     expect(client.oauthAuthorizeUrl).toHaveBeenCalledWith(
       "wechat",
       "http://127.0.0.1:5123/callback",
@@ -51,5 +51,22 @@ describe("runDesktopOAuth", () => {
       cmd === "oauth_loopback_start" ? Promise.resolve({ port: 1 }) : Promise.reject("oauth_cancelled"),
     );
     await expect(runDesktopOAuth(fakeClient(), "google")).rejects.toThrow(/cancel/i);
+  });
+
+  it("uses the longer listener for WeCom and lets the UI distinguish expiry from cancellation", async () => {
+    invoke.mockImplementation((cmd: string) =>
+      cmd === "oauth_loopback_start" ? Promise.resolve({ port: 1 }) : Promise.reject("oauth_timeout"),
+    );
+    const client = fakeClient();
+    await expect(runDesktopOAuth(client, "wecom")).rejects.toMatchObject({ code: "wecom_sign_in_timeout" });
+    expect(invoke).toHaveBeenNthCalledWith(1, "oauth_loopback_start", { wecom: true });
+    expect(client.exchangeOAuthCode).not.toHaveBeenCalled();
+  });
+
+  it("releases the listener when opening the browser fails", async () => {
+    invoke.mockResolvedValue({ port: 1 });
+    shellOpen.mockRejectedValue(new Error("browser failed"));
+    await expect(runDesktopOAuth(fakeClient(), "wecom")).rejects.toThrow("browser failed");
+    expect(invoke).toHaveBeenNthCalledWith(2, "oauth_loopback_cancel");
   });
 });

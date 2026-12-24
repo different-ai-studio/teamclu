@@ -1,6 +1,8 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { Sparkles, Plug, Box, Bookmark, Package } from 'lucide-react'
+import { capabilityPacksVisible } from '@/lib/config/capability-packs-visibility'
+import { useFeatures } from '@/lib/config/remote-features'
 import { useUIStore } from '@/stores/ui'
 import { useTeamConflictsStore } from '@/stores/team-conflicts'
 import { TEAM_SYNCED_EVENT } from '@/lib/config/build-config'
@@ -110,6 +112,8 @@ function SectionRow({
 
 export function TeamShareNavSection({ sections = ALL_SECTIONS }: { sections?: TeamShareSection[] }) {
   const { t } = useTranslation()
+  const showPacks = capabilityPacksVisible(useFeatures())
+  const visibleSections = showPacks ? sections : sections.filter((section) => section !== 'packs')
   const filter = useUIStore((s) => s.sidebarFilter)
   const setFilter = useUIStore((s) => s.setSidebarFilter)
 
@@ -170,13 +174,23 @@ export function TeamShareNavSection({ sections = ALL_SECTIONS }: { sections?: Te
           useTeamShareBrowserStore.getState().openDetail({ kind: 'marketplace' })
         }
       }
+      // Packs with nothing selected used to leave the main column blank. Default
+      // to the catalog browse view — same entry as Skills 市场.
+      if (section === 'packs') {
+        const detail = useTeamShareBrowserStore.getState().detailTarget
+        const packSelected =
+          detail?.kind === 'pack' || detail?.kind === 'pack-create' || detail?.kind === 'pack-catalog'
+        if (!packSelected) {
+          useTeamShareBrowserStore.getState().openDetail({ kind: 'pack-catalog' })
+        }
+      }
     },
     [setFilter, loadSection],
   )
 
   return (
     <>
-      {sections.map((section) => SECTION_DEFS[section]).map((def) => (
+      {visibleSections.map((section) => SECTION_DEFS[section]).map((def) => (
         <SectionRow
           key={def.section}
           label={t(def.labelKey, def.fallback)}

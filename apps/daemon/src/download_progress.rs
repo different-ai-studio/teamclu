@@ -105,15 +105,15 @@ pub fn report(url: &str, downloaded: u64, total: Option<u64>) {
 /// machine happens to have configured and never reach its own listener. Real
 /// downloads go to public hosts where a corporate proxy is not something we
 /// route around, so this stays scoped to loopback.
-fn client_for(url: &str) -> reqwest::Result<reqwest::Client> {
+fn client_builder(url: &str) -> reqwest::ClientBuilder {
     let loopback = url.starts_with("http://127.0.0.1")
         || url.starts_with("http://localhost")
         || url.starts_with("http://[::1]");
     let builder = reqwest::Client::builder();
     if loopback {
-        builder.no_proxy().build()
+        builder.no_proxy()
     } else {
-        builder.build()
+        builder
     }
 }
 
@@ -123,11 +123,25 @@ fn client_for(url: &str) -> reqwest::Result<reqwest::Client> {
 /// synchronous CLI paths the installers run on (and must NOT be called from
 /// inside an existing runtime).
 pub fn download(url: &str) -> anyhow::Result<Vec<u8>> {
+    download_with_client(url, client_builder(url).build()?)
+}
+
+pub fn download_with_timeout(url: &str, timeout: Duration) -> anyhow::Result<Vec<u8>> {
+    let client = client_builder(url)
+        .connect_timeout(Duration::from_secs(5))
+        .read_timeout(Duration::from_secs(20))
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    download_with_client(url, client)
+}
+
+fn download_with_client(url: &str, client: reqwest::Client) -> anyhow::Result<Vec<u8>> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
         .block_on(async move {
-            let response = client_for(url)?.get(url).send().await?.error_for_status()?;
+            let response = client.get(url).send().await?.error_for_status()?;
             let total = response.content_length();
             let mut buf: Vec<u8> = match total {
                 Some(n) => Vec::with_capacity(n.min(MAX_PREALLOC) as usize),

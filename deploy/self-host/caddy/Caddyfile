@@ -242,7 +242,7 @@ http://:8081 {
 # Deployed apps: <slug>-<id8>.{$APPS_DOMAIN}
 #
 # The wildcard sits one level DOWN, on its own `apps.` label, and never on the
-# bare base domain: `*.teamclu-dev.ucar.cc` would swallow api/supabase/mqtt/s3/
+# bare base domain: `*.example.com` would swallow api/supabase/mqtt/s3/
 # studio/emqx and hand every typo'd hostname to on-demand TLS.
 #
 # Everything goes to FC rather than straight to Function Compute because the

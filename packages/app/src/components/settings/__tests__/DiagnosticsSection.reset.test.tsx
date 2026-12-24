@@ -23,9 +23,9 @@ const sampleReport: DiagnosticReport = {
   checks: [
     {
       id: 'daemon_http',
-      title: '本地 Daemon',
+      title: '本机服务',
       status: 'fail',
-      message: 'daemon 令牌无效，需重启应用',
+      message: '本机服务的登录信息无效，请重启 TeamClu',
       resetTrigger: 'daemon_http_token_invalid',
     },
   ],
@@ -156,15 +156,15 @@ describe('DiagnosticsSection daemon reset remediation', () => {
     diagnosticsState.report = sampleReport
     render(<DiagnosticsSection />)
 
-    expect(screen.getByText('建议重置本地 daemon')).toBeTruthy()
-    expect(screen.getByText(/daemon 令牌无效，需重启应用/)).toBeTruthy()
+    expect(screen.getByText('建议重置本机服务')).toBeTruthy()
+    expect(screen.getByText(/本机服务的登录信息无效，请重启 TeamClu/)).toBeTruthy()
   })
 
   it('runs forceReset and opens onboarding wizard after confirmation', async () => {
     diagnosticsState.report = sampleReport
     render(<DiagnosticsSection />)
 
-    fireEvent.click(screen.getByRole('button', { name: '重置本地 daemon' }))
+    fireEvent.click(screen.getByRole('button', { name: '重置本机服务' }))
     expect(screen.getByTestId('alert-dialog')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: '确认重置' }))

@@ -50,6 +50,10 @@ import { toMentionDeliverySnapshot } from "@/lib/session/session-agent-ui-state"
 import { type MessageListHandle } from "./MessageList";
 import { useV2StreamingStore } from "@/stores/v2-streaming-store";
 import { attachmentUploadFailureDetail, uploadAttachment } from "@/lib/attachments/attachment-upload";
+import {
+  outgoingAttachmentMeta,
+  type OutgoingAttachmentMeta,
+} from "@/lib/attachments/user-message-attachments";
 import { localAttachmentToken } from "@/lib/attachments/composer-attachment";
 import {
   UNBOUND_COMPOSER_KEY,
@@ -85,6 +89,8 @@ import {
   type VoiceSendIntent,
 } from "@/lib/messages/voice-send-intent";
 import { parseSlashToken } from "@/lib/messages/slash-token";
+import { describeSendRejection, permanentSendRejection } from "@/lib/messages/send-rejection";
+import { rememberSentDraft, useAgentNotPermittedStore } from "@/stores/agent-not-permitted-store";
 
 interface ChatSendDeps {
   t: ReturnType<typeof useTranslation>["t"];
@@ -190,6 +196,7 @@ export function useChatSend({
       if (!composerPayload.clearComposer) return;
       useComposerDraftStore.getState().restore(sid, draftSnapshot, currentPendingFiles);
     };
+    useAgentNotPermittedStore.getState().clear(sid);
 
     // WYSIWYG: pill in footer, typed @, or explicit extra on first send.
     const engagedFromStore = useEngagedAgentStore.getState().get(sid);
@@ -303,6 +310,9 @@ export function useChatSend({
           })
         : Promise.resolve<string | null>(null);
 
+    // Structured `metadata.attachments` rows for the files uploaded below —
+    // iOS / Expo read these; the content tokens stay for older clients.
+    const structuredAttachments: OutgoingAttachmentMeta[] = [];
     const uploadPromise = (async (): Promise<string[]> => {
       const urls: string[] = collectSessionAttachmentUrlsFromText(text);
       const cloudFiles = currentPendingFiles.flatMap((item) =>
@@ -352,6 +362,8 @@ export function useChatSend({
             parts.push(`[Attachment: ${att.fileName}] (url: ${att.signedUrl})`);
           }
           urls.push(att.signedUrl);
+          const meta = outgoingAttachmentMeta(att);
+          if (meta) structuredAttachments.push(meta);
         }
         appendLocal();
         sessionFlowLog("send.attachments_upload.ok", {
@@ -431,10 +443,10 @@ export function useChatSend({
         resolvedMentionActorIds: mentionActorIds,
       }, "warn");
       void import("sonner").then(({ toast }) => {
-        toast.warning(t("chat.toast.mentionRouteFailedTitle", "已 @Agent 但无法路由消息"), {
+        toast.warning(t("chat.toast.mentionRouteFailedTitle", "已 @智能体 但无法路由消息"), {
           description: t(
             "chat.toast.mentionRouteFailedBody",
-            "消息未包含可解析的 Agent @-mention，daemon 不会回复。请确认 Agent 已加入此会话。",
+            "消息未包含可解析的智能体 @提及，本机服务不会回复。请确认智能体已加入此会话。",
           ),
         });
       });
@@ -510,6 +522,9 @@ export function useChatSend({
               : {}),
             ...(attachmentUrls.length > 0
               ? { attachment_urls: attachmentUrls }
+              : {}),
+            ...(structuredAttachments.length > 0
+              ? { attachments: structuredAttachments }
               : {}),
           };
           sessionFlowLog("send.proto_created", {
@@ -592,6 +607,7 @@ export function useChatSend({
             messageId,
             workspaceIdHint: null,
           });
+          rememberSentDraft(messageId, draftSnapshot);
           await useOutboxStore.getState().enqueue({
             messageId,
             teamId: teamIdForSend,
@@ -602,6 +618,9 @@ export function useChatSend({
             mentionActorIds,
             displayMentionActorIds,
             attachmentUrls,
+            ...(structuredAttachments.length > 0
+              ? { attachments: structuredAttachments }
+              : {}),
             workspaceIdHint: null,
           });
           sessionFlowLog("send.outbox_enqueue.ok", {
@@ -892,7 +911,13 @@ export function useChatSend({
       });
       console.error('[ChatPanel] session creation failed:', e);
       const { toast } = await import('sonner');
-      toast.error(t('chat.newSessionPicker.createError', 'Failed to create session'));
+      const refusal = permanentSendRejection(e);
+      toast.error(
+        t('chat.newSessionPicker.createError', 'Failed to create session'),
+        refusal?.agentNotPermitted
+          ? { description: describeSendRejection(refusal, (key, options) => t(key, options)) }
+          : undefined,
+      );
       return false;
     }
   };

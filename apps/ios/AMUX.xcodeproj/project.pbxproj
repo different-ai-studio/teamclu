@@ -50,6 +50,7 @@
 		C8AB0C05E7BD1757BB987144 /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A6CDB9C84E657B8FC8EADBAF /* SwiftUI.framework */; };
 		CA24785455F00588EBD8ED47 /* PerfFixtureInstaller.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88DAD62047B1D395BAAA1110 /* PerfFixtureInstaller.swift */; };
 		CE55C1FE43C2565BA380AB1B /* AMUXChatPerformanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33A6D258C12BAFB65B4287E2 /* AMUXChatPerformanceTests.swift */; };
+		D6F176D09E6759930A744ABD /* AMUXSessionScrollUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C57E6163C3CD18ED502AC33 /* AMUXSessionScrollUITests.swift */; };
 		E162A3FC8793994442C23372 /* WelcomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA5C333674232A156EF5A6D1 /* WelcomeView.swift */; };
 		EAC4DF75A0CB335D0E545D6A /* AgentTurnAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 775BC2B1E88E2BAED078EB1D /* AgentTurnAttributes.swift */; };
 		EB09506708CCBE1B923FBFAE /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 25D67C6EB2C2948CCFE684D1 /* Assets.xcassets */; };
@@ -127,6 +128,7 @@
 		67C23CE506628F56CB70DAB6 /* PushAppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushAppDelegate.swift; sourceTree = "<group>"; };
 		7089CE9863C2F15703551691 /* AMUXSessionStreamingUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AMUXSessionStreamingUITests.swift; sourceTree = "<group>"; };
 		775BC2B1E88E2BAED078EB1D /* AgentTurnAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentTurnAttributes.swift; sourceTree = "<group>"; };
+		7C57E6163C3CD18ED502AC33 /* AMUXSessionScrollUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AMUXSessionScrollUITests.swift; sourceTree = "<group>"; };
 		88DAD62047B1D395BAAA1110 /* PerfFixtureInstaller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerfFixtureInstaller.swift; sourceTree = "<group>"; };
 		913DCF0E3CEDD1823F52E8D6 /* AMUXUI */ = {isa = PBXFileReference; lastKnownFileType = folder; name = AMUXUI; path = Packages/AMUXUI; sourceTree = SOURCE_ROOT; };
 		92EC5FA726FD730FCA929AD0 /* AMUX.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = AMUX.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -207,6 +209,7 @@
 				194E71B71F97908AD85A630C /* AMUXSessionLiveCaptureTest.swift */,
 				2304BE28BB84D7C798F28A65 /* AMUXSessionLiveDiagTest.swift */,
 				9E532B070FBC309D7EB883CE /* AMUXSessionMessageRegressionTests.swift */,
+				7C57E6163C3CD18ED502AC33 /* AMUXSessionScrollUITests.swift */,
 				7089CE9863C2F15703551691 /* AMUXSessionStreamingUITests.swift */,
 				3B7353CAF0A60EEA61BB931D /* AMUXSettingsUITests.swift */,
 				C07BD2A492D93FDCCB10637D /* AMUXUITests.swift */,
@@ -515,6 +518,7 @@
 				29502E986D717CDB6A9EE9FC /* AMUXSessionLiveCaptureTest.swift in Sources */,
 				F4C758D14EA8FC4DFFD453E8 /* AMUXSessionLiveDiagTest.swift in Sources */,
 				2468D5A7710326FCAE98EED5 /* AMUXSessionMessageRegressionTests.swift in Sources */,
+				D6F176D09E6759930A744ABD /* AMUXSessionScrollUITests.swift in Sources */,
 				4553E608B533CD245A887A39 /* AMUXSessionStreamingUITests.swift in Sources */,
 				60857F1E8838084D8F6FFA28 /* AMUXSettingsUITests.swift in Sources */,
 				10E560BDB3C439BFC2808E85 /* AMUXUITests.swift in Sources */,

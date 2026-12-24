@@ -1,10 +1,8 @@
 name: CI
 
-# Docs-only changes skip CI. The ignore list is deliberately narrow: only
-# docs/ and the root-level Markdown files, which no build or test reads.
-# Markdown elsewhere is NOT ignored — the daemon include_str!s SKILL.md and
-# knowledge templates, so those files are inputs. No check is required on main
-# today; if one becomes required, a skipped run would leave it pending.
+# Branch pushes skip documentation-only changes. PRs always start CI so the
+# required Cloud API and database checks can report a result on dev.
+# Markdown outside docs/ or the repository root can be a build input.
 on:
   push:
     branches: [main, dev]
@@ -13,9 +11,6 @@ on:
       - '*.md'
   pull_request:
     branches: [main, dev]
-    paths-ignore:
-      - 'docs/**'
-      - '*.md'
 
 # A new push to a PR supersedes the run in flight. Branch pushes each keep
 # their own result.
@@ -79,6 +74,7 @@ jobs:
           node --test
           apps/daemon/assets/pi-extension/session-context.test.mjs
           apps/daemon/assets/pi-extension/cloud-token-redaction.test.mjs
+          apps/daemon/assets/pi-extension/readonly-allow.test.mjs
 
       # The scripts above are scoped to @teamclu/app, so the Expo app was
       # outside every gate until now. See apps/expo/CI.md for what is and is
@@ -513,7 +509,8 @@ jobs:
 
   # Whether this change can affect the iOS app. The job below burns a macOS
   # runner, so it should not run for a change
-  # to the daemon or the web app.
+  # to the daemon or the web app. `proto/` counts: the app's pb.swift is
+  # generated from it, and the drift check below has to see that change.
   ios-touched:
     name: Detect iOS changes
     runs-on: ubuntu-latest
@@ -541,7 +538,7 @@ jobs:
             exit 0
           fi
           if git diff --name-only "$BASE" HEAD \
-             | grep -qE '^(apps/ios/|\.github/workflows/ci\.yml$)'; then
+             | grep -qE '^(apps/ios/|proto/|\.github/workflows/ci\.yml$)'; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "changed=false" >> "$GITHUB_OUTPUT"
@@ -551,7 +548,9 @@ jobs:
     name: iOS Build & Type-Check Budget
     needs: ios-touched
     if: needs.ios-touched.outputs.changed == 'true'
-    runs-on: macos-26
+    # Same Xcode as the TestFlight build (see testflight.yml): this gate is
+    # only worth having if it compiles with the compiler the release uses.
+    runs-on: xcode-27
     # The iOS app had no pull-request coverage at all: `testflight.yml` builds
     # it, and that only runs on main and on tags. Same hole `desktop-windows`
     # above exists to close — code whose first compiler is the release job.
@@ -567,7 +566,7 @@ jobs:
 
       - name: Select Xcode
         run: |
-          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
           xcodebuild -version
 
       # Use the simulator SDK bundled with the runner's default Xcode when
@@ -587,6 +586,25 @@ jobs:
           set -euo pipefail
           command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
           cd apps/ios && xcodegen generate
+
+      # Same check as testflight.yml, run before merge. There it only ran after
+      # the merge and the debounce, so a stale pb.swift (or a proto change
+      # nobody regenerated for) failed the release instead of the pull
+      # request — three of the release runs between 12/11 and 12/14. Kept in
+      # testflight.yml as well, since Homebrew's generator can move between
+      # the two.
+      - name: Guard generated protobuf drift
+        run: |
+          set -euo pipefail
+          brew update --quiet
+          brew install swift-protobuf
+          protoc-gen-swift --version
+          protoc -I proto \
+            --swift_out=apps/ios/Packages/AMUXCore/Sources/AMUXCore/Proto \
+            --swift_opt=Visibility=Public \
+            proto/amux.proto proto/teamclu.proto
+          git diff --exit-code -- 'apps/ios/Packages/AMUXCore/Sources/AMUXCore/Proto/*.pb.swift' \
+            || { echo '::error::pb.swift is stale — run `pnpm ios:proto-gen` and commit the result'; exit 1; }
 
       # Debug, not Release: type-checking is front-end work and costs the same
       # either way, so this measures what the archive would hit while staying

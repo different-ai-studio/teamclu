@@ -60,6 +60,7 @@ describe("amuxd-channels", () => {
           },
         ],
       }),
+      force: false,
     });
   });
 

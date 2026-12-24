@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Animated, Image, StyleSheet, useWindowDimensions } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 
-import { useAttachmentImageSource } from "./attachment-image-source";
+import { handleAttachmentImageError, useAttachmentImageSource } from "./attachment-image-source";
 
 const MIN_SCALE = 1;
 const MAX_SCALE = 5;
@@ -125,7 +125,13 @@ export function ZoomableImage({ uri, onTap }: { uri: string; onTap?: () => void 
         ]}
       >
         {source ? (
-          <Image accessibilityRole="image" resizeMode="contain" source={source} style={styles.fill} />
+          <Image
+            accessibilityRole="image"
+            onError={() => handleAttachmentImageError(source)}
+            resizeMode="contain"
+            source={source}
+            style={styles.fill}
+          />
         ) : null}
       </Animated.View>
     </GestureDetector>

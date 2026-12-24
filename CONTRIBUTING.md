@@ -145,39 +145,16 @@ cargo clippy --manifest-path apps/desktop/Cargo.toml -- -D warnings
 
 ## Development Workflow
 
-See [Git Workflow](CLAUDE.md#git-workflow) for the team’s branch targets, PR
-conventions, and release process.
+Follow the shared [Git workflow](docs/release/git-workflow.md) to start your
+task branch, choose the PR target, and prepare the change for review.
 
-1. **Fork** the repository on GitHub
-2. **Clone** your fork locally
-3. **Create** a branch for your contribution:
-   ```bash
-   git checkout -b feat/your-feature-name
-   # or
-   git checkout -b fix/issue-description
-   ```
-4. **Make** your changes
-5. **Test** your changes:
-   ```bash
-   # Run linting
-   pnpm lint
-   
-   # Run type checking
-   pnpm typecheck
-   
-   # Run tests
-   pnpm test:unit
-   ```
-6. **Commit** your changes:
-   ```bash
-   git add .
-   git commit -m "feat: add your feature description"
-   ```
-7. **Push** to your fork:
-   ```bash
-   git push origin feat/your-feature-name
-   ```
-8. **Open** a Pull Request
+Before opening the PR, run the checks relevant to your change.
+
+```bash
+pnpm lint
+pnpm typecheck
+pnpm test:unit
+```
 
 ## Commit Message Convention
 
@@ -215,10 +192,9 @@ Before submitting your PR, please ensure:
 
 ## Code Review Process
 
-1. All PRs require at least one review
-2. CI checks must pass
-3. Maintainers may request changes
-4. Once approved, a maintainer will merge
+Follow the [review and approval rules](docs/release/git-workflow.md#prs-checks-and-approval)
+for the PR's target branch. Respond to reviewer requests and report the checks
+you ran before a maintainer merges the change.
 
 ## Questions?
 

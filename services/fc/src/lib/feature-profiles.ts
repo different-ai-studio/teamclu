@@ -57,6 +57,18 @@ export interface FeatureFlags {
    */
   apps?: boolean;
   /**
+   * Capability packs (能力包): the nav row, the list, and the detail. Off hides
+   * that surface. The catalog API stays — this is not a data kill switch, same
+   * as `apps`.
+   *
+   * The client treats an omitted key as on. The surface already ships in every
+   * brand, and Hangzhou's flags live in `APP_FEATURES_JSON`, which will not
+   * mention a new key. Defaulting off would hide packs on official TeamClu.
+   * copilot361 sets it false. The copilot361 binary also hides the surface
+   * before this answer arrives (`capabilityPacksVisible`).
+   */
+  capabilityPacks?: boolean;
+  /**
    * Locks a build out of changing or leaving the team LLM config. Kept at
    * DEPLOYMENT scope, matching what it already meant as a build-config flag
    * (`team.lockLlmConfig`, i.e. per brand). Making it per-team is a product
@@ -105,7 +117,7 @@ export interface FeatureFlags {
  * Selected by `APP_FEATURES_PROFILE`. One profile per RUNNING Cloud API, not
  * per brand — though today each deployment happens to serve one brand:
  *
- *   self-host   api.teamclu-dev.ucar.cc     official TeamClu
+ *   self-host   deploy/self-host Compose    official TeamClu
  *                                            (build.config.production.json)
  *   belayo      teamclaw-api.ucar.cc        betly
  *                                            (branding repo brands/betly)
@@ -113,7 +125,8 @@ export interface FeatureFlags {
  *                                            (branding repo brands/copilot361)
  *
  * Self-host defaults the name to `self-host`; each hosted container deployment
- * sets its own profile explicitly. Unset means "no overrides".
+ * sets its own profile explicitly (TeamClu dev/prod on Hangzhou ACK set
+ * APP_FEATURES_JSON in teamclu-k8s instead). Unset means "no overrides".
  *
  * Each profile below RESTATES what that brand's build config already bakes, so
  * turning this on changes nothing: the server tells every client exactly what
@@ -148,6 +161,7 @@ export const FEATURE_PROFILES: Record<string, FeatureFlags> = {
     // makeDeployDeps). With those unset this box answers 503 naming the empty
     // variable while listing still works.
     apps: true,
+    capabilityPacks: true,
     lockLlmConfig: false,
     allowNewOrg: true,
     autoRestartPaused: false,
@@ -168,6 +182,7 @@ export const FEATURE_PROFILES: Record<string, FeatureFlags> = {
     // while creating, listing and pushing work. That is the intended rollout
     // order, not an oversight.
     apps: true,
+    capabilityPacks: true,
     lockLlmConfig: false,
     allowNewOrg: true,
     autoRestartPaused: false,
@@ -183,6 +198,8 @@ export const FEATURE_PROFILES: Record<string, FeatureFlags> = {
     auth: { google: false, wechat: false, wecom: false, phone: false, password: false, webSSO: false },
     channels: { discord: true, feishu: true, email: true, kook: true, wecom: true, wechat: true, wechatpad: false, seatalk: true },
     apps: false,
+    // Capability packs are a TeamClu / betly surface. This brand does not offer them.
+    capabilityPacks: false,
     lockLlmConfig: false,
     allowNewOrg: true,
     autoRestartPaused: false,

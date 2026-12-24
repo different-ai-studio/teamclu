@@ -34,10 +34,7 @@ export const TEAM_SHARED_PROVIDER_ID = 'team'
  * model menu depend on a round-trip that could come back stale or empty, for a
  * list that has not changed in the product's lifetime.
  *
- * The id is also the display name. These used to carry translated labels
- * (标准 / 高级 / 旗舰) shown in place of the id, which made the tier a user picks
- * unrecognizable as the tier named in billing, usage reports and support
- * threads — all of which speak `default` / `pro` / `max`. A tier is an
- * identifier, not prose, so it is not translated.
+ * **Display** is locale-driven in `team-model-label.ts` (办公/创作/代码 vs
+ * Mini/Pro/Max). Wire format and billing still use these ids only.
  */
 export const TEAM_MODEL_TIERS: ReadonlyArray<string> = ['default', 'pro', 'max']

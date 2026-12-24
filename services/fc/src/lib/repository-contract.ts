@@ -1,3 +1,25 @@
+import type { AppDataSqlResult, AppDataTableDetails } from "./provisioning/app-data-sql-contract.js";
+
+import type { CopyJobView, CopyRequest } from "./app-copy/contract.js";
+
+export type AppCopyInput = Omit<CopyRequest, "userId" | "sourceAppId">;
+
+export interface AppCopyRepository {
+  listAppCopyTargets(appId: string, page: { cursor: string | null; limit: number }): Promise<{
+    items: Array<{ id: string; name: string }>;
+    nextCursor: string | null;
+  }>;
+  startAppCopy(appId: string, input: AppCopyInput): Promise<CopyJobView>;
+  getAppCopy(appId: string, copyId: string): Promise<CopyJobView | null>;
+}
+
+/** App-scoped workbench methods served by the caller's business repository. */
+export interface AppDataSqlRepository {
+  runAppDataSql(appId: string, input: unknown): Promise<AppDataSqlResult | null>;
+  cancelAppDataSql(appId: string, operationId: string): Promise<{ accepted: true } | null>;
+  getAppDataTableDetails(appId: string, table: string): Promise<AppDataTableDetails | null>;
+}
+
 /**
  * Behavioural contract the business repository must satisfy.
  *
@@ -570,6 +592,105 @@ export function runBusinessRepositoryContract({ test, assert, createRepository }
     await repo.revokeAgentAccess("agent-1", "actor-to-remove");
   });
 
+  test("repository contract: checkAgentPermission reports canPrompt and usePolicy", async () => {
+    const repo = createRepository();
+    const allowed = await repo.checkAgentPermission("agent-1", "actor-1");
+    assert.equal(allowed.canPrompt, true);
+    assert.ok("usePolicy" in allowed, "usePolicy is reported, null for a personal agent");
+    assert.equal((await repo.checkAgentPermission("agent-1", "actor-no-access")).canPrompt, false);
+  });
+
+  test("repository contract: access policy is replaced whole and keeps the owner", async () => {
+    const repo = createRepository();
+    const before = await repo.getAgentAccessPolicy("agent-1");
+    assert.deepEqual(Object.keys(before).sort(), [
+      "agentId", "canEdit", "members", "mode", "owner", "roles", "visibility",
+    ]);
+    const saved = await repo.setAgentAccessPolicy("agent-1", {
+      mode: "restricted",
+      members: [{ actorId: "actor-2", level: "prompt" }],
+      roles: [{ roleId: "role-finance", level: "prompt" }],
+    });
+    assert.equal(saved.mode, "restricted");
+    assert.deepEqual(saved.members.map((m) => [m.actorId, m.level]), [["actor-2", "prompt"]]);
+    assert.deepEqual(saved.roles.map((r) => [r.roleId, r.level]), [["role-finance", "prompt"]]);
+    assert.equal(saved.owner.actorId, before.owner.actorId);
+    assert.deepEqual(await repo.getAgentAccessPolicy("agent-1"), saved);
+  });
+
+  test("repository contract: access policy errors map to 400/403/404/409", async () => {
+    const repo = createRepository();
+    await assert.rejects(repo.getAgentAccessPolicy("agent-missing"), (e: any) => e.statusCode === 404);
+    await assert.rejects(repo.getAgentAccessPolicy("agent-not-managed"), (e: any) => e.statusCode === 403);
+    await assert.rejects(
+      repo.setAgentAccessPolicy("agent-personal", { mode: "restricted", members: [], roles: [] }),
+      (e: any) => e.statusCode === 409,
+    );
+    await assert.rejects(
+      repo.setAgentAccessPolicy("agent-1", {
+        mode: "restricted",
+        members: [{ actorId: "actor-other-team", level: "prompt" }],
+        roles: [],
+      }),
+      (e: any) => e.statusCode === 400,
+    );
+  });
+
+  test("repository contract: a legacy grant is visible in the access policy", async () => {
+    const repo = createRepository();
+    await repo.grantAgentAccess("agent-1", { actorId: "actor-3", role: "prompt" });
+    const policy = await repo.getAgentAccessPolicy("agent-1");
+    assert.ok(policy.members.some((m) => m.actorId === "actor-3" && m.level === "prompt"));
+  });
+
+  const isAgentNotPermitted = (agentId) => (e: any) =>
+    e.statusCode === 403 &&
+    e.code === "agent_not_permitted" &&
+    e.details?.agentIds?.includes(agentId) &&
+    Array.isArray(e.details?.agentNames);
+
+  test("repository contract: mentioning an agent the sender may not use is 403 and writes nothing", async () => {
+    const repo = createRepository();
+    await assert.rejects(
+      repo.insertMessage("session-1", {
+        id: "msg-denied",
+        teamId: "team-1",
+        senderActorId: "actor-1",
+        content: "@agent",
+        metadata: { mention_actor_ids: ["agent-restricted"] },
+      }),
+      isAgentNotPermitted("agent-restricted"),
+    );
+    const messages = await repo.listMessages("session-1", { limit: 50, cursor: null });
+    assert.ok(!messages.some((m) => m.id === "msg-denied"));
+    const ok = await repo.insertMessage("session-1", {
+      id: "msg-allowed",
+      teamId: "team-1",
+      senderActorId: "actor-1",
+      content: "@agent",
+      metadata: { mention_actor_ids: ["agent-1"] },
+    });
+    assert.equal(ok.id, "msg-allowed");
+  });
+
+  test("repository contract: seating an agent the caller may not use is 403", async () => {
+    const repo = createRepository();
+    await assert.rejects(
+      repo.createSession({
+        id: "session-denied",
+        teamId: "team-1",
+        title: "t",
+        mode: "collab",
+        additionalActorIds: ["agent-restricted"],
+      }),
+      isAgentNotPermitted("agent-restricted"),
+    );
+    await assert.rejects(
+      repo.upsertSessionParticipant("session-1", { actorId: "agent-restricted" }),
+      isAgentNotPermitted("agent-restricted"),
+    );
+  });
+
   test("repository contract: listAgentAdminMembers returns admin actor IDs", async () => {
     const repo = createRepository();
     const result = await repo.listAgentAdminMembers("agent-1");
@@ -1036,6 +1157,15 @@ export function runBusinessRepositoryContract({ test, assert, createRepository }
         "workspaceId",
       ].sort());
     }
+  });
+
+  test("repository contract: FC observability reports uncollected data for an undeployed app", async () => {
+    const repo = createRepository();
+    const query = { kind: "instance-events", from: "2026-12-11T09:40:00.000Z", to: "2026-12-11T09:45:00.000Z" };
+    assert.deepEqual(await repo.getAppFcObservability("app-1", query), {
+      ...query, status: "not_collected", items: [], truncated: false, nextCursor: null,
+    });
+    assert.equal(await repo.getAppFcObservability("missing", query), null);
   });
 
   test("repository contract: getWorkspaceConfig returns an empty llm block for a fresh team", async () => {

@@ -287,4 +287,39 @@ describe('UserMessageWithMentions', () => {
     expect(screen.queryByText(/https:\/\/example.com\/req/)).toBeNull()
     expect(screen.queryByText(/\[bracket\]/)).toBeNull()
   })
+  it('shows a metadata-only picture (iOS) with empty content, once', async () => {
+    downloadByStoragePath.mockReset()
+    downloadByStoragePath.mockRejectedValue(new Error('HTTP 403'))
+    render(
+      <UserMessageWithMentions
+        content=""
+        metadataAttachments={[
+          { filename: 'ios.jpg', mime: 'image/jpeg', size: 1, url: '', bucketPath: 't/s/a/ios.jpg', isImage: true },
+        ]}
+      />,
+    )
+
+    await waitFor(() => expect(downloadByStoragePath).toHaveBeenCalledWith('t/s/a/ios.jpg'))
+    fireEvent.click(await screen.findByRole('button', { name: 'ios.jpg' }))
+    expect(openChatAttachment).toHaveBeenLastCalledWith({
+      filename: 'ios.jpg',
+      url: undefined,
+      bucketPath: 't/s/a/ios.jpg',
+    })
+    expect(screen.getAllByRole('button', { name: 'ios.jpg' })).toHaveLength(1)
+  })
+
+  it('does not repeat a metadata file that a content token already shows', () => {
+    const url = 'https://storage.example.test/storage/v1/object/public/attachments/t/s/a/doc.pdf'
+    render(
+      <UserMessageWithMentions
+        content={`[Attachment: doc.pdf] (url: ${url})`}
+        metadataAttachments={[
+          { filename: 'doc.pdf', mime: 'application/pdf', size: 1, url, bucketPath: 't/s/a/doc.pdf', isImage: false },
+        ]}
+      />,
+    )
+
+    expect(screen.getAllByRole('button', { name: /doc\.pdf/ })).toHaveLength(1)
+  })
 })

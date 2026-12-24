@@ -22,6 +22,12 @@ inputs:
     description: "Fallback OSS endpoint when the brand does not declare one"
     required: false
     default: ""
+  oss-upload-endpoint-default:
+    description: >
+      Endpoint for writes to the default bucket (e.g. https://oss-accelerate.aliyuncs.com
+      with transfer acceleration on). Empty = write through the read endpoint.
+    required: false
+    default: ""
   cdn-base-default:
     description: "Fallback public CDN base when the brand does not declare one"
     required: false
@@ -42,6 +48,7 @@ runs:
         BRANDING_REPO_PAT: ${{ inputs.branding-repo-pat }}
         OSS_BUCKET_DEFAULT: ${{ inputs.oss-bucket-default }}
         OSS_ENDPOINT_DEFAULT: ${{ inputs.oss-endpoint-default }}
+        OSS_UPLOAD_ENDPOINT_DEFAULT: ${{ inputs.oss-upload-endpoint-default }}
         CDN_BASE_DEFAULT: ${{ inputs.cdn-base-default }}
         CDN_REFRESH_REGION_DEFAULT: ${{ inputs.cdn-refresh-region-default }}
       run: |
@@ -79,6 +86,11 @@ runs:
             'APP_SLUG': 'teamclu',
             'OSS_BUCKET': os.environ['OSS_BUCKET_DEFAULT'],
             'OSS_ENDPOINT': os.environ['OSS_ENDPOINT_DEFAULT'],
+            # Writes only (scripts/oss_upload.py). OSS_ENDPOINT stays the read
+            # endpoint baked into the updater fallback URL.
+            'OSS_UPLOAD_ENDPOINT': os.environ.get('OSS_UPLOAD_ENDPOINT_DEFAULT', ''),
+            # Our own bucket: large files go up in parts (scripts/oss_upload.py).
+            'OSS_MULTIPART': '1',
             # Preserve the former TeamClaw beta URL while its domain remains
             # the compatibility distribution hostname.
             'OSS_PREFIX': 'beta',
@@ -176,6 +188,20 @@ runs:
         endpoint = pick(oss.get('endpoint'), 'OSS_ENDPOINT_DEFAULT')
         cdn_base = pick(oss.get('cdnBase'), 'CDN_BASE_DEFAULT')
         prefix = oss.get('prefix')
+        # Only a brand on the default bucket inherits its upload endpoint: the
+        # accelerate endpoint works only for buckets with acceleration on.
+        upload_endpoint = oss.get('uploadEndpoint') or (
+            os.environ.get('OSS_UPLOAD_ENDPOINT_DEFAULT', '')
+            if (bucket, endpoint) == (os.environ.get('OSS_BUCKET_DEFAULT'), os.environ.get('OSS_ENDPOINT_DEFAULT'))
+            else '')
+
+        # Parts need multipart permissions. A brand on its own bucket may hold
+        # only PutObject there (copilot361-public denies multipart), so it uses
+        # single PUTs unless its branding sets oss.multipart: true. A brand on
+        # the default bucket keeps parts, like the default build.
+        on_default_bucket = (bucket, endpoint) == (
+            os.environ.get('OSS_BUCKET_DEFAULT'), os.environ.get('OSS_ENDPOINT_DEFAULT'))
+        multipart = oss['multipart'] is True if 'multipart' in oss else on_default_bucket
 
         missing = [n for n, v in
                    (('oss.bucket', bucket), ('oss.endpoint', endpoint),
@@ -213,6 +239,8 @@ runs:
             'APP_SLUG': app_slug,
             'OSS_BUCKET': bucket,
             'OSS_ENDPOINT': endpoint,
+            'OSS_UPLOAD_ENDPOINT': upload_endpoint,
+            'OSS_MULTIPART': '1' if multipart else '0',
             'OSS_PREFIX': prefix,
             'CDN_BASE': cdn_base.rstrip('/'),
             # Empty => bucket is served straight from the OSS endpoint with no CDN

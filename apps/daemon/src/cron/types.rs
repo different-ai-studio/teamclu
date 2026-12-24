@@ -204,6 +204,15 @@ pub struct CronJob {
     /// it on the job itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_path: Option<String>,
+    /// When true, every run reuses one cloud session and one ACP session for
+    /// this job (`session_key = cron/<jobId>`). The id is stored in
+    /// [`shared_session_id`].
+    #[serde(default)]
+    pub reuse_session: bool,
+    /// Cloud `sessions.id` reused across runs while [`reuse_session`] is true.
+    /// Written by the daemon when it creates or rotates the shared session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_session_id: Option<String>,
 }
 
 /// A record of a single cron job execution
@@ -276,6 +285,8 @@ pub struct CreateCronJobRequest {
     pub delivery: Option<CronDelivery>,
     #[serde(default)]
     pub delete_after_run: bool,
+    #[serde(default)]
+    pub reuse_session: bool,
 }
 
 /// Request to update an existing cron job (from frontend)
@@ -305,6 +316,20 @@ pub struct UpdateCronJobRequest {
     pub delivery: Option<Option<CronDelivery>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delete_after_run: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reuse_session: Option<bool>,
+}
+
+/// Hints for `cron-prepare-session` / eager prepare before a turn.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CronPrepareSessionOpts {
+    #[serde(default)]
+    pub reuse_session: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared_session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cron_job_id: Option<String>,
 }
 
 /// Deserialize a field that is present, keeping `null` as `Some(None)`.

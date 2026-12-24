@@ -1283,7 +1283,7 @@ export function SessionListColumn({
 
       <ScrollArea
         key={listKind}
-        className="session-list-scroll-area min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:!block [&_[data-slot=scroll-area-viewport]>div]:min-h-0"
+        className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:!block [&_[data-slot=scroll-area-viewport]>div]:min-h-0"
         viewportRef={scrollRef}
         viewportClassName="overflow-x-hidden px-2 [overflow-anchor:none]"
       >

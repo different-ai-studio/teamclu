@@ -2,6 +2,7 @@ import SwiftUI
 import AuthenticationServices
 import AMUXSharedUI
 import AMUXCore
+import AMUXUI
 
 struct LoginView: View {
     @Bindable var coordinator: AppOnboardingCoordinator
@@ -14,6 +15,8 @@ struct LoginView: View {
     /// `GET /v1/config/public`). Starts fail-open so a slow network never
     /// strips buttons; the server's answer replaces it as soon as it lands.
     @State private var authFlags: PublicAuthFlags = .failOpen
+    /// 扫码登录: scan the QR the signed-in desktop shows (#2322).
+    @State private var showDeviceLogin = false
 
     private enum LoginMethod: Hashable { case email, password, phone }
 
@@ -75,6 +78,13 @@ struct LoginView: View {
             set: { if !$0 { coordinator.phoneMultipleUsers = [] } }
         )) {
             phoneAccountPickerSheet
+        }
+        .sheet(isPresented: $showDeviceLogin) {
+            if let base = CloudAPIConfigurationStore.configuration()?.baseURL {
+                DeviceLoginSheet(baseURL: base) { refreshToken in
+                    try await coordinator.adoptDeviceLoginSession(refreshToken: refreshToken)
+                }
+            }
         }
     }
 
@@ -364,6 +374,11 @@ struct LoginView: View {
                     Task { await signInWithGoogleOAuth() }
                 }
             }
+
+            socialButton(title: "Scan to sign in", icon: "qrcode.viewfinder") {
+                showDeviceLogin = true
+            }
+            .accessibilityIdentifier("login.deviceLoginButton")
         }
     }
 

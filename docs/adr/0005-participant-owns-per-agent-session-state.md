@@ -34,8 +34,8 @@ member 参与者这三列恒为 NULL。
 ## 后续影响
 
 - migration：加三列 + 从 `agent_runtimes` 按 `(session_id, agent_id)` 取
-  `updated_at` 最新一行回填。**文件名须同 PR 加入
-  `.github/workflows/self-host-deploy.yml` 的迁移清单**，否则部署静默跳过且报成功
+  `updated_at` 最新一行回填。（当时的部署流水线要求文件名同 PR 加入迁移清单，
+  否则部署静默跳过且报成功；该流水线已随 self-host 测试环境下线）
 - `PATCH /v1/agents/runtimes/:id/cursor` 内部改写为写 `session_participants`，
   URL 与请求体不变，daemon 无感
 - `agent_runtimes` 表在 iOS 迁移完成后可整表删除（见 ADR-0004）

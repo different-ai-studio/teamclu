@@ -2,6 +2,7 @@ import { ApiError } from "../http-utils.js";
 import { requireString } from "../routing-utils.js";
 import { randomUUID } from "node:crypto";
 import { mintAgentManagementGrant, verifyAgentManagementGrant } from "../agent-management-grant.js";
+import { validateAgentAccessPolicyUpdate } from "../agent-access-policy.js";
 
 const AGENT_MANAGEMENT_SCOPES = new Set([
   "capabilities:read",
@@ -14,7 +15,13 @@ const AGENT_MANAGEMENT_SCOPES = new Set([
   "mcp:install",
   "mcp:uninstall",
   "mcp:retry",
+  "daemon:update",
 ]);
+
+// Scopes only the Agent's owner may be granted. Updating swaps the binary and
+// restarts the machine's daemon, so an admin grant someone handed out for
+// skills and MCP does not stretch to it.
+const OWNER_ONLY_AGENT_MANAGEMENT_SCOPES = new Set(["daemon:update"]);
 
 const DEFAULT_ACTOR_LIMIT = 200;
 const MAX_ACTOR_LIMIT = 500;
@@ -171,7 +178,10 @@ export function registerActors(router) {
     const body = ctx.json ?? {};
     await ctx.repository.updateOwnedAgentProfile(agentActorId, {
       displayName: body.displayName ?? null,
-      avatarUrl: body.avatarUrl ?? null,
+      // Absent means "leave the avatar alone"; null or "" clears it. The
+      // desktop's rename/visibility calls never send it, so collapsing a
+      // missing key to null here would wipe the avatar on every rename.
+      avatarUrl: Object.hasOwn(body, "avatarUrl") ? (body.avatarUrl ?? null) : undefined,
       description: body.description ?? null,
       visibility: body.visibility ?? null,
     });
@@ -195,7 +205,25 @@ export function registerActors(router) {
     const actorId = ctx.query.get("actorId");
     if (!actorId) throw new ApiError(400, "validation_failed", "actorId is required");
     const result = await ctx.repository.checkAgentPermission(agentActorId, actorId);
-    return { body: { allowed: result.allowed, role: result.role ?? null } };
+    return {
+      body: {
+        allowed: result.allowed,
+        canPrompt: result.canPrompt === true,
+        role: result.role ?? null,
+        usePolicy: result.usePolicy ?? null,
+      },
+    };
+  });
+
+  router.get("/v1/agents/:agentActorId/access-policy", async (ctx) => {
+    const agentActorId = decodeURIComponent(ctx.params.agentActorId);
+    return { body: await ctx.repository.getAgentAccessPolicy(agentActorId) };
+  });
+
+  router.put("/v1/agents/:agentActorId/access-policy", async (ctx) => {
+    const agentActorId = decodeURIComponent(ctx.params.agentActorId);
+    const policy = validateAgentAccessPolicyUpdate(ctx.json);
+    return { body: await ctx.repository.setAgentAccessPolicy(agentActorId, policy) };
   });
 
   router.get("/v1/agents/:agentActorId/access", async (ctx) => {
@@ -257,6 +285,9 @@ export function registerActors(router) {
       throw new ApiError(400, "validation_failed", "unsupported agent management scope");
     }
     const principal = await ctx.repository.authorizeAgentManagement(targetAgentId, teamId);
+    if (principal.isOwner !== true && scopes.some((scope) => OWNER_ONLY_AGENT_MANAGEMENT_SCOPES.has(scope))) {
+      throw new ApiError(403, "forbidden", "only the agent's owner can update its daemon");
+    }
     const result = await mintAgentManagementGrant({
       teamId: principal.teamId,
       requesterActorId: principal.requesterActorId,

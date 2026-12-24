@@ -6,6 +6,7 @@ import { formatRelativeTime } from "../../../lib/relative-time";
 import { t } from "../../../lib/i18n";
 import { colors, hai, radii, spacing, typography } from "../../../ui/theme";
 import type { IdeaActivity } from "../idea-types";
+import { AvatarImage } from "../../../ui/atoms/AvatarImage";
 
 /**
  * Vertical activity feed for an idea, ported from the iOS
@@ -174,11 +175,7 @@ function ActorAvatar({ author }: { author: IdeaActivityAuthor | null }) {
   const shape = author.isAgent ? styles.avatarSquare : styles.avatarCircle;
   if (author.avatarUrl) {
     return (
-      <Image
-        resizeMode="cover"
-        source={{ uri: author.avatarUrl }}
-        style={[styles.avatar, shape]}
-      />
+      <AvatarImage size={20} style={[styles.avatar, shape]} uri={author.avatarUrl} />
     );
   }
   return (

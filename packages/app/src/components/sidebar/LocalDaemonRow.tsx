@@ -336,7 +336,7 @@ export function LocalDaemonRow({
       }
     } catch (err) {
       console.error('[LocalDaemonRow] daemon refresh failed', err)
-      toast.error(t('sidebar.localDaemonOfflineHint', 'Daemon offline — check Settings'))
+      toast.error(t('sidebar.localDaemonOfflineHint', 'Local service offline — check Settings'))
     } finally {
       setRetrying(false)
     }
@@ -396,7 +396,7 @@ export function LocalDaemonRow({
               <span className="block truncate text-[10.5px] text-muted-foreground">
                 {t(
                   'sidebar.localDaemonMqttDisconnectedHint',
-                  'Local agent is up, but its MQTT link is down · Tap to open Settings',
+                  'The local agent is online, but the local service live connection is down · Tap to open Settings',
                 )}
               </span>
             </span>
@@ -454,7 +454,7 @@ export function LocalDaemonRow({
                       openSettings('daemonGeneral')
                     }}
                   >
-                    {t('sidebar.localDaemonDaemonSettings', 'Daemon settings')}
+                    {t('sidebar.localDaemonDaemonSettings', 'Local Agent settings')}
                   </SheetMenuItem>
                   <SheetMenuItem
                     icon={<LifeBuoy className="h-3.5 w-3.5" />}
@@ -469,7 +469,7 @@ export function LocalDaemonRow({
               ) : (
                 <>
                   {/* Workspaces are listed, created, archived, defaulted and
-                      opened in Settings › Daemon workspaces, and picked per
+                      opened in Settings › Local Agent workspaces, and picked per
                       session in the advanced new-session dialog. This sheet
                       listing them was a third place to change the same thing. */}
                   <SheetGroup label={t('sidebar.localDaemonGroupDevice', 'Device')}>
@@ -480,7 +480,7 @@ export function LocalDaemonRow({
                         openSettings('daemonGeneral')
                       }}
                     >
-                      {t('sidebar.localDaemonDaemonSettings', 'Daemon settings')}
+                      {t('sidebar.localDaemonDaemonSettings', 'Local Agent settings')}
                     </SheetMenuItem>
                   </SheetGroup>
                 </>

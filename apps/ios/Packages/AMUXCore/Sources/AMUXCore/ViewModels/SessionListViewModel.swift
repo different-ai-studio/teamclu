@@ -160,6 +160,15 @@ public final class SessionListViewModel {
                         // there is nothing to project — and projecting from it
                         // would prune live rows on a bare retain clear.
                         guard !msg.payload.isEmpty else { continue }
+                        // Device catalog first; the default workspace's probed
+                        // list while the catalog is still empty.
+                        let catalog = presence.catalogModels.isEmpty
+                            ? presence.defaultWorkspaceModels
+                            : presence.catalogModels
+                        self.agentPresenceStore?.recordCatalog(
+                            actorID: actorID,
+                            models: catalog.map { AvailableModel(id: $0.id, displayName: $0.displayName) }
+                        )
                         self.syncActorPresence(presence, actorID: actorID, modelContext: ctx)
                         self.refreshSessions(modelContext: ctx)
                     }
@@ -233,6 +242,8 @@ public final class SessionListViewModel {
                 switch parseInboxEnvelope(topic: msg.topic, payload: msg.payload, expectedUserID: userID) {
                 case .success(let ping):
                     await self.applyInboxPing(ping, teamID: teamID, sessionsRepo: sessionsRepo, modelContext: ctx)
+                case .failure(.ignoredHint):
+                    break
                 case .failure(let err):
                     NSLog("[SessionListVM] inbox: parse failed (%@)", String(describing: err))
                 }

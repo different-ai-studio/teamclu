@@ -5,10 +5,13 @@ import { CommandPopover } from '../CommandPopover'
 import { SKILLS_CHANGED_EVENT } from '@/lib/skills/changed-event';
 import { useWorkspaceRuntimeRefreshPoll } from '@/hooks/use-workspace-runtime-refresh-poll';
 import { useWorkspaceRuntimeRefreshStore } from '@/stores/workspace-runtime-refresh'
+import { invalidateEffectiveWorkspacePath, rememberEffectiveWorkspacePath } from '@/lib/workspace/effective-workspace'
 
 const mocks = vi.hoisted(() => ({
   runtimeRows: [] as Array<{ runtime_id: string | null; backend_type: string | null; current_model: string | null }>,
   runtimeStates: {} as Record<string, unknown>,
+  workspacePath: '/workspace/demo' as string | null,
+  language: 'en',
   loadRolesSkillsWorkspaceState: vi.fn(),
   loadAllRoles: vi.fn(),
   getDaemonRuntime: vi.fn(),
@@ -29,6 +32,7 @@ vi.mock('react-i18next', () => ({
       if (typeof count === 'number') return `${key}:${count}`
       return key
     },
+    i18n: { language: mocks.language },
   }),
 }))
 
@@ -41,9 +45,9 @@ vi.mock('@/lib/utils', async () => {
 })
 
 vi.mock('@/stores/workspace', () => {
-  const state = { workspacePath: '/workspace/demo', daemonHttpReady: true }
-  const useWorkspaceStore = (selector: (s: typeof state) => unknown) => selector(state)
-  useWorkspaceStore.getState = () => state
+  const useWorkspaceStore = (selector: (s: { workspacePath: string | null; daemonHttpReady: boolean }) => unknown) =>
+    selector({ workspacePath: mocks.workspacePath, daemonHttpReady: true })
+  useWorkspaceStore.getState = () => ({ workspacePath: mocks.workspacePath, daemonHttpReady: true })
   return { useWorkspaceStore }
 })
 
@@ -93,6 +97,9 @@ describe('CommandPopover', () => {
     })
     mocks.runtimeRows = []
     mocks.runtimeStates = {}
+    mocks.workspacePath = '/workspace/demo'
+    mocks.language = 'en'
+    invalidateEffectiveWorkspacePath()
     mocks.loadRolesSkillsWorkspaceState.mockResolvedValue({
       roles: [],
       skills: [],
@@ -283,6 +290,245 @@ describe('CommandPopover', () => {
       expect(screen.getByText('chat.commandPopover.skills:1')).toBeInTheDocument()
     })
     expect(screen.getAllByText('accounting-error-investigator')).toHaveLength(1)
+  })
+
+  it('loads skills for a new chat from the daemon default workspace when the window has no folder', async () => {
+    mocks.workspacePath = null
+    rememberEffectiveWorkspacePath('/home/me/TeamClu')
+    mocks.loadRolesSkillsWorkspaceState.mockResolvedValue({
+      roles: [],
+      skills: [
+        {
+          filename: 'create-role',
+          name: 'create-role',
+          invocationName: 'create-role',
+          description: 'Create a role',
+          content: '---\nname: create-role\n---\n',
+          source: 'global-agent',
+          dirPath: '/home/me/.agents/skills',
+          linkedRoles: [],
+          isRoleSkill: false,
+        },
+      ],
+      roleUsageBySkill: {},
+      skillNamesByRole: {},
+      metrics: { rolesCount: 0, skillsCount: 1, linkedSkillsCount: 0, unlinkedSkillsCount: 1 },
+    })
+
+    render(
+      <CommandPopover
+        open={true}
+        activeSessionId={null}
+        onOpenChange={vi.fn()}
+        searchQuery=""
+        onSelect={vi.fn()}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(mocks.loadRolesSkillsWorkspaceState).toHaveBeenCalledWith('/home/me/TeamClu')
+    })
+    expect(await screen.findByText('create-role')).toBeInTheDocument()
+  })
+
+  it('uses .metadata title and summary when present, by UI language', async () => {
+    mocks.language = 'zh-CN'
+    mocks.loadRolesSkillsWorkspaceState.mockResolvedValue({
+      roles: [],
+      skills: [
+        {
+          filename: 'app-actions',
+          name: 'app-actions',
+          invocationName: 'app-actions',
+          description: 'Use when an app page should ask the app agent to do something.',
+          content: '---\nname: app-actions\ndescription: Use when an app page should ask the app agent to do something.\n---\n',
+          source: 'builtin',
+          dirPath: '/home/me/.agents/skills',
+          linkedRoles: [],
+          isRoleSkill: false,
+          display: {
+            title: 'App actions',
+            titleZh: '应用动作',
+            summary: 'Let an app page ask its agent to do work.',
+            summaryZh: '页面让应用的智能体做事。',
+          },
+        },
+      ],
+      roleUsageBySkill: {},
+      skillNamesByRole: {},
+      metrics: { rolesCount: 0, skillsCount: 1, linkedSkillsCount: 0, unlinkedSkillsCount: 1 },
+    })
+
+    render(
+      <CommandPopover
+        open={true}
+        activeSessionId={null}
+        onOpenChange={vi.fn()}
+        searchQuery=""
+        onSelect={vi.fn()}
+      />,
+    )
+
+    expect(await screen.findByText('应用动作')).toBeInTheDocument()
+    expect(screen.getByText('页面让应用的智能体做事。')).toBeInTheDocument()
+    expect(screen.queryByText('app-actions')).toBeInTheDocument()
+    expect(
+      screen.queryByText('Use when an app page should ask the app agent to do something.'),
+    ).not.toBeInTheDocument()
+  })
+
+  it('keeps SKILL.md name and description when .metadata is absent', async () => {
+    mocks.language = 'zh-CN'
+    mocks.loadRolesSkillsWorkspaceState.mockResolvedValue({
+      roles: [],
+      skills: [
+        {
+          filename: 'brainstorming',
+          name: 'brainstorming',
+          invocationName: 'superpowers/brainstorming',
+          description: 'Explore intent before coding',
+          content: '---\nname: brainstorming\ndescription: Explore intent before coding\n---\n',
+          source: 'global-agent',
+          dirPath: '/Users/test/.agents/skills/superpowers',
+          linkedRoles: [],
+          isRoleSkill: false,
+        },
+      ],
+      roleUsageBySkill: {},
+      skillNamesByRole: {},
+      metrics: { rolesCount: 0, skillsCount: 1, linkedSkillsCount: 0, unlinkedSkillsCount: 1 },
+    })
+
+    render(
+      <CommandPopover
+        open={true}
+        activeSessionId={null}
+        onOpenChange={vi.fn()}
+        searchQuery=""
+        onSelect={vi.fn()}
+      />,
+    )
+
+    expect(await screen.findByText('brainstorming')).toBeInTheDocument()
+    expect(screen.getByText('superpowers/brainstorming')).toBeInTheDocument()
+    expect(screen.getByText('Explore intent before coding')).toBeInTheDocument()
+  })
+
+  it('hides loaded roles from the picker list', async () => {
+    mocks.loadAllRoles.mockResolvedValue([
+      {
+        name: 'Reviewer',
+        slug: 'reviewer',
+        description: 'Reviews changes',
+      },
+    ])
+    mocks.loadRolesSkillsWorkspaceState.mockResolvedValue({
+      roles: [],
+      skills: [
+        {
+          filename: 'brainstorming',
+          name: 'Brainstorming',
+          invocationName: 'brainstorming',
+          description: 'Explore intent before coding',
+          content: '---\nname: brainstorming\n---\n',
+          source: 'global-agent',
+          dirPath: '/home/me/.agents/skills',
+          linkedRoles: [],
+          isRoleSkill: false,
+        },
+      ],
+      roleUsageBySkill: {},
+      skillNamesByRole: {},
+      metrics: { rolesCount: 1, skillsCount: 1, linkedSkillsCount: 0, unlinkedSkillsCount: 1 },
+    })
+
+    render(
+      <CommandPopover
+        open={true}
+        activeSessionId={null}
+        onOpenChange={vi.fn()}
+        searchQuery=""
+        onSelect={vi.fn()}
+      />,
+    )
+
+    expect(await screen.findByText('Brainstorming')).toBeInTheDocument()
+    expect(screen.queryByText('Reviewer')).not.toBeInTheDocument()
+    expect(screen.queryByText('chat.commandPopover.roles:1')).not.toBeInTheDocument()
+  })
+
+  it('goes back on Escape only when opened from the plus menu', async () => {
+    const onBack = vi.fn()
+    const onOpenChange = vi.fn()
+    render(
+      <CommandPopover
+        open={true}
+        activeSessionId={null}
+        onOpenChange={onOpenChange}
+        searchQuery=""
+        onSelect={vi.fn()}
+        onBack={onBack}
+      />,
+    )
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(onBack).toHaveBeenCalledTimes(1)
+    expect(onOpenChange).not.toHaveBeenCalled()
+  })
+
+  it('closes a typed picker on Escape even if the composer lost focus', async () => {
+    const onOpenChange = vi.fn()
+    render(
+      <CommandPopover
+        open={true}
+        activeSessionId={null}
+        onOpenChange={onOpenChange}
+        searchQuery=""
+        onSelect={vi.fn()}
+      />,
+    )
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('keeps a typed picker open when clicking outside', async () => {
+    const onOpenChange = vi.fn()
+    render(
+      <div>
+        <CommandPopover
+          open={true}
+          activeSessionId={null}
+          onOpenChange={onOpenChange}
+          searchQuery=""
+          onSelect={vi.fn()}
+        />
+        <button type="button">outside</button>
+      </div>,
+    )
+
+    fireEvent.mouseDown(screen.getByText('outside'))
+    expect(onOpenChange).not.toHaveBeenCalled()
+  })
+
+  it('closes the whole picker when clicking outside', async () => {
+    const onOpenChange = vi.fn()
+    render(
+      <div>
+        <CommandPopover
+          open={true}
+          activeSessionId={null}
+          onOpenChange={onOpenChange}
+          searchQuery=""
+          onSelect={vi.fn()}
+          onBack={vi.fn()}
+        />
+        <button type="button">outside</button>
+      </div>,
+    )
+
+    fireEvent.mouseDown(screen.getByText('outside'))
+    expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 
   it('reloads skills once when daemon refresh timestamp changes without noteLocalRefresh', async () => {

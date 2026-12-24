@@ -12,60 +12,15 @@ For **UI / visual design** work, source-of-truth depends on the platform:
 
 ## Git Workflow
 
-This section is the shared development workflow for contributors and coding
-agents. The dev CI-to-GitOps path has been exercised in Hangzhou. Before a
-production promotion, confirm the applicable [release steps](#release-to-production)
-and the actual triggers for each target.
+Use the shared [Git workflow](docs/release/git-workflow.md) for branch targets,
+review, merge strategy, and agent authorization. Read `SDLC.md` before editing
+when it exists in the checkout.
 
-### Branches and pull requests
+## Database Access
 
-| Branch in `teamclu` | Purpose |
-| --- | --- |
-| `dev` | Integrates day-to-day changes and supplies TeamClu dev on Hangzhou ACK. |
-| `main` | Supplies release revisions for TeamClu prod on Hangzhou ACK and the private Belayo (Banana) production deployment. |
-| Task branches | One branch per change, normally created from the latest `dev`. |
-
-**Team convention:** Changes to `dev` and `main` go through PRs. Team members
-and agents do not push directly or force-push either branch. Follow this
-convention independently of GitHub branch protection. Link the relevant issue
-or issues on every PR, including a release PR.
-
-1. For normal work, branch from `dev`. Open the PR against `dev` and link the
-   issue with `Refs #123`. Follow the existing
-   [code review process](CONTRIBUTING.md#code-review-process) and squash-merge
-   the task PR.
-2. Keep unfinished work on its task branch. If it needs early integration,
-   use a feature flag that defaults to off in both production environments.
-   Include any schema changes in the compatibility review even when the flag
-   is off.
-3. **Agents wait for explicit user authorization before pushing a task branch
-   or opening a PR.** Instructions such as “open the PR” or “提 PR” authorize
-   that step. Otherwise, commit locally and report back. If a change truly
-   needs no issue, ask before applying the `no-issue` label.
-
-### Promote a release
-
-1. The rotating release owner selects the `dev` revision that passed smoke
-   tests in TeamClu dev. Record its full SHA, included issues, smoke results,
-   and any required database migrations. Release the ready batch while other
-   work continues on task branches.
-2. Open a `dev` → `main` PR and follow the same code review process. Pause
-   merges into `dev` during final review. If either branch moves, revalidate
-   the candidate before merging.
-3. Use a **merge commit** for `dev` → `main` to preserve shared history.
-   Record the resulting `main` SHA and use it for both production release
-   requests. The two environments can deploy at different times.
-4. Production hotfixes branch from `main` and go through an expedited
-   `main` PR with review and relevant CI. After any `main`-only change,
-   including a desktop release bump, sync `main` → `dev` through a PR using a
-   merge commit so future releases include it.
-
-If `SDLC.md` exists at the repo root of this checkout, read it before starting
-any change.
-It is a local, git-ignored SDLC override that can layer additional personal
-workflow (e.g. worktree + preview-integration conventions) on top of the rules
-above. It is intentionally not checked in, so it only affects the workspace that
-has it.
+Follow [Database access and schema changes](AGENTS.md#database-access-and-schema-changes).
+Use TeamClu Ops MCP for read-only queries in Hangzhou Dev and Prod. Apply schema
+changes through the target environment's release procedure.
 
 ## Project Overview
 
@@ -287,31 +242,8 @@ exists but is daemon-owned and sits *outside* the synced tree.
 
 ## Versioning & Release
 
-**Version numbers** — Desktop version must match across **five** places: `package.json`,
-`apps/desktop/Cargo.toml`, `apps/desktop/tauri.conf.json`, `apps/daemon/Cargo.toml`
-(bundled `amuxd` sidecar), and **`Cargo.lock`** (the `teamclu` and `amuxd` entries).
-
-`Cargo.lock` is not optional: CI builds the daemon with `--locked`
-(`cargo test/check/build -p amuxd --locked`), which fails outright when the lockfile
-disagrees with the manifests. Verify with `cargo metadata --locked` before tagging.
-
-`pnpm release:bump <version>` rewrites all five; `pnpm release:check` verifies all
-five.
-
-**Release process (official GitHub release):**
-1. On a branch, `pnpm release:bump <version>` (all 5 places above)
-2. Open a PR and merge it — the bump goes through review like any other change
-   (`pnpm release:desktop` scripts the bump → PR → merge → tag sequence)
-3. `git tag v<desktop-version> && git push origin v<desktop-version>` on the merged commit
-4. Tag push triggers `release.yml` (macOS + Windows desktop)
-
-**Beta releases** do not follow these steps. `nightly-release-oss.yml` is
-dispatched by hand (it has no schedule); the workflow itself computes the next
-`-beta.N`, runs the bump script, and lands `chore(release): nightly beta v…` on
-`main` through a pull request it opens and squash-merges itself (`main` is
-protected by the repository ruleset "main": changes only through a pull
-request, no bypass). Then it dispatches `release-oss.yml` for each OSS brand.
-See `docs/release/desktop.md`.
+See the [Desktop release guide](docs/release/desktop.md) for versioning,
+official releases, and Beta publishing.
 
 ## iOS TestFlight Release
 
@@ -334,131 +266,20 @@ so the upload went out as 53. Setting it by hand cannot fix a rejected upload.
 
 **Tag format must be `ios-v*`** — other formats (e.g. `ios-1.1.5-4`) do not trigger the workflow.
 
-`testflight.yml` also runs on pushes to `main` touching `apps/ios/**`, so the normal
-release flow (merge, then tag) fires it twice for the same commit. A `guard` job
+`testflight.yml` also runs on pushes to `dev` (not `main`) touching `apps/ios/**`,
+so every iOS merge into `dev` reaches TestFlight after a 5-minute debounce. Tagging a
+commit the push already covers fires it twice for the same commit. A `guard` job
 handles that: after the debounce it checks whether HEAD carries an `ios-v*` tag and
-stands down if so, leaving the tag's run to publish. A main push with no tag behind
-it still releases as before.
+stands down if so, leaving the tag's run to publish. A dev push with no tag behind
+it still releases as before. The Expo Android beta APK (`release-android.yml`)
+follows the same branch: pushes to `dev` touching `apps/expo/**`.
 
 ## Deployment
 
-- **TeamClu dev** is the shared development environment on Hangzhou ACK. It
-  shares ACK and Argo CD with TeamClu prod and uses dedicated namespaces,
-  databases, object storage, and logs.
-- **TeamClu prod** is the first-party production environment on Hangzhou ACK.
-  GitHub Actions publishes images to Hangzhou ACR. Release operators promote
-  a pinned digest through a reviewed production PR in `teamclu-k8s`.
-  [Hangzhou production release runbook](docs/release/hangzhou-production.md)
-- **Belayo (Banana)** is a separate private production deployment on Dokploy.
-  It has its own database, configuration, release window, and smoke tests.
-  [Belayo deployment contract](deploy/belayo/README.md)
-- **Legacy self-host** is the ECS Compose environment being retired from this
-  workflow. Use TeamClu dev for integration testing. Keep shared build inputs
-  such as `deploy/self-host/amuxd/Dockerfile` while they have active consumers.
-
-When adding a Cloud API environment variable, update the affected deployment
-configuration and the Belayo key manifest where applicable. Keep the existing
-`services/fc/test/deploy-env-parity.test.ts` contract in mind while the legacy
-Compose stack remains in use.
-
-### Deploy TeamClu dev
-
-1. **TeamClu CI publishes images.** A merge to `teamclu/dev` triggers branch
-   CI and image publication to Hangzhou ACR for affected services. Use
-   `image.json` from the exact push run's `dev-release-*` artifact. Check CI
-   success, the full source SHA, and the published ACR manifest digest.
-2. **The release agent prepares the dev rollout.** Read the actual running
-   Pod's `imageID` and trace it to its source commit. Compare that source
-   against the candidate, including the service and its migration
-   dependencies. For a release without SQL, verify that the candidate works
-   with the deployed schema and check the dev ledger and schema when the
-   diff includes migration dependencies. For a release requiring SQL, use
-   the approved dev migration path and record its ledger result before
-   rolling out dependent services.
-3. **Pin the image in GitOps.** Open a `teamclu-k8s` PR with the ACR digest in
-   the target dev overlay. Compare rendered manifests with the current
-   GitOps base and confirm the change is limited to the intended dev
-   workload. Follow the repository's review and merge requirements. Argo CD
-   follows `teamclu-k8s/main` and syncs the dev overlay. CI ends at image
-   publication.
-4. **Verify the rollout.** Record the merged GitOps SHA and confirm the dev
-   Argo Application is Synced and Healthy at that revision. In the
-   `teamclu-dev` namespace, verify the new Pod is Ready and its actual
-   `imageID` matches the ACR digest. Run the service's dev smoke tests and
-   record the commands or probes and results. Serialize dev rollouts and
-   confirm the intended revision before retrying an older run.
-
-#### Ops MCP dev smoke
-
-- Use `https://ops-mcp.dev.teamclu.cn`. Over TLS,
-  `/.well-known/oauth-protected-resource/mcp` and
-  `/.well-known/oauth-authorization-server` return HTTP 200 and identify the
-  dev resource and issuer. Anonymous `GET` and `POST /mcp` return 401 with
-  the dev `WWW-Authenticate` challenge.
-- Use the approved dev WeCom OAuth connection. List the MCP tools, call
-  `get_service_health`, and query dev SLS for the probe's audit entry.
-  Match its request ID and Pod name to the new Pod. For Studio, verify the
-  connection is read-only using connection metadata.
-- Ops MCP keeps opaque access-token records and OAuth grant state in
-  Pod-local memory. After a Pod replacement, an old token receives the
-  401 challenge. Start a fresh dev WeCom login before retrying the
-  authenticated smoke.
-
-#### Verified dev release · 2026-12-06
-
-The source revision `526a77ee8f085592031927c02c8df117dd1864cf` passed
-[branch CI](https://github.com/different-ai-studio/teamclu/actions/runs/47658675251).
-[ACR publication](https://github.com/different-ai-studio/teamclu/actions/runs/47658675369)
-produced the Ops MCP digest
-`sha256:f3901f7e826a81a296236cb0ca329fa945a799fc0ef8c32e4f9f79fbc921f3b3`.
-[GitOps PR #207](https://github.com/different-ai-studio/teamclu-k8s/pull/207)
-pinned it in dev and merged as `e94bf6f334f4b6a9af53c224808d4ebd748eaec3`.
-Argo was Synced and Healthy, and the Ready Pod `ops-mcp-84896cc4dd-2ljc8`
-reported the same `imageID` with zero restarts. Ops MCP source and migration
-inputs matched the previous deployment.
-
-Public OAuth smoke passed. After a new WeCom login, the dev session listed
-12 tools and health returned `ok`. Dev SLS recorded request
-`99a995f5-21ba-4880-9658-8bfe0570e731` on the new Pod. Studio returned
-`teamclu_dev_studio_reader` with `transaction_read_only=on`.
-The exercise covered the dev release path.
-
-### Release to production
-
-Use the approved full `main` SHA for both targets and record each target's
-image digest, deployed version, migration evidence, and smoke result. Release
-to TeamClu prod first by default, then release to Belayo in its deployment
-window. Each target has its own approval and rollback decision.
-
-- **TeamClu prod.** Follow the existing GitOps runbook. For a database
-  release, complete preflight, apply, and ledger verification before
-  merging the application rollout PR. Verify Argo CD health and run smoke
-  tests after rollout, including releases with no schema changes.
-- **Belayo.** Follow the existing [Belayo deployment contract](deploy/belayo/README.md)
-  for Dokploy releases. Confirm the exact source revision and existing
-  triggers before promotion. Verify Belayo's database changes independently
-  before deploying a dependent image. Run its smoke tests and record the result.
-
-For an application rollback, use the previous verified image compatible with
-the current schema. Handle database recovery through the target's database
-runbook. Desktop builds follow the [desktop release process](docs/release/desktop.md)
-and wait for any required backend changes in the target environment.
-
-### Workflow cutover
-
-The workflow above describes the agreed branch and environment model.
-The Actions and deployment configuration need a separate rollout.
-
-1. Before the first `dev` → `main` release, verify Belayo's current
-   triggers in GitHub and account for them in the release plan. Relevant
-   pushes to `main` can deploy to Belayo, and AI Gateway still has a
-   scheduled deployment.
-2. Use `dev` for feature PRs. Its CI, ACR publication, and GitOps handoff
-   are covered by the [verified dev release](#verified-dev-release--2026-12-06).
-3. Validate production promotion separately with a small compatible release
-   requiring no SQL. After dev traffic and monitoring have moved, disable
-   the legacy ECS deploy, daemon rollout, and canary jobs. Check for active
-   consumers before removing Compose files or shared build inputs.
+- [Hangzhou dev release guide](docs/release/hangzhou-dev.md)
+- [Hangzhou production release runbook](docs/release/hangzhou-production.md)
+- [Belayo deployment contract](deploy/belayo/README.md)
+- [Self-hosted Docker Compose](deploy/self-host/)
 
 Cloud API endpoints: see `docs/openapi/teamclu-api.v1.yaml` (the contract) —
 `/v1/teams`, `/v1/sessions`, `/v1/messages`, `/v1/invites`, plus `/ai/*`.

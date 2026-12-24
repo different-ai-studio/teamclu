@@ -13,6 +13,7 @@ const backendMocks = vi.hoisted(() => ({
   listAppCronJobs: vi.fn(),
   listAppEnv: vi.fn(),
   getGitHead: vi.fn(),
+  getApp: vi.fn(),
 }))
 
 const tabMocks = vi.hoisted(() => ({
@@ -20,10 +21,11 @@ const tabMocks = vi.hoisted(() => ({
   openAppAccess: vi.fn(),
   openAppAuth: vi.fn(),
   openAppCron: vi.fn(),
+  openAppData: vi.fn(),
   openAppDataTable: vi.fn(),
   openAppEnv: vi.fn(),
   openAppFiles: vi.fn(),
-  openAppLogs: vi.fn(),
+  openAppObservability: vi.fn(),
 }))
 
 const storeMocks = vi.hoisted(() => ({
@@ -319,6 +321,17 @@ describe('AppControlPanel', () => {
     expect(backendMocks.listAppDataTables).not.toHaveBeenCalled()
   })
 
+  it('opens the SQL workbench when the app database has no tables', async () => {
+    backendMocks.listAppDataTables.mockResolvedValue({ status: 'ok', tables: [] })
+    render(<AppControlPanel app={baseApp} />)
+
+    await waitFor(() =>
+      expect(screen.getByTestId('app-control-open-data').textContent).toContain('0 张表'),
+    )
+    await userEvent.setup().click(screen.getByTestId('app-control-open-data'))
+    expect(tabMocks.openAppData).toHaveBeenCalledWith(baseApp, '线上数据')
+  })
+
   it('does not claim the data is unreadable while it is still loading', async () => {
     // The row shows a spinner during the load; clicking it used to fire the
     // not-yet-decided reason text as a toast — a statement about a request that
@@ -374,17 +387,17 @@ describe('AppControlPanel', () => {
     await user.click(screen.getByTestId('app-control-open-env'))
     expect(tabMocks.openAppEnv).toHaveBeenCalledWith(baseApp, '变量与密钥')
 
-    await user.click(screen.getByTestId('app-control-open-logs'))
-    expect(tabMocks.openAppLogs).toHaveBeenCalledWith(baseApp, '日志')
+    await user.click(screen.getByTestId('app-control-open-observability'))
+    expect(tabMocks.openAppObservability).toHaveBeenCalledWith(baseApp, 'Observability')
   })
 
-  it('does not open a logs tab for an app that was never deployed', async () => {
+  it('does not open an observability tab for an app that was never deployed', async () => {
     render(<AppControlPanel app={{ ...baseApp, fcStatus: null } as AppRow} />)
     const user = userEvent.setup()
-    await user.click(screen.getByTestId('app-control-open-logs'))
-    expect(tabMocks.openAppLogs).not.toHaveBeenCalled()
-    expect(screen.getByTestId('app-control-open-logs').textContent).toContain('未部署')
-    expect((screen.getByTestId('app-control-open-logs') as HTMLButtonElement).disabled).toBe(true)
+    await user.click(screen.getByTestId('app-control-open-observability'))
+    expect(tabMocks.openAppObservability).not.toHaveBeenCalled()
+    expect(screen.getByTestId('app-control-open-observability').textContent).toContain('Not deployed')
+    expect((screen.getByTestId('app-control-open-observability') as HTMLButtonElement).disabled).toBe(true)
   })
 
   it('renames on Enter and discards the draft on Escape', async () => {
@@ -533,4 +546,13 @@ describe('AppControlPanel', () => {
       expect(out.key).toBe('apps.controlPanel.codeVersionUnavailable')
     })
   })
+})
+
+
+it('shows the copy menu for an invited admin when the app list has no permission detail', async () => {
+  const app = { ...baseApp, relationship: 'invited' } as AppRow
+  backendMocks.getApp.mockResolvedValueOnce({ ...app, canManageDeployment: true })
+  render(<AppControlPanel app={app} />)
+  expect(await screen.findByRole('button', { name: 'apps.copy.actions' })).toBeVisible()
+  expect(backendMocks.getApp).toHaveBeenCalledWith(app.id)
 })

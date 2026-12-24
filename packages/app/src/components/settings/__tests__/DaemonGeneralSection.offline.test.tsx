@@ -63,11 +63,7 @@ vi.mock('@/stores/daemon-mqtt-status', () => ({
 vi.mock('@/lib/daemon/daemon-agent-admin', () => ({
   getLocalDaemonAgent: (...args: unknown[]) => mockGetLocalDaemonAgent(...args),
   getDaemonVersion: vi.fn(async () => '1.0.0'),
-  listAgentAccess: vi.fn(async () => []),
-  listTeamMembersForAccess: vi.fn(async () => []),
-  removeAgentAccess: vi.fn(async () => {}),
   updateCurrentDaemonAgent: vi.fn(async () => {}),
-  upsertAgentAccess: vi.fn(async () => {}),
 }))
 
 vi.mock('@/lib/daemon/daemon-local-client', () => ({
@@ -83,6 +79,10 @@ vi.mock('@/components/auth/DaemonOnboardingWizard', () => ({
 
 vi.mock('../DaemonManualResetCard', () => ({
   DaemonManualResetCard: () => null,
+}))
+
+vi.mock('../AgentAccessPolicyPanel', () => ({
+  AgentAccessPolicyPanel: () => null,
 }))
 
 vi.mock('../team/TeamSecretEntry', () => ({
@@ -130,7 +130,7 @@ vi.mock('@/components/ui/alert-dialog', () => {
   }
 })
 
-const NO_AGENT = 'No daemon agent is associated with this machine yet.'
+const NO_AGENT = 'No local agent is associated with this machine yet.'
 
 describe('DaemonGeneralSection without a network', () => {
   beforeEach(() => {

@@ -75,3 +75,27 @@ test("a session does not carry an idea's attachments", () => {
   });
   assert.equal("attachmentUrls" in mapped, false);
 });
+
+test("mapSessionFull exposes archivedAt when the row is archived", () => {
+  const mapped = mapSessionFull({
+    id: "session-arch",
+    team_id: "team-1",
+    title: "Archived",
+    archived_at: "2026-06-12T03:00:00.000Z",
+    created_at: "2026-06-01T00:00:00Z",
+    updated_at: "2026-06-12T03:00:00Z",
+  });
+  assert.equal(mapped.archivedAt, "2026-06-12T03:00:00.000Z");
+});
+
+test("mapSessionFull leaves archivedAt null for live sessions", () => {
+  const mapped = mapSessionFull({
+    id: "session-live",
+    team_id: "team-1",
+    title: "Live",
+    archived_at: null,
+    created_at: "2026-06-01T00:00:00Z",
+    updated_at: "2026-06-01T00:00:00Z",
+  });
+  assert.equal(mapped.archivedAt, null);
+});

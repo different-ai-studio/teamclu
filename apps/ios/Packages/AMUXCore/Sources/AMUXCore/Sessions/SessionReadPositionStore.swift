@@ -1,21 +1,30 @@
 import Foundation
 
-/// How far the reader had read a session on this device. Reopening lands on
-/// the first row after it, or at the bottom when nothing is newer.
+/// How far the reader had read a session on this device, and where they
+/// were scrolled when they left. Reopening lands on the first unread row,
+/// else back where they were, else at the bottom (`sessionOpenTarget`).
 ///
 /// Device-local. The server's read marker (`Session.lastReadAt`, from the
 /// list) covers reading done on other devices; the detail view takes the
 /// later of the two.
 public struct SessionReadPosition: Codable, Equatable, Sendable {
-    /// Newest row the reader had on screen.
+    /// Newest row the reader has had on screen — a high-water mark over the
+    /// whole visit, never the rows on screen at the moment they left: reading
+    /// down to the newest message and then scrolling back up to reread does
+    /// not make what came after unread.
     public var lastSeenAt: Date
-    /// No longer written: reopening goes to the first unread row, not back
-    /// to where the reader was scrolled. Kept so stored positions decode.
+    /// The feed row at the top of the screen when the reader left, or nil
+    /// when they left at the bottom.
     public var anchorItemID: String?
+    /// Where that row's top sat, in points from the top of the viewport
+    /// (negative: scrolled partly off). Chat rows can be taller than the
+    /// screen, so the row alone can put the reader a screen away.
+    public var anchorOffset: Double?
 
-    public init(lastSeenAt: Date, anchorItemID: String? = nil) {
+    public init(lastSeenAt: Date, anchorItemID: String? = nil, anchorOffset: Double? = nil) {
         self.lastSeenAt = lastSeenAt
         self.anchorItemID = anchorItemID
+        self.anchorOffset = anchorOffset
     }
 }
 
@@ -98,6 +107,54 @@ public func firstUnread(
         if seen == count { return item.id }
     }
     return nil
+}
+
+/// Where a session opens.
+public enum SessionOpenTarget: Equatable, Sendable {
+    /// The newest message.
+    case bottom
+    /// The first row someone else wrote since the reader last read.
+    case firstUnread(String)
+    /// The row the reader had at the top of the screen when they left.
+    case restore(String)
+}
+
+/// Decides where a session opens, in this order:
+///
+/// 1. The list row showed unread messages → the first of them: after the
+///    later of this device's high-water mark and the server's read marker,
+///    or the row's count backed up over the last rows, whichever is later.
+/// 2. The reader left somewhere mid-history → back to that row.
+/// 3. Otherwise → the bottom.
+///
+/// The row's count gates step 1: when the list showed nothing unread the
+/// session is read (the server marks it so when the screen closes), and
+/// opening anywhere but where the reader was would contradict the list.
+/// It also means a stale device mark older than every loaded row can no
+/// longer send the reader to the top of the feed.
+public func sessionOpenTarget(
+    in items: [FeedItem],
+    saved: SessionReadPosition?,
+    serverLastReadAt: Date?,
+    unreadRowCount: Int,
+    excludingSender me: String?
+) -> SessionOpenTarget {
+    if unreadRowCount > 0 {
+        let readUpTo = [saved?.lastSeenAt, serverLastReadAt].compactMap { $0 }.max()
+        let byDate = readUpTo.flatMap { firstUnread(in: items, after: $0, excludingSender: me)?.id }
+        let byCount = firstUnread(in: items, lastCount: unreadRowCount, excludingSender: me)
+        // A read mark older than the loaded rows calls all of them unread;
+        // the row's count is the server's own tally. Take whichever starts
+        // later, so neither can overshoot to the top of the feed.
+        let index = { (id: String?) in id.flatMap { id in items.firstIndex { $0.id == id } } ?? -1 }
+        if let id = index(byDate) >= index(byCount) ? byDate : byCount {
+            return .firstUnread(id)
+        }
+    }
+    if let anchor = saved?.anchorItemID, items.contains(where: { $0.id == anchor }) {
+        return .restore(anchor)
+    }
+    return .bottom
 }
 
 /// The unread count a session row showed when it was tapped. The list

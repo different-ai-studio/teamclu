@@ -114,9 +114,87 @@ impl CronSessionCache {
     pub(crate) fn take_prepared(&mut self, key: &str) -> Option<String> {
         self.prepared.remove(key)
     }
+
+    pub(crate) fn remove_pair(&mut self, key: &str) {
+        self.inner.remove(key);
+    }
+
+    /// Drop cached cloud + prepared entries for a reuse-session job.
+    pub(crate) fn evict_reuse_job(&mut self, job_id: &str) {
+        let key = format!("cron/{job_id}");
+        self.inner.remove(&key);
+        self.prepared.remove(&key);
+    }
 }
 
 impl DaemonServer {
+    fn drain_pending_cron_cache_evicts(&mut self) {
+        for job_id in self.cron_service.take_pending_reuse_cache_evicts() {
+            self.cron_sessions.evict_reuse_job(&job_id);
+            tracing::debug!(job_id = %job_id, "cron: evicted reuse-session cache");
+        }
+    }
+
+    async fn effective_shared_session_id(
+        &self,
+        reuse_session: bool,
+        cron_job_id: &str,
+        wire_shared_session_id: Option<&str>,
+    ) -> Option<String> {
+        if let Some(id) = wire_shared_session_id.filter(|s| !s.is_empty()) {
+            return Some(id.to_string());
+        }
+        if !reuse_session {
+            return None;
+        }
+        self.cron_service
+            .get_job(cron_job_id)
+            .await
+            .and_then(|job| job.shared_session_id)
+            .filter(|id| !id.is_empty())
+    }
+
+    /// Whether a cached or prepared cloud session id is still safe to bind.
+    async fn cron_cloud_session_usable(
+        &self,
+        cloud_session_id: &str,
+        team_id: &str,
+        reuse_session: bool,
+        shared_session_id: Option<&str>,
+        cron_job_id: &str,
+    ) -> bool {
+        if reuse_session {
+            if let Some(expected) = self
+                .effective_shared_session_id(reuse_session, cron_job_id, shared_session_id)
+                .await
+            {
+                if cloud_session_id != expected {
+                    return false;
+                }
+            }
+            match self
+                .backend
+                .cron_reuse_session_eligible(cloud_session_id, team_id, cron_job_id)
+                .await
+            {
+                Ok(ok) => ok,
+                Err(e) => {
+                    warn!(
+                        session_id = %cloud_session_id,
+                        error = %e,
+                        "cron: shared session eligibility check failed; cache not trusted"
+                    );
+                    false
+                }
+            }
+        } else {
+            self.backend
+                .fetch_session_with_participants(cloud_session_id)
+                .await
+                .is_ok()
+        }
+    }
+
     /// Drive one ACP turn to completion for a cron-style session_key.
     ///
     /// On first hit for a session_key the daemon creates a real cloud
@@ -141,6 +219,7 @@ impl DaemonServer {
         payload: &serde_json::Value,
     ) -> anyhow::Result<(String, String, String, Duration, Duration)> {
         let parsed = parse_prompt_await_payload(payload)?;
+        self.drain_pending_cron_cache_evicts();
 
         let permission = crate::runtime::PermissionPolicy::from_wire(
             parsed.permission_mode,
@@ -167,13 +246,33 @@ impl DaemonServer {
             .clone()
             .ok_or_else(|| anyhow::anyhow!("daemon has no team_id; run `amuxd init` first"))?;
 
+        let cron_job_id = parsed
+            .cron_job_id
+            .as_deref()
+            .or_else(|| Self::cron_job_id_from_session_key(parsed.session_key))
+            .ok_or_else(|| anyhow::anyhow!("cron: could not resolve job id"))?;
+
         // Look up or create the per-session_key binding (cloud + acp session
-        // ids). With the current "per-run new session" cron semantics every
-        // call hits the create branch, but the lookup-first shape stays so
-        // future code can adopt session reuse without changing the handler.
-        let (remote_session_id, acp_sid): (String, String) = if let Some(pair) =
-            self.cron_sessions.get_pair(parsed.session_key)
-        {
+        // ids). Stable keys (`cron/<jobId>` when the job reuses a session) hit
+        // the cache; per-run keys (`cron/<jobId>/<runId>`) create each time.
+        let mut cached_pair = self.cron_sessions.get_pair(parsed.session_key);
+        if let Some((cloud, _acp)) = cached_pair.as_ref() {
+            if !self
+                .cron_cloud_session_usable(
+                    cloud,
+                    &team_id,
+                    parsed.reuse_session,
+                    parsed.shared_session_id.as_deref(),
+                    cron_job_id,
+                )
+                .await
+            {
+                self.cron_sessions.remove_pair(parsed.session_key);
+                cached_pair = None;
+            }
+        }
+
+        let (remote_session_id, acp_sid): (String, String) = if let Some(pair) = cached_pair {
             pair
         } else {
             // Confirm we have a local primary agent runtime.
@@ -186,10 +285,38 @@ impl DaemonServer {
             // for this run (the common path when Run Now goes through the
             // scheduler); otherwise create it now (e.g. scheduled runs).
             let sb_sid = match self.cron_sessions.take_prepared(parsed.session_key) {
-                Some(prepared) => prepared,
+                Some(prepared)
+                    if self
+                        .cron_cloud_session_usable(
+                            &prepared,
+                            &team_id,
+                            parsed.reuse_session,
+                            parsed.shared_session_id.as_deref(),
+                            cron_job_id,
+                        )
+                        .await =>
+                {
+                    prepared
+                }
+                Some(_) => {
+                    self.resolve_cron_cloud_session_id(
+                        parsed.session_key,
+                        parsed.job_name,
+                        parsed.reuse_session,
+                        parsed.shared_session_id.as_deref(),
+                        cron_job_id,
+                    )
+                    .await?
+                }
                 None => {
-                    self.create_cron_cloud_session(&team_id, parsed.session_key, parsed.job_name)
-                        .await?
+                    self.resolve_cron_cloud_session_id(
+                        parsed.session_key,
+                        parsed.job_name,
+                        parsed.reuse_session,
+                        parsed.shared_session_id.as_deref(),
+                        cron_job_id,
+                    )
+                    .await?
                 }
             };
 
@@ -203,7 +330,7 @@ impl DaemonServer {
                 .and_then(agent_type_from_name)
                 .map(resolve_requested_agent_type);
 
-            let acp_sid = self
+            let acp_sid = match self
                 .create_cron_gateway_session(
                     &team_id,
                     parsed.session_key,
@@ -212,7 +339,18 @@ impl DaemonServer {
                     context,
                     agent_type_override,
                 )
-                .await?;
+                .await
+            {
+                Ok(acp_sid) => acp_sid,
+                Err(e) => {
+                    // Spawn failed after the cloud row exists. Put the id back
+                    // so the caller can write the failure into that session
+                    // instead of leaving it with zero messages.
+                    self.cron_sessions
+                        .insert_prepared(parsed.session_key, &sb_sid);
+                    return Err(e);
+                }
+            };
 
             tracing::debug!(
                 session_key = %parsed.session_key,
@@ -358,6 +496,17 @@ Pass it as `reply_token` to the `send_channel_message` tool, together with an ex
             match self.prepare_cron_turn(payload).await {
                 Ok(v) => v,
                 Err(e) => {
+                    // A session created before the prompt (eager prepare, or a
+                    // spawn that failed after the row existed) would otherwise
+                    // stay empty. No session means nothing to write — a missing
+                    // runtime never creates one.
+                    if let Some(session_id) = payload
+                        .get("session_key")
+                        .and_then(|v| v.as_str())
+                        .and_then(|key| self.cron_sessions.get_prepared(key))
+                    {
+                        self.persist_cron_failed_reply(&session_id, "").await;
+                    }
                     let _ = reply_tx.send(
                         serde_json::json!({ "ok": false, "error": e.to_string() }).to_string(),
                     );
@@ -418,7 +567,13 @@ Pass it as `reply_token` to the `send_channel_message` tool, together with an ex
                 // `send_prompt_and_await_reply` drains the ACP channel directly,
                 // bypassing `forward_agent_event`, so we must persist the finalized
                 // AgentReply here — same path as collab chat (TOML + live + cloud).
-                if !reply.content.is_empty() {
+                // Delivery text drops the English status notice; the session still
+                // stores it, so the shared thread renders the same strip as chat.
+                let session_content = crate::runtime::turn_reply::session_persist_content(
+                    &reply.content,
+                    &reply.metadata_json,
+                );
+                if !session_content.is_empty() {
                     if let Some(tc) = self.teamclu.as_ref() {
                         let actor_id = self.actor_id.clone();
                         let (model, seq, reply_to) = {
@@ -441,7 +596,7 @@ Pass it as `reply_token` to the `send_channel_message` tool, together with an ex
                                 &remote_session_id,
                                 &actor_id,
                                 crate::proto::teamclu::MessageKind::AgentReply,
-                                &reply.content,
+                                &session_content,
                                 &reply.metadata_json,
                                 &model,
                                 &reply.turn_id,
@@ -460,7 +615,7 @@ Pass it as `reply_token` to the `send_channel_message` tool, together with an ex
                                 info!(
                                     session_id = %remote_session_id,
                                     turn_id = %reply.turn_id,
-                                    bytes = reply.content.len(),
+                                    bytes = session_content.len(),
                                     "cron: persisted AgentReply to session/live and cloud"
                                 );
                                 if let Some(trace) = trace {
@@ -496,10 +651,18 @@ Pass it as `reply_token` to the `send_channel_message` tool, together with an ex
                     },
                 })
             }
-            Err(e) => serde_json::json!({
-                "ok": true,
-                "result": { "session_id": remote_session_id, "agent_error": e.to_string() },
-            }),
+            Err(e) => {
+                // The turn never produced a reply. Store the same failed notice
+                // chat persists, so the session is not left with only the prompt.
+                // `text` stays absent: delivery and the run summary still see an
+                // error, not the English notice.
+                self.persist_cron_failed_reply(&remote_session_id, &acp_sid)
+                    .await;
+                serde_json::json!({
+                    "ok": true,
+                    "result": { "session_id": remote_session_id, "agent_error": e.to_string() },
+                })
+            }
         };
 
         let _ = reply_tx.send(result.to_string());
@@ -577,6 +740,52 @@ Pass it as `reply_token` to the `send_channel_message` tool, together with an ex
     /// + human admins as participants so the desktop can see/open it). Returns
     /// the cloud session id. Shared by `cron-prepare-session` and the
     /// prompt-await create path.
+    /// Pick the cloud session row for this cron turn: reuse when configured
+    /// and still eligible, otherwise create and optionally persist on the job.
+    async fn resolve_cron_cloud_session_id(
+        &mut self,
+        session_key: &str,
+        job_name: Option<&str>,
+        reuse_session: bool,
+        shared_session_id: Option<&str>,
+        cron_job_id: &str,
+    ) -> anyhow::Result<String> {
+        let team_id = self
+            .config
+            .team_id
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("daemon has no team_id; run `amuxd init` first"))?;
+
+        if reuse_session {
+            if let Some(existing) = self
+                .effective_shared_session_id(reuse_session, cron_job_id, shared_session_id)
+                .await
+            {
+                if self
+                    .backend
+                    .cron_reuse_session_eligible(&existing, &team_id, cron_job_id)
+                    .await
+                    .unwrap_or(false)
+                {
+                    return Ok(existing);
+                }
+            }
+        }
+
+        let created = self
+            .create_cron_cloud_session(&team_id, session_key, job_name)
+            .await?;
+
+        if reuse_session {
+            self.cron_service
+                .set_shared_session_id(cron_job_id, Some(created.clone()))
+                .await
+                .map_err(|e| anyhow::anyhow!("persist shared session id: {e}"))?;
+        }
+
+        Ok(created)
+    }
+
     async fn create_cron_cloud_session(
         &self,
         team_id: &str,
@@ -609,6 +818,9 @@ Pass it as `reply_token` to the `send_channel_message` tool, together with an ex
     /// navigate to the session — within a second or two of "Run Now", long
     /// before the (cold-starting) runtime finishes the turn. The subsequent
     /// `prompt-await` reuses this cached session instead of creating a new one.
+    ///
+    /// A local runtime has to exist first. Creating the row and then bailing
+    /// with `no local agent runtime` left an empty session behind.
     pub(super) async fn handle_cron_prepare_session(
         &mut self,
         payload: &serde_json::Value,
@@ -624,15 +836,15 @@ Pass it as `reply_token` to the `send_channel_message` tool, together with an ex
             .get("job_name")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty());
+        let prepare_opts: crate::cron::types::CronPrepareSessionOpts =
+            serde_json::from_value(payload.clone()).unwrap_or_default();
+        self.drain_pending_cron_cache_evicts();
 
-        // Idempotent: if this run's session already exists (prepared or fully
-        // paired), return it rather than creating a duplicate.
-        if let Some((sb, _)) = self.cron_sessions.get_pair(session_key) {
-            return Ok(serde_json::json!({ "session_id": sb }));
-        }
-        if let Some(sb) = self.cron_sessions.get_prepared(session_key) {
-            return Ok(serde_json::json!({ "session_id": sb }));
-        }
+        let cron_job_id = prepare_opts
+            .cron_job_id
+            .as_deref()
+            .or_else(|| Self::cron_job_id_from_session_key(session_key))
+            .ok_or_else(|| anyhow::anyhow!("cron-prepare-session: missing cron job id"))?;
 
         let team_id = self
             .config
@@ -640,16 +852,119 @@ Pass it as `reply_token` to the `send_channel_message` tool, together with an ex
             .clone()
             .ok_or_else(|| anyhow::anyhow!("daemon has no team_id; run `amuxd init` first"))?;
 
+        // Idempotent: if this run's session already exists (prepared or fully
+        // paired), return it rather than creating a duplicate.
+        if let Some((sb, _)) = self.cron_sessions.get_pair(session_key) {
+            if self
+                .cron_cloud_session_usable(
+                    &sb,
+                    &team_id,
+                    prepare_opts.reuse_session,
+                    prepare_opts.shared_session_id.as_deref(),
+                    cron_job_id,
+                )
+                .await
+            {
+                return Ok(serde_json::json!({ "session_id": sb }));
+            }
+            self.cron_sessions.remove_pair(session_key);
+        }
+        if let Some(sb) = self.cron_sessions.get_prepared(session_key) {
+            if self
+                .cron_cloud_session_usable(
+                    &sb,
+                    &team_id,
+                    prepare_opts.reuse_session,
+                    prepare_opts.shared_session_id.as_deref(),
+                    cron_job_id,
+                )
+                .await
+            {
+                return Ok(serde_json::json!({ "session_id": sb }));
+            }
+            self.cron_sessions.take_prepared(session_key);
+        }
+
+        // Same gate as `prepare_cron_turn`: no local runtime means the turn
+        // cannot start, so do not leave a cloud session with zero messages.
+        let runtime_count = self.agents.lock().await.agent_count().await;
+        if runtime_count == 0 {
+            anyhow::bail!("no local agent runtime");
+        }
+
         let sb_sid = self
-            .create_cron_cloud_session(&team_id, session_key, job_name)
+            .resolve_cron_cloud_session_id(
+                session_key,
+                job_name,
+                prepare_opts.reuse_session,
+                prepare_opts.shared_session_id.as_deref(),
+                cron_job_id,
+            )
             .await?;
         self.cron_sessions.insert_prepared(session_key, &sb_sid);
         info!(
             session_key = %session_key,
             session_id = %sb_sid,
+            reuse_session = prepare_opts.reuse_session,
             "cron: prepared cloud session (eager)"
         );
         Ok(serde_json::json!({ "session_id": sb_sid }))
+    }
+
+    /// Write the chat "turn failed" notice into a cron session that already exists.
+    ///
+    /// Used when the turn returns an error, and when setup fails after the cloud
+    /// row was created. A run with no session is left alone. The English body is
+    /// the one the session page hides behind the localized failed strip.
+    async fn persist_cron_failed_reply(&self, session_id: &str, acp_sid: &str) {
+        let Some(tc) = self.teamclu.as_ref() else {
+            warn!(
+                session_id,
+                "cron: SessionManager unavailable; failed turn not persisted"
+            );
+            return;
+        };
+        let (model, seq, reply_to) = if acp_sid.is_empty() {
+            (String::new(), 0, String::new())
+        } else {
+            let mut mgr = self.agents.lock().await;
+            let agent_id = mgr.agent_id_by_acp_session(acp_sid).unwrap_or_default();
+            let model = mgr.current_model(&agent_id).cloned().unwrap_or_default();
+            let seq = mgr
+                .get_handle_mut(&agent_id)
+                .map(|h| h.next_sequence())
+                .unwrap_or(0);
+            let reply_to = mgr
+                .get_handle(&agent_id)
+                .and_then(|h| h.pending_reply_to_message_id.clone())
+                .unwrap_or_default();
+            (model, seq, reply_to)
+        };
+        let content = crate::runtime::turn_aggregator::FAILED_AGENT_REPLY_CONTENT;
+        let metadata = r#"{"turn_status":"failed"}"#;
+        let persisted = tc
+            .emit_agent_message(
+                session_id,
+                &self.actor_id,
+                crate::proto::teamclu::MessageKind::AgentReply,
+                content,
+                metadata,
+                &model,
+                "",
+                &reply_to,
+                seq,
+                true,
+                Some(&self.backend),
+                None,
+                Vec::new(),
+            )
+            .await;
+        match persisted {
+            crate::teamclu::session_manager::CloudPersist::Persisted { .. } => {
+                info!(session_id, "cron: persisted failed turn to session");
+            }
+            _ => warn!(session_id, "cron: failed turn did not reach the cloud"),
+        }
     }
 
     /// Persist the cron job prompt as a `text` message on the cloud session.
@@ -1079,6 +1394,7 @@ impl crate::cron::CronExecutor for SockCronExecutor {
         &self,
         session_key: &str,
         job_name: Option<&str>,
+        opts: crate::cron::types::CronPrepareSessionOpts,
     ) -> Result<String, String> {
         let mut payload = serde_json::json!({
             "cmd": "cron-prepare-session",
@@ -1086,6 +1402,13 @@ impl crate::cron::CronExecutor for SockCronExecutor {
         });
         if let Some(name) = job_name.filter(|s| !s.is_empty()) {
             payload["job_name"] = serde_json::Value::String(name.to_string());
+        }
+        if let Ok(extra) = serde_json::to_value(&opts) {
+            if let (Some(base), Some(merge)) = (payload.as_object_mut(), extra.as_object()) {
+                for (k, v) in merge {
+                    base.insert(k.clone(), v.clone());
+                }
+            }
         }
         let v = self
             .call(|reply_tx| super::SockCommand::CronPrepareSession { payload, reply_tx })
@@ -1190,7 +1513,7 @@ mod tests {
         };
         let err = tokio::time::timeout(
             std::time::Duration::from_secs(1),
-            executor.prepare_session("cron/j/r", Some("j")),
+            executor.prepare_session("cron/j/r", Some("j"), Default::default()),
         )
         .await
         .expect("must not wait for the control loop")
@@ -1216,7 +1539,9 @@ mod tests {
             }
         });
         assert_eq!(
-            executor.prepare_session("cron/j/r", None).await.unwrap(),
+            executor.prepare_session("cron/j/r", None, Default::default())
+                .await
+                .unwrap(),
             "s-1"
         );
     }
@@ -1615,6 +1940,234 @@ mod tests {
             already_seen,
             "cron prompt id should be spent so re-ingestion is a no-op"
         );
+    }
+
+    #[tokio::test]
+    async fn prepare_session_refuses_when_no_local_runtime() {
+        use crate::backend::mock::MockBackend;
+        use crate::backend::Backend;
+        use std::sync::Arc;
+
+        let mock = MockBackend::with_identity("team-test", "agent-actor");
+        let backend: Arc<dyn Backend> = Arc::new(mock.clone());
+        let mut test_server = test_server_with_cloud_api(backend);
+        test_server.server.agents.lock().await.clear_test_runtimes();
+
+        let err = test_server
+            .server
+            .handle_cron_prepare_session(&serde_json::json!({
+                "session_key": "cron/job-1/run-1",
+                "job_name": "daily",
+            }))
+            .await
+            .unwrap_err();
+
+        assert!(err.to_string().contains("no local agent runtime"), "{err}");
+        assert!(
+            mock.state().cron_sessions.is_empty(),
+            "an offline agent must not leave an empty cloud session"
+        );
+    }
+
+    #[tokio::test]
+    async fn prepare_session_creates_when_a_local_runtime_exists() {
+        use crate::backend::mock::MockBackend;
+        use crate::backend::Backend;
+        use std::sync::Arc;
+
+        let mock = MockBackend::with_identity("team-test", "agent-actor");
+        let backend: Arc<dyn Backend> = Arc::new(mock.clone());
+        let mut test_server = test_server_with_cloud_api(backend);
+
+        let created = test_server
+            .server
+            .handle_cron_prepare_session(&serde_json::json!({
+                "session_key": "cron/job-1/run-1",
+                "job_name": "daily",
+            }))
+            .await
+            .unwrap();
+
+        assert_eq!(created["session_id"], "mock-cron-sess-1");
+        assert_eq!(mock.state().cron_sessions.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn finalize_failed_turn_persists_the_failed_notice() {
+        use crate::backend::mock::MockBackend;
+        use crate::backend::Backend;
+        use std::sync::Arc;
+
+        let mock = MockBackend::with_identity("team-test", "agent-actor");
+        let backend: Arc<dyn Backend> = Arc::new(mock.clone());
+        let test_server = test_server_with_cloud_api(backend);
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+
+        test_server
+            .server
+            .finalize_cron_turn(super::CronTurnDone {
+                turn_result: Err(anyhow::anyhow!("agent turn failed: Connection error.")),
+                acp_sid: String::new(),
+                remote_session_id: "session-1".to_string(),
+                reply_tx,
+            })
+            .await;
+
+        let body = reply_rx.await.unwrap();
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(
+            v["result"]["agent_error"],
+            "agent turn failed: Connection error."
+        );
+        assert!(v["result"].get("text").is_none());
+
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let snap = mock.state();
+        assert_eq!(snap.messages_inserted.len(), 1);
+        assert_eq!(snap.messages_inserted[0].kind, "agent_reply");
+        assert_eq!(snap.messages_inserted[0].session_id, "session-1");
+        assert_eq!(
+            snap.messages_inserted[0].content,
+            crate::runtime::turn_aggregator::FAILED_AGENT_REPLY_CONTENT
+        );
+        assert!(snap.messages_inserted[0]
+            .metadata_json
+            .contains("\"turn_status\":\"failed\""));
+    }
+
+    #[tokio::test]
+    async fn finalize_successful_turn_persists_prose() {
+        use crate::backend::mock::MockBackend;
+        use crate::backend::Backend;
+        use crate::proto::teamclu::MessageKind;
+        use crate::runtime::turn_aggregator::EmittedMessage;
+        use std::sync::Arc;
+
+        let mock = MockBackend::with_identity("team-test", "agent-actor");
+        let backend: Arc<dyn Backend> = Arc::new(mock.clone());
+        let test_server = test_server_with_cloud_api(backend);
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+
+        test_server
+            .server
+            .finalize_cron_turn(super::CronTurnDone {
+                turn_result: Ok(super::CronTurnOutcome {
+                    reply: EmittedMessage {
+                        kind: MessageKind::AgentReply,
+                        content: "Done.".to_string(),
+                        metadata_json: String::new(),
+                        turn_id: "turn-1".to_string(),
+                        cloud_persist: true,
+                        attachments: Vec::new(),
+                        attachment_urls: Vec::new(),
+                    },
+                    timed_out: false,
+                    trace: None,
+                }),
+                acp_sid: String::new(),
+                remote_session_id: "session-1".to_string(),
+                reply_tx,
+            })
+            .await;
+
+        let body = reply_rx.await.unwrap();
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["result"]["text"], "Done.");
+        assert!(v["result"].get("agent_error").is_none());
+
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let snap = mock.state();
+        assert_eq!(snap.messages_inserted.len(), 1);
+        assert_eq!(snap.messages_inserted[0].content, "Done.");
+        assert!(!snap.messages_inserted[0]
+            .metadata_json
+            .contains("turn_status"));
+    }
+
+    #[tokio::test]
+    async fn prompt_await_failure_writes_into_an_existing_session() {
+        use crate::backend::mock::MockBackend;
+        use crate::backend::Backend;
+        use std::sync::Arc;
+
+        let mock = MockBackend::with_identity("team-test", "agent-actor");
+        let backend: Arc<dyn Backend> = Arc::new(mock.clone());
+        let mut test_server = test_server_with_cloud_api(backend);
+        let created = test_server
+            .server
+            .handle_cron_prepare_session(&serde_json::json!({
+                "session_key": "cron/job-1/run-1",
+                "job_name": "daily",
+            }))
+            .await
+            .unwrap();
+        test_server.server.agents.lock().await.clear_test_runtimes();
+
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        test_server
+            .server
+            .handle_prompt_await(
+                &serde_json::json!({
+                    "session_key": "cron/job-1/run-1",
+                    "message": "check approvals",
+                }),
+                reply_tx,
+            )
+            .await;
+
+        let body = reply_rx.await.unwrap();
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        // This test server has no default workspace, so setup fails after the
+        // cloud row exists and before the prompt is written.
+        assert_eq!(v["ok"], false, "{v}");
+        assert!(v["error"].as_str().is_some_and(|e| !e.is_empty()), "{v}");
+
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let snap = mock.state();
+        assert_eq!(
+            snap.cron_sessions.len(),
+            1,
+            "must not create a second session"
+        );
+        assert_eq!(snap.messages_inserted.len(), 1);
+        assert_eq!(
+            snap.messages_inserted[0].session_id,
+            created["session_id"].as_str().unwrap()
+        );
+        assert!(snap.messages_inserted[0]
+            .metadata_json
+            .contains("\"turn_status\":\"failed\""));
+    }
+
+    #[tokio::test]
+    async fn prompt_await_without_a_session_does_not_create_one() {
+        use crate::backend::mock::MockBackend;
+        use crate::backend::Backend;
+        use std::sync::Arc;
+
+        let mock = MockBackend::with_identity("team-test", "agent-actor");
+        let backend: Arc<dyn Backend> = Arc::new(mock.clone());
+        let mut test_server = test_server_with_cloud_api(backend);
+        test_server.server.agents.lock().await.clear_test_runtimes();
+
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        test_server
+            .server
+            .handle_prompt_await(
+                &serde_json::json!({
+                    "session_key": "cron/job-1/run-1",
+                    "message": "check approvals",
+                }),
+                reply_tx,
+            )
+            .await;
+
+        let body = reply_rx.await.unwrap();
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["ok"], false);
+        assert!(mock.state().cron_sessions.is_empty());
+        assert!(mock.state().messages_inserted.is_empty());
     }
 
     /// A cron run, then someone writes in its session after the idle sweep

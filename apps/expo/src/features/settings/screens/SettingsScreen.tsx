@@ -2,7 +2,6 @@ import { Ionicons } from "@expo/vector-icons";
 import { useTranslation } from "react-i18next";
 import {
   ActivityIndicator,
-  Image,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -17,6 +16,7 @@ import { GlassHeader, GLASS_HEADER_HEIGHT } from "../../../ui/GlassHeader";
 import { colors, hai, radii, spacing, typography } from "../../../ui/theme";
 import type { ConnectedAgent } from "../../actors/connected-agent-types";
 import { isAgentOnline } from "../../actors/connected-agent-types";
+import { AvatarImage } from "../../../ui/atoms/AvatarImage";
 
 export type SettingsTeam = {
   id?: string;
@@ -186,7 +186,7 @@ export function SettingsScreen({
           ]}
         >
           {avatarUrl ? (
-            <Image resizeMode="cover" source={{ uri: avatarUrl }} style={styles.avatar} />
+            <AvatarImage size={56} style={styles.avatar} uri={avatarUrl} />
           ) : (
             <View style={styles.avatar}>
               <Text style={styles.avatarText}>{avatarInitials(displayName)}</Text>

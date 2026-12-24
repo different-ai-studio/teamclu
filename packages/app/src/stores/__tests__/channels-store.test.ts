@@ -87,6 +87,6 @@ describe('useChannelsStore', () => {
     vi.mocked(listChannels).mockRejectedValueOnce(new AmuxdUnreachableError())
     const { useChannelsStore } = await import('@/stores/channels-store')
     await useChannelsStore.getState().loadConfig()
-    expect(useChannelsStore.getState().error).toMatch(/amuxd not running/i)
+    expect(useChannelsStore.getState().error).toMatch(/本机服务没在运行/)
   })
 })

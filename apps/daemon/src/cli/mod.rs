@@ -1,5 +1,6 @@
 pub mod app;
 pub mod channel;
+pub mod channel_send;
 pub mod clear;
 pub mod config_cmd;
 pub mod cron;
@@ -11,16 +12,21 @@ pub mod git_credential;
 pub mod git_ssh;
 pub mod knowledge;
 pub mod manage;
+pub mod mcp;
 pub mod member;
+pub mod ops;
 pub mod process;
+pub mod provider;
 pub mod role;
 pub mod service;
 pub mod session;
 pub mod setup;
 pub mod skill;
 pub mod sock;
+pub mod system_prompt;
 pub mod team_secrets;
 pub mod test_client;
+pub mod tools_cmd;
 pub mod update;
 pub mod workspace;
 
@@ -36,6 +42,9 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Commands {
+    /// Install managed MinGit from the TeamClu mirror (Windows).
+    InstallGit,
+
     /// Start the daemon (writes ~/.amuxd/amuxd.pid while running).
     Start {
         /// Accepted and ignored: `start` always runs in the foreground and
@@ -48,8 +57,18 @@ pub enum Commands {
     },
     /// Stop the running daemon (SIGTERM via pidfile).
     Stop,
-    /// Show daemon status (reads the pidfile).
-    Status,
+    /// Show daemon status (reads the pidfile). `-o json|table` adds `/v1/info`.
+    Status(ops::StatusArgs),
+    /// Running daemon: version, actor, MQTT, cloud auth, uptime, device id.
+    ///
+    /// Queries `GET /v1/healthz` and `GET /v1/info`. Needs `amuxd start`.
+    Info(ops::InfoArgs),
+    /// Inspect or tail `$AMUXD_HOME/logs/amuxd.log`.
+    Logs(ops::LogsArgs),
+    /// Stop and restart the running daemon or installed service.
+    Restart(ops::RestartArgs),
+    /// MQTT connection recovery on the running daemon.
+    Mqtt(ops::MqttArgs),
     /// Onboard this daemon. Without args, walks you through the iOS side
     Init {
         /// `teamclu://invite?token=...` URL from the iOS Actors tab.
@@ -104,10 +123,12 @@ pub enum Commands {
     /// Same JSON contract as `amuxd app`. Jobs live in this daemon, which
     /// runs them unattended. Needs `amuxd start` running.
     Cron(cron::CronArgs),
-    /// Personal skills (~/.agents/skills) and installed team Skill drafts.
+    /// Personal skills (~/.agents/skills) and this agent's team Skills.
     ///
     /// Same JSON contract as `amuxd app`. A skill is a folder: write it, then
-    /// `create`/`update --from-dir`. Needs `amuxd start` running.
+    /// `create`/`update --from-dir`. Publish one into the team with
+    /// `skill team publish`. `skills` is the same command. Needs `amuxd start` running.
+    #[command(visible_alias = "skills")]
     Skill(skill::SkillArgs),
     /// This workspace's agent roles: ls, set (create or replace from a
     /// ROLE.md), rm.
@@ -132,6 +153,23 @@ pub enum Commands {
     ///
     /// Same JSON contract as `amuxd app`. Needs `amuxd start` running.
     Knowledge(knowledge::KnowledgeArgs),
+    /// LLM providers on this machine: ls, set, rm, and pi custom providers.
+    ///
+    /// Same JSON contract as `amuxd app`. API keys come from `--api-key-file`.
+    /// Needs `amuxd start` running.
+    Provider(provider::ProviderArgs),
+    /// Capability-pack connectors: install, status, rm, login.
+    ///
+    /// Same JSON contract as `amuxd app`. Needs `amuxd start` running.
+    Tools(tools_cmd::ToolsArgs),
+    /// Team MCP servers for this daemon's agent: install, uninstall.
+    ///
+    /// Workspace MCP stays read-only (`amuxd workspace mcp`). Needs `amuxd start`.
+    Mcp(mcp::McpArgs),
+    /// The device-wide system prompt: show, set.
+    ///
+    /// Same JSON contract as `amuxd app`. Needs `amuxd start` running.
+    SystemPrompt(system_prompt::SystemPromptArgs),
     /// Report install status of amuxd / the managed Node / pi / git as JSON.
     Doctor,
     /// Install or repair the managed pi runtime: the pinned Node.js, then pi
@@ -213,6 +251,10 @@ pub enum ConfigAction {
     /// Example: amuxd config rm update.channel
     #[command(alias = "unset")]
     Rm { key: String },
+    /// Make the running daemon re-read `daemon.toml` and restart channels.
+    ///
+    /// Example: amuxd config reload
+    Reload,
 }
 
 #[derive(Args, Debug)]
@@ -246,7 +288,122 @@ pub enum TeamAction {
     /// Needs `amuxd start` running.
     ///
     /// Example: amuxd team sync
-    Sync,
+    ///
+    /// `amuxd team sync status` reads the last tick without starting one.
+    Sync {
+        #[command(subcommand)]
+        action: Option<TeamSyncAction>,
+    },
+    /// Documents this device knows about, and fetch/release.
+    #[command(subcommand)]
+    Documents(TeamDocumentsAction),
+    /// Conflict sidecars waiting for a decision.
+    #[command(subcommand)]
+    Conflicts(TeamConflictsAction),
+    /// One file's version history on the team remote.
+    ///
+    /// Example: amuxd team versions --path knowledge/notes.md
+    Versions {
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        cursor: Option<String>,
+        #[arg(long)]
+        team_id: Option<String>,
+    },
+    /// One team file's content at a version (`baseline` is the last sync).
+    #[command(subcommand)]
+    File(TeamFileAction),
+    /// Files with local changes that have not synced yet.
+    ///
+    /// Example: amuxd team changed
+    Changed {
+        #[arg(long)]
+        team_id: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum TeamSyncAction {
+    /// Last sync tick: pulled, pushed, conflicts, skipped.
+    ///
+    /// Example: amuxd team sync status
+    Status {
+        #[arg(long)]
+        team_id: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum TeamDocumentsAction {
+    /// Documents listed on the remote but not downloaded here.
+    ///
+    /// Example: amuxd team documents ls
+    #[command(alias = "list")]
+    Ls {
+        #[arg(long)]
+        team_id: Option<String>,
+    },
+    /// Download listed documents now.
+    ///
+    /// Example: amuxd team documents fetch --path documents/a.md
+    Fetch {
+        /// Repeatable team-relative path.
+        #[arg(long = "path", required = true)]
+        paths: Vec<String>,
+        #[arg(long)]
+        team_id: Option<String>,
+    },
+    /// Drop the local copy of documents, keeping them listed.
+    ///
+    /// Example: amuxd team documents release --path documents/a.md
+    Release {
+        #[arg(long = "path", required = true)]
+        paths: Vec<String>,
+        #[arg(long)]
+        team_id: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum TeamConflictsAction {
+    /// Conflict sidecars on this machine.
+    ///
+    /// Example: amuxd team conflicts ls
+    #[command(alias = "list")]
+    Ls {
+        #[arg(long)]
+        team_id: Option<String>,
+    },
+    /// Keep the local or the remote version of one conflict.
+    ///
+    /// Example: amuxd team conflicts resolve --path knowledge/a.md --choice keep-local
+    Resolve {
+        #[arg(long)]
+        path: String,
+        /// `keep-local` or `keep-remote`.
+        #[arg(long)]
+        choice: String,
+        #[arg(long)]
+        sidecar: Option<String>,
+        #[arg(long)]
+        team_id: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum TeamFileAction {
+    /// File content at `--ref` (default `baseline`).
+    ///
+    /// Example: amuxd team file get --path knowledge/a.md --ref baseline
+    Get {
+        #[arg(long)]
+        path: String,
+        #[arg(long = "ref", default_value = "baseline")]
+        reference: String,
+        #[arg(long)]
+        team_id: Option<String>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -347,6 +504,44 @@ pub enum ChannelAction {
         /// discord, wecom, feishu, kook, wechat, wechatpad, email, seatalk.
         platform: Option<String>,
     },
+    /// Push a message through a running channel. WeCom or SeaTalk.
+    ///
+    /// The desktop app does not have to be running, and this is not a cron
+    /// job. Exit 0 and `data.delivery` `sent` mean WeCom acked the message.
+    /// When the long connection is down, text is parked in an in-memory
+    /// outbox: the command exits 8 with error code `queued` and the text was
+    /// not delivered. Do not send that text again; a daemon restart drops it.
+    /// A file is not queued — a file send while disconnected fails.
+    ///
+    /// `--to` is `single:<userid>`, `group:<chatid>`, `user:<id>`, or
+    /// `chat:<id>` (a raw userid is a single chat). With more than one WeCom
+    /// bot, pass `--bot` (`amuxd channel bots wecom`). Chat ids come from
+    /// `amuxd channel chats wecom`.
+    ///
+    /// Example: amuxd channel send wecom --to single:zhangsan --message "hello"
+    Send {
+        #[command(subcommand)]
+        platform: ChannelSendPlatform,
+    },
+    /// Conversations a WeCom bot can be addressed in. Read-only.
+    ///
+    /// Each row's `to` is a value for `amuxd channel send wecom --to`. The
+    /// list comes from the bot's API key, not the long connection. A bot
+    /// without a key is skipped.
+    ///
+    /// Example: amuxd channel chats wecom
+    Chats {
+        #[command(subcommand)]
+        platform: ChannelChatsPlatform,
+    },
+    /// Bots this daemon is running, and whether each connection is up.
+    ///
+    /// Example: amuxd channel bots wecom
+    /// Example: amuxd channel bots seatalk
+    Bots {
+        #[command(subcommand)]
+        platform: ChannelBotsPlatform,
+    },
     /// Change a channel's settings: a JSON object of fields is merged over
     /// the current ones and saved by the running daemon, which reloads it.
     ///
@@ -361,6 +556,9 @@ pub enum ChannelAction {
         /// JSON object of fields to change (`-` for stdin).
         #[arg(long)]
         config_file: String,
+        /// Take over a WeCom bot that another device in this team is serving.
+        #[arg(long)]
+        force: bool,
     },
     /// Remove a channel: its settings and its stored credentials.
     ///
@@ -380,6 +578,79 @@ pub enum ChannelAction {
     /// line). Use `set --config-file -`.
     #[command(hide = true)]
     Bind(ChannelBindArgs),
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ChannelSendPlatform {
+    /// Push through this machine's WeCom long connection.
+    Wecom(WecomSendArgs),
+    /// Push through this machine's SeaTalk bot.
+    Seatalk(SeatalkSendArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct WecomSendArgs {
+    /// `single:<userid>`, `group:<chatid>`, `user:<id>`, or `chat:<id>`.
+    ///
+    /// A raw userid is a single chat. `amuxd channel chats wecom` prints a
+    /// `to` you can pass here.
+    #[arg(long)]
+    pub to: String,
+    /// Message text. Omit when `--message-file` or a caption-less `--file` is set.
+    #[arg(long, conflicts_with = "message_file")]
+    pub message: Option<String>,
+    /// UTF-8 text file (`-` for stdin).
+    #[arg(long)]
+    pub message_file: Option<String>,
+    /// One file to upload (image, voice, video, or any other file).
+    ///
+    /// Not queued when the long connection is down: that send fails instead
+    /// of reporting success.
+    #[arg(long)]
+    pub file: Option<PathBuf>,
+    /// Which WeCom bot sends. Required when more than one bot is running.
+    ///
+    /// Bot ids: `amuxd channel bots wecom`.
+    #[arg(long)]
+    pub bot: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct SeatalkSendArgs {
+    /// `single:<employee>`, `group:<chatid>`, `user:<id>`, or `chat:<id>`.
+    ///
+    /// A raw id is a single chat. With more than one SeaTalk bot, pass `--bot`.
+    #[arg(long)]
+    pub to: String,
+    /// Message text. Omit when `--message-file` is set.
+    #[arg(long, conflicts_with = "message_file")]
+    pub message: Option<String>,
+    /// UTF-8 text file (`-` for stdin).
+    #[arg(long)]
+    pub message_file: Option<String>,
+    /// Which SeaTalk bot sends (app id). Required when more than one is running.
+    ///
+    /// Bot ids: `amuxd channel bots seatalk`.
+    #[arg(long)]
+    pub bot: Option<String>,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ChannelChatsPlatform {
+    /// WeCom conversations this bot can be addressed in.
+    Wecom {
+        /// Only this bot's chats.
+        #[arg(long)]
+        bot: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ChannelBotsPlatform {
+    /// Running WeCom bots.
+    Wecom,
+    /// Running SeaTalk bots.
+    Seatalk,
 }
 
 #[derive(Args, Debug)]

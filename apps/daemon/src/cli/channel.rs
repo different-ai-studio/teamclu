@@ -1,8 +1,9 @@
 //! `amuxd channel …` — the team's channel bindings (WeCom, Feishu, …), for
-//! agents first and people second. One set of commands, one source:
-//! everything reads the team's team.toml and writes through the running
-//! daemon's `channel-set`, which stores credentials encrypted and reloads the
-//! channel. Output: the `amuxd app` contract.
+//! agents first and people second. `send` pushes through the running daemon's
+//! long connection (`channel-send`). Everything else reads the team's
+//! team.toml and writes through the running daemon's `channel-set`, which
+//! stores credentials encrypted and reloads the channel. Output: the `amuxd
+//! app` contract.
 //!
 //! `bind` / `unbind` / `list` were a second, offline set that wrote the file
 //! directly and printed text. `list` and `unbind` are now aliases of `ls` and
@@ -20,13 +21,17 @@ pub fn run(args: ChannelArgs) -> anyhow::Result<i32> {
         ChannelAction::Set {
             platform,
             config_file,
-        } => set(&platform, &config_file),
+            force,
+        } => set(&platform, &config_file, force),
         ChannelAction::Rm { platform } => remove(&platform),
         ChannelAction::Test { platform } => test_channel(&platform),
         ChannelAction::Reload => reload(),
+        ChannelAction::Send { platform } => super::channel_send::send(platform),
+        ChannelAction::Chats { platform } => super::channel_send::chats(platform),
+        ChannelAction::Bots { platform } => super::channel_send::bots(platform),
         ChannelAction::Bind(b) => {
             let (platform, patch) = bind_patch(b.platform);
-            set_patch(platform, patch)
+            set_patch(platform, patch, false)
         }
     };
     Ok(super::envelope::emit(&args.output, envelope))
@@ -119,6 +124,37 @@ fn unknown_platform(platform: &str) -> serde_json::Value {
     )
 }
 
+/// Live connection fields from the running daemon. Omitted when the daemon
+/// is down so `channel show` still prints stored config.
+fn attach_runtime(platform: &str, entry: &mut serde_json::Value) {
+    let sock = DaemonConfig::sock_path();
+    if platform == "wecom" {
+        if let Ok(raw) = super::sock::sock_roundtrip(&sock, "wecom-bots-status") {
+            if let Ok(bots) = serde_json::from_str::<serde_json::Value>(&raw) {
+                entry["runtime"] = json!({ "bots": bots });
+                return;
+            }
+        }
+    }
+    let Ok(raw) = super::sock::sock_roundtrip(&sock, "channel-status") else {
+        return;
+    };
+    let Ok(rows) = serde_json::from_str::<Vec<serde_json::Value>>(&raw) else {
+        return;
+    };
+    if let Some(row) = rows.iter().find(|row| row["platform"] == platform) {
+        entry["runtime"] = json!({
+            "connected": row.get("connected").cloned().unwrap_or(json!(false)),
+            "lastError": row.get("last_error").cloned().unwrap_or(json!(null)),
+            "lastFrameAt": row
+                .get("last_frame_at")
+                .or_else(|| row.get("lastFrameAt"))
+                .cloned()
+                .unwrap_or(json!(null)),
+        });
+    }
+}
+
 /// Every channel's section (or one), each with the credentials stored for it.
 fn show(platform: Option<&str>) -> serde_json::Value {
     use serde_json::json;
@@ -140,7 +176,14 @@ fn show(platform: Option<&str>) -> serde_json::Value {
     };
     match platform {
         Some(p) => match channels.get(p) {
-            Some(config) => super::envelope::success(entry(p, config)),
+            Some(config) => {
+                let mut data = entry(p, config);
+                attach_runtime(p, &mut data);
+                if p == "wecom" {
+                    data["serving"] = wecom_serving();
+                }
+                super::envelope::success(data)
+            }
             None => super::envelope::error_envelope(
                 "not_configured",
                 &format!("channel {p} is not configured"),
@@ -178,18 +221,18 @@ fn merged(
     serde_json::Value::Object(out)
 }
 
-fn set(platform: &str, config_file: &str) -> serde_json::Value {
+fn set(platform: &str, config_file: &str, force: bool) -> serde_json::Value {
     if !PLATFORMS.contains(&platform) {
         return unknown_platform(platform);
     }
     match super::envelope::read_json_object(config_file) {
-        Ok(patch) => set_patch(platform, patch),
+        Ok(patch) => set_patch(platform, patch, force),
         Err(u) => u.envelope(),
     }
 }
 
 /// `patch` merged over the channel's current settings, saved by the daemon.
-fn set_patch(platform: &str, patch: Map<String, Value>) -> serde_json::Value {
+fn set_patch(platform: &str, patch: Map<String, Value>, force: bool) -> serde_json::Value {
     if !PLATFORMS.contains(&platform) {
         return unknown_platform(platform);
     }
@@ -197,7 +240,7 @@ fn set_patch(platform: &str, patch: Map<String, Value>) -> serde_json::Value {
         Ok(c) => c,
         Err(envelope) => return envelope,
     };
-    save(platform, merged(channels.get(platform), patch))
+    save(platform, merged(channels.get(platform), patch), force)
 }
 
 /// Take a channel out: settings and stored credentials.
@@ -218,7 +261,7 @@ fn remove(platform: &str) -> serde_json::Value {
             false,
         );
     }
-    let mut envelope = save(platform, Value::Null);
+    let mut envelope = save(platform, Value::Null, false);
     if envelope["ok"] == true {
         envelope["data"] = json!({ "platform": platform, "removed": true });
     }
@@ -226,12 +269,13 @@ fn remove(platform: &str) -> serde_json::Value {
 }
 
 /// One `channel-set` to the running daemon (`config: null` removes).
-fn save(platform: &str, config: Value) -> serde_json::Value {
+fn save(platform: &str, config: Value, force: bool) -> serde_json::Value {
     use super::envelope::{error_envelope, success, unreachable};
     let line = json!({
         "cmd": "channel-set",
         "platform": platform,
         "config": config,
+        "force": force,
     });
     let sock = DaemonConfig::sock_path();
     let raw = match super::sock::sock_roundtrip(&sock, &line.to_string()) {
@@ -242,15 +286,26 @@ fn save(platform: &str, config: Value) -> serde_json::Value {
         Ok(reply) if reply["ok"] == true => {
             success(serde_json::json!({ "platform": platform, "saved": true }))
         }
-        Ok(reply) => error_envelope(
-            "invalid_config",
-            reply["error"]
-                .as_str()
-                .unwrap_or("the daemon refused the config"),
-            Some("amuxd channel show <platform>"),
-            2,
-            false,
-        ),
+        Ok(reply) => {
+            let conflict = reply["code"].as_str() == Some("conflict");
+            error_envelope(
+                if conflict {
+                    "conflict"
+                } else {
+                    "invalid_config"
+                },
+                reply["error"]
+                    .as_str()
+                    .unwrap_or("the daemon refused the config"),
+                Some(if conflict {
+                    "amuxd channel set wecom --force --config-file -"
+                } else {
+                    "amuxd channel show <platform>"
+                }),
+                if conflict { 6 } else { 2 },
+                false,
+            )
+        }
         Err(_) if raw.trim().is_empty() => error_envelope(
             "daemon_too_old",
             "the running amuxd does not answer channel-set",
@@ -259,6 +314,15 @@ fn save(platform: &str, config: Value) -> serde_json::Value {
             false,
         ),
         Err(e) => unreachable(e),
+    }
+}
+
+/// Per-bot holder from the running daemon, or an empty list when it is down.
+fn wecom_serving() -> serde_json::Value {
+    let sock = DaemonConfig::sock_path();
+    match super::sock::sock_roundtrip(&sock, "wecom-bots-status") {
+        Ok(raw) => serde_json::from_str::<serde_json::Value>(&raw).unwrap_or(json!([])),
+        Err(_) => json!([]),
     }
 }
 
@@ -324,9 +388,38 @@ mod agent_tests {
     fn unknown_platforms_are_refused_before_anything_is_read() {
         assert_eq!(show(Some("slack"))["error"]["exit"], 2);
         assert_eq!(
-            set("slack", "/nonexistent")["error"]["code"],
+            set("slack", "/nonexistent", false)["error"]["code"],
             "unknown_platform"
         );
+    }
+
+    #[test]
+    fn channel_set_accepts_force_for_wecom_takeover() {
+        use clap::Parser;
+        let action = match crate::cli::Cli::try_parse_from([
+            "amuxd",
+            "channel",
+            "set",
+            "wecom",
+            "--config-file",
+            "-",
+            "--force",
+        ])
+        .unwrap()
+        .command
+        {
+            crate::cli::Commands::Channel(args) => args.action,
+            _ => unreachable!(),
+        };
+        match action {
+            ChannelAction::Set {
+                platform, force, ..
+            } => {
+                assert_eq!(platform, "wecom");
+                assert!(force);
+            }
+            other => panic!("expected set, got {other:?}"),
+        }
     }
 }
 

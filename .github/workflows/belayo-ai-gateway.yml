@@ -6,9 +6,11 @@
 # service explicitly.
 #
 # The Dokploy manager is arm64 while the application is pinned to the amd64
-# worker dokploy-worker-2. We build each architecture natively, push both via
-# the manager's existing ACR login, then publish a multi-arch manifest. No ACR
-# credential is stored in GitHub.
+# worker dokploy-worker-2. We build each architecture natively and publish a
+# multi-arch manifest. arm64 is built and pushed on the manager with its own
+# ACR login. amd64 is built on the runner and pushed straight to ACR's public
+# endpoint as the RAM user gha-belayo-acr-push (BELAYO_ACR_ACCESS_KEY_*), not
+# streamed over the VPN, whose Shenzhen DERP relay often runs at ~10 KB/s.
 #
 # Database migrations are NOT run here. Belayo migrations are applied against
 # RDS separately and recorded in _selfhost.schema_migrations. Any migration the
@@ -39,6 +41,8 @@ jobs:
       SERVICE: teamclu-ai-gateway-iiq8f3
       WORKER: dokploy-worker-2
       IMAGE_REPO: registry-vpc.cn-shenzhen.aliyuncs.com/betlysaas/teamclu-ai-gateway
+      # Same repo through the public endpoint, for the runner's amd64 push.
+      PUSH_REPO: registry.cn-shenzhen.aliyuncs.com/betlysaas/teamclu-ai-gateway
     steps:
       - uses: actions/checkout@v4
 
@@ -86,19 +90,22 @@ jobs:
             docker push "$IMG"
           EOF
 
-      - name: Build amd64 and push through the manager
+      - name: Sign in to ACR
+        uses: aliyun/acr-login@v1
+        with:
+          login-server: https://registry.cn-shenzhen.aliyuncs.com
+          region-id: cn-shenzhen
+          access-key-id: ${{ secrets.BELAYO_ACR_ACCESS_KEY_ID }}
+          access-key-secret: ${{ secrets.BELAYO_ACR_ACCESS_KEY_SECRET }}
+
+      - name: Build amd64 and push to ACR
         env:
-          MGR: ${{ secrets.BELAYO_DOKPLOY_HOST }}
           TAG: ${{ github.sha }}
         run: |
-          IMG="$IMAGE_REPO:${TAG::9}-amd64"
+          IMG="$PUSH_REPO:${TAG::9}-amd64"
           docker build --platform linux/amd64 -t "$IMG" services/ai-gateway
           docker run --rm --entrypoint sh "$IMG" -c 'test -s dist/app.js'
-          docker save "$IMG" | gzip \
-            | ssh "root@$MGR" 'gunzip | docker load'
-          # IMG is intentionally expanded on the runner before ssh executes.
-          # shellcheck disable=SC2029
-          ssh "root@$MGR" docker push "$IMG"
+          docker push "$IMG"
 
       - name: Publish the multi-arch image
         env:

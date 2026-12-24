@@ -1,4 +1,4 @@
 {
-  "ios": { "CFBundleDisplayName": "TeamClu", "CFBundleName": "TeamClu" },
+  "ios": { "CFBundleDisplayName": "TeamClu", "CFBundleName": "TeamClu", "NSCameraUsageDescription": "TeamClu uses the camera to scan the QR code on your computer to sign in, and to take photos you attach to a message." },
   "android": { "app_name": "TeamClu" }
 }

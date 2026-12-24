@@ -23,4 +23,6 @@ test("session knowledge prompt routes questions through wiki/index.md", () => {
   assert.match(source, /maxChars 12000|maxChars: 12000/);
   assert.match(source, /pathPrefix wiki/);
   assert.match(source, /the Wiki wins/);
+  assert.match(source, /document_search/);
+  assert.match(source, /document_read/);
 });

@@ -14,16 +14,18 @@ public extension MentionTarget {
 public struct MentionTarget: Identifiable, Equatable, Hashable, Sendable {
     public let id: String          // actor id
     public let displayName: String
-    public let subtitle: String?   // e.g. "Member", "Claude · idle"
+    /// Profile picture, drawn in the picker the way the feed draws the
+    /// sender; nil falls back to initials.
+    public let avatarURL: String?
     public let kind: Kind
 
     public init(id: String,
                 displayName: String,
-                subtitle: String? = nil,
+                avatarURL: String? = nil,
                 kind: Kind = .member) {
         self.id = id
         self.displayName = displayName
-        self.subtitle = subtitle
+        self.avatarURL = avatarURL
         self.kind = kind
     }
 }
@@ -35,9 +37,9 @@ public extension MentionTarget {
         actorID: String,
         kind: Kind,
         displayName: String,
-        subtitle: String? = nil
+        avatarURL: String? = nil
     ) -> MentionTarget {
-        MentionTarget(id: actorID, displayName: displayName, subtitle: subtitle, kind: kind)
+        MentionTarget(id: actorID, displayName: displayName, avatarURL: avatarURL, kind: kind)
     }
 }
 #endif

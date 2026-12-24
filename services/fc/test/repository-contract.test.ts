@@ -84,6 +84,42 @@ function contractRepo() {
   const feedbackStore = [];
   const reportStore = [];
   const skillStore = [];
+  // The caller is actor-1. agent-restricted belongs to someone else and lists
+  // nobody, so actor-1 may not use it.
+  const teamMemberIds = new Set(["actor-1", "actor-2", "actor-3"]);
+  const accessPolicy = (agentId, visibility, mode, ownerId) => ({
+    agentId,
+    visibility,
+    mode,
+    owner: { actorId: ownerId, displayName: null },
+    members: [] as any[],
+    roles: [] as any[],
+    canEdit: true,
+  });
+  const policyStore = new Map<string, any>([
+    ["agent-1", accessPolicy("agent-1", "team", "everyone", "actor-1")],
+    ["agent-personal", accessPolicy("agent-personal", "personal", "everyone", "actor-1")],
+    ["agent-restricted", accessPolicy("agent-restricted", "team", "restricted", "actor-9")],
+  ]);
+  const deniedAgents = (senderId, ids) =>
+    [...new Set<string>(ids ?? [])].filter((id) => {
+      const p = policyStore.get(id);
+      return p?.visibility === "team" && p.mode === "restricted" &&
+        p.owner.actorId !== senderId && !p.members.some((m) => m.actorId === senderId);
+    });
+  const assertPermitted = (senderId, ids) => {
+    const denied = deniedAgents(senderId, ids);
+    if (denied.length === 0) return;
+    throw new ApiError(403, "agent_not_permitted", "not permitted", {
+      details: { agentIds: denied, agentNames: denied.map((id) => `name-of-${id}`) },
+    });
+  };
+  const managedPolicy = (agentId) => {
+    if (agentId === "agent-not-managed") throw new ApiError(403, "forbidden", "not a manager");
+    const p = policyStore.get(agentId);
+    if (!p) throw new ApiError(404, "not_found", "agent not found");
+    return p;
+  };
   return {
     async getAppAuthInfo(appId) {
       if (appId === "missing") throw new ApiError(404, "not_found", "app not found");
@@ -165,6 +201,11 @@ function contractRepo() {
       wikiMaintainerStore[teamId] = saved;
       return saved;
     },
+    async getAppFcObservability(appId: string, query: { kind: string; from: string; to: string }) {
+      if (appId !== "app-1") return null;
+      const { kind, from, to } = query;
+      return { kind, from, to, status: "not_collected", items: [], truncated: false, nextCursor: null };
+    },
     async listApps({ teamId, limit }: any) {
       assert.equal(teamId, "team-1");
       return [
@@ -202,6 +243,7 @@ function contractRepo() {
       return { ...s, titleLocked: next.titleLocked, titleApplied: next.titleApplied };
     },
     async createSession(input) {
+      assertPermitted("actor-1", [...(input.additionalActorIds ?? []), ...(input.participantActorIds ?? [])]);
       const id = input.id ?? "session-new";
       const newS = { id, teamId: input.teamId, title: input.title, mode: input.mode, ideaId: null, lastMessageAt: null, lastMessagePreview: null, hasUnread: false, createdAt: "2026-05-27T03:00:00Z", updatedAt: "2026-05-27T03:00:00Z", participants: (input.participantActorIds ?? []).map(a => ({ sessionId: id, actorId: a, role: "member", joinedAt: null })) };
       sessionStore.push(newS);
@@ -240,6 +282,7 @@ function contractRepo() {
       const s = sessionStore.find(s => s.id === sessionId);
       const existing = s?.participants?.find(p => p.actorId === input.actorId);
       if (existing) { existing.role = input.role ?? existing.role; return existing; }
+      assertPermitted("actor-1", [input.actorId]);
       const newP = { sessionId, actorId: input.actorId, role: input.role ?? "member", joinedAt: null };
       if (s) s.participants.push(newP);
       return newP;
@@ -289,6 +332,7 @@ function contractRepo() {
       if (input.id === "duplicate-message") {
         throw { code: "23505", message: "duplicate key value violates unique constraint" };
       }
+      assertPermitted(input.senderActorId, input.metadata?.mention_actor_ids);
       const msg = {
         id: input.id,
         teamId: input.teamId,
@@ -427,8 +471,28 @@ function contractRepo() {
     },
     async checkAgentPermission(agentActorId, actorId) {
       assert.equal(agentActorId, "agent-1");
-      if (actorId === "actor-no-access") return { allowed: false, role: null };
-      return { allowed: true, role: "admin" };
+      if (actorId === "actor-no-access") return { allowed: false, canPrompt: false, role: null, usePolicy: "restricted" };
+      return { allowed: true, canPrompt: true, role: "admin", usePolicy: "restricted" };
+    },
+    async getAgentAccessPolicy(agentActorId) {
+      return structuredClone(managedPolicy(agentActorId));
+    },
+    async setAgentAccessPolicy(agentActorId, update) {
+      const p = managedPolicy(agentActorId);
+      if (p.visibility === "personal" && update.mode === "restricted") {
+        throw new ApiError(409, "conflict", "a personal agent cannot be restricted");
+      }
+      if ((update.members ?? []).some((m) => !teamMemberIds.has(m.actorId))) {
+        throw new ApiError(400, "validation_failed", "not a member of this team");
+      }
+      p.mode = update.mode;
+      p.members = (update.members ?? [])
+        .filter((m) => m.actorId !== p.owner.actorId)
+        .map((m) => ({ actorId: m.actorId, displayName: null, level: m.level }));
+      p.roles = (update.roles ?? []).map((r) => ({
+        roleId: r.roleId, code: r.roleId, name: r.roleId, status: "active", level: r.level,
+      }));
+      return structuredClone(p);
     },
     async listAgentAccess(agentActorId) {
       assert.equal(agentActorId, "agent-1");
@@ -440,6 +504,9 @@ function contractRepo() {
     },
     async grantAgentAccess(agentActorId, { actorId, role }) {
       assert.equal(agentActorId, "agent-1");
+      const p = policyStore.get(agentActorId);
+      p.members = p.members.filter((m) => m.actorId !== actorId);
+      if (role === "prompt" || role === "admin") p.members.push({ actorId, displayName: null, level: role });
       return { agentActorId, actorId, role };
     },
     async revokeAgentAccess(agentActorId, actorId) {

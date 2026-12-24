@@ -1,8 +1,7 @@
-name: Self-Host Canary
+name: Production Canary
 
-# Periodically probes the Cloud API on the self-host box
-# (https://api.teamclu-test.ucar.cc; it also answers on the older
-# api.teamclu-dev.ucar.cc until that name moves to Hangzhou production) to
+# Periodically probes the TeamClu prod Cloud API on Hangzhou ACK
+# (https://api.teamclu.cn; override with the PROD_API_URL variable) to
 # catch the failure mode we keep hitting: a deploy reports success but the
 # service is down, frozen on an old contract, or missing critical runtime
 # config (e.g. the mem/cpu incident in #362). Push-triggered CI
@@ -25,7 +24,7 @@ jobs:
       - name: Probe production endpoints
         id: probe
         env:
-          BASE: ${{ vars.PROD_API_URL || 'https://api.teamclu-test.ucar.cc' }}
+          BASE: ${{ vars.PROD_API_URL || 'https://api.teamclu.cn' }}
         run: |
           set -uo pipefail
           fails=""
@@ -73,7 +72,7 @@ jobs:
         if: steps.probe.outputs.failed == 'true'
         env:
           WECOM_WEBHOOK_KEY: ${{ secrets.WECOM_WEBHOOK_KEY }}
-          BASE: ${{ vars.PROD_API_URL || 'https://api.teamclu-test.ucar.cc' }}
+          BASE: ${{ vars.PROD_API_URL || 'https://api.teamclu.cn' }}
           DETAIL: ${{ steps.probe.outputs.report }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |

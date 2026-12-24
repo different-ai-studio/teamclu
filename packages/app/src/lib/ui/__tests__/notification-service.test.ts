@@ -12,13 +12,19 @@ vi.mock('@tauri-apps/plugin-notification', () => ({
 
 const requestUserAttentionMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined))
 const isFocusedMock = vi.hoisted(() => vi.fn().mockResolvedValue(false))
+const isMacMock = vi.hoisted(() => vi.fn(() => false))
 
 vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: () => ({
     requestUserAttention: requestUserAttentionMock,
     isFocused: isFocusedMock,
   }),
-  UserAttentionType: { Informational: 2 },
+  UserAttentionType: { Critical: 1, Informational: 2 },
+}))
+
+vi.mock('@/lib/platform', () => ({
+  isMacPlatform: isMacMock,
+  isWindowsPlatform: () => !isMacMock(),
 }))
 
 vi.mock('@/lib/utils', () => ({
@@ -46,6 +52,8 @@ describe('notification-service', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     isFocusedMock.mockResolvedValue(false)
+    isMacMock.mockReturnValue(false)
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false)
     selectionState.activeSessionId = null
     Object.keys(store).forEach(k => delete store[k])
     notificationService.resetDockAttentionForTests()
@@ -114,6 +122,50 @@ describe('notification-service', () => {
     expect(sendNotificationMock).toHaveBeenCalledOnce()
   })
 
+  it('suppresses action_required when the page has focus on the same session', async () => {
+    store[`${appShortName}-notification-level`] = 'important'
+    isFocusedMock.mockResolvedValue(false)
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    selectionState.activeSessionId = 'sess-7'
+    const result = await notificationService.send('action_required', 'Auth Required', 'Please approve', 'sess-7')
+    expect(result).toBe('skipped')
+    expect(sendNotificationMock).not.toHaveBeenCalled()
+  })
+
+  it('sends action_required when the page has focus on a different session', async () => {
+    store[`${appShortName}-notification-level`] = 'important'
+    isFocusedMock.mockResolvedValue(false)
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    selectionState.activeSessionId = 'other-session'
+    await notificationService.send('action_required', 'Auth Required', 'Please approve', 'sess-7')
+    expect(sendNotificationMock).toHaveBeenCalledOnce()
+  })
+
+  it('requestApprovalAttention flashes until focus when the window is in the background', async () => {
+    isFocusedMock.mockResolvedValue(false)
+    await notificationService.requestApprovalAttention()
+    expect(requestUserAttentionMock).toHaveBeenCalledWith(1)
+  })
+
+  it('requestApprovalAttention bounces the Dock once on macOS', async () => {
+    isMacMock.mockReturnValue(true)
+    isFocusedMock.mockResolvedValue(false)
+    await notificationService.requestApprovalAttention()
+    expect(requestUserAttentionMock).toHaveBeenCalledWith(2)
+  })
+
+  it('requestApprovalAttention skips when the page has focus', async () => {
+    isFocusedMock.mockResolvedValue(false)
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    await notificationService.requestApprovalAttention()
+    expect(requestUserAttentionMock).not.toHaveBeenCalled()
+  })
+
+  it('clearApprovalAttention stops the taskbar flash', async () => {
+    await notificationService.clearApprovalAttention()
+    expect(requestUserAttentionMock).toHaveBeenCalledWith(null)
+  })
+
   it('requestDockAttention bounces dock when window is in background', async () => {
     isFocusedMock.mockResolvedValue(false)
     await notificationService.requestDockAttention()
@@ -122,6 +174,13 @@ describe('notification-service', () => {
 
   it('requestDockAttention skips when window is focused', async () => {
     isFocusedMock.mockResolvedValue(true)
+    await notificationService.requestDockAttention()
+    expect(requestUserAttentionMock).not.toHaveBeenCalled()
+  })
+
+  it('requestDockAttention skips when the page has focus', async () => {
+    isFocusedMock.mockResolvedValue(false)
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
     await notificationService.requestDockAttention()
     expect(requestUserAttentionMock).not.toHaveBeenCalled()
   })

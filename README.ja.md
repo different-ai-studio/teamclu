@@ -142,7 +142,7 @@ cp build.config.example.json build.config.local.json
 
 ```json
 {
-  "cloudApiUrl": "https://api.teamclu-dev.ucar.cc",
+  "cloudApiUrl": "https://api.dev.teamclu.cn",
   "features": {
     "channels": { "discord": true, "feishu": true, "email": true }
   }

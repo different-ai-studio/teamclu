@@ -4,7 +4,7 @@ name: Android Beta Release
 #   <CDN>/beta/android/<versionName>-<versionCode>/TeamClu_<…>.apk
 #   <CDN>/beta/android/latest.json   ← the release page's Android tab reads this
 #
-# Runs on every push to main that touches apps/expo, and on manual dispatch.
+# Runs on every push to dev that touches apps/expo, and on manual dispatch.
 # A newer push cancels the in-flight run, so a burst of merges ships one APK.
 #
 # The build is `eas build --local` on this runner, not on EAS's queue, but it
@@ -21,11 +21,12 @@ name: Android Beta Release
 on:
   push:
     branches:
-      - main
+      - dev
     paths:
       - "apps/expo/**"
       - ".github/workflows/release-android.yml"
       - "scripts/publish-android-apk.py"
+      - "scripts/oss_upload.py"
   workflow_dispatch:
 
 concurrency:
@@ -38,6 +39,8 @@ permissions:
 env:
   OSS_BUCKET: ${{ secrets.OSS_BUCKET }}
   OSS_ENDPOINT: ${{ secrets.OSS_ENDPOINT }}
+  # Writes only (transfer acceleration); OSS_ENDPOINT stays the read endpoint.
+  OSS_UPLOAD_ENDPOINT: ${{ vars.OSS_UPLOAD_ENDPOINT }}
   OSS_PREFIX: beta
   CDN_BASE: ${{ vars.OSS_CDN_BASE || 'https://teamclaw.ucar.cc' }}
   CDN_REFRESH_REGION: ${{ vars.OSS_CDN_REFRESH_REGION || '' }}
@@ -88,7 +91,17 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --filter @teamclu/expo...
 
+      # EAS generates android/ at build time, so its gradle.properties is not
+      # ours to edit; the user-level file overrides it. At the default 2 GiB
+      # heap / 512 MiB Metaspace the daemon ran out of Metaspace mid-build and
+      # stalled until the job timed out instead of failing (12/15).
+      - name: Raise Gradle memory
+        run: |
+          mkdir -p ~/.gradle
+          echo "org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8" >> ~/.gradle/gradle.properties
+
       - name: Build APK
+        timeout-minutes: 40
         working-directory: apps/expo
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
@@ -114,6 +127,7 @@ jobs:
           echo "APK $NAME ($CODE)"
 
       - name: Publish to OSS
+        timeout-minutes: 10
         env:
           OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
           OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}

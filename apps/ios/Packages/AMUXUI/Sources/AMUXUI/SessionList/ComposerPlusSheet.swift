@@ -73,7 +73,14 @@ struct ComposerPlusSheet: View {
                       allowedContentTypes: [.item],
                       allowsMultipleSelection: true) { result in
             guard case .success(let urls) = result, !urls.isEmpty else { return }
-            finish(with: urls.compactMap(Self.copyIntoTemp))
+            // Pictures picked as files are shrunk like library photos.
+            Task {
+                let copies = urls.compactMap(Self.copyIntoTemp)
+                let prepared = await Task.detached(priority: .userInitiated) {
+                    copies.map(ChatImagePreparation.shrinkIfImage)
+                }.value
+                finish(with: prepared)
+            }
         }
         .fullScreenCover(isPresented: $showCamera) {
             CameraImagePicker(
@@ -218,10 +225,7 @@ struct ComposerPlusSheet: View {
     /// Library photos are downscaled and re-encoded before upload (#710).
     /// Off the main actor: callers await `writeImageInBackground`.
     nonisolated static func writeImage(_ data: Data) -> URL? {
-        let compressed = AttachmentDrawerSheet.compressedJPEGData(from: data)
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("photo-\(UUID().uuidString).jpg")
-        return (try? compressed.write(to: url)) != nil ? url : nil
+        ChatImagePreparation.writeTemporary(data, prefix: "photo")
     }
 
     static func writeImageInBackground(_ data: Data) async -> URL? {
@@ -266,13 +270,21 @@ final class RecentPhotosLoader {
             status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         }
         guard status == .authorized || status == .limited else { return }
+        assets = await Self.fetchRecent(limit: Self.limit)
+    }
+
+    /// The Photos fetch is synchronous and can block for seconds on a large
+    /// or iCloud-backed library, so it runs off the main actor (Sentry
+    /// TEAMCLU-IOS-1C: a 2 s hang opening the sheet).
+    @concurrent
+    private nonisolated static func fetchRecent(limit: Int) async -> [PHAsset] {
         let options = PHFetchOptions()
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-        options.fetchLimit = Self.limit
+        options.fetchLimit = limit
         let result = PHAsset.fetchAssets(with: .image, options: options)
         var found: [PHAsset] = []
         result.enumerateObjects { asset, _, _ in found.append(asset) }
-        assets = found
+        return found
     }
 
     func fullImageData(for asset: PHAsset) async -> Data? {

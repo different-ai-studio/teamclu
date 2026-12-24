@@ -221,8 +221,8 @@ mod tests {
     #[test]
     fn parses_https_url_host_and_port() {
         assert_eq!(
-            hostname_and_port_from_http_url("https://api.teamclu-dev.ucar.cc/v1/teams"),
-            Some(("api.teamclu-dev.ucar.cc".into(), 443))
+            hostname_and_port_from_http_url("https://api.example.com/v1/teams"),
+            Some(("api.example.com".into(), 443))
         );
         assert_eq!(
             hostname_and_port_from_http_url("https://api.example.com:8443/v1"),

@@ -61,12 +61,42 @@
         }
       }
     },
+    "Agents run tools without asking": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "agent 直接调用工具，不再询问"
+          }
+        }
+      }
+    },
     "Album": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "相册"
+          }
+        }
+      }
+    },
+    "Approve each tool request": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每次调用工具前请你批准"
+          }
+        }
+      }
+    },
+    "Ask": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "询问"
           }
         }
       }
@@ -81,6 +111,56 @@
         }
       }
     },
+    "Full access": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完全访问权限"
+          }
+        }
+      }
+    },
+    "Loading version…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在读取版本…"
+          }
+        }
+      }
+    },
+    "Make personal": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设为个人"
+          }
+        }
+      }
+    },
+    "Make this agent personal?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "把这个 Agent 设为个人？"
+          }
+        }
+      }
+    },
+    "My agents": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "我的 Agent"
+          }
+        }
+      }
+    },
     "No agents yet": {
       "localizations": {
         "zh-Hans": {
@@ -91,12 +171,102 @@
         }
       }
     },
+    "No version reported yet.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未上报版本。"
+          }
+        }
+      }
+    },
+    "Not connected to the message broker.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未连接到消息服务。"
+          }
+        }
+      }
+    },
+    "Permissions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "权限"
+          }
+        }
+      }
+    },
     "Photo": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "照片"
+          }
+        }
+      }
+    },
+    "Running %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前版本 %@"
+          }
+        }
+      }
+    },
+    "Teammates lose access to this agent. You can share it again later.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "团队成员将无法再使用这个 Agent，之后可以重新共享给团队。"
+          }
+        }
+      }
+    },
+    "The agent did not answer in time.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent 未及时响应。"
+          }
+        }
+      }
+    },
+    "The agent is offline. Updates can be checked once it is back online.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent 离线，上线后才能检查更新。"
+          }
+        }
+      }
+    },
+    "The agent returned no update result.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent 没有返回更新结果。"
+          }
+        }
+      }
+    },
+    "The daemon restarts once it is idle.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本机服务会在空闲时重启。"
           }
         }
       }
@@ -442,7 +612,16 @@
         }
       }
     },
-    "Agent": {},
+    "Agent": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent"
+          }
+        }
+      }
+    },
     "Agent Invite": {
       "localizations": {
         "zh-Hans": {
@@ -618,7 +797,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "某个 Agent 的 daemon 离线，请等待其重连。"
+            "value": "某个 Agent 的本机服务离线了，请等它重新连上。"
           }
         }
       }
@@ -863,6 +1042,16 @@
         }
       }
     },
+    "Choose Photo": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择照片"
+          }
+        }
+      }
+    },
     "Choose a team": {
       "localizations": {
         "zh-Hans": {
@@ -988,7 +1177,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "命令被 Agent 的 daemon 拒绝。"
+            "value": "命令被该 Agent 的本机服务拒绝。"
           }
         }
       }
@@ -1028,7 +1217,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请先连接 daemon 再添加工作目录。"
+            "value": "请先连接本机服务，再添加工作目录。"
           }
         }
       }
@@ -1109,6 +1298,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法加载该图片。"
+          }
+        }
+      }
+    },
+    "Could not update the photo.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "头像更新失败。"
           }
         }
       }
@@ -1273,13 +1472,32 @@
         }
       }
     },
-    "Daemon": {},
+    "Local agent": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本机智能体"
+          }
+        }
+      }
+    },
+    "Daemon": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本机服务"
+          }
+        }
+      }
+    },
     "Daemon offline": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Daemon 离线"
+            "value": "本机服务离线"
           }
         }
       }
@@ -1289,7 +1507,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "daemon 路由不可用。请先在设置中配置 daemon 设备 ID。"
+            "value": "本机服务路由不可用。请先在设置里填好本机服务的设备 ID，再添加工作目录。"
           }
         }
       }
@@ -2466,6 +2684,26 @@
         }
       }
     },
+    "No Contact Selected": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未选择联系人"
+          }
+        }
+      }
+    },
+    "No Idea Selected": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未选择想法"
+          }
+        }
+      }
+    },
     "No Ideas": {
       "localizations": {
         "zh-Hans": {
@@ -2552,6 +2790,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "暂无定时任务会话"
+          }
+        }
+      }
+    },
+    "No Session Selected": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未选择会话"
           }
         }
       }
@@ -2692,6 +2940,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "还没有消息。"
+          }
+        }
+      }
+    },
+    "No longer pending": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已失效"
           }
         }
       }
@@ -3176,6 +3434,36 @@
         }
       }
     },
+    "Pick a session from the list, or start a new one.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从列表中选择一个会话，或新建一个。"
+          }
+        }
+      }
+    },
+    "Pick an idea from the list.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从列表中选择一个想法。"
+          }
+        }
+      }
+    },
+    "Pick someone from the list.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从列表中选择一位联系人。"
+          }
+        }
+      }
+    },
     "Pin": {
       "localizations": {
         "zh-Hans": {
@@ -3372,6 +3660,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "移除"
+          }
+        }
+      }
+    },
+    "Remove Photo": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除头像"
           }
         }
       }
@@ -3621,7 +3919,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "缺少运行时 ID——daemon 尚未发布运行状态。"
+            "value": "缺少运行时 ID——本机服务还没有报出运行状态。"
           }
         }
       }
@@ -4642,7 +4940,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "该 Agent 的账号身份、daemon 凭证与成员授权都将被删除。"
+            "value": "该 Agent 的账号身份、本机服务凭证和成员授权都会被删除。"
           }
         }
       }
@@ -4837,6 +5135,16 @@
         }
       }
     },
+    "Unexpected status: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未知状态：%@"
+          }
+        }
+      }
+    },
     "Unknown": {
       "localizations": {
         "zh-Hans": {
@@ -4937,6 +5245,66 @@
         }
       }
     },
+    "Up to date (%@)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已是最新（%@）"
+          }
+        }
+      }
+    },
+    "Update": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新"
+          }
+        }
+      }
+    },
+    "Update the daemon to %@?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "把本机服务更新到 %@？"
+          }
+        }
+      }
+    },
+    "Update to %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新到 %@"
+          }
+        }
+      }
+    },
+    "Updates with the desktop app or however it was installed.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "随桌面端或其安装方式更新。"
+          }
+        }
+      }
+    },
+    "Updating — the daemon restarts automatically once it is idle.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在更新，空闲时会自动重启。"
+          }
+        }
+      }
+    },
     "Upgrade account": {
       "localizations": {
         "zh-Hans": {
@@ -5012,7 +5380,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "daemon 被清空需要重新配对时使用。"
+            "value": "本机服务被清空、需要重新配对时使用。"
           }
         }
       }
@@ -6297,6 +6665,216 @@
           "stringUnit": {
             "state": "translated",
             "value": "当前"
+          }
+        }
+      }
+    },
+    "Scan to sign in": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扫码登录"
+          }
+        }
+      }
+    },
+    "On your computer, open the avatar menu and click the QR code next to your name, then scan it with this phone.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在电脑端点击头像菜单里名字右侧的二维码，用手机扫描"
+          }
+        }
+      }
+    },
+    "Connecting…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在连接…"
+          }
+        }
+      }
+    },
+    "Confirm the sign-in on your computer": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在电脑上确认登录"
+          }
+        }
+      }
+    },
+    "Signing in…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在登录…"
+          }
+        }
+      }
+    },
+    "Scan again": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新扫描"
+          }
+        }
+      }
+    },
+    "That isn't a sign-in QR code.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这不是登录二维码"
+          }
+        }
+      }
+    },
+    "This QR code is invalid or has already been used. Open it again on your computer.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "二维码无效或已被使用，请在电脑上重新打开"
+          }
+        }
+      }
+    },
+    "Declined on your computer": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑端已拒绝"
+          }
+        }
+      }
+    },
+    "This QR code has expired. Open it again on your computer.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "二维码已过期，请在电脑上重新打开"
+          }
+        }
+      }
+    },
+    "Sign-in failed: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录失败：%@"
+          }
+        }
+      }
+    },
+    "Camera access is off. Allow it in Settings to scan the code.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未开启相机权限，请在设置中允许后再扫码"
+          }
+        }
+      }
+    },
+    "No camera is available on this device.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此设备没有可用的相机"
+          }
+        }
+      }
+    },
+    "Open Settings": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开设置"
+          }
+        }
+      }
+    },
+    "Already signed in": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已登录"
+          }
+        }
+      }
+    },
+    "To sign in with a different account on this phone, sign out first.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如需在这台手机上换账号登录，请先退出登录。"
+          }
+        }
+      }
+    },
+    "Sign in with a link?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用链接登录？"
+          }
+        }
+      }
+    },
+    "Only continue if you opened the “Sign in on phone” QR code on your computer yourself.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只有当你自己在电脑上打开了「在手机上登录」二维码时才继续。"
+          }
+        }
+      }
+    },
+    "Enter this number on your computer to confirm the sign-in.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在电脑上输入这个数字以确认登录"
+          }
+        }
+      }
+    },
+    "Agent default": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent 默认"
+          }
+        }
+      }
+    },
+    "The agent isn't reporting models yet.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "agent 还没有上报可用模型。"
           }
         }
       }

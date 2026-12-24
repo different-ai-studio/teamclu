@@ -2,6 +2,7 @@ import postgres from "postgres";
 import { createHash, randomBytes } from "node:crypto";
 import { ApiError } from "../http-utils.js";
 import { provisionAppPostgres, withDatabaseName } from "./app-postgres.js";
+import { APP_MIGRATION_ADVISORY_NAMESPACE } from "./pg-name.js";
 
 /**
  * Deploy-time database migrations for a data app.
@@ -47,20 +48,24 @@ export interface AppMigration {
 }
 
 /** `0001_create_tasks.sql`, `20261124_add_index.sql`. Ordered by name. */
-const MIGRATION_NAME = /^[0-9]{1,16}_[A-Za-z0-9][A-Za-z0-9_.-]{0,100}\.sql$/;
+export const MIGRATION_NAME = /^[0-9]{1,16}_[A-Za-z0-9][A-Za-z0-9_.-]{0,100}\.sql$/;
 export const MAX_MIGRATIONS = 500;
 export const MAX_MIGRATION_BYTES = 512 * 1024;
 export const MAX_MIGRATIONS_TOTAL_BYTES = 4 * 1024 * 1024;
 
 /** The ledger, in the app's own schema so it moves with the app's data. */
 export const LEDGER_TABLE = "_teamclu_migrations";
+export const CREATE_MIGRATION_LEDGER = `create table if not exists ${LEDGER_TABLE} (
+  name text primary key,
+  checksum text not null,
+  git_commit_sha text,
+  applied_at timestamptz not null default now()
+)`;
 
 /** Per statement, generous for an index build on a mid-sized table. */
 const STATEMENT_TIMEOUT = "120s";
 /** A migration waiting on a lock the live app holds should fail, not hang the deploy. */
 const LOCK_TIMEOUT = "15s";
-/** First key of the advisory lock; the second is the schema's hash. */
-const ADVISORY_NAMESPACE = 0x7c11;
 /**
  * How long one file's transaction may take before its connection is cut.
  *
@@ -305,18 +310,11 @@ async function enter(tx: MigrationTx, target: MigrationTarget): Promise<void> {
   await tx.query(`set local search_path = ${target.schema}`);
   await tx.query(`set local statement_timeout = '${STATEMENT_TIMEOUT}'`);
   await tx.query(`set local lock_timeout = '${LOCK_TIMEOUT}'`);
-  await tx.query(`select pg_advisory_xact_lock(${ADVISORY_NAMESPACE}, hashtext($1))`, [target.schema]);
+  await tx.query(`select pg_advisory_xact_lock(${APP_MIGRATION_ADVISORY_NAMESPACE}, hashtext($1))`, [target.schema]);
 }
 
 async function readLedger(tx: MigrationTx): Promise<Map<string, string>> {
-  await tx.query(
-    `create table if not exists ${LEDGER_TABLE} (
-       name text primary key,
-       checksum text not null,
-       git_commit_sha text,
-       applied_at timestamptz not null default now()
-     )`,
-  );
+  await tx.query(CREATE_MIGRATION_LEDGER);
   const rows = await tx.query<{ name: string; checksum: string }>(`select name, checksum from ${LEDGER_TABLE}`);
   return new Map(rows.map(r => [r.name, r.checksum]));
 }
@@ -402,6 +400,7 @@ export interface RunAppMigrationsParams {
   slug: string;
   migrations: AppMigration[];
   gitCommitSha?: string | null;
+  workbenchReaderPassword?: string;
 }
 
 type Connect = (url: string) => ReturnType<typeof postgres>;
@@ -469,6 +468,7 @@ export async function runAppMigrations(
     slug: params.slug,
     password: randomBytes(18).toString("base64url"),
     preserveExistingPassword: true,
+    workbenchReaderPassword: params.workbenchReaderPassword,
   }, connect);
   assertSafe(conn.role);
   assertSafe(conn.schema);

@@ -722,6 +722,9 @@ public final class AppOnboardingCoordinator {
         let teamResourceRepo = CloudAPIRepositoryFactory.teamResourceRepository(
             configuration: agentAccessConfig
         ) { [store] in try await store.accessToken() }
+        let teamDocumentRepo = CloudAPIRepositoryFactory.teamDocumentRepository(
+            configuration: agentAccessConfig
+        ) { [store] in try await store.accessToken() }
 
         let actorStore = ActorStore(teamID: ctx.team.id,
                                     repository: actorRepo,
@@ -837,6 +840,7 @@ public final class AppOnboardingCoordinator {
             workspacesRepo: cloudAPIWorkspacesRepo,
             agentAccessRepo: agentAccessRepo,
             teamResourceRepo: teamResourceRepo,
+            teamDocumentRepo: teamDocumentRepo,
             teamRepo: cloudAPITeamRepo,
             sessionRepo: cloudAPISessionRepo,
             ideasRepo: cloudAPIIdeasRepo,
@@ -1529,6 +1533,23 @@ public final class AppOnboardingCoordinator {
             isBusy = false
             errorMessage = error.localizedDescription
         }
+    }
+
+    /// Device login (扫码登录): the signed-in desktop approved this phone and
+    /// handed over a refresh token for its own account. Installed through the
+    /// same `setSession(refreshToken:)` an identity switch uses, then the
+    /// normal team bootstrap. No identity picker — the desktop already chose.
+    public func adoptDeviceLoginSession(refreshToken: String) async throws {
+        try await store.setSession(refreshToken: refreshToken)
+        pendingEmailOTPEmail = nil
+        pendingPhoneOTPPhone = nil
+        upgradeCollision = nil
+        errorMessage = nil
+        // Runs in its own task: bootstrap() moves the route off .needsAuth,
+        // which tears down the scan sheet, and the sheet's onDisappear cancels
+        // the task that called us. Inheriting that cancellation would fail the
+        // bootstrap's requests with URLError.cancelled and land on Setup Failed.
+        await Task { await self.bootstrap() }.value
     }
 
     private func performAuth(_ action: @escaping () async throws -> Void) async {

@@ -22,12 +22,15 @@ vi.mock('@/components/app-sidebar', () => ({ SidebarCollapseToggle: () => null }
 vi.mock('@/components/ui/traffic-lights', () => ({ TrafficLights: () => null }))
 
 const listAppSessions = vi.fn()
+const getAppMainSession = vi.fn()
+const getSession = vi.fn()
 const updateSessionTitle = vi.fn()
 const archiveSession = vi.fn()
 vi.mock('@/lib/backend', () => ({
   getBackend: () => ({
-    apps: { listAppSessions: (...a: unknown[]) => listAppSessions(...a) },
+    apps: { listAppSessions, getAppMainSession },
     sessions: {
+      getSession,
       updateSessionTitle: (...a: unknown[]) => updateSessionTitle(...a),
       archiveSession: (...a: unknown[]) => archiveSession(...a),
     },
@@ -125,6 +128,8 @@ describe('AppSessionsColumn', () => {
     updateSessionTitle.mockResolvedValue(true)
     archiveSession.mockResolvedValue(undefined)
     useSessionListStore.setState({ rows: [], error: null, pinnedSessionIds: [] })
+    getAppMainSession.mockResolvedValue(null)
+    getSession.mockResolvedValue(null)
     listAppSessions.mockResolvedValue([row({ id: 's1', title: 'First' })])
     useAppsStore.setState({ items: [app], selectedAppId: 'app-1' })
     useCurrentTeamStore.setState({ team: { id: 'team-1' } as never })
@@ -140,6 +145,35 @@ describe('AppSessionsColumn', () => {
     render(<AppSessionsColumn app={app} />)
     expect(screen.getByText(/Alpha/)).toBeInTheDocument()
     await waitFor(() => expect(screen.getByText('First')).toBeInTheDocument())
+  })
+
+  it('opens the visible main session ahead of a newer empty shell', async () => {
+    getAppMainSession.mockResolvedValue({ sessionId: 'main' })
+    listAppSessions.mockResolvedValue([
+      row({ id: 'shell', title: 'Empty shell', createdAt: '2026-02-01T00:00:00Z' }),
+      row({ id: 'main', title: 'Main with history' }),
+    ])
+    render(<AppSessionsColumn app={app} />)
+    await waitFor(() => expect(mocks.openAppSession).toHaveBeenCalledWith(app, 'main'))
+    expect(mocks.createAppSessionShell).not.toHaveBeenCalled()
+  })
+
+  it('checks session RLS before opening a main session missing from the list', async () => {
+    getAppMainSession.mockResolvedValue({ sessionId: 'hidden-main' })
+    listAppSessions.mockResolvedValue([])
+    render(<AppSessionsColumn app={app} />)
+    await waitFor(() => expect(getSession).toHaveBeenCalledWith('hidden-main', app.teamId))
+    expect(mocks.openAppSession).not.toHaveBeenCalled()
+    expect(mocks.createAppSessionShell).not.toHaveBeenCalled()
+  })
+
+  it('recovers the readable main session when the app list is temporarily empty', async () => {
+    getAppMainSession.mockResolvedValue({ sessionId: 'main' })
+    listAppSessions.mockResolvedValue([])
+    getSession.mockResolvedValue({ id: 'main', team_id: app.teamId, title: 'Main with history' })
+    render(<AppSessionsColumn app={app} />)
+    expect(await screen.findByText('Main with history')).toBeInTheDocument()
+    expect(mocks.openAppSession).toHaveBeenCalledWith(app, 'main')
   })
 
   it('closing returns to the app list by clearing the selection', () => {

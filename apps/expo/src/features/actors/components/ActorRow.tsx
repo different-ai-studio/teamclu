@@ -1,10 +1,10 @@
 import { StyleSheet, Text, View } from "react-native";
-import { Image } from "expo-image";
 
 import { StatusDot } from "../../../ui/atoms/StatusDot";
 import { colors, hai, iosType, radii, spacing } from "../../../ui/theme";
 import { type Actor, isActorOnline } from "../actor-types";
 import { actorIdHash } from "../team-stats";
+import { AvatarImage } from "../../../ui/atoms/AvatarImage";
 
 const HUMAN_PALETTE = [hai.basalt, hai.slate, hai.sage, hai.onyx];
 
@@ -151,13 +151,10 @@ export function ActorRow({ actor, isMe = false }: ActorRowProps) {
           ]}
         >
           {actor.avatarUrl ? (
-            <Image
-              accessibilityRole="image"
-              cachePolicy="memory-disk"
-              recyclingKey={actor.avatarUrl}
-              source={{ uri: actor.avatarUrl }}
-              transition={150}
+            <AvatarImage
+              size={40}
               style={[styles.avatarImage, { borderRadius: avatar.isSquare ? 10 : 999 }]}
+              uri={actor.avatarUrl}
             />
           ) : (
             <Text style={[styles.avatarText, { color: avatar.foreground }]}>{initials}</Text>
@@ -231,7 +228,9 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     gap: 14,
     paddingHorizontal: spacing.lg,
-    paddingVertical: 4,
+    // 40pt avatar + 2×10 = a 60pt row, about what iOS's own List gives the
+    // same row and what IM contact lists use. At 4pt the rows touched.
+    paddingVertical: 10,
   },
   subtitle: {
     color: colors.slate,

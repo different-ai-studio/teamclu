@@ -36,6 +36,7 @@ pub mod origin;
 pub mod package_index;
 pub mod slug;
 pub mod swap;
+pub mod zip_pack;
 pub mod zip_path;
 
 pub use commit::commit_staged_pack;
@@ -51,7 +52,9 @@ pub use package_index::{
     MAX_SINGLE_FILE_BYTES, SKILL_MD,
 };
 pub use slug::{
-    skill_slug_is_installable, skill_slug_is_publishable, skill_slug_nfc, validate_skill_slug,
+    assert_publishable_slug, canonical_publish_slug, skill_slug_is_installable,
+    skill_slug_is_publishable, skill_slug_nfc, validate_skill_slug,
 };
 pub use swap::{remove_managed_files, swap_managed_files};
+pub use zip_pack::zip_skill_files;
 pub use zip_path::{apply_zip_mode, sanitize_zip_path};

@@ -1,3 +1,4 @@
+import type { AppCopyTick } from "../app-copy/runtime.js";
 import { registerDiagnostics } from "./diagnostics.js";
 import { registerAuth } from "./auth.js";
 import { registerSso } from "./sso.js";
@@ -30,13 +31,16 @@ import { registerMarketplace } from "./marketplace.js";
 import { registerTeamMcp } from "./team-mcp.js";
 import { registerTeamCapabilityPacks } from "./team-capability-packs.js";
 import { registerTeamEnvSecrets } from "./team-env-secrets.js";
+import { registerWecomBotLeases } from "./wecom-bot-leases.js";
 import { registerKnowledgeAcl } from "./knowledge-acl.js";
 import { registerDocumentLibraries } from "./document-libraries.js";
+import { registerTeamDocuments } from "./team-documents.js";
+import { registerDocumentTrash } from "./document-trash.js";
 import { registerOrgRoles } from "./org-roles.js";
 import { registerAdmin } from "./admin.js";
 import { registerWikiMaintainer } from "./wiki-maintainer.js";
 
-export function registerAllRoutes(router) {
+export function registerAllRoutes(router, appCopyAvailable?: () => boolean, appCopyTick?: AppCopyTick) {
   registerAuth(router);
   // Owns /v1/auth/sso/* and /v1/teams/:teamId/sso/*; the team-scoped half must
   // precede workspaces' broader team match, like every team module below.
@@ -45,7 +49,7 @@ export function registerAllRoutes(router) {
   registerAccount(router);
   registerTeams(router);
   registerSessions(router);
-  registerApps(router, appTickDeps({ forgeHeartbeat: forgeHeartbeatFromEnv() }));
+  registerApps(router, appTickDeps({ forgeHeartbeat: forgeHeartbeatFromEnv(), appCopyAvailable, appCopyTick }));
   registerAppGitRoutes(router);
   registerGit(router);
   registerMessages(router);
@@ -75,12 +79,18 @@ export function registerAllRoutes(router) {
   // Owns /v1/teams/:teamId/capability-packs* and must precede workspaces.
   registerTeamCapabilityPacks(router);
   registerTeamEnvSecrets(router);
+  // Same ordering reason: these own /v1/teams/:teamId/wecom/bot-leases* and
+  // must precede workspaces' broader team match.
+  registerWecomBotLeases(router);
   // Same ordering reason as every other team-scoped module here: this owns
   // /v1/teams/:teamId/knowledge-acl* and must precede workspaces' broader match.
   registerKnowledgeAcl(router);
   // Same ordering reason as knowledge-acl: this owns
   // /v1/teams/:teamId/document-libraries* and must precede workspaces' broader match.
   registerDocumentLibraries(router);
+  // Owns /v1/teams/:teamId/documents* and must precede workspaces' broader match.
+  registerTeamDocuments(router);
+  registerDocumentTrash(router);
   // Owns /v1/teams/:teamId/wiki-maintainer* and must precede workspaces'
   // broader team route.
   registerWikiMaintainer(router);

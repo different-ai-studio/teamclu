@@ -4,6 +4,7 @@ import { ApiError } from "../src/lib/http-utils.js";
 import { installOriginEnv, ORIGIN_ENV } from "./fixtures/apps-origin-auth/config.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createClient } from "@supabase/supabase-js";
 import { SignJWT } from "jose";
 import {
   createSupabaseBusinessRepository,
@@ -208,6 +209,64 @@ test("listSessions keeps the page when the participant read fails", async () => 
   }
 });
 
+test("listSessions batches participant previews and preserves page order and fallback", async (t) => {
+  const cases = [
+    { count: 0, batches: [] },
+    { count: 1, batches: [1] },
+    { count: 50, batches: [50] },
+    { count: 51, batches: [51] },
+    { count: 52, batches: [51, 1] },
+    { count: 100, batches: [51, 49] },
+    { count: 101, batches: [51, 50] },
+    { count: 101, batches: [51, 50], failSecond: true },
+  ];
+  for (const { count, batches, failSecond } of cases) {
+    await t.test(`${count} sessions${failSecond ? ", second batch fails" : ""}`, async (t) => {
+      const sessionIds = Array.from({ length: count }, (_, index) =>
+        `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`).reverse();
+      const emptyPreviewId = count > 1 ? sessionIds.at(-1) : undefined;
+      const requestedIds: string[][] = [];
+      const orders: Array<string | null> = [];
+      const repo = createRepo(null, {
+        createClient(url, key, options) {
+          return createClient(url, key, {
+            ...options,
+            global: {
+              ...options.global,
+              async fetch(input) {
+                const request = new URL(String(input));
+                if (request.pathname === "/rest/v1/rpc/list_current_actor_sessions") {
+                  return Response.json(sessionIds.map((id) => ({ id, team_id: "team-1" })));
+                }
+                assert.equal(request.pathname, "/rest/v1/session_participants");
+                const ids = request.searchParams.get("session_id")!.slice(4, -1).split(",");
+                requestedIds.push(ids);
+                orders.push(request.searchParams.get("order"));
+                if (failSecond && requestedIds.length === 2) {
+                  return new Response("Bad Gateway", { status: 502 });
+                }
+                return Response.json(ids.filter((id) => id !== emptyPreviewId).sort().flatMap((session_id) =>
+                  Array.from({ length: 5 }, (_, index) => ({ session_id, actor_id: `${session_id}/${index}` }))));
+              },
+            },
+          });
+        },
+      });
+      const warn = t.mock.method(console, "warn", () => {});
+
+      const rows = await repo.listSessions({ limit: Math.max(count, 1), teamId: "team-1" });
+
+      assert.deepEqual(requestedIds.map((ids) => ids.length), batches);
+      assert.deepEqual(requestedIds.flat(), sessionIds);
+      assert.deepEqual(orders, batches.map(() => "joined_at.asc,actor_id.asc"));
+      assert.deepEqual(rows.map((row) => row.id), sessionIds);
+      assert.deepEqual(rows.map((row) => row.participantActorIds), sessionIds.map((id) =>
+        failSecond || id === emptyPreviewId ? [] : Array.from({ length: 4 }, (_, index) => `${id}/${index}`)));
+      assert.equal(warn.mock.callCount(), failSecond ? 1 : 0);
+    });
+  }
+});
+
 test("listSessions carries unread count, read position and pin (20261202000000)", async () => {
   const repo = createRepo(fakeSupabase({
     rpcData: {
@@ -237,6 +296,46 @@ test("listSessions carries unread count, read position and pin (20261202000000)"
   assert.deepEqual(
     rows.map((r: any) => [r.unreadCount, r.lastReadAt, r.pinnedAt]),
     [[7, "2026-12-01T10:00:00Z", "2026-12-01T09:00:00Z"], [0, null, null]],
+  );
+});
+
+test("updateOwnedAgentProfile sends an avatar-only patch to update_owned_agent_avatar alone", async () => {
+  const rpcCalls: any[] = [];
+  const repo = createRepo(fakeSupabase({ rpcCalls, rpcData: {} }));
+  await repo.updateOwnedAgentProfile("agent-1", { displayName: null, avatarUrl: "https://cdn.example.com/a.png" });
+  assert.deepEqual(rpcCalls, [{
+    name: "update_owned_agent_avatar",
+    args: { p_agent_id: "agent-1", p_avatar_url: "https://cdn.example.com/a.png" },
+  }]);
+});
+
+test("updateOwnedAgentProfile leaves the avatar alone when the patch omits it", async () => {
+  const rpcCalls: any[] = [];
+  const repo = createRepo(fakeSupabase({ rpcCalls, rpcData: {} }));
+  await repo.updateOwnedAgentProfile("agent-1", { displayName: "Renamed", visibility: "team" });
+  assert.deepEqual(rpcCalls, [{
+    name: "update_owned_agent_profile",
+    args: { p_agent_id: "agent-1", p_display_name: "Renamed", p_visibility: "team" },
+  }]);
+});
+
+test("updateOwnedAgentProfile rejects a patch that changes nothing", async () => {
+  const rpcCalls: any[] = [];
+  const repo = createRepo(fakeSupabase({ rpcCalls, rpcData: {} }));
+  await assert.rejects(
+    () => repo.updateOwnedAgentProfile("agent-1", { displayName: null }),
+    (err: any) => err?.statusCode === 400,
+  );
+  assert.deepEqual(rpcCalls, []);
+});
+
+test("updateOwnedAgentProfile passes a non-owner refusal through for the 403 mapping", async () => {
+  const repo = createRepo(fakeSupabase({
+    rpcErrors: { update_owned_agent_avatar: { code: "42501", message: "only agent owner can update agent avatar" } },
+  }));
+  await assert.rejects(
+    () => repo.updateOwnedAgentProfile("agent-1", { avatarUrl: null }),
+    (err: any) => err?.code === "42501",
   );
 });
 
@@ -745,6 +844,32 @@ test("createSupabaseAuthRepository refreshAccessToken throws on auth failure", a
       return true;
     },
   );
+});
+
+test("renameTeam maps rename_team output columns onto the team shape", async () => {
+  const rpcCalls = [];
+  const repo = createRepo(fakeSupabase({
+    rpcCalls,
+    rpcData: {
+      rename_team: [{ team_id: "team-1", team_name: "Renamed", team_slug: "renamed" }],
+    },
+  }));
+
+  const team = await repo.renameTeam("team-1", { name: "Renamed" });
+
+  assert.deepEqual(rpcCalls, [{
+    name: "rename_team",
+    args: { p_team_id: "team-1", p_name: "Renamed" },
+  }]);
+  assert.deepEqual(team, {
+    id: "team-1",
+    name: "Renamed",
+    slug: "renamed",
+    createdAt: null,
+    orgId: null,
+    orgName: null,
+    visibility: "private",
+  });
 });
 
 function createRepo(
@@ -2325,6 +2450,7 @@ function removeParticipantFixture({
   actors = [] as any[],
   callerActors = [] as any[],
   publish = null as null | ((topic: string, body: string) => Promise<void>),
+  judgedLevel = null as string | null,
 } = {}) {
   const callerCalls: any[] = [];
   const adminCalls: any[] = [];
@@ -2348,6 +2474,9 @@ function removeParticipantFixture({
       actors,
     },
   });
+  const rpc = admin.rpc.bind(admin);
+  admin.rpc = async (name: string, args: any) =>
+    name === "check_agent_permission" ? { data: judgedLevel, error: null } : rpc(name, args);
   const repo = createRepo(caller, {
     createServiceRoleClient: () => admin,
     ...(publish ? { publishSessionParticipantInbox: publish } : {}),
@@ -2381,6 +2510,31 @@ test("removeSessionParticipant lets the agent's owner or an admin remove it", as
   });
   await admin.repo.removeSessionParticipant("session-1", "agent-1");
   assert.equal(admin.deletes(admin.adminCalls).length, 1);
+});
+
+test("removeSessionParticipant lets a member holding admin through an org role remove the agent", async () => {
+  const f = removeParticipantFixture({
+    callerId: "member-9",
+    actors: [{ id: "member-9", actor_type: "member" }],
+    judgedLevel: "admin",
+  });
+  await f.repo.removeSessionParticipant("session-1", "agent-1");
+  assert.equal(f.deletes(f.adminCalls).length, 1);
+});
+
+test("removeSessionParticipant does not let an agent act for another through its owner's level", async () => {
+  // Under D7 the judgment rates an agent at its owner's level; that is for
+  // using the other agent, not for speaking as it.
+  const f = removeParticipantFixture({
+    callerId: "agent-9",
+    actors: [{ id: "agent-9", actor_type: "agent" }],
+    judgedLevel: "admin",
+  });
+  await assert.rejects(
+    () => f.repo.removeSessionParticipant("session-1", "agent-1"),
+    (err: any) => err.statusCode === 403,
+  );
+  assert.equal(f.deletes(f.adminCalls).length, 0);
 });
 
 test("removeSessionParticipant refuses a member who neither created the session nor speaks for the agent", async () => {
@@ -3305,10 +3459,14 @@ test("apps: an agent administers the apps it created, and no others", async () =
     inherited: false,
     callerUserId: "user-app-1",
   });
-  // ... and with no grant, nothing.
-  const ungranted = appsRepo(appsSupabase({ seed: { apps: [GITEA_MANAGED_APP] }, actorRow: agent }));
+  // Org visibility gives this ungranted agent a read, with no deploy role.
+  const ungranted = appsRepo(appsSupabase({
+    seed: { apps: [{ ...GITEA_MANAGED_APP, visibility: "team" }] }, actorRow: agent,
+  }));
   assert.equal(await ungranted.resolveAppCallerPermissionForApp(GITEA_MANAGED_APP), null);
-  assert.equal(await ungranted.cancelAppDeployPreflight("app-1", { deployToken: "t" }), null);
+  await assert.rejects(() => ungranted.cancelAppDeployPreflight("app-1", { deployToken: "t" }), {
+    statusCode: 403, code: "app_admin_required",
+  });
 });
 
 test("apps: an agent's own app is minted a key in the agent's name", async () => {
@@ -3360,7 +3518,7 @@ test("apps: createApp marks the row error when Gitea provisioning fails", async 
   assert.match(errUpdate.row.provision_error, /gitea down/);
 });
 
-test("apps: a non-creator's authMode change destroys nothing before the 404", async () => {
+test("apps: an org reader's authMode change destroys nothing before the 403", async () => {
   // apps_select_if_visible lets any teammate READ a team-visible app, while
   // apps_update_if_creator gates the write. Running applyAuthModeChange first
   // meant a teammate's PATCH deleted the live app's GoTrue client (a hard
@@ -3377,6 +3535,7 @@ test("apps: a non-creator's authMode change destroys nothing before the 404", as
             auth_mode: "platform",
             oauth_client_id: "cid",
             created_by_actor_id: "someone-else",
+            visibility: "team",
           },
         ],
       },
@@ -3393,8 +3552,10 @@ test("apps: a non-creator's authMode change destroys nothing before the 404", as
     },
   );
 
-  assert.equal(await repo.updateApp("app-1", { authMode: "none" }), null);
-  assert.deepEqual(disabled, [], "the OAuth client must survive a 404'd PATCH");
+  await assert.rejects(() => repo.updateApp("app-1", { authMode: "none" }), {
+    statusCode: 403, code: "app_admin_required",
+  });
+  assert.deepEqual(disabled, [], "the OAuth client must survive a denied PATCH");
 });
 
 test("apps: deleteApp requires completed uninstall, archives workspace, and removes the row", async () => {
@@ -4106,7 +4267,7 @@ test("apps: a refused type is caught before the auth-mode change runs", async ()
   assert.equal(serviceRoleUsed, false);
 });
 
-test("apps: a non-admin's type change is a 404 and writes nothing", async () => {
+test("apps: a visible app's non-admin type change is a 403 and writes nothing", async () => {
   const cases: Array<[string, any]> = [
     // Grantees below admin can see the app — the gate, not RLS, stops them.
     ["view grantee", { level: "view" }],
@@ -4117,7 +4278,7 @@ test("apps: a non-admin's type change is a 404 and writes nothing", async () => 
   for (const [label, { level }] of cases) {
     const calls: any[] = [];
     const adminCalls: any[] = [];
-    const app = { ...GITEA_MANAGED_APP, type: "data_app" };
+    const app = { ...GITEA_MANAGED_APP, type: "data_app", visibility: "team" };
     const access = level
       ? [{ app_id: "app-1", member_id: "member-other", permission_level: level, granted_by_member_id: "actor-app-1" }]
       : [];
@@ -4125,10 +4286,11 @@ test("apps: a non-admin's type change is a 404 and writes nothing", async () => 
       appsSupabase({ seed: { apps: [app], app_member_access: access }, actorRow: { id: "member-other" }, calls }),
       { createServiceRoleClient: () => appsSupabase({ seed: { apps: [app] }, calls: adminCalls }) },
     );
-    // Valid and invalid alike: a caller who may not write learns nothing more
-    // than "not found" either way.
-    assert.equal(await repo.updateApp("app-1", { type: "static_web" }), null, `${label}: valid type`);
-    assert.equal(await repo.updateApp("app-1", { type: "bogus" }), null, `${label}: invalid type`);
+    for (const type of ["static_web", "bogus"]) {
+      await assert.rejects(() => repo.updateApp("app-1", { type }), {
+        statusCode: 403, code: "app_admin_required",
+      }, label);
+    }
     assert.deepEqual(calls.filter((c) => c.table === "apps" && c.op === "update"), [], `${label}: no write`);
     assert.deepEqual(adminCalls, [], `${label}: service role never touched`);
     assert.equal((await repo.getApp("app-1"))?.type, "data_app", `${label}: row unchanged`);
@@ -4192,6 +4354,62 @@ const APP_GIT_TOKEN = preflightAppDeploy("app-1", APP_GIT_SHA, APP_DECLARATION, 
   { region: "cn-hangzhou", capabilities: [{ arn: "acs:fc:cn-hangzhou:official:layers/Nodejs20/versions/3", region: "cn-hangzhou", compatibleRuntime: ["custom.debian10"], teamcluDeployable: "teamcluDeployable" } as any], catalogComplete: true }).token;
 const APP_GIT_DEPLOY = { gitCommitSha: APP_GIT_SHA, revision: APP_GIT_SHA, declaration: APP_DECLARATION, preflightToken: APP_GIT_TOKEN };
 Object.assign(APP_ROW, { start_spec: null, deploy_token: APP_PREFLIGHT_TOKEN });
+test("copied app requires explicit admin confirmation before provider work", async () => {
+  const calls: any[] = [];
+  const db = appsSupabase({ calls, seed: { apps: [{ ...APP_ROW, provision_status: "ready", copy_deployment_pending: true }] } });
+  let escalations = 0;
+  let stillAuthorized = true;
+  const admin = db.serviceRole();
+  const rpc = admin.rpc;
+  admin.rpc = async (name: string, args: any) => {
+    if (name !== "confirm_app_copy_deployment") return rpc(name, args);
+    assert.deepEqual(args, { p_app: "app-1", p_user: "user-app-1" });
+    if (!stillAuthorized) return { data: false, error: null };
+    await admin.from("apps").update({ copy_deployment_pending: false }).eq("id", "app-1");
+    return { data: true, error: null };
+  };
+  const repo = appsRepo(db, { createServiceRoleClient: () => { escalations++; return admin; } });
+  const blocked = (e: any) => e.statusCode === 409 && e.code === "app_copy_setup_required";
+  assert.equal((await repo.getApp("app-1"))?.copyDeploymentPending, true);
+  assert.equal(escalations, 1); // The restricted setup preview.
+  escalations = 0;
+  await assert.rejects(() => repo.preflightAppDeploy("app-1", APP_DEPLOY), blocked);
+  await assert.rejects(() => repo.deployApp("app-1", APP_DEPLOY), blocked);
+  assert.equal(calls.some(c => c.table === "apps" && c.op === "update"), false);
+  assert.equal(escalations, 0);
+  assert.equal((await repo.updateApp("app-1", { copyDeploymentConfirmed: true }))?.copyDeploymentPending, undefined);
+  assert.equal(escalations, 1);
+  // A grant can be revoked between the caller-scoped check and the privileged RPC.
+  stillAuthorized = false;
+  assert.equal(await repo.updateApp("app-1", { copyDeploymentConfirmed: true }), null);
+  assert.equal((await repo.getApp("app-1"))?.copyDeploymentPending, undefined);
+});
+
+test("copy deployment confirmation keeps ordinary edits and unauthorized users from clearing the guard", async () => {
+  const app = { ...APP_ROW, copy_deployment_pending: true };
+  const db = appsSupabase({ seed: { apps: [app] } });
+  const repo = appsRepo(db);
+  await assert.rejects(() => repo.updateApp("app-1", { copyDeploymentConfirmed: true, name: "Other" }),
+    (error: any) => error.code === "validation_failed");
+  await assert.rejects(() => repo.updateApp("app-1", { copyDeploymentConfirmed: false }),
+    (error: any) => error.code === "validation_failed");
+  assert.equal((await repo.getApp("app-1"))?.copyDeploymentPending, true);
+  let escalations = 0;
+  const outsider = appsRepo(appsSupabase({ seed: { apps: [] }, actorRow: { id: "member-other" } }), {
+    createServiceRoleClient: () => { escalations++; return db.serviceRole(); },
+  });
+  assert.equal(await outsider.updateApp("app-1", { copyDeploymentConfirmed: true }), null);
+  const viewer = appsRepo(appsSupabase({
+    seed: { apps: [app], app_member_access: [{ app_id: "app-1", member_id: "viewer", permission_level: "view" }] },
+    actorRow: { id: "viewer" },
+  }), { createServiceRoleClient: () => { escalations++; return db.serviceRole(); } });
+  const denied = { statusCode: 403, code: "app_admin_required" };
+  await assert.rejects(() => viewer.updateApp("app-1", { copyDeploymentConfirmed: true }), denied);
+  await assert.rejects(() => viewer.preflightAppDeploy("app-1", APP_DEPLOY), denied);
+  await assert.rejects(() => viewer.deployApp("app-1", APP_DEPLOY), denied);
+  assert.equal(escalations, 0);
+});
+
 test("preflight cannot overwrite an active deploy token", async () => {
   const calls: any[] = [];
   const repo = appsRepo(appsSupabase({ calls, seed: { apps: [{ ...APP_ROW, provision_status: "ready", fc_status: "awaiting_build", deploy_started_at: new Date().toISOString(), deploy_token: "active-token" }] } }));
@@ -4315,8 +4533,9 @@ test("preflight cancellation and deploy_error require admin", async () => {
   const calls: any[] = [];
   const db = appsSupabase({ calls, actorRow: { id: "viewer" }, seed: { apps: [{ ...APP_ROW, deploy_token: APP_PREFLIGHT_TOKEN }], app_member_access: [{ app_id: "app-1", member_id: "viewer", permission_level: "view" }] } });
   const repo = appsRepo(db);
-  assert.equal(await repo.cancelAppDeployPreflight("app-1", { deployToken: APP_PREFLIGHT_TOKEN }), null);
-  assert.equal(await repo.updateApp("app-1", { fcStatus: "deploy_error", deployToken: APP_PREFLIGHT_TOKEN }), null);
+  const denial = { statusCode: 403, code: "app_admin_required" };
+  await assert.rejects(() => repo.cancelAppDeployPreflight("app-1", { deployToken: APP_PREFLIGHT_TOKEN }), denial);
+  await assert.rejects(() => repo.updateApp("app-1", { fcStatus: "deploy_error", deployToken: APP_PREFLIGHT_TOKEN }), denial);
   assert.equal(calls.some(c => c.table === "apps" && c.op === "update"), false);
 });
 
@@ -4408,9 +4627,27 @@ test("apps: the 503 names the missing configuration when one is given", async ()
   );
 });
 
-test("apps: deployApp returns null for prompt member", async () => {
-  const repo = appAccessRepo("prompt", "prompt-member");
-  assert.equal(await repo.deployApp("app-1", APP_DEPLOY), null);
+test("apps: deployment mutations explain missing admin only on a visible app", async () => {
+  const calls = (repo: ReturnType<typeof appsRepo>) => [
+    ["preflight", () => repo.preflightAppDeploy("app-1", APP_DEPLOY)],
+    ["cancel", () => repo.cancelAppDeployPreflight("app-1", { deployToken: APP_PREFLIGHT_TOKEN })],
+    ["deploy", () => repo.deployApp("app-1", APP_DEPLOY)],
+    ["finalize", () => repo.finalizeDeploy("app-1", appFinalize(APP_PREFLIGHT_TOKEN))],
+  ] as const;
+  const reader = appAccessRepo("prompt", "prompt-member", {
+    createServiceRoleClient: () => { throw new Error("denied calls must not take a service-role client"); },
+  });
+  const hidden = appsRepo(appsSupabase({ seed: { apps: [] } }));
+  for (const [phase, call] of calls(reader)) {
+    await assert.rejects(call, {
+      statusCode: 403,
+      code: "app_admin_required",
+      message: /ask an app admin/i,
+    }, phase);
+  }
+  for (const [phase, call] of calls(hidden)) {
+    assert.equal(await call(), null, phase);
+  }
 });
 
 test("apps: deployApp succeeds for admin member who is not creator", async () => {
@@ -5933,6 +6170,111 @@ function dataRepo(appRow: any, { level, actorId = "actor-app-1", appData = fakeA
   );
 }
 
+test("app RDS diagnostics use the existing data permission", async () => {
+  const view = dataRepo(DEPLOYED_DATA_APP, { level: "view", actorId: "member-other" });
+  assert.equal(await view.getAppRdsDiagnostics("app-1", { from: null, to: null }), null);
+});
+
+const APP_SQL_INPUT = {
+  operationId: "f69646da-c1b6-4bdb-b6e5-2dce01886f29", mode: "query", sql: "select 'private literal'",
+};
+
+test("app SQL workbench uses the resolved App profile and authenticated account", async (t) => {
+  const run = t.mock.fn(async () => ({
+    mode: "query", columns: ["title", "title"], rows: [["private result", null]], truncated: true, elapsedMs: 4,
+  }));
+  const cancel = t.mock.fn(async () => {});
+  const details = t.mock.fn(async () => ({
+    table: { name: "items", columns: [], primaryKey: [], editable: false }, indexes: [],
+  }));
+  const fallback = t.mock.fn(async () => { throw new Error("default profile must not be used"); });
+  const accountId = "user-app-1";
+  const profile = "regional";
+  const db = appsSupabase({ seed: { apps: [{ ...DEPLOYED_DATA_APP, infra_profile: profile }] } });
+  const repo = appsRepo(db, {
+    appData: fakeAppData({ runSql: fallback }),
+    appPlatformFor: (resolvedProfile: string) => {
+      assert.equal(resolvedProfile, profile);
+      return { appData: fakeAppData({ runSql: run, cancelSql: cancel, readTableDetails: details }) };
+    },
+  });
+  const logs = t.mock.method(console, "info", () => {});
+  const target = { orgId: "org-1", appId: "app-1", slug: DEPLOYED_DATA_APP.slug };
+
+  const result = await repo.runAppDataSql("app-1", APP_SQL_INPUT);
+  assert.ok(result?.mode === "query");
+  assert.deepEqual(result.rows, [["private result", null]]);
+  assert.deepEqual(run.mock.calls[0].arguments, [target, accountId, APP_SQL_INPUT]);
+  assert.deepEqual(await repo.cancelAppDataSql("app-1", APP_SQL_INPUT.operationId), { accepted: true });
+  assert.deepEqual(cancel.mock.calls[0].arguments, [target, accountId, APP_SQL_INPUT.operationId]);
+  assert.deepEqual((await repo.getAppDataTableDetails("app-1", "items")).indexes, []);
+  assert.deepEqual(details.mock.calls[0].arguments, [target, "items"]);
+  assert.equal(fallback.mock.callCount(), 0);
+  const audit = JSON.stringify(logs.mock.calls.map((call) => call.arguments));
+  assert.match(audit, /app-1/);
+  assert.match(audit, /user-app-1/);
+  assert.match(audit, /"rowCount":1/);
+  assert.match(audit, /"truncated":true/);
+  assert.doesNotMatch(audit, /private literal|private result/);
+});
+
+test("app SQL workbench hides App data from read-tier and ungranted accounts", async (t) => {
+  const unreachable = t.mock.fn();
+  const appData = fakeAppData({ runSql: unreachable, cancelSql: unreachable, readTableDetails: unreachable });
+  for (const level of ["view", undefined]) {
+    const repo = dataRepo(DEPLOYED_DATA_APP, { level, actorId: "member-other", appData });
+    assert.equal(await repo.runAppDataSql("app-1", {}), null);
+    assert.equal(await repo.cancelAppDataSql("app-1", "invalid-operation"), null);
+    assert.equal(await repo.getAppDataTableDetails("app-1", "items"), null);
+  }
+  assert.equal(unreachable.mock.callCount(), 0);
+});
+
+test("app SQL workbench validates modes, UUIDs, UTF-8 bytes and target overrides before DB access", async (t) => {
+  const runSql = t.mock.fn();
+  const cancelSql = t.mock.fn();
+  const repo = dataRepo(DEPLOYED_DATA_APP, { appData: fakeAppData({ runSql, cancelSql }) });
+  for (const input of [
+    { ...APP_SQL_INPUT, mode: "analyze" },
+    { ...APP_SQL_INPUT, operationId: "not-a-uuid" },
+    { ...APP_SQL_INPUT, sql: "" },
+    { ...APP_SQL_INPUT, sql: "界".repeat(5462) },
+    { ...APP_SQL_INPUT, database: "another" },
+  ]) {
+    await assert.rejects(() => repo.runAppDataSql("app-1", input), {
+      statusCode: 400, code: "validation_failed",
+    });
+  }
+  await assert.rejects(() => repo.cancelAppDataSql("app-1", ""), {
+    statusCode: 400, code: "validation_failed",
+  });
+  assert.equal(runSql.mock.callCount(), 0);
+  assert.equal(cancelSql.mock.callCount(), 0);
+});
+
+test("app SQL workbench redacts driver and facade error payloads", async (t) => {
+  const repo = dataRepo(DEPLOYED_DATA_APP, {
+    appData: fakeAppData({
+      runSql: async () => {
+        throw new ApiError(409, "query_cancelled", "private query", { details: "private details" });
+      },
+      cancelSql: async () => {
+        throw Object.assign(new Error("private driver message"), { detail: "private data" });
+      },
+    }),
+  });
+  const logs = t.mock.method(console, "info", () => {});
+  await assert.rejects(() => repo.runAppDataSql("app-1", APP_SQL_INPUT), (error: ApiError) =>
+    error.statusCode === 409 && error.code === "query_cancelled"
+      && !error.message.includes("private") && error.details === undefined && error.cause === undefined,
+  );
+  await assert.rejects(() => repo.cancelAppDataSql("app-1", APP_SQL_INPUT.operationId), (error: ApiError) =>
+    error.statusCode === 502 && !error.message.includes("private")
+      && error.details === undefined && error.cause === undefined,
+  );
+  assert.doesNotMatch(JSON.stringify(logs.mock.calls.map((call) => call.arguments)), /private/);
+});
+
 test("app data: the creator (admin) can read and write", async () => {
   const repo = dataRepo(DEPLOYED_DATA_APP);
   assert.deepEqual(((await repo.listAppDataTables("app-1")) as any).items[0].name, "items");
@@ -6186,6 +6528,43 @@ test("runtime info reports changed provider health check", async () => {
   });
   const info = await repo.getAppRuntimeInfo("app-1");
   assert.deepEqual(info.currentDeployment.driftFields, ["healthCheckPath"]);
+});
+
+const FC_QUERY = { kind: "instance-metrics", from: "2026-12-11T09:40:00Z", to: "2026-12-11T09:45:00Z" };
+
+test("FC telemetry requires app write access before querying the provider", async () => {
+  const deps = { appFcObservability: async () => assert.fail("provider must not be called") };
+  const read = logsRepo(LIVE_APP, { level: "view", actorId: "member-other", ...deps });
+  await assert.rejects(() => read.getAppFcObservability("app-1", FC_QUERY), { statusCode: 403, code: "app_fc_forbidden" });
+  const stranger = logsRepo(LIVE_APP, { actorId: "member-other", ...deps });
+  assert.equal(await stranger.getAppFcObservability("app-1", FC_QUERY), null);
+  const undeployed = logsRepo({ ...APP_ROW, fc_status: "not_deployed" }, deps);
+  assert.equal((await undeployed.getAppFcObservability("app-1", FC_QUERY))?.status, "not_collected");
+});
+
+test("FC telemetry distinguishes an empty window, disabled collection, and provider denial", async () => {
+  const app = { ...LIVE_APP, fc_function_name: "tc-app-legacy-name" };
+  const appLogDestination = { project: "project", logstore: "app-logs" };
+  const emptyReader = async (functionName: string) => {
+    assert.equal(functionName, "tc-app-legacy-name");
+    return { status: "no_data", items: [] };
+  };
+  for (const enabled of [true, false]) {
+    const repo = logsRepo(app, {
+      appFcObservability: emptyReader, appLogDestination,
+      readAppFunction: async (name: string) => {
+        assert.equal(name, "tc-app-legacy-name");
+        return { logConfig: { ...appLogDestination, enableInstanceMetrics: enabled } };
+      },
+    });
+    assert.equal((await repo.getAppFcObservability("app-1", FC_QUERY))?.status, enabled ? "no_data" : "not_collected");
+  }
+  const denied = logsRepo(app, {
+    appFcObservability: async () => { throw Object.assign(new Error("provider says forbidden"), { code: "Unauthorized" }); },
+  });
+  await assert.rejects(() => denied.getAppFcObservability("app-1", FC_QUERY), {
+    statusCode: 403, code: "app_fc_provider_forbidden",
+  });
 });
 
 test("app logs: the function name comes off the row, and the query is clamped", async () => {
@@ -6640,7 +7019,7 @@ test("apps: existing domains change only after an explicitly opted-in successful
 // `409 deploy_in_progress: app deploy state changed during preflight` on every
 // try. The preflight token write ran with the caller's token, and
 // `apps_update_if_creator` turned it into a zero-row UPDATE.
-function adminGranteeDeployHarness(extra: any = {}) {
+function adminGranteeDeployHarness(extra: any = {}, asAgent = false) {
   const app = {
     ...APP_ROW, provision_status: "ready", fc_status: "live",
     fc_endpoint: "https://existing.fcapp.run", fc_function_name: "existing-function",
@@ -6648,7 +7027,18 @@ function adminGranteeDeployHarness(extra: any = {}) {
     app_code: "k7m2q9vx4n8p", uses_app_code_domain: false,
   };
   const access = [{ app_id: app.id, member_id: "admin-member", permission_level: "admin", granted_by_member_id: "actor-app-1" }];
-  const db = appsSupabase({ seed: { apps: [app], app_member_access: access }, actorRow: { id: "admin-member" }, creatorOnlyAppUpdates: true });
+  const member = { id: "admin-member", team_id: app.team_id, actor_type: "member" };
+  const bot = { id: "admin-bot", team_id: app.team_id, actor_type: "agent" };
+  const db = appsSupabase({
+    seed: {
+      apps: [app],
+      app_member_access: access,
+      actors: [member, bot],
+      agents: [{ id: bot.id, owner_member_id: member.id, status: "active" }],
+    },
+    actorRow: asAgent ? bot : member,
+    creatorOnlyAppUpdates: true,
+  });
   const repo = appsRepo(db, {
     createServiceRoleClient: () => db.serviceRole(),
     readRuntimeCatalog: async () => ({ candidates: [], sourceStatus: { officialLayers: { complete: true } } }),
@@ -6663,16 +7053,19 @@ function adminGranteeDeployHarness(extra: any = {}) {
   return { app, repo };
 }
 
-test("apps: an admin grantee who is not the creator can deploy end to end", async () => {
-  const { app, repo } = adminGranteeDeployHarness();
-  const preflight = await repo.preflightAppDeploy(app.id, { revision: APP_REVISION, declaration: APP_DECLARATION });
-  assert.ok(preflight?.token, "preflight must record its token");
-  const started = await repo.deployApp(app.id, { ...APP_DEPLOY, preflightToken: preflight.token });
-  assert.equal(started.fcStatus, "awaiting_build");
-  const finished = await repo.finalizeDeploy(app.id, appFinalize(started.deployToken));
-  assert.equal(finished.fcStatus, "live");
-  assert.equal((await repo.getApp(app.id)).fcStatus, "live");
-});
+for (const asAgent of [false, true]) {
+  test(`apps: ${asAgent ? "an admin grantee's agent" : "an admin grantee"} can edit settings and deploy end to end`, async () => {
+    const { app, repo } = adminGranteeDeployHarness({}, asAgent);
+    assert.equal((await repo.updateApp(app.id, { authAudience: "org" }))?.authAudience, "org");
+    const preflight = await repo.preflightAppDeploy(app.id, { revision: APP_REVISION, declaration: APP_DECLARATION });
+    assert.ok(preflight?.token, "preflight must record its token");
+    const started = await repo.deployApp(app.id, { ...APP_DEPLOY, preflightToken: preflight.token });
+    assert.equal(started.fcStatus, "awaiting_build");
+    const finished = await repo.finalizeDeploy(app.id, appFinalize(started.deployToken));
+    assert.equal(finished.fcStatus, "live");
+    assert.equal((await repo.getApp(app.id)).fcStatus, "live");
+  });
+}
 
 test("apps: an admin grantee's failed deploy is recorded, not stranded", async () => {
   const { app, repo } = adminGranteeDeployHarness({
@@ -7011,10 +7404,18 @@ test("getHomeOrgId is null when there is no users row", async () => {
 });
 
 
-function authInfoRepo({appOrg="org-1", teamOrg="org-1", member=true, rolesError=null, appVisible=true, authRules: authRules = [{path:"/staff",auth:"required",audience:"org"}]}={}) {
- const calls=[];
- const repo=createRepo(fakeSupabase({tableCalls:calls, auth:{getUser:async()=>({data:{user:{id:"user"}},error:null})}, tableData:{apps:appVisible?[{app_code:"a-k7m2q9vx4n8p",id:"app",team_id:"team",org_id:appOrg,auth_mode:"platform",auth_scope:"paths",auth_audience:"org",auth_rules:authRules}]:[], teams:[{id:"team",oid:teamOrg}],app_links:[{app_id:"app",team_id:"team",workspace_id:null,created_by_actor_id:null}],actors:member?[{id:"actor",user_id:"user",team_id:"team"}]:[],orgs:[{id:"org-1",name:"Organization"}],roles:[{id:"review",org_id:"org-1",code:"reviewer",name:"Reviewer",status:"active"},{id:"old",code:"old",status:"inactive"}]}, tableErrors:{roles:rolesError}}));
- return {repo,calls};
+const authInfoCatalog={organization:{id:"org-1",name:"Organization"},roles:[{id:"review",code:"reviewer",name:"Reviewer",status:"active",is_system:false,sort:1},{id:"old",code:"old",name:"Old",status:"inactive",is_system:false,sort:2}]};
+function authInfoRepo({appOrg="org-1", teamOrg="org-1", member=true, rolesError=null, appVisible=true, authRules: authRules = [{path:"/staff",auth:"required",audience:"org"}], catalog=authInfoCatalog as any, catalogError=null as any, orgRows=[{id:"org-1",name:"Organization"}], roleRows=[{id:"review",org_id:"org-1",code:"reviewer",name:"Reviewer",status:"active"},{id:"old",code:"old",status:"inactive"}]}={}) {
+ const calls=[]; const rpcCalls=[];
+ const client=fakeSupabase({tableCalls:calls, rpcCalls, rpcData:{caller_app_access:[{level:"admin",delegated:false,is_creator:true}]}, auth:{getUser:async()=>({data:{user:{id:"user"}},error:null})}, tableData:{apps:appVisible?[{app_code:"a-k7m2q9vx4n8p",id:"app",team_id:"team",org_id:appOrg,auth_mode:"platform",auth_scope:"paths",auth_audience:"org",auth_rules:authRules}]:[], teams:[{id:"team",oid:teamOrg}],app_links:[{app_id:"app",team_id:"team",workspace_id:null,created_by_actor_id:null}],actors:member?[{id:"actor",user_id:"user",team_id:"team"}]:[],orgs:orgRows,roles:roleRows}, tableErrors:{roles:rolesError}});
+ const rpc=client.rpc.bind(client);
+ client.rpc=async(name,args)=>{
+  if(name!=="app_org_catalog") return rpc(name,args);
+  rpcCalls.push({name,args});
+  return catalogError?{data:null,error:catalogError}:{data:catalog,error:null};
+ };
+ const repo=createRepo(client);
+ return {repo,calls,rpcCalls};
 }
 test("auth_info_checks_app_and_catalog_visibility",async()=>{
  // Seeing the app is the gate (RLS: amux.caller_apps(), which requires
@@ -7024,23 +7425,47 @@ test("auth_info_checks_app_and_catalog_visibility",async()=>{
  assert.deepEqual((await repo.getAppAuthInfo("app")).organization,{id:"org-1",name:"Organization"});
  const hidden=authInfoRepo({appVisible:false});
  await assert.rejects(hidden.repo.getAppAuthInfo("app"),(e: any)=>e.statusCode===404);
+ assert.equal(hidden.rpcCalls.some(c=>c.name==="app_org_catalog"),false);
  assert.equal(hidden.calls.some(c=>c.table==="roles"),false);
 });
 test("auth info aggregates only the active application organization catalog",async()=>{
- const {repo,calls}=authInfoRepo();
+ const {repo,calls,rpcCalls}=authInfoRepo();
  const info=await repo.getAppAuthInfo("app");
  assert.deepEqual(info.organization,{id:"org-1",name:"Organization"});
  assert.deepEqual(info.roles,[{id:"review",code:"reviewer",name:"Reviewer",status:"active"}]);
  assert.deepEqual(info.authRules,[{path:"/staff",auth:"required",audience:"org"}]);
  assert.equal(calls.some(c=>c.table==="org_roles_users"),false);
+ assert.deepEqual(rpcCalls.filter(c=>c.name==="app_org_catalog").map(c=>c.args),[{p_app_id:"app"}]);
+});
+test("auth info does not depend on the RLS of public.orgs/roles (#2404)",async()=>{
+ // Belayo: saas-mono's policies hide both tables from a non-admin caller.
+ const {repo,calls}=authInfoRepo({orgRows:[],roleRows:[]});
+ const info=await repo.getAppAuthInfo("app");
+ assert.deepEqual(info.organization,{id:"org-1",name:"Organization"});
+ assert.deepEqual(info.roles.map(r=>r.code),["reviewer"]);
+ assert.equal(calls.some(c=>c.table==="orgs"||c.table==="roles"),false);
+});
+test("auth info is not found when the catalog function says the caller does not see the app",async()=>{
+ const {repo}=authInfoRepo({catalog:null});
+ await assert.rejects(repo.getAppAuthInfo("app"),(e: any)=>e.statusCode===404);
+});
+test("auth info falls back to caller-scoped reads before the catalog migration",async()=>{
+ const missing={code:"PGRST202",message:"Could not find the function amux.app_org_catalog"};
+ const {repo,calls}=authInfoRepo({catalogError:missing});
+ const info=await repo.getAppAuthInfo("app");
+ assert.deepEqual(info.organization,{id:"org-1",name:"Organization"});
+ assert.deepEqual(info.roles.map(r=>r.code),["reviewer"]);
  assert.ok(calls.some(c=>c.table==="roles" && c.op==="eq" && c.column==="org_id" && c.value==="org-1"));
+ const hiddenOrg=authInfoRepo({catalogError:missing,orgRows:[]});
+ await assert.rejects(hiddenOrg.repo.getAppAuthInfo("app"),(e: any)=>e.statusCode===503 && e.code==="app_org_unavailable");
 });
 test("auth info reads the app's org, not its team's, and propagates directory failures",async()=>{
  const moved=authInfoRepo({appOrg:"org-1",teamOrg:"other"});
  assert.equal((await moved.repo.getAppAuthInfo("app")).organization.id,"org-1");
- assert.equal(moved.calls.some(c=>c.table==="roles" && c.op==="eq" && c.column==="org_id" && c.value==="other"),false);
  const error=Object.assign(new Error("catalog unavailable"),{code:"upstream"});
- await assert.rejects(authInfoRepo({rolesError:error}).repo.getAppAuthInfo("app"),e=>e===error);
+ await assert.rejects(authInfoRepo({catalogError:error}).repo.getAppAuthInfo("app"),e=>e===error);
+ const missing={code:"42883",message:"function does not exist"};
+ await assert.rejects(authInfoRepo({catalogError:missing,rolesError:error}).repo.getAppAuthInfo("app"),e=>e===error);
 });
 test("auth info with no org on the app is unconfigured (never derived from the team)",async()=>{
  const {repo,calls}=authInfoRepo({appOrg:null,teamOrg:"org-1"});
@@ -7753,4 +8178,33 @@ test("insertMessage: a duplicate id from another session or sender is still a co
       (err: any) => err?.code === "23505" || err?.statusCode === 409,
     );
   }
+});
+test("auth rule role codes are checked against the app org catalog, not public.roles RLS (#2404)",async()=>{
+ const rules=(codes:string[])=>[{path:"/staff",auth:"required",roles:codes}];
+ const {repo,calls}=authInfoRepo({orgRows:[],roleRows:[]});
+ await assert.rejects(repo.updateApp("app",{authScope:"paths",authRules:rules(["old","ghost"])}),(e: any)=>e.statusCode===400 && /unknown auth rule role codes: old, ghost/.test(e.message));
+ assert.equal(calls.some(c=>c.table==="roles"),false);
+ await repo.updateApp("app",{authScope:"paths",authRules:rules(["reviewer"])}).catch((e: any)=>assert.doesNotMatch(String(e?.message),/unknown auth rule role codes/));
+ assert.ok(calls.some(c=>c.table==="apps" && c.op==="update"));
+});
+
+test("pending copy detail shows snapshot filenames only to direct admins, never scripts or arbitrary strings", async () => {
+  const app = { ...APP_ROW, copy_deployment_pending: true };
+  const db = appsSupabase({ seed: { apps: [app] } });
+  const admin = db.serviceRole();
+  const rpc = admin.rpc;
+  let preview: any = ["002_more.sql"];
+  admin.rpc = async (name: string, args: any) => {
+    if (name !== "app_copy_pending_migration_names") return rpc(name, args);
+    assert.deepEqual(args, { p_app: "app-1", p_user: "user-app-1" });
+    return { data: preview, error: null };
+  };
+  const repo = appsRepo(db, { createServiceRoleClient: () => admin });
+  assert.deepEqual((await repo.getApp("app-1"))?.copyPendingMigrationNames, ["002_more.sql"]);
+  preview = ["../../file.sql", { sql: "select 1" }];
+  assert.equal((await repo.getApp("app-1"))?.copyPendingMigrationNames, undefined);
+  const reader = appsRepo(appsSupabase({ seed: { apps: [app], app_member_access: [
+    { app_id: "app-1", member_id: "reader", permission_level: "read" },
+  ] }, actorRow: { id: "reader" } }), { createServiceRoleClient: () => assert.fail("unexpected elevation") });
+  assert.equal((await reader.getApp("app-1"))?.copyPendingMigrationNames, undefined);
 });

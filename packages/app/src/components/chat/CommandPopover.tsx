@@ -13,10 +13,17 @@ export type Command = {
 import { SKILLS_CHANGED_EVENT } from '@/lib/skills/changed-event';
 import { useWorkspaceRuntimeRefreshStore } from '@/stores/workspace-runtime-refresh'
 import { shouldReloadPickerFromDaemonRefresh } from '@/components/chat/command-popover-skills-refresh'
+import { useEffectiveWorkspacePath } from '@/lib/workspace/effective-workspace'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { attachmentsForSession, useRuntimeStateStore } from '@/stores/runtime-state-store'
 import { isTauri } from '@/lib/utils'
 import { loadAllRoles, loadRolesSkillsWorkspaceState } from '@/lib/roles/loader'
+import { pickSkillDisplaySummary, pickSkillDisplayTitle } from '@/lib/skills/skill-display'
+import { NATIVE_SCROLLBAR_CLASS } from '@/lib/ui/native-scrollbar'
+import { ComposerPopoverBackButton, useComposerPopoverOutsideClose } from './ComposerPlusMenu'
+
+// Roles stay loadable; the slash picker only hides them in the UI.
+const SHOW_ROLES_IN_COMMAND_PICKER = false
 
 interface CommandPopoverProps {
   activeSessionId: string | null
@@ -24,6 +31,7 @@ interface CommandPopoverProps {
   onOpenChange: (open: boolean) => void
   searchQuery: string
   onSelect: (command: Command) => void
+  onBack?: () => void
 }
 
 interface SkillEntry {
@@ -80,15 +88,22 @@ function dedupeSkillEntries(skills: SkillEntry[]): SkillEntry[] {
   return Array.from(seen.values())
 }
 
-async function scanAvailableSkills(workspacePath: string): Promise<SkillEntry[]> {
+async function scanAvailableSkills(
+  workspacePath: string,
+  language: string,
+): Promise<SkillEntry[]> {
   const state = await loadRolesSkillsWorkspaceState(workspacePath)
   return state.skills
-    .map((skill) => ({
-      name: skill.name,
-      invocationName: skill.invocationName ?? skill.filename,
-      description: skill.description?.trim() || '',
-      path: skill.filename,
-    }))
+    .map((skill) => {
+      const fallbackName = skill.name
+      const fallbackDescription = skill.description?.trim() || ''
+      return {
+        name: pickSkillDisplayTitle(skill.display, fallbackName, language),
+        invocationName: skill.invocationName ?? skill.filename,
+        description: pickSkillDisplaySummary(skill.display, fallbackDescription, language),
+        path: skill.filename,
+      }
+    })
     .sort((a, b) => a.name.localeCompare(b.name))
 }
 
@@ -159,19 +174,24 @@ async function loadSessionRuntimeCommands(
 }
 
 // Filter items by search query
-function filterItems<T extends { name: string; description?: string }>(
-  items: T[], 
-  query: string, 
+function filterItems<T extends { name: string; description?: string; invocationName?: string }>(
+  items: T[],
+  query: string,
   limit: number = 15
 ): T[] {
   if (!query) return items.slice(0, limit)
-  
+
   const lowerQuery = query.toLowerCase()
   return items
     .filter(item => {
       const lowerName = item.name.toLowerCase()
       const lowerDesc = item.description?.toLowerCase() || ''
-      return lowerName.includes(lowerQuery) || lowerDesc.includes(lowerQuery)
+      const lowerInvocation = item.invocationName?.toLowerCase() || ''
+      return (
+        lowerName.includes(lowerQuery) ||
+        lowerDesc.includes(lowerQuery) ||
+        lowerInvocation.includes(lowerQuery)
+      )
     })
     .slice(0, limit)
 }
@@ -182,9 +202,18 @@ export function CommandPopover({
   onOpenChange,
   searchQuery,
   onSelect,
+  onBack,
 }: CommandPopoverProps) {
-  const { t } = useTranslation()
-  const workspacePath = useWorkspaceStore(s => s.workspacePath)
+  const { t, i18n } = useTranslation()
+  const language = i18n.language
+  const rootRef = React.useRef<HTMLDivElement>(null)
+  useComposerPopoverOutsideClose(open && Boolean(onBack), rootRef, () => onOpenChange(false))
+  const sessionWorkspacePath = useWorkspaceStore(s => s.workspacePath)?.trim() || ''
+  // A new chat has no seat yet, so the window folder is cleared. The first
+  // message still runs in the daemon's default workspace; the slash menu
+  // scans that folder. An open session keeps using its own folder.
+  const defaultWorkspacePath = useEffectiveWorkspacePath()?.trim() || ''
+  const workspacePath = sessionWorkspacePath || defaultWorkspacePath || null
   const runtimeStates = useRuntimeStateStore((s) => s.byRuntimeId)
   const [commands, setCommands] = React.useState<Command[]>([])
   const [roles, setRoles] = React.useState<RoleEntry[]>([])
@@ -229,7 +258,7 @@ export function CommandPopover({
       
       // Load skills from .claude/skills/ (only on Tauri)
       const skillsPromise = (isTauri() && workspacePath)
-        ? scanAvailableSkills(workspacePath).catch(error => {
+        ? scanAvailableSkills(workspacePath, language).catch(error => {
             console.error('[CommandPopover] Failed to scan skills:', error)
             return []
           })
@@ -319,7 +348,7 @@ export function CommandPopover({
       setSkills([])
       setCommands([])
     }
-  }, [activeSessionId, open, runtimeStates, workspacePath, skillsRevision])
+  }, [activeSessionId, open, runtimeStates, workspacePath, skillsRevision, language])
   
   React.useEffect(() => {
     if (!open) {
@@ -329,6 +358,7 @@ export function CommandPopover({
   
   // Filter commands and skills based on search query
   const filteredRoles = React.useMemo(() => {
+    if (!SHOW_ROLES_IN_COMMAND_PICKER) return []
     return filterItems(roles, searchQuery, 20)
   }, [roles, searchQuery])
 
@@ -377,9 +407,17 @@ export function CommandPopover({
   
   // Keyboard navigation
   React.useEffect(() => {
-    if (!open || allItems.length === 0) return
+    if (!open) return
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault()
+        e.stopPropagation()
+        if (onBack) onBack()
+        else onOpenChange(false)
+        return
+      }
+      if (allItems.length === 0) return
       if (e.key === "ArrowDown") {
         e.preventDefault()
         e.stopPropagation()
@@ -399,7 +437,7 @@ export function CommandPopover({
 
     document.addEventListener("keydown", onKeyDown, true)
     return () => document.removeEventListener("keydown", onKeyDown, true)
-  }, [open, allItems, highlightedIndex, handleSelect])
+  }, [open, allItems, highlightedIndex, handleSelect, onBack, onOpenChange])
   
   if (!open) return null
   
@@ -408,13 +446,14 @@ export function CommandPopover({
   let currentIndex = 0
   
   return (
-    <div className="absolute bottom-full left-0 mb-2 rounded-lg border bg-popover shadow-lg z-50 animate-in fade-in slide-in-from-bottom-2 duration-200 flex">
+    <div ref={rootRef} data-testid="command-popover" className="absolute bottom-full left-0 mb-2 rounded-lg border bg-popover shadow-lg z-50 animate-in fade-in slide-in-from-bottom-2 duration-200 flex">
       {/* Left: List */}
       <div className="w-64 flex flex-col">
         {/* Header */}
         <div className="flex items-center justify-between px-3 py-2 text-[10px] text-muted-foreground border-b bg-muted/30">
-          <span className="font-medium">
-            {t('chat.commandPopover.prompt', 'Select role, skill, or command')}
+          <span className="flex items-center gap-1 font-medium">
+            {onBack ? <ComposerPopoverBackButton onBack={onBack} /> : null}
+            {t('chat.commandPopover.prompt', 'Select skill or command')}
           </span>
           {searchQuery && (
             <span className="text-[9px] text-primary font-mono">
@@ -429,7 +468,7 @@ export function CommandPopover({
         </div>
 
         {/* List */}
-        <div ref={listRef} className="max-h-80 overflow-y-auto p-1 flex-1">
+        <div ref={listRef} className={cn("max-h-80 overflow-y-auto p-1 flex-1", NATIVE_SCROLLBAR_CLASS)}>
         {isLoading ? (
           <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -554,7 +593,7 @@ export function CommandPopover({
         <div className="flex items-center gap-3 px-3 py-1.5 text-[10px] text-muted-foreground/60 border-t">
           <span><kbd className="px-1 py-0.5 rounded bg-muted text-[9px] font-mono">↑↓</kbd> {t('chat.commandPopover.navigate', 'navigate')}</span>
           <span><kbd className="px-1 py-0.5 rounded bg-muted text-[9px] font-mono">{t('chat.commandPopover.enterOrTab', '↵/Tab')}</kbd> {t('chat.commandPopover.select', 'select')}</span>
-          <span><kbd className="px-1 py-0.5 rounded bg-muted text-[9px] font-mono">Esc</kbd> {t('chat.commandPopover.close', 'close')}</span>
+          <span><kbd className="px-1 py-0.5 rounded bg-muted text-[9px] font-mono">Esc</kbd> {onBack ? t('chat.composerPlus.back', 'Back') : t('chat.commandPopover.close', 'close')}</span>
         </div>
       </div>
 
@@ -564,7 +603,7 @@ export function CommandPopover({
           <div className="px-3 py-2 text-[10px] font-semibold text-muted-foreground border-b bg-muted/30">
             {t('chat.commandPopover.description', 'Description')}
           </div>
-          <div className="p-3 text-[10px] text-muted-foreground leading-relaxed overflow-y-auto flex-1 max-h-80">
+          <div className={cn("p-3 text-[10px] text-muted-foreground leading-relaxed overflow-y-auto flex-1 max-h-80", NATIVE_SCROLLBAR_CLASS)}>
             {highlightedItem.description}
           </div>
         </div>

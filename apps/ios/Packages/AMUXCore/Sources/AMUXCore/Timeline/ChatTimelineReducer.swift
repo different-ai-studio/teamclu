@@ -458,6 +458,10 @@ public enum ChatTimelineReducer {
         if state.entries[idx].turnID == nil, let turnID = input.turnID, !turnID.isEmpty {
             state.entries[idx].turnID = turnID
         }
+        // Backfill, never overwrite — same rule as a history row.
+        if state.entries[idx].attachments.isEmpty, !input.attachments.isEmpty {
+            state.entries[idx].attachments = input.attachments
+        }
     }
 
     private static func claimPendingPersistedReplies(in state: inout TimelineState) {
@@ -483,16 +487,20 @@ public enum ChatTimelineReducer {
             state.entries[idx].id = input.messageID
             state.entries[idx].clientID = nil
             state.entries[idx].timestamp = input.createdAt
+            if state.entries[idx].attachments.isEmpty, !input.attachments.isEmpty {
+                state.entries[idx].attachments = input.attachments
+            }
             return .entriesChanged
         }
 
         state.entries.append(TimelineEntry(
             id: input.messageID,
-            eventType: "user_prompt",
+            eventType: input.isSystemNotice ? "error" : "user_prompt",
             text: input.content,
             isComplete: true,
             senderActorID: input.senderActorID,
             timestamp: input.createdAt,
+            attachments: input.attachments,
             replyToMessageID: input.replyToMessageID
         ))
         return .entriesChanged
@@ -623,7 +631,7 @@ public enum ChatTimelineReducer {
             adoptAttachments(idx)
             return .entriesChanged
         }
-        let eventType: String = input.kind == .output ? "output" : "user_prompt"
+        let eventType = input.kind.eventType
 
         // Local outbox merge: iOS uses the Supabase message id as the
         // outbox message id for the optimistic prompt row. When the

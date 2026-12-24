@@ -505,7 +505,7 @@ fn unpack_tar_gz(bytes: &[u8], dest: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn unpack_zip(bytes: &[u8], dest: &Path) -> anyhow::Result<()> {
+pub(crate) fn unpack_zip(bytes: &[u8], dest: &Path, strip_root: bool) -> anyhow::Result<()> {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
     for i in 0..zip.len() {
         let mut file = zip.by_index(i)?;
@@ -513,8 +513,13 @@ fn unpack_zip(bytes: &[u8], dest: &Path) -> anyhow::Result<()> {
         let Some(name) = file.enclosed_name() else {
             continue;
         };
-        let Some(rel) = strip_top_level(&name) else {
-            continue;
+        let rel = if strip_root {
+            let Some(rel) = strip_top_level(&name) else {
+                continue;
+            };
+            rel
+        } else {
+            name
         };
         let out = dest.join(rel);
         if file.is_dir() {
@@ -539,7 +544,7 @@ fn unpack(asset: &str, bytes: &[u8], dest: &Path) -> anyhow::Result<()> {
     if asset.ends_with(".tar.gz") {
         unpack_tar_gz(bytes, dest)
     } else if asset.ends_with(".zip") {
-        unpack_zip(bytes, dest)
+        unpack_zip(bytes, dest, true)
     } else {
         anyhow::bail!("unsupported Node.js asset type: {asset}")
     }

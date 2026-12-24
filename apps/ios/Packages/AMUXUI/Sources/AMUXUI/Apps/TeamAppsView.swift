@@ -12,8 +12,6 @@ public struct TeamAppsView: View {
     @Bindable var store: TeamAppsStore
     let onOpenSession: (String) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var filter: TeamAppRelationship?
-    @State private var showNewApp = false
 
     public init(store: TeamAppsStore, onOpenSession: @escaping (String) -> Void) {
         self.store = store
@@ -22,10 +20,7 @@ public struct TeamAppsView: View {
 
     public var body: some View {
         NavigationStack {
-            content
-                .background(Color.amux.mist)
-                .navigationTitle("团队应用")
-                .navigationBarTitleDisplayMode(.large)
+            TeamAppsList(store: store)
                 .toolbar {
                     ToolbarItem(placement: .navigationBarLeading) {
                         Button { dismiss() } label: {
@@ -37,25 +32,43 @@ public struct TeamAppsView: View {
                         .accessibilityLabel("Close")
                         .accessibilityIdentifier("apps.closeButton")
                     }
-                    ToolbarItem(placement: .navigationBarTrailing) {
-                        Button { showNewApp = true } label: {
-                            Image(systemName: "plus")
-                                .font(.title3)
-                                .foregroundStyle(Color.amux.cinnabar)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("新建应用")
-                        .accessibilityIdentifier("apps.newAppButton")
-                    }
                 }
                 .navigationDestination(for: TeamAppRecord.self) { app in
                     TeamAppDetailView(app: app, store: store, onOpenSession: onOpenSession)
                 }
         }
-        .sheet(isPresented: $showNewApp) {
-            NewTeamAppSheet(store: store)
-        }
-        .task { await store.reload() }
+    }
+}
+
+/// The list itself: the sheet's page on a phone, the middle column on a wide
+/// screen (where rows open the app in the detail column).
+struct TeamAppsList: View {
+    @Bindable var store: TeamAppsStore
+    @State private var filter: TeamAppRelationship?
+    @State private var showNewApp = false
+    @Environment(\.columnRouteOpener) private var columnRouteOpener
+
+    var body: some View {
+        content
+            .background(Color.amux.mist)
+            .navigationTitle("团队应用")
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button { showNewApp = true } label: {
+                        Image(systemName: "plus")
+                            .font(.title3)
+                            .foregroundStyle(Color.amux.cinnabar)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("新建应用")
+                    .accessibilityIdentifier("apps.newAppButton")
+                }
+            }
+            .sheet(isPresented: $showNewApp) {
+                NewTeamAppSheet(store: store)
+            }
+            .task { await store.reload() }
     }
 
     @ViewBuilder
@@ -85,10 +98,19 @@ public struct TeamAppsView: View {
                 filterChips
                 VStack(spacing: 0) {
                     ForEach(Array(visibleApps.enumerated()), id: \.element.id) { index, app in
-                        NavigationLink(value: app) {
-                            TeamAppRow(app: app)
+                        if let columnRouteOpener {
+                            let detail = ColumnDetail.app(app)
+                            Button { columnRouteOpener.show(detail) } label: {
+                                TeamAppRow(app: app, showsChevron: false)
+                            }
+                            .buttonStyle(.plain)
+                            .background(Color.amux.onyx.opacity(columnRouteOpener.selected == detail.key ? 0.06 : 0))
+                        } else {
+                            NavigationLink(value: app) {
+                                TeamAppRow(app: app)
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                         if index < visibleApps.count - 1 {
                             Rectangle()
                                 .fill(Color.amux.hairline)
@@ -198,6 +220,7 @@ public struct TeamAppsView: View {
 
 private struct TeamAppRow: View {
     let app: TeamAppRecord
+    var showsChevron = true
 
     var body: some View {
         HStack(spacing: 12) {
@@ -229,9 +252,11 @@ private struct TeamAppRow: View {
 
             Spacer(minLength: 8)
 
-            Image(systemName: "chevron.right")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Color.amux.slate)
+            if showsChevron {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.amux.slate)
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)

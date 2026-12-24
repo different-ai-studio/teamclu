@@ -1,7 +1,7 @@
 // services/fc/test/push-filters.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { inDnd, isForegroundDevice, truncate } from '../src/lib/push-filters.js';
+import { inDnd, isForegroundDevice, messagePreviewText, truncate } from '../src/lib/push-filters.js';
 
 test('inDnd: disabled when start is null', () => {
   assert.equal(inDnd({ dnd_start_min: null }, new Date()), false);
@@ -37,4 +37,13 @@ test('isForegroundDevice: presence with later until matches device', () => {
 test('truncate: long string ellipsizes', () => {
   assert.equal(truncate('a'.repeat(100), 10), 'aaaaaaaaa…');
   assert.equal(truncate('short', 10), 'short');
+});
+
+test('messagePreviewText keeps text and names a bare picture or file', () => {
+  assert.equal(messagePreviewText('hi', { attachment_urls: ['https://x/a.jpg'] }), 'hi');
+  assert.equal(messagePreviewText('', { attachment_urls: ['https://x/a/photo-1.JPG'] }), '[图片]');
+  assert.equal(messagePreviewText('', { attachments: [{ filename: 'a', mime: 'image/png' }] }), '[图片]');
+  assert.equal(messagePreviewText('', { attachment_urls: ['https://x/a.jpg', 'https://x/b.pdf'] }), '[文件]');
+  assert.equal(messagePreviewText('', {}), '');
+  assert.equal(messagePreviewText(null, null), '');
 });

@@ -197,6 +197,35 @@ public final class ActorStore {
         }
     }
 
+    /// Replaces (`imageData`) or clears (nil) an agent's avatar. Only the
+    /// agent's owner or a team owner/admin may do this; the server enforces it. The image goes into
+    /// the uploader's own avatars folder (`uploaderActorID`), which is the
+    /// only folder the storage policy lets a member write. Returns true on
+    /// success; on failure the error message is set on the store.
+    @discardableResult
+    public func updateOwnedAgentAvatar(
+        agentID: String,
+        uploaderActorID: String,
+        imageData: Data?
+    ) async -> Bool {
+        do {
+            var url: String?
+            if let imageData {
+                url = try await repository.uploadAvatar(
+                    actorID: uploaderActorID,
+                    imageData: imageData,
+                    contentType: "image/jpeg"
+                )
+            }
+            try await repository.updateOwnedAgentAvatar(agentID: agentID, avatarURL: url)
+            await reload()
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
     /// Updates an agent's stored defaults (workspace, agent_kind, default_agent_type).
     /// Any nil argument leaves the existing value untouched. Refreshes the local cache on success.
     @discardableResult
@@ -284,5 +313,22 @@ public final class ActorStore {
             errorMessage = error.localizedDescription
             return nil
         }
+    }
+
+    /// Client builds `actorID` has reported. Throws instead of setting
+    /// `errorMessage`: the caller shows the failure in its own section, and a
+    /// version lookup failing must not paint the store-wide error.
+    public func clientVersions(actorID: String) async throws -> [ActorClientVersion] {
+        try await repository.listClientVersions(actorID: actorID)
+    }
+
+    /// A single-use `daemon:update` grant for `agentID` in this store's team.
+    /// Owner only — the server answers 403 otherwise.
+    public func daemonUpdateGrant(agentID: String) async throws -> AgentManagementGrant {
+        try await repository.createManagementGrant(
+            agentID: agentID,
+            teamID: teamID,
+            scopes: [AgentManagementGrant.daemonUpdateScope]
+        )
     }
 }

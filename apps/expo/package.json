@@ -24,6 +24,7 @@
     "expo-application": "~57.0.3",
     "expo-audio": "^57.0.5",
     "expo-blur": "~57.0.3",
+    "expo-camera": "~57.0.6",
     "expo-clipboard": "^57.0.2",
     "expo-constants": "~57.0.25",
     "expo-dev-client": "~57.0.22",

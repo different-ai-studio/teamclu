@@ -1,3 +1,4 @@
+import { getAppRdsEvidence, parseRdsWindow } from "../aliyun/rds-diagnostics.js";
 /**
  * The app platform's business operations: create, read, update and delete
  * apps; who may do what to them; deploy, environment, cron, storage, logs and
@@ -63,6 +64,7 @@ import {
 import {
   invalidateAppHosts,
 } from "../../apps-vanity.js";
+import { appFcPage, parseAppFcQuery } from "../../provisioning/app-fc-observability.js";
 import {
   ApiError,
 } from "../../http-utils.js";
@@ -80,6 +82,13 @@ import {
   describeDbError,
   parsePageLimit,
 } from "../../provisioning/app-data-db.js";
+import {
+  type AppDataSqlResult,
+  type AppDataTableDetails,
+  parseAppDataSql,
+  parseAppDataSqlOperationId,
+} from "../../provisioning/app-data-sql-contract.js";
+import type { AppDataSqlRepository } from "../../repository-contract.js";
 import {
   type TeardownAppDeps,
   teardownAppResources,
@@ -120,6 +129,8 @@ import {
   type AppLogKind,
 } from "../../provisioning/app-logs.js";
 import {
+  MAX_MIGRATIONS,
+  MIGRATION_NAME,
   parseAppMigrations,
 } from "../../provisioning/app-migrations.js";
 import {
@@ -288,6 +299,57 @@ async function runAppData<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+// Workbench errors traverse the HTTP adapter and operational logs. Even an
+// ApiError from the engine must use a fixed message and omit its cause/details.
+const APP_SQL_ERRORS = {
+  app_data_query_failed: [502, "the app database rejected the operation"],
+  app_data_unavailable: [503, "the app database is not configured"],
+  app_database_not_provisioned: [409, "the app database is not provisioned"],
+  app_sql_unavailable: [503, "the SQL workbench is not configured for this app"],
+  app_sql_busy: [409, "the SQL workbench is busy"],
+  sql_rejected: [400, "this SQL is outside the supported read-only syntax"],
+  query_rejected: [422, "the app database could not run this query"],
+  query_result_too_large: [422, "the query result exceeds the workbench size limit"],
+  query_cancelled: [409, "the query was cancelled"],
+  query_timeout: [504, "the query exceeded the time limit"],
+  operation_not_running: [404, "the operation is not running"],
+  table_not_found: [404, "no such table in this app"],
+} as const;
+
+function safeAppSqlError(error: unknown): ApiError {
+  const knownCode = error instanceof ApiError && typeof error.code === "string"
+    && Object.hasOwn(APP_SQL_ERRORS, error.code);
+  const timeout = describeDbError(error).sqlstate === "57014";
+  const code = knownCode ? error.code as keyof typeof APP_SQL_ERRORS
+    : timeout ? "query_timeout" : "app_data_query_failed";
+  const [statusCode, message] = APP_SQL_ERRORS[code];
+  return new ApiError(statusCode, code, message);
+}
+
+async function runAuditedAppSql<T>(
+  callerUserId: string,
+  appId: string,
+  operation: "query" | "estimate" | "cancel" | "table_details",
+  execute: () => Promise<T>,
+  resultCounts?: (result: T) => { rowCount: number; truncated: boolean } | undefined,
+): Promise<T> {
+  const started = performance.now();
+  const audit = (status: string, counts?: { rowCount: number; truncated: boolean }) => {
+    console.info("[app-sql] audit", {
+      callerUserId, appId, operation, status, elapsedMs: Math.round(performance.now() - started), ...counts,
+    });
+  };
+  try {
+    const result = await execute();
+    audit(operation === "cancel" ? "requested" : "ok", resultCounts?.(result));
+    return result;
+  } catch (error) {
+    const safe = safeAppSqlError(error);
+    audit(safe.code);
+    throw safe;
+  }
+}
+
 /**
  * Bounds for a log read, applied here rather than trusted from the caller.
  *
@@ -338,11 +400,48 @@ function assertNoUnexpectedOriginEntries(summary: { driftFields: string[] }): vo
 }
 
 
+type AppOrgCatalog = {
+  organization: { id: string; name: string } | null;
+  roles: Array<{ id: string; code: string; name: string; status: string; is_system?: boolean; sort?: number }>;
+};
+
+/**
+ * The app's org and its role catalog, for a caller who sees the app (#2404).
+ *
+ * Read through `amux.app_org_catalog`, which is gated on the app itself
+ * (`caller_apps()`), not on the RLS of `public.orgs` / `public.roles`: on
+ * Belayo those tables carry saas-mono's admin-only policies, so a non-admin
+ * caller (an agent) read no org and an empty catalog. Before migration
+ * 20261213170000 the function does not exist and the caller-scoped reads are
+ * used as before.
+ */
+async function readAppOrgCatalog(supabase: any, appId: string, orgId: string): Promise<AppOrgCatalog> {
+  const { data, error } = await supabase.rpc("app_org_catalog", { p_app_id: appId });
+  if (!error) {
+    if (data == null) throw new ApiError(404, "not_found", "app not found");
+    return {
+      organization: data.organization ?? null,
+      roles: Array.isArray(data.roles) ? data.roles : [],
+    };
+  }
+  if (error.code !== "PGRST202" && error.code !== "42883") throw error;
+  const publicClient = typeof supabase?.schema === "function" ? supabase.schema("public") : supabase;
+  const { data: catalog, error: catalogError } = await publicClient
+    .from("roles").select("id, code, name, status, is_system, sort")
+    .eq("org_id", orgId).order("sort", { ascending: true });
+  if (catalogError) throw catalogError;
+  const { data: org, error: orgError } = await publicClient
+    .from("orgs").select("id, name").eq("id", orgId).maybeSingle();
+  if (orgError) throw orgError;
+  return { organization: org ? { id: org.id, name: org.name } : null, roles: catalog ?? [] };
+}
+
 export function makeAppsRepo(host: any) {
   const {
     supabase, serviceRoleClient, getCurrentUser, forge, appView,
     startDeploy, finalizeDeploy, deployUnavailableReason, gotrue, gotrueUnavailableReason,
     appData, appDataUnavailableReason, appStorage, appStorageUnavailableReason, appLogs, appLogsUnavailableReason,
+    appFcObservability, appLogDestination,
     readRuntimeCatalog, readAppFunction, validateAppOrigin, readAppOriginSecurity,
     applyKeysetCursor, appEnvSecretKind, tenant: tenantFactory, appPlatformFor,
   } = host;
@@ -354,6 +453,7 @@ export function makeAppsRepo(host: any) {
   const defaultPlatform = {
     startDeploy, finalizeDeploy, deployUnavailableReason,
     appData, appDataUnavailableReason, appStorage, appStorageUnavailableReason, appLogs, appLogsUnavailableReason,
+    appFcObservability, appLogDestination,
   };
   function platformFor(app: { infra_profile?: string | null } | null | undefined): typeof defaultPlatform {
     const profile = normalizeInfraProfile(app?.infra_profile);
@@ -365,6 +465,23 @@ export function makeAppsRepo(host: any) {
       appStorageUnavailableReason: reason, appLogsUnavailableReason: reason,
     } as typeof defaultPlatform;
   }
+  async function appLogTargetRow(appId: string) {
+    const { data, error } = await supabase
+      .from("apps")
+      .select("id, infra_profile, slug, app_code, function_naming_mode, type, fc_status, fc_endpoint, fc_function_name")
+      .eq("id", appId)
+      .maybeSingle();
+    if (error) throw error;
+    return data;
+  }
+
+  function logFunctionName(app: any) {
+    validateAllocatedAppIdentity(app);
+    const target = appFunctionTargetFromRow(app);
+    appDeploymentOriginHost(target, app.fc_endpoint, envFor(app));
+    return resolveAppFunctionName({ ...target, fcFunctionName: app.fc_function_name, legacyFallback: "uuid" });
+  }
+
   /** The app's infra environment — its route domain and region — for origin checks. */
   function envFor(app: { infra_profile?: string | null } | null | undefined): NodeJS.ProcessEnv {
     try {
@@ -379,8 +496,8 @@ export function makeAppsRepo(host: any) {
    * no cloud resources anywhere is placed: once a function exists, the column
    * says where, and only an explicit relocation moves it.
    */
-  async function placeFirstDeploy(app: { id: string; org_id?: string | null; infra_profile?: string | null; fc_function_name?: string | null; fc_endpoint?: string | null }) {
-    if (app.fc_function_name || app.fc_endpoint || normalizeInfraProfile(app.infra_profile)) return;
+  async function placeFirstDeploy(app: { id: string; copy_infra_pinned?: boolean; org_id?: string | null; infra_profile?: string | null; fc_function_name?: string | null; fc_endpoint?: string | null }) {
+    if (app.copy_infra_pinned || app.fc_function_name || app.fc_endpoint || normalizeInfraProfile(app.infra_profile)) return;
     const profile = orgInfraProfile(app.org_id);
     if (!profile) return;
     envFor({ infra_profile: profile });
@@ -555,7 +672,7 @@ export function makeAppsRepo(host: any) {
     return out;
   }
 
-  return {
+  const repository = {
     // --- Apps domain (production passthrough) ---
     //
     // With the caller's bearer forwarded, RLS already enforces visibility on
@@ -633,25 +750,18 @@ export function makeAppsRepo(host: any) {
       if (error) throw error;
       if (!raw) throw new ApiError(404, "not_found", "app not found");
       // The app's own org is the catalog (P2.3): seeing the app already means
-      // being a member of that org (amux.caller_apps()), which is also what
-      // `roles_select_org_member` asks — so the caller's token reads it, from
-      // whichever team of the org they are in. `org_id` has been NOT NULL
-      // since 20260924100000.
+      // being a member of that org (amux.caller_apps()), and app_org_catalog
+      // is gated on exactly that — from whichever team of the org the caller
+      // is in. `org_id` has been NOT NULL since 20260924100000.
       const orgId = raw.org_id ?? null;
       let organization: AppAuthInfo["organization"] = null;
       let roles: AppAuthInfo["roles"] = [];
       if (orgId) {
-        const { data: catalog, error: catalogError } = await supabase.schema("public")
-          .from("roles").select("id, code, name, status, is_system, sort")
-          .eq("org_id", orgId).order("sort", { ascending: true });
-        if (catalogError) throw catalogError;
-        const { data: org, error: orgError } = await supabase.schema("public")
-          .from("orgs").select("id, name").eq("id", orgId).maybeSingle();
-        if (orgError) throw orgError;
+        const { organization: org, roles: catalog } = await readAppOrgCatalog(supabase, appId, orgId);
         if (!org) throw new ApiError(503, "app_org_unavailable", "application organization metadata unavailable");
         organization = { id: orgId, name: org.name };
         // System roles first, each group still in sort order, as listOrgRoles.
-        roles = (catalog ?? [])
+        roles = catalog
           .filter((role: any) => role.status === "active")
           .sort((a: any, b: any) => Number(Boolean(b.is_system)) - Number(Boolean(a.is_system)))
           .map(({ id, code, name, status }: any) => ({ id, code, name, status }));
@@ -683,7 +793,20 @@ export function makeAppsRepo(host: any) {
       const fields = await tenant.fields([data]);
       const [extra] = await tenant.decorate([data], fields);
       const permission = await this.resolveAppCallerPermissionForApp(data);
+      let copyPendingMigrationNames: string[] | undefined;
+      if (data.copy_deployment_pending && permission?.level === "admin" && !permission.inherited) {
+        const admin = await serviceRoleClient("review pending copy migrations");
+        const { data: names, error } = await admin.rpc("app_copy_pending_migration_names", {
+          p_app: appId, p_user: permission.callerUserId,
+        });
+        if (error) throw error;
+        if (Array.isArray(names) && names.length <= MAX_MIGRATIONS
+          && names.every(name => typeof name === "string" && MIGRATION_NAME.test(name))) {
+          copyPendingMigrationNames = names;
+        }
+      }
       return { ...appView(data), ...fields[0], canManageDeployment: permission?.level === "admin", ...extra,
+        ...(copyPendingMigrationNames ? { copyPendingMigrationNames } : {}),
         originSecurity: projectOriginSecurity(await readAppOriginSecurity(data)) };
     },
 
@@ -805,6 +928,7 @@ export function makeAppsRepo(host: any) {
       appId: string,
       patch: {
         name?: string;
+        copyDeploymentConfirmed?: unknown;
         visibility?: string;
         provisionStatus?: string;
         /**
@@ -828,34 +952,30 @@ export function makeAppsRepo(host: any) {
         type?: unknown;
       },
     ) {
-      // RLS apps_update_if_creator blocks non-creators: the UPDATE matches zero
-      // rows and .maybeSingle() returns null → surface as null (route 404s).
-      const { data: cur } = await supabase
+      const { data: cur, error: selectError } = await supabase
         .from("apps")
         .select(
           "provision_status, fc_status, name, slug, app_code, uses_app_code_domain, auth_mode, auth_audience, auth_scope, auth_rules, oauth_client_id, oauth_app_id, org_id, custom_domain, deploy_token, deploy_started_at",
         )
         .eq("id", appId)
         .maybeSingle();
-      // Authorize BEFORE any side effect, not after.
-      //
-      // `apps_select_if_visible` lets any teammate read a team-visible app,
-      // while `apps_update_if_creator` gates the write. Running the auth-mode
-      // change first meant a non-creator's PATCH deleted the app's GoTrue
-      // client (a hard DELETE) and its sealed secret with a service-role
-      // client, and only then matched zero rows and answered 404 — the live
-      // app's login destroyed by a request the API called "not found".
-      //
-      // The gate is `admin`, not creator: design §5.2 gives admin grantees
-      // authMode plus deploy, and a grantee who can deploy must also be able to
-      // write `fc_status` back — otherwise their own deploy is stranded at
-      // `awaiting_build` forever with nothing able to report the failure.
-      // Not visible to the caller under `apps_select_if_visible` → 404, and
-      // emphatically no escalation: a row we cannot read is not one we may
-      // write with a service-role client.
+      if (selectError) throw selectError;
+      // RLS decides visibility. Check admin before changing OAuth, secrets,
+      // or other settings that may require a service-role write.
       if (!cur) return null;
-      const callerPermission = await this.resolveAppCallerPermissionForApp({ id: appId });
-      if (callerPermission?.level !== "admin") return null;
+      const callerPermission = await this.requireVisibleAppAdmin({ id: appId });
+      if (Object.hasOwn(patch, "copyDeploymentConfirmed")) {
+        if (callerPermission.inherited) return null;
+        if (patch.copyDeploymentConfirmed !== true || Object.keys(patch).length !== 1) {
+          throw new ApiError(400, "validation_failed", "confirm copy deployment separately with copyDeploymentConfirmed: true");
+        }
+        const admin = await serviceRoleClient("confirm first deployment of a copy");
+        const { data: confirmed, error } = await admin.rpc("confirm_app_copy_deployment", {
+          p_app: appId, p_user: callerPermission.callerUserId,
+        });
+        if (error) throw error;
+        return confirmed === true ? this.getApp(appId) : null;
+      }
       if (patch.fcStatus === "deploy_error") {
         if (!patch.deployToken || patch.deployToken !== cur.deploy_token) {
           throw new ApiError(409, "deploy_token_mismatch", "failure must match the current deployment attempt");
@@ -956,17 +1076,8 @@ export function makeAppsRepo(host: any) {
             // The app's org (P2.3); NOT NULL since 20260924100000.
             const orgId = cur.org_id ?? null;
             if (orgId) {
-              const rolesClient =
-                typeof supabase?.schema === "function"
-                  ? supabase.schema("public")
-                  : supabase;
-              const { data: catalog, error: catalogErr } = await rolesClient
-                .from("roles")
-                .select("code")
-                .eq("org_id", orgId)
-                .eq("status", "active");
-              if (catalogErr) throw catalogErr;
-              const known = new Set((catalog ?? []).map((r: { code: string }) => r.code));
+              const { roles: catalog } = await readAppOrgCatalog(supabase, appId, orgId);
+              const known = new Set(catalog.filter((r) => r.status === "active").map((r) => r.code));
               const unknown = wanted.filter((c) => !known.has(c));
               if (unknown.length > 0) {
                 throw new ApiError(
@@ -1207,13 +1318,15 @@ export function makeAppsRepo(host: any) {
 
     async preflightAppDeploy(appId: string, input: { revision?: string; gitCommitSha?: string; declaration?: unknown; migrationIntent?: boolean }) {
       const { data: found, error } = await supabase.from("apps")
-        .select("id, org_id, infra_profile, slug, app_code, function_naming_mode, fc_function_name, fc_endpoint, env_deployed_at, start_spec, provision_status, deployed_revision, fc_status, deploy_started_at, deploy_token, deploy_attempt_id")
+        .select("id, org_id, infra_profile, copy_infra_pinned, copy_deployment_pending, slug, app_code, function_naming_mode, fc_function_name, fc_endpoint, env_deployed_at, start_spec, provision_status, deployed_revision, fc_status, deploy_started_at, deploy_token, deploy_attempt_id")
         .eq("id", appId).maybeSingle();
       if (error) throw error;
       if (!found) return null;
+      await this.requireVisibleAppAdmin(found);
       const existing = await withRepo(found);
-      const permission = await this.resolveAppCallerPermissionForApp(existing);
-      if (!permission || permission.level !== "admin") return null;
+      if (existing.copy_deployment_pending === true) {
+        throw new ApiError(409, "app_copy_setup_required", "Confirm the copied app's access settings and environment before deployment.");
+      }
       const target = appFunctionTargetFromRow(existing);
       validateAllocatedAppIdentity(existing);
       await placeFirstDeploy(existing);
@@ -1277,7 +1390,7 @@ export function makeAppsRepo(host: any) {
         .select("id").eq("id", appId).maybeSingle();
       if (error) throw error;
       if (!existing) return null;
-      if ((await this.resolveAppCallerPermissionForApp(existing))?.level !== "admin") return null;
+      await this.requireVisibleAppAdmin(existing);
       const admin = await serviceRoleClient("cancel app deployment preflight");
       const cancelled = await lifecycleRpc(admin, "cancel_app_deploy_preflight", { p_app_id: appId, p_token: input.deployToken });
       return { cancelled: cancelled === true };
@@ -1299,14 +1412,16 @@ export function makeAppsRepo(host: any) {
       // app is not visible to the caller → surface null so the route 404s.
       const { data: found, error: selErr } = await supabase
         .from("apps")
-        .select("id, infra_profile, slug, app_code, function_naming_mode, uses_app_code_domain, provision_status, runtime, auth_mode, fc_status, fc_function_name, fc_region, deploy_started_at, deploy_token, deployed_revision")
+        .select("id, infra_profile, copy_deployment_pending, slug, app_code, function_naming_mode, uses_app_code_domain, provision_status, runtime, auth_mode, fc_status, fc_function_name, fc_region, deploy_started_at, deploy_token, deployed_revision")
         .eq("id", appId)
         .maybeSingle();
       if (selErr) throw selErr;
       if (!found) return null;
+      await this.requireVisibleAppAdmin(found);
       const existing = await withRepo(found);
-      const permission = await this.resolveAppCallerPermissionForApp(existing);
-      if (!permission || permission.level !== "admin") return null;
+      if (existing.copy_deployment_pending === true) {
+        throw new ApiError(409, "app_copy_setup_required", "Confirm the copied app's access settings and environment before deployment.");
+      }
       if (!input?.preflightToken || existing.deploy_token !== input.preflightToken) {
         throw new ApiError(409, "preflight_mismatch", "preflight token does not match this app");
       }
@@ -1424,9 +1539,8 @@ export function makeAppsRepo(host: any) {
         .maybeSingle();
       if (selErr) throw selErr;
       if (!found) return null;
+      await this.requireVisibleAppAdmin(found);
       const existing = await withRepo(found);
-      const permission = await this.resolveAppCallerPermissionForApp(existing);
-      if (!permission || permission.level !== "admin") return null;
       if (!existing.deploy_token || existing.deploy_token !== deployToken) {
         throw new ApiError(409, "deploy_token_mismatch", "deployToken does not match the in-progress deploy");
       }
@@ -1621,7 +1735,7 @@ export function makeAppsRepo(host: any) {
     async resolveAppDataTarget(
       appId: string,
       required: "write" | "admin",
-    ): Promise<{ target: AppDataTarget; infraProfile: string | null } | null> {
+    ): Promise<{ target: AppDataTarget; infraProfile: string | null; callerUserId: string } | null> {
       const { data: app, error } = await supabase
         .from("apps")
         .select("id, slug, org_id, type, fc_endpoint, infra_profile")
@@ -1653,7 +1767,11 @@ export function makeAppsRepo(host: any) {
         throw new ApiError(409, "app_org_unknown", "this app is not associated with an org database");
       }
 
-      return { target: { orgId, appId: app.id, slug: app.slug }, infraProfile: app.infra_profile ?? null };
+      return {
+        target: { orgId, appId: app.id, slug: app.slug },
+        infraProfile: app.infra_profile ?? null,
+        callerUserId: permission.callerUserId,
+      };
     },
 
     /** Shared guard: the ops facade is only present when FC has an admin URL. */
@@ -1671,11 +1789,50 @@ export function makeAppsRepo(host: any) {
       return appData;
     },
 
+    async getAppRdsDiagnostics(appId: string, query: { from: unknown; to: unknown }) {
+      const resolved = await this.resolveAppDataTarget(appId, "write");
+      if (!resolved) return null;
+      return getAppRdsEvidence(resolved.target, envFor({ infra_profile: resolved.infraProfile }), parseRdsWindow(query));
+    },
+
     async listAppDataTables(appId: string) {
       const resolved = await this.resolveAppDataTarget(appId, "write");
       if (!resolved) return null;
       const ops = this.requireAppData(resolved.infraProfile);
       return { items: await runAppData(() => ops.listTables(resolved.target)) };
+    },
+
+    async runAppDataSql(appId: string, body: unknown): Promise<AppDataSqlResult | null> {
+      const resolved = await this.resolveAppDataTarget(appId, "write");
+      if (!resolved) return null;
+      const input = parseAppDataSql(body);
+      return runAuditedAppSql<AppDataSqlResult>(
+        resolved.callerUserId, resolved.target.appId, input.mode,
+        () => this.requireAppData(resolved.infraProfile).runSql(resolved.target, resolved.callerUserId, input),
+        (result) => result.mode === "query" ? { rowCount: result.rows.length, truncated: result.truncated } : undefined,
+      );
+    },
+
+    async cancelAppDataSql(appId: string, operationId: string) {
+      const resolved = await this.resolveAppDataTarget(appId, "write");
+      if (!resolved) return null;
+      const id = parseAppDataSqlOperationId(operationId);
+      return runAuditedAppSql(resolved.callerUserId, resolved.target.appId, "cancel", async () => {
+        await this.requireAppData(resolved.infraProfile).cancelSql(resolved.target, resolved.callerUserId, id);
+        return { accepted: true } as const;
+      });
+    },
+
+    async getAppDataTableDetails(appId: string, table: string): Promise<AppDataTableDetails | null> {
+      const resolved = await this.resolveAppDataTarget(appId, "write");
+      if (!resolved) return null;
+      if (typeof table !== "string" || !table.length || Buffer.byteLength(table) > 63 || table.includes("\0")) {
+        throw new ApiError(400, "validation_failed", "table must be a PostgreSQL table name");
+      }
+      return runAuditedAppSql<AppDataTableDetails>(
+        resolved.callerUserId, resolved.target.appId, "table_details",
+        () => this.requireAppData(resolved.infraProfile).readTableDetails(resolved.target, table),
+      );
     },
 
     async readAppDataRows(appId: string, table: string, query: any = {}) {
@@ -1832,13 +1989,58 @@ export function makeAppsRepo(host: any) {
       };
     },
 
+    async getAppFcObservability(appId: string, rawQuery: Parameters<typeof parseAppFcQuery>[0]) {
+      const app = await appLogTargetRow(appId);
+      if (!app) return null;
+      const permission = await this.resolveAppCallerPermissionForApp(app);
+      if (!permission) return null;
+      if (permission.level === "read") {
+        throw new ApiError(403, "app_fc_forbidden", "reading FC telemetry requires write access to this app");
+      }
+
+      const query = parseAppFcQuery(rawQuery);
+      if (!app.fc_status || app.fc_status === "not_deployed") return appFcPage(query, "not_collected");
+      const { appFcObservability, appLogDestination } = platformFor(app);
+      if (!appFcObservability) {
+        throw new ApiError(503, "app_fc_unavailable", "the app's SLS destination is unavailable");
+      }
+      const functionName = logFunctionName(app);
+      try {
+        const page = await appFcObservability(functionName, query);
+        if (page.status !== "no_data" || query.cursor) return page;
+        const provider = await readAppFunction(functionName, appsRegion(envFor(app)), app.infra_profile)
+          .catch((error: unknown) => {
+            // An uninstalled function can still have retained SLS records.
+            if (providerErrorCode(error) === "function_missing") return null;
+            throw error;
+          });
+        if (!provider) return page;
+        const config = provider.logConfig;
+        const enabled = query.kind === "invocations"
+          ? config?.enableRequestMetrics !== false : config?.enableInstanceMetrics === true;
+        if (!config?.project || !config.logstore || !enabled ||
+            (appLogDestination && (config.project !== appLogDestination.project || config.logstore !== appLogDestination.logstore))) {
+          return appFcPage(query, "not_collected");
+        }
+        return page;
+      } catch (e: any) {
+        if (e instanceof ApiError) throw e;
+        const code = String(e?.code ?? "");
+        const status = Number(e?.statusCode ?? e?.data?.statusCode);
+        if (status === 401 || status === 403 || /Unauthorized|Forbidden|AccessDenied|NoPermission/i.test(code)) {
+          throw new ApiError(403, "app_fc_provider_forbidden", "the provider denied access to FC telemetry");
+        }
+        if (/LogStoreNotExist|ProjectNotExist/i.test(code)) return appFcPage(query, "not_collected");
+        if (/IndexConfigNotExist/i.test(code)) {
+          throw new ApiError(503, "app_fc_unavailable", "the app's SLS logstore has no search index");
+        }
+        console.warn("[apps] FC telemetry read failed", code);
+        throw new ApiError(502, "app_fc_failed", "could not read FC telemetry");
+      }
+    },
+
     async getAppLogs(appId: string, query: any = {}) {
-      const { data: app, error } = await supabase
-        .from("apps")
-        .select("id, infra_profile, slug, app_code, function_naming_mode, type, fc_status, fc_endpoint, fc_function_name")
-        .eq("id", appId)
-        .maybeSingle();
-      if (error) throw error;
+      const app = await appLogTargetRow(appId);
       if (!app) return null;
 
       const permission = await this.resolveAppCallerPermissionForApp(app);
@@ -1864,12 +2066,10 @@ export function makeAppsRepo(host: any) {
         );
       }
 
-      validateAllocatedAppIdentity(app);
-      const target = appFunctionTargetFromRow(app);
-      appDeploymentOriginHost(target, app.fc_endpoint, envFor(app));
+      const functionName = logFunctionName(app);
       try {
         return await appLogs({
-          functionName: resolveAppFunctionName({ ...target, fcFunctionName: app.fc_function_name, legacyFallback: "uuid" }),
+          functionName,
           sinceMinutes: parseLogMinutes(query.sinceMinutes),
           limit: parseLogLimit(query.limit),
           kind: parseLogKind(query.kind),
@@ -1924,6 +2124,16 @@ export function makeAppsRepo(host: any) {
       const access = await callerAccess(app.id);
       if (!access) return null;
       return { level: access.level, inherited: access.delegated, callerUserId };
+    },
+
+    /** Call only after a caller-scoped app read has established visibility. */
+    async requireVisibleAppAdmin(app: { id: string }) {
+      const permission = await this.resolveAppCallerPermissionForApp(app);
+      if (permission?.level !== "admin") {
+        throw new ApiError(403, "app_admin_required",
+          "This operation requires app admin access. Ask an app admin to grant access or perform the operation.");
+      }
+      return permission;
     },
 
     /**
@@ -2734,4 +2944,5 @@ export function makeAppsRepo(host: any) {
       }
     },
   };
+  return repository satisfies AppDataSqlRepository;
 }

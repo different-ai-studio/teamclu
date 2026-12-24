@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { isNetworkError } from '@/lib/network-error'
+import { isBrowserFetchFailureMessage, isNetworkError } from '@/lib/network-error'
 
 describe('isNetworkError', () => {
   afterEach(() => {
@@ -23,5 +23,13 @@ describe('isNetworkError', () => {
   it('counts any failure while the machine reports itself offline', () => {
     vi.stubGlobal('navigator', { onLine: false })
     expect(isNetworkError(new Error('Missing auth session access token.'))).toBe(true)
+  })
+
+  it('matches only the fetch rejection text, even while the machine is offline', () => {
+    vi.stubGlobal('navigator', { onLine: false })
+    expect(isBrowserFetchFailureMessage('Failed to fetch')).toBe(true)
+    expect(isBrowserFetchFailureMessage('Load failed')).toBe(true)
+    expect(isBrowserFetchFailureMessage('Missing auth session access token.')).toBe(false)
+    expect(isBrowserFetchFailureMessage('Skill load failed: missing SKILL.md')).toBe(false)
   })
 })

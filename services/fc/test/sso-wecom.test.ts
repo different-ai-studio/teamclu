@@ -9,7 +9,7 @@ import {
   wecomSignature,
   xmlField,
 } from "../src/lib/sso/wecom-crypto.js";
-import { createWecomClient } from "../src/lib/sso/wecom-client.js";
+import { createWecomClient, wecomSilentLoginUrl } from "../src/lib/sso/wecom-client.js";
 import {
   createSsoService,
   isAllowedClientRedirect,
@@ -18,10 +18,12 @@ import {
   type SsoBinding,
   type SsoDirectoryApp,
   type SsoFlow,
+  type SsoServiceDeps,
   type SsoStore,
   type WecomSsoConfig,
 } from "../src/lib/sso/sso-service.js";
-import { readWecomSsoConfig } from "../src/lib/sso/from-env.js";
+import type { WecomLinkFlow } from "../src/lib/sso/wecom-email-link-management.js";
+import { readWecomSsoConfig, ssoServiceFromEnv } from "../src/lib/sso/from-env.js";
 import { handleBusinessApiRequest } from "../src/lib/business-api.js";
 import { ApiError } from "../src/lib/http-utils.js";
 
@@ -79,6 +81,43 @@ test("readWecomSsoConfig: off when unset, off when half-set, on when complete", 
   assert.equal(cfg?.suite.suiteId, "s");
   assert.equal(cfg?.loginSuite, undefined);
   assert.equal(cfg?.installTestMode, true);
+  assert.equal(cfg?.loginTicketRelayUrls, undefined);
+});
+
+test("readWecomSsoConfig: login ticket relay keeps only https URLs", () => {
+  const cfg = readWecomSsoConfig({
+    WECOM_SUITE_ID: "s", WECOM_SUITE_SECRET: "x", WECOM_CALLBACK_TOKEN: "t", WECOM_CALLBACK_AES_KEY: AES_KEY,
+    WECOM_LOGIN_TICKET_RELAY_URLS: " https://api.dev.example.test/v1/auth/sso/wecom/suite-callback , http://plain.test/x, nope ",
+  });
+  assert.deepEqual(cfg?.loginTicketRelayUrls, ["https://api.dev.example.test/v1/auth/sso/wecom/suite-callback"]);
+});
+
+test("the enabled WeCom email flow initializes without a native WebSocket", (t) => {
+  const nativeWebSocket = Object.getOwnPropertyDescriptor(globalThis, "WebSocket");
+  Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: undefined });
+  t.after(() => {
+    if (nativeWebSocket) Object.defineProperty(globalThis, "WebSocket", nativeWebSocket);
+    else Reflect.deleteProperty(globalThis, "WebSocket");
+  });
+
+  const service = ssoServiceFromEnv({
+    supabaseUrl: "https://supabase.example.test",
+    publishableKey: "test-publishable-key",
+    env: {
+      SUPABASE_SERVICE_ROLE_KEY: "test-service-role-key",
+      WECOM_SUITE_ID: SUITE.suiteId,
+      WECOM_SUITE_SECRET: SUITE.suiteSecret,
+      WECOM_CALLBACK_TOKEN: CB.token,
+      WECOM_CALLBACK_AES_KEY: CB.encodingAesKey,
+      WECOM_REDIRECT_BASE_URL: "https://api.dev.example.test",
+      WECOM_EMAIL_LINKING_ENABLED: "1",
+      WECOM_EMAIL_OTP_KEY: "ab".repeat(32),
+      WECOM_EMAIL_SMTP_HOST: "smtp.example.test",
+      WECOM_EMAIL_SMTP_USER: "teamclu@example.test",
+      WECOM_EMAIL_SMTP_PASSWORD: "test-smtp-password",
+    },
+  });
+  assert.ok(service?.wecomLink);
 });
 
 // ── service with an in-memory store ───────────────────────────────────────
@@ -122,9 +161,11 @@ function memoryStore(opts: { managerOrg?: string | null } = {}) {
       return f;
     },
     async sweepExpiredFlows() {},
-    async ensureIdentity({ provider, tenantId, subject }) {
+    async ensureIdentity({ provider, tenantId, subject, expectedOrgId }) {
       const b = bindings.get(`${provider}:${tenantId}`);
-      if (!b) throw new SsoTenantNotBoundError("not bound");
+      if (!b || (expectedOrgId !== undefined && b.orgId !== expectedOrgId)) {
+        throw new SsoTenantNotBoundError("not bound");
+      }
       const k = `${provider}:${tenantId}:${subject}:${b.orgId}`;
       if (!identities.has(k)) identities.set(k, `user-${identities.size + 1}`);
       return identities.get(k)!;
@@ -270,6 +311,10 @@ function fakeWecomFetch(calls: string[] = []) {
       const code = u.searchParams.get("code");
       if (code === "outsider") return json({ errcode: 0, openid: "o1" });
       if (code === "bad") return json({ errcode: 40029, errmsg: "invalid code" });
+      if (code === "extra-email") return json({
+        errcode: 0, corpid: "wwCorp", userid: "enc", open_userid: "open-1",
+        email: "personal@example.test", biz_mail: "employee@example.test",
+      });
       return json({ errcode: 0, corpid: code === "other-corp" ? "wwOther" : "wwCorp", userid: "enc", open_userid: "open-1" });
     }
     if (u.pathname.endsWith("/service/get_pre_auth_code")) return json({ errcode: 0, pre_auth_code: "PRE", expires_in: 1200 });
@@ -281,11 +326,15 @@ function fakeWecomFetch(calls: string[] = []) {
   };
 }
 
-function service(mem = memoryStore(), calls: string[] = [], extra: Partial<WecomSsoConfig> = {}, pending: Promise<unknown>[] = []) {
+function service(
+  mem = memoryStore(), calls: string[] = [], extra: Partial<WecomSsoConfig> = {}, pending: Promise<unknown>[] = [],
+  options: Pick<SsoServiceDeps, "nowMs" | "wecomLink"> = {},
+) {
   mem.tickets.set("wecom:wwsuite", "TICKET");
   mem.tickets.set("wecom:dktemplate", "TICKET");
   let n = 0;
   const svc = createSsoService({
+    ...options,
     background: (_label, task) => { pending.push(task()); },
     store: mem.store,
     wecom: {
@@ -307,6 +356,125 @@ async function startLogin(svc: ReturnType<typeof service>["svc"]) {
   }));
   return url;
 }
+
+test("slow first-time WeCom linking issues a usable Desktop callback or a successful binding recovery page", async () => {
+  const link = { tenantId: "wwCorp", orgId: "org-1", subject: "open-1", linkedAt: "2026-12-13T07:52:11Z", companyName: null };
+  let now = Date.parse(link.linkedAt);
+  const { svc, mem } = service(memoryStore(), [], {}, [], {
+    nowMs: () => now,
+    wecomLink: {
+      currentBinding: async () => link,
+      mappedUser: async () => ({ id: "user-1", linkedAt: link.linkedAt }),
+    } as unknown as SsoServiceDeps["wecomLink"],
+  });
+  const flow = (state: string): WecomLinkFlow => ({
+    id: "email-link", tenant_id: link.tenantId, org_id: link.orgId, subject: link.subject,
+    binding_created_at: link.linkedAt, expires_at: new Date(now + 15 * 60_000).toISOString(),
+    initiated_by: null, browser_hash: null, sso_login_state: state,
+    app_login_state: null, purpose: "link", target_linked_at: null,
+  });
+
+  const state = (await startLogin(svc)).searchParams.get("state")!;
+  now += 9 * 60_000;
+  const linked = await svc.finishWecomLink(flow(state), "user-1");
+  assert.equal(linked.status, 200);
+  assert.equal(linked.headers.get("cache-control"), "no-store");
+  const html = await linked.text();
+  assert.match(html, /企业微信已绑定/);
+  assert.match(html, /重新扫码/);
+  const href = html.match(/href="([^"]*)" target="_blank" rel="noopener noreferrer"/)?.[1];
+  assert.ok(href);
+  const callback = new URL(href.replaceAll("&amp;", "&"));
+  assert.equal(callback.origin, "http://127.0.0.1:5000");
+  assert.equal(callback.searchParams.get("state"), state);
+  const code = callback.searchParams.get("code")!;
+  await svc.exchange({ code, codeVerifier: VERIFIER });
+  assert.deepEqual(mem.minted, ["user-1"]);
+  await assert.rejects(() => svc.exchange({ code, codeVerifier: VERIFIER }), { statusCode: 400 });
+
+  const expiredState = (await startLogin(svc)).searchParams.get("state")!;
+  now += 10 * 60_000;
+  const expired = await svc.finishWecomLink(flow(expiredState), "user-1");
+  assert.equal(expired.status, 200);
+  const recovery = await expired.text();
+  assert.match(recovery, /企业微信已绑定/);
+  assert.match(recovery, /重新扫码。无需再次验证邮箱/);
+  assert.doesNotMatch(recovery, /127\.0\.0\.1|继续登录 Desktop/);
+  assert.equal(mem.flows.get(expiredState)?.codeHash, undefined);
+
+  await mem.store.saveBinding({
+    provider: "wecom", orgId: link.orgId, tenantId: link.tenantId,
+    tenantName: null, permanentCode: "PERM", boundBy: null,
+  });
+  const retryState = (await startLogin(svc)).searchParams.get("state")!;
+  const retried = await svc.handleLoginCallback({ provider: "wecom", code: "retry-scan", state: retryState });
+  assert.ok("redirect" in retried);
+  assert.ok(new URL(retried.redirect).searchParams.get("code"));
+});
+
+test("desktop, app QR and silent login share the provider identity and ignore extra email fields", async () => {
+  const { svc, mem } = service(memoryStore(), [], { loginSuite: { suiteId: "wwlogin", suiteSecret: "login-secret" } });
+  const identityRequests: Parameters<SsoStore["ensureIdentity"]>[0][] = [];
+  const ensureIdentity = mem.store.ensureIdentity;
+  mem.store.ensureIdentity = async (args) => {
+    identityRequests.push(args);
+    return ensureIdentity(args);
+  };
+  // Only the app suite has a ticket initially. QR must ask for the login
+  // suite's ticket while silent auth must continue to use the app suite.
+  await assert.rejects(() => svc.resolveWecomAppIdentity({ orgId: "org-1", mode: "qr", code: "qr-code" }), { statusCode: 503 });
+  mem.tickets.set("wecom:wwlogin", "TICKET");
+  await mem.store.saveBinding({
+    provider: "wecom", orgId: "org-1", tenantId: "wwCorp",
+    tenantName: null, permanentCode: "PERM", boundBy: null,
+  });
+  const state = (await startLogin(svc)).searchParams.get("state")!;
+  const desktop = await svc.handleLoginCallback({ provider: "wecom", code: "extra-email", state });
+  assert.ok("redirect" in desktop);
+  const code = new URL(desktop.redirect).searchParams.get("code");
+  assert.ok(code);
+  await svc.exchange({ code, codeVerifier: VERIFIER });
+
+  const qr = await svc.resolveWecomAppIdentity({ orgId: "org-1", mode: "qr", code: "extra-email" });
+  const silent = await svc.resolveWecomAppIdentity({ orgId: "org-1", mode: "silent", code: "silent-code" });
+  assert.deepEqual(mem.minted, [qr.sub]);
+  assert.deepEqual(silent, qr);
+  assert.equal(mem.identities.size, 1);
+  const providerIdentity = { provider: "wecom", tenantId: "wwCorp", subject: "open-1" };
+  const appIdentity = { ...providerIdentity, expectedOrgId: "org-1" };
+  assert.deepEqual(identityRequests, [providerIdentity, appIdentity, appIdentity]);
+});
+
+test("app WeCom identity resolution rejects visitors and stale or mismatched bindings", async () => {
+  const { svc, mem } = service();
+  const binding = {
+    provider: "wecom", orgId: "org-1", tenantId: "wwCorp",
+    tenantName: null, permanentCode: "PERM", boundBy: null,
+  };
+  await mem.store.saveBinding(binding);
+  await mem.store.saveBinding({ ...binding, orgId: "org-2", tenantId: "wwOther" });
+  const resolve = (code: string) => svc.resolveWecomAppIdentity({ orgId: "org-1", mode: "silent", code });
+  await assert.rejects(() => resolve("outsider"), { statusCode: 403 });
+  await assert.rejects(() => resolve("other-corp"), { statusCode: 403 });
+  await mem.store.deleteBinding("wecom", "wwCorp");
+  await assert.rejects(() => resolve("silent-code"), { statusCode: 403 });
+  await mem.store.saveBinding({ ...binding, orgId: "org-3" });
+  await assert.rejects(() => resolve("silent-code"), { statusCode: 403 });
+  assert.equal(mem.identities.size, 0);
+});
+
+test("app WeCom silent authorization pins the API callback and requests only base identity", () => {
+  const url = new URL(wecomSilentLoginUrl({
+    appId: SUITE.suiteId, state: "0123abcd", redirectUri: "https://api.example.test/v1/auth/sso/wecom/app-callback",
+  }));
+  assert.equal(url.origin + url.pathname, "https://open.weixin.qq.com/connect/oauth2/authorize");
+  assert.equal(url.searchParams.get("appid"), SUITE.suiteId);
+  assert.equal(url.searchParams.get("redirect_uri"), "https://api.example.test/v1/auth/sso/wecom/app-callback");
+  assert.equal(url.searchParams.get("response_type"), "code");
+  assert.equal(url.searchParams.get("scope"), "snsapi_base");
+  assert.equal(url.searchParams.get("state"), "0123abcd");
+  assert.equal(url.hash, "#wechat_redirect");
+});
 
 test("authorize builds the WeCom ServiceApp QR URL and stores a login flow", async () => {
   const { svc, mem } = service();
@@ -480,6 +648,61 @@ test("suite callback: suite_ticket is stored, cancel_auth unbinds", async () => 
   assert.equal(mem.tickets.has("wecom:wwforged"), false);
 });
 
+test("suite callback: the login suite's ticket is relayed as received, and the receiver accepts it", async () => {
+  const LOGIN_CB = { token: "login-token", encodingAesKey: "b".repeat(43) };
+  const LOGIN_SUITE = { suiteId: "wwloginsuite", suiteSecret: "loginsecret" };
+  const RELAY = "https://api.dev.example.test/v1/auth/sso/wecom/suite-callback";
+  const sent: { url: string; body: string }[] = [];
+  const pending: Promise<unknown>[] = [];
+  const mem = memoryStore();
+  const prod = createSsoService({
+    background: (_label, task) => { pending.push(task()); },
+    relayFetch: (async (url: string, init: any) => { sent.push({ url, body: init.body }); return new Response("success"); }) as any,
+    store: mem.store,
+    wecom: {
+      config: { suite: SUITE, loginSuite: LOGIN_SUITE, callback: CB, loginCallback: LOGIN_CB, loginTicketRelayUrls: [RELAY] },
+      client: createWecomClient({ fetchImpl: fakeWecomFetch([]) as any, loadSuiteTicket: (s) => mem.store.loadSuiteTicket("wecom", s) }),
+    },
+    refreshSession: async () => ({}),
+  });
+  const sign = (xml: string, key: typeof CB, receiveId: string) => {
+    const encrypt = encryptWecomMessage(key, xml, receiveId);
+    return {
+      query: new URLSearchParams({ timestamp: "7", nonce: "nn", msg_signature: wecomSignature(key.token, "7", "nn", encrypt) }),
+      body: `<xml><ToUserName><![CDATA[${receiveId}]]></ToUserName><Encrypt><![CDATA[${encrypt}]]></Encrypt></xml>`,
+    };
+  };
+
+  // The app's own ticket and other events stay on this deployment.
+  const appTicket = sign("<xml><SuiteId>wwsuite</SuiteId><InfoType>suite_ticket</InfoType><SuiteTicket>APP</SuiteTicket></xml>", CB, "wwsuite");
+  await prod.handleSuiteCallback({ method: "POST", query: appTicket.query, body: appTicket.body });
+  await Promise.all(pending);
+  assert.equal(sent.length, 0);
+
+  const loginTicket = sign("<xml><SuiteId>wwloginsuite</SuiteId><InfoType>suite_ticket</InfoType><SuiteTicket>LT</SuiteTicket></xml>", LOGIN_CB, "wwloginsuite");
+  assert.equal((await prod.handleSuiteCallback({ method: "POST", query: loginTicket.query, body: loginTicket.body })).text, "success");
+  await Promise.all(pending);
+  assert.equal(mem.tickets.get("wecom:wwloginsuite"), "LT");
+  assert.equal(sent.length, 1);
+  const forwarded = new URL(sent[0].url);
+  assert.equal(forwarded.origin + forwarded.pathname, RELAY);
+  assert.equal(sent[0].body, loginTicket.body);
+
+  // A deployment with its own app but the same login key pair stores it.
+  const devMem = memoryStore();
+  const dev = createSsoService({
+    store: devMem.store,
+    wecom: {
+      config: { suite: { suiteId: "wwdevsuite", suiteSecret: "d" }, loginSuite: LOGIN_SUITE, callback: { token: "dev-token", encodingAesKey: "c".repeat(43) }, loginCallback: LOGIN_CB },
+      client: createWecomClient({ fetchImpl: fakeWecomFetch([]) as any, loadSuiteTicket: (s) => devMem.store.loadSuiteTicket("wecom", s) }),
+    },
+    refreshSession: async () => ({}),
+  });
+  const res = await dev.handleSuiteCallback({ method: "POST", query: forwarded.searchParams, body: sent[0].body });
+  assert.equal(res.text, "success");
+  assert.equal(devMem.tickets.get("wecom:wwloginsuite"), "LT");
+});
+
 test("no suite_ticket yet → 503 naming the callback", async () => {
   const mem = memoryStore();
   const svc = createSsoService({
@@ -527,6 +750,28 @@ test("routes: authorize 302s to WeCom; exchange returns the session", async () =
   }, deps);
   assert.equal(ex.statusCode, 200);
   assert.equal(JSON.parse(ex.body).access_token, "at-for-rt-user-1");
+});
+
+test("routes: WeCom application callback goes to the configured login hostname", async () => {
+  const request = {
+    httpMethod: "GET", path: "/v1/auth/sso/wecom/app-callback",
+    queryParameters: { code: "provider-code", state: "app-state" },
+    headers: { host: "api.example.test" }, body: null,
+  };
+  const expected = "https://login.example.test/oauth/wecom/complete?handoff=opaque";
+  const result = await handleBusinessApiRequest(request, routeDeps({
+    wecomApps: {
+      async callback(state: string, code: string) {
+        assert.equal(state, "app-state");
+        assert.equal(code, "provider-code");
+        return expected;
+      },
+    },
+  }));
+  assert.equal(result.statusCode, 302);
+  assert.equal((result.headers as any).Location, expected);
+  const inactive = await handleBusinessApiRequest(request, routeDeps({ wecomApps: null }));
+  assert.equal(inactive.statusCode, 501);
 });
 
 test("routes: suite callback POST answers plain-text success", async () => {

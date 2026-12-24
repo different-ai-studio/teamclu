@@ -13,7 +13,13 @@ describe('sectionModeFor', () => {
 
   it('leaves the other sections as they were', () => {
     expect(sectionModeFor({ kind: 'teamShare', section: 'skills' })).toBe('skills')
+    expect(sectionModeFor({ kind: 'teamShare', section: 'packs' })).toBe('packs')
     expect(sectionModeFor({ kind: 'actors' })).toBe('actors')
     expect(sectionModeFor({ kind: 'all' })).toBeNull()
+  })
+
+  it('gives the conversation back when capability packs are off', () => {
+    expect(sectionModeFor({ kind: 'teamShare', section: 'packs' }, true, false)).toBeNull()
+    expect(sectionModeFor({ kind: 'teamShare', section: 'skills' }, true, false)).toBe('skills')
   })
 })

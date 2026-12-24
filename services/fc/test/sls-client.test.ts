@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   accountIdFromFcEndpoint,
   defaultSlsProject,
+  makeSlsOps,
   resolveAppsSls,
   resolveSlsAccountId,
 } from "../src/lib/app-platform/aliyun/sls.js";
@@ -82,4 +83,24 @@ test("the logstore defaults, and the error names every source", () => {
   for (const v of ["APPS_SLS_PROJECT", "ALIYUN_ACCOUNT_ID", "APPS_FC_ENDPOINT", "ROLE_ARN"]) {
     assert.ok(err.includes(v), `error should name ${v}: ${err}`);
   }
+});
+
+test("FC telemetry fetch preserves raw pagination and SLS completeness", async () => {
+  const row = { __topic__: "FCInstanceEvents:/a-app", instanceID: "c-one" };
+  const ops = makeSlsOps({
+    async getLogs(project: string, logstore: string, query: any) {
+      assert.equal(project, "test-project");
+      assert.equal(logstore, "app-logs");
+      assert.equal(query.topic, row.__topic__);
+      assert.equal(query.query, "*");
+      assert.equal(query.offset, 150);
+      assert.equal(query.reverse, true);
+      assert.equal(query.line, 100);
+      return { body: { data: [row], meta: { progress: "Incomplete" } } };
+    },
+  }, { project: "test-project", logstore: "app-logs", region: "cn-shenzhen" });
+  const result = await ops.fetchLogPage({
+    topic: row.__topic__, from: 1796982000, to: 1796982100, line: 100, offset: 150,
+  });
+  assert.deepEqual(result, { rows: [row], complete: false });
 });

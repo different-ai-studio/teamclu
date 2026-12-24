@@ -37,6 +37,9 @@ public struct SettingsView: View {
     @State private var memberDefaultAgentSaveError: String?
 
     @State private var showSignOutConfirm = false
+    /// The team-shared agent the owner asked to make personal, pending the
+    /// confirmation (it revokes every teammate's access).
+    @State private var agentToMakePersonal: ConnectedAgent?
     @State private var showPendingInvites = false
     @State private var showEditProfileSheet = false
     @State private var showTeamSwitchSheet = false
@@ -254,10 +257,13 @@ public struct SettingsView: View {
 
     private var connectedAgentsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SettingsSectionLabel(String(localized: "Connected personal agents"))
+            SettingsSectionLabel(String(localized: "My agents"))
             VStack(spacing: 0) {
                 if let store = connectedAgentsStore {
-                    let personalAgents = store.agents.filter { $0.visibility == "personal" }
+                    // Personal agents shared with me, plus every agent I own —
+                    // including team-shared ones, so an owner can take one back
+                    // (a daemon that joined by invite link starts team-shared).
+                    let personalAgents = store.agents.filter { $0.visibility == "personal" || $0.isOwner }
                     if personalAgents.isEmpty && !store.isLoading {
                         emptyAgentsRow
                     } else {
@@ -319,11 +325,34 @@ public struct SettingsView: View {
             }
             Spacer(minLength: 8)
             if agent.isOwner {
-                Button("Share to team") {
-                    Task { await connectedAgentsStore?.shareToTeam(agentID: agent.id) }
+                if agent.visibility == "team" {
+                    Button("Make personal") { agentToMakePersonal = agent }
+                        .buttonStyle(.borderless)
+                        .font(.system(size: 13, weight: .semibold))
+                        .accessibilityIdentifier("settings.agent.makePersonal")
+                        .confirmationDialog(
+                            "Make this agent personal?",
+                            isPresented: Binding(
+                                get: { agentToMakePersonal?.id == agent.id },
+                                set: { if !$0 { agentToMakePersonal = nil } }
+                            ),
+                            titleVisibility: .visible
+                        ) {
+                            Button("Make personal", role: .destructive) {
+                                Task { await connectedAgentsStore?.makePersonal(agentID: agent.id) }
+                            }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text("Teammates lose access to this agent. You can share it again later.")
+                        }
+                } else {
+                    Button("Share to team") {
+                        Task { await connectedAgentsStore?.shareToTeam(agentID: agent.id) }
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 13, weight: .semibold))
+                    .accessibilityIdentifier("settings.agent.shareToTeam")
                 }
-                .buttonStyle(.borderless)
-                .font(.system(size: 13, weight: .semibold))
             }
             Text(isOnline ? "Online" : "Offline")
                 .font(.system(size: 13))
@@ -1002,8 +1031,10 @@ private struct EditProfileSheet: View {
         guard let item else { return }
         do {
             guard let data = try await item.loadTransferable(type: Data.self),
-                  let image = UIImage(data: data),
-                  let jpeg = image.jpegData(compressionQuality: 0.82) else {
+                  // Uploaded at 1024px, not the camera's 12MP: every avatar
+                  // anyone draws starts from this file.
+                  let jpeg = AvatarImagePreparation.uploadJPEG(from: data),
+                  let image = UIImage(data: jpeg) else {
                 errorMessage = String(localized: "Could not load that image.")
                 return
             }
@@ -1069,13 +1100,8 @@ struct ProfileAvatarView: View {
         ZStack {
             Circle().fill(Color.amux.cinnabar)
             if let avatarURL, let url = URL(string: avatarURL) {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image.resizable().scaledToFill()
-                    default:
-                        initialsText
-                    }
+                RemoteAvatarImage(url: url, pointSize: size) {
+                    initialsText
                 }
             } else {
                 initialsText

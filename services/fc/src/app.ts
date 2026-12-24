@@ -1,3 +1,5 @@
+import type { AppCopyTick } from "./lib/app-copy/runtime.js";
+import type { WecomAppFlow } from "./lib/sso/wecom-app-flow.js";
 import { wecomDomainVerifyBody } from "./lib/sso/domain-verify.js";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
@@ -26,8 +28,12 @@ import { renderJoinLinkPage } from "./lib/join-link-page.js";
 import { renderLoginHandoffPage } from "./lib/login-handoff-page.js";
 import { DEFAULT_DESKTOP_DOWNLOAD_URL } from "./lib/routes/config.js";
 import { requestOrigin } from "./lib/team-llm-defaults.js";
+import { renderDeviceLoginPage } from "./lib/device-login-page.js";
 
 export type AppDeps = {
+  /** App-copy discovery and enqueue require a configured background worker. */
+  appCopyAvailable?: () => boolean;
+  appCopyTick?: AppCopyTick;
   createRepository: (args: { accessToken: string }) => unknown;
   createAuthRepository: () => unknown;
   createSystemRepository?: () => unknown | Promise<unknown>;
@@ -35,6 +41,7 @@ export type AppDeps = {
   lookupVanityApp?: LookupVanityApp;
   /** Resolves an app id for the central login service; same injection reason. */
   lookupLoginApp?: LookupLoginApp;
+  wecomApps?: () => WecomAppFlow | null;
   /**
    * Resolves the visitor's identity row in the app's tenant org, for role /
    * legacy-org checks.
@@ -135,6 +142,7 @@ export function createApp(deps: AppDeps): Hono {
       if (!isLoginHost(vanityRequestHost(c))) return next();
       const res = await handleLoginRequest(c.req.raw, {
         lookupApp,
+        wecomApps: deps.wecomApps?.(),
         createAuthRepository: deps.createAuthRepository,
         resolveTenantIdentity: deps.resolveTenantIdentity,
         secureCookies: forwardedProto(c) === "https",
@@ -222,6 +230,7 @@ export function createApp(deps: AppDeps): Hono {
       const path = new URL(c.req.url).pathname;
       if (isActionGatewayPath(path)) {
         return handleActionGateway(c.req.raw, target, {
+          checkWecomLink: async (userId, scope) => (await deps.wecomApps?.()?.checkLink?.(userId, scope)) ?? false,
           resolveRoleIdentities: deps.resolveRoleIdentities ?? (async () => []),
           resolveVisitorRoles: deps.resolveVisitorRoles ?? (async () => []),
           secureCookies: forwardedProto(c) === "https",
@@ -237,6 +246,9 @@ export function createApp(deps: AppDeps): Hono {
       // on a plain-HTTP response, and the redirect is what guarantees the
       // login round trip happens over TLS.
       const gate = await applyAuthGate(c.req.raw, target, {
+        consumeWecomAppCode: async (jti, expiresAt, scope) =>
+          (await deps.wecomApps?.()?.consumeAppCode(jti, expiresAt, scope)) ?? false,
+        checkWecomLink: async (userId, scope) => (await deps.wecomApps?.()?.checkLink?.(userId, scope)) ?? false,
         resolveRoleIdentities: deps.resolveRoleIdentities ?? (async () => []),
         resolveVisitorRoles: deps.resolveVisitorRoles ?? (async () => []),
         secureCookies: forwardedProto(c) === "https",
@@ -297,7 +309,7 @@ export function createApp(deps: AppDeps): Hono {
 
   // /v1 business routes — registered through the adapter so routes/*.ts are unchanged.
   const v1Router = createHonoRouterAdapter(app, deps);
-  registerAllRoutes(v1Router as any);
+  registerAllRoutes(v1Router as any, deps.appCopyAvailable, deps.appCopyTick);
 
   // Public join page — registered before the non-v1 limiter so a WeChat group
   // that shares one address cannot 429 the HTML itself. /join/ is also skipped
@@ -385,6 +397,13 @@ export function createApp(deps: AppDeps): Hono {
       }
       throw err;
     }
+  });
+
+  // Device-login QR landing page (#2322): what WeChat / the system camera open
+  // when they scan the desktop's sign-in QR code. Never claims the code.
+  app.get("/device-login", (c) => {
+    const page = renderDeviceLoginPage({ code: c.req.query("code") ?? null, userAgent: c.req.header("user-agent") });
+    return c.html(page.html, page.status as 200 | 404, { "Cache-Control": "no-store" });
   });
 
   // Rate limit everything that is NOT /v1 (mirrors old index.ts). /sync/* is

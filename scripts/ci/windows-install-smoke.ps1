@@ -198,3 +198,7 @@ if ($failures.Count -gt 0) {
   exit 1
 }
 Write-Host "`nAll Windows install smoke checks passed."
+# Exit explicitly: pwsh otherwise returns the last native $LASTEXITCODE, and the
+# best-effort `taskkill` cleanup above exits non-zero when the process is
+# already gone (left over whenever the agent turn is skipped).
+exit 0

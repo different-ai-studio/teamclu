@@ -100,3 +100,37 @@ export function resolveInitialAgentType(
   if (offered.length === 0) return preferred;
   return offered.includes(preferred) ? preferred : offered[0];
 }
+
+/**
+ * Wire values for `RuntimeStartRequest.permission_mode` — the desktop's
+ * "询问 / 完全访问" switch. `default` asks before each tool call.
+ */
+export type PermissionMode = "default" | "full_access";
+
+export const PERMISSION_MODE_ORDER: readonly PermissionMode[] = ["default", "full_access"];
+
+/**
+ * What a workspace picker shows for one row: the full path. Two checkouts
+ * that end in the same folder name (`~/a/app`, `~/b/app`) are otherwise
+ * indistinguishable, so the name is only a fallback for a row with no path.
+ */
+export function workspacePathLabel(workspace: {
+  id: string;
+  path?: string | null;
+  name?: string | null;
+}): string {
+  return workspace.path?.trim() || workspace.name?.trim() || workspace.id;
+}
+
+/**
+ * The model the config sheet opens on: the caller's preference when the
+ * agent's catalog still offers it, otherwise none (the agent's default).
+ */
+export function initialModelId(
+  preferred: string | null | undefined,
+  models: ReadonlyArray<{ id: string }>,
+): string | null {
+  const id = preferred?.trim();
+  if (!id) return null;
+  return models.some((model) => model.id === id) ? id : null;
+}

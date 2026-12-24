@@ -504,8 +504,43 @@ type WsSink = Arc<
 
 pub const WECOM_WS_ENDPOINT: &str = "wss://openws.work.weixin.qq.com";
 const HEARTBEAT_INTERVAL_SECS: u64 = 30;
-#[allow(dead_code)]
+/// How long to wait for the ping ack (`errcode: 0` with the same `req_id`).
 const HEARTBEAT_TIMEOUT_SECS: u64 = 6;
+/// Consecutive missed ping acks before the socket is treated as dead.
+const MAX_MISSED_HEARTBEAT_ACKS: u32 = 2;
+/// Fallback when the read half stays blocked: reconnect if no inbound frame
+/// arrives for three heartbeat intervals (~90s, inside the 1–2 min target).
+const INBOUND_IDLE_TIMEOUT_SECS: u64 = HEARTBEAT_INTERVAL_SECS * 3;
+
+/// Heartbeat and idle timings for one WeCom long connection.
+///
+/// Production uses the constants above. Tests inject shorter values so a
+/// silent peer is detected in milliseconds rather than minutes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WeComLinkTimings {
+    heartbeat_interval: Duration,
+    heartbeat_timeout: Duration,
+    inbound_idle_timeout: Duration,
+    max_missed_acks: u32,
+}
+
+impl Default for WeComLinkTimings {
+    fn default() -> Self {
+        Self {
+            heartbeat_interval: Duration::from_secs(HEARTBEAT_INTERVAL_SECS),
+            heartbeat_timeout: Duration::from_secs(HEARTBEAT_TIMEOUT_SECS),
+            inbound_idle_timeout: Duration::from_secs(INBOUND_IDLE_TIMEOUT_SECS),
+            max_missed_acks: MAX_MISSED_HEARTBEAT_ACKS,
+        }
+    }
+}
+
+/// Why the heartbeat task asked the main loop to drop the socket.
+#[derive(Debug, Clone)]
+enum WeComLinkFault {
+    HeartbeatSendFailed(String),
+    HeartbeatAckTimeout { missed: u32 },
+}
 
 /// Pending WebSocket response channels, keyed by req_id.
 /// Used for request–response patterns (e.g. media upload) over the multiplexed WS.
@@ -633,6 +668,10 @@ pub struct WeComGateway {
     /// upgrades this weak ref to piggyback onto an open stream instead of
     /// firing `aibot_send_msg` that WeCom drops while the bubble is live.
     live_driver: Arc<RwLock<Weak<WeComDriver>>>,
+    /// Long-connection URL. Production is [`WECOM_WS_ENDPOINT`]; tests point
+    /// this at a local mock server.
+    ws_endpoint: Arc<RwLock<String>>,
+    link_timings: Arc<RwLock<WeComLinkTimings>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1091,6 +1130,18 @@ impl driver::ChannelDriver for WeComDriver {
         wecom_caps()
     }
 
+    /// A bot left in the fleet with `enabled = false` stays connected so it
+    /// can say so. Storing the message and then not starting a turn is what
+    /// left the old session full of unanswered DMs.
+    async fn decline_inbound(&self, _conversation: &driver::Conversation) -> Option<String> {
+        let enabled = self.gateway.config.read().await.enabled;
+        if enabled {
+            None
+        } else {
+            Some(i18n::t(i18n::MsgKey::BotDisabled, i18n::locale()))
+        }
+    }
+
     fn binding(&self, conversation: &driver::Conversation) -> String {
         // WSS smart-bot only exposes bot_id, so it fills both the corp and the
         // agent slot — the same shape the pre-driver code built.
@@ -1209,7 +1260,8 @@ impl driver::ChannelDriver for WeComDriver {
             {
                 return Ok(driver::DeliveryId(format!("notice-on-stream:{chatid}")));
             }
-            self.gateway
+            let _ = self
+                .gateway
                 .send_chat_message(chatid, chat_type, &msg.text)
                 .await
                 .map_err(driver::DriverError::Transport)?;
@@ -1221,7 +1273,8 @@ impl driver::ChannelDriver for WeComDriver {
         // A finished one-shot reply (a command answer, an error). Sent as
         // markdown so a reply containing a list or a code block renders as one.
         if !msg.text.trim().is_empty() {
-            self.gateway
+            let _ = self
+                .gateway
                 .send_chat_message(chatid, chat_type, &msg.text)
                 .await
                 .map_err(driver::DriverError::Transport)?;
@@ -1565,7 +1618,7 @@ impl WeComDriver {
                     .send_chat_message(chatid, chat_type, wecom_delivery::FALLBACK_SEE_SESSION)
                     .await
                 {
-                    Ok(()) => Ok(()),
+                    Ok(_) => Ok(()),
                     Err(fb) => {
                         eprintln!("[WeCom] fallback notice also failed: {fb}");
                         // Session already has the reply; do not fail the turn.
@@ -1815,6 +1868,45 @@ fn slash_token_start(text: &str) -> Option<usize> {
     None
 }
 
+/// Whether a proactive WeCom send reached the long connection.
+///
+/// `Queued` is an accepted outbox item, not an acknowledgement. Callers that
+/// only check `Ok` will report a message as delivered while it is still
+/// waiting for reconnect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProactiveDelivery {
+    Sent,
+    Queued,
+}
+
+impl ProactiveDelivery {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sent => "sent",
+            Self::Queued => "queued",
+        }
+    }
+}
+
+/// Transport, timeout, and conflict go to the outbox. A rejection or a rate
+/// limit that already exhausted its in-attempt retry does not: those are
+/// answers from WeCom, not a dead socket.
+fn is_outbox_failure(err: &SendError) -> bool {
+    matches!(
+        err,
+        SendError::Transport(_) | SendError::Timeout | SendError::Conflict
+    )
+}
+
+#[cfg(test)]
+fn proactive_delivery_after(result: Result<(), SendError>) -> Result<ProactiveDelivery, SendError> {
+    match result {
+        Ok(()) => Ok(ProactiveDelivery::Sent),
+        Err(e) if is_outbox_failure(&e) => Ok(ProactiveDelivery::Queued),
+        Err(e) => Err(e),
+    }
+}
+
 impl WeComGateway {
     pub fn new(
         agent: Arc<dyn AgentHandle>,
@@ -1842,7 +1934,33 @@ impl WeComGateway {
             pending_responses: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
             outbox: WeComOutbox::new(),
             live_driver: Arc::new(RwLock::new(Weak::new())),
+            ws_endpoint: Arc::new(RwLock::new(WECOM_WS_ENDPOINT.to_string())),
+            link_timings: Arc::new(RwLock::new(WeComLinkTimings::default())),
         }
+    }
+
+    async fn note_inbound_frame(&self) {
+        let mut status = self.status.write().await;
+        status.last_frame_at = Some(chrono::Utc::now().to_rfc3339());
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn configure_test_link(&self, endpoint: String, timings: WeComLinkTimings) {
+        *self.ws_endpoint.write().await = endpoint;
+        *self.link_timings.write().await = timings;
+    }
+
+    /// Run the reconnect loop without touching the process-wide active gateway
+    /// slot, so link tests can run without `start()`.
+    #[cfg(test)]
+    pub(crate) async fn run_loop_for_test(
+        &self,
+        bot_id: String,
+        secret: String,
+        shutdown_rx: oneshot::Receiver<()>,
+    ) {
+        *self.is_running.write().await = true;
+        self.run_gateway_loop(bot_id, secret, shutdown_rx).await;
     }
 
     /// Remember the driver the core pipeline is using so proactive MCP sends
@@ -1997,9 +2115,11 @@ impl WeComGateway {
         use futures_util::{SinkExt, StreamExt};
         use tokio_tungstenite::connect_async;
 
-        println!("[WeCom] Connecting to {}", WECOM_WS_ENDPOINT);
+        let endpoint = self.ws_endpoint.read().await.clone();
+        let timings = *self.link_timings.read().await;
+        println!("[WeCom] Connecting to {}", endpoint);
 
-        let (ws_stream, _) = connect_async(WECOM_WS_ENDPOINT)
+        let (ws_stream, _) = connect_async(&endpoint)
             .await
             .map_err(|e| format!("WebSocket connect failed: {}", e))?;
 
@@ -2046,6 +2166,8 @@ impl WeComGateway {
             let mut s = self.status.write().await;
             s.bot_id = Some(bot_id.to_string());
         }
+        self.note_inbound_frame().await;
+        let mut last_inbound = Instant::now();
 
         // Heartbeat task
         let ws_sink = Arc::new(tokio::sync::Mutex::new(ws_sink));
@@ -2056,22 +2178,91 @@ impl WeComGateway {
         });
         let ws_sink_hb = Arc::clone(&ws_sink);
         let (hb_shutdown_tx, mut hb_shutdown_rx) = mpsc::channel::<()>(1);
+        let (hb_fault_tx, mut hb_fault_rx) = mpsc::channel::<WeComLinkFault>(1);
+        let heartbeat_gateway = self.clone();
 
         let heartbeat_handle = tokio::spawn(async move {
+            let mut missed_acks = 0u32;
             loop {
                 tokio::select! {
-                    _ = tokio::time::sleep(std::time::Duration::from_secs(HEARTBEAT_INTERVAL_SECS)) => {
+                    _ = tokio::time::sleep(timings.heartbeat_interval) => {
                         use futures_util::SinkExt;
+                        let req_id = uuid::Uuid::new_v4().to_string();
                         let ping_json = serde_json::json!({
                             "cmd": "ping",
-                            "headers": { "req_id": uuid::Uuid::new_v4().to_string() }
+                            "headers": { "req_id": req_id }
                         });
                         let ping = tokio_tungstenite::tungstenite::Message::Text(
                             ping_json.to_string().into(),
                         );
-                        if let Err(e) = ws_sink_hb.lock().await.send(ping).await {
-                            eprintln!("[WeCom] Heartbeat ping failed: {}", e);
-                            break;
+                        let (ack_tx, ack_rx) = oneshot::channel();
+                        heartbeat_gateway
+                            .pending_responses
+                            .lock()
+                            .await
+                            .insert(req_id.clone(), ack_tx);
+
+                        let send_result = tokio::time::timeout(timings.heartbeat_timeout, async {
+                            ws_sink_hb.lock().await.send(ping).await
+                        })
+                        .await;
+                        match send_result {
+                            Ok(Ok(())) => {}
+                            Ok(Err(e)) => {
+                                heartbeat_gateway
+                                    .pending_responses
+                                    .lock()
+                                    .await
+                                    .remove(&req_id);
+                                let message = format!("Heartbeat ping failed: {e}");
+                                eprintln!("[WeCom] {message}; closing connection so the gateway can reconnect");
+                                let _ = hb_fault_tx
+                                    .send(WeComLinkFault::HeartbeatSendFailed(message))
+                                    .await;
+                                break;
+                            }
+                            Err(_) => {
+                                heartbeat_gateway
+                                    .pending_responses
+                                    .lock()
+                                    .await
+                                    .remove(&req_id);
+                                let message = "Heartbeat ping send timed out".to_string();
+                                eprintln!("[WeCom] {message}; closing connection so the gateway can reconnect");
+                                let _ = hb_fault_tx
+                                    .send(WeComLinkFault::HeartbeatSendFailed(message))
+                                    .await;
+                                break;
+                            }
+                        }
+
+                        match tokio::time::timeout(timings.heartbeat_timeout, ack_rx).await {
+                            Ok(Ok(_)) => {
+                                missed_acks = 0;
+                            }
+                            _ => {
+                                heartbeat_gateway
+                                    .pending_responses
+                                    .lock()
+                                    .await
+                                    .remove(&req_id);
+                                missed_acks = missed_acks.saturating_add(1);
+                                eprintln!(
+                                    "[WeCom] Heartbeat ack timeout ({missed_acks}/{})",
+                                    timings.max_missed_acks
+                                );
+                                if missed_acks >= timings.max_missed_acks {
+                                    eprintln!(
+                                        "[WeCom] Heartbeat ack missed {missed_acks} times; closing connection so the gateway can reconnect"
+                                    );
+                                    let _ = hb_fault_tx
+                                        .send(WeComLinkFault::HeartbeatAckTimeout {
+                                            missed: missed_acks,
+                                        })
+                                        .await;
+                                    break;
+                                }
+                            }
                         }
                     }
                     _ = hb_shutdown_rx.recv() => {
@@ -2081,12 +2272,19 @@ impl WeComGateway {
             }
         });
 
-        // Main event loop
+        // Main event loop. A half-open socket can leave `ws_stream.next()`
+        // pending forever, so idle and heartbeat faults are selected alongside
+        // the read instead of waiting for Close / Err / None.
         let exit_reason = loop {
+            let idle_wait = timings
+                .inbound_idle_timeout
+                .saturating_sub(last_inbound.elapsed());
             tokio::select! {
                 msg = ws_stream.next() => {
                     match msg {
                         Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) => {
+                            last_inbound = Instant::now();
+                            self.note_inbound_frame().await;
                             let ws_sink_clone = Arc::clone(&ws_sink);
                             // Spawn message handling as a separate task so we don't block the WS loop
                             // (same pattern as Feishu gateway)
@@ -2095,8 +2293,11 @@ impl WeComGateway {
                                 gateway.handle_ws_message(&text, ws_sink_clone).await;
                             });
                         }
-                        Some(Ok(tokio_tungstenite::tungstenite::Message::Pong(_))) => {
-                            // Heartbeat pong received
+                        Some(Ok(tokio_tungstenite::tungstenite::Message::Ping(_)))
+                        | Some(Ok(tokio_tungstenite::tungstenite::Message::Pong(_)))
+                        | Some(Ok(tokio_tungstenite::tungstenite::Message::Binary(_))) => {
+                            last_inbound = Instant::now();
+                            self.note_inbound_frame().await;
                         }
                         Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_))) => {
                             println!("[WeCom] WebSocket closed by server");
@@ -2110,8 +2311,29 @@ impl WeComGateway {
                             println!("[WeCom] WebSocket stream ended");
                             break WsExitReason::Disconnected;
                         }
-                        _ => {} // Ignore binary, etc.
+                        _ => {} // Ignore Frame, etc.
                     }
+                }
+                fault = hb_fault_rx.recv() => {
+                    match fault {
+                        Some(WeComLinkFault::HeartbeatSendFailed(message)) => {
+                            eprintln!("[WeCom] Main loop exiting after heartbeat send failure: {message}");
+                        }
+                        Some(WeComLinkFault::HeartbeatAckTimeout { missed }) => {
+                            eprintln!("[WeCom] Main loop exiting after {missed} missed heartbeat acks");
+                        }
+                        None => {
+                            eprintln!("[WeCom] Heartbeat task ended without a shutdown signal");
+                        }
+                    }
+                    break WsExitReason::Disconnected;
+                }
+                _ = tokio::time::sleep(idle_wait) => {
+                    eprintln!(
+                        "[WeCom] No inbound frame for {}s; closing connection so the gateway can reconnect",
+                        timings.inbound_idle_timeout.as_secs()
+                    );
+                    break WsExitReason::Disconnected;
                 }
                 _ = &mut *shutdown_rx => {
                     println!("[WeCom] Shutdown signal received");
@@ -2237,6 +2459,10 @@ impl WeComGateway {
                     let errmsg = raw.get("errmsg").and_then(|m| m.as_str()).unwrap_or("");
                     eprintln!("[WeCom] Response error: code={}, msg={}", errcode, errmsg);
                 }
+            }
+            "pong" => {
+                // Application-level pong, if the server sends one. The usual
+                // ping ack is an empty-cmd frame keyed by req_id.
             }
             _ => {
                 println!("[WeCom] Unhandled command: {}", msg.cmd);
@@ -2455,19 +2681,22 @@ impl WeComGateway {
     /// Requires the gateway to be connected and the target user to have
     /// previously messaged the bot in that conversation.
     ///
-    /// Transport / timeout failures are queued and flushed after the next
-    /// subscribe so a disconnect during a long turn does not drop the answer.
+    /// Transport / timeout / conflict failures are queued and flushed after
+    /// the next subscribe so a disconnect during a long turn does not drop
+    /// the answer. That queue is not a delivery: [`ProactiveDelivery::Queued`]
+    /// means the text is waiting in memory, and [`ProactiveDelivery::Sent`]
+    /// means WeCom acked it (or it rode an open stream). A rejection is `Err`.
     pub async fn send_chat_message(
         &self,
         chatid: &str,
         chat_type: u32,
         text: &str,
-    ) -> Result<(), String> {
+    ) -> Result<ProactiveDelivery, String> {
         if !text.trim().is_empty() {
             let driver = self.live_driver.read().await.upgrade();
             if let Some(driver) = driver {
                 match driver.piggyback_notice(chatid, text).await {
-                    Ok(true) => return Ok(()),
+                    Ok(true) => return Ok(ProactiveDelivery::Sent),
                     Ok(false) => {}
                     Err(e) => {
                         eprintln!("[WeCom] mid-turn piggyback failed: {e}");
@@ -2479,8 +2708,8 @@ impl WeComGateway {
             .send_chat_message_attempt(chatid, chat_type, text)
             .await
         {
-            Ok(()) => Ok(()),
-            Err(e @ (SendError::Transport(_) | SendError::Timeout | SendError::Conflict)) => {
+            Ok(()) => Ok(ProactiveDelivery::Sent),
+            Err(e) if is_outbox_failure(&e) => {
                 self.outbox.enqueue(PendingSend {
                     chatid: chatid.to_string(),
                     chat_type,
@@ -2488,7 +2717,7 @@ impl WeComGateway {
                     retry_count: 0,
                 });
                 eprintln!("[WeCom] queued proactive send to {chatid} after {e}");
-                Ok(())
+                Ok(ProactiveDelivery::Queued)
             }
             Err(e) => Err(e.to_string()),
         }
@@ -2680,7 +2909,7 @@ impl WeComGateway {
             if i > 0 {
                 tokio::time::sleep(wecom_delivery::QUOTA_SAFE_GAP).await;
             }
-            self.send_chat_message(chatid, chat_type, seg).await?;
+            let _ = self.send_chat_message(chatid, chat_type, seg).await?;
         }
         Ok(())
     }
@@ -2964,7 +3193,7 @@ impl WeComGateway {
         user_id: &str,
         text: &str,
         media: Option<(Vec<u8>, String)>,
-    ) -> Result<(), String> {
+    ) -> Result<ProactiveDelivery, String> {
         if let Some((bytes, filename)) = media {
             let ws_sink = self
                 .shared_ws_sink
@@ -2980,9 +3209,9 @@ impl WeComGateway {
                 .await?;
         }
         if !text.is_empty() {
-            self.send_chat_message(user_id, 1, text).await?;
+            return self.send_chat_message(user_id, 1, text).await;
         }
-        Ok(())
+        Ok(ProactiveDelivery::Sent)
     }
 
     /// Proactive send wrapper for the `amuxd mcp-server` MCP `send` tool.
@@ -2993,7 +3222,7 @@ impl WeComGateway {
         chat_id: &str,
         text: &str,
         media: Option<(Vec<u8>, String)>,
-    ) -> Result<(), String> {
+    ) -> Result<ProactiveDelivery, String> {
         if let Some((bytes, filename)) = media {
             let ws_sink = self
                 .shared_ws_sink
@@ -3009,9 +3238,9 @@ impl WeComGateway {
                 .await?;
         }
         if !text.is_empty() {
-            self.send_chat_message(chat_id, 2, text).await?;
+            return self.send_chat_message(chat_id, 2, text).await;
         }
-        Ok(())
+        Ok(ProactiveDelivery::Sent)
     }
 
     /// Send a media message proactively to a chat (image/voice/video/file).
@@ -3844,5 +4073,601 @@ mod normalize_tests {
             .conversation
             .bot_id
             .is_none());
+    }
+}
+
+#[cfg(test)]
+mod proactive_delivery_tests {
+    use super::{proactive_delivery_after, ProactiveDelivery, WeComGateway};
+    use crate::agent::{AgentError, AgentHandle, AmuxSessionId, TurnOutcome};
+    use crate::channel_store::{AttachmentRecord, ChannelStore, EnsureSessionOutcome, StoreError};
+    use crate::wecom_delivery::SendError;
+    use async_trait::async_trait;
+    use std::sync::Arc;
+
+    struct Nop;
+
+    #[async_trait]
+    impl AgentHandle for Nop {
+        async fn create_session(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<AmuxSessionId, AgentError> {
+            unreachable!()
+        }
+        async fn send_prompt(
+            &self,
+            _: &AmuxSessionId,
+            _: &str,
+            _: &str,
+            _: &[String],
+            _: std::time::Duration,
+        ) -> Result<TurnOutcome, AgentError> {
+            unreachable!()
+        }
+        async fn inject_context(
+            &self,
+            _: &AmuxSessionId,
+            _: &str,
+            _: &str,
+        ) -> Result<(), AgentError> {
+            unreachable!()
+        }
+        async fn cancel(&self, _: &AmuxSessionId) -> Result<(), AgentError> {
+            unreachable!()
+        }
+        async fn reset_session(&self, _: &AmuxSessionId) -> Result<(), AgentError> {
+            unreachable!()
+        }
+        async fn list_models(
+            &self,
+            _: &AmuxSessionId,
+        ) -> Result<Vec<crate::agent::ModelInfo>, AgentError> {
+            unreachable!()
+        }
+        async fn set_model(&self, _: &AmuxSessionId, _: &str, _: &str) -> Result<(), AgentError> {
+            unreachable!()
+        }
+        async fn available_commands(
+            &self,
+            _: &AmuxSessionId,
+        ) -> Result<Vec<crate::agent::AgentCommand>, AgentError> {
+            unreachable!()
+        }
+        async fn send_slash_command(
+            &self,
+            _: &AmuxSessionId,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<TurnOutcome, AgentError> {
+            unreachable!()
+        }
+        async fn list_sessions(
+            &self,
+            _: &AmuxSessionId,
+        ) -> Result<Vec<crate::agent::SessionInfo>, AgentError> {
+            unreachable!()
+        }
+        async fn list_workspaces(
+            &self,
+            _: &AmuxSessionId,
+        ) -> Result<Vec<crate::agent::WorkspaceInfo>, AgentError> {
+            unreachable!()
+        }
+        async fn set_workspace(&self, _: &AmuxSessionId, _: &str) -> Result<(), AgentError> {
+            unreachable!()
+        }
+        async fn list_skills(
+            &self,
+            _: &AmuxSessionId,
+        ) -> Result<Vec<(String, String)>, AgentError> {
+            unreachable!()
+        }
+    }
+
+    #[async_trait]
+    impl ChannelStore for Nop {
+        async fn ensure_external_actor(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<String, StoreError> {
+            unreachable!()
+        }
+        async fn ensure_session(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &[String],
+            _: &[String],
+        ) -> Result<EnsureSessionOutcome, StoreError> {
+            unreachable!()
+        }
+        async fn record_message(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<String, StoreError> {
+            unreachable!()
+        }
+        async fn record_agent_reply(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<String, StoreError> {
+            unreachable!()
+        }
+        async fn record_message_with_attachments(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+            _: Vec<AttachmentRecord>,
+        ) -> Result<String, StoreError> {
+            unreachable!()
+        }
+        async fn upload_attachment(
+            &self,
+            _: &str,
+            _: Vec<u8>,
+            _: &str,
+        ) -> Result<String, StoreError> {
+            unreachable!()
+        }
+        async fn add_participant(&self, _: &str, _: &str) -> Result<(), StoreError> {
+            unreachable!()
+        }
+    }
+
+    fn gateway() -> WeComGateway {
+        WeComGateway::new(
+            Arc::new(Nop),
+            Arc::new(Nop),
+            "team".into(),
+            "agent".into(),
+            Vec::new(),
+            "/tmp".into(),
+        )
+    }
+
+    #[test]
+    fn a_rejection_is_not_queued() {
+        assert_eq!(
+            proactive_delivery_after(Ok(())).unwrap(),
+            ProactiveDelivery::Sent
+        );
+        assert_eq!(
+            proactive_delivery_after(Err(SendError::Transport("down".into()))).unwrap(),
+            ProactiveDelivery::Queued
+        );
+        assert_eq!(
+            proactive_delivery_after(Err(SendError::Timeout)).unwrap(),
+            ProactiveDelivery::Queued
+        );
+        assert_eq!(
+            proactive_delivery_after(Err(SendError::Conflict)).unwrap(),
+            ProactiveDelivery::Queued
+        );
+        assert!(proactive_delivery_after(Err(SendError::Rejected("no".into()))).is_err());
+        assert!(proactive_delivery_after(Err(SendError::RateLimited {
+            retry_after_ms: None
+        }))
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn a_disabled_bot_declines_inbound_and_an_enabled_bot_does_not() {
+        use crate::driver::{ChannelDriver, Conversation, ConversationKind};
+        use crate::i18n::{self, MsgKey};
+
+        let gw = gateway();
+        let driver = gw.as_driver();
+        let conversation = Conversation {
+            channel: "wecom",
+            bot_id: Some("bot-a".into()),
+            kind: ConversationKind::Direct,
+            id: "u-1".into(),
+        };
+        assert_eq!(
+            driver.decline_inbound(&conversation).await.as_deref(),
+            Some(i18n::t(MsgKey::BotDisabled, i18n::locale()).as_str())
+        );
+
+        gw.set_config(super::WeComConfig {
+            enabled: true,
+            bot_id: "bot-a".into(),
+            ..super::WeComConfig::default()
+        })
+        .await;
+        assert!(driver.decline_inbound(&conversation).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn text_without_a_socket_is_queued_and_not_reported_as_sent() {
+        let gw = gateway();
+        let outcome = gw.send_chat_message("alice", 1, "hello").await.unwrap();
+        assert_eq!(outcome, ProactiveDelivery::Queued);
+        assert_eq!(outcome.as_str(), "queued");
+        let pending = gw.outbox.drain();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].chatid, "alice");
+        assert_eq!(pending[0].chat_type, 1);
+        assert_eq!(pending[0].text, "hello");
+
+        let via_dispatch = gw
+            .send_to_user_with_optional_media("bob", "ping", None)
+            .await
+            .unwrap();
+        assert_eq!(via_dispatch, ProactiveDelivery::Queued);
+    }
+
+    #[tokio::test]
+    async fn a_file_is_not_queued_when_the_socket_is_down() {
+        let gw = gateway();
+        let err = gw
+            .send_to_user_with_optional_media("alice", "hi", Some((b"hi".to_vec(), "a.txt".into())))
+            .await
+            .unwrap_err();
+        assert!(err.contains("not connected"), "{err}");
+        assert!(gw.outbox.drain().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod wecom_link_tests {
+    use super::{WeComGateway, WeComLinkTimings};
+    use crate::agent::{AgentError, AgentHandle, AmuxSessionId, TurnOutcome};
+    use crate::channel_store::{AttachmentRecord, ChannelStore, EnsureSessionOutcome, StoreError};
+    use async_trait::async_trait;
+    use futures_util::{SinkExt, StreamExt};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::net::TcpListener;
+    use tokio::sync::oneshot;
+    use tokio_tungstenite::tungstenite::Message;
+
+    struct Nop;
+
+    #[async_trait]
+    impl AgentHandle for Nop {
+        async fn create_session(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<AmuxSessionId, AgentError> {
+            unreachable!()
+        }
+        async fn send_prompt(
+            &self,
+            _: &AmuxSessionId,
+            _: &str,
+            _: &str,
+            _: &[String],
+            _: Duration,
+        ) -> Result<TurnOutcome, AgentError> {
+            unreachable!()
+        }
+        async fn inject_context(
+            &self,
+            _: &AmuxSessionId,
+            _: &str,
+            _: &str,
+        ) -> Result<(), AgentError> {
+            unreachable!()
+        }
+        async fn cancel(&self, _: &AmuxSessionId) -> Result<(), AgentError> {
+            unreachable!()
+        }
+        async fn reset_session(&self, _: &AmuxSessionId) -> Result<(), AgentError> {
+            unreachable!()
+        }
+        async fn list_models(
+            &self,
+            _: &AmuxSessionId,
+        ) -> Result<Vec<crate::agent::ModelInfo>, AgentError> {
+            unreachable!()
+        }
+        async fn set_model(&self, _: &AmuxSessionId, _: &str, _: &str) -> Result<(), AgentError> {
+            unreachable!()
+        }
+        async fn available_commands(
+            &self,
+            _: &AmuxSessionId,
+        ) -> Result<Vec<crate::agent::AgentCommand>, AgentError> {
+            unreachable!()
+        }
+        async fn send_slash_command(
+            &self,
+            _: &AmuxSessionId,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<TurnOutcome, AgentError> {
+            unreachable!()
+        }
+        async fn list_sessions(
+            &self,
+            _: &AmuxSessionId,
+        ) -> Result<Vec<crate::agent::SessionInfo>, AgentError> {
+            unreachable!()
+        }
+        async fn list_workspaces(
+            &self,
+            _: &AmuxSessionId,
+        ) -> Result<Vec<crate::agent::WorkspaceInfo>, AgentError> {
+            unreachable!()
+        }
+        async fn set_workspace(&self, _: &AmuxSessionId, _: &str) -> Result<(), AgentError> {
+            unreachable!()
+        }
+        async fn list_skills(
+            &self,
+            _: &AmuxSessionId,
+        ) -> Result<Vec<(String, String)>, AgentError> {
+            unreachable!()
+        }
+    }
+
+    #[async_trait]
+    impl ChannelStore for Nop {
+        async fn ensure_external_actor(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<String, StoreError> {
+            unreachable!()
+        }
+        async fn ensure_session(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &[String],
+            _: &[String],
+        ) -> Result<EnsureSessionOutcome, StoreError> {
+            unreachable!()
+        }
+        async fn record_message(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<String, StoreError> {
+            unreachable!()
+        }
+        async fn record_agent_reply(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<String, StoreError> {
+            unreachable!()
+        }
+        async fn record_message_with_attachments(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+            _: Vec<AttachmentRecord>,
+        ) -> Result<String, StoreError> {
+            unreachable!()
+        }
+        async fn upload_attachment(
+            &self,
+            _: &str,
+            _: Vec<u8>,
+            _: &str,
+        ) -> Result<String, StoreError> {
+            unreachable!()
+        }
+        async fn add_participant(&self, _: &str, _: &str) -> Result<(), StoreError> {
+            unreachable!()
+        }
+    }
+
+    fn gateway() -> WeComGateway {
+        WeComGateway::new(
+            Arc::new(Nop),
+            Arc::new(Nop),
+            "team".into(),
+            "agent".into(),
+            Vec::new(),
+            "/tmp".into(),
+        )
+    }
+
+    fn fast_timings() -> WeComLinkTimings {
+        WeComLinkTimings {
+            heartbeat_interval: Duration::from_millis(40),
+            heartbeat_timeout: Duration::from_millis(30),
+            inbound_idle_timeout: Duration::from_millis(250),
+            max_missed_acks: 2,
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum MockPeer {
+        /// Subscribe succeeds, then the peer never answers pings or sends frames.
+        Silent,
+        /// Subscribe succeeds, ping acks keep the link alive.
+        AckPings,
+        /// Subscribe succeeds, then the TCP socket is dropped.
+        DropAfterSubscribe,
+    }
+
+    async fn spawn_mock_wecom(peer: MockPeer) -> (String, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let connections = Arc::new(AtomicUsize::new(0));
+        let connections_clone = Arc::clone(&connections);
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                connections_clone.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
+                        return;
+                    };
+                    let Some(Ok(Message::Text(text))) = ws.next().await else {
+                        return;
+                    };
+                    let subscribe: serde_json::Value =
+                        serde_json::from_str(&text).unwrap_or_default();
+                    let req_id = subscribe["headers"]["req_id"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_string();
+                    let ack = serde_json::json!({
+                        "headers": { "req_id": req_id },
+                        "errcode": 0,
+                        "errmsg": "ok"
+                    });
+                    if ws
+                        .send(Message::Text(ack.to_string().into()))
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                    match peer {
+                        MockPeer::DropAfterSubscribe => {
+                            drop(ws);
+                        }
+                        MockPeer::Silent => while ws.next().await.is_some() {},
+                        MockPeer::AckPings => {
+                            while let Some(Ok(msg)) = ws.next().await {
+                                let Message::Text(text) = msg else {
+                                    continue;
+                                };
+                                let frame: serde_json::Value =
+                                    serde_json::from_str(&text).unwrap_or_default();
+                                if frame["cmd"] == "ping" {
+                                    let req_id = frame["headers"]["req_id"]
+                                        .as_str()
+                                        .unwrap_or("")
+                                        .to_string();
+                                    let pong = serde_json::json!({
+                                        "headers": { "req_id": req_id },
+                                        "errcode": 0,
+                                        "errmsg": "ok"
+                                    });
+                                    if ws
+                                        .send(Message::Text(pong.to_string().into()))
+                                        .await
+                                        .is_err()
+                                    {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        (format!("ws://{addr}"), connections)
+    }
+
+    async fn wait_for_connections(counter: &AtomicUsize, want: usize, timeout: Duration) {
+        let started = std::time::Instant::now();
+        while counter.load(Ordering::SeqCst) < want {
+            if started.elapsed() > timeout {
+                panic!(
+                    "timed out waiting for {want} WeCom connections, saw {}",
+                    counter.load(Ordering::SeqCst)
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn run_against(
+        peer: MockPeer,
+    ) -> (
+        WeComGateway,
+        Arc<AtomicUsize>,
+        oneshot::Sender<()>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let (endpoint, connections) = spawn_mock_wecom(peer).await;
+        let gw = gateway();
+        gw.set_config(super::WeComConfig {
+            enabled: true,
+            bot_id: "bot-test".into(),
+            secret: "secret-test".into(),
+            ..super::WeComConfig::default()
+        })
+        .await;
+        gw.configure_test_link(endpoint, fast_timings()).await;
+        let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        let runner = gw.clone();
+        let handle = tokio::spawn(async move {
+            runner
+                .run_loop_for_test("bot-test".into(), "secret-test".into(), shutdown_rx)
+                .await;
+        });
+        (gw, connections, shutdown_tx, handle)
+    }
+
+    async fn stop_runner(shutdown_tx: oneshot::Sender<()>, handle: tokio::task::JoinHandle<()>) {
+        let _ = shutdown_tx.send(());
+        let _ = tokio::time::timeout(Duration::from_secs(3), handle).await;
+    }
+
+    #[tokio::test]
+    async fn silent_peer_reconnects_within_the_idle_budget() {
+        let (_gw, connections, shutdown_tx, handle) = run_against(MockPeer::Silent).await;
+        wait_for_connections(&connections, 1, Duration::from_secs(2)).await;
+        // Two missed 40ms/30ms heartbeats plus a 2s reconnect backoff. Bound
+        // well under the production 1–2 min target.
+        wait_for_connections(&connections, 2, Duration::from_secs(6)).await;
+        stop_runner(shutdown_tx, handle).await;
+    }
+
+    #[tokio::test]
+    async fn dropped_socket_after_subscribe_reconnects() {
+        let (_gw, connections, shutdown_tx, handle) =
+            run_against(MockPeer::DropAfterSubscribe).await;
+        wait_for_connections(&connections, 1, Duration::from_secs(2)).await;
+        wait_for_connections(&connections, 2, Duration::from_secs(6)).await;
+        stop_runner(shutdown_tx, handle).await;
+    }
+
+    #[tokio::test]
+    async fn ping_acks_keep_the_connection_and_stamp_last_frame_at() {
+        let (gw, connections, shutdown_tx, handle) = run_against(MockPeer::AckPings).await;
+        wait_for_connections(&connections, 1, Duration::from_secs(2)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            connections.load(Ordering::SeqCst),
+            1,
+            "acked heartbeats must not force a reconnect"
+        );
+        let status = gw.get_status().await;
+        assert!(
+            status.last_frame_at.is_some(),
+            "connected gateway should expose lastFrameAt, got {status:?}"
+        );
+        stop_runner(shutdown_tx, handle).await;
     }
 }

@@ -157,14 +157,14 @@ describe('desktop mqtt probe vs local agent', () => {
     })
     getEffectiveServerConfig
       .mockResolvedValueOnce({})
-      .mockResolvedValueOnce({ mqttHost: 'mqtt.teamclu-dev.ucar.cc', mqttPort: 1883 })
+      .mockResolvedValueOnce({ mqttHost: 'mqtt.example.com', mqttPort: 1883 })
     fetchAndApplyBootstrap.mockResolvedValue('applied')
 
     await expect(ensureIssuedMqttBroker('token')).resolves.toBe('ready')
     expect(fetchAndApplyBootstrap).toHaveBeenCalledWith({ accessToken: 'token' })
 
     fetchAndApplyBootstrap.mockClear()
-    getEffectiveServerConfig.mockResolvedValue({ mqttHost: 'mqtt.teamclu-dev.ucar.cc' })
+    getEffectiveServerConfig.mockResolvedValue({ mqttHost: 'mqtt.example.com' })
     await expect(ensureIssuedMqttBroker('token')).resolves.toBe('ready')
     expect(fetchAndApplyBootstrap).not.toHaveBeenCalled()
 

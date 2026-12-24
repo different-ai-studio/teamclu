@@ -1,3 +1,5 @@
+import { createAppCopyRuntime } from "./lib/app-copy/runtime.js";
+import { copyForgeFromEnv } from "./lib/forge/copy-config.js";
 import {
   createSupabaseAuthRepository,
   createSupabaseBusinessRepository,
@@ -141,6 +143,8 @@ export function appOrgRoleIdentitiesLookup() {
 
     const admin = createServiceRoleClient();
     const value = await findAppOrgRoleIdentities(admin, userId, orgId);
+    // An invite accepted after a denial should take effect on the next visit.
+    if (value.length === 0) return value;
     if (identityCache.size >= ORG_CACHE_MAX) {
       for (const [k, v] of identityCache) if (v.expiresAt <= now) identityCache.delete(k);
       if (identityCache.size >= ORG_CACHE_MAX) identityCache.clear();
@@ -192,6 +196,8 @@ export function visitorRolesLookup() {
         .filter((c: unknown): c is string => typeof c === "string" && c.length > 0);
     }
 
+    // Recheck missing active roles after a visitor accepts an invite.
+    if (codes.length === 0) return codes;
     if (visitorRoleCache.size >= ROLE_CACHE_MAX) {
       for (const [k, v] of visitorRoleCache) if (v.expiresAt <= now) visitorRoleCache.delete(k);
       if (visitorRoleCache.size >= ROLE_CACHE_MAX) visitorRoleCache.clear();
@@ -205,6 +211,14 @@ export function visitorRolesLookup() {
 // Repository factories. Built lazily per request so importing this module
 // needs no environment.
 // ---------------------------------------------------------------------------
+
+export function configuredSsoService() {
+  return ssoServiceFromEnv({
+    env: process.env,
+    supabaseUrl: SUPABASE_URL_FN(),
+    publishableKey: SUPABASE_PUBLISHABLE_KEY(),
+  });
+}
 
 export function makeAuthRepoFactory() {
   return () =>
@@ -224,12 +238,7 @@ export function makeAuthRepoFactory() {
       // which is being retired (docs/plans/2026-10-08-staff-only-identity-model.md).
       smsConfigOrgId: process.env.SMS_CONFIG_ORG_ID || undefined,
       syncTeamToGitea: makeTeamForgeSync(),
-      ssoService: () =>
-        ssoServiceFromEnv({
-          env: process.env,
-          supabaseUrl: SUPABASE_URL_FN(),
-          publishableKey: SUPABASE_PUBLISHABLE_KEY(),
-        }),
+      ssoService: configuredSsoService,
     });
 }
 
@@ -370,4 +379,8 @@ export function makeSystemRepoFactory() {
       ...makeGotrueOAuthDeps(),
     });
   };
+}
+
+export function appCopyRuntimeFromEnv(env = process.env) {
+  return createAppCopyRuntime(env, copyForgeFromEnv(env));
 }

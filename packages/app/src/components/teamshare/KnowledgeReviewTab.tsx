@@ -139,7 +139,20 @@ export function KnowledgeReviewTab({ candidateId }: { candidateId: string }) {
       await useKnowledgeInboxStore.getState().load()
       const abs = vaultAbsPath(useTeamShareBrowserStore.getState().syncRoot, result.path)
       if (abs) await useWorkspaceStore.getState().selectFile(abs)
-      if (result.teamSync === 'not-syncing') {
+      if (result.teamSync === 'quota-exceeded') {
+        const fileLimit = result.teamSyncNote?.includes('file limit')
+        toast.message(
+          fileLimit
+            ? t(
+                'knowledgeReview.savedLocalFileQuota',
+                '已保存在本机，但未同步到团队：团队文件数已到上限',
+              )
+            : t(
+                'knowledgeReview.savedLocalQuota',
+                '已保存在本机，但未同步到团队：团队存储已满',
+              ),
+        )
+      } else if (result.teamSync === 'not-syncing') {
         toast.message(
           t('knowledgeReview.savedLocalOnly', '已写入本机，当前没有同步到团队'),
         )

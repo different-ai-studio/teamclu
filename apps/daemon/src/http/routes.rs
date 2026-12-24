@@ -21,7 +21,6 @@ use super::cron;
 use super::knowledge_inbox;
 use super::limit::{body_limit_layer, rate_limit_layer};
 use super::live_events;
-use super::live_ingest;
 use super::observ::request_id_layer;
 use super::pi_auth;
 use super::pi_transcript;
@@ -123,10 +122,6 @@ pub fn build(state: HttpState) -> Router {
         // Local fast-path: mirrors session/live MQTT publishes over SSE so a
         // same-machine UI streams independently of broker RTT/availability.
         .route("/v1/live/events", get(live_events::stream))
-        // Local fast-path ingest: same LiveEventEnvelope bytes a client would
-        // publish to session/{id}/live, routed through the daemon actor so
-        // message_id dedup matches the MQTT copy.
-        .route("/v1/session-live/ingest", post(live_ingest::ingest))
         // Local fast-path RPC: same protobuf envelope as the MQTT
         // `amux/{team}/{actor}/rpc/req` topic, dispatched over loopback so a
         // same-machine UI's commands skip the broker round-trip.
@@ -367,7 +362,15 @@ pub fn build(state: HttpState) -> Router {
         .route("/v1/team/documents/known", get(team_sync::list_known))
         .route("/v1/team/documents/fetch", post(team_sync::fetch_known))
         .route("/v1/team/documents/release", post(team_sync::release_local))
+        .route(
+            "/v1/team/documents/search",
+            get(team_sync::search_documents),
+        )
         .route("/v1/team/skills", get(team_sync::list_team_skills))
+        .route(
+            "/v1/team/skills/publish",
+            post(team_sync::publish_team_skill),
+        )
         .route(
             "/v1/team/marketplace/skills",
             get(team_sync::search_marketplace_skills),
@@ -413,6 +416,10 @@ pub fn build(state: HttpState) -> Router {
         .route("/v1/tools/connectors/remove", post(tools::remove_connector))
         .route("/v1/tools/connectors/login", post(tools::start_login))
         .route("/v1/tools/connectors/login/:id", get(tools::login_status))
+        .route(
+            "/v1/tools/connectors/login/:id/cancel",
+            post(tools::cancel_login),
+        )
         .route(
             "/v1/team/secrets",
             post(team_sync::set_secrets).get(team_sync::get_secrets),

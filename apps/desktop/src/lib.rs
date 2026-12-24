@@ -546,6 +546,7 @@ pub fn run() {
             commands::kb_maintainer::kb_maintainer_create_baseline,
             commands::kb_maintainer::kb_maintainer_inspect_vault,
             commands::kb_maintainer::kb_maintainer_adopt_wiki,
+            commands::kb_maintainer::kb_extract_document,
             commands::filewatcher::watch_directory,
             commands::filewatcher::unwatch_directory,
             commands::gateway::list_channels,

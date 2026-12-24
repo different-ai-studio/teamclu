@@ -56,7 +56,7 @@ begin
 end;
 $$;
 
-select plan(17);
+select plan(24);
 
 -- ── fixtures (session role) ───────────────────────────────────────────────
 -- Org A, teams A1 and A2; org B, team B1.
@@ -171,6 +171,41 @@ reset role;
 
 select is(pg_temp.disagreements(array['00000000-0000-0000-0063-000000000101', '00000000-0000-0000-0063-000000000102', '00000000-0000-0000-0063-000000000103', '00000000-0000-0000-0063-000000000111', '00000000-0000-0000-0063-000000000112', '00000000-0000-0000-0063-000000000113']::uuid[]), 0,
           'and still agrees once a delegation lapses');
+
+-- The active delegate gets the principal's current app grant. The same grant
+-- has no effect while the bot is disabled. Revocation keeps org read only.
+insert into amux.app_member_access (app_id, member_id, permission_level, granted_by_member_id)
+values ('00000000-0000-0000-0063-000000000302', '00000000-0000-0000-0063-000000000202', 'admin', '00000000-0000-0000-0063-000000000201');
+select pg_temp.as_user('00000000-0000-0000-0063-000000000112');
+select is(pg_temp.access('00000000-0000-0000-0063-000000000302'), 'none',
+          'granting app admin to the owner does not authorize a disabled bot');
+reset role;
+
+update amux.agents set status = 'active' where id = '00000000-0000-0000-0063-000000000212';
+
+select pg_temp.as_user('00000000-0000-0000-0063-000000000102');
+select is(pg_temp.access('00000000-0000-0000-0063-000000000302'), 'admin', 'app admin can write directly');
+reset role;
+
+select pg_temp.as_user('00000000-0000-0000-0063-000000000112');
+select is(pg_temp.access('00000000-0000-0000-0063-000000000302'), 'admin delegated', 'the same grant gives the active delegate admin');
+select is((select count(*)::int from amux.apps where id = '00000000-0000-0000-0063-000000000303'), 0,
+          'the delegate cannot see the principal''s app in another org');
+reset role;
+
+delete from amux.app_member_access where app_id = '00000000-0000-0000-0063-000000000302'
+  and member_id = '00000000-0000-0000-0063-000000000202';
+
+select pg_temp.as_user('00000000-0000-0000-0063-000000000112');
+select is(pg_temp.access('00000000-0000-0000-0063-000000000302'), 'none', 'revoking the grant removes delegated admin');
+select is((select count(*)::int from amux.apps where id = '00000000-0000-0000-0063-000000000302'), 1,
+          'the app is still visible to the bot through the org read grant');
+reset role;
+
+select pg_temp.as_user('00000000-0000-0000-0063-000000000103');
+select is((select count(*)::int from amux.apps where id = '00000000-0000-0000-0063-000000000301'), 0,
+          'an org reader without an app grant cannot see a personal app');
+reset role;
 
 -- ── slugs are unique per org ──────────────────────────────────────────────
 

@@ -3,7 +3,10 @@ import { describe, expect, it } from "vitest";
 import {
   attachmentMetadata,
   attachmentsFromMessage,
+  attachmentTokensIn,
   bucketPathFromAttachmentUrl,
+  stripAttachmentTokens,
+  withTokenAttachments,
 } from "../features/sessions/message-attachments";
 import { mapMessageRecord } from "../features/sessions/session-types";
 
@@ -73,5 +76,77 @@ describe("attachmentsFromMessage", () => {
       metadata: { mention_actor_ids: [], attachment_urls: [PUBLIC_URL] },
     });
     expect(message.attachments?.[0]?.url).toBe(PUBLIC_URL);
+  });
+});
+
+const SIGNED_URL =
+  "https://supabase.example.test/storage/v1/object/sign/attachments/team-1/session-1/a.png?token=abc";
+
+describe("attachment tokens in content", () => {
+  it("reads image and file tokens, tolerating whitespace before (url:", () => {
+    expect(attachmentTokensIn(`look\n[Image: a.png] (url: ${PUBLIC_URL})\n[Attachment: doc.pdf]\n(url: https://x.test/doc.pdf)`)).toEqual([
+      { isImage: true, name: "a.png", url: PUBLIC_URL },
+      { isImage: false, name: "doc.pdf", url: "https://x.test/doc.pdf" },
+    ]);
+    expect(attachmentTokensIn("[Image: a.png] (path: team/a.png)")).toEqual([]);
+  });
+
+  it("strips tokens from the shown body and keeps the text", () => {
+    expect(stripAttachmentTokens(`what is this?\n[Image: a.png] (url: ${PUBLIC_URL})`)).toBe("what is this?");
+    expect(stripAttachmentTokens(`[Image: a.png]  (url: ${PUBLIC_URL})\n[Image: b.png](url: https://x.test/b.png)`)).toBe("");
+    expect(stripAttachmentTokens(`one\n\n[Image: a.png] (url: ${PUBLIC_URL})\n\ntwo`)).toBe("one\n\ntwo");
+  });
+
+  it("leaves a body without tokens alone, hard breaks included", () => {
+    expect(stripAttachmentTokens("  line one  \nline two ")).toBe("line one  \nline two");
+    expect(stripAttachmentTokens(null)).toBe("");
+  });
+
+  it("adds a token's file when no metadata names it", () => {
+    expect(withTokenAttachments(undefined, `[Image: a.png] (url: ${PUBLIC_URL})`)).toEqual([
+      { url: PUBLIC_URL, path: "team-1/session-1/a.png", mime: "image/png" },
+    ]);
+    expect(withTokenAttachments([], "[Image: photo] (url: https://x.test/p)")).toEqual([
+      { url: "https://x.test/p", path: undefined, mime: "image/*" },
+    ]);
+  });
+
+  it("shows each file once, matched by URL or bucket path", () => {
+    const fromMetadata = [{ url: PUBLIC_URL, path: "team-1/session-1/a.png", mime: "image/png" }];
+    expect(withTokenAttachments(fromMetadata, `[Image: a.png] (url: ${PUBLIC_URL})`)).toEqual(fromMetadata);
+    // A signed URL for the same object is the same file.
+    expect(withTokenAttachments(fromMetadata, `[Image: a.png] (url: ${SIGNED_URL})`)).toEqual(fromMetadata);
+    // An iOS ref served through the Cloud API, same bucket path.
+    const viaApi = [{ url: "https://api.test/v1/attachments/team-1%2Fsession-1%2Fa.png", path: "team-1/session-1/a.png" }];
+    expect(withTokenAttachments(viaApi, `[Image: a.png] (url: ${PUBLIC_URL})`)).toEqual(viaApi);
+    // The same token twice.
+    expect(withTokenAttachments(undefined, `[Image: a.png] (url: ${PUBLIC_URL})\n[Image: a.png] (url: ${PUBLIC_URL})`)).toHaveLength(1);
+  });
+
+  it("maps a desktop row with metadata and a token to one picture", () => {
+    const message = mapMessageRecord({
+      id: "m1", team_id: "t", session_id: "s", turn_id: null, sender_actor_id: "a",
+      reply_to_message_id: null, kind: "text", content: `hi\n[Image: a.png] (url: ${PUBLIC_URL})`, model: null, created_at: "",
+      metadata: { attachment_urls: [PUBLIC_URL] },
+    });
+    expect(message.attachments).toEqual([{ url: PUBLIC_URL, path: "team-1/session-1/a.png", mime: "image/png" }]);
+  });
+
+  it("maps an older desktop row with only a token to its picture", () => {
+    const message = mapMessageRecord({
+      id: "m1", team_id: "t", session_id: "s", turn_id: null, sender_actor_id: "a",
+      reply_to_message_id: null, kind: "text", content: `[Image: a.png] (url: ${PUBLIC_URL})`, model: null, created_at: "",
+      metadata: {},
+    });
+    expect(message.attachments?.map((a) => a.url)).toEqual([PUBLIC_URL]);
+  });
+
+  it("does not read tokens out of an agent reply", () => {
+    const message = mapMessageRecord({
+      id: "m1", team_id: "t", session_id: "s", turn_id: null, sender_actor_id: "a",
+      reply_to_message_id: null, kind: "agent_reply", content: `[Image: a.png] (url: ${PUBLIC_URL})`, model: null, created_at: "",
+      metadata: {},
+    });
+    expect(message.attachments).toBeUndefined();
   });
 });

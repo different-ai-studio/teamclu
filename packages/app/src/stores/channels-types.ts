@@ -229,6 +229,12 @@ export interface WeComBotStatus {
   botId: string
   connected: boolean
   error?: string
+  servedByAgentId?: string | null
+  servedByAgentName?: string | null
+  servedByDeviceId?: string | null
+  servedByThisDevice?: boolean
+  /** RFC 3339 timestamp of the last inbound WeCom frame, including ping acks. */
+  lastFrameAt?: string | null
 }
 
 export type WeComGatewayStatus = 'disconnected' | 'connecting' | 'connected' | 'error'
@@ -239,6 +245,7 @@ export interface WeComGatewayStatusResponse {
   botId?: string
   /** Active session keys (e.g. "wecom:dm:userid", "wecom:chatid") */
   activeSessions?: string[]
+  lastFrameAt?: string | null
 }
 
 export interface WeComQrAuthStart {
@@ -514,7 +521,7 @@ export interface ChannelsState {
 
   // WeCom actions
   loadWecomConfig: () => Promise<void>
-  saveWecomConfig: (config: WeComConfig) => Promise<void>
+  saveWecomConfig: (config: WeComConfig, force?: boolean) => Promise<void>
   startWecomGateway: () => Promise<void>
   stopWecomGateway: () => Promise<void>
   refreshWecomStatus: () => Promise<void>

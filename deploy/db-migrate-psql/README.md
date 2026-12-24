@@ -30,15 +30,26 @@ Run `sh deploy/db-migrate-psql/tests/bundle.sh` for bundle selection checks.
 Run `bash deploy/db-migrate-psql/tests/integration.sh` with PostgreSQL 17 on
 `PATH` for the transaction, failure recovery, and target checks.
 
-## Hangzhou dev automatic releases
+## Automatic ops-mcp business read grants
 
-The image workflow builds Cloud API and the migration image from the same dev
-commit when either input changes. The release job compares the published SQL
-inventory with the verified dev ledger in GitOps. With an empty migration plan,
-it carries forward the ledger and proceeds to the Cloud API and heartbeat
-image update. With pending SQL, it waits for preflight, apply, and final ledger
-verification before updating either workload.
+For a new platform table in `amux` or `public` containing only business data,
+classify the table in the same migration. The exact marker can be a line in
+an existing table comment.
 
-For a new attempt after a failed run, use GitHub Actions **Re-run all jobs**.
-Both image artifacts carry the run attempt number. The workflow summary
-records the GitOps pull requests and the rollout verification.
+```sql
+COMMENT ON TABLE amux.example_business IS 'ops-mcp-reader: business';
+```
+
+Once the database reader is bootstrapped, the runner syncs that reader's
+`SELECT` and RLS policy before recording the migration. New business columns
+on a whole-table grant are readable automatically. If a business table also
+stores credentials, record its allowed business columns in
+`ops_mcp_reader_admin.business_scope` during the same migration. Keep
+credential-only tables unclassified. The migration role also preserves
+existing callable application roles for routines created with `PUBLIC`
+execute rights and excludes the ops-mcp reader.
+
+## Hangzhou dev releases
+
+See the [Hangzhou dev release guide](../../docs/release/hangzhou-dev.md#cloud-api-and-platform-db)
+for the automatic release, retry, and verification procedure.

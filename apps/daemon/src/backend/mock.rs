@@ -130,12 +130,23 @@ pub struct MockState {
 
     // ── Pre-seeded responses for reads ─────────────────────────────────
     pub sessions: HashMap<String, BackendSessionAndParticipants>,
+    /// Sessions that should fail `cron_reuse_session_eligible` as archived.
+    pub cron_reuse_archived_session_ids: std::collections::HashSet<String>,
+    /// Optional `cron_job_id` stamp per session for reuse eligibility checks.
+    pub cron_reuse_job_id_by_session: HashMap<String, String>,
     pub messages_by_session: HashMap<String, Vec<StoredMessage>>,
     pub gateway_session_index: HashMap<String, (String, Option<String>)>,
     /// cloud session_id → chat binding, as `get_session_binding` reads it.
     pub session_bindings: HashMap<String, String>,
     pub admin_member_actor_ids: HashMap<String, Vec<String>>,
     pub agent_permissions: HashMap<(String, String), Option<String>>,
+    /// `(agent, sender)` → what `agent_use` answers; missing pairs are
+    /// `NotGoverned`, so tests that never set it see no gate.
+    pub agent_uses: HashMap<(String, String), super::AgentUse>,
+    /// When set, `agent_use` fails with this message (a Cloud API blip).
+    pub agent_use_error: Option<String>,
+    /// Every `(agent, sender)` pair `agent_use` was asked about, in order.
+    pub agent_use_lookups: Vec<(String, String)>,
     pub external_actor_results: HashMap<(String, String, String), String>,
     pub ensure_gateway_session_result: Option<(String, String, bool)>,
     /// One chat's session lineage, keyed by gateway_key (the chat's binding).
@@ -164,6 +175,22 @@ pub struct MockState {
     pub team_skills: HashMap<String, Vec<super::TeamSkillRow>>,
     /// `(team_id, slug, version)` writes made by `record_team_skill_install`.
     pub team_skill_installs: Vec<(String, String, i64)>,
+    /// `(team_id, content_hash, size)` blobs reserved by `prepare_team_skill_blob`.
+    pub skill_blob_prepares: Vec<(String, String, u64)>,
+    /// `(team_id, content_hash, size)` blobs completed by `complete_team_skill_blob`.
+    pub skill_blob_completes: Vec<(String, String, u64)>,
+    /// Bodies sent to `create_team_skill`, in order.
+    pub created_team_skills: Vec<(String, serde_json::Value)>,
+    /// Ordered publish steps: `prepare`, `complete`, `create`, `install`.
+    pub skill_publish_events: Vec<String>,
+    /// When set, prepare returns 403 with this message and records nothing.
+    pub skill_publish_forbidden: Option<String>,
+    /// When true, prepare tells the caller to PUT the zip.
+    pub skill_blob_requires_upload: bool,
+    /// Presigned PUT url returned by prepare. Empty means no URL.
+    pub skill_blob_put_url: Option<String>,
+    /// When set, `create_team_skill` fails with this `(code, message)`.
+    pub team_skill_create_error: Option<(String, String)>,
     /// Request bodies sent to `adopt_marketplace_skill`.
     pub marketplace_adopts: Vec<serde_json::Value>,
     /// `(team_id, slug)` removals made by `remove_team_skill_install`.
@@ -340,6 +367,7 @@ impl Backend for MockBackend {
         version: i64,
     ) -> BackendResult<()> {
         let mut state = self.state.lock().unwrap();
+        state.skill_publish_events.push("install".to_string());
         state
             .team_skill_installs
             .push((team_id.to_string(), slug.to_string(), version));
@@ -352,6 +380,88 @@ impl Backend for MockBackend {
             row.installed_version = Some(version);
         }
         Ok(())
+    }
+
+    async fn prepare_team_skill_blob(
+        &self,
+        team_id: &str,
+        content_hash: &str,
+        size: u64,
+    ) -> BackendResult<super::TeamSkillBlobPrepare> {
+        let mut state = self.state.lock().unwrap();
+        if let Some(message) = state.skill_publish_forbidden.clone() {
+            return Err(BackendError::Provider {
+                provider: "cloud_api",
+                code: Some("forbidden".into()),
+                message,
+            });
+        }
+        state.skill_publish_events.push("prepare".to_string());
+        state
+            .skill_blob_prepares
+            .push((team_id.to_string(), content_hash.to_string(), size));
+        Ok(super::TeamSkillBlobPrepare {
+            content_hash: content_hash.to_string(),
+            size,
+            requires_upload: state.skill_blob_requires_upload,
+            presigned_put: state.skill_blob_put_url.clone(),
+        })
+    }
+
+    async fn complete_team_skill_blob(
+        &self,
+        team_id: &str,
+        content_hash: &str,
+        size: u64,
+    ) -> BackendResult<()> {
+        let mut state = self.state.lock().unwrap();
+        state.skill_publish_events.push("complete".to_string());
+        state
+            .skill_blob_completes
+            .push((team_id.to_string(), content_hash.to_string(), size));
+        Ok(())
+    }
+
+    async fn create_team_skill(
+        &self,
+        team_id: &str,
+        body: &serde_json::Value,
+    ) -> BackendResult<super::TeamSkillRow> {
+        let mut state = self.state.lock().unwrap();
+        state.skill_publish_events.push("create".to_string());
+        if let Some((code, message)) = state.team_skill_create_error.clone() {
+            return Err(BackendError::Provider {
+                provider: "cloud_api",
+                code: Some(code),
+                message,
+            });
+        }
+        state
+            .created_team_skills
+            .push((team_id.to_string(), body.clone()));
+        let slug = body["slug"].as_str().unwrap_or_default().to_string();
+        let row = super::TeamSkillRow {
+            slug: slug.clone(),
+            summary: body["summary"].as_str().unwrap_or_default().to_string(),
+            category: body["category"].as_str().unwrap_or_default().to_string(),
+            when_to_use: body["whenToUse"].as_str().unwrap_or_default().to_string(),
+            when_not_to_use: body["whenNotToUse"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+            requires: body.get("requires").cloned(),
+            owner_actor_id: Some(self.actor_id.clone()),
+            latest_version: 1,
+            installed: false,
+            installed_version: None,
+            created_by: Some(self.actor_id.clone()),
+        };
+        state
+            .team_skills
+            .entry(team_id.to_string())
+            .or_default()
+            .push(row.clone());
+        Ok(row)
     }
 
     async fn remove_team_skill_install(&self, team_id: &str, slug: &str) -> BackendResult<()> {
@@ -480,6 +590,24 @@ impl Backend for MockBackend {
             .unwrap_or(None))
     }
 
+    async fn agent_use(&self, agent_id: &str, actor_id: &str) -> BackendResult<super::AgentUse> {
+        let mut st = self.state.lock().unwrap();
+        st.agent_use_lookups
+            .push((agent_id.to_string(), actor_id.to_string()));
+        if let Some(message) = &st.agent_use_error {
+            return Err(BackendError::Provider {
+                provider: "mock",
+                code: None,
+                message: message.clone(),
+            });
+        }
+        Ok(st
+            .agent_uses
+            .get(&(agent_id.to_string(), actor_id.to_string()))
+            .copied()
+            .unwrap_or(super::AgentUse::NotGoverned))
+    }
+
     async fn heartbeat(&self) -> BackendResult<()> {
         self.state.lock().unwrap().heartbeats += 1;
         Ok(())
@@ -582,6 +710,28 @@ impl Backend for MockBackend {
                 code: Some("404".into()),
                 message: format!("MockBackend: session {session_id} not seeded"),
             })
+    }
+
+    async fn cron_reuse_session_eligible(
+        &self,
+        session_id: &str,
+        team_id: &str,
+        cron_job_id: &str,
+    ) -> BackendResult<bool> {
+        let st = self.state.lock().unwrap();
+        let Some(row) = st.sessions.get(session_id) else {
+            return Ok(false);
+        };
+        if row.session.team_id != team_id {
+            return Ok(false);
+        }
+        if st.cron_reuse_archived_session_ids.contains(session_id) {
+            return Ok(false);
+        }
+        match st.cron_reuse_job_id_by_session.get(session_id) {
+            Some(expected) if expected == cron_job_id => Ok(true),
+            _ => Ok(false),
+        }
     }
 
     async fn list_actor_session_ids(
@@ -942,6 +1092,30 @@ impl Backend for MockBackend {
             .unwrap_or_default();
         for actor in admins {
             st.session_participants_upserted.push((sid.clone(), actor));
+        }
+        let now = chrono::Utc::now();
+        st.sessions.insert(
+            sid.clone(),
+            super::BackendSessionAndParticipants {
+                session: super::records::BackendSessionRow {
+                    id: sid.clone(),
+                    team_id: team_id.to_string(),
+                    created_by_actor_id: None,
+                    primary_agent_id: Some(primary_agent_actor_id.to_string()),
+                    mode: "solo".into(),
+                    title: title.to_string(),
+                    summary: String::new(),
+                    idea_id: None,
+                    parent_session_id: None,
+                    thread_root_message_id: None,
+                    created_at: now,
+                },
+                participants: vec![],
+            },
+        );
+        if let Some(job_id) = cron_job_id {
+            st.cron_reuse_job_id_by_session
+                .insert(sid.clone(), job_id.to_string());
         }
         Ok(sid)
     }

@@ -65,7 +65,7 @@ describe('useChannelConfig handleSave', () => {
 
   it('surfaces a rejected save instead of swallowing it', async () => {
     const { result } = setup(async () => {
-      throw new Error('amuxd not running. Start amuxd and try again.')
+      throw new Error('本机服务没在运行。请重启 TeamClu 后再试。')
     })
 
     await act(async () => {
@@ -73,7 +73,7 @@ describe('useChannelConfig handleSave', () => {
     })
 
     expect(mocks.error).toHaveBeenCalledWith('Failed to save changes', {
-      description: 'amuxd not running. Start amuxd and try again.',
+      description: '本机服务没在运行。请重启 TeamClu 后再试。',
     })
     expect(mocks.success).not.toHaveBeenCalled()
   })

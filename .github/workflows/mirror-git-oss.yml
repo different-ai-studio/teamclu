@@ -1,0 +1,88 @@
+name: Mirror MinGit to OSS
+
+on:
+  workflow_call: {}
+  workflow_dispatch: {}
+  push:
+    branches: [main]
+    paths:
+      - apps/daemon/git.lock.json
+      - .github/workflows/mirror-git-oss.yml
+
+concurrency:
+  group: mirror-git-oss
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    # A Hangzhou-only promotion does not publish to the shared Desktop OSS.
+    if: github.event_name != 'push' || !startsWith(github.event.head_commit.message, '[hangzhou-only] ')
+    runs-on: ubuntu-latest
+    env:
+      OSS_BASE: https://teamclaw.ucar.cc/git
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download the pinned MinGit release and check upstream SHA-256
+        run: |
+          set -euo pipefail
+          lock=apps/daemon/git.lock.json
+          tag=$(jq -er .tag "$lock")
+          mkdir -p assets
+          jq -er '.assets | to_entries[] | [.key, .value] | @tsv' "$lock" > assets.tsv
+          while IFS=$'\t' read -r asset digest; do
+            curl -fsSL --connect-timeout 10 --max-time 120 --retry 3 \
+              "https://github.com/git-for-windows/git/releases/download/$tag/$asset" -o "assets/$asset"
+            printf '%s  %s\n' "$digest" "assets/$asset" | sha256sum --check
+          done < assets.tsv
+
+      - name: Publish immutable assets before the version manifest
+        env:
+          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+          OSS_ENDPOINT: ${{ secrets.OSS_ENDPOINT }}
+          OSS_BUCKET: ${{ secrets.OSS_BUCKET }}
+        run: |
+          set -euo pipefail
+          python3 -m pip install oss2 --quiet --break-system-packages
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          import oss2
+
+          lock = json.loads(Path("apps/daemon/git.lock.json").read_text())
+          manifest = {key: lock[key] for key in ("version", "assets")}
+          prefix = f"git/{manifest['version']}"
+          endpoint = os.environ["OSS_ENDPOINT"]
+          if not endpoint.startswith("http"):
+              endpoint = "https://" + endpoint
+          bucket = oss2.Bucket(
+              oss2.Auth(os.environ["OSS_ACCESS_KEY_ID"], os.environ["OSS_ACCESS_KEY_SECRET"]),
+              endpoint, os.environ["OSS_BUCKET"],
+          )
+          headers = {
+              "Cache-Control": "public, max-age=31536000, immutable",
+              "x-oss-forbid-overwrite": "true",
+          }
+
+          def publish(key, body, content_type):
+              if bucket.object_exists(key):
+                  existing = bucket.get_object(key).read()
+                  if hashlib.sha256(existing).digest() != hashlib.sha256(body).digest():
+                      raise RuntimeError(f"Existing immutable object differs: {key}")
+              else:
+                  bucket.put_object(key, body, headers={**headers, "Content-Type": content_type})
+
+          for asset in manifest["assets"]:
+              publish(f"{prefix}/{asset}", (Path("assets") / asset).read_bytes(), "application/zip")
+          publish(f"{prefix}/manifest.json", json.dumps(manifest, sort_keys=True).encode(), "application/json")
+          PY
+
+      - name: Verify the public manifest matches the lock
+        run: |
+          set -euo pipefail
+          lock=apps/daemon/git.lock.json
+          version=$(jq -er .version "$lock")
+          curl -fsS --connect-timeout 10 --max-time 60 --retry 3 \
+            "$OSS_BASE/$version/manifest.json" -o served.json
+          diff -u <(jq -S '{version, assets}' "$lock") <(jq -S . served.json)

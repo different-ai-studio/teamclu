@@ -23,6 +23,59 @@ final class ActorStoreTests: XCTestCase {
         )
     }
 
+    func testDaemonUpdateGrantUsesStoreTeamAndDaemonUpdateScope() async throws {
+        let ctx = try makeContext()
+        let repo = MockActorRepository()
+        let store = ActorStore(teamID: "t-1", repository: repo, modelContext: ctx)
+        let grant = try await store.daemonUpdateGrant(agentID: "agent-9")
+        XCTAssertEqual(grant.targetAgentID, "agent-9")
+        let sent = await repo.lastGrantRequest
+        XCTAssertEqual(sent?.agentID, "agent-9")
+        XCTAssertEqual(sent?.teamID, "t-1")
+        XCTAssertEqual(sent?.scopes, ["daemon:update"])
+    }
+
+    func testUpdateOwnedAgentAvatarUploadsUnderUploaderAndSetsAgentAvatar() async throws {
+        let ctx = try makeContext()
+        let repo = MockActorRepository()
+        let store = ActorStore(teamID: "t-1", repository: repo, modelContext: ctx)
+        let ok = await store.updateOwnedAgentAvatar(
+            agentID: "agent-9", uploaderActorID: "me-1", imageData: Data([0xFF, 0xD8])
+        )
+        XCTAssertTrue(ok)
+        let folders = await repo.uploadedAvatarFolders
+        XCTAssertEqual(folders, ["me-1"])
+        let calls = await repo.agentAvatarCalls
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertEqual(calls.first?.agentID, "agent-9")
+        XCTAssertEqual(calls.first?.avatarURL, "https://example.com/avatar.jpg")
+    }
+
+    func testUpdateOwnedAgentAvatarWithoutImageClearsIt() async throws {
+        let ctx = try makeContext()
+        let repo = MockActorRepository()
+        let store = ActorStore(teamID: "t-1", repository: repo, modelContext: ctx)
+        let ok = await store.updateOwnedAgentAvatar(agentID: "agent-9", uploaderActorID: "me-1", imageData: nil)
+        XCTAssertTrue(ok)
+        let folders = await repo.uploadedAvatarFolders
+        XCTAssertEqual(folders, [])
+        let calls = await repo.agentAvatarCalls
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertNil(calls.first?.avatarURL)
+    }
+
+    func testUpdateOwnedAgentAvatarReportsFailure() async throws {
+        let ctx = try makeContext()
+        let repo = MockActorRepository()
+        let store = ActorStore(teamID: "t-1", repository: repo, modelContext: ctx)
+        await repo.setNextError(URLError(.notConnectedToInternet))
+        let ok = await store.updateOwnedAgentAvatar(agentID: "agent-9", uploaderActorID: "me-1", imageData: Data([1]))
+        XCTAssertFalse(ok)
+        XCTAssertNotNil(store.errorMessage)
+        let calls = await repo.agentAvatarCalls
+        XCTAssertTrue(calls.isEmpty)
+    }
+
     func testReloadPopulates() async throws {
         let ctx = try makeContext()
         let repo = MockActorRepository()
@@ -209,6 +262,8 @@ private actor MockActorRepository: ActorRepository {
     private(set) var nextError: Error?
     private(set) var lastInviteInput: InviteCreateInput?
     private(set) var heartbeatCallCount: Int = 0
+    private(set) var agentAvatarCalls: [(agentID: String, avatarURL: String?)] = []
+    private(set) var uploadedAvatarFolders: [String] = []
 
     func configure(actors: [ActorRecord] = [], inviteCreated: InviteCreated? = nil,
                    claimResult: ClaimResult? = nil) {
@@ -266,7 +321,12 @@ private actor MockActorRepository: ActorRepository {
     }
     func uploadAvatar(actorID: String, imageData: Data, contentType: String) async throws -> String {
         if let e = nextError { nextError = nil; throw e }
+        uploadedAvatarFolders.append(actorID)
         return "https://example.com/avatar.jpg"
+    }
+    func updateOwnedAgentAvatar(agentID: String, avatarURL: String?) async throws {
+        if let e = nextError { nextError = nil; throw e }
+        agentAvatarCalls.append((agentID, avatarURL))
     }
     func updateCurrentActorProfile(actorID: String, displayName: String, avatarURL: String?) async throws -> ActorRecord {
         if let e = nextError { nextError = nil; throw e }
@@ -322,5 +382,16 @@ private actor MockActorRepository: ActorRepository {
     func getEffectiveDefaultAgent(teamID: String) async throws -> String? {
         if let e = nextError { nextError = nil; throw e }
         return effectiveDefaultAgentID
+    }
+    func listClientVersions(actorID: String) async throws -> [ActorClientVersion] {
+        if let e = nextError { nextError = nil; throw e }
+        return []
+    }
+    private(set) var lastGrantRequest: (agentID: String, teamID: String, scopes: [String])?
+    func createManagementGrant(agentID: String, teamID: String, scopes: [String]) async throws -> AgentManagementGrant {
+        lastGrantRequest = (agentID, teamID, scopes)
+        if let e = nextError { nextError = nil; throw e }
+        return AgentManagementGrant(grant: "g", expiresAt: nil, nonce: "n",
+                                    requesterActorID: "me", targetAgentID: agentID, scopes: scopes)
     }
 }

@@ -5,7 +5,6 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ActivityIndicator,
-  Image,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -19,6 +18,10 @@ import { Hairline } from "../../src/ui/atoms/Hairline";
 import { SectionEyebrow } from "../../src/ui/atoms/SectionEyebrow";
 import { createActorsApi } from "../../src/features/actors/actor-api";
 import { uploadAvatar } from "../../src/features/sessions/attachment-upload";
+import { toUploadableJpeg } from "../../src/features/sessions/recent-photo-jpeg";
+import { AvatarImage } from "../../src/ui/atoms/AvatarImage";
+
+const AVATAR_UPLOAD_MAX_DIMENSION = 1024;
 import { cloudAccessToken } from "../../src/lib/cloud-api/client";
 import { cloudAuth } from "../../src/lib/auth/cloud-auth";
 import { showToast } from "../../src/ui/Toast";
@@ -97,11 +100,17 @@ export default function EditProfileRoute() {
       const asset = picked.assets[0];
       setIsUploading(true);
 
+      // 1024px JPEG, not the camera original: every avatar anyone draws
+      // starts from this file (matches iOS `AvatarImagePreparation`).
+      const prepared = await toUploadableJpeg(
+        { uri: asset.uri, width: asset.width, height: asset.height, mime: asset.mimeType ?? undefined },
+        AVATAR_UPLOAD_MAX_DIMENSION,
+      );
       const publicUrl = await uploadAvatar({
         getAccessToken: cloudAccessToken(cloudAuth),
         actorId: memberActorId,
-        localUri: asset.uri,
-        fallbackMime: asset.mimeType ?? "image/jpeg",
+        localUri: prepared.uri,
+        fallbackMime: prepared.mime ?? asset.mimeType ?? "image/jpeg",
       });
       setAvatarUrl(publicUrl);
     } catch (err) {
@@ -130,8 +139,10 @@ export default function EditProfileRoute() {
     }
   };
 
+  // A fragment, not a View: an iOS form sheet takes the header and the
+  // scroll view as its direct children, or it draws nothing.
   return (
-    <View style={styles.screen}>
+    <>
       <GlassHeader>
         <View style={styles.headerSlot} />
         <Text style={styles.headerTitle}>{t("Edit Profile")}</Text>
@@ -170,11 +181,7 @@ export default function EditProfileRoute() {
               >
                 <View style={styles.avatarTile}>
                   {avatarUrl ? (
-                    <Image
-                      accessibilityRole="image"
-                      source={{ uri: avatarUrl }}
-                      style={styles.avatarImage}
-                    />
+                    <AvatarImage size={56} style={styles.avatarImage} uri={avatarUrl} />
                   ) : isUploading ? (
                     <ActivityIndicator color={hai.paper} />
                   ) : (
@@ -235,7 +242,7 @@ export default function EditProfileRoute() {
           </>
         )}
       </ScrollView>
-    </View>
+    </>
   );
 }
 

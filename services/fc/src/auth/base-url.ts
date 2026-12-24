@@ -10,7 +10,7 @@ export function authBaseURL(explicit?: string | null): string {
   const url = (explicit ?? process.env.AUTH_BASE_URL)?.trim();
   if (!url) {
     throw new Error(
-      "AUTH_BASE_URL is not set. It is the JWT issuer/audience for app platform auth — set it to this deployment's Cloud API origin (self-host: https://api.teamclu-dev.ucar.cc).",
+      "AUTH_BASE_URL is not set. It is the JWT issuer/audience for app platform auth — set it to this deployment's Cloud API origin (e.g. https://api.teamclu.cn).",
     );
   }
   return url;

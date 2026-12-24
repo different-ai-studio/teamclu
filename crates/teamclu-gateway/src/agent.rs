@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 /// Identifier of an amuxd session that a gateway channel is conversing with.
 /// Opaque to the gateway; resolved against amuxd's runtime manager.
@@ -159,6 +159,44 @@ pub trait AgentHandle: Send + Sync + 'static {
         let _ = on_update;
         self.send_prompt(session, sender_display, text, attachment_urls, timeout)
             .await
+    }
+
+    /// Like [`send_prompt`](Self::send_prompt) / [`send_prompt_streamed`](Self::send_prompt_streamed),
+    /// and signals `on_started` once the runtime has accepted the prompt.
+    ///
+    /// The default fires the signal immediately, before the turn body. The
+    /// daemon override waits until the prompt is actually handed to the
+    /// runtime, so a hang during spawn is still "no turn started".
+    async fn send_prompt_reporting_start(
+        &self,
+        session: &AmuxSessionId,
+        sender_display: &str,
+        text: &str,
+        attachment_urls: &[String],
+        on_update: Option<mpsc::Sender<TurnUpdate>>,
+        on_started: Option<oneshot::Sender<()>>,
+        timeout: std::time::Duration,
+    ) -> Result<TurnOutcome, AgentError> {
+        if let Some(tx) = on_started {
+            let _ = tx.send(());
+        }
+        match on_update {
+            Some(tx) => {
+                self.send_prompt_streamed(
+                    session,
+                    sender_display,
+                    text,
+                    attachment_urls,
+                    tx,
+                    timeout,
+                )
+                .await
+            }
+            None => {
+                self.send_prompt(session, sender_display, text, attachment_urls, timeout)
+                    .await
+            }
+        }
     }
 
     /// Opaque generation of a gateway-owned live turn for this binding.

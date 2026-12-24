@@ -132,12 +132,12 @@ function DaemonRuntimesSectionBody() {
         <SectionHeader
           icon={Activity}
           title={t('settings.daemonRuntimes.title', 'Runtimes')}
-          description={t('settings.daemonRuntimes.description', 'View current daemon runtimes')}
+          description={t('settings.daemonRuntimes.description', 'See the agents running on the local service')}
           iconColor="text-emerald-500"
         />
         <SettingCard>
           <p className="text-[13px] text-muted-foreground">
-            {t('settings.daemonRuntimes.noTeam', 'Join or create a team before viewing daemon runtimes.')}
+            {t('settings.daemonRuntimes.noTeam', 'Join or create a team before viewing agents on the local service.')}
           </p>
         </SettingCard>
       </div>
@@ -150,7 +150,7 @@ function DaemonRuntimesSectionBody() {
         <SectionHeader
           icon={Activity}
           title={t('settings.daemonRuntimes.title', 'Runtimes')}
-          description={t('settings.daemonRuntimes.description', 'View current daemon runtimes')}
+          description={t('settings.daemonRuntimes.description', 'See the agents running on the local service')}
           iconColor="text-emerald-500"
         />
         <Button variant="ghost" size="sm" className="h-8 gap-1.5 text-xs text-muted-foreground" onClick={load} disabled={loading}>

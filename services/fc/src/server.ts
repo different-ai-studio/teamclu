@@ -1,7 +1,10 @@
 import { serve } from "@hono/node-server";
 import { createApp } from "./app.js";
+import { startLowBalanceAlertDrain } from "./lib/low-balance-alert-runtime.js";
 import {
   makeBusinessRepoFactory,
+  appCopyRuntimeFromEnv,
+  configuredSsoService,
   makeAuthRepoFactory,
   makeSystemRepoFactory,
   vanityLookup,
@@ -14,6 +17,7 @@ import {
 } from "./index.js";
 
 const app = createApp({
+  ...appCopyRuntimeFromEnv(),
   createRepository: makeBusinessRepoFactory(),
   createAuthRepository: makeAuthRepoFactory(),
   // Marketplace admin (shared-secret). Without this, POST
@@ -22,6 +26,7 @@ const app = createApp({
   // Serves apps on their own hostnames.
   lookupVanityApp: vanityLookup(),
   lookupLoginApp: loginAppLookup(),
+  wecomApps: () => configuredSsoService()?.wecomApps ?? null,
   resolveTenantIdentity: tenantIdentityLookup(),
   // Registers /internal/traefik/dynamic; it answers 404 until
   // APPS_TRAEFIK_PROVIDER_TOKEN is set, which only belayo does.
@@ -39,3 +44,5 @@ const hostname = process.env.HOST ?? "0.0.0.0";
 serve({ fetch: app.fetch, port, hostname }, (info) => {
   console.log(`[fc] listening on http://${hostname}:${info.port}`);
 });
+
+startLowBalanceAlertDrain();

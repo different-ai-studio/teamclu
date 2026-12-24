@@ -43,7 +43,7 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>Teamclu uses the camera to attach photos to prompts you send to your AI agent.</string>
+	<string>Teamclu uses the camera to attach photos to prompts you send to your AI agent and to scan sign-in QR codes from your computer.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Teamclu needs microphone access for voice input to send prompts to your AI agent.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

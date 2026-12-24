@@ -530,10 +530,10 @@ public struct NewSessionSheet: View {
         return notes
     }
 
+    /// The full path, not the folder name: two checkouts ending in the same
+    /// folder (`~/a/app`, `~/b/app`) are otherwise indistinguishable.
     private static func workspaceName(_ workspace: WorkspaceRecord) -> String {
-        if !workspace.displayName.isEmpty { return workspace.displayName }
-        let last = (workspace.path as NSString).lastPathComponent
-        return last.isEmpty ? workspace.path : last
+        workspace.path.isEmpty ? workspace.displayName : workspace.path
     }
 
     private var selectedApp: TeamAppRecord? {
@@ -911,7 +911,13 @@ public struct NewSessionSheet: View {
                 for file in files {
                     do {
                         guard let manager else { throw UploadError.uploadFailed("Cloud API is not configured") }
-                        urls.append(try await manager.upload(fileURL: file, sessionID: sessionID, teamID: teamID))
+                        let remote = try await manager.upload(fileURL: file, sessionID: sessionID, teamID: teamID)
+                        // The first bubble draws this picture from the phone's
+                        // copy rather than downloading what was just sent.
+                        if file.isFileURL {
+                            IdeaThumbnailLoader.localCopies.register(file, for: remote)
+                        }
+                        urls.append(remote)
                     } catch {
                         newSessionLogger.error("attachment upload failed: \(error.localizedDescription, privacy: .public)")
                         failedUploads += 1

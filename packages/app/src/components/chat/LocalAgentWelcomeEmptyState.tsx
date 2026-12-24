@@ -143,7 +143,7 @@ function ExtensionWelcomeEmptyState({
           />
         ) : (
           <TextLink primary onClick={onOpenAgentSettings}>
-            {t('chat.openAgentSettings', '打开 Agent 设置')}
+            {t('chat.openAgentSettings', '打开智能体设置')}
           </TextLink>
         )}
       </div>
@@ -172,7 +172,7 @@ function DesktopLocalAgentWelcomeEmptyState({
   const ready = !!agent
   const busy = starting || agentLoading
   const agentName =
-    agent?.displayName ?? t('chat.localAgentWelcome.fallbackName', '本机 Agent')
+    agent?.displayName ?? t('chat.localAgentWelcome.fallbackName', '本机智能体')
 
   const statusSub = agentLoading
     ? t('chat.localAgentWelcome.statusSubLoading', '● checking…')
@@ -200,7 +200,7 @@ function DesktopLocalAgentWelcomeEmptyState({
             <BlinkCursor />
           </span>
         ) : (
-          t('chat.localAgentWelcome.headlineOffline', '本机 Agent 暂不可用')
+          t('chat.localAgentWelcome.headlineOffline', '本机智能体暂不可用')
         )}
       </p>
 
@@ -225,7 +225,7 @@ function DesktopLocalAgentWelcomeEmptyState({
           </>
         ) : (
           <TextLink primary onClick={onOpenAgentSettings}>
-            {t('chat.openAgentSettings', '打开 Agent 设置')}
+            {t('chat.openAgentSettings', '打开智能体设置')}
           </TextLink>
         )}
       </div>

@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import { registerApps, stripUrlCredentials } from "../src/lib/routes/apps.js";
 import { registerAppGitRoutes } from "../src/lib/forge/git-routes.js";
 import { makeForgeHeartbeat } from "../src/lib/forge/index.js";
+import { Hono } from "hono";
+import { appsRepo, appsSupabase } from "./fixtures/apps-repository.js";
+import { createHonoRouterAdapter } from "../src/lib/hono-adapter.js";
 
 function makeRouter() {
   const routes = [];
@@ -36,6 +39,35 @@ function findRoute(routes, method, path) {
   assert.ok(hit, `route not registered: ${method} ${path}`);
   return hit;
 }
+
+test("app settings PATCH returns actionable 403 only for a visible app", async () => {
+  const app = new Hono();
+  const repo = appsRepo(appsSupabase({
+    seed: {
+      apps: [{ id: "visible", visibility: "team", created_by_actor_id: "creator" }],
+    },
+    actorRow: { id: "org-reader" },
+  }));
+  registerApps(createHonoRouterAdapter(app, {
+    createRepository: () => repo,
+    createAuthRepository: () => ({}),
+  }));
+  const patch = (id: string) => app.request(`/v1/apps/${id}`, {
+    method: "PATCH",
+    headers: { authorization: "Bearer token", "content-type": "application/json" },
+    body: JSON.stringify({ authMode: "platform" }),
+  });
+  type ErrorEnvelope = { error: { code: string; message: string } };
+  const denied = await patch("visible");
+  assert.equal(denied.status, 403);
+  const { error } = await denied.json() as ErrorEnvelope;
+  assert.equal(error.code, "app_admin_required");
+  assert.match(error.message, /ask an app admin/i);
+
+  const hidden = await patch("hidden");
+  assert.equal(hidden.status, 404);
+  assert.equal((await hidden.json() as ErrorEnvelope).error.code, "not_found");
+});
 
 test("POST deploy/preflight forwards declaration and revision without minting a handle", async () => {
   const { router, routes } = makeRouter();
@@ -530,7 +562,99 @@ test("GET /v1/apps/:id/logs forwards the query and 404s on null", async () => {
   );
 });
 
+test("FC observability route forwards the window and filters without accepting a function target", async () => {
+  const { router, routes } = makeRouter();
+  registerApps(router);
+  const handler = routes.find((r) => r[0] === "GET" && r[1] === "/v1/apps/:appId/fc-observability")[2];
+  const query = new URLSearchParams("kind=invocations&from=2026-12-11T09:40:00Z&to=2026-12-11T09:45:00Z&requestId=req-1&functionName=another-app");
+  const reply = await handler({
+    params: { appId: "app-1" }, query,
+    repository: {
+      getAppFcObservability: async (id: string, args: Record<string, string>) => {
+        assert.equal(id, "app-1");
+        assert.equal(args.from, query.get("from"));
+        assert.equal(args.to, query.get("to"));
+        assert.equal(args.requestId, "req-1");
+        assert.equal(args.functionName, undefined);
+        return { status: "no_data", items: [] };
+      },
+    },
+  });
+  assert.deepEqual(reply.body, { status: "no_data", items: [] });
+});
+
 // --- App data browser routes ------------------------------------------------
+
+const SQL_OPERATION_ID = "fb45ccec-3132-4c96-b683-e36f50fac890";
+
+test("App SQL POST bounds the request body and never caches the response", async () => {
+  const body = { operationId: SQL_OPERATION_ID, mode: "estimate", sql: "select id from items" };
+  const result = { mode: "estimate", plan: [], elapsedMs: 1 };
+  const app = new Hono();
+  registerApps(createHonoRouterAdapter(app, {
+    createRepository: () => ({
+      runAppDataSql: async (appId: string, input: unknown) => {
+        assert.equal(appId, "app-1");
+        assert.deepEqual(input, body);
+        return result;
+      },
+    }),
+    createAuthRepository: () => ({}),
+  }));
+  const post = (body: string) => app.request("/v1/apps/app-1/data/sql", {
+    method: "POST",
+    headers: { authorization: "Bearer token", "content-type": "application/json" },
+    body,
+  });
+  const ok = await post(JSON.stringify(body));
+  assert.equal(ok.status, 200);
+  assert.equal(ok.headers.get("Cache-Control"), "no-store");
+  assert.deepEqual(await ok.json(), result);
+
+  const large = await post(" ".repeat(110 * 1024));
+  assert.equal(large.status, 413);
+  assert.equal(large.headers.get("Cache-Control"), "no-store");
+});
+
+test("App SQL cancel returns 202 while the original request reports its outcome", async () => {
+  const { router, routes } = makeRouter();
+  registerApps(router);
+  const [, , handler, options] = findRoute(routes, "POST", "/v1/apps/:appId/data/sql/:operationId/cancel");
+  assert.equal(options.noStore, true);
+  const res = await handler({
+    params: { appId: "app-1", operationId: SQL_OPERATION_ID },
+    repository: {
+      cancelAppDataSql: async (appId: string, operationId: string) => {
+        assert.equal(appId, "app-1");
+        assert.equal(operationId, SQL_OPERATION_ID);
+        return { accepted: true };
+      },
+    },
+  });
+  assert.deepEqual(res, { statusCode: 202, body: { accepted: true } });
+  await assert.rejects(() => handler({
+    params: { appId: "hidden", operationId: SQL_OPERATION_ID },
+    repository: { cancelAppDataSql: async () => null },
+  }), { statusCode: 404, code: "not_found" });
+});
+
+test("App table details load by table path without SQL", async () => {
+  const { router, routes } = makeRouter();
+  registerApps(router);
+  const [, , handler, options] = findRoute(routes, "GET", "/v1/apps/:appId/data/tables/:table/details");
+  assert.equal(options.noStore, true);
+  const res = await handler({
+    params: { appId: "app-1", table: "tasks%2Fnotes" },
+    repository: {
+      getAppDataTableDetails: async (appId: string, table: string) => {
+        assert.equal(appId, "app-1");
+        assert.equal(table, "tasks/notes");
+        return { table: { name: table }, indexes: [] };
+      },
+    },
+  });
+  assert.deepEqual(res.body, { table: { name: "tasks/notes" }, indexes: [] });
+});
 
 test("GET /v1/apps/:id/data/tables forwards the app id and 404s on null", async () => {
   const { router, routes } = makeRouter();

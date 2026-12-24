@@ -6,16 +6,23 @@ import os
 
 private let sessionsHomeLogger = Logger(subsystem: "com.teamclu.mobile", category: "SessionsHome")
 
-/// The app's one root screen: the session list, with the actors list behind
-/// the top-right button, shortcuts (and settings, team apps) behind the
-/// top-left drawer, and a new session one tap away at the bottom. Ideas have
-/// no entry for now; their routes below still resolve for deep links.
+/// The app's one root screen: the session list, with the navigation drawer
+/// (`NavDrawer`: contacts,
+/// skills, documents, apps, and under 更多 ideas, shortcuts, MCP and the key
+/// vault — plus settings) behind the top-left button, and a new session one
+/// tap away at the bottom.
 ///
-/// Its NavigationStack is the only one in the app. Ideas, actors, and the
-/// details under them all push onto `navigationPath` as strings —
-/// `"session:<id>"`, `"ideas"`, `"idea:<id>"`, `"members"`, `"actor:<id>"` —
-/// and `destination(for:)` below resolves every one of them, so a session
-/// opened from an idea, or a push notification, lands on the same stack.
+/// Its NavigationStack is the only one in the app. Every page pushes onto
+/// `navigationPath` as a string — `"session:<id>"`, `"ideas"`, `"idea:<id>"`,
+/// `"members"`, `"actor:<id>"`, `"skills"`, `"documents"`, `"shortcuts"`,
+/// `"team-mcp"`, `"team-env"` — and `destination(for:)` below resolves every
+/// one of them, so a session opened from an idea, or a push notification,
+/// lands on the same stack.
+///
+/// At regular width (iPhone Duo's inner display, iPad, a large iPhone in
+/// landscape) the list moves into a sidebar and the stack becomes the detail
+/// column of a `NavigationSplitView`. `navigationPath` stays the one source
+/// of truth in both layouts, so folding or unfolding keeps what was open.
 public struct SessionsHome: View {
     let mqtt: MQTTService
     let hub: MQTTMessageHub
@@ -47,6 +54,7 @@ public struct SessionsHome: View {
     let actorRepository: (any ActorRepository)?
     let agentAccessRepository: (any AgentAccessRepository)?
     let teamResourceRepository: (any TeamResourceRepository)?
+    let teamDocumentRepository: (any TeamDocumentRepository)?
     var onReconnect: (() -> Void)?
     var onSignOut: (() -> Void)?
     /// The bottom bar's mic. RootView runs the capture over this screen.
@@ -58,8 +66,26 @@ public struct SessionsHome: View {
     let liveActivityStore: SessionLiveActivityStore?
 
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
-    @State private var showShortcuts = false
+    @State private var showDrawer = false
+    /// The sidebar row picked in the three-column layout. On a phone the
+    /// section is the first element of `navigationPath` instead.
+    @State private var wideSection: NavDrawerDestination = .sessions
+    /// The detail column's page for a row with no route (a skill, an app, a
+    /// file, a link). Nil while the page is addressed by `navigationPath`.
+    @State private var columnDetail: ColumnDetail?
+    @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
+    /// Width of the three-column layout, to tell when the sidebar is laid
+    /// over the other columns rather than beside them.
+    @State private var splitWidth: CGFloat = 0
+    /// From this width the three columns sit side by side; below it the
+    /// sidebar slides over the list.
+    private static let threeColumnMinWidth: CGFloat = 1000
+    /// Set once the detail column has been given its first page this launch
+    /// (restored, deep-linked or picked), so a later empty path — the user
+    /// switching section, or closing a page — is left empty.
+    @State private var didRestoreDetail = false
     @State private var showSettings = false
     @State private var showApps = false
     @State private var showNewSession = false
@@ -80,6 +106,14 @@ public struct SessionsHome: View {
     /// they can reach. Names the bottom bar's placeholder and is the agent
     /// the new-session sheet starts with.
     @State private var defaultAgentID: String?
+    /// The Skills/MCP catalogs' chosen agent (see `ResourceSubjectAgent`); the
+    /// skill page in the detail column reads installs for the same one.
+    @AppStorage(ResourceSubjectAgent.storageKey) private var storedResourceAgentID = ""
+    private var resourceSubjectAgentID: String? {
+        ResourceSubjectAgent.pick(agents: connectedAgentsStore?.agents ?? [],
+                                  stored: storedResourceAgentID.isEmpty ? nil : storedResourceAgentID,
+                                  preferred: defaultAgentID)
+    }
 
     @Namespace private var sheetTransition
 
@@ -107,6 +141,7 @@ public struct SessionsHome: View {
                 actorRepository: (any ActorRepository)? = nil,
                 agentAccessRepository: (any AgentAccessRepository)? = nil,
                 teamResourceRepository: (any TeamResourceRepository)? = nil,
+                teamDocumentRepository: (any TeamDocumentRepository)? = nil,
                 onReconnect: (() -> Void)? = nil,
                 onSignOut: (() -> Void)? = nil,
                 onStartVoice: @escaping () -> Void = {},
@@ -137,6 +172,7 @@ public struct SessionsHome: View {
         self.actorRepository = actorRepository
         self.agentAccessRepository = agentAccessRepository
         self.teamResourceRepository = teamResourceRepository
+        self.teamDocumentRepository = teamDocumentRepository
         self.onReconnect = onReconnect
         self.onSignOut = onSignOut
         self.onStartVoice = onStartVoice
@@ -146,25 +182,28 @@ public struct SessionsHome: View {
     }
 
     public var body: some View {
-        ZStack(alignment: .leading) {
-            NavigationStack(path: $navigationPath) {
-                sessionList
-                    .navigationDestination(for: String.self) { id in
-                        destination(for: id)
-                    }
-            }
+        screenModifiers(ZStack(alignment: .leading) {
+            if usesSplitLayout {
+                threeColumns
+            } else {
+                NavigationStack(path: $navigationPath) {
+                    sessionList(path: $navigationPath, selectedSessionID: nil)
+                        .navigationDestination(for: String.self) { id in
+                            destination(for: id)
+                        }
+                }
 
-            if let shortcutsStore {
-                ShortcutsDrawer(isPresented: $showShortcuts,
-                                store: shortcutsStore,
-                                currentActorID: currentActorID,
-                                activeTeam: activeTeam,
-                                onOpenSettings: { showSettings = true },
-                                appsStore: teamAppsStore,
-                                onOpenApps: { showApps = true },
-                                allowsEdgeOpen: navigationPath.isEmpty && !isEditing)
+                NavDrawer(isPresented: $showDrawer,
+                          currentActorID: currentActorID,
+                          activeTeam: activeTeam,
+                          activeDestination: activeDrawerDestination,
+                          hiddenDestinations: hiddenDrawerDestinations,
+                          appsStore: teamAppsStore,
+                          onOpenSettings: { showSettings = true },
+                          onNavigate: navigate(to:),
+                          allowsEdgeOpen: isListVisible && !isEditing)
             }
-        }
+        })
         // Actor and app pages present their own "new session" sheet from
         // this, so it stacks on whatever they sit in (the apps sheet).
         .environment(\.newSessionSheet, NewSessionSheetFactory { intent in
@@ -175,14 +214,35 @@ public struct SessionsHome: View {
         .onChange(of: navigationPath) { old, new in
             // M1 starts at the push itself — list tap, push notification
             // and new session all land here — so it includes building the
-            // destination, not just what the view model does.
-            guard new.count > old.count, let pushed = new.last, pushed.hasPrefix("session:") else { return }
+            // destination, not just what the view model does. The split
+            // layout's sidebar replaces the path rather than growing it.
+            guard new.count >= old.count, let pushed = new.last, pushed != old.last,
+                  pushed.hasPrefix("session:") else { return }
             ChatMetrics.shared.begin(.openSession, key: String(pushed.dropFirst("session:".count)), restart: true)
         }
         .onChange(of: showMembersInvite) { _, show in
             // The actors list opens its own invite sheet off this binding.
-            guard show, navigationPath.last != "members" else { return }
-            navigationPath = ["members"]
+            guard show else { return }
+            if usesSplitLayout {
+                wideSection = .contacts
+            } else if navigationPath.last != "members" {
+                navigationPath = ["members"]
+            }
+        }
+        // Push notifications, deep links and new sessions all write the path;
+        // in the three-column layout a section route moves into the sidebar
+        // and the detail follows whichever section owns what was opened.
+        .onChange(of: navigationPath) { _, _ in
+            if usesSplitLayout { normalizeForColumns() }
+        }
+        // Folding or unfolding iPhone Duo crosses between the layouts: carry
+        // the section across so the same page stays open.
+        .onChange(of: usesSplitLayout, initial: true) { _, wide in
+            if wide {
+                normalizeForColumns()
+            } else if let route = wideSection.route, navigationPath.first != route {
+                navigationPath = [route] + navigationPath
+            }
         }
         // The navbar stays put while the drawer is open: the drawer runs up
         // under the status bar and covers it. Hiding it instead re-laid the
@@ -191,6 +251,318 @@ public struct SessionsHome: View {
             if navigationPath.isEmpty {
                 ConnectionBannerOverlay(mqtt: mqtt, onReconnect: onReconnect)
             }
+        }
+    }
+
+    /// Three columns once the window is wide enough to hold them, as in
+    /// Mail: sections, then the section's list, then what was picked in it.
+    /// The outer display of iPhone Duo, and every iPhone in portrait, is
+    /// compact and keeps the single stack with its drawer.
+    private var usesSplitLayout: Bool { horizontalSizeClass == .regular }
+
+    /// The session list is on screen: the stack's root on a phone, the middle
+    /// column while 会话 is picked on a wide screen.
+    private var isListVisible: Bool {
+        usesSplitLayout ? wideSection == .sessions : navigationPath.isEmpty
+    }
+
+    /// Every section takes three columns: the sidebar, the section's list,
+    /// and what was picked in it. Sessions, contacts and ideas address their
+    /// pages by route (`navigationPath`); the catalogs, apps, documents and
+    /// shortcuts hand the row itself over (`columnDetail`).
+    private var threeColumns: some View {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
+            columnSidebar
+        } content: {
+            sectionList
+                .environment(\.columnRouteOpener, ColumnRouteOpener(
+                    open: { navigationPath = [$0] },
+                    show: { detail in
+                        navigationPath = []
+                        columnDetail = detail
+                    },
+                    selected: navigationPath.first ?? columnDetail?.key))
+                .navigationSplitViewColumnWidth(min: 300, ideal: 360, max: 440)
+        } detail: {
+            // Links in the middle column set what this stack shows over its
+            // root (SwiftUI's split-view rule), and the session and idea
+            // lists replace the path through `columnPath`, so the first page
+            // is what was picked. It has no back button: there is nothing
+            // behind it but the placeholder or the picked row's page.
+            NavigationStack(path: $navigationPath) {
+                detailRoot
+                    .navigationDestination(for: String.self) { id in
+                        destination(for: id)
+                            .navigationBarBackButtonHidden(navigationPath.first == id && columnDetail == nil)
+                    }
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { trackSplitWidth($0) }
+        .onChange(of: wideSection) { _, _ in columnDetail = nil }
+        // Whatever opened it — a list row, a NavigationLink, the restore
+        // below — a new page at the detail column's root means a row was
+        // picked.
+        .onChange(of: navigationPath.first) { _, first in
+            if first != nil { collapseOverlaidColumns() }
+        }
+        .onChange(of: columnDetail?.key) { _, key in
+            if key != nil { collapseOverlaidColumns() }
+        }
+        // A cold start used to land on an empty detail column. Open the
+        // session the user last had open here, else the top of the list,
+        // once the list has rows.
+        .onChange(of: viewModel.sessions.count, initial: true) { _, _ in restoreDetailIfNeeded() }
+        .onChange(of: selectedSessionID) { _, id in
+            guard let id, let teamID = activeTeam?.id else { return }
+            UserDefaults.standard.set(id, forKey: Self.lastSessionKey(teamID: teamID))
+        }
+    }
+
+    private static func lastSessionKey(teamID: String) -> String {
+        "amux.splitLayout.lastSessionID.\(teamID)"
+    }
+
+    private func restoreDetailIfNeeded() {
+        guard usesSplitLayout, !didRestoreDetail else { return }
+        // Something is already open (a push notification, a deep link).
+        guard navigationPath.isEmpty, columnDetail == nil else {
+            didRestoreDetail = true
+            return
+        }
+        guard wideSection == .sessions else { return }
+        let listed = viewModel.groupedSessions.flatMap(\.items)
+        guard let first = listed.first else { return }
+        let stored = activeTeam.flatMap {
+            UserDefaults.standard.string(forKey: Self.lastSessionKey(teamID: $0.id))
+        }
+        let pick = listed.first(where: { $0.sessionId == stored }) ?? first
+        didRestoreDetail = true
+        navigationPath = ["session:\(pick.sessionId)"]
+    }
+
+    /// Below the three-column width the lists sit over the detail column
+    /// instead of beside it. Once a row is opened, tuck them away so the
+    /// page that was picked is what shows, as Mail does in portrait.
+    private func collapseOverlaidColumns() {
+        guard splitWidth < Self.threeColumnMinWidth else { return }
+        columnVisibility = .detailOnly
+    }
+
+    @ViewBuilder
+    private var detailRoot: some View {
+        if let columnDetail {
+            columnDetailPage(columnDetail)
+                .id(columnDetail.key)
+        } else {
+            detailPlaceholder
+        }
+    }
+
+    @ViewBuilder
+    private func columnDetailPage(_ detail: ColumnDetail) -> some View {
+        switch detail {
+        case .skill(let skill):
+            TeamSkillDetailView(skill: skill, teamID: activeTeam?.id,
+                                actorID: resourceSubjectAgentID,
+                                repository: teamResourceRepository)
+        case .mcp(let server):
+            TeamMcpServerDetailView(server: server)
+        case .env(let key):
+            TeamEnvKeyDetailView(key: key)
+        case .app(let app):
+            if let teamAppsStore {
+                TeamAppDetailView(app: app, store: teamAppsStore) { sessionID in
+                    openFromList("session:\(sessionID)")
+                }
+            }
+        case .document(let file):
+            TeamDocumentDetailView(file: file, teamID: activeTeam?.id, repository: teamDocumentRepository)
+        case .link(let url, let title):
+            ShortcutWebScreen(title: title, url: url, onClose: nil)
+                .toolbar(.hidden, for: .navigationBar)
+        }
+    }
+
+    private var columnSidebar: some View {
+        NavSidebarList(currentActorID: currentActorID,
+                       activeTeam: activeTeam,
+                       activeDestination: wideSection,
+                       hiddenDestinations: hiddenDrawerDestinations,
+                       appsStore: teamAppsStore,
+                       compactHeader: true,
+                       onSelect: selectSection,
+                       onOpenSettings: { showSettings = true })
+            .frame(maxHeight: .infinity, alignment: .top)
+            .background(Color.amux.mist)
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationSplitViewColumnWidth(min: 200, ideal: 236, max: 280)
+            .task { await teamAppsStore?.reload() }
+    }
+
+    private func trackSplitWidth(_ width: CGFloat) {
+        // Wide enough for every column side by side: show them, as Mail
+        // does on a large iPad. The system default there is the detail
+        // alone, which hides the list the sidebar just picked. Narrower,
+        // the default (sidebar slid over the rest) is right.
+        let wasWide = splitWidth >= Self.threeColumnMinWidth
+        splitWidth = width
+        let isWide = width >= Self.threeColumnMinWidth
+        if isWide != wasWide || columnVisibility == .automatic {
+            columnVisibility = isWide ? .all : .automatic
+        }
+    }
+
+    /// The middle column: the list behind the sidebar row that is picked.
+    @ViewBuilder
+    private var sectionList: some View {
+        switch wideSection {
+        case .sessions:
+            sessionList(path: columnPath, selectedSessionID: selectedSessionID)
+        case .apps:
+            if let teamAppsStore {
+                TeamAppsList(store: teamAppsStore)
+            }
+        case .ideas:
+            IdeasScreen(activeTeam: activeTeam,
+                        ideaStore: ideaStore,
+                        currentActorID: currentActorID,
+                        navigationPath: columnPath)
+        default:
+            if let route = wideSection.route {
+                destination(for: route)
+            }
+        }
+    }
+
+    /// What the middle column's lists write when a row is opened. They
+    /// append, as they would on a phone's stack; here that replaces the
+    /// detail column instead of stacking a second page on the first.
+    private var columnPath: Binding<[String]> {
+        Binding(
+            get: { navigationPath },
+            set: { newValue in
+                if newValue.count > navigationPath.count, let opened = newValue.last {
+                    navigationPath = [opened]
+                } else {
+                    navigationPath = newValue
+                }
+            }
+        )
+    }
+
+    /// Opens a page from a list: replaces the detail column on a wide
+    /// screen, pushes on a phone.
+    private func openFromList(_ id: String) {
+        if usesSplitLayout {
+            selectSection(.sessions)
+            navigationPath = [id]
+        } else {
+            navigationPath.append(id)
+        }
+    }
+
+    /// A sidebar pick. Switching section clears the detail column, the way
+    /// picking another mailbox does in Mail.
+    private func selectSection(_ section: NavDrawerDestination) {
+        // Below this width the sidebar slides over the list rather than
+        // sitting beside it; tuck it away once a section is picked, as
+        // Mail does.
+        if splitWidth < Self.threeColumnMinWidth {
+            columnVisibility = .doubleColumn
+        }
+        guard section != wideSection else { return }
+        wideSection = section
+        navigationPath = []
+        columnDetail = nil
+    }
+
+    /// Brings the path into the three-column shape: no section routes in it
+    /// (those are the sidebar's), and the sidebar on the section that owns
+    /// the page at its root.
+    private func normalizeForColumns() {
+        var path = navigationPath
+        if let first = path.first,
+           let section = NavDrawerDestination.allCases.first(where: { $0.route == first }) {
+            wideSection = section
+            path.removeFirst()
+        }
+        if let first = path.first {
+            if first.hasPrefix("session:") {
+                wideSection = .sessions
+            } else if first.hasPrefix("actor:") {
+                wideSection = .contacts
+            } else if first.hasPrefix("idea:") {
+                wideSection = .ideas
+            }
+        }
+        if path != navigationPath { navigationPath = path }
+    }
+
+    /// The session open in the detail column, highlighted in the list.
+    private var selectedSessionID: String? {
+        guard let first = navigationPath.first, first.hasPrefix("session:") else { return nil }
+        return String(first.dropFirst("session:".count))
+    }
+
+    private var detailPlaceholder: some View {
+        Group {
+            switch wideSection {
+            case .contacts:
+                ContentUnavailableView("No Contact Selected", systemImage: "person.2",
+                                       description: Text("Pick someone from the list."))
+            case .ideas:
+                ContentUnavailableView("No Idea Selected", systemImage: "lightbulb",
+                                       description: Text("Pick an idea from the list."))
+            case .sessions:
+                ContentUnavailableView("No Session Selected",
+                                       systemImage: "bubble.left.and.bubble.right",
+                                       description: Text("Pick a session from the list, or start a new one."))
+            default:
+                // These screens are written in Chinese throughout.
+                ContentUnavailableView {
+                    Label {
+                        Text(verbatim: "未选择\(wideSection.placeholderNoun)")
+                    } icon: {
+                        Image(systemName: wideSection.symbol)
+                    }
+                } description: {
+                    Text(verbatim: "从列表中选择一\(wideSection.placeholderMeasure)。")
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.amux.mist)
+    }
+
+    /// The drawer only opens on the root page, so this is almost always
+    /// `.sessions`; it follows the stack anyway for a deep-linked open.
+    private var activeDrawerDestination: NavDrawerDestination {
+        guard let first = navigationPath.first else { return .sessions }
+        return NavDrawerDestination.allCases.first { $0.route == first } ?? .sessions
+    }
+
+    /// Destinations with nothing behind them on this team or deployment.
+    private var hiddenDrawerDestinations: Set<NavDrawerDestination> {
+        var hidden: Set<NavDrawerDestination> = []
+        if shortcutsStore == nil { hidden.insert(.shortcuts) }
+        if teamResourceRepository == nil { hidden.formUnion([.skills, .mcp, .env]) }
+        if teamDocumentRepository == nil { hidden.insert(.documents) }
+        if teamAppsStore == nil { hidden.insert(.apps) }
+        return hidden
+    }
+
+    /// Called by the drawer on the tick after it starts closing. A drawer
+    /// destination replaces the stack, like picking a section in the
+    /// desktop's sidebar, rather than piling onto it.
+    private func navigate(to destination: NavDrawerDestination) {
+        switch destination {
+        case .sessions:
+            navigationPath = []
+        case .apps:
+            showApps = true
+        default:
+            guard let route = destination.route else { return }
+            navigationPath = [route]
         }
     }
 
@@ -205,11 +577,11 @@ public struct SessionsHome: View {
         return actions
     }
 
-    private var sessionList: some View {
+    private func sessionList(path: Binding<[String]>, selectedSessionID: String?) -> some View {
         SessionListContent(
             viewModel: viewModel,
             refreshSessionsFromBackend: refreshSessionsFromBackend,
-            navigationPath: $navigationPath,
+            navigationPath: path,
             isEditing: $isEditing,
             selectedIDs: $selectedIDs,
             teamcluService: teamcluService,
@@ -220,10 +592,17 @@ public struct SessionsHome: View {
             notificationPrefsStore: notificationPrefsStore,
             sessionsListRepository: sessionsListRepository,
             liveActivityStore: liveActivityStore,
-            teamAppsStore: teamAppsStore
+            teamAppsStore: teamAppsStore,
+            selectedSessionID: selectedSessionID
         )
         .navigationTitle("Sessions")
         .navigationBarTitleDisplayMode(.large)
+        // Nothing on this page types: the bottom composer is a button that
+        // opens NewSessionSheet. Without this the bar rides the keyboard's
+        // safe area, and popping back from a session with its keyboard up
+        // could leave that area stale — the bar parked mid-screen at the
+        // keyboard's height. Only the list root; pushed pages keep theirs.
+        .ignoresSafeArea(.keyboard, edges: .bottom)
         .onChange(of: viewModel.sessions.isEmpty, initial: true) { _, isEmpty in
             // M4 ends when the list first shows rows. No-op once
             // ended, and on every later launch-less change.
@@ -232,7 +611,7 @@ public struct SessionsHome: View {
             ChatMetrics.shared.end(.coldStart)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            // Stays in the layout while the shortcuts panel is open, faded
+            // Stays in the layout while the drawer is open, faded
             // out under its scrim. Removing it changed the list's bottom
             // inset: the list re-laid out mid-slide and jumped back to the
             // top when the panel closed. Opacity keeps the layout as it is.
@@ -255,34 +634,34 @@ public struct SessionsHome: View {
                     },
                     onAgentTap: connectedAgentsStore == nil ? nil : { showDefaultAgentPicker = true }
                 )
-                .opacity(showShortcuts ? 0 : 1)
-                .allowsHitTesting(!showShortcuts)
-                .animation(AMUXAnimation.drawer, value: showShortcuts)
+                .opacity(showDrawer ? 0 : 1)
+                .allowsHitTesting(!showDrawer)
+                .animation(AMUXAnimation.drawer, value: showDrawer)
             }
         }
         .toolbar {
-            // Shortcuts drawer — and through it settings and team apps.
+            // The navigation drawer — and through it settings. The
+            // three-column layout shows the same rows in its sidebar.
             ToolbarItem(placement: .navigationBarLeading) {
-                Button { showShortcuts = true } label: {
-                    Image(systemName: "square.grid.2x2").font(.title3).foregroundStyle(.primary)
+              if !usesSplitLayout {
+                Button { showDrawer = true } label: {
+                    Image(systemName: "line.3.horizontal").font(.title3).foregroundStyle(.primary)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Shortcuts")
+                .accessibilityLabel("Menu")
+                // Kept from when this opened the shortcuts drawer; UI tests
+                // reach settings through it.
                 .accessibilityIdentifier("sessions.shortcutsButton")
-                .disabled(shortcutsStore == nil)
-            }
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Button { navigationPath.append("members") } label: {
-                    Image(systemName: "person.2")
-                        .font(.title3)
-                        .foregroundStyle(.primary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Actors")
-                .accessibilityIdentifier("sessions.membersButton")
-                .disabled(actorStore == nil)
+              }
             }
         }
+    }
+
+    /// Sheets and tasks that belong to the screen, not to the session list:
+    /// in the three-column layout the list is off screen whenever another
+    /// sidebar section is picked, and these must still work.
+    private func screenModifiers<Content: View>(_ content: Content) -> some View {
+        content
         .sheet(isPresented: $showSettings) {
             SettingsView(connectedAgentsStore: connectedAgentsStore,
                          agentPresenceStore: agentPresenceStore,
@@ -300,7 +679,7 @@ public struct SessionsHome: View {
                     // animating behind a sheet that is still up.
                     showApps = false
                     DispatchQueue.main.async {
-                        navigationPath.append("session:\(sessionID)")
+                        openFromList("session:\(sessionID)")
                     }
                 }
             }
@@ -342,8 +721,8 @@ public struct SessionsHome: View {
         // have just been changed by a voice take's agent pick or in an
         // actor's settings.
         .task(id: DefaultAgentKey(agentIDs: connectedAgentsStore?.agents.map(\.id) ?? [],
-                                  isOnTop: navigationPath.isEmpty && !showNewSession)) {
-            guard navigationPath.isEmpty, !showNewSession else { return }
+                                  isOnTop: isListVisible && !showNewSession)) {
+            guard isListVisible, !showNewSession else { return }
             await resolveDefaultAgent()
         }
         .onChange(of: teamcluService?.sessions.count) {
@@ -396,6 +775,35 @@ public struct SessionsHome: View {
                 ContentUnavailableView("No Team Selected",
                                        systemImage: "person.2",
                                        description: Text("Create or join a team to see actors."))
+            }
+        } else if id == "skills" {
+            TeamResourceCatalogView(kind: .skills,
+                                    teamID: activeTeam?.id,
+                                    repository: teamResourceRepository,
+                                    agents: connectedAgentsStore?.agents ?? [],
+                                    preferredAgentID: defaultAgentID,
+                                    reloadAgents: { await connectedAgentsStore?.reload() })
+        } else if id == "team-mcp" {
+            TeamResourceCatalogView(kind: .mcp,
+                                    teamID: activeTeam?.id,
+                                    repository: teamResourceRepository,
+                                    agents: connectedAgentsStore?.agents ?? [],
+                                    preferredAgentID: defaultAgentID,
+                                    reloadAgents: { await connectedAgentsStore?.reload() })
+        } else if id == "team-env" {
+            TeamResourceCatalogView(kind: .env,
+                                    teamID: activeTeam?.id,
+                                    repository: teamResourceRepository)
+        } else if id == "documents" {
+            TeamDocumentsScreen(teamID: activeTeam?.id,
+                                repository: teamDocumentRepository)
+        } else if id == "shortcuts" {
+            if let shortcutsStore {
+                ShortcutsScreen(store: shortcutsStore)
+            } else {
+                ContentUnavailableView("No Team Selected",
+                                       systemImage: "star",
+                                       description: Text("Create or join a team to see shortcuts."))
             }
         } else if id.hasPrefix("actor:") {
             ActorDestinationView(
@@ -688,6 +1096,34 @@ private struct SessionDestinationView: View {
             await MainActor.run {
                 logKnownSessions()
             }
+        }
+    }
+}
+
+private extension NavDrawerDestination {
+    /// What the detail placeholder says is not picked yet.
+    var placeholderNoun: String {
+        switch self {
+        case .skills: "技能"
+        case .mcp: " MCP 服务"
+        case .env: "密钥"
+        case .apps: "应用"
+        case .documents: "文件"
+        case .shortcuts: "快捷方式"
+        default: title
+        }
+    }
+
+    /// The measure word for one of them: 一个技能, 一份文件, 一项…
+    var placeholderMeasure: String {
+        switch self {
+        case .documents: "个文件"
+        case .shortcuts: "个快捷方式"
+        case .mcp: "个服务"
+        case .env: "个密钥"
+        case .apps: "个应用"
+        case .skills: "个技能"
+        default: "项"
         }
     }
 }

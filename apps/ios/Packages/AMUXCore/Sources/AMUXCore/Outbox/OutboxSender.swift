@@ -391,12 +391,7 @@ public actor OutboxSender {
     /// the path. Nil when there's no recognisable bucket segment, which
     /// leaves the entry readable by name but not fetchable.
     static func bucketPath(fromStorageURL url: URL) -> String? {
-        let components = url.pathComponents
-        guard let bucketIndex = components.lastIndex(of: "attachments"),
-              bucketIndex + 1 < components.count
-        else { return nil }
-        let path = components[(bucketIndex + 1)...].joined(separator: "/")
-        return path.removingPercentEncoding ?? path
+        MessageFiles.bucketPath(fromURL: url)
     }
 
     private func attempt(rowID: PersistentIdentifier, messageID: String) async {

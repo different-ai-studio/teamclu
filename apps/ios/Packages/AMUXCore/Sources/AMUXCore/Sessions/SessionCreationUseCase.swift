@@ -304,7 +304,14 @@ public final class SessionCreationUseCase {
                 sessionId: input.sessionID,
                 content: input.firstMessageContent,
                 mentionActorIDs: input.mentionAgentActorIDs,
-                attachmentURLs: attachmentURLs
+                attachmentURLs: attachmentURLs,
+                // The structured refs too, like the outbox sends: every client
+                // renders a message's files from these (#2455).
+                attachments: MessageFiles.resolve(
+                    content: "",
+                    attachments: [],
+                    attachmentURLs: attachmentURLs.map(\.absoluteString)
+                )
             )
         } catch {
             return .failed(.firstMessageRejected(sessionID: input.sessionID,

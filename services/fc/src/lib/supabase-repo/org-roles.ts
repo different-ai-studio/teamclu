@@ -688,7 +688,7 @@ export function makeOrgRolesRepo(host: OrgRolesHost) {
         .eq("org_id", orgId);
       if (error) {
         if (error.code === "23503") {
-          throw new ApiError(409, "conflict", "role is still used by a document library");
+          throw new ApiError(409, "conflict", "role is still granted on a document library or an agent");
         }
         throw error;
       }

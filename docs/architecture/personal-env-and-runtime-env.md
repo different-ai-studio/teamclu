@@ -48,7 +48,7 @@ daemon 自己的云端 access token（GoTrue JWT，约 1 小时有效）**既不
 | 平台 | 端点 | 身份判定 |
 |---|---|---|
 | macOS / Linux | Unix socket `${TEAMCLU_RUNTIME_CONTEXT_SOCK}`（默认 `~/.amuxd/run/runtime-context.sock`），`POST /internal/runtime-context/cloud-token` | **不凭任何 token**。内核给出对端 pid（`LOCAL_PEERPID` / `SO_PEERCRED`），daemon 沿 `ppid` 向上走，命中一个自己 spawn 并登记在册的 host（pid + 启动时间都要对得上）才发；否则 401 `caller_not_an_agent_host` |
-| Windows | `POST ${TEAMCLU_RUNTIME_CONTEXT_URL}/internal/runtime-context/cloud-token` | `Authorization: Bearer ${TEAMCLU_RUNTIME_CONTEXT_TOKEN}` + body `{"hostGenerationId", "backendKind"}`，每个 host 代际一枚 |
+| Windows | `POST ${TEAMCLU_RUNTIME_CONTEXT_URL}/internal/runtime-context/cloud-token` | `Authorization: Bearer ${TEAMCLU_RUNTIME_CONTEXT_TOKEN}`，每个 host 代际一枚，token 本身就能确定是哪个 host。body `{"hostGenerationId", "backendKind"}` 可省略；如果带了，就必须和 token 对得上 |
 
 为什么 unix 不走 bearer：那枚 token 得放在 host 的环境变量里，skill 才能作为子进程继承到；
 而同一用户的任何进程都能读别的进程的环境变量（macOS `sysctl KERN_PROCARGS2`，Linux
@@ -63,7 +63,7 @@ pid 1，从此要不到 token，这是预期行为。
 | 项 | 值 |
 |---|---|
 | 响应 | 默认 JSON：`{ accessToken, expiresAtEpoch, actorId, teamId }`；带 `Accept: text/plain` 时直接返回裸 token |
-| 失败 | 401 不是 host 的后代 / bearer 不对；403 非回环或 unix 上走了 TCP；503 没有云后端；502 刷新失败 |
+| 失败 | 401 不是 host 的后代 / bearer 不对或与 body 不符；400 `invalid_body` 带了 body 但不是合法 JSON；403 非回环或 unix 上走了 TCP；503 没有云后端；502 刷新失败 |
 | 审计 | 每次发放一条 `runtime_context_cloud_token` 日志：`via`（`unix_socket_ancestry` / `bearer_token`）、host 代际、对端 pid、host pid，不带 token |
 
 skill 里这样取（两种平台都兼容）：
@@ -80,6 +80,18 @@ tc_token() {
       -d "{\"hostGenerationId\":\"$TEAMCLU_HOST_GENERATION_ID\",\"backendKind\":\"$TEAMCLU_AGENT_BACKEND\"}"
   fi
 }
+```
+
+Windows 上 pi 只有 PowerShell 工具，没有 bash。PowerShell 不认 `\"` 这种转义（它的转义符是反引号），
+照搬上面的 `-d "{\"hostGenerationId\":…}"` 会把 body 截成坏 JSON。以前的 daemon 收到坏 JSON，会把它当成空 body，
+回一个误导人的 409 `stale_host_generation`：agent 读到后就劝用户重启 TeamClu，可重启根本解决不了。
+现在坏 JSON 回 400 `invalid_body`，空 body 也能正常取到 token。PowerShell 里这样写，新旧 daemon 都能用：
+
+```powershell
+$b = @{ hostGenerationId = $env:TEAMCLU_HOST_GENERATION_ID; backendKind = $env:TEAMCLU_AGENT_BACKEND } | ConvertTo-Json -Compress
+$t = Invoke-RestMethod -Method Post "$env:TEAMCLU_RUNTIME_CONTEXT_URL/internal/runtime-context/cloud-token" `
+  -Headers @{ Authorization = "Bearer $env:TEAMCLU_RUNTIME_CONTEXT_TOKEN"; Accept = 'text/plain' } `
+  -ContentType 'application/json' -Body $b
 ```
 
 拿到的仍是 daemon 账号的完整 JWT。为了让提示注入「让 agent 把 token 打出来」也带不走它，

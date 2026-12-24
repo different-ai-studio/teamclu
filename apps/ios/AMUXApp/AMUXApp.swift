@@ -58,7 +58,7 @@ struct AMUXApp: App {
             modelContainer = try AMUXModelContainerFactory.make()
             NotificationReplySender.modelContainer = modelContainer
             TurnActivityCenter.sink = AgentTurnActivityController.shared
-            AgentTurnActivityController.shared.endLeftoverActivities()
+            AgentTurnActivityController.shared.endStaleActivities()
         } catch {
             fatalError("Failed to initialise ModelContainer: \(error)")
         }
@@ -97,6 +97,7 @@ struct AMUXApp: App {
             switch newPhase {
             case .active:
                 PushBootstrap.shared.heartbeat?.enterForeground()
+                AgentTurnActivityController.shared.endStaleActivities()
             case .background: PushBootstrap.shared.heartbeat?.enterBackground()
             default: break
             }
@@ -115,6 +116,14 @@ struct AMUXApp: App {
             return
         }
 
+        // 扫码登录 deep link (the system camera opens the desktop's QR).
+        // Checked before the scheme list: branded builds use their own scheme.
+        if let code = DeviceLoginQRCode.code(from: url) {
+            NotificationCenter.default.post(
+                name: .amuxDeviceLoginCodeReceived, object: nil, userInfo: ["code": code]
+            )
+            return
+        }
         guard let scheme = url.scheme, ["teamclu", "teamclaw", "amux"].contains(scheme) else { return }
 
         switch url.host {

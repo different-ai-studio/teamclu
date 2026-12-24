@@ -8,6 +8,7 @@
 
 import { ApiError } from "../http-utils.js";
 import {
+  deriveLoginMode,
   readCapabilityPackWrite,
   type CapabilityPackConnectorInput,
   type CapabilityPackSkillInput,
@@ -52,6 +53,7 @@ function mapConnector(row: any): Record<string, unknown> {
     minVersion: row.min_version,
     loginCheckArgs: row.login_check_args ?? [],
     loginArgs: row.login_args ?? [],
+    loginMode: row.login_mode ?? deriveLoginMode(row.login_check_args ?? [], row.login_args ?? []),
     source: row.source,
     registryUrl: row.registry_url ?? null,
   };
@@ -167,6 +169,7 @@ async function replaceChildren(
           min_version: connector.minVersion,
           login_check_args: connector.loginCheckArgs,
           login_args: connector.loginArgs,
+          login_mode: connector.loginMode,
           source: connector.source,
           registry_url: connector.registryUrl,
         })),

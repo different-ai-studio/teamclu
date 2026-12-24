@@ -46,7 +46,11 @@ onboarding and every daemon setting (`--print-only` on a headless host).
 | Command | What it does |
 |---|---|
 | `start [-d] [--config <path>]` | Run the daemon; writes `amuxd.pid` while running |
-| `stop` / `status` | Stop it (SIGTERM via the pidfile) / report whether it runs |
+| `stop` / `status` | Stop it (SIGTERM via the pidfile) / report whether it runs. `status -o json` adds `/v1/info` |
+| `info` | Running daemon: version, actor, MQTT, cloud auth, uptime, device id (`GET /v1/info`, `/v1/healthz`) |
+| `logs [--follow] [--lines N]` | Last lines of `$AMUXD_HOME/logs/amuxd.log`; `-f` tails |
+| `restart` | Restart the installed service, or stop and start an unsupervised daemon |
+| `mqtt recover --reason <reason>` | Ask the running daemon to recover MQTT (`POST /v1/mqtt/recover`) |
 | `install-service` / `uninstall-service` | Register as a launchd / systemd-user / scheduled-task service and start it; or remove it |
 | `update [--check] [--force] [--no-restart]` | Replace `<amuxd home>/bin/amuxd` with the latest build on its channel and restart. A running daemon checks by itself unless `[update] auto = false` |
 | `init [<invite-url>]` | Onboard this daemon onto a team |
@@ -99,6 +103,7 @@ amuxd config show mqtt.broker_url
 amuxd config set mqtt.broker_url mqtts://broker.example.com:8883
 amuxd config set idle_runtime_timeout_secs 1800
 amuxd config rm idle_runtime_timeout_secs
+amuxd config reload               # running daemon re-reads daemon.toml
 ```
 
 Values are parsed as TOML literals. If a value is not valid TOML, it is written
@@ -121,7 +126,25 @@ echo '{"enabled":false}' | amuxd channel set wecom --config-file -
 amuxd channel test <platform>     # configured, enabled, which credentials are stored
 amuxd channel rm <platform>       # settings and stored credentials
 amuxd channel reload              # make a running daemon re-read channel config
+
+# Push on the WeCom long connection. The desktop app does not have to be running.
+amuxd channel bots wecom          # which bots are up
+amuxd channel chats wecom         # conversations; each row's `to` is a --to value
+amuxd channel send wecom --to single:zhangsan --message "hello"
+amuxd channel send wecom --to group:wr123 --message-file ./note.md --bot <bot_id>
+amuxd channel send wecom --to user:zhangsan --file ./report.pdf --bot <bot_id>
+
+amuxd channel bots seatalk
+amuxd channel send seatalk --to single:E001 --message "hello"
 ```
+
+`amuxd channel send wecom` exits 0 only when WeCom acked the message
+(`data.delivery` is `sent`). If the long connection is down, text is parked in
+an in-memory outbox and the command exits 8 with `error.code` `queued`: it has
+not been delivered, a daemon restart drops it, and sending it again duplicates
+it after reconnect. A file is not queued; that send fails while disconnected.
+More than one running bot requires `--bot`. `--to` accepts `single:<userid>`,
+`group:<chatid>`, `user:<id>`, `chat:<id>`, or a raw userid (single chat).
 
 `list`, `bind` and `unbind` still parse (`bind`'s per-platform flags become a
 `set`), but put secrets on the command line; prefer `set --config-file -`.
@@ -138,12 +161,30 @@ JSON, `{"v":1,"ok":…}`, `-o table` for people, and the exit codes of
 amuxd session ls                                  # sessions this agent is in
 amuxd session messages <id> --limit 50            # read one
 amuxd session create "整理周报" --agent 写作助手    # hand work to another agent
+amuxd session create "改版" --workspace ~/proj      # run it in that workspace (default: this dir's)
 amuxd session send <id> --message-file -          # post into it
 amuxd member show 海港                             # a name → an actor id
 amuxd workspace show                              # runtime status here
 amuxd workspace models                            # models this workspace can use
+amuxd workspace create --path ~/proj              # register a folder
+amuxd workspace ensure-default                    # ~/TeamClu on a fresh install
 amuxd knowledge search 渠道 接入                    # the team vault
+amuxd knowledge documents search 年假               # the documents library
 amuxd knowledge inbox propose --title … --file page.md
+amuxd skill ls                                    # personal skills
+amuxd cron status
+amuxd cron import --file jobs.json
+amuxd team sync status
+amuxd team documents ls
+amuxd team conflicts ls
+amuxd team versions --path knowledge/notes.md
+amuxd team file get --path knowledge/notes.md
+printf %s "$KEY" | amuxd provider set anthropic --api-key-file -
+amuxd provider custom ls
+amuxd tools connector status --config-file ./connector.json
+amuxd mcp team install github                     # team MCP; workspace MCP stays read-only
+amuxd system-prompt show
+amuxd system-prompt set --file prompt.md
 ```
 
 ## Apps from the command line

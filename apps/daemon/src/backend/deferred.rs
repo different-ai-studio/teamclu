@@ -28,7 +28,8 @@ use super::records::{
 };
 use super::{
     AgentDefaults, AppGitCredential, Backend, BackendError, BackendResult, BootstrapMqttOverride,
-    CloudAuthSnapshot, ManagedLlmConfig, TeamEnvSecretRow, TeamSkillDownload, TeamSkillRow,
+    CloudAuthSnapshot, ManagedLlmConfig, TeamEnvSecretRow, TeamSkillBlobPrepare, TeamSkillDownload,
+    TeamSkillRow,
 };
 
 /// Error returned by every business call before onboarding completes.
@@ -252,6 +253,36 @@ impl Backend for DeferredBackend {
         self.inner()?.remove_team_skill_install(team_id, slug).await
     }
 
+    async fn prepare_team_skill_blob(
+        &self,
+        team_id: &str,
+        content_hash: &str,
+        size: u64,
+    ) -> BackendResult<TeamSkillBlobPrepare> {
+        self.inner()?
+            .prepare_team_skill_blob(team_id, content_hash, size)
+            .await
+    }
+
+    async fn complete_team_skill_blob(
+        &self,
+        team_id: &str,
+        content_hash: &str,
+        size: u64,
+    ) -> BackendResult<()> {
+        self.inner()?
+            .complete_team_skill_blob(team_id, content_hash, size)
+            .await
+    }
+
+    async fn create_team_skill(
+        &self,
+        team_id: &str,
+        body: &serde_json::Value,
+    ) -> BackendResult<TeamSkillRow> {
+        self.inner()?.create_team_skill(team_id, body).await
+    }
+
     async fn verify_agent_management_grant(
         &self,
         grant: &str,
@@ -333,6 +364,10 @@ impl Backend for DeferredBackend {
             .await
     }
 
+    async fn agent_use(&self, agent_id: &str, actor_id: &str) -> BackendResult<super::AgentUse> {
+        self.inner()?.agent_use(agent_id, actor_id).await
+    }
+
     async fn heartbeat(&self) -> BackendResult<()> {
         self.inner()?.heartbeat().await
     }
@@ -379,6 +414,17 @@ impl Backend for DeferredBackend {
     ) -> BackendResult<BackendSessionAndParticipants> {
         self.inner()?
             .fetch_session_with_participants(session_id)
+            .await
+    }
+
+    async fn cron_reuse_session_eligible(
+        &self,
+        session_id: &str,
+        team_id: &str,
+        cron_job_id: &str,
+    ) -> BackendResult<bool> {
+        self.inner()?
+            .cron_reuse_session_eligible(session_id, team_id, cron_job_id)
             .await
     }
 

@@ -17,6 +17,15 @@ struct ShortcutMenuRow: View {
     let depth: Int
     @Binding var expandedIDs: Set<String>
     let onSelectLink: (URL, String) -> Void
+    /// Set in the middle column of the wide layout, which marks the link
+    /// open in the detail column.
+    @Environment(\.columnRouteOpener) private var columnRouteOpener
+
+    private var isSelected: Bool {
+        guard let selected = columnRouteOpener?.selected,
+              case .web(let url) = destination else { return false }
+        return selected == ColumnDetail.link(url: url, title: node.label).key
+    }
 
     private var isExpanded: Bool { expandedIDs.contains(node.id) }
     private var destination: ShortcutPresentation { ShortcutPresentation.destination(for: node) }
@@ -28,6 +37,11 @@ struct ShortcutMenuRow: View {
                 rowLabel
             }
             .buttonStyle(ShortcutRowButtonStyle())
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.amux.onyx.opacity(isSelected ? 0.06 : 0))
+                    .padding(.horizontal, 8)
+            )
             .accessibilityIdentifier("shortcuts.row.\(node.id)")
 
             if isExpanded, isFolder {

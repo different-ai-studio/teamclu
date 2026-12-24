@@ -28,6 +28,7 @@ import { selectSessionParentLinks } from "@/lib/session/session-parent-links";
 import { isAgentActorType } from "@/lib/actor/actor-type";
 import type { AttachedAgent } from "@/packages/ai/prompt-input-insert-hooks";
 import { createQuickSession, describeQuickSessionFailure, type QuickSessionFailureReason } from "@/lib/session/create-quick-session";
+import { rememberedAgentOnRoster } from "@/lib/session/remember-engaged-agent";
 import { isSoloAgentSession } from "@/lib/session/session-empty-thread-starters";
 import type { ComposerAttachment } from "@/lib/attachments/composer-attachment";
 import {
@@ -257,12 +258,12 @@ export function ChatPanel({ compact = false }: ChatPanelProps) {
           });
           if (outcome === "already-stopped") {
             toast.info(
-              t("chat.interruptAlreadyStopped", "agent 已经不在运行，这次回复已结束"),
+              t("chat.interruptAlreadyStopped", "智能体已经不在运行，这次回复已结束"),
             );
           }
         } catch (error) {
           toast.error(
-            t("chat.interruptFailed", "无法打断 agent 回复"),
+            t("chat.interruptFailed", "无法打断智能体回复"),
             {
               description:
                 error instanceof Error ? error.message : String(error),
@@ -432,12 +433,22 @@ export function ChatPanel({ compact = false }: ChatPanelProps) {
     [activeSessionId, engagedUiEntries, removeAgentForSession, addAgentForSession],
   );
 
+  // Once per visit. A later pill clear in this visit must stick; leaving and
+  // coming back (including after a restart, when memory is empty) reads the
+  // remembered agent again.
+  const restoredEngagedSessionId = React.useRef<string | null>(null);
+
   // Solo sessions (1 human + 1 agent): always show the agent pill so sends
   // route WYSIWYG. Re-engage whenever the pill is missing. When a second
   // agent (or member) joins, roster updates → no longer solo → pill unlocks.
+  // Multi-person sessions restore the agent this machine last addressed.
   React.useEffect(() => {
     if (!activeSessionId) return;
-    if (engagedAgents.length > 0) return;
+    const live = useEngagedAgentStore.getState().get(activeSessionId);
+    if (live) {
+      restoredEngagedSessionId.current = activeSessionId;
+      return;
+    }
 
     const ensureRuntime = (agentActorId: string) => {
       const teamId =
@@ -474,7 +485,15 @@ export function ChatPanel({ compact = false }: ChatPanelProps) {
         displayName: string;
       }>,
     ) => {
-      if (!isSoloAgentSession(roster)) return false;
+      if (!isSoloAgentSession(roster)) {
+        if (restoredEngagedSessionId.current === activeSessionId) return true;
+        restoredEngagedSessionId.current = activeSessionId;
+        const remembered = rememberedAgentOnRoster(activeSessionId, roster);
+        if (!remembered) return true;
+        useEngagedAgentStore.getState().setAgents(activeSessionId, [remembered]);
+        ensureRuntime(remembered.id);
+        return true;
+      }
       const sole = roster.find((p) => p.isAgent);
       if (!sole) return false;
       useEngagedAgentStore.getState().setAgents(activeSessionId, [{
@@ -567,7 +586,7 @@ export function ChatPanel({ compact = false }: ChatPanelProps) {
         ...(reason === "no_agent"
           ? {
               action: {
-                label: t("chat.quickSessionSetDefaultAgent", "去设置默认 Agent"),
+                label: t("chat.quickSessionSetDefaultAgent", "去设置默认智能体"),
                 onClick: () => useUIStore.getState().openSettings("daemonGeneral"),
               },
             }

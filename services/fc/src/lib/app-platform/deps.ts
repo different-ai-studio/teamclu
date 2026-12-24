@@ -29,7 +29,7 @@ import { readAppOriginSecurity } from "../provisioning/app-runtime-info.js";
 import { startDeploy as startDeployImpl, finalizeDeploy as finalizeDeployImpl } from "../provisioning/app-deploy.js";
 import type { AppMigration } from "../provisioning/app-migrations.js";
 import { readAppsAdminUrl } from "../provisioning/app-postgres.js";
-import { makeAppDataOps, type AppDataOps } from "../provisioning/app-data-db.js";
+import { appSqlWorkbenchConfig, makeAppDataOps, type AppDataOps } from "../provisioning/app-data-db.js";
 import { makeTeardownAppDeps, type TeardownAppDeps } from "../provisioning/app-delete.js";
 import type { AppStorageOps } from "../provisioning/app-storage.js";
 import {
@@ -38,6 +38,7 @@ import {
   imageBelongsToApp,
   resolveAppsRegistry,
 } from "../provisioning/apps-registry.js";
+import { makeAppFcObservabilityReader } from "../provisioning/app-fc-observability.js";
 import { makeAppLogsReader } from "../provisioning/app-logs.js";
 import { resolveAppPlatform, type LogsOps } from "./index.js";
 import { infraEnv, InfraProfileError, normalizeInfraProfile, type InfraProfile } from "./infra.js";
@@ -131,7 +132,11 @@ export function makeAppLogsDeps(profile?: InfraProfile) {
   if (!provisioner.ops) {
     return { appLogsUnavailableReason: provisioner.unavailableReason };
   }
-  return { appLogs: makeAppLogsReader(provisioner.ops) };
+  return {
+    appLogs: makeAppLogsReader(provisioner.ops),
+    appFcObservability: makeAppFcObservabilityReader(provisioner.ops),
+    appLogDestination: provisioner.config(),
+  };
 }
 
 export function makeDeployDeps(profile?: InfraProfile) {
@@ -254,7 +259,7 @@ export function makeAppDataDeps(profile?: InfraProfile): { appData?: AppDataOps;
   if (profileEnv.error) return { appDataUnavailableReason: profileEnv.error };
   const adminUrl = readAppsAdminUrl(profileEnv.env);
   if (!adminUrl) return { appDataUnavailableReason: "APPS_DB_ADMIN_URL is not set" };
-  return { appData: makeAppDataOps(adminUrl) };
+  return { appData: makeAppDataOps(adminUrl, undefined, appSqlWorkbenchConfig(profileEnv.env)) };
 }
 
 /**

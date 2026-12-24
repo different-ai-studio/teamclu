@@ -27,6 +27,10 @@
 // schemes. With an arbitrary redirect, anyone could start a flow with their own
 // PKCE challenge, send the authorize link to a victim, and receive the code for
 // the victim's scan.
+import { createWecomAppFlow, type WecomAppFlowStore } from "./wecom-app-flow.js";
+import type { WecomLinkFlow, WecomLinkManagement } from "./wecom-email-link-management.js";
+import { page, redirect } from "../apps-auth-page.js";
+import { renderWecomDesktopLinkComplete } from "./wecom-email-link-page.js";
 import crypto from "crypto";
 
 import { ApiError } from "../http-utils.js";
@@ -85,6 +89,7 @@ export interface SsoFlow {
   payload?: HandoffPayload | null;
   expiresAt: string;
   consumedAt: string | null;
+  linkedAt?: string | null;
 }
 
 export interface SsoBinding {
@@ -115,12 +120,13 @@ export interface SsoDirectoryApp {
 export class SsoTenantNotBoundError extends Error {}
 
 export interface SsoStore {
+  wecomAppFlows?: WecomAppFlowStore;
   saveSuiteTicket(provider: string, suiteId: string, ticket: string): Promise<void>;
   loadSuiteTicket(provider: string, suiteId: string): Promise<string | null>;
   createFlow(flow: Omit<SsoFlow, "userId" | "consumedAt">): Promise<void>;
   getFlow(state: string): Promise<SsoFlow | null>;
   /** Record who signed in on a pending login flow. False if it was already used or expired. */
-  completeLoginFlow(state: string, args: { userId: string; codeHash: string; expiresAt: string }): Promise<boolean>;
+  completeLoginFlow(state: string, args: { userId: string; codeHash: string; expiresAt: string; linkedAt?: string | null }): Promise<boolean>;
   /** Atomically mark the login flow holding this code consumed and return it. */
   consumeLoginCode(codeHash: string): Promise<SsoFlow | null>;
   /** Atomically mark an install flow consumed and return it. */
@@ -153,8 +159,8 @@ export interface SsoStore {
   }): Promise<{ userId: string; orgId: string; provisionedOrg: boolean }>;
   sweepExpiredFlows(): Promise<void>;
   /** Throws SsoTenantNotBoundError when the company is not bound. */
-  ensureIdentity(args: { provider: string; tenantId: string; subject: string; nickname?: string | null }): Promise<string>;
-  mintSession(userId: string): Promise<string>;
+  ensureIdentity(args: { provider: string; tenantId: string; subject: string; nickname?: string | null; expectedOrgId?: string }): Promise<string>;
+  mintSession(userId: string, linkedAt?: string | null): Promise<string>;
   bindingForOrg(provider: string, orgId: string): Promise<SsoBinding | null>;
   bindingForTenant(provider: string, tenantId: string): Promise<SsoBinding | null>;
   listBindings(provider: string): Promise<SsoBinding[]>;
@@ -212,6 +218,15 @@ export interface WecomSsoConfig {
    * that get_customized_auth_url needs (with providerCorpId). Optional.
    */
   directory?: { template: WecomSuite; providerSecret: string };
+  /**
+   * Full suite-callback URLs of other deployments (TeamClu dev) that share
+   * this provider's single 登录授权 suite. The console takes one 指令回调 URL
+   * per provider, so only this deployment receives the login suite's
+   * suite_ticket; each one is forwarded as received — still signed and
+   * encrypted — and the receiver checks it with the same login key pair.
+   * Only the login suite's tickets go out: install and 代开发 events stay here.
+   */
+  loginTicketRelayUrls?: string[];
 }
 
 export interface HandoffSsoConfig {
@@ -224,6 +239,10 @@ export interface HandoffSsoConfig {
 }
 
 export interface SsoServiceDeps {
+  /** Explicit opt-in; the callback always returns to this configured origin. */
+  wecomAppLoginOrigin?: string;
+  wecomLink?: WecomLinkManagement;
+  wecomLinkRequired?: boolean;
   store: SsoStore;
   wecom?: { config: WecomSsoConfig; client: WecomClient };
   handoff?: HandoffSsoConfig;
@@ -239,6 +258,8 @@ export interface SsoServiceDeps {
    * fire-and-forget with the error logged; tests collect and await it.
    */
   background?: (label: string, task: () => Promise<unknown>) => void;
+  /** HTTP for loginTicketRelayUrls. Defaults to globalThis.fetch. */
+  relayFetch?: typeof fetch;
 }
 
 /** WeCom's limit for get_customized_auth_url's state: 1–32 letters / digits. */
@@ -325,6 +346,16 @@ main{max-width:420px;padding:32px 24px;text-align:center}h1{font-size:20px;color
 <body><main><h1>${escapeHtml(title)}</h1><p>${escapeHtml(detail)}</p></main></body></html>`;
 }
 
+function httpsOrigin(value: string | undefined): string | null {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && value.replace(/\/$/, "") === url.origin ? url.origin : null;
+  } catch {
+    return null;
+  }
+}
+
 export function createSsoService(deps: SsoServiceDeps) {
   const { store, refreshSession } = deps;
   const nowMs = deps.nowMs ?? (() => Date.now());
@@ -372,6 +403,23 @@ export function createSsoService(deps: SsoServiceDeps) {
     }
     const webUrl = `${resolvedOrigin}/login/${encodeURIComponent(code)}`;
     return { deeplink, webUrl };
+  }
+
+  const relayFetch = deps.relayFetch ?? ((...a: Parameters<typeof fetch>) => globalThis.fetch(...a));
+
+  /** Forward one login-suite ticket callback, unchanged, to each relay URL. */
+  async function relayLoginTicket(urls: string[], query: URLSearchParams, body: string): Promise<void> {
+    await Promise.all(urls.map(async (raw) => {
+      const target = new URL(raw);
+      for (const [k, v] of query) target.searchParams.set(k, v);
+      const res = await relayFetch(target.toString(), {
+        method: "POST",
+        headers: { "Content-Type": "text/xml; charset=utf-8" },
+        body,
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res.ok) throw new Error(`login ticket relay to ${target.host} answered HTTP ${res.status}`);
+    }));
   }
 
   /**
@@ -578,7 +626,123 @@ export function createSsoService(deps: SsoServiceDeps) {
       : null;
   }
 
+  async function resolveWecomAppIdentity(args: {
+    orgId: string;
+    mode: "qr" | "silent";
+    code: string;
+    tenantId?: string;
+  }): Promise<{ sub: string }> {
+    const { config, client } = wecom();
+    const suite = args.mode === "qr" ? config.loginSuite ?? config.suite : config.suite;
+    const who = await client.loginIdentity(suite, args.code);
+    if (!who || (args.tenantId && who.corpId !== args.tenantId)) {
+      throw new ApiError(403, "forbidden", "Only members of the connected WeCom company can sign in");
+    }
+    try {
+      const sub = await store.ensureIdentity({
+        provider: "wecom",
+        tenantId: who.corpId,
+        subject: who.openUserId,
+        expectedOrgId: args.orgId,
+      });
+      return { sub };
+    } catch (error) {
+      if (error instanceof SsoTenantNotBoundError) {
+        throw new ApiError(403, "forbidden", "This WeCom company is not connected to the app organization");
+      }
+      throw error;
+    }
+  }
+
+  async function resolveAppLink(args: {
+    orgId: string; mode: "qr" | "silent"; code: string; tenantId: string;
+  }, state: string) {
+    if (!deps.wecomLink && !deps.wecomLinkRequired) return resolveWecomAppIdentity(args);
+    if (!deps.wecomLink) throw new ApiError(503, "unavailable", "WeCom email linking is unavailable");
+    const { config, client } = wecom();
+    const who = await client.loginIdentity(args.mode === "qr" ? config.loginSuite ?? config.suite : config.suite, args.code);
+    const binding = who && await store.bindingForTenant("wecom", who.corpId);
+    if (!who || !binding || binding.orgId !== args.orgId || binding.tenantId !== args.tenantId) {
+      throw new ApiError(403, "forbidden", "Only members of the connected WeCom company can sign in");
+    }
+    const mapped = await deps.wecomLink.mappedUser(who.corpId, who.openUserId, args.orgId);
+    if (mapped) return { sub: mapped.id, linkedAt: mapped.linkedAt };
+    return deps.wecomLink.beginBrowser({
+      tenantId: who.corpId, orgId: args.orgId, subject: who.openUserId, bindingCreatedAt: binding.createdAt, appState: state,
+    });
+  }
+
+  async function issueDesktopCallback(flow: SsoFlow, userId: string, linkedAt?: string | null) {
+    const code = randomToken();
+    const ok = await store.completeLoginFlow(flow.state, {
+      userId, codeHash: hashCode(code), expiresAt: iso(nowMs() + EXCHANGE_TTL_MS), linkedAt,
+    });
+    return ok ? withQuery(flow.redirect!, { code, state: flow.state }) : null;
+  }
+
+  async function finishDesktopLogin(flow: SsoFlow, userId: string, linkedAt?: string | null) {
+    return await issueDesktopCallback(flow, userId, linkedAt)
+      ?? withQuery(flow.redirect!, { error: "invalid_request", error_description: "这个登录链接已使用，请重新发起登录" });
+  }
+
+  const apiOrigin = httpsOrigin(deps.wecom?.config.redirectBaseUrl);
+  const loginOrigin = httpsOrigin(deps.wecomAppLoginOrigin);
+  const wecomApps = deps.wecom && store.wecomAppFlows && apiOrigin && loginOrigin
+    ? createWecomAppFlow({
+        silentSuiteId: deps.wecom.config.suite.suiteId,
+        qrSuiteId: (deps.wecom.config.loginSuite ?? deps.wecom.config.suite).suiteId,
+        store: store.wecomAppFlows,
+        apiOrigin,
+        loginOrigin,
+        bindingForOrg: (orgId) => store.bindingForOrg("wecom", orgId),
+        resolveIdentity: resolveAppLink,
+        checkLink: deps.wecomLink?.checkAppLink,
+        verifiedEmail: deps.wecomLink?.verifiedEmail,
+        now: nowMs,
+      })
+    : null;
+
   return {
+    resolveWecomAppIdentity,
+    wecomApps,
+    wecomLink: deps.wecomLink,
+
+    async settingsWecomAuthorize(accessToken: string) {
+      if (!deps.wecomLink || !apiOrigin) throw new ApiError(503, "unavailable", "WeCom email linking is unavailable");
+      const { userId, orgId } = await deps.wecomLink.settingsAccount(accessToken);
+      const { config } = wecom();
+      const state = randomToken();
+      await store.createFlow({
+        state, provider: "wecom", kind: "login", redirect: apiOrigin, codeChallenge: null,
+        orgId, requestedBy: userId, expiresAt: iso(nowMs() + FLOW_TTL_MS),
+      });
+      return wecomLoginUrl({
+        appId: (config.loginSuite ?? config.suite).suiteId,
+        redirectUri: `${apiOrigin}/v1/auth/sso/wecom/callback`, state,
+      });
+    },
+
+    async finishWecomLink(flow: WecomLinkFlow, userId: string): Promise<Response> {
+      const link = await deps.wecomLink?.currentBinding(userId);
+      if (!link || link.tenantId !== flow.tenant_id || link.orgId !== flow.org_id || link.subject !== flow.subject) {
+        throw new ApiError(403, "forbidden", "WeCom link is no longer active");
+      }
+      if (flow.app_login_state && wecomApps) {
+        return redirect(await wecomApps.complete(flow.app_login_state, userId, link.linkedAt));
+      }
+      const original = flow.sso_login_state && await store.getFlow(flow.sso_login_state);
+      if (!original || !live(original, "login") || original.requestedBy || !original.redirect) {
+        return renderWecomDesktopLinkComplete();
+      }
+      if (new URL(original.redirect).protocol === "http:") {
+        const callback = await issueDesktopCallback(original, userId, link.linkedAt);
+        // Leave this confirmation tab open even if the native listener is
+        // already gone. The user can retry in Desktop without repeating OTP.
+        return renderWecomDesktopLinkComplete(callback ?? undefined);
+      }
+      return redirect(await finishDesktopLogin(original, userId, link.linkedAt));
+    },
+
     async loginAuthorizeUrl(args: {
       provider: string;
       redirect: string;
@@ -624,7 +788,7 @@ export function createSsoService(deps: SsoServiceDeps) {
       provider: string;
       code: string | null;
       state: string | null;
-    }): Promise<{ redirect: string } | { html: string; status: number }> {
+    }): Promise<{ redirect: string } | { html: string; status: number } | Response> {
       assertProvider(args.provider);
       const { config, client } = wecom();
       const flow = args.state ? await store.getFlow(args.state) : null;
@@ -647,6 +811,29 @@ export function createSsoService(deps: SsoServiceDeps) {
       if (who === null) return fail("access_denied", "只有企业成员可以用企业微信登录");
 
       let userId: string;
+      if (deps.wecomLink || deps.wecomLinkRequired) {
+        if (!deps.wecomLink) return fail("server_error", "企业微信账号关联暂不可用");
+        const binding = await store.bindingForTenant("wecom", who.corpId);
+        if (!binding || (flow.orgId && flow.orgId !== binding.orgId)) {
+          return fail("org_not_connected", "此企业微信身份与当前 TeamClu 组织不匹配。");
+        }
+        const mapped = await deps.wecomLink.mappedUser(who.corpId, who.openUserId, binding.orgId);
+        if (flow.requestedBy && mapped) {
+          return page("关联企业微信", mapped.id === flow.requestedBy
+            ? "<h1>已关联</h1><p>可以关闭此页并返回 TeamClu。</p>"
+            : "<h1>关联未完成</h1><p>此企业微信已关联其他账号。</p>");
+        }
+        if (mapped) {
+          if (!mapped.linkedAt && config.directory) {
+            background("directory name on sign-in", () => fillNames(args.provider, who.corpId, who.openUserId));
+          }
+          return { redirect: await finishDesktopLogin(flow, mapped.id, mapped.linkedAt) };
+        }
+        return deps.wecomLink.beginBrowser({
+          tenantId: who.corpId, orgId: binding.orgId, subject: who.openUserId,
+          bindingCreatedAt: binding.createdAt, initiatedBy: flow.requestedBy, ssoState: flow.state,
+        });
+      }
       try {
         userId = await store.ensureIdentity({ provider: args.provider, tenantId: who.corpId, subject: who.openUserId });
       } catch (e) {
@@ -660,14 +847,7 @@ export function createSsoService(deps: SsoServiceDeps) {
         background("directory name on sign-in", () => fillNames(args.provider, who.corpId, who.openUserId));
       }
 
-      const code = randomToken();
-      const ok = await store.completeLoginFlow(flow.state, {
-        userId,
-        codeHash: hashCode(code),
-        expiresAt: iso(nowMs() + EXCHANGE_TTL_MS),
-      });
-      if (!ok) return fail("invalid_request", "这个登录链接已使用，请重新发起登录");
-      return { redirect: withQuery(flow.redirect, { code, state: flow.state }) };
+      return { redirect: await finishDesktopLogin(flow, userId) };
     },
 
     async exchange(args: { code: string; codeVerifier: string }) {
@@ -680,7 +860,11 @@ export function createSsoService(deps: SsoServiceDeps) {
       if (!flow.codeChallenge || sha256Base64Url(args.codeVerifier) !== flow.codeChallenge) {
         throw new ApiError(400, "validation_failed", "code verifier does not match");
       }
-      const refreshToken = await store.mintSession(flow.userId);
+      const refreshToken = await store.mintSession(flow.userId, flow.linkedAt);
+      const signedIn = flow.userId;
+      if (flow.linkedAt && deps.wecomLink) {
+        background("owner WeCom sign-in notice", () => deps.wecomLink!.notifyOwnerSignIn(signedIn));
+      }
       return refreshSession(refreshToken);
     },
 
@@ -872,6 +1056,11 @@ export function createSsoService(deps: SsoServiceDeps) {
           const ticket = xmlField(xml, "SuiteTicket");
           if (suiteId && ticket) {
             await store.saveSuiteTicket("wecom", suiteId, ticket);
+          }
+          const relayUrls = config.loginTicketRelayUrls ?? [];
+          if (suiteId && relayUrls.length && suiteId === config.loginSuite?.suiteId) {
+            const { query, body } = args;
+            background("login ticket relay", () => relayLoginTicket(relayUrls, query, body));
           }
         } else if (infoType === "cancel_auth") {
           // The company uninstalled the app: it no longer signs in anywhere.

@@ -10,18 +10,10 @@
 // The sender is a singleton — `startOutboxSender()` is idempotent and should
 // be called once on app boot after the outbox store is hydrated.
 
-import { create as createMessage, toBinary } from "@bufbuild/protobuf";
 import { isAgentActorType } from "@/lib/actor/actor-type";
 import { BackendError, getBackend } from "@/lib/backend";
 import { ensureAgentRuntimesForSession } from "@/lib/teamclu/ensure-agent-runtime";
 import { resolveSessionWorkspaceHintForRuntimeStart } from "@/lib/teamclu/resolve-runtime-start-workspace";
-import {
-  LiveEventEnvelopeSchema,
-  MessageKind,
-  MessageSchema,
-  SessionMessageEnvelopeSchema,
-  type LiveEventEnvelope,
-} from "@/lib/proto/teamclu_pb";
 import {
   OUTBOX_MAX_ATTEMPTS,
   outboxBackoffMs,
@@ -36,8 +28,13 @@ import {
 import { bumpSessionListLastMessage } from "@/lib/session/session-list-preview";
 import { maybeAutoTitleSessionFromFirstMessage } from "@/lib/session/session-auto-title";
 import { useSessionListStore } from "@/stores/session-list-store";
-import { runtimeForkFromForSession } from "@/lib/session/thread-fork";
-import { permanentSendRejection } from "@/lib/messages/send-rejection";
+import {
+  describeSendRejection,
+  permanentSendRejection,
+  type SendRejection,
+} from "@/lib/messages/send-rejection";
+import { composerDraftKey, useComposerDraftStore } from "@/stores/composer-draft-store";
+import { takeSentDraft, useAgentNotPermittedStore } from "@/stores/agent-not-permitted-store";
 import i18n from "@/lib/i18n";
 
 const TICK_MS = 1000;
@@ -57,38 +54,10 @@ function buildOutgoingMetadata(entry: OutboxEntry): Record<string, unknown> {
     ...(entry.attachmentUrls.length > 0
       ? { attachment_urls: entry.attachmentUrls }
       : {}),
+    ...(entry.attachments && entry.attachments.length > 0
+      ? { attachments: entry.attachments }
+      : {}),
   };
-}
-
-function buildLiveEnvelope(
-  entry: OutboxEntry,
-  metadata: Record<string, unknown>,
-): LiveEventEnvelope {
-  const createdAtSec = BigInt(
-    Math.floor(new Date(entry.createdAt).getTime() / 1000),
-  );
-  const proto = createMessage(MessageSchema, {
-    messageId: entry.messageId,
-    sessionId: entry.sessionId,
-    senderActorId: entry.senderActorId,
-    kind: MessageKind.TEXT,
-    content: entry.content,
-    metadataJson: JSON.stringify(metadata),
-    createdAt: createdAtSec,
-    model: entry.model ?? "",
-  });
-  const sessionEnv = createMessage(SessionMessageEnvelopeSchema, {
-    message: proto,
-    mentionActorIds: entry.mentionActorIds,
-  });
-  return createMessage(LiveEventEnvelopeSchema, {
-    eventId: crypto.randomUUID(),
-    eventType: "message.created",
-    sessionId: entry.sessionId,
-    actorId: entry.senderActorId,
-    sentAt: createdAtSec,
-    body: toBinary(SessionMessageEnvelopeSchema, sessionEnv),
-  });
 }
 
 async function resolveLocalDaemonActorIdIfTauri(): Promise<string | null> {
@@ -100,78 +69,6 @@ async function resolveLocalDaemonActorIdIfTauri(): Promise<string | null> {
   } catch {
     return null;
   }
-}
-
-/** True when every @mention is this machine's local daemon (solo local agent). */
-export function isLocalOnlyAgentMention(
-  mentionActorIds: string[],
-  localDaemonActorId: string | null | undefined,
-): boolean {
-  const localId = localDaemonActorId?.trim() || "";
-  if (!localId || mentionActorIds.length === 0) return false;
-  return mentionActorIds.every((id) => id === localId);
-}
-
-async function sessionCacheBindingForLocalDaemon(
-  entry: OutboxEntry,
-  localDaemonActorId: string,
-): Promise<{ workspaceId: string; worktree: string } | null> {
-  const { cachedSessionWorkspaceForLocalDaemon } = await import(
-    "@/lib/teamclu/resolve-runtime-start-workspace"
-  );
-  const bound = await cachedSessionWorkspaceForLocalDaemon({
-    teamId: entry.teamId,
-    sessionId: entry.sessionId,
-    localDaemonActorId,
-  });
-  const workspaceId = bound?.workspaceId?.trim() || "";
-  const worktree = bound?.workspacePath?.trim() || "";
-  if (!workspaceId || !worktree) return null;
-  return { workspaceId, worktree };
-}
-
-async function ensureLocalRuntimeForFastPath(
-  entry: OutboxEntry,
-  localDaemonActorId: string,
-  bound: { workspaceId: string; worktree: string },
-): Promise<void> {
-  const { runtimeStart } = await import("@/lib/daemon/teamclu-rpc");
-  const { AgentType } = await import("@/lib/proto/amux_pb");
-  // pi is the only local runtime (#1247); the daemon reroutes anything else.
-  const agentType = AgentType.PI;
-  // Path-bearing sessions bind once at create. The fast path may only start
-  // from this session's cached pair — enqueue hints, the device default, and
-  // the current window path are all session-blind.
-  const { workspaceId, worktree } = bound;
-
-  const forkFrom = runtimeForkFromForSession(entry.sessionId);
-  sessionFlowLog("outbox_sender.local_runtime_start.begin", {
-    messageId: entry.messageId,
-    sessionId: entry.sessionId,
-    teamId: entry.teamId,
-    localDaemonActorId,
-    worktree: worktree || null,
-    workspaceId: workspaceId || null,
-    forkFrom: forkFrom ?? null,
-  });
-  const { runtimePermissionStartFields } = await import(
-    "@/lib/teamclu/sync-session-permission-mode"
-  );
-  await runtimeStart({
-    targetActorId: localDaemonActorId,
-    workspaceId,
-    worktree,
-    sessionId: entry.sessionId,
-    agentType,
-    modelId: entry.model ?? "",
-    ...runtimePermissionStartFields(entry.sessionId, localDaemonActorId),
-    ...(forkFrom ? { forkFrom } : {}),
-  });
-  sessionFlowLog("outbox_sender.local_runtime_start.ok", {
-    messageId: entry.messageId,
-    sessionId: entry.sessionId,
-    teamId: entry.teamId,
-  });
 }
 
 async function insertOutgoingCloud(
@@ -282,101 +179,8 @@ function kickRemoteRuntimeEnsure(
   });
 }
 
-/**
- * Local-only agent path: loopback runtimeStart → local live ingest → Cloud
- * insert (FC fans the row out). Once the local daemon has the message the row
- * is stamped `localDeliveredAt`; a failed Cloud insert then fails the attempt,
- * and the retries that follow only re-try the insert (`attemptCloudPersistOnly`).
- */
-async function attemptLocalFastPath(
-  entry: OutboxEntry,
-  metadata: Record<string, unknown>,
-  liveBytes: Uint8Array,
-  localDaemonActorId: string,
-  bound: { workspaceId: string; worktree: string },
-): Promise<void> {
-  const store = useOutboxStore.getState();
-  sessionFlowLog("outbox_sender.local_fast_path.begin", {
-    messageId: entry.messageId,
-    sessionId: entry.sessionId,
-    teamId: entry.teamId,
-    localDaemonActorId,
-  });
-
-  await ensureLocalRuntimeForFastPath(entry, localDaemonActorId, bound);
-
-  const { ingestSessionLiveLocally } = await import("@/lib/daemon/daemon-local-client");
-  sessionFlowLog("outbox_sender.local_ingest.begin", {
-    messageId: entry.messageId,
-    sessionId: entry.sessionId,
-  });
-  await ingestSessionLiveLocally(entry.sessionId, liveBytes);
-  sessionFlowLog("outbox_sender.local_ingest.ok", {
-    messageId: entry.messageId,
-    sessionId: entry.sessionId,
-  });
-
-  // Stamp before the insert: whatever happens to the Cloud call (or the app)
-  // from here on, no later attempt may hand the agent this prompt again.
-  await store.updateState(entry.messageId, {
-    localDeliveredAt: new Date().toISOString(),
-  });
-
-  // The Cloud row is the message for everyone but this agent: history, the
-  // other members (FC publishes it on session/live once it lands), this
-  // account's other devices. A failure here used to be swallowed and the row
-  // marked delivered, so the message was simply gone everywhere else. Now it
-  // fails the attempt, and the retry loop re-tries only the insert. The bubble
-  // still shows a check once the agent is visibly answering (MessageStatusDot),
-  // and turns into the retry dot only if the insert keeps failing.
-  try {
-    await insertOutgoingCloud(entry, metadata);
-  } catch (err) {
-    bumpSessionListLastMessage(entry.sessionId, entry.content, {
-      at: entry.createdAt,
-      markUnread: false,
-    });
-    throw err;
-  }
-  afterCloudPersist(entry);
-
-  await store.updateState(entry.messageId, {
-    state: "delivered",
-    lastError: null,
-  });
-  sessionFlowLog("outbox_sender.attempt.delivered", {
-    messageId: entry.messageId,
-    sessionId: entry.sessionId,
-    teamId: entry.teamId,
-    path: "local_fast",
-  });
-}
-
-/**
- * Retry of a fast-path send whose Cloud insert failed after the local daemon
- * already took it: insert only. Conflict on the id counts as success
- * (`insertOutgoingCloud`), so a retry after a lost ACK is harmless.
- */
-async function attemptCloudPersistOnly(
-  entry: OutboxEntry,
-  metadata: Record<string, unknown>,
-): Promise<void> {
-  await insertOutgoingCloud(entry, metadata);
-  afterCloudPersist(entry);
-  await useOutboxStore.getState().updateState(entry.messageId, {
-    state: "delivered",
-    lastError: null,
-  });
-  sessionFlowLog("outbox_sender.attempt.delivered", {
-    messageId: entry.messageId,
-    sessionId: entry.sessionId,
-    teamId: entry.teamId,
-    path: "cloud_persist_retry",
-  });
-}
-
-/** Remote / multi-agent path: Cloud (FC fans out) → best-effort runtime ensure. */
-async function attemptRemotePath(
+/** Cloud insert (FC fans out) → best-effort runtime ensure. */
+async function attemptSend(
   entry: OutboxEntry,
   metadata: Record<string, unknown>,
   localDaemonActorId: string | null,
@@ -407,6 +211,24 @@ async function attemptRemotePath(
     sessionId: entry.sessionId,
     teamId: entry.teamId,
     path: "remote",
+  });
+}
+
+/**
+ * Nothing was written, so the typed text goes back to the composer — unless the
+ * user has started on something else there since — and the reason sits above
+ * it. A replay after a restart has no typed text to give back; its bubble still
+ * shows the failure.
+ */
+function keepRefusedDraft(entry: OutboxEntry, refusal: NonNullable<SendRejection["agentNotPermitted"]>): void {
+  const typed = takeSentDraft(entry.messageId);
+  const key = composerDraftKey(entry.sessionId);
+  const drafts = useComposerDraftStore.getState();
+  if (typed && !drafts.text(key).trim()) drafts.setText(key, typed);
+  useAgentNotPermittedStore.getState().show(entry.sessionId, {
+    messageId: entry.messageId,
+    agentIds: refusal.agentIds,
+    agentNames: refusal.agentNames,
   });
 }
 
@@ -444,32 +266,8 @@ async function attempt(entry: OutboxEntry): Promise<void> {
 
   try {
     const metadata = buildOutgoingMetadata(entry);
-    if (entry.localDeliveredAt) {
-      await attemptCloudPersistOnly(entry, metadata);
-      return;
-    }
-    const live = buildLiveEnvelope(entry, metadata);
-    const liveBytes = toBinary(LiveEventEnvelopeSchema, live);
     const localDaemonActorId = await resolveLocalDaemonActorIdIfTauri();
-
-    if (isLocalOnlyAgentMention(entry.mentionActorIds, localDaemonActorId)) {
-      const bound = await sessionCacheBindingForLocalDaemon(
-        entry,
-        localDaemonActorId!,
-      );
-      if (bound) {
-        await attemptLocalFastPath(
-          entry,
-          metadata,
-          liveBytes,
-          localDaemonActorId!,
-          bound,
-        );
-        return;
-      }
-    }
-
-    await attemptRemotePath(entry, metadata, localDaemonActorId);
+    await attemptSend(entry, metadata, localDaemonActorId);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     const nextAttempt = entry.attemptCount + 1;
@@ -485,13 +283,14 @@ async function attempt(entry: OutboxEntry): Promise<void> {
       willRetry: !rejection && nextAttempt < OUTBOX_MAX_ATTEMPTS,
     });
     if (rejection) {
-      const reason = i18n.t(rejection.key, rejection.fallback);
+      const reason = describeSendRejection(rejection, (key, options) => i18n.t(key, options));
       await store.updateState(entry.messageId, {
         state: "failed",
         attemptCount: nextAttempt,
         lastError: reason,
         nextAttemptAt: null,
       });
+      if (rejection.agentNotPermitted) keepRefusedDraft(entry, rejection.agentNotPermitted);
       // The bubble's dot carries the reason too, but it is 14px in the corner
       // of a message the user already stopped watching.
       void notifySendRejected(reason);

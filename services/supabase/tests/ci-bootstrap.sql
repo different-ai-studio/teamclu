@@ -29,8 +29,8 @@
 -- those services own their own migrations and this would corrupt them.
 --
 -- It lives in tests/, NOT in services/supabase/migrations/, so no deploy path
--- can pick it up: the self-host compose mount and self-host-deploy.yml point at
--- the migrations directory and never recurse into this one. Belayo migrations
+-- can pick it up: the self-host compose mount and the migration runners point
+-- at the migrations directory and never recurse into this one. Belayo migrations
 -- are applied separately from its Dokploy Cloud API rollout.
 --
 -- The guard below is the belt to that suspenders: a CI database is empty when
@@ -57,6 +57,31 @@ ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS email_change_token_current varch
 ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS phone_change               text;
 ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS phone_change_token         varchar(255);
 ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS reauthentication_token     varchar(255);
+ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS banned_until               timestamptz;
+ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS deleted_at                 timestamptz;
+ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS is_sso_user                boolean NOT NULL DEFAULT false;
+
+-- GoTrue normally creates email identities when registering users. The
+-- verified-email linking transaction inserts the same row for a new account.
+CREATE TABLE IF NOT EXISTS auth.identities (
+  id uuid PRIMARY KEY,
+  provider_id text NOT NULL,
+  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  identity_data jsonb NOT NULL,
+  provider text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (provider_id, provider)
+);
+ALTER TABLE auth.identities ADD COLUMN IF NOT EXISTS provider_id text;
+ALTER TABLE auth.identities OWNER TO supabase_auth_admin;
+
+CREATE TABLE IF NOT EXISTS auth.mfa_factors (
+  id uuid PRIMARY KEY,
+  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  status text NOT NULL
+);
+ALTER TABLE auth.mfa_factors OWNER TO supabase_auth_admin;
 
 -- auth.refresh_tokens gained session_id when GoTrue introduced sessions;
 -- amux.mint_session writes it.

@@ -11,13 +11,75 @@ use crate::config::DaemonConfig;
 use crate::sync::secret_store::{validate_team_secret, SecretStore, TeamSecrets};
 
 use super::envelope::{emit, error_envelope, success, usage};
-use super::{TeamAction, TeamArgs, TeamSecretsAction};
+use super::{
+    TeamAction, TeamArgs, TeamConflictsAction, TeamDocumentsAction, TeamFileAction,
+    TeamSecretsAction, TeamSyncAction,
+};
 
 /// Run one command; returns the process exit status. Output: the
 /// `amuxd app` contract.
 pub fn run(args: TeamArgs) -> anyhow::Result<i32> {
     let envelope = match args.action {
-        TeamAction::Sync => return sync(&args.output),
+        TeamAction::Sync { action: None } => return sync(&args.output),
+        TeamAction::Sync {
+            action: Some(TeamSyncAction::Status { team_id }),
+        } => {
+            return team_get(
+                &args.output,
+                "/v1/team/sync/status",
+                team_id.as_deref(),
+                &[],
+            )
+        }
+        TeamAction::Documents(TeamDocumentsAction::Ls { team_id }) => {
+            return team_get(
+                &args.output,
+                "/v1/team/documents/known",
+                team_id.as_deref(),
+                &[],
+            )
+        }
+        TeamAction::Documents(TeamDocumentsAction::Fetch { paths, team_id }) => {
+            return team_paths_post(&args.output, "/v1/team/documents/fetch", team_id, paths)
+        }
+        TeamAction::Documents(TeamDocumentsAction::Release { paths, team_id }) => {
+            return team_paths_post(&args.output, "/v1/team/documents/release", team_id, paths)
+        }
+        TeamAction::Conflicts(TeamConflictsAction::Ls { team_id }) => {
+            return team_get(&args.output, "/v1/team/conflicts", team_id.as_deref(), &[])
+        }
+        TeamAction::Conflicts(TeamConflictsAction::Resolve {
+            path,
+            choice,
+            sidecar,
+            team_id,
+        }) => return resolve_conflict(&args.output, path, choice, sidecar, team_id),
+        TeamAction::Versions {
+            path,
+            cursor,
+            team_id,
+        } => {
+            let mut extra = vec![("path", path)];
+            if let Some(cursor) = cursor {
+                extra.push(("cursor", cursor));
+            }
+            return team_get_owned(&args.output, "/v1/team/versions", team_id.as_deref(), extra);
+        }
+        TeamAction::File(TeamFileAction::Get {
+            path,
+            reference,
+            team_id,
+        }) => {
+            return team_get_owned(
+                &args.output,
+                "/v1/team/file",
+                team_id.as_deref(),
+                vec![("path", path), ("ref", reference)],
+            )
+        }
+        TeamAction::Changed { team_id } => {
+            return team_get(&args.output, "/v1/team/changed", team_id.as_deref(), &[])
+        }
         TeamAction::Secrets(TeamSecretsAction::Set {
             team_id,
             team_secret_file,
@@ -27,6 +89,121 @@ pub fn run(args: TeamArgs) -> anyhow::Result<i32> {
         TeamAction::Secrets(TeamSecretsAction::Rm { team_id, yes }) => clear(team_id, yes),
     };
     Ok(emit(&args.output, envelope))
+}
+
+fn team_query(team_id: Option<&str>, extra: &[(&str, String)]) -> Result<String, Value> {
+    let team_id = match super::envelope::resolve_team_id(team_id) {
+        Ok(id) => id,
+        Err(u) => {
+            let mut envelope = u.envelope();
+            envelope["error"]["exit"] = json!(3);
+            return Err(envelope);
+        }
+    };
+    let mut qs = format!("teamId={}", super::envelope::urlencode(&team_id));
+    for (key, value) in extra {
+        qs.push_str(&format!("&{}={}", key, super::envelope::urlencode(value)));
+    }
+    Ok(qs)
+}
+
+fn team_get(
+    output: &str,
+    path: &str,
+    team_id: Option<&str>,
+    extra: &[(&str, &str)],
+) -> anyhow::Result<i32> {
+    let extra: Vec<(&str, String)> = extra.iter().map(|(k, v)| (*k, (*v).to_string())).collect();
+    team_get_owned(output, path, team_id, extra)
+}
+
+fn team_get_owned(
+    output: &str,
+    path: &str,
+    team_id: Option<&str>,
+    extra: Vec<(&str, String)>,
+) -> anyhow::Result<i32> {
+    match team_query(team_id, &extra) {
+        Ok(qs) => {
+            let envelope = super::envelope::call_http(
+                "team-cli",
+                reqwest::Method::GET,
+                &format!("{path}?{qs}"),
+                None,
+                None,
+            )?;
+            Ok(emit(output, super::envelope::wrap_ok_list(envelope)))
+        }
+        Err(envelope) => Ok(emit(output, envelope)),
+    }
+}
+
+fn team_paths_post(
+    output: &str,
+    path: &str,
+    team_id: Option<String>,
+    paths: Vec<String>,
+) -> anyhow::Result<i32> {
+    let team_id = match super::envelope::resolve_team_id(team_id.as_deref()) {
+        Ok(id) => id,
+        Err(u) => {
+            let mut envelope = u.envelope();
+            envelope["error"]["exit"] = json!(3);
+            return Ok(emit(output, envelope));
+        }
+    };
+    super::envelope::run_http(
+        output,
+        "team-cli",
+        reqwest::Method::POST,
+        path,
+        Some(json!({ "teamId": team_id, "paths": paths })),
+        None,
+    )
+}
+
+fn resolve_conflict(
+    output: &str,
+    path: String,
+    choice: String,
+    sidecar: Option<String>,
+    team_id: Option<String>,
+) -> anyhow::Result<i32> {
+    let choice = match choice.trim() {
+        "keep-local" | "keepLocal" => "keepLocal",
+        "keep-remote" | "keepRemote" => "keepRemote",
+        other => {
+            return Ok(emit(
+                output,
+                usage(
+                    "invalid_choice",
+                    format!("--choice must be keep-local or keep-remote (got {other:?})"),
+                    Some("amuxd team conflicts resolve --help"),
+                )
+                .envelope(),
+            ))
+        }
+    };
+    let team_id = match super::envelope::resolve_team_id(team_id.as_deref()) {
+        Ok(id) => id,
+        Err(u) => {
+            let mut envelope = u.envelope();
+            envelope["error"]["exit"] = json!(3);
+            return Ok(emit(output, envelope));
+        }
+    };
+    let mut body = json!({ "teamId": team_id, "path": path, "choice": choice });
+    if let Some(sidecar) = sidecar.filter(|s| !s.trim().is_empty()) {
+        body["sidecar"] = json!(sidecar);
+    }
+    super::envelope::run_http(
+        output,
+        "team-cli",
+        reqwest::Method::POST,
+        "/v1/team/conflicts/resolve",
+        Some(body),
+        None,
+    )
 }
 
 fn resolve_team_id(explicit: Option<String>) -> anyhow::Result<String> {
@@ -168,6 +345,7 @@ fn clear(team_id: Option<String>, yes: bool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser;
 
     #[test]
     fn team_secret_must_be_64_hex() {
@@ -191,6 +369,71 @@ mod tests {
     fn explicit_team_id_wins_and_rejects_blank() {
         assert_eq!(resolve_team_id(Some("t-1".into())).unwrap(), "t-1");
         assert!(resolve_team_id(Some("   ".into())).is_err());
+    }
+
+    #[test]
+    fn team_sync_status_and_documents_parse() {
+        match crate::cli::Cli::try_parse_from(["amuxd", "team", "sync"])
+            .unwrap()
+            .command
+        {
+            crate::cli::Commands::Team(args) => {
+                assert!(matches!(args.action, TeamAction::Sync { action: None }));
+            }
+            _ => unreachable!(),
+        }
+        match crate::cli::Cli::try_parse_from(["amuxd", "team", "sync", "status"])
+            .unwrap()
+            .command
+        {
+            crate::cli::Commands::Team(args) => match args.action {
+                TeamAction::Sync {
+                    action: Some(TeamSyncAction::Status { .. }),
+                } => {}
+                other => panic!("{other:?}"),
+            },
+            _ => unreachable!(),
+        }
+        match crate::cli::Cli::try_parse_from([
+            "amuxd",
+            "team",
+            "documents",
+            "fetch",
+            "--path",
+            "documents/a.md",
+        ])
+        .unwrap()
+        .command
+        {
+            crate::cli::Commands::Team(args) => match args.action {
+                TeamAction::Documents(TeamDocumentsAction::Fetch { paths, .. }) => {
+                    assert_eq!(paths, vec!["documents/a.md"]);
+                }
+                other => panic!("{other:?}"),
+            },
+            _ => unreachable!(),
+        }
+        match crate::cli::Cli::try_parse_from([
+            "amuxd",
+            "team",
+            "conflicts",
+            "resolve",
+            "--path",
+            "knowledge/a.md",
+            "--choice",
+            "keep-local",
+        ])
+        .unwrap()
+        .command
+        {
+            crate::cli::Commands::Team(args) => match args.action {
+                TeamAction::Conflicts(TeamConflictsAction::Resolve { choice, .. }) => {
+                    assert_eq!(choice, "keep-local");
+                }
+                other => panic!("{other:?}"),
+            },
+            _ => unreachable!(),
+        }
     }
 }
 

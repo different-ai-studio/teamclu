@@ -27,7 +27,7 @@ const SELF_HOST_ENV = {
   ACCESS_KEY_SECRET: "minio-secret",
   BUCKET: "teamclu-team",
   REGION: "cn-shenzhen",
-  ENDPOINT: "https://s3.teamclu-dev.ucar.cc",
+  ENDPOINT: "https://s3.example.com",
   S3_FORCE_PATH_STYLE: "1",
 } as NodeJS.ProcessEnv;
 

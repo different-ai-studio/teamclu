@@ -99,17 +99,42 @@ import { SKILLS_CHANGED_EVENT } from '@/lib/skills/changed-event';
 import { AgentCapabilityAction, AgentCapabilityKind } from '@/lib/proto/teamclu_pb'
 import { manageAgentCapability } from '@/lib/daemon/teamclu-rpc'
 import { resolveAgentDevicePresenceSync } from '@/lib/agent/agent-device-reachability'
-import { getKnownLocalDaemonActorId } from '@/lib/daemon/local-daemon-identity'
+import { getKnownLocalDaemonActorId, noteLocalDaemonActorId } from '@/lib/daemon/local-daemon-identity'
 import type { CapabilityPack, CapabilityPackWrite } from '@/lib/backend/cloud-api/capability-packs'
 import {
   installManagedConnector,
   removeManagedConnector,
 } from '@/lib/daemon/capability-connectors'
+import { ensureOpsMcpCatalog, OPS_MCP_PACK_SLUG, OPS_MCP_SERVERS } from '@/lib/capability-packs/ops-mcp'
+import { ensureRemoteMcpPackCatalog, remoteMcpPackServers } from '@/lib/capability-packs/remote-mcp-packs'
+import {
+  BAIDU_DRIVE_PACK_SLUG,
+  baiduDriveInstallAllowed,
+} from '@/lib/capability-packs/baidu-drive'
+import {
+  ensureJianyingMcpCatalog,
+  JIANYING_MCP_SERVER,
+  JIANYING_PACK_SLUG,
+  jianyingInstallAllowed,
+  type JianyingOs,
+} from '@/lib/capability-packs/jianying'
+import {
+  QUARK_PACK_SLUG,
+  quarkDriveInstallAllowed,
+} from '@/lib/capability-packs/quarkclouddrive'
+import { LIBTV_PACK_SLUG, libtvInstallAllowed } from '@/lib/capability-packs/libtv'
+import { isMacPlatform, isWindowsPlatform } from '@/lib/platform'
 import { isSkillsMarketplaceDetail } from '@/lib/skills/default-subject-actor'
+
+function capabilityPackOs(): JianyingOs {
+  if (isMacPlatform()) return 'mac'
+  if (isWindowsPlatform()) return 'windows'
+  return 'other'
+}
 
 function requireAgentOnline(actorId: string): void {
   if (resolveAgentDevicePresenceSync(actorId) === 'offline') {
-    throw new Error('Agent 离线，不能执行管理操作')
+    throw new Error('智能体离线，不能执行管理操作')
   }
 }
 
@@ -121,10 +146,10 @@ function agentManagementError(error: unknown): string {
   // while the work goes on to succeed. Telling that user to upgrade sends them
   // after a version that was never the problem.
   if (/timeout|timed out/i.test(message)) {
-    return 'Agent 还没有回应，操作可能仍在进行。稍后刷新查看结果'
+    return '智能体还没有回应，操作可能仍在进行。稍后刷新查看结果'
   }
   return /unexpected result variant|agent_management_unsupported/i.test(message)
-    ? '此 Agent 的 amuxd 不支持能力管理，请升级 Agent 后重试'
+    ? '此智能体的本机服务不支持能力管理，请把 TeamClu 更新到最新版本后重试'
     : message
 }
 
@@ -763,7 +788,7 @@ async function listTeamSkills(
             ? i18n.t('teamShare.personalSourceBuiltin', 'Built-in')
             : local
               ? getSourceLabel(local.source)
-              : 'Agent',
+              : i18n.t('actors.type.agent', 'Agent'),
         summary: local ? frontmatterValue(local.content, 'description') : null,
         whenToUse: local ? frontmatterValue(local.content, 'when_to_use') : null,
         whenNotToUse: local ? frontmatterValue(local.content, 'when_not_to_use') : null,
@@ -1386,6 +1411,10 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
         set({ detailTarget: { kind: 'marketplace' } })
         return
       }
+      if (section === 'packs') {
+        set({ detailTarget: { kind: 'pack-catalog' } })
+        return
+      }
       set({ detailTarget: null })
       return
     }
@@ -1474,7 +1503,8 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
     const detail = get().detailTarget
     set({
       subjectActorId: actorId,
-      detailTarget: isSkillsMarketplaceDetail(detail) ? detail : null,
+      detailTarget:
+        isSkillsMarketplaceDetail(detail) || detail?.kind === 'pack-catalog' ? detail : null,
     })
     await Promise.all([
       get().loadSection('skills', { force: true }),
@@ -2415,7 +2445,7 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
     await getBackend().capabilityPacks.deleteCapabilityPack(teamId, slug)
     const detail = get().detailTarget
     if (detail?.kind === 'pack' && detail.slug === slug) {
-      set({ detailTarget: null })
+      set({ detailTarget: { kind: 'pack-catalog' } })
     }
     await get().loadSection('packs', { force: true })
   },
@@ -2423,21 +2453,60 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
   installCapabilityPack: async (slug) => {
     const teamId = currentTeamId()
     if (!teamId) throw new Error('no current team')
-    const subjectActorId = get().subjectActorId
-    const localActorId = getKnownLocalDaemonActorId()
-    if (!subjectActorId || !localActorId || subjectActorId !== localActorId) {
-      throw new Error(i18n.t('teamShare.packsNeedLocalAgent', 'Select this machine’s agent before installing a capability pack.'))
+    // Packs install only onto this machine. The skills column's agent picker
+    // is not on this page, and a remote agent selected there must not block
+    // the install or become its target. Ask the local daemon who it is.
+    const { getLocalDaemonActorId } = await import('@/lib/daemon/daemon-agent-admin')
+    const resolved = await getLocalDaemonActorId()
+    if (resolved) noteLocalDaemonActorId(resolved)
+    const localActorId = resolved ?? getKnownLocalDaemonActorId()
+    if (!localActorId) {
+      throw new Error(i18n.t('teamShare.packsNeedLocalAgent', 'This machine’s agent is not ready yet. Start amuxd, then try again.'))
     }
-    requireAgentOnline(subjectActorId)
+    if (!resolved) requireAgentOnline(localActorId)
+    if (slug === JIANYING_PACK_SLUG && !jianyingInstallAllowed(capabilityPackOs())) {
+      throw new Error(
+        i18n.t(
+          'teamShare.packsJianyingPlatform',
+          'Install 剪映 on the macOS or Windows computer that runs the 剪映 app.',
+        ),
+      )
+    }
+    if (slug === BAIDU_DRIVE_PACK_SLUG && !baiduDriveInstallAllowed(capabilityPackOs())) {
+      throw new Error(
+        i18n.t(
+          'teamShare.packsBaiduDrivePlatform',
+          '百度网盘 runs on macOS, Linux, and Windows WSL. Native Windows is not supported.',
+        ),
+      )
+    }
+    if (slug === QUARK_PACK_SLUG && !quarkDriveInstallAllowed(capabilityPackOs())) {
+      throw new Error(
+        i18n.t(
+          'teamShare.packsQuarkPlatform',
+          '夸克网盘 runs on macOS, Linux, and Windows WSL. Native Windows is not supported.',
+        ),
+      )
+    }
+    if (slug === LIBTV_PACK_SLUG && !libtvInstallAllowed(capabilityPackOs())) {
+      throw new Error(
+        i18n.t(
+          'teamShare.packsLibtvPlatform',
+          'Install LibTV on a macOS or Linux computer. The official CLI installer does not support Windows.',
+        ),
+      )
+    }
     const listed = get().packs.items.find((pack) => pack.slug === slug)
     const pack = listed ?? (await getBackend().capabilityPacks.getCapabilityPack(teamId, slug))
-    await getBackend().capabilityPacks.installCapabilityPack(teamId, slug)
+    // Skills and the CLI land first. The catalog row is what the list calls
+    // "installed on this machine", so it is written only after both succeed.
+    // A failure leaves the row unset and the member can try again.
     const failures: string[] = []
     for (const skill of pack.skills) {
       try {
         await manageAgent({
           teamId,
-          actorId: subjectActorId,
+          actorId: localActorId,
           scope: 'skills:install',
           kind: AgentCapabilityKind.AGENT_SKILL,
           action: AgentCapabilityAction.INSTALL_TEAM_ITEM,
@@ -2456,10 +2525,77 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
         failures.push(`${connector.key}: ${err instanceof Error ? err.message : String(err)}`)
       }
     }
+    if (pack.slug === OPS_MCP_PACK_SLUG) {
+      try {
+        const names = await ensureOpsMcpCatalog({
+          list: () => getBackend().teamMcp.listTeamMcpServers(teamId),
+          create: (input) => getBackend().teamMcp.createTeamMcpServer(teamId, input),
+        })
+        for (const name of names) {
+          await manageAgent({
+            teamId,
+            actorId: localActorId,
+            scope: 'mcp:install',
+            kind: AgentCapabilityKind.AGENT_MCP,
+            action: AgentCapabilityAction.INSTALL_TEAM_ITEM,
+            itemId: name,
+            timeoutMs: AGENT_MUTATION_TIMEOUT_MS,
+          })
+        }
+      } catch (err) {
+        failures.push(`ops-mcp: ${err instanceof Error ? err.message : String(err)}`)
+      }
+      await get().loadSection('mcp', { force: true }).catch(() => {})
+    }
+    if (pack.slug === JIANYING_PACK_SLUG) {
+      try {
+        const names = await ensureJianyingMcpCatalog({
+          list: () => getBackend().teamMcp.listTeamMcpServers(teamId),
+          create: (input) => getBackend().teamMcp.createTeamMcpServer(teamId, input),
+        })
+        for (const name of names) {
+          await manageAgent({
+            teamId,
+            actorId: localActorId,
+            scope: 'mcp:install',
+            kind: AgentCapabilityKind.AGENT_MCP,
+            action: AgentCapabilityAction.INSTALL_TEAM_ITEM,
+            itemId: name,
+            timeoutMs: AGENT_MUTATION_TIMEOUT_MS,
+          })
+        }
+      } catch (err) {
+        failures.push(`jianying: ${err instanceof Error ? err.message : String(err)}`)
+      }
+      await get().loadSection('mcp', { force: true }).catch(() => {})
+    }
+    if (remoteMcpPackServers(pack.slug)) {
+      try {
+        const names = await ensureRemoteMcpPackCatalog(pack.slug, {
+          list: () => getBackend().teamMcp.listTeamMcpServers(teamId),
+          create: (input) => getBackend().teamMcp.createTeamMcpServer(teamId, input),
+        })
+        for (const name of names ?? []) {
+          await manageAgent({
+            teamId,
+            actorId: localActorId,
+            scope: 'mcp:install',
+            kind: AgentCapabilityKind.AGENT_MCP,
+            action: AgentCapabilityAction.INSTALL_TEAM_ITEM,
+            itemId: name,
+            timeoutMs: AGENT_MUTATION_TIMEOUT_MS,
+          })
+        }
+      } catch (err) {
+        failures.push(`${pack.slug}: ${err instanceof Error ? err.message : String(err)}`)
+      }
+      await get().loadSection('mcp', { force: true }).catch(() => {})
+    }
+    if (failures.length) throw new Error(failures.join('\n'))
+    await getBackend().capabilityPacks.installCapabilityPack(teamId, slug)
     await get().reconcileSkills().catch(() => {})
     await get().loadSection('skills', { force: true }).catch(() => {})
     await get().loadSection('packs', { force: true })
-    if (failures.length) throw new Error(failures.join('\n'))
   },
 
   uninstallCapabilityPack: async (slug) => {
@@ -2471,11 +2607,79 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
         .packs.items.filter((item) => item.installed && item.slug !== slug)
         .flatMap((item) => item.connectors.map((connector) => connector.key)),
     )
-    await getBackend().capabilityPacks.uninstallCapabilityPack(teamId, slug)
+    // Drop the CLI before the catalog row. The Uninstall button is shown only
+    // while that row exists, so a removal error has to keep the row or the
+    // member cannot retry.
+    const removals: string[] = []
     for (const connector of pack?.connectors ?? []) {
       if (keep.has(connector.key)) continue
-      await removeManagedConnector(connector.key).catch(() => {})
+      try {
+        await removeManagedConnector(connector.key)
+      } catch (err) {
+        removals.push(`${connector.key}: ${err instanceof Error ? err.message : String(err)}`)
+      }
     }
+    if (slug === OPS_MCP_PACK_SLUG) {
+      const { getLocalDaemonActorId } = await import('@/lib/daemon/daemon-agent-admin')
+      const resolved = await getLocalDaemonActorId()
+      if (resolved) noteLocalDaemonActorId(resolved)
+      const localActorId = resolved ?? getKnownLocalDaemonActorId()
+      if (!localActorId) {
+        removals.push('ops-mcp: ' + i18n.t('teamShare.packsNeedLocalAgent', 'This machine’s agent is not ready yet. Start amuxd, then try again.'))
+      } else {
+        for (const server of OPS_MCP_SERVERS) {
+          try {
+            await manageAgent({
+              teamId,
+              actorId: localActorId,
+              scope: 'mcp:uninstall',
+              kind: AgentCapabilityKind.AGENT_MCP,
+              action: AgentCapabilityAction.UNINSTALL_TEAM_ITEM,
+              itemId: server.name,
+              timeoutMs: AGENT_MUTATION_TIMEOUT_MS,
+            })
+          } catch (err) {
+            removals.push(`${server.name}: ${err instanceof Error ? err.message : String(err)}`)
+          }
+        }
+        await get().loadSection('mcp', { force: true }).catch(() => {})
+      }
+    }
+    if (slug === JIANYING_PACK_SLUG || remoteMcpPackServers(slug)) {
+      const { getLocalDaemonActorId } = await import('@/lib/daemon/daemon-agent-admin')
+      const resolved = await getLocalDaemonActorId()
+      if (resolved) noteLocalDaemonActorId(resolved)
+      const localActorId = resolved ?? getKnownLocalDaemonActorId()
+      const servers =
+        slug === JIANYING_PACK_SLUG
+          ? [JIANYING_MCP_SERVER.name]
+          : (remoteMcpPackServers(slug) ?? []).map((server) => server.name)
+      if (!localActorId) {
+        removals.push(
+          `${slug}: ` +
+            i18n.t('teamShare.packsNeedLocalAgent', 'This machine’s agent is not ready yet. Start amuxd, then try again.'),
+        )
+      } else {
+        for (const name of servers) {
+          try {
+            await manageAgent({
+              teamId,
+              actorId: localActorId,
+              scope: 'mcp:uninstall',
+              kind: AgentCapabilityKind.AGENT_MCP,
+              action: AgentCapabilityAction.UNINSTALL_TEAM_ITEM,
+              itemId: name,
+              timeoutMs: AGENT_MUTATION_TIMEOUT_MS,
+            })
+          } catch (err) {
+            removals.push(`${name}: ${err instanceof Error ? err.message : String(err)}`)
+          }
+        }
+        await get().loadSection('mcp', { force: true }).catch(() => {})
+      }
+    }
+    if (removals.length) throw new Error(removals.join('\n'))
+    await getBackend().capabilityPacks.uninstallCapabilityPack(teamId, slug)
     await get().loadSection('packs', { force: true })
   },
 

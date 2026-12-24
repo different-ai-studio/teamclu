@@ -18,6 +18,7 @@ import { readExtensionDiagnosticsOptIn } from '@/lib/extension/page-access'
 import { ensureBundledAmuxdCurrent } from '@/lib/daemon/daemon-version-upgrade'
 import { installConsoleCapture, redactSentryBreadcrumb } from '@/lib/diagnostics/console-capture'
 import { markStartup } from '@/lib/telemetry/startup-perf'
+import { isWindowsPlatform } from '@/lib/platform'
 import { isTauri, removeStartupSkeleton } from './lib/utils'
 
 markStartup('main:start')
@@ -122,6 +123,9 @@ installConsoleCapture()
   if (palette && palette !== 'default') {
     root.setAttribute('data-palette', palette)
   }
+  if (isWindowsPlatform()) {
+    root.classList.add('platform-windows')
+  }
 })()
 
 // Text entry defaults to command/config/chat style input. Mobile WebView and
@@ -205,7 +209,8 @@ if (isTauri() && panelMode !== 'local-agent') {
 }
 
 // Backstop: the skeleton is normally handed off by AuthGate/App once real UI is
-// ready (see removeStartupSkeleton call sites). If startup wedges before any of
-// those fire, force it down after a generous deadline so the user is never stuck
-// staring at a frozen skeleton with no way forward.
+// ready (see removeStartupSkeleton call sites). If startup is still on a
+// loading gate after this deadline, drop the cover. GateHold is already
+// painted underneath, so what shows is the in-app hold rather than an empty
+// window. The removal itself does not re-render React.
 setTimeout(() => removeStartupSkeleton(), 20000)

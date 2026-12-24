@@ -172,7 +172,7 @@ export function CreateAppView() {
       if (typeof selected !== 'string' || !selected) return
       const probe = await inspectDaemonDir(selected)
       if (!probe) {
-        setError(t('apps.sourceLocalDaemonOffline', '本机 amuxd 未连接，无法检查这个目录。'))
+        setError(t('apps.sourceLocalDaemonOffline', '本机服务未连接，无法检查这个目录。'))
         return
       }
       // Not a git repo is no longer a refusal. A folder someone points at is

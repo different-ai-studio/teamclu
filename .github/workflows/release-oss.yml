@@ -53,7 +53,8 @@ on:
 # prefixes and still run in parallel.
 concurrency:
   group: release-oss-${{ inputs.brand }}
-  cancel-in-progress: true
+  # Finish first-party publication and CDN read-back before starting another run.
+  cancel-in-progress: ${{ inputs.brand != 'teamclu' }}
 
 # Per-channel values (bucket, endpoint, prefix, CDN base, app name) are exported
 # into $GITHUB_ENV by the brand-setup action. Only the credentials — which are
@@ -115,6 +116,7 @@ jobs:
           branding-repo-pat: ${{ secrets.ENTERPRISE_BRANDING_REPO_PAT }}
           oss-bucket-default: ${{ env.OSS_BUCKET_DEFAULT }}
           oss-endpoint-default: ${{ env.OSS_ENDPOINT_DEFAULT }}
+          oss-upload-endpoint-default: ${{ vars.OSS_UPLOAD_ENDPOINT }}
           cdn-base-default: ${{ env.CDN_BASE_DEFAULT }}
           cdn-refresh-region-default: ${{ env.CDN_REFRESH_REGION_DEFAULT }}
 
@@ -389,11 +391,9 @@ jobs:
           arch = 'aarch64' if target.startswith('aarch64') else 'x86_64'
           plat_key = f'darwin-{arch}'
 
-          auth = oss2.Auth(os.environ['OSS_ACCESS_KEY_ID'], os.environ['OSS_ACCESS_KEY_SECRET'])
-          endpoint = os.environ['OSS_ENDPOINT']
-          if not endpoint.startswith('http'):
-              endpoint = 'https://' + endpoint
-          bucket = oss2.Bucket(auth, endpoint, os.environ['OSS_BUCKET'])
+          sys.path.insert(0, 'scripts')
+          from oss_upload import upload_bucket, put_file
+          bucket = upload_bucket()
 
           # tauri-action bundles into the cargo workspace target dir (repo-root
           # target/), not apps/desktop/target/. Accept either to be safe.
@@ -405,7 +405,7 @@ jobs:
           def upload(local, name):
               key = f'{prefix}/{tag}/{name}'
               print(f'Uploading {name} -> oss://{os.environ["OSS_BUCKET"]}/{key}')
-              bucket.put_object_from_file(key, local)
+              put_file(bucket, key, local)
               url = f'{cdn}/{key}'
               print(f'✅ {url}')
               return url
@@ -525,6 +525,7 @@ jobs:
           branding-repo-pat: ${{ secrets.ENTERPRISE_BRANDING_REPO_PAT }}
           oss-bucket-default: ${{ env.OSS_BUCKET_DEFAULT }}
           oss-endpoint-default: ${{ env.OSS_ENDPOINT_DEFAULT }}
+          oss-upload-endpoint-default: ${{ vars.OSS_UPLOAD_ENDPOINT }}
           cdn-base-default: ${{ env.CDN_BASE_DEFAULT }}
           cdn-refresh-region-default: ${{ env.CDN_REFRESH_REGION_DEFAULT }}
 
@@ -720,6 +721,10 @@ jobs:
             exit 1
           fi
           python3 -m pip install oss2 --quiet --break-system-packages 2>/dev/null || pip3 install oss2 --quiet --break-system-packages
+          if [ "$BRAND" = teamclu ]; then
+            python3 scripts/beta_windows_release.py installer
+            exit $?
+          fi
           python3 - <<'EOF'
           import oss2, os, glob, json, sys, hashlib
 
@@ -739,11 +744,9 @@ jobs:
           cdn = os.environ['CDN_BASE'].rstrip('/')
           plat_key = 'windows-x86_64'
 
-          auth = oss2.Auth(os.environ['OSS_ACCESS_KEY_ID'], os.environ['OSS_ACCESS_KEY_SECRET'])
-          endpoint = os.environ['OSS_ENDPOINT']
-          if not endpoint.startswith('http'):
-              endpoint = 'https://' + endpoint
-          bucket = oss2.Bucket(auth, endpoint, os.environ['OSS_BUCKET'])
+          sys.path.insert(0, 'scripts')
+          from oss_upload import upload_bucket, put_file
+          bucket = upload_bucket()
 
           # tauri-action bundles into the cargo workspace target dir (repo-root
           # target/), not apps/desktop/target/. Accept either to be safe.
@@ -754,7 +757,7 @@ jobs:
           def upload(local, name):
               key = f'{prefix}/{tag}/{name}'
               print(f'Uploading {name} -> oss://{os.environ["OSS_BUCKET"]}/{key}')
-              bucket.put_object_from_file(key, local)
+              put_file(bucket, key, local)
               url = f'{cdn}/{key}'
               print(f'✅ {url}')
               return url
@@ -867,6 +870,7 @@ jobs:
           branding-repo-pat: ${{ secrets.ENTERPRISE_BRANDING_REPO_PAT }}
           oss-bucket-default: ${{ env.OSS_BUCKET_DEFAULT }}
           oss-endpoint-default: ${{ env.OSS_ENDPOINT_DEFAULT }}
+          oss-upload-endpoint-default: ${{ vars.OSS_UPLOAD_ENDPOINT }}
           cdn-base-default: ${{ env.CDN_BASE_DEFAULT }}
           cdn-refresh-region-default: ${{ env.CDN_REFRESH_REGION_DEFAULT }}
 
@@ -992,13 +996,119 @@ jobs:
     with:
       installer_url: ${{ needs.build-windows.outputs.installer_url }}
 
-  publish-manifest:
+  prepare-windows-candidate:
     needs: [build-macos, build-windows, build-amuxd-linux]
+    if: always() && !cancelled() && inputs.brand == 'teamclu' && needs.build-macos.result == 'success' && needs.build-windows.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    permissions:
+      contents: read
+      actions: read
+    # Downstream jobs download these artifacts by ID, not by name. Artifact
+    # names are unique per attempt only: rerunning a job adds a second artifact
+    # with the same name, and a name download may then pick the stale one
+    # (beta.142 published-manifest failed reading a failed attempt's proof).
+    outputs:
+      candidate-artifact-id: ${{ steps.candidate.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Resolve TeamClu domestic distribution
+        uses: ./.github/actions/brand-setup
+        with:
+          brand: teamclu
+          branding-repo: ""
+          branding-repo-pat: ""
+          oss-bucket-default: ${{ env.OSS_BUCKET_DEFAULT }}
+          oss-endpoint-default: ${{ env.OSS_ENDPOINT_DEFAULT }}
+          oss-upload-endpoint-default: ${{ vars.OSS_UPLOAD_ENDPOINT }}
+          cdn-base-default: ${{ env.CDN_BASE_DEFAULT }}
+          cdn-refresh-region-default: ${{ env.CDN_REFRESH_REGION_DEFAULT }}
+
+      - name: Download all updater fragments
+        uses: actions/download-artifact@v8
+        with:
+          pattern: frag-*
+          path: frags
+          merge-multiple: true
+
+      - name: Install release gate tools
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install minisign
+          python3 -m venv "$RUNNER_TEMP/oss-venv"
+          "$RUNNER_TEMP/oss-venv/bin/python" -m pip install --quiet oss2
+
+      - name: Stage immutable candidate and verify HTTPS downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [ -z "$CDN_REFRESH_REGION" ]; then
+            echo "::error::TeamClu domestic Beta requires OSS_CDN_REFRESH_REGION"
+            exit 1
+          fi
+          "$RUNNER_TEMP/oss-venv/bin/python" scripts/beta_windows_release.py prepare
+
+      - name: Retain the exact candidate and verified previous installer
+        id: candidate
+        uses: actions/upload-artifact@v7
+        with:
+          name: teamclu-windows-candidate
+          path: candidate/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  accept-windows-candidate:
+    needs: prepare-windows-candidate
+    runs-on: windows-latest
+    timeout-minutes: 18
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      proof-artifact-id: ${{ steps.proof.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up the isolated candidate route
+        uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+
+      - name: Download the verified candidate inputs
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.prepare-windows-candidate.outputs.candidate-artifact-id }}
+          path: candidate
+          merge-multiple: true
+
+      - name: Upgrade the previous official Windows Beta through the built-in updater
+        shell: powershell
+        run: ./scripts/ci/windows-candidate-upgrade.ps1 -CandidateDir candidate -OutDir upgrade-proof
+
+      - name: Retain Windows upgrade proof
+        id: proof
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: teamclu-windows-upgrade-proof
+          path: upgrade-proof/
+          if-no-files-found: warn
+          retention-days: 7
+
+  publish-manifest:
+    needs: [build-macos, build-windows, build-amuxd-linux, prepare-windows-candidate, accept-windows-candidate]
     # Publish as long as the desktop installers built. The standalone amuxd
     # binaries are a supplementary add-on — a flaky arm64 cross-compile must
     # not block the core desktop release. Whatever amuxd fragments made it into
     # artifacts get rendered; any missing platform is simply omitted.
-    if: always() && needs.build-macos.result == 'success' && needs.build-windows.result == 'success'
+    if: >-
+      always() && needs.build-macos.result == 'success' && needs.build-windows.result == 'success' &&
+      (inputs.brand != 'teamclu' || (!cancelled() && needs.accept-windows-candidate.result == 'success'))
     runs-on: ubuntu-latest
     # Backstop against a hung step burning the 360-minute job default.
     # Healthy peak over the last 6 releases was 0.5 min.
@@ -1017,6 +1127,7 @@ jobs:
           branding-repo-pat: ${{ secrets.ENTERPRISE_BRANDING_REPO_PAT }}
           oss-bucket-default: ${{ env.OSS_BUCKET_DEFAULT }}
           oss-endpoint-default: ${{ env.OSS_ENDPOINT_DEFAULT }}
+          oss-upload-endpoint-default: ${{ vars.OSS_UPLOAD_ENDPOINT }}
           cdn-base-default: ${{ env.CDN_BASE_DEFAULT }}
           cdn-refresh-region-default: ${{ env.CDN_REFRESH_REGION_DEFAULT }}
 
@@ -1026,6 +1137,29 @@ jobs:
           pattern: frag-*
           path: frags
           merge-multiple: true
+
+      - name: Download the accepted TeamClu candidate
+        if: inputs.brand == 'teamclu'
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.prepare-windows-candidate.outputs.candidate-artifact-id }}
+          path: candidate
+          merge-multiple: true
+
+      - name: Download TeamClu Windows upgrade proof
+        if: inputs.brand == 'teamclu'
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.accept-windows-candidate.outputs.proof-artifact-id }}
+          path: upgrade-proof
+          merge-multiple: true
+
+      - name: Check TeamClu CDN permissions before publishing
+        if: inputs.brand == 'teamclu'
+        env:
+          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+        run: bash scripts/ci/oss-release-cdn.sh setup
 
       - name: Assemble latest.json + release page and publish to OSS
         env:
@@ -1040,7 +1174,7 @@ jobs:
           python3 -m pip install oss2 --quiet --break-system-packages 2>/dev/null || pip3 install oss2 --quiet --break-system-packages
           python3 scripts/publish-oss-release.py
 
-      - name: Refresh CDN cache for mutable manifest files
+      - name: Refresh CDN cache for the release directory and manifest files
         # Empty when the bucket is served straight from its OSS endpoint (no CDN
         # in front) — there is no edge cache to purge, and the region would be
         # wrong anyway.
@@ -1048,24 +1182,32 @@ jobs:
         env:
           OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
           OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+          TAG: ${{ inputs.tag }}
         run: |
           # The mutable root files (latest.json / latest.txt / index.html /
           # install.*) are written with max-age=60, but the OSS CDN edge caches
           # them ~30 days regardless — so a fresh release is invisible to the
           # updater until the edge copy is purged. Invalidate them explicitly.
-          # Version-pinned installers are immutable and never need refreshing.
+          # Version-pinned installers are normally immutable, but a re-run of
+          # the same tag uploads rebuilt (re-signed) packages to the same
+          # paths. A stale edge copy then fails the updater's signature check
+          # against the new latest.json (beta.140), so purge the whole version
+          # directory too, before the manifests.
           if [ -z "$OSS_ACCESS_KEY_ID" ]; then
             echo "::warning::OSS/CDN creds not configured — skipping CDN refresh"
             exit 0
           fi
-          curl -fsSL https://aliyuncli.alicdn.com/aliyun-cli-linux-latest-amd64.tgz -o /tmp/aliyun.tgz
-          tar xzf /tmp/aliyun.tgz -C /tmp
-          sudo mv /tmp/aliyun /usr/local/bin/aliyun
-          aliyun configure set --profile cdn --mode AK \
-            --access-key-id "$OSS_ACCESS_KEY_ID" \
-            --access-key-secret "$OSS_ACCESS_KEY_SECRET" \
-            --region "$CDN_REFRESH_REGION"
+          if [ "$BRAND" != teamclu ]; then
+            bash scripts/ci/oss-release-cdn.sh setup
+          fi
           BASE="${CDN_BASE%/}/${OSS_PREFIX}"
+          VERSION_DIR="$BASE/$TAG/"
+          echo "Refreshing CDN directory: $VERSION_DIR"
+          if [ "$BRAND" = teamclu ]; then
+            bash scripts/ci/oss-release-cdn.sh refresh "$VERSION_DIR" "$VERSION_DIR" Directory
+          else
+            bash scripts/ci/oss-release-cdn.sh refresh "$VERSION_DIR" "" Directory
+          fi
           PATHS="$BASE/latest.json
           $BASE/latest.txt
           $BASE/index.html
@@ -1075,8 +1217,33 @@ jobs:
           $BASE/install-amuxd.ps1
           $BASE/amuxd/latest.json"
           echo "Refreshing CDN paths:"; echo "$PATHS"
-          aliyun cdn RefreshObjectCaches --profile cdn --ObjectType File --ObjectPath "$PATHS"
-          echo "✅ CDN refresh submitted for mutable manifest files"
+          if [ "$BRAND" = teamclu ]; then
+            bash scripts/ci/oss-release-cdn.sh refresh "$PATHS" "$BASE/latest.json"
+          else
+            bash scripts/ci/oss-release-cdn.sh refresh "$PATHS"
+          fi
+
+      - name: Read back the accepted public TeamClu manifest
+        if: inputs.brand == 'teamclu'
+        run: python3 scripts/beta_windows_release.py confirm-public
+
+      - name: Restore the previous TeamClu manifest after a publication failure
+        id: restore-teamclu-manifest
+        if: failure() && !cancelled() && inputs.brand == 'teamclu'
+        env:
+          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+        run: |
+          if [ -f candidate/publication-attempt ]; then
+            python3 scripts/beta_windows_release.py restore-public
+          fi
+
+      - name: Refresh and read back the restored TeamClu manifest
+        if: failure() && !cancelled() && steps.restore-teamclu-manifest.outputs.restored == 'true'
+        run: |
+          URL="${CDN_BASE%/}/$OSS_PREFIX/latest.json"
+          bash scripts/ci/oss-release-cdn.sh refresh "$URL" "$URL"
+          python3 scripts/beta_windows_release.py confirm-restored
 
   # TeamClu only. Copilot361 publishes to its own OSS prefix and must not
   # create a release on this repository. Runs beside publish-manifest: both
