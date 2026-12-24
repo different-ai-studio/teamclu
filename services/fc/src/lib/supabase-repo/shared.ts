@@ -184,7 +184,7 @@ export function mapApp(r: any, forgeFields: Record<string, unknown> = NO_FORGE_F
     // (forge/index.ts giteaAccountFields).
     ...forgeFields,
     // The revision of the last deploy, named for what it is to a git client.
-    gitCommitSha: r.deployed_revision ?? null,
+    gitCommitSha: r.deployed_revision?.startsWith("sha256:") ? null : r.deployed_revision ?? null,
     runtime: r.runtime ?? "node",
     startSpec: r.start_spec ?? null,
     artifactVerification: r.artifact_verification ?? null,

@@ -46,9 +46,19 @@ export class FunctionNotReadyError extends Error {
   }
 }
 
+export type FunctionDeployEvidence = {
+  functionId: string;
+  deployMarker: string;
+  artifactKind: "fc-zip-checksum" | "image-sha256";
+  artifactIdentity: string;
+};
+
+/** Read the exact just-written function. The first read may wait for readiness. */
+export type FunctionDeployVerifier = (wait: boolean) => Promise<FunctionDeployEvidence>;
+
 /** Operations on one app's function and its entrypoints. */
 export interface ComputeOps {
-  ensureFunction(functionName: string, args: EnsureFunctionArgs): Promise<void>;
+  ensureFunction(functionName: string, args: EnsureFunctionArgs): Promise<void | FunctionDeployVerifier>;
   /**
    * Resolve once the platform can serve the function `ensureFunction` wrote,
    * or with `timeout`; throw {@link FunctionNotReadyError} when it failed.
@@ -98,6 +108,8 @@ export interface ComputeDriver {
 export interface ObjectStoreDriver {
   /** A URL the developer's machine PUTs the build artifact to. */
   presignPut(key: string, expiresInSeconds: number): Promise<string>;
+  /** Delete exact deployment archive keys in this profile’s artifact bucket. */
+  deleteArchives?(keys: string[]): Promise<void>;
   /**
    * The S3-style client teardown sends its delete through
    * (`makeTeardownAppDeps`). Structural so a fake needs only `send`.

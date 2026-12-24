@@ -1,3 +1,13 @@
+import type { StageOneRouteInput, StageOneRouteView } from "./app-api/stage-one-types.js";
+
+/** Human management of desired grants; service-only transactional RPCs enforce authority. */
+export interface StageOneManagementRepository {
+  listStageOneRoutes(targetAppId: string, environmentId: string): Promise<StageOneRouteView[]>;
+  putStageOneRoute(targetAppId: string, routeId: string, input: StageOneRouteInput,
+    expectedVersion: number, idempotencyKey: string, environmentId: string,
+    appAllowlist?: readonly string[]): Promise<StageOneRouteView>;
+}
+
 import type { AppDataSqlResult, AppDataTableDetails } from "./provisioning/app-data-sql-contract.js";
 
 import type { CopyJobView, CopyRequest } from "./app-copy/contract.js";

@@ -1,3 +1,6 @@
+import type { StageOnePublisher } from "./lib/app-api/publisher-control-plane.js";
+import { registerStageOnePublisher } from "./lib/routes/app-api-stage-one-publisher.js";
+import type { StageOneManagementConfig } from "./lib/app-api/stage-one.js";
 import type { AppCopyTick } from "./lib/app-copy/runtime.js";
 import type { WecomAppFlow } from "./lib/sso/wecom-app-flow.js";
 import { wecomDomainVerifyBody } from "./lib/sso/domain-verify.js";
@@ -31,6 +34,9 @@ import { requestOrigin } from "./lib/team-llm-defaults.js";
 import { renderDeviceLoginPage } from "./lib/device-login-page.js";
 
 export type AppDeps = {
+  /** Trusted deployment override for tests; undefined reads process.env, null disables. */
+  stageOneManagement?: StageOneManagementConfig | null;
+  stageOnePublisher?: StageOnePublisher | null;
   /** App-copy discovery and enqueue require a configured background worker. */
   appCopyAvailable?: () => boolean;
   appCopyTick?: AppCopyTick;
@@ -125,6 +131,7 @@ function vanityRequestHost(c: { req: { header: (n: string) => string | undefined
 
 export function createApp(deps: AppDeps): Hono {
   const app = new Hono();
+  if (deps.stageOnePublisher) registerStageOnePublisher(app, deps.stageOnePublisher);
 
   // --- Deployed apps on their own hostnames -------------------------------
   //
@@ -309,7 +316,7 @@ export function createApp(deps: AppDeps): Hono {
 
   // /v1 business routes — registered through the adapter so routes/*.ts are unchanged.
   const v1Router = createHonoRouterAdapter(app, deps);
-  registerAllRoutes(v1Router as any, deps.appCopyAvailable, deps.appCopyTick);
+  registerAllRoutes(v1Router as any, deps.appCopyAvailable, deps.appCopyTick, deps.stageOneManagement);
 
   // Public join page — registered before the non-v1 limiter so a WeChat group
   // that shares one address cannot 429 the HTML itself. /join/ is also skipped

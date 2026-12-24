@@ -13,6 +13,7 @@ import {
   type AppDeployDeclaration,
   type AppStartSpec,
 } from "../../provisioning/app-runtime-spec.js";
+import type { FunctionDeployVerifier } from "../provider.js";
 import { FunctionNotReadyError, type FunctionReadiness } from "../provider.js";
 
 type FcClientInstance = InstanceType<typeof FcClient.default>;
@@ -166,6 +167,7 @@ export interface EnsureFunctionArgs {
    * for this deploy and `ossObjectName` is not read.
    */
   image?: string;
+  verifyDeployment?: boolean;
 }
 
 /**
@@ -328,6 +330,56 @@ function isNotFound(e: any): boolean {
 // writes with up to four reads at the defaults and 3.5 s of backoff.
 const FUNCTION_WRITE_RUNTIME = { connectTimeout: 15_000, readTimeout: 90_000, autoretry: false, maxAttempts: 1 };
 const DEPLOY_MARKER = "TEAMCLU_DEPLOY_MARKER";
+async function readDeploymentProvider<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch {
+    // The write already completed or was reconciled. An unavailable read
+    // cannot distinguish a successful deployment from a failed update.
+    throw Object.assign(new Error("Function deployment readback unavailable"), { code: "FunctionReadbackUnavailable" });
+  }
+}
+
+function deploymentVerifier(client: any, functionName: string, expected: any): FunctionDeployVerifier {
+  const marker = expected.environmentVariables[DEPLOY_MARKER];
+  return async wait => {
+    const deadline = Date.now() + (wait ? 120_000 : 0);
+    for (;;) {
+      const current = await readDeploymentProvider(async () =>
+        (await client.getFunction(functionName, new $fc.GetFunctionRequest({})))?.body);
+      const currentEnv = current?.environmentVariables;
+      const noSurplusStageOneEnv = Object.keys(currentEnv ?? {}).every(key =>
+        !key.startsWith("TEAMCLU_INTERNAL_API_") || Object.hasOwn(expected.environmentVariables, key));
+      if (noSurplusStageOneEnv && functionMatchesWrite(current, expected, functionName)) {
+        const functionId = current.functionId;
+        const digest = /@sha256:([a-f0-9]{64})$/i.exec(expected.customContainerConfig?.image ?? "")?.[1];
+        const artifactIdentity = digest?.toLowerCase() ?? current.codeChecksum;
+        if (typeof functionId === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(functionId)
+          && typeof artifactIdentity === "string" && (digest || /^[0-9]{1,20}$/.test(artifactIdentity))) {
+          if (!digest && !wait) {
+            const code = await readDeploymentProvider(async () =>
+              (await client.getFunctionCode(functionName, new $fc.GetFunctionCodeRequest({})))?.body);
+            if (code?.checksum !== artifactIdentity) throw new Error("Function archive checksum mismatch");
+          }
+          return { functionId, deployMarker: marker, artifactKind: digest ? "image-sha256" : "fc-zip-checksum", artifactIdentity };
+        }
+      }
+      // Once FC explicitly reports this write as settled, its exact config
+      // and artifact identity must match. Older observations can propagate.
+      if (current?.environmentVariables?.[DEPLOY_MARKER] === marker &&
+        (current.state === "Failed" || current.lastUpdateStatus === "Failed" ||
+          (current.state === "Active" && current.lastUpdateStatus === "Successful"))) {
+        throw new Error("Function deployment readback mismatch");
+      }
+      if (!wait) throw new Error("Function deployment readback mismatch");
+      if (Date.now() >= deadline) {
+        throw Object.assign(new Error("Function deployment readback timed out"), { code: "FunctionReadbackTimeout" });
+      }
+      await new Promise(resolve => setTimeout(resolve, Math.min(2_000, deadline - Date.now())));
+    }
+  };
+}
+
 const RECONCILE_DELAYS_MS = [0, 500, 1_000, 2_000];
 
 function ambiguousWriteFailure(error: any): boolean {
@@ -651,7 +703,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
   }
 
   return {
-    async ensureFunction(functionName: string, args: EnsureFunctionArgs): Promise<void> {
+    async ensureFunction(functionName: string, args: EnsureFunctionArgs): Promise<void | FunctionDeployVerifier> {
       const tagEnvironment = cfg.tagEnvironment;
       if (!await functionExists(functionName)) {
         const body = new $fc.CreateFunctionInput({
@@ -672,11 +724,11 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
           body,
         }), {}, FUNCTION_WRITE_RUNTIME); }
         catch (error) { await reconcileTimedOutWrite(client, functionName, body, error); }
-      } else {
-        await this.updateFunctionCode(functionName, args);
+        return args.verifyDeployment ? deploymentVerifier(client, functionName, body) : undefined;
       }
+      return this.updateFunctionCode(functionName, args);
     },
-    async updateFunctionCode(functionName: string, args: EnsureFunctionArgs): Promise<void> {
+    async updateFunctionCode(functionName: string, args: EnsureFunctionArgs): Promise<void | FunctionDeployVerifier> {
       // The layer and the start command are re-sent on every update, not just
       // at create. Functions created before the Node layer existed boot with
       // `command: ["node"]` against an image that has no node, and a code-only
@@ -697,6 +749,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
       });
       try { await client.updateFunctionWithOptions(functionName, new $fc.UpdateFunctionRequest({ body }), {}, FUNCTION_WRITE_RUNTIME); }
       catch (error) { await reconcileTimedOutWrite(client, functionName, body, error); }
+      return args.verifyDeployment ? deploymentVerifier(client, functionName, body) : undefined;
     },
     /**
      * Wait until Function Compute can actually serve the function just written.

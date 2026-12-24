@@ -1,6 +1,8 @@
 import { DeleteObjectCommand } from "@aws-sdk/client-s3";
+import { normalizeInfraProfile, type InfraProfile } from "../app-platform/infra.js";
 import type { AuthMode } from "./app-auth-mode.js";
 import { OAUTH_CLIENT_SECRET_KIND } from "./app-secrets.js";
+import { assertUuid } from "../app-api/runtime-types.js";
 import { appOssObjectName } from "./app-deploy.js";
 import type { GotrueOAuthClient } from "./gotrue-oauth.js";
 import { resolveAppFunctionName, type FunctionNamingMode } from "../apps-function-identity.js";
@@ -98,6 +100,44 @@ export async function teardownAppResources(
   } catch {
     // The forge is best-effort already; a throw here must not block the DB delete.
     return { archivedRepoUrl: input.gitRemoteUrl ?? null };
+  }
+}
+
+/** Delete only exact keys reserved before an archive upload URL was issued. */
+export async function deleteStagedAppArchives(
+  admin: { from(table: string): any },
+  appId: string,
+  remove: (profile: InfraProfile, keys: string[]) => Promise<void>,
+  signal?: AbortSignal,
+): Promise<void> {
+  const pageSize = 100;
+  let lastId: string | undefined;
+  for (;;) {
+    signal?.throwIfAborted();
+    let query = admin.from("app_lifecycle_operations")
+      .select("id,snapshot").eq("app_id", appId).eq("kind", "deploy")
+      .not("snapshot->>archiveAttemptId", "is", null).order("id").limit(pageSize);
+    if (lastId) query = query.gt("id", lastId);
+    const { data, error } = await query;
+    if (error || !Array.isArray(data)) throw new Error("App archive manifest could not be read");
+    if (data.length) assertUuid(appId);
+    const byProfile = new Map<InfraProfile, string[]>();
+    for (const { snapshot } of data) {
+      const attempt = snapshot?.archiveAttemptId;
+      assertUuid(attempt);
+      const profile = normalizeInfraProfile(snapshot.infraProfile);
+      const keys = byProfile.get(profile) ?? [];
+      keys.push(appOssObjectName(appId, attempt));
+      byProfile.set(profile, keys);
+    }
+    for (const [profile, keys] of byProfile) {
+      signal?.throwIfAborted();
+      await remove(profile, keys);
+    }
+    if (data.length < pageSize) return;
+    const nextId = data.at(-1)?.id;
+    if (typeof nextId !== "string" || (lastId && nextId <= lastId)) throw new Error("App archive manifest cursor did not advance");
+    lastId = nextId;
   }
 }
 

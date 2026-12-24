@@ -1,3 +1,4 @@
+import { makeStageOneManagementRepo } from "./supabase-repo/app-api-stage-one.js";
 /**
  * The business repository — PostgREST + caller JWT + RLS.
  *
@@ -5118,6 +5119,8 @@ export function createSupabaseBusinessRepository(options) {
 
 
 
+
+    ...makeStageOneManagementRepo({ getCurrentUser, serviceRoleClient }),
 
     // --- Apps domain: app-platform/service/apps.ts (P2.4a) ---
     ...makeAppsRepo({

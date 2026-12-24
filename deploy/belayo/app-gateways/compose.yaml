@@ -1,0 +1,91 @@
+# Always invoke through launch.mjs, which supplies the explicit project and inputs.
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:?digest required}
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres-admin-password
+    secrets: [postgres-password, postgres-admin-password]
+    volumes:
+      - kong-database:/var/lib/postgresql/data
+      - ./init-database.sql:/docker-entrypoint-initdb.d/10-kong.sql:ro
+    networks: [database]
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U postgres -d postgres]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+  bootstrap:
+    image: ${KONG_IMAGE:?digest required}
+    profiles: [maintenance]
+    environment: &kong-db
+      KONG_DATABASE: postgres
+      KONG_PG_HOST: postgres
+      KONG_PG_DATABASE: kong
+      KONG_PG_USER: kong
+      KONG_PLUGINS: acl,basic-auth,kong-upstream-jwt,request-transformer
+      KONG_PG_SSL: "off"
+    entrypoint: [/bin/sh, -ec]
+    command: ['export KONG_PG_PASSWORD="$$(cat /run/secrets/postgres-password)"; exec kong migrations bootstrap']
+    secrets: [postgres-password]
+    networks: [database]
+    depends_on:
+      postgres: {condition: service_healthy}
+  internal:
+    image: ${KONG_IMAGE:?digest required}
+    restart: unless-stopped
+    environment:
+      <<: *kong-db
+      KONG_PROXY_LISTEN: 0.0.0.0:8000
+      KONG_ADMIN_LISTEN: 127.0.0.1:8001
+      KONG_NGINX_PROXY_PROXY_SSL_VERIFY: "on"
+      KONG_LUA_SSL_TRUSTED_CERTIFICATE: ${KONG_TRUSTED_CA_FILE:?reviewed readable CA path required}
+      KONG_NGINX_PROXY_PROXY_SSL_TRUSTED_CERTIFICATE: ${KONG_TRUSTED_CA_FILE:?reviewed readable CA path required}
+      KONG_ADMIN_GUI_LISTEN: "off"
+      KONG_STATUS_LISTEN: "off"
+      KONG_LOG_LEVEL: warn
+    entrypoint: [/bin/sh, -ec]
+    command: ['export KONG_PG_PASSWORD="$$(cat /run/secrets/postgres-password)"; exec /docker-entrypoint.sh kong docker-start']
+    secrets: [postgres-password]
+    ports: ['${PRIVATE_IP}:${INTERNAL_PORT}:8000']
+    volumes:
+      - type: bind
+        source: ${KEY_DIRECTORY:?protected directory required}
+        target: /run/secrets/app-jwt
+        read_only: true
+        bind: {create_host_path: false}
+    networks: [database, egress]
+    depends_on:
+      postgres: {condition: service_healthy}
+  external:
+    image: ${KONG_IMAGE:?digest required}
+    restart: unless-stopped
+    environment:
+      KONG_DATABASE: "off"
+      KONG_DECLARATIVE_CONFIG: /etc/kong/external.yaml
+      KONG_PROXY_LISTEN: 0.0.0.0:8000
+      KONG_ADMIN_LISTEN: "off"
+      KONG_ADMIN_GUI_LISTEN: "off"
+      KONG_STATUS_LISTEN: "off"
+      KONG_LOG_LEVEL: warn
+    ports: ['127.0.0.1:${EXTERNAL_PORT}:8000']
+    volumes:
+      - type: bind
+        source: ${EXTERNAL_CONFIG_FILE:?static config required}
+        target: /etc/kong/external.yaml
+        read_only: true
+        bind: {create_host_path: false}
+    networks: [egress]
+secrets:
+  postgres-admin-password:
+    file: ${POSTGRES_ADMIN_PASSWORD_FILE:?protected file required}
+  postgres-password:
+    file: ${POSTGRES_PASSWORD_FILE:?protected file required}
+volumes:
+  kong-database:
+networks:
+  database:
+    internal: true
+  egress:

@@ -1,3 +1,4 @@
+import { cleanupStagedAppArchives } from "../app-platform/deps.js";
 import { validateAppCopyInput } from "../app-copy/service.js";
 import { APP_FC_QUERY_KEYS } from "../provisioning/app-fc-observability.js";
 import { MAX_APP_SQL_BODY_BYTES } from "../provisioning/app-data-sql-contract.js";
@@ -734,7 +735,14 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     });
     // The forge's first slot (deploy key expiry) runs before the platform's jobs.
     const forgeBefore = forgeHeartbeat?.before ? await forgeHeartbeat.before(client, started) : {};
-    const cleanup = await runAppUndeployTick({ store: makeUndeployStore(client), deps: (profile: string | null) => tickDeps.makeAppUndeployDeps(profile), maxTickMs: 25_000 });
+    const cleanup = await runAppUndeployTick({
+      store: makeUndeployStore(client),
+      deps: (profile: string | null) => ({
+        ...tickDeps.makeAppUndeployDeps(profile),
+        deleteStagedArchives: (appId, signal) => cleanupStagedAppArchives(client, appId, signal),
+      }),
+      maxTickMs: 25_000,
+    });
     const out = await runDueAppCronJobs({ client, maxTickMs: Math.max(0, 45_000 - (Date.now() - started)) });
     // The forge's repair pass rides the same heartbeat, in whatever is left of the window.
     const forgeAfter = forgeHeartbeat?.after

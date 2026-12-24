@@ -204,7 +204,7 @@ export const contentMd5Middleware =
     return next(args);
   };
 
-function withContentMd5<T>(command: T): T {
+export function withContentMd5<T>(command: T): T {
   (command as any).middlewareStack?.add(contentMd5Middleware, {
     step: "build",
     name: "ossContentMd5",
