@@ -142,7 +142,124 @@ function hasNestedQuantifier(pattern: string): boolean {
   return false;
 }
 
+function readHex(pattern: string, i: number, n: number): number {
+  if (i + n > pattern.length) return -1;
+  for (let k = 0; k < n; k++) {
+    const c = pattern.charCodeAt(i + k);
+    const hex = (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
+    if (!hex) return -1;
+  }
+  return i + n;
+}
+
+function consumeEscape(pattern: string, i: number, field: string, inClass: boolean): number {
+  if (pattern[i] !== "\\" || i + 1 >= pattern.length) bad(`${field} is not an allowed param pattern`);
+  const n = pattern[i + 1];
+  if (n >= "0" && n <= "9") bad(`${field} is not an allowed param pattern`);
+  if (n === "k") bad(`${field} is not an allowed param pattern`);
+  if (n === "x") {
+    const end = readHex(pattern, i + 2, 2);
+    if (end < 0) bad(`${field} is not an allowed param pattern`);
+    return end;
+  }
+  if (n === "u") {
+    if (pattern[i + 2] === "{") {
+      let j = i + 3;
+      let digits = 0;
+      while (j < pattern.length && /[0-9A-Fa-f]/.test(pattern[j])) {
+        digits += 1;
+        j += 1;
+      }
+      if (!digits || pattern[j] !== "}") bad(`${field} is not an allowed param pattern`);
+      return j + 1;
+    }
+    const end = readHex(pattern, i + 2, 4);
+    if (end < 0) bad(`${field} is not an allowed param pattern`);
+    return end;
+  }
+  if (n === "c") {
+    if (i + 2 >= pattern.length || !/[A-Za-z]/.test(pattern[i + 2])) bad(`${field} is not an allowed param pattern`);
+    return i + 3;
+  }
+  if (!inClass && (n === "p" || n === "P") && pattern[i + 2] === "{") {
+    bad(`${field} is not an allowed param pattern`);
+  }
+  return i + 2;
+}
+
+function consumeCharClass(pattern: string, i: number, field: string): number {
+  if (pattern[i] !== "[") bad(`${field} is not an allowed param pattern`);
+  i += 1;
+  if (pattern[i] === "^") i += 1;
+  let saw = false;
+  if (pattern[i] === "]") {
+    i += 1;
+    saw = true;
+  }
+  while (i < pattern.length && pattern[i] !== "]") {
+    if (pattern[i] === "\\") i = consumeEscape(pattern, i, field, true);
+    else i += 1;
+    saw = true;
+  }
+  if (pattern[i] !== "]" || !saw) bad(`${field} is not an allowed param pattern`);
+  return i + 1;
+}
+
+function consumeSubsetQuantifier(pattern: string, i: number, field: string): number {
+  const c = pattern[i];
+  if (c === "?" || c === "*" || c === "+") {
+    if (pattern[i + 1] === "?") bad(`${field} is not an allowed param pattern`);
+    return i + 1;
+  }
+  if (c !== "{") return i;
+  const m = /^\{(\d+)(,(\d*))?\}/.exec(pattern.slice(i));
+  if (!m) bad(`${field} is not an allowed param pattern`);
+  const next = i + m[0].length;
+  if (pattern[next] === "?") bad(`${field} is not an allowed param pattern`);
+  return next;
+}
+
+/** Phase-1 patterns are a linear-time subset: no groups, alternation, lookaround or backreferences. */
+function assertLinearParamPattern(pattern: string, field: string): void {
+  let i = 0;
+  let lastWasAtom = false;
+  while (i < pattern.length) {
+    const c = pattern[i];
+    if (c === "(" || c === ")" || c === "|" || c === "^" || c === "$") {
+      bad(`${field} is not an allowed param pattern`);
+    }
+    if (c === "\\") {
+      i = consumeEscape(pattern, i, field, false);
+      lastWasAtom = true;
+    } else if (c === "[") {
+      i = consumeCharClass(pattern, i, field);
+      lastWasAtom = true;
+    } else if (c === ".") {
+      i += 1;
+      lastWasAtom = true;
+    } else if (c === "?" || c === "*" || c === "+" || c === "{") {
+      if (!lastWasAtom) bad(`${field} is not an allowed param pattern`);
+      i = consumeSubsetQuantifier(pattern, i, field);
+      lastWasAtom = false;
+      continue;
+    } else if (c === "}" || c === "]") {
+      bad(`${field} is not an allowed param pattern`);
+    } else {
+      i += 1;
+      lastWasAtom = true;
+    }
+    if (lastWasAtom) {
+      const next = consumeSubsetQuantifier(pattern, i, field);
+      if (next !== i) {
+        i = next;
+        lastWasAtom = false;
+      }
+    }
+  }
+}
+
 function compileParamPattern(pattern: string, field: string): RegExp {
+  assertLinearParamPattern(pattern, field);
   if (hasNestedQuantifier(pattern)) bad(`${field} has nested quantifiers`);
   try {
     return new RegExp(pattern, "u");

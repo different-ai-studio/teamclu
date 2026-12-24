@@ -134,3 +134,19 @@ test("a nested-quantifier pattern cannot stall param matching", () => {
 test("pickFields reads own properties only", () => {
   assert.deepEqual(pickFields({ proto: "toString" }, { phone: "138" }), { proto: null });
 });
+
+test("an alternating quantified pattern cannot stall param matching", () => {
+  const alternating = {
+    ...action,
+    params: [
+      { name: "customerId", label: "客户编号", type: "string", required: true, pattern: "(a|a)+$" },
+      { name: "phone", label: "新手机号", type: "string", required: true, pattern: "1[0-9]{10}" },
+    ],
+  };
+  const started = Date.now();
+  assert.throws(() => {
+    const schema = readActionWrite(alternating).params;
+    readParams(schema, { customerId: "a".repeat(30) + "!", phone: "13900000000" });
+  }, /pattern|customerId/);
+  assert.ok(Date.now() - started < 100, "alternating quantified match must finish quickly");
+});
