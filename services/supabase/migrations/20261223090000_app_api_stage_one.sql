@@ -128,7 +128,7 @@ begin
 end $$;
 
 create function amux.app_api_stage_one_put_route(p_caller_user_id uuid,p_environment_id uuid,p_target_app_id uuid,
- p_route_id uuid,p_expected_version integer,p_input jsonb,p_idempotency_key text) returns jsonb
+ p_route_id uuid,p_expected_version integer,p_input jsonb,p_idempotency_key text,p_app_allowlist uuid[] default null) returns jsonb
 language plpgsql security definer set search_path=pg_catalog,amux as $$
 declare a amux.apps;e amux.app_api_environments;r amux.app_api_stage_one_routes;i amux.app_api_stage_one_idempotency;
  callers uuid[];request jsonb;result jsonb;next_generation bigint;jid uuid;
@@ -159,6 +159,15 @@ begin
  perform pg_advisory_xact_lock(hashtextextended(p_route_id::text,0));
  select * into e from amux.app_api_environments where id=p_environment_id for update;
  if e.id is null then raise exception using errcode='PT403',message='app_api_forbidden';end if;
+ -- The service passes the trusted deployment scope. Check current grants under
+ -- the same environment lock used for writes, before any replay or replacement.
+ if p_app_allowlist is not null and (
+  not (array_append(callers,a.id) <@ p_app_allowlist)
+  or exists(select 1 from amux.app_api_stage_one_routes current_route
+   join amux.app_api_stage_one_route_callers current_grant on current_grant.route_id=current_route.id
+   where current_route.id=p_route_id and current_route.environment_id=e.id and current_route.target_app_id=a.id
+   and not (array[current_grant.caller_app_id] <@ p_app_allowlist))
+ ) then raise exception using errcode='PT404',message='app_api_not_found';end if;
  request:=jsonb_build_object('targetAppId',a.id,'routeId',p_route_id,'expectedVersion',p_expected_version,
  'input',p_input||jsonb_build_object('callerAppIds',to_jsonb(callers)));
  select * into i from amux.app_api_stage_one_idempotency where environment_id=e.id and key=p_idempotency_key;
@@ -240,7 +249,7 @@ do $$ declare t text; f regprocedure;begin
  execute format('revoke all on function %s from public,anon,authenticated,service_role',f);
  end loop;
 end $$;
-grant execute on function amux.app_api_stage_one_put_route(uuid,uuid,uuid,uuid,integer,jsonb,text),
+grant execute on function amux.app_api_stage_one_put_route(uuid,uuid,uuid,uuid,integer,jsonb,text,uuid[]),
  amux.app_api_stage_one_list_routes(uuid,uuid,uuid) to service_role;
 comment on table amux.app_api_stage_one_routes is 'ops-mcp-reader: business';
 comment on table amux.app_api_stage_one_route_callers is 'ops-mcp-reader: business';

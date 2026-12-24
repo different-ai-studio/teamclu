@@ -26,12 +26,17 @@ test('list calls only service RPC with verified identity and trusted env', async
   assert.deepEqual(await repository.listStageOneRoutes(app, env), [view]);
   assert.deepEqual(calls, ['verified-user', 'service-client', { name: 'app_api_stage_one_list_routes', args: { p_caller_user_id: uid, p_target_app_id: app, p_environment_id: env } }]);
 });
+test('scoped route mutation passes the trusted App allowlist to the transaction', async () => {
+  const { repository, calls } = fixture();
+  await repository.putStageOneRoute(app, route, input, 0, 'scoped-request', env, [app]);
+  assert.deepEqual(calls[2].args.p_app_allowlist, [app]);
+});
 for (const auth of [{ error: { message: 'raw-secret' } }, { data: { user: null } }, new Error('raw-secret')]) test('unverified user denied before constructing service client', async () => {
   const { repository, calls } = fixture(auth);
   await assert.rejects(() => repository.putStageOneRoute(app, route, input, 0, 'request', env), (e: any) => e.statusCode === 401 && !e.message.includes('raw-secret'));
   assert.deepEqual(calls, ['verified-user']);
 });
-for (const [code, status] of [['PT403', 403], ['PT409', 409], ['PT422', 422], ['XX000', 503]]) test(`RPC ${code} maps ${status} without sensitive details`, async () => {
+for (const [code, status] of [['PT403', 403], ['PT404', 404], ['PT409', 409], ['PT422', 422], ['XX000', 503]]) test(`RPC ${code} maps ${status} without sensitive details`, async () => {
   for (const throws of [false, true]) {
     const { repository } = fixture(undefined, { code, message: 'raw-secret', details: 'password' }, throws);
     await assert.rejects(() => repository.putStageOneRoute(app, route, input, 0, 'request', env), (e: any) => e.statusCode === status && !e.message.includes('raw-secret') && e.details === undefined);

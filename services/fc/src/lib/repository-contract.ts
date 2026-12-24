@@ -4,7 +4,8 @@ import type { StageOneRouteInput, StageOneRouteView } from "./app-api/stage-one-
 export interface StageOneManagementRepository {
   listStageOneRoutes(targetAppId: string, environmentId: string): Promise<StageOneRouteView[]>;
   putStageOneRoute(targetAppId: string, routeId: string, input: StageOneRouteInput,
-    expectedVersion: number, idempotencyKey: string, environmentId: string): Promise<StageOneRouteView>;
+    expectedVersion: number, idempotencyKey: string, environmentId: string,
+    appAllowlist?: readonly string[]): Promise<StageOneRouteView>;
 }
 
 import type { AppDataSqlResult, AppDataTableDetails } from "./provisioning/app-data-sql-contract.js";

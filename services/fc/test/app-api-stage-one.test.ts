@@ -66,7 +66,7 @@ test('list collection and create use flat input, trusted environment and platfor
   const list = await h.request(null, {}, 'GET', `${base}?environmentId=${env}`);
   assert.equal(list.status, 200); assert.deepEqual(await list.json(), { items: [view], nextCursor: null });
   const put = await h.request(); assert.equal(put.status, 200); assert.deepEqual(await put.json(), view);
-  assert.deepEqual(h.calls, [['factory', 'authenticated-token'], ['list', appId, env], ['factory', 'authenticated-token'], ['put', appId, routeId, { method: 'GET', path: input.path, callerAppIds: [caller], enabled: true }, 0, 'request-1', env]]);
+  assert.deepEqual(h.calls, [['factory', 'authenticated-token'], ['list', appId, env], ['factory', 'authenticated-token'], ['put', appId, routeId, { method: 'GET', path: input.path, callerAppIds: [caller], enabled: true }, 0, 'request-1', env, undefined]]);
   assert.equal(put.headers.get('cache-control'), 'no-store');
 });
 for (const [label, patch] of Object.entries({

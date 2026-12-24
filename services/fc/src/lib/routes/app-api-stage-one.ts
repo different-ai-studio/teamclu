@@ -9,6 +9,7 @@ import { ApiError } from '../http-utils.js';
 export function registerAppApiStageOne(router, config: StageOneManagementConfig | null) {
   if (!config) return;
   stageOneUuid(config.environmentId);
+  const appAllowlist = config.appAllowlist && [...config.appAllowlist];
   const requireAllowedApp = (appId: string) => {
     if (!stageOneAppAllowed(config, appId)) throw new ApiError(404, 'not_found', 'App not found');
   };
@@ -31,6 +32,6 @@ export function registerAppApiStageOne(router, config: StageOneManagementConfig 
     const { input, expectedVersion, environmentId } = parseStageOnePut(ctx.rawBody, config);
     input.callerAppIds.forEach(requireAllowedApp);
     const key = stageOneIdempotencyKey(ctx.getHeader('idempotency-key'));
-    return { body: stageOneRouteView(await ctx.repository.putStageOneRoute(appId, routeId, input, expectedVersion, key, environmentId)) };
+    return { body: stageOneRouteView(await ctx.repository.putStageOneRoute(appId, routeId, input, expectedVersion, key, environmentId, appAllowlist)) };
   });
 }

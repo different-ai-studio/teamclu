@@ -66,6 +66,25 @@ test('stage_one_app_delete_and_undeploy_invalidates_routes without reactivation'
  if(op==='undeploy'){await db.exec(`update amux.apps set fc_status='live',fc_endpoint='https://fixture.invalid' where id='${A}'`);assert.equal((await db.query<any>('select enabled from amux.app_api_stage_one_routes')).rows[0].enabled,false);}
  }finally{await db.close();}}
 });
+test('scoped mutation preserves historical grants outside the configured App list', async () => {
+  const db = await setup();
+  try {
+    const row = await put(db);
+    const disable = input({ callerAppIds: [], enabled: false });
+    const scopedPut = (allowed: string[]) => db.query(
+      'select amux.app_api_stage_one_put_route($1,$2,$3,$4,$5,$6,$7,$8)',
+      [U, E, B, R, row.version, disable, 'qa-disable', allowed],
+    );
+    await denied(db, 'PT404', () => scopedPut([B]));
+    await scopedPut([A, B]);
+    const saved = (await db.query<{enabled: boolean, version: number}>(
+      'select enabled,version from amux.app_api_stage_one_routes where id=$1', [R],
+    )).rows[0];
+    assert.deepEqual(saved, { enabled: false, version: 2 });
+  } finally {
+    await db.close();
+  }
+});
 test('canonical authorization parity against original CTE; service boundary',async()=>{
  const db=await setup();try{
  // Compare actual original function, captured before factoring, across direct and one-hop delegated ranks.
