@@ -77,7 +77,8 @@ for (const mode of modes) {
         return { body: {
           ...body, state: mode === "zip-null-status" || (mode === "missing-status" && readbacks > 1) ? null : "Active",
           lastUpdateStatus: mode === "zip-null-status" || (mode === "missing-status" && readbacks > 1) ? null : mode === "failed" || mode === "deadline-failure-cleanup" ? "Failed" : "Successful",
-          environmentVariables: env, functionId: "synthetic-provider-id", codeChecksum: "1234567890",
+          environmentVariables: env, functionId: "synthetic-provider-id",
+          codeChecksum: mode === "wrong-archive" ? "2345678901" : "1234567890",
           layers: body.layers.map((arn: string) => ({ arn })),
         } };
       },
@@ -92,12 +93,13 @@ for (const mode of modes) {
           return { body: { functionName: body.functionName, functionId: "synthetic-provider-id", codeChecksum: "1234567890", environmentVariables: body.environmentVariables } };
         }
       },
-      async getFunctionCode(functionName: string) {
-        assert.equal(functionName, body.functionName);
-        return { body: { checksum: mode === "wrong-archive" ? "2345678901" : "1234567890", url: "https://synthetic-short-lived-url.test" } };
+    }, {
+      bucket: "fixture", role: "fixture-role", region: "cn-hangzhou",
+      async readArchiveChecksum(key) {
+        if (!uploaded.has(key)) throw new Error("private provider archive details");
+        return "1234567890";
       },
-      getFunctionCodeWithOptions(functionName: string) { return this.getFunctionCode(functionName); },
-    }, { bucket: "fixture", role: "fixture-role", region: "cn-hangzhou" });
+    });
 
     const readerCalls: string[] = [];
     let committed: any;
@@ -343,7 +345,7 @@ for (const mode of modes) {
       }
       assert.equal(JSON.stringify(state).includes(secret), false);
     }
-    assert.equal(writes, mode === "qa-expanded" || mode === "deadline-preclaim" ? 0 : 1);
+    assert.equal(writes, ["qa-expanded", "deadline-preclaim", "missing-upload", "previous-upload"].includes(mode) ? 0 : 1);
     assert.equal(readerCalls.includes("app_api_stage_one_deploy_enrollment"),
       !["off", "deadline-off", "flag-changed", "qa-blocked", "qa-narrowed", "qa-empty", "deadline-preclaim"].includes(mode));
   });

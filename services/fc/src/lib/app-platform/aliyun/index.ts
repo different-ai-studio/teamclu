@@ -19,7 +19,7 @@ import {
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import * as $fc from "@alicloud/fc20230330";
-import { getAppsS3Client, resolveAppsOss, type AppsOssProfile } from "./oss.js";
+import { getAppsS3Client, readOssArchiveChecksum, resolveAppsOss, type AppsOssProfile } from "./oss.js";
 import type { AppStorageOps } from "../../provisioning/app-storage.js";
 import { aliyunRuntimeDiscovery } from "./runtimes.js";
 import { makeAppStorageOps, withContentMd5 } from "./storage.js";
@@ -38,6 +38,7 @@ function inRegion(profile: AppsOssProfile, region: string): AppsOssProfile {
 }
 
 function aliyunCompute(profile: AppsOssProfile, env: NodeJS.ProcessEnv): ComputeDriver {
+  let archiveClient: ReturnType<typeof getAppsS3Client> | undefined;
   return {
     configured: () => !!resolveFcEndpoint(undefined, env),
     joinsPrivateNetwork: () => !!readAppsFcVpcConfig(env),
@@ -46,6 +47,8 @@ function aliyunCompute(profile: AppsOssProfile, env: NodeJS.ProcessEnv): Compute
       return makeFcOps(getFcClient(inRegion(profile, region)), {
         ...options,
         bucket: profile.bucket,
+        readArchiveChecksum: (key, signal) =>
+          readOssArchiveChecksum(archiveClient ??= getAppsS3Client(profile), profile.bucket, key, signal),
         role: env.ROLE_ARN,
         resourceGroupId: env.APPS_FC_RESOURCE_GROUP_ID?.trim() || undefined,
         region,

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { S3Client } from "@aws-sdk/client-s3";
 import { makeFcOps, type EnsureFunctionArgs } from "../../src/lib/app-platform/aliyun/fc.js";
+import { readOssArchiveChecksum } from "../../src/lib/app-platform/aliyun/oss.js";
 import { ORIGIN_CONFIG } from "../fixtures/apps-origin-auth/config.js";
 
 const functionName = "a-stage-one-receipt";
@@ -27,7 +29,8 @@ function fixture(options: { existing?: boolean; acknowledged?: boolean } = {}) {
     writeFunctionId: functionId,
     writeError: undefined as Error | undefined,
     writeOverride: {} as Record<string, unknown>,
-    codeChecksum: checksum,
+    ossChecksum: checksum as string | undefined,
+    ossError: undefined as Error | undefined,
     override: {} as Record<string, unknown>,
     blockRead: false,
     abortBeforeWrite: undefined as (() => void) | undefined,
@@ -48,10 +51,6 @@ function fixture(options: { existing?: boolean; acknowledged?: boolean } = {}) {
       ...fixture.override,
     } };
   }
-  async function readCode() {
-    fixture.calls.push("read-zip");
-    return { body: { checksum: fixture.codeChecksum } };
-  }
   function recordWrite(request: any, method: string) {
     fixture.calls.push(method);
     fixture.written = request.body;
@@ -68,11 +67,17 @@ function fixture(options: { existing?: boolean; acknowledged?: boolean } = {}) {
       fixture.readRuntime = runtime;
       return readFunction();
     },
-    getFunctionCode: readCode,
-    getFunctionCodeWithOptions: readCode,
     createFunctionWithOptions: (request: any) => recordWrite(request, "create"),
     updateFunctionWithOptions: (_name: string, request: any) => recordWrite(request, "update"),
-  }, { bucket: "stage-one", role: "app-role", region: "cn-hangzhou" });
+  }, {
+    bucket: "stage-one", role: "app-role", region: "cn-hangzhou",
+    async readArchiveChecksum(key) {
+      assert.equal(key, args.ossObjectName);
+      fixture.calls.push("head-zip");
+      if (fixture.ossError) throw fixture.ossError;
+      return fixture.ossChecksum;
+    },
+  });
   return { ...ops, fixture };
 }
 
@@ -88,21 +93,66 @@ for (const existing of [false, true]) {
       artifactKind: "fc-zip-checksum", artifactIdentity: checksum,
     });
     assert.equal(result.written.code.ossObjectName, args.ossObjectName);
-    assert.deepEqual(result.calls, [existing ? "update" : "create", "read-config", "read-zip", "read-config", "read-zip"]);
+    assert.equal(result.written.code.checksum, checksum);
+    assert.deepEqual(result.calls, ["head-zip", existing ? "update" : "create", "read-config", "read-config"]);
   });
 }
 
 test("ZIP receipt requires all three checksum records and the acknowledged function ID", async () => {
-  for (const mismatch of ["acknowledged-crc", "acknowledged-id", "function-crc", "code-crc", "out-of-range-crc"]) {
+  for (const mismatch of ["acknowledged-crc", "acknowledged-id", "function-crc", "oss-crc", "out-of-range-crc"]) {
     const { ensureFunction, fixture: result } = fixture();
     if (mismatch === "acknowledged-crc") result.writeChecksum = "1";
     if (mismatch === "acknowledged-id") result.writeFunctionId = "other-provider-id";
     if (mismatch === "function-crc") result.override.codeChecksum = "1";
-    if (mismatch === "code-crc") result.codeChecksum = "1";
+    if (mismatch === "oss-crc") result.ossChecksum = "1";
     if (mismatch === "out-of-range-crc") result.writeChecksum = "18446744073709551616";
-    const verify = await ensureFunction(functionName, args);
-    assert.ok(verify);
-    await assert.rejects(verify(false), /readback mismatch|archive checksum mismatch/, mismatch);
+    await assert.rejects(async () => {
+      const verify = await ensureFunction(functionName, args);
+      assert.ok(verify);
+      await verify(false);
+    }, /readback mismatch|checksum mismatch/, mismatch);
+  }
+});
+
+test("missing, invalid or failed OSS checksum read cannot send a function write", async () => {
+  for (const value of [undefined, "not-a-checksum", "18446744073709551616", new Error("private OSS response")]) {
+    const { ensureFunction, fixture: result } = fixture();
+    if (value instanceof Error) result.ossError = value;
+    else result.ossChecksum = value;
+    await assert.rejects(ensureFunction(functionName, args), {
+      code: "ArchiveChecksumUnavailable",
+      message: "App archive checksum unavailable before Function Compute write",
+    });
+    assert.deepEqual(result.calls, ["head-zip"]);
+  }
+});
+
+test("Alibaba S3-compatible HEAD middleware extracts only the raw OSS CRC64 response header", async () => {
+  const headers: Record<string, string> = {
+    "x-oss-hash-crc64ecma": checksum, "x-amz-meta-x-oss-hash-crc64ecma": "0",
+  };
+  let requests = 0;
+  const controller = new AbortController();
+  const s3 = new S3Client({
+    endpoint: "https://oss.example.test", forcePathStyle: true, region: "cn-hangzhou", maxAttempts: 1,
+    credentials: { accessKeyId: "fixture", secretAccessKey: "fixture" },
+    requestHandler: {
+      async handle(request, options) {
+        requests++;
+        assert.equal(request.method, "HEAD");
+        assert.equal(request.path, `/archive-bucket/${args.ossObjectName}`);
+        assert.equal(options?.abortSignal, controller.signal);
+        return { response: { statusCode: 200, headers } };
+      },
+    },
+  });
+  try {
+    assert.equal(await readOssArchiveChecksum(s3, "archive-bucket", args.ossObjectName, controller.signal), checksum);
+    delete headers["x-oss-hash-crc64ecma"];
+    assert.equal(await readOssArchiveChecksum(s3, "archive-bucket", args.ossObjectName, controller.signal), undefined);
+    assert.equal(requests, 2);
+  } finally {
+    s3.destroy();
   }
 });
 
@@ -123,6 +173,14 @@ test("ZIP keeps strict readiness after a write was reconciled from a timeout", a
   assert.ok(verify);
   result.override.lastUpdateStatus = null;
   await assert.rejects(verify(false), /readback mismatch/);
+});
+
+test("reconciling an ambiguous ZIP write rejects a different FC checksum even with positive status", async () => {
+  const { ensureFunction, fixture: result } = fixture();
+  result.writeError = Object.assign(new Error("timed out"), { code: "ETIMEDOUT" });
+  result.override = { state: "Active", lastUpdateStatus: "Successful", codeChecksum: "1" };
+  await assert.rejects(ensureFunction(functionName, args), { code: "ETIMEDOUT" });
+  assert.deepEqual(result.calls, ["head-zip", "create", "read-config", "read-config", "read-config", "read-config"]);
 });
 
 test("ZIP fallback rejects explicit non-ready values on either status field", async () => {
@@ -198,7 +256,7 @@ test("container status remains strict even when its write response has a CRC64",
   assert.ok(verify);
   result.override.customContainerConfig = { ...result.written.customContainerConfig, resolvedImageUri: image };
   await assert.rejects(verify(false), /readback mismatch/);
-  assert.ok(!result.calls.includes("read-zip"));
+  assert.ok(!result.calls.includes("head-zip"));
 });
 
 test("scoped FC read uses bounded SDK options and aborts without further readback", async () => {
@@ -211,7 +269,7 @@ test("scoped FC read uses bounded SDK options and aborts without further readbac
   await Promise.resolve();
   controller.abort(new Error("provider details must stay private"));
   await assert.rejects(ready, { code: "FunctionReadbackTimeout", message: "Function deployment readback timed out" });
-  assert.deepEqual(result.calls, ["create", "read-config"]);
+  assert.deepEqual(result.calls, ["head-zip", "create", "read-config"]);
   assert.ok(result.readRuntime && result.readRuntime.readTimeout <= 8_000);
   assert.equal(result.readRuntime.autoretry, false);
 });
