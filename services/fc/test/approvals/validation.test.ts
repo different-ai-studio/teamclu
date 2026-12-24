@@ -1,0 +1,102 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  pickFields,
+  readActionWrite,
+  readConnectionWrite,
+  readParams,
+  renderBody,
+  renderPath,
+  stableJson,
+} from "../../src/lib/approvals/validation.js";
+
+const action = {
+  name: "修改客户手机号",
+  connectionId: "11111111-1111-4111-8111-111111111111",
+  params: [
+    { name: "customerId", label: "客户编号", type: "string", required: true, pattern: "C[0-9]{3,10}" },
+    { name: "phone", label: "新手机号", type: "string", required: true, pattern: "1[0-9]{10}" },
+  ],
+  readRequest: { method: "GET", path: "/customers/{customerId}", fields: { phone: "phone" } },
+  writeRequest: { method: "PATCH", path: "/customers/{customerId}", body: { phone: "{phone}" } },
+};
+
+test("a valid action config is accepted", () => {
+  const out = readActionWrite(action);
+  assert.equal(out.status, "active");
+  assert.equal(out.params.length, 2);
+});
+
+test("a template may only name declared params", () => {
+  assert.throws(
+    () => readActionWrite({ ...action, writeRequest: { method: "PATCH", path: "/c/{secret}" } }),
+    /unknown param/,
+  );
+});
+
+test("a path cannot escape the base or carry a query", () => {
+  for (const path of ["/a/../b", "/a?x=1", "a/b", "/a#x", "//evil.example.com/a"]) {
+    assert.throws(
+      () => readActionWrite({ ...action, writeRequest: { method: "PATCH", path } }),
+      /path/,
+      path,
+    );
+  }
+});
+
+test("the read request must be a GET with fields", () => {
+  assert.throws(
+    () => readActionWrite({ ...action, readRequest: { method: "POST", path: "/c", fields: { a: "a" } } }),
+    /readRequest/,
+  );
+});
+
+test("params reject extra keys, missing keys and bad patterns", () => {
+  const schema = readActionWrite(action).params;
+  assert.deepEqual(readParams(schema, { customerId: "C001", phone: "13900000000" }), {
+    customerId: "C001",
+    phone: "13900000000",
+  });
+  assert.throws(() => readParams(schema, { customerId: "C001" }), /phone/);
+  assert.throws(() => readParams(schema, { customerId: "C001", phone: "139", x: 1 }), /x/);
+  assert.throws(() => readParams(schema, { customerId: "C001/../x", phone: "13900000000" }), /customerId/);
+});
+
+test("rendering encodes values so they cannot change the path", () => {
+  assert.equal(renderPath("/customers/{id}", { id: "a/b?c" }), "/customers/a%2Fb%3Fc");
+  assert.deepEqual(renderBody({ phone: "{phone}", note: "改为 {phone}" }, { phone: "139" }), {
+    phone: "139",
+    note: "改为 139",
+  });
+});
+
+test("connections need https without credentials, query or fragment", () => {
+  const ok = readConnectionWrite(
+    { name: "客户系统", baseUrl: "https://crm.example.com/api/", authHeader: "Authorization", secret: "t" },
+    { requireSecret: true },
+  );
+  assert.equal(ok.baseUrl, "https://crm.example.com/api");
+  for (const baseUrl of ["http://crm.example.com", "https://u:p@crm.example.com", "https://crm.example.com/?a=1"]) {
+    assert.throws(
+      () => readConnectionWrite({ name: "x", baseUrl, authHeader: "Authorization", secret: "t" }, { requireSecret: true }),
+      /baseUrl/,
+      baseUrl,
+    );
+  }
+  assert.throws(
+    () => readConnectionWrite({ name: "x", baseUrl: "https://a.example.com", authHeader: "Host", secret: "t" }, { requireSecret: true }),
+    /authHeader/,
+  );
+  assert.throws(
+    () => readConnectionWrite({ name: "x", baseUrl: "https://a.example.com", authHeader: "Authorization" }, { requireSecret: true }),
+    /secret/,
+  );
+});
+
+test("fields are picked by dot path and compared in a stable form", () => {
+  assert.deepEqual(pickFields({ phone: "contact.phone", missing: "nope" }, { contact: { phone: "138" } }), {
+    phone: "138",
+    missing: null,
+  });
+  assert.equal(stableJson({ b: 1, a: [2, { d: 1, c: 2 }] }), stableJson({ a: [2, { c: 2, d: 1 }], b: 1 }));
+});
