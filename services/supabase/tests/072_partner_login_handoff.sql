@@ -2,7 +2,7 @@
 -- admin-first JIT org provisioning and existing migrated-user identity reuse.
 begin;
 
-select plan(20);
+select plan(21);
 
 create or replace function pg_temp.raises_sqlstate(p_sql text, p_expected_sqlstate text)
 returns boolean language plpgsql as $$
