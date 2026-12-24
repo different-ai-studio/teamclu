@@ -7,7 +7,7 @@
 
 begin;
 
-select plan(11);
+select plan(26);
 
 create or replace function pg_temp.as_user(p_user uuid)
 returns void language plpgsql as $$
@@ -164,6 +164,62 @@ select lives_ok(
          (select role_cs from fx), (select team_a from fx)),
   'service_role can insert a same-org grant');
 reset role;
+
+-- ── Eligibility ─────────────────────────────────────────────────────────────
+select is(amux.approval_member_reason((select team_a from fx), (select requester from fx),
+  (select action_id from fx), 'submit'), null, 'requester with 客服 may submit');
+select is(amux.approval_member_reason((select team_a from fx), (select lead from fx),
+  (select action_id from fx), 'approve'), null, 'lead with 客服主管 may approve');
+select is(amux.approval_member_reason((select team_a from fx), (select outsider from fx),
+  (select action_id from fx), 'submit'), 'role_missing', 'member without the role may not submit');
+select is(amux.approval_member_reason((select team_a from fx), (select agent_user from fx),
+  (select action_id from fx), 'approve'), 'not_team_member',
+  'an agent account with a copied role is not an approver');
+select is(amux.approval_member_reason((select team_a from fx), (select lead_b from fx),
+  (select action_id from fx), 'approve'), 'not_team_member',
+  'a lead of another team in the same org is not an approver');
+
+update amux.org_roles_users set status = 'inactive'
+ where user_id = (select requester from fx);
+select is(amux.approval_member_reason((select team_a from fx), (select requester from fx),
+  (select action_id from fx), 'submit'), 'role_missing', 'an inactive binding does not count');
+update amux.org_roles_users set status = 'active'
+ where user_id = (select requester from fx);
+
+select ok(amux.approval_has_other_approver((select team_a from fx), (select action_id from fx),
+  (select requester from fx)), 'the requester has another approver');
+select ok(not amux.approval_has_other_approver((select team_a from fx), (select action_id from fx),
+  (select lead from fx)), 'the only lead has no other approver');
+
+-- ── Transitions ─────────────────────────────────────────────────────────────
+insert into amux.approval_requests
+  (id, team_id, action_id, action_version, requester_user_id, params, before_values, expires_at)
+values
+  ('00000000-0000-4000-8000-000000000001', (select team_a from fx), (select action_id from fx), 1,
+   (select requester from fx), '{"customerId":"C001","phone":"13900000000"}',
+   '{"phone":"13800000000"}', now() + interval '24 hours'),
+  ('00000000-0000-4000-8000-000000000002', (select team_a from fx), (select action_id from fx), 1,
+   (select requester from fx), '{}', '{}', now() - interval '1 minute');
+
+select is(amux.approval_claim_execution('00000000-0000-4000-8000-000000000001',
+  (select requester from fx), (select requester_actor from fx), null),
+  'self_approval', 'the requester cannot approve');
+select is(amux.approval_claim_execution('00000000-0000-4000-8000-000000000001',
+  (select outsider from fx), (select outsider_actor from fx), null),
+  'approver_role_missing', 'a member without the approver role cannot approve');
+select is(amux.approval_claim_execution('00000000-0000-4000-8000-000000000001',
+  (select lead from fx), (select lead_actor from fx), 'ok'),
+  'claimed', 'the lead claims execution');
+select is(amux.approval_claim_execution('00000000-0000-4000-8000-000000000001',
+  (select lead from fx), (select lead_actor from fx), 'ok'),
+  'not_pending', 'a second click claims nothing');
+select is(amux.approval_claim_execution('00000000-0000-4000-8000-000000000002',
+  (select lead from fx), (select lead_actor from fx), null),
+  'expired', 'an expired request cannot be approved');
+select ok(amux.approval_finish('00000000-0000-4000-8000-000000000001', 'succeeded', '{}'),
+  'executing finishes once');
+select ok(not amux.approval_finish('00000000-0000-4000-8000-000000000001', 'failed', '{}'),
+  'a finished request cannot be finished again');
 
 select * from finish();
 rollback;
