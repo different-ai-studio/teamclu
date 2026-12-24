@@ -60,6 +60,103 @@ function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+function skipEscape(pattern: string, i: number): number {
+  return Math.min(pattern.length, i + 2);
+}
+
+function readQuantifier(pattern: string, i: number): { len: number; unbounded: boolean } | null {
+  const c = pattern[i];
+  if (c === "*" || c === "+") return { len: 1, unbounded: true };
+  if (c === "?") return { len: 1, unbounded: false };
+  if (c !== "{") return null;
+  const m = /^\{(\d+)(,(\d*))?\}/.exec(pattern.slice(i));
+  if (!m) return null;
+  return { len: m[0].length, unbounded: m[2] !== undefined && (m[3] === undefined || m[3] === "") };
+}
+
+function consumeQuantifier(pattern: string, i: number): { next: number; unbounded: boolean } {
+  const q = readQuantifier(pattern, i);
+  if (!q) return { next: i, unbounded: false };
+  let next = i + q.len;
+  if (pattern[next] === "?") next += 1;
+  return { next, unbounded: q.unbounded };
+}
+
+/** True when a quantified group itself contains an unbounded quantifier, e.g. `(a+)+`. */
+function hasNestedQuantifier(pattern: string): boolean {
+  type Frame = { sawUnbounded: boolean };
+  const stack: Frame[] = [{ sawUnbounded: false }];
+  let i = 0;
+  while (i < pattern.length) {
+    const c = pattern[i];
+    if (c === "\\") {
+      i = skipEscape(pattern, i);
+      continue;
+    }
+    if (c === "[") {
+      i += 1;
+      if (pattern[i] === "^") i += 1;
+      if (pattern[i] === "]") i += 1;
+      while (i < pattern.length && pattern[i] !== "]") {
+        i = pattern[i] === "\\" ? skipEscape(pattern, i) : i + 1;
+      }
+      if (pattern[i] === "]") i += 1;
+      const q = consumeQuantifier(pattern, i);
+      if (q.unbounded) stack[stack.length - 1].sawUnbounded = true;
+      i = q.next;
+      continue;
+    }
+    if (c === "(") {
+      stack.push({ sawUnbounded: false });
+      i += 1;
+      if (pattern[i] === "?") {
+        i += 1;
+        if (pattern[i] === "<") {
+          i += 1;
+          if (pattern[i] === "=" || pattern[i] === "!") i += 1;
+        } else if (pattern[i] === ":" || pattern[i] === "=" || pattern[i] === "!") {
+          i += 1;
+        }
+      }
+      continue;
+    }
+    if (c === ")") {
+      const frame = stack.pop() ?? { sawUnbounded: false };
+      if (stack.length === 0) stack.push({ sawUnbounded: false });
+      i += 1;
+      const q = consumeQuantifier(pattern, i);
+      if (q.next !== i) {
+        if (frame.sawUnbounded && q.unbounded) return true;
+        if (q.unbounded || frame.sawUnbounded) stack[stack.length - 1].sawUnbounded = true;
+      } else if (frame.sawUnbounded) {
+        stack[stack.length - 1].sawUnbounded = true;
+      }
+      i = q.next;
+      continue;
+    }
+    i += 1;
+    const q = consumeQuantifier(pattern, i);
+    if (q.unbounded) stack[stack.length - 1].sawUnbounded = true;
+    i = q.next;
+  }
+  return false;
+}
+
+function compileParamPattern(pattern: string, field: string): RegExp {
+  if (hasNestedQuantifier(pattern)) bad(`${field} has nested quantifiers`);
+  try {
+    return new RegExp(pattern, "u");
+  } catch {
+    bad(`${field} is not a valid regular expression`);
+  }
+}
+
+function paramPatternMatches(pattern: string, value: string, field: string): boolean {
+  const re = compileParamPattern(pattern, field);
+  const m = re.exec(value);
+  return m !== null && m.index === 0 && m[0] === value;
+}
+
 function text(v: unknown, field: string, max: number): string {
   if (typeof v !== "string" || !v.trim() || v.trim().length > max) {
     bad(`${field} must be 1-${max} characters`);
@@ -93,11 +190,7 @@ function readParamField(raw: unknown, i: number): ParamField {
   };
   if (raw.pattern !== undefined) {
     if (typeof raw.pattern !== "string" || raw.pattern.length > 200) bad(`params[${i}].pattern is invalid`);
-    try {
-      new RegExp(`^(?:${raw.pattern})$`, "u");
-    } catch {
-      bad(`params[${i}].pattern is not a valid regular expression`);
-    }
+    compileParamPattern(raw.pattern, `params[${i}].pattern`);
     field.pattern = raw.pattern;
   }
   if (raw.maxLength !== undefined) {
@@ -229,7 +322,9 @@ export function readParams(schema: ParamField[], raw: unknown): Record<string, s
       continue;
     }
     if (typeof v !== "string" || v.length > (f.maxLength ?? 200)) bad(`params.${f.name} must be a short string`);
-    if (f.pattern && !new RegExp(`^(?:${f.pattern})$`, "u").test(v)) bad(`params.${f.name} has an invalid format`);
+    if (f.pattern && !paramPatternMatches(f.pattern, v, `params.${f.name}`)) {
+      bad(`params.${f.name} has an invalid format`);
+    }
     out[f.name] = v;
   }
   return out;
@@ -263,7 +358,7 @@ export function pickFields(fields: Record<string, string>, json: unknown): Recor
   const out: Record<string, unknown> = {};
   for (const [key, path] of Object.entries(fields)) {
     let v: unknown = json;
-    for (const part of path.split(".")) v = isObject(v) ? v[part] : undefined;
+    for (const part of path.split(".")) v = isObject(v) && Object.hasOwn(v, part) ? v[part] : undefined;
     out[key] = v === undefined ? null : v;
   }
   return out;

@@ -100,3 +100,37 @@ test("fields are picked by dot path and compared in a stable form", () => {
   });
   assert.equal(stableJson({ b: 1, a: [2, { d: 1, c: 2 }] }), stableJson({ a: [2, { c: 2, d: 1 }], b: 1 }));
 });
+
+test("a stored pattern cannot break out of the anchors", () => {
+  const breakout = {
+    ...action,
+    params: [
+      { name: "customerId", label: "客户编号", type: "string", required: true, pattern: "C[0-9]+)|(.*" },
+      { name: "phone", label: "新手机号", type: "string", required: true, pattern: "1[0-9]{10}" },
+    ],
+  };
+  assert.throws(() => {
+    const schema = readActionWrite(breakout).params;
+    readParams(schema, { customerId: "https://evil.example/x", phone: "13900000000" });
+  }, /pattern|customerId/);
+});
+
+test("a nested-quantifier pattern cannot stall param matching", () => {
+  const nested = {
+    ...action,
+    params: [
+      { name: "customerId", label: "客户编号", type: "string", required: true, pattern: "(a+)+$" },
+      { name: "phone", label: "新手机号", type: "string", required: true, pattern: "1[0-9]{10}" },
+    ],
+  };
+  const started = Date.now();
+  assert.throws(() => {
+    const schema = readActionWrite(nested).params;
+    readParams(schema, { customerId: "a".repeat(30) + "!", phone: "13900000000" });
+  }, /pattern|customerId/);
+  assert.ok(Date.now() - started < 1000, "nested-quantifier match must finish quickly");
+});
+
+test("pickFields reads own properties only", () => {
+  assert.deepEqual(pickFields({ proto: "toString" }, { phone: "138" }), { proto: null });
+});
