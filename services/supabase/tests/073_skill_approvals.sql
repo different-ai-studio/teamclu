@@ -7,7 +7,7 @@
 
 begin;
 
-select plan(8);
+select plan(11);
 
 create or replace function pg_temp.as_user(p_user uuid)
 returns void language plpgsql as $$
@@ -15,6 +15,13 @@ begin
   perform set_config('request.jwt.claims',
     json_build_object('sub', p_user::text, 'role', 'authenticated')::text, true);
   perform set_config('role', 'authenticated', true);
+end;
+$$;
+
+create or replace function pg_temp.as_service()
+returns void language plpgsql as $$
+begin
+  perform set_config('role', 'service_role', true);
 end;
 $$;
 
@@ -129,6 +136,34 @@ select throws_ok(
   format($q$update amux.approval_actions set team_id = %L where id = %L$q$,
          (select team_b from fx), (select action_id from fx)),
   '23514', null, 'an action cannot use a connection of another team');
+
+select throws_ok(
+  format($q$insert into amux.approval_requests
+            (team_id, action_id, action_version, requester_user_id, params, before_values, expires_at)
+            values (%L, %L, 1, %L, '{}'::jsonb, '{}'::jsonb, now() + interval '1 day')$q$,
+         (select team_b from fx), (select action_id from fx), (select requester from fx)),
+  '23514', null, 'a request cannot point at another team''s action');
+
+-- ── service_role writes ────────────────────────────────────────────────────
+select pg_temp.as_service();
+select lives_ok(
+  format($q$insert into amux.approval_actions
+            (team_id, code, name, params_schema, connection_id, read_request, write_request)
+            values (%L, 'customer.update_email', '修改客户邮箱',
+              '[{"name":"customerId","type":"string","required":true}]',
+              %L,
+              '{"method":"GET","path":"/customers/{customerId}"}',
+              '{"method":"PATCH","path":"/customers/{customerId}"}')$q$,
+         (select team_a from fx), (select connection_id from fx)),
+  'service_role can insert a same-team action');
+select lives_ok(
+  format($q$insert into amux.approval_action_roles (action_id, role_id, ability)
+            select a.id, %L, 'submit'
+              from amux.approval_actions a
+             where a.team_id = %L and a.code = 'customer.update_email'$q$,
+         (select role_cs from fx), (select team_a from fx)),
+  'service_role can insert a same-org grant');
+reset role;
 
 select * from finish();
 rollback;

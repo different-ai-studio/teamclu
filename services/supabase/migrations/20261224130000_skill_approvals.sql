@@ -122,6 +122,25 @@ create trigger approval_actions_same_team
   before insert or update on amux.approval_actions
   for each row execute function amux.approval_actions_same_team();
 
+-- A request may only point at an action of its own team.
+create or replace function amux.approval_requests_same_team()
+returns trigger language plpgsql security definer
+set search_path to 'public', 'amux' as $$
+begin
+  if not exists (
+    select 1 from amux.approval_actions a
+     where a.id = new.action_id and a.team_id = new.team_id
+  ) then
+    raise exception 'action % is not in team %', new.action_id, new.team_id
+      using errcode = '23514';
+  end if;
+  return new;
+end;
+$$;
+create trigger approval_requests_same_team
+  before insert or update on amux.approval_requests
+  for each row execute function amux.approval_requests_same_team();
+
 alter table amux.approval_connections enable row level security;
 alter table amux.approval_actions enable row level security;
 alter table amux.approval_action_roles enable row level security;
@@ -131,11 +150,30 @@ alter table amux.approval_actions force row level security;
 alter table amux.approval_action_roles force row level security;
 alter table amux.approval_requests force row level security;
 
+-- FORCE applies to the table owner too, and the SECURITY DEFINER triggers
+-- above run as that owner. supabase_admin and postgres bypass RLS, but not
+-- every environment's migration role does, so the owner gets an explicit
+-- policy. CURRENT_USER resolves to the role applying this file, which is
+-- the role that owns the tables and the functions.
+drop policy if exists approval_connections_definer_owner on amux.approval_connections;
+create policy approval_connections_definer_owner on amux.approval_connections
+  for all to current_user using (true) with check (true);
+drop policy if exists approval_actions_definer_owner on amux.approval_actions;
+create policy approval_actions_definer_owner on amux.approval_actions
+  for all to current_user using (true) with check (true);
+drop policy if exists approval_action_roles_definer_owner on amux.approval_action_roles;
+create policy approval_action_roles_definer_owner on amux.approval_action_roles
+  for all to current_user using (true) with check (true);
+drop policy if exists approval_requests_definer_owner on amux.approval_requests;
+create policy approval_requests_definer_owner on amux.approval_requests
+  for all to current_user using (true) with check (true);
+
 revoke all on amux.approval_connections, amux.approval_actions,
   amux.approval_action_roles, amux.approval_requests from anon, authenticated;
 grant all on amux.approval_connections, amux.approval_actions,
   amux.approval_action_roles, amux.approval_requests to service_role;
 revoke all on function amux.approval_action_roles_same_org() from public, anon, authenticated;
 revoke all on function amux.approval_actions_same_team() from public, anon, authenticated;
+revoke all on function amux.approval_requests_same_team() from public, anon, authenticated;
 
 commit;
