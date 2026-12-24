@@ -1808,7 +1808,8 @@ export function makeAppsRepo(host: any) {
               updated_at: new Date().toISOString(),
             })
             .eq("id", appId).eq("deploy_token", deployToken).eq("fc_status", "deploying");
-          verificationSignal?.throwIfAborted();
+          // If failure bookkeeping started before the response deadline, it
+          // must finish the same operation. The App update can clear its token.
           if (!/timeout|timedout|etimedout|econnreset/i.test(String(e?.code ?? ""))) {
             await lifecycleRpc(lifecycleAdmin, "finish_app_lifecycle", { p_operation_id: lifecycle.id, p_token: deployToken });
           }

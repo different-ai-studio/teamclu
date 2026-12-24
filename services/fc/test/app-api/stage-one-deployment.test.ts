@@ -25,7 +25,7 @@ const modes = [
   "verified", "caller-only", "off", "unenrolled", "wrong-password", "wrong-key", "surplus-key", "failed",
   "timeout", "late-timeout", "read-unavailable", "missing-status", "wrong-revision", "stale-marker", "wrong-archive",
   "missing-upload", "previous-upload", "flag-changed", "qa-allowed", "qa-blocked", "qa-narrowed", "qa-expanded", "qa-empty", "loss-before-commit", "loss-after-commit", "loss-wrong-receipt",
-  "zip-null-status", "deadline-preclaim", "deadline-provider", "deadline-origin", "deadline-receipt", "deadline-unenrolled", "deadline-off",
+  "zip-null-status", "deadline-preclaim", "deadline-provider", "deadline-origin", "deadline-receipt", "deadline-failure-cleanup", "deadline-unenrolled", "deadline-off",
 ] as const;
 for (const mode of modes) {
   test(`normal App finalize Stage 1 receipt: ${mode}`, async t => {
@@ -76,7 +76,7 @@ for (const mode of modes) {
         if (mode === "stale-marker" && readbacks > 1) env.TEAMCLU_DEPLOY_MARKER = "f".repeat(32);
         return { body: {
           ...body, state: mode === "zip-null-status" || (mode === "missing-status" && readbacks > 1) ? null : "Active",
-          lastUpdateStatus: mode === "zip-null-status" || (mode === "missing-status" && readbacks > 1) ? null : mode === "failed" ? "Failed" : "Successful",
+          lastUpdateStatus: mode === "zip-null-status" || (mode === "missing-status" && readbacks > 1) ? null : mode === "failed" || mode === "deadline-failure-cleanup" ? "Failed" : "Successful",
           environmentVariables: env, functionId: "synthetic-provider-id", codeChecksum: "1234567890",
           layers: body.layers.map((arn: string) => ({ arn })),
         } };
@@ -102,6 +102,25 @@ for (const mode of modes) {
     const readerCalls: string[] = [];
     let committed: any;
     const db = appsSupabase({ appInsertDefaults: { app_code: "a-p35cg2kk6bh3", provision_status: "ready" }, appInsertId: appId });
+    if (mode === "deadline-failure-cleanup") {
+      const from = db.from.bind(db);
+      db.from = table => {
+        const query = from(table);
+        if (table !== "apps") return query;
+        const { update } = query;
+        query.update = (patch: any) => {
+          if (patch.fc_status !== "deploy_error") return update(patch);
+          const pending = update({ ...patch, deploy_token: null, deploy_started_at: null });
+          const complete = pending.then.bind(pending);
+          pending.then = (resolve: any, reject: any) => {
+            enteredHold();
+            return held.then(() => complete(resolve, reject));
+          };
+          return pending;
+        };
+        return query;
+      };
+    }
     const baseRpc = db.rpc.bind(db);
     const ciphertext = seal(secretKind, secret);
     const commit = async (args: any) => {
@@ -235,7 +254,7 @@ for (const mode of modes) {
         assert.equal(readbacks, 1);
         assert.equal(Object.keys(body.environmentVariables).some(key => key.startsWith("TEAMCLU_INTERNAL_API_")), false);
       }
-    } else if (["deadline-preclaim", "deadline-provider", "deadline-origin", "deadline-receipt"].includes(mode)) {
+    } else if (["deadline-preclaim", "deadline-provider", "deadline-origin", "deadline-receipt", "deadline-failure-cleanup"].includes(mode)) {
       t.mock.timers.enable({ apis: ["setTimeout"] });
       const api = createApp({ createRepository: () => repo, createAuthRepository: () => ({}) });
       const pending = api.request(`/v1/apps/${appId}/deploy/finalize`, {
@@ -269,6 +288,11 @@ for (const mode of modes) {
       if (mode === "deadline-receipt") {
         assert.equal(state.fc_status, "live");
         assert.equal(operation.status, "succeeded");
+      } else if (mode === "deadline-failure-cleanup") {
+        assert.equal(state.fc_status, "deploy_error");
+        assert.equal(state.deploy_token, null);
+        assert.equal(operation.status, "succeeded");
+        assert.ok(readerCalls.includes("finish_app_lifecycle"));
       } else {
         const claimed = mode !== "deadline-preclaim";
         assert.equal(state.fc_status, claimed ? "deploying" : "awaiting_build");
