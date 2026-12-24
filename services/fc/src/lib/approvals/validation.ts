@@ -60,182 +60,191 @@ function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-function skipEscape(pattern: string, i: number): number {
-  return Math.min(pattern.length, i + 2);
+const DEFAULT_MAX_LENGTH = 200;
+
+type CharPred = (cp: number) => boolean;
+type Piece = { pred: CharPred; min: number; max: number };
+
+function isLineTerminator(cp: number): boolean {
+  return cp === 0x0a || cp === 0x0d || cp === 0x2028 || cp === 0x2029;
 }
 
-function readQuantifier(pattern: string, i: number): { len: number; unbounded: boolean } | null {
-  const c = pattern[i];
-  if (c === "*" || c === "+") return { len: 1, unbounded: true };
-  if (c === "?") return { len: 1, unbounded: false };
-  if (c !== "{") return null;
-  const m = /^\{(\d+)(,(\d*))?\}/.exec(pattern.slice(i));
-  if (!m) return null;
-  return { len: m[0].length, unbounded: m[2] !== undefined && (m[3] === undefined || m[3] === "") };
+function isDigit(cp: number): boolean {
+  return cp >= 48 && cp <= 57;
 }
 
-function consumeQuantifier(pattern: string, i: number): { next: number; unbounded: boolean } {
-  const q = readQuantifier(pattern, i);
-  if (!q) return { next: i, unbounded: false };
-  let next = i + q.len;
-  if (pattern[next] === "?") next += 1;
-  return { next, unbounded: q.unbounded };
+function isWord(cp: number): boolean {
+  return isDigit(cp) || (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122) || cp === 95;
 }
 
-/** True when a quantified group itself contains an unbounded quantifier, e.g. `(a+)+`. */
-function hasNestedQuantifier(pattern: string): boolean {
-  type Frame = { sawUnbounded: boolean };
-  const stack: Frame[] = [{ sawUnbounded: false }];
-  let i = 0;
-  while (i < pattern.length) {
-    const c = pattern[i];
-    if (c === "\\") {
-      i = skipEscape(pattern, i);
-      continue;
-    }
-    if (c === "[") {
-      i += 1;
-      if (pattern[i] === "^") i += 1;
-      if (pattern[i] === "]") i += 1;
-      while (i < pattern.length && pattern[i] !== "]") {
-        i = pattern[i] === "\\" ? skipEscape(pattern, i) : i + 1;
-      }
-      if (pattern[i] === "]") i += 1;
-      const q = consumeQuantifier(pattern, i);
-      if (q.unbounded) stack[stack.length - 1].sawUnbounded = true;
-      i = q.next;
-      continue;
-    }
-    if (c === "(") {
-      stack.push({ sawUnbounded: false });
-      i += 1;
-      if (pattern[i] === "?") {
-        i += 1;
-        if (pattern[i] === "<") {
-          i += 1;
-          if (pattern[i] === "=" || pattern[i] === "!") i += 1;
-        } else if (pattern[i] === ":" || pattern[i] === "=" || pattern[i] === "!") {
-          i += 1;
-        }
-      }
-      continue;
-    }
-    if (c === ")") {
-      const frame = stack.pop() ?? { sawUnbounded: false };
-      if (stack.length === 0) stack.push({ sawUnbounded: false });
-      i += 1;
-      const q = consumeQuantifier(pattern, i);
-      if (q.next !== i) {
-        if (frame.sawUnbounded && q.unbounded) return true;
-        if (q.unbounded || frame.sawUnbounded) stack[stack.length - 1].sawUnbounded = true;
-      } else if (frame.sawUnbounded) {
-        stack[stack.length - 1].sawUnbounded = true;
-      }
-      i = q.next;
-      continue;
-    }
-    i += 1;
-    const q = consumeQuantifier(pattern, i);
-    if (q.unbounded) stack[stack.length - 1].sawUnbounded = true;
-    i = q.next;
-  }
-  return false;
+function isSpace(cp: number): boolean {
+  return (
+    cp === 0x09 || cp === 0x0a || cp === 0x0b || cp === 0x0c || cp === 0x0d || cp === 0x20 ||
+    cp === 0xa0 || cp === 0x1680 || (cp >= 0x2000 && cp <= 0x200a) ||
+    cp === 0x2028 || cp === 0x2029 || cp === 0x202f || cp === 0x205f || cp === 0x3000 || cp === 0xfeff
+  );
 }
 
-function readHex(pattern: string, i: number, n: number): number {
-  if (i + n > pattern.length) return -1;
+function readHexValue(pattern: string, i: number, n: number): { value: number; next: number } | null {
+  if (i + n > pattern.length) return null;
+  let value = 0;
   for (let k = 0; k < n; k++) {
     const c = pattern.charCodeAt(i + k);
-    const hex = (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
-    if (!hex) return -1;
+    const hex =
+      c >= 48 && c <= 57 ? c - 48 : c >= 65 && c <= 70 ? c - 55 : c >= 97 && c <= 102 ? c - 87 : -1;
+    if (hex < 0) return null;
+    value = (value << 4) + hex;
   }
-  return i + n;
+  return { value, next: i + n };
 }
 
-function consumeEscape(pattern: string, i: number, field: string, inClass: boolean): number {
+function parseEscape(
+  pattern: string,
+  i: number,
+  field: string,
+  inClass: boolean,
+): { pred: CharPred; cp: number | null; next: number } {
   if (pattern[i] !== "\\" || i + 1 >= pattern.length) bad(`${field} is not an allowed param pattern`);
   const n = pattern[i + 1];
   if (n >= "0" && n <= "9") bad(`${field} is not an allowed param pattern`);
   if (n === "k") bad(`${field} is not an allowed param pattern`);
+  if ((n === "p" || n === "P") && pattern[i + 2] === "{") bad(`${field} is not an allowed param pattern`);
   if (n === "x") {
-    const end = readHex(pattern, i + 2, 2);
-    if (end < 0) bad(`${field} is not an allowed param pattern`);
-    return end;
+    const hex = readHexValue(pattern, i + 2, 2);
+    if (!hex) bad(`${field} is not an allowed param pattern`);
+    return { pred: (cp) => cp === hex.value, cp: hex.value, next: hex.next };
   }
   if (n === "u") {
     if (pattern[i + 2] === "{") {
       let j = i + 3;
       let digits = 0;
+      let value = 0;
       while (j < pattern.length && /[0-9A-Fa-f]/.test(pattern[j])) {
+        const c = pattern.charCodeAt(j);
+        const hex = c >= 48 && c <= 57 ? c - 48 : c >= 65 && c <= 70 ? c - 55 : c - 87;
+        value = (value << 4) + hex;
         digits += 1;
         j += 1;
       }
-      if (!digits || pattern[j] !== "}") bad(`${field} is not an allowed param pattern`);
-      return j + 1;
+      if (!digits || pattern[j] !== "}" || value > 0x10ffff) bad(`${field} is not an allowed param pattern`);
+      return { pred: (cp) => cp === value, cp: value, next: j + 1 };
     }
-    const end = readHex(pattern, i + 2, 4);
-    if (end < 0) bad(`${field} is not an allowed param pattern`);
-    return end;
+    const hex = readHexValue(pattern, i + 2, 4);
+    if (!hex) bad(`${field} is not an allowed param pattern`);
+    return { pred: (cp) => cp === hex.value, cp: hex.value, next: hex.next };
   }
   if (n === "c") {
     if (i + 2 >= pattern.length || !/[A-Za-z]/.test(pattern[i + 2])) bad(`${field} is not an allowed param pattern`);
-    return i + 3;
+    const value = pattern.charCodeAt(i + 2) % 32;
+    return { pred: (cp) => cp === value, cp: value, next: i + 3 };
   }
-  if (!inClass && (n === "p" || n === "P") && pattern[i + 2] === "{") {
-    bad(`${field} is not an allowed param pattern`);
+  const simple: Record<string, number> = { n: 10, r: 13, t: 9, f: 12, v: 11, "0": 0 };
+  if (n in simple) {
+    const value = simple[n];
+    return { pred: (cp) => cp === value, cp: value, next: i + 2 };
   }
-  return i + 2;
+  if (n === "d") return { pred: isDigit, cp: null, next: i + 2 };
+  if (n === "D") return { pred: (cp) => !isDigit(cp), cp: null, next: i + 2 };
+  if (n === "w") return { pred: isWord, cp: null, next: i + 2 };
+  if (n === "W") return { pred: (cp) => !isWord(cp), cp: null, next: i + 2 };
+  if (n === "s") return { pred: isSpace, cp: null, next: i + 2 };
+  if (n === "S") return { pred: (cp) => !isSpace(cp), cp: null, next: i + 2 };
+  if (!inClass && (n === "b" || n === "B")) bad(`${field} is not an allowed param pattern`);
+  const value = n.codePointAt(0) ?? 0;
+  return { pred: (cp) => cp === value, cp: value, next: i + 2 };
 }
 
-function consumeCharClass(pattern: string, i: number, field: string): number {
+function parseCharClass(pattern: string, i: number, field: string): { pred: CharPred; next: number } {
   if (pattern[i] !== "[") bad(`${field} is not an allowed param pattern`);
   i += 1;
-  if (pattern[i] === "^") i += 1;
+  let negate = false;
+  if (pattern[i] === "^") {
+    negate = true;
+    i += 1;
+  }
+  const ranges: Array<[number, number]> = [];
+  const extras: CharPred[] = [];
   let saw = false;
+  const readClassAtom = (): { cp: number | null; pred: CharPred; next: number } => {
+    if (pattern[i] === "\\") {
+      const esc = parseEscape(pattern, i, field, true);
+      return { cp: esc.cp, pred: esc.pred, next: esc.next };
+    }
+    if (i >= pattern.length || pattern[i] === "]") bad(`${field} is not an allowed param pattern`);
+    const cp = pattern.codePointAt(i) ?? 0;
+    const next = i + (cp > 0xffff ? 2 : 1);
+    return { cp, pred: (c) => c === cp, next };
+  };
   if (pattern[i] === "]") {
+    ranges.push([0x5d, 0x5d]);
     i += 1;
     saw = true;
   }
   while (i < pattern.length && pattern[i] !== "]") {
-    if (pattern[i] === "\\") i = consumeEscape(pattern, i, field, true);
-    else i += 1;
+    const start = readClassAtom();
+    i = start.next;
     saw = true;
+    if (pattern[i] === "-" && pattern[i + 1] && pattern[i + 1] !== "]") {
+      if (start.cp === null) bad(`${field} is not an allowed param pattern`);
+      i += 1;
+      const end = readClassAtom();
+      if (end.cp === null || end.cp < start.cp) bad(`${field} is not an allowed param pattern`);
+      ranges.push([start.cp, end.cp]);
+      i = end.next;
+    } else if (start.cp === null) {
+      extras.push(start.pred);
+    } else {
+      ranges.push([start.cp, start.cp]);
+    }
   }
   if (pattern[i] !== "]" || !saw) bad(`${field} is not an allowed param pattern`);
-  return i + 1;
+  const pred: CharPred = (cp) => {
+    let hit = extras.some((fn) => fn(cp));
+    if (!hit) hit = ranges.some(([a, b]) => cp >= a && cp <= b);
+    return negate ? !hit : hit;
+  };
+  return { pred, next: i + 1 };
 }
 
-function consumeSubsetQuantifier(
+function parseQuantifier(
   pattern: string,
   i: number,
   field: string,
-): { next: number; unbounded: boolean } {
+  maxRepeat: number,
+): { min: number; max: number; next: number } {
   const c = pattern[i];
   if (c === "?" || c === "*" || c === "+") {
     if (pattern[i + 1] === "?") bad(`${field} is not an allowed param pattern`);
-    return { next: i + 1, unbounded: c === "*" || c === "+" };
+    if (c === "?") return { min: 0, max: 1, next: i + 1 };
+    if (c === "*") return { min: 0, max: Number.POSITIVE_INFINITY, next: i + 1 };
+    return { min: 1, max: Number.POSITIVE_INFINITY, next: i + 1 };
   }
-  if (c !== "{") return { next: i, unbounded: false };
+  if (c !== "{") return { min: 1, max: 1, next: i };
   const m = /^\{(\d+)(,(\d*))?\}/.exec(pattern.slice(i));
   if (!m) bad(`${field} is not an allowed param pattern`);
+  const min = Number(m[1]);
+  const max = m[2] === undefined ? min : m[3] === "" ? Number.POSITIVE_INFINITY : Number(m[3]);
+  if (!Number.isSafeInteger(min) || (Number.isFinite(max) && (!Number.isSafeInteger(max) || max < min))) {
+    bad(`${field} is not an allowed param pattern`);
+  }
+  if (min > maxRepeat || (Number.isFinite(max) && max > maxRepeat)) {
+    bad(`${field} is not an allowed param pattern`);
+  }
   const next = i + m[0].length;
   if (pattern[next] === "?") bad(`${field} is not an allowed param pattern`);
-  return { next, unbounded: m[2] !== undefined && (m[3] === undefined || m[3] === "") };
+  return { min, max, next };
 }
 
-/** Phase-1 patterns are a linear-time subset: no groups, alternation, lookaround or backreferences. */
-function assertLinearParamPattern(pattern: string, field: string): void {
+/** Restricted pattern language: literals, escapes, `.`, classes, and `? * + {n} {n,m}`. */
+function parseParamPattern(pattern: string, field: string, maxRepeat: number): Piece[] {
+  const pieces: Piece[] = [];
   let i = 0;
   let lastWasAtom = false;
-  let unboundedCount = 0;
-  const takeQuantifier = (at: number): number => {
-    const q = consumeSubsetQuantifier(pattern, at, field);
-    if (q.next === at) return at;
-    if (q.unbounded) {
-      unboundedCount += 1;
-      if (unboundedCount > 1) bad(`${field} is not an allowed param pattern`);
-    }
-    return q.next;
+  const pushAtom = (pred: CharPred) => {
+    const q = parseQuantifier(pattern, i, field, maxRepeat);
+    pieces.push({ pred, min: q.min, max: q.max });
+    i = q.next;
+    lastWasAtom = false;
   };
   while (i < pattern.length) {
     const c = pattern[i];
@@ -243,49 +252,79 @@ function assertLinearParamPattern(pattern: string, field: string): void {
       bad(`${field} is not an allowed param pattern`);
     }
     if (c === "\\") {
-      i = consumeEscape(pattern, i, field, false);
-      lastWasAtom = true;
+      const esc = parseEscape(pattern, i, field, false);
+      i = esc.next;
+      pushAtom(esc.pred);
     } else if (c === "[") {
-      i = consumeCharClass(pattern, i, field);
-      lastWasAtom = true;
+      const cls = parseCharClass(pattern, i, field);
+      i = cls.next;
+      pushAtom(cls.pred);
     } else if (c === ".") {
       i += 1;
-      lastWasAtom = true;
+      pushAtom((cp) => !isLineTerminator(cp));
     } else if (c === "?" || c === "*" || c === "+" || c === "{") {
       if (!lastWasAtom) bad(`${field} is not an allowed param pattern`);
-      i = takeQuantifier(i);
+      const last = pieces[pieces.length - 1];
+      const q = parseQuantifier(pattern, i, field, maxRepeat);
+      last.min = q.min;
+      last.max = q.max;
+      i = q.next;
       lastWasAtom = false;
-      continue;
     } else if (c === "}" || c === "]") {
       bad(`${field} is not an allowed param pattern`);
     } else {
-      i += 1;
-      lastWasAtom = true;
+      const cp = pattern.codePointAt(i) ?? 0;
+      i += cp > 0xffff ? 2 : 1;
+      pushAtom((ch) => ch === cp);
     }
-    if (lastWasAtom) {
-      const next = takeQuantifier(i);
-      if (next !== i) {
-        i = next;
-        lastWasAtom = false;
-      }
-    }
+    lastWasAtom = pieces.length > 0 && (pieces[pieces.length - 1].min !== 1 || pieces[pieces.length - 1].max !== 1)
+      ? false
+      : true;
   }
+  return pieces;
 }
 
-function compileParamPattern(pattern: string, field: string): RegExp {
-  assertLinearParamPattern(pattern, field);
-  if (hasNestedQuantifier(pattern)) bad(`${field} has nested quantifiers`);
-  try {
-    return new RegExp(pattern, "u");
-  } catch {
-    bad(`${field} is not a valid regular expression`);
-  }
+function valueCodePoints(value: string): number[] {
+  const out: number[] = [];
+  for (const ch of value) out.push(ch.codePointAt(0) ?? 0);
+  return out;
 }
 
-function paramPatternMatches(pattern: string, value: string, field: string): boolean {
-  const re = compileParamPattern(pattern, field);
-  const m = re.exec(value);
-  return m !== null && m.index === 0 && m[0] === value;
+/** DP match whose cost is pattern pieces times value length. */
+function piecesMatch(pieces: Piece[], value: string): boolean {
+  const cps = valueCodePoints(value);
+  const n = cps.length;
+  let cur = new Uint8Array(n + 1);
+  cur[0] = 1;
+  for (const piece of pieces) {
+    const run = new Int32Array(n + 1);
+    for (let i = n - 1; i >= 0; i--) run[i] = piece.pred(cps[i]) ? run[i + 1] + 1 : 0;
+    const diff = new Int32Array(n + 2);
+    for (let start = 0; start <= n; start++) {
+      if (!cur[start]) continue;
+      const avail = run[start];
+      if (avail < piece.min) continue;
+      const maxTake = Number.isFinite(piece.max) ? Math.min(avail, piece.max) : avail;
+      diff[start + piece.min] += 1;
+      diff[start + maxTake + 1] -= 1;
+    }
+    const next = new Uint8Array(n + 1);
+    let cover = 0;
+    for (let j = 0; j <= n; j++) {
+      cover += diff[j];
+      if (cover > 0) next[j] = 1;
+    }
+    cur = next;
+  }
+  return cur[n] === 1;
+}
+
+function compileParamPattern(pattern: string, field: string, maxRepeat: number): Piece[] {
+  return parseParamPattern(pattern, field, maxRepeat);
+}
+
+function paramPatternMatches(pattern: string, value: string, field: string, maxRepeat: number): boolean {
+  return piecesMatch(compileParamPattern(pattern, field, maxRepeat), value);
 }
 
 function text(v: unknown, field: string, max: number): string {
@@ -319,16 +358,16 @@ function readParamField(raw: unknown, i: number): ParamField {
     type,
     required: raw.required !== false,
   };
-  if (raw.pattern !== undefined) {
-    if (typeof raw.pattern !== "string" || raw.pattern.length > 200) bad(`params[${i}].pattern is invalid`);
-    compileParamPattern(raw.pattern, `params[${i}].pattern`);
-    field.pattern = raw.pattern;
-  }
   if (raw.maxLength !== undefined) {
     if (!Number.isInteger(raw.maxLength) || (raw.maxLength as number) < 1 || (raw.maxLength as number) > 2000) {
       bad(`params[${i}].maxLength must be 1-2000`);
     }
     field.maxLength = raw.maxLength as number;
+  }
+  if (raw.pattern !== undefined) {
+    if (typeof raw.pattern !== "string" || raw.pattern.length > 200) bad(`params[${i}].pattern is invalid`);
+    compileParamPattern(raw.pattern, `params[${i}].pattern`, field.maxLength ?? DEFAULT_MAX_LENGTH);
+    field.pattern = raw.pattern;
   }
   return field;
 }
@@ -453,7 +492,7 @@ export function readParams(schema: ParamField[], raw: unknown): Record<string, s
       continue;
     }
     if (typeof v !== "string" || v.length > (f.maxLength ?? 200)) bad(`params.${f.name} must be a short string`);
-    if (f.pattern && !paramPatternMatches(f.pattern, v, `params.${f.name}`)) {
+    if (f.pattern && !paramPatternMatches(f.pattern, v, `params.${f.name}`, f.maxLength ?? DEFAULT_MAX_LENGTH)) {
       bad(`params.${f.name} has an invalid format`);
     }
     out[f.name] = v;

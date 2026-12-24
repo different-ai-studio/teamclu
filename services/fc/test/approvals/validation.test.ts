@@ -166,3 +166,50 @@ test("stacked unbounded quantifiers cannot stall param matching", () => {
   }, /pattern|customerId/);
   assert.ok(Date.now() - started < 100, "stacked unbounded match must finish quickly");
 });
+
+test("spec param patterns still accept C001 and 13900000000", () => {
+  const schema = readActionWrite(action).params;
+  assert.deepEqual(readParams(schema, { customerId: "C001", phone: "13900000000" }), {
+    customerId: "C001",
+    phone: "13900000000",
+  });
+});
+
+test("stacked optional quantifiers cannot stall param matching", { timeout: 2000 }, () => {
+  const stacked = {
+    ...action,
+    params: [
+      { name: "customerId", label: "客户编号", type: "string", required: true, pattern: "a?".repeat(28) + "b" },
+      { name: "phone", label: "新手机号", type: "string", required: true, pattern: "1[0-9]{10}" },
+    ],
+  };
+  const started = Date.now();
+  assert.throws(() => {
+    const schema = readActionWrite(stacked).params;
+    readParams(schema, { customerId: "a".repeat(28), phone: "13900000000" });
+  }, /pattern|customerId/);
+  assert.ok(Date.now() - started < 100, "stacked optional match must finish quickly");
+});
+
+test("stacked large bounded repeats cannot stall param matching", { timeout: 2000 }, () => {
+  const stacked = {
+    ...action,
+    params: [
+      {
+        name: "customerId",
+        label: "客户编号",
+        type: "string",
+        required: true,
+        pattern: "a{0,2000}a{0,2000}a{0,2000}b",
+        maxLength: 2000,
+      },
+      { name: "phone", label: "新手机号", type: "string", required: true, pattern: "1[0-9]{10}" },
+    ],
+  };
+  const started = Date.now();
+  assert.throws(() => {
+    const schema = readActionWrite(stacked).params;
+    readParams(schema, { customerId: "a".repeat(200), phone: "13900000000" });
+  }, /pattern|customerId/);
+  assert.ok(Date.now() - started < 100, "stacked bounded-repeat match must finish quickly");
+});
