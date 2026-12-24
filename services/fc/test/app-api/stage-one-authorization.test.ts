@@ -85,6 +85,36 @@ test('scoped mutation preserves historical grants outside the configured App lis
     await db.close();
   }
 });
+test('historical App access owner can read Apps without execute on the private Stage 1 helper', async () => {
+  const db = await setup();
+  try {
+    await db.exec(`
+      create role historical_app_access_owner;
+      grant usage on schema amux, auth to historical_app_access_owner;
+      grant select on amux.apps, amux.teams, amux.actors, amux.app_grants,
+        amux.app_delegations to historical_app_access_owner;
+      alter function amux.caller_app_access(uuid) owner to historical_app_access_owner;
+    `);
+    await db.query("select set_config('request.jwt.claim.sub',$1,false)", [U]);
+    const readAccess = () => db.query('select * from amux.caller_app_access($1)', [B]);
+    await db.exec('set role authenticated');
+    await assert.rejects(readAccess, (error: any) => error.code === '42501');
+    await db.exec('reset role');
+
+    const restore = new URL('../../../supabase/migrations/20261224140000_restore_caller_app_access_owner_boundary.sql', import.meta.url);
+    await db.exec(await readFile(restore, 'utf8'));
+    await db.exec('set role authenticated');
+    assert.deepEqual((await readAccess()).rows, [{ level: 'admin', delegated: false, is_creator: true }]);
+    await assert.rejects(
+      db.query('select * from amux.app_access_for_user($1,$2)', [B, U]),
+      (error: any) => error.code === '42501',
+    );
+    await db.exec('reset role');
+    assert.equal((await put(db)).state, 'pending');
+  } finally {
+    await db.close();
+  }
+});
 test('canonical authorization parity against original CTE; service boundary',async()=>{
  const db=await setup();try{
  // Compare actual original function, captured before factoring, across direct and one-hop delegated ranks.
