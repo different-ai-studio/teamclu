@@ -25,24 +25,84 @@ export class OutboundError extends Error {
   }
 }
 
-export function isBlockedAddress(ip: string): boolean {
-  if (net.isIPv4(ip)) {
-    const [a, b] = ip.split(".").map(Number);
-    return (
-      a === 0 || a === 10 || a === 127 || a >= 224 ||
-      (a === 100 && b >= 64 && b <= 127) ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && (b === 168 || b === 0)) ||
-      (a === 198 && (b === 18 || b === 19))
-    );
+function stripBrackets(host: string): string {
+  return host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+}
+
+function ipv4FromMapped(groups: number[]): string | null {
+  if (groups.length !== 8) return null;
+  const mapped =
+    groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0xffff;
+  const compatible =
+    groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0 &&
+    !(groups[6] === 0 && (groups[7] === 0 || groups[7] === 1));
+  if (!mapped && !compatible) return null;
+  return `${groups[6] >> 8}.${groups[6] & 0xff}.${groups[7] >> 8}.${groups[7] & 0xff}`;
+}
+
+function parseIPv6Groups(ip: string): number[] | null {
+  const v = ip.toLowerCase();
+  let head = v;
+  let tail: number[] = [];
+  const lastColon = v.lastIndexOf(":");
+  if (lastColon !== -1 && v.includes(".", lastColon)) {
+    const dotted = v.slice(lastColon + 1);
+    if (!net.isIPv4(dotted)) return null;
+    const [a, b, c, d] = dotted.split(".").map(Number);
+    tail = [(a << 8) | b, (c << 8) | d];
+    head = v.slice(0, lastColon);
   }
-  if (net.isIPv6(ip)) {
-    const v = ip.toLowerCase();
-    if (v === "::" || v === "::1") return true;
-    const mapped = v.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-    if (mapped) return isBlockedAddress(mapped[1]);
-    return /^(fc|fd|fe[89ab]|ff)/.test(v);
+  const halves = head.split("::");
+  if (halves.length > 2) return null;
+  const parseSide = (side: string): number[] | null => {
+    if (side === "") return [];
+    const out: number[] = [];
+    for (const part of side.split(":")) {
+      if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+      out.push(parseInt(part, 16));
+    }
+    return out;
+  };
+  if (halves.length === 1) {
+    const groups = parseSide(halves[0]);
+    if (!groups) return null;
+    groups.push(...tail);
+    return groups.length === 8 ? groups : null;
+  }
+  const left = parseSide(halves[0]);
+  const right = parseSide(halves[1]);
+  if (!left || !right) return null;
+  right.push(...tail);
+  const fill = 8 - left.length - right.length;
+  if (fill < 1) return null;
+  return [...left, ...Array(fill).fill(0), ...right];
+}
+
+function isBlockedIPv4(ip: string): boolean {
+  const [a, b] = ip.split(".").map(Number);
+  return (
+    a === 0 || a === 10 || a === 127 || a >= 224 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && (b === 168 || b === 0)) ||
+    (a === 198 && (b === 18 || b === 19))
+  );
+}
+
+export function isBlockedAddress(ip: string): boolean {
+  const host = stripBrackets(ip);
+  if (net.isIPv4(host)) return isBlockedIPv4(host);
+  if (net.isIPv6(host)) {
+    const groups = parseIPv6Groups(host);
+    if (!groups) return true;
+    const mapped = ipv4FromMapped(groups);
+    if (mapped) return isBlockedIPv4(mapped);
+    if (groups.every((g) => g === 0) || (groups.slice(0, 7).every((g) => g === 0) && groups[7] === 1)) {
+      return true;
+    }
+    const first = groups[0];
+    return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80 || (first & 0xff00) === 0xff00;
   }
   return true;
 }
@@ -85,7 +145,8 @@ export function sendHttps(
       return reject(new OutboundError("not_sent", "invalid url"));
     }
     if (url.protocol !== "https:") return reject(new OutboundError("not_sent", "only https is allowed"));
-    if (net.isIP(url.hostname) && isBlockedAddress(url.hostname) && !allowed.has(url.hostname)) {
+    const literal = stripBrackets(url.hostname);
+    if (net.isIP(literal) && isBlockedAddress(literal) && !allowed.has(literal) && !allowed.has(url.hostname)) {
       return reject(new OutboundError("blocked", `${url.hostname} is a blocked address`));
     }
     let connected = false;

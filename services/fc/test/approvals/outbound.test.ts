@@ -14,6 +14,22 @@ test("private, loopback, link-local and metadata addresses are blocked", () => {
   }
 });
 
+test("IPv4-mapped and expanded IPv6 forms are blocked as their IPv4 equivalents", () => {
+  for (const ip of [
+    "::ffff:7f00:1",
+    "::ffff:127.0.0.1",
+    "0:0:0:0:0:0:0:1",
+    "0:0:0:0:0:ffff:127.0.0.1",
+    "0:0:0:0:0:ffff:7f00:1",
+    "::",
+    "[::1]",
+  ]) {
+    assert.equal(isBlockedAddress(ip), true, ip);
+  }
+  assert.equal(isBlockedAddress("::ffff:808:808"), false, "::ffff:808:808");
+  assert.equal(isBlockedAddress("not-an-ip"), true, "not-an-ip");
+});
+
 test("the allow list is read from the environment", () => {
   assert.deepEqual(
     [...readAllowedHosts({ APPROVAL_EGRESS_ALLOW_HOSTS: " CRM.internal , erp.internal " })],
@@ -33,4 +49,31 @@ test("a host resolving to loopback is blocked", async () => {
     sendHttps({ url: "https://localhost/a", method: "GET", headers: {} }),
     (err: any) => err.kind === "blocked",
   );
+});
+
+test("IPv6 URL literals are blocked before connect", async () => {
+  for (const url of ["https://[::1]/", "https://[fd00::1]/", "https://[fe80::1]/", "https://[::]/"]) {
+    await assert.rejects(
+      sendHttps({ url, method: "GET", headers: {} }),
+      (err: any) => err.kind === "blocked",
+      url,
+    );
+  }
+});
+
+test("IPv4-mapped IPv6 URL literals are blocked before connect", async () => {
+  await assert.rejects(
+    sendHttps({ url: "https://[::ffff:127.0.0.1]/", method: "GET", headers: {} }),
+    (err: any) => err.kind === "blocked",
+  );
+});
+
+test("IPv4 URL literals are blocked before connect", async () => {
+  for (const url of ["https://127.0.0.1/", "https://10.0.0.1/"]) {
+    await assert.rejects(
+      sendHttps({ url, method: "GET", headers: {} }),
+      (err: any) => err.kind === "blocked",
+      url,
+    );
+  }
 });
