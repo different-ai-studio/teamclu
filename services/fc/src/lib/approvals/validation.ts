@@ -122,11 +122,12 @@ function parseEscape(
       while (j < pattern.length && /[0-9A-Fa-f]/.test(pattern[j])) {
         const c = pattern.charCodeAt(j);
         const hex = c >= 48 && c <= 57 ? c - 48 : c >= 65 && c <= 70 ? c - 55 : c - 87;
-        value = (value << 4) + hex;
+        value = value * 16 + hex;
+        if (value > 0x10ffff) bad(`${field} is not an allowed param pattern`);
         digits += 1;
         j += 1;
       }
-      if (!digits || pattern[j] !== "}" || value > 0x10ffff) bad(`${field} is not an allowed param pattern`);
+      if (!digits || pattern[j] !== "}") bad(`${field} is not an allowed param pattern`);
       return { pred: (cp) => cp === value, cp: value, next: j + 1 };
     }
     const hex = readHexValue(pattern, i + 2, 4);

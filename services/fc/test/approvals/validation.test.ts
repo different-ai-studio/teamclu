@@ -213,3 +213,25 @@ test("stacked large bounded repeats cannot stall param matching", { timeout: 200
   }, /pattern|customerId/);
   assert.ok(Date.now() - started < 100, "stacked bounded-repeat match must finish quickly");
 });
+
+test("an out-of-range unicode escape is rejected and does not match A", () => {
+  const escaped = {
+    ...action,
+    params: [
+      { name: "customerId", label: "客户编号", type: "string", required: true, pattern: "\\u{100000041}" },
+      { name: "phone", label: "新手机号", type: "string", required: true, pattern: "1[0-9]{10}" },
+    ],
+  };
+  assert.throws(() => readActionWrite(escaped), /pattern|customerId/);
+  assert.throws(
+    () =>
+      readParams(
+        [
+          { name: "customerId", label: "客户编号", type: "string", required: true, pattern: "\\u{100000041}" },
+          { name: "phone", label: "新手机号", type: "string", required: true, pattern: "1[0-9]{10}" },
+        ],
+        { customerId: "A", phone: "13900000000" },
+      ),
+    /pattern|customerId/,
+  );
+});
