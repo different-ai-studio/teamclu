@@ -64,18 +64,18 @@ export interface ComputeOps {
    * or with `timeout`; throw {@link FunctionNotReadyError} when it failed.
    */
   waitUntilReady(functionName: string): Promise<FunctionReadiness>;
-  setMinInstances(functionName: string, minInstances: number): Promise<{ changed: boolean }>;
+  setMinInstances(functionName: string, minInstances: number, signal?: AbortSignal): Promise<{ changed: boolean }>;
   deleteFunction(functionName: string): Promise<void>;
   deleteHttpTrigger(functionName: string): Promise<void>;
-  ensureHttpTrigger(functionName: string): Promise<{ internetUrlDisabled: true }>;
-  ensurePrivateOrigin(functionName: string, target: OriginTarget): Promise<string>;
+  ensureHttpTrigger(functionName: string, signal?: AbortSignal): Promise<{ internetUrlDisabled: true }>;
+  ensurePrivateOrigin(functionName: string, target: OriginTarget, signal?: AbortSignal): Promise<string>;
   readPrivateOrigin(functionName: string, target: OriginTarget): Promise<string>;
   readPrivateOriginSecurity(
     functionName: string,
     target: OriginTarget,
     storedEndpoint: string,
   ): Promise<OriginSecuritySummary>;
-  ensureCustomDomain(functionName: string, domainName: string, target: OriginTarget): Promise<string>;
+  ensureCustomDomain(functionName: string, domainName: string, target: OriginTarget, signal?: AbortSignal): Promise<string>;
   readOriginSecurity(
     functionName: string,
     domainName: string,

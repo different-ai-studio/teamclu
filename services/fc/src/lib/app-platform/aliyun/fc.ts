@@ -3,6 +3,7 @@ import { privateFcTriggerUrl, originJwks, ORIGIN_VERSION_HEADER, ORIGIN_VERSION_
 import FcClient, * as $fc from "@alicloud/fc20230330";
 import { Config } from "@alicloud/openapi-client";
 import { randomBytes } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import { appsRegion } from "../region.js";
 import { appsOpenApiCredentials, type AppsOssProfile } from "./oss.js";
 import { imageForPull, type RegistryPullNetwork } from "../../provisioning/apps-registry.js";
@@ -168,6 +169,7 @@ export interface EnsureFunctionArgs {
    */
   image?: string;
   verifyDeployment?: boolean;
+  verificationSignal?: AbortSignal;
 }
 
 /**
@@ -329,38 +331,126 @@ function isNotFound(e: any): boolean {
 // report ConnectTimeout before readTimeout elapses, so reconcile ambiguous
 // writes with up to four reads at the defaults and 3.5 s of backoff.
 const FUNCTION_WRITE_RUNTIME = { connectTimeout: 15_000, readTimeout: 90_000, autoretry: false, maxAttempts: 1 };
+const VERIFICATION_READ_RUNTIME = { connectTimeout: 4_000, readTimeout: 8_000, autoretry: false, maxAttempts: 1 };
 const DEPLOY_MARKER = "TEAMCLU_DEPLOY_MARKER";
-async function readDeploymentProvider<T>(read: () => Promise<T>): Promise<T> {
+const MAX_ARCHIVE_CHECKSUM = (1n << 64n) - 1n;
+type ArchiveWriteEvidence = { functionId: string; checksum: string };
+
+function validFunctionId(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+}
+
+function validArchiveChecksum(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9]{1,20}$/.test(value) && BigInt(value) <= MAX_ARCHIVE_CHECKSUM;
+}
+
+class FunctionReadbackTimeoutError extends Error {
+  readonly code = "FunctionReadbackTimeout";
+
+  constructor() {
+    super("Function deployment readback timed out");
+  }
+}
+
+async function verificationCall<T>(signal: AbortSignal | undefined, call: () => Promise<T>): Promise<T> {
+  if (!signal) return call();
+  if (signal.aborted) throw new FunctionReadbackTimeoutError();
+  let onAbort: () => void = () => {};
+  const cancellation = new Promise<never>((_, reject) => {
+    onAbort = () => reject(new FunctionReadbackTimeoutError());
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    const pending = Promise.resolve().then(() => {
+      if (signal.aborted) throw new FunctionReadbackTimeoutError();
+      return call();
+    });
+    const response = await Promise.race([pending, cancellation]);
+    if (signal.aborted) throw new FunctionReadbackTimeoutError();
+    return response;
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
+async function waitForVerificationRetry(ms: number, signal?: AbortSignal) {
+  try {
+    await sleep(ms, undefined, { signal });
+  } catch (error) {
+    if (signal?.aborted) throw new FunctionReadbackTimeoutError();
+    throw error;
+  }
+}
+
+function getFunctionForVerification(client: any, functionName: string, signal?: AbortSignal): Promise<any> {
+  const request = new $fc.GetFunctionRequest({});
+  return verificationCall(signal, () => signal
+    ? client.getFunctionWithOptions(functionName, request, {}, VERIFICATION_READ_RUNTIME)
+    : client.getFunction(functionName, request));
+}
+
+async function readDeploymentProvider<T>(signal: AbortSignal | undefined, read: () => Promise<T>): Promise<T> {
   try {
     return await read();
   } catch {
+    if (signal?.aborted) throw new FunctionReadbackTimeoutError();
     // The write already completed or was reconciled. An unavailable read
     // cannot distinguish a successful deployment from a failed update.
     throw Object.assign(new Error("Function deployment readback unavailable"), { code: "FunctionReadbackUnavailable" });
   }
 }
 
-function deploymentVerifier(client: any, functionName: string, expected: any): FunctionDeployVerifier {
+function acknowledgedArchiveWrite(functionName: string, expected: any, response: any): ArchiveWriteEvidence | undefined {
+  const written = response?.body;
+  if (!expected.code || expected.customContainerConfig || !written) return;
+  const writtenMarker = written.environmentVariables?.[DEPLOY_MARKER];
+  if ((written.functionName != null && written.functionName !== functionName) ||
+      (writtenMarker != null && writtenMarker !== expected.environmentVariables[DEPLOY_MARKER])) {
+    throw new Error("Function deployment write acknowledgement mismatch");
+  }
+  if (validFunctionId(written.functionId) && validArchiveChecksum(written.codeChecksum)) {
+    return { functionId: written.functionId, checksum: written.codeChecksum };
+  }
+}
+
+function deploymentVerifier(
+  client: any,
+  functionName: string,
+  expected: any,
+  response: any,
+  signal?: AbortSignal,
+): FunctionDeployVerifier {
   const marker = expected.environmentVariables[DEPLOY_MARKER];
+  const archive = acknowledgedArchiveWrite(functionName, expected, response);
+  const digest = /@sha256:([a-f0-9]{64})$/i.exec(expected.customContainerConfig?.image ?? "")?.[1]?.toLowerCase();
   return async wait => {
     const deadline = Date.now() + (wait ? 120_000 : 0);
     for (;;) {
-      const current = await readDeploymentProvider(async () =>
-        (await client.getFunction(functionName, new $fc.GetFunctionRequest({})))?.body);
+      const current = await readDeploymentProvider(signal, async () =>
+        (await getFunctionForVerification(client, functionName, signal))?.body);
       const currentEnv = current?.environmentVariables;
       const noSurplusStageOneEnv = Object.keys(currentEnv ?? {}).every(key =>
         !key.startsWith("TEAMCLU_INTERNAL_API_") || Object.hasOwn(expected.environmentVariables, key));
-      if (noSurplusStageOneEnv && functionMatchesWrite(current, expected, functionName)) {
+      // Nullable ZIP status fields are admissible only for an acknowledged
+      // write with the same provider identity and archive in both readbacks.
+      const matchesArchiveWrite = archive !== undefined && current?.functionId === archive.functionId &&
+        current?.codeChecksum === archive.checksum;
+      if (noSurplusStageOneEnv && (!archive || matchesArchiveWrite) &&
+          functionMatchesWrite(current, expected, functionName, matchesArchiveWrite)) {
         const functionId = current.functionId;
-        const digest = /@sha256:([a-f0-9]{64})$/i.exec(expected.customContainerConfig?.image ?? "")?.[1];
-        const artifactIdentity = digest?.toLowerCase() ?? current.codeChecksum;
-        if (typeof functionId === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(functionId)
-          && typeof artifactIdentity === "string" && (digest || /^[0-9]{1,20}$/.test(artifactIdentity))) {
-          if (!digest && !wait) {
-            const code = await readDeploymentProvider(async () =>
-              (await client.getFunctionCode(functionName, new $fc.GetFunctionCodeRequest({})))?.body);
+        const artifactIdentity = digest ?? current.codeChecksum;
+        if (validFunctionId(functionId) && (digest || validArchiveChecksum(artifactIdentity))) {
+          if (!digest && (archive || !wait)) {
+            const request = new $fc.GetFunctionCodeRequest({});
+            const code = await readDeploymentProvider(signal, async () => {
+              const response: any = await verificationCall(signal, () => signal
+                ? client.getFunctionCodeWithOptions(functionName, request, {}, VERIFICATION_READ_RUNTIME)
+                : client.getFunctionCode(functionName, request));
+              return response?.body;
+            });
             if (code?.checksum !== artifactIdentity) throw new Error("Function archive checksum mismatch");
           }
+          if (signal?.aborted) throw new FunctionReadbackTimeoutError();
           return { functionId, deployMarker: marker, artifactKind: digest ? "image-sha256" : "fc-zip-checksum", artifactIdentity };
         }
       }
@@ -372,10 +462,8 @@ function deploymentVerifier(client: any, functionName: string, expected: any): F
         throw new Error("Function deployment readback mismatch");
       }
       if (!wait) throw new Error("Function deployment readback mismatch");
-      if (Date.now() >= deadline) {
-        throw Object.assign(new Error("Function deployment readback timed out"), { code: "FunctionReadbackTimeout" });
-      }
-      await new Promise(resolve => setTimeout(resolve, Math.min(2_000, deadline - Date.now())));
+      if (Date.now() >= deadline) throw new FunctionReadbackTimeoutError();
+      await waitForVerificationRetry(Math.min(2_000, deadline - Date.now()), signal);
     }
   };
 }
@@ -401,9 +489,10 @@ function containsExpected(observed: any, expected: any): boolean {
   return observed === expected;
 }
 
-function functionMatchesWrite(observed: any, expected: any, functionName: string): boolean {
-  if (!observed || observed.functionName !== functionName || observed.state !== "Active"
-    || observed.lastUpdateStatus !== "Successful") return false;
+function functionMatchesWrite(observed: any, expected: any, functionName: string, allowNullStatus = false): boolean {
+  if (!observed || observed.functionName !== functionName ||
+      (observed.state !== "Active" && !(allowNullStatus && observed.state == null)) ||
+      (observed.lastUpdateStatus !== "Successful" && !(allowNullStatus && observed.lastUpdateStatus == null))) return false;
   if (!containsExpected(observed.environmentVariables, expected.environmentVariables)
     || observed.environmentVariables?.[DEPLOY_MARKER] !== expected.environmentVariables?.[DEPLOY_MARKER]) return false;
   for (const field of ["runtime", "internetAccess", "role", "handler", "memorySize", "cpu", "timeout", "diskSize"] as const) {
@@ -412,7 +501,11 @@ function functionMatchesWrite(observed: any, expected: any, functionName: string
   for (const field of ["vpcConfig", "logConfig", "customRuntimeConfig"] as const) {
     if (expected[field] !== undefined && !containsExpected(observed[field], expected[field])) return false;
   }
-  if (expected.layers !== undefined && !containsExpected(observed.layers?.map((layer: any) => layer.arn), expected.layers)) return false;
+  if (expected.layers !== undefined) {
+    const observedLayers = observed.layers ?? [];
+    if (!Array.isArray(observedLayers) ||
+        !containsExpected(observedLayers.map((layer: any) => layer?.arn), expected.layers)) return false;
+  }
   if (expected.customContainerConfig) {
     // FC does not echo registry credentials, and its generated model does not
     // expose `args`. The marker establishes this write; compare readback fields.
@@ -427,17 +520,19 @@ function functionMatchesWrite(observed: any, expected: any, functionName: string
   return true;
 }
 
-async function reconcileTimedOutWrite(client: any, functionName: string, expected: any, error: any): Promise<void> {
+async function reconcileTimedOutWrite(client: any, functionName: string, expected: any, error: any, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) throw new FunctionReadbackTimeoutError();
   if (!ambiguousWriteFailure(error)) throw error;
   for (const delay of RECONCILE_DELAYS_MS) {
-    if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+    if (delay) await waitForVerificationRetry(delay, signal);
     try {
-      const current = (await client.getFunction(functionName, new $fc.GetFunctionRequest({})))?.body;
+      const current = (await getFunctionForVerification(client, functionName, signal))?.body;
       if (functionMatchesWrite(current, expected, functionName)) return;
       if (current?.lastUpdateStatus === "Failed" && current.environmentVariables?.[DEPLOY_MARKER] === expected.environmentVariables?.[DEPLOY_MARKER]) {
         throw Object.assign(new Error("Function Compute reported the attempted function update as failed"), { code: "FunctionUpdateFailed" });
       }
     } catch (readError: any) {
+      if (signal?.aborted) throw new FunctionReadbackTimeoutError();
       if (readError?.code === "FunctionUpdateFailed") throw readError;
       // An unavailable or not-yet-created function is an unclear result, not
       // permission to issue the same write again.
@@ -455,7 +550,7 @@ function isAlreadyExists(e: any): boolean {
   return ["AlreadyExists", "TriggerAlreadyExists", "CustomDomainAlreadyExists", "DomainNameAlreadyExists"].includes(e?.code ?? e?.data?.Code);
 }
 
-async function retryOriginPropagation<T>(operation: () => Promise<T>): Promise<T> {
+async function retryOriginPropagation<T>(operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
       return await operation();
@@ -467,7 +562,7 @@ async function retryOriginPropagation<T>(operation: () => Promise<T>): Promise<T
       // cannot restart the budget indefinitely.
       const retries = code === "ConcurrentUpdateError" ? 5 : code === "TriggerNotFound" ? 3 : 0;
       if (attempt >= retries) throw e;
-      await new Promise((resolve) => setTimeout(resolve, 250 * 2 ** attempt));
+      await waitForVerificationRetry(250 * 2 ** attempt, signal);
     }
   }
 }
@@ -523,7 +618,7 @@ class OriginProviderError extends ApiError {
 }
 async function originCall<T>(operation: string, call: () => Promise<T>, currentOperation?: () => string): Promise<T> {
   try { return await call(); } catch (error) {
-    if (error instanceof OriginSecurityDrift) throw error;
+    if (error instanceof OriginSecurityDrift || error instanceof FunctionReadbackTimeoutError) throw error;
     const failure = new OriginProviderError(currentOperation?.() ?? operation, error, operation);
     console.error("[apps-fc] origin operation failed", failure.details);
     throw failure;
@@ -612,46 +707,53 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
   function codeLocation(ossObjectName: string) {
     return new $fc.InputCodeLocation({ ossBucketName: cfg.bucket, ossObjectName });
   }
-  async function functionExists(functionName: string): Promise<boolean> {
+  async function functionExists(functionName: string, signal?: AbortSignal): Promise<boolean> {
     if (cfg.resourceGroupId) {
       // A group-scoped caller gets 403 from GetFunction until the function
       // exists in its group. ListFunctions can check the group explicitly.
-      const { body } = await client.listFunctions(new $fc.ListFunctionsRequest({
+      const request = new $fc.ListFunctionsRequest({
         resourceGroupId: cfg.resourceGroupId, functionName, limit: 1,
-      }));
+      });
+      const { body }: any = await verificationCall(signal, () => signal
+        ? client.listFunctionsWithOptions(request, {}, VERIFICATION_READ_RUNTIME)
+        : client.listFunctions(request));
       if (!Array.isArray(body?.functions)) throw new Error("FC function list response is invalid");
       return body.functions.some((item: { functionName?: string }) => item?.functionName === functionName);
     }
     try {
-      await client.getFunction(functionName, new $fc.GetFunctionRequest({}));
+      await getFunctionForVerification(client, functionName, signal);
       return true;
     } catch (error) {
+      if (signal?.aborted) throw new FunctionReadbackTimeoutError();
       if (isNotFound(error)) return false;
       throw error;
     }
   }
-  async function writeHttpTrigger<T>(stage: string, functionName: string, triggerConfig: string, verify: () => Promise<T>): Promise<T> {
+  async function writeHttpTrigger<T>(
+    stage: string, functionName: string, triggerConfig: string, verify: () => Promise<T>, signal?: AbortSignal,
+  ): Promise<T> {
     let operation = "createTrigger";
     return originCall(stage, () => retryOriginPropagation(async () => {
       operation = "createTrigger";
       try {
-        await client.createTrigger(functionName, new $fc.CreateTriggerRequest({
+        await verificationCall(signal, () => client.createTrigger(functionName, new $fc.CreateTriggerRequest({
           body: new $fc.CreateTriggerInput({ triggerName: "http", triggerType: "http", triggerConfig }),
-        }));
+        })));
       } catch (e) {
         if (!isAlreadyExists(e)) throw e;
         operation = "updateTrigger";
-        await client.updateTrigger(functionName, "http", new $fc.UpdateTriggerRequest({ body: new $fc.UpdateTriggerInput({ triggerConfig }) }));
+        await verificationCall(signal, () => client.updateTrigger(functionName, "http",
+          new $fc.UpdateTriggerRequest({ body: new $fc.UpdateTriggerInput({ triggerConfig }) })));
       }
       operation = "getTrigger";
       return verify();
-    }), () => operation);
+    }, signal), () => operation);
   }
 
-  async function readPrivateTrigger(functionName: string, target: OriginTarget): Promise<string> {
+  async function readPrivateTrigger(functionName: string, target: OriginTarget, signal?: AbortSignal): Promise<string> {
     const config = requireOriginConfig(cfg);
     resolveAppFunctionName({ ...target, fcFunctionName: functionName });
-    const trigger = await client.getTrigger(functionName, "http");
+    const trigger: any = await verificationCall(signal, () => client.getTrigger(functionName, "http"));
     const actual = jsonObject(trigger?.body?.triggerConfig);
     const auth = jsonObject(actual?.authConfig);
     const fields = jwtDrift(actual?.authType, auth && {
@@ -668,6 +770,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
     functionName: string,
     allowCustomDomain: (domain: string) => Promise<boolean>,
     drift?: string[],
+    signal?: AbortSignal,
   ): Promise<void> {
     const fields = drift ?? [];
     // Lists are account scoped: scan every page, match routes, and never mutate aliases.
@@ -675,7 +778,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
       let token: string | undefined;
       const seen = new Set<string>();
       do {
-        const response = await originCall(operation, () => request(token));
+        const response = await originCall(operation, () => verificationCall(signal, () => request(token)));
         const items = response?.body?.[field], next = response?.body?.nextToken;
         if (!Array.isArray(items) || (next !== undefined && next !== null && typeof next !== "string")) throw new OriginProviderError(operation);
         for (const item of items) await visit(item);
@@ -705,7 +808,8 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
   return {
     async ensureFunction(functionName: string, args: EnsureFunctionArgs): Promise<void | FunctionDeployVerifier> {
       const tagEnvironment = cfg.tagEnvironment;
-      if (!await functionExists(functionName)) {
+      const signal = args.verifyDeployment ? args.verificationSignal : undefined;
+      if (!await functionExists(functionName, signal)) {
         const body = new $fc.CreateFunctionInput({
           environmentVariables: { ...args.env, [DEPLOY_MARKER]: randomBytes(16).toString("hex") },
           functionName,
@@ -720,11 +824,15 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
           ...functionLogInput(cfg.logs?.()),
           ...(tagEnvironment ? { tags: [new $fc.Tag({ key: "t-env", value: tagEnvironment })] } : {}),
         });
-        try { await client.createFunctionWithOptions(new $fc.CreateFunctionRequest({
-          body,
-        }), {}, FUNCTION_WRITE_RUNTIME); }
-        catch (error) { await reconcileTimedOutWrite(client, functionName, body, error); }
-        return args.verifyDeployment ? deploymentVerifier(client, functionName, body) : undefined;
+        let response;
+        try {
+          response = await verificationCall(signal, () => client.createFunctionWithOptions(
+            new $fc.CreateFunctionRequest({ body }), {}, FUNCTION_WRITE_RUNTIME,
+          ));
+        } catch (error) {
+          await reconcileTimedOutWrite(client, functionName, body, error, signal);
+        }
+        return args.verifyDeployment ? deploymentVerifier(client, functionName, body, response, signal) : undefined;
       }
       return this.updateFunctionCode(functionName, args);
     },
@@ -747,9 +855,16 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
         ...functionNetworkInput(cfg.vpc),
         ...functionLogInput(cfg.logs?.()),
       });
-      try { await client.updateFunctionWithOptions(functionName, new $fc.UpdateFunctionRequest({ body }), {}, FUNCTION_WRITE_RUNTIME); }
-      catch (error) { await reconcileTimedOutWrite(client, functionName, body, error); }
-      return args.verifyDeployment ? deploymentVerifier(client, functionName, body) : undefined;
+      const signal = args.verifyDeployment ? args.verificationSignal : undefined;
+      let response;
+      try {
+        response = await verificationCall(signal, () => client.updateFunctionWithOptions(
+          functionName, new $fc.UpdateFunctionRequest({ body }), {}, FUNCTION_WRITE_RUNTIME,
+        ));
+      } catch (error) {
+        await reconcileTimedOutWrite(client, functionName, body, error, signal);
+      }
+      return args.verifyDeployment ? deploymentVerifier(client, functionName, body, response, signal) : undefined;
     },
     /**
      * Wait until Function Compute can actually serve the function just written.
@@ -792,19 +907,20 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
      * unchanged app makes no write; the scaling config belongs to the LATEST
      * qualifier, which is what the HTTP trigger serves.
      */
-    async setMinInstances(functionName: string, minInstances: number): Promise<{ changed: boolean }> {
+    async setMinInstances(functionName: string, minInstances: number, signal?: AbortSignal): Promise<{ changed: boolean }> {
       let current: number | undefined;
       try {
-        const body = (await client.getScalingConfig(functionName, new $fc.GetScalingConfigRequest({ qualifier: "LATEST" }))).body;
+        const { body }: any = await verificationCall(signal, () =>
+          client.getScalingConfig(functionName, new $fc.GetScalingConfigRequest({ qualifier: "LATEST" })));
         current = typeof body?.minInstances === "number" ? body.minInstances : undefined;
       } catch (e) {
         if (!isNotFound(e)) throw e;
       }
       if ((current ?? 0) === minInstances) return { changed: false };
-      await client.putScalingConfig(functionName, new $fc.PutScalingConfigRequest({
+      await verificationCall(signal, () => client.putScalingConfig(functionName, new $fc.PutScalingConfigRequest({
         qualifier: "LATEST",
         body: new $fc.PutScalingConfigInput({ minInstances }),
-      }));
+      })));
       return { changed: true };
     },
     async deleteFunction(functionName: string): Promise<void> {
@@ -821,16 +937,16 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
         if (!isNotFound(e)) throw e;
       }
     },
-    async ensureHttpTrigger(functionName: string): Promise<{ internetUrlDisabled: true }> {
+    async ensureHttpTrigger(functionName: string, signal?: AbortSignal): Promise<{ internetUrlDisabled: true }> {
       requireOriginConfig(cfg);
       return writeHttpTrigger("ensureHttpTrigger", functionName, JSON.stringify({ authType: "anonymous", disableURLInternet: true, methods: HTTP_METHODS }), async () => {
-        const trigger = await client.getTrigger(functionName, "http");
+        const trigger: any = await verificationCall(signal, () => client.getTrigger(functionName, "http"));
         if (jsonObject(trigger?.body?.triggerConfig)?.disableURLInternet !== true) throw driftError(["disableURLInternet"]);
         return { internetUrlDisabled: true };
-      });
+      }, signal);
     },
 
-    async ensurePrivateOrigin(functionName: string, target: OriginTarget): Promise<string> {
+    async ensurePrivateOrigin(functionName: string, target: OriginTarget, signal?: AbortSignal): Promise<string> {
       const config = requireOriginConfig(cfg);
       resolveAppFunctionName({ ...target, fcFunctionName: functionName });
       const jwt = jwtInfo(config, target);
@@ -839,11 +955,11 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
         disableURLInternet: true,
         methods: HTTP_METHODS,
         authConfig: { JWKS: jwt.jwks, TokenLookup: jwt.tokenLookup, ClaimPassBy: jwt.claimPassBy },
-      }), () => readPrivateTrigger(functionName, target));
+      }), () => readPrivateTrigger(functionName, target, signal), signal);
       // Hangzhou's private list call can time out while the function has no
       // trigger. Write the JWT-only private trigger first, then audit every
       // entrypoint before publishing the URL.
-      await verifyExtraEntrypoints(functionName, async () => false);
+      await verifyExtraEntrypoints(functionName, async () => false, undefined, signal);
       return endpoint;
     },
 
@@ -872,7 +988,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
     },
 
     /** Configure only the current app's controlled domain, then verify all target mappings. */
-    async ensureCustomDomain(functionName: string, domainName: string, target: OriginTarget): Promise<string> {
+    async ensureCustomDomain(functionName: string, domainName: string, target: OriginTarget, signal?: AbortSignal): Promise<string> {
       const config = requireOriginConfig(cfg);
       assertOriginTarget(config, domainName, target);
       resolveAppFunctionName({ ...target, fcFunctionName: functionName });
@@ -885,30 +1001,34 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
       await originCall("ensureCustomDomain", () => retryOriginPropagation(async () => {
         operation = "createCustomDomain";
         try {
-          await client.createCustomDomain(new $fc.CreateCustomDomainRequest({ body: new $fc.CreateCustomDomainInput({ domainName, ...body }) }));
+          await verificationCall(signal, () => client.createCustomDomain(
+            new $fc.CreateCustomDomainRequest({ body: new $fc.CreateCustomDomainInput({ domainName, ...body }) })));
         } catch (e) {
           if (!isAlreadyExists(e)) throw e;
           operation = "updateCustomDomain";
-          await client.updateCustomDomain(domainName, new $fc.UpdateCustomDomainRequest({ body: new $fc.UpdateCustomDomainInput(body) }));
+          await verificationCall(signal, () => client.updateCustomDomain(domainName,
+            new $fc.UpdateCustomDomainRequest({ body: new $fc.UpdateCustomDomainInput(body) })));
         }
-      }), () => operation);
-      const summary = await this.readOriginSecurity(functionName, domainName, target);
+      }, signal), () => operation);
+      const summary = await this.readOriginSecurity(functionName, domainName, target, signal);
       if (summary.status !== "protected") throw driftError(summary.driftFields);
       return `http://${domainName}`;
     },
 
     /** Read-only; never return provider config, symmetric JWKS, request objects or PEM. */
-    async readOriginSecurity(functionName: string, domainName: string, target: OriginTarget): Promise<OriginSecuritySummary> {
+    async readOriginSecurity(functionName: string, domainName: string, target: OriginTarget, signal?: AbortSignal): Promise<OriginSecuritySummary> {
       const summary: OriginSecuritySummary = { status: "unavailable", internetUrlDisabled: null, customDomainAuth: "unknown", httpsOnly: null, driftFields: [] };
       try {
         const config = requireOriginConfig(cfg);
         assertOriginTarget(config, domainName, target);
         resolveAppFunctionName({ ...target, fcFunctionName: functionName });
-        const trigger: any = await originCall("getTrigger", () => client.getTrigger(functionName, "http"));
+        const trigger: any = await originCall("getTrigger", () =>
+          verificationCall(signal, () => client.getTrigger(functionName, "http")));
         const disabled = jsonObject(trigger?.body?.triggerConfig)?.disableURLInternet;
         summary.internetUrlDisabled = typeof disabled === "boolean" ? disabled : null;
         if (disabled !== true) summary.driftFields.push("disableURLInternet");
-        const domain: any = await originCall("getCustomDomain", () => client.getCustomDomain(domainName));
+        const domain: any = await originCall("getCustomDomain", () =>
+          verificationCall(signal, () => client.getCustomDomain(domainName)));
         const auth = domain?.body?.authConfig?.authType;
         summary.customDomainAuth = auth === "jwt" ? "jwt" : auth === "anonymous" ? "none" : "unknown";
         summary.httpsOnly = domain?.body?.protocol ? domain.body.protocol === "HTTPS" : null;
@@ -916,12 +1036,14 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
 
         await verifyExtraEntrypoints(functionName, async domain => {
           if (domain === domainName) return true;
-          const alias: any = await originCall("getCustomDomain", () => client.getCustomDomain(domain));
+          const alias: any = await originCall("getCustomDomain", () =>
+            verificationCall(signal, () => client.getCustomDomain(domain)));
           return domainDrift(alias?.body, functionName, config, target, true).length === 0;
-        }, summary.driftFields);
+        }, summary.driftFields, signal);
         summary.driftFields = [...new Set(summary.driftFields)];
         summary.status = summary.driftFields.length ? "drift" : "protected";
       } catch (error) {
+        if (error instanceof FunctionReadbackTimeoutError) throw error;
         summary.status = "unavailable";
         summary.driftFields.push(error instanceof OriginProviderError ? error.operation : "originAuth");
         summary.driftFields = [...new Set(summary.driftFields)];
