@@ -11,7 +11,7 @@ import { ApiError } from "../http-utils.js";
 import { open, seal } from "../provisioning/app-secrets.js";
 import { readAllowedHosts, sendHttps } from "./outbound.js";
 import { makeApprovalService, type ApprovalStore, type CallerIdentity, type RequestRow } from "./service.js";
-import { readActionCode, readActionWrite, readConnectionWrite } from "./validation.js";
+import { readActionCode, readActionWrite, readConnectionWrite, stableJson } from "./validation.js";
 
 export const APPROVAL_CONNECTION_SECRET_KIND = "approval_connection_secret";
 
@@ -139,7 +139,7 @@ export function makeApprovalsRepo(host: Host) {
         let q = c.from("approval_requests").select("*").eq("team_id", teamId);
         if (opts.statuses) q = q.in("status", opts.statuses);
         const page = rows<RequestRow[]>(
-          await q.order("created_at", { ascending: false }).range(from, from + pageSize - 1),
+          await q.order("created_at", { ascending: false }).order("id", { ascending: false }).range(from, from + pageSize - 1),
         ) ?? [];
         list.push(...page);
         if (page.length < pageSize) break;
@@ -266,8 +266,8 @@ export function makeApprovalsRepo(host: Host) {
         );
       } else {
         const executionChanged =
-          JSON.stringify([existing.params_schema, existing.connection_id, existing.read_request, existing.write_request]) !==
-          JSON.stringify([w.params, w.connectionId, w.readRequest, w.writeRequest]);
+          stableJson([existing.params_schema, existing.connection_id, existing.read_request, existing.write_request]) !==
+          stableJson([w.params, w.connectionId, w.readRequest, w.writeRequest]);
         row = rows<any>(
           await c.from("approval_actions").update({
             ...fields,

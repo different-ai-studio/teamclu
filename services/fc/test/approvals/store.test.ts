@@ -13,13 +13,31 @@ function fakeDb(
   opts: { maxRows?: number; failWrite?: (table: string, op: string, row: any) => boolean } = {},
 ) {
   const writes: Array<{ table: string; op: string; row: any }> = [];
+  const reads: Array<{ table: string; rows: any[] }> = [];
   const maxRows = opts.maxRows ?? null;
+  let querySeq = 0;
   function from(table: string) {
     let rows = [...(tables[table] ?? [])];
     let pending: { op: string; row: any } | null = null;
     let limitN: number | null = null;
     let rangeFrom: number | null = null;
     let rangeTo: number | null = null;
+    const orderKeys: Array<{ k: string; ascending: boolean }> = [];
+    const applyOrder = () => {
+      if (!orderKeys.length) return;
+      const hasId = orderKeys.some((o) => o.k === "id");
+      // PostgREST does not promise a stable order for equal keys. Flip ties
+      // across queries unless the store adds a unique id tiebreaker.
+      if (!hasId && querySeq % 2 === 1) rows = [...rows].reverse();
+      rows = [...rows].sort((a, b) => {
+        for (const { k, ascending } of orderKeys) {
+          const dir = ascending ? 1 : -1;
+          if (a[k] < b[k]) return -dir;
+          if (a[k] > b[k]) return dir;
+        }
+        return 0;
+      });
+    };
     const applyPending = () => {
       if (!pending) return null;
       if (opts.failWrite?.(table, pending.op, pending.row)) {
@@ -45,10 +63,12 @@ function fakeDb(
       return null;
     };
     const resultRows = () => {
+      applyOrder();
       let out = rows;
       if (rangeFrom != null && rangeTo != null) out = out.slice(rangeFrom, rangeTo + 1);
       if (limitN != null) out = out.slice(0, limitN);
       if (maxRows != null) out = out.slice(0, maxRows);
+      if (!pending) reads.push({ table, rows: out });
       return out;
     };
     const q: any = {
@@ -56,9 +76,8 @@ function fakeDb(
       eq: (k: string, v: unknown) => ((rows = rows.filter((r) => r[k] === v)), q),
       neq: (k: string, v: unknown) => ((rows = rows.filter((r) => r[k] !== v)), q),
       in: (k: string, vs: unknown[]) => ((rows = rows.filter((r) => vs.includes(r[k]))), q),
-      order: (k: string, opts?: { ascending?: boolean }) => {
-        const dir = opts?.ascending === false ? -1 : 1;
-        rows = [...rows].sort((a, b) => (a[k] < b[k] ? -dir : a[k] > b[k] ? dir : 0));
+      order: (k: string, orderOpts?: { ascending?: boolean }) => {
+        orderKeys.push({ k, ascending: orderOpts?.ascending !== false });
         return q;
       },
       limit: (n: number) => ((limitN = n), q),
@@ -67,6 +86,7 @@ function fakeDb(
       update: (row: any) => ((pending = { op: "update", row }), q),
       delete: () => ((pending = { op: "delete", row: null }), q),
       maybeSingle: async () => {
+        querySeq += 1;
         const failed = applyPending();
         if (failed) return failed;
         return { data: resultRows()[0] ?? null, error: null };
@@ -74,6 +94,7 @@ function fakeDb(
       single: async () => q.maybeSingle(),
       then: (resolve: any, reject: any) => {
         try {
+          querySeq += 1;
           const failed = applyPending();
           if (failed) return resolve(failed);
           resolve({ data: resultRows(), error: null });
@@ -86,6 +107,7 @@ function fakeDb(
   }
   return {
     writes,
+    reads,
     tables,
     client: {
       from,
@@ -307,4 +329,62 @@ test("a version-bump failure does not change the connection base url", async () 
     }),
   );
   assert.equal(db.tables.approval_connections[0].base_url, "https://crm.example.com");
+});
+
+test("listRequests returns every equal-timestamp row once across a page boundary", async () => {
+  const createdAt = "2026-12-24T12:00:00.000Z";
+  const requests = [];
+  for (let i = 0; i < 1001; i++) {
+    requests.push(pendingRequest(`req-${String(i).padStart(4, "0")}`, "act-ok", createdAt));
+  }
+  const { repo, db } = repoFor(
+    "member",
+    "member",
+    {
+      approval_actions: [
+        { id: "act-ok", team_id: "t-1", code: "customer.update_phone", name: "修改客户手机号", status: "active" },
+      ],
+      approval_requests: requests,
+    },
+    { approval_member_reason: () => null },
+    { maxRows: 1000 },
+  );
+  await repo.listApprovalRequests("t-1", "to_approve");
+  const pages = db.reads.filter((r) => r.table === "approval_requests");
+  const seen = pages.flatMap((r) => r.rows.map((row) => row.id));
+  assert.equal(seen.length, 1001);
+  assert.equal(new Set(seen).size, 1001);
+  for (const row of requests) assert.equal(seen.includes(row.id), true);
+});
+
+test("saving the same execution config with different key order does not bump version", async () => {
+  const connectionId = "11111111-1111-4111-8111-111111111111";
+  const { repo, db } = repoFor("member", "admin", {
+    approval_connections: [{
+      id: connectionId, team_id: "t-1", name: "客户系统", base_url: "https://crm.example.com",
+      auth_header: "Authorization", secret_ciphertext: "x", status: "active",
+    }],
+    approval_actions: [{
+      id: "act-1", team_id: "t-1", code: "customer.update_phone", name: "修改客户手机号",
+      connection_id: connectionId, version: 1, status: "active",
+      params_schema: [
+        { required: true, type: "string", label: "客户编号", name: "customerId" },
+        { required: true, type: "string", label: "新手机号", name: "phone" },
+      ],
+      read_request: { fields: { phone: "phone" }, path: "/customers/{customerId}", method: "GET" },
+      write_request: { body: { phone: "{phone}" }, path: "/customers/{customerId}", method: "PATCH" },
+    }],
+  });
+  const out: any = await repo.putApprovalAction("t-1", "customer.update_phone", {
+    name: "修改客户手机号",
+    connectionId,
+    params: [
+      { name: "customerId", label: "客户编号", type: "string", required: true },
+      { name: "phone", label: "新手机号", type: "string", required: true },
+    ],
+    readRequest: { method: "GET", path: "/customers/{customerId}", fields: { phone: "phone" } },
+    writeRequest: { method: "PATCH", path: "/customers/{customerId}", body: { phone: "{phone}" } },
+  });
+  assert.equal(out.version, 1);
+  assert.equal(db.tables.approval_actions[0].version, 1);
 });
