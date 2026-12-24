@@ -49,6 +49,7 @@ language plpgsql
 security definer
 set search_path to 'amux', 'public', 'auth', 'extensions'
 as $function$
+#variable_conflict use_column
 declare
   v_provider    text := lower(coalesce(btrim(p_provider), ''));
   v_tenant_id   text := coalesce(btrim(p_tenant_id), '');
@@ -128,12 +129,12 @@ begin
      and i.subject = v_subject and i.org_id = v_org;
 
   if v_id is not null then
-    update amux.sso_identities set last_login_at = now()
-     where provider = v_provider and tenant_id = v_tenant_id
-       and subject = v_subject and org_id = v_org;
+    update amux.sso_identities i set last_login_at = now()
+     where i.provider = v_provider and i.tenant_id = v_tenant_id
+       and i.subject = v_subject and i.org_id = v_org;
 
     if v_mobile is not null and coalesce(btrim(v_existing_mobile), '') = '' then
-      update public.users set mobile = v_mobile where id = v_id;
+      update public.users u set mobile = v_mobile where u.id = v_id;
     end if;
 
     return query select v_id, v_org, false;
@@ -141,9 +142,9 @@ begin
   end if;
 
   -- Drop any stale link whose identity row was deleted before minting afresh.
-  delete from amux.sso_identities
-   where provider = v_provider and tenant_id = v_tenant_id
-     and subject = v_subject and org_id = v_org;
+  delete from amux.sso_identities i
+   where i.provider = v_provider and i.tenant_id = v_tenant_id
+     and i.subject = v_subject and i.org_id = v_org;
 
   v_name := coalesce(nullif(btrim(p_nickname), ''),
     case v_provider when 'betly' then 'Betly 用户' else 'SSO' end
