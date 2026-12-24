@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { LogIn, Package, QrCode } from 'lucide-react'
+import { ArrowLeft, LogIn, Package, QrCode } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import {
@@ -226,10 +226,14 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
   const create = useTeamShareBrowserStore((s) => s.createCapabilityPack)
   const skillRegistry = useTeamShareBrowserStore((s) => s.skillRegistry)
   const loadSection = useTeamShareBrowserStore((s) => s.loadSection)
+  const openDetail = useTeamShareBrowserStore((s) => s.openDetail)
   const { canManageTeam } = useTeamPermissions()
   const pack = React.useMemo((): CapabilityPack | null => {
     if (catalogPack) return catalogPack
     if (!packsLoaded) return null
+    // Pending official packs are an admin catalog row. Members must not open
+    // a pack the team has not added.
+    if (!canManageTeam) return null
     const resolved = resolveBuiltinCapabilityPack(slug, skillRegistry)
     if (!resolved?.pack.displayName) return null
     return {
@@ -246,7 +250,7 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
       createdAt: null,
       updatedAt: null,
     }
-  }, [catalogPack, packsLoaded, slug, skillRegistry])
+  }, [catalogPack, packsLoaded, slug, skillRegistry, canManageTeam])
   const pendingCatalog = pack != null && isPendingBuiltinPack(pack)
   const noteProbes = useCapabilityPackAuthStore((s) => s.noteProbes)
   const openAuth = useCapabilityPackAuthStore((s) => s.open)
@@ -314,6 +318,16 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto">
       <div className="flex items-center gap-3 border-b border-border px-5 py-3">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="h-7 w-7"
+          onClick={() => openDetail({ kind: 'pack-catalog' })}
+          title={t('common.back', '返回')}
+        >
+          <ArrowLeft className="h-4 w-4" />
+        </Button>
         <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
           <Package className="h-[17px] w-[17px]" />
         </span>
@@ -668,8 +682,9 @@ function TemplateSkillGaps({
 
 export function CapabilityPackCreate() {
   const { t } = useTranslation()
+  const { canManageTeam } = useTeamPermissions()
   const create = useTeamShareBrowserStore((s) => s.createCapabilityPack)
-  const clearDetail = useTeamShareBrowserStore((s) => s.clearDetail)
+  const openDetail = useTeamShareBrowserStore((s) => s.openDetail)
   const skillRegistry = useTeamShareBrowserStore((s) => s.skillRegistry)
   const loadSection = useTeamShareBrowserStore((s) => s.loadSection)
   const [slug, setSlug] = React.useState('')
@@ -690,6 +705,14 @@ export function CapabilityPackCreate() {
   React.useEffect(() => {
     void loadSection('skills', { force: true })
   }, [loadSection])
+
+  if (!canManageTeam) {
+    return (
+      <div className="px-6 py-10 text-[13px] text-muted-foreground">
+        {t('teamShare.packsAdminOnly', 'Only a team owner or admin can add a pack. Members install it for themselves.')}
+      </div>
+    )
+  }
 
   async function submit(input: CapabilityPackWrite): Promise<boolean> {
     setBusy(true)
@@ -857,7 +880,7 @@ export function CapabilityPackCreate() {
           <Button type="submit" disabled={busy}>
             {t('teamShare.packsSave', 'Add to team')}
           </Button>
-          <Button type="button" variant="ghost" onClick={() => clearDetail()}>
+          <Button type="button" variant="ghost" onClick={() => openDetail({ kind: 'pack-catalog' })}>
             {t('common.cancel', 'Cancel')}
           </Button>
         </div>
