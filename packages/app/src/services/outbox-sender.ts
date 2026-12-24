@@ -28,7 +28,13 @@ import {
 import { bumpSessionListLastMessage } from "@/lib/session/session-list-preview";
 import { maybeAutoTitleSessionFromFirstMessage } from "@/lib/session/session-auto-title";
 import { useSessionListStore } from "@/stores/session-list-store";
-import { permanentSendRejection } from "@/lib/messages/send-rejection";
+import {
+  describeSendRejection,
+  permanentSendRejection,
+  type SendRejection,
+} from "@/lib/messages/send-rejection";
+import { composerDraftKey, useComposerDraftStore } from "@/stores/composer-draft-store";
+import { takeSentDraft, useAgentNotPermittedStore } from "@/stores/agent-not-permitted-store";
 import i18n from "@/lib/i18n";
 
 const TICK_MS = 1000;
@@ -208,6 +214,24 @@ async function attemptSend(
   });
 }
 
+/**
+ * Nothing was written, so the typed text goes back to the composer — unless the
+ * user has started on something else there since — and the reason sits above
+ * it. A replay after a restart has no typed text to give back; its bubble still
+ * shows the failure.
+ */
+function keepRefusedDraft(entry: OutboxEntry, refusal: NonNullable<SendRejection["agentNotPermitted"]>): void {
+  const typed = takeSentDraft(entry.messageId);
+  const key = composerDraftKey(entry.sessionId);
+  const drafts = useComposerDraftStore.getState();
+  if (typed && !drafts.text(key).trim()) drafts.setText(key, typed);
+  useAgentNotPermittedStore.getState().show(entry.sessionId, {
+    messageId: entry.messageId,
+    agentIds: refusal.agentIds,
+    agentNames: refusal.agentNames,
+  });
+}
+
 /** Say it once, where the user is looking. Never fails a send attempt. */
 async function notifySendRejected(reason: string): Promise<void> {
   try {
@@ -259,13 +283,14 @@ async function attempt(entry: OutboxEntry): Promise<void> {
       willRetry: !rejection && nextAttempt < OUTBOX_MAX_ATTEMPTS,
     });
     if (rejection) {
-      const reason = i18n.t(rejection.key, rejection.fallback);
+      const reason = describeSendRejection(rejection, (key, options) => i18n.t(key, options));
       await store.updateState(entry.messageId, {
         state: "failed",
         attemptCount: nextAttempt,
         lastError: reason,
         nextAttemptAt: null,
       });
+      if (rejection.agentNotPermitted) keepRefusedDraft(entry, rejection.agentNotPermitted);
       // The bubble's dot carries the reason too, but it is 14px in the corner
       // of a message the user already stopped watching.
       void notifySendRejected(reason);

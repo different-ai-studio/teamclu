@@ -1468,7 +1468,9 @@
       "goodResponse": "Good response",
       "poorResponse": "Poor response"
     },
-    "openAgentSettings": "Open agent settings"
+    "openAgentSettings": "Open agent settings",
+    "agentNotPermitted": "You don't have permission to use {{agentNames}}",
+    "agentNamesSeparator": ", "
   },
   "onboarding": {
     "common": {
@@ -3029,11 +3031,6 @@
       "endpointOpenFailed": "Could not reach the local service.",
       "endpointUnavailable": "The local service is not running, so it has no port yet.",
       "ownerOnly": "Only the agent owner can edit profile and access settings.",
-      "accessTitle": "Member access",
-      "accessDesc": "Rows are read from this local agent's access settings.",
-      "addAccess": "Add",
-      "selectMember": "Select member",
-      "noAccess": "No member access rows yet.",
       "mqttSection": "MQTT connection",
       "mqttStatus": "Status",
       "mqttConnected": "Connected",
@@ -4314,6 +4311,30 @@
       "documentLibraryActorAudience": "Still granted by member.",
       "documentLibraryWriters": "Everyone can read. Can modify: {{roles}}",
       "writersCount": "Everyone can read. {{count}} member(s) can modify."
+    },
+    "agentAccess": {
+      "title": "Who can use this agent",
+      "description": "Decide who in the team can @mention it or start a session with it.",
+      "modeEveryone": "Everyone in the team",
+      "modeRestricted": "Specific members and roles",
+      "everyoneHint": "Everyone in the team can use it. Only the members and roles who can manage it are listed below.",
+      "restrictedHint": "Only the members and roles below can use it.",
+      "rolesTitle": "Roles",
+      "membersTitle": "Members",
+      "teamOwnerAlways": "Team owners can always use it",
+      "noRoles": "This team has no roles to choose from yet.",
+      "inactiveRole": "Inactive",
+      "ownerTag": "Owner",
+      "levelPrompt": "Can use",
+      "levelAdmin": "Can manage",
+      "selectMember": "Select a member",
+      "addMember": "Add member",
+      "addManager": "Add manager",
+      "readOnly": "Only the agent's owner and managers can change this",
+      "personalOnly": "Only you",
+      "personalHint": "This is a personal agent, so only you can use it. Share it with the team first to let others use it.",
+      "saved": "Saved",
+      "menuEntry": "Access"
     }
   },
   "knowledgeReview": {

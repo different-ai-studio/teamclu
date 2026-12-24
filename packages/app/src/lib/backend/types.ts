@@ -869,17 +869,28 @@ export interface ConnectedAgentRow extends ActorDirectoryEntry {
   permission_level?: string | null;
   visibility?: string | null;
   is_owner?: boolean | null;
+  /** The caller may edit who can use this agent (owner, its managers, team owner/admin). */
+  can_manage?: boolean | null;
 }
 
-export interface AgentAccessBackendRow {
-  id: string;
+export type AgentAccessLevel = "prompt" | "admin";
+
+/** `GET /v1/agents/:id/access-policy` — readable by the agent's managers only. */
+export interface AgentAccessPolicy {
   agentId: string;
-  memberId: string;
-  memberName: string;
-  permissionLevel: "view" | "prompt" | "admin";
-  grantedByMemberId: string | null;
-  createdAt: string;
-  updatedAt: string;
+  visibility: "personal" | "team";
+  mode: "everyone" | "restricted";
+  owner: { actorId: string; displayName: string | null };
+  members: Array<{ actorId: string; displayName: string | null; level: AgentAccessLevel }>;
+  roles: Array<{ roleId: string; code: string; name: string; status: string; level: AgentAccessLevel }>;
+  canEdit: boolean;
+}
+
+/** `PUT /v1/agents/:id/access-policy` — replaces the whole grant set. */
+export interface AgentAccessPolicyUpdate {
+  mode: "everyone" | "restricted";
+  members: Array<{ actorId: string; level: AgentAccessLevel }>;
+  roles: Array<{ roleId: string; level: AgentAccessLevel }>;
 }
 
 export interface TeamMemberOptionBackendRow {
@@ -974,17 +985,11 @@ export interface ActorsBackend {
     defaultAgentType?: string | null;
     defaultWorkspaceId?: string | null;
   }): Promise<void>;
-  listAgentAccess(agentId: string): Promise<AgentAccessBackendRow[]>;
+  getAgentAccessPolicy(agentId: string): Promise<AgentAccessPolicy>;
+  setAgentAccessPolicy(agentId: string, update: AgentAccessPolicyUpdate): Promise<AgentAccessPolicy>;
   listTeamMembersForAccess(teamId: string): Promise<TeamMemberOptionBackendRow[]>;
   /** Members and agents of the team, for the app access picker. */
   listTeamActorsForAppAccess(teamId: string): Promise<AppAccessCandidate[]>;
-  upsertAgentAccess(input: {
-    agentId: string;
-    memberId: string;
-    permissionLevel: "view" | "prompt" | "admin";
-    grantedByMemberId: string | null;
-  }): Promise<void>;
-  removeAgentAccess(accessId: string): Promise<void>;
   makeAgentPersonal(agentActorId: string): Promise<void>;
   /** Returns the calling member's default agent id for a team (null if unset). */
   getMemberDefaultAgent(teamId: string): Promise<string | null>;

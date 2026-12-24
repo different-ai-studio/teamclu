@@ -2450,6 +2450,7 @@ function removeParticipantFixture({
   actors = [] as any[],
   callerActors = [] as any[],
   publish = null as null | ((topic: string, body: string) => Promise<void>),
+  judgedLevel = null as string | null,
 } = {}) {
   const callerCalls: any[] = [];
   const adminCalls: any[] = [];
@@ -2473,6 +2474,9 @@ function removeParticipantFixture({
       actors,
     },
   });
+  const rpc = admin.rpc.bind(admin);
+  admin.rpc = async (name: string, args: any) =>
+    name === "check_agent_permission" ? { data: judgedLevel, error: null } : rpc(name, args);
   const repo = createRepo(caller, {
     createServiceRoleClient: () => admin,
     ...(publish ? { publishSessionParticipantInbox: publish } : {}),
@@ -2506,6 +2510,31 @@ test("removeSessionParticipant lets the agent's owner or an admin remove it", as
   });
   await admin.repo.removeSessionParticipant("session-1", "agent-1");
   assert.equal(admin.deletes(admin.adminCalls).length, 1);
+});
+
+test("removeSessionParticipant lets a member holding admin through an org role remove the agent", async () => {
+  const f = removeParticipantFixture({
+    callerId: "member-9",
+    actors: [{ id: "member-9", actor_type: "member" }],
+    judgedLevel: "admin",
+  });
+  await f.repo.removeSessionParticipant("session-1", "agent-1");
+  assert.equal(f.deletes(f.adminCalls).length, 1);
+});
+
+test("removeSessionParticipant does not let an agent act for another through its owner's level", async () => {
+  // Under D7 the judgment rates an agent at its owner's level; that is for
+  // using the other agent, not for speaking as it.
+  const f = removeParticipantFixture({
+    callerId: "agent-9",
+    actors: [{ id: "agent-9", actor_type: "agent" }],
+    judgedLevel: "admin",
+  });
+  await assert.rejects(
+    () => f.repo.removeSessionParticipant("session-1", "agent-1"),
+    (err: any) => err.statusCode === 403,
+  );
+  assert.equal(f.deletes(f.adminCalls).length, 0);
 });
 
 test("removeSessionParticipant refuses a member who neither created the session nor speaks for the agent", async () => {
