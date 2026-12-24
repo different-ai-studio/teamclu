@@ -214,6 +214,33 @@ test("stacked large bounded repeats cannot stall param matching", { timeout: 200
   assert.ok(Date.now() - started < 100, "stacked bounded-repeat match must finish quickly");
 });
 
+test("dot-segment param values are rejected", () => {
+  const schema = [
+    { name: "customerId", label: "客户编号", type: "string" as const, required: true },
+    { name: "phone", label: "新手机号", type: "string" as const, required: true },
+  ];
+  assert.throws(() => readParams(schema, { customerId: ".", phone: "13900000000" }), /customerId/);
+  assert.throws(() => readParams(schema, { customerId: "..", phone: "13900000000" }), /customerId/);
+  assert.deepEqual(readParams(schema, { customerId: "x..", phone: "13900000000" }), {
+    customerId: "x..",
+    phone: "13900000000",
+  });
+});
+
+test("a path placeholder must name a required param", () => {
+  assert.throws(
+    () =>
+      readActionWrite({
+        ...action,
+        params: [
+          { name: "customerId", label: "客户编号", type: "string", required: false },
+          { name: "phone", label: "新手机号", type: "string", required: true, pattern: "1[0-9]{10}" },
+        ],
+      }),
+    /required|path|customerId/,
+  );
+});
+
 test("an out-of-range unicode escape is rejected and does not match A", () => {
   const escaped = {
     ...action,

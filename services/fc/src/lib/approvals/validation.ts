@@ -377,7 +377,7 @@ function placeholders(s: string): string[] {
   return [...s.matchAll(PLACEHOLDER_RE)].map((m) => m[1]);
 }
 
-function readPath(raw: unknown, field: string, names: Set<string>): string {
+function readPath(raw: unknown, field: string, names: Set<string>, required: Set<string>): string {
   if (
     typeof raw !== "string" ||
     !raw.startsWith("/") ||
@@ -388,7 +388,10 @@ function readPath(raw: unknown, field: string, names: Set<string>): string {
   ) {
     bad(`${field}.path must be an absolute path without query, fragment or dot segments`);
   }
-  for (const p of placeholders(raw)) if (!names.has(p)) bad(`${field}.path names unknown param ${p}`);
+  for (const p of placeholders(raw)) {
+    if (!names.has(p)) bad(`${field}.path names unknown param ${p}`);
+    if (!required.has(p)) bad(`${field}.path placeholder ${p} must name a required param`);
+  }
   return raw;
 }
 
@@ -404,9 +407,14 @@ function readStringMap(raw: unknown, field: string, check: (v: string) => void):
   return out;
 }
 
-function readTemplate(raw: unknown, kind: "readRequest" | "writeRequest", names: Set<string>): RequestTemplate {
+function readTemplate(
+  raw: unknown,
+  kind: "readRequest" | "writeRequest",
+  names: Set<string>,
+  required: Set<string>,
+): RequestTemplate {
   if (!isObject(raw)) bad(`${kind} must be an object`);
-  const path = readPath(raw.path, kind, names);
+  const path = readPath(raw.path, kind, names, required);
   if (kind === "readRequest") {
     if (raw.method !== "GET") bad("readRequest.method must be GET");
     if (raw.body !== undefined) bad("readRequest cannot have a body");
@@ -435,12 +443,13 @@ export function readActionWrite(raw: unknown): ActionWrite {
   const params = raw.params.map(readParamField);
   const names = new Set(params.map((p) => p.name));
   if (names.size !== params.length) bad("param names must be unique");
+  const required = new Set(params.filter((p) => p.required).map((p) => p.name));
   return {
     name: text(raw.name, "name", 80),
     connectionId: raw.connectionId,
     params,
-    readRequest: readTemplate(raw.readRequest, "readRequest", names),
-    writeRequest: readTemplate(raw.writeRequest, "writeRequest", names),
+    readRequest: readTemplate(raw.readRequest, "readRequest", names, required),
+    writeRequest: readTemplate(raw.writeRequest, "writeRequest", names, required),
     status: readStatus(raw.status),
   };
 }
@@ -493,6 +502,7 @@ export function readParams(schema: ParamField[], raw: unknown): Record<string, s
       continue;
     }
     if (typeof v !== "string" || v.length > (f.maxLength ?? 200)) bad(`params.${f.name} must be a short string`);
+    if (v === "." || v === "..") bad(`params.${f.name} must not be a dot segment`);
     if (f.pattern && !paramPatternMatches(f.pattern, v, `params.${f.name}`, f.maxLength ?? DEFAULT_MAX_LENGTH)) {
       bad(`params.${f.name} has an invalid format`);
     }
@@ -511,6 +521,31 @@ function substitute(s: string, params: Record<string, string | number>, encode: 
 
 export function renderPath(template: string, params: Record<string, string | number>): string {
   return substitute(template, params, true);
+}
+
+export function renderedRequestUrl(
+  baseUrl: string,
+  pathTemplate: string,
+  params: Record<string, string | number>,
+): string {
+  const rendered = renderPath(pathTemplate, params);
+  if (rendered.split("/").some((seg) => seg === "." || seg === "..")) {
+    bad("rendered path must not contain a dot segment");
+  }
+  const href = baseUrl + rendered;
+  let parsed: URL;
+  let base: URL;
+  try {
+    parsed = new URL(href);
+    base = new URL(baseUrl);
+  } catch {
+    bad("rendered path is not a valid URL");
+  }
+  const expectedPath = `${base.pathname.replace(/\/$/, "")}${rendered}`;
+  if (parsed.origin !== base.origin || parsed.pathname !== expectedPath || parsed.search || parsed.hash) {
+    bad("rendered path was rewritten");
+  }
+  return href;
 }
 
 export function renderBody(

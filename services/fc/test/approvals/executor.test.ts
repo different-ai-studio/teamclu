@@ -47,6 +47,19 @@ test("executeWrite classifies the answer", async () => {
   }
 });
 
+test("readCurrent refuses a rendered path that URL parsing would rewrite", async () => {
+  const s = sender(() => ({ status: 200, body: '{"phone":"13800000000"}', truncated: false }));
+  await assert.rejects(readCurrent(s.send, conn, read, { customerId: "..", phone: "13900000000" }), /path|customerId|\.\./);
+  assert.equal(s.sent.length, 0);
+});
+
+test("executeWrite refuses a rendered path that URL parsing would rewrite", async () => {
+  const s = sender(() => ({ status: 204, body: "", truncated: false }));
+  const out = await executeWrite(s.send, conn, write, { customerId: ".", phone: "13900000000" }, "req-1");
+  assert.equal(s.sent.length, 0);
+  assert.equal(out.status, "failed");
+});
+
 test("executeWrite: not sent is failed, no answer is unknown", async () => {
   const notSent = sender(() => {
     throw new OutboundError("not_sent", "refused");

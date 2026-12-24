@@ -6,7 +6,7 @@
 
 import { ApiError } from "../http-utils.js";
 import { OutboundError, type Send } from "./outbound.js";
-import { pickFields, renderBody, renderPath, type RequestTemplate } from "./validation.js";
+import { pickFields, renderBody, renderedRequestUrl, type RequestTemplate } from "./validation.js";
 
 export type ConnectionTarget = { baseUrl: string; authHeader: string; secret: string };
 export type WriteOutcome = { status: "succeeded" | "failed" | "unknown"; httpStatus: number | null; reason: string };
@@ -20,11 +20,12 @@ export async function readCurrent(
   let res;
   try {
     res = await send({
-      url: conn.baseUrl + renderPath(tpl.path, params),
+      url: renderedRequestUrl(conn.baseUrl, tpl.path, params),
       method: "GET",
       headers: { [conn.authHeader]: conn.secret, Accept: "application/json" },
     });
   } catch (err) {
+    if (err instanceof ApiError) throw err;
     const why = err instanceof OutboundError && err.kind === "blocked" ? "target is blocked" : "no answer";
     throw new ApiError(502, "approval_read_failed", `business system read failed: ${why}`);
   }
@@ -49,7 +50,7 @@ export async function executeWrite(
 ): Promise<WriteOutcome> {
   try {
     const res = await send({
-      url: conn.baseUrl + renderPath(tpl.path, params),
+      url: renderedRequestUrl(conn.baseUrl, tpl.path, params),
       method: tpl.method,
       headers: {
         [conn.authHeader]: conn.secret,
@@ -64,6 +65,9 @@ export async function executeWrite(
     }
     return { status: "unknown", httpStatus: res.status, reason: "business_system_error" };
   } catch (err) {
+    if (err instanceof ApiError) {
+      return { status: "failed", httpStatus: null, reason: "not_sent" };
+    }
     if (err instanceof OutboundError && err.kind !== "uncertain") {
       return { status: "failed", httpStatus: null, reason: err.kind === "blocked" ? "target_blocked" : "not_sent" };
     }

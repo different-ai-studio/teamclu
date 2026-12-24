@@ -112,7 +112,15 @@ function fakeDb(
     client: {
       from,
       schema: () => ({ from }),
-      rpc: async (fn: string, args: any) => ({ data: rpc[fn]?.(args) ?? null, error: null }),
+      rpc: async (fn: string, args: any) => {
+        try {
+          const data = rpc[fn] ? rpc[fn](args) : null;
+          if (data && typeof data === "object" && data.__error) return { data: null, error: data.__error };
+          return { data, error: null };
+        } catch (err: any) {
+          return { data: null, error: err?.code ? err : { message: String(err), code: "XX000" } };
+        }
+      },
     },
   };
 }
@@ -355,6 +363,69 @@ test("listRequests returns every equal-timestamp row once across a page boundary
   assert.equal(seen.length, 1001);
   assert.equal(new Set(seen).size, 1001);
   for (const row of requests) assert.equal(seen.includes(row.id), true);
+});
+
+test("a failed role replace leaves the previous grants in place", async () => {
+  const previous = [
+    { action_id: "act-1", role_id: "role-cs", ability: "submit", granted_by: "a-1" },
+    { action_id: "act-1", role_id: "role-lead", ability: "approve", granted_by: "a-1" },
+  ];
+  const { repo, db } = repoFor(
+    "member",
+    "admin",
+    {
+      approval_actions: [{
+        id: "act-1", team_id: "t-1", code: "customer.update_phone", name: "修改客户手机号",
+        connection_id: "c-1", version: 1, status: "active",
+      }],
+      approval_action_roles: previous.map((g) => ({ ...g })),
+    },
+    {
+      approval_replace_action_roles: () => {
+        throw Object.assign(new Error("insert failed"), { code: "XX000" });
+      },
+    },
+    { failWrite: (table, op) => table === "approval_action_roles" && op === "insert" },
+  );
+  await assert.rejects(
+    repo.putApprovalActionRoles("t-1", "customer.update_phone", {
+      submit: ["role-cs"],
+      approve: ["role-other"],
+    }),
+  );
+  assert.deepEqual(
+    db.tables.approval_action_roles.map((g) => ({ action_id: g.action_id, role_id: g.role_id, ability: g.ability })),
+    previous.map((g) => ({ action_id: g.action_id, role_id: g.role_id, ability: g.ability })),
+  );
+});
+
+test("an unknown or foreign-org role on replace is a 400", async () => {
+  const { repo } = repoFor(
+    "member",
+    "admin",
+    {
+      approval_actions: [{
+        id: "act-1", team_id: "t-1", code: "customer.update_phone", name: "修改客户手机号",
+        connection_id: "c-1", version: 1, status: "active",
+      }],
+      approval_action_roles: [{ action_id: "act-1", role_id: "role-cs", ability: "submit" }],
+    },
+    {
+      approval_replace_action_roles: () => {
+        throw Object.assign(new Error("role is not in this team's org"), { code: "23514" });
+      },
+    },
+    {
+      failWrite: (table, op) => table === "approval_action_roles" && op === "insert",
+    },
+  );
+  await assert.rejects(
+    repo.putApprovalActionRoles("t-1", "customer.update_phone", {
+      submit: ["role-cs"],
+      approve: ["00000000-0000-4000-8000-000000000099"],
+    }),
+    (e: any) => e.statusCode === 400,
+  );
 });
 
 test("saving the same execution config with different key order does not bump version", async () => {

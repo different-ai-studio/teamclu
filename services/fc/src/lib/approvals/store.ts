@@ -293,15 +293,22 @@ export function makeApprovalsRepo(host: Host) {
       const submit = read("submit");
       const approve = read("approve");
       const c = await db();
-      rows(await c.from("approval_action_roles").delete().eq("action_id", action.id));
       const grants = [
         ...submit.map((role_id) => ({ action_id: action.id, role_id, ability: "submit", granted_by: actorId })),
         ...approve.map((role_id) => ({ action_id: action.id, role_id, ability: "approve", granted_by: actorId })),
       ];
-      if (grants.length) {
-        const res = await c.from("approval_action_roles").insert(grants);
-        if (res.error?.code === "23514") throw new ApiError(400, "validation_failed", "a role is not in this team's org");
-        rows(res);
+      const res = await c.rpc("approval_replace_action_roles", {
+        p_action_id: action.id,
+        p_submit: submit,
+        p_approve: approve,
+        p_granted_by: actorId,
+      });
+      if (res.error) {
+        const code = res.error.code;
+        if (code === "23514" || code === "23503" || code === "22P02") {
+          throw new ApiError(400, "validation_failed", "a role is not in this team's org");
+        }
+        throw res.error;
       }
       return mapAction(action, grants);
     },

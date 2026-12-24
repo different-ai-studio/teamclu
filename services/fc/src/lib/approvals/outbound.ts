@@ -130,9 +130,17 @@ function guardedLookup(allowed: Set<string>) {
   };
 }
 
+const approvalAgent = new https.Agent({ keepAlive: false });
+
 export function sendHttps(
   req: OutboundRequest,
-  opts: { allowedHosts?: Set<string>; timeoutMs?: number; maxBytes?: number } = {},
+  opts: {
+    allowedHosts?: Set<string>;
+    timeoutMs?: number;
+    maxBytes?: number;
+    ca?: string | Buffer | Array<string | Buffer>;
+    agent?: https.Agent;
+  } = {},
 ): Promise<OutboundResponse> {
   const allowed = opts.allowedHosts ?? readAllowedHosts();
   const timeoutMs = opts.timeoutMs ?? 10_000;
@@ -150,13 +158,33 @@ export function sendHttps(
       return reject(new OutboundError("blocked", `${url.hostname} is a blocked address`));
     }
     let connected = false;
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const settle = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      fn();
+    };
+    const fail = (err: unknown) => {
+      if (err instanceof OutboundError) return settle(() => reject(err));
+      const message = err instanceof Error ? err.message : String(err);
+      settle(() => reject(new OutboundError(connected ? "uncertain" : "not_sent", message)));
+    };
     const r = https.request(
       url,
-      { method: req.method, headers: req.headers, lookup: guardedLookup(allowed) as any, timeout: timeoutMs },
+      {
+        method: req.method,
+        headers: req.headers,
+        lookup: guardedLookup(allowed) as any,
+        agent: opts.agent ?? approvalAgent,
+        ca: opts.ca,
+      },
       (res) => {
         const chunks: Buffer[] = [];
         let size = 0;
         let truncated = false;
+        let ended = false;
         res.on("data", (c: Buffer) => {
           if (truncated) return;
           size += c.length;
@@ -167,18 +195,29 @@ export function sendHttps(
           }
           chunks.push(c);
         });
-        const done = () =>
-          resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8"), truncated });
-        res.on("end", done);
-        res.on("close", done);
+        const succeed = () =>
+          settle(() =>
+            resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8"), truncated }),
+          );
+        res.on("end", () => {
+          ended = true;
+          succeed();
+        });
+        res.on("error", fail);
+        res.on("close", () => {
+          if (truncated) return succeed();
+          if (!ended) fail(new Error("response truncated"));
+        });
       },
     );
-    r.on("socket", (s) => s.once("secureConnect", () => (connected = true)));
-    r.on("timeout", () => r.destroy(new Error("timeout")));
-    r.on("error", (err) => {
-      if (err instanceof OutboundError) return reject(err);
-      reject(new OutboundError(connected ? "uncertain" : "not_sent", err.message));
+    r.on("socket", (s) => {
+      if (r.reusedSocket) connected = true;
+      s.once("secureConnect", () => {
+        connected = true;
+      });
     });
+    timer = setTimeout(() => r.destroy(new Error("timeout")), timeoutMs);
+    r.on("error", fail);
     if (req.body !== undefined) r.write(req.body);
     r.end();
   });

@@ -7,7 +7,7 @@
 
 begin;
 
-select plan(26);
+select plan(41);
 
 create or replace function pg_temp.as_user(p_user uuid)
 returns void language plpgsql as $$
@@ -220,6 +220,135 @@ select ok(amux.approval_finish('00000000-0000-4000-8000-000000000001', 'succeede
   'executing finishes once');
 select ok(not amux.approval_finish('00000000-0000-4000-8000-000000000001', 'failed', '{}'),
   'a finished request cannot be finished again');
+
+-- ── Trigger resolution ──────────────────────────────────────────────────────
+insert into amux.sessions (id, team_id, created_by_actor_id, primary_agent_id, mode, title)
+values
+  ('00000000-0000-4000-8000-0000000000a1', (select team_a from fx), (select requester_actor from fx),
+   (select agent_actor from fx), 'collab', 'Approval A'),
+  ('00000000-0000-4000-8000-0000000000a2', (select team_a from fx), (select requester_actor from fx),
+   (select agent_actor from fx), 'collab', 'Approval A other'),
+  ('00000000-0000-4000-8000-0000000000b1', (select team_b from fx), (select lead_b_actor from fx),
+   null, 'collab', 'Approval B');
+
+insert into amux.session_participants (session_id, actor_id) values
+  ('00000000-0000-4000-8000-0000000000a1', (select requester_actor from fx)),
+  ('00000000-0000-4000-8000-0000000000a1', (select agent_actor from fx)),
+  ('00000000-0000-4000-8000-0000000000a2', (select requester_actor from fx)),
+  ('00000000-0000-4000-8000-0000000000b1', (select lead_b_actor from fx));
+
+insert into amux.messages (id, team_id, session_id, sender_actor_id, kind, content, created_at) values
+  ('00000000-0000-4000-8000-0000000000c1', (select team_a from fx),
+   '00000000-0000-4000-8000-0000000000a1', (select requester_actor from fx),
+   'text', 'please change the phone', now()),
+  ('00000000-0000-4000-8000-0000000000c2', (select team_a from fx),
+   '00000000-0000-4000-8000-0000000000a2', (select requester_actor from fx),
+   'text', 'other session', now()),
+  ('00000000-0000-4000-8000-0000000000c3', (select team_b from fx),
+   '00000000-0000-4000-8000-0000000000b1', (select lead_b_actor from fx),
+   'text', 'other team', now()),
+  ('00000000-0000-4000-8000-0000000000c4', (select team_a from fx),
+   '00000000-0000-4000-8000-0000000000a1', (select requester_actor from fx),
+   'system', 'not text', now()),
+  ('00000000-0000-4000-8000-0000000000c5', (select team_a from fx),
+   '00000000-0000-4000-8000-0000000000a1', (select requester_actor from fx),
+   'text', 'too old', now() - interval '3 hours'),
+  ('00000000-0000-4000-8000-0000000000c6', (select team_a from fx),
+   '00000000-0000-4000-8000-0000000000a1', (select agent_actor from fx),
+   'text', 'agent said this', now());
+
+select is(
+  (select reason from amux.approval_resolve_trigger(
+    (select team_a from fx), (select requester_actor from fx),
+    '00000000-0000-4000-8000-0000000000a1', '00000000-0000-4000-8000-0000000000c1')),
+  'agent_not_in_session', 'a member caller is not an agent in the session');
+select is(
+  (select reason from amux.approval_resolve_trigger(
+    (select team_a from fx), (select agent_actor from fx),
+    '00000000-0000-4000-8000-0000000000a2', '00000000-0000-4000-8000-0000000000c2')),
+  'agent_not_in_session', 'an agent that is not in the session cannot resolve a trigger');
+select is(
+  (select reason from amux.approval_resolve_trigger(
+    (select team_a from fx), (select agent_actor from fx),
+    '00000000-0000-4000-8000-0000000000a1', '00000000-0000-4000-8000-0000000000c2')),
+  'message_not_found', 'a message from another session is not a trigger');
+select is(
+  (select reason from amux.approval_resolve_trigger(
+    (select team_a from fx), (select agent_actor from fx),
+    '00000000-0000-4000-8000-0000000000a1', '00000000-0000-4000-8000-0000000000c3')),
+  'message_not_found', 'a message from another team is not a trigger');
+select is(
+  (select reason from amux.approval_resolve_trigger(
+    (select team_a from fx), (select agent_actor from fx),
+    '00000000-0000-4000-8000-0000000000a1', '00000000-0000-4000-8000-0000000000c4')),
+  'message_not_found', 'a non-text message is not a trigger');
+select is(
+  (select reason from amux.approval_resolve_trigger(
+    (select team_a from fx), (select agent_actor from fx),
+    '00000000-0000-4000-8000-0000000000a1', '00000000-0000-4000-8000-0000000000c5')),
+  'message_too_old', 'a message older than 2 hours is not a trigger');
+select is(
+  (select reason from amux.approval_resolve_trigger(
+    (select team_a from fx), (select agent_actor from fx),
+    '00000000-0000-4000-8000-0000000000a1', '00000000-0000-4000-8000-0000000000c6')),
+  'sender_not_member', 'an agent sender is not a requester');
+select is(
+  (select user_id from amux.approval_resolve_trigger(
+    (select team_a from fx), (select agent_actor from fx),
+    '00000000-0000-4000-8000-0000000000a1', '00000000-0000-4000-8000-0000000000c1')),
+  (select requester from fx), 'a recent human text in the agent session resolves the requester');
+
+select ok(
+  not has_function_privilege('anon', 'amux.approval_member_reason(uuid,uuid,uuid,text)', 'execute')
+  and not has_function_privilege('authenticated', 'amux.approval_member_reason(uuid,uuid,uuid,text)', 'execute')
+  and not has_function_privilege('anon', 'amux.approval_has_other_approver(uuid,uuid,uuid)', 'execute')
+  and not has_function_privilege('authenticated', 'amux.approval_has_other_approver(uuid,uuid,uuid)', 'execute')
+  and not has_function_privilege('anon', 'amux.approval_resolve_trigger(uuid,uuid,uuid,uuid)', 'execute')
+  and not has_function_privilege('authenticated', 'amux.approval_resolve_trigger(uuid,uuid,uuid,uuid)', 'execute')
+  and not has_function_privilege('anon', 'amux.approval_claim_execution(uuid,uuid,uuid,text)', 'execute')
+  and not has_function_privilege('authenticated', 'amux.approval_claim_execution(uuid,uuid,uuid,text)', 'execute')
+  and not has_function_privilege('anon', 'amux.approval_reject(uuid,uuid,uuid,text)', 'execute')
+  and not has_function_privilege('authenticated', 'amux.approval_reject(uuid,uuid,uuid,text)', 'execute')
+  and not has_function_privilege('anon', 'amux.approval_finish(uuid,text,jsonb)', 'execute')
+  and not has_function_privilege('authenticated', 'amux.approval_finish(uuid,text,jsonb)', 'execute')
+  and not has_function_privilege('anon', 'amux.approval_settle(uuid)', 'execute')
+  and not has_function_privilege('authenticated', 'amux.approval_settle(uuid)', 'execute')
+  and not has_function_privilege('anon', 'amux.approval_replace_action_roles(uuid,uuid[],uuid[],uuid)', 'execute')
+  and not has_function_privilege('authenticated', 'amux.approval_replace_action_roles(uuid,uuid[],uuid[],uuid)', 'execute')
+  and has_function_privilege('service_role', 'amux.approval_replace_action_roles(uuid,uuid[],uuid[],uuid)', 'execute'),
+  'anon and authenticated cannot execute approval_* functions');
+
+-- ── Atomic role replace ─────────────────────────────────────────────────────
+select lives_ok(
+  format($q$select amux.approval_replace_action_roles(%L, array[%L]::uuid[], array[%L]::uuid[], %L)$q$,
+         (select action_id from fx), (select role_cs from fx), (select role_lead from fx),
+         (select lead_actor from fx)),
+  'service replace writes the requested grants');
+select is(
+  (select count(*)::int from amux.approval_action_roles where action_id = (select action_id from fx)),
+  2, 'replace leaves exactly the requested grants');
+
+select throws_ok(
+  format($q$select amux.approval_replace_action_roles(%L, array[%L]::uuid[], array[%L]::uuid[], %L)$q$,
+         (select action_id from fx), (select role_cs from fx), (select role_other_org from fx),
+         (select lead_actor from fx)),
+  '23514', null, 'a foreign-org role is rejected');
+select is(
+  (select count(*)::int from amux.approval_action_roles
+    where action_id = (select action_id from fx) and ability = 'approve'
+      and role_id = (select role_lead from fx)),
+  1, 'a failed replace leaves the previous approve grant');
+
+select throws_ok(
+  format($q$select amux.approval_replace_action_roles(%L, array[%L]::uuid[], array[%L]::uuid[], %L)$q$,
+         (select action_id from fx), (select role_cs from fx),
+         '00000000-0000-4000-8000-000000000099', (select lead_actor from fx)),
+  '23514', null, 'an unknown role is rejected');
+select is(
+  (select count(*)::int from amux.approval_action_roles
+    where action_id = (select action_id from fx) and ability = 'submit'
+      and role_id = (select role_cs from fx)),
+  1, 'an unknown-role replace leaves the previous submit grant');
 
 select * from finish();
 rollback;
