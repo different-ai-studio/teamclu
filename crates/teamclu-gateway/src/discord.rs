@@ -61,7 +61,7 @@ impl DiscordHandler {
 
 impl DiscordHandler {
     /// Check if a message should be processed based on config
-    async fn should_process_message(&self, msg: &Message, ctx: &Context) -> FilterResult {
+    async fn should_process_message(&self, msg: &Message) -> FilterResult {
         // Ignore bot messages
         if msg.author.bot {
             return FilterResult::Ignore;
@@ -267,7 +267,7 @@ impl EventHandler for DiscordHandler {
         // The allowlist stays here, not in the core: it is per-channel config
         // and the core has no policy layer. Dropping it when the inline turn
         // path went away would have quietly opened the bot to everyone.
-        match self.should_process_message(&msg, &ctx).await {
+        match self.should_process_message(&msg).await {
             FilterResult::Allow => {}
             FilterResult::UserNotAllowed => {
                 let _ = msg.reply(
@@ -1039,7 +1039,7 @@ mod tests {
     }
 
     fn guild_message_mentioning(bot_id: &str) -> Message {
-        let mut value = serde_json::json!({
+        let value = serde_json::json!({
             "id": "100",
             "channel_id": "200",
             "guild_id": "9",
@@ -1098,7 +1098,10 @@ mod tests {
     fn mention_is_stripped_and_dm_vs_guild_are_keyed_apart() {
         let dm = normalize_message(&base_message("<@400> hello", None, false), Some(400)).unwrap();
         assert_eq!(dm.text, "hello");
-        assert_eq!(dm.conversation.kind, crate::driver::ConversationKind::Direct);
+        assert_eq!(
+            dm.conversation.kind,
+            crate::driver::ConversationKind::Direct
+        );
         assert_eq!(dm.conversation.bot_id.as_deref(), Some("400"));
         assert_eq!(dm.sender.external_id, "300");
         assert!(dm.addressed_to_bot);
@@ -1106,7 +1109,10 @@ mod tests {
         let guild =
             normalize_message(&base_message("<@!400> ping", Some("9"), false), Some(400)).unwrap();
         assert_eq!(guild.text, "ping");
-        assert_eq!(guild.conversation.kind, crate::driver::ConversationKind::Group);
+        assert_eq!(
+            guild.conversation.kind,
+            crate::driver::ConversationKind::Group
+        );
         assert_eq!(guild.conversation.id, "200");
     }
 
@@ -1291,16 +1297,21 @@ mod tests {
 
     #[tokio::test]
     async fn dm_allowlist_is_closed_until_the_user_is_listed() {
-        let mut config = DiscordConfig::default();
-        config.dm = DmConfig {
-            enabled: true,
-            policy: "allowlist".into(),
-            allow_from: vec!["300".into()],
-            group_enabled: false,
-            group_channels: vec![],
+        let mut config = DiscordConfig {
+            dm: DmConfig {
+                enabled: true,
+                policy: "allowlist".into(),
+                allow_from: vec!["300".into()],
+                group_enabled: false,
+                group_channels: vec![],
+            },
+            ..Default::default()
         };
         let h = handler(config.clone());
-        assert_eq!(h.check_dm_allowed(&config, "300").await, FilterResult::Allow);
+        assert_eq!(
+            h.check_dm_allowed(&config, "300").await,
+            FilterResult::Allow
+        );
         assert_eq!(
             h.check_dm_allowed(&config, "999").await,
             FilterResult::UserNotAllowed
@@ -1314,7 +1325,10 @@ mod tests {
 
         config.dm.enabled = true;
         config.dm.policy = "open".into();
-        assert_eq!(h.check_dm_allowed(&config, "999").await, FilterResult::Allow);
+        assert_eq!(
+            h.check_dm_allowed(&config, "999").await,
+            FilterResult::Allow
+        );
     }
 
     #[test]

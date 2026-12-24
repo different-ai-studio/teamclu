@@ -2510,7 +2510,10 @@ mod tests {
 
     #[test]
     fn message_ids_lose_brackets_and_case() {
-        assert_eq!(normalize_message_id("  <ABC@Example.COM>  "), "abc@example.com");
+        assert_eq!(
+            normalize_message_id("  <ABC@Example.COM>  "),
+            "abc@example.com"
+        );
         assert_eq!(
             extract_message_ids("<a@x> <B@Y>"),
             vec!["a@x".to_string(), "b@y".to_string()]
@@ -2652,10 +2655,7 @@ Need a quote\r\n";
         assert_eq!(ensure_angle_brackets("id@x"), "<id@x>");
         assert_eq!(ensure_angle_brackets("<id@x>"), "<id@x>");
         assert_eq!(ensure_angle_brackets("  "), "");
-        assert_eq!(
-            ensure_references_brackets("a@x <b@y>"),
-            "<a@x> <b@y>"
-        );
+        assert_eq!(ensure_references_brackets("a@x <b@y>"), "<a@x> <b@y>");
     }
 
     #[test]
