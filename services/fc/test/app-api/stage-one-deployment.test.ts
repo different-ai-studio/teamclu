@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, createHash } from "node:crypto";
 import { test } from "node:test";
+import { createApp } from "../../src/app.js";
 import { makeFcOps } from "../../src/lib/app-platform/aliyun/fc.js";
 import { finalizeDeploy, startDeploy } from "../../src/lib/provisioning/app-deploy.js";
 import { seal } from "../../src/lib/provisioning/app-secrets.js";
@@ -24,6 +25,7 @@ const modes = [
   "verified", "caller-only", "off", "unenrolled", "wrong-password", "wrong-key", "surplus-key", "failed",
   "timeout", "late-timeout", "read-unavailable", "missing-status", "wrong-revision", "stale-marker", "wrong-archive",
   "missing-upload", "previous-upload", "flag-changed", "qa-allowed", "qa-blocked", "qa-narrowed", "qa-expanded", "qa-empty", "loss-before-commit", "loss-after-commit", "loss-wrong-receipt",
+  "zip-null-status", "deadline-preclaim", "deadline-provider", "deadline-origin", "deadline-receipt", "deadline-unenrolled", "deadline-off",
 ] as const;
 for (const mode of modes) {
   test(`normal App finalize Stage 1 receipt: ${mode}`, async t => {
@@ -32,7 +34,7 @@ for (const mode of modes) {
     const allowedAtStart = ["qa-allowed", "qa-narrowed"].includes(mode);
     const excludedAtStart = ["qa-blocked", "qa-empty", "qa-expanded"].includes(mode);
     const settings = {
-      APP_API_STAGE_ONE_ENABLED: mode === "off" ? "false" : "true",
+      APP_API_STAGE_ONE_ENABLED: ["off", "deadline-off"].includes(mode) ? "false" : "true",
       APP_API_GATEWAY_ENVIRONMENT_ID: environmentId,
       APP_API_STAGE_ONE_PUBLISHER_ENABLED: "false",
       APP_API_STAGE_ONE_APP_ALLOWLIST: allowedAtStart ? appId
@@ -48,6 +50,10 @@ for (const mode of modes) {
     let body: any;
     let readbacks = 0;
     let readyBeforeOrigin = false;
+    let enteredHold!: () => void;
+    let releaseHold!: () => void;
+    const holdEntered = new Promise<void>(resolve => { enteredHold = resolve; });
+    const held = new Promise<void>(resolve => { releaseHold = resolve; });
     let writes = 0;
     const uploadUrls = new Map<string, string>();
     const uploaded = new Set<string>([`apps/${appId}/code.zip`]);
@@ -56,6 +62,10 @@ for (const mode of modes) {
         if (!body) throw { statusCode: 404 };
         readbacks++;
         assert.equal(functionName, body.functionName);
+        if (mode === "deadline-provider") {
+          enteredHold();
+          await held;
+        }
         if (mode === "timeout" || (mode === "late-timeout" && readbacks > 1)) throw Object.assign(new Error(secret), { code: "TimedOut" });
         if (mode === "read-unavailable") throw new Error(secret);
         const env = { ...body.environmentVariables };
@@ -65,23 +75,28 @@ for (const mode of modes) {
         if (mode === "wrong-revision") env.TEAMCLU_INTERNAL_API_DEPLOY_REVISION = "other";
         if (mode === "stale-marker" && readbacks > 1) env.TEAMCLU_DEPLOY_MARKER = "f".repeat(32);
         return { body: {
-          ...body, state: mode === "missing-status" && readbacks > 1 ? null : "Active",
-          lastUpdateStatus: mode === "missing-status" && readbacks > 1 ? null : mode === "failed" ? "Failed" : "Successful",
+          ...body, state: mode === "zip-null-status" || (mode === "missing-status" && readbacks > 1) ? null : "Active",
+          lastUpdateStatus: mode === "zip-null-status" || (mode === "missing-status" && readbacks > 1) ? null : mode === "failed" ? "Failed" : "Successful",
           environmentVariables: env, functionId: "synthetic-provider-id", codeChecksum: "1234567890",
           layers: body.layers.map((arn: string) => ({ arn })),
         } };
       },
+      getFunctionWithOptions(functionName: string) { return this.getFunction(functionName); },
       async createFunctionWithOptions(request: any) {
         writes++;
         if (!uploaded.has(request.body.code.ossObjectName)) {
           throw Object.assign(new Error("provider archive details"), { code: "NoSuchKey" });
         }
         body = request.body;
+        if (mode === "zip-null-status") {
+          return { body: { functionName: body.functionName, functionId: "synthetic-provider-id", codeChecksum: "1234567890", environmentVariables: body.environmentVariables } };
+        }
       },
       async getFunctionCode(functionName: string) {
         assert.equal(functionName, body.functionName);
         return { body: { checksum: mode === "wrong-archive" ? "2345678901" : "1234567890", url: "https://synthetic-short-lived-url.test" } };
       },
+      getFunctionCodeWithOptions(functionName: string) { return this.getFunctionCode(functionName); },
     }, { bucket: "fixture", role: "fixture-role", region: "cn-hangzhou" });
 
     const readerCalls: string[] = [];
@@ -106,12 +121,16 @@ for (const mode of modes) {
       if (name === "app_api_stage_one_deploy_enrollment") {
         assert.deepEqual(args, { p_environment_id: environmentId, p_app_id: appId });
         return { data: {
-          caller: mode === "unenrolled" ? null : { id: callerId, username: `app-${callerId}`, revision: 1, ciphertext, secretKind },
-          signingKey: ["caller-only", "surplus-key", "unenrolled"].includes(mode) ? null : { teamId, keyId: `${appId}-v1`, revision: 1, publicKeyPem },
+          caller: ["unenrolled", "deadline-unenrolled"].includes(mode) ? null : { id: callerId, username: `app-${callerId}`, revision: 1, ciphertext, secretKind },
+          signingKey: ["caller-only", "surplus-key", "unenrolled", "deadline-unenrolled"].includes(mode) ? null : { teamId, keyId: `${appId}-v1`, revision: 1, publicKeyPem },
         }, error: null };
       }
       if (name === "app_api_stage_one_finalize_deploy") {
         committed = args;
+        if (mode === "deadline-receipt") {
+          enteredHold();
+          await held;
+        }
         if (mode === "loss-before-commit") return { data: null, error: { code: "" } };
         const data = await commit(args);
         if (mode === "loss-after-commit" || mode === "loss-wrong-receipt") throw new Error("response lost");
@@ -133,6 +152,10 @@ for (const mode of modes) {
         ensureHttpTrigger: async () => ({ internetUrlDisabled: true }),
         ensureCustomDomain: async (_name, host) => {
           readyBeforeOrigin = readbacks === 1;
+          if (["deadline-origin", "deadline-unenrolled", "deadline-off"].includes(mode)) {
+            enteredHold();
+            await held;
+          }
           return `http://${host}`;
         },
       } }, input),
@@ -152,7 +175,7 @@ for (const mode of modes) {
       await db.from("apps").update({ fc_status: "deploy_error", deploy_token: null }).eq("id", app.id);
     }
     const { preflight, started } = await reserve();
-    const expectedKey = mode === "off" || excludedAtStart ? `apps/${appId}/code.zip` : `apps/${appId}/deploys/${preflight.attemptId}/code.zip`;
+    const expectedKey = ["off", "deadline-off"].includes(mode) || excludedAtStart ? `apps/${appId}/code.zip` : `apps/${appId}/deploys/${preflight.attemptId}/code.zip`;
     assert.equal(started.ossObjectName, expectedKey);
     if (previous) {
       const oldKey = uploadUrls.get(previous.started.presignedPut!)!;
@@ -164,15 +187,23 @@ for (const mode of modes) {
     if (mode === "flag-changed") process.env.APP_API_STAGE_ONE_ENABLED = "false";
     if (mode === "qa-narrowed") process.env.APP_API_STAGE_ONE_APP_ALLOWLIST = teamId;
     if (mode === "qa-expanded") process.env.APP_API_STAGE_ONE_APP_ALLOWLIST = appId;
+    if (mode === "deadline-preclaim") {
+      const runtimeInfo = repo.getAppRuntimeInfo.bind(repo);
+      repo.getAppRuntimeInfo = async (...args) => {
+        enteredHold();
+        await held;
+        return runtimeInfo(...args);
+      };
+    }
     const { data: beforeFinalize } = await db.from("apps").select("deploy_started_at").eq("id", appId).single();
     const finish = () => repo.finalizeDeploy(app.id, { ...source, deployToken: preflight.token });
-    if (["verified", "caller-only", "off", "unenrolled", "flag-changed", "loss-after-commit", "qa-allowed", "qa-blocked", "qa-narrowed", "qa-empty"].includes(mode)) {
+    if (["verified", "caller-only", "off", "unenrolled", "flag-changed", "loss-after-commit", "qa-allowed", "qa-blocked", "qa-narrowed", "qa-empty", "zip-null-status"].includes(mode)) {
       const live = await finish();
       assert.equal(live.fcStatus, "live");
       assert.equal(live.gitCommitSha, mode === "off" ? gitCommitSha : null);
       assert.equal(body.code.ossObjectName, expectedKey);
       assert.equal(JSON.stringify(live).includes(secret), false);
-      if (["verified", "caller-only", "loss-after-commit", "qa-allowed"].includes(mode)) {
+      if (["verified", "caller-only", "loss-after-commit", "qa-allowed", "zip-null-status"].includes(mode)) {
         assert.ok(readyBeforeOrigin);
         assert.equal(readbacks, 2);
         assert.equal(body.environmentVariables.TEAMCLU_INTERNAL_API_USERNAME, `app-${callerId}`);
@@ -204,6 +235,64 @@ for (const mode of modes) {
         assert.equal(readbacks, 1);
         assert.equal(Object.keys(body.environmentVariables).some(key => key.startsWith("TEAMCLU_INTERNAL_API_")), false);
       }
+    } else if (["deadline-preclaim", "deadline-provider", "deadline-origin", "deadline-receipt"].includes(mode)) {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      const api = createApp({ createRepository: () => repo, createAuthRepository: () => ({}) });
+      const pending = api.request(`/v1/apps/${appId}/deploy/finalize`, {
+        method: "POST",
+        headers: { authorization: "Bearer fixture", "content-type": "application/json" },
+        body: JSON.stringify({ ...source, deployToken: preflight.token }),
+      });
+      try {
+        await Promise.race([
+          holdEntered,
+          Promise.resolve(pending).then(response => assert.fail(`finalize returned ${response.status} before entering the hold`)),
+        ]);
+        t.mock.timers.tick(45_000);
+        const response = await Promise.race([
+          pending,
+          new Promise(resolve => setImmediate(() => resolve("still waiting on the provider"))),
+        ]);
+        assert.ok(response instanceof Response, "the normal finalize route must respond even while the provider is held");
+        assert.equal(response.status, 503);
+        const body = await response.text();
+        assert.equal(JSON.parse(body).error.code, "stage_one_deploy_outcome_unknown");
+        assert.equal(body.includes(secret), false);
+        assert.equal(!!committed, mode === "deadline-receipt");
+      } finally {
+        releaseHold();
+        await pending;
+        await new Promise<void>(resolve => setImmediate(resolve));
+      }
+      const { data: state } = await db.from("apps").select("*").eq("id", appId).single();
+      const { data: operation } = await db.from("app_lifecycle_operations").select("*").eq("token", preflight.token).single();
+      if (mode === "deadline-receipt") {
+        assert.equal(state.fc_status, "live");
+        assert.equal(operation.status, "succeeded");
+      } else {
+        const claimed = mode !== "deadline-preclaim";
+        assert.equal(state.fc_status, claimed ? "deploying" : "awaiting_build");
+        assert.equal(state.deploy_token, preflight.token);
+        assert.equal(operation.in_flight, claimed);
+        assert.equal(committed, undefined);
+      }
+      assert.equal(readyBeforeOrigin, mode === "deadline-origin" || mode === "deadline-receipt");
+    } else if (mode === "deadline-unenrolled" || mode === "deadline-off") {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      const pending = finish();
+      try {
+        await holdEntered;
+        t.mock.timers.tick(45_000);
+        const observed = await Promise.race([
+          pending,
+          new Promise(resolve => setImmediate(() => resolve("still waiting on the provider"))),
+        ]);
+        assert.equal(observed, "still waiting on the provider");
+      } finally {
+        releaseHold();
+        assert.equal((await pending).fcStatus, "live");
+      }
+      assert.equal(committed, undefined);
     } else if (mode === "qa-expanded") {
       await assert.rejects(finish, { code: "stage_one_deploy_archive_conflict" });
       assert.equal(committed, undefined);
@@ -230,9 +319,9 @@ for (const mode of modes) {
       }
       assert.equal(JSON.stringify(state).includes(secret), false);
     }
-    assert.equal(writes, mode === "qa-expanded" ? 0 : 1);
+    assert.equal(writes, mode === "qa-expanded" || mode === "deadline-preclaim" ? 0 : 1);
     assert.equal(readerCalls.includes("app_api_stage_one_deploy_enrollment"),
-      !["off", "flag-changed", "qa-blocked", "qa-narrowed", "qa-empty"].includes(mode));
+      !["off", "deadline-off", "flag-changed", "qa-blocked", "qa-narrowed", "qa-empty", "deadline-preclaim"].includes(mode));
   });
 }
 

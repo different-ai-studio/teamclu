@@ -124,6 +124,7 @@ import {
   parseDeployedImage,
   parseOptionalGitCommitSha,
   readAppsCloudApiUrl,
+  withStageOneFinalizeDeadline,
 } from "../../provisioning/app-deploy.js";
 import {
   isLegalFcTransition,
@@ -589,13 +590,14 @@ export function makeAppsRepo(host: any) {
    * storage profile or no public Cloud API URL: file storage is optional, and a
    * deployment without it must still be able to deploy apps.
    */
-  async function buildStorageEnvForFinalize(app) {
+  async function buildStorageEnvForFinalize(app, signal?: AbortSignal) {
     const { appStorage } = platformFor(app);
     if (!appStorage) return undefined;
     const cloudApiUrl = readAppsCloudApiUrl();
     if (!cloudApiUrl) return undefined;
     const token = randomBytes(32).toString("base64url");
     const admin = await serviceRoleClient("seal app storage token");
+    signal?.throwIfAborted();
     await putAppSecretSupabase(admin, app.id, APP_STORAGE_TOKEN_KIND, token);
     return buildAppStorageEnv({
       appId: app.id,
@@ -615,15 +617,17 @@ export function makeAppsRepo(host: any) {
    * failing the deploy — the app simply cannot post server actions until the
    * next one.
    */
-  async function buildActionEnvForFinalize(app) {
+  async function buildActionEnvForFinalize(app, signal?: AbortSignal) {
     const cloudApiUrl = readAppsCloudApiUrl();
     if (!cloudApiUrl || !readAppSecretsEncryptionKey()) return undefined;
     try {
       const token = randomBytes(32).toString("base64url");
       const admin = await serviceRoleClient("seal app action token");
+      signal?.throwIfAborted();
       await putAppSecretSupabase(admin, app.id, APP_ACTION_TOKEN_KIND, token);
       return buildAppActionEnv({ appId: app.id, token, cloudApiUrl });
     } catch (err) {
+      signal?.throwIfAborted();
       console.warn("[apps] could not seal the app action token; this deploy gets no server-action env", {
         appId: app.id,
         error: String(err instanceof Error ? err.message : err),
@@ -1549,253 +1553,270 @@ export function makeAppsRepo(host: any) {
       appId: string,
       input: { gitCommitSha?: string; revision?: string; deployToken: string; declaration?: unknown; image?: unknown; artifactVerification?: unknown; migrations?: unknown },
     ) {
-      const gitCommitSha = parseOptionalGitCommitSha(input?.gitCommitSha);
-      const declaration = parseAppDeployDeclaration(input?.declaration);
-      // Shape-checked before anything is claimed, so a malformed list is a
-      // 400 on a deploy that changed nothing.
-      const migrations = parseAppMigrations(input?.migrations);
-      const deployToken = parseDeployToken(input?.deployToken);
-      // Visibility gate. RLS on amux.apps returns nothing when the app is not
-      // visible to the caller → surface null so the route 404s.
-      const { data: found, error: selErr } = await supabase
-        .from("apps")
-        .select("id, infra_profile, slug, app_code, function_naming_mode, uses_app_code_domain, deploy_use_app_code_domain, org_id, type, fc_function_name, fc_status, runtime, auth_mode, oauth_client_id, deploy_token, oss_bucket, custom_domain, deployed_revision, deploy_attempt_id")
-        .eq("id", appId)
-        .maybeSingle();
-      if (selErr) throw selErr;
-      if (!found) return null;
-      const { callerUserId } = await this.requireVisibleAppAdmin(found);
-      const existing = await withRepo(found);
-      if (!existing.deploy_token || existing.deploy_token !== deployToken) {
-        throw new ApiError(409, "deploy_token_mismatch", "deployToken does not match the in-progress deploy");
-      }
-      assertDeployAllowed({ id: existing.id, slug: existing.slug, appCode: existing.app_code, usesAppCodeDomain: existing.uses_app_code_domain, auth_mode: existing.auth_mode, runtime: existing.runtime });
-      if (!existing.fc_function_name) throw new ApiError(409, "not_deploying", "app has no function; call deploy first");
-      if (!isLegalFcTransition(existing.fc_status, "deploying")) {
-        throw new ApiError(409, "invalid_deploy_state", `cannot finalize from fc_status ${existing.fc_status}`);
-      }
-      const cloud = platformFor(existing);
-      if (!cloud.finalizeDeploy) throw deployUnavailable(cloud.deployUnavailableReason);
-      // The approved choice belongs to this token. Older in-flight attempts
-      // may have no choice recorded; an already active app never reverts.
-      const usesAppCodeDomain = existing.uses_app_code_domain === true || existing.deploy_use_app_code_domain === true;
-      const revision = String(input?.revision ?? "");
-      const artifactVerification = parseArtifactVerification(input?.artifactVerification, revision);
-      resolveAppFunctionName({ ...appFunctionTargetFromRow(existing), fcFunctionName: existing.fc_function_name });
-      validateAppOrigin({ ...appFunctionTargetFromRow(existing), slug: existing.slug }, existing.infra_profile);
-      const info = await this.getAppRuntimeInfo(appId);
-      if (!info) return null;
-      assertNoUnexpectedOriginEntries(info.originSecurity);
-      verifyAppDeployPreflight(deployToken, appId, revision, declaration, info.currentDeployment);
-      const forgeHosted = forge.hostsRepo(existing);
-      if (forgeHosted) await forge.deployGuard(existing, "finalize", { revision, gitCommitSha });
-      const writer = await this.appDeployWriter(existing);
-      const lifecycleAdmin = await serviceRoleClient("app deployment lifecycle");
-      let { data: lifecycle, error: lifecycleError } = await lifecycleAdmin.from("app_lifecycle_operations")
-        .select("id, token, kind, status, snapshot").eq("app_id", appId).neq("status", "succeeded").maybeSingle();
-      if (lifecycleError) throw lifecycleError;
-      if (!lifecycle) lifecycle = await lifecycleRpc(lifecycleAdmin, "begin_app_lifecycle", { p_app_id: appId, p_kind: "deploy", p_token: deployToken });
-      if (!lifecycle || lifecycle.kind !== "deploy" || lifecycle.token !== deployToken) throw new ApiError(409, "lifecycle_conflict", "this deploy no longer owns the app lifecycle");
-      // This supersedes the feature's token-only claim: retain that token check
-      // AND main's state/lifecycle checks before FC or storage mutation.
-      const { data: claimed, error: claimError } = await writer.from("apps")
-        .update({ fc_status: "deploying", updated_at: new Date().toISOString() })
-        .eq("id", appId).eq("deploy_token", deployToken).eq("fc_status", existing.fc_status)
-        .select("id").maybeSingle();
-      if (claimError) throw claimError;
-      if (!claimed) throw new ApiError(409, "deploy_in_progress", "this deploy is already finalizing or its token changed");
-      // updated_at = when finalize took over; app-deploy-reclaim.ts measures
-      // an in-flight attempt's age from it, not from deploy_started_at.
-      const { error: flightError } = await lifecycleAdmin.from("app_lifecycle_operations").update({ in_flight: true, updated_at: new Date().toISOString() }).eq("id", lifecycle.id).neq("status", "succeeded");
-      if (flightError) throw flightError;
-      try {
-        const stageOneConfig = readStageOneManagementConfig();
-        const stageOne = stageOneConfig && stageOneAppAllowed(stageOneConfig, appId) ? stageOneConfig : null;
-        const enrollment = stageOne
-          ? await readStageOneDeploymentEnrollment(lifecycleAdmin, stageOne.environmentId, appId,
-            forgeHosted ? gitCommitSha : revision.toLowerCase(), revision)
-          : null;
-        if (enrollment && !existing.deploy_attempt_id) {
-          throw new ApiError(409, "stage_one_deploy_attempt_required", "An enrolled App requires a current deploy preflight");
-        }
-        const archiveAttemptId = lifecycle.snapshot?.archiveAttemptId;
-        if ((archiveAttemptId && archiveAttemptId !== existing.deploy_attempt_id) ||
-          (enrollment && !isContainerKind(declaration.build.kind) && !archiveAttemptId)) {
-          throw new ApiError(409, "stage_one_deploy_archive_conflict", "App archive requires a new deployment reservation");
-        }
-        const deployedGitSha = enrollment && !forgeHosted ? null : gitCommitSha;
-        // Convenience env for the app's own code. The login wall does not
-        // depend on it: the proxy gateway enforces the wall before a request
-        // reaches the function at all, so an app that has never been redeployed
-        // is still protected the moment auth_mode flips.
-        let platformAuthEnv: Record<string, string> | undefined;
-        if ((existing.auth_mode ?? "none") === "platform") {
-          platformAuthEnv = buildPlatformAuthEnv({ appId, slug: existing.slug, appCode: existing.app_code, usesAppCodeDomain });
-        }
-        // Which database this app's data lives in is a fact decided once, at
-        // the first successful finalize — not a property re-derived from the
-        // team's CURRENT org. `teams.oid` is nullable and nothing guards it, so
-        // re-deriving after it changes would provision a brand-new empty schema
-        // in a different database and take the app live with no data. Deploy
-        // where the data already is.
-        const orgId = existing.org_id ?? null;
-        // A FRESH storage token every finalize, sealed and injected in the same
-        // breath. Reusing an existing one looks tempting and is the exact trap
-        // the app's Postgres password documents at app-postgres.ts:28 - a
-        // credential that is stored but never handed to the function is one the
-        // app cannot use, and the failure only shows up on the second deploy.
-        const storageEnv = await buildStorageEnvForFinalize(existing);
-        // Fresh every finalize with no grace (spec 2026-11-29 §11, Q8): an
-        // app retries once on 401 while the new function takes over.
-        const actionEnv = await buildActionEnvForFinalize(existing);
-        // Unlike the storage token, NOT fresh per finalize: a cron request can
-        // arrive while this deploy is swapping the function, and the old
-        // function must still verify it (app-cron-signing.ts).
-        // Optional, so never fatal: a key store hiccup or a misconfigured
-        // secrets key deploys the app without signatures, as before this
-        // existed, rather than failing a deploy that used to succeed.
-        let cronSigningKey: string | undefined;
-        try {
-          cronSigningKey = await ensureAppCronSigningKey(await serviceRoleClient("app cron signing key"), appId);
-        } catch (e) {
-          console.warn(`[apps] ${appId}: deploying without a cron signing key: ${e instanceof Error ? e.message : e}`);
-        }
-        const cronSigningEnv = cronSigningKey ? { [APP_CRON_SIGNING_KEY_ENV]: cronSigningKey } : undefined;
-        // Read at finalize, not at deploy start: an env edit made while a build
-        // was running belongs to the function that is about to be written, and
-        // reading it earlier would ship the previous values under a deploy the
-        // operator watched succeed after their change.
-        const userEnv = await buildUserEnvForFinalize(appId);
-        if (stageOne) stripStageOneDeployEnv(userEnv);
-        const envDeployedAt = new Date().toISOString();
-        const r = await cloud.finalizeDeploy({
-          ...appFunctionTargetFromRow(existing),
-          appId,
-          slug: existing.slug,
-          orgId,
-          appType: existing.type,
-          fcFunctionName: existing.fc_function_name,
-          ossObjectName: appOssObjectName(appId, archiveAttemptId),
-          platformAuthEnv,
-          ...(enrollment ? { stageOneEnv: enrollment.env } : {}),
-          // Both are platform-injected env; finalizeDeploy merges this map
-          // whole, so the action env rides it whether or not storage is on.
-          storageEnv: storageEnv || actionEnv ? { ...storageEnv, ...actionEnv } : undefined,
-          cronSigningEnv,
-          userEnv,
-          // What the daemon read out of the app's own declaration.
-          declaration,
-          // The image that build pushed. A container app has no code object,
-          // so without this the function would be pointed at whatever the
-          // previous deploy happened to leave in OSS.
-          image: parseDeployedImage(input?.image, declaration),
-          // The repo's migrations/*.sql at the built revision; run before the
-          // function is touched (app-migrations.ts).
-          migrations,
-          gitCommitSha: deployedGitSha,
-        });
-        const deployment = {
-          fc_status: "live",
-          uses_app_code_domain: usesAppCodeDomain,
-          fc_endpoint: r.fcEndpoint,
-          // Both until P3.4 drops git_commit_sha (an older FC reads it).
-          ...(enrollment ? { deployed_revision: enrollment.appRevision, git_commit_sha: deployedGitSha }
-            : deployedGitSha ? { deployed_revision: deployedGitSha, git_commit_sha: deployedGitSha } : {}),
-          // What is now running, as opposed to what the deploy set out to
-          // build. They differ when an app's declaration changed mid-deploy.
-          runtime: declaration.build.kind,
-          start_spec: declaration.start,
-          artifact_verification: artifactVerification,
-          // The function that just went live carries this auth_mode's env.
-          // Recording it here is what lets `authModePendingRedeploy` clear —
-          // and what makes the pending state a property of the row rather
-          // than of one desktop's memory.
-          deployed_auth_mode: existing.auth_mode ?? "none",
-          // And the type this finalize actually built with — the value read
-          // above and handed to needsDatabase, not whatever the row says by
-          // now: a PATCH that lands while the function is being written did
-          // not reach it. Clears `typePendingRedeploy`.
-          deployed_type: existing.type,
-          // Same idea for the environment: what is baked into the function
-          // that just went live. Compared against env_updated_at to tell the
-          // operator their last env change is not live yet.
-          env_deployed_at: envDeployedAt,
-          // Backfill for rows created before createApp settled the tenant.
-          //
-          // This used to be gated on `needsDatabase(existing.type)`, because
-          // org_id then meant "the org database this app's schema lives in"
-          // and a static app has no schema anywhere. Under the live-tenant
-          // meaning (20260923200000) every app has a tenant, static ones
-          // included — they have a login wall like any other.
-          //
-          // The data plane does not get confused by that: it gates on the
-          // app TYPE before it ever reads org_id (the `app_has_no_database`
-          // 409 above the read in appDataTarget, and the same check in
-          // app-deploy), so a non-null org_id on a static app never sends
-          // anyone looking for a schema.
-          ...(orgId ? { org_id: orgId } : {}),
-          provision_error: null,
-          deploy_token: null,
-          deploy_use_app_code_domain: null,
-          deploy_started_at: null,
-          updated_at: new Date().toISOString(),
-        };
-        let row;
-        if (stageOne && enrollment) {
-          row = await finishStageOneDeployment(lifecycleAdmin, {
-            environmentId: stageOne.environmentId,
-            appId,
-            userId: callerUserId,
-            operationId: lifecycle.id,
-            token: deployToken,
-            functionName: existing.fc_function_name,
-            attemptId: existing.deploy_attempt_id,
-            buildRevision: revision,
-          }, enrollment, r.deploymentEvidence, deployment, async (attempt, evidence) => {
-            const { data: receipt, error } = await lifecycleAdmin.from("app_api_stage_one_deploy_receipts")
-              .select("operation_id").eq("operation_id", attempt.operationId).eq("attempt_id", attempt.attemptId)
-              .eq("environment_id", attempt.environmentId).eq("app_id", appId).eq("app_revision", enrollment.appRevision)
-              .eq("build_revision", attempt.buildRevision.toLowerCase()).eq("function_name", attempt.functionName)
-              .eq("provider_function_id", evidence.functionId).eq("provider_deploy_marker", evidence.deployMarker)
-              .eq("artifact_kind", evidence.artifactKind).eq("artifact_identity", evidence.artifactIdentity).maybeSingle();
-            if (error || !receipt) return null;
-            const { data, error: appError } = await supabase.from("apps").select(APP_COLUMNS)
-              .eq("id", appId).eq("deploy_attempt_id", attempt.attemptId).eq("deployed_revision", enrollment.appRevision)
-              .eq("fc_status", "live").eq("fc_function_name", attempt.functionName).eq("fc_endpoint", deployment.fc_endpoint)
-              .is("deploy_token", null).maybeSingle();
-            return appError ? null : data;
-          });
-        } else {
-          const { data, error } = await writer.from("apps").update(deployment)
-            .eq("id", appId).eq("deploy_token", deployToken)
-            .select(APP_COLUMNS).maybeSingle();
-          if (error) throw error;
-          if (!data) throw new ApiError(409, "deploy_token_mismatch", "deployToken no longer owns the in-progress deploy");
-          row = data;
-          await lifecycleRpc(lifecycleAdmin, "finish_app_lifecycle", { p_operation_id: lifecycle.id, p_token: deployToken });
-        }
-        // The proxy caches fc_endpoint/fc_status per host.
-        invalidateAppHosts({ id: appId, slug: existing.slug, appCode: existing.app_code, usesAppCodeDomain: row.uses_app_code_domain, customDomain: existing.custom_domain });
-        return this.presentApp(row);
-      } catch (e: any) {
-        // This attempt can still commit. A deploy_error write would discard
-        // the token needed to reconcile the surviving in-flight operation.
-        if (e?.providerOutcomeUnknown) throw e;
-        await writer
+      const stageOneConfig = readStageOneManagementConfig();
+      const stageOne = stageOneConfig && stageOneAppAllowed(stageOneConfig, appId) ? stageOneConfig : null;
+      const finalize = async (verificationSignal?: AbortSignal, clearDeadline?: () => void) => {
+        const gitCommitSha = parseOptionalGitCommitSha(input?.gitCommitSha);
+        const declaration = parseAppDeployDeclaration(input?.declaration);
+        // Shape-checked before anything is claimed, so a malformed list is a
+        // 400 on a deploy that changed nothing.
+        const migrations = parseAppMigrations(input?.migrations);
+        const deployToken = parseDeployToken(input?.deployToken);
+        // Visibility gate. RLS on amux.apps returns nothing when the app is not
+        // visible to the caller → surface null so the route 404s.
+        const { data: found, error: selErr } = await supabase
           .from("apps")
-          .update({
-            fc_status: "deploy_error",
-            provision_error: String(e?.message ?? e),
-            deploy_use_app_code_domain: null,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", appId).eq("deploy_token", deployToken).eq("fc_status", "deploying");
-        if (!/timeout|timedout|etimedout|econnreset/i.test(String(e?.code ?? ""))) {
-          await lifecycleRpc(lifecycleAdmin, "finish_app_lifecycle", { p_operation_id: lifecycle.id, p_token: deployToken });
+          .select("id, infra_profile, slug, app_code, function_naming_mode, uses_app_code_domain, deploy_use_app_code_domain, org_id, type, fc_function_name, fc_status, runtime, auth_mode, oauth_client_id, deploy_token, oss_bucket, custom_domain, deployed_revision, deploy_attempt_id")
+          .eq("id", appId)
+          .maybeSingle();
+        if (selErr) throw selErr;
+        if (!found) return null;
+        const { callerUserId } = await this.requireVisibleAppAdmin(found);
+        const existing = await withRepo(found);
+        if (!existing.deploy_token || existing.deploy_token !== deployToken) {
+          throw new ApiError(409, "deploy_token_mismatch", "deployToken does not match the in-progress deploy");
         }
-        if (e instanceof ApiError) throw e;
-        throw new ApiError(502, "finalize_failed", String(e?.message ?? e));
-      }
+        assertDeployAllowed({ id: existing.id, slug: existing.slug, appCode: existing.app_code, usesAppCodeDomain: existing.uses_app_code_domain, auth_mode: existing.auth_mode, runtime: existing.runtime });
+        if (!existing.fc_function_name) throw new ApiError(409, "not_deploying", "app has no function; call deploy first");
+        if (!isLegalFcTransition(existing.fc_status, "deploying")) {
+          throw new ApiError(409, "invalid_deploy_state", `cannot finalize from fc_status ${existing.fc_status}`);
+        }
+        const cloud = platformFor(existing);
+        if (!cloud.finalizeDeploy) throw deployUnavailable(cloud.deployUnavailableReason);
+        // The approved choice belongs to this token. Older in-flight attempts
+        // may have no choice recorded; an already active app never reverts.
+        const usesAppCodeDomain = existing.uses_app_code_domain === true || existing.deploy_use_app_code_domain === true;
+        const revision = String(input?.revision ?? "");
+        const artifactVerification = parseArtifactVerification(input?.artifactVerification, revision);
+        resolveAppFunctionName({ ...appFunctionTargetFromRow(existing), fcFunctionName: existing.fc_function_name });
+        validateAppOrigin({ ...appFunctionTargetFromRow(existing), slug: existing.slug }, existing.infra_profile);
+        const info = await this.getAppRuntimeInfo(appId);
+        if (!info) return null;
+        assertNoUnexpectedOriginEntries(info.originSecurity);
+        verifyAppDeployPreflight(deployToken, appId, revision, declaration, info.currentDeployment);
+        const forgeHosted = forge.hostsRepo(existing);
+        if (forgeHosted) await forge.deployGuard(existing, "finalize", { revision, gitCommitSha });
+        const writer = await this.appDeployWriter(existing);
+        const lifecycleAdmin = await serviceRoleClient("app deployment lifecycle");
+        let { data: lifecycle, error: lifecycleError } = await lifecycleAdmin.from("app_lifecycle_operations")
+          .select("id, token, kind, status, snapshot").eq("app_id", appId).neq("status", "succeeded").maybeSingle();
+        if (lifecycleError) throw lifecycleError;
+        verificationSignal?.throwIfAborted();
+        if (!lifecycle) lifecycle = await lifecycleRpc(lifecycleAdmin, "begin_app_lifecycle", { p_app_id: appId, p_kind: "deploy", p_token: deployToken });
+        if (!lifecycle || lifecycle.kind !== "deploy" || lifecycle.token !== deployToken) throw new ApiError(409, "lifecycle_conflict", "this deploy no longer owns the app lifecycle");
+        // This supersedes the feature's token-only claim: retain that token check
+        // AND main's state/lifecycle checks before FC or storage mutation.
+        verificationSignal?.throwIfAborted();
+        const { data: claimed, error: claimError } = await writer.from("apps")
+          .update({ fc_status: "deploying", updated_at: new Date().toISOString() })
+          .eq("id", appId).eq("deploy_token", deployToken).eq("fc_status", existing.fc_status)
+          .select("id").maybeSingle();
+        if (claimError) throw claimError;
+        if (!claimed) throw new ApiError(409, "deploy_in_progress", "this deploy is already finalizing or its token changed");
+        // updated_at = when finalize took over; app-deploy-reclaim.ts measures
+        // an in-flight attempt's age from it, not from deploy_started_at.
+        const { error: flightError } = await lifecycleAdmin.from("app_lifecycle_operations").update({ in_flight: true, updated_at: new Date().toISOString() }).eq("id", lifecycle.id).neq("status", "succeeded");
+        if (flightError) throw flightError;
+        try {
+          verificationSignal?.throwIfAborted();
+          const enrollment = stageOne
+            ? await readStageOneDeploymentEnrollment(lifecycleAdmin, stageOne.environmentId, appId,
+              forgeHosted ? gitCommitSha : revision.toLowerCase(), revision)
+            : null;
+          verificationSignal?.throwIfAborted();
+          if (!enrollment) clearDeadline?.();
+          if (enrollment && !existing.deploy_attempt_id) {
+            throw new ApiError(409, "stage_one_deploy_attempt_required", "An enrolled App requires a current deploy preflight");
+          }
+          const archiveAttemptId = lifecycle.snapshot?.archiveAttemptId;
+          if ((archiveAttemptId && archiveAttemptId !== existing.deploy_attempt_id) ||
+            (enrollment && !isContainerKind(declaration.build.kind) && !archiveAttemptId)) {
+            throw new ApiError(409, "stage_one_deploy_archive_conflict", "App archive requires a new deployment reservation");
+          }
+          const deployedGitSha = enrollment && !forgeHosted ? null : gitCommitSha;
+          // Convenience env for the app's own code. The login wall does not
+          // depend on it: the proxy gateway enforces the wall before a request
+          // reaches the function at all, so an app that has never been redeployed
+          // is still protected the moment auth_mode flips.
+          let platformAuthEnv: Record<string, string> | undefined;
+          if ((existing.auth_mode ?? "none") === "platform") {
+            platformAuthEnv = buildPlatformAuthEnv({ appId, slug: existing.slug, appCode: existing.app_code, usesAppCodeDomain });
+          }
+          // Which database this app's data lives in is a fact decided once, at
+          // the first successful finalize — not a property re-derived from the
+          // team's CURRENT org. `teams.oid` is nullable and nothing guards it, so
+          // re-deriving after it changes would provision a brand-new empty schema
+          // in a different database and take the app live with no data. Deploy
+          // where the data already is.
+          const orgId = existing.org_id ?? null;
+          // A FRESH storage token every finalize, sealed and injected in the same
+          // breath. Reusing an existing one looks tempting and is the exact trap
+          // the app's Postgres password documents at app-postgres.ts:28 - a
+          // credential that is stored but never handed to the function is one the
+          // app cannot use, and the failure only shows up on the second deploy.
+          const storageEnv = await buildStorageEnvForFinalize(existing, verificationSignal);
+          verificationSignal?.throwIfAborted();
+          // Fresh every finalize with no grace (spec 2026-11-29 §11, Q8): an
+          // app retries once on 401 while the new function takes over.
+          const actionEnv = await buildActionEnvForFinalize(existing, verificationSignal);
+          verificationSignal?.throwIfAborted();
+          // Unlike the storage token, NOT fresh per finalize: a cron request can
+          // arrive while this deploy is swapping the function, and the old
+          // function must still verify it (app-cron-signing.ts).
+          // Optional, so never fatal: a key store hiccup or a misconfigured
+          // secrets key deploys the app without signatures, as before this
+          // existed, rather than failing a deploy that used to succeed.
+          let cronSigningKey: string | undefined;
+          try {
+            const keyWriter = await serviceRoleClient("app cron signing key");
+            verificationSignal?.throwIfAborted();
+            cronSigningKey = await ensureAppCronSigningKey(keyWriter, appId);
+          } catch (e) {
+            verificationSignal?.throwIfAborted();
+            console.warn(`[apps] ${appId}: deploying without a cron signing key: ${e instanceof Error ? e.message : e}`);
+          }
+          const cronSigningEnv = cronSigningKey ? { [APP_CRON_SIGNING_KEY_ENV]: cronSigningKey } : undefined;
+          // Read at finalize, not at deploy start: an env edit made while a build
+          // was running belongs to the function that is about to be written, and
+          // reading it earlier would ship the previous values under a deploy the
+          // operator watched succeed after their change.
+          const userEnv = await buildUserEnvForFinalize(appId);
+          verificationSignal?.throwIfAborted();
+          if (stageOne) stripStageOneDeployEnv(userEnv);
+          const envDeployedAt = new Date().toISOString();
+          const r = await cloud.finalizeDeploy({
+            ...appFunctionTargetFromRow(existing),
+            appId,
+            slug: existing.slug,
+            orgId,
+            appType: existing.type,
+            fcFunctionName: existing.fc_function_name,
+            ossObjectName: appOssObjectName(appId, archiveAttemptId),
+            platformAuthEnv,
+            ...(enrollment ? { stageOneEnv: enrollment.env, verificationSignal } : {}),
+            // Both are platform-injected env; finalizeDeploy merges this map
+            // whole, so the action env rides it whether or not storage is on.
+            storageEnv: storageEnv || actionEnv ? { ...storageEnv, ...actionEnv } : undefined,
+            cronSigningEnv,
+            userEnv,
+            // What the daemon read out of the app's own declaration.
+            declaration,
+            // The image that build pushed. A container app has no code object,
+            // so without this the function would be pointed at whatever the
+            // previous deploy happened to leave in OSS.
+            image: parseDeployedImage(input?.image, declaration),
+            // The repo's migrations/*.sql at the built revision; run before the
+            // function is touched (app-migrations.ts).
+            migrations,
+            gitCommitSha: deployedGitSha,
+          });
+          const deployment = {
+            fc_status: "live",
+            uses_app_code_domain: usesAppCodeDomain,
+            fc_endpoint: r.fcEndpoint,
+            // Both until P3.4 drops git_commit_sha (an older FC reads it).
+            ...(enrollment ? { deployed_revision: enrollment.appRevision, git_commit_sha: deployedGitSha }
+              : deployedGitSha ? { deployed_revision: deployedGitSha, git_commit_sha: deployedGitSha } : {}),
+            // What is now running, as opposed to what the deploy set out to
+            // build. They differ when an app's declaration changed mid-deploy.
+            runtime: declaration.build.kind,
+            start_spec: declaration.start,
+            artifact_verification: artifactVerification,
+            // The function that just went live carries this auth_mode's env.
+            // Recording it here is what lets `authModePendingRedeploy` clear —
+            // and what makes the pending state a property of the row rather
+            // than of one desktop's memory.
+            deployed_auth_mode: existing.auth_mode ?? "none",
+            // And the type this finalize actually built with — the value read
+            // above and handed to needsDatabase, not whatever the row says by
+            // now: a PATCH that lands while the function is being written did
+            // not reach it. Clears `typePendingRedeploy`.
+            deployed_type: existing.type,
+            // Same idea for the environment: what is baked into the function
+            // that just went live. Compared against env_updated_at to tell the
+            // operator their last env change is not live yet.
+            env_deployed_at: envDeployedAt,
+            // Backfill for rows created before createApp settled the tenant.
+            //
+            // This used to be gated on `needsDatabase(existing.type)`, because
+            // org_id then meant "the org database this app's schema lives in"
+            // and a static app has no schema anywhere. Under the live-tenant
+            // meaning (20260923200000) every app has a tenant, static ones
+            // included — they have a login wall like any other.
+            //
+            // The data plane does not get confused by that: it gates on the
+            // app TYPE before it ever reads org_id (the `app_has_no_database`
+            // 409 above the read in appDataTarget, and the same check in
+            // app-deploy), so a non-null org_id on a static app never sends
+            // anyone looking for a schema.
+            ...(orgId ? { org_id: orgId } : {}),
+            provision_error: null,
+            deploy_token: null,
+            deploy_use_app_code_domain: null,
+            deploy_started_at: null,
+            updated_at: new Date().toISOString(),
+          };
+          let row;
+          verificationSignal?.throwIfAborted();
+          if (stageOne && enrollment) {
+            row = await finishStageOneDeployment(lifecycleAdmin, {
+              environmentId: stageOne.environmentId,
+              appId,
+              userId: callerUserId,
+              operationId: lifecycle.id,
+              token: deployToken,
+              functionName: existing.fc_function_name,
+              attemptId: existing.deploy_attempt_id,
+              buildRevision: revision,
+            }, enrollment, r.deploymentEvidence, deployment, async (attempt, evidence) => {
+              const { data: receipt, error } = await lifecycleAdmin.from("app_api_stage_one_deploy_receipts")
+                .select("operation_id").eq("operation_id", attempt.operationId).eq("attempt_id", attempt.attemptId)
+                .eq("environment_id", attempt.environmentId).eq("app_id", appId).eq("app_revision", enrollment.appRevision)
+                .eq("build_revision", attempt.buildRevision.toLowerCase()).eq("function_name", attempt.functionName)
+                .eq("provider_function_id", evidence.functionId).eq("provider_deploy_marker", evidence.deployMarker)
+                .eq("artifact_kind", evidence.artifactKind).eq("artifact_identity", evidence.artifactIdentity).maybeSingle();
+              if (error || !receipt) return null;
+              const { data, error: appError } = await supabase.from("apps").select(APP_COLUMNS)
+                .eq("id", appId).eq("deploy_attempt_id", attempt.attemptId).eq("deployed_revision", enrollment.appRevision)
+                .eq("fc_status", "live").eq("fc_function_name", attempt.functionName).eq("fc_endpoint", deployment.fc_endpoint)
+                .is("deploy_token", null).maybeSingle();
+              return appError ? null : data;
+            });
+          } else {
+            const { data, error } = await writer.from("apps").update(deployment)
+              .eq("id", appId).eq("deploy_token", deployToken)
+              .select(APP_COLUMNS).maybeSingle();
+            if (error) throw error;
+            if (!data) throw new ApiError(409, "deploy_token_mismatch", "deployToken no longer owns the in-progress deploy");
+            row = data;
+            await lifecycleRpc(lifecycleAdmin, "finish_app_lifecycle", { p_operation_id: lifecycle.id, p_token: deployToken });
+          }
+          // The proxy caches fc_endpoint/fc_status per host.
+          invalidateAppHosts({ id: appId, slug: existing.slug, appCode: existing.app_code, usesAppCodeDomain: row.uses_app_code_domain, customDomain: existing.custom_domain });
+          return this.presentApp(row);
+        } catch (e: any) {
+          // This attempt can still commit. A deploy_error write would discard
+          // the token needed to reconcile the surviving in-flight operation.
+          verificationSignal?.throwIfAborted();
+          if (e?.providerOutcomeUnknown) throw e;
+          await writer
+            .from("apps")
+            .update({
+              fc_status: "deploy_error",
+              provision_error: String(e?.message ?? e),
+              deploy_use_app_code_domain: null,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", appId).eq("deploy_token", deployToken).eq("fc_status", "deploying");
+          verificationSignal?.throwIfAborted();
+          if (!/timeout|timedout|etimedout|econnreset/i.test(String(e?.code ?? ""))) {
+            await lifecycleRpc(lifecycleAdmin, "finish_app_lifecycle", { p_operation_id: lifecycle.id, p_token: deployToken });
+          }
+          if (e instanceof ApiError) throw e;
+          throw new ApiError(502, "finalize_failed", String(e?.message ?? e));
+        }
+      };
+      return stageOne ? withStageOneFinalizeDeadline(finalize) : finalize();
     },
 
     /**
