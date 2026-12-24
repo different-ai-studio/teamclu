@@ -53,6 +53,8 @@ interface AuthState {
   webSsoPending: boolean;
   signInWithWebSso: () => Promise<boolean>;
   cancelWebSso: () => void;
+  /** Redeem a one-time partner login handoff code (`POST /v1/auth/sso/handoff/redeem`). */
+  signInWithHandoffCode: (code: string) => Promise<{ ok: true } | { ok: false; code?: string; message: string }>;
   errorMessage: string | null;
   otpEmail: string | null;
   otpPhone: string | null;
@@ -490,6 +492,48 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   cancelWebSso: () => {
     if (!get().webSsoPending) return;
     libCancelWebSso();
+  },
+  signInWithHandoffCode: async (code) => {
+    if (!hasBackendConfig()) {
+      set({ loading: false, errorMessage: BACKEND_CONFIG_MISSING_MESSAGE });
+      return { ok: false, code: "no_backend", message: BACKEND_CONFIG_MISSING_MESSAGE };
+    }
+    set({ loading: true, authFlow: "idle", errorMessage: null });
+    try {
+      if (get().session) {
+        await get().signOut("handoff_switch");
+        set({ loading: true, authFlow: "idle", errorMessage: null });
+      }
+      const auth = getBackend().auth;
+      if (!auth.redeemLoginHandoff) {
+        const msg = "Login links are not supported by this backend.";
+        set({ loading: false, errorMessage: msg });
+        return { ok: false, code: "not_implemented", message: msg };
+      }
+      const session = await auth.redeemLoginHandoff(code);
+      if (!session) {
+        const msg = "Login link did not return a session.";
+        set({ loading: false, errorMessage: msg });
+        return { ok: false, code: "no_session", message: msg };
+      }
+      set({
+        session: storeSession(session),
+        loading: false,
+        otpEmail: null,
+        otpPhone: null,
+        phoneMultiUsers: [],
+        pendingPhoneOTPToken: "",
+        identityChoices: null,
+        errorMessage: null,
+      });
+      return { ok: true };
+    } catch (error) {
+      const maybeCode = (error as { code?: unknown } | null)?.code;
+      const errCode = typeof maybeCode === "string" ? maybeCode : undefined;
+      const message = errorMessageFor(error);
+      set({ loading: false, errorMessage: message });
+      return { ok: false, code: errCode, message };
+    }
   },
   claimInvite: async (token) => {
     if (!hasBackendConfig()) {

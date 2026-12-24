@@ -21,14 +21,58 @@
 //                                         domain (optional; else the request's)
 //   WECOM_INSTALL_TEST_MODE               "1" while the app is unpublished
 //   SSO_ALLOWED_REDIRECT_SCHEMES          extra client schemes, comma-separated
+//   SSO_HANDOFF_PARTNER_SECRETS           JSON map {"betly": ["secret_v2", "secret_v1"]}
+//                                         for S2S partner login handoff links
 import { createClient as defaultCreateClient } from "@supabase/supabase-js";
 
 import { ApiError } from "../http-utils.js";
-import { createSsoService, type SsoService, type WecomSsoConfig } from "./sso-service.js";
+import {
+  createSsoService,
+  type HandoffSsoConfig,
+  type SsoService,
+  type WecomSsoConfig,
+} from "./sso-service.js";
 import { createSupabaseSsoStore } from "./supabase-store.js";
 import { createWecomClient } from "./wecom-client.js";
 
 type Env = Record<string, string | undefined>;
+
+export function readHandoffSsoConfig(env: Env): HandoffSsoConfig | null {
+  const raw = env.SSO_HANDOFF_PARTNER_SECRETS?.trim();
+  if (!raw) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    // Never echo raw JSON: it holds S2S bearer secrets.
+    console.error("sso: SSO_HANDOFF_PARTNER_SECRETS is not valid JSON; partner login handoff disabled");
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    console.error("sso: SSO_HANDOFF_PARTNER_SECRETS must be a JSON object; partner login handoff disabled");
+    return null;
+  }
+  const partnerSecrets: Record<string, string[]> = {};
+  for (const [provider, val] of Object.entries(parsed as Record<string, unknown>)) {
+    const key = provider.trim().toLowerCase();
+    if (!key) continue;
+    if (typeof val === "string") {
+      const s = val.trim();
+      if (s) partnerSecrets[key] = [s];
+    } else if (Array.isArray(val)) {
+      const list = val
+        .filter((item): item is string => typeof item === "string")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (list.length > 0) partnerSecrets[key] = list;
+    }
+  }
+  if (Object.keys(partnerSecrets).length === 0) return null;
+  return {
+    partnerSecrets,
+    publicOrigin: env.AUTH_BASE_URL?.trim() || undefined,
+  };
+}
 
 export function readWecomSsoConfig(env: Env): WecomSsoConfig | null {
   const suiteId = env.WECOM_SUITE_ID?.trim();
@@ -82,11 +126,12 @@ export function ssoServiceFromEnv(args: {
   const { env, supabaseUrl, publishableKey } = args;
   const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY || "";
   const wecomConfig = readWecomSsoConfig(env);
-  const key = JSON.stringify([supabaseUrl, publishableKey, !!serviceRoleKey, wecomConfig]);
+  const handoffConfig = readHandoffSsoConfig(env);
+  const key = JSON.stringify([supabaseUrl, publishableKey, !!serviceRoleKey, wecomConfig, handoffConfig]);
   if (cached?.key === key) return cached.service;
 
   let service: SsoService | null = null;
-  if (wecomConfig && serviceRoleKey && supabaseUrl && publishableKey) {
+  if ((wecomConfig || handoffConfig) && serviceRoleKey && supabaseUrl && publishableKey) {
     const fetchImpl = args.fetchImpl ?? globalThis.fetch;
     const store = createSupabaseSsoStore({
       supabaseUrl,
@@ -96,10 +141,13 @@ export function ssoServiceFromEnv(args: {
     });
     service = createSsoService({
       store,
-      wecom: {
-        config: wecomConfig,
-        client: createWecomClient({ fetchImpl, loadSuiteTicket: (suiteId) => store.loadSuiteTicket("wecom", suiteId) }),
-      },
+      wecom: wecomConfig
+        ? {
+            config: wecomConfig,
+            client: createWecomClient({ fetchImpl, loadSuiteTicket: (suiteId) => store.loadSuiteTicket("wecom", suiteId) }),
+          }
+        : undefined,
+      handoff: handoffConfig ?? undefined,
       allowedRedirectSchemes: (env.SSO_ALLOWED_REDIRECT_SCHEMES ?? "")
         .split(",")
         .map((s) => s.trim())

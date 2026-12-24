@@ -4,7 +4,14 @@
 // RLS decides whether they can see the team at all.
 import { ApiError } from "../http-utils.js";
 import { REALTIME_TRANSPORT_OPTS } from "../supabase-repo/shared.js";
-import { SsoTenantNotBoundError, type SsoBinding, type SsoDirectoryApp, type SsoFlow, type SsoStore } from "./sso-service.js";
+import {
+  SsoTenantNotBoundError,
+  type HandoffPayload,
+  type SsoBinding,
+  type SsoDirectoryApp,
+  type SsoFlow,
+  type SsoStore,
+} from "./sso-service.js";
 
 export interface SupabaseSsoStoreOptions {
   supabaseUrl: string;
@@ -24,6 +31,7 @@ function flowFromRow(r: any): SsoFlow {
     orgId: r.org_id ?? null,
     requestedBy: r.requested_by ?? null,
     userId: r.user_id ?? null,
+    payload: (r.payload as HandoffPayload | null) ?? null,
     expiresAt: r.expires_at,
     consumedAt: r.consumed_at ?? null,
   };
@@ -64,7 +72,7 @@ export function createSupabaseSsoStore(options: SupabaseSsoStoreOptions): SsoSto
     db: { schema: "amux" },
     realtime: REALTIME_TRANSPORT_OPTS,
   });
-  const FLOW_COLS = "state, provider, kind, redirect, code_challenge, org_id, requested_by, user_id, expires_at, consumed_at";
+  const FLOW_COLS = "state, provider, kind, redirect, code_challenge, org_id, requested_by, user_id, payload, expires_at, consumed_at";
   const BINDING_COLS = "provider, tenant_id, org_id, tenant_name, created_at";
 
   async function consumeFlow(state: string, kind: "install" | "directory") {
@@ -152,6 +160,68 @@ export function createSupabaseSsoStore(options: SupabaseSsoStoreOptions): SsoSto
 
     async consumeDirectoryFlow(state) {
       return consumeFlow(state, "directory");
+    },
+
+    async createHandoffFlow(flow) {
+      const { error } = await admin.from("sso_flows").insert({
+        state: flow.state,
+        provider: flow.provider,
+        kind: "handoff",
+        org_id: flow.orgId,
+        exchange_code_hash: flow.codeHash,
+        payload: flow.payload,
+        expires_at: flow.expiresAt,
+      });
+      if (error) fail("create handoff flow", error);
+    },
+
+    async getHandoffByCodeHash(codeHash) {
+      const { data, error } = await admin
+        .from("sso_flows")
+        .select(FLOW_COLS)
+        .eq("exchange_code_hash", codeHash)
+        .eq("kind", "handoff")
+        .maybeSingle();
+      if (error) fail("read handoff flow", error);
+      return data ? flowFromRow(data) : null;
+    },
+
+    async consumeHandoffCode(codeHash) {
+      const { data, error } = await admin
+        .from("sso_flows")
+        .update({ consumed_at: nowIso() })
+        .eq("exchange_code_hash", codeHash)
+        .eq("kind", "handoff")
+        .is("consumed_at", null)
+        .gt("expires_at", nowIso())
+        .select(FLOW_COLS);
+      if (error) fail("consume handoff code", error);
+      return data?.[0] ? flowFromRow(data[0]) : null;
+    },
+
+    async ensureHandoffIdentity({ provider, tenantId, tenantName, subject, role, nickname, mobile, email }) {
+      const { data, error } = await admin.rpc("ensure_handoff_identity", {
+        p_provider: provider,
+        p_tenant_id: tenantId,
+        p_tenant_name: tenantName ?? null,
+        p_subject: subject,
+        p_role: role,
+        p_nickname: nickname ?? null,
+        p_mobile: mobile ?? null,
+        p_email: email ?? null,
+      });
+      if (error) {
+        if (error.code === "P0002") throw new SsoTenantNotBoundError(error.message);
+        if (error.code === "22023") throw new ApiError(400, "validation_failed", error.message);
+        fail("ensure handoff identity", error);
+      }
+      const row = Array.isArray(data) ? data[0] : data;
+      if (!row?.user_id || !row?.org_id) fail("ensure handoff identity", "missing user_id or org_id");
+      return {
+        userId: String(row.user_id),
+        orgId: String(row.org_id),
+        provisionedOrg: row.provisioned_org === true,
+      };
     },
 
     async sweepExpiredFlows() {

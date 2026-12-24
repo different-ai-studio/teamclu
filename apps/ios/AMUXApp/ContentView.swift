@@ -33,6 +33,8 @@ struct ContentView: View {
     /// Presents the server sheet from the `.failed` route — the rescue hatch
     /// when the configured server is mistyped or gone.
     @State private var showServerSettings = false
+    /// Pending partner login handoff link received via deep link / Universal Link (SEC-3).
+    @State private var pendingLoginHandoff: PendingLoginHandoffIntent?
     /// A tapped notification for another team, held until onboarding is
     /// `.ready` (cold launch) so the team can be switched before the
     /// session opens.
@@ -219,6 +221,27 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showServerSettings) {
             ServerSettingsSheet(onSaved: { rebuildCloudBackend() })
+        }
+        .sheet(item: $pendingLoginHandoff) { intent in
+            LoginHandoffConfirmSheet(
+                intent: intent,
+                isSignedIn: onboarding.route == .ready || onboarding.route == .selectTeam || onboarding.route == .noTeam || onboarding.route == .createTeam,
+                onPreview: { code, cloudAPIURL in
+                    try await onboarding.previewLoginHandoff(code: code, cloudAPIURL: cloudAPIURL)
+                },
+                onConfirm: { code, cloudAPIURL in
+                    if let cloudAPIURL, CloudAPIConfigurationStore.adoptServer(cloudAPIURL) {
+                        rebuildCloudBackend()
+                    }
+                    let ok = await onboarding.redeemLoginHandoff(code: code, cloudAPIURL: cloudAPIURL)
+                    return (ok, onboarding.errorMessage)
+                }
+            )
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .amuxLoginHandoffReceived)) { note in
+            guard let code = note.userInfo?["code"] as? String, !code.isEmpty else { return }
+            let cloudAPIURL = note.userInfo?["cloudAPIURL"] as? URL
+            pendingLoginHandoff = PendingLoginHandoffIntent(code: code, cloudAPIURL: cloudAPIURL)
         }
         .task(id: backendEpoch) {
             // Seed the Cloud API SessionStore from any pre-existing Supabase
@@ -586,4 +609,113 @@ private struct PushOpenIntent: Equatable {
     let sessionID: String
     let messageID: String?
     let teamID: String?
+}
+
+/// Pending partner login handoff link held until the user confirms (SEC-3).
+private struct PendingLoginHandoffIntent: Identifiable, Equatable {
+    let id = UUID()
+    let code: String
+    let cloudAPIURL: URL?
+}
+
+private struct LoginHandoffConfirmSheet: View {
+    let intent: PendingLoginHandoffIntent
+    let isSignedIn: Bool
+    let onPreview: (String, URL?) async throws -> LoginHandoffPreview
+    let onConfirm: (String, URL?) async -> (Bool, String?)
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var preview: LoginHandoffPreview?
+    @State private var errorMessage: String?
+    @State private var isRedeeming = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Sign in to TeamClu?")
+                    .font(.title3.bold())
+                Text("Confirm that you opened this login link yourself before signing in.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+
+                if let preview {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(preview.orgName.isEmpty ? "Organization" : preview.orgName)
+                            .font(.headline)
+                        if !preview.displayName.isEmpty {
+                            Text(preview.displayName)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        if preview.willProvisionOrg {
+                            Text("First sign-in will create a TeamClu workspace for this organization.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Color(.secondarySystemBackground))
+                    )
+                }
+
+                if isSignedIn && errorMessage == nil {
+                    Text("You are currently signed in. Confirming will sign out and switch to this account.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+
+                Spacer(minLength: 0)
+
+                Button {
+                    Task { await confirm() }
+                } label: {
+                    Text(isRedeeming ? "Signing in…" : (isSignedIn ? "Switch account" : "Sign in"))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(isRedeeming || preview == nil || errorMessage != nil)
+            }
+            .padding(20)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                        .disabled(isRedeeming)
+                }
+            }
+        }
+        .task {
+            await loadPreview()
+        }
+    }
+
+    private func loadPreview() async {
+        errorMessage = nil
+        do {
+            preview = try await onPreview(intent.code, intent.cloudAPIURL)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func confirm() async {
+        isRedeeming = true
+        errorMessage = nil
+        let (ok, err) = await onConfirm(intent.code, intent.cloudAPIURL)
+        isRedeeming = false
+        if ok {
+            dismiss()
+        } else {
+            errorMessage = err ?? "Could not sign in with this link."
+        }
+    }
 }

@@ -8472,6 +8472,115 @@ paths:
               schema: { type: object }
         "400": { $ref: "#/components/responses/Error" }
         "501": { $ref: "#/components/responses/Error" }
+  /v1/auth/sso/{provider}/handoff:
+    post:
+      operationId: ssoCreatePartnerHandoff
+      summary: Mint a short-lived one-time login link for a trusted partner portal (S2S)
+      description: |
+        Server-to-server endpoint authenticated by the partner's bearer secret
+        (`SSO_HANDOFF_PARTNER_SECRETS`). Fails fast with 403 `org_not_connected`
+        when the partner tenant is not yet bound and `role` is `member`; an
+        `owner` or `admin` may mint a handoff that will JIT-provision the
+        TeamClu org on redeem.
+      tags: [Auth]
+      security: []
+      parameters:
+        - { name: provider, in: path, required: true, schema: { type: string, enum: [betly] } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tenantId, subject, role]
+              properties:
+                tenantId: { type: string }
+                tenantName: { type: string }
+                subject: { type: string }
+                role: { type: string, enum: [owner, admin, member] }
+                displayName: { type: string }
+                mobile: { type: string }
+                email: { type: string }
+      responses:
+        "200":
+          description: One-time handoff login code and URLs
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, deeplink, webUrl, expiresAt, willProvisionOrg]
+                properties:
+                  code: { type: string }
+                  deeplink: { type: string }
+                  webUrl: { type: string }
+                  expiresAt: { type: string, format: date-time }
+                  willProvisionOrg: { type: boolean }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+  /v1/auth/sso/handoff/preview:
+    get:
+      operationId: ssoPreviewPartnerHandoff
+      summary: Read-only preview of a partner handoff login code
+      description: |
+        Returns display metadata (organization name, user display name, role,
+        expiry) without consuming the code, so clients can show a confirmation
+        dialog for OS-delivered deep links (SEC-3).
+      tags: [Auth]
+      security: []
+      parameters:
+        - { name: code, in: query, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Handoff preview metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [provider, orgName, displayName, role, willProvisionOrg, expiresAt]
+                properties:
+                  provider: { type: string }
+                  orgName: { type: string }
+                  displayName: { type: string }
+                  role: { type: string, enum: [owner, admin, member] }
+                  willProvisionOrg: { type: boolean }
+                  expiresAt: { type: string, format: date-time }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+  /v1/auth/sso/handoff/redeem:
+    post:
+      operationId: ssoRedeemPartnerHandoff
+      summary: Atomically consume a partner handoff code and return a TeamClu session
+      description: |
+        One-time: burns the handoff code atomically, runs JIT org/identity
+        provisioning if needed, and returns the GoTrue session payload (same
+        shape as `POST /v1/auth/sso/exchange`).
+      tags: [Auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string }
+      responses:
+        "200":
+          description: GoTrue session payload
+          content:
+            application/json:
+              schema: { type: object }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
   /v1/auth/sso/wecom/install-callback:
     get:
       operationId: ssoWecomInstallCallback

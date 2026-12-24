@@ -136,6 +136,8 @@ export interface AuthBackend {
   /** A one-time sign-in URL for `url` when it is on a partner web console this
    *  deployment hands sessions to (POST /v1/auth/web-handoff); null otherwise. */
   webHandoffUrl(url: string): Promise<string | null>;
+  /** Redeem a one-time partner login handoff code (`POST /v1/auth/sso/handoff/redeem`). */
+  redeemLoginHandoff?(code: string): Promise<AuthSession | null>;
 }
 
 export interface SessionListEntry {

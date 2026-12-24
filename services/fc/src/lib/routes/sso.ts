@@ -3,7 +3,7 @@
 // so ctx.repository is the auth repository, which carries the SSO service;
 // the admin routes check the bearer themselves (an org owner/admin of the
 // team's org).
-import { ApiError, extractBearerToken } from "../http-utils.js";
+import { ApiError, extractBearerToken, optionalBearerToken } from "../http-utils.js";
 import { requestOrigin } from "../team-llm-defaults.js";
 
 function sso(ctx) {
@@ -103,6 +103,59 @@ export function registerSso(router) {
       throw new ApiError(400, "validation_failed", "codeVerifier is required");
     }
     const out = await sso(ctx).exchange({ code: body.code, codeVerifier: body.codeVerifier });
+    return { body: out };
+  });
+
+  // Partner login handoff (Betly admin portal -> official TeamClu).
+  router.post("/v1/auth/sso/:provider/handoff", { auth: "none", noStore: true }, async (ctx) => {
+    const provider = decodeURIComponent(ctx.params.provider);
+    const body = ctx.json ?? {};
+    if (!body.tenantId || typeof body.tenantId !== "string") {
+      throw new ApiError(400, "validation_failed", "tenantId is required");
+    }
+    if (!body.subject || typeof body.subject !== "string") {
+      throw new ApiError(400, "validation_failed", "subject is required");
+    }
+    if (!body.role || typeof body.role !== "string") {
+      throw new ApiError(400, "validation_failed", "role is required");
+    }
+    const out = await sso(ctx).createHandoff({
+      provider,
+      bearerToken: optionalBearerToken(ctx.headers),
+      tenantId: body.tenantId,
+      tenantName: typeof body.tenantName === "string" ? body.tenantName : null,
+      subject: body.subject,
+      role: body.role,
+      displayName: typeof body.displayName === "string" ? body.displayName : null,
+      mobile: typeof body.mobile === "string" ? body.mobile : null,
+      email: typeof body.email === "string" ? body.email : null,
+      requestOrigin: origin(ctx),
+    });
+    return { body: out };
+  });
+
+  router.get("/v1/auth/sso/handoff/preview", { auth: "none", noStore: true }, async (ctx) => {
+    const code = ctx.query.get("code");
+    if (!code) throw new ApiError(400, "validation_failed", "code is required");
+    const preview = await sso(ctx).previewHandoff({ code, requestOrigin: origin(ctx) });
+    return {
+      body: {
+        provider: preview.provider,
+        orgName: preview.orgName,
+        displayName: preview.displayName,
+        role: preview.role,
+        willProvisionOrg: preview.willProvisionOrg,
+        expiresAt: preview.expiresAt,
+      },
+    };
+  });
+
+  router.post("/v1/auth/sso/handoff/redeem", { auth: "none", noStore: true }, async (ctx) => {
+    const body = ctx.json ?? {};
+    if (!body.code || typeof body.code !== "string") {
+      throw new ApiError(400, "validation_failed", "code is required");
+    }
+    const out = await sso(ctx).redeemHandoff({ code: body.code });
     return { body: out };
   });
 

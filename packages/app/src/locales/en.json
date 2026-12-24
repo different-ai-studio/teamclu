@@ -4332,6 +4332,24 @@
     "cancel": "Not now",
     "accept": "Join team"
   },
+  "loginLink": {
+    "title": "Sign in to TeamClu?",
+    "description": "Confirm that you opened this login link yourself before signing in.",
+    "unknownOrg": "Organization",
+    "willProvisionOrg": "First sign-in will create a TeamClu workspace for this organization.",
+    "switchWarning": "You are currently signed in ({{account}}). Confirming will sign out and switch to this account.",
+    "noServer": "Cloud API URL is not configured.",
+    "previewFailed": "Could not verify this login link.",
+    "redeemFailed": "Could not sign in with this link.",
+    "expired": "This login link has expired. Generate a new one and try again.",
+    "used": "This login link has already been used. Generate a new one.",
+    "invalid": "This login link is invalid.",
+    "orgNotConnected": "This organization has not enabled TeamClu yet. Ask an organization admin to open it first.",
+    "signingIn": "Signing in…",
+    "switchAndSignIn": "Switch account",
+    "cancel": "Cancel",
+    "accept": "Sign in"
+  },
   "teamJoinLink": {
     "ttl7d": "7 days",
     "ttl30d": "30 days",

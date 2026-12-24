@@ -115,6 +115,10 @@ export function createAuthModule(
       const out = await client.post<{ url: string | null }>("/v1/auth/web-handoff", { url });
       return typeof out?.url === "string" && out.url ? out.url : null;
     },
+    async redeemLoginHandoff(code: string): Promise<AuthSession | null> {
+      const next = await authClient.redeemLoginHandoff(code);
+      return mapSession(next);
+    },
     async claimInvite(token: string): Promise<AuthClaimResult> {
       const claim = await client.post<AuthClaimResult>("/v1/invites/claim", { token });
       if (!claim) {

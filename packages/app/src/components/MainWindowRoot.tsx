@@ -5,6 +5,7 @@ import { SupportSessionGuard } from '@/components/admin/SupportMode'
 import { SidePanelHostGateOverlay } from '@/components/extension/SidePanelHostGateOverlay'
 import { InviteLinkConfirmDialog } from '@/components/invite/InviteLinkConfirmDialog'
 import { JoinLinkConfirmDialog } from '@/components/invite/JoinLinkConfirmDialog'
+import { LoginLinkConfirmDialog } from '@/components/auth/LoginLinkConfirmDialog'
 import { UpdateDialogContainer } from '@/components/updater/UpdateDialog'
 import { E2E_BUILD } from '@/lib/e2e/v2-control-active'
 
@@ -20,6 +21,7 @@ export function MainWindowRoot() {
       */}
       <InviteLinkConfirmDialog />
       <JoinLinkConfirmDialog />
+      <LoginLinkConfirmDialog />
       {/*
         Outside AuthGate for the same reason: updating needs nothing from
         the backend — `check_update` is a plain fetch of the release

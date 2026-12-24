@@ -104,6 +104,17 @@ struct AMUXApp: App {
     }
 
     private func handle(_ url: URL) {
+        if let login = InviteURL.parseLoginLink(url.absoluteString) {
+            var info: [AnyHashable: Any] = ["code": login.code]
+            if let cloudAPIURL = login.cloudAPIURL {
+                info["cloudAPIURL"] = cloudAPIURL
+            }
+            NotificationCenter.default.post(
+                name: .amuxLoginHandoffReceived, object: nil, userInfo: info
+            )
+            return
+        }
+
         guard let scheme = url.scheme, ["teamclu", "teamclaw", "amux"].contains(scheme) else { return }
 
         switch url.host {

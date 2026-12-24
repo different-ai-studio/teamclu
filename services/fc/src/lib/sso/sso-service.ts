@@ -49,19 +49,40 @@ import {
 export const SSO_PROVIDERS = ["wecom"] as const;
 export type SsoProvider = (typeof SSO_PROVIDERS)[number];
 
+export const HANDOFF_PROVIDERS = ["betly"] as const;
+export type HandoffProvider = (typeof HANDOFF_PROVIDERS)[number];
+export type HandoffRole = "owner" | "admin" | "member";
+
+export interface HandoffPayload {
+  tenantId: string;
+  tenantName: string | null;
+  subject: string;
+  role: HandoffRole;
+  nickname: string | null;
+  mobile: string | null;
+  email: string | null;
+  willProvisionOrg: boolean;
+}
+
 const FLOW_TTL_MS = 10 * 60 * 1000;
 /** Once the person has scanned, the client has this long to exchange the code. */
 const EXCHANGE_TTL_MS = 2 * 60 * 1000;
+/** Partner login handoff code lifetime (short-lived, single-use). */
+const HANDOFF_TTL_MS = 3 * 60 * 1000;
+const HANDOFF_RATE_WINDOW_MS = 60 * 1000;
+const HANDOFF_RATE_MAX_PER_SUBJECT = 5;
+const OFFICIAL_CLOUD_API_ORIGIN = "https://api.teamclu.cn";
 
 export interface SsoFlow {
   state: string;
   provider: string;
-  kind: "login" | "install" | "directory";
+  kind: "login" | "install" | "directory" | "handoff";
   redirect: string | null;
   codeChallenge: string | null;
   orgId: string | null;
   requestedBy: string | null;
   userId: string | null;
+  payload?: HandoffPayload | null;
   expiresAt: string;
   consumedAt: string | null;
 }
@@ -106,6 +127,30 @@ export interface SsoStore {
   consumeInstallFlow(state: string): Promise<SsoFlow | null>;
   /** Atomically mark a directory (代开发 authorization) flow consumed and return it. */
   consumeDirectoryFlow(state: string): Promise<SsoFlow | null>;
+  /** Insert a partner login handoff flow holding the hashed one-time code. */
+  createHandoffFlow?(flow: {
+    state: string;
+    provider: string;
+    codeHash: string;
+    orgId: string | null;
+    payload: HandoffPayload;
+    expiresAt: string;
+  }): Promise<void>;
+  /** Read-only lookup of a handoff flow by hashed code (never consumes). */
+  getHandoffByCodeHash?(codeHash: string): Promise<SsoFlow | null>;
+  /** Atomically mark an active, unconsumed handoff flow consumed and return it. */
+  consumeHandoffCode?(codeHash: string): Promise<SsoFlow | null>;
+  /** Resolve or JIT-provision a partner handoff identity. Throws SsoTenantNotBoundError on unbound member. */
+  ensureHandoffIdentity?(args: {
+    provider: string;
+    tenantId: string;
+    tenantName: string | null;
+    subject: string;
+    role: HandoffRole;
+    nickname?: string | null;
+    mobile?: string | null;
+    email?: string | null;
+  }): Promise<{ userId: string; orgId: string; provisionedOrg: boolean }>;
   sweepExpiredFlows(): Promise<void>;
   /** Throws SsoTenantNotBoundError when the company is not bound. */
   ensureIdentity(args: { provider: string; tenantId: string; subject: string; nickname?: string | null }): Promise<string>;
@@ -169,9 +214,19 @@ export interface WecomSsoConfig {
   directory?: { template: WecomSuite; providerSecret: string };
 }
 
+export interface HandoffSsoConfig {
+  /** Allowed bearer secrets per handoff provider (multiple values support rotation). */
+  partnerSecrets: Record<string, string[]>;
+  /** Optional public API origin used to construct webUrl / non-official cloud_api_url. */
+  publicOrigin?: string;
+  /** Desktop/iOS custom URL scheme for deep links (default: "teamclu"). */
+  appScheme?: string;
+}
+
 export interface SsoServiceDeps {
   store: SsoStore;
   wecom?: { config: WecomSsoConfig; client: WecomClient };
+  handoff?: HandoffSsoConfig;
   /** Turn a refresh token into a GoTrue session (FC's /v1/auth/refresh path). */
   refreshSession: (refreshToken: string) => Promise<any>;
   /** Extra custom schemes clients may use as the login redirect. */
@@ -222,6 +277,16 @@ function hashCode(code: string): string {
   return crypto.createHash("sha256").update(code).digest("hex");
 }
 
+function timingSafeSecretMatch(provided: string, candidates: string[]): boolean {
+  const providedDigest = crypto.createHash("sha256").update(provided).digest();
+  let matched = false;
+  for (const candidate of candidates) {
+    const candidateDigest = crypto.createHash("sha256").update(candidate).digest();
+    if (crypto.timingSafeEqual(providedDigest, candidateDigest)) matched = true;
+  }
+  return matched;
+}
+
 /**
  * Loopback http (any port) or a brand custom scheme (`teamclu://…`,
  * `teamclu-<brand>://…`, plus any configured extra). Nothing reachable from
@@ -270,6 +335,44 @@ export function createSsoService(deps: SsoServiceDeps) {
     ((label: string, task: () => Promise<unknown>) => {
       void task().catch((e) => console.error(`sso: ${label} failed:`, e?.message ?? e));
     });
+  const handoffMintHistory = new Map<string, number[]>();
+
+  function handoffConfig(): HandoffSsoConfig {
+    if (!deps.handoff) {
+      throw new ApiError(501, "not_implemented", "partner login handoff is not configured on this deployment");
+    }
+    return deps.handoff;
+  }
+
+  function assertHandoffProvider(provider: string): asserts provider is HandoffProvider {
+    if (!(HANDOFF_PROVIDERS as readonly string[]).includes(provider)) {
+      throw new ApiError(404, "not_found", `unknown handoff provider: ${provider}`);
+    }
+  }
+
+  function checkHandoffMintRateLimit(key: string): void {
+    const now = nowMs();
+    const cutoff = now - HANDOFF_RATE_WINDOW_MS;
+    const timestamps = (handoffMintHistory.get(key) ?? []).filter((t) => t > cutoff);
+    if (timestamps.length >= HANDOFF_RATE_MAX_PER_SUBJECT) {
+      handoffMintHistory.set(key, timestamps);
+      throw new ApiError(429, "rate_limited", "too many login links requested; please try again shortly");
+    }
+    timestamps.push(now);
+    handoffMintHistory.set(key, timestamps);
+  }
+
+  function buildHandoffUrls(code: string, requestOrigin: string | null): { deeplink: string; webUrl: string } {
+    const cfg = deps.handoff;
+    const scheme = (cfg?.appScheme || "teamclu").trim() || "teamclu";
+    const resolvedOrigin = (cfg?.publicOrigin || requestOrigin || OFFICIAL_CLOUD_API_ORIGIN).replace(/\/+$/, "");
+    let deeplink = `${scheme}://login?code=${encodeURIComponent(code)}`;
+    if (resolvedOrigin && resolvedOrigin !== OFFICIAL_CLOUD_API_ORIGIN) {
+      deeplink += `&cloud_api_url=${encodeURIComponent(resolvedOrigin)}`;
+    }
+    const webUrl = `${resolvedOrigin}/login/${encodeURIComponent(code)}`;
+    return { deeplink, webUrl };
+  }
 
   /**
    * One log line per WeCom callback event, so an event that changes nothing
@@ -786,6 +889,168 @@ export function createSsoService(deps: SsoServiceDeps) {
         }
         throw e;
       }
+    },
+
+    /**
+     * Mint a short-lived one-time login link for a trusted partner portal (S2S).
+     * Fails fast with 403 `org_not_connected` when the tenant is unbound and
+     * the caller's role is `member`; admins/owners may mint a JIT-provisioning link.
+     */
+    async createHandoff(args: {
+      provider: string;
+      bearerToken: string | null;
+      tenantId: string;
+      tenantName?: string | null;
+      subject: string;
+      role: string;
+      displayName?: string | null;
+      mobile?: string | null;
+      email?: string | null;
+      requestOrigin: string | null;
+    }) {
+      const cfg = handoffConfig();
+      assertHandoffProvider(args.provider);
+      const secrets = cfg.partnerSecrets[args.provider];
+      if (!secrets || secrets.length === 0) {
+        throw new ApiError(501, "not_implemented", `partner login handoff is not configured for ${args.provider}`);
+      }
+      if (!args.bearerToken || !timingSafeSecretMatch(args.bearerToken, secrets)) {
+        throw new ApiError(401, "unauthorized", "invalid partner handoff credential");
+      }
+
+      const tenantId = args.tenantId.trim();
+      const subject = args.subject.trim();
+      const role = args.role.trim().toLowerCase();
+      const tenantName = args.tenantName?.trim() || null;
+      const nickname = args.displayName?.trim() || null;
+      const mobile = args.mobile?.trim() || null;
+      const email = args.email?.trim() || null;
+
+      if (!tenantId) throw new ApiError(400, "validation_failed", "tenantId is required");
+      if (!subject) throw new ApiError(400, "validation_failed", "subject is required");
+      if (role !== "owner" && role !== "admin" && role !== "member") {
+        throw new ApiError(400, "validation_failed", "role must be owner, admin or member");
+      }
+
+      checkHandoffMintRateLimit(`${args.provider}:${tenantId}:${subject}`);
+
+      const binding = await store.bindingForTenant(args.provider, tenantId);
+      const willProvisionOrg = !binding;
+      if (willProvisionOrg && role === "member") {
+        throw new ApiError(
+          403,
+          "org_not_connected",
+          "this organization is not connected to TeamClu yet; ask an organization admin to open it first",
+        );
+      }
+      if (willProvisionOrg && !tenantName) {
+        throw new ApiError(400, "validation_failed", "tenantName is required to provision a new organization");
+      }
+
+      if (!store.createHandoffFlow) {
+        throw new ApiError(501, "not_implemented", "handoff store is not available");
+      }
+
+      const code = randomToken();
+      const state = randomToken();
+      const expiresAt = iso(nowMs() + HANDOFF_TTL_MS);
+      const payload: HandoffPayload = {
+        tenantId,
+        tenantName: binding?.tenantName || tenantName,
+        subject,
+        role,
+        nickname,
+        mobile,
+        email,
+        willProvisionOrg,
+      };
+      await store.createHandoffFlow({
+        state,
+        provider: args.provider,
+        codeHash: hashCode(code),
+        orgId: binding?.orgId ?? null,
+        payload,
+        expiresAt,
+      });
+      background("sweep expired handoff flows", () => store.sweepExpiredFlows());
+
+      const { deeplink, webUrl } = buildHandoffUrls(code, args.requestOrigin);
+      return { code, deeplink, webUrl, expiresAt, willProvisionOrg };
+    },
+
+    /** Read-only preview for deep-link confirmation dialogs and the /login/:code page. */
+    async previewHandoff(args: { code: string; requestOrigin?: string | null }) {
+      handoffConfig();
+      const code = args.code.trim();
+      if (!code) throw new ApiError(400, "validation_failed", "code is required");
+      if (!store.getHandoffByCodeHash) {
+        throw new ApiError(501, "not_implemented", "handoff store is not available");
+      }
+      const flow = await store.getHandoffByCodeHash(hashCode(code));
+      if (!flow || flow.kind !== "handoff" || !flow.payload) {
+        throw new ApiError(404, "handoff_invalid", "login link is invalid");
+      }
+      if (flow.consumedAt) {
+        throw new ApiError(410, "handoff_used", "login link has already been used");
+      }
+      if (Date.parse(flow.expiresAt) <= nowMs()) {
+        throw new ApiError(410, "handoff_expired", "login link has expired");
+      }
+      const { deeplink } = buildHandoffUrls(code, args.requestOrigin ?? null);
+      return {
+        provider: flow.provider,
+        orgName: flow.payload.tenantName ?? "",
+        displayName: flow.payload.nickname ?? "",
+        role: flow.payload.role,
+        willProvisionOrg: flow.payload.willProvisionOrg,
+        expiresAt: flow.expiresAt,
+        deeplink,
+      };
+    },
+
+    /** Atomically consume a handoff code, JIT-provision if needed, and return a GoTrue session. */
+    async redeemHandoff(args: { code: string }) {
+      handoffConfig();
+      const code = args.code.trim();
+      if (!code) throw new ApiError(400, "validation_failed", "code is required");
+      if (!store.consumeHandoffCode || !store.getHandoffByCodeHash || !store.ensureHandoffIdentity) {
+        throw new ApiError(501, "not_implemented", "handoff store is not available");
+      }
+      const codeHash = hashCode(code);
+      const flow = await store.consumeHandoffCode(codeHash);
+      if (!flow) {
+        const existing = await store.getHandoffByCodeHash(codeHash);
+        if (existing && existing.kind === "handoff") {
+          if (existing.consumedAt) throw new ApiError(410, "handoff_used", "login link has already been used");
+          if (Date.parse(existing.expiresAt) <= nowMs()) {
+            throw new ApiError(410, "handoff_expired", "login link has expired");
+          }
+        }
+        throw new ApiError(404, "handoff_invalid", "login link is invalid");
+      }
+      if (!flow.payload) {
+        throw new ApiError(404, "handoff_invalid", "login link payload is missing");
+      }
+      let identity: { userId: string; orgId: string; provisionedOrg: boolean };
+      try {
+        identity = await store.ensureHandoffIdentity({
+          provider: flow.provider,
+          tenantId: flow.payload.tenantId,
+          tenantName: flow.payload.tenantName,
+          subject: flow.payload.subject,
+          role: flow.payload.role,
+          nickname: flow.payload.nickname,
+          mobile: flow.payload.mobile,
+          email: flow.payload.email,
+        });
+      } catch (e) {
+        if (e instanceof SsoTenantNotBoundError) {
+          throw new ApiError(403, "org_not_connected", e.message);
+        }
+        throw e;
+      }
+      const refreshToken = await store.mintSession(identity.userId);
+      return refreshSession(refreshToken);
     },
 
     /**
