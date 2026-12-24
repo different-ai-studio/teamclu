@@ -54,6 +54,12 @@ describe('team-share selection lives in the detail pane', () => {
     expect(detailTarget()).toEqual({ kind: 'marketplace' })
   })
 
+  test('deselecting a capability pack falls back to the pack catalog', () => {
+    store().select('packs', 'wecom')
+    store().select('packs', null)
+    expect(detailTarget()).toEqual({ kind: 'pack-catalog' })
+  })
+
   test('deleting a directory clears an active file inside it', () => {
     store().selectSkillFile('deploy-check', 'scripts/nested/run.sh')
 

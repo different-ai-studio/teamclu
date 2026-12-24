@@ -21,6 +21,20 @@ export interface SendRejection {
   /** i18n key for the reason, shown on the failed bubble and in a toast. */
   key: string
   fallback: string
+  /** Set when a mentioned team agent is one the sender may not use. */
+  agentNotPermitted?: { agentIds: string[]; agentNames: string[] }
+}
+
+type Translate = (key: string, options: { defaultValue: string; [value: string]: unknown }) => string
+
+/** The reason in the user's language, ready for the failed bubble and the toast. */
+export function describeSendRejection(rejection: SendRejection, t: Translate): string {
+  if (!rejection.agentNotPermitted) return t(rejection.key, { defaultValue: rejection.fallback })
+  const separator = t('chat.agentNamesSeparator', { defaultValue: '、' })
+  return t(rejection.key, {
+    defaultValue: rejection.fallback,
+    agentNames: rejection.agentNotPermitted.agentNames.join(separator),
+  })
 }
 
 const NOT_PARTICIPANT: SendRejection = {
@@ -53,9 +67,29 @@ function workspaceUnavailable(error: unknown): boolean {
   )
 }
 
+function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string' && v.length > 0) : []
+}
+
+/**
+ * The agent's use policy leaves the sender out. Nothing was written, so the
+ * message is the user's to keep: the composer gets it back (see outbox-sender).
+ */
+function agentNotPermitted(error: CloudApiError): SendRejection {
+  const agentIds = stringList(error.details?.agentIds)
+  const names = stringList(error.details?.agentNames)
+  const agentNames = names.length > 0 ? names : agentIds
+  return {
+    key: 'chat.agentNotPermitted',
+    fallback: '你没有使用 {{agentNames}} 的权限',
+    agentNotPermitted: { agentIds, agentNames },
+  }
+}
+
 export function permanentSendRejection(error: unknown): SendRejection | null {
   if (workspaceUnavailable(error)) return WORKSPACE_UNAVAILABLE
   if (!(error instanceof CloudApiError) || error.status !== 403) return null
+  if (error.code === 'agent_not_permitted') return agentNotPermitted(error)
   // The one refusal with a repair the user can carry out, so it is worth
   // saying in their words instead of Postgres's.
   const message = error.message.toLowerCase()

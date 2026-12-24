@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   createSessionWithFirstMessage: vi.fn(),
   ensureSessionLiveSubscribed: vi.fn(),
   listActorDirectory: vi.fn(),
+  listConnectedAgents: vi.fn(),
   requestComposerFocus: vi.fn(),
   getLocalDaemonActorId: vi.fn(),
   listDaemonWorkspaces: vi.fn(),
@@ -148,6 +149,7 @@ vi.mock('@/lib/backend', () => ({
   getBackend: () => ({
     actors: {
       listActorDirectory: mocks.listActorDirectory,
+      listConnectedAgents: mocks.listConnectedAgents,
     },
   }),
 }))
@@ -192,6 +194,28 @@ describe('NewSessionDialog', () => {
     mocks.listActorDirectory.mockResolvedValue([
       { id: 'agent-1', actor_type: 'agent', display_name: 'MCA2' },
     ])
+    mocks.listConnectedAgents.mockResolvedValue([])
+  })
+
+  it('leaves out team agents whose use policy does not include the member', async () => {
+    mocks.team = { id: 'team-restricted' }
+    mocks.listActorDirectory.mockResolvedValue([
+      { id: 'agent-open', actor_type: 'agent', display_name: '全员助手', visibility: 'team' },
+      { id: 'agent-restricted', actor_type: 'agent', display_name: '财务助手', visibility: 'team' },
+      { id: 'agent-mine', actor_type: 'agent', display_name: '我的助手', visibility: 'personal' },
+    ])
+    mocks.listConnectedAgents.mockResolvedValue([
+      { id: 'agent-open', agent_id: 'agent-open', actor_type: 'agent', permission_level: 'prompt', visibility: 'team' },
+      { id: 'agent-mine', agent_id: 'agent-mine', actor_type: 'agent', permission_level: 'admin', is_owner: true, visibility: 'personal' },
+    ])
+    render(<NewSessionDialog />)
+
+    expect(await screen.findByText('全员助手')).toBeTruthy()
+    expect(await screen.findByText('我的助手')).toBeTruthy()
+    await waitFor(() => {
+      expect(mocks.listConnectedAgents).toHaveBeenCalledWith('team-restricted')
+      expect(screen.queryByText('财务助手')).toBeNull()
+    })
   })
 
   it('allows creating a daemon-agent session before the daemon has advertised models', async () => {

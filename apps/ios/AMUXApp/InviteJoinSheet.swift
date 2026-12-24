@@ -127,6 +127,22 @@ struct InviteJoinSheet: View {
     }
 
     private func submit() {
+        if let login = InviteURL.parseLoginLink(raw) {
+            localError = nil
+            coordinator.errorMessage = nil
+            if let cloudAPIURL = login.cloudAPIURL {
+                _ = CloudAPIConfigurationStore.adoptServer(cloudAPIURL)
+            }
+            Task {
+                let ok = await coordinator.redeemLoginHandoff(code: login.code, cloudAPIURL: login.cloudAPIURL)
+                await MainActor.run {
+                    if ok {
+                        dismiss()
+                    }
+                }
+            }
+            return
+        }
         if let join = parseJoinToken(raw) {
             if routeJoinLinkToSignIn(join) { return }
             localError = nil

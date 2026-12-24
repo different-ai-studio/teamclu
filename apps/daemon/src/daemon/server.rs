@@ -42,6 +42,7 @@ pub(crate) mod runtime_env;
 // Cron-style prompt-await handling (`handle_prompt_await` + the cron session
 // cache) lives in `server/cron.rs` as a child module so it can reach the
 // server's private fields directly.
+mod agent_use;
 mod app_git_credential;
 mod channels;
 mod command_executor;
@@ -202,6 +203,9 @@ pub struct DaemonServer {
     /// cloud row inside [`peers_workspaces::RECENT_WORKSPACE_ADD_TTL`] only
     /// re-runs the cloud upsert. See `apply_add_workspace`.
     recent_workspace_adds: HashMap<String, peers_workspaces::RecentWorkspaceAdd>,
+    /// Who may start a turn on this agent by mentioning it, per sender, on
+    /// a short TTL. See `agent_use`.
+    agent_use: agent_use::AgentUseCache,
     /// Shared flag written by the MQTT event loop and read by `/v1/info`.
     mqtt_connected_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// Recovery signal receiver is installed into the supervisor exactly once.
@@ -792,6 +796,7 @@ impl DaemonServer {
             runtime_supervisor: None,
             refresh_auto_apply_task: None,
             recent_workspace_adds: HashMap::new(),
+            agent_use: agent_use::AgentUseCache::default(),
             mqtt_connected_flag: None,
             // Built without a token source: the HTTP layer owns the TokenStore
             // and has not started yet. HTTP spawn binds tokens + the local
@@ -3666,6 +3671,7 @@ pub(crate) mod tests {
                 runtime_supervisor: None,
                 refresh_auto_apply_task: None,
                 recent_workspace_adds: HashMap::new(),
+                agent_use: agent_use::AgentUseCache::default(),
                 mqtt_connected_flag: None,
                 mqtt_recovery_rx: None,
                 mqtt_recovery_handle: crate::mqtt::MqttRecoveryHandle::channel().0,
@@ -4325,6 +4331,20 @@ pub(crate) mod tests {
                 "refreshToken": "rt",
                 "expiresAt": 9999999999_i64
             })))
+            .mount(srv)
+            .await;
+        // The permission check answered the way a Cloud API without use
+        // policies did, so routing tests meet no use-policy gate. Lowest
+        // priority: a test that mounts its own answer gets that one.
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path_regex(
+                r"^/v1/agents/[^/]+/permission$",
+            ))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "allowed": false, "role": null })),
+            )
+            .with_priority(u8::MAX)
             .mount(srv)
             .await;
     }
@@ -5325,7 +5345,9 @@ pub(crate) mod tests {
 
     #[tokio::test]
     pub(crate) async fn duplicate_live_message_id_is_not_sent_to_runtime_twice() {
-        let mut fixture = test_server();
+        let srv = MockServer::start().await;
+        auth_token_mock(&srv).await;
+        let mut fixture = test_server_with_cloud_api(test_cloud_api_with_url(srv.uri()));
 
         fixture
             .server
@@ -5398,7 +5420,9 @@ pub(crate) mod tests {
 
     #[tokio::test]
     pub(crate) async fn live_message_model_override_is_applied_before_prompt_routing() {
-        let mut fixture = test_server();
+        let srv = MockServer::start().await;
+        auth_token_mock(&srv).await;
+        let mut fixture = test_server_with_cloud_api(test_cloud_api_with_url(srv.uri()));
 
         let msg = crate::proto::teamclu::Message {
             message_id: "msg-model-1".to_string(),

@@ -105,6 +105,17 @@ struct AMUXApp: App {
     }
 
     private func handle(_ url: URL) {
+        if let login = InviteURL.parseLoginLink(url.absoluteString) {
+            var info: [AnyHashable: Any] = ["code": login.code]
+            if let cloudAPIURL = login.cloudAPIURL {
+                info["cloudAPIURL"] = cloudAPIURL
+            }
+            NotificationCenter.default.post(
+                name: .amuxLoginHandoffReceived, object: nil, userInfo: info
+            )
+            return
+        }
+
         // 扫码登录 deep link (the system camera opens the desktop's QR).
         // Checked before the scheme list: branded builds use their own scheme.
         if let code = DeviceLoginQRCode.code(from: url) {

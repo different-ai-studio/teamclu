@@ -61,4 +61,45 @@ public enum InviteURL {
         }
         return (token, cloudAPIURL)
     }
+
+    /// Partner login handoff link: `https://host/login/<code>` (origin is
+    /// `cloudAPIURL`) or `teamclu://login?code=<code>[&cloud_api_url=…]`.
+    public static func parseLoginLink(_ raw: String) -> (code: String, cloudAPIURL: URL?)? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let url = URL(string: trimmed),
+              let scheme = url.scheme
+        else { return nil }
+
+        if scheme == "https" || scheme == "http" {
+            let parts = url.pathComponents.filter { $0 != "/" }
+            guard parts.count == 2, parts[0] == "login", !parts[1].isEmpty else { return nil }
+            var origin = URLComponents()
+            origin.scheme = scheme
+            origin.host = url.host
+            origin.port = url.port
+            let code = (parts[1].removingPercentEncoding ?? parts[1])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !code.isEmpty else { return nil }
+            return (code, origin.url)
+        }
+
+        guard appSchemes.contains(scheme),
+              url.host == "login",
+              let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let rawCode = comps.queryItems?.first(where: { $0.name == "code" })?.value
+        else { return nil }
+
+        let code = rawCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !code.isEmpty else { return nil }
+
+        let cloudAPIURL: URL?
+        if let rawCloud = comps.queryItems?.first(where: { $0.name == "cloud_api_url" })?.value,
+           !rawCloud.isEmpty {
+            cloudAPIURL = URL(string: rawCloud)
+        } else {
+            cloudAPIURL = nil
+        }
+        return (code, cloudAPIURL)
+    }
 }

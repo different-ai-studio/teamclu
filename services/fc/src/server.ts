@@ -2,6 +2,7 @@ import { serve } from "@hono/node-server";
 import { createApp } from "./app.js";
 import { createStageOnePublisher } from "./lib/app-api/publisher-control-plane.js";
 import { makeStageOnePublisherRpc } from "./lib/supabase-repo/app-api-stage-one-publisher.js";
+import { startLowBalanceAlertDrain } from "./lib/low-balance-alert-runtime.js";
 import {
   makeBusinessRepoFactory,
   appCopyRuntimeFromEnv,
@@ -46,3 +47,5 @@ const hostname = process.env.HOST ?? "0.0.0.0";
 serve({ fetch: app.fetch, port, hostname }, (info) => {
   console.log(`[fc] listening on http://${hostname}:${info.port}`);
 });
+
+startLowBalanceAlertDrain();

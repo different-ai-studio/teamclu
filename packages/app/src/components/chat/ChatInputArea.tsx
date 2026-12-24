@@ -34,6 +34,7 @@ import type { EngagedAgentUiEntry } from "@/hooks/use-engaged-agent-ui-states";
 import { hasAnyNonReadyEngaged } from "@/hooks/use-engaged-agent-ui-states";
 import { useOfflineSendPreferenceStore } from "@/stores/offline-send-preference-store";
 import { ComposerStack, type ActiveStreamingAgent } from "./ComposerStack";
+import { AgentNotPermittedNotice } from "./AgentNotPermittedNotice";
 import type { Todo, PendingQuestionState } from "@/stores/session-types";
 import { CommandPopover } from "./CommandPopover";
 import type { Command as ChatCommand } from "./CommandPopover";
@@ -617,6 +618,7 @@ export function ChatInputArea({
             className="pointer-events-none absolute inset-x-0 top-0 -bottom-7 -z-10 bg-background"
           />
         ) : null}
+        <AgentNotPermittedNotice sessionId={activeSessionId} />
         <ComposerStack
           agents={onInterruptAgent ? activeStreamingAgents : []}
           onInterrupt={onInterruptAgent}

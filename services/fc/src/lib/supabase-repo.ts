@@ -16,7 +16,7 @@ import {
   publishSessionParticipantsChanged,
   removedMemberUserId,
 } from "./session-participant-notify.js";
-import { buildSessionReadInboxPayload } from "./push-dispatch.js";
+import { buildSessionReadInboxPayload, mentionActorIdSet } from "./push-dispatch.js";
 import { ADMIN_LIST_CAP, clampPage, IN_FILTER_BATCH, jwtSessionId, resolvePlatformOperator, safeSearch } from "./platform-operators.js";
 import {
   DEFAULT_LIST_LIMIT,
@@ -31,6 +31,11 @@ import {
 
 import { resolveFeatures } from "./routes/config.js";
 import { encodeStorageObjectKeyForUrl, isSupabaseStorageKey } from "./storage-object-key.js";
+import {
+  assertAgentsPermitted,
+  mapAgentAccessPolicy,
+  mapAgentAccessRpcError,
+} from "./supabase-repo/agent-access.js";
 
 /**
  * Self-registration switch, resolved per request from the deployment's feature
@@ -942,8 +947,9 @@ export function createSupabaseBusinessRepository(options) {
   }
 
   // Whether the caller may act on the agent's behalf: it is the agent, owns
-  // it, or holds admin on it. `agent` is the `findAgent` row (null when the
-  // id names no agent, which only the first case can then satisfy).
+  // it, or holds admin on it — directly or through an org role. `agent` is the
+  // `findAgent` row (null when the id names no agent, which only the first
+  // case can then satisfy).
   async function callerSpeaksForAgent(admin, callerActorId, agentId, agent) {
     if (callerActorId === agentId) return true;
     if (agent && agent.owner_member_id === callerActorId) return true;
@@ -955,7 +961,24 @@ export function createSupabaseBusinessRepository(options) {
       .eq("permission_level", "admin")
       .maybeSingle();
     if (error) throw error;
-    return Boolean(grant);
+    if (grant) return true;
+    if (!agent) return false;
+    // The judgment rates an agent caller at its owner's level (spec 2026-12-18
+    // D7). That decides whether it may use an agent, not whether it may act as
+    // one, so only a member's role-granted admin counts here.
+    const { data: callerActor, error: callerErr } = await admin
+      .from("actors")
+      .select("actor_type")
+      .eq("id", callerActorId)
+      .maybeSingle();
+    if (callerErr) throw callerErr;
+    if (callerActor?.actor_type !== "member") return false;
+    const { data: level, error: levelError } = await admin.rpc("check_agent_permission", {
+      p_agent_id: agentId,
+      p_actor_id: callerActorId,
+    });
+    if (levelError) throw levelError;
+    return level === "admin";
   }
 
   /**
@@ -1006,6 +1029,41 @@ export function createSupabaseBusinessRepository(options) {
   }
 
 
+  // Seating a team agent the caller may not use is refused. One already seated
+  // stays (re-joining it is a no-op), and members, externals and agents the
+  // caller cannot see are not judged — the first lookup settles those.
+  async function assertMaySeatAgent(sessionId, actorId) {
+    const { data: agent, error } = await supabase
+      .from("agents")
+      .select("id, visibility")
+      .eq("id", actorId)
+      .maybeSingle();
+    if (error) throw error;
+    if (agent?.visibility !== "team") return;
+    const { data: session, error: sessionErr } = await supabase
+      .from("sessions")
+      .select("id, team_id")
+      .eq("id", sessionId)
+      .maybeSingle();
+    if (sessionErr) throw sessionErr;
+    if (!session) return;
+    const caller = await callerActorForTeam(String(session.team_id));
+    if (!caller) return;
+    try {
+      await assertAgentsPermitted(supabase, caller.id, [actorId]);
+    } catch (err: any) {
+      if (err?.code !== "agent_not_permitted") throw err;
+      const { data: seat, error: seatErr } = await supabase
+        .from("session_participants")
+        .select("actor_id")
+        .eq("session_id", sessionId)
+        .eq("actor_id", actorId)
+        .maybeSingle();
+      if (seatErr) throw seatErr;
+      if (!seat) throw err;
+    }
+  }
+
   /** The bearer caller's actor in `teamId`, or null; same lookup as the `resolveCallerActorForTeam` method, for the module hosts below. */
   async function callerActorForTeam(teamId: string): Promise<{ id: string } | null> {
     const { data: userData, error: userErr } = await getCurrentUser();
@@ -1055,8 +1113,14 @@ export function createSupabaseBusinessRepository(options) {
       if (error) throw error;
       const target = (data ?? []).find((row) => row.agent_id === agentActorId);
       if (!target) throw new ApiError(404, "not_found", "agent not found");
-      const requesterActorId = (await this.resolveCallerActorForTeam(teamId))?.id ?? null;
+      const requester = await this.resolveCallerActorForTeam(teamId);
+      const requesterActorId = requester?.id ?? null;
       if (!requesterActorId) throw new ApiError(403, "forbidden", "team membership required");
+      // An agent caller's level is its owner's (spec 2026-12-18 D7), which
+      // lets it use agents, not manage them.
+      if (requester?.actorType !== "member") {
+        throw new ApiError(403, "forbidden", "agent owner or admin access required");
+      }
       if (target.is_owner !== true && target.permission_level !== "admin") {
         throw new ApiError(403, "forbidden", "agent owner or admin access required");
       }
@@ -1632,11 +1696,16 @@ export function createSupabaseBusinessRepository(options) {
         aiGateway.creditsSummary(teamId),
         aiGateway.usage(teamId, { range: "month" }),
       ]);
+      const balanceCredits = summary.balanceCredits ?? 0;
+      const threshold = summary.lowBalanceThresholdCredits;
       return {
         teamId,
-        balanceCredits: summary.balanceCredits ?? 0,
+        balanceCredits,
         period: { range: usage.range, startUtc: usage.startUtc, endUtc: usage.endUtc },
         usedCredits: usage.summary?.credits ?? 0,
+        lowBalanceThresholdCredits: typeof threshold === "number" ? threshold : null,
+        lowBalance: summary.lowBalance === true
+          || (typeof threshold === "number" && balanceCredits < threshold),
       };
     },
     async getCreditUsage(teamId: string, opts: { range?: string; date?: string } = {}) {
@@ -2291,6 +2360,9 @@ export function createSupabaseBusinessRepository(options) {
     },
 
     async insertMessage(sessionId, input) {
+      // Mentioning an agent starts its turn, so every team agent named must be
+      // one the sender may use (an agent sender is judged as its owner).
+      await assertAgentsPermitted(supabase, input.senderActorId, [...mentionActorIdSet(input.metadata)]);
       const { data, error } = await supabase
         .from("messages")
         .insert(outgoingMessageRow(sessionId, input))
@@ -3387,11 +3459,8 @@ export function createSupabaseBusinessRepository(options) {
     },
 
     async removeAgentAccessById(accessId) {
-      const { error } = await supabase
-        .from("agent_member_access")
-        .delete()
-        .eq("id", accessId);
-      if (error) throw error;
+      const { error } = await supabase.rpc("revoke_agent_member_access_by_id", { p_access_id: accessId });
+      if (error) throw mapAgentAccessRpcError(error);
     },
 
     // --- Team workspace git config (separate column set from
@@ -3740,6 +3809,11 @@ export function createSupabaseBusinessRepository(options) {
       const createdByActorId = resolved.id;
       const additionalIds = Array.isArray(input.additionalActorIds) ? input.additionalActorIds : [];
       const participantIds = Array.isArray(input.participantActorIds) ? input.participantActorIds : [];
+      await assertAgentsPermitted(supabase, createdByActorId, [
+        ...additionalIds,
+        ...participantIds,
+        input.primaryAgentActorId ?? input.primaryAgentId,
+      ]);
       const overrideByActorId =
         input.workspaceByActorId && typeof input.workspaceByActorId === "object"
           ? input.workspaceByActorId
@@ -4414,6 +4488,7 @@ export function createSupabaseBusinessRepository(options) {
     },
 
     async upsertSessionParticipant(sessionId, input) {
+      await assertMaySeatAgent(sessionId, input.actorId);
       const row: any = {
         session_id: sessionId,
         actor_id: input.actorId,
@@ -4747,43 +4822,64 @@ export function createSupabaseBusinessRepository(options) {
         p_actor_id: actorId,
       });
       if (error) throw error;
-      // RPC returns a text scalar (permission_level) or null.
+      // RPC returns 'admin' | 'prompt' | null: the effective level, not a row.
       const role = typeof data === "string" && data.length > 0 ? data : null;
-      return { allowed: role !== null, role };
+      // The use policy governs team agents only. Null tells the daemon a
+      // personal agent's turns are not gated by it (the row is readable by the
+      // agent itself and by members of its team; anyone else gets null too).
+      const { data: agent, error: agentErr } = await supabase
+        .from("agents")
+        .select("visibility, use_policy")
+        .eq("id", agentActorId)
+        .maybeSingle();
+      if (agentErr) throw agentErr;
+      const usePolicy =
+        agent?.visibility === "team" ? (agent.use_policy === "restricted" ? "restricted" : "everyone") : null;
+      return { allowed: role !== null, canPrompt: role === "prompt" || role === "admin", role, usePolicy };
+    },
+
+    async getAgentAccessPolicy(agentActorId) {
+      const { data, error } = await supabase.rpc("get_agent_access_policy", { p_agent_id: agentActorId });
+      if (error) throw mapAgentAccessRpcError(error);
+      return mapAgentAccessPolicy(data);
+    },
+
+    async setAgentAccessPolicy(agentActorId, policy) {
+      const { data, error } = await supabase.rpc("set_agent_access_policy", {
+        p_agent_id: agentActorId,
+        p_mode: policy.mode,
+        p_members: policy.members ?? [],
+        p_roles: policy.roles ?? [],
+      });
+      if (error) throw mapAgentAccessRpcError(error);
+      return mapAgentAccessPolicy(data);
     },
 
     async grantAgentAccess(agentActorId, { actorId, role }) {
-      const { data, error } = await supabase
-        .from("agent_member_access")
-        .upsert(
-          {
-            agent_id: agentActorId,
-            member_id: actorId,
-            permission_level: role,
-          },
-          { onConflict: "agent_id,member_id" },
-        )
-        .select("id, agent_id, member_id, permission_level, granted_by_member_id, created_at, updated_at")
-        .single();
-      if (error) throw error;
+      const { data, error } = await supabase.rpc("grant_agent_member_access", {
+        p_agent_id: agentActorId,
+        p_member_id: actorId,
+        p_permission_level: role,
+      });
+      if (error) throw mapAgentAccessRpcError(error);
+      const row = requiredRow(data, "actors.grantAgentAccess");
       return {
-        id: data.id,
-        agentActorId: data.agent_id,
-        actorId: data.member_id,
-        role: data.permission_level,
-        grantedByMemberId: data.granted_by_member_id ?? null,
-        createdAt: data.created_at ?? null,
-        updatedAt: data.updated_at ?? null,
+        id: row.id,
+        agentActorId: row.agent_id,
+        actorId: row.member_id,
+        role: row.permission_level,
+        grantedByMemberId: row.granted_by_member_id ?? null,
+        createdAt: row.created_at ?? null,
+        updatedAt: row.updated_at ?? null,
       };
     },
 
     async revokeAgentAccess(agentActorId, actorId) {
-      const { error } = await supabase
-        .from("agent_member_access")
-        .delete()
-        .eq("agent_id", agentActorId)
-        .eq("member_id", actorId);
-      if (error) throw error;
+      const { error } = await supabase.rpc("revoke_agent_member_access", {
+        p_agent_id: agentActorId,
+        p_member_id: actorId,
+      });
+      if (error) throw mapAgentAccessRpcError(error);
     },
 
     async listAgentAdminMembers(agentActorId) {
@@ -4834,6 +4930,7 @@ export function createSupabaseBusinessRepository(options) {
           permissionLevel: row.permission_level ?? null,
           visibility: row.visibility ?? null,
           isOwner: row.is_owner === true,
+          canManage: row.can_manage === true,
         };
       })
         .filter((row) => typeof row.id === "string" && row.id.length > 0)
@@ -4958,12 +5055,9 @@ export function createSupabaseBusinessRepository(options) {
     },
 
     async listAgentAccess(agentActorId) {
-      const { data, error } = await supabase
-        .from("agent_member_access")
-        .select("id, agent_id, member_id, permission_level, granted_by_member_id, created_at, updated_at")
-        .eq("agent_id", agentActorId)
-        .order("permission_level", { ascending: true });
-      if (error) throw error;
+      // Managers see every grant, anyone else only their own.
+      const { data, error } = await supabase.rpc("list_agent_member_access", { p_agent_id: agentActorId });
+      if (error) throw mapAgentAccessRpcError(error);
       const rows = data ?? [];
       const memberIds = [...new Set(rows.map((row) => row.member_id))];
       const memberInfo = new Map();

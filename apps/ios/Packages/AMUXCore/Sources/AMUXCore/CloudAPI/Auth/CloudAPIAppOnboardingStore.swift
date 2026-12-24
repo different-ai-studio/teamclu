@@ -451,6 +451,23 @@ public actor CloudAPIAppOnboardingStore: AppOnboardingStore {
         return JoinByLinkResult(teamID: row.teamId)
     }
 
+    public func previewLoginHandoff(code: String, cloudAPIURL: URL?) async throws -> LoginHandoffPreview {
+        let target = cloudAPIURL.map { auth.withBaseURL($0) } ?? auth
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&=+#")
+        let encoded = code.addingPercentEncoding(withAllowedCharacters: allowed) ?? code
+        return try await target.get("/v1/auth/sso/handoff/preview?code=\(encoded)")
+    }
+
+    public func redeemLoginHandoff(code: String, cloudAPIURL: URL?) async throws {
+        let target = cloudAPIURL.map { auth.withBaseURL($0) } ?? auth
+        let session: GoTrueSession = try await target.post(
+            "/v1/auth/sso/handoff/redeem",
+            body: RedeemLoginHandoffRequest(code: code)
+        )
+        try await store(session)
+    }
+
     // MARK: - Private
 
     /// Commit a GoTrue session body into the SessionStore. Requires both
@@ -482,6 +499,10 @@ public actor CloudAPIAppOnboardingStore: AppOnboardingStore {
 }
 
 // MARK: - GoTrue DTOs (raw snake_case body returned by the FC auth proxy)
+
+private struct RedeemLoginHandoffRequest: Encodable, Sendable {
+    let code: String
+}
 
 private struct GoTrueSession: Decodable, Sendable {
     let accessToken: String?
