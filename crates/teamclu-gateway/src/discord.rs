@@ -61,7 +61,7 @@ impl DiscordHandler {
 
 impl DiscordHandler {
     /// Check if a message should be processed based on config
-    async fn should_process_message(&self, msg: &Message, ctx: &Context) -> FilterResult {
+    async fn should_process_message(&self, msg: &Message) -> FilterResult {
         // Ignore bot messages
         if msg.author.bot {
             return FilterResult::Ignore;
@@ -80,7 +80,7 @@ impl DiscordHandler {
         let guild_id = msg.guild_id.unwrap().to_string();
         let channel_id = msg.channel_id.to_string();
 
-        self.check_guild_allowed(&config, &guild_id, &channel_id, msg, ctx)
+        self.check_guild_allowed(&config, &guild_id, &channel_id, msg)
             .await
     }
 
@@ -112,7 +112,6 @@ impl DiscordHandler {
         guild_id: &str,
         channel_id: &str,
         msg: &Message,
-        _ctx: &Context,
     ) -> FilterResult {
         println!(
             "[Discord] check_guild_allowed: guild_id={}, channel_id={}",
@@ -268,7 +267,7 @@ impl EventHandler for DiscordHandler {
         // The allowlist stays here, not in the core: it is per-channel config
         // and the core has no policy layer. Dropping it when the inline turn
         // path went away would have quietly opened the bot to everyone.
-        match self.should_process_message(&msg, &ctx).await {
+        match self.should_process_message(&msg).await {
             FilterResult::Allow => {}
             FilterResult::UserNotAllowed => {
                 let _ = msg.reply(
@@ -996,4 +995,419 @@ pub async fn create_dm_channel(token: &str, user_id: &str) -> Result<String, Str
         .as_str()
         .map(|s| s.to_string())
         .ok_or_else(|| "No channel ID in DM response".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{ChannelRule, DiscordConfig, DmConfig, GuildConfig};
+    use crate::FilterResult;
+    use serenity::all::Message;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use tokio::sync::{mpsc, RwLock};
+
+    fn discord_message(json: serde_json::Value) -> Message {
+        serde_json::from_value(json).expect("discord message")
+    }
+
+    fn base_message(content: &str, guild: Option<&str>, bot: bool) -> Message {
+        let mut value = serde_json::json!({
+            "id": "100",
+            "channel_id": "200",
+            "author": {
+                "id": "300",
+                "username": "alice",
+                "discriminator": "0",
+                "bot": bot
+            },
+            "content": content,
+            "timestamp": "2026-01-01T00:00:00.000000+00:00",
+            "tts": false,
+            "mention_everyone": false,
+            "mentions": [],
+            "mention_roles": [],
+            "attachments": [],
+            "embeds": [],
+            "pinned": false,
+            "type": 0
+        });
+        if let Some(guild_id) = guild {
+            value["guild_id"] = serde_json::json!(guild_id);
+        }
+        discord_message(value)
+    }
+
+    fn guild_message_mentioning(bot_id: &str) -> Message {
+        let value = serde_json::json!({
+            "id": "100",
+            "channel_id": "200",
+            "guild_id": "9",
+            "author": {
+                "id": "300",
+                "username": "alice",
+                "discriminator": "0",
+                "bot": false
+            },
+            "content": "<@400> ping",
+            "timestamp": "2026-01-01T00:00:00.000000+00:00",
+            "tts": false,
+            "mention_everyone": false,
+            "mentions": [{
+                "id": bot_id,
+                "username": "bot",
+                "discriminator": "0",
+                "bot": true
+            }],
+            "mention_roles": [],
+            "attachments": [],
+            "embeds": [],
+            "pinned": false,
+            "type": 0
+        });
+        discord_message(value)
+    }
+
+    #[test]
+    fn caps_do_not_claim_streaming_the_driver_cannot_edit() {
+        let caps = discord_caps();
+        assert!(!caps.streaming_edit);
+        assert!(!caps.media_upload);
+        assert_eq!(caps.max_chars, 2000);
+        assert_eq!(caps.threading, crate::driver::Threading::ReplyTo);
+    }
+
+    #[test]
+    fn split_message_respects_discord_limit_and_newlines() {
+        assert_eq!(split_message("short", 2000), vec!["short"]);
+        let chunks = split_message("aaa\nbbb\nccc", 7);
+        assert_eq!(chunks, vec!["aaa\nbbb", "ccc"]);
+        let long = "x".repeat(10);
+        let chunks = split_message(&long, 4);
+        assert_eq!(chunks, vec!["xxxx", "xxxx", "xx"]);
+        assert!(chunks.iter().all(|c| c.len() <= 4));
+    }
+
+    #[test]
+    fn bot_authors_and_unknown_bot_id_are_dropped() {
+        assert!(normalize_message(&base_message("hi", None, true), Some(400)).is_none());
+        assert!(normalize_message(&base_message("hi", None, false), None).is_none());
+    }
+
+    #[test]
+    fn mention_is_stripped_and_dm_vs_guild_are_keyed_apart() {
+        let dm = normalize_message(&base_message("<@400> hello", None, false), Some(400)).unwrap();
+        assert_eq!(dm.text, "hello");
+        assert_eq!(
+            dm.conversation.kind,
+            crate::driver::ConversationKind::Direct
+        );
+        assert_eq!(dm.conversation.bot_id.as_deref(), Some("400"));
+        assert_eq!(dm.sender.external_id, "300");
+        assert!(dm.addressed_to_bot);
+
+        let guild =
+            normalize_message(&base_message("<@!400> ping", Some("9"), false), Some(400)).unwrap();
+        assert_eq!(guild.text, "ping");
+        assert_eq!(
+            guild.conversation.kind,
+            crate::driver::ConversationKind::Group
+        );
+        assert_eq!(guild.conversation.id, "200");
+    }
+
+    struct NopAgent;
+    #[async_trait::async_trait]
+    impl crate::AgentHandle for NopAgent {
+        async fn create_session(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<crate::AmuxSessionId, crate::AgentError> {
+            Ok("s".into())
+        }
+        async fn send_prompt(
+            &self,
+            _: &crate::AmuxSessionId,
+            _: &str,
+            _: &str,
+            _: &[String],
+            _: std::time::Duration,
+        ) -> Result<crate::TurnOutcome, crate::AgentError> {
+            Ok(crate::TurnOutcome {
+                reply_text: String::new(),
+                completed: true,
+            })
+        }
+        async fn inject_context(
+            &self,
+            _: &crate::AmuxSessionId,
+            _: &str,
+            _: &str,
+        ) -> Result<(), crate::AgentError> {
+            Ok(())
+        }
+        async fn cancel(&self, _: &crate::AmuxSessionId) -> Result<(), crate::AgentError> {
+            Ok(())
+        }
+        async fn reset_session(&self, _: &crate::AmuxSessionId) -> Result<(), crate::AgentError> {
+            Ok(())
+        }
+        async fn list_models(
+            &self,
+            _: &crate::AmuxSessionId,
+        ) -> Result<Vec<crate::ModelInfo>, crate::AgentError> {
+            Ok(vec![])
+        }
+        async fn set_model(
+            &self,
+            _: &crate::AmuxSessionId,
+            _: &str,
+            _: &str,
+        ) -> Result<(), crate::AgentError> {
+            Ok(())
+        }
+        async fn available_commands(
+            &self,
+            _: &crate::AmuxSessionId,
+        ) -> Result<Vec<crate::AgentCommand>, crate::AgentError> {
+            Ok(vec![])
+        }
+        async fn send_slash_command(
+            &self,
+            _: &crate::AmuxSessionId,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<crate::TurnOutcome, crate::AgentError> {
+            Ok(crate::TurnOutcome {
+                reply_text: String::new(),
+                completed: true,
+            })
+        }
+        async fn list_sessions(
+            &self,
+            _: &crate::AmuxSessionId,
+        ) -> Result<Vec<crate::SessionInfo>, crate::AgentError> {
+            Ok(vec![])
+        }
+        async fn list_workspaces(
+            &self,
+            _: &crate::AmuxSessionId,
+        ) -> Result<Vec<crate::WorkspaceInfo>, crate::AgentError> {
+            Ok(vec![])
+        }
+        async fn set_workspace(
+            &self,
+            _: &crate::AmuxSessionId,
+            _: &str,
+        ) -> Result<(), crate::AgentError> {
+            Ok(())
+        }
+        async fn list_skills(
+            &self,
+            _: &crate::AmuxSessionId,
+        ) -> Result<Vec<(String, String)>, crate::AgentError> {
+            Ok(vec![])
+        }
+    }
+
+    struct NopStore;
+    #[async_trait::async_trait]
+    impl crate::ChannelStore for NopStore {
+        async fn ensure_external_actor(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<String, crate::StoreError> {
+            Ok("a".into())
+        }
+        async fn ensure_session(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &[String],
+            _: &[String],
+        ) -> Result<crate::EnsureSessionOutcome, crate::StoreError> {
+            Ok(crate::EnsureSessionOutcome {
+                session_id: "s".into(),
+                acp_session_id: "a".into(),
+                created: true,
+            })
+        }
+        async fn record_message(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<String, crate::StoreError> {
+            Ok("m".into())
+        }
+        async fn record_agent_reply(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<String, crate::StoreError> {
+            Ok("r".into())
+        }
+        async fn record_message_with_attachments(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+            _: Vec<crate::AttachmentRecord>,
+        ) -> Result<String, crate::StoreError> {
+            Ok("m".into())
+        }
+        async fn upload_attachment(
+            &self,
+            _: &str,
+            _: Vec<u8>,
+            _: &str,
+        ) -> Result<String, crate::StoreError> {
+            Ok("p".into())
+        }
+        async fn add_participant(&self, _: &str, _: &str) -> Result<(), crate::StoreError> {
+            Ok(())
+        }
+    }
+
+    fn handler(config: DiscordConfig) -> DiscordHandler {
+        let (tx, _rx) = mpsc::channel(1);
+        DiscordHandler::new(
+            Arc::new(RwLock::new(config)),
+            Arc::new(NopAgent),
+            Arc::new(NopStore),
+            "team".into(),
+            "agent".into(),
+            vec![],
+            tx,
+            Arc::new(crate::PendingQuestionStore::new()),
+            None,
+        )
+    }
+
+    #[tokio::test]
+    async fn dm_allowlist_is_closed_until_the_user_is_listed() {
+        let mut config = DiscordConfig {
+            dm: DmConfig {
+                enabled: true,
+                policy: "allowlist".into(),
+                allow_from: vec!["300".into()],
+                group_enabled: false,
+                group_channels: vec![],
+            },
+            ..Default::default()
+        };
+        let h = handler(config.clone());
+        assert_eq!(
+            h.check_dm_allowed(&config, "300").await,
+            FilterResult::Allow
+        );
+        assert_eq!(
+            h.check_dm_allowed(&config, "999").await,
+            FilterResult::UserNotAllowed
+        );
+
+        config.dm.enabled = false;
+        assert_eq!(
+            h.check_dm_allowed(&config, "300").await,
+            FilterResult::Ignore
+        );
+
+        config.dm.enabled = true;
+        config.dm.policy = "open".into();
+        assert_eq!(
+            h.check_dm_allowed(&config, "999").await,
+            FilterResult::Allow
+        );
+    }
+
+    #[test]
+    fn default_dm_policy_is_allowlist_so_an_empty_list_admits_nobody() {
+        let dm = DmConfig::default();
+        assert!(dm.enabled);
+        assert_eq!(dm.policy, "allowlist");
+        assert!(dm.allow_from.is_empty());
+        let guild = GuildConfig::default();
+        assert!(guild.require_mention);
+        assert!(guild.users.is_empty());
+    }
+
+    fn guild_config(users: Vec<String>, channels: HashMap<String, ChannelRule>) -> DiscordConfig {
+        let mut config = DiscordConfig::default();
+        config.guilds.insert(
+            "9".into(),
+            GuildConfig {
+                slug: None,
+                require_mention: true,
+                users,
+                channels,
+            },
+        );
+        config
+    }
+
+    #[tokio::test]
+    async fn guild_admission_requires_config_allowlist_and_mention() {
+        let h = handler(DiscordConfig::default());
+        *h.bot_user_id.write().await = Some(400);
+        let chatter = base_message("hello humans", Some("9"), false);
+        let mentioned = guild_message_mentioning("400");
+
+        assert_eq!(
+            h.check_guild_allowed(&DiscordConfig::default(), "9", "200", &mentioned)
+                .await,
+            FilterResult::ChannelNotConfigured
+        );
+
+        let open = guild_config(vec![], HashMap::new());
+        assert_eq!(
+            h.check_guild_allowed(&open, "9", "200", &chatter).await,
+            FilterResult::Ignore
+        );
+        assert_eq!(
+            h.check_guild_allowed(&open, "9", "200", &mentioned).await,
+            FilterResult::Allow
+        );
+
+        let listed = guild_config(vec!["300".into()], HashMap::new());
+        assert_eq!(
+            h.check_guild_allowed(&listed, "9", "200", &mentioned).await,
+            FilterResult::Allow
+        );
+        let outsider = {
+            let mut msg = guild_message_mentioning("400");
+            msg.author.id = serenity::all::UserId::new(999);
+            msg
+        };
+        assert_eq!(
+            h.check_guild_allowed(&listed, "9", "200", &outsider).await,
+            FilterResult::UserNotAllowed
+        );
+
+        let mut channels = HashMap::new();
+        channels.insert(
+            "200".into(),
+            ChannelRule {
+                allow: false,
+                require_mention: None,
+                users: vec![],
+                system_prompt: None,
+            },
+        );
+        let denied = guild_config(vec![], channels);
+        assert_eq!(
+            h.check_guild_allowed(&denied, "9", "200", &mentioned).await,
+            FilterResult::ChannelNotConfigured
+        );
+    }
 }

@@ -1281,3 +1281,363 @@ pub async fn send_kook_message_http(
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kook_config::{KookChannelRule, KookConfig, KookDmConfig, KookGuildConfig};
+    use crate::FilterResult;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    fn kook_msg(
+        channel_type: &str,
+        author: &str,
+        target: &str,
+        content: &str,
+        extra: serde_json::Value,
+    ) -> KookMessageData {
+        KookMessageData {
+            channel_type: channel_type.into(),
+            msg_type: 1,
+            target_id: target.into(),
+            author_id: author.into(),
+            content: content.into(),
+            msg_id: "m-1".into(),
+            msg_timestamp: 1,
+            extra,
+        }
+    }
+
+    struct NopAgent;
+    #[async_trait::async_trait]
+    impl crate::AgentHandle for NopAgent {
+        async fn create_session(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<crate::AmuxSessionId, crate::AgentError> {
+            Ok("s".into())
+        }
+        async fn send_prompt(
+            &self,
+            _: &crate::AmuxSessionId,
+            _: &str,
+            _: &str,
+            _: &[String],
+            _: std::time::Duration,
+        ) -> Result<crate::TurnOutcome, crate::AgentError> {
+            Ok(crate::TurnOutcome {
+                reply_text: String::new(),
+                completed: true,
+            })
+        }
+        async fn inject_context(
+            &self,
+            _: &crate::AmuxSessionId,
+            _: &str,
+            _: &str,
+        ) -> Result<(), crate::AgentError> {
+            Ok(())
+        }
+        async fn cancel(&self, _: &crate::AmuxSessionId) -> Result<(), crate::AgentError> {
+            Ok(())
+        }
+        async fn reset_session(&self, _: &crate::AmuxSessionId) -> Result<(), crate::AgentError> {
+            Ok(())
+        }
+        async fn list_models(
+            &self,
+            _: &crate::AmuxSessionId,
+        ) -> Result<Vec<crate::ModelInfo>, crate::AgentError> {
+            Ok(vec![])
+        }
+        async fn set_model(
+            &self,
+            _: &crate::AmuxSessionId,
+            _: &str,
+            _: &str,
+        ) -> Result<(), crate::AgentError> {
+            Ok(())
+        }
+        async fn available_commands(
+            &self,
+            _: &crate::AmuxSessionId,
+        ) -> Result<Vec<crate::AgentCommand>, crate::AgentError> {
+            Ok(vec![])
+        }
+        async fn send_slash_command(
+            &self,
+            _: &crate::AmuxSessionId,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<crate::TurnOutcome, crate::AgentError> {
+            Ok(crate::TurnOutcome {
+                reply_text: String::new(),
+                completed: true,
+            })
+        }
+        async fn list_sessions(
+            &self,
+            _: &crate::AmuxSessionId,
+        ) -> Result<Vec<crate::SessionInfo>, crate::AgentError> {
+            Ok(vec![])
+        }
+        async fn list_workspaces(
+            &self,
+            _: &crate::AmuxSessionId,
+        ) -> Result<Vec<crate::WorkspaceInfo>, crate::AgentError> {
+            Ok(vec![])
+        }
+        async fn set_workspace(
+            &self,
+            _: &crate::AmuxSessionId,
+            _: &str,
+        ) -> Result<(), crate::AgentError> {
+            Ok(())
+        }
+        async fn list_skills(
+            &self,
+            _: &crate::AmuxSessionId,
+        ) -> Result<Vec<(String, String)>, crate::AgentError> {
+            Ok(vec![])
+        }
+    }
+
+    struct NopStore;
+    #[async_trait::async_trait]
+    impl crate::ChannelStore for NopStore {
+        async fn ensure_external_actor(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<String, crate::StoreError> {
+            Ok("a".into())
+        }
+        async fn ensure_session(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &[String],
+            _: &[String],
+        ) -> Result<crate::EnsureSessionOutcome, crate::StoreError> {
+            Ok(crate::EnsureSessionOutcome {
+                session_id: "s".into(),
+                acp_session_id: "a".into(),
+                created: true,
+            })
+        }
+        async fn record_message(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<String, crate::StoreError> {
+            Ok("m".into())
+        }
+        async fn record_agent_reply(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<String, crate::StoreError> {
+            Ok("r".into())
+        }
+        async fn record_message_with_attachments(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+            _: Vec<crate::AttachmentRecord>,
+        ) -> Result<String, crate::StoreError> {
+            Ok("m".into())
+        }
+        async fn upload_attachment(
+            &self,
+            _: &str,
+            _: Vec<u8>,
+            _: &str,
+        ) -> Result<String, crate::StoreError> {
+            Ok("p".into())
+        }
+        async fn add_participant(&self, _: &str, _: &str) -> Result<(), crate::StoreError> {
+            Ok(())
+        }
+    }
+
+    async fn gateway_with(config: KookConfig) -> KookGateway {
+        let gw = KookGateway::new(
+            Arc::new(NopAgent),
+            Arc::new(NopStore),
+            "team".into(),
+            "agent".into(),
+            vec![],
+            "/tmp".into(),
+        );
+        *gw.config.write().await = config;
+        *gw.bot_user_id.write().await = Some("bot-1".into());
+        gw
+    }
+
+    #[test]
+    fn dm_ids_round_trip_author_and_channel() {
+        let encoded = encode_dm_id("chan-1", "user-9");
+        assert_eq!(decode_conv_id(&encoded), ("chan-1", Some("user-9")));
+        assert_eq!(decode_conv_id("group-1"), ("group-1", None));
+    }
+
+    #[test]
+    fn caps_stay_buffered_until_edit_is_real() {
+        let caps = kook_caps();
+        assert!(!caps.streaming_edit);
+        assert_eq!(caps.max_chars, 4000);
+        assert_eq!(caps.threading, crate::driver::Threading::ReplyTo);
+    }
+
+    #[test]
+    fn normalize_keys_dm_on_channel_and_author() {
+        let dm = kook_msg(
+            "PERSON",
+            "user-9",
+            "chan-1",
+            "hello",
+            serde_json::json!({ "author": { "username": "Ada" } }),
+        );
+        let inbound = normalize_message(&dm, "hello").unwrap();
+        assert_eq!(
+            inbound.conversation.kind,
+            crate::driver::ConversationKind::Direct
+        );
+        assert_eq!(inbound.conversation.bot_id.as_deref(), Some("dm"));
+        assert_eq!(inbound.conversation.id, encode_dm_id("chan-1", "user-9"));
+        assert_eq!(inbound.sender.display_name, "Ada");
+        assert_eq!(inbound.reply_context.as_deref(), Some("m-1"));
+
+        let group = kook_msg(
+            "GROUP",
+            "user-9",
+            "ch-2",
+            "hi",
+            serde_json::json!({ "guild_id": "g-1" }),
+        );
+        let inbound = normalize_message(&group, "hi").unwrap();
+        assert_eq!(
+            inbound.conversation.kind,
+            crate::driver::ConversationKind::Group
+        );
+        assert_eq!(inbound.conversation.bot_id.as_deref(), Some("g-1"));
+        assert_eq!(inbound.conversation.id, "ch-2");
+    }
+
+    #[test]
+    fn messages_missing_ids_are_refused() {
+        let mut msg = kook_msg("PERSON", "u", "c", "hi", serde_json::json!({}));
+        msg.msg_id.clear();
+        assert!(normalize_message(&msg, "hi").is_none());
+        msg.msg_id = "m".into();
+        msg.author_id.clear();
+        assert!(normalize_message(&msg, "hi").is_none());
+    }
+
+    #[tokio::test]
+    async fn dm_and_group_admission_follow_config() {
+        let mut config = KookConfig::default();
+        let gw = gateway_with(config.clone()).await;
+        let dm = kook_msg("PERSON", "user-9", "chan-1", "hi", serde_json::json!({}));
+        assert_eq!(gw.filter_message(&dm).await, FilterResult::Ignore);
+
+        config.dm = KookDmConfig {
+            enabled: true,
+            policy: "allowlist".into(),
+            allow_from: vec!["user-9".into()],
+        };
+        let gw = gateway_with(config.clone()).await;
+        assert_eq!(gw.filter_message(&dm).await, FilterResult::Allow);
+        let stranger = kook_msg("PERSON", "other", "chan-1", "hi", serde_json::json!({}));
+        assert_eq!(
+            gw.filter_message(&stranger).await,
+            FilterResult::UserNotAllowed
+        );
+
+        let bot = kook_msg(
+            "PERSON",
+            "bot-1",
+            "chan-1",
+            "echo",
+            serde_json::json!({ "author": { "bot": true } }),
+        );
+        assert_eq!(gw.filter_message(&bot).await, FilterResult::Ignore);
+
+        let mut guilds = HashMap::new();
+        let mut channels = HashMap::new();
+        channels.insert(
+            "ch-2".into(),
+            KookChannelRule {
+                enabled: true,
+                session_id: None,
+                require_mention: true,
+                allowed_users: vec!["user-9".into()],
+            },
+        );
+        guilds.insert(
+            "g-1".into(),
+            KookGuildConfig {
+                enabled: true,
+                slug: None,
+                channels,
+            },
+        );
+        config.guilds = guilds;
+        let gw = gateway_with(config).await;
+
+        let chatter = kook_msg(
+            "GROUP",
+            "user-9",
+            "ch-2",
+            "hello humans",
+            serde_json::json!({ "guild_id": "g-1" }),
+        );
+        assert_eq!(gw.filter_message(&chatter).await, FilterResult::Ignore);
+
+        let mentioned = kook_msg(
+            "GROUP",
+            "user-9",
+            "ch-2",
+            "(met)bot-1(met) help",
+            serde_json::json!({ "guild_id": "g-1" }),
+        );
+        assert_eq!(gw.filter_message(&mentioned).await, FilterResult::Allow);
+
+        let outsider = kook_msg(
+            "GROUP",
+            "other",
+            "ch-2",
+            "(met)bot-1(met) help",
+            serde_json::json!({ "guild_id": "g-1" }),
+        );
+        assert_eq!(
+            gw.filter_message(&outsider).await,
+            FilterResult::UserNotAllowed
+        );
+
+        let unknown_guild = kook_msg(
+            "GROUP",
+            "user-9",
+            "ch-2",
+            "(met)bot-1(met) help",
+            serde_json::json!({ "guild_id": "g-9" }),
+        );
+        assert_eq!(
+            gw.filter_message(&unknown_guild).await,
+            FilterResult::ChannelNotConfigured
+        );
+    }
+}

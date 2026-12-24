@@ -766,6 +766,93 @@ mod normalize_tests {
         e["message"]["message_id"] = json!("");
         assert!(normalize_event(&e, "cli_app").is_none());
     }
+
+    #[test]
+    fn empty_chat_map_admits_everyone_until_a_rule_exists() {
+        let config = crate::FeishuConfig::default();
+        assert_eq!(
+            check_feishu_allowed(&config, "oc-1", "ou-1"),
+            crate::FilterResult::Allow
+        );
+    }
+
+    #[test]
+    fn chat_allowlist_and_user_allowlist_are_both_enforced() {
+        let mut config = crate::FeishuConfig::default();
+        config.chats.insert(
+            "oc-1".into(),
+            crate::feishu_config::FeishuChatConfig {
+                allow: true,
+                users: vec!["ou-1".into()],
+            },
+        );
+        assert_eq!(
+            check_feishu_allowed(&config, "oc-1", "ou-1"),
+            crate::FilterResult::Allow
+        );
+        assert_eq!(
+            check_feishu_allowed(&config, "oc-1", "ou-2"),
+            crate::FilterResult::UserNotAllowed
+        );
+        assert_eq!(
+            check_feishu_allowed(&config, "oc-other", "ou-1"),
+            crate::FilterResult::ChannelNotConfigured
+        );
+
+        config.chats.get_mut("oc-1").unwrap().allow = false;
+        assert_eq!(
+            check_feishu_allowed(&config, "oc-1", "ou-1"),
+            crate::FilterResult::ChannelNotConfigured
+        );
+    }
+
+    #[test]
+    fn wildcard_chat_covers_unlisted_rooms() {
+        let mut config = crate::FeishuConfig::default();
+        config.chats.insert(
+            "*".into(),
+            crate::feishu_config::FeishuChatConfig {
+                allow: true,
+                users: vec!["*".into()],
+            },
+        );
+        assert_eq!(
+            check_feishu_allowed(&config, "oc-any", "ou-any"),
+            crate::FilterResult::Allow
+        );
+    }
+
+    #[test]
+    fn at_mentions_are_stripped_without_eating_plain_ats() {
+        assert_eq!(clean_at_mentions("@_user_1 hello @_all"), "hello");
+        assert_eq!(clean_at_mentions("email@host stays"), "email@host stays");
+    }
+
+    #[test]
+    fn post_messages_flatten_title_text_and_links() {
+        let content = json!({
+            "title": "Quote",
+            "content": [[
+                { "tag": "text", "text": "please " },
+                { "tag": "a", "text": "review" },
+                { "tag": "img", "image_key": "x" }
+            ]]
+        });
+        let text = extract_post_text(&content);
+        assert!(text.contains("Quote"));
+        assert!(text.contains("please "));
+        assert!(text.contains("review"));
+        assert!(!text.contains("image_key"));
+    }
+
+    #[test]
+    fn caps_claim_streaming_but_not_media() {
+        let caps = feishu_caps();
+        assert!(caps.streaming_edit);
+        assert!(!caps.media_upload);
+        assert_eq!(caps.max_chars, 4000);
+        assert_eq!(caps.turn_timeout_secs, 600);
+    }
 }
 
 /// Feishu as a transport driver.
