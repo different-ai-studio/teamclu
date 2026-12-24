@@ -4771,6 +4771,24 @@
     "cancel": "暂不",
     "accept": "加入团队"
   },
+  "loginLink": {
+    "title": "确认登录 TeamClu？",
+    "description": "请确认这是你本人打开的登录链接，再继续登录。",
+    "unknownOrg": "组织",
+    "willProvisionOrg": "首次登录将自动为该组织开通 TeamClu 工作空间。",
+    "switchWarning": "当前已登录（{{account}}），确认后将退出当前账号并切换登录。",
+    "noServer": "尚未配置 Cloud API 地址。",
+    "previewFailed": "无法验证此登录链接。",
+    "redeemFailed": "无法通过此链接登录。",
+    "expired": "该登录链接已过期，请返回重新生成后再试。",
+    "used": "该登录链接已被使用并作废，请重新生成。",
+    "invalid": "该登录链接无效。",
+    "orgNotConnected": "该组织尚未开通 TeamClu，请联系组织管理员首次开启。",
+    "signingIn": "正在登录…",
+    "switchAndSignIn": "切换账号并登录",
+    "cancel": "取消",
+    "accept": "确认登录"
+  },
   "teamJoinLink": {
     "ttl7d": "7 天",
     "ttl30d": "30 天",

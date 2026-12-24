@@ -156,6 +156,8 @@ export interface AuthBackend {
   /** A one-time sign-in URL for `url` when it is on a partner web console this
    *  deployment hands sessions to (POST /v1/auth/web-handoff); null otherwise. */
   webHandoffUrl(url: string): Promise<string | null>;
+  /** Redeem a one-time partner login handoff code (`POST /v1/auth/sso/handoff/redeem`). */
+  redeemLoginHandoff?(code: string): Promise<AuthSession | null>;
   /** Device login (#2322): open a QR code another device of this account can
    *  scan (POST /v1/auth/device-login). */
   startDeviceLogin(): Promise<DeviceLoginTicket>;
