@@ -26,6 +26,7 @@ function fixture(options: { existing?: boolean; acknowledged?: boolean } = {}) {
     writeChecksum: checksum,
     writeFunctionId: functionId,
     writeError: undefined as Error | undefined,
+    writeOverride: {} as Record<string, unknown>,
     codeChecksum: checksum,
     override: {} as Record<string, unknown>,
     blockRead: false,
@@ -56,7 +57,9 @@ function fixture(options: { existing?: boolean; acknowledged?: boolean } = {}) {
     fixture.written = request.body;
     if (fixture.writeError) throw fixture.writeError;
     if (options.acknowledged !== false) {
-      return { body: { functionName, functionId: fixture.writeFunctionId, codeChecksum: fixture.writeChecksum } };
+      return { body: {
+        functionName, functionId: fixture.writeFunctionId, codeChecksum: fixture.writeChecksum, ...fixture.writeOverride,
+      } };
     }
   }
   const ops = makeFcOps({
@@ -132,6 +135,26 @@ test("ZIP fallback rejects explicit non-ready values on either status field", as
     const verify = await ensureFunction(functionName, args);
     assert.ok(verify);
     await assert.rejects(verify(false), /readback mismatch/);
+  }
+});
+
+test("ZIP does not use a failed write acknowledgement as proof", async () => {
+  for (const writeOverride of [{ state: "Failed" }, { lastUpdateStatus: "Failed" }]) {
+    const { ensureFunction, fixture: result } = fixture();
+    result.writeOverride = writeOverride;
+    await assert.rejects(ensureFunction(functionName, args), /write acknowledgement failed/);
+  }
+});
+
+test("ZIP requires explicit positive readback after a non-ready write acknowledgement", async () => {
+  for (const writeOverride of [{ state: "Pending" }, { lastUpdateStatus: "InProgress" }, { state: "Unknown" }]) {
+    const { ensureFunction, fixture: result } = fixture();
+    result.writeOverride = writeOverride;
+    const verify = await ensureFunction(functionName, args);
+    assert.ok(verify);
+    await assert.rejects(verify(false), /readback mismatch/);
+    result.override = { state: "Active", lastUpdateStatus: "Successful" };
+    assert.equal((await verify(false)).artifactIdentity, checksum);
   }
 });
 
@@ -227,4 +250,35 @@ test("scoped FC does not write scaling config after cancellation during the read
   }, { bucket: "stage-one", role: "app-role", region: "cn-hangzhou" });
   await assert.rejects(setMinInstances(functionName, 1, controller.signal), { code: "FunctionReadbackTimeout" });
   assert.equal(writes, 0);
+});
+
+test("scoped trigger and custom domain writes preserve an ambiguous transport outcome", async () => {
+  const appCode = "a-p35cg2kk6bh3";
+  const target = { appId: "76af539e-5341-4e96-bda7-6c8dacf2b092", slug: "proof", functionNamingMode: "app_code" as const, appCode };
+  for (const resource of ["trigger", "domain"]) {
+    for (const existing of [false, true]) {
+      const calls: string[] = [];
+      const create = async () => {
+        calls.push("create");
+        if (existing) throw { code: resource === "trigger" ? "TriggerAlreadyExists" : "CustomDomainAlreadyExists" };
+        throw Object.assign(new Error("private request contents"), { code: "ECONNRESET" });
+      };
+      const update = async () => {
+        calls.push("update");
+        throw Object.assign(new Error("private request contents"), { code: "SDK.TimeoutError" });
+      };
+      const ops = makeFcOps({
+        createTrigger: create, updateTrigger: update, createCustomDomain: create, updateCustomDomain: update,
+      }, { bucket: "stage-one", role: "app-role", region: "cn-hangzhou", originAuth: ORIGIN_CONFIG });
+      const { signal } = new AbortController();
+      const write = resource === "trigger"
+        ? ops.ensureHttpTrigger(appCode, signal)
+        : ops.ensureCustomDomain(appCode, `${appCode}.origins.test`, target, signal);
+      await assert.rejects(write, {
+        code: "stage_one_deploy_outcome_unknown", statusCode: 503, providerOutcomeUnknown: true,
+        message: "Function origin update could not be confirmed",
+      });
+      assert.deepEqual(calls, existing ? ["create", "update"] : ["create"]);
+    }
+  }
 });

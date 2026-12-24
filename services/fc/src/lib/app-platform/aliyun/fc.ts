@@ -334,7 +334,7 @@ const FUNCTION_WRITE_RUNTIME = { connectTimeout: 15_000, readTimeout: 90_000, au
 const VERIFICATION_READ_RUNTIME = { connectTimeout: 4_000, readTimeout: 8_000, autoretry: false, maxAttempts: 1 };
 const DEPLOY_MARKER = "TEAMCLU_DEPLOY_MARKER";
 const MAX_ARCHIVE_CHECKSUM = (1n << 64n) - 1n;
-type ArchiveWriteEvidence = { functionId: string; checksum: string };
+type ArchiveWriteEvidence = { functionId: string; checksum: string; allowNullStatus: boolean };
 
 function validFunctionId(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
@@ -408,8 +408,15 @@ function acknowledgedArchiveWrite(functionName: string, expected: any, response:
       (writtenMarker != null && writtenMarker !== expected.environmentVariables[DEPLOY_MARKER])) {
     throw new Error("Function deployment write acknowledgement mismatch");
   }
+  if (written.state === "Failed" || written.lastUpdateStatus === "Failed") {
+    throw new Error("Function deployment write acknowledgement failed");
+  }
   if (validFunctionId(written.functionId) && validArchiveChecksum(written.codeChecksum)) {
-    return { functionId: written.functionId, checksum: written.codeChecksum };
+    return {
+      functionId: written.functionId,
+      checksum: written.codeChecksum,
+      allowNullStatus: deploymentStatusMatches(written, true),
+    };
   }
 }
 
@@ -436,7 +443,7 @@ function deploymentVerifier(
       const matchesArchiveWrite = archive !== undefined && current?.functionId === archive.functionId &&
         current?.codeChecksum === archive.checksum;
       if (noSurplusStageOneEnv && (!archive || matchesArchiveWrite) &&
-          functionMatchesWrite(current, expected, functionName, matchesArchiveWrite)) {
+          functionMatchesWrite(current, expected, functionName, matchesArchiveWrite && archive.allowNullStatus)) {
         const functionId = current.functionId;
         const artifactIdentity = digest ?? current.codeChecksum;
         if (validFunctionId(functionId) && (digest || validArchiveChecksum(artifactIdentity))) {
@@ -489,10 +496,13 @@ function containsExpected(observed: any, expected: any): boolean {
   return observed === expected;
 }
 
+function deploymentStatusMatches(observed: any, allowNullStatus: boolean): boolean {
+  return (observed.state === "Active" || (allowNullStatus && observed.state == null)) &&
+    (observed.lastUpdateStatus === "Successful" || (allowNullStatus && observed.lastUpdateStatus == null));
+}
+
 function functionMatchesWrite(observed: any, expected: any, functionName: string, allowNullStatus = false): boolean {
-  if (!observed || observed.functionName !== functionName ||
-      (observed.state !== "Active" && !(allowNullStatus && observed.state == null)) ||
-      (observed.lastUpdateStatus !== "Successful" && !(allowNullStatus && observed.lastUpdateStatus == null))) return false;
+  if (!observed || observed.functionName !== functionName || !deploymentStatusMatches(observed, allowNullStatus)) return false;
   if (!containsExpected(observed.environmentVariables, expected.environmentVariables)
     || observed.environmentVariables?.[DEPLOY_MARKER] !== expected.environmentVariables?.[DEPLOY_MARKER]) return false;
   for (const field of ["runtime", "internetAccess", "role", "handler", "memorySize", "cpu", "timeout", "diskSize"] as const) {
@@ -616,9 +626,33 @@ class OriginProviderError extends ApiError {
       `origin security unavailable: ${attribution} (${metadata.join("; ")})`, { details });
   }
 }
+
+class OriginWriteOutcomeUnknownError extends ApiError {
+  readonly providerOutcomeUnknown = true;
+
+  constructor() {
+    super(503, "stage_one_deploy_outcome_unknown", "Function origin update could not be confirmed");
+  }
+}
+
+async function writeOrigin<T>(signal: AbortSignal | undefined, call: () => Promise<T>): Promise<T> {
+  try {
+    return await verificationCall(signal, call);
+  } catch (error: any) {
+    // A failed transport can outlive the request, even before the scoped
+    // deadline. Preserve the deployment fence instead of reissuing a write.
+    if (signal && !(error instanceof FunctionReadbackTimeoutError) &&
+        (ambiguousWriteFailure(error) || [408, 502, 503, 504].includes(Number(error?.statusCode)))) {
+      throw new OriginWriteOutcomeUnknownError();
+    }
+    throw error;
+  }
+}
+
 async function originCall<T>(operation: string, call: () => Promise<T>, currentOperation?: () => string): Promise<T> {
   try { return await call(); } catch (error) {
-    if (error instanceof OriginSecurityDrift || error instanceof FunctionReadbackTimeoutError) throw error;
+    if (error instanceof OriginSecurityDrift || error instanceof FunctionReadbackTimeoutError ||
+        error instanceof OriginWriteOutcomeUnknownError) throw error;
     const failure = new OriginProviderError(currentOperation?.() ?? operation, error, operation);
     console.error("[apps-fc] origin operation failed", failure.details);
     throw failure;
@@ -736,13 +770,13 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
     return originCall(stage, () => retryOriginPropagation(async () => {
       operation = "createTrigger";
       try {
-        await verificationCall(signal, () => client.createTrigger(functionName, new $fc.CreateTriggerRequest({
+        await writeOrigin(signal, () => client.createTrigger(functionName, new $fc.CreateTriggerRequest({
           body: new $fc.CreateTriggerInput({ triggerName: "http", triggerType: "http", triggerConfig }),
         })));
       } catch (e) {
         if (!isAlreadyExists(e)) throw e;
         operation = "updateTrigger";
-        await verificationCall(signal, () => client.updateTrigger(functionName, "http",
+        await writeOrigin(signal, () => client.updateTrigger(functionName, "http",
           new $fc.UpdateTriggerRequest({ body: new $fc.UpdateTriggerInput({ triggerConfig }) })));
       }
       operation = "getTrigger";
@@ -1001,12 +1035,12 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
       await originCall("ensureCustomDomain", () => retryOriginPropagation(async () => {
         operation = "createCustomDomain";
         try {
-          await verificationCall(signal, () => client.createCustomDomain(
+          await writeOrigin(signal, () => client.createCustomDomain(
             new $fc.CreateCustomDomainRequest({ body: new $fc.CreateCustomDomainInput({ domainName, ...body }) })));
         } catch (e) {
           if (!isAlreadyExists(e)) throw e;
           operation = "updateCustomDomain";
-          await verificationCall(signal, () => client.updateCustomDomain(domainName,
+          await writeOrigin(signal, () => client.updateCustomDomain(domainName,
             new $fc.UpdateCustomDomainRequest({ body: new $fc.UpdateCustomDomainInput(body) })));
         }
       }, signal), () => operation);
