@@ -22,7 +22,7 @@ import * as $fc from "@alicloud/fc20230330";
 import { getAppsS3Client, resolveAppsOss, type AppsOssProfile } from "./oss.js";
 import type { AppStorageOps } from "../../provisioning/app-storage.js";
 import { aliyunRuntimeDiscovery } from "./runtimes.js";
-import { makeAppStorageOps } from "./storage.js";
+import { makeAppStorageOps, withContentMd5 } from "./storage.js";
 import { getFcClient, makeFcOps, readAppsFcVpcConfig, resolveFcEndpoint } from "./fc.js";
 import { getSlsClient, makeSlsOps, resolveAppsSls } from "./sls.js";
 import type {
@@ -81,6 +81,15 @@ function aliyunObjectStore(profile: AppsOssProfile, env: NodeJS.ProcessEnv): Obj
       getSignedUrl(client() as any, new PutObjectCommand({ Bucket: profile.bucket, Key: key }), {
         expiresIn: expiresInSeconds,
       }),
+    async deleteArchives(keys) {
+      const result = await client().send(withContentMd5(new DeleteObjectsCommand({
+        Bucket: profile.bucket,
+        Delete: { Objects: keys.map(Key => ({ Key })), Quiet: true },
+      })));
+      if (result.Errors?.some(error => error.Code !== "NoSuchKey")) {
+        throw new Error("App archive deletion was incomplete");
+      }
+    },
     get client() {
       return client();
     },

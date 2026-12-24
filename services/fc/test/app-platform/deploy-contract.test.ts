@@ -160,3 +160,89 @@ test("logs are read through the provider", async () => {
   assert.ok(Array.isArray((result as any).entries ?? []));
   assert.equal(state.logStoreEnsured, false, "reading logs never provisions the store");
 });
+
+test("staged archive teardown pages exact reservations using the account they were uploaded to", async () => {
+  const { cleanupStagedAppArchives } = await import("../../src/lib/app-platform/deps.js");
+  const { cleanupAppDeployment } = await import("../../src/lib/provisioning/app-undeploy.js");
+  const deletions: { profile: string | null; keys: string[] }[] = [];
+  const otherApp = "55555555-5555-4555-8555-555555555555";
+  const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const rows = Array.from({ length: 103 }, (_, index) => ({
+    id: id(index + 1), app_id: APP_ID, kind: "deploy",
+    snapshot: { archiveAttemptId: id(index + 500), infraProfile: index % 2 ? "second-region" : null },
+  }));
+  rows.push({ id: id(104), app_id: otherApp, kind: "deploy", snapshot: { archiveAttemptId: id(800), infraProfile: null } });
+  rows.push({ id: id(105), app_id: APP_ID, kind: "delete", snapshot: { archiveAttemptId: id(801), infraProfile: null } });
+  const pages: string[] = [];
+  const db = { from(table: string) {
+    assert.equal(table, "app_lifecycle_operations");
+    let page = rows;
+    let after = "";
+    let limit = 0;
+    const q = {
+      select: () => q,
+      eq(key: "app_id" | "kind", value: string) { page = page.filter(row => row[key] === value); return q; },
+      not(key: string) { assert.equal(key, "snapshot->>archiveAttemptId"); return q; },
+      order: (key: string) => { assert.equal(key, "id"); return q; },
+      limit: (size: number) => { assert.equal(size, 100); limit = size; return q; },
+      gt: (key: string, value: string) => { assert.equal(key, "id"); after = value; return q; },
+      then(resolve: (result: unknown) => void) {
+        pages.push(after);
+        resolve({ data: page.filter(row => row.id > after).slice(0, limit), error: null });
+      },
+    };
+    return q;
+  } };
+  let incomplete = true;
+  setAppPlatformForTests(profile => {
+    const { platform } = createFakeAppPlatform();
+    platform.objectStore.deleteArchives = async keys => {
+      if (profile === "second-region" && incomplete) throw Object.assign(new Error("batch failure"), { code: "Incomplete" });
+      deletions.push({ profile: profile ?? null, keys });
+    };
+    return { platform };
+  });
+  const legacy: string[] = [];
+  const fakeUndeploy = {
+    deleteHttpTrigger: async () => {},
+    deleteFunction: async () => {},
+    deleteArtifact: async (key: string) => { legacy.push(key); },
+    deleteStagedArchives: (appId: string) => cleanupStagedAppArchives(db, appId),
+  };
+  const snapshot = { appId: APP_ID, slug: SLUG, functionName: null, oauthClientId: null, originDomain: null };
+  const partial = await cleanupAppDeployment(fakeUndeploy, snapshot, {}, async () => {});
+  assert.deepEqual(partial.artifact, { status: "failed", error: "Incomplete" });
+  assert.deepEqual(legacy, []);
+  assert.deepEqual(pages, [""]);
+  incomplete = false;
+  pages.length = 0;
+  deletions.length = 0;
+  const retry = await cleanupAppDeployment(fakeUndeploy, snapshot, partial, async () => {});
+  assert.equal(retry.artifact?.status, "succeeded");
+  assert.deepEqual(pages, ["", id(100)]);
+  assert.deepEqual(legacy, [`apps/${APP_ID}/code.zip`]);
+  const expected = rows.filter(row => row.app_id === APP_ID && row.kind === "deploy")
+    .map(row => `${row.snapshot.infraProfile}/apps/${APP_ID}/deploys/${row.snapshot.archiveAttemptId}/code.zip`).sort();
+  assert.deepEqual(deletions.flatMap(({ profile, keys }) => keys.map(key => `${profile}/${key}`)).sort(), expected);
+});
+
+test("permanent App deletion resweeps staged ZIP reservations after an uninstall", async () => {
+  const { appsRepo, appsSupabase } = await import("../fixtures/apps-repository.js");
+  const { platform } = useFake();
+  const calls: string[] = [];
+  platform.objectStore.deleteArchives = async keys => { calls.push(...keys); };
+  const db = appsSupabase({ appInsertId: APP_ID, appInsertDefaults: { app_code: "a-p35cg2kk6bh3", provision_status: "ready" } });
+  const repo = appsRepo(db);
+  const app = await repo.createApp({ teamId: "team-1", name: "Archive sweeper", type: "static_web", localOnly: true });
+  await db.from("apps").update({
+    fc_status: "uninstalled", undeploy_operation: { status: "succeeded" },
+    function_naming_mode: "app_code", fc_function_name: app.appCode,
+  }).eq("id", app.id);
+  const previousAttempt = "00000000-0000-4000-8000-000000000009";
+  await db.from("app_lifecycle_operations").insert({
+    id: "00000000-0000-4000-8000-000000000008", app_id: APP_ID, kind: "deploy", status: "succeeded",
+    snapshot: { archiveAttemptId: previousAttempt, infraProfile: null },
+  });
+  assert.equal(await repo.deleteApp(APP_ID), true);
+  assert.deepEqual(calls, [`apps/${APP_ID}/deploys/${previousAttempt}/code.zip`]);
+});

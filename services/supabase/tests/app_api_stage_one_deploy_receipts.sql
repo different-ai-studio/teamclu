@@ -113,6 +113,23 @@ update amux.app_api_signing_keys set deployed_revision=1,deployed_app_revision=r
   where environment_id='00000000-0000-0010-0000-000000000101';
 select is(jsonb_array_length(amux.app_api_stage_one_publisher_source('00000000-0000-0010-0000-000000000101',2147483647)->'routes'),1,
  'normal caller receipt is consumed when an independent B entry fixture is ready');
+update amux.apps set deploy_attempt_id='00000000-0000-0010-0000-000000000304',deploy_token='cancelled-preflight'
+ where id='00000000-0000-0010-0000-000000000011';
+select is(jsonb_array_length(amux.app_api_stage_one_publisher_source('00000000-0000-0010-0000-000000000101',2147483647)->'routes'),1,
+ 'a new preflight reservation does not invalidate the live caller receipt');
+select is(amux.cancel_app_deploy_preflight('00000000-0000-0010-0000-000000000011','cancelled-preflight'),true,
+ 'unchanged normal cancellation releases the preflight token');
+select is(jsonb_array_length(amux.app_api_stage_one_publisher_source('00000000-0000-0010-0000-000000000101',2147483647)->'routes'),1,
+ 'canceled preflight leaves the live caller receipt eligible');
+update amux.apps set deploy_attempt_id='00000000-0000-0010-0000-000000000305',deploy_token='expired-preflight'
+ where id='00000000-0000-0010-0000-000000000011';
+-- Preflight expiration is enforced by FC. Its replacement only changes the
+-- reservation columns, as this UPDATE does below.
+update amux.apps set deploy_attempt_id='00000000-0000-0010-0000-000000000306',deploy_token='replacement-preflight'
+ where id='00000000-0000-0010-0000-000000000011' and deploy_token='expired-preflight';
+select is(jsonb_array_length(amux.app_api_stage_one_publisher_source('00000000-0000-0010-0000-000000000101',2147483647)->'routes'),1,
+ 'replacing an expired preflight leaves the live caller receipt eligible');
+
 update amux.app_secrets set ciphertext='post-receipt replacement'
  where app_id='00000000-0000-0010-0000-000000000011';
 select is(amux.app_api_stage_one_publisher_source('00000000-0000-0010-0000-000000000101',2147483647)->'routes','[]'::jsonb,
@@ -130,6 +147,9 @@ insert into receipt_test_attempts
  select 'a-second',pg_temp.stage_start('00000000-0000-0010-0000-000000000011','00000000-0000-0010-0000-000000000303','second-token'),
  '00000000-0000-0010-0000-000000000303','second-token';
 select is(amux.app_api_stage_one_publisher_source('00000000-0000-0010-0000-000000000101',2147483647)->'routes','[]'::jsonb,'redeploy invalidation removes earlier readiness');
+select is((select deployed_attempt_id from amux.app_api_callers where app_id='00000000-0000-0010-0000-000000000011'),
+ null::uuid,'actual redeploy clears the live receipt pointer');
+
 select throws_ok($$select pg_temp.stage_finish('a-first')$$,'PT409','app_api_deployment_attempt_mismatch','old receipt cannot commit while same-SHA redeploy owns lifecycle');
 delete from amux.app_delegations where delegate_user_id='00000000-0000-0010-0000-000000000202';
 select throws_ok($$select pg_temp.stage_finish('a-second')$$,'PT403','app_api_forbidden','admin revoke fences final receipt');
@@ -139,6 +159,28 @@ select is(pg_temp.stage_finish('a-second')->>'deployed_revision','sha256:'||repe
 select is((select count(distinct provider_deploy_marker)::int from amux.app_api_stage_one_deploy_receipts
  where app_id='00000000-0000-0010-0000-000000000011'),2,'same-SHA deployments retain distinct durable markers');
 select is(amux.app_api_stage_one_publisher_source('00000000-0000-0010-0000-000000000101',2147483647)->'routes','[]'::jsonb,'new caller readiness does not restore disabled authorization');
+
+do $$
+declare op uuid; route_version integer;
+begin
+ select version into route_version from amux.app_api_stage_one_routes where id='00000000-0000-0010-0000-000000000501';
+ perform amux.app_api_stage_one_put_route('00000000-0000-0010-0000-000000000201','00000000-0000-0010-0000-000000000101',
+  '00000000-0000-0010-0000-000000000012','00000000-0000-0010-0000-000000000501',route_version,
+  '{"method":"GET","path":"/internal/api/v1/receipt","callerAppIds":["00000000-0000-0010-0000-000000000011"],"enabled":true}','route-again');
+
+ op:=pg_temp.stage_start('00000000-0000-0010-0000-000000000011','00000000-0000-0010-0000-000000000307','legacy-token');
+ update amux.apps set fc_status='live',deploy_token=null,deploy_started_at=null
+   where id='00000000-0000-0010-0000-000000000011';
+ perform amux.finish_app_lifecycle(op,'legacy-token');
+ select version into route_version from amux.app_api_stage_one_routes where id='00000000-0000-0010-0000-000000000501';
+ perform amux.app_api_stage_one_put_route('00000000-0000-0010-0000-000000000201','00000000-0000-0010-0000-000000000101',
+  '00000000-0000-0010-0000-000000000012','00000000-0000-0010-0000-000000000501',route_version,
+  '{"method":"GET","path":"/internal/api/v1/receipt","callerAppIds":["00000000-0000-0010-0000-000000000011"],"enabled":true}','route-after-legacy');
+end $$;
+select is((select deployed_attempt_id from amux.app_api_callers where app_id='00000000-0000-0010-0000-000000000011'),
+ null::uuid,'successful legacy redeploy of identical source cannot retain the previous receipt pointer');
+select is(amux.app_api_stage_one_publisher_source('00000000-0000-0010-0000-000000000101',2147483647)->'routes','[]'::jsonb,
+ 'historical verified caller receipt stays ineligible after a successful legacy redeploy');
 
 select * from finish();
 rollback;

@@ -1,3 +1,4 @@
+import { cleanupStagedAppArchives } from "../deps.js";
 import {
   finishStageOneDeployment,
   readStageOneDeploymentEnrollment,
@@ -2981,6 +2982,9 @@ export function makeAppsRepo(host: any) {
       if (lockedError) throw lockedError;
       if (!lockedApp) throw new ApiError(404, "not_found", "app not found");
       assertUninstalled(lockedApp);
+      // Repeat the archive sweep before discarding the lifecycle manifest.
+      // An upload can have arrived after the uninstall completed.
+      await cleanupStagedAppArchives(admin, appId, AbortSignal.timeout(20_000));
       const teardownInput = {
         appId,
         ...appFunctionTargetFromRow(existing),

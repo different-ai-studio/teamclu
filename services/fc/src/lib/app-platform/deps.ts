@@ -30,7 +30,7 @@ import { startDeploy as startDeployImpl, finalizeDeploy as finalizeDeployImpl } 
 import type { AppMigration } from "../provisioning/app-migrations.js";
 import { readAppsAdminUrl } from "../provisioning/app-postgres.js";
 import { appSqlWorkbenchConfig, makeAppDataOps, type AppDataOps } from "../provisioning/app-data-db.js";
-import { makeTeardownAppDeps, type TeardownAppDeps } from "../provisioning/app-delete.js";
+import { deleteStagedAppArchives, makeTeardownAppDeps, type TeardownAppDeps } from "../provisioning/app-delete.js";
 import type { AppStorageOps } from "../provisioning/app-storage.js";
 import {
   appImageReference,
@@ -275,6 +275,17 @@ export function makeAppStorageDeps(profile?: InfraProfile): { appStorage?: AppSt
   const resolved = resolveAppPlatform(profile);
   if (resolved.error) return { appStorageUnavailableReason: resolved.error };
   return { appStorage: resolved.platform.objectStore.storage() };
+}
+
+/** Reclaim each staged ZIP through the account that issued its upload. */
+export function cleanupStagedAppArchives(admin: { from(table: string): any }, appId: string, signal?: AbortSignal) {
+  return deleteStagedAppArchives(admin, appId, async (profile, keys) => {
+    const resolved = resolveAppPlatform(profile);
+    if (resolved.error) throw new Error("App archive storage is unavailable");
+    const { objectStore } = resolved.platform;
+    if (!objectStore.deleteArchives) throw new Error("App archive deletion is unavailable");
+    await objectStore.deleteArchives(keys);
+  }, signal);
 }
 
 /**

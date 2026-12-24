@@ -13,6 +13,7 @@ export type AppUndeployDeps = {
     deleteCustomDomain?: (name: string) => Promise<void>;
     deleteFunction?: (name: string) => Promise<void>;
     deleteArtifact?: (name: string) => Promise<void>;
+    deleteStagedArchives?: (appId: string, signal: AbortSignal) => Promise<void>;
     disableOAuthClient?: (id: string) => Promise<void>;
 };
 /** Only explicit absence is success. Do not quote provider messages containing credentials. */
@@ -26,13 +27,18 @@ export async function cleanupAppDeployment(deps: AppUndeployDeps, snapshot: AppD
 }) => Promise<void>): Promise<UndeploySteps> {
     const steps = { ...completed };
     const fn = snapshot.functionName || appFunctionName(snapshot.appId);
+    const deleteArtifact = deps.deleteArtifact;
     const domain = snapshot.originDomain !== undefined ? snapshot.originDomain : appFcRouteHost(snapshot.slug, snapshot.appId);
     const targets: Record<UndeployStep, [
         string | null | undefined,
-        ((s: string) => Promise<void>) | undefined
+        ((s: string, signal: AbortSignal) => Promise<void>) | undefined
     ]> = {
         httpTrigger: [fn, deps.deleteHttpTrigger], originDomain: [domain, deps.deleteCustomDomain], function: [fn, deps.deleteFunction],
-        artifact: [appOssObjectName(snapshot.appId), deps.deleteArtifact], oauthClient: [snapshot.oauthClientId, deps.disableOAuthClient]
+        artifact: [appOssObjectName(snapshot.appId), deleteArtifact && (async (key, signal) => {
+            await deps.deleteStagedArchives?.(snapshot.appId, signal);
+            signal.throwIfAborted();
+            await deleteArtifact(key);
+        })], oauthClient: [snapshot.oauthClientId, deps.disableOAuthClient]
     };
     for (const step of UNDEPLOY_STEPS) {
         if (steps[step]?.status === 'succeeded' || steps[step]?.status === 'skipped')
@@ -51,9 +57,15 @@ export async function cleanupAppDeployment(deps: AppUndeployDeps, snapshot: AppD
         if (deps.deadline !== undefined && Date.now() + (deps.callTimeoutMs ?? 20000) > deps.deadline)
             throw new CleanupYield();
         await persist(steps, { step, inFlight: true });
+        const controller = new AbortController();
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
-            await Promise.race([remove(target), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new CleanupOutcomeUnknown()), deps.callTimeoutMs ?? 20000); })]);
+            await Promise.race([remove(target, controller.signal), new Promise<never>((_, reject) => {
+                timer = setTimeout(() => {
+                    reject(new CleanupOutcomeUnknown());
+                    controller.abort();
+                }, deps.callTimeoutMs ?? 20000);
+            })]);
             steps[step] = { status: 'succeeded' };
         }
         catch (e: any) {

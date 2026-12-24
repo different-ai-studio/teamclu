@@ -108,6 +108,8 @@ export interface ComputeDriver {
 export interface ObjectStoreDriver {
   /** A URL the developer's machine PUTs the build artifact to. */
   presignPut(key: string, expiresInSeconds: number): Promise<string>;
+  /** Delete exact deployment archive keys in this profile’s artifact bucket. */
+  deleteArchives?(keys: string[]): Promise<void>;
   /**
    * The S3-style client teardown sends its delete through
    * (`makeTeardownAppDeps`). Structural so a fake needs only `send`.

@@ -36,6 +36,23 @@ alter table amux.app_api_stage_one_deploy_receipts enable row level security;
 revoke all on amux.app_api_stage_one_deploy_receipts from public, anon, authenticated, service_role;
 grant select on amux.app_api_stage_one_deploy_receipts to service_role;
 
+-- A reservation on apps.deploy_attempt_id is mutable before a deployment.
+-- Only a verified commit can point an active caller ACK at its live receipt.
+alter table amux.app_api_callers add column deployed_attempt_id uuid
+  check (deployed_attempt_id is null or deployed_revision is not null);
+
+create function amux.app_api_clear_caller_deploy_attempt() returns trigger
+language plpgsql set search_path = pg_catalog, amux as $$
+begin
+  if new.deployed_revision is null or new.deployed_app_revision is null then
+    new.deployed_attempt_id := null;
+  end if;
+  return new;
+end $$;
+revoke all on function amux.app_api_clear_caller_deploy_attempt() from public, anon, authenticated, service_role;
+create trigger app_api_clear_caller_deploy_attempt before update of deployed_revision, deployed_app_revision
+  on amux.app_api_callers for each row execute function amux.app_api_clear_caller_deploy_attempt();
+
 -- Read both independently enrolled roles in one snapshot. Only FC can consume
 -- this projection. The final write rechecks the exact rows that were opened.
 create function amux.app_api_stage_one_deploy_enrollment(p_environment_id uuid, p_app_id uuid)
@@ -175,7 +192,8 @@ begin
     c.id, c.credential_revision, ciphertext_hash, k.key_id, k.revision, p_signing_key->>'thumbprint'
   );
   if c.id is not null then
-    update amux.app_api_callers set deployed_revision = c.credential_revision, deployed_app_revision = app_revision where id = c.id;
+    update amux.app_api_callers set deployed_revision = c.credential_revision, deployed_app_revision = app_revision,
+      deployed_attempt_id = p_attempt_id where id = c.id;
     insert into amux.app_api_audit_events(environment_id, app_id, team_id, event_code, generation)
       select id, a.id, a.team_id, 'CALLER_DEPLOYED', generation from amux.app_api_environments where id = p_environment_id;
   end if;
@@ -221,7 +239,7 @@ returns jsonb language sql stable security definer set search_path=pg_catalog,am
     join amux.app_api_callers c on c.environment_id=p_environment_id and c.app_id=a.id and c.team_id=a.team_id
     join amux.app_secrets s on s.app_id=a.id and s.kind=c.secret_kind
     join amux.app_api_stage_one_deploy_receipts d
-      on d.attempt_id=a.deploy_attempt_id and d.environment_id=c.environment_id and d.app_id=a.id and d.team_id=a.team_id
+      on d.attempt_id=c.deployed_attempt_id and d.environment_id=c.environment_id and d.app_id=a.id and d.team_id=a.team_id
       and d.app_revision=a.deployed_revision and d.function_name=a.fc_function_name
       and d.caller_id=c.id and d.caller_revision=c.credential_revision
       and d.caller_ciphertext_hash=case when length(s.ciphertext)<=1500 then encode(sha256(convert_to(s.ciphertext,'UTF8')),'hex') end
@@ -248,3 +266,9 @@ returns jsonb language sql stable security definer set search_path=pg_catalog,am
     ),'[]'::jsonb)
   );
 $$;
+
+-- The archive manifest uses existing lifecycle snapshots, including failed
+-- attempts and those initiated while the App had neither Stage 1 role.
+create index app_lifecycle_staged_archive_manifest
+  on amux.app_lifecycle_operations(app_id, id)
+  where kind = 'deploy' and (snapshot->>'archiveAttemptId') is not null;
