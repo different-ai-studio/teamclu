@@ -56,10 +56,17 @@ export function makeApprovalsRepo(host: Host) {
     const actor = rows<any>(
       await c.from("actors").select("id, actor_type").eq("team_id", teamId).eq("user_id", userId).limit(1).maybeSingle(),
     );
-    return { userId, actorId: actor?.id ?? null, actorType: actor?.actor_type ?? null };
+    if (!actor?.id) return { userId, actorId: null, actorType: null };
+    if (actor.actor_type === "member") {
+      const member = rows<any>(await c.from("members").select("status").eq("id", actor.id).maybeSingle());
+      if (member?.status !== "active") return { userId, actorId: null, actorType: null };
+    }
+    return { userId, actorId: actor.id, actorType: actor.actor_type ?? null };
   }
 
   async function isTeamAdmin(teamId: string): Promise<boolean> {
+    const caller = await callerIdentity(teamId);
+    if (!caller.actorId || caller.actorType !== "member") return false;
     const { data, error } = await host.supabase.rpc("current_team_role", { target_team_id: teamId });
     if (error) throw error;
     return data === "owner" || data === "admin";
@@ -126,11 +133,17 @@ export function makeApprovalsRepo(host: Host) {
     },
     async listRequests(teamId, opts) {
       const c = await db();
-      let q = c.from("approval_requests").select("*").eq("team_id", teamId);
-      if (opts.statuses) q = q.in("status", opts.statuses);
-      // Fetch matching team/status rows first. Cap only after identity and
-      // approver filters so a later eligible row is not dropped by the limit.
-      let list = rows<RequestRow[]>(await q.order("created_at", { ascending: false })) ?? [];
+      const pageSize = 1000;
+      let list: RequestRow[] = [];
+      for (let from = 0; ; from += pageSize) {
+        let q = c.from("approval_requests").select("*").eq("team_id", teamId);
+        if (opts.statuses) q = q.in("status", opts.statuses);
+        const page = rows<RequestRow[]>(
+          await q.order("created_at", { ascending: false }).range(from, from + pageSize - 1),
+        ) ?? [];
+        list.push(...page);
+        if (page.length < pageSize) break;
+      }
       if (opts.requesterUserId || opts.agentActorId) {
         list = list.filter(
           (r) =>
@@ -213,13 +226,15 @@ export function makeApprovalsRepo(host: Host) {
         updated_by: actorId, updated_at: new Date().toISOString(),
       };
       if (w.secret) patch.secret_ciphertext = seal(APPROVAL_CONNECTION_SECRET_KIND, w.secret);
-      const row = rows<any>(await c.from("approval_connections").update(patch).eq("id", connectionId).select("*").single());
+      // Bump first: a failed bump leaves the old URL; a failed retarget after
+      // the bump makes pending requests stale instead of executing the new URL.
       if (targetChanged) {
         const actions = rows<any[]>(await c.from("approval_actions").select("id, version").eq("connection_id", connectionId)) ?? [];
         for (const a of actions) {
           rows(await c.from("approval_actions").update({ version: a.version + 1, updated_by: actorId }).eq("id", a.id).select("id").maybeSingle());
         }
       }
+      const row = rows<any>(await c.from("approval_connections").update(patch).eq("id", connectionId).select("*").single());
       return mapConnection(row);
     },
 
