@@ -13,8 +13,9 @@ vi.mock('react-i18next', () => ({
     t: (_key: string, fallback: unknown) => (typeof fallback === 'string' ? fallback : _key),
   }),
 }))
+const toastError = vi.fn()
 vi.mock('sonner', () => ({
-  toast: { success: vi.fn(), error: vi.fn() },
+  toast: { success: vi.fn(), error: (...args: unknown[]) => toastError(...args) },
 }))
 vi.mock('@/lib/daemon/daemon-local-client', () => ({
   searchDocuments: h.searchDocuments,
@@ -32,6 +33,7 @@ describe('DocumentsSearchResults', () => {
     h.searchDocuments.mockReset()
     h.fetchDocuments.mockReset()
     h.selectFile.mockReset()
+    toastError.mockReset()
   })
 
   it('renders snippets and opens a materialized hit', async () => {
@@ -93,5 +95,55 @@ describe('DocumentsSearchResults', () => {
       expect(h.fetchDocuments).toHaveBeenCalledWith('team-1', ['documents/hr/合同.pdf'])
       expect(h.selectFile).toHaveBeenCalledWith('/sync/documents/hr/合同.pdf')
     })
+  })
+
+  it('shows an empty state when nothing matches', async () => {
+    h.searchDocuments.mockResolvedValue({ results: [], indexed: 3, query: '没有' })
+    render(
+      <DocumentsSearchResults teamId="team-1" documentsRoot="/sync/documents" query="没有" />,
+    )
+    await waitFor(() => {
+      expect(screen.getByTestId('documents-search-empty')).toBeTruthy()
+    })
+  })
+
+  it('shows an error state when search fails', async () => {
+    h.searchDocuments.mockRejectedValue(new Error('daemon offline'))
+    render(
+      <DocumentsSearchResults teamId="team-1" documentsRoot="/sync/documents" query="请假" />,
+    )
+    await waitFor(() => {
+      expect(screen.getByTestId('documents-search-error')).toBeTruthy()
+    })
+  })
+
+  it('does not open a lazy hit when download fails', async () => {
+    h.searchDocuments.mockResolvedValue({
+      results: [
+        {
+          path: 'documents/hr/合同.pdf',
+          name: '合同.pdf',
+          folder: 'documents/hr',
+          snippet: 'documents/hr/合同.pdf · 未下载',
+          matchKind: 'filename',
+          materialized: false,
+          score: 80,
+        },
+      ],
+      indexed: 1,
+      query: '合同',
+    })
+    h.fetchDocuments.mockRejectedValue(new Error('offline'))
+    render(
+      <DocumentsSearchResults teamId="team-1" documentsRoot="/sync/documents" query="合同" />,
+    )
+    await waitFor(() => {
+      expect(screen.getByTestId('documents-search-hit')).toBeTruthy()
+    })
+    fireEvent.click(screen.getByTestId('documents-search-hit'))
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalled()
+    })
+    expect(h.selectFile).not.toHaveBeenCalled()
   })
 })
