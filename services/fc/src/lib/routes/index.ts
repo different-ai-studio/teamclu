@@ -30,6 +30,7 @@ import { registerTeamSkills } from "./team-skills.js";
 import { registerMarketplace } from "./marketplace.js";
 import { registerTeamMcp } from "./team-mcp.js";
 import { registerTeamCapabilityPacks } from "./team-capability-packs.js";
+import { registerApprovals } from "./approvals.js";
 import { registerTeamEnvSecrets } from "./team-env-secrets.js";
 import { registerWecomBotLeases } from "./wecom-bot-leases.js";
 import { registerKnowledgeAcl } from "./knowledge-acl.js";
@@ -78,6 +79,8 @@ export function registerAllRoutes(router, appCopyAvailable?: () => boolean, appC
   registerTeamMcp(router);
   // Owns /v1/teams/:teamId/capability-packs* and must precede workspaces.
   registerTeamCapabilityPacks(router);
+  // Owns /v1/teams/:teamId/approval-* and must precede workspaces.
+  registerApprovals(router);
   registerTeamEnvSecrets(router);
   // Same ordering reason: these own /v1/teams/:teamId/wecom/bot-leases* and
   // must precede workspaces' broader team match.
