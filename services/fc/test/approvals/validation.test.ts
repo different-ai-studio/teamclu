@@ -150,3 +150,19 @@ test("an alternating quantified pattern cannot stall param matching", () => {
   }, /pattern|customerId/);
   assert.ok(Date.now() - started < 100, "alternating quantified match must finish quickly");
 });
+
+test("stacked unbounded quantifiers cannot stall param matching", () => {
+  const stacked = {
+    ...action,
+    params: [
+      { name: "customerId", label: "客户编号", type: "string", required: true, pattern: "a*a*a*a*b" },
+      { name: "phone", label: "新手机号", type: "string", required: true, pattern: "1[0-9]{10}" },
+    ],
+  };
+  const started = Date.now();
+  assert.throws(() => {
+    const schema = readActionWrite(stacked).params;
+    readParams(schema, { customerId: "a".repeat(200), phone: "13900000000" });
+  }, /pattern|customerId/);
+  assert.ok(Date.now() - started < 100, "stacked unbounded match must finish quickly");
+});

@@ -205,24 +205,38 @@ function consumeCharClass(pattern: string, i: number, field: string): number {
   return i + 1;
 }
 
-function consumeSubsetQuantifier(pattern: string, i: number, field: string): number {
+function consumeSubsetQuantifier(
+  pattern: string,
+  i: number,
+  field: string,
+): { next: number; unbounded: boolean } {
   const c = pattern[i];
   if (c === "?" || c === "*" || c === "+") {
     if (pattern[i + 1] === "?") bad(`${field} is not an allowed param pattern`);
-    return i + 1;
+    return { next: i + 1, unbounded: c === "*" || c === "+" };
   }
-  if (c !== "{") return i;
+  if (c !== "{") return { next: i, unbounded: false };
   const m = /^\{(\d+)(,(\d*))?\}/.exec(pattern.slice(i));
   if (!m) bad(`${field} is not an allowed param pattern`);
   const next = i + m[0].length;
   if (pattern[next] === "?") bad(`${field} is not an allowed param pattern`);
-  return next;
+  return { next, unbounded: m[2] !== undefined && (m[3] === undefined || m[3] === "") };
 }
 
 /** Phase-1 patterns are a linear-time subset: no groups, alternation, lookaround or backreferences. */
 function assertLinearParamPattern(pattern: string, field: string): void {
   let i = 0;
   let lastWasAtom = false;
+  let unboundedCount = 0;
+  const takeQuantifier = (at: number): number => {
+    const q = consumeSubsetQuantifier(pattern, at, field);
+    if (q.next === at) return at;
+    if (q.unbounded) {
+      unboundedCount += 1;
+      if (unboundedCount > 1) bad(`${field} is not an allowed param pattern`);
+    }
+    return q.next;
+  };
   while (i < pattern.length) {
     const c = pattern[i];
     if (c === "(" || c === ")" || c === "|" || c === "^" || c === "$") {
@@ -239,7 +253,7 @@ function assertLinearParamPattern(pattern: string, field: string): void {
       lastWasAtom = true;
     } else if (c === "?" || c === "*" || c === "+" || c === "{") {
       if (!lastWasAtom) bad(`${field} is not an allowed param pattern`);
-      i = consumeSubsetQuantifier(pattern, i, field);
+      i = takeQuantifier(i);
       lastWasAtom = false;
       continue;
     } else if (c === "}" || c === "]") {
@@ -249,7 +263,7 @@ function assertLinearParamPattern(pattern: string, field: string): void {
       lastWasAtom = true;
     }
     if (lastWasAtom) {
-      const next = consumeSubsetQuantifier(pattern, i, field);
+      const next = takeQuantifier(i);
       if (next !== i) {
         i = next;
         lastWasAtom = false;
