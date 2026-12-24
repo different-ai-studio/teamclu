@@ -4,7 +4,7 @@ import {
   readStageOneDeploymentEnrollment,
   stripStageOneDeployEnv,
 } from "../../app-api/deploy-receipt.js";
-import { readStageOneManagementConfig } from "../../app-api/stage-one.js";
+import { readStageOneManagementConfig, stageOneAppAllowed } from "../../app-api/stage-one.js";
 import { getAppRdsEvidence, parseRdsWindow } from "../aliyun/rds-diagnostics.js";
 /**
  * The app platform's business operations: create, read, update and delete
@@ -1463,7 +1463,7 @@ export function makeAppsRepo(host: any) {
       const writer = await this.appDeployWriter(existing);
       const lifecycleAdmin = await serviceRoleClient("app deployment lifecycle");
       const stageOne = readStageOneManagementConfig();
-      const scopedArchive = !!stageOne && !isContainerKind(declaredBuildKind);
+      const scopedArchive = !!stageOne && stageOneAppAllowed(stageOne, appId) && !isContainerKind(declaredBuildKind);
       const archiveAttemptId = scopedArchive ? existing.deploy_attempt_id : undefined;
       if (scopedArchive && !archiveAttemptId) {
         throw new ApiError(409, "stage_one_deploy_attempt_required", "An App archive requires a current deploy preflight");
@@ -1609,7 +1609,8 @@ export function makeAppsRepo(host: any) {
       const { error: flightError } = await lifecycleAdmin.from("app_lifecycle_operations").update({ in_flight: true, updated_at: new Date().toISOString() }).eq("id", lifecycle.id).neq("status", "succeeded");
       if (flightError) throw flightError;
       try {
-        const stageOne = readStageOneManagementConfig();
+        const stageOneConfig = readStageOneManagementConfig();
+        const stageOne = stageOneConfig && stageOneAppAllowed(stageOneConfig, appId) ? stageOneConfig : null;
         const enrollment = stageOne
           ? await readStageOneDeploymentEnrollment(lifecycleAdmin, stageOne.environmentId, appId,
             forgeHosted ? gitCommitSha : revision.toLowerCase(), revision)

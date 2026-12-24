@@ -539,6 +539,7 @@ services:
       APP_API_RUNTIME_SERVICE_ID: "${APP_API_RUNTIME_SERVICE_ID:-}"
       APP_API_RUNTIME_SERVICE_TOKEN: "${APP_API_RUNTIME_SERVICE_TOKEN:-}"
       APP_API_STAGE_ONE_ENABLED: "${APP_API_STAGE_ONE_ENABLED:-false}"
+      APP_API_STAGE_ONE_APP_ALLOWLIST:
       # 32-byte base64 AES-GCM key for app_secrets at rest. Blank disables
       # secret storage until encrypt/decrypt is wired.
       APP_SECRETS_ENCRYPTION_KEY: "${APP_SECRETS_ENCRYPTION_KEY:-}"

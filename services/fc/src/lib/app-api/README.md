@@ -21,6 +21,19 @@ registration or new-schema repository access. Enabled management binds requests
 to the trusted `APP_API_GATEWAY_ENVIRONMENT_ID`; it does not require the
 publisher machine token.
 
+Set `APP_API_STAGE_ONE_APP_ALLOWLIST` to a comma-separated list of canonical
+lowercase App UUIDs to limit QA to named Apps. An unset list preserves the
+environment-wide behavior. An empty list allows zero Apps. Malformed values
+and duplicates fail configuration validation.
+
+For scoped QA, the target and every submitted caller must appear on the
+list. Existing routes with out-of-scope Apps are omitted from the list
+response. SQL continues to enforce current App admin access and same-team
+constraints. Only listed Apps use Stage 1 archive reservations or enrollment
+during deployment. Finalize keeps the archive key stored by an attempt even
+if its App is removed from the list while the build runs. Setting the list
+disables the shared publisher feed even if its enable flag is set.
+
 - `GET /v1/apps/{appId}/internal-api/routes?environmentId=...`
 - `PUT /v1/apps/{appId}/internal-api/routes/{routeId}` with `Idempotency-Key`
   and body `{ environmentId, expectedVersion, method, path, callerAppIds, enabled }`.
@@ -73,7 +86,7 @@ through these endpoints.
 ## Publisher feed
 
 The feed registers only when `APP_API_STAGE_ONE_ENABLED=true` and
-`APP_API_STAGE_ONE_PUBLISHER_ENABLED=true`. It uses
+`APP_API_STAGE_ONE_PUBLISHER_ENABLED=true` with the App allowlist unset. It uses
 `APP_API_GATEWAY_ENVIRONMENT_ID`, `APP_API_RUNTIME_SERVICE_ID`, and
 `APP_API_RUNTIME_SERVICE_TOKEN` from trusted Cloud API configuration. The token
 is a canonical base64url encoding of at least 32 bytes. Credential decryption

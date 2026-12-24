@@ -84,6 +84,8 @@ function operationParameters(operation: PublisherOperation, body: Record<string,
 }
 
 export function createStageOnePublisher(env: NodeJS.ProcessEnv, createRpc: () => ServiceRpc): StageOnePublisher | null {
+  // App-scoped QA may record deployment evidence without publishing the shared gateway.
+  if (env.APP_API_STAGE_ONE_APP_ALLOWLIST !== undefined) return null;
   if (env.APP_API_STAGE_ONE_ENABLED !== 'true' || env.APP_API_STAGE_ONE_PUBLISHER_ENABLED === undefined ||
       env.APP_API_STAGE_ONE_PUBLISHER_ENABLED === 'false') return null;
   if (env.APP_API_STAGE_ONE_PUBLISHER_ENABLED !== 'true') throw Error('Invalid Stage 1 publisher flag');

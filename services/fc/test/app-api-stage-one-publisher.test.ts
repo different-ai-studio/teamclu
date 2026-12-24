@@ -163,3 +163,16 @@ test('eligible caller decryption failures never produce an empty success or allo
   const withdrawal = harness(() => ({ routes: [], callers: [] }), { ...env, APP_SECRETS_ENCRYPTION_KEY: undefined });
   assert.equal((await withdrawal.request('snapshot', { ...base, ...lease })).status, 200);
 });
+
+test('App-scoped QA never serves publisher operations even when publisher is enabled', async () => {
+  for (const allowlist of [target, '']) {
+    const h = harness(undefined, {
+      ...env, APP_API_STAGE_ONE_PUBLISHER_ENABLED: 'true', APP_API_STAGE_ONE_APP_ALLOWLIST: allowlist,
+      APP_API_STAGE_ONE_PUBLISHER_INVENTORY: 'bad',
+    });
+    for (const operation of ['claim', 'snapshot', 'prepare', 'renew', 'finish']) {
+      assert.equal((await h.request(operation, claim)).status, 404);
+    }
+    assert.equal(h.factoryCalls(), 0);
+  }
+});

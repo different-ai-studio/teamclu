@@ -23,21 +23,25 @@ const declaration = { build: { kind: "node", output: ".output" }, start: {
 const modes = [
   "verified", "caller-only", "off", "unenrolled", "wrong-password", "wrong-key", "surplus-key", "failed",
   "timeout", "late-timeout", "read-unavailable", "missing-status", "wrong-revision", "stale-marker", "wrong-archive",
-  "missing-upload", "previous-upload", "flag-changed", "loss-before-commit", "loss-after-commit", "loss-wrong-receipt",
+  "missing-upload", "previous-upload", "flag-changed", "qa-allowed", "qa-blocked", "qa-narrowed", "qa-expanded", "qa-empty", "loss-before-commit", "loss-after-commit", "loss-wrong-receipt",
 ] as const;
 for (const mode of modes) {
   test(`normal App finalize Stage 1 receipt: ${mode}`, async t => {
     const restoreOrigin = installOriginEnv();
     t.after(restoreOrigin);
+    const allowedAtStart = ["qa-allowed", "qa-narrowed"].includes(mode);
+    const excludedAtStart = ["qa-blocked", "qa-empty", "qa-expanded"].includes(mode);
     const settings = {
       APP_API_STAGE_ONE_ENABLED: mode === "off" ? "false" : "true",
       APP_API_GATEWAY_ENVIRONMENT_ID: environmentId,
       APP_API_STAGE_ONE_PUBLISHER_ENABLED: "false",
+      APP_API_STAGE_ONE_APP_ALLOWLIST: allowedAtStart ? appId
+        : mode === "qa-empty" ? "" : excludedAtStart ? teamId : undefined,
       APP_SECRETS_ENCRYPTION_KEY: Buffer.alloc(32, 11).toString("base64"),
     };
     for (const [key, value] of Object.entries(settings)) {
       const previous = process.env[key];
-      process.env[key] = value;
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
       t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
     }
 
@@ -148,7 +152,7 @@ for (const mode of modes) {
       await db.from("apps").update({ fc_status: "deploy_error", deploy_token: null }).eq("id", app.id);
     }
     const { preflight, started } = await reserve();
-    const expectedKey = mode === "off" ? `apps/${appId}/code.zip` : `apps/${appId}/deploys/${preflight.attemptId}/code.zip`;
+    const expectedKey = mode === "off" || excludedAtStart ? `apps/${appId}/code.zip` : `apps/${appId}/deploys/${preflight.attemptId}/code.zip`;
     assert.equal(started.ossObjectName, expectedKey);
     if (previous) {
       const oldKey = uploadUrls.get(previous.started.presignedPut!)!;
@@ -158,15 +162,17 @@ for (const mode of modes) {
       uploaded.add(uploadUrls.get(started.presignedPut!)!);
     }
     if (mode === "flag-changed") process.env.APP_API_STAGE_ONE_ENABLED = "false";
+    if (mode === "qa-narrowed") process.env.APP_API_STAGE_ONE_APP_ALLOWLIST = teamId;
+    if (mode === "qa-expanded") process.env.APP_API_STAGE_ONE_APP_ALLOWLIST = appId;
     const { data: beforeFinalize } = await db.from("apps").select("deploy_started_at").eq("id", appId).single();
     const finish = () => repo.finalizeDeploy(app.id, { ...source, deployToken: preflight.token });
-    if (["verified", "caller-only", "off", "unenrolled", "flag-changed", "loss-after-commit"].includes(mode)) {
+    if (["verified", "caller-only", "off", "unenrolled", "flag-changed", "loss-after-commit", "qa-allowed", "qa-blocked", "qa-narrowed", "qa-empty"].includes(mode)) {
       const live = await finish();
       assert.equal(live.fcStatus, "live");
       assert.equal(live.gitCommitSha, mode === "off" ? gitCommitSha : null);
       assert.equal(body.code.ossObjectName, expectedKey);
       assert.equal(JSON.stringify(live).includes(secret), false);
-      if (["verified", "caller-only", "loss-after-commit"].includes(mode)) {
+      if (["verified", "caller-only", "loss-after-commit", "qa-allowed"].includes(mode)) {
         assert.ok(readyBeforeOrigin);
         assert.equal(readbacks, 2);
         assert.equal(body.environmentVariables.TEAMCLU_INTERNAL_API_USERNAME, `app-${callerId}`);
@@ -198,6 +204,9 @@ for (const mode of modes) {
         assert.equal(readbacks, 1);
         assert.equal(Object.keys(body.environmentVariables).some(key => key.startsWith("TEAMCLU_INTERNAL_API_")), false);
       }
+    } else if (mode === "qa-expanded") {
+      await assert.rejects(finish, { code: "stage_one_deploy_archive_conflict" });
+      assert.equal(committed, undefined);
     } else {
       const lost = mode === "loss-before-commit" || mode === "loss-wrong-receipt";
       await assert.rejects(finish, (error: any) =>
@@ -221,8 +230,9 @@ for (const mode of modes) {
       }
       assert.equal(JSON.stringify(state).includes(secret), false);
     }
-    assert.equal(writes, 1);
-    assert.equal(readerCalls.includes("app_api_stage_one_deploy_enrollment"), mode !== "off" && mode !== "flag-changed");
+    assert.equal(writes, mode === "qa-expanded" ? 0 : 1);
+    assert.equal(readerCalls.includes("app_api_stage_one_deploy_enrollment"),
+      !["off", "flag-changed", "qa-blocked", "qa-narrowed", "qa-empty"].includes(mode));
   });
 }
 

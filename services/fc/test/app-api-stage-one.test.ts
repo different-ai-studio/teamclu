@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../src/app.js';
 import { ApiError } from '../src/lib/http-utils.js';
+import { readStageOneManagementConfig } from '../src/lib/app-api/stage-one.js';
 const env = '00000000-0000-4000-8000-000000000001';
 const appId = '00000000-0000-4000-8000-000000000002';
 const routeId = '00000000-0000-4000-8000-000000000003';
@@ -147,4 +148,37 @@ test('JSON size cap counts UTF8 bytes and allows a valid body at exactly 65536',
   const h = harness(); assert.equal((await h.request(text + ' '.repeat(65536 - Buffer.byteLength(text)))).status, 200);
   assert.equal((await h.request(text + ' '.repeat(65537 - Buffer.byteLength(text)))).status, 413);
   assert.equal((await h.request('界'.repeat(22000))).status, 413);
+});
+
+test('trusted App allowlist accepts only distinct canonical UUIDs and fails closed when empty', async () => {
+  const settings = { APP_API_STAGE_ONE_ENABLED: 'true', APP_API_GATEWAY_ENVIRONMENT_ID: env };
+  assert.equal(readStageOneManagementConfig(settings)?.appAllowlist, undefined);
+  const scoped = readStageOneManagementConfig({ ...settings, APP_API_STAGE_ONE_APP_ALLOWLIST: `${appId},${caller}` });
+  assert.deepEqual(scoped?.appAllowlist, new Set([appId, caller]));
+  for (const bad of [' ', `${appId},`, `${appId}, ${caller}`, `${appId},${appId}`, 'AAAA0000-0000-4000-8000-000000000002']) {
+    assert.throws(() => readStageOneManagementConfig({ ...settings, APP_API_STAGE_ONE_APP_ALLOWLIST: bad }), /APP_API_STAGE_ONE_APP_ALLOWLIST/);
+  }
+  assert.equal(readStageOneManagementConfig({ APP_API_STAGE_ONE_ENABLED: 'false', APP_API_STAGE_ONE_APP_ALLOWLIST: 'bad' }), null);
+  const empty = harness(undefined, readStageOneManagementConfig({ ...settings, APP_API_STAGE_ONE_APP_ALLOWLIST: '' }));
+  assert.equal((await empty.request()).status, 404);
+  assert.deepEqual(empty.calls.map(([kind]) => kind), ['factory']);
+});
+
+test('App allowlist limits management targets and each caller before any repository method', async () => {
+  const h = harness(undefined, { environmentId: env, appAllowlist: new Set([appId, caller]) });
+  const restricted = '/v1/apps/' + routeId + '/internal-api/routes';
+  assert.equal((await h.request(null, {}, 'GET', `${restricted}?environmentId=${env}`)).status, 404);
+  assert.equal((await h.request(input, {}, 'PUT', `${restricted}/${routeId}`)).status, 404);
+  assert.equal((await h.request({ ...input, callerAppIds: [caller, routeId] })).status, 404);
+  assert.deepEqual(h.calls.map(([kind]) => kind), ['factory', 'factory', 'factory']);
+  assert.equal((await h.request()).status, 200);
+  assert.equal((await h.request(null, {}, 'GET', `${base}?environmentId=${env}`)).status, 200);
+});
+
+test('scoped list omits existing routes outside the configured caller scope', async () => {
+  const h = harness({
+    listStageOneRoutes: async () => [view, { ...view, callerAppIds: [caller, routeId] }],
+  }, { environmentId: env, appAllowlist: new Set([appId, caller]) });
+  const list = await h.request(null, {}, 'GET', `${base}?environmentId=${env}`);
+  assert.deepEqual(await list.json(), { items: [view], nextCursor: null });
 });

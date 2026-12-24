@@ -2,7 +2,7 @@ import { ApiError } from '../http-utils.js';
 import type { StageOneRouteInput, StageOneRouteView } from './stage-one-types.js';
 
 export const STAGE_ONE_MAX_BODY_BYTES = 65536;
-export type StageOneManagementConfig = { environmentId: string };
+export type StageOneManagementConfig = { environmentId: string; appAllowlist?: ReadonlySet<string> };
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']);
 const invalid = () => new ApiError(422, 'validation_failed', 'Invalid internal API authorization input');
@@ -18,7 +18,17 @@ export function readStageOneManagementConfig(env: NodeJS.ProcessEnv = process.en
   if (!env.APP_API_GATEWAY_ENVIRONMENT_ID || !UUID.test(env.APP_API_GATEWAY_ENVIRONMENT_ID)) {
     throw new Error('APP_API_GATEWAY_ENVIRONMENT_ID must be a canonical UUID when Stage One is enabled');
   }
-  return { environmentId: env.APP_API_GATEWAY_ENVIRONMENT_ID };
+  const allowlist = env.APP_API_STAGE_ONE_APP_ALLOWLIST;
+  if (allowlist === undefined) return { environmentId: env.APP_API_GATEWAY_ENVIRONMENT_ID };
+  const ids = allowlist === '' ? [] : allowlist.split(',');
+  const appAllowlist = new Set(ids);
+  if (ids.some(id => !UUID.test(id)) || appAllowlist.size !== ids.length) {
+    throw new Error('APP_API_STAGE_ONE_APP_ALLOWLIST must contain distinct canonical UUIDs separated by commas');
+  }
+  return { environmentId: env.APP_API_GATEWAY_ENVIRONMENT_ID, appAllowlist };
+}
+export function stageOneAppAllowed(config: StageOneManagementConfig, appId: string): boolean {
+  return config.appAllowlist === undefined || config.appAllowlist.has(appId);
 }
 export function stageOneEnvironment(value: unknown, trusted: StageOneManagementConfig): string {
   if (stageOneUuid(value) !== trusted.environmentId) throw invalid();
