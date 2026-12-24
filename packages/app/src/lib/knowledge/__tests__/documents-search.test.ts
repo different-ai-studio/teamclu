@@ -12,6 +12,7 @@ describe('documentsSearchAbsPath', () => {
   it('rejects paths outside documents and parent traversal', () => {
     expect(documentsSearchAbsPath('/team/documents', 'knowledge/a.md')).toBeNull()
     expect(documentsSearchAbsPath('/team/documents', 'documents/../secret.md')).toBeNull()
+    expect(documentsSearchAbsPath('/team/documents', 'documents/')).toBeNull()
   })
 
   it('keeps Windows separators when the documents root uses them', () => {
@@ -27,6 +28,17 @@ describe('highlightSnippet', () => {
       { text: '渠道', hit: false },
       { text: '对账', hit: true },
       { text: '口径说明', hit: false },
+    ])
+  })
+
+  it('returns the snippet unmarked when the query is empty', () => {
+    expect(highlightSnippet('渠道对账', '   ')).toEqual([{ text: '渠道对账', hit: false }])
+  })
+
+  it('matches English terms case-insensitively and prefers the longer term', () => {
+    expect(highlightSnippet('Channel status page', 'channel')).toEqual([
+      { text: 'Channel', hit: true },
+      { text: ' status page', hit: false },
     ])
   })
 
