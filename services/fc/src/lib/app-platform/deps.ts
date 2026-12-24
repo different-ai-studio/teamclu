@@ -26,8 +26,7 @@
  */
 import { readAppsOriginAuthConfig } from "../apps-origin-auth.js";
 import { readAppOriginSecurity } from "../provisioning/app-runtime-info.js";
-import { startDeploy as startDeployImpl, finalizeDeploy as finalizeDeployImpl } from "../provisioning/app-deploy.js";
-import type { AppMigration } from "../provisioning/app-migrations.js";
+import { startDeploy as startDeployImpl, finalizeDeploy as finalizeDeployImpl, type FinalizeInput } from "../provisioning/app-deploy.js";
 import { readAppsAdminUrl } from "../provisioning/app-postgres.js";
 import { appSqlWorkbenchConfig, makeAppDataOps, type AppDataOps } from "../provisioning/app-data-db.js";
 import { deleteStagedAppArchives, makeTeardownAppDeps, type TeardownAppDeps } from "../provisioning/app-delete.js";
@@ -207,17 +206,7 @@ export function makeDeployDeps(profile?: InfraProfile) {
         { mintUploadUrl, mintImagePush, imagePushUnavailable: registry.error },
         { ...a, region: platform.region },
       ),
-    finalizeDeploy: (a: {
-      appId: string;
-      slug: string;
-      orgId?: string | null;
-      appType: string;
-      fcFunctionName: string;
-      ossObjectName: string;
-      platformAuthEnv?: Record<string, string>;
-      migrations?: AppMigration[];
-      gitCommitSha?: string | null;
-    }) =>
+    finalizeDeploy: (a: FinalizeInput) =>
       finalizeDeployImpl(
         {
           // The profile's route domain and keyring view: the origin host this
@@ -229,10 +218,10 @@ export function makeDeployDeps(profile?: InfraProfile) {
           fcOps: {
             ensureFunction: (name, args) => secureFcOps().ensureFunction(name, args),
             waitUntilReady: name => secureFcOps().waitUntilReady(name),
-            ensurePrivateOrigin: (name, target) => secureFcOps().ensurePrivateOrigin(name, target),
-            ensureHttpTrigger: name => secureFcOps().ensureHttpTrigger(name),
-            ensureCustomDomain: (name, domain, target) => secureFcOps().ensureCustomDomain(name, domain, target),
-            setMinInstances: (name, min) => secureFcOps().setMinInstances(name, min),
+            ensurePrivateOrigin: (name, target, signal) => secureFcOps().ensurePrivateOrigin(name, target, signal),
+            ensureHttpTrigger: (name, signal) => secureFcOps().ensureHttpTrigger(name, signal),
+            ensureCustomDomain: (name, domain, target, signal) => secureFcOps().ensureCustomDomain(name, domain, target, signal),
+            setMinInstances: (name, min, signal) => secureFcOps().setMinInstances(name, min, signal),
           },
           ensureLogStore: () => appLogsProvisioner(profile).ensure(),
           joinsPrivateNetwork: () => platform.compute.joinsPrivateNetwork(),

@@ -25,6 +25,31 @@ export const GIT_COMMIT_SHA_RE = /^[0-9a-f]{7,40}$/i;
 
 const DEPLOY_IN_PROGRESS = new Set(["awaiting_build", "building", "deploying"]);
 export const STALE_DEPLOY_MS = 30 * 60 * 1000;
+const STAGE_ONE_FINALIZE_BUDGET_MS = 45_000;
+
+/** Bound the response independently of an SDK call that cannot be cancelled. */
+export async function withStageOneFinalizeDeadline<T>(
+  finalize: (signal: AbortSignal, clearDeadline: () => void) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const uncertain = Object.assign(
+        new ApiError(503, "stage_one_deploy_outcome_unknown", "The deployment could not be confirmed before the request deadline"),
+        { providerOutcomeUnknown: true },
+      );
+      reject(uncertain);
+      controller.abort(uncertain);
+    }, STAGE_ONE_FINALIZE_BUDGET_MS);
+  });
+  const clearDeadline = () => clearTimeout(timer);
+  try {
+    return await Promise.race([finalize(controller.signal, clearDeadline), deadline]);
+  } finally {
+    clearDeadline();
+  }
+}
 
 export function parseGitCommitSha(raw: unknown): string {
   if (typeof raw !== "string") {
@@ -391,6 +416,7 @@ export interface FinalizeDeps {
         declaration?: AppDeployDeclaration;
         image?: string;
         verifyDeployment?: boolean;
+        verificationSignal?: AbortSignal;
       },
     ) => Promise<void | FunctionDeployVerifier>;
     /**
@@ -399,15 +425,15 @@ export interface FinalizeDeps {
      * serves a function the moment it is written.
      */
     waitUntilReady?: (name: string) => Promise<{ status: string; reason?: string }>;
-    ensurePrivateOrigin?: (name: string, target: OriginTarget) => Promise<string>;
-    ensureHttpTrigger: (name: string) => Promise<{ internetUrlDisabled: true }>;
+    ensurePrivateOrigin?: (name: string, target: OriginTarget, signal?: AbortSignal) => Promise<string>;
+    ensureHttpTrigger: (name: string, signal?: AbortSignal) => Promise<{ internetUrlDisabled: true }>;
     /** Absent on a deployment that has no route domain configured. */
-    ensureCustomDomain?: (functionName: string, domainName: string, target: OriginTarget) => Promise<string>;
+    ensureCustomDomain?: (functionName: string, domainName: string, target: OriginTarget, signal?: AbortSignal) => Promise<string>;
     /**
      * Apply `start.alwaysOn` as the function's minimum instance count. Absent
      * on a target without scaling control (self-host never scales to zero).
      */
-    setMinInstances?: (functionName: string, minInstances: number) => Promise<{ changed: boolean }>;
+    setMinInstances?: (functionName: string, minInstances: number, signal?: AbortSignal) => Promise<{ changed: boolean }>;
   };
   genPassword?: () => string;
   extraEnv?: (input: FinalizeInput) => Record<string, string>;
@@ -439,6 +465,7 @@ export interface FinalizeInput {
   platformAuthEnv?: Record<string, string>;
   /** Server-only values for an enrolled Stage 1 deployment requiring provider readback. */
   stageOneEnv?: Record<string, string>;
+  verificationSignal?: AbortSignal;
   /**
    * File-storage wiring for the app, built by the repo because minting the
    * token needs the service role (app_secrets). Same division of labour as
@@ -501,6 +528,8 @@ export {
 } from "./app-runtime-spec.js";
 
 export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): Promise<{ fcEndpoint: string; deploymentEvidence?: FunctionDeployEvidence }> {
+  const { verificationSignal } = input;
+  verificationSignal?.throwIfAborted();
   // First, before anything is provisioned. `parseDeployedImage` has already
   // checked that an image is present iff the runtime is `container`, but not
   // *which* image — and this value is what the function is pointed at. An
@@ -567,6 +596,7 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
         gitCommitSha: input.gitCommitSha ?? null,
         workbenchReaderPassword,
       });
+      verificationSignal?.throwIfAborted();
     }
     // provisionAppPostgres creates tc_org_<orgId> if needed, then a schema +
     // login role inside it. The password is only valid if we write it into the
@@ -623,13 +653,16 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
   let verify: void | FunctionDeployVerifier;
   let readyEvidence: FunctionDeployEvidence | undefined;
   try {
+    verificationSignal?.throwIfAborted();
     verify = await deps.fcOps.ensureFunction(input.fcFunctionName, {
       ossObjectName: input.ossObjectName,
       env,
       declaration: input.declaration,
       image: input.image,
       ...(input.stageOneEnv ? { verifyDeployment: true } : {}),
+      ...(verificationSignal ? { verificationSignal } : {}),
     });
+    verificationSignal?.throwIfAborted();
     if (input.stageOneEnv) {
       if (!verify) throw new Error("Provider deployment verification unavailable");
       readyEvidence = await verify(true);
@@ -637,11 +670,14 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
       await waitForFunction(deps, input.fcFunctionName);
     }
   } catch (error) {
+    verificationSignal?.throwIfAborted();
     if (!input.stageOneEnv) throw error;
     throw unverifiedFunctionDeployment(error);
   }
   const complete = async (endpoint: string) => {
+    verificationSignal?.throwIfAborted();
     await applyAlwaysOn(deps, input);
+    verificationSignal?.throwIfAborted();
     if (!input.stageOneEnv || !verify) return { fcEndpoint: endpoint };
     try {
       const deploymentEvidence = await verify(false);
@@ -651,26 +687,30 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
           deploymentEvidence.artifactIdentity !== readyEvidence.artifactIdentity) throw Error();
       return { fcEndpoint: endpoint, deploymentEvidence };
     } catch (error) {
+      verificationSignal?.throwIfAborted();
       throw unverifiedFunctionDeployment(error);
     }
   };
   try {
+    verificationSignal?.throwIfAborted();
     if (privateOrigin) {
-      const endpoint = await deps.fcOps.ensurePrivateOrigin!(input.fcFunctionName, target);
+      const endpoint = await deps.fcOps.ensurePrivateOrigin!(input.fcFunctionName, target, verificationSignal);
       return await complete(endpoint);
     }
-    const trigger = await deps.fcOps.ensureHttpTrigger(input.fcFunctionName);
+    const trigger = await deps.fcOps.ensureHttpTrigger(input.fcFunctionName, verificationSignal);
+    verificationSignal?.throwIfAborted();
     if (trigger?.internetUrlDisabled !== true) {
       throw new ApiError(409, "origin_security_drift", "origin security drift: disableURLInternet");
     }
     // Provider verifies trigger, HTTP domain, JWT and extra entrypoints
     // before this URL can reach the Live-state commit in the repository.
-    const endpoint = await deps.fcOps.ensureCustomDomain!(input.fcFunctionName, routeHost, target);
+    const endpoint = await deps.fcOps.ensureCustomDomain!(input.fcFunctionName, routeHost, target, verificationSignal);
     if (endpoint !== `http://${routeHost}`) {
       throw new ApiError(409, "origin_security_drift", "origin security drift: originEndpoint");
     }
     return await complete(endpoint);
   } catch (error) {
+    verificationSignal?.throwIfAborted();
     if (error instanceof ApiError) throw error;
     const prefix = "FC origin security drift:";
     if ((error as Error)?.message?.startsWith(prefix)) {
@@ -783,9 +823,10 @@ async function applyAlwaysOn(deps: FinalizeDeps, input: FinalizeInput): Promise<
   if (!deps.fcOps.setMinInstances) return;
   const minInstances = input.declaration?.start.alwaysOn === true ? 1 : 0;
   try {
-    const { changed } = await deps.fcOps.setMinInstances(input.fcFunctionName, minInstances);
+    const { changed } = await deps.fcOps.setMinInstances(input.fcFunctionName, minInstances, input.verificationSignal);
     if (changed) console.info(`[apps] ${input.fcFunctionName}: minimum instances set to ${minInstances}`);
   } catch (e) {
+    input.verificationSignal?.throwIfAborted();
     const detail = input.stageOneEnv ? "" : `: ${e}`;
     console.warn(`[apps] ${input.fcFunctionName}: could not set minimum instances to ${minInstances}${detail}`);
   }
