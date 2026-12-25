@@ -30,7 +30,7 @@ const people: Record<string, Who> = {
   lead: { userId: "u-lead", actorId: "a-lead", actorType: "member" },
 };
 
-function world(opts: { currentPhone?: string; writeStatus?: number; noOtherApprover?: boolean; finishThrowsOnce?: boolean } = {}) {
+function world(opts: { currentPhone?: string; writeStatus?: number; noOtherApprover?: boolean; finishThrowsOnce?: boolean; requesterCanApprove?: boolean } = {}) {
   let caller: Who = people.agent;
   let phone = opts.currentPhone ?? "13800000000";
   const rows = new Map<string, RequestRow>();
@@ -47,10 +47,11 @@ function world(opts: { currentPhone?: string; writeStatus?: number; noOtherAppro
     getConnection: async () => ({ ...connection }),
     memberReason: async (_t, userId, actionId, ability) =>
       actionId === action.id &&
-      ((ability === "submit" && userId === "u-req") || (ability === "approve" && userId === "u-lead"))
+      ((ability === "submit" && userId === "u-req") ||
+        (ability === "approve" && (userId === "u-lead" || (opts.requesterCanApprove && userId === "u-req"))))
         ? null
         : "role_missing",
-    hasOtherApprover: async (_t, _a, exclude) => !opts.noOtherApprover && exclude !== "u-lead",
+    hasOtherApprover: async () => !opts.noOtherApprover,
     resolveTrigger: async () => ({ userId: "u-req", actorId: "a-req" }),
     insertRequest: async (row) => {
       const full = {
@@ -92,8 +93,7 @@ function world(opts: { currentPhone?: string; writeStatus?: number; noOtherAppro
       const r = rows.get(id);
       if (!r) return "not_found";
       if (r.status !== "pending") return "not_pending";
-      if (userId === r.requester_user_id) return "self_approval";
-      if (userId !== "u-lead") return "approver_role_missing";
+      if (userId !== "u-lead" && !(opts.requesterCanApprove && userId === "u-req")) return "approver_role_missing";
       rows.set(id, { ...r, status: "executing", decided_by_actor_id: actorId });
       return "claimed";
     },
@@ -179,7 +179,7 @@ test("a person without the submit role is refused", async () => {
   await assert.rejects(w.service.submit(TEAM, submitBody), (e: any) => e.code === "approval_not_permitted");
 });
 
-test("no other approver means no request", async () => {
+test("no eligible approver means no request", async () => {
   const w = world({ noOtherApprover: true });
   await assert.rejects(w.service.submit(TEAM, submitBody), (e: any) => e.code === "no_eligible_approver");
   assert.equal(w.rows.size, 0);
@@ -203,11 +203,22 @@ test("an agent token cannot approve", async () => {
   await assert.rejects(w.service.approve(TEAM, request.id, {}), (e: any) => e.code === "human_member_required");
 });
 
-test("the requester cannot approve their own request", async () => {
+test("the requester without the approve role cannot approve their own request", async () => {
   const w = world();
   const { request } = await w.service.submit(TEAM, submitBody);
   w.as("requester");
-  await assert.rejects(w.service.approve(TEAM, request.id, {}), (e: any) => e.code === "self_approval_forbidden");
+  await assert.rejects(w.service.approve(TEAM, request.id, {}), (e: any) => e.code === "approval_not_permitted");
+});
+
+test("the requester with the approve role can approve their own request", async () => {
+  const w = world({ requesterCanApprove: true });
+  const { request } = await w.service.submit(TEAM, submitBody);
+  w.as("requester");
+  const queue = await w.service.list(TEAM, "to_approve");
+  assert.equal(queue.some((r) => r.id === request.id), true);
+  const done = await w.service.approve(TEAM, request.id, { note: "ok" });
+  assert.equal(done.status, "succeeded");
+  assert.equal(w.writes.length, 1);
 });
 
 test("a value changed during review makes the request stale without writing", async () => {
