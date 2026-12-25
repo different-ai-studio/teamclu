@@ -79,12 +79,17 @@ export function parseSkillApproval(m: TeamcluMessage): SkillApprovalView | undef
     a.beforeValues && typeof a.beforeValues === "object" && !Array.isArray(a.beforeValues)
       ? (a.beforeValues as Record<string, unknown>)
       : {};
+  const paramLabels =
+    a.paramLabels && typeof a.paramLabels === "object" && !Array.isArray(a.paramLabels)
+      ? (a.paramLabels as Record<string, string>)
+      : undefined;
   return {
     id,
     actionCode: str(a.actionCode) ?? "",
     actionName: str(a.actionName) ?? "",
     status,
     params,
+    ...(paramLabels ? { paramLabels } : {}),
     beforeValues,
     reason: typeof a.reason === "string" ? a.reason : "",
   };

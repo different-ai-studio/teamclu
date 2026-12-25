@@ -9,9 +9,10 @@
 
 import { ApiError } from "../http-utils.js";
 import { open, seal } from "../provisioning/app-secrets.js";
-import { readAllowedHosts, sendHttps } from "./outbound.js";
+import { testRead } from "./executor.js";
+import { readAllowedHosts, sendHttps, type Send } from "./outbound.js";
 import { makeApprovalService, type ApprovalRequestView, type ApprovalStore, type CallerIdentity, type RequestRow, type SessionApprovalEvent } from "./service.js";
-import { readActionCode, readActionWrite, readConnectionWrite, stableJson } from "./validation.js";
+import { readActionCode, readActionWrite, readConnectionWrite, readReadTest, stableJson } from "./validation.js";
 
 export const APPROVAL_CONNECTION_SECRET_KIND = "approval_connection_secret";
 
@@ -20,6 +21,7 @@ type Host = {
   serviceRoleClient: (what: string) => Promise<any>;
   currentUserId: () => Promise<string | null>;
   fanoutMessage?: (row: Record<string, unknown>) => Promise<unknown>;
+  send?: Send;
 };
 
 const STATUS_LABEL: Record<string, string> = {
@@ -222,9 +224,10 @@ export function makeApprovalsRepo(host: Host) {
     }
   }
 
+  const send: Send = host.send ?? ((req) => sendHttps(req, { allowedHosts: readAllowedHosts() }));
   const service = makeApprovalService({
     store,
-    send: (req) => sendHttps(req, { allowedHosts: readAllowedHosts() }),
+    send,
     openSecret: (ct) => open(APPROVAL_CONNECTION_SECRET_KIND, ct),
     postSessionEvent,
   });
@@ -288,6 +291,26 @@ export function makeApprovalsRepo(host: Host) {
         ? rows<any[]>(await c.from("approval_action_roles").select("*").in("action_id", actions.map((a) => a.id))) ?? []
         : [];
       return actions.map((a) => mapAction(a, grants));
+    },
+
+    async testApprovalRead(teamId: string, body: unknown) {
+      await requireAdmin(teamId);
+      const t = readReadTest(body);
+      if (t.connection) {
+        const { baseUrl, authHeader, secret } = t.connection;
+        return testRead(send, { baseUrl, authHeader, secret: secret! }, t.readRequest, t.params);
+      }
+      const conn = await store.getConnection(t.connectionId!);
+      if (!conn || conn.team_id !== teamId) throw new ApiError(404, "not_found", "connection not found");
+      if (conn.status !== "active") {
+        throw new ApiError(409, "approval_connection_unavailable", "the business connection is not available");
+      }
+      return testRead(
+        send,
+        { baseUrl: conn.base_url, authHeader: conn.auth_header, secret: open(APPROVAL_CONNECTION_SECRET_KIND, conn.secret_ciphertext) },
+        t.readRequest,
+        t.params,
+      );
     },
 
     async putApprovalAction(teamId: string, rawCode: string, body: unknown) {

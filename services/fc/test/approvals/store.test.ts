@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { makeApprovalsRepo, skillApprovalContent } from "../../src/lib/approvals/store.js";
+import type { OutboundRequest } from "../../src/lib/approvals/outbound.js";
+import { APPROVAL_CONNECTION_SECRET_KIND, makeApprovalsRepo, skillApprovalContent } from "../../src/lib/approvals/store.js";
+import { seal } from "../../src/lib/provisioning/app-secrets.js";
 
 process.env.APP_SECRETS_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString("base64");
 
@@ -144,12 +146,17 @@ function repoFor(
     { current_team_role: () => role, approval_settle: () => null, ...extraRpc },
     fakeOpts,
   );
+  const sent: OutboundRequest[] = [];
   const repo = makeApprovalsRepo({
     supabase: db.client,
     serviceRoleClient: async () => db.client,
     currentUserId: async () => "u-1",
+    send: async (req) => {
+      sent.push(req);
+      return { status: 200, body: JSON.stringify({ data: { phone: "13800000000", secretNote: "x" } }), truncated: false };
+    },
   });
-  return { repo, db };
+  return { repo, db, sent };
 }
 
 test("an agent account with a copied admin role cannot manage connections", async () => {
@@ -485,10 +492,64 @@ test("an unknown result tells the session to check the business system", () => {
   assert.equal(
     skillApprovalContent({
       id: "r1", teamId: "t-1", actionCode: "customer.update_phone", actionName: "修改客户手机号",
-      status: "unknown", params: {}, beforeValues: {}, reason: "", requesterActorId: null,
+      status: "unknown", params: {}, paramLabels: {}, beforeValues: {}, reason: "", requesterActorId: null,
       agentActorId: null, sessionId: null, decidedByActorId: null, decidedAt: null, decisionNote: null,
       executedAt: null, result: null, expiresAt: "", createdAt: "",
     }),
     "[审批] 修改客户手机号 · 结果未知 · 请到业务系统核对",
   );
+});
+
+const SAVED = "44444444-4444-4444-8444-444444444444";
+const FOREIGN = "55555555-5555-4555-8555-555555555555";
+const savedConnections = () => ({
+  approval_connections: [SAVED, FOREIGN].map((id) => ({
+    id, team_id: id === SAVED ? "t-1" : "t-2", name: id, base_url: "https://crm.example.com",
+    auth_header: "Authorization", secret_ciphertext: seal(APPROVAL_CONNECTION_SECRET_KIND, "saved-token"), status: "active",
+  })),
+});
+const readTest = (extra: Record<string, unknown>) => ({
+  params: [
+    { name: "customerId", label: "客户编号", type: "string" },
+    { name: "phone", label: "手机号", type: "string" },
+  ],
+  readRequest: { method: "GET", path: "/customers/{customerId}", fields: { phone: "phone" } },
+  values: { customerId: "C001" },
+  ...extra,
+});
+
+test("a read test uses the saved credential, finds wrapped fields and writes nothing", async () => {
+  const { repo, db, sent } = repoFor("member", "admin", savedConnections());
+  const out = await repo.testApprovalRead("t-1", readTest({ connectionId: SAVED }));
+  assert.deepEqual(out, { values: { phone: "13800000000" }, fields: { phone: "data.phone" }, missing: [] });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].method, "GET");
+  assert.equal(sent[0].headers.Authorization, "saved-token");
+  assert.equal(db.writes.length, 0);
+});
+
+test("a read test can use a connection that is not saved yet", async () => {
+  const { repo, db, sent } = repoFor("member", "admin");
+  await repo.testApprovalRead("t-1", readTest({
+    connection: { name: "x", baseUrl: "https://erp.example.com", authHeader: "X-Api-Key", secret: "new-token" },
+  }));
+  assert.equal(sent[0].headers["X-Api-Key"], "new-token");
+  assert.equal(db.writes.length, 0);
+});
+
+test("a read test refuses other teams' connections, plain members and agents", async () => {
+  const admin = repoFor("member", "admin", savedConnections());
+  await assert.rejects(admin.repo.testApprovalRead("t-1", readTest({ connectionId: FOREIGN })), (e: any) => e.statusCode === 404);
+  const member = repoFor("member", "member", savedConnections());
+  await assert.rejects(member.repo.testApprovalRead("t-1", readTest({ connectionId: SAVED })), (e: any) => e.statusCode === 403);
+  const agent = repoFor("agent", "admin", savedConnections());
+  await assert.rejects(agent.repo.testApprovalRead("t-1", readTest({ connectionId: SAVED })), (e: any) => e.code === "human_member_required");
+  assert.equal(admin.sent.length + member.sent.length + agent.sent.length, 0);
+});
+
+test("a read test needs exactly one connection and the params its path uses", async () => {
+  const { repo, sent } = repoFor("member", "admin", savedConnections());
+  await assert.rejects(repo.testApprovalRead("t-1", readTest({})), /exactly one/);
+  await assert.rejects(repo.testApprovalRead("t-1", readTest({ connectionId: SAVED, values: {} })), /customerId is required/);
+  assert.equal(sent.length, 0);
 });

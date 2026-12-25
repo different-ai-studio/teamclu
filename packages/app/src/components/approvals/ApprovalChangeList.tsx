@@ -1,0 +1,17 @@
+import * as React from 'react'
+import type { ApprovalChangeRow } from '@/lib/approvals/change-rows'
+
+export function ApprovalChangeList({ rows }: { rows: ApprovalChangeRow[] }) {
+  return (
+    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-[12px]">
+      {rows.map((row) => (
+        <React.Fragment key={row.key}>
+          <dt className="text-muted-foreground">{row.label}</dt>
+          <dd className="break-words font-mono text-[11px]">
+            {row.before === null ? row.after : `${row.before} → ${row.after}`}
+          </dd>
+        </React.Fragment>
+      ))}
+    </dl>
+  )
+}

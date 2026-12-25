@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  locateFields,
   pickFields,
   readActionWrite,
   readConnectionWrite,
@@ -261,4 +262,12 @@ test("an out-of-range unicode escape is rejected and does not match A", () => {
       ),
     /pattern|customerId/,
   );
+});
+
+test("locateFields keeps a present path, follows a unique match and reports the rest", () => {
+  const json = { phone: null, data: { amount: 1, a: { x: 1 }, b: { x: 2 } } };
+  assert.deepEqual(locateFields({ phone: "phone", amount: "amount", x: "x", y: "y" }, json), {
+    fields: { phone: "phone", amount: "data.amount", x: "x", y: "y" },
+    missing: ["x", "y"],
+  });
 });

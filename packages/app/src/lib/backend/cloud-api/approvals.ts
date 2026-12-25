@@ -70,6 +70,8 @@ export interface ApprovalRequest {
   actionName: string;
   status: string;
   params: Record<string, string | number>;
+  /** Param name to label. Absent from a Cloud API older than this client. */
+  paramLabels?: Record<string, string>;
   beforeValues: Record<string, unknown>;
   reason: string;
   requesterActorId: string | null;
@@ -84,11 +86,28 @@ export interface ApprovalRequest {
   createdAt: string;
 }
 
+/** One read before saving: a saved connection, or one not stored yet. */
+export interface ApprovalReadTest {
+  connectionId?: string;
+  connection?: ApprovalConnectionWrite;
+  params: ApprovalParamField[];
+  readRequest: ApprovalRequestTemplate;
+  values: Record<string, string | number>;
+}
+
+export interface ApprovalReadTestResult {
+  values: Record<string, unknown>;
+  /** Where each field was found in the answer. */
+  fields: Record<string, string>;
+  missing: string[];
+}
+
 export interface ApprovalsBackend {
   listConnections(teamId: string): Promise<ApprovalConnection[]>;
   createConnection(teamId: string, input: ApprovalConnectionWrite): Promise<ApprovalConnection>;
   updateConnection(teamId: string, connectionId: string, input: ApprovalConnectionWrite): Promise<ApprovalConnection>;
   listActions(teamId: string): Promise<ApprovalAction[]>;
+  testRead(teamId: string, input: ApprovalReadTest): Promise<ApprovalReadTestResult>;
   putAction(teamId: string, code: string, input: ApprovalActionWrite): Promise<ApprovalAction>;
   putActionRoles(teamId: string, code: string, roles: { submit: string[]; approve: string[] }): Promise<ApprovalAction>;
   submit(teamId: string, input: { action: string; params: Record<string, string | number>; reason?: string }): Promise<{ decision: string; request: ApprovalRequest }>;
@@ -117,6 +136,9 @@ export function createApprovalsModule(client: CloudApiClient): ApprovalsBackend 
     async listActions(teamId) {
       const out = await client.get<{ items: ApprovalAction[] }>(`${team(teamId)}/approval-actions`);
       return out.items ?? [];
+    },
+    async testRead(teamId, input) {
+      return client.post<ApprovalReadTestResult>(`${team(teamId)}/approval-actions/test-read`, input);
     },
     async putAction(teamId, code, input) {
       return client.put<ApprovalAction>(`${team(teamId)}/approval-actions/${encodeURIComponent(code)}`, input);
