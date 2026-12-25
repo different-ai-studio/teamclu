@@ -5925,6 +5925,7 @@ export function createSupabaseBusinessRepository(options) {
         if (error) throw error;
         return data?.user?.id ?? null;
       },
+      fanoutMessage,
     }),
 
     // ─── Team MCP catalog ────────────────────────────────────────────────────

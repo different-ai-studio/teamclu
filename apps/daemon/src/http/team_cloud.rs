@@ -424,6 +424,87 @@ pub async fn add_participant(
     Ok(Json(body))
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalSubmitBody {
+    pub action: String,
+    pub params: Value,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// `POST /v1/team/approval-requests` — submit as this agent, attaching the
+/// in-flight session and the human message that started the turn. A skill
+/// never names those itself.
+pub async fn submit_approval(
+    principal: Principal,
+    State(state): State<HttpState>,
+    Json(body): Json<ApprovalSubmitBody>,
+) -> Result<(StatusCode, Json<Value>), HttpError> {
+    require_scope(&principal, "workspace:write")?;
+    let (backend, team_id) = backend_and_team(&state)?;
+    let action = non_empty(&body.action, "action")?;
+    let triggers = state.runtime.active_approval_triggers().await;
+    let (session_id, trigger_message_id) = match triggers.as_slice() {
+        [] => {
+            return Err(HttpError::new(
+                ErrorCode::Conflict,
+                "no active session turn; run amuxd approval request from the skill while answering a person",
+            ));
+        }
+        [one] => one.clone(),
+        _ => {
+            return Err(HttpError::new(
+                ErrorCode::Conflict,
+                "more than one session is answering; wait until only this conversation is running",
+            ));
+        }
+    };
+    let mut payload = json!({
+        "action": action,
+        "params": body.params,
+        "sessionId": session_id,
+        "triggerMessageId": trigger_message_id,
+    });
+    if let Some(reason) = body.reason.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        payload["reason"] = json!(reason);
+    }
+    let created = reply(
+        backend
+            .cloud_request(
+                reqwest::Method::POST,
+                &format!("/v1/teams/{}/approval-requests", enc(&team_id)),
+                Some(payload),
+            )
+            .await,
+    )?;
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+/// `GET /v1/team/approval-requests/:id` — one request this agent may see.
+pub async fn get_approval(
+    principal: Principal,
+    State(state): State<HttpState>,
+    Path(request_id): Path<String>,
+) -> Result<Json<Value>, HttpError> {
+    require_scope(&principal, "workspace:read")?;
+    let (backend, team_id) = backend_and_team(&state)?;
+    let id = enc(non_empty(&request_id, "request id")?);
+    let body = reply(
+        backend
+            .cloud_request(
+                reqwest::Method::GET,
+                &format!(
+                    "/v1/teams/{}/approval-requests/{id}",
+                    enc(&team_id)
+                ),
+                None,
+            )
+            .await,
+    )?;
+    Ok(Json(body))
+}
+
 /// `DELETE /v1/team/sessions/:id/participants/:actor_id`
 pub async fn remove_participant(
     principal: Principal,

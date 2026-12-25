@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { makeApprovalService, type ApprovalStore, type RequestRow } from "../../src/lib/approvals/service.js";
+import { makeApprovalService, type ApprovalStore, type RequestRow, type SessionApprovalEvent } from "../../src/lib/approvals/service.js";
 import type { OutboundRequest } from "../../src/lib/approvals/outbound.js";
 
 const TEAM = "team-a";
@@ -36,6 +36,8 @@ function world(opts: { currentPhone?: string; writeStatus?: number; noOtherAppro
   const rows = new Map<string, RequestRow>();
   const writes: OutboundRequest[] = [];
   const rejectCalls: string[] = [];
+  const sessionEvents: SessionApprovalEvent[] = [];
+  let failSessionPost = false;
   let finishCalls = 0;
   const store: ApprovalStore = {
     callerIdentity: async () => caller,
@@ -115,9 +117,19 @@ function world(opts: { currentPhone?: string; writeStatus?: number; noOtherAppro
     writes.push(req);
     return { status: opts.writeStatus ?? 200, body: "{}", truncated: false };
   };
-  const service = makeApprovalService({ store, send, openSecret: () => "Bearer s", now: () => new Date("2026-12-24T00:00:00Z") });
+  const service = makeApprovalService({
+    store, send, openSecret: () => "Bearer s", now: () => new Date("2026-12-24T00:00:00Z"),
+    postSessionEvent: async (event) => {
+      if (failSessionPost) {
+        failSessionPost = false;
+        throw new Error("session post failed");
+      }
+      sessionEvents.push(event);
+    },
+  });
   return {
-    service, rows, writes, rejectCalls,
+    service, rows, writes, rejectCalls, sessionEvents,
+    failNextSessionPost: () => { failSessionPost = true; },
     as: (who: keyof typeof people) => (caller = people[who]),
     changePhone: (p: string) => (phone = p),
     seedUnrelated: (n: number, actionId = action.id) => {
@@ -253,6 +265,61 @@ test("list to_approve still returns a request the caller can approve when 200 ot
   w.as("lead");
   const queue = await w.service.list(TEAM, "to_approve");
   assert.equal(queue.some((r) => r.id === request.id), true);
+});
+
+test("submitting from a session posts a pending card without waking the agent", async () => {
+  const w = world();
+  const { request } = await w.service.submit(TEAM, submitBody);
+  assert.equal(w.sessionEvents.length, 1);
+  assert.equal(w.sessionEvents[0].sessionId, SESSION);
+  assert.equal(w.sessionEvents[0].triggerMessageId, MESSAGE);
+  assert.equal(w.sessionEvents[0].wake, false);
+  assert.equal(w.sessionEvents[0].request.id, request.id);
+  assert.equal(w.sessionEvents[0].request.status, "pending");
+});
+
+test("approving posts the result into the original session and wakes the agent", async () => {
+  const w = world();
+  const { request } = await w.service.submit(TEAM, submitBody);
+  w.as("lead");
+  const done = await w.service.approve(TEAM, request.id, { note: "ok" });
+  assert.equal(done.status, "succeeded");
+  assert.equal(w.sessionEvents.length, 2);
+  assert.equal(w.sessionEvents[1].wake, true);
+  assert.equal(w.sessionEvents[1].sessionId, SESSION);
+  assert.equal(w.sessionEvents[1].agentActorId, "a-agent");
+  assert.equal(w.sessionEvents[1].request.status, "succeeded");
+});
+
+test("rejecting posts the result into the original session and wakes the agent", async () => {
+  const w = world();
+  const { request } = await w.service.submit(TEAM, submitBody);
+  w.as("lead");
+  await w.service.reject(TEAM, request.id, { note: "no" });
+  assert.equal(w.sessionEvents.length, 2);
+  assert.equal(w.sessionEvents[1].wake, true);
+  assert.equal(w.sessionEvents[1].request.status, "rejected");
+});
+
+test("a human submit without a session does not post a session card", async () => {
+  const w = world();
+  w.as("requester");
+  await w.service.submit(TEAM, {
+    action: "customer.update_phone",
+    params: { customerId: "C001", phone: "13900000000" },
+    reason: "客户来电要求更换",
+  });
+  assert.equal(w.sessionEvents.length, 0);
+});
+
+test("a session post failure does not undo the approval", async () => {
+  const w = world();
+  const { request } = await w.service.submit(TEAM, submitBody);
+  w.as("lead");
+  w.failNextSessionPost();
+  const done = await w.service.approve(TEAM, request.id, {});
+  assert.equal(done.status, "succeeded");
+  assert.equal(w.writes.length, 1);
 });
 
 test("a finish error after a stale re-read does not record the request as failed", async () => {

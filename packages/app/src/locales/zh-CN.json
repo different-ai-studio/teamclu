@@ -875,6 +875,17 @@
       "declared": "App 声明",
       "declaredHint": "由 App 后端声明，平台没有验证"
     },
+    "skillApproval": {
+      "pending": "待审批",
+      "rejected": "已拒绝",
+      "expired": "已过期",
+      "stale": "已作废",
+      "executing": "执行中",
+      "succeeded": "已成功",
+      "failed": "未成功",
+      "unknown": "结果未知",
+      "checkBusiness": "请到业务系统核对"
+    },
     "attachFiles": "添加附件",
     "composerPlus": {
       "title": "添加",
@@ -1701,6 +1712,7 @@
     "searchDescription": "搜索并导航到会话",
     "searchPlaceholder": "搜索会话...",
     "sessions": "会话",
+    "approvals": "待我审批",
     "active": "活动中",
     "noConversations": "无对话",
     "noSessionsFound": "未找到会话",
@@ -2848,6 +2860,7 @@
       "deps": "依赖",
       "billing": "账单",
       "teamRoles": "组织角色",
+      "approvalActions": "审批动作",
       "knowledgeAcl": "知识库权限",
       "providerKeys": "供应商 Key",
       "operatorOrgs": "组织",
@@ -4295,6 +4308,31 @@
         "stillPending": "还不能读取姓名，请确认上线审核已通过并已授予「姓名」权限。"
       }
     },
+    "approvalActions": {
+      "title": "审批动作",
+      "description": "配置业务连接、动作和两组角色。写凭据只保存在云端。",
+      "noTeam": "加入或创建团队后才能配置审批动作。",
+      "adminOnly": "只有团队拥有者或管理员可以改配置。",
+      "connections": "业务连接",
+      "noConnections": "还没有业务连接。",
+      "connName": "连接名称",
+      "connUrl": "HTTPS 地址",
+      "connSecret": "写凭据",
+      "addConnection": "添加连接",
+      "actions": "动作",
+      "noActions": "还没有审批动作。",
+      "actionCode": "动作代码",
+      "actionName": "动作名称",
+      "actionConn": "业务连接",
+      "pickConn": "选择连接",
+      "params": "参数",
+      "read": "查询接口",
+      "write": "修改接口",
+      "submitRoles": "谁能发起",
+      "approveRoles": "谁能审批",
+      "saveAction": "保存动作",
+      "invalidCode": "动作代码须为 domain.action，例如 customer.update_phone"
+    },
     "teamRoles": {
       "title": "组织角色",
       "description": "组织级角色，同组织下各团队共用。系统角色不可编辑。",
@@ -4933,5 +4971,14 @@
     "resize": "拖动调整宽度，双击恢复默认",
     "listLoading": "加载话题…",
     "listEmpty": "暂无话题"
+  },
+  "approvals": {
+    "empty": "没有待你审批的申请。",
+    "noReason": "无申请说明",
+    "note": "审批说明",
+    "notePlaceholder": "拒绝时必填",
+    "noteRequired": "拒绝时必须填写说明",
+    "reject": "拒绝",
+    "approve": "批准并执行"
   }
 }

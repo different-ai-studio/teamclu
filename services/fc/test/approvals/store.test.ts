@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { makeApprovalsRepo } from "../../src/lib/approvals/store.js";
+import { makeApprovalsRepo, skillApprovalContent } from "../../src/lib/approvals/store.js";
 
 process.env.APP_SECRETS_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString("base64");
 
@@ -458,4 +458,16 @@ test("saving the same execution config with different key order does not bump ve
   });
   assert.equal(out.version, 1);
   assert.equal(db.tables.approval_actions[0].version, 1);
+});
+
+test("an unknown result tells the session to check the business system", () => {
+  assert.equal(
+    skillApprovalContent({
+      id: "r1", teamId: "t-1", actionCode: "customer.update_phone", actionName: "修改客户手机号",
+      status: "unknown", params: {}, beforeValues: {}, reason: "", requesterActorId: null,
+      agentActorId: null, sessionId: null, decidedByActorId: null, decidedAt: null, decisionNote: null,
+      executedAt: null, result: null, expiresAt: "", createdAt: "",
+    }),
+    "[审批] 修改客户手机号 · 结果未知 · 请到业务系统核对",
+  );
 });

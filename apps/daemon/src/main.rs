@@ -322,6 +322,12 @@ fn main() -> anyhow::Result<()> {
                 std::process::exit(code);
             }
         }
+        Commands::Approval(args) => {
+            let code = cli::approval::run(args)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
         Commands::Session(args) => {
             let code = cli::session::run(args)?;
             if code != 0 {

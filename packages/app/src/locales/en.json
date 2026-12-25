@@ -875,6 +875,17 @@
       "declared": "Declared by the app",
       "declaredHint": "Declared by the app's backend; the platform did not verify it"
     },
+    "skillApproval": {
+      "pending": "Pending",
+      "rejected": "Rejected",
+      "expired": "Expired",
+      "stale": "Stale",
+      "executing": "Executing",
+      "succeeded": "Succeeded",
+      "failed": "Failed",
+      "unknown": "Unknown",
+      "checkBusiness": "Check the business system"
+    },
     "attachFiles": "Attach files",
     "composerPlus": {
       "title": "Add",
@@ -1701,6 +1712,7 @@
     "searchDescription": "Search and navigate to a session",
     "searchPlaceholder": "Search sessions...",
     "sessions": "Sessions",
+    "approvals": "Awaiting me",
     "active": "Active",
     "noConversations": "No conversations",
     "noSessionsFound": "No sessions found",
@@ -2848,6 +2860,7 @@
       "deps": "Dependencies",
       "billing": "Billing",
       "teamRoles": "Organization Roles",
+      "approvalActions": "Approval Actions",
       "knowledgeAcl": "Knowledge Access",
       "providerKeys": "Provider Keys",
       "operatorOrgs": "Orgs",
@@ -4295,6 +4308,31 @@
         "stillPending": "Names still can't be read. Check that the go-live review passed and 「姓名」 is granted."
       }
     },
+    "approvalActions": {
+      "title": "Approval Actions",
+      "description": "Configure business connections, actions, and the two role sets. Write credentials stay in the cloud.",
+      "noTeam": "Join or create a team to configure approval actions.",
+      "adminOnly": "Only a team owner or admin can change this configuration.",
+      "connections": "Business connections",
+      "noConnections": "No business connections yet.",
+      "connName": "Connection name",
+      "connUrl": "HTTPS URL",
+      "connSecret": "Write credential",
+      "addConnection": "Add connection",
+      "actions": "Actions",
+      "noActions": "No approval actions yet.",
+      "actionCode": "Action code",
+      "actionName": "Action name",
+      "actionConn": "Business connection",
+      "pickConn": "Choose a connection",
+      "params": "Parameters",
+      "read": "Read request",
+      "write": "Write request",
+      "submitRoles": "Who may submit",
+      "approveRoles": "Who may approve",
+      "saveAction": "Save action",
+      "invalidCode": "Action code must look like domain.action, for example customer.update_phone"
+    },
     "teamRoles": {
       "title": "Organization Roles",
       "description": "Org-scoped roles shared across teams in this organization. System roles cannot be edited.",
@@ -4933,5 +4971,14 @@
     "resize": "Drag to resize. Double-click to reset.",
     "listLoading": "Loading threads…",
     "listEmpty": "No threads yet"
+  },
+  "approvals": {
+    "empty": "Nothing waiting for your approval.",
+    "noReason": "No reason given",
+    "note": "Decision note",
+    "notePlaceholder": "Required when rejecting",
+    "noteRequired": "A note is required when rejecting",
+    "reject": "Reject",
+    "approve": "Approve and execute"
   }
 }

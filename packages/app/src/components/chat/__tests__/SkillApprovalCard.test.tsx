@@ -1,0 +1,57 @@
+import { describe, it, expect, vi, afterEach } from "vitest";
+import { render, screen, cleanup } from "@testing-library/react";
+import { create } from "@bufbuild/protobuf";
+import { MessageSchema, MessageKind } from "@/lib/proto/teamclu_pb";
+import { adaptTeamcluMessages, parseSkillApproval } from "@/lib/messages/v2-message-adapter";
+import { SkillApprovalCard } from "../SkillApprovalCard";
+
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({
+    t: (_key: string, fallback?: string) => fallback ?? _key,
+  }),
+}));
+
+afterEach(cleanup);
+
+const REQUEST = {
+  id: "req-1",
+  actionCode: "customer.update_phone",
+  actionName: "修改客户手机号",
+  status: "unknown",
+  params: { customerId: "C001", phone: "13900000000" },
+  beforeValues: { phone: "13800000000" },
+  reason: "客户来电要求更换",
+};
+
+function approvalMessage(skillApproval: Record<string, unknown> | null) {
+  return create(MessageSchema, {
+    messageId: "m1",
+    sessionId: "s1",
+    senderActorId: "",
+    kind: MessageKind.TEXT,
+    content: "[审批] 修改客户手机号 · 结果未知 · 请到业务系统核对",
+    metadataJson: JSON.stringify(skillApproval ? { skill_approval: skillApproval } : {}),
+    createdAt: BigInt(1_700_000_000),
+  });
+}
+
+describe("skill approvals in the message list", () => {
+  it("reads metadata.skill_approval off a TEXT message", () => {
+    expect(parseSkillApproval(approvalMessage(REQUEST))?.id).toBe("req-1");
+    expect(parseSkillApproval(approvalMessage(null))).toBeUndefined();
+  });
+
+  it("carries the request onto the adapted message", () => {
+    const [msg] = adaptTeamcluMessages([approvalMessage(REQUEST)]);
+    expect(msg.skillApproval?.status).toBe("unknown");
+  });
+
+  it("shows before and after, and tells the reader to check the business system", () => {
+    render(<SkillApprovalCard request={REQUEST} />);
+    expect(screen.getByTestId("skill-approval-card")).toBeInTheDocument();
+    expect(screen.getByText("修改客户手机号")).toBeInTheDocument();
+    expect(screen.getByText(/13800000000/)).toBeInTheDocument();
+    expect(screen.getByText(/13900000000/)).toBeInTheDocument();
+    expect(screen.getByText("请到业务系统核对")).toBeInTheDocument();
+  });
+});

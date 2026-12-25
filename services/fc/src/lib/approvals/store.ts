@@ -10,7 +10,7 @@
 import { ApiError } from "../http-utils.js";
 import { open, seal } from "../provisioning/app-secrets.js";
 import { readAllowedHosts, sendHttps } from "./outbound.js";
-import { makeApprovalService, type ApprovalStore, type CallerIdentity, type RequestRow } from "./service.js";
+import { makeApprovalService, type ApprovalRequestView, type ApprovalStore, type CallerIdentity, type RequestRow, type SessionApprovalEvent } from "./service.js";
 import { readActionCode, readActionWrite, readConnectionWrite, stableJson } from "./validation.js";
 
 export const APPROVAL_CONNECTION_SECRET_KIND = "approval_connection_secret";
@@ -19,7 +19,25 @@ type Host = {
   supabase: any;
   serviceRoleClient: (what: string) => Promise<any>;
   currentUserId: () => Promise<string | null>;
+  fanoutMessage?: (row: Record<string, unknown>) => Promise<unknown>;
 };
+
+const STATUS_LABEL: Record<string, string> = {
+  pending: "待审批",
+  rejected: "已拒绝",
+  expired: "已过期",
+  stale: "已作废",
+  executing: "执行中",
+  succeeded: "已成功",
+  failed: "未成功",
+  unknown: "结果未知",
+};
+
+export function skillApprovalContent(request: ApprovalRequestView): string {
+  const label = STATUS_LABEL[request.status] ?? request.status;
+  const base = `[审批] ${request.actionName || request.actionCode} · ${label}`;
+  return request.status === "unknown" ? `${base} · 请到业务系统核对` : base;
+}
 
 function rows<T>(res: { data: T | null; error: any }): T {
   if (res.error) throw res.error;
@@ -182,10 +200,34 @@ export function makeApprovalsRepo(host: Host) {
     },
   };
 
+  async function postSessionEvent(event: SessionApprovalEvent) {
+    const c = await db();
+    const metadata: Record<string, unknown> = { skill_approval: event.request };
+    if (event.wake && event.agentActorId) metadata.mention_actor_ids = [event.agentActorId];
+    const row: Record<string, unknown> = {
+      team_id: event.teamId,
+      session_id: event.sessionId,
+      sender_actor_id: null,
+      kind: "skill_approval",
+      content: skillApprovalContent(event.request),
+      metadata,
+    };
+    if (event.triggerMessageId) row.reply_to_message_id = event.triggerMessageId;
+    const inserted = rows<Record<string, unknown>>(
+      await c.from("messages").insert(row).select("*").single(),
+    );
+    if (host.fanoutMessage) {
+      host.fanoutMessage(inserted).catch((err: unknown) => {
+        console.error("[approvals] fanout failed (swallowed):", err);
+      });
+    }
+  }
+
   const service = makeApprovalService({
     store,
     send: (req) => sendHttps(req, { allowedHosts: readAllowedHosts() }),
     openSecret: (ct) => open(APPROVAL_CONNECTION_SECRET_KIND, ct),
+    postSessionEvent,
   });
 
   return {
