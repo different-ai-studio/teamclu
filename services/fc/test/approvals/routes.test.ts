@@ -1,0 +1,76 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { handleBusinessApiRequest } from "../../src/lib/business-api.js";
+
+function fakeRepo() {
+  const calls: Array<{ method: string; args: unknown[] }> = [];
+  const rec = (method: string, result: unknown = {}) => (...args: unknown[]) => {
+    calls.push({ method, args });
+    return Promise.resolve(result);
+  };
+  return {
+    calls,
+    listApprovalConnections: rec("listApprovalConnections", []),
+    createApprovalConnection: rec("createApprovalConnection", { id: "c-1" }),
+    updateApprovalConnection: rec("updateApprovalConnection", { id: "c-1" }),
+    listApprovalActions: rec("listApprovalActions", []),
+    putApprovalAction: rec("putApprovalAction", { code: "customer.update_phone" }),
+    putApprovalActionRoles: rec("putApprovalActionRoles", { code: "customer.update_phone" }),
+    submitApprovalRequest: rec("submitApprovalRequest", { decision: "require_approval", request: { id: "r-1" } }),
+    listApprovalRequests: rec("listApprovalRequests", []),
+    getApprovalRequest: rec("getApprovalRequest", { id: "r-1" }),
+    approveApprovalRequest: rec("approveApprovalRequest", { id: "r-1", status: "succeeded" }),
+    rejectApprovalRequest: rec("rejectApprovalRequest", { id: "r-1", status: "rejected" }),
+  };
+}
+
+function call(repo: unknown, httpMethod: string, path: string, body?: unknown) {
+  return handleBusinessApiRequest(
+    {
+      headers: { Authorization: "Bearer caller-token" },
+      httpMethod,
+      path,
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    } as never,
+    { createRepository: () => repo } as never,
+  );
+}
+
+test("submit returns 201 with the pending request", async () => {
+  const repo = fakeRepo();
+  const res = await call(repo, "POST", "/v1/teams/t-1/approval-requests", { action: "customer.update_phone", params: {} });
+  assert.equal(res.statusCode, 201);
+  assert.equal(repo.calls[0].method, "submitApprovalRequest");
+  assert.equal(repo.calls[0].args[0], "t-1");
+});
+
+test("list requires a known view", async () => {
+  const repo = fakeRepo();
+  const bad = await call(repo, "GET", "/v1/teams/t-1/approval-requests?view=all");
+  assert.equal(bad.statusCode, 400);
+  const ok = await call(repo, "GET", "/v1/teams/t-1/approval-requests?view=to_approve");
+  assert.equal(ok.statusCode, 200);
+  assert.deepEqual(repo.calls[0].args, ["t-1", "to_approve"]);
+});
+
+test("approve and reject pass the request id and body", async () => {
+  const repo = fakeRepo();
+  const a = await call(repo, "POST", "/v1/teams/t-1/approval-requests/r-1/approve", { note: "ok" });
+  assert.equal(a.statusCode, 200);
+  assert.deepEqual(repo.calls[0].args, ["t-1", "r-1", { note: "ok" }]);
+  const r = await call(repo, "POST", "/v1/teams/t-1/approval-requests/r-1/reject", { note: "不对" });
+  assert.equal(r.statusCode, 200);
+  assert.equal(repo.calls[1].method, "rejectApprovalRequest");
+});
+
+test("config routes reach the repository", async () => {
+  const repo = fakeRepo();
+  assert.equal((await call(repo, "POST", "/v1/teams/t-1/approval-connections", {})).statusCode, 201);
+  assert.equal((await call(repo, "PATCH", "/v1/teams/t-1/approval-connections/c-1", {})).statusCode, 200);
+  assert.equal((await call(repo, "PUT", "/v1/teams/t-1/approval-actions/customer.update_phone", {})).statusCode, 200);
+  assert.equal((await call(repo, "PUT", "/v1/teams/t-1/approval-actions/customer.update_phone/roles", {})).statusCode, 200);
+  assert.deepEqual(
+    repo.calls.map((c) => c.method),
+    ["createApprovalConnection", "updateApprovalConnection", "putApprovalAction", "putApprovalActionRoles"],
+  );
+});

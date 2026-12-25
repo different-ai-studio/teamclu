@@ -149,6 +149,7 @@ function turnTraceRpcError(error: { code?: string; message?: string }): unknown 
 
 import { makeSupabaseMarketplaceMethods } from "./supabase-repo/marketplace.js";
 import { makeCapabilityPacksRepo } from "./supabase-repo/capability-packs.js";
+import { makeApprovalsRepo } from "./approvals/store.js";
 import { makeDocumentLibrariesRepo } from "./supabase-repo/document-libraries.js";
 import { makeTeamDocumentsRepo } from "./supabase-repo/team-documents.js";
 import { makeDocumentTrashRepo } from "./supabase-repo/document-trash.js";
@@ -5912,6 +5913,18 @@ export function createSupabaseBusinessRepository(options) {
     ...makeCapabilityPacksRepo({
       supabase,
       resolveCallerActorForTeam: callerActorForTeam,
+    }),
+
+    // ─── Skill approvals ─────────────────────────────────────────────────────
+    // docs/specs/2026-12-24-skill-approval-phase1-design.md
+    ...makeApprovalsRepo({
+      supabase,
+      serviceRoleClient,
+      currentUserId: async () => {
+        const { data, error } = await getCurrentUser();
+        if (error) throw error;
+        return data?.user?.id ?? null;
+      },
     }),
 
     // ─── Team MCP catalog ────────────────────────────────────────────────────

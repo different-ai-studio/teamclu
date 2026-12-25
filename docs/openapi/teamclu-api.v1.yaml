@@ -5125,6 +5125,262 @@ paths:
         "204": { description: Deleted. }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/approval-requests:
+    post:
+      operationId: submitApprovalRequest
+      summary: Submit a change for approval
+      description: >
+        Docs: docs/specs/2026-12-24-skill-approval-phase1-design.md. An agent
+        caller must name the session and the human message that asked it; the
+        server decides whose request it is. Phase 1 always answers
+        require_approval or an error, never allow.
+      tags: [Approvals]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action, params]
+              additionalProperties: false
+              properties:
+                action: { type: string, pattern: '^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$' }
+                params: { type: object }
+                reason: { type: string, maxLength: 500 }
+                sessionId: { type: string, format: uuid }
+                triggerMessageId: { type: string, format: uuid }
+      responses:
+        "201":
+          description: Pending approval.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  decision: { type: string, enum: [require_approval] }
+                  request: { $ref: "#/components/schemas/ApprovalRequest" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+    get:
+      operationId: listApprovalRequests
+      summary: List my requests, or requests waiting for me
+      tags: [Approvals]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - name: view
+          in: query
+          required: true
+          schema: { type: string, enum: [mine, to_approve] }
+      responses:
+        "200":
+          description: Requests, newest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/ApprovalRequest" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/approval-requests/{requestId}:
+    get:
+      operationId: getApprovalRequest
+      summary: One request, if the caller may see it
+      tags: [Approvals]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - { name: requestId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: The request.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApprovalRequest" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/approval-requests/{requestId}/approve:
+    post:
+      operationId: approveApprovalRequest
+      summary: Approve and execute
+      description: Human members only. Executes in the cloud before answering.
+      tags: [Approvals]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - { name: requestId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                note: { type: string, maxLength: 500 }
+      responses:
+        "200":
+          description: Final state (succeeded, failed, unknown or stale).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApprovalRequest" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/approval-requests/{requestId}/reject:
+    post:
+      operationId: rejectApprovalRequest
+      summary: Reject
+      tags: [Approvals]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - { name: requestId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [note]
+              properties:
+                note: { type: string, minLength: 1, maxLength: 500 }
+      responses:
+        "200":
+          description: Rejected.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApprovalRequest" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/approval-connections:
+    get:
+      operationId: listApprovalConnections
+      summary: Business connections (credentials are never returned)
+      tags: [Approvals]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      responses:
+        "200":
+          description: Connections.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/ApprovalConnection" }
+        "403": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createApprovalConnection
+      summary: Create a connection
+      tags: [Approvals]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ApprovalConnectionWrite" }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApprovalConnection" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/approval-connections/{connectionId}:
+    patch:
+      operationId: updateApprovalConnection
+      summary: Update a connection
+      description: Changing baseUrl or authHeader requires a new secret.
+      tags: [Approvals]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - { name: connectionId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ApprovalConnectionWrite" }
+      responses:
+        "200":
+          description: Updated.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApprovalConnection" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/approval-actions:
+    get:
+      operationId: listApprovalActions
+      summary: Approval actions of the team
+      tags: [Approvals]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      responses:
+        "200":
+          description: Actions with their role grants.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/ApprovalAction" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/approval-actions/{code}:
+    put:
+      operationId: putApprovalAction
+      summary: Create or replace an action
+      tags: [Approvals]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - { name: code, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ApprovalActionWrite" }
+      responses:
+        "200":
+          description: Stored.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApprovalAction" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/approval-actions/{code}/roles:
+    put:
+      operationId: putApprovalActionRoles
+      summary: Replace who may submit and who may approve
+      tags: [Approvals]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - { name: code, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [submit, approve]
+              properties:
+                submit: { type: array, items: { type: string, format: uuid } }
+                approve: { type: array, items: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Stored.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApprovalAction" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /v1/teams/{teamId}/wecom/bot-leases:
     get:
       operationId: listWecomBotLeases
@@ -16893,3 +17149,85 @@ components:
             visibility), including those created by agents they own.
         score:
           type: number
+    ApprovalRequest:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        teamId: { type: string, format: uuid }
+        actionCode: { type: string }
+        actionName: { type: string }
+        status: { type: string, enum: [pending, rejected, expired, stale, executing, succeeded, failed, unknown] }
+        params: { type: object }
+        beforeValues: { type: object }
+        reason: { type: string }
+        requesterActorId: { type: [string, "null"], format: uuid }
+        agentActorId: { type: [string, "null"], format: uuid }
+        sessionId: { type: [string, "null"], format: uuid }
+        decidedByActorId: { type: [string, "null"], format: uuid }
+        decidedAt: { type: [string, "null"], format: date-time }
+        decisionNote: { type: [string, "null"] }
+        executedAt: { type: [string, "null"], format: date-time }
+        result: { type: [object, "null"] }
+        expiresAt: { type: string, format: date-time }
+        createdAt: { type: string, format: date-time }
+    ApprovalConnection:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        baseUrl: { type: string }
+        authHeader: { type: string }
+        hasSecret: { type: boolean }
+        status: { type: string, enum: [active, inactive] }
+        updatedAt: { type: [string, "null"], format: date-time }
+    ApprovalConnectionWrite:
+      type: object
+      required: [name, baseUrl]
+      properties:
+        name: { type: string, maxLength: 80 }
+        baseUrl: { type: string, description: "https only, no credentials, query or fragment" }
+        authHeader: { type: string, default: Authorization }
+        secret: { type: string, maxLength: 4096, writeOnly: true }
+        status: { type: string, enum: [active, inactive] }
+    ApprovalParamField:
+      type: object
+      required: [name, label, type]
+      properties:
+        name: { type: string }
+        label: { type: string }
+        type: { type: string, enum: [string, integer] }
+        required: { type: boolean, default: true }
+        pattern: { type: string }
+        maxLength: { type: integer }
+    ApprovalRequestTemplate:
+      type: object
+      required: [method, path]
+      properties:
+        method: { type: string, enum: [GET, POST, PUT, PATCH] }
+        path: { type: string, description: "Absolute path; {param} placeholders are URL-encoded" }
+        body: { type: object, additionalProperties: { type: string } }
+        fields: { type: object, additionalProperties: { type: string } }
+    ApprovalActionWrite:
+      type: object
+      required: [name, connectionId, params, readRequest, writeRequest]
+      properties:
+        name: { type: string, maxLength: 80 }
+        connectionId: { type: string, format: uuid }
+        params: { type: array, items: { $ref: "#/components/schemas/ApprovalParamField" } }
+        readRequest: { $ref: "#/components/schemas/ApprovalRequestTemplate" }
+        writeRequest: { $ref: "#/components/schemas/ApprovalRequestTemplate" }
+        status: { type: string, enum: [active, inactive] }
+    ApprovalAction:
+      allOf:
+        - $ref: "#/components/schemas/ApprovalActionWrite"
+        - type: object
+          properties:
+            id: { type: string, format: uuid }
+            code: { type: string }
+            version: { type: integer }
+            updatedAt: { type: [string, "null"], format: date-time }
+            roles:
+              type: object
+              properties:
+                submit: { type: array, items: { type: string, format: uuid } }
+                approve: { type: array, items: { type: string, format: uuid } }

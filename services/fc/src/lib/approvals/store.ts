@@ -1,0 +1,322 @@
+/**
+ * Skill approvals — Supabase store and repository methods.
+ *
+ * Design: docs/specs/2026-12-24-skill-approval-phase1-design.md §5, §7
+ *
+ * The four tables are service-role only. The caller's own client is used for
+ * exactly two things: who they are, and current_team_role for config admin.
+ */
+
+import { ApiError } from "../http-utils.js";
+import { open, seal } from "../provisioning/app-secrets.js";
+import { readAllowedHosts, sendHttps } from "./outbound.js";
+import { makeApprovalService, type ApprovalStore, type CallerIdentity, type RequestRow } from "./service.js";
+import { readActionCode, readActionWrite, readConnectionWrite, stableJson } from "./validation.js";
+
+export const APPROVAL_CONNECTION_SECRET_KIND = "approval_connection_secret";
+
+type Host = {
+  supabase: any;
+  serviceRoleClient: (what: string) => Promise<any>;
+  currentUserId: () => Promise<string | null>;
+};
+
+function rows<T>(res: { data: T | null; error: any }): T {
+  if (res.error) throw res.error;
+  return res.data as T;
+}
+
+function mapConnection(r: any) {
+  return {
+    id: r.id, name: r.name, baseUrl: r.base_url, authHeader: r.auth_header,
+    hasSecret: true, status: r.status, updatedAt: r.updated_at ?? null,
+  };
+}
+
+function mapAction(r: any, grants: any[]) {
+  const mine = grants.filter((g) => g.action_id === r.id);
+  return {
+    id: r.id, code: r.code, name: r.name, connectionId: r.connection_id,
+    params: r.params_schema, readRequest: r.read_request, writeRequest: r.write_request,
+    version: r.version, status: r.status, updatedAt: r.updated_at ?? null,
+    roles: {
+      submit: mine.filter((g) => g.ability === "submit").map((g) => g.role_id),
+      approve: mine.filter((g) => g.ability === "approve").map((g) => g.role_id),
+    },
+  };
+}
+
+export function makeApprovalsRepo(host: Host) {
+  const db = () => host.serviceRoleClient("read or write skill approvals");
+
+  async function callerIdentity(teamId: string): Promise<CallerIdentity> {
+    const userId = await host.currentUserId();
+    if (!userId) return { userId: null, actorId: null, actorType: null };
+    const c = await db();
+    const actor = rows<any>(
+      await c.from("actors").select("id, actor_type").eq("team_id", teamId).eq("user_id", userId).limit(1).maybeSingle(),
+    );
+    if (!actor?.id) return { userId, actorId: null, actorType: null };
+    if (actor.actor_type === "member") {
+      const member = rows<any>(await c.from("members").select("status").eq("id", actor.id).maybeSingle());
+      if (member?.status !== "active") return { userId, actorId: null, actorType: null };
+    }
+    return { userId, actorId: actor.id, actorType: actor.actor_type ?? null };
+  }
+
+  async function isTeamAdmin(teamId: string): Promise<boolean> {
+    const caller = await callerIdentity(teamId);
+    if (!caller.actorId || caller.actorType !== "member") return false;
+    const { data, error } = await host.supabase.rpc("current_team_role", { target_team_id: teamId });
+    if (error) throw error;
+    return data === "owner" || data === "admin";
+  }
+
+  async function requireAdmin(teamId: string): Promise<string> {
+    const caller = await callerIdentity(teamId);
+    if (!caller.actorId || caller.actorType !== "member") {
+      throw new ApiError(403, "human_member_required", "only a human member of this team can do this");
+    }
+    if (!(await isTeamAdmin(teamId))) throw new ApiError(403, "forbidden", "team owner or admin access required");
+    return caller.actorId;
+  }
+
+  async function getActionRow(teamId: string, code: string) {
+    const c = await db();
+    return rows<any>(await c.from("approval_actions").select("*").eq("team_id", teamId).eq("code", code).maybeSingle());
+  }
+
+  async function memberReason(teamId: string, userId: string, actionId: string, ability: "submit" | "approve") {
+    const c = await db();
+    return rows<string | null>(
+      await c.rpc("approval_member_reason", { p_team_id: teamId, p_user_id: userId, p_action_id: actionId, p_ability: ability }),
+    );
+  }
+
+  const store: ApprovalStore = {
+    callerIdentity,
+    isTeamAdmin,
+    getActionByCode: (teamId, code) => getActionRow(teamId, code),
+    async getAction(actionId) {
+      const c = await db();
+      return rows<any>(await c.from("approval_actions").select("*").eq("id", actionId).maybeSingle());
+    },
+    async getConnection(connectionId) {
+      const c = await db();
+      return rows<any>(await c.from("approval_connections").select("*").eq("id", connectionId).maybeSingle());
+    },
+    memberReason,
+    async hasOtherApprover(teamId, actionId, excludeUserId) {
+      const c = await db();
+      return Boolean(
+        rows(await c.rpc("approval_has_other_approver", { p_team_id: teamId, p_action_id: actionId, p_exclude_user_id: excludeUserId })),
+      );
+    },
+    async resolveTrigger(teamId, agentActorId, sessionId, messageId) {
+      const c = await db();
+      const out = rows<any[]>(
+        await c.rpc("approval_resolve_trigger", {
+          p_team_id: teamId, p_agent_actor_id: agentActorId, p_session_id: sessionId, p_message_id: messageId,
+        }),
+      );
+      const r = out?.[0];
+      if (!r || r.reason) return { reason: r?.reason ?? "unresolved" };
+      return { userId: r.user_id, actorId: r.actor_id };
+    },
+    async insertRequest(row) {
+      const c = await db();
+      return rows<RequestRow>(await c.from("approval_requests").insert(row).select("*").single());
+    },
+    async getRequest(teamId, id) {
+      const c = await db();
+      return rows<RequestRow | null>(await c.from("approval_requests").select("*").eq("team_id", teamId).eq("id", id).maybeSingle());
+    },
+    async listRequests(teamId, opts) {
+      const c = await db();
+      const pageSize = 1000;
+      let list: RequestRow[] = [];
+      for (let from = 0; ; from += pageSize) {
+        let q = c.from("approval_requests").select("*").eq("team_id", teamId);
+        if (opts.statuses) q = q.in("status", opts.statuses);
+        const page = rows<RequestRow[]>(
+          await q.order("created_at", { ascending: false }).order("id", { ascending: false }).range(from, from + pageSize - 1),
+        ) ?? [];
+        list.push(...page);
+        if (page.length < pageSize) break;
+      }
+      if (opts.requesterUserId || opts.agentActorId) {
+        list = list.filter(
+          (r) =>
+            (opts.agentActorId && r.agent_actor_id === opts.agentActorId) ||
+            (opts.requesterUserId && r.requester_user_id === opts.requesterUserId),
+        );
+      }
+      if (opts.excludeRequesterUserId) {
+        list = list.filter((r) => r.requester_user_id !== opts.excludeRequesterUserId);
+      }
+      if (opts.approverUserId) {
+        list = list.filter((r) => r.requester_user_id !== opts.approverUserId);
+        const kept: RequestRow[] = [];
+        for (const r of list) {
+          if ((await memberReason(teamId, opts.approverUserId, r.action_id, "approve")) === null) kept.push(r);
+        }
+        list = kept;
+      }
+      return list.slice(0, opts.limit);
+    },
+    async settle(teamId) {
+      const c = await db();
+      rows(await c.rpc("approval_settle", { p_team_id: teamId }));
+    },
+    async claim(id, userId, actorId, note) {
+      const c = await db();
+      return rows<string>(await c.rpc("approval_claim_execution", { p_request_id: id, p_user_id: userId, p_actor_id: actorId, p_note: note }));
+    },
+    async reject(id, userId, actorId, note) {
+      const c = await db();
+      return rows<string>(await c.rpc("approval_reject", { p_request_id: id, p_user_id: userId, p_actor_id: actorId, p_note: note }));
+    },
+    async finish(id, status, result) {
+      const c = await db();
+      return Boolean(rows(await c.rpc("approval_finish", { p_request_id: id, p_status: status, p_result: result })));
+    },
+  };
+
+  const service = makeApprovalService({
+    store,
+    send: (req) => sendHttps(req, { allowedHosts: readAllowedHosts() }),
+    openSecret: (ct) => open(APPROVAL_CONNECTION_SECRET_KIND, ct),
+  });
+
+  return {
+    async listApprovalConnections(teamId: string) {
+      await requireAdmin(teamId);
+      const c = await db();
+      return (rows<any[]>(await c.from("approval_connections").select("*").eq("team_id", teamId)) ?? []).map(mapConnection);
+    },
+
+    async createApprovalConnection(teamId: string, body: unknown) {
+      const actorId = await requireAdmin(teamId);
+      const w = readConnectionWrite(body, { requireSecret: true });
+      const c = await db();
+      const row = rows<any>(
+        await c.from("approval_connections").insert({
+          team_id: teamId, name: w.name, base_url: w.baseUrl, auth_header: w.authHeader,
+          secret_ciphertext: seal(APPROVAL_CONNECTION_SECRET_KIND, w.secret!), status: w.status,
+          created_by: actorId, updated_by: actorId,
+        }).select("*").single(),
+      );
+      return mapConnection(row);
+    },
+
+    async updateApprovalConnection(teamId: string, connectionId: string, body: unknown) {
+      const actorId = await requireAdmin(teamId);
+      const w = readConnectionWrite(body, { requireSecret: false });
+      const c = await db();
+      const existing = rows<any>(
+        await c.from("approval_connections").select("*").eq("team_id", teamId).eq("id", connectionId).maybeSingle(),
+      );
+      if (!existing) throw new ApiError(404, "not_found", "connection not found");
+      const targetChanged = existing.base_url !== w.baseUrl || existing.auth_header !== w.authHeader;
+      if (targetChanged && !w.secret) {
+        throw new ApiError(400, "validation_failed", "secret is required when baseUrl or authHeader changes");
+      }
+      const patch: Record<string, unknown> = {
+        name: w.name, base_url: w.baseUrl, auth_header: w.authHeader, status: w.status,
+        updated_by: actorId, updated_at: new Date().toISOString(),
+      };
+      if (w.secret) patch.secret_ciphertext = seal(APPROVAL_CONNECTION_SECRET_KIND, w.secret);
+      // Bump first: a failed bump leaves the old URL; a failed retarget after
+      // the bump makes pending requests stale instead of executing the new URL.
+      if (targetChanged) {
+        const actions = rows<any[]>(await c.from("approval_actions").select("id, version").eq("connection_id", connectionId)) ?? [];
+        for (const a of actions) {
+          rows(await c.from("approval_actions").update({ version: a.version + 1, updated_by: actorId }).eq("id", a.id).select("id").maybeSingle());
+        }
+      }
+      const row = rows<any>(await c.from("approval_connections").update(patch).eq("id", connectionId).select("*").single());
+      return mapConnection(row);
+    },
+
+    async listApprovalActions(teamId: string) {
+      const caller = await callerIdentity(teamId);
+      if (!caller.actorId) throw new ApiError(403, "forbidden", "not a member of this team");
+      const c = await db();
+      const actions = rows<any[]>(await c.from("approval_actions").select("*").eq("team_id", teamId)) ?? [];
+      const grants = actions.length
+        ? rows<any[]>(await c.from("approval_action_roles").select("*").in("action_id", actions.map((a) => a.id))) ?? []
+        : [];
+      return actions.map((a) => mapAction(a, grants));
+    },
+
+    async putApprovalAction(teamId: string, rawCode: string, body: unknown) {
+      const actorId = await requireAdmin(teamId);
+      const code = readActionCode(rawCode);
+      const w = readActionWrite(body);
+      const c = await db();
+      const fields = {
+        name: w.name, params_schema: w.params, connection_id: w.connectionId,
+        read_request: w.readRequest, write_request: w.writeRequest, status: w.status, updated_by: actorId,
+      };
+      const existing = await getActionRow(teamId, code);
+      let row;
+      if (!existing) {
+        row = rows<any>(
+          await c.from("approval_actions").insert({ team_id: teamId, code, created_by: actorId, ...fields }).select("*").single(),
+        );
+      } else {
+        const executionChanged =
+          stableJson([existing.params_schema, existing.connection_id, existing.read_request, existing.write_request]) !==
+          stableJson([w.params, w.connectionId, w.readRequest, w.writeRequest]);
+        row = rows<any>(
+          await c.from("approval_actions").update({
+            ...fields,
+            version: executionChanged ? existing.version + 1 : existing.version,
+            updated_at: new Date().toISOString(),
+          }).eq("id", existing.id).select("*").single(),
+        );
+      }
+      return mapAction(row, []);
+    },
+
+    async putApprovalActionRoles(teamId: string, rawCode: string, body: any) {
+      const actorId = await requireAdmin(teamId);
+      const action = await getActionRow(teamId, readActionCode(rawCode));
+      if (!action) throw new ApiError(404, "not_found", "approval action not found");
+      const read = (k: string): string[] => {
+        const v = body?.[k];
+        if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) {
+          throw new ApiError(400, "validation_failed", `${k} must be an array of role ids`);
+        }
+        return [...new Set(v as string[])];
+      };
+      const submit = read("submit");
+      const approve = read("approve");
+      const c = await db();
+      const grants = [
+        ...submit.map((role_id) => ({ action_id: action.id, role_id, ability: "submit", granted_by: actorId })),
+        ...approve.map((role_id) => ({ action_id: action.id, role_id, ability: "approve", granted_by: actorId })),
+      ];
+      const res = await c.rpc("approval_replace_action_roles", {
+        p_action_id: action.id,
+        p_submit: submit,
+        p_approve: approve,
+        p_granted_by: actorId,
+      });
+      if (res.error) {
+        const code = res.error.code;
+        if (code === "23514" || code === "23503" || code === "22P02") {
+          throw new ApiError(400, "validation_failed", "a role is not in this team's org");
+        }
+        throw res.error;
+      }
+      return mapAction(action, grants);
+    },
+
+    submitApprovalRequest: (teamId: string, body: unknown) => service.submit(teamId, body),
+    listApprovalRequests: (teamId: string, which: "mine" | "to_approve") => service.list(teamId, which),
+    getApprovalRequest: (teamId: string, id: string) => service.get(teamId, id),
+    approveApprovalRequest: (teamId: string, id: string, body: unknown) => service.approve(teamId, id, body),
+    rejectApprovalRequest: (teamId: string, id: string, body: unknown) => service.reject(teamId, id, body),
+  };
+}
