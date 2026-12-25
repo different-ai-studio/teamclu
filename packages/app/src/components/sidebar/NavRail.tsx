@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { Inbox, Lightbulb, Keyboard, ChevronDown, MoreHorizontal } from 'lucide-react'
+import { Inbox, Lightbulb, Keyboard, ChevronDown, MoreHorizontal, ClipboardCheck } from 'lucide-react'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useRailPopover } from '@/components/sidebar/use-rail-popover'
 import { useUIStore } from '@/stores/ui'
@@ -276,6 +276,12 @@ export function NavRail() {
           }}
         />
         <ContactsNavEntry />
+        <TopEntry
+          label={t('sidebar.approvals', '待我审批')}
+          icon={ClipboardCheck}
+          active={filter.kind === 'approvals'}
+          onClick={() => setFilter({ kind: 'approvals' })}
+        />
         <TeamShareNavSection sections={['skills', 'packs']} />
         {features.apps && <AppsNavSection />}
         {/* The rail has no room to unfold a group in place. 更多 is one more

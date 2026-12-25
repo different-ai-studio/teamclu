@@ -8,12 +8,14 @@ import type { DocumentTrashBackend } from "@/lib/backend/cloud-api/document-tras
 import type { WikiMaintainerBackend } from "@/lib/backend/cloud-api/wiki-maintainer";
 import type { TeamEnvSecretsBackend } from "@/lib/backend/cloud-api/team-env-secrets";
 import type { MemberRoleRef, OrgRolesBackend } from "@/lib/backend/cloud-api/org-roles";
+import type { ApprovalsBackend } from "@/lib/backend/cloud-api/approvals";
 import type { OrgSsoBackend } from "@/lib/backend/cloud-api/org-sso";
 import type { AdminBackend } from "@/lib/backend/cloud-api/admin";
 import type { OAuthProvider } from "@/lib/auth";
 import type { AppTypeId } from "@/lib/apps/app-types";
 
 export type { MemberRoleRef, OrgRole, OrgRoleCreate, OrgRolePatch, OrgRolesBackend } from "@/lib/backend/cloud-api/org-roles";
+export type { ApprovalsBackend } from "@/lib/backend/cloud-api/approvals";
 export type {
   AdminBackend,
   AdminMemberQuota,
@@ -2251,6 +2253,7 @@ export interface TeamCluBackend {
   wikiMaintainer: WikiMaintainerBackend;
   teamEnvSecrets: TeamEnvSecretsBackend;
   orgRoles: OrgRolesBackend;
+  approvals: ApprovalsBackend;
   /** Enterprise IM sign-in binding of the team's org (WeCom). */
   orgSso: OrgSsoBackend;
   /** Platform operators of this deployment — not a team role. */

@@ -13,6 +13,7 @@ import type { Message as TeamcluMessage } from "@/lib/proto/teamclu_pb";
 import { MessageKind } from "@/lib/proto/teamclu_pb";
 import type {
   AppActionView,
+  SkillApprovalView,
   Message as SdkMessage,
   MessagePart,
   ToolCall,
@@ -55,6 +56,38 @@ function parseMentionDeliverySnapshot(
     if (v === "ready" || v === "offline" || v === "stale") out[id] = v;
   }
   return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * `metadata.skill_approval` — an approval request posted into the original
+ * session. Like app actions, it arrives as TEXT: the daemon announces it, and
+ * history maps unknown kinds to TEXT.
+ */
+export function parseSkillApproval(m: TeamcluMessage): SkillApprovalView | undefined {
+  const raw = parseMetadata(m).skill_approval;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const a = raw as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === "string" && v.length > 0 ? v : undefined);
+  const id = str(a.id);
+  const status = str(a.status);
+  if (!id || !status) return undefined;
+  const params =
+    a.params && typeof a.params === "object" && !Array.isArray(a.params)
+      ? (a.params as Record<string, string | number>)
+      : {};
+  const beforeValues =
+    a.beforeValues && typeof a.beforeValues === "object" && !Array.isArray(a.beforeValues)
+      ? (a.beforeValues as Record<string, unknown>)
+      : {};
+  return {
+    id,
+    actionCode: str(a.actionCode) ?? "",
+    actionName: str(a.actionName) ?? "",
+    status,
+    params,
+    beforeValues,
+    reason: typeof a.reason === "string" ? a.reason : "",
+  };
 }
 
 /**
@@ -123,6 +156,7 @@ function adaptTeamcluMessageToSdk(m: TeamcluMessage): SdkMessage {
     // Keep generated prose; only hide English agent-facing status notices.
     content: displayContent,
     appAction: parseAppAction(m),
+    skillApproval: parseSkillApproval(m),
     mentionActorIds,
     mentionDeliverySnapshot,
     modelID: m.model || undefined,

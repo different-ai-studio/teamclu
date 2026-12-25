@@ -357,6 +357,14 @@ pub fn build(state: HttpState) -> Router {
             "/v1/team/sessions/:session_id/participants/:actor_id",
             delete(team_cloud::remove_participant),
         )
+        .route(
+            "/v1/team/approval-requests",
+            post(team_cloud::submit_approval),
+        )
+        .route(
+            "/v1/team/approval-requests/:request_id",
+            get(team_cloud::get_approval),
+        )
         .route("/v1/team/sync", post(team_sync::sync_now))
         .route("/v1/team/sync/status", get(team_sync::sync_status))
         .route("/v1/team/documents/known", get(team_sync::list_known))

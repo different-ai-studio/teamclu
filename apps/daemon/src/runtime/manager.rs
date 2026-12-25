@@ -1471,6 +1471,25 @@ impl RuntimeManager {
         self.agents.get(agent_id)
     }
 
+    /// Sessions whose current turn still has the triggering human message.
+    /// Deduplicated: two attachments of the same session count once.
+    pub fn active_approval_triggers(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for handle in self.agents.values() {
+            let Some(message_id) = handle.pending_reply_to_message_id.as_ref() else {
+                continue;
+            };
+            if handle.session_id.is_empty() || message_id.is_empty() {
+                continue;
+            }
+            let pair = (handle.session_id.clone(), message_id.clone());
+            if !out.contains(&pair) {
+                out.push(pair);
+            }
+        }
+        out
+    }
+
     /// Whether this runtime is driving a turn right now.
     ///
     /// The unattended drive paths (cron's `drive_cron_turn`, the gateway's

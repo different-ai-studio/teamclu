@@ -1,0 +1,114 @@
+import * as React from 'react'
+import { useTranslation } from 'react-i18next'
+import { Loader2 } from 'lucide-react'
+import { getBackend } from '@/lib/backend'
+import type { ApprovalRequest } from '@/lib/backend/cloud-api/approvals'
+import { useCurrentTeamStore } from '@/stores/current-team'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+
+function changeRows(request: ApprovalRequest): Array<{ key: string; before: string; after: string }> {
+  const keys = new Set([...Object.keys(request.beforeValues ?? {}), ...Object.keys(request.params ?? {})])
+  return [...keys].map((key) => ({
+    key,
+    before: request.beforeValues?.[key] == null ? '—' : String(request.beforeValues[key]),
+    after: request.params?.[key] == null ? '—' : String(request.params[key]),
+  }))
+}
+
+export function ApprovalsColumn() {
+  const { t } = useTranslation()
+  const teamId = useCurrentTeamStore((s) => s.team?.id) ?? null
+  const [items, setItems] = React.useState<ApprovalRequest[] | null>(null)
+  const [error, setError] = React.useState<string | null>(null)
+  const [busyId, setBusyId] = React.useState<string | null>(null)
+  const [notes, setNotes] = React.useState<Record<string, string>>({})
+
+  const load = React.useCallback(async () => {
+    if (!teamId) return
+    setError(null)
+    try {
+      setItems(await getBackend().approvals.listRequests(teamId, 'to_approve'))
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+      setItems([])
+    }
+  }, [teamId])
+
+  React.useEffect(() => {
+    void load()
+  }, [load])
+
+  const decide = async (id: string, kind: 'approve' | 'reject') => {
+    if (!teamId) return
+    const note = (notes[id] ?? '').trim()
+    if (kind === 'reject' && !note) {
+      setError(t('approvals.noteRequired', '拒绝时必须填写说明'))
+      return
+    }
+    setBusyId(id)
+    setError(null)
+    try {
+      if (kind === 'approve') await getBackend().approvals.approve(teamId, id, note || undefined)
+      else await getBackend().approvals.reject(teamId, id, note)
+      await load()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-background" data-testid="approvals-column">
+      <div className="flex items-center justify-between px-4 py-3">
+        <h2 className="text-[15px] font-bold">{t('sidebar.approvals', '待我审批')}</h2>
+        <span className="font-mono text-[11px] text-faint">{items?.length ?? 0}</span>
+      </div>
+      {error ? <p className="px-4 text-[12.5px] text-destructive">{error}</p> : null}
+      <div className="min-h-0 flex-1 overflow-auto px-3 pb-4">
+        {items === null ? (
+          <Loader2 className="mx-auto mt-8 h-4 w-4 animate-spin text-muted-foreground" />
+        ) : items.length === 0 ? (
+          <p className="px-1 text-[12.5px] text-muted-foreground">{t('approvals.empty', '没有待你审批的申请。')}</p>
+        ) : (
+          <ul className="space-y-3">
+            {items.map((item) => (
+              <li key={item.id} className="rounded-[14px] border border-border bg-paper p-3">
+                <p className="text-[13px] font-semibold">{item.actionName}</p>
+                <p className="mt-1 text-[12px] text-muted-foreground">{item.reason || t('approvals.noReason', '无申请说明')}</p>
+                <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[12px]">
+                  {changeRows(item).map((row) => (
+                    <React.Fragment key={row.key}>
+                      <dt className="text-muted-foreground">{row.key}</dt>
+                      <dd>
+                        <span className="font-mono text-[11px]">{row.before}</span>
+                        {' → '}
+                        <span className="font-mono text-[11px]">{row.after}</span>
+                      </dd>
+                    </React.Fragment>
+                  ))}
+                </dl>
+                <Input
+                  className="mt-2"
+                  aria-label={t('approvals.note', '审批说明')}
+                  placeholder={t('approvals.notePlaceholder', '拒绝时必填')}
+                  value={notes[item.id] ?? ''}
+                  onChange={(e) => setNotes((prev) => ({ ...prev, [item.id]: e.target.value }))}
+                />
+                <div className="mt-2 flex justify-end gap-2">
+                  <Button size="sm" variant="outline" disabled={busyId === item.id} onClick={() => void decide(item.id, 'reject')}>
+                    {t('approvals.reject', '拒绝')}
+                  </Button>
+                  <Button size="sm" disabled={busyId === item.id} onClick={() => void decide(item.id, 'approve')}>
+                    {t('approvals.approve', '批准并执行')}
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  )
+}

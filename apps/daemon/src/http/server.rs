@@ -1516,6 +1516,110 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn approval_request_attaches_the_active_session_turn() {
+        let home = tempfile::tempdir().unwrap();
+        let team_id = "team-approval-route-test";
+        let backend = Arc::new(crate::backend::mock::MockBackend::with_identity(
+            team_id, "agent-me",
+        ));
+        backend.state().cloud_replies.insert(
+            format!("POST /v1/teams/{team_id}/approval-requests"),
+            crate::backend::CloudReply {
+                status: 201,
+                body: serde_json::json!({
+                    "decision": "require_approval",
+                    "request": { "id": "req-1", "status": "pending" }
+                }),
+            },
+        );
+        let backend_dyn: Arc<dyn Backend> = backend.clone();
+        let token_path = home.path().join("http-token");
+        let cfg = HttpConfig {
+            bind: "127.0.0.1:0".into(),
+            token_file: Some(token_path.clone()),
+            port_file: Some(home.path().join("http-port")),
+            cloud_token_socket: Some(home.path().join("rtctx.sock")),
+            ..HttpConfig::default()
+        };
+        let runtime = crate::http::runtime_adapter::StubRuntimeAdapter::new(32);
+        let handle = spawn(
+            cfg,
+            metadata("agent-me".into(), "test"),
+            runtime.clone(),
+            None,
+            None,
+            test_dispatcher(),
+            None,
+            Some(backend_dyn),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let base = format!("http://{}", handle.local_addr);
+        let root = std::fs::read_to_string(&token_path).unwrap();
+        let client = reqwest::Client::new();
+        let exchanged: serde_json::Value = client
+            .post(format!("{base}/v1/auth/exchange"))
+            .bearer_auth(root.trim())
+            .json(&serde_json::json!({ "scopes": ["workspace:read", "workspace:write"] }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let token = exchanged["token"].as_str().unwrap();
+
+        let idle = client
+            .post(format!("{base}/v1/team/approval-requests"))
+            .bearer_auth(token)
+            .json(&serde_json::json!({
+                "action": "customer.update_phone",
+                "params": { "customerId": "C001", "phone": "13900000000" },
+                "reason": "客户来电要求更换"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(idle.status(), 409);
+
+        runtime.set_approval_triggers(vec![(
+            "22222222-2222-4222-8222-222222222222".into(),
+            "33333333-3333-4333-8333-333333333333".into(),
+        )]);
+        let submitted = client
+            .post(format!("{base}/v1/team/approval-requests"))
+            .bearer_auth(token)
+            .json(&serde_json::json!({
+                "action": "customer.update_phone",
+                "params": { "customerId": "C001", "phone": "13900000000" },
+                "reason": "客户来电要求更换",
+                "sessionId": "should-not-be-trusted"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(submitted.status(), 201);
+        let sent = backend.state().cloud_requests.clone();
+        let (method, path, body) = sent.last().unwrap();
+        assert_eq!(method, "POST");
+        assert_eq!(path, &format!("/v1/teams/{team_id}/approval-requests"));
+        let body = body.as_ref().unwrap();
+        assert_eq!(body["sessionId"], "22222222-2222-4222-8222-222222222222");
+        assert_eq!(body["triggerMessageId"], "33333333-3333-4333-8333-333333333333");
+        assert_eq!(body["action"], "customer.update_phone");
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn team_management_routes_use_the_daemon_backend() {
         let home = tempfile::tempdir().unwrap();
         let team_id = "team-manage-http-route-test";

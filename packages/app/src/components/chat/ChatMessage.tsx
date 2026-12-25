@@ -18,6 +18,7 @@ import { lazyNamed } from "@/lib/lazy-component";
 import { ToolCallCard } from "./ToolCallCard";
 import { AppLinkPrompt } from "./AppLinkPrompt";
 import { AppActionCard } from "./AppActionCard";
+import { SkillApprovalCard } from "./SkillApprovalCard";
 import { CompactionRow } from "./CompactionRow";
 import { StreamMarkdown } from "./StreamMarkdown";
 import { ThinkingBlock } from "./ThinkingBlock";
@@ -99,6 +100,11 @@ export const ChatMessage = React.memo(function ChatMessage(props: ChatMessagePro
   if (props.message.appAction) {
     return (
       <AppActionCard action={props.message.appAction} timestamp={props.message.timestamp} />
+    );
+  }
+  if (props.message.skillApproval) {
+    return (
+      <SkillApprovalCard request={props.message.skillApproval} timestamp={props.message.timestamp} />
     );
   }
   return <ChatMessageBody {...props} />;

@@ -58,7 +58,21 @@ export interface ApprovalStore {
   reject(id: string, userId: string, actorId: string, note: string | null): Promise<string>;
   finish(id: string, status: "succeeded" | "failed" | "unknown" | "stale", result: Record<string, unknown>): Promise<boolean>;
 }
-export type ServiceDeps = { store: ApprovalStore; send: Send; openSecret: (ciphertext: string) => string; now?: () => Date };
+export type SessionApprovalEvent = {
+  teamId: string;
+  sessionId: string;
+  triggerMessageId: string | null;
+  agentActorId: string | null;
+  wake: boolean;
+  request: ApprovalRequestView;
+};
+export type ServiceDeps = {
+  store: ApprovalStore;
+  send: Send;
+  openSecret: (ciphertext: string) => string;
+  now?: () => Date;
+  postSessionEvent?: (event: SessionApprovalEvent) => Promise<void>;
+};
 export type ApprovalRequestView = {
   id: string; teamId: string; actionCode: string; actionName: string; status: string;
   params: Record<string, string | number>; beforeValues: Record<string, unknown>; reason: string;
@@ -92,6 +106,22 @@ export function makeApprovalService(deps: ServiceDeps) {
   const { store, send, openSecret } = deps;
   const now = deps.now ?? (() => new Date());
   const actionNames = new Map<string, { code: string; name: string }>();
+
+  async function notifySession(row: RequestRow, wake: boolean) {
+    if (!row.session_id || !deps.postSessionEvent) return;
+    try {
+      await deps.postSessionEvent({
+        teamId: row.team_id,
+        sessionId: row.session_id,
+        triggerMessageId: row.trigger_message_id,
+        agentActorId: row.agent_actor_id,
+        wake,
+        request: await view(row),
+      });
+    } catch (err) {
+      console.error("[approvals] session event failed (swallowed):", err);
+    }
+  }
 
   async function view(row: RequestRow): Promise<ApprovalRequestView> {
     let meta = actionNames.get(row.action_id);
@@ -200,6 +230,7 @@ export function makeApprovalService(deps: ServiceDeps) {
         params, before_values: before, reason, status: "pending",
         expires_at: new Date(now().getTime() + TTL_MS).toISOString(),
       });
+      await notifySession(row, false);
       return { decision: "require_approval" as const, request: await view(row) };
     },
 
@@ -237,6 +268,7 @@ export function makeApprovalService(deps: ServiceDeps) {
         await finishDecided(requestId, "failed", { reason: "internal_error" });
       }
       const done = await store.getRequest(teamId, requestId);
+      if (done) await notifySession(done, true);
       return view(done!);
     },
 
@@ -249,7 +281,9 @@ export function makeApprovalService(deps: ServiceDeps) {
       if (!req) throw new ApiError(404, "not_found", "approval request not found");
       const outcome = await store.reject(requestId, me.userId, me.actorId, note);
       if (outcome !== "rejected") throw claimError(outcome);
-      return view((await store.getRequest(teamId, requestId))!);
+      const done = (await store.getRequest(teamId, requestId))!;
+      await notifySession(done, true);
+      return view(done);
     },
 
     async get(teamId: string, requestId: string) {
