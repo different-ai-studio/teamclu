@@ -20,6 +20,8 @@ pub(super) struct CloudMessage {
     pub(super) kind: String,
     pub(super) content: String,
     pub(super) metadata: Option<Value>,
+    #[serde(default)]
+    pub(super) model: Option<String>,
     #[serde(rename = "createdAt")]
     pub(super) created_at: DateTime<Utc>,
 }
@@ -34,6 +36,7 @@ impl CloudMessage {
             content: self.content,
             metadata_json: serde_json::to_string(&self.metadata.unwrap_or(Value::Null))?,
             created_at: self.created_at.timestamp(),
+            model: self.model.unwrap_or_default(),
         })
     }
 }
@@ -406,6 +409,7 @@ mod tests {
             kind: "text".to_string(),
             content: "hello".to_string(),
             metadata: None,
+            model: None,
             created_at: Utc.timestamp_opt(1_700_000_000, 0).unwrap(),
         }
     }

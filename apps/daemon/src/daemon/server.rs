@@ -4435,6 +4435,7 @@ pub(crate) mod tests {
             "kind": row.get("kind").cloned().unwrap_or(serde_json::json!("text")),
             "content": row.get("content").cloned().unwrap_or_default(),
             "metadata": row.get("metadata").cloned().unwrap_or(serde_json::json!({})),
+            "model": row.get("model").cloned().unwrap_or(serde_json::Value::Null),
             "createdAt": row.get("created_at").cloned().unwrap_or_default(),
         })
     }
@@ -4887,6 +4888,44 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>(),
             vec!["msg-c"],
             "only msg-c (post-prompt drive-by) should remain silent"
+        );
+    }
+
+    #[tokio::test]
+    pub(crate) async fn catchup_runtime_applies_the_replayed_message_model() {
+        // Cold start leaves the runtime on pi's current model. Catch-up is
+        // the first delivery of the mention, so the message's own model has
+        // to land on the runtime before the prompt or the turn runs on
+        // whatever pi last used.
+        let srv = MockServer::start().await;
+        auth_token_mock(&srv).await;
+        mock_messages_response(
+            &srv,
+            "session-1",
+            serde_json::json!([{
+                "id": "msg-a",
+                "session_id": "session-1",
+                "sender_actor_id": "human-1",
+                "kind": "text",
+                "content": "ask once",
+                "metadata": { "mention_actor_ids": ["agent-actor"] },
+                "model": "opencode-go/deepseek-v4.1-flash",
+                "created_at": "2025-05-22T01:00:01Z",
+            }]),
+        )
+        .await;
+
+        let mut fixture = test_server_with_cloud_api(test_cloud_api_with_url(srv.uri()));
+        {
+            let mut agents = fixture.server.agents.lock().await;
+            agents.set_current_model("session-1", "opencode-go/kimi-k3");
+        }
+        assert!(fixture.server.catchup_runtime("session-1").await);
+        let agents = fixture.server.agents.lock().await;
+        assert_eq!(
+            agents.current_model("session-1").map(|s| s.as_str()),
+            Some("opencode-go/deepseek-v4.1-flash"),
+            "catch-up must switch the runtime onto the message model before prompting"
         );
     }
 
