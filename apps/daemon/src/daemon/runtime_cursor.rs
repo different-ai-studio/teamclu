@@ -131,6 +131,7 @@ mod tests {
             content: id.to_string(),
             metadata_json: serde_json::json!({ "mention_actor_ids": mention_json }).to_string(),
             created_at,
+            model: String::new(),
         }
     }
 

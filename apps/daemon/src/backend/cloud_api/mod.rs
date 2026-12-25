@@ -2715,6 +2715,7 @@ mod tests {
                         "kind": "text",
                         "content": "new",
                         "metadata": { "k": "v" },
+                        "model": "opencode-go/deepseek-v4.1-flash",
                         "createdAt": "2026-05-27T10:01:00Z"
                     }
                 ],
@@ -2732,6 +2733,7 @@ mod tests {
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].id, "new-message");
         assert_eq!(messages[0].metadata_json, r#"{"k":"v"}"#);
+        assert_eq!(messages[0].model, "opencode-go/deepseek-v4.1-flash");
         assert_eq!(
             messages[0].created_at,
             "2026-05-27T10:01:00Z"

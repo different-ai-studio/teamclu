@@ -1462,6 +1462,7 @@ mod tests {
                     content: "first".into(),
                     metadata_json: "{}".into(),
                     created_at: 100,
+                    model: String::new(),
                 },
                 StoredMessage {
                     id: "m-2".into(),
@@ -1471,6 +1472,7 @@ mod tests {
                     content: "second".into(),
                     metadata_json: "{}".into(),
                     created_at: 200,
+                    model: String::new(),
                 },
             ],
         );

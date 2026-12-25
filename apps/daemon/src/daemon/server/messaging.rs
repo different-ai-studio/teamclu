@@ -86,6 +86,8 @@ pub(crate) fn agent_inbox_row_to_message(row: AgentInboxRow) -> crate::proto::te
 /// Keeps `metadata_json`: the router reads a message's files from it
 /// (`message_attachment_urls`), and a cold session's first prompt always
 /// arrives this way — dropping it sent the agent text without the images.
+/// Also keeps `model`: the router applies that override before prompting, and
+/// a dropped model left the first turn on pi's leftover default.
 pub(crate) fn catchup_message_to_proto(
     m: &crate::backend::StoredMessage,
 ) -> crate::proto::teamclu::Message {
@@ -97,6 +99,7 @@ pub(crate) fn catchup_message_to_proto(
         content: m.content.clone(),
         created_at: m.created_at,
         metadata_json: m.metadata_json.clone(),
+        model: m.model.clone(),
         ..Default::default()
     }
 }
@@ -2770,12 +2773,33 @@ mod catchup_message_tests {
             content: "what is in this picture?".into(),
             metadata_json: r#"{"mention_actor_ids":["agent"],"attachment_urls":["https://storage.test/attachments/t/s/a.jpg"]}"#.into(),
             created_at: 1,
+            model: String::new(),
         };
         let proto = catchup_message_to_proto(&row);
         assert_eq!(
             message_attachment_urls(&proto),
             vec!["https://storage.test/attachments/t/s/a.jpg".to_string()]
         );
+    }
+
+    #[test]
+    fn keeps_the_model_on_a_replayed_message() {
+        // A cold session's first prompt always arrives through catch-up. If
+        // the replay drops `model`, the router sees an empty override and the
+        // runtime stays on pi's leftover default (kimi-k3) even though the
+        // user picked DeepSeek.
+        let row = crate::backend::StoredMessage {
+            id: "m1".into(),
+            session_id: "s1".into(),
+            sender_actor_id: "a1".into(),
+            kind: "text".into(),
+            content: "hello".into(),
+            metadata_json: r#"{"mention_actor_ids":["agent"]}"#.into(),
+            created_at: 1,
+            model: "opencode-go/deepseek-v4.1-flash".into(),
+        };
+        let proto = catchup_message_to_proto(&row);
+        assert_eq!(proto.model, "opencode-go/deepseek-v4.1-flash");
     }
 }
 

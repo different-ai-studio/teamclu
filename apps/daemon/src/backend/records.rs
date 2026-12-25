@@ -42,6 +42,8 @@ pub struct StoredMessage {
     pub metadata_json: String,
     /// Unix epoch seconds derived from the `created_at` timestamp.
     pub created_at: i64,
+    /// Model the sender stamped on this message. Empty when the row has none.
+    pub model: String,
 }
 
 /// One row of `GET /v1/sessions/gateway` — a session belonging to a single
