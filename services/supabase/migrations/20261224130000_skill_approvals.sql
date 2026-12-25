@@ -7,6 +7,10 @@
 -- No BEGIN/COMMIT: the Hangzhou psql runner wraps each file in its own
 -- transaction and executes the file with plpgsql EXECUTE, which rejects
 -- transaction commands.
+--
+-- requester_user_id / decided_by_user_id are auth user ids without an
+-- auth.users FK: Hangzhou Dev applies as teamclu_platform_admin, which can
+-- reference amux tables but cannot REFERENCES auth.users.
 
 create table amux.approval_connections (
   id                uuid primary key default gen_random_uuid(),
@@ -57,7 +61,7 @@ create table amux.approval_requests (
   team_id              uuid not null references amux.teams(id) on delete cascade,
   action_id            uuid not null references amux.approval_actions(id) on delete restrict,
   action_version       integer not null,
-  requester_user_id    uuid not null references auth.users(id) on delete restrict,
+  requester_user_id    uuid not null,
   requester_actor_id   uuid references amux.actors(id) on delete set null,
   agent_actor_id       uuid references amux.actors(id) on delete set null,
   session_id           uuid references amux.sessions(id) on delete set null,
@@ -68,7 +72,7 @@ create table amux.approval_requests (
   status               text not null default 'pending' check (status in (
                          'pending', 'rejected', 'expired', 'stale',
                          'executing', 'succeeded', 'failed', 'unknown')),
-  decided_by_user_id   uuid references auth.users(id) on delete set null,
+  decided_by_user_id   uuid,
   decided_by_actor_id  uuid references amux.actors(id) on delete set null,
   decided_at           timestamptz,
   decision_note        text check (decision_note is null or char_length(decision_note) <= 500),
