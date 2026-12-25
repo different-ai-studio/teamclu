@@ -1577,16 +1577,23 @@ impl DaemonServer {
     /// A directory miss still produces a label: the agent has to be able to
     /// tell this message apart from the previous speaker (#2403). The id is
     /// the fallback name, and `participant` the fallback kind.
-    async fn lookup_inbound_sender(&self, actor_id: &str) -> InboundSender {
+    ///
+    /// The same directory read also fetches this daemon's own actor, so a
+    /// personal agent can skip the later permission lookup without another
+    /// round trip.
+    async fn lookup_inbound_sender(&mut self, actor_id: &str) -> InboundSender {
         if actor_id.is_empty() {
             return inbound_sender(actor_id, None);
         }
-        match self
-            .backend
-            .get_actors_by_ids(&[actor_id.to_string()])
-            .await
-        {
+        let mut ids = vec![actor_id.to_string()];
+        if !self.actor_id.is_empty() && self.actor_id != actor_id {
+            ids.push(self.actor_id.clone());
+        }
+        match self.backend.get_actors_by_ids(&ids).await {
             Ok(rows) => {
+                let own = rows.iter().find(|r| r.id == self.actor_id);
+                self.agent_use
+                    .observe_own_visibility(own.and_then(|r| r.visibility.as_deref()));
                 let row = rows.iter().find(|r| r.id == actor_id);
                 inbound_sender(actor_id, row)
             }
@@ -2427,6 +2434,7 @@ mod external_mention_tests {
             id: id.into(),
             display_name: Some(id.into()),
             kind: Some(kind.into()),
+            visibility: None,
         }
     }
 
@@ -2491,6 +2499,7 @@ mod external_mention_tests {
             id: "member-b".into(),
             display_name: Some("周金亮".into()),
             kind: Some("member".into()),
+            visibility: None,
         };
         let sender = inbound_sender("member-b", Some(&row));
         assert_eq!(
@@ -2533,6 +2542,7 @@ mod external_mention_tests {
             id: "member-b".into(),
             display_name: Some("周\n金亮]".into()),
             kind: Some("member".into()),
+            visibility: None,
         };
         let sender = inbound_sender("member-b", Some(&row));
         assert_eq!(sender.display_name, "周 金亮");
@@ -2876,6 +2886,7 @@ mod agent_use_gate_tests {
                     id: id.to_string(),
                     display_name: Some(format!("name-{id}")),
                     kind: Some(kind.to_string()),
+                    visibility: None,
                 },
             );
             if let Some(answer) = answer {
@@ -2885,6 +2896,18 @@ mod agent_use_gate_tests {
         }
         drop(st);
         mock
+    }
+
+    fn seed_agent_visibility(mock: &MockBackend, visibility: &str) {
+        mock.state().actors_by_id.insert(
+            AGENT.to_string(),
+            ActorDirectoryRow {
+                id: AGENT.to_string(),
+                display_name: Some("agent".into()),
+                kind: Some("agent".into()),
+                visibility: Some(visibility.to_string()),
+            },
+        );
     }
 
     async fn server_with_runtime(mock: &MockBackend) -> TestServer {
@@ -2982,6 +3005,54 @@ mod agent_use_gate_tests {
         assert_eq!(fixture.server.agents.lock().await.sent_count_to(SESSION), 2);
 
         assert!(mock.state().agent_use_lookups.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_personal_agent_skips_the_permission_lookup() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
+        // A denied answer that must never be read: the use policy does not
+        // govern a personal agent.
+        let mock = backend_with(&[("member-1", "member", Some(AgentUse::Denied))]);
+        seed_agent_visibility(&mock, "personal");
+        let mut fixture = server_with_runtime(&mock).await;
+
+        route(&mut fixture, &mention_from("m-1", "member-1")).await;
+
+        assert!(prompted(&fixture).await);
+        assert!(mock.state().agent_use_lookups.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_personal_agent_still_prompts_when_the_permission_lookup_fails() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
+        let mock = backend_with(&[("member-1", "member", Some(AgentUse::Permitted))]);
+        seed_agent_visibility(&mock, "personal");
+        mock.state().agent_use_error = Some("cloud api down".into());
+        let mut fixture = server_with_runtime(&mock).await;
+
+        route(&mut fixture, &mention_from("m-1", "member-1")).await;
+
+        assert!(prompted(&fixture).await);
+        assert!(mock.state().agent_use_lookups.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_team_agent_still_asks_the_permission_endpoint() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
+        let mock = backend_with(&[("member-1", "member", Some(AgentUse::Denied))]);
+        seed_agent_visibility(&mock, "team");
+        let mut fixture = server_with_runtime(&mock).await;
+
+        route(&mut fixture, &mention_from("m-1", "member-1")).await;
+
+        assert!(!prompted(&fixture).await);
+        assert_eq!(
+            mock.state().agent_use_lookups,
+            vec![(AGENT.to_string(), "member-1".to_string())]
+        );
     }
 
     #[tokio::test]

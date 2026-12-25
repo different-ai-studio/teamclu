@@ -6,6 +6,9 @@
 //! client publishing straight to the broker, or an outbox replay through an
 //! FC that predates the policy. A refused sender's message still reaches the
 //! agent as silent context, and nothing is posted to the session.
+//!
+//! A personal agent is outside that policy. Once the directory says this
+//! daemon's agent is `personal`, mentions skip the permission lookup.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -31,9 +34,24 @@ pub(crate) struct AgentUseCache {
     /// personal agent or a Cloud API without use policies. That is a fact
     /// about the agent, so it also covers a sender not asked about yet.
     ungoverned: HashSet<String>,
+    /// Latest directory visibility for this daemon's own agent, when known.
+    own_visibility: Option<String>,
 }
 
 impl AgentUseCache {
+    /// Record this daemon agent's directory visibility. `personal` skips the
+    /// later permission lookup; any other value, including unknown, keeps it.
+    pub(crate) fn observe_own_visibility(&mut self, visibility: Option<&str>) {
+        self.own_visibility = visibility
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| value.to_ascii_lowercase());
+    }
+
+    fn is_personal(&self) -> bool {
+        self.own_visibility.as_deref() == Some("personal")
+    }
+
     /// Whether `sender` may start a turn on `agent`. A failed lookup falls
     /// back to the last answer however old it is. With none, the sender is
     /// refused, as `resolve_role` refuses on a failed lookup — unless the
@@ -46,6 +64,9 @@ impl AgentUseCache {
         sender: &str,
         now: Instant,
     ) -> bool {
+        if self.is_personal() {
+            return true;
+        }
         let key = (agent.to_string(), sender.to_string());
         if let Some((answer, at)) = self.entries.get(&key) {
             if now.saturating_duration_since(*at) < AGENT_USE_TTL {
@@ -188,6 +209,36 @@ mod tests {
                 .await,
             "once the agent answers as a team agent, an unknown sender is refused on failure"
         );
+    }
+
+    #[tokio::test]
+    async fn a_known_personal_agent_is_not_asked_about() {
+        let b = backend_answering(AgentUse::Denied);
+        let mut cache = AgentUseCache::default();
+        cache.observe_own_visibility(Some("personal"));
+        assert!(
+            cache
+                .permits(&b, "agent-1", "member-1", Instant::now())
+                .await
+        );
+        assert!(
+            b.state().agent_use_lookups.is_empty(),
+            "a personal agent is outside the use policy"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_known_personal_agent_still_passes_when_the_lookup_would_fail() {
+        let b = backend_answering(AgentUse::Permitted);
+        b.state().agent_use_error = Some("cloud api down".into());
+        let mut cache = AgentUseCache::default();
+        cache.observe_own_visibility(Some("personal"));
+        assert!(
+            cache
+                .permits(&b, "agent-1", "member-1", Instant::now())
+                .await
+        );
+        assert!(b.state().agent_use_lookups.is_empty());
     }
 
     #[tokio::test]

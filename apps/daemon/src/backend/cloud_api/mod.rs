@@ -1417,6 +1417,8 @@ impl Backend for CloudApiBackend {
             // The directory calls the actor_type column `kind`.
             #[serde(default)]
             kind: Option<String>,
+            #[serde(default)]
+            visibility: Option<String>,
         }
         #[derive(serde::Deserialize)]
         struct Resp {
@@ -1433,6 +1435,7 @@ impl Backend for CloudApiBackend {
                 id: item.id,
                 display_name: item.display_name,
                 kind: item.kind,
+                visibility: item.visibility,
             })
             .collect())
     }
