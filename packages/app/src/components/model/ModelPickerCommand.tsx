@@ -16,6 +16,7 @@ import {
 import { parseTeamGatewayTierId } from '@/lib/agent/team-model-label'
 import {
   clippingBounds,
+  detailPanelMaxHeight,
   detailPanelSide,
 } from '@/lib/agent/team-model-tier-panel'
 import { cn } from '@/lib/utils'
@@ -77,6 +78,7 @@ export function ModelPickerCommand({
   const [search, setSearch] = React.useState('')
   const wrapRef = React.useRef<HTMLDivElement>(null)
   const [detailSide, setDetailSide] = React.useState<'left' | 'right'>('right')
+  const [detailMaxHeight, setDetailMaxHeight] = React.useState<number | undefined>()
 
   const filtered = React.useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -137,6 +139,7 @@ export function ModelPickerCommand({
     const bounds = clippingBounds(el)
     const side = detailPanelSide(rect, DETAIL_PANEL_WIDTH + DETAIL_PANEL_GAP, bounds)
     setDetailSide(side)
+    setDetailMaxHeight(detailPanelMaxHeight(rect.bottom, bounds))
 
     const pop = el.closest('[data-slot=popover-content]')
     if (!(pop instanceof HTMLElement)) return
@@ -231,6 +234,7 @@ export function ModelPickerCommand({
         <TeamModelTierDetail
           tier={activeTier}
           side={detailSide}
+          maxHeight={detailMaxHeight}
         />
       ) : null}
     </div>
