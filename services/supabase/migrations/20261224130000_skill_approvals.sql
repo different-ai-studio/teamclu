@@ -3,7 +3,10 @@
 --
 -- Roles stay org-scoped; everything here is team-scoped. Service role only:
 -- clients reach these rows through the Cloud API, never PostgREST.
-begin;
+--
+-- No BEGIN/COMMIT: the Hangzhou psql runner wraps each file in its own
+-- transaction and executes the file with plpgsql EXECUTE, which rejects
+-- transaction commands.
 
 create table amux.approval_connections (
   id                uuid primary key default gen_random_uuid(),
@@ -175,5 +178,3 @@ grant all on amux.approval_connections, amux.approval_actions,
 revoke all on function amux.approval_action_roles_same_org() from public, anon, authenticated;
 revoke all on function amux.approval_actions_same_team() from public, anon, authenticated;
 revoke all on function amux.approval_requests_same_team() from public, anon, authenticated;
-
-commit;

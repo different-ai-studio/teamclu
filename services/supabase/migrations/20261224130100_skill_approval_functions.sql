@@ -1,6 +1,9 @@
 -- Skill approvals, phase 1: eligibility and transitions.
 -- docs/specs/2026-12-24-skill-approval-phase1-design.md §3
-begin;
+--
+-- No BEGIN/COMMIT: the Hangzhou psql runner wraps each file in its own
+-- transaction and executes the file with plpgsql EXECUTE, which rejects
+-- transaction commands.
 
 -- A person qualifies only as an active human member of the team. Agent
 -- accounts copy their inviter's org roles, so the role check alone would let
@@ -234,5 +237,3 @@ begin
   end loop;
 end
 $grants$;
-
-commit;

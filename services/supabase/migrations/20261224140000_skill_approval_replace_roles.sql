@@ -1,6 +1,9 @@
 -- Skill approvals: replace an action's role grants in one transaction.
 -- docs/specs/2026-12-24-skill-approval-phase1-design.md §5
-begin;
+--
+-- No BEGIN/COMMIT: the Hangzhou psql runner wraps each file in its own
+-- transaction and executes the file with plpgsql EXECUTE, which rejects
+-- transaction commands.
 
 create or replace function amux.approval_replace_action_roles(
   p_action_id uuid,
@@ -49,5 +52,3 @@ revoke all on function amux.approval_replace_action_roles(uuid, uuid[], uuid[], 
   from public, anon, authenticated;
 grant execute on function amux.approval_replace_action_roles(uuid, uuid[], uuid[], uuid)
   to service_role;
-
-commit;
