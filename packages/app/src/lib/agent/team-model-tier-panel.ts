@@ -39,10 +39,3 @@ export function detailPanelSide(
   return !fitsRight && fitsLeft ? 'left' : 'right'
 }
 
-/** Keep a bottom-aligned card inside the clipping box. */
-export function detailPanelMaxHeight(
-  pickerBottom: number,
-  bounds: Pick<PanelRect, 'top' | 'bottom'>,
-): number {
-  return Math.max(0, Math.min(pickerBottom, bounds.bottom) - bounds.top - EDGE)
-}
