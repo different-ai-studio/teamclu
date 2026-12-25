@@ -1,15 +1,17 @@
 //! Resolve session attachment URLs into runtime-ready payloads.
 //!
 //! Cloud clients upload attachments to storage and pass HTTPS URLs in
-//! `attachment_urls`. opencode serve requires image `File` parts to use
-//! `data:` URLs; pi/claude/cursor backends also need inline data URLs rather
-//! than bare storage links. Non-image files are downloaded to
-//! `~/.amuxd/attachments/<session_id>/` and referenced by local path in the
-//! prompt text.
+//! `attachment_urls`. Images are inlined as data URLs for the pi `images`
+//! field. Non-image files are downloaded to
+//! `<amuxd home>/teams/<team>/state/attachments/<original name>`. A second
+//! file with the same name gets a short suffix before the extension. The
+//! agent prompt names that on-disk file and its path. The stored chat
+//! message is left unchanged.
 
 use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -35,7 +37,7 @@ pub enum ResolvedAttachment {
         mime: String,
         filename: Option<String>,
     },
-    /// Non-image file saved under `~/.amuxd/attachments/<session_id>/`.
+    /// Non-image file saved under `<state>/attachments/`.
     LocalFile {
         source_url: String,
         path: String,
@@ -59,12 +61,6 @@ pub struct ResolvedEntry {
 
 /// Non-image attachments above this size are rejected before caching.
 const MAX_NON_IMAGE_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
-
-fn sanitize_for_filename(s: &str) -> String {
-    s.chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect()
-}
 
 /// Return the (path-without-query, extension) for a URL.
 pub fn path_and_ext(url: &str) -> (&str, String) {
@@ -109,13 +105,21 @@ fn attachment_client() -> &'static reqwest::Client {
     })
 }
 
-fn attachment_cache_dir(session_id: &str) -> PathBuf {
-    let base = if cfg!(test) {
+const INDEX_FILE: &str = ".index.json";
+const ATTACHMENT_INSTRUCTION: &str =
+    "This message includes this file. See the path for its location.";
+
+fn index_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+fn attachments_dir() -> PathBuf {
+    if cfg!(test) {
         std::env::temp_dir().join("amuxd-test-attachments")
     } else {
         crate::config::layout::active_state_dir().join("attachments")
-    };
-    base.join(sanitize_for_filename(session_id))
+    }
 }
 
 /// Stable cache identity — ignores signed-URL query tokens and fragments.
@@ -128,39 +132,120 @@ fn attachment_cache_key(url: &str) -> String {
         .to_string()
 }
 
-fn cache_filename(url: &str, filename: &str) -> String {
+fn short_hash(value: &str) -> String {
     let mut hasher = DefaultHasher::new();
-    attachment_cache_key(url).hash(&mut hasher);
+    value.hash(&mut hasher);
     let hash = format!("{:x}", hasher.finish());
-    let short = &hash[..8.min(hash.len())];
-    format!("{short}_{filename}")
+    hash[..8.min(hash.len())].to_string()
 }
 
-fn local_cache_path(session_id: &str, url: &str, filename: &str) -> PathBuf {
-    attachment_cache_dir(session_id).join(cache_filename(url, filename))
+/// Last path segment, with characters Windows cannot store replaced.
+fn safe_attachment_filename(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name).trim();
+    let mut out = String::new();
+    for c in base.chars() {
+        if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+            if !out.ends_with('_') {
+                out.push('_');
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    let out = out.trim().trim_matches(['.', ' ']).trim().to_string();
+    if out.is_empty() || out == INDEX_FILE {
+        "file".to_string()
+    } else {
+        out
+    }
 }
 
-async fn cached_non_image_attachment(
-    url: &str,
-    session_id: &str,
-    ext: &str,
-    filename: &str,
-) -> Option<ResolvedAttachment> {
-    let local_path = local_cache_path(session_id, url, filename);
-    let meta = tokio::fs::metadata(&local_path).await.ok()?;
-    if !meta.is_file() {
-        return None;
+fn with_disambiguator(filename: &str, suffix: &str) -> String {
+    match filename.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => {
+            format!("{stem}-{suffix}.{ext}")
+        }
+        _ => format!("{filename}-{suffix}"),
     }
-    let len = meta.len();
-    if len == 0 || len > MAX_NON_IMAGE_ATTACHMENT_BYTES as u64 {
-        return None;
+}
+
+fn disk_name_taken(dir: &Path, index: &HashMap<String, String>, key: &str, name: &str) -> bool {
+    if name.is_empty() || name == INDEX_FILE || name == "." || name == ".." {
+        return true;
     }
-    Some(ResolvedAttachment::LocalFile {
+    if index.iter().any(|(k, v)| k != key && v == name) {
+        return true;
+    }
+    dir.join(name).is_file() && index.get(key).map(String::as_str) != Some(name)
+}
+
+fn allocate_disk_name(
+    dir: &Path,
+    index: &HashMap<String, String>,
+    key: &str,
+    preferred: &str,
+) -> String {
+    if let Some(existing) = index.get(key) {
+        if !existing.is_empty() && existing != INDEX_FILE {
+            return existing.clone();
+        }
+    }
+    let preferred = safe_attachment_filename(preferred);
+    let hash = short_hash(key);
+    for n in 0..1000 {
+        let candidate = if n == 0 {
+            preferred.clone()
+        } else if n == 1 {
+            with_disambiguator(&preferred, &hash)
+        } else {
+            with_disambiguator(&preferred, &format!("{hash}-{n}"))
+        };
+        if !disk_name_taken(dir, index, key, &candidate) {
+            return candidate;
+        }
+    }
+    with_disambiguator(&preferred, &format!("{hash}-1000"))
+}
+
+async fn load_index(dir: &Path) -> HashMap<String, String> {
+    let raw = match tokio::fs::read_to_string(dir.join(INDEX_FILE)).await {
+        Ok(raw) => raw,
+        Err(_) => return HashMap::new(),
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+async fn save_index(dir: &Path, index: &HashMap<String, String>) -> anyhow::Result<()> {
+    let raw = serde_json::to_string(index)?;
+    tokio::fs::write(dir.join(INDEX_FILE), raw).await?;
+    Ok(())
+}
+
+async fn file_is_usable(path: &Path) -> bool {
+    let Ok(meta) = tokio::fs::metadata(path).await else {
+        return false;
+    };
+    meta.is_file() && meta.len() > 0 && meta.len() <= MAX_NON_IMAGE_ATTACHMENT_BYTES as u64
+}
+
+fn local_file(url: &str, path: &Path, filename: &str, ext: &str) -> ResolvedAttachment {
+    ResolvedAttachment::LocalFile {
         source_url: url.to_string(),
-        path: local_path.to_string_lossy().into_owned(),
+        path: path.to_string_lossy().into_owned(),
         filename: filename.to_string(),
         mime: mime_from_ext(ext).to_string(),
-    })
+    }
+}
+
+fn preferred_name<'a>(url: &str, names: &'a HashMap<String, String>) -> Option<&'a str> {
+    if let Some(name) = names.get(url) {
+        return Some(name.as_str());
+    }
+    let key = attachment_cache_key(url);
+    names
+        .iter()
+        .find(|(candidate, _)| attachment_cache_key(candidate) == key)
+        .map(|(_, name)| name.as_str())
 }
 
 /// True when the URL path looks like an image we must inline as a data URL.
@@ -170,10 +255,11 @@ pub fn is_image_attachment_url(url: &str) -> bool {
 
 /// Download and resolve attachment URLs. On fetch/decode failure, falls back
 /// to the original HTTPS link so text backends still see the reference.
-pub async fn resolve_all(urls: &[String], session_id: &str) -> Vec<ResolvedEntry> {
+/// `names` maps a source URL to the display name parsed from the prompt token.
+pub async fn resolve_all(urls: &[String], names: &HashMap<String, String>) -> Vec<ResolvedEntry> {
     let mut out = Vec::with_capacity(urls.len());
     for url in urls {
-        match resolve_one(url, session_id).await {
+        match resolve_one(url, preferred_name(url, names)).await {
             Ok(attachment) => out.push(ResolvedEntry {
                 source_url: url.clone(),
                 attachment,
@@ -196,7 +282,10 @@ pub async fn resolve_all(urls: &[String], session_id: &str) -> Vec<ResolvedEntry
     out
 }
 
-async fn resolve_one(url: &str, session_id: &str) -> anyhow::Result<ResolvedAttachment> {
+async fn resolve_one(
+    url: &str,
+    preferred_name: Option<&str>,
+) -> anyhow::Result<ResolvedAttachment> {
     if url.starts_with("data:") {
         let mime = url
             .strip_prefix("data:")
@@ -234,10 +323,10 @@ async fn resolve_one(url: &str, session_id: &str) -> anyhow::Result<ResolvedAtta
         });
     }
 
-    if let Some(cached) = cached_non_image_attachment(url, session_id, &ext, &filename).await {
-        return Ok(cached);
-    }
+    store_non_image(url, preferred_name.unwrap_or(&filename), &ext).await
+}
 
+async fn download_non_image(url: &str) -> anyhow::Result<Vec<u8>> {
     let bytes = attachment_client()
         .get(url)
         .send()
@@ -253,7 +342,6 @@ async fn resolve_one(url: &str, session_id: &str) -> anyhow::Result<ResolvedAtta
         }
     }
     let bytes = bytes.bytes().await?.to_vec();
-
     if bytes.len() > MAX_NON_IMAGE_ATTACHMENT_BYTES {
         anyhow::bail!(
             "attachment exceeds {} byte limit (got {} bytes)",
@@ -261,18 +349,33 @@ async fn resolve_one(url: &str, session_id: &str) -> anyhow::Result<ResolvedAtta
             bytes.len()
         );
     }
+    Ok(bytes)
+}
 
-    let cache_dir = attachment_cache_dir(session_id);
-    tokio::fs::create_dir_all(&cache_dir).await?;
-    let local_path = local_cache_path(session_id, url, &filename);
-    tokio::fs::write(&local_path, &bytes).await?;
-
-    Ok(ResolvedAttachment::LocalFile {
-        source_url: url.to_string(),
-        path: local_path.to_string_lossy().into_owned(),
-        filename,
-        mime: mime_from_ext(&ext).to_string(),
-    })
+async fn store_non_image(
+    url: &str,
+    preferred: &str,
+    ext: &str,
+) -> anyhow::Result<ResolvedAttachment> {
+    let _guard = index_lock().lock().await;
+    let dir = attachments_dir();
+    tokio::fs::create_dir_all(&dir).await?;
+    let mut index = load_index(&dir).await;
+    let key = attachment_cache_key(url);
+    let display = safe_attachment_filename(preferred);
+    if let Some(name) = index.get(&key).cloned() {
+        let path = dir.join(&name);
+        if file_is_usable(&path).await {
+            return Ok(local_file(url, &path, &name, ext));
+        }
+    }
+    let bytes = download_non_image(url).await?;
+    let disk_name = allocate_disk_name(&dir, &index, &key, &display);
+    let path = dir.join(&disk_name);
+    tokio::fs::write(&path, &bytes).await?;
+    index.insert(key, disk_name.clone());
+    save_index(&dir, &index).await?;
+    Ok(local_file(url, &path, &disk_name, ext))
 }
 
 async fn compress_image_for_prompt(bytes: Vec<u8>, mime: &'static str) -> (Vec<u8>, &'static str) {
@@ -341,15 +444,145 @@ impl ResolvedAttachment {
     }
 }
 
-/// Replace cloud `(url: …)` tokens with local `(path: …)` for downloaded files.
-pub fn substitute_in_message(message: &mut String, entries: &[ResolvedEntry]) {
-    for entry in entries {
-        if let ResolvedAttachment::LocalFile { path, .. } = &entry.attachment {
-            let url_token = format!("(url: {})", entry.source_url);
-            let path_token = format!("(path: {})", path);
-            if message.contains(&url_token) {
-                *message = message.replace(&url_token, &path_token);
+struct AttachmentSpan {
+    label: String,
+    url: Option<String>,
+    len: usize,
+}
+
+/// `url:` value only. Channel text appends `, size: …` in the same parentheses.
+fn url_from_attachment_info(info: &str) -> Option<String> {
+    let url = info
+        .split(',')
+        .map(str::trim)
+        .find(|part| part.starts_with("url:"))?
+        .trim_start_matches("url:")
+        .trim();
+    if url.is_empty() {
+        None
+    } else {
+        Some(url.to_string())
+    }
+}
+
+fn path_file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(path)
+}
+
+fn attachment_label(raw: &str) -> String {
+    raw.split("|instruction:")
+        .next()
+        .unwrap_or(raw)
+        .trim()
+        .to_string()
+}
+
+fn parse_attachment_span(text: &str) -> Option<AttachmentSpan> {
+    if !text.starts_with("[Attachment:") {
+        return None;
+    }
+    let name_end = text.find(']')?;
+    let raw_name = text["[Attachment:".len()..name_end].trim();
+    let label = attachment_label(raw_name);
+    let after_name = name_end + 1;
+    let paren_rel = text[after_name..].find('(')?;
+    let open = after_name + paren_rel;
+    let mut depth = 0usize;
+    let mut end = None;
+    for (idx, ch) in text[open..].char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(open + idx + ch.len_utf8());
+                    break;
+                }
             }
+            _ => {}
+        }
+    }
+    let end = end?;
+    let info = text[open + 1..end - 1].trim();
+    let url = url_from_attachment_info(info);
+    Some(AttachmentSpan {
+        label,
+        url,
+        len: end,
+    })
+}
+
+/// Display names keyed by the exact `(url: …)` in `[Attachment: …]` tokens.
+pub fn display_names_by_url(message: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let mut i = 0;
+    while let Some(rel) = message[i..].find("[Attachment:") {
+        let start = i + rel;
+        if let Some(span) = parse_attachment_span(&message[start..]) {
+            if let Some(url) = span.url {
+                out.insert(url, span.label);
+            }
+            i = start + span.len;
+        } else {
+            i = start + "[Attachment:".len();
+        }
+    }
+    out
+}
+
+fn local_attachment_token(name: &str, path: &str) -> String {
+    format!("[Attachment: {name}|instruction:{ATTACHMENT_INSTRUCTION}] (path: {path})")
+}
+
+/// Rewrite downloaded files in the agent prompt only.
+/// `[Attachment: name] (url: …)` becomes a path token with a short instruction.
+pub fn substitute_in_message(message: &mut String, entries: &[ResolvedEntry]) {
+    let paths: HashMap<&str, &str> = entries
+        .iter()
+        .filter_map(|entry| match &entry.attachment {
+            ResolvedAttachment::LocalFile { path, .. } => {
+                Some((entry.source_url.as_str(), path.as_str()))
+            }
+            _ => None,
+        })
+        .collect();
+    if paths.is_empty() {
+        return;
+    }
+    let mut out = String::with_capacity(message.len());
+    let mut i = 0;
+    while i < message.len() {
+        if let Some(rel) = message[i..].find("[Attachment:") {
+            out.push_str(&message[i..i + rel]);
+            let start = i + rel;
+            if let Some(span) = parse_attachment_span(&message[start..]) {
+                if let Some(url) = span.url.as_deref() {
+                    if let Some(path) = paths.get(url) {
+                        out.push_str(&local_attachment_token(path_file_name(path), path));
+                        i = start + span.len;
+                        continue;
+                    }
+                }
+                out.push_str(&message[start..start + span.len]);
+                i = start + span.len;
+                continue;
+            }
+            out.push_str("[Attachment:");
+            i = start + "[Attachment:".len();
+        } else {
+            out.push_str(&message[i..]);
+            break;
+        }
+    }
+    *message = out;
+    for (url, path) in &paths {
+        let url_token = format!("(url: {url})");
+        let path_token = format!("(path: {path})");
+        if message.contains(&url_token) {
+            *message = message.replace(&url_token, &path_token);
         }
     }
 }
@@ -399,6 +632,9 @@ pub fn append_unreferenced(message: &mut String, entries: &[ResolvedEntry], incl
                 extras.push(&entry.attachment);
             }
             ResolvedAttachment::Image { .. } => {}
+            ResolvedAttachment::LocalFile { path, .. } if message.contains(path.as_str()) => {
+                continue;
+            }
             _ if message.contains(&entry.source_url) => continue,
             _ => extras.push(&entry.attachment),
         }
@@ -420,9 +656,7 @@ pub fn append_unreferenced(message: &mut String, entries: &[ResolvedEntry], incl
                 message.push('\n');
             }
             ResolvedAttachment::LocalFile { path, filename, .. } => {
-                message.push_str(filename);
-                message.push_str(": ");
-                message.push_str(path);
+                message.push_str(&local_attachment_token(filename, path));
                 message.push('\n');
             }
             ResolvedAttachment::Link { url, filename, .. } => {
@@ -469,93 +703,208 @@ mod tests {
         assert!(is_image_attachment_url("https://x/y/photo.heic?token=abc"));
     }
 
-    #[test]
-    fn substitute_in_message_replaces_url_with_path() {
-        let url = "https://cdn.example.test/team/s/id/doc.pdf";
-        let mut message = format!("[Attachment: doc.pdf] (url: {url})");
-        substitute_in_message(
-            &mut message,
-            &[ResolvedEntry {
+    fn local_pdf(url: &str, path: &str) -> ResolvedEntry {
+        ResolvedEntry {
+            source_url: url.to_string(),
+            attachment: ResolvedAttachment::LocalFile {
                 source_url: url.to_string(),
-                attachment: ResolvedAttachment::LocalFile {
-                    source_url: url.to_string(),
-                    path: "/Users/me/.amuxd/attachments/sess/doc.pdf".into(),
-                    filename: "doc.pdf".into(),
-                    mime: "application/pdf".into(),
-                },
-            }],
+                path: path.into(),
+                filename: "doc.pdf".into(),
+                mime: "application/pdf".into(),
+            },
+        }
+    }
+
+    #[test]
+    fn display_names_keep_original_filename() {
+        let url = "https://cdn.example.test/team/s/id/file.pdf";
+        let message = format!("hello [Attachment: 笔记.pdf] (url: {url})");
+        let names = display_names_by_url(&message);
+        assert_eq!(names.get(url).map(String::as_str), Some("笔记.pdf"));
+    }
+
+    #[test]
+    fn display_names_ignore_channel_size_suffix() {
+        let url = "https://cdn.example.test/team/s/a.pdf";
+        let message = format!("[Attachment: 笔记.pdf] (url: {url}, size: 2.0 KB)");
+        let names = display_names_by_url(&message);
+        assert_eq!(names.get(url).map(String::as_str), Some("笔记.pdf"));
+    }
+
+    #[test]
+    fn substitute_in_message_rewrites_token_with_instruction() {
+        let url = "https://cdn.example.test/team/s/id/doc.pdf";
+        let path = r"C:\Users\me\.amuxd\teams\t\state\attachments\笔记.pdf";
+        let mut message = format!("see [Attachment: 笔记.pdf] (url: {url}) thanks");
+        substitute_in_message(&mut message, &[local_pdf(url, path)]);
+        assert_eq!(
+            message,
+            format!(
+                "see [Attachment: 笔记.pdf|instruction:{ATTACHMENT_INSTRUCTION}] (path: {path}) thanks"
+            )
         );
-        assert!(message.contains("(path: /Users/me/.amuxd/attachments/sess/doc.pdf)"));
         assert!(!message.contains("(url:"));
+        assert!(!message.contains("read"));
     }
 
     #[test]
-    fn cache_filename_is_stable() {
-        let a = cache_filename("https://x/y/a.pdf", "a.pdf");
-        let b = cache_filename("https://x/y/a.pdf", "a.pdf");
-        assert_eq!(a, b);
-        assert!(a.ends_with("_a.pdf"));
+    fn substitute_uses_the_on_disk_filename() {
+        let url = "https://cdn.example.test/team/s/id/doc.pdf";
+        let path = r"C:\Users\me\.amuxd\teams\t\state\attachments\笔记-a1b2c3d4.pdf";
+        let mut message = format!("see [Attachment: 笔记.pdf] (url: {url}, size: 2.0 KB)");
+        substitute_in_message(&mut message, &[local_pdf(url, path)]);
+        assert_eq!(
+            message,
+            format!(
+                "see [Attachment: 笔记-a1b2c3d4.pdf|instruction:{ATTACHMENT_INSTRUCTION}] (path: {path})"
+            )
+        );
+        assert!(!message.contains("size:"));
+        assert!(!message.contains("https://"));
     }
 
     #[test]
-    fn cache_filename_ignores_query_and_fragment() {
-        let base = cache_filename("https://x/y/a.pdf", "a.pdf");
-        let with_query = cache_filename("https://x/y/a.pdf?token=abc", "a.pdf");
-        let with_both = cache_filename("https://x/y/a.pdf?token=def#frag", "a.pdf");
+    fn substitute_leaves_image_tokens() {
+        let image = "https://cdn.example.test/a.png";
+        let file = "https://cdn.example.test/doc.pdf";
+        let mut message =
+            format!("[Image: a.png] (url: {image})\n[Attachment: doc.pdf] (url: {file})");
+        substitute_in_message(&mut message, &[local_pdf(file, r"C:\doc.pdf")]);
+        assert!(message.contains(&format!("(url: {image})")));
+        assert!(message.contains("instruction:"));
+        assert!(!message.contains(&format!("(url: {file})")));
+    }
+
+    #[test]
+    fn substitute_rewrites_bare_url_when_there_is_no_token() {
+        let url = "https://cdn.example.test/doc.pdf";
+        let path = r"C:\doc.pdf";
+        let mut message = format!("file (url: {url})");
+        substitute_in_message(&mut message, &[local_pdf(url, path)]);
+        assert_eq!(message, format!("file (path: {path})"));
+    }
+
+    #[test]
+    fn append_after_substitute_does_not_duplicate() {
+        let url = "https://cdn.example.test/team/s/id/doc.pdf";
+        let path = r"C:\Users\me\.amuxd\teams\t\state\attachments\doc.pdf";
+        let entries = [local_pdf(url, path)];
+        let mut message = format!("[Attachment: doc.pdf] (url: {url})");
+        substitute_in_message(&mut message, &entries);
+        append_unreferenced(&mut message, &entries, false);
+        assert!(!message.contains("Attachments:"));
+        assert_eq!(message.matches(path).count(), 1);
+    }
+
+    #[test]
+    fn cache_key_ignores_query_and_fragment() {
+        let base = attachment_cache_key("https://x/y/a.pdf");
+        let with_query = attachment_cache_key("https://x/y/a.pdf?token=abc");
+        let with_both = attachment_cache_key("https://x/y/a.pdf?token=def#frag");
         assert_eq!(base, with_query);
         assert_eq!(base, with_both);
+        assert_eq!(short_hash(&base), short_hash(&with_both));
+    }
+
+    #[test]
+    fn safe_filename_keeps_unicode_and_drops_directories() {
+        assert_eq!(safe_attachment_filename(r"..\evil\笔记.pdf"), "笔记.pdf");
+        assert_eq!(safe_attachment_filename("../evil/笔记.pdf"), "笔记.pdf");
+        assert_eq!(safe_attachment_filename("a:b?.pdf"), "a_b_.pdf");
+        assert_eq!(safe_attachment_filename(".index.json"), "index.json");
+        assert_eq!(safe_attachment_filename("..."), "file");
+    }
+
+    #[test]
+    fn allocate_disk_name_suffixes_only_on_collision() {
+        let dir = std::env::temp_dir().join(format!(
+            "amuxd-attach-name-{}-{}",
+            std::process::id(),
+            "notes"
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("notes.pdf"), b"other").unwrap();
+        let index = HashMap::new();
+        let name = allocate_disk_name(&dir, &index, "https://x/a.pdf", "notes.pdf");
+        assert!(name.starts_with("notes-"), "{name}");
+        assert!(name.ends_with(".pdf"), "{name}");
+        assert_ne!(name, "notes.pdf");
+        let mut owned = HashMap::new();
+        owned.insert("https://x/a.pdf".into(), name.clone());
+        assert_eq!(
+            allocate_disk_name(&dir, &owned, "https://x/a.pdf", "notes.pdf"),
+            name
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn allocate_disk_name_keeps_a_second_collision_before_the_extension() {
+        let dir = std::env::temp_dir().join(format!(
+            "amuxd-attach-name-{}-{}",
+            std::process::id(),
+            "notes2"
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = "https://x/b.pdf";
+        let hash = short_hash(key);
+        let first = format!("notes-{hash}.pdf");
+        std::fs::write(dir.join("notes.pdf"), b"a").unwrap();
+        std::fs::write(dir.join(&first), b"b").unwrap();
+        let name = allocate_disk_name(&dir, &HashMap::new(), key, "notes.pdf");
+        assert_eq!(name, format!("notes-{hash}-2.pdf"));
+        assert!(!disk_name_taken(&dir, &HashMap::new(), key, &name));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    async fn seed_cached(url: &str, filename: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let _guard = index_lock().lock().await;
+        let dir = attachments_dir();
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let path = dir.join(filename);
+        tokio::fs::write(&path, bytes).await.unwrap();
+        let mut index = load_index(&dir).await;
+        index.insert(attachment_cache_key(url), filename.to_string());
+        save_index(&dir, &index).await.unwrap();
+        path
     }
 
     #[tokio::test]
     async fn resolve_one_reuses_existing_non_image_cache() {
-        let session_id = "p0_cache_hit_test";
-        let url = "https://cdn.example.test/team/s/doc.pdf?token=old";
-        let cache_dir = attachment_cache_dir(session_id);
-        let _ = tokio::fs::remove_dir_all(&cache_dir).await;
-        tokio::fs::create_dir_all(&cache_dir).await.unwrap();
-        let local_path = local_cache_path(session_id, url, "doc.pdf");
-        tokio::fs::write(&local_path, b"cached-bytes")
-            .await
-            .unwrap();
+        let url = "https://cdn.example.test/team/s/p0-cache-hit.pdf?token=old";
+        let local_path = seed_cached(url, "p0-cache-hit.pdf", b"cached-bytes").await;
 
-        let resolved = resolve_one(url, session_id).await.unwrap();
+        let resolved = resolve_one(url, Some("笔记.pdf")).await.unwrap();
         match resolved {
             ResolvedAttachment::LocalFile { path, filename, .. } => {
                 assert_eq!(path, local_path.to_string_lossy());
-                assert_eq!(filename, "doc.pdf");
+                assert_eq!(filename, "p0-cache-hit.pdf");
             }
             other => panic!("expected LocalFile, got {other:?}"),
         }
 
-        let url_new_token = "https://cdn.example.test/team/s/doc.pdf?token=new";
-        let resolved2 = resolve_one(url_new_token, session_id).await.unwrap();
+        let url_new_token = "https://cdn.example.test/team/s/p0-cache-hit.pdf?token=new";
+        let resolved2 = resolve_one(url_new_token, Some("笔记.pdf")).await.unwrap();
         match resolved2 {
             ResolvedAttachment::LocalFile { path, .. } => {
                 assert_eq!(path, local_path.to_string_lossy());
             }
             other => panic!("expected cache hit for normalized url, got {other:?}"),
         }
-
-        let _ = tokio::fs::remove_dir_all(&cache_dir).await;
     }
 
     #[tokio::test]
     async fn resolve_one_redownloads_when_cached_file_is_empty() {
-        let session_id = "p0_cache_empty_test";
-        let url = "https://cdn.example.test/empty.pdf";
-        let cache_dir = attachment_cache_dir(session_id);
-        let _ = tokio::fs::remove_dir_all(&cache_dir).await;
-        tokio::fs::create_dir_all(&cache_dir).await.unwrap();
-        let local_path = local_cache_path(session_id, url, "empty.pdf");
-        tokio::fs::write(&local_path, b"").await.unwrap();
+        let url = "https://cdn.example.test/p0-cache-empty.pdf";
+        seed_cached(url, "p0-cache-empty.pdf", b"").await;
 
-        let err = resolve_one(url, session_id).await;
+        let err = resolve_one(url, Some("p0-cache-empty.pdf")).await;
         assert!(
             err.is_err(),
             "empty cache file should trigger re-download attempt"
         );
-
-        let _ = tokio::fs::remove_dir_all(&cache_dir).await;
     }
 
     #[test]
@@ -645,21 +994,13 @@ mod tests {
     }
 
     #[test]
-    fn attachment_cache_dir_sanitizes_session_id() {
-        let dir = attachment_cache_dir("../evil/session");
-        let path = dir.to_string_lossy();
-        assert!(!path.contains("/../"));
-        assert!(path.contains("attachments"));
-        assert!(path.contains("evil_session") || path.contains("evil/session"));
-    }
-
-    #[test]
-    fn attachment_cache_dir_under_amuxd() {
-        let dir = attachment_cache_dir("sess-1");
-        let path = dir.to_string_lossy();
-        assert!(path.contains("sess_1"));
-        if !cfg!(test) {
-            assert!(path.contains(".amuxd/attachments"));
-        }
+    fn attachments_dir_is_a_single_folder() {
+        let path = attachments_dir().to_string_lossy().to_string();
+        assert!(
+            path.ends_with("attachments")
+                || path.ends_with("attachments\\")
+                || path.ends_with("amuxd-test-attachments")
+        );
+        assert!(!path.contains("pi_"));
     }
 }

@@ -1161,8 +1161,8 @@ async fn do_prompt(
     reply_to_message_id: Option<String>,
 ) {
     let reply_to = reply_to_message_id.filter(|id| !id.is_empty());
-    let resolved =
-        crate::runtime::prompt_attachments::resolve_all(&attachment_urls, session_id).await;
+    let names = crate::runtime::prompt_attachments::display_names_by_url(&text);
+    let resolved = crate::runtime::prompt_attachments::resolve_all(&attachment_urls, &names).await;
 
     let was_turn_active = {
         let routes = shared.routes.lock();
