@@ -262,10 +262,11 @@ pub struct SessionRoster {
 
 /// A directory entry for one actor, as `POST /v1/actors/by-ids` returns it.
 ///
-/// Only the two fields a roster needs: `session_participants` stores actor ids
+/// A roster needs the name and kind: `session_participants` stores actor ids
 /// and nothing else, so naming a participant means asking the directory who
-/// that id is.
-#[derive(Debug, Clone, serde::Deserialize)]
+/// that id is. `visibility` is the agent's `personal` / `team` scope, and is
+/// null for members and external actors.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
 pub struct ActorDirectoryRow {
     pub id: String,
     #[serde(default)]
@@ -273,6 +274,9 @@ pub struct ActorDirectoryRow {
     /// `actors.actor_type`: `member`, `agent`, `external`.
     #[serde(default)]
     pub kind: Option<String>,
+    /// `agents.visibility` for an agent actor: `personal` or `team`.
+    #[serde(default)]
+    pub visibility: Option<String>,
 }
 
 #[cfg(test)]

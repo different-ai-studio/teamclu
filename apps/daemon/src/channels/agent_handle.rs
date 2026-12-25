@@ -3268,6 +3268,7 @@ pub(crate) mod tests {
                     id: id.to_string(),
                     display_name: Some(name.to_string()),
                     kind: Some(kind.to_string()),
+                    visibility: None,
                 },
             );
         }

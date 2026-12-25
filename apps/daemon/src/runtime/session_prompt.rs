@@ -780,6 +780,7 @@ mod tests {
                     id: "agent-1".into(),
                     display_name: Some("MDC".into()),
                     kind: Some("agent".into()),
+                    visibility: None,
                 },
             );
             st.actors_by_id.insert(
@@ -788,6 +789,7 @@ mod tests {
                     id: "human-1".into(),
                     display_name: Some("Alice".into()),
                     kind: Some("member".into()),
+                    visibility: None,
                 },
             );
         }
@@ -842,6 +844,7 @@ mod tests {
                     id: "human-2".into(),
                     display_name: Some("Bob".into()),
                     kind: Some("member".into()),
+                    visibility: None,
                 },
             );
         }
