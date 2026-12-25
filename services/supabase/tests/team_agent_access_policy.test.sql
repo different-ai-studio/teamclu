@@ -9,7 +9,7 @@
 
 begin;
 
-select plan(114);
+select plan(122);
 
 create or replace function pg_temp.as_user(p_user uuid)
 returns void language plpgsql as $$
@@ -718,6 +718,133 @@ select ok(
   and pg_temp.perm('B', 'm_plain') is null,
   'sharing again restores the restricted mode and its rules'
 );
+
+-- ── Wrapper owners must execute the locked-down helpers ─────────────────────
+-- CREATE OR REPLACE keeps a historical owner. Hangzhou Dev still owns
+-- check_agent_permission / can_prompt_agent as an older migration role, while
+-- the helpers created later are executable only by their owner and
+-- service_role. Nested SECURITY DEFINER calls then fail with permission
+-- denied, and daemons drop the turn.
+reset role;
+select ok(
+  (select has_function_privilege(pg_get_userbyid(p.proowner),
+                                 'amux.may_read_agent_permission(uuid, uuid)',
+                                 'execute')
+     from pg_proc p
+     join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'amux' and p.proname = 'check_agent_permission'),
+  'check_agent_permission owner can execute may_read_agent_permission'
+);
+select ok(
+  (select has_function_privilege(pg_get_userbyid(p.proowner),
+                                 'amux.effective_agent_permission(uuid, uuid)',
+                                 'execute')
+     from pg_proc p
+     join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'amux' and p.proname = 'check_agent_permission'),
+  'check_agent_permission owner can execute effective_agent_permission'
+);
+select ok(
+  (select has_function_privilege(pg_get_userbyid(p.proowner),
+                                 'amux.effective_agent_permission(uuid, uuid)',
+                                 'execute')
+     from pg_proc p
+     join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'amux' and p.proname = 'can_prompt_agent'),
+  'can_prompt_agent owner can execute effective_agent_permission'
+);
+select ok(
+  not has_function_privilege('authenticated', 'amux.may_read_agent_permission(uuid, uuid)', 'execute'),
+  'authenticated still cannot call may_read_agent_permission'
+);
+
+-- Owner-split regression. CREATE ROLE is not transactional, so the role is
+-- dropped at the end even though the rest of the file rolls back.
+create temporary table pg_temp.wrapper_owners (
+  proname text primary key,
+  owner name not null
+) on commit drop;
+insert into pg_temp.wrapper_owners
+select p.proname, pg_get_userbyid(p.proowner)
+  from pg_proc p
+  join pg_namespace n on n.oid = p.pronamespace
+ where n.nspname = 'amux'
+   and p.proname in ('check_agent_permission', 'can_prompt_agent');
+
+do $$
+begin
+  if exists (select 1 from pg_roles where rolname = 'agent_perm_legacy_owner') then
+    drop role agent_perm_legacy_owner;
+  end if;
+  create role agent_perm_legacy_owner nologin;
+end $$;
+grant usage, create on schema amux to agent_perm_legacy_owner;
+revoke execute on function amux.may_read_agent_permission(uuid, uuid) from agent_perm_legacy_owner;
+revoke execute on function amux.effective_agent_permission(uuid, uuid) from agent_perm_legacy_owner;
+alter function amux.check_agent_permission(uuid, uuid) owner to agent_perm_legacy_owner;
+alter function amux.can_prompt_agent(uuid) owner to agent_perm_legacy_owner;
+select ok(
+  not has_function_privilege('agent_perm_legacy_owner',
+                             'amux.may_read_agent_permission(uuid, uuid)',
+                             'execute'),
+  'a historical wrapper owner cannot execute may_read_agent_permission before repair'
+);
+select ok(
+  not has_function_privilege('agent_perm_legacy_owner',
+                             'amux.effective_agent_permission(uuid, uuid)',
+                             'execute'),
+  'a historical wrapper owner cannot execute effective_agent_permission before repair'
+);
+
+do $$
+declare
+  wrapper_owner name;
+begin
+  for wrapper_owner in
+    select distinct pg_get_userbyid(p.proowner)
+      from pg_proc p
+      join pg_namespace n on n.oid = p.pronamespace
+     where n.nspname = 'amux'
+       and p.proname in ('check_agent_permission', 'can_prompt_agent')
+  loop
+    execute format(
+      'grant execute on function amux.may_read_agent_permission(uuid, uuid) to %I',
+      wrapper_owner
+    );
+    execute format(
+      'grant execute on function amux.effective_agent_permission(uuid, uuid) to %I',
+      wrapper_owner
+    );
+  end loop;
+end $$;
+select ok(
+  has_function_privilege('agent_perm_legacy_owner',
+                         'amux.may_read_agent_permission(uuid, uuid)',
+                         'execute')
+  and has_function_privilege('agent_perm_legacy_owner',
+                             'amux.effective_agent_permission(uuid, uuid)',
+                             'execute'),
+  'granting execute to the wrapper owner repairs the split'
+);
+select pg_temp.as_user(pg_temp.fx('u_plain'));
+select is(
+  amux.check_agent_permission(pg_temp.fx('E'), pg_temp.fx('m_plain')),
+  'prompt',
+  'after the grant, a member can still read their own level'
+);
+reset role;
+do $$
+declare
+  v_check name;
+  v_prompt name;
+begin
+  select owner into v_check from pg_temp.wrapper_owners where proname = 'check_agent_permission';
+  select owner into v_prompt from pg_temp.wrapper_owners where proname = 'can_prompt_agent';
+  execute format('alter function amux.check_agent_permission(uuid, uuid) owner to %I', v_check);
+  execute format('alter function amux.can_prompt_agent(uuid) owner to %I', v_prompt);
+end $$;
+drop owned by agent_perm_legacy_owner;
+drop role agent_perm_legacy_owner;
 
 select * from finish();
 rollback;
