@@ -26,7 +26,7 @@ export function TeamModelTierDetail({
     <aside
       data-team-tier-detail={tier}
       className={cn(
-        'absolute bottom-0 z-10 w-[16.25rem] overflow-y-auto border bg-popover p-3.5 text-popover-foreground shadow-md',
+        'absolute -bottom-px z-10 w-[16.25rem] overflow-y-auto border bg-popover p-3.5 text-popover-foreground shadow-md',
         side === 'right'
           ? 'left-full rounded-r-md rounded-l-none border-l-0'
           : 'right-full rounded-l-md rounded-r-none border-r-0',
