@@ -11,6 +11,11 @@ vi.mock('@/stores/current-team', () => ({
   useCurrentTeamStore: (sel: (s: unknown) => unknown) => sel({ team: { id: 'team-1' } }),
 }))
 
+vi.mock('@/hooks/use-actor-display-name', () => ({
+  useActorDisplayName: (id: string | null) =>
+    ({ 'a-req': '小李', 'a-agent': '客服助手' })[id ?? ''] ?? '',
+}))
+
 const listRequests = vi.fn(async () => [
   {
     id: 'req-1',
@@ -56,6 +61,22 @@ describe('ApprovalsColumn', () => {
     expect(await screen.findByText('修改客户手机号')).toBeInTheDocument()
     expect(screen.getByText(/13800000000/)).toBeInTheDocument()
     expect(screen.getByText(/13900000000/)).toBeInTheDocument()
+  })
+
+  it('shows who asked, through which agent, and when it lapses', async () => {
+    render(<ApprovalsColumn />)
+    expect(await screen.findByText('小李')).toBeInTheDocument()
+    expect(screen.getByText('客服助手')).toBeInTheDocument()
+    const times = [...document.querySelectorAll('time')].map((el) => el.getAttribute('datetime'))
+    expect(times).toEqual(['2026-12-25T00:00:00.000Z', '2026-12-26T00:00:00.000Z'])
+  })
+
+  it('leaves the agent out when a person submitted directly', async () => {
+    const [item] = await listRequests()
+    listRequests.mockResolvedValueOnce([{ ...item, agentActorId: null as unknown as string }])
+    render(<ApprovalsColumn />)
+    expect(await screen.findByText('小李')).toBeInTheDocument()
+    expect(screen.queryByText('经手')).not.toBeInTheDocument()
   })
 
   it('approves a request', async () => {

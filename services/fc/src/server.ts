@@ -2,6 +2,7 @@ import { serve } from "@hono/node-server";
 import { createApp } from "./app.js";
 import { createStageOnePublisher } from "./lib/app-api/publisher-control-plane.js";
 import { makeStageOnePublisherRpc } from "./lib/supabase-repo/app-api-stage-one-publisher.js";
+import { startApprovalNotices } from "./lib/approvals/notice-runtime.js";
 import { startLowBalanceAlertDrain } from "./lib/low-balance-alert-runtime.js";
 import {
   makeBusinessRepoFactory,
@@ -49,3 +50,4 @@ serve({ fetch: app.fetch, port, hostname }, (info) => {
 });
 
 startLowBalanceAlertDrain();
+startApprovalNotices();

@@ -2,6 +2,8 @@ import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { Loader2 } from 'lucide-react'
 import { getBackend } from '@/lib/backend'
+import { useActorDisplayName } from '@/hooks/use-actor-display-name'
+import { formatMessageBubbleTime } from '@/lib/ui/date-format'
 import type { ApprovalRequest } from '@/lib/backend/cloud-api/approvals'
 import { useCurrentTeamStore } from '@/stores/current-team'
 import { Button } from '@/components/ui/button'
@@ -14,6 +16,35 @@ function changeRows(request: ApprovalRequest): Array<{ key: string; before: stri
     before: request.beforeValues?.[key] == null ? '—' : String(request.beforeValues[key]),
     after: request.params?.[key] == null ? '—' : String(request.params[key]),
   }))
+}
+
+function Moment({ at }: { at: string }) {
+  const time = formatMessageBubbleTime(at)
+  if (!time) return <>—</>
+  return <time dateTime={time.iso} title={time.title}>{time.label}</time>
+}
+
+/** Who asked, through which agent, and how long the request stays open. */
+function RequestFacts({ item }: { item: ApprovalRequest }) {
+  const { t } = useTranslation()
+  const requester = useActorDisplayName(item.requesterActorId)
+  const agent = useActorDisplayName(item.agentActorId)
+  const facts: Array<[string, React.ReactNode]> = [
+    [t('approvals.requester', '发起人'), requester || t('approvals.requesterGone', '已不在团队')],
+    ...(item.agentActorId ? [[t('approvals.agent', '经手'), agent] as [string, React.ReactNode]] : []),
+    [t('approvals.submittedAt', '提交时间'), <Moment key="submitted" at={item.createdAt} />],
+    [t('approvals.expiresAt', '有效期至'), <Moment key="expires" at={item.expiresAt} />],
+  ]
+  return (
+    <dl className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-[12px]">
+      {facts.map(([label, value]) => (
+        <React.Fragment key={label}>
+          <dt className="text-muted-foreground">{label}</dt>
+          <dd className="break-words text-ink-2">{value}</dd>
+        </React.Fragment>
+      ))}
+    </dl>
+  )
 }
 
 export function ApprovalsColumn() {
@@ -76,6 +107,7 @@ export function ApprovalsColumn() {
             {items.map((item) => (
               <li key={item.id} className="rounded-[14px] border border-border bg-paper p-3">
                 <p className="text-[13px] font-semibold">{item.actionName}</p>
+                <RequestFacts item={item} />
                 <p className="mt-1 text-[12px] text-muted-foreground">{item.reason || t('approvals.noReason', '无申请说明')}</p>
                 <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[12px]">
                   {changeRows(item).map((row) => (
