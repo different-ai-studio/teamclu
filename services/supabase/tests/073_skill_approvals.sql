@@ -7,7 +7,7 @@
 
 begin;
 
-select plan(41);
+select plan(43);
 
 create or replace function pg_temp.as_user(p_user uuid)
 returns void language plpgsql as $$
@@ -187,9 +187,9 @@ update amux.org_roles_users set status = 'active'
  where user_id = (select requester from fx);
 
 select ok(amux.approval_has_other_approver((select team_a from fx), (select action_id from fx),
-  (select requester from fx)), 'the requester has another approver');
-select ok(not amux.approval_has_other_approver((select team_a from fx), (select action_id from fx),
-  (select lead from fx)), 'the only lead has no other approver');
+  (select requester from fx)), 'the action has an eligible approver');
+select ok(amux.approval_has_other_approver((select team_a from fx), (select action_id from fx),
+  (select lead from fx)), 'the only lead still counts as an eligible approver');
 
 -- ── Transitions ─────────────────────────────────────────────────────────────
 insert into amux.approval_requests
@@ -203,7 +203,7 @@ values
 
 select is(amux.approval_claim_execution('00000000-0000-4000-8000-000000000001',
   (select requester from fx), (select requester_actor from fx), null),
-  'self_approval', 'the requester cannot approve');
+  'approver_role_missing', 'the requester without the approver role cannot approve');
 select is(amux.approval_claim_execution('00000000-0000-4000-8000-000000000001',
   (select outsider from fx), (select outsider_actor from fx), null),
   'approver_role_missing', 'a member without the approver role cannot approve');
@@ -220,6 +220,27 @@ select ok(amux.approval_finish('00000000-0000-4000-8000-000000000001', 'succeede
   'executing finishes once');
 select ok(not amux.approval_finish('00000000-0000-4000-8000-000000000001', 'failed', '{}'),
   'a finished request cannot be finished again');
+
+insert into amux.org_roles_users (user_id, role_id, org_id, status)
+values ((select requester from fx), (select role_lead from fx), (select org_id from fx), 'active');
+insert into amux.approval_requests
+  (id, team_id, action_id, action_version, requester_user_id, params, before_values, expires_at)
+values
+  ('00000000-0000-4000-8000-000000000003', (select team_a from fx), (select action_id from fx), 1,
+   (select requester from fx), '{"customerId":"C001","phone":"13900000000"}',
+   '{"phone":"13800000000"}', now() + interval '24 hours');
+select is(amux.approval_claim_execution('00000000-0000-4000-8000-000000000003',
+  (select requester from fx), (select requester_actor from fx), 'self'),
+  'claimed', 'the requester with the approver role can approve their own request');
+insert into amux.approval_requests
+  (id, team_id, action_id, action_version, requester_user_id, params, before_values, expires_at)
+values
+  ('00000000-0000-4000-8000-000000000004', (select team_a from fx), (select action_id from fx), 1,
+   (select requester from fx), '{"customerId":"C001","phone":"13900000000"}',
+   '{"phone":"13800000000"}', now() + interval '24 hours');
+select is(amux.approval_reject('00000000-0000-4000-8000-000000000004',
+  (select requester from fx), (select requester_actor from fx), 'no'),
+  'rejected', 'the requester with the approver role can reject their own request');
 
 -- ── Trigger resolution ──────────────────────────────────────────────────────
 insert into amux.sessions (id, team_id, created_by_actor_id, primary_agent_id, mode, title)

@@ -260,6 +260,27 @@ test("to_approve filters by approver before the list cap", async () => {
   assert.equal(listed[0].id, "req-approvable");
 });
 
+test("to_approve includes a pending request the caller submitted", async () => {
+  const { repo } = repoFor(
+    "member",
+    "admin",
+    {
+      approval_actions: [
+        { id: "act-ok", team_id: "t-1", code: "customer.update_phone", name: "修改客户手机号", status: "active" },
+      ],
+      approval_requests: [{
+        ...pendingRequest("req-self", "act-ok", "2026-12-24T00:00:00.000Z"),
+        requester_user_id: "u-1",
+        requester_actor_id: "a-1",
+      }],
+    },
+    { approval_member_reason: () => null },
+  );
+  const listed: any[] = await repo.listApprovalRequests("t-1", "to_approve");
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].id, "req-self");
+});
+
 test("a disabled member with admin role cannot manage connections", async () => {
   const { repo } = repoFor("member", "admin", { members: [{ id: "a-1", status: "disabled" }] });
   await assert.rejects(

@@ -95,7 +95,6 @@ function claimError(outcome: string): ApiError {
   if (outcome === "not_found") return new ApiError(404, "not_found", "approval request not found");
   if (outcome === "not_pending") return new ApiError(409, "approval_not_pending", "this request has already been decided");
   if (outcome === "expired") return new ApiError(409, "approval_expired", "this request has expired; submit a new one");
-  if (outcome === "self_approval") return new ApiError(403, "self_approval_forbidden", "you cannot decide your own request");
   if (outcome.startsWith("requester_")) {
     return new ApiError(409, "approval_stale", "the requester no longer qualifies; the request was voided");
   }
@@ -215,7 +214,7 @@ export function makeApprovalService(deps: ServiceDeps) {
       const denied = await store.memberReason(teamId, requester.userId, action.id, "submit");
       if (denied) throw new ApiError(403, "approval_not_permitted", "the requester may not submit this action", { details: { reason: denied } });
       if (!(await store.hasOtherApprover(teamId, action.id, requester.userId))) {
-        throw new ApiError(409, "no_eligible_approver", "nobody else in this team can approve this action");
+        throw new ApiError(409, "no_eligible_approver", "nobody in this team can approve this action");
       }
       const conn = await store.getConnection(action.connection_id);
       if (!conn || conn.status !== "active") {
@@ -313,12 +312,10 @@ export function makeApprovalService(deps: ServiceDeps) {
       const pending = await store.listRequests(teamId, {
         statuses: ["pending"],
         limit: 200,
-        excludeRequesterUserId: caller.userId,
         approverUserId: caller.userId,
       });
       const out: ApprovalRequestView[] = [];
       for (const r of pending) {
-        if (r.requester_user_id === caller.userId) continue;
         if ((await store.memberReason(teamId, caller.userId, r.action_id, "approve")) === null) out.push(await view(r));
       }
       return out;

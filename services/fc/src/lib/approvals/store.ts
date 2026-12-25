@@ -173,7 +173,6 @@ export function makeApprovalsRepo(host: Host) {
         list = list.filter((r) => r.requester_user_id !== opts.excludeRequesterUserId);
       }
       if (opts.approverUserId) {
-        list = list.filter((r) => r.requester_user_id !== opts.approverUserId);
         const kept: RequestRow[] = [];
         for (const r of list) {
           if ((await memberReason(teamId, opts.approverUserId, r.action_id, "approve")) === null) kept.push(r);
