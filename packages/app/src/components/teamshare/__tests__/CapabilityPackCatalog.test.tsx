@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import React from 'react'
 import type { CapabilityPack } from '@/lib/backend/cloud-api/capability-packs'
 
@@ -80,5 +80,28 @@ describe('CapabilityPackCatalog', () => {
     expect(screen.getByText('飞书')).toBeInTheDocument()
     expect(screen.getAllByText('Add to team').length).toBeGreaterThan(0)
     expect(screen.queryByTestId('packs-empty')).not.toBeInTheDocument()
+  })
+
+  it('explains the steps until a pack is installed on this machine', () => {
+    permissions.canManageTeam = true
+    const { unmount } = render(<CapabilityPackCatalog />)
+    expect(screen.getByTestId('packs-steps')).toBeInTheDocument()
+    unmount()
+
+    storeState.packs.items = [{ ...catalogPack('feishu', '飞书'), installed: true }]
+    render(<CapabilityPackCatalog />)
+    expect(screen.queryByTestId('packs-steps')).not.toBeInTheDocument()
+    expect(screen.getByText('Installed')).toBeInTheDocument()
+  })
+
+  it('adds a pack from its card without opening it', async () => {
+    permissions.canManageTeam = true
+    render(<CapabilityPackCatalog />)
+    fireEvent.click(screen.getAllByText('Add to team')[0]!)
+    await waitFor(() => expect(storeState.createCapabilityPack).toHaveBeenCalledTimes(1))
+    expect(storeState.openDetail).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByText('飞书'))
+    expect(storeState.openDetail).toHaveBeenCalledWith({ kind: 'pack', slug: 'feishu' })
   })
 })

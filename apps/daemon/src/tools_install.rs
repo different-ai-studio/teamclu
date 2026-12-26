@@ -22,6 +22,7 @@
 //! Login state stays in the CLI's own files (`~/.config/wecom/credentials.enc`
 //! for wecom-cli). The daemon only runs the pack's check and login argv.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -459,14 +460,59 @@ fn child_path() -> std::ffi::OsString {
     ))
 }
 
-fn run_bin(bin: &Path, args: &[String], timeout: Duration) -> Result<(bool, String), String> {
-    let mut child = std::process::Command::new(bin)
+/// Key-vault values for a login check: the member's own plus the team's,
+/// merged the way an agent spawn merges them.
+///
+/// A token CLI (`VIDU_TOKEN`, `MINIMAX_API_KEY`) is signed in only when that
+/// variable is set, and the daemon's own environment never holds the vault.
+/// Only the login check gets these. Installers and version checks run without
+/// them.
+pub fn login_check_env() -> HashMap<String, String> {
+    let personal = crate::runtime::env_assembly::personal_env_for_spawn().unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "connector login check: personal variables unavailable");
+        HashMap::new()
+    });
+    let team_id = crate::config::layout::active_team();
+    let team = crate::team_shared_env::load_team_env_for_workspace_detailed(
+        &crate::config::layout::team_workspace_dir(&team_id),
+        Some(&team_id),
+    );
+    teamclu_runtime_env::resolve_runtime_env(
+        personal,
+        team.values,
+        teamclu_runtime_env::SystemEnvContext {
+            actor_id: String::new(),
+            display_name: String::new(),
+            gateway_token: None,
+            ai_proxy_base: None,
+        },
+    )
+    .bindings
+}
+
+fn run_bin(
+    bin: &Path,
+    args: &[String],
+    extra_env: &HashMap<String, String>,
+    timeout: Duration,
+) -> Result<(bool, String), String> {
+    let mut command = std::process::Command::new(bin);
+    command
         .no_window()
         .args(args)
+        .envs(extra_env)
+        // After the vault, so a stored PATH cannot replace the managed one.
         .env("PATH", child_path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    // Its own process group, so a timeout reaches what the wrapper spawned.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command
         .spawn()
         .map_err(|e| format!("failed to run {}: {e}", bin.display()))?;
     let started = std::time::Instant::now();
@@ -487,21 +533,30 @@ fn run_bin(bin: &Path, args: &[String], timeout: Duration) -> Result<(bool, Stri
             return Ok((status.success(), out));
         }
         if started.elapsed() > timeout {
-            let _ = child.kill();
-            let _ = child.wait();
+            crate::sync::bounded_proc::kill_process_tree(&mut child);
             return Err(format!("{} timed out", bin.display()));
         }
         std::thread::sleep(Duration::from_millis(50));
     }
 }
 
-pub fn probe_in(root: &Path, spec: &ConnectorSpec) -> ConnectorStatus {
+/// `login_env` reaches the login check only; see [`login_check_env`].
+pub fn probe_in(
+    root: &Path,
+    spec: &ConnectorSpec,
+    login_env: &HashMap<String, String>,
+) -> ConnectorStatus {
     let installed = current_version(root, &spec.key);
     let bin = installed
         .as_deref()
         .and_then(|version| installed_bin(root, &spec.key, version, &spec.detect_bin));
     let (reported, bin_ok) = match &bin {
-        Some(bin) => match run_bin(bin, &spec.detect_args, Duration::from_secs(15)) {
+        Some(bin) => match run_bin(
+            bin,
+            &spec.detect_args,
+            &HashMap::new(),
+            Duration::from_secs(15),
+        ) {
             Ok((ok, out)) if ok => (cli_reported_version(&out), true),
             _ => (None, false),
         },
@@ -525,7 +580,12 @@ pub fn probe_in(root: &Path, spec: &ConnectorSpec) -> ConnectorStatus {
     let (login_stdout, login_ok) = if spec.login_check_args.is_empty() {
         (None, true)
     } else if let Some(bin) = &bin {
-        match run_bin(bin, &login_check_args(spec), Duration::from_secs(20)) {
+        match run_bin(
+            bin,
+            &login_check_args(spec),
+            login_env,
+            Duration::from_secs(20),
+        ) {
             Ok((ok, out)) => (Some(out), ok),
             Err(err) => (Some(err), false),
         }
@@ -625,7 +685,12 @@ fn detect_runs(root: &Path, spec: &ConnectorSpec) -> bool {
         return false;
     };
     matches!(
-        run_bin(&bin, &spec.detect_args, Duration::from_secs(15)),
+        run_bin(
+            &bin,
+            &spec.detect_args,
+            &HashMap::new(),
+            Duration::from_secs(15)
+        ),
         Ok((true, _))
     )
 }
@@ -801,6 +866,9 @@ fn output_tail(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// Runs an installer step. On timeout the whole process tree is killed:
+/// installers are scripts, and a `curl` or `npm` they left running would write
+/// into the same directories as the member's next attempt.
 async fn run_command(
     mut cmd: tokio::process::Command,
     timeout: Duration,
@@ -810,10 +878,27 @@ async fn run_command(
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
-    let output = tokio::time::timeout(timeout, cmd.output())
-        .await
-        .map_err(|_| format!("{label} timed out"))?
+    #[cfg(unix)]
+    cmd.process_group(0);
+    let child = cmd
+        .spawn()
         .map_err(|e| format!("{label} failed to start: {e}"))?;
+    let pid = child.id();
+    let wait = child.wait_with_output();
+    // Pinned, so the child is not dropped before its tree is killed.
+    tokio::pin!(wait);
+    let output = match tokio::time::timeout(timeout, &mut wait).await {
+        Ok(output) => output.map_err(|e| format!("{label} failed: {e}"))?,
+        Err(_) => {
+            if let Some(pid) = pid {
+                let _ = tokio::task::spawn_blocking(move || {
+                    crate::sync::bounded_proc::kill_tree_by_pid(pid)
+                })
+                .await;
+            }
+            return Err(format!("{label} timed out"));
+        }
+    };
     if !output.status.success() {
         return Err(format!(
             "{label} exited {}: {}",
@@ -1436,30 +1521,17 @@ fn install_zhihu_agent_skill(home: &Path, skill_dir: &Path) -> Result<(), String
     copy_dir(skill_dir, &dest)
 }
 
-async fn unzip_zhihu_skill(zip: &Path, dest: &Path) -> Result<(), String> {
-    if cfg!(windows) {
-        let mut cmd = tokio::process::Command::new("powershell.exe");
-        cmd.args([
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            "Expand-Archive -Force -LiteralPath $args[0] -DestinationPath $args[1]",
-        ]);
-        cmd.arg(zip);
-        cmd.arg(dest);
-        run_command(cmd, Duration::from_secs(60), "unzip zhihu skill").await?;
-    } else {
-        let unzip = find_program("unzip")
-            .ok_or_else(|| "unzip is required to install the official Zhihu skill".to_string())?;
-        let mut cmd = tokio::process::Command::new(unzip);
-        cmd.args(["-q", "-o"]);
-        cmd.arg(zip);
-        cmd.arg("-d");
-        cmd.arg(dest);
-        run_command(cmd, Duration::from_secs(60), "unzip zhihu skill").await?;
-    }
-    Ok(())
+/// Unpacks in-process. No system tool does this everywhere: GNU tar cannot
+/// read a zip, `unzip` is often missing on Linux, and PowerShell's
+/// `-Command` does not fill `$args`.
+async fn unpack_zip_file(archive: PathBuf, dest: PathBuf) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let bytes = fs::read(&archive).map_err(|e| e.to_string())?;
+        crate::node_install::unpack_zip(&bytes, &dest, false)
+            .map_err(|e| format!("could not unpack the skill archive: {e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 async fn install_zhihu() -> Result<(), String> {
@@ -1473,7 +1545,7 @@ async fn install_zhihu() -> Result<(), String> {
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let zip = tmp.path().join("zhihu-cli-skill.zip");
     download_https(ZHIHU_SKILL_ZIP, &zip).await?;
-    unzip_zhihu_skill(&zip, tmp.path()).await?;
+    unpack_zip_file(zip, tmp.path().to_path_buf()).await?;
     let skill_dir = tmp.path().join("zhihu");
     if !skill_dir.join("manifest.json").is_file() {
         return Err("official Zhihu skill zip did not contain zhihu/manifest.json".into());
@@ -1601,7 +1673,6 @@ async fn npm_install_package(root: &Path, spec: &ConnectorSpec) -> Result<String
     let prefix = prefix_dir(root, &spec.key, &spec.locked_version);
     fs::create_dir_all(&prefix).map_err(|e| e.to_string())?;
     let mut cmd = tokio::process::Command::new(&node);
-    cmd.no_window();
     cmd.arg(&npm);
     cmd.args(npm_install_args(
         &prefix,
@@ -1611,17 +1682,7 @@ async fn npm_install_package(root: &Path, spec: &ConnectorSpec) -> Result<String
     cmd.env("PATH", child_path());
     cmd.current_dir(&prefix);
     let registry = registry_for(spec, &mut cmd);
-    let output = tokio::time::timeout(Duration::from_secs(300), cmd.output())
-        .await
-        .map_err(|_| "npm install timed out".to_string())?
-        .map_err(|e| format!("npm install failed to start: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "npm install exited {}: {}",
-            output.status,
-            output_tail(&output.stderr)
-        ));
-    }
+    run_command(cmd, Duration::from_secs(300), "npm install").await?;
     Ok(registry)
 }
 
@@ -1633,9 +1694,7 @@ async fn extract_zip(url: &str) -> Result<tempfile::TempDir, String> {
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let archive = tmp.path().join("skill.zip");
     download_https(url, &archive).await?;
-    let mut cmd = tokio::process::Command::new("tar");
-    cmd.args(["-xf"]).arg(&archive).arg("-C").arg(tmp.path());
-    run_command(cmd, Duration::from_secs(120), "skill archive").await?;
+    unpack_zip_file(archive, tmp.path().to_path_buf()).await?;
     Ok(tmp)
 }
 
@@ -1850,46 +1909,8 @@ pub async fn install_in(root: &Path, spec: &ConnectorSpec) -> Result<InstallOutc
         ensure_companion_skills(root, spec).await?;
         return Ok(outcome);
     }
-    let node = crate::node_install::node_binary();
-    if !node.is_file() {
-        return Err(format!(
-            "managed Node is not installed ({})",
-            node.display()
-        ));
-    }
-    let npm = crate::node_install::npm_cli_for(&node);
-    if !npm.is_file() {
-        return Err(format!("managed npm is not installed ({})", npm.display()));
-    }
+    let registry = npm_install_package(root, spec).await?;
     let prefix = prefix_dir(root, &spec.key, &spec.locked_version);
-    fs::create_dir_all(&prefix).map_err(|e| e.to_string())?;
-    let mut cmd = tokio::process::Command::new(&node);
-    cmd.no_window();
-    cmd.arg(&npm);
-    cmd.args(npm_install_args(
-        &prefix,
-        &spec.npm_package,
-        &spec.locked_version,
-    ));
-    cmd.env("PATH", child_path());
-    cmd.current_dir(&prefix);
-    let registry = registry_for(spec, &mut cmd);
-    let output = tokio::time::timeout(Duration::from_secs(300), cmd.output())
-        .await
-        .map_err(|_| "npm install timed out".to_string())?
-        .map_err(|e| format!("npm install failed to start: {e}"))?;
-    if !output.status.success() {
-        let err = String::from_utf8_lossy(&output.stderr);
-        let tail: String = err
-            .chars()
-            .rev()
-            .take(500)
-            .collect::<String>()
-            .chars()
-            .rev()
-            .collect();
-        return Err(format!("npm install exited {}: {tail}", output.status));
-    }
     let source = installed_bin(root, &spec.key, &spec.locked_version, &spec.detect_bin)
         .ok_or_else(|| format!("npm install did not produce {}", spec.detect_bin))?;
     link_bin(&source, &tool_bin_dir(root), &spec.detect_bin).map_err(|e| e.to_string())?;
@@ -2604,7 +2625,7 @@ mod tests {
     fn a_failing_version_check_is_not_an_install_we_can_reuse() {
         let dir = tempfile::tempdir().unwrap();
         let spec = lay_cli(dir.path(), "#!/bin/sh\nexit 1\n");
-        let probe = probe_in(dir.path(), &spec);
+        let probe = probe_in(dir.path(), &spec, &HashMap::new());
         assert_eq!(probe.status, "not_installed");
         assert_eq!(
             probe.detail.as_deref(),
@@ -2621,6 +2642,107 @@ mod tests {
         let present = present_install(dir.path(), &spec).unwrap();
         assert!(present.already_present);
         assert_eq!(present.version, "1.3.4");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_vault_token_reaches_the_login_check_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        // The version check fails if it can see the token.
+        let mut spec = lay_cli(
+            dir.path(),
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then [ -z \"$VIDU_TOKEN\" ] && echo 1.3.4; exit $?; fi\n\
+             [ \"$VIDU_TOKEN\" = secret ] && [ \"$PATH\" != /vault ] && exit 0\necho 'VIDU_TOKEN not set'\nexit 1\n",
+        );
+        spec.login_mode = LoginMode::Token;
+        spec.login_args.clear();
+        spec.login_check_args = argv(&["quota", "credit"]);
+        assert_eq!(
+            probe_in(dir.path(), &spec, &HashMap::new()).status,
+            "not_logged_in"
+        );
+        let vault = HashMap::from([
+            ("VIDU_TOKEN".to_string(), "secret".to_string()),
+            ("PATH".to_string(), "/vault".to_string()),
+        ]);
+        assert_eq!(probe_in(dir.path(), &spec, &vault).status, "available");
+    }
+
+    #[test]
+    fn the_login_check_env_holds_the_stored_team_secret() {
+        use teamclu_runtime_env::team_crypto::{derive_key, encrypt_secret, SecretEntry};
+        let home = tempfile::tempdir().unwrap();
+        let _guard = crate::test_brand_env::BrandEnvGuard::set_amuxd_home_with_home(
+            home.path(),
+            home.path(),
+        );
+        fs::write(
+            home.path().join("daemon.toml"),
+            "active_team = \"team-a\"\n",
+        )
+        .unwrap();
+        let secret = "6a".repeat(32);
+        crate::sync::secret_store::SecretStore::new()
+            .merge(
+                "team-a",
+                &crate::sync::secret_store::TeamSecrets {
+                    oss_team_secret: Some(secret.clone()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let cloud = crate::runtime::team_cloud_config::team_cloud_secrets_dir("team-a");
+        fs::create_dir_all(&cloud).unwrap();
+        let entry = SecretEntry {
+            key_id: "vidu_token".into(),
+            key: "from-vault".into(),
+            ..Default::default()
+        };
+        let sealed = encrypt_secret(&entry, &derive_key(&secret).unwrap()).unwrap();
+        fs::write(
+            cloud.join("vidu_token.enc.json"),
+            serde_json::to_vec(&sealed).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            login_check_env().get("VIDU_TOKEN").map(String::as_str),
+            Some("from-vault")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_skill_zip_unpacks_without_a_system_tool() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("skill.zip");
+        let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("zhihu/SKILL.md", options).unwrap();
+        zip.write_all(b"# zhihu").unwrap();
+        zip.finish().unwrap();
+        let dest = dir.path().join("out dir");
+        unpack_zip_file(archive, dest.clone()).await.unwrap();
+        assert_eq!(
+            fs::read_to_string(dest.join("zhihu").join("SKILL.md")).unwrap(),
+            "# zhihu"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_installer_that_times_out_leaves_nothing_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("still-alive");
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.arg("-c")
+            .arg("(sleep 2; touch \"$0\") & wait")
+            .arg(&marker);
+        let err = run_command(cmd, Duration::from_millis(300), "fake installer")
+            .await
+            .unwrap_err();
+        assert_eq!(err, "fake installer timed out");
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(!marker.exists(), "the installer's child kept running");
     }
 
     #[cfg(unix)]

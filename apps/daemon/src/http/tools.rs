@@ -91,7 +91,12 @@ pub async fn connector_status(
     let spec = body.spec();
     tools_install::validate_spec(&spec).map_err(HttpError::validation)?;
     let status = tokio::task::spawn_blocking(move || {
-        tools_install::probe_in(&tools_install::tools_root(), &spec)
+        let login_env = if spec.login_check_args.is_empty() {
+            Default::default()
+        } else {
+            tools_install::login_check_env()
+        };
+        tools_install::probe_in(&tools_install::tools_root(), &spec, &login_env)
     })
     .await
     .map_err(|e| HttpError::internal(e.to_string()))?;
