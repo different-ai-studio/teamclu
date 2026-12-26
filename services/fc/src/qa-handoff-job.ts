@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import postgres from 'postgres';
 import { createDeploymentReceiptHandoff } from './lib/app-api/deployment-receipt-handoff.js';
-import { createQaAcceptanceManagement } from './lib/app-api/qa-acceptance-management.js';
+import { createQaAcceptanceManagement, createQaOperatorManagementRpc } from './lib/app-api/qa-acceptance-management.js';
 import {
   runQaDeploymentReceiptAcceptance, type QaAcceptanceRelease, type QaAcceptanceWorkerController,
 } from './lib/app-api/qa-handoff-acceptance.js';
@@ -91,12 +91,7 @@ async function main(env: NodeJS.ProcessEnv) {
   [callerOperationId, targetOperationId, managerUserId, memberUserId, routeId].forEach(assertUuid);
   const app = createQaAcceptanceManagement({
     environmentId: scope.environmentId, routeId, managerUserId, memberUserId, cutoff: scope.expiresAt,
-    createRpc: () => async (operation, args) => {
-      const [row] = await sql<{ value: unknown }[]>`select teamclu_stage_one_qa.operator_management(
-        ${scope.runId}::uuid, ${operation}, ${JSON.stringify(args)}::jsonb
-      ) as value`;
-      return row?.value;
-    },
+    createRpc: () => createQaOperatorManagementRpc(sql, scope.runId),
   });
   const databaseUrl = required(env, 'APP_API_QA_OPERATOR_DATABASE_URL');
   const sql = await openOperatorDb(databaseUrl, scope, managerUserId, routeId);

@@ -18,7 +18,9 @@ import {
   openIsolatedDeploymentReceiptImporter, parseIsolatedReceiptDatabaseUrl, type IsolatedDeploymentReceiptScope,
 } from '../../src/lib/app-api/isolated-deployment-receipt-importer.js';
 import { validatePublicKeyMetadata } from '../../src/lib/app-api/public-keys.js';
+import { createQaAcceptanceManagement, createQaOperatorManagementRpc } from '../../src/lib/app-api/qa-acceptance-management.js';
 import { verifyQaTargetReadiness, type QaTargetReadinessProof } from '../../src/lib/app-api/qa-deployment-receipt-probe.js';
+import { stageOneRouteView } from '../../src/lib/app-api/stage-one.js';
 import { seal } from '../../src/lib/provisioning/app-secrets.js';
 
 const A = '2599f935-4f70-4090-9a2a-71fa42362699';
@@ -255,16 +257,12 @@ test('native isolated importer binds proof to local enrollment and consumes each
     assert.equal(psql('-c', 'select deployed_app_revision from amux.app_api_signing_keys'), bDeploy.appRevision);
     assert.equal(psql('-c', "select count(*) from amux.app_lifecycle_operations where status='succeeded' and not in_flight and token is null"), '2');
     assert.equal(counts(), '2\n2\n2');
-    const operator = postgres(dsn.replace(role, operatorRole), { fetch_types: false, max: 1 });
+    const operator = postgres(dsn.replace(role, operatorRole), { fetch_types: false, prepare: false, max: 1 });
     operatorDb = operator;
     const base = { p_target_app_id: B, p_environment_id: environmentId, p_caller_user_id: admin };
     const listOp = 'app_api_stage_one_list_routes';
     const putOp = 'app_api_stage_one_put_route';
-    async function manage(operation: string, args: object, run = runId) {
-      const [row] = await operator`select teamclu_stage_one_qa.operator_management(
-        ${run}::uuid, ${operation}, ${JSON.stringify(args)}::text::jsonb) as value`;
-      return row.value;
-    }
+    const manage = createQaOperatorManagementRpc(operator, runId);
     async function release(generation: number, run = runId) {
       const [row] = await operator`select teamclu_stage_one_qa.operator_release(${run}::uuid, ${generation}::bigint) as value`;
       return row.value;
@@ -286,12 +284,36 @@ test('native isolated importer binds proof to local enrollment and consumes each
     await assert.rejects(manage(putOp, { ...grant, p_caller_user_id: randomUUID() }), { code: 'PT403' });
     await assert.rejects(manage(putOp, { ...grant, p_target_app_id: A }), { code: 'PT403' });
     await assert.rejects(manage(putOp, { ...grant, p_environment_id: sharedEnvironmentId }), { code: 'PT403' });
-    await assert.rejects(manage(putOp, grant, randomUUID()), { code: 'PT403' });
+    await assert.rejects(createQaOperatorManagementRpc(operator, randomUUID())(putOp, grant), { code: 'PT403' });
     await assert.rejects(manage(putOp, disable), { code: 'PT403' });
+    const memberUserId = randomUUID();
+    const management = createQaAcceptanceManagement({
+      environmentId, routeId, managerUserId: admin, memberUserId, cutoff, createRpc: () => manage,
+      fetcher: async (url, options) => {
+        assert.equal(url, 'https://api.dev.teamclu.cn/v1/auth/identities');
+        const authorization = new Headers(options?.headers).get('authorization');
+        if (authorization !== 'Bearer qa-manager' && authorization !== 'Bearer qa-member') return new Response(null, { status: 401 });
+        return Response.json({ items: [{ userId: authorization === 'Bearer qa-manager' ? admin : memberUserId, isCurrent: true }] });
+      },
+    });
+    const routeCollection = `/v1/apps/${B}/internal-api/routes`;
+    async function assertEmptyManagement() {
+      const response = await management.request(`${routeCollection}?environmentId=${environmentId}`, {
+        headers: { Authorization: 'Bearer qa-manager' },
+      });
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), { items: [], nextCursor: null });
+    }
+    await assertEmptyManagement();
+    assert.equal((await management.request(`${routeCollection}/${routeId}`, {
+      method: 'PUT', headers: { Authorization: 'Bearer qa-member', 'Content-Type': 'application/json', 'Idempotency-Key': `member-${runId}` },
+      body: JSON.stringify({ ...grant.p_input, environmentId, expectedVersion: 0 }),
+    })).status, 403);
+    await assertEmptyManagement();
     assert.deepEqual(await manage(listOp, base), []);
     assert.equal(counts(), '2\n2\n2');
     assert.equal(await release(3), null);
-    const grantResult = await manage(putOp, grant);
+    const grantResult = stageOneRouteView(await manage(putOp, grant));
     assert.equal(grantResult.desiredGeneration, 3);
     assert.equal(grantResult.version, 1);
     assert.deepEqual(await manage(putOp, grant), grantResult);
@@ -328,7 +350,7 @@ test('native isolated importer binds proof to local enrollment and consumes each
     assert.equal(await release(3, randomUUID()), null);
     assert.equal(await release(4), null);
     assert.equal(await release(2), null);
-    const disableResult = await manage(putOp, disable);
+    const disableResult = stageOneRouteView(await manage(putOp, disable));
     assert.equal(disableResult.desiredGeneration, 4);
     assert.equal(disableResult.version, 2);
     assert.deepEqual(await manage(putOp, disable), disableResult);

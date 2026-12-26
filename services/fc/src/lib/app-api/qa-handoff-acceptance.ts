@@ -302,10 +302,12 @@ export async function runQaDeploymentReceiptAcceptance(
       if (!Array.isArray(items) || items.length !== 0 || nextCursor !== null) throw Error();
     }
 
-    phase = 'same-team member management denial';
+    phase = 'initial manager route list';
     await readEmptyRoutes();
+    phase = 'same-team member management denial';
     await json(routeUrl, edit(0, true, [caller.appId], memberBearer, `stage-one-qa-${runId}-member`), 403);
     const memberDeniedAt = new Date().toISOString();
+    phase = 'manager route list after member denial';
     await readEmptyRoutes();
 
     async function put(expectedVersion: number, enabled: boolean) {
