@@ -1668,7 +1668,8 @@
     "placeholder": "Search document names and contents...",
     "searching": "Searching the documents library…",
     "empty": "No matching documents",
-    "failed": "Documents search failed"
+    "failed": "Documents search failed",
+    "indexing": "Still reading file contents, so results may be incomplete. Search again shortly."
   },
   "sessions": {
     "list": {

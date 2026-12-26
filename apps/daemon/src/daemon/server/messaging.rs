@@ -1477,7 +1477,8 @@ impl DaemonServer {
                 let prompt_body = skill_approval_prompt(&message.content, &message.metadata_json)
                     .or_else(|| app_action_prompt(&message.content, &message.metadata_json))
                     .unwrap_or_else(|| message.content.clone());
-                let prompt_body = with_knowledge_request(prompt_body, &message.metadata_json);
+                let prompt_body =
+                    with_knowledge_request(prompt_body, &message.content, &message.metadata_json);
                 let labeled = label_inbound_message(&sender, &prompt_body);
                 let send_res = self
                     .agents
@@ -1939,16 +1940,40 @@ impl DaemonServer {
 pub(crate) const KNOWLEDGE_REQUESTED_LINE: &str = "[teamclu:knowledge-requested] The user asked \
     for team knowledge this turn. Search it before answering; if nothing matches, say so.";
 
-fn with_knowledge_request(prompt: String, metadata_json: &str) -> String {
+/// `content` is what the author typed. The phone apps send no
+/// `knowledge.requested`, and the refusal tells everyone to write `@知识库`.
+fn with_knowledge_request(prompt: String, content: &str, metadata_json: &str) -> String {
     let requested = serde_json::from_str::<serde_json::Value>(metadata_json)
         .ok()
         .and_then(|m| m.pointer("/knowledge/requested")?.as_bool())
         .unwrap_or(false);
-    if requested {
+    if requested || asks_for_knowledge(content) {
         format!("{prompt}\n\n{KNOWLEDGE_REQUESTED_LINE}")
     } else {
         prompt
     }
+}
+
+/// The desktop's `requestsKnowledge` (`knowledge-request.ts`): `@知识库` or
+/// `@knowledge` at the start or after white space.
+fn asks_for_knowledge(content: &str) -> bool {
+    content.match_indices('@').any(|(at, _)| {
+        if content[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| !c.is_whitespace())
+        {
+            return false;
+        }
+        let rest = &content[at + 1..];
+        const LATIN: &str = "knowledge";
+        rest.starts_with("知识库")
+            || rest
+                .get(..LATIN.len())
+                .is_some_and(|word| word.eq_ignore_ascii_case(LATIN))
+                && !rest[LATIN.len()..]
+                    .starts_with(|c: char| c.is_ascii_alphanumeric() || "_.@/-".contains(c))
+    })
 }
 
 /// Daemon LLM titles overwrite placeholders *and* the frontend first-message
@@ -2080,13 +2105,31 @@ mod knowledge_request_tests {
 
     #[test]
     fn only_a_message_that_asked_is_marked() {
-        let on = with_knowledge_request("hi".into(), r#"{"knowledge":{"requested":true}}"#);
+        let on = with_knowledge_request("hi".into(), "hi", r#"{"knowledge":{"requested":true}}"#);
         assert!(
             on.starts_with("hi\n\n[teamclu:knowledge-requested]"),
             "{on}"
         );
         for metadata in ["", "{}", r#"{"knowledge":{"requested":false}}"#] {
-            assert_eq!(with_knowledge_request("hi".into(), metadata), "hi");
+            assert_eq!(with_knowledge_request("hi".into(), "hi", metadata), "hi");
+        }
+    }
+
+    #[test]
+    fn a_client_that_only_sends_text_can_ask_too() {
+        let marked = |text: &str| {
+            with_knowledge_request(text.into(), text, r#"{"mention_actor_ids":[]}"#) != text
+        };
+        for text in ["@知识库 年假怎么请", "查一下 @知识库", "hi\n@Knowledge?"] {
+            assert!(marked(text), "{text}");
+        }
+        for text in [
+            "知识库",
+            "a@knowledge.com",
+            "@knowledge-team hi",
+            "@knowledges",
+        ] {
+            assert!(!marked(text), "{text}");
         }
     }
 }

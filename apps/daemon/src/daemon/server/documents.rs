@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::{json, Value};
 
 use crate::config::{global_team_store::sync_content_root, layout};
-use crate::documents_search::{self, MAX_EXTRACT_BYTES};
+use crate::documents_search::{self, MAX_BODY_CHARS, MAX_EXTRACT_BYTES};
 use crate::knowledge::read_offset;
 use crate::knowledge::text_match::{self, Text};
 use crate::sync::oss::crypto::sha256_hex;
@@ -297,6 +297,23 @@ fn read_text_file(path: &Path) -> Result<String, &'static str> {
 struct Content {
     text: String,
     hash: String,
+    /// What `text` lacks, for the model to read. `None` when it is all there.
+    incomplete: Option<String>,
+}
+
+fn missing_text(truncated: bool, unread_pages: usize) -> Option<String> {
+    let mut parts = Vec::new();
+    if truncated {
+        parts.push(format!(
+            "only the first {MAX_BODY_CHARS} characters of this file can be read; it goes on after them"
+        ));
+    }
+    if unread_pages > 0 {
+        parts.push(format!(
+            "{unread_pages} page(s) have text in a font that could not be read"
+        ));
+    }
+    (!parts.is_empty()).then(|| parts.join("; "))
 }
 
 fn read_office_file(sync_path: &str, abs: &Path) -> Result<Content, &'static str> {
@@ -304,13 +321,14 @@ fn read_office_file(sync_path: &str, abs: &Path) -> Result<Content, &'static str
     if bytes.len() as u64 > MAX_EXTRACT_BYTES {
         return Err("too_large");
     }
-    let text = documents_search::extract_bytes(sync_path, &bytes).body;
-    if text.trim().is_empty() {
+    let extracted = documents_search::extract_bytes(sync_path, &bytes);
+    if extracted.body.trim().is_empty() {
         return Err("no_text");
     }
     Ok(Content {
-        text,
+        text: extracted.body,
         hash: sha256_hex(&bytes),
+        incomplete: missing_text(extracted.truncated, extracted.unread_pages),
     })
 }
 
@@ -321,6 +339,7 @@ fn read_content(sync_path: &str, abs: &Path) -> Result<Content, &'static str> {
     read_text_file(abs).map(|text| Content {
         hash: sha256_hex(text.as_bytes()),
         text,
+        incomplete: None,
     })
 }
 
@@ -399,13 +418,18 @@ async fn fetch_for_search(
     skipped
 }
 
-/// Extracted text of every PDF and Office file on this device, by sync path.
+/// Extracted text of every PDF and Office file on this device, by sync path,
+/// and whether that is all of them.
 ///
 /// From the persisted index: extracting a library's worth of PDFs again on
-/// each search would take minutes.
-async fn office_contents(team_id: &str, catalog: &[CatalogEntry]) -> HashMap<String, Content> {
+/// each search would take minutes. While it is being built, the files it has
+/// not come to are missing here.
+async fn office_contents(
+    team_id: &str,
+    catalog: &[CatalogEntry],
+) -> (HashMap<String, Content>, bool) {
     if !catalog.iter().any(|e| is_office_path(&e.path)) {
-        return HashMap::new();
+        return (HashMap::new(), true);
     }
     let team = team_id.to_string();
     let index = tokio::task::spawn_blocking(move || {
@@ -413,17 +437,27 @@ async fn office_contents(team_id: &str, catalog: &[CatalogEntry]) -> HashMap<Str
     })
     .await;
     match index {
-        Ok(Ok(entries)) => entries
-            .into_iter()
-            .map(|(path, hash, text)| (path, Content { text, hash }))
-            .collect(),
+        Ok(Ok((texts, finished))) => {
+            let contents = texts
+                .into_iter()
+                .map(|t| {
+                    let content = Content {
+                        incomplete: missing_text(t.truncated, t.unread_pages),
+                        text: t.text,
+                        hash: t.hash,
+                    };
+                    (t.path, content)
+                })
+                .collect();
+            (contents, finished)
+        }
         Ok(Err(e)) => {
             tracing::warn!(error = %e, "documents index unavailable; searching text files only");
-            HashMap::new()
+            (HashMap::new(), true)
         }
         Err(e) => {
             tracing::warn!(error = %e, "documents index task failed");
-            HashMap::new()
+            (HashMap::new(), true)
         }
     }
 }
@@ -473,7 +507,7 @@ async fn search(team_id: &str, payload: &Value, fetcher: &dyn DocumentFetcher) -
     let library_exists =
         sync_content_root(team_id).join("documents").exists() || !catalog.is_empty();
     let catalog = scoped(catalog);
-    let mut office = office_contents(team_id, &catalog).await;
+    let (mut office, index_finished) = office_contents(team_id, &catalog).await;
 
     let no_headings = Text::new("");
     let mut hits = Vec::new();
@@ -485,10 +519,11 @@ async fn search(team_id: &str, payload: &Value, fetcher: &dyn DocumentFetcher) -
         } else if !on_disk {
             Err(None)
         } else if is_office_path(&entry.path) {
-            office
-                .remove(&entry.path)
-                .filter(|c| !c.text.trim().is_empty())
-                .ok_or(Some("no_text"))
+            match office.remove(&entry.path) {
+                Some(c) if !c.text.trim().is_empty() => Ok(c),
+                None if !index_finished => Err(Some("indexing")),
+                _ => Err(Some("no_text")),
+            }
         } else {
             read_content(&entry.path, &abs).map_err(|r| (r != "not_found").then_some(r))
         };
@@ -498,6 +533,10 @@ async fn search(team_id: &str, payload: &Value, fetcher: &dyn DocumentFetcher) -
         };
         if let Some(reason) = unread {
             skipped.push(json!({ "path": entry.path, "reason": reason }));
+        }
+        let incomplete = content.as_ref().and_then(|c| c.incomplete.clone());
+        if let Some(detail) = &incomplete {
+            skipped.push(json!({ "path": entry.path, "reason": "partly_read", "detail": detail }));
         }
 
         let title = title_of(&entry.path, content.as_ref().map(|c| c.text.as_str()));
@@ -530,6 +569,7 @@ async fn search(team_id: &str, payload: &Value, fetcher: &dyn DocumentFetcher) -
                 "citation": entry.path,
                 "contentAvailable": content.is_some(),
                 "contentHash": content.map(|c| c.hash),
+                "incomplete": incomplete,
             }),
         ));
     }
@@ -541,7 +581,7 @@ async fn search(team_id: &str, payload: &Value, fetcher: &dyn DocumentFetcher) -
     let complete = skipped.iter().all(|s| {
         !matches!(
             s.get("reason").and_then(Value::as_str),
-            Some("fetch_budget" | "fetch_failed" | "fetch_timeout")
+            Some("fetch_budget" | "fetch_failed" | "fetch_timeout" | "indexing")
         )
     });
     let skipped_total = skipped.len();
@@ -678,10 +718,12 @@ async fn read(team_id: &str, payload: &Value, fetcher: &dyn DocumentFetcher) -> 
             "title": title,
             "citation": path,
             "content": part.text,
-            "truncated": part.next_offset.is_some(),
+            // The last part of a file whose text was cut is not its end.
+            "truncated": part.next_offset.is_some() || content.incomplete.is_some(),
             "nextOffset": part.next_offset,
             "totalChars": part.total_chars,
             "contentHash": content.hash,
+            "incomplete": content.incomplete,
         }));
     }
 
@@ -1119,6 +1161,35 @@ mod tests {
         assert_eq!(chunk["truncated"], true);
         assert_eq!(chunk["nextOffset"], 4);
         assert_eq!(chunk["contentHash"], hit["contentHash"]);
+    }
+
+    #[tokio::test]
+    async fn the_end_of_a_cut_file_is_not_the_end_of_the_file() {
+        let fx = Fixture::new();
+        let bytes = docx(&"住宿上限".repeat(MAX_BODY_CHARS / 4 + 1));
+        fx.materialize("documents/long.docx", &bytes);
+        let mut state = empty_state();
+        state
+            .files
+            .insert("documents/long.docx".into(), file_state(bytes.len() as u64));
+        fx.write_state(&state);
+
+        let read = run(
+            json!({ "action": "read", "sourceRef": "documents/long.docx",
+                    "offset": MAX_BODY_CHARS - 4 }),
+            &NoFetch,
+        )
+        .await;
+        let chunk = &read["result"]["chunks"][0];
+        assert_eq!(chunk["nextOffset"], Value::Null, "{read}");
+        assert_eq!(chunk["truncated"], true, "{read}");
+        assert!(chunk["incomplete"].as_str().unwrap().contains("200000"));
+
+        let search = run(json!({ "action": "search", "query": "餐补" }), &NoFetch).await;
+        assert_eq!(
+            search["result"]["skipped"][0]["reason"], "partly_read",
+            "{search}"
+        );
     }
 
     /// The index holds every file on disk. Only the catalog decides what this

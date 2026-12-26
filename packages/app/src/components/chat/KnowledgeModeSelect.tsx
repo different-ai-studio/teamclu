@@ -33,12 +33,13 @@ export function KnowledgeModeSelect({
   const load = useSessionKnowledgeModeStore((s) => s.load)
   const setMode = useSessionKnowledgeModeStore((s) => s.setMode)
 
-  React.useEffect(() => {
+  const refresh = React.useCallback(() => {
     if (!sessionId || isSoloBuild()) return
     load(sessionId).catch((error) => {
       console.warn('[KnowledgeModeSelect] load failed:', error)
     })
   }, [sessionId, load])
+  React.useEffect(refresh, [refresh])
 
   // Unknown (offline, or a server without the setting) shows nothing rather
   // than a guess.
@@ -69,7 +70,8 @@ export function KnowledgeModeSelect({
   }
 
   return (
-    <DropdownMenu>
+    // Anyone in the session can switch it, so opening the menu asks again.
+    <DropdownMenu onOpenChange={(open) => open && refresh()}>
       <DropdownMenuTrigger asChild>
         <PromptInputButton
           type="button"

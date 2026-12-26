@@ -1668,7 +1668,8 @@
     "placeholder": "搜索资料库文件名和正文...",
     "searching": "正在搜索资料库…",
     "empty": "没有匹配的资料",
-    "failed": "资料库搜索失败"
+    "failed": "资料库搜索失败",
+    "indexing": "正在读取文件正文，结果可能不全，稍后再搜一次"
   },
   "sessions": {
     "list": {

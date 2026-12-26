@@ -1258,6 +1258,8 @@ export interface DocumentsSearchHit {
 export interface DocumentsSearchResponse {
   results: DocumentsSearchHit[]
   indexed: number
+  /** Some files are still being read and match by name only. */
+  indexing?: boolean
   query: string
 }
 

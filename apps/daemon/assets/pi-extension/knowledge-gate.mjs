@@ -32,11 +32,21 @@ export function withoutKnowledgeMark(prompt) {
   return at < 0 ? prompt : prompt.slice(0, at).trimEnd();
 }
 
+/** Text of a pi message: a string, or a list of parts. */
+export function messageText(message) {
+  const content = message?.content;
+  if (!Array.isArray(content)) return String(content ?? "");
+  return content
+    .filter((part) => part?.type === "text")
+    .map((part) => part.text)
+    .join("\n");
+}
+
 export function createKnowledgeGate() {
   /** Last reported mode. A failed fetch leaves it alone, so a session that was
    *  switched off does not come back on while offline. */
   const modes = new Map();
-  /** Sessions whose running turn asked for the library. */
+  /** Sessions whose latest user message asked for the library. */
   const requested = new Set();
 
   const isOff = (sessionId) => Boolean(sessionId) && modes.get(sessionId) === "off";
@@ -46,7 +56,9 @@ export function createKnowledgeGate() {
     setMode(sessionId, mode) {
       if (sessionId && (mode === "auto" || mode === "off")) modes.set(sessionId, mode);
     },
-    startTurn(sessionId, prompt) {
+    /** Called with every user message as it reaches the model. One sent while the
+     *  agent is answering joins the running turn, and is the latest request. */
+    onUserMessage(sessionId, prompt) {
       if (!sessionId) return;
       if (String(prompt ?? "").includes(KNOWLEDGE_REQUESTED_MARK)) requested.add(sessionId);
       else requested.delete(sessionId);

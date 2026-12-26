@@ -29,6 +29,12 @@ describe('session knowledge mode', () => {
     await expect(saving).rejects.toThrow('403')
     expect(store().bySession.b).toBe('auto')
   })
+  it('saves a choice that only looks unchanged here', async () => {
+    useSessionKnowledgeModeStore.setState({ bySession: { d: 'auto' } })
+    sessions.setSessionKnowledgeMode.mockResolvedValue(undefined)
+    await store().setMode('d', 'auto')
+    expect(sessions.setSessionKnowledgeMode).toHaveBeenCalledWith('d', 'auto')
+  })
   it('does not let a slow load undo a newer choice', async () => {
     let answer!: (row: unknown) => void
     sessions.getSession.mockReturnValue(new Promise((resolve) => (answer = resolve)))

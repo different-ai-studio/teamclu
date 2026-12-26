@@ -651,8 +651,8 @@ pub struct SourceChanges {
 }
 
 /// `current`: the sources that exist now; `None` where the bytes are not on this
-/// machine. `reviewed`: what the last run on this machine looked at, or `None`
-/// when that run happened elsewhere, in which case new files cannot be told from
+/// machine. `reviewed`: what the last run on this machine dealt with, without the
+/// sources its compiler failed on, or `None` when that run happened elsewhere, in which case new files cannot be told from
 /// ones that run refused.
 fn count_source_changes(
     current: &SourceHashes,

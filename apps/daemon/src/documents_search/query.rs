@@ -31,6 +31,8 @@ pub struct SearchHit {
 pub struct SearchResponse {
     pub results: Vec<SearchHit>,
     pub indexed: usize,
+    /// Some files are still being read and match by name only.
+    pub indexing: bool,
     pub query: String,
 }
 
@@ -50,6 +52,7 @@ pub fn search_index(
         return SearchResponse {
             results: Vec::new(),
             indexed: entries.len(),
+            indexing: false,
             query: query.to_string(),
         };
     }
@@ -65,6 +68,7 @@ pub fn search_index(
     SearchResponse {
         results: hits,
         indexed: entries.len(),
+        indexing: false,
         query: query.to_string(),
     }
 }
@@ -204,6 +208,8 @@ mod tests {
             materialized,
             extractor: "utf8".into(),
             body: body.into(),
+            truncated: false,
+            unread_pages: 0,
         }
     }
 

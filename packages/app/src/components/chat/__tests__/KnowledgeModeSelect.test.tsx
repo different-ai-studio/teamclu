@@ -38,6 +38,14 @@ describe('KnowledgeModeSelect', () => {
     expect(mocks.setSessionKnowledgeMode).toHaveBeenCalledWith('s2', 'off')
     expect(screen.getByTestId('knowledge-mode-trigger')).toHaveTextContent('知识库 · 关闭')
   })
+  it('shows what someone else chose once the menu is opened', async () => {
+    render(<KnowledgeModeSelect sessionId="s4" />)
+    const trigger = await screen.findByTestId('knowledge-mode-trigger')
+    expect(trigger).toHaveTextContent('知识库 · 自动')
+    mocks.getSession.mockResolvedValue({ knowledge_mode: 'off' })
+    await userEvent.click(trigger)
+    await waitFor(() => expect(trigger).toHaveTextContent('知识库 · 关闭'))
+  })
   it('goes back and says so when saving fails', async () => {
     mocks.setSessionKnowledgeMode.mockRejectedValue(new Error('offline'))
     render(<KnowledgeModeSelect sessionId="s3" />)

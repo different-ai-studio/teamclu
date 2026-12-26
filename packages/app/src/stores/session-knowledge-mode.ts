@@ -27,7 +27,8 @@ export const useSessionKnowledgeModeStore = create<SessionKnowledgeModeState>((s
   },
   setMode: async (sessionId, mode) => {
     const previous = get().bySession[sessionId]
-    if (previous === mode) return
+    // Sent even when it looks unchanged: someone else may have switched it since
+    // this was loaded.
     const revision = (revisions.get(sessionId) ?? 0) + 1
     revisions.set(sessionId, revision)
     set({ bySession: { ...get().bySession, [sessionId]: mode } })

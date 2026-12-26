@@ -53,19 +53,20 @@ const CJK_NOISE: &[&str] = &[
     "我们",
     "你们",
     "咱们",
-    "谁",
-    "吗",
-    "呢",
-    "吧",
-    "啊",
-    "的",
-    "了",
-    "我",
-    "你",
-    "要",
-    "有",
-    "是",
-    "在",
+];
+
+/// Single characters that say nothing by themselves. They also occur inside
+/// real words, so they are only dropped where `KEPT_WORDS` does not cover them.
+const CJK_PARTICLES: &[char] = &[
+    '谁', '吗', '呢', '吧', '啊', '的', '了', '我', '你', '要', '有', '是', '在',
+];
+
+/// Words that contain a particle and must survive it.
+const KEPT_WORDS: &[&str] = &[
+    "要求", "要点", "要素", "要件", "主要", "重要", "必要", "摘要", "纪要", "概要", "简要", "有效",
+    "有限", "有关", "有偿", "有权", "有害", "有机", "所有", "现有", "拥有", "持有", "占有", "专有",
+    "私有", "公有", "共有", "自有", "特有", "国有", "在职", "在线", "在途", "在岗", "在校", "在建",
+    "在库", "在籍", "存在", "内在", "潜在", "目的", "标的", "了解", "是非", "我司", "我方",
 ];
 
 const LATIN_NOISE: &[&str] = &[
@@ -116,8 +117,20 @@ impl Text {
         }
     }
 
+    /// `b端` is not in `web端`, nor `5天` in `15天`: a needle that runs from
+    /// letters or digits into CJK has to start where the word does.
     pub(crate) fn contains(&self, needle: &str) -> bool {
-        self.folded.contains(needle)
+        let latin_start = needle.starts_with(|c: char| c.is_ascii_alphanumeric());
+        if !latin_start || !needle.chars().any(is_cjk) {
+            return self.folded.contains(needle);
+        }
+        self.folded
+            .match_indices(needle)
+            .any(|(at, _)| !self.folded[..at].ends_with(|c: char| c.is_ascii_alphanumeric()))
+    }
+
+    fn has(&self, piece: &Piece) -> bool {
+        self.contains(&piece.text) || piece.spaced.as_ref().is_some_and(|s| self.contains(s))
     }
 
     fn count(&self, needle: &str, cap: usize) -> usize {
@@ -146,31 +159,111 @@ pub(crate) enum Hit {
     Exact,
 }
 
+/// Part of a term, looked for as it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Piece {
+    text: String,
+    /// `b 端` for `b端`: people write both.
+    spaced: Option<String>,
+}
+
+impl Piece {
+    fn new(text: impl Into<String>) -> Self {
+        let text = text.into();
+        let mut spaced = String::new();
+        let mut last: Option<char> = None;
+        for c in text.chars() {
+            if last.is_some_and(|last| is_cjk(last) != is_cjk(c)) {
+                spaced.push(' ');
+            }
+            spaced.push(c);
+            last = Some(c);
+        }
+        let spaced = (spaced != text).then_some(spaced);
+        Self { text, spaced }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Term {
     /// The term as typed, folded.
     exact: String,
     /// Words that must all be present for a piece-wise match.
-    words: Vec<String>,
+    words: Vec<Piece>,
     /// Overlapping CJK character pairs; most of them must be present.
-    pairs: Vec<String>,
+    pairs: Vec<Piece>,
+    /// Say how close a page is, and never that it matches: the `api` of `api层`.
+    hints: Vec<Piece>,
 }
 
 impl Term {
     fn new(run: &str) -> Self {
-        let mut words = Vec::new();
-        let mut pairs = Vec::new();
+        // `None` is where a question word was: what stood on either side of it
+        // was not one word.
+        let mut parts: Vec<Option<(bool, String)>> = Vec::new();
         for (cjk, segment) in script_segments(run) {
             if cjk {
-                push_pairs(&segment, &mut pairs);
+                parts.extend(
+                    subject_parts(&segment)
+                        .into_iter()
+                        .map(|p| p.map(|p| (true, p))),
+                );
             } else {
-                push_words(&segment, &mut words);
+                parts.push(Some((false, segment)));
             }
+        }
+        let mut words = Vec::new();
+        let mut pairs = Vec::new();
+        let mut hints = Vec::new();
+        let mut singles = Vec::new();
+        for (i, part) in parts.iter().enumerate() {
+            let Some((cjk, segment)) = part else {
+                continue;
+            };
+            if *cjk {
+                push_pairs(segment, &mut pairs);
+                if segment.chars().count() == 1 {
+                    singles.push(segment);
+                }
+                continue;
+            }
+            let beside = |at: Option<usize>| match at.and_then(|at| parts.get(at)) {
+                Some(Some((true, beside))) => Some(beside.as_str()),
+                _ => None,
+            };
+            // A lone letter or digit is on every page, and a lone character
+            // makes no pair, so `B端` and `30天` are matched as written.
+            let lone = segment.chars().count() == 1;
+            let after = beside(Some(i + 1))
+                .filter(|s| lone || s.chars().count() == 1)
+                .and_then(|s| s.chars().next());
+            let before = beside(i.checked_sub(1))
+                .filter(|_| lone && after.is_none())
+                .and_then(|s| s.chars().last());
+            if after.is_none() && before.is_none() {
+                push_words(segment, &mut words);
+                continue;
+            }
+            let glued: String = before
+                .into_iter()
+                .chain(segment.chars())
+                .chain(after)
+                .collect();
+            push_piece(&glued, &mut words);
+            if !lone {
+                push_words(segment, &mut hints);
+            }
+        }
+        // `税` alone is the subject. Beside other words it is left out: the 请
+        // of 年假怎么请 is not on a page about 年假申请.
+        if words.is_empty() && pairs.is_empty() {
+            singles.into_iter().for_each(|s| push_piece(s, &mut words));
         }
         Self {
             exact: run.to_string(),
             words,
             pairs,
+            hints,
         }
     }
 
@@ -180,7 +273,7 @@ impl Term {
             || (self.words.is_empty() && self.pairs.is_empty())
     }
 
-    fn pieces(&self) -> impl Iterator<Item = &String> {
+    fn pieces(&self) -> impl Iterator<Item = &Piece> {
         self.words.iter().chain(self.pairs.iter())
     }
 
@@ -189,7 +282,7 @@ impl Term {
         if total == 0 {
             return 0.0;
         }
-        self.pieces().filter(|p| text.contains(p)).count() as f32 / total as f32
+        self.pieces().filter(|p| text.has(p)).count() as f32 / total as f32
     }
 
     /// Match against a page seen as several texts (title, body, path): a piece
@@ -198,7 +291,7 @@ impl Term {
         if texts.iter().any(|t| t.contains(&self.exact)) {
             return Hit::Exact;
         }
-        let has = |p: &String| texts.iter().any(|t| t.contains(p));
+        let has = |p: &Piece| texts.iter().any(|t| t.has(p));
         if self.words.is_empty() && self.pairs.is_empty() {
             return Hit::None;
         }
@@ -272,7 +365,13 @@ fn script_segments(run: &str) -> Vec<(bool, String)> {
     out
 }
 
-fn push_words(segment: &str, words: &mut Vec<String>) {
+fn push_piece(text: &str, pieces: &mut Vec<Piece>) {
+    if !pieces.iter().any(|p| p.text == text) {
+        pieces.push(Piece::new(text));
+    }
+}
+
+fn push_words(segment: &str, words: &mut Vec<Piece>) {
     let parts: Vec<&str> = segment
         .split(|c: char| !is_word(c))
         .filter(|p| !p.is_empty())
@@ -283,32 +382,61 @@ fn push_words(segment: &str, words: &mut Vec<String>) {
         && parts
             .iter()
             .all(|p| p.chars().count() >= 2 && p.chars().any(char::is_alphabetic));
-    let mut push = |word: &str| {
-        if !words.iter().any(|w| w == word) {
-            words.push(word.to_string());
-        }
-    };
     if splits {
-        parts.into_iter().for_each(&mut push);
+        parts.into_iter().for_each(|part| push_piece(part, words));
     } else {
-        push(segment);
+        push_piece(segment, words);
     }
 }
 
-fn push_pairs(segment: &str, pairs: &mut Vec<String>) {
+fn push_pairs(part: &str, pairs: &mut Vec<Piece>) {
+    let chars: Vec<char> = part.chars().collect();
+    for pair in chars.windows(2) {
+        push_piece(&pair.iter().collect::<String>(), pairs);
+    }
+}
+
+/// A run of CJK text without its question words; `None` marks where one was.
+fn subject_parts(segment: &str) -> Vec<Option<String>> {
     let mut rest = segment.to_string();
     for noise in CJK_NOISE {
         rest = rest.replace(noise, " ");
     }
-    for part in rest.split(' ') {
+    let mut out = Vec::new();
+    for (n, part) in rest.split(' ').enumerate() {
+        if n > 0 {
+            out.push(None);
+        }
         let chars: Vec<char> = part.chars().collect();
-        for pair in chars.windows(2) {
-            let pair: String = pair.iter().collect();
-            if !pairs.contains(&pair) {
-                pairs.push(pair);
+        let mut kept = vec![false; chars.len()];
+        for word in KEPT_WORDS {
+            for (at, found) in part.match_indices(word) {
+                let from = part[..at].chars().count();
+                kept[from..from + found.chars().count()].fill(true);
             }
         }
+        // A two-character word the list does not have: 有价, 在案.
+        if let [first, second] = chars[..] {
+            if matches!(first, '要' | '有' | '是' | '在') && !CJK_PARTICLES.contains(&second) {
+                kept.fill(true);
+            }
+        }
+        let mut word = String::new();
+        for (c, kept) in chars.into_iter().zip(kept) {
+            if kept || !CJK_PARTICLES.contains(&c) {
+                word.push(c);
+                continue;
+            }
+            if !word.is_empty() {
+                out.push(Some(std::mem::take(&mut word)));
+            }
+            out.push(None);
+        }
+        if !word.is_empty() {
+            out.push(Some(word));
+        }
     }
+    out
 }
 
 /// How much of the query a page meets. Better first.
@@ -381,8 +509,8 @@ pub(crate) fn score(
     if tier == Tier::Near {
         found = terms
             .iter()
-            .flat_map(Term::pieces)
-            .map(|piece| texts.iter().any(|t| t.contains(piece)))
+            .flat_map(|term| term.pieces().chain(&term.hints))
+            .map(|piece| texts.iter().any(|t| t.has(piece)))
             .collect();
         if !found.contains(&true) {
             return None;
@@ -408,7 +536,28 @@ const MIN_NEAR_COVERAGE: f32 = 0.25;
 /// has not written this down". So when no page has most of the query, the few
 /// closest ones are returned, and marked. Closeness counts rare words for more:
 /// sharing `OKR` says something, sharing `申请` does not.
+///
+/// A table of contents names every subject, so it often is the only page with
+/// all of a query. It does not decide the tier: it comes after the pages that
+/// have the content, and alone only when there are none.
 pub(crate) fn rank<T>(hits: &mut Vec<(Score, T)>, pages: usize) -> bool {
+    let (mut contents, mut listings): (Vec<_>, Vec<_>) = std::mem::take(hits)
+        .into_iter()
+        .partition(|(score, _)| score.factor >= 1.0);
+    let partial = rank_tier(&mut contents, pages);
+    let Some(best) = contents.first().map(|(score, _)| score.tier) else {
+        let partial = rank_tier(&mut listings, pages);
+        *hits = listings;
+        return partial;
+    };
+    listings.retain(|(score, _)| score.tier <= best);
+    rank_tier(&mut listings, pages);
+    contents.append(&mut listings);
+    *hits = contents;
+    partial
+}
+
+fn rank_tier<T>(hits: &mut Vec<(Score, T)>, pages: usize) -> bool {
     let Some(best) = hits.iter().map(|(score, _)| score.tier).min() else {
         return false;
     };
@@ -465,7 +614,10 @@ pub(crate) fn locate(terms: &[Term], body: &Text, skip: usize) -> Option<(usize,
         if body.contains(&term.exact) {
             needles.push(&term.exact);
         } else {
-            needles.extend(term.pieces().map(String::as_str));
+            needles.extend(term.pieces().map(|piece| match &piece.spaced {
+                Some(spaced) if !body.contains(&piece.text) => spaced.as_str(),
+                _ => piece.text.as_str(),
+            }));
         }
     }
     let from = body.byte_index(skip);
@@ -615,6 +767,64 @@ mod tests {
         assert!(hit("渠道接入流程", "渠道的接入流程如下"));
         assert!(!hit("年假怎么请", "报销需要发票"));
         assert!(!hit("报销标准是多少", "请假标准"));
+    }
+
+    #[test]
+    fn a_word_is_not_taken_for_a_particle() {
+        for (query, page) in [
+            ("报销 要求", "报销流程"),
+            ("报销要求", "报销流程"),
+            ("在职 证明", "收入证明"),
+            ("报销 税", "报销流程"),
+        ] {
+            assert_ne!(tier(query, page), Some(Tier::Complete), "{query}");
+        }
+        assert_eq!(tier("报销 要求", "报销的要求"), Some(Tier::Complete));
+        assert_eq!(tier("报销 税", "报销时税怎么算"), Some(Tier::Complete));
+        // Between other words it still is one.
+        assert!(hit("年假有几天", "年假共几天"));
+        assert!(hit("加班要审批吗", "加班审批"));
+    }
+
+    #[test]
+    fn a_letter_or_digit_beside_one_character_is_matched_as_written() {
+        assert_ne!(tier("B端 定价", "定价见 web 页面"), Some(Tier::Complete));
+        assert_ne!(tier("B端 定价", "Web端定价"), Some(Tier::Complete));
+        assert_ne!(tier("B端定价", "定价见 web 页面"), Some(Tier::Complete));
+        assert_ne!(tier("年假 5天", "年假 15天"), Some(Tier::Complete));
+        for page in ["B端定价", "B 端的定价"] {
+            assert_eq!(tier("B端 定价", page), Some(Tier::Complete), "{page}");
+        }
+        assert!(hit("v2接口", "接口 v2 说明"));
+        assert_eq!(tier("API层", "the api gateway"), Some(Tier::Near));
+    }
+
+    #[test]
+    fn a_table_of_contents_does_not_push_out_the_pages_it_lists() {
+        let empty = Text::new("");
+        let terms = parse_query("入职 报销");
+        let ranked = |pages: &[(&str, f32)]| {
+            let mut hits: Vec<(Score, usize)> = pages
+                .iter()
+                .enumerate()
+                .filter_map(|(n, (page, factor))| {
+                    let mut s = score(&terms, &empty, &empty, &Text::new(page), None)?;
+                    s.factor = *factor;
+                    Some((s, n))
+                })
+                .collect();
+            let partial = rank(&mut hits, pages.len());
+            (
+                hits.into_iter().map(|(_, n)| n).collect::<Vec<_>>(),
+                partial,
+            )
+        };
+        let toc = ("入职 报销", 0.4);
+        let (order, partial) = ranked(&[toc, ("入职", 1.0), ("报销", 1.0)]);
+        assert_eq!(order, [1, 2, 0]);
+        assert!(partial);
+        assert_eq!(ranked(&[toc, ("入职和报销", 1.0)]), (vec![1, 0], false));
+        assert_eq!(ranked(&[toc]), (vec![0], false));
     }
 
     #[test]

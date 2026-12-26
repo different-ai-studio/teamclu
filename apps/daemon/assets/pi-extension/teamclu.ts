@@ -70,6 +70,7 @@ import * as path from "node:path";
 import {
   createKnowledgeGate,
   KNOWLEDGE_OFF_PROMPT,
+  messageText,
   withoutKnowledgeMark,
 } from "./knowledge-gate.mjs";
 import { isReadonlyAutoAllowed } from "./readonly-allow.mjs";
@@ -2365,7 +2366,7 @@ export default async function (pi: ExtensionAPI) {
         ? await fetchSessionPromptAppend(backendSessionId)
         : undefined;
 
-      knowledgeGate.startTurn(backendSessionId, event.prompt);
+      knowledgeGate.onUserMessage(backendSessionId, event.prompt);
       const extra = [
         append,
         KNOWLEDGE_VAULT_PROMPT,
@@ -2383,6 +2384,17 @@ export default async function (pi: ExtensionAPI) {
         return undefined;
       }
       throw e;
+    }
+  });
+
+  // A message sent while the agent is answering is steered into the running
+  // turn. pi fires no before_agent_start for it, only this.
+  pi.on("message_start", async (event, ctx) => {
+    if (event.message?.role !== "user") return;
+    try {
+      knowledgeGate.onUserMessage(backendSessionIdFromContext(ctx), messageText(event.message));
+    } catch (e) {
+      if (!isStaleExtensionCtxError(e)) throw e;
     }
   });
 
