@@ -454,6 +454,38 @@ export function readActionWrite(raw: unknown): ActionWrite {
   };
 }
 
+export type ReadTest = {
+  connectionId: string | null;
+  connection: ConnectionWrite | null;
+  readRequest: RequestTemplate;
+  params: Record<string, string | number>;
+};
+
+/** A dry run of one read: a saved connection, or one that is not saved yet. */
+export function readReadTest(raw: unknown): ReadTest {
+  if (!isObject(raw)) bad("body must be an object");
+  if ((raw.connectionId === undefined) === (raw.connection === undefined)) {
+    bad("exactly one of connectionId and connection is required");
+  }
+  if (raw.connectionId !== undefined && (typeof raw.connectionId !== "string" || !UUID_RE.test(raw.connectionId))) {
+    bad("connectionId must be a uuid");
+  }
+  if (!Array.isArray(raw.params) || raw.params.length > MAX_PARAMS) bad(`params must be an array of at most ${MAX_PARAMS}`);
+  const schema = raw.params.map(readParamField);
+  const names = new Set(schema.map((p) => p.name));
+  if (names.size !== schema.length) bad("param names must be unique");
+  const required = new Set(schema.filter((p) => p.required).map((p) => p.name));
+  const readRequest = readTemplate(raw.readRequest, "readRequest", names, required);
+  // The new values are not known yet, so only the params the read uses count.
+  const used = new Set(placeholders(readRequest.path));
+  return {
+    connectionId: raw.connectionId === undefined ? null : (raw.connectionId as string),
+    connection: raw.connection === undefined ? null : readConnectionWrite(raw.connection, { requireSecret: true }),
+    readRequest,
+    params: readParams(schema.filter((p) => used.has(p.name)), raw.values),
+  };
+}
+
 export function readConnectionWrite(raw: unknown, opts: { requireSecret: boolean }): ConnectionWrite {
   if (!isObject(raw)) bad("body must be an object");
   let url: URL;
@@ -568,6 +600,52 @@ export function pickFields(fields: Record<string, string>, json: unknown): Recor
     out[key] = v === undefined ? null : v;
   }
   return out;
+}
+
+const MAX_FIELD_DEPTH = 4;
+
+function pathsEndingIn(json: unknown, leaf: string, prefix: string[] = []): string[] {
+  if (!isObject(json) || prefix.length >= MAX_FIELD_DEPTH) return [];
+  const out: string[] = [];
+  for (const [key, value] of Object.entries(json)) {
+    if (!/^[A-Za-z0-9_]+$/.test(key)) continue;
+    const path = [...prefix, key];
+    if (key === leaf) out.push(path.join("."));
+    out.push(...pathsEndingIn(value, leaf, path));
+  }
+  return out;
+}
+
+function hasPath(json: unknown, path: string): boolean {
+  let v: unknown = json;
+  for (const part of path.split(".")) {
+    if (!isObject(v) || !Object.hasOwn(v, part)) return false;
+    v = v[part];
+  }
+  return true;
+}
+
+/**
+ * Where each field really is in the answer. Business systems often wrap the
+ * record (`{ data: { phone } }`); a field that is absent at its path but has
+ * exactly one match by name is found there. Anything ambiguous is missing.
+ */
+export function locateFields(
+  fields: Record<string, string>,
+  json: unknown,
+): { fields: Record<string, string>; missing: string[] } {
+  const out: Record<string, string> = {};
+  const missing: string[] = [];
+  for (const [key, path] of Object.entries(fields)) {
+    if (hasPath(json, path)) {
+      out[key] = path;
+      continue;
+    }
+    const found = pathsEndingIn(json, path.split(".").pop() ?? path);
+    out[key] = found.length === 1 ? found[0] : path;
+    if (found.length !== 1) missing.push(key);
+  }
+  return { fields: out, missing };
 }
 
 export function stableJson(value: unknown): string {

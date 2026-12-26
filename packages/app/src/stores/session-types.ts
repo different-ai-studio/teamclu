@@ -172,6 +172,7 @@ export interface SkillApprovalView {
   actionName: string;
   status: string;
   params: Record<string, string | number>;
+  paramLabels?: Record<string, string>;
   beforeValues: Record<string, unknown>;
   reason: string;
 }

@@ -109,6 +109,11 @@ const DYNAMIC_PREFIXES = [
   'settings.providerKeys.class.',
   // Team gateway tier detail in the shared model picker, keyed by default|pro|max.
   'chat.agentSelector.teamTier.',
+  // Keyed by CurlImportErrorCode, and by the body key / path resource of a pasted
+  // request (ApprovalActionWizard.tsx).
+  'settings.approvalActions.import.',
+  'settings.approvalActions.fieldNames.',
+  'settings.approvalActions.resourceNames.',
 ]
 // i18next plural/context suffixes resolve from the base key at runtime.
 const PLURAL_SUFFIX = /_(plural|one|two|few|many|other|zero|\d+)$/

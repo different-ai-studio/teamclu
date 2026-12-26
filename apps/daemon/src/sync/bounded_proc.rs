@@ -104,8 +104,39 @@ pub fn kill_process_tree(child: &mut Child) {
 
 #[cfg(not(unix))]
 pub fn kill_process_tree(child: &mut Child) {
+    kill_tree_by_pid(child.id());
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Kill `pid` and everything it spawned, without reaping it.
+///
+/// For callers that hold an async child. On Unix the process must have been
+/// started as the leader of its own group (`process_group(0)`).
+#[cfg(unix)]
+pub fn kill_tree_by_pid(pid: u32) {
+    if let Ok(pid) = i32::try_from(pid) {
+        if pid > 1 {
+            unsafe {
+                let _ = libc::kill(-pid, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+/// Windows has no process groups to signal; `taskkill /T` walks the tree. It
+/// has to run while the parent is still alive, because the tree is found
+/// through parent ids.
+#[cfg(not(unix))]
+pub fn kill_tree_by_pid(pid: u32) {
+    use crate::process_util::CommandNoWindow;
+    let _ = Command::new("taskkill")
+        .no_window()
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 #[cfg(test)]

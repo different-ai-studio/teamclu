@@ -2,21 +2,14 @@ import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { Loader2 } from 'lucide-react'
 import { getBackend } from '@/lib/backend'
+import { ApprovalChangeList } from '@/components/approvals/ApprovalChangeList'
 import { useActorDisplayName } from '@/hooks/use-actor-display-name'
 import { formatMessageBubbleTime } from '@/lib/ui/date-format'
+import { approvalChangeRows } from '@/lib/approvals/change-rows'
 import type { ApprovalRequest } from '@/lib/backend/cloud-api/approvals'
 import { useCurrentTeamStore } from '@/stores/current-team'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-
-function changeRows(request: ApprovalRequest): Array<{ key: string; before: string; after: string }> {
-  const keys = new Set([...Object.keys(request.beforeValues ?? {}), ...Object.keys(request.params ?? {})])
-  return [...keys].map((key) => ({
-    key,
-    before: request.beforeValues?.[key] == null ? '—' : String(request.beforeValues[key]),
-    after: request.params?.[key] == null ? '—' : String(request.params[key]),
-  }))
-}
 
 function Moment({ at }: { at: string }) {
   const time = formatMessageBubbleTime(at)
@@ -125,18 +118,9 @@ export function ApprovalsColumn() {
                 <p className="text-[13px] font-semibold">{item.actionName}</p>
                 <RequestFacts item={item} />
                 <p className="mt-1 text-[12px] text-muted-foreground">{item.reason || t('approvals.noReason', '无申请说明')}</p>
-                <dl className="mt-2 grid grid-cols-[fit-content(45%)_minmax(0,1fr)] gap-x-3 gap-y-1 text-[12px]">
-                  {changeRows(item).map((row) => (
-                    <React.Fragment key={row.key}>
-                      <dt className="text-muted-foreground">{row.key}</dt>
-                      <dd>
-                        <span className="font-mono text-[11px]">{row.before}</span>
-                        {' → '}
-                        <span className="font-mono text-[11px]">{row.after}</span>
-                      </dd>
-                    </React.Fragment>
-                  ))}
-                </dl>
+                <div className="mt-2">
+                  <ApprovalChangeList rows={approvalChangeRows(item)} />
+                </div>
                 <Input
                   className="mt-2"
                   aria-label={t('approvals.note', '审批说明')}

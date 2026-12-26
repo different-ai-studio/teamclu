@@ -46,6 +46,12 @@ describe("skill approvals in the message list", () => {
     expect(msg.skillApproval?.status).toBe("unknown");
   });
 
+  it("shows the admin's labels carried by the message", () => {
+    const [msg] = adaptTeamcluMessages([approvalMessage({ ...REQUEST, paramLabels: { phone: "手机号" } })]);
+    render(<SkillApprovalCard request={msg.skillApproval!} />);
+    expect(screen.getByText("手机号")).toBeInTheDocument();
+  });
+
   it("shows before and after, and tells the reader to check the business system", () => {
     render(<SkillApprovalCard request={REQUEST} />);
     expect(screen.getByTestId("skill-approval-card")).toBeInTheDocument();
