@@ -67,3 +67,38 @@ test('protected QA probe requires fresh samples across token renewal and three c
     { granted: [{ ...granted[0], thumbprint: 'z'.repeat(43) }, ...granted.slice(1)] },
   ]) assert.throws(() => verifyKongProbeEvidence({ ...evidence, ...patch }));
 });
+
+test('selective revocation denies only the removed caller and preserves the other caller identity', async t => {
+  const removed = { caller: 'first', username: 'first', password: 'fixture-a' };
+  const retained = { caller: 'second', username: 'second', password: 'fixture-b' };
+  let firstStatus = 200;
+  let secondStatus = 200;
+  let secondCaller = retained.caller;
+  const server = createServer((req, res) => {
+    const identity = [removed, retained].find(({ username, password }) =>
+      req.headers.authorization === 'Basic ' + Buffer.from(username + ':' + password).toString('base64'));
+    if (!identity) return res.writeHead(401).end();
+    const first = identity === removed;
+    res.writeHead(first ? firstStatus : secondStatus).end(JSON.stringify({
+      caller: first ? removed.caller : secondCaller, verified: true,
+    }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const config = {
+    origin: 'http://127.0.0.1:' + address.port,
+    host: 'direct-target.test', path: '/internal/api/v1/items', ...removed, retained,
+  };
+  assert.deepEqual(await verifyKongProxyPhase('both', config), [200, 200]);
+  await assert.rejects(verifyKongProxyPhase('selective', config), /expected 403, received 200/);
+  firstStatus = 403;
+  assert.deepEqual(await verifyKongProxyPhase('selective', config), [403, 200]);
+  secondStatus = 403;
+  await assert.rejects(verifyKongProxyPhase('selective', config), /expected 200, received 403/);
+  secondStatus = 200;
+  secondCaller = removed.caller;
+  await assert.rejects(verifyKongProxyPhase('selective', config), /Invalid caller proof/);
+});

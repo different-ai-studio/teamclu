@@ -1,13 +1,13 @@
 import { randomBytes } from 'node:crypto';
 import { request } from 'node:http';
 
-type Fixture = {
+type Credential = { caller: string; username: string; password: string };
+
+type Fixture = Credential & {
   origin: string;
   host: string;
   path: string;
-  caller: string;
-  username: string;
-  password: string;
+  retained?: Credential;
 };
 
 const checks = {
@@ -15,15 +15,20 @@ const checks = {
   granted: [['normal', 200], ['missing', 401], ['wrong', 401], ['method', 404], ['path', 404]],
   revoked: [['normal', 404], ['normal', 404], ['normal', 404]],
 } as const;
-type Mode = typeof checks[keyof typeof checks][number][0];
+const fixtureChecks = {
+  ...checks,
+  both: [['normal', 200], ['retained', 200]],
+  selective: [['normal', 403], ['retained', 200]],
+} as const;
+type Mode = typeof fixtureChecks[keyof typeof fixtureChecks][number][0];
 
-function checkPhase(value: string): asserts value is keyof typeof checks {
-  if (!Object.hasOwn(checks, value)) throw Error('Expected before, granted or revoked');
+function checkPhase(value: string): asserts value is keyof typeof fixtureChecks {
+  if (!Object.hasOwn(fixtureChecks, value)) throw Error('Unknown proxy fixture phase');
 }
 
 // No redirects, configurable remote address or use of the developer's App credentials.
-async function probe(fixture: Fixture, mode: Mode) {
-  const { host, path, origin, username, password } = fixture;
+async function probe(fixture: Fixture, mode: Mode, { username, password }: Credential) {
+  const { host, path, origin } = fixture;
   if (!/^http:\/\/127\.0\.0\.1:[0-9]+$/.test(origin) || !username || !password) {
     throw Error('Requires an isolated loopback fixture and disposable credentials');
   }
@@ -59,12 +64,18 @@ async function probe(fixture: Fixture, mode: Mode) {
 
 export async function verifyKongProxyPhase(phase: string, fixture: Fixture) {
   checkPhase(phase);
+  if ((phase === 'both' || phase === 'selective') &&
+      (!fixture.retained?.username || !fixture.retained.password ||
+       fixture.retained.username === fixture.username || fixture.retained.caller === fixture.caller)) {
+    throw Error('Two distinct fixture callers required');
+  }
   const statuses: number[] = [];
-  for (const [mode, expected] of checks[phase]) {
-    const { status, body } = await probe(fixture, mode);
+  for (const [mode, expected] of fixtureChecks[phase]) {
+    const credential = mode === 'retained' ? fixture.retained! : fixture;
+    const { status, body } = await probe(fixture, mode, credential);
     if (status !== expected) throw Error(`${phase} ${mode} expected ${expected}, received ${status}`);
     if (status === 404 && body.message !== 'no Route matched with those values') throw Error('Expected Kong no-route');
-    if (status === 200 && (body.verified !== true || body.caller !== fixture.caller)) throw Error('Invalid caller proof');
+    if (status === 200 && (body.verified !== true || body.caller !== credential.caller)) throw Error('Invalid caller proof');
     statuses.push(status);
   }
   return statuses;

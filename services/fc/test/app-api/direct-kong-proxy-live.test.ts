@@ -8,8 +8,11 @@ import { verifyKongProbeEvidence, verifyKongProxyPhase } from './kong-proxy-prob
 // caller JWT and absence of forwarded Basic auth before returning
 // { caller: '<caller UUID>', verified: true }. Run from services/fc with
 // APP_API_KONG_PHASE=before node --import tsx --test test/app-api/direct-kong-proxy-live.test.ts
-// Repeat with granted and revoked after the external management API PUTs
-// receive direct controller ACKs and the proxy workers have converged.
+// Grant both callers, then run granted and both. Remove only the first caller
+// and run selective (403, 200). Disable the route and run revoked. Wait for
+// direct ACK and proxy convergence after each external management API PUT.
+// Keep KONG_FIXTURE_RETAINED_USERNAME and KONG_FIXTURE_RETAINED_PASSWORD
+// unchanged between both and selective.
 const phase = process.env.APP_API_KONG_PHASE;
 test('real isolated Kong proxy ' + (phase ?? '(opt-in)'), { skip: phase === undefined }, async t => {
   const statuses = await verifyKongProxyPhase(phase!, {
@@ -19,6 +22,11 @@ test('real isolated Kong proxy ' + (phase ?? '(opt-in)'), { skip: phase === unde
     caller: '00000000-0000-4000-8000-000000000011',
     username: process.env.KONG_FIXTURE_USERNAME,
     password: process.env.KONG_FIXTURE_PASSWORD,
+    retained: {
+      caller: '00000000-0000-4000-8000-000000000013',
+      username: process.env.KONG_FIXTURE_RETAINED_USERNAME,
+      password: process.env.KONG_FIXTURE_RETAINED_PASSWORD,
+    },
   });
   t.diagnostic(JSON.stringify({ phase, statuses }));
 });
