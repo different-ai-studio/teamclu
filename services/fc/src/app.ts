@@ -1,4 +1,6 @@
 import type { StageOnePublisher } from "./lib/app-api/publisher-control-plane.js";
+import { registerDeploymentReceiptHandoff, type DeploymentReceiptHandoffConfig } from "./lib/routes/app-api-deployment-receipt-handoff.js";
+import { makeDeploymentReceiptHandoffSources } from "./lib/supabase-repo/app-api-deployment-receipt-handoff.js";
 import { registerStageOnePublisher } from "./lib/routes/app-api-stage-one-publisher.js";
 import type { StageOneManagementConfig } from "./lib/app-api/stage-one.js";
 import type { AppCopyTick } from "./lib/app-copy/runtime.js";
@@ -127,6 +129,16 @@ function vanityRequestHost(c: { req: { header: (n: string) => string | undefined
   } catch {
     return undefined;
   }
+}
+
+/** Private listener only. Never mount receipt handoff on the normal API app. */
+export function createDeploymentReceiptHandoffApp(
+  config: DeploymentReceiptHandoffConfig,
+  createSources = makeDeploymentReceiptHandoffSources,
+): Hono {
+  const app = new Hono();
+  registerDeploymentReceiptHandoff(app, config, createSources);
+  return app;
 }
 
 export function createApp(deps: AppDeps): Hono {
