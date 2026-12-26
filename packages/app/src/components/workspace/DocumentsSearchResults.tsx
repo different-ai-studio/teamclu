@@ -25,6 +25,7 @@ export function DocumentsSearchResults({
   const selectFile = useWorkspaceStore((s) => s.selectFile)
   const [hits, setHits] = React.useState<DocumentsSearchHit[]>([])
   const [loading, setLoading] = React.useState(false)
+  const [indexing, setIndexing] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const [opening, setOpening] = React.useState<string | null>(null)
 
@@ -32,6 +33,7 @@ export function DocumentsSearchResults({
     const trimmed = query.trim()
     if (!teamId || !trimmed) {
       setHits([])
+      setIndexing(false)
       setError(null)
       setLoading(false)
       return
@@ -43,6 +45,7 @@ export function DocumentsSearchResults({
         .then((response) => {
           if (cancelled) return
           setHits(response.results ?? [])
+          setIndexing(response.indexing === true)
           setError(null)
         })
         .catch((err: unknown) => {
@@ -100,7 +103,14 @@ export function DocumentsSearchResults({
     )
   }
 
+  const indexingNote = indexing ? (
+    <div className="px-4 py-2 text-[12px] text-faint" data-testid="documents-search-indexing">
+      {t('documentsSearch.indexing', '正在读取文件正文，结果可能不全，稍后再搜一次')}
+    </div>
+  ) : null
+
   if (hits.length === 0) {
+    if (indexingNote) return indexingNote
     return (
       <div className="px-4 py-8 text-center text-[13px] text-muted-foreground" data-testid="documents-search-empty">
         {t('documentsSearch.empty', '没有匹配的资料')}
@@ -109,47 +119,50 @@ export function DocumentsSearchResults({
   }
 
   return (
-    <ul className="flex flex-col gap-0.5 px-1.5 py-1.5" data-testid="documents-search-results">
-      {hits.map((hit) => (
-        <li key={hit.path}>
-          <button
-            type="button"
-            className={cn(
-              'flex w-full flex-col gap-0.5 rounded-[8px] px-2.5 py-2 text-left hover:bg-black/[0.03] dark:hover:bg-white/[0.04]',
-              opening === hit.path && 'opacity-70',
-            )}
-            data-testid="documents-search-hit"
-            onClick={() => void openHit(hit)}
-          >
-            <span className="flex min-w-0 items-center gap-1.5">
-              <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-              <span className="truncate text-[13px] font-medium text-foreground">{hit.name}</span>
-              {!hit.materialized && (
-                <span className="shrink-0 rounded-[4px] border border-border px-1 py-px text-[10.5px] text-faint">
-                  {t('fileExplorer.notDownloaded', '未下载')}
-                </span>
+    <>
+      {indexingNote}
+      <ul className="flex flex-col gap-0.5 px-1.5 py-1.5" data-testid="documents-search-results">
+        {hits.map((hit) => (
+          <li key={hit.path}>
+            <button
+              type="button"
+              className={cn(
+                'flex w-full flex-col gap-0.5 rounded-[8px] px-2.5 py-2 text-left hover:bg-black/[0.03] dark:hover:bg-white/[0.04]',
+                opening === hit.path && 'opacity-70',
               )}
-            </span>
-            <span className="truncate pl-5 font-mono text-[11px] text-faint">{hit.folder}</span>
-            {hit.snippet ? (
-              <span className="line-clamp-2 pl-5 text-[12px] leading-[1.5] text-muted-foreground">
-                {highlightSnippet(hit.snippet, query).map((part, index) =>
-                  part.hit ? (
-                    <mark
-                      key={`${hit.path}-${index}`}
-                      className="rounded-[2px] bg-selected px-0.5 text-foreground"
-                    >
-                      {part.text}
-                    </mark>
-                  ) : (
-                    <span key={`${hit.path}-${index}`}>{part.text}</span>
-                  ),
+              data-testid="documents-search-hit"
+              onClick={() => void openHit(hit)}
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                <span className="truncate text-[13px] font-medium text-foreground">{hit.name}</span>
+                {!hit.materialized && (
+                  <span className="shrink-0 rounded-[4px] border border-border px-1 py-px text-[10.5px] text-faint">
+                    {t('fileExplorer.notDownloaded', '未下载')}
+                  </span>
                 )}
               </span>
-            ) : null}
-          </button>
-        </li>
-      ))}
-    </ul>
+              <span className="truncate pl-5 font-mono text-[11px] text-faint">{hit.folder}</span>
+              {hit.snippet ? (
+                <span className="line-clamp-2 pl-5 text-[12px] leading-[1.5] text-muted-foreground">
+                  {highlightSnippet(hit.snippet, query).map((part, index) =>
+                    part.hit ? (
+                      <mark
+                        key={`${hit.path}-${index}`}
+                        className="rounded-[2px] bg-selected px-0.5 text-foreground"
+                      >
+                        {part.text}
+                      </mark>
+                    ) : (
+                      <span key={`${hit.path}-${index}`}>{part.text}</span>
+                    ),
+                  )}
+                </span>
+              ) : null}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </>
   )
 }

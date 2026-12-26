@@ -181,6 +181,38 @@ describe('outbox sender', () => {
     })
   })
 
+  it('tells the daemon when the message asks for the team library', async () => {
+    const { useOutboxStore } = await import('@/stores/outbox-store')
+    const { startOutboxSender } = await import('../outbox-sender')
+    const now = new Date().toISOString()
+    const entry = (messageId: string, content: string) => ({
+      messageId,
+      teamId: 'team-1',
+      sessionId: 'sess-1',
+      senderActorId: 'member-1',
+      content,
+      mentionActorIds: [],
+      attachmentUrls: [],
+      state: 'pending' as const,
+      attemptCount: 0,
+      lastAttemptAt: null,
+      nextAttemptAt: new Date(Date.now() - 1000).toISOString(),
+      lastError: null,
+      createdAt: now,
+      updatedAt: now,
+    })
+    useOutboxStore.setState({
+      byId: { a: entry('a', '@知识库 年假怎么请'), b: entry('b', '年假怎么请') },
+    })
+    startOutboxSender()
+    await vi.waitFor(() => expect(mocks.insertOutgoingMessage).toHaveBeenCalledTimes(2))
+    const sent = Object.fromEntries(
+      mocks.insertOutgoingMessage.mock.calls.map(([row]) => [row.id, row.metadata]),
+    )
+    expect(sent.a).toMatchObject({ knowledge: { requested: true } })
+    expect(sent.b).not.toHaveProperty('knowledge')
+  })
+
   it('re-reads the roster when a mentioned agent is missing from the shared one', async () => {
     // An agent added from another client can be absent from a roster read a
     // moment earlier; dropping the mention there means its runtime never starts.

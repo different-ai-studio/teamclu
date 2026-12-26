@@ -8,14 +8,14 @@ pub fn tool_definitions() -> [Value; 2] {
     [
         json!({
             "name": "knowledge_search",
-            "description": "Search the team's Markdown knowledge vault (not the workspace, not team-documents). Matches every whitespace-separated term as a substring of a page's title or body — Chinese two-character words like 渠道 work. Returns path, title, heading, a short snippet, sourceRef, and contentHash. Title hits rank first. If nothing matches, tell the user you don't know; do not invent pages. After a useful hit, call knowledge_read with its sourceRef before quoting the page.",
+            "description": "Search the team's Markdown knowledge vault (not the workspace, not team-documents). Takes a question or keywords; versions, file names and dates such as v1.2 or node.js match as written. Returns path, title, heading, a short snippet, sourceRef, and contentHash. Pages with every term rank first, title hits above body hits; when none has them all, the closest pages come back marked partial: true — check those really answer the question. totalMatches says how many matched beyond the ones returned. If nothing matches, tell the user you don't know; do not invent pages. After a useful hit, call knowledge_read with its sourceRef before quoting the page.",
             "inputSchema": {
                 "type": "object",
                 "required": ["query"],
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "Free text. Whitespace-separated terms are ANDed."
+                        "description": "A question or keywords, Chinese or English. Spaces between terms are optional."
                     },
                     "limit": {
                         "type": "integer",
@@ -32,7 +32,7 @@ pub fn tool_definitions() -> [Value; 2] {
         }),
         json!({
             "name": "knowledge_read",
-            "description": "Read a few knowledge-vault pages or heading sections previously returned by knowledge_search. Pass sourceRef values (or vault-relative paths). Total characters across chunks are hard-capped. Only quote what this tool returns.",
+            "description": "Read a few knowledge-vault pages or heading sections previously returned by knowledge_search. Pass sourceRef values (or vault-relative paths). Total characters across chunks are hard-capped: a chunk with truncated: true stops early, and calling again with its sourceRef and offset: nextOffset returns the rest. Only quote what this tool returns.",
             "inputSchema": {
                 "type": "object",
                 "required": ["sourceRefs"],
@@ -43,6 +43,11 @@ pub fn tool_definitions() -> [Value; 2] {
                         "maxItems": 8,
                         "items": { "type": "string" },
                         "description": "kb:v1:… refs or vault-relative paths from knowledge_search."
+                    },
+                    "offset": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Continue a truncated chunk: pass its nextOffset with that one sourceRef."
                     },
                     "maxChars": {
                         "type": "integer",

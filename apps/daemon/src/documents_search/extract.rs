@@ -1,14 +1,16 @@
 //! Text extraction for 资料库 search.
 //!
 //! Plain-text formats are read as UTF-8. Office files are zip+xml, same idea as
-//! the wiki maintainer's extractors. PDF uses a best-effort text-layer scan
-//! (literal strings and Flate streams). Formats with no extractor still enter
+//! the wiki maintainer's extractors. PDF text goes through each font's ToUnicode
+//! map; a file too damaged to parse falls back to a scan for literal strings. Formats with no extractor still enter
 //! the index by filename so a lazy or binary file remains findable.
 
 use std::io::{Cursor, Read};
 
 use flate2::read::ZlibDecoder;
 use zip::ZipArchive;
+
+use super::office;
 
 /// Bytes larger than this are indexed by filename only.
 pub const MAX_EXTRACT_BYTES: u64 = 12 * 1024 * 1024;
@@ -19,6 +21,26 @@ pub const MAX_BODY_CHARS: usize = 200_000;
 pub struct Extracted {
     pub body: String,
     pub extractor: &'static str,
+    /// The file has more text than `body` does.
+    pub truncated: bool,
+    /// PDF pages with text that could not be read.
+    pub unread_pages: usize,
+}
+
+impl Extracted {
+    fn empty(extractor: &'static str) -> Self {
+        Self::new("", extractor)
+    }
+
+    fn new(text: &str, extractor: &'static str) -> Self {
+        let (body, truncated) = clip_body(text);
+        Self {
+            body,
+            extractor,
+            truncated,
+            unread_pages: 0,
+        }
+    }
 }
 
 pub fn extract_bytes(path: &str, bytes: &[u8]) -> Extracted {
@@ -39,10 +61,7 @@ pub fn extract_bytes(path: &str, bytes: &[u8]) -> Extracted {
             }
         }
         _ if is_text_extension(&ext) || looks_like_text(bytes) => extract_utf8(bytes),
-        _ => Extracted {
-            body: String::new(),
-            extractor: "filename",
-        },
+        _ => Extracted::empty("filename"),
     }
 }
 
@@ -121,24 +140,22 @@ fn looks_like_text(bytes: &[u8]) -> bool {
 
 fn extract_utf8(bytes: &[u8]) -> Extracted {
     let text = String::from_utf8_lossy(bytes);
-    Extracted {
-        body: clip_body(&text),
-        extractor: "utf8",
-    }
+    Extracted::new(&text, "utf8")
 }
 
-fn clip_body(text: &str) -> String {
+/// The text up to the cap, and whether that left any out.
+fn clip_body(text: &str) -> (String, bool) {
     let mut out = String::new();
     for (i, ch) in text.chars().enumerate() {
         if i >= MAX_BODY_CHARS {
-            break;
+            return (out, true);
         }
         if ch == '\0' {
             continue;
         }
         out.push(ch);
     }
-    out
+    (out, false)
 }
 
 #[derive(Clone, Copy)]
@@ -155,142 +172,93 @@ fn extract_office_zip(bytes: &[u8], kind: OfficeKind) -> Extracted {
         OfficeKind::Pptx => "office-pptx",
     };
     let Ok(mut archive) = ZipArchive::new(Cursor::new(bytes)) else {
-        return Extracted {
-            body: String::new(),
-            extractor,
-        };
+        return Extracted::empty(extractor);
     };
     let body = match kind {
-        OfficeKind::Docx => zip_xml_texts(&mut archive, |name| name == "word/document.xml", "w:t"),
-        OfficeKind::Pptx => zip_xml_texts(
-            &mut archive,
-            |name| name.starts_with("ppt/slides/slide") && name.ends_with(".xml"),
-            "a:t",
-        ),
-        OfficeKind::Xlsx => {
-            let shared = zip_xml_texts(&mut archive, |name| name == "xl/sharedStrings.xml", "t");
-            let sheets = zip_xml_texts(
-                &mut archive,
-                |name| name.starts_with("xl/worksheets/sheet") && name.ends_with(".xml"),
-                "t",
-            );
-            [shared, sheets]
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n")
-        }
+        OfficeKind::Docx => office::docx_text(&mut archive),
+        OfficeKind::Xlsx => office::xlsx_text(&mut archive),
+        OfficeKind::Pptx => office::pptx_text(&mut archive),
     };
-    Extracted {
-        body: clip_body(&body),
-        extractor,
-    }
-}
-
-fn zip_xml_texts(
-    archive: &mut ZipArchive<Cursor<&[u8]>>,
-    mut keep: impl FnMut(&str) -> bool,
-    tag: &str,
-) -> String {
-    let mut names: Vec<String> = (0..archive.len())
-        .filter_map(|i| {
-            archive
-                .by_index(i)
-                .ok()
-                .and_then(|f| f.name().ok().map(|n| n.into_owned()))
-        })
-        .filter(|name| keep(name))
-        .collect();
-    names.sort();
-    let mut parts = Vec::new();
-    for name in names {
-        let Ok(mut file) = archive.by_name(&name) else {
-            continue;
-        };
-        let mut xml = String::new();
-        if file.read_to_string(&mut xml).is_err() {
-            continue;
-        }
-        let texts = xml_tag_texts(&xml, tag);
-        if !texts.is_empty() {
-            parts.push(texts.join(""));
-        }
-    }
-    parts.join("\n")
-}
-
-fn xml_tag_texts(xml: &str, tag: &str) -> Vec<String> {
-    let open = format!("<{tag}");
-    let close = format!("</{tag}>");
-    let mut out = Vec::new();
-    let mut rest = xml;
-    while let Some(start) = rest.find(&open) {
-        let after_open = &rest[start + open.len()..];
-        let Some(gt) = after_open.find('>') else {
-            break;
-        };
-        if after_open[..gt].ends_with('/') {
-            rest = &after_open[gt + 1..];
-            continue;
-        }
-        let inner_start = &after_open[gt + 1..];
-        let Some(end) = inner_start.find(&close) else {
-            break;
-        };
-        let inner = inner_start[..end].replace("<", " ");
-        let decoded = decode_xml(&strip_tags(&inner));
-        if !decoded.trim().is_empty() {
-            out.push(decoded);
-        }
-        rest = &inner_start[end + close.len()..];
-    }
-    out
-}
-
-fn strip_tags(text: &str) -> String {
-    let mut out = String::new();
-    let mut in_tag = false;
-    for ch in text.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => out.push(ch),
-            _ => {}
-        }
-    }
-    out
-}
-
-fn decode_xml(text: &str) -> String {
-    text.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&apos;", "'")
+    Extracted::new(&body, extractor)
 }
 
 fn extract_pdf(bytes: &[u8]) -> Extracted {
     if bytes.windows(8).any(|w| w == b"/Encrypt") {
-        return Extracted {
-            body: String::new(),
-            extractor: "pdf-encrypted",
+        return Extracted::empty("pdf-encrypted");
+    }
+    let pdf = |text: &str| {
+        let extractor = if text.trim().is_empty() {
+            "pdf-empty"
+        } else {
+            "pdf-text"
         };
+        Extracted::new(text, extractor)
+    };
+    if let Some(layer) = pdf_text_layer(bytes) {
+        let mut out = pdf(layer.text.trim());
+        out.truncated |= layer.stopped_early;
+        out.unread_pages = layer.unread_pages;
+        return out;
     }
     let mut chunks = Vec::new();
     collect_pdf_strings(bytes, &mut chunks);
     for stream in pdf_streams(bytes) {
         collect_pdf_strings(&stream, &mut chunks);
     }
-    let body = chunks.join(" ");
-    Extracted {
-        body: clip_body(&body),
-        extractor: if body.trim().is_empty() {
-            "pdf-empty"
-        } else {
-            "pdf-text"
-        },
-    }
+    pdf(&chunks.join(" "))
+}
+
+struct TextLayer {
+    text: String,
+    unread_pages: usize,
+    /// Pages after the cap were not opened.
+    stopped_early: bool,
+}
+
+/// Text of every page, or `None` when the file does not parse as a PDF.
+///
+/// An empty string means it parsed and has no text layer (a scan). That must
+/// not fall through to the literal scan, which would return the document's
+/// metadata, or raw glyph ids, as if they were its content.
+fn pdf_text_layer(bytes: &[u8]) -> Option<TextLayer> {
+    // The input is whatever someone uploaded. A parser bug on one file must not
+    // take the search down with it.
+    std::panic::catch_unwind(|| {
+        let doc = lopdf::Document::load_mem(bytes).ok()?;
+        let pages = doc.get_pages();
+        if pages.is_empty() {
+            return None;
+        }
+        let mut layer = TextLayer {
+            text: String::new(),
+            unread_pages: 0,
+            stopped_early: false,
+        };
+        let mut chars = 0usize;
+        for number in pages.keys() {
+            if chars >= MAX_BODY_CHARS {
+                layer.stopped_early = true;
+                break;
+            }
+            // One font lopdf cannot map (a header, often) fails its own chunks.
+            // The rest of the page is still good.
+            let mut unread = false;
+            for chunk in doc.extract_text_chunks(&[*number]) {
+                match chunk {
+                    Ok(text) => {
+                        chars += text.chars().count();
+                        layer.text.push_str(&text);
+                    }
+                    Err(_) => unread = true,
+                }
+            }
+            layer.unread_pages += usize::from(unread);
+            layer.text.push('\n');
+        }
+        Some(layer)
+    })
+    .ok()
+    .flatten()
 }
 
 fn pdf_streams(bytes: &[u8]) -> Vec<Vec<u8>> {
@@ -446,6 +414,97 @@ mod tests {
         assert!(got.body.contains("payroll calendar"));
     }
 
+    /// A one-page PDF whose text is glyph ids, the way every Chinese PDF
+    /// exporter writes it.
+    fn cid_pdf(content: &str, to_unicode: &str) -> Vec<u8> {
+        let stream = |s: &str| format!("<< /Length {} >>\nstream\n{s}\nendstream", s.len());
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R \
+             /Resources << /Font << /F1 5 0 R /F2 9 0 R >> >> >>"
+                .to_string(),
+            stream(content),
+            "<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H \
+             /DescendantFonts [7 0 R] /ToUnicode 6 0 R >>"
+                .to_string(),
+            stream(to_unicode),
+            "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X /CIDSystemInfo \
+             << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>"
+                .to_string(),
+            "<< /Producer (Secret Producer) >>".to_string(),
+            // No ToUnicode, and an encoding lopdf has no table for.
+            "<< /Type /Font /Subtype /Type0 /BaseFont /Y /Encoding /GBK-EUC-H \
+             /DescendantFonts [7 0 R] >>"
+                .to_string(),
+        ];
+        let mut pdf = String::from("%PDF-1.4\n");
+        let mut offsets = Vec::new();
+        for (i, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.push_str(&format!("{} 0 obj\n{body}\nendobj\n", i + 1));
+        }
+        let xref = pdf.len();
+        pdf.push_str(&format!(
+            "xref\n0 {}\n0000000000 65535 f \n",
+            objects.len() + 1
+        ));
+        for offset in offsets {
+            pdf.push_str(&format!("{offset:010} 00000 n \n"));
+        }
+        pdf.push_str(&format!(
+            "trailer\n<< /Size {} /Root 1 0 R /Info 8 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        ));
+        pdf.into_bytes()
+    }
+
+    const CMAP: &str = "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
+        /CMapName /X def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\n\
+        endcodespacerange\n4 beginbfchar\n<0001> <5DEE>\n<0002> <65C5>\n<0003> <62A5>\n\
+        <0004> <9500>\nendbfchar\nendcmap\n\
+        CMapName currentdict /CMap defineresource pop\nend\nend\n";
+
+    #[test]
+    fn a_chinese_pdf_is_read_through_its_font_map() {
+        let pdf = cid_pdf("BT /F1 12 Tf 10 100 Td <0001000200030004> Tj ET", CMAP);
+        let got = extract_bytes("documents/finance/travel.pdf", &pdf);
+        assert_eq!(got.extractor, "pdf-text");
+        assert!(got.body.contains("差旅报销"), "{:?}", got.body);
+        assert_eq!((got.truncated, got.unread_pages), (false, 0));
+    }
+
+    #[test]
+    fn one_unreadable_font_does_not_lose_the_page() {
+        let pdf = cid_pdf(
+            "BT /F2 9 Tf <B2EEC2C3> Tj ET BT /F1 12 Tf <0001000200030004> Tj ET",
+            CMAP,
+        );
+        let got = extract_bytes("documents/finance/travel.pdf", &pdf);
+        assert!(got.body.contains("差旅报销"), "{:?}", got.body);
+        assert_eq!(got.unread_pages, 1);
+    }
+
+    #[test]
+    fn a_body_over_the_cap_is_marked() {
+        let long = "字".repeat(MAX_BODY_CHARS + 1);
+        let xml = format!("<w:document><w:p><w:r><w:t>{long}</w:t></w:r></w:p></w:document>");
+        let got = extract_bytes(
+            "documents/long.docx",
+            &zip_with(&[("word/document.xml", &xml)]),
+        );
+        assert_eq!(got.body.chars().count(), MAX_BODY_CHARS);
+        assert!(got.truncated);
+        assert!(!extract_bytes("documents/a.md", "短".as_bytes()).truncated);
+    }
+
+    #[test]
+    fn a_page_without_text_yields_nothing_not_the_metadata() {
+        let got = extract_bytes("documents/scan.pdf", &cid_pdf("0 0 10 10 re f", CMAP));
+        assert_eq!(got.extractor, "pdf-empty");
+        assert_eq!(got.body, "");
+    }
+
     #[test]
     fn encrypted_pdf_is_filename_only() {
         let pdf = b"%PDF-1.1\n/Encrypt 1 0 R\nBT (secret payroll) Tj ET\n";
@@ -463,6 +522,18 @@ mod tests {
         let got = extract_bytes("documents/finance/budget.xlsx", &bytes);
         assert_eq!(got.extractor, "office-xlsx");
         assert!(got.body.contains("差旅报销上限"));
+    }
+
+    #[test]
+    fn xlsx_reads_numbers_and_sheets_in_order() {
+        let sheet =
+            |v: &str| format!("<worksheet><row><c r=\"A1\"><v>{v}</v></c></row></worksheet>");
+        let bytes = zip_with(&[
+            ("xl/worksheets/sheet10.xml", &sheet("10")),
+            ("xl/worksheets/sheet2.xml", &sheet("120000")),
+        ]);
+        let got = extract_bytes("documents/finance/budget.xlsx", &bytes);
+        assert_eq!(got.body, "120000\n10");
     }
 
     #[test]

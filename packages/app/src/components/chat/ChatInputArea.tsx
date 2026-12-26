@@ -22,6 +22,7 @@ import {
   createInsertFileMention,
   createInsertMention,
   createInsertAgentMention,
+  createInsertKnowledgeRequest,
   type AttachedAgent,
 } from "@/packages/ai/prompt-input-insert-hooks";
 import { FileMentionPopover } from "./FileMentionPopover";
@@ -41,6 +42,7 @@ import type { Command as ChatCommand } from "./CommandPopover";
 import { FileInputButton, type FileInputButtonHandle } from "./FileInputButton";
 import { ComposerPlusMenu, type ComposerPlusAction } from "./ComposerPlusMenu";
 import { ContextUsageBadge } from "./ContextUsageBadge";
+import { KnowledgeModeSelect } from "./KnowledgeModeSelect";
 import { PermissionApprovalModeSelect } from "./PermissionApprovalModeSelect";
 import { type QueuedMessage } from "@/stores/session-types";
 import {
@@ -141,6 +143,7 @@ function MentionPopoverWrapper({
     () => createInsertAgentMention(context, onEngageAgent, onAgentPlaced),
     [context, onEngageAgent, onAgentPlaced],
   );
+  const insertKnowledge = React.useMemo(() => createInsertKnowledgeRequest(context), [context]);
   const engagedAgent = engagedAgents[0] ?? null;
   const handleOpenChange = React.useCallback((next: boolean) => {
     if (!next) context.clearTriggerRefs?.();
@@ -161,6 +164,7 @@ function MentionPopoverWrapper({
         insertMember(person);
       }}
       onSelectAgent={(agent) => insertAgent(agent)}
+      onSelectKnowledge={insertKnowledge}
       onBack={onBack}
     />
   );
@@ -832,6 +836,10 @@ export function ChatInputArea({
               />
               <PermissionApprovalModeSelect
                 sessionId={permissionSessionId}
+                iconOnly={inputLayout === "inline"}
+              />
+              <KnowledgeModeSelect
+                sessionId={activeSessionId}
                 iconOnly={inputLayout === "inline"}
               />
 

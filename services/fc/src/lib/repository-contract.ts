@@ -231,6 +231,14 @@ export function runBusinessRepositoryContract({ test, assert, createRepository }
     assert.equal(renamedAgain.titleLocked, true);
   });
 
+  test("repository contract: patchSession sets knowledgeMode and leaves the title alone", async () => {
+    const repo = createRepository();
+    const before = await repo.getSession("session-1");
+    const off = await repo.patchSession("session-1", { knowledgeMode: "off" });
+    assert.equal(off.knowledgeMode, "off");
+    assert.equal(off.title, before.title);
+  });
+
   test("repository contract: createSession returns session with participants", async () => {
     const repo = createRepository();
     const s = await repo.createSession({

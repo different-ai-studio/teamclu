@@ -225,9 +225,21 @@ export function setCursorAtPosition(editable: HTMLElement, targetPos: number) {
 // Internal context access - must be used from the PromptInputContext module
 // The context is passed as a parameter to avoid circular imports
 export function createInsertMention(context: PromptInputContextValue) {
+  const insert = createInsertAtToken(context)
+  return (person: MentionedPerson) => insert(encodeMemberMentionToken(person))
+}
+
+/** `@知识库` as plain text; see `lib/knowledge/knowledge-request`. */
+export function createInsertKnowledgeRequest(context: PromptInputContextValue) {
+  const insert = createInsertAtToken(context)
+  return (label: string) => insert(`@${label}`)
+}
+
+/** Replace the `@query` being typed with `token`, or append it. */
+function createInsertAtToken(context: PromptInputContextValue) {
   const { text, setText, onMentionClose, textareaRef, mentionStartRef } = context
 
-  return (person: MentionedPerson) => {
+  return (token: string) => {
     // Find the last valid @ (not part of @{...})
     let lastValidAtIndex = -1
     for (let i = text.length - 1; i >= 0; i--) {
@@ -241,7 +253,7 @@ export function createInsertMention(context: PromptInputContextValue) {
       }
     }
 
-    const mentionText = `${encodeMemberMentionToken(person)} `
+    const mentionText = `${token} `
     if (mentionStartRef.current !== null && lastValidAtIndex !== -1) {
       const beforeAt = text.slice(0, lastValidAtIndex)
       const afterAt = text.slice(lastValidAtIndex)

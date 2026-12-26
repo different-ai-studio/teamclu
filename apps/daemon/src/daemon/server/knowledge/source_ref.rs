@@ -46,16 +46,46 @@ pub(super) fn decode_source_ref(raw: &str) -> Result<(String, Option<String>), S
 pub(super) fn heading_at(content: &str, char_offset: usize) -> Option<String> {
     let mut last = None;
     let mut pos = 0usize;
-    for line in content.lines() {
+    // `split_inclusive`, not `lines`: the latter drops the `\r` of a CRLF file,
+    // and the offset then drifts one char per line.
+    for line in content.split_inclusive('\n') {
         if pos > char_offset {
             break;
         }
         if let Some((_, text)) = parse_atx(line) {
             last = Some(text);
         }
-        pos += line.chars().count() + 1;
+        pos += line.chars().count();
     }
     last
+}
+
+/// Chars taken by leading frontmatter and the page's own title line.
+pub(super) fn body_start(content: &str) -> usize {
+    let start = frontmatter_len(content);
+    let rest: String = content.chars().skip(start).collect();
+    let mut pos = start;
+    for line in rest.split_inclusive('\n') {
+        pos += line.chars().count();
+        if !line.trim().is_empty() {
+            return if line.starts_with("# ") { pos } else { start };
+        }
+    }
+    start
+}
+
+fn frontmatter_len(content: &str) -> usize {
+    let mut pos = 0usize;
+    for (i, line) in content.split_inclusive('\n').enumerate() {
+        if i == 0 && line.trim() != "---" {
+            return 0;
+        }
+        pos += line.chars().count();
+        if i > 0 && line.trim() == "---" {
+            return pos;
+        }
+    }
+    0
 }
 
 /// Body of `heading` until the next same-or-higher ATX heading.

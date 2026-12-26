@@ -6,12 +6,14 @@
 //! machine and not in the filtered manifest.
 
 mod extract;
+mod office;
 mod query;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
@@ -21,11 +23,19 @@ use crate::config::layout::team_state_dir;
 use crate::sync::oss::crypto::sha256_hex;
 use crate::sync::oss::state::{ForbiddenPaths, LocalSyncState};
 
-pub use extract::{extract_bytes, Extracted};
+pub use extract::{extract_bytes, Extracted, MAX_BODY_CHARS, MAX_EXTRACT_BYTES};
 pub use query::{search_index, SearchHit, SearchResponse};
 
-const INDEX_VERSION: u32 = 1;
+/// Bump when extraction changes: files are only re-extracted when they change.
+const INDEX_VERSION: u32 = 3;
 const INDEX_FILE: &str = "documents-index-v1.json";
+/// `extractor` of a file the index lists and has not read yet.
+const PENDING: &str = "pending";
+/// How long a search waits for the index. After an update that re-reads every
+/// file it can take minutes; the search then uses what is ready.
+const INDEX_WAIT: Duration = Duration::from_secs(12);
+/// How often unfinished work is written out for such a search to use.
+const SAVE_EVERY: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,6 +49,10 @@ pub struct IndexEntry {
     pub materialized: bool,
     pub extractor: String,
     pub body: String,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub unread_pages: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,11 +73,142 @@ impl Default for IndexFile {
 
 /// Reconcile then search the current team's documents view.
 pub fn search_team(team_id: &str, query: &str, limit: usize) -> Result<SearchResponse, String> {
-    let index = reconcile_team(team_id)?;
-    Ok(search_index(&index.entries, query, limit))
+    let index = current_index(team_id, INDEX_WAIT)?.index;
+    let mut response = search_index(&index.entries, query, limit);
+    response.indexing = index.entries.values().any(|e| e.extractor == PENDING);
+    Ok(response)
 }
 
+/// Extracted text of one file on this device.
+#[allow(dead_code)] // Used by `documents.rs`, which integration-test crates do not declare.
+pub struct IndexedText {
+    pub path: String,
+    pub hash: String,
+    pub text: String,
+    pub truncated: bool,
+    pub unread_pages: usize,
+}
+
+/// The files on this device whose path passes `keep`, and whether that is all
+/// of them: false while some are still being read. The caller must check each
+/// path against the member's catalog.
+#[allow(dead_code)]
+pub fn extracted_texts(
+    team_id: &str,
+    keep: fn(&str) -> bool,
+) -> Result<(Vec<IndexedText>, bool), String> {
+    extracted_texts_within(team_id, keep, INDEX_WAIT)
+}
+
+fn extracted_texts_within(
+    team_id: &str,
+    keep: fn(&str) -> bool,
+    wait: Duration,
+) -> Result<(Vec<IndexedText>, bool), String> {
+    let view = current_index(team_id, wait)?;
+    let entries = view.index.entries.values().filter(|e| e.materialized);
+    let texts = entries
+        .filter(|e| e.extractor != PENDING && keep(&e.path))
+        .map(|e| IndexedText {
+            path: e.path.clone(),
+            hash: e.content_hash.clone(),
+            text: e.body.clone(),
+            truncated: e.truncated,
+            unread_pages: e.unread_pages,
+        })
+        .collect();
+    Ok((texts, view.finished))
+}
+
+/// An index build that searches can wait for together.
+struct Build {
+    result: Mutex<Option<Result<Arc<IndexFile>, String>>>,
+    done: Condvar,
+}
+
+impl Build {
+    /// The build under way for this index, or a new one. True when it is new.
+    fn join_or_start(team_id: &str) -> (Arc<Self>, bool) {
+        static RUNNING: LazyLock<Mutex<HashMap<PathBuf, Arc<Build>>>> =
+            LazyLock::new(Default::default);
+        let key = index_path(team_id);
+        let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(build) = running.get(&key) {
+            return (build.clone(), false);
+        }
+        let build = Arc::new(Build {
+            result: Mutex::new(None),
+            done: Condvar::new(),
+        });
+        running.insert(key.clone(), build.clone());
+        let (team, for_thread) = (team_id.to_string(), build.clone());
+        std::thread::spawn(move || {
+            let result = std::panic::catch_unwind(|| reconcile_team(&team))
+                .unwrap_or_else(|_| Err("documents index build failed".into()))
+                .map(Arc::new);
+            // Off the list first: whoever comes next needs a fresh look.
+            RUNNING
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&key);
+            *for_thread.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+            for_thread.done.notify_all();
+        });
+        (build, true)
+    }
+
+    fn wait(&self, deadline: Instant) -> Option<Result<Arc<IndexFile>, String>> {
+        let guard = self.result.lock().unwrap_or_else(|e| e.into_inner());
+        let left = deadline.saturating_duration_since(Instant::now());
+        let (guard, _) = self
+            .done
+            .wait_timeout_while(guard, left, |result| result.is_none())
+            .unwrap_or_else(|e| e.into_inner());
+        guard.clone()
+    }
+}
+
+struct IndexView {
+    index: Arc<IndexFile>,
+    finished: bool,
+}
+
+/// The index as of now, or as far as it has come after `wait`. The build goes
+/// on in the background, so a later search finds more.
+fn current_index(team_id: &str, wait: Duration) -> Result<IndexView, String> {
+    if !safe_team_id(team_id) {
+        return Err("invalid team id".into());
+    }
+    let deadline = Instant::now() + wait;
+    let (build, started) = Build::join_or_start(team_id);
+    let mut result = build.wait(deadline);
+    if !started && result.is_some() {
+        // That build may have passed by a file fetched just before this call.
+        result = Build::join_or_start(team_id).0.wait(deadline);
+    }
+    match result {
+        Some(index) => Ok(IndexView {
+            index: index?,
+            finished: true,
+        }),
+        None => {
+            let mut index = load_index(&index_path(team_id));
+            if let Ok(state) = LocalSyncState::load_at(team_id) {
+                drop_forbidden(&mut index.entries, &state);
+            }
+            Ok(IndexView {
+                index: Arc::new(index),
+                finished: false,
+            })
+        }
+    }
+}
+
+/// Two builds would rewrite the index through one temp file.
+static RECONCILE: Mutex<()> = Mutex::new(());
+
 pub(crate) fn reconcile_team(team_id: &str) -> Result<IndexFile, String> {
+    let _guard = RECONCILE.lock().unwrap_or_else(|e| e.into_inner());
     if !safe_team_id(team_id) {
         return Err("invalid team id".into());
     }
@@ -76,23 +221,28 @@ pub(crate) fn reconcile_team(team_id: &str) -> Result<IndexFile, String> {
     // The agent catalog already drops those paths; desktop search must too,
     // or a snippet would leak content this member is no longer allowed to read.
     if let Some(state) = state.as_ref() {
-        let forbidden = ForbiddenPaths::from_entries(
-            state
-                .forbidden
-                .iter()
-                .map(|(path, entry)| (path.clone(), entry.clone())),
-        );
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let before = index.entries.len();
-        index.entries.retain(|path, _| !forbidden.blocks(path, now));
-        if index.entries.len() != before {
+        if drop_forbidden(&mut index.entries, state) {
             save_index(&index_path, &index)?;
         }
     }
     Ok(index)
+}
+
+/// Whether anything was dropped.
+fn drop_forbidden(entries: &mut HashMap<String, IndexEntry>, state: &LocalSyncState) -> bool {
+    let forbidden = ForbiddenPaths::from_entries(
+        state
+            .forbidden
+            .iter()
+            .map(|(path, entry)| (path.clone(), entry.clone())),
+    );
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let before = entries.len();
+    entries.retain(|path, _| !forbidden.blocks(path, now));
+    entries.len() != before
 }
 
 pub fn index_path(team_id: &str) -> PathBuf {
@@ -133,6 +283,7 @@ pub(crate) fn reconcile_at(
 ) -> Result<IndexFile, String> {
     let mut index = load_index(index_path);
     let mut seen: HashSet<String> = HashSet::new();
+    let mut unread: Vec<(String, PathBuf, u64, u64)> = Vec::new();
 
     if documents_root.is_dir() {
         for entry in WalkDir::new(documents_root)
@@ -169,19 +320,13 @@ pub(crate) fn reconcile_at(
             if unchanged {
                 continue;
             }
-            match index_disk_file(&key, abs, mtime, size) {
-                Ok(entry) => {
-                    index.entries.insert(key.clone(), entry);
-                }
-                Err(_) => {
-                    // Unreadable files stay findable by name; a later search retries.
-                    index.entries.insert(key.clone(), lazy_entry(&key, size));
-                    if let Some(entry) = index.entries.get_mut(&key) {
-                        entry.materialized = true;
-                        entry.extractor = "unreadable".into();
-                    }
-                }
-            }
+            // Listed by name first, with a time no file has, so a build that
+            // is cut short reads it again.
+            let mut listed = lazy_entry(&key, size);
+            listed.materialized = true;
+            listed.extractor = PENDING.into();
+            index.entries.insert(key.clone(), listed);
+            unread.push((key, abs.to_path_buf(), mtime, size));
         }
     }
 
@@ -201,6 +346,24 @@ pub(crate) fn reconcile_at(
     }
 
     index.entries.retain(|path, _| seen.contains(path));
+
+    // Small files first: most of the library is searchable sooner.
+    unread.sort_by(|a, b| (a.3, &a.0).cmp(&(b.3, &b.0)));
+    let mut saved = Instant::now();
+    for (key, abs, mtime, size) in unread {
+        if saved.elapsed() >= SAVE_EVERY {
+            save_index(index_path, &index)?;
+            saved = Instant::now();
+        }
+        let entry = index_disk_file(&key, &abs, mtime, size).unwrap_or_else(|_| {
+            // Unreadable files stay findable by name; a later search retries.
+            let mut entry = lazy_entry(&key, size);
+            entry.materialized = true;
+            entry.extractor = "unreadable".into();
+            entry
+        });
+        index.entries.insert(key, entry);
+    }
     save_index(index_path, &index)?;
     Ok(index)
 }
@@ -219,6 +382,8 @@ fn index_disk_file(key: &str, abs: &Path, mtime: u64, size: u64) -> Result<Index
             materialized: true,
             extractor: "filename".into(),
             body: String::new(),
+            truncated: false,
+            unread_pages: 0,
         });
     }
     let bytes = fs::read(abs).map_err(|e| format!("read {}: {e}", abs.display()))?;
@@ -233,6 +398,8 @@ fn index_disk_file(key: &str, abs: &Path, mtime: u64, size: u64) -> Result<Index
         materialized: true,
         extractor: extracted.extractor.to_string(),
         body: extracted.body,
+        truncated: extracted.truncated,
+        unread_pages: extracted.unread_pages,
     })
 }
 
@@ -247,6 +414,8 @@ fn lazy_entry(key: &str, size: u64) -> IndexEntry {
         materialized: false,
         extractor: "lazy".into(),
         body: String::new(),
+        truncated: false,
+        unread_pages: 0,
     }
 }
 
@@ -254,7 +423,10 @@ fn load_index(path: &Path) -> IndexFile {
     let Ok(bytes) = fs::read(path) else {
         return IndexFile::default();
     };
-    serde_json::from_slice(&bytes).unwrap_or_default()
+    serde_json::from_slice::<IndexFile>(&bytes)
+        .ok()
+        .filter(|index| index.version == INDEX_VERSION)
+        .unwrap_or_default()
 }
 
 fn save_index(path: &Path, index: &IndexFile) -> Result<(), String> {
@@ -572,6 +744,41 @@ mod tests {
             search_index(&index.entries, "rebuild", 10).results[0].path,
             "documents/a.md"
         );
+    }
+
+    /// What a build that is still going has saved: every file by name, and the
+    /// text of the ones it has read.
+    #[test]
+    fn a_search_that_cannot_wait_uses_what_is_ready() {
+        let home = tempdir().unwrap();
+        let _guard = BrandEnvGuard::set_amuxd_home(home.path());
+        let team = "team-slow";
+        let docs = sync_content_root(team).join("documents");
+        write(&docs.join("a.md"), "报销标准");
+        write(&docs.join("b.md"), "报销流程");
+        let mut index = reconcile_team(team).unwrap();
+        let b = index.entries.get_mut("documents/b.md").unwrap();
+        *b = IndexEntry {
+            materialized: true,
+            extractor: PENDING.into(),
+            ..lazy_entry("documents/b.md", b.size)
+        };
+        save_index(&index_path(team), &index).unwrap();
+
+        // Holds the build back, the way a hundred PDFs would.
+        let busy = RECONCILE.lock().unwrap_or_else(|e| e.into_inner());
+        let all: fn(&str) -> bool = |_| true;
+        let (texts, finished) = extracted_texts_within(team, all, Duration::ZERO).unwrap();
+        assert!(!finished);
+        assert_eq!(texts.len(), 1);
+        assert_eq!(texts[0].text, "报销标准");
+        drop(busy);
+
+        // The next one waits for that build and gets everything.
+        let (texts, finished) = extracted_texts(team, all).unwrap();
+        assert!(finished);
+        assert_eq!(texts.len(), 2);
+        assert!(!search_team(team, "报销", 5).unwrap().indexing);
     }
 
     #[test]

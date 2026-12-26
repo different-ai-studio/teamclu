@@ -76,6 +76,7 @@ jobs:
           apps/daemon/assets/pi-extension/cloud-token-redaction.test.mjs
           apps/daemon/assets/pi-extension/readonly-allow.test.mjs
           apps/daemon/assets/pi-extension/shell-session.test.mjs
+          apps/daemon/assets/pi-extension/knowledge-gate.test.mjs
 
       # The scripts above are scoped to @teamclu/app, so the Expo app was
       # outside every gate until now. See apps/expo/CI.md for what is and is

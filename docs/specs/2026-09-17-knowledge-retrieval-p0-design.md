@@ -7,6 +7,13 @@
 - **Extends**: `docs/specs/2026-09-11-session-knowledge-review-design.md` 切片 4（文件工具不得写 vault）——本设计把读也拦住，同一条边界。
 - **Related**: `docs/specs/2026-08-31-knowledge-path-acl-design.md`（D2 本机一棵树、D7 不泄露受限前缀名）、`docs/plans/2026-08-31-team-knowledge-base-program.md` 附录 D、`apps/daemon/src/daemon/server/knowledge.rs`、`apps/daemon/src/daemon/server/knowledge/search.rs`、ADR-0012、`docs/adr/0008-knowledge-sync-p0-p1-scope.md`
 
+> **实现说明（2026-12-26）**：会话 `knowledgeMode`、`@知识库` 和来源卡片已实现，与下文有四处不同。
+>
+> 1. `documents/` 也在检索范围内（D5 改变），走 `document_search` / `document_read`，按资料库 ACL 过滤。
+> 2. `@知识库` 由 amuxd 在这条消息的提示词末尾加一行标记，pi 扩展据此放行这一轮。没有做成 runtime 上的状态，因为消息会排队。
+> 3. 回复的 `metadata.knowledge` 只有 `sources`，来自读取工具的实际结果。
+> 4. 开关由 pi 扩展执行。D6 的多人与定时任务门禁仍未做。
+
 ---
 
 ## 0. 一句话

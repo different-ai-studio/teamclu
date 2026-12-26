@@ -796,6 +796,7 @@ impl Backend for MockBackend {
             title: Some(snap.session.title.clone()).filter(|t| !t.trim().is_empty()),
             self_agent: None,
             app_context: None,
+            knowledge_mode: None,
             items,
         })
     }

@@ -83,6 +83,7 @@ import {
   adoptExistingWiki,
   loadWikiCompilerModels,
   loadWikiMaintenanceBootstrap,
+  loadWikiSourceChanges,
   pickSavedCompilerModel,
   collapseWikiSources,
   toggleWikiSourceSelection,
@@ -117,6 +118,36 @@ describe('wiki-maintainer-client', () => {
     listen.mockImplementation(async (_name: string, handler: (event: { payload: any }) => void) => {
       progressListener.current = handler
       return vi.fn()
+    })
+  })
+
+  it('compares sources only on the machine that holds the latest compile', async () => {
+    getMaintainerStatus.mockResolvedValue({
+      config: { version: 1, config: { sourceDirectories: ['documents/handbook/'] }, updatedAt: '' },
+      generation: 3,
+      stage: 'published',
+      checkpoint: null,
+    })
+    listKnowledgeAcl.mockResolvedValue([{ pathPrefix: 'documents/handbook/secret/' }])
+    listKnownDocuments.mockResolvedValue([{ path: 'documents/handbook/a.md', version: 1, size: 1 }])
+    let localGeneration = 2
+    invoke.mockImplementation(async (command: string) =>
+      command === 'kb_maintainer_local_checkpoint_status'
+        ? { generation: localGeneration }
+        : { added: 0, changed: 1, deleted: 0 },
+    )
+    await expect(loadWikiSourceChanges('team-1')).resolves.toBeNull()
+    localGeneration = 3
+    await expect(loadWikiSourceChanges('team-1')).resolves.toEqual({
+      added: 0,
+      changed: 1,
+      deleted: 0,
+    })
+    expect(invoke).toHaveBeenLastCalledWith('kb_maintainer_source_changes', {
+      teamId: 'team-1',
+      sourceDirectories: ['documents/handbook/'],
+      known: ['documents/handbook/a.md'],
+      restricted: ['documents/handbook/secret/'],
     })
   })
 

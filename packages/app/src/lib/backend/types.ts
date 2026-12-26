@@ -286,6 +286,8 @@ export interface SessionDetailRow {
   updated_at: string | null;
   /** Set when archived; absent on older FC responses (treat as live). */
   archived_at?: string | null;
+  /** Team library lookup; absent on servers without the setting. */
+  knowledge_mode?: "auto" | "off";
 }
 
 export interface SessionsBackend {
@@ -336,6 +338,8 @@ export interface SessionsBackend {
    * chat list filters on (`archived_at is null`).
    */
   archiveSession(sessionId: string, archivedAt: string | null): Promise<void>;
+  /** Whether agents in this session look things up in the team library. */
+  setSessionKnowledgeMode(sessionId: string, mode: "auto" | "off"): Promise<void>;
   /**
    * Link an existing session to an app (`POST /v1/sessions/:id/app`). Linking
    * to the app it already has is a no-op; another app is a 409. It only links:

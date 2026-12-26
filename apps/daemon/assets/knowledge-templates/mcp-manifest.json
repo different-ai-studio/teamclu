@@ -81,12 +81,12 @@
     },
     {
       "name": "knowledge_search",
-      "description": "Search the vault. Matches every term as a substring of a page's title or body — Chinese and English alike, so two-character words like 渠道 work — and returns path, title and a snippet with the match wrapped in <b>. Pages whose title matches come first. 检索知识库：每个词都要在标题或正文中出现（中英文一致，两字词如「渠道」可用），返回路径、标题和带 <b> 高亮的摘要；标题命中的排在前面。",
+      "description": "Search the vault with a question or keywords, Chinese or English. Returns path, title and a snippet with the match wrapped in <b>. Pages with every term come first, title hits above body hits; hits marked partial are only the closest there are. 检索知识库：可以直接写问题，也可以写关键词。返回路径、标题和带 <b> 高亮的摘要；词全部命中的排在前面，标题命中优先，标了 partial 的只命中一部分词，用之前先核对。",
       "inputSchema": {
         "type": "object",
         "required": ["query"],
         "properties": {
-          "query": { "type": "string", "description": "Free text; whitespace-separated terms are ANDed / 空格分词，AND 语义" }
+          "query": { "type": "string", "description": "A question or keywords / 问题或关键词" }
         }
       },
       "maps_to": { "action": "search" }

@@ -1,5 +1,6 @@
 // ── Concrete shapes for the state the session store still hosts ──
 
+import type { KnowledgeSource } from "@/lib/knowledge/knowledge-sources";
 import type { AgentReplyAttachment } from "@/lib/attachments/agent-reply-attachments";
 
 /** One choice offered by the agent's `question` tool. */
@@ -279,6 +280,8 @@ export interface Message {
   };
   /** Turn-final agent_reply files (metadata.attachments + attachment_urls). */
   replyAttachments?: AgentReplyAttachment[];
+  /** Team-library pages the answer was built from (metadata.knowledge.sources). */
+  knowledgeSources?: KnowledgeSource[];
   /** Human message files from metadata.attachments + attachment_urls (iOS / Expo
    *  write no content token). The bubble shows the ones no content token covers. */
   userAttachments?: AgentReplyAttachment[];

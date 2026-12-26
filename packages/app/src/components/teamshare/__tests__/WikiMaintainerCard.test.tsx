@@ -20,6 +20,10 @@ vi.mock('@/lib/team/team-permissions', () => ({
   }),
 }))
 
+const loadWikiSourceChanges = vi.hoisted(() =>
+  vi.fn(async (): Promise<unknown> => null),
+)
+
 vi.mock('../WikiMaintainerRunSheet', () => ({
   WikiMaintainerRunSheet: ({ open }: { open: boolean }) =>
     open ? <div role="dialog">Maintain wiki dialog</div> : null,
@@ -34,6 +38,7 @@ vi.mock('@/lib/knowledge/wiki-maintainer-client', () => ({
   loadWikiCompilerModels: () =>
     Promise.resolve([{ id: 'glm-4.6', name: '标准' }]),
   adoptExistingWiki: vi.fn(),
+  loadWikiSourceChanges,
   loadWikiMaintenanceBootstrap: () =>
     Promise.resolve({
       sourceDirectories: [],
@@ -109,5 +114,19 @@ describe('WikiMaintainerCard', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Maintain Wiki' }))
     expect(await screen.findByRole('dialog')).toHaveTextContent('Maintain wiki dialog')
     expect(screen.queryByTestId('wiki-maintainer-toggle')).toBeNull()
+  })
+
+  it('tells a maintainer that the documents moved on since the last compile', async () => {
+    canManageTeam = true
+    loadWikiSourceChanges.mockResolvedValueOnce({ added: 0, changed: 2, deleted: 1 })
+    render(<WikiMaintainerCard published />)
+    expect(await screen.findByTestId('wiki-source-changes')).toBeTruthy()
+  })
+
+  it('does not compare sources for members', () => {
+    canManageTeam = false
+    loadWikiSourceChanges.mockClear()
+    render(<WikiMaintainerCard published />)
+    expect(loadWikiSourceChanges).not.toHaveBeenCalled()
   })
 })

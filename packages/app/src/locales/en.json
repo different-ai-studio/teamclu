@@ -66,6 +66,16 @@
     "wikiPagesUpdated": "{{count}} pages updated",
     "wikiPagesDeleted": "{{count}} pages deleted",
     "wikiSourcesFailed": "{{count}} source failed",
+    "wikiSourcesAdded": "{{count}} new",
+    "wikiSourcesChanged": "{{count}} updated",
+    "wikiSourcesDeleted": "{{count}} deleted",
+    "wikiSourcesOutdated": "Documents since the last compile: {{changes}}. Maintain the Wiki to include them.",
+    "wikiWarnTitle": "Worth checking. This does not block publishing.",
+    "wikiWarnStale": "Not updated for a long time: {{detail}}",
+    "wikiWarnIndex": "The Wiki index is too long. Agents may miss pages near its end.",
+    "wikiWarnSummary": "Same summary: {{detail}}",
+    "wikiWarnHeading": "Same section on several pages: {{detail}}",
+    "wikiWarnMore": "{{count}} more",
     "wikiPartialPublish": "Pages that passed are saved. You can publish them now. Failed sources are left out and can be compiled again later.",
     "wikiCompilerWroteNothing": "The compiler finished without writing Wiki pages for {{count}} sources. Try another compiler model, then compile again.",
     "wikiCompilerModelFailed": "Compiler model failed: {{detail}}",
@@ -1224,6 +1234,23 @@
       "default": "Ask",
       "fullAccess": "Full Access"
     },
+    "knowledgeMode": {
+      "title": "Knowledge",
+      "auto": "Auto",
+      "autoHint": "Looks up team knowledge when needed",
+      "off": "Off",
+      "offHint": "No lookup unless a message says @knowledge",
+      "shared": "Applies to everyone in this session",
+      "saveFailed": "Not saved. The knowledge setting is unchanged"
+    },
+    "knowledgeSources": {
+      "heading": "Sources · {{count}}",
+      "missing": "This page isn't on this device yet. Open it after sync finishes",
+      "changed": "The answer used an earlier version. This file has changed since",
+      "openFailed": "Couldn't open this page"
+    },
+    "mentionKnowledge": "knowledge",
+    "mentionKnowledgeHint": "Look up team knowledge for this message",
     "mentionPopoverTitle": "Mention people or agents",
     "mentionPopoverNoMatch": "No match for \"{{query}}\"",
     "shareSession": "Share session",
@@ -1667,7 +1694,8 @@
     "placeholder": "Search document names and contents...",
     "searching": "Searching the documents library…",
     "empty": "No matching documents",
-    "failed": "Documents search failed"
+    "failed": "Documents search failed",
+    "indexing": "Still reading file contents, so results may be incomplete. Search again shortly."
   },
   "sessions": {
     "list": {
@@ -4525,6 +4553,10 @@
       "saved": "Saved",
       "menuEntry": "Access"
     }
+  },
+  "knowledgeStale": {
+    "title": "May be out of date · {{count}}",
+    "more": "{{count}} more"
   },
   "knowledgeReview": {
     "alreadyExists": "Target already exists. Check overwrite, then write again.",

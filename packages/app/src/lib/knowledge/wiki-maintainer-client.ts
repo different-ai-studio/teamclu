@@ -391,6 +391,43 @@ async function uploadCheckpointPackage(
   })
 }
 
+/** Selected documents that differ from what the last compile looked at. */
+export interface WikiSourceChanges {
+  added: number
+  changed: number
+  deleted: number
+}
+
+/**
+ * What changed in the library since the Wiki was last compiled, or `null` when
+ * this machine cannot tell: nothing compiled yet, or the latest compile ran on
+ * another maintainer's machine.
+ */
+export async function loadWikiSourceChanges(teamId: string): Promise<WikiSourceChanges | null> {
+  const status = await getBackend().wikiMaintainer.getStatus(teamId)
+  const selected = status.config?.config.sourceDirectories
+  const sourceDirectories = wikiSourceFolders(
+    Array.isArray(selected)
+      ? selected.filter((path): path is string => typeof path === 'string')
+      : [],
+  )
+  if (sourceDirectories.length === 0 || !integerValue(status.generation)) return null
+  const local = await invoke<{ generation: number }>('kb_maintainer_local_checkpoint_status', {
+    teamId,
+  })
+  if (!sameInteger(local?.generation, status.generation)) return null
+  const [acl, known] = await Promise.all([
+    getBackend().knowledgeAcl.listKnowledgeAcl(teamId),
+    listKnownDocuments(teamId),
+  ])
+  return invoke<WikiSourceChanges>('kb_maintainer_source_changes', {
+    teamId,
+    sourceDirectories,
+    known: known.map((item) => item.path),
+    restricted: restrictedDocumentPrefixes(acl),
+  })
+}
+
 export async function loadWikiMaintenanceBootstrap(teamId: string): Promise<{
   sourceDirectories: string[]
   compilerModel: string

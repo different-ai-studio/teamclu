@@ -12,9 +12,11 @@ import {
   loadWikiCompilerModels,
   adoptExistingWiki,
   loadWikiMaintenanceBootstrap,
+  loadWikiSourceChanges,
   pickSavedCompilerModel,
   prepareWikiMaintenance,
   publishWikiMaintenance,
+  type WikiSourceChanges,
 } from '@/lib/knowledge/wiki-maintainer-client'
 import {
   WikiMaintainerRunSheet,
@@ -56,6 +58,36 @@ export function WikiMaintainerCard({ published }: Props = {}) {
   const [checkpointModel, setCheckpointModel] = React.useState('')
   const [needsAdopt, setNeedsAdopt] = React.useState(false)
   const [loadError, setLoadError] = React.useState<string | null>(null)
+
+  const [changes, setChanges] = React.useState<WikiSourceChanges | null>(null)
+
+  // On entry, and again when the sheet closes: a run just answered it.
+  React.useEffect(() => {
+    if (!teamId || !canManageTeam || published === false || open) return
+    let cancelled = false
+    setChanges(null)
+    loadWikiSourceChanges(teamId)
+      .then((next) => {
+        if (!cancelled) setChanges(next)
+      })
+      .catch((reason) => {
+        console.warn('[WikiMaintainerCard] could not compare sources:', reason)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [teamId, canManageTeam, published, open])
+
+  const changeParts = changes
+    ? [
+        changes.added > 0 &&
+          t('teamShare.wikiSourcesAdded', '{{count}} new', { count: changes.added }),
+        changes.changed > 0 &&
+          t('teamShare.wikiSourcesChanged', '{{count}} updated', { count: changes.changed }),
+        changes.deleted > 0 &&
+          t('teamShare.wikiSourcesDeleted', '{{count}} deleted', { count: changes.deleted }),
+      ].filter((part): part is string => typeof part === 'string')
+    : []
 
   const openMaintainer = async () => {
     if (!teamId) return
@@ -141,6 +173,16 @@ export function WikiMaintainerCard({ published }: Props = {}) {
             </Button>
           )}
         </div>
+        {changeParts.length > 0 && (
+          <p
+            className="mt-2 text-[11.5px] leading-relaxed text-foreground"
+            data-testid="wiki-source-changes"
+          >
+            {t('teamShare.wikiSourcesOutdated', 'Documents since the last compile: {{changes}}. Maintain the Wiki to include them.', {
+              changes: changeParts.join(' · '),
+            })}
+          </p>
+        )}
         {loadError && <p className="mt-2 text-[11.5px] text-destructive">{loadError}</p>}
       </div>
       {teamId && (

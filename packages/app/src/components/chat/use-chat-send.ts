@@ -88,6 +88,7 @@ import {
   resolveVoiceSendAgent,
   type VoiceSendIntent,
 } from "@/lib/messages/voice-send-intent";
+import { knowledgeRequestMetadata } from "@/lib/knowledge/knowledge-request";
 import { parseSlashToken } from "@/lib/messages/slash-token";
 import { describeSendRejection, permanentSendRejection } from "@/lib/messages/send-rejection";
 import { rememberSentDraft, useAgentNotPermittedStore } from "@/stores/agent-not-permitted-store";
@@ -511,6 +512,7 @@ export function useChatSend({
           }
           const outgoingMetadata = {
             mention_actor_ids: mentionActorIds,
+            ...knowledgeRequestMetadata(text),
             ...(voiceIntent
               ? { input_source: "voice", voice_segment_id: voiceIntent.segmentId }
               : {}),
