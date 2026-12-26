@@ -5333,6 +5333,50 @@ paths:
                     type: array
                     items: { $ref: "#/components/schemas/ApprovalAction" }
         "403": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/approval-actions/test-read:
+    post:
+      operationId: testApprovalRead
+      summary: Read the current value once, before saving an action
+      description: >
+        Team owner or admin, human only. Sends the read request to the business
+        system and never writes. Name a saved connection, or pass one that is
+        not saved yet; its secret is used for this call and not stored. Only the
+        values of params used in the read path are needed. A field that is not
+        at its path but has exactly one match by name in the answer is reported
+        at the path where it was found.
+      tags: [Approvals]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [params, readRequest, values]
+              properties:
+                connectionId: { type: string, format: uuid }
+                connection: { $ref: "#/components/schemas/ApprovalConnectionWrite" }
+                params: { type: array, items: { $ref: "#/components/schemas/ApprovalParamField" } }
+                readRequest: { $ref: "#/components/schemas/ApprovalRequestTemplate" }
+                values: { type: object }
+      responses:
+        "200":
+          description: The declared fields only, never the whole answer.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [values, fields, missing]
+                properties:
+                  values: { type: object }
+                  fields: { type: object, additionalProperties: { type: string } }
+                  missing: { type: array, items: { type: string } }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
   /v1/teams/{teamId}/approval-actions/{code}:
     put:
       operationId: putApprovalAction
@@ -17158,6 +17202,10 @@ components:
         actionName: { type: string }
         status: { type: string, enum: [pending, rejected, expired, stale, executing, succeeded, failed, unknown] }
         params: { type: object }
+        paramLabels:
+          type: object
+          description: Param name to the label people read.
+          additionalProperties: { type: string }
         beforeValues: { type: object }
         reason: { type: string }
         requesterActorId: { type: [string, "null"], format: uuid }

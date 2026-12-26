@@ -6,17 +6,17 @@
 
 import { ApiError } from "../http-utils.js";
 import { OutboundError, type Send } from "./outbound.js";
-import { pickFields, renderBody, renderedRequestUrl, type RequestTemplate } from "./validation.js";
+import { locateFields, pickFields, renderBody, renderedRequestUrl, type RequestTemplate } from "./validation.js";
 
 export type ConnectionTarget = { baseUrl: string; authHeader: string; secret: string };
 export type WriteOutcome = { status: "succeeded" | "failed" | "unknown"; httpStatus: number | null; reason: string };
 
-export async function readCurrent(
+async function readJson(
   send: Send,
   conn: ConnectionTarget,
   tpl: RequestTemplate,
   params: Record<string, string | number>,
-): Promise<Record<string, unknown>> {
+): Promise<unknown> {
   let res;
   try {
     res = await send({
@@ -32,13 +32,38 @@ export async function readCurrent(
   if (res.status < 200 || res.status >= 300 || res.truncated) {
     throw new ApiError(502, "approval_read_failed", `business system answered ${res.status}`);
   }
-  let json: unknown;
   try {
-    json = JSON.parse(res.body);
+    return JSON.parse(res.body);
   } catch {
     throw new ApiError(502, "approval_read_failed", "business system did not return JSON");
   }
-  return pickFields(tpl.fields ?? {}, json);
+}
+
+export async function readCurrent(
+  send: Send,
+  conn: ConnectionTarget,
+  tpl: RequestTemplate,
+  params: Record<string, string | number>,
+): Promise<Record<string, unknown>> {
+  return pickFields(tpl.fields ?? {}, await readJson(send, conn, tpl, params));
+}
+
+export type ReadTestResult = {
+  values: Record<string, unknown>;
+  fields: Record<string, string>;
+  missing: string[];
+};
+
+/** Same read as readCurrent, plus where the fields were found. Never writes. */
+export async function testRead(
+  send: Send,
+  conn: ConnectionTarget,
+  tpl: RequestTemplate,
+  params: Record<string, string | number>,
+): Promise<ReadTestResult> {
+  const json = await readJson(send, conn, tpl, params);
+  const located = locateFields(tpl.fields ?? {}, json);
+  return { ...located, values: pickFields(located.fields, json) };
 }
 
 export async function executeWrite(

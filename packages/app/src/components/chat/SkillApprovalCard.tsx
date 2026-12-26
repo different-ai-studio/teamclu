@@ -1,6 +1,8 @@
 import * as React from "react";
 import { ClipboardCheck } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { ApprovalChangeList } from "@/components/approvals/ApprovalChangeList";
+import { approvalChangeRows } from "@/lib/approvals/change-rows";
 import type { SkillApprovalView } from "@/stores/session-types";
 
 const STATUS_KEY: Record<string, string> = {
@@ -25,11 +27,6 @@ export const SkillApprovalCard = React.memo(function SkillApprovalCard({
   const time = timestamp
     ? timestamp.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
     : null;
-  const keys = new Set([
-    ...Object.keys(request.beforeValues ?? {}),
-    ...Object.keys(request.params ?? {}),
-  ]);
-
   return (
     <div
       className="overflow-hidden rounded-lg border border-border-soft bg-paper text-[12.5px]"
@@ -48,16 +45,7 @@ export const SkillApprovalCard = React.memo(function SkillApprovalCard({
         {time ? <span className="ml-auto font-mono text-[11px] text-faint">{time}</span> : null}
       </div>
       <div className="space-y-1 px-3 py-2">
-        {[...keys].map((key) => (
-          <div key={key} className="grid grid-cols-[auto_1fr] gap-x-3">
-            <span className="text-muted-foreground">{key}</span>
-            <span className="font-mono text-[11px]">
-              {request.beforeValues?.[key] == null ? "—" : String(request.beforeValues[key])}
-              {" → "}
-              {request.params?.[key] == null ? "—" : String(request.params[key])}
-            </span>
-          </div>
-        ))}
+        <ApprovalChangeList rows={approvalChangeRows(request)} />
         {request.reason ? <p className="text-muted-foreground">{request.reason}</p> : null}
         {request.status === "unknown" ? (
           <p className="text-[12px] text-foreground">{t("chat.skillApproval.checkBusiness", "请到业务系统核对")}</p>

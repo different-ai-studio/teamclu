@@ -14,6 +14,7 @@ function fakeRepo() {
     createApprovalConnection: rec("createApprovalConnection", { id: "c-1" }),
     updateApprovalConnection: rec("updateApprovalConnection", { id: "c-1" }),
     listApprovalActions: rec("listApprovalActions", []),
+    testApprovalRead: rec("testApprovalRead", { values: {}, fields: {}, missing: [] }),
     putApprovalAction: rec("putApprovalAction", { code: "customer.update_phone" }),
     putApprovalActionRoles: rec("putApprovalActionRoles", { code: "customer.update_phone" }),
     submitApprovalRequest: rec("submitApprovalRequest", { decision: "require_approval", request: { id: "r-1" } }),
@@ -61,6 +62,13 @@ test("approve and reject pass the request id and body", async () => {
   const r = await call(repo, "POST", "/v1/teams/t-1/approval-requests/r-1/reject", { note: "不对" });
   assert.equal(r.statusCode, 200);
   assert.equal(repo.calls[1].method, "rejectApprovalRequest");
+});
+
+test("a read test reaches the repository", async () => {
+  const repo = fakeRepo();
+  const res = await call(repo, "POST", "/v1/teams/t-1/approval-actions/test-read", { values: {} });
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(repo.calls[0], { method: "testApprovalRead", args: ["t-1", { values: {} }] });
 });
 
 test("config routes reach the repository", async () => {

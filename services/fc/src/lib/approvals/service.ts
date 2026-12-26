@@ -75,7 +75,8 @@ export type ServiceDeps = {
 };
 export type ApprovalRequestView = {
   id: string; teamId: string; actionCode: string; actionName: string; status: string;
-  params: Record<string, string | number>; beforeValues: Record<string, unknown>; reason: string;
+  params: Record<string, string | number>; paramLabels: Record<string, string>;
+  beforeValues: Record<string, unknown>; reason: string;
   requesterActorId: string | null; agentActorId: string | null; sessionId: string | null;
   decidedByActorId: string | null; decidedAt: string | null; decisionNote: string | null;
   executedAt: string | null; result: Record<string, unknown> | null; expiresAt: string; createdAt: string;
@@ -104,7 +105,7 @@ function claimError(outcome: string): ApiError {
 export function makeApprovalService(deps: ServiceDeps) {
   const { store, send, openSecret } = deps;
   const now = deps.now ?? (() => new Date());
-  const actionNames = new Map<string, { code: string; name: string }>();
+  const actionNames = new Map<string, { code: string; name: string; labels: Record<string, string> }>();
 
   async function notifySession(row: RequestRow, wake: boolean) {
     if (!row.session_id || !deps.postSessionEvent) return;
@@ -126,12 +127,16 @@ export function makeApprovalService(deps: ServiceDeps) {
     let meta = actionNames.get(row.action_id);
     if (!meta) {
       const a = await store.getAction(row.action_id);
-      meta = { code: a?.code ?? "", name: a?.name ?? "" };
+      meta = {
+        code: a?.code ?? "",
+        name: a?.name ?? "",
+        labels: Object.fromEntries((a?.params_schema ?? []).map((p) => [p.name, p.label])),
+      };
       actionNames.set(row.action_id, meta);
     }
     return {
       id: row.id, teamId: row.team_id, actionCode: meta.code, actionName: meta.name, status: row.status,
-      params: row.params, beforeValues: row.before_values, reason: row.reason,
+      params: row.params, paramLabels: meta.labels, beforeValues: row.before_values, reason: row.reason,
       requesterActorId: row.requester_actor_id, agentActorId: row.agent_actor_id, sessionId: row.session_id,
       decidedByActorId: row.decided_by_actor_id, decidedAt: row.decided_at, decisionNote: row.decision_note,
       executedAt: row.executed_at, result: row.result_summary, expiresAt: row.expires_at, createdAt: row.created_at,

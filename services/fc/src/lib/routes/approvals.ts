@@ -32,6 +32,11 @@ export function registerApprovals(router) {
     return { body: { items } };
   });
 
+  router.post("/v1/teams/:teamId/approval-actions/test-read", async (ctx) => {
+    const out = await ctx.repository.testApprovalRead(ctx.params.teamId, ctx.json ?? {});
+    return { body: out };
+  });
+
   router.put("/v1/teams/:teamId/approval-actions/:code/roles", async (ctx) => {
     const row = await ctx.repository.putApprovalActionRoles(ctx.params.teamId, ctx.params.code, ctx.json ?? {});
     return { body: row };
