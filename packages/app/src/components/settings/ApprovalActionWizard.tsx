@@ -74,7 +74,7 @@ function Labelled({ label, children }: { label: string; children: React.ReactNod
   )
 }
 
-function RolePicker({
+export function RolePicker({
   legend,
   roles,
   value,

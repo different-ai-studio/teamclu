@@ -28,6 +28,8 @@ export interface ApprovalConnection {
   baseUrl: string;
   authHeader: string;
   hasSecret: boolean;
+  /** Agents may send write requests here; api rules decide which ones wait. */
+  directCalls?: boolean;
   status: "active" | "inactive" | string;
   updatedAt: string | null;
 }
@@ -37,12 +39,30 @@ export interface ApprovalConnectionWrite {
   baseUrl: string;
   authHeader?: string;
   secret?: string;
+  directCalls?: boolean;
+  status?: "active" | "inactive";
+}
+
+export interface ApprovalMatch {
+  method: "POST" | "PUT" | "PATCH" | "DELETE" | "*";
+  path: string;
+}
+
+/** An api rule: write requests that match it wait for approval. */
+export interface ApprovalRuleWrite {
+  kind: "api";
+  name: string;
+  connectionId: string;
+  match: ApprovalMatch;
   status?: "active" | "inactive";
 }
 
 export interface ApprovalAction {
   id: string;
   code: string;
+  /** `api` is a rule and carries `match`. Absent from an older Cloud API. */
+  kind?: "change" | "api";
+  match?: ApprovalMatch;
   name: string;
   connectionId: string;
   params: ApprovalParamField[];
@@ -108,7 +128,7 @@ export interface ApprovalsBackend {
   updateConnection(teamId: string, connectionId: string, input: ApprovalConnectionWrite): Promise<ApprovalConnection>;
   listActions(teamId: string): Promise<ApprovalAction[]>;
   testRead(teamId: string, input: ApprovalReadTest): Promise<ApprovalReadTestResult>;
-  putAction(teamId: string, code: string, input: ApprovalActionWrite): Promise<ApprovalAction>;
+  putAction(teamId: string, code: string, input: ApprovalActionWrite | ApprovalRuleWrite): Promise<ApprovalAction>;
   putActionRoles(teamId: string, code: string, roles: { submit: string[]; approve: string[] }): Promise<ApprovalAction>;
   submit(teamId: string, input: { action: string; params: Record<string, string | number>; reason?: string }): Promise<{ decision: string; request: ApprovalRequest }>;
   listRequests(teamId: string, view: "mine" | "to_approve"): Promise<ApprovalRequest[]>;

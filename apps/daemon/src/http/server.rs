@@ -1616,6 +1616,45 @@ mod tests {
         assert_eq!(body["sessionId"], "22222222-2222-4222-8222-222222222222");
         assert_eq!(body["triggerMessageId"], "33333333-3333-4333-8333-333333333333");
         assert_eq!(body["action"], "customer.update_phone");
+
+        let call = || {
+            client
+                .post(format!("{base}/v1/team/approval-calls"))
+                .bearer_auth(token)
+                .json(&serde_json::json!({
+                    "connection": "crm", "method": "POST", "path": "/orders",
+                    "body": { "sku": "A" }, "sessionId": "should-not-be-trusted"
+                }))
+                .send()
+        };
+        let calls = format!("POST /v1/teams/{team_id}/approval-calls");
+        backend.state().cloud_replies.insert(
+            calls.clone(),
+            crate::backend::CloudReply {
+                status: 200,
+                body: serde_json::json!({ "decision": "allow", "result": { "httpStatus": 200 } }),
+            },
+        );
+        let sent_now = call().await.unwrap();
+        assert_eq!(sent_now.status(), 200);
+        let sent = backend.state().cloud_requests.clone();
+        let (_, path, body) = sent.last().unwrap();
+        assert_eq!(path, &format!("/v1/teams/{team_id}/approval-calls"));
+        let body = body.as_ref().unwrap();
+        assert_eq!(body["sessionId"], "22222222-2222-4222-8222-222222222222");
+        assert_eq!(body["body"]["sku"], "A");
+
+        // A gateway error says nothing about whether the write happened.
+        backend.state().cloud_replies.insert(
+            calls,
+            crate::backend::CloudReply {
+                status: 504,
+                body: serde_json::Value::Null,
+            },
+        );
+        let lost = call().await.unwrap();
+        assert_eq!(lost.status(), 409);
+        assert!(lost.text().await.unwrap().contains("do not retry"));
         handle.shutdown().await;
     }
 

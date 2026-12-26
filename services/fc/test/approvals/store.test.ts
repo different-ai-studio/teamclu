@@ -553,3 +553,34 @@ test("a read test needs exactly one connection and the params its path uses", as
   await assert.rejects(repo.testApprovalRead("t-1", readTest({ connectionId: SAVED, values: {} })), /customerId is required/);
   assert.equal(sent.length, 0);
 });
+
+const RULE = { kind: "api", name: "客户写接口", connectionId: "11111111-1111-4111-8111-111111111111", match: { method: "PATCH", path: "/customers/*" } };
+
+test("an api rule is stored with its match, and changing the match bumps the version", async () => {
+  const { repo, db } = repoFor("member", "admin");
+  const saved: any = await repo.putApprovalAction("t-1", "api.rule_1", RULE);
+  assert.equal(saved.kind, "api");
+  assert.deepEqual(saved.match, RULE.match);
+  const row = db.tables.approval_actions[0];
+  assert.deepEqual([row.kind, row.write_request, row.params_schema], ["api", RULE.match, []]);
+  row.version = 1;
+  assert.equal(((await repo.putApprovalAction("t-1", "api.rule_1", { ...RULE, name: "新名称" })) as any).version, 1);
+  assert.equal(((await repo.putApprovalAction("t-1", "api.rule_1", { ...RULE, match: { method: "*", path: "/customers/*" } })) as any).version, 2);
+});
+
+test("a field-level action cannot be turned into a rule", async () => {
+  const { repo } = repoFor("member", "admin", {
+    approval_actions: [{ id: "act", team_id: "t-1", code: "customer.update_phone", name: "x", status: "active", version: 1 }],
+  });
+  await assert.rejects(repo.putApprovalAction("t-1", "customer.update_phone", RULE), /kind/);
+});
+
+test("direct calls stay off until asked for, and an update that omits them keeps them", async () => {
+  const { repo, db } = repoFor("member", "admin");
+  const base = { name: "客户系统", baseUrl: "https://crm.example.com" };
+  const made: any = await repo.createApprovalConnection("t-1", { ...base, name: "新系统", secret: "s" });
+  assert.equal(made.directCalls, false);
+  await repo.updateApprovalConnection("t-1", "c-1", { ...base, directCalls: true });
+  await repo.updateApprovalConnection("t-1", "c-1", base);
+  assert.equal(db.tables.approval_connections.find((c) => c.id === "c-1")!.direct_calls, true);
+});

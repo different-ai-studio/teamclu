@@ -52,6 +52,11 @@ export function registerApprovals(router) {
     return { statusCode: 201, body: out };
   });
 
+  router.post("/v1/teams/:teamId/approval-calls", async (ctx) => {
+    const out = await ctx.repository.submitApprovalCall(ctx.params.teamId, ctx.json ?? {});
+    return { statusCode: out.decision === "allow" ? 200 : 201, body: out };
+  });
+
   router.get("/v1/teams/:teamId/approval-requests", async (ctx) => {
     const view = ctx.query.get("view");
     if (view !== "mine" && view !== "to_approve") {

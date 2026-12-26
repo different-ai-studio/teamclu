@@ -178,4 +178,54 @@ describe('ApprovalActionsSection', () => {
     })
     expect(approvals.createConnection).not.toHaveBeenCalled()
   })
+
+  it('creates a connection without a cURL request', async () => {
+    render(<ApprovalActionsSection />)
+    fireEvent.click(await screen.findByRole('button', { name: '新建业务连接' }))
+    fireEvent.change(screen.getByLabelText('连接名称'), { target: { value: 'erp' } })
+    fireEvent.change(screen.getByLabelText('HTTPS 地址'), { target: { value: 'https://erp.example.com' } })
+    fireEvent.click(button('保存连接'))
+    expect(screen.getByText('请填写写凭据')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('写凭据'), { target: { value: 'k' } })
+    fireEvent.click(button('保存连接'))
+    await waitFor(() => expect(approvals.createConnection).toHaveBeenCalledWith('t1', {
+      name: 'erp', baseUrl: 'https://erp.example.com', authHeader: 'Authorization', directCalls: true, secret: 'k',
+    }))
+  })
+
+  it('does not turn direct calls on when an existing connection is edited', async () => {
+    render(<ApprovalActionsSection />)
+    fireEvent.click(within(await screen.findByTestId('approval-conn-c1')).getByRole('button'))
+    fireEvent.click(button('保存连接'))
+    await waitFor(() => expect(approvals.updateConnection).toHaveBeenCalledWith('t1', 'c1', expect.objectContaining({ directCalls: false })))
+  })
+
+  it('stores a rule off until its approvers are saved', async () => {
+    render(<ApprovalActionsSection />)
+    fireEvent.click(await screen.findByRole('button', { name: '新建接口规则' }))
+    fireEvent.change(screen.getByLabelText('路径'), { target: { value: 'customers' } })
+    fireEvent.click(button('保存规则'))
+    expect(screen.getByRole('alert')).toHaveTextContent('路径需以 / 开头')
+    fireEvent.change(screen.getByLabelText('路径'), { target: { value: '/customers/*' } })
+    fireEvent.change(screen.getByLabelText('请求方法'), { target: { value: 'PATCH' } })
+    pick('谁能审批', '销售主管')
+    fireEvent.click(button('保存规则'))
+    await waitFor(() => expect(screen.queryByRole('button', { name: '保存规则' })).toBeNull())
+    expect(order).toEqual(['putAction', 'putActionRoles', 'putAction'])
+    expect(approvals.putAction.mock.calls.map((c) => (c[2] as { status: string }).status)).toEqual(['inactive', 'active'])
+    expect(approvals.putAction).toHaveBeenLastCalledWith('t1', expect.stringMatching(/^api\.rule_[0-9a-f]{32}$/), {
+      kind: 'api', name: 'PATCH /customers/*', connectionId: 'c1', match: { method: 'PATCH', path: '/customers/*' }, status: 'active',
+    })
+    expect(approvals.putActionRoles).toHaveBeenCalledWith('t1', expect.any(String), { submit: [], approve: ['r2'] })
+  })
+
+  it('lists a rule apart from field-level actions', async () => {
+    approvals.listActions.mockResolvedValueOnce([
+      PHONE,
+      { ...PHONE, id: 'r9', code: 'api.rule_9', name: '客户写接口', kind: 'api', match: { method: '*', path: '/customers/*' } } as never,
+    ])
+    render(<ApprovalActionsSection />)
+    expect(await screen.findByTestId('approval-rule-r9')).toHaveTextContent('所有写请求 /customers/*')
+    expect(screen.queryByTestId('approval-action-api.rule_9')).toBeNull()
+  })
 })

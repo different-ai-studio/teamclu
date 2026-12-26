@@ -187,6 +187,18 @@ amuxd system-prompt show
 amuxd system-prompt set --file prompt.md
 ```
 
+## Writing to a business system
+
+`amuxd approval call` sends one write request with a credential kept in the
+cloud. If the request matches one of the team's API rules it waits for a
+person; otherwise it is sent at once. Exit 8 means it may have been sent: check
+the business system, do not retry.
+
+```bash
+amuxd approval call crm PATCH /customers/C001 --body-file body.json --reason "客户来电要求更换"
+amuxd approval show <request-id>
+```
+
 ## Apps from the command line
 
 `amuxd app` is how agents create, deploy and manage TeamClu apps — the agents

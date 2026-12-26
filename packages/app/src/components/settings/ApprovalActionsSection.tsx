@@ -18,6 +18,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { ApprovalActionWizard } from './ApprovalActionWizard'
+import { ApprovalRulesCard } from './ApprovalRulesCard'
 import { SectionHeader, SettingCard } from './shared'
 
 function Field({
@@ -54,6 +55,7 @@ export function ApprovalActionsSection() {
   const [connSecret, setConnSecret] = React.useState('')
   const [connOrigUrl, setConnOrigUrl] = React.useState('')
   const [connOrigHeader, setConnOrigHeader] = React.useState('Authorization')
+  const [connDirect, setConnDirect] = React.useState(true)
   const [connStatus, setConnStatus] = React.useState<string | null>(null)
 
   const [wizard, setWizard] = React.useState<{ action: ApprovalAction | null } | null>(null)
@@ -82,20 +84,20 @@ export function ApprovalActionsSection() {
     void load()
   }, [load])
 
-  const startEditConnection = (conn: ApprovalConnection) => {
-    setEditingConnId(conn.id)
-    setConnName(conn.name)
-    setConnUrl(conn.baseUrl)
-    setConnHeader(conn.authHeader || 'Authorization')
+  const openConnection = (conn: ApprovalConnection | null) => {
+    setEditingConnId(conn?.id ?? null)
+    setConnName(conn?.name ?? '')
+    setConnUrl(conn?.baseUrl ?? 'https://')
+    setConnHeader(conn?.authHeader || 'Authorization')
     setConnSecret('')
-    setConnOrigUrl(conn.baseUrl)
-    setConnOrigHeader(conn.authHeader || 'Authorization')
+    setConnOrigUrl(conn?.baseUrl ?? '')
+    setConnOrigHeader(conn?.authHeader || 'Authorization')
+    setConnDirect(conn ? conn.directCalls === true : true)
     setConnStatus(null)
     setConnDialogOpen(true)
   }
 
   const saveConnection = async () => {
-    if (!editingConnId) return
     if (!teamId || !canManageTeam) {
       setConnStatus(t('settings.approvalActions.adminOnly', '只有团队拥有者或管理员可以改配置。'))
       return
@@ -109,6 +111,10 @@ export function ApprovalActionsSection() {
       return
     }
     const targetChanged = baseUrl !== connOrigUrl || authHeader !== connOrigHeader
+    if (!editingConnId && !secret) {
+      setConnStatus(t('settings.approvalActions.secretRequired', '请填写写凭据'))
+      return
+    }
     if (targetChanged && !secret) {
       setConnStatus(t('settings.approvalActions.secretRetarget', '更改地址或请求头时必须重新填写写凭据'))
       return
@@ -116,12 +122,9 @@ export function ApprovalActionsSection() {
     setBusy(true)
     setConnStatus(t('settings.approvalActions.saving', '正在保存…'))
     try {
-      await getBackend().approvals.updateConnection(teamId, editingConnId, {
-        name,
-        baseUrl,
-        authHeader,
-        ...(secret ? { secret } : {}),
-      })
+      const input = { name, baseUrl, authHeader, directCalls: connDirect, ...(secret ? { secret } : {}) }
+      if (editingConnId) await getBackend().approvals.updateConnection(teamId, editingConnId, input)
+      else await getBackend().approvals.createConnection(teamId, input)
       toast.success(t('settings.approvalActions.connUpdated', '业务连接已保存'))
       setConnDialogOpen(false)
       await load()
@@ -166,6 +169,8 @@ export function ApprovalActionsSection() {
     )
   }
 
+  const rules = actions?.filter((a) => a.kind === 'api') ?? []
+  const changes = actions?.filter((a) => a.kind !== 'api') ?? []
   const connectionName = (id: string) => connections?.find((c) => c.id === id)?.name
   const roleNames = (ids: string[]) => roles.filter((r) => ids.includes(r.id)).map((r) => r.name).join(', ') || '—'
 
@@ -186,6 +191,66 @@ export function ApprovalActionsSection() {
         </p>
       ) : null}
 
+      {canManageTeam && connections ? (
+        <SettingCard>
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <p className="text-[13px] font-semibold">{t('settings.approvalActions.connections', '业务连接')}</p>
+            <Button type="button" size="sm" disabled={busy} onClick={() => openConnection(null)}>
+              <Plus className="mr-1 h-3.5 w-3.5" />
+              {t('settings.approvalActions.newConnection', '新建业务连接')}
+            </Button>
+          </div>
+          {connections.length === 0 ? (
+            <p className="text-[12.5px] text-muted-foreground">
+              {t('settings.approvalActions.noConnections', '还没有业务连接。先填写业务系统的地址和凭据。')}
+            </p>
+          ) : null}
+          <ul className="space-y-2">
+            {connections.map((c) => (
+              <li
+                key={c.id}
+                className="flex items-start justify-between gap-3 rounded-md border border-border-soft px-3 py-2"
+                data-testid={`approval-conn-${c.id}`}
+              >
+                <div className="min-w-0">
+                  <p className="text-[13px] font-medium">{c.name}</p>
+                  <p className="truncate font-mono text-[11px] text-faint">{c.baseUrl}</p>
+                  <p className="font-mono text-[11px] text-muted-foreground">{c.authHeader || 'Authorization'}</p>
+                  <p className="text-[12px] text-muted-foreground">
+                    {c.directCalls
+                      ? t('settings.approvalActions.directOn', '允许直接调用')
+                      : t('settings.approvalActions.directOff', '仅限已配置的动作')}
+                  </p>
+                </div>
+                {canManageTeam ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => openConnection(c)}
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    {t('settings.approvalActions.edit', '修改')}
+                  </Button>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </SettingCard>
+      ) : null}
+
+      {actions && connections ? (
+        <ApprovalRulesCard
+          teamId={teamId}
+          rules={rules}
+          connections={connections}
+          roles={roles}
+          canManage={canManageTeam}
+          onChanged={load}
+        />
+      ) : null}
+
       <SettingCard>
         <div className="mb-3 flex items-center justify-between gap-3">
           <p className="text-[13px] font-semibold">{t('settings.approvalActions.actions', '动作')}</p>
@@ -198,11 +263,11 @@ export function ApprovalActionsSection() {
         </div>
         {actions === null ? (
           <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
-        ) : actions.length === 0 ? (
+        ) : changes.length === 0 ? (
           <p className="text-[12.5px] text-muted-foreground">{t('settings.approvalActions.noActions', '还没有审批动作。')}</p>
         ) : (
           <ul className="space-y-2">
-            {actions.map((a) => (
+            {changes.map((a) => (
               <li
                 key={a.id}
                 className="flex items-start justify-between gap-3 rounded-md border border-border-soft px-3 py-2"
@@ -240,46 +305,13 @@ export function ApprovalActionsSection() {
         )}
       </SettingCard>
 
-      {connections?.length ? (
-        <SettingCard>
-          <div className="mb-3">
-            <p className="text-[13px] font-semibold">{t('settings.approvalActions.connections', '业务连接')}</p>
-          </div>
-          <ul className="space-y-2">
-            {connections.map((c) => (
-              <li
-                key={c.id}
-                className="flex items-start justify-between gap-3 rounded-md border border-border-soft px-3 py-2"
-                data-testid={`approval-conn-${c.id}`}
-              >
-                <div className="min-w-0">
-                  <p className="text-[13px] font-medium">{c.name}</p>
-                  <p className="truncate font-mono text-[11px] text-faint">{c.baseUrl}</p>
-                  <p className="font-mono text-[11px] text-muted-foreground">{c.authHeader || 'Authorization'}</p>
-                </div>
-                {canManageTeam ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={busy}
-                    onClick={() => startEditConnection(c)}
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                    {t('settings.approvalActions.edit', '修改')}
-                  </Button>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        </SettingCard>
-      ) : null}
-
       <Dialog open={connDialogOpen} onOpenChange={setConnDialogOpen}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>
-              {t('settings.approvalActions.editConnection', '修改业务连接')}
+              {editingConnId
+                ? t('settings.approvalActions.editConnection', '修改业务连接')
+                : t('settings.approvalActions.newConnection', '新建业务连接')}
             </DialogTitle>
             <DialogDescription>
               {t('settings.approvalActions.connDialogHint', '修改地址或请求头时，需要重新填写写凭据。凭据只保存在云端。')}
@@ -301,7 +333,9 @@ export function ApprovalActionsSection() {
               />
             </Field>
             <Field
-              label={t('settings.approvalActions.connSecretOptional', '写凭据（不改可留空）')}
+              label={editingConnId
+                ? t('settings.approvalActions.connSecretOptional', '写凭据（不改可留空）')
+                : t('settings.approvalActions.connSecret', '写凭据')}
             >
               <Input
                 aria-label={t('settings.approvalActions.connSecret', '写凭据')}
@@ -310,6 +344,20 @@ export function ApprovalActionsSection() {
                 onChange={(e) => setConnSecret(e.target.value)}
               />
             </Field>
+            <label className="flex items-start gap-2 text-[12.5px]">
+              <input
+                type="checkbox"
+                className="mt-0.5 accent-foreground"
+                checked={connDirect}
+                onChange={(e) => setConnDirect(e.target.checked)}
+              />
+              <span>
+                {t('settings.approvalActions.directCalls', '允许直接调用')}
+                <span className="block text-muted-foreground">
+                  {t('settings.approvalActions.directCallsHint', '团队成员可以通过 agent 使用这个凭据发送写请求；只有匹配接口规则的请求需要审批，其余直接执行。')}
+                </span>
+              </span>
+            </label>
             {connStatus ? <p className="text-[12.5px] text-foreground">{connStatus}</p> : null}
           </div>
           <DialogFooter>

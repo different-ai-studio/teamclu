@@ -363,6 +363,10 @@ pub fn build(state: HttpState) -> Router {
             post(team_cloud::submit_approval),
         )
         .route(
+            "/v1/team/approval-calls",
+            post(team_cloud::approval_call),
+        )
+        .route(
             "/v1/team/approval-requests/:request_id",
             get(team_cloud::get_approval),
         )

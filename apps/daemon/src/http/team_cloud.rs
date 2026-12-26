@@ -490,26 +490,7 @@ pub async fn submit_approval(
     require_scope(&principal, "workspace:write")?;
     let (backend, team_id) = backend_and_team(&state)?;
     let action = non_empty(&body.action, "action")?;
-    let mut triggers = state.runtime.active_approval_triggers().await;
-    if let Some(caller) = body.caller.as_ref() {
-        let session = caller_session(&state, caller)?;
-        triggers.retain(|(session_id, _)| *session_id == session);
-    }
-    let (session_id, trigger_message_id) = match triggers.as_slice() {
-        [] => {
-            return Err(HttpError::new(
-                ErrorCode::Conflict,
-                "no active session turn; run amuxd approval request from the skill while answering a person",
-            ));
-        }
-        [one] => one.clone(),
-        _ => {
-            return Err(HttpError::new(
-                ErrorCode::Conflict,
-                "cannot tell which running turn this belongs to; run amuxd approval request from the agent's own shell",
-            ));
-        }
-    };
+    let (session_id, trigger_message_id) = asking_turn(&state, body.caller.as_ref()).await?;
     let mut payload = json!({
         "action": action,
         "params": body.params,
@@ -529,6 +510,87 @@ pub async fn submit_approval(
             .await,
     )?;
     Ok((StatusCode::CREATED, Json(created)))
+}
+
+/// The session and human message behind this command.
+async fn asking_turn(
+    state: &HttpState,
+    caller: Option<&ApprovalCaller>,
+) -> Result<(String, String), HttpError> {
+    let mut triggers = state.runtime.active_approval_triggers().await;
+    if let Some(caller) = caller {
+        let session = caller_session(state, caller)?;
+        triggers.retain(|(session_id, _)| *session_id == session);
+    }
+    match triggers.as_slice() {
+        [] => Err(HttpError::new(
+            ErrorCode::Conflict,
+            "no active session turn; run amuxd approval from the skill while answering a person",
+        )),
+        [one] => Ok(one.clone()),
+        _ => Err(HttpError::new(
+            ErrorCode::Conflict,
+            "cannot tell which running turn this belongs to; run amuxd approval from the agent's own shell",
+        )),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalCallBody {
+    pub connection: String,
+    pub method: String,
+    pub path: String,
+    #[serde(default)]
+    pub body: Value,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub caller: Option<ApprovalCaller>,
+}
+
+/// Said whenever a write may have gone out. The CLI recognises it.
+pub(crate) const CALL_RESULT_UNKNOWN: &str = "the result is unknown and the change may have been made; check the business system, do not retry";
+
+/// `POST /v1/team/approval-calls` — one write request to a business system.
+/// The cloud sends it now or holds it for approval. A lost answer must not
+/// read as "unavailable, try again": the write may already have happened.
+pub async fn approval_call(
+    principal: Principal,
+    State(state): State<HttpState>,
+    Json(body): Json<ApprovalCallBody>,
+) -> Result<Json<Value>, HttpError> {
+    require_scope(&principal, "workspace:write")?;
+    let (backend, team_id) = backend_and_team(&state)?;
+    let connection = non_empty(&body.connection, "connection")?;
+    let (session_id, trigger_message_id) = asking_turn(&state, body.caller.as_ref()).await?;
+    let mut payload = json!({
+        "connection": connection,
+        "method": body.method,
+        "path": body.path,
+        "body": body.body,
+        "sessionId": session_id,
+        "triggerMessageId": trigger_message_id,
+    });
+    if let Some(reason) = body
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        payload["reason"] = json!(reason);
+    }
+    let answer = backend
+        .cloud_request(
+            reqwest::Method::POST,
+            &format!("/v1/teams/{}/approval-calls", enc(&team_id)),
+            Some(payload),
+        )
+        .await;
+    if !matches!(&answer, Ok(r) if r.status < 500) {
+        return Err(HttpError::new(ErrorCode::Conflict, CALL_RESULT_UNKNOWN));
+    }
+    Ok(Json(reply(answer)?))
 }
 
 /// `GET /v1/team/approval-requests/:id` — one request this agent may see.

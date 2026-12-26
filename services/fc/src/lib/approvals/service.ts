@@ -8,7 +8,9 @@
  * system. Once a request is claimed, every exit finishes it.
  */
 
+import { randomUUID } from "node:crypto";
 import { ApiError } from "../http-utils.js";
+import { executeCall, matchesRule, matchesTemplate, moreSpecific, readApiCall, type ApiCall, type ApiMatch } from "./api-call.js";
 import { executeWrite, readCurrent, type ConnectionTarget } from "./executor.js";
 import type { Send } from "./outbound.js";
 import { readActionCode, readParams, stableJson, type ParamField, type RequestTemplate } from "./validation.js";
@@ -16,18 +18,21 @@ import { readActionCode, readParams, stableJson, type ParamField, type RequestTe
 export type CallerIdentity = { userId: string | null; actorId: string | null; actorType: string | null };
 export type ActionRow = {
   id: string; team_id: string; code: string; name: string; params_schema: ParamField[];
+  /** `api` is a rule: `write_request` holds its match. Absent reads as `change`. */
+  kind?: "change" | "api";
   connection_id: string; read_request: RequestTemplate; write_request: RequestTemplate;
   version: number; status: string;
 };
 export type ConnectionRow = {
   id: string; team_id: string; name: string; base_url: string; auth_header: string;
-  secret_ciphertext: string; status: string;
+  secret_ciphertext: string; status: string; direct_calls?: boolean;
 };
 export type RequestRow = {
   id: string; team_id: string; action_id: string; action_version: number;
   requester_user_id: string; requester_actor_id: string | null; agent_actor_id: string | null;
   session_id: string | null; trigger_message_id: string | null;
   params: Record<string, string | number>; before_values: Record<string, unknown>; reason: string;
+  api_request?: ApiCall | null;
   status: string; decided_by_actor_id: string | null; decided_at: string | null; decision_note: string | null;
   executed_at: string | null; result_summary: Record<string, unknown> | null;
   expires_at: string; created_at: string;
@@ -38,6 +43,9 @@ export interface ApprovalStore {
   getActionByCode(teamId: string, code: string): Promise<ActionRow | null>;
   getAction(actionId: string): Promise<ActionRow | null>;
   getConnection(connectionId: string): Promise<ConnectionRow | null>;
+  getConnectionByName(teamId: string, name: string): Promise<ConnectionRow | null>;
+  listActiveActions(connectionId: string): Promise<ActionRow[]>;
+  isActiveMember(teamId: string, userId: string): Promise<boolean>;
   memberReason(teamId: string, userId: string, actionId: string, ability: "submit" | "approve"): Promise<string | null>;
   hasOtherApprover(teamId: string, actionId: string, excludeUserId: string): Promise<boolean>;
   resolveTrigger(teamId: string, agentActorId: string, sessionId: string, messageId: string):
@@ -141,9 +149,20 @@ export function makeApprovalService(deps: ServiceDeps) {
       };
       actionNames.set(row.action_id, meta);
     }
+    const call = row.api_request;
+    // Shown through params so every client that renders a request shows this one.
+    const shown = call
+      ? {
+          params: {
+            request: `${call.method} ${call.path}`,
+            ...(call.body === null ? {} : { body: JSON.stringify(call.body, null, 2) }),
+          },
+          labels: { request: "请求", body: "内容" },
+        }
+      : { params: row.params, labels: meta.labels };
     return {
       id: row.id, teamId: row.team_id, actionCode: meta.code, actionName: meta.name, status: row.status,
-      params: row.params, paramLabels: meta.labels, beforeValues: row.before_values, reason: row.reason,
+      params: shown.params, paramLabels: shown.labels, beforeValues: row.before_values, reason: row.reason,
       requesterActorId: row.requester_actor_id, agentActorId: row.agent_actor_id, sessionId: row.session_id,
       decidedByActorId: row.decided_by_actor_id, decidedAt: row.decided_at, decisionNote: row.decision_note,
       executedAt: row.executed_at, result: row.result_summary, expiresAt: row.expires_at, createdAt: row.created_at,
@@ -186,6 +205,34 @@ export function makeApprovalService(deps: ServiceDeps) {
     }
   }
 
+  /** The person behind this submission; an agent has to name the message that asked it. */
+  async function whoAsked(teamId: string, caller: CallerIdentity, b: Record<string, unknown>) {
+    if (!caller.actorId) throw new ApiError(403, "forbidden", "not a member of this team");
+    let requester: { userId: string; actorId: string };
+    let agentActorId: string | null = null;
+    let sessionId: string | null = null;
+    let triggerMessageId: string | null = null;
+    if (caller.actorType === "agent") {
+      if (typeof b.sessionId !== "string" || !UUID_RE.test(b.sessionId)) {
+        throw new ApiError(400, "validation_failed", "sessionId is required for an agent");
+      }
+      if (typeof b.triggerMessageId !== "string" || !UUID_RE.test(b.triggerMessageId)) {
+        throw new ApiError(400, "validation_failed", "triggerMessageId is required for an agent");
+      }
+      const t = await store.resolveTrigger(teamId, caller.actorId, b.sessionId, b.triggerMessageId);
+      if ("reason" in t) throw new ApiError(403, "requester_unresolved", "cannot tell who asked for this", { details: { reason: t.reason } });
+      requester = t;
+      agentActorId = caller.actorId;
+      sessionId = b.sessionId;
+      triggerMessageId = b.triggerMessageId;
+    } else if (caller.actorType === "member" && caller.userId) {
+      requester = { userId: caller.userId, actorId: caller.actorId };
+    } else {
+      throw new ApiError(403, "forbidden", "this caller cannot submit approvals");
+    }
+    return { requester, agentActorId, sessionId, triggerMessageId };
+  }
+
   return {
     async submit(teamId: string, body: unknown) {
       const b = (body ?? {}) as Record<string, unknown>;
@@ -195,33 +242,12 @@ export function makeApprovalService(deps: ServiceDeps) {
       if (!caller.actorId) throw new ApiError(403, "forbidden", "not a member of this team");
 
       const action = await store.getActionByCode(teamId, code);
-      if (!action || action.status !== "active") {
+      if (!action || action.status !== "active" || action.kind === "api") {
         throw new ApiError(404, "approval_action_not_found", `no active approval action ${code}`);
       }
       const params = readParams(action.params_schema, b.params);
 
-      let requester: { userId: string; actorId: string };
-      let agentActorId: string | null = null;
-      let sessionId: string | null = null;
-      let triggerMessageId: string | null = null;
-      if (caller.actorType === "agent") {
-        if (typeof b.sessionId !== "string" || !UUID_RE.test(b.sessionId)) {
-          throw new ApiError(400, "validation_failed", "sessionId is required for an agent");
-        }
-        if (typeof b.triggerMessageId !== "string" || !UUID_RE.test(b.triggerMessageId)) {
-          throw new ApiError(400, "validation_failed", "triggerMessageId is required for an agent");
-        }
-        const t = await store.resolveTrigger(teamId, caller.actorId, b.sessionId, b.triggerMessageId);
-        if ("reason" in t) throw new ApiError(403, "requester_unresolved", "cannot tell who asked for this", { details: { reason: t.reason } });
-        requester = t;
-        agentActorId = caller.actorId;
-        sessionId = b.sessionId;
-        triggerMessageId = b.triggerMessageId;
-      } else if (caller.actorType === "member" && caller.userId) {
-        requester = { userId: caller.userId, actorId: caller.actorId };
-      } else {
-        throw new ApiError(403, "forbidden", "this caller cannot submit approvals");
-      }
+      const { requester, agentActorId, sessionId, triggerMessageId } = await whoAsked(teamId, caller, b);
 
       const denied = await store.memberReason(teamId, requester.userId, action.id, "submit");
       if (denied) throw new ApiError(403, "approval_not_permitted", "the requester may not submit this action", { details: { reason: denied } });
@@ -245,6 +271,70 @@ export function makeApprovalService(deps: ServiceDeps) {
       return { decision: "require_approval" as const, request: await view(row) };
     },
 
+    /** One write request: waits for approval if a rule matches, is sent now if none does. */
+    async call(teamId: string, body: unknown) {
+      const b = (body ?? {}) as Record<string, unknown>;
+      const call = readApiCall(b);
+      const reason = typeof b.reason === "string" ? b.reason.trim().slice(0, 500) : "";
+      const name = typeof b.connection === "string" ? b.connection.trim() : "";
+      if (!name) throw new ApiError(400, "validation_failed", "connection is required");
+      const asked = await whoAsked(teamId, await store.callerIdentity(teamId), b);
+      if (!(await store.isActiveMember(teamId, asked.requester.userId))) {
+        throw new ApiError(403, "approval_not_permitted", "the requester is not an active member of this team");
+      }
+
+      const conn = await store.getConnectionByName(teamId, name);
+      if (!conn) throw new ApiError(404, "not_found", `no business connection named ${name}`);
+      if (conn.status !== "active") {
+        throw new ApiError(409, "approval_connection_unavailable", "the business connection is not available");
+      }
+      if (!conn.direct_calls) {
+        throw new ApiError(409, "direct_calls_disabled", "this connection does not allow direct calls; a team admin can turn it on");
+      }
+
+      const actions = await store.listActiveActions(conn.id);
+      const covered = actions.find((a) => a.kind !== "api" && matchesTemplate(a.write_request, call));
+      if (covered) {
+        throw new ApiError(409, "approval_action_required", `use: amuxd approval request ${covered.code}`);
+      }
+      const rule = actions
+        .filter((a) => a.kind === "api" && matchesRule(a.write_request as ApiMatch, call))
+        .sort((x, y) => moreSpecific(x.write_request as ApiMatch, y.write_request as ApiMatch) || x.code.localeCompare(y.code))[0];
+
+      if (rule) {
+        if (!(await store.hasOtherApprover(teamId, rule.id, asked.requester.userId))) {
+          throw new ApiError(409, "no_eligible_approver", "nobody in this team can approve this request");
+        }
+        const row = await store.insertRequest({
+          team_id: teamId, action_id: rule.id, action_version: rule.version,
+          requester_user_id: asked.requester.userId, requester_actor_id: asked.requester.actorId,
+          agent_actor_id: asked.agentActorId, session_id: asked.sessionId, trigger_message_id: asked.triggerMessageId,
+          params: {}, before_values: {}, api_request: call, reason, status: "pending",
+          expires_at: new Date(now().getTime() + TTL_MS).toISOString(),
+        });
+        await notifySession(row, false);
+        return { decision: "require_approval" as const, request: await view(row) };
+      }
+
+      const callId = randomUUID();
+      const { outcome, response } = await executeCall(send, target(conn), call, callId);
+      // The only trace of a write nobody approved. The query and body may hold personal data.
+      console.log("[approvals] direct call", JSON.stringify({
+        callId, teamId, connectionId: conn.id, method: call.method, path: call.path.split("?")[0],
+        requesterUserId: asked.requester.userId, agentActorId: asked.agentActorId, sessionId: asked.sessionId, ...outcome,
+      }));
+      const details = { details: { callId, ...outcome } };
+      if (outcome.status === "failed") {
+        const why = outcome.httpStatus ? `answered ${outcome.httpStatus}: ${response.slice(0, 500)}` : "could not be reached; nothing was sent";
+        throw new ApiError(422, "business_call_failed", `the business system ${why}`, details);
+      }
+      if (outcome.status === "unknown") {
+        throw new ApiError(409, "business_call_unknown",
+          "the result is unknown and the change may have been made; check the business system, do not retry", details);
+      }
+      return { decision: "allow" as const, result: { httpStatus: outcome.httpStatus, body: response } };
+    },
+
     async approve(teamId: string, requestId: string, body: unknown) {
       const me = await humanMember(teamId);
       const note = noteOf(body);
@@ -260,6 +350,11 @@ export function makeApprovalService(deps: ServiceDeps) {
         const conn = action ? await store.getConnection(action.connection_id) : null;
         if (!action || action.status !== "active" || action.version !== req.action_version || !conn || conn.status !== "active") {
           await finishDecided(requestId, "stale", { reason: "action_changed" });
+        } else if (req.api_request) {
+          const { outcome } = conn.direct_calls
+            ? await executeCall(send, target(conn), req.api_request, requestId)
+            : { outcome: { status: "stale" as const, reason: "direct_calls_disabled" } };
+          await finishDecided(requestId, outcome.status, outcome);
         } else {
           const t = target(conn);
           let current: Record<string, unknown> | null = null;

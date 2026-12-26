@@ -12,7 +12,7 @@ import { open, seal } from "../provisioning/app-secrets.js";
 import { testRead } from "./executor.js";
 import { readAllowedHosts, sendHttps, type Send } from "./outbound.js";
 import { makeApprovalService, type ApprovalRequestView, type ApprovalStore, type CallerIdentity, type RequestRow, type SessionApprovalEvent } from "./service.js";
-import { readActionCode, readActionWrite, readConnectionWrite, readReadTest, stableJson } from "./validation.js";
+import { readActionCode, readActionWrite, readConnectionWrite, readReadTest, readRuleWrite, stableJson } from "./validation.js";
 
 export const APPROVAL_CONNECTION_SECRET_KIND = "approval_connection_secret";
 
@@ -49,7 +49,7 @@ function rows<T>(res: { data: T | null; error: any }): T {
 function mapConnection(r: any) {
   return {
     id: r.id, name: r.name, baseUrl: r.base_url, authHeader: r.auth_header,
-    hasSecret: true, status: r.status, updatedAt: r.updated_at ?? null,
+    hasSecret: true, status: r.status, directCalls: r.direct_calls === true, updatedAt: r.updated_at ?? null,
   };
 }
 
@@ -57,6 +57,7 @@ function mapAction(r: any, grants: any[]) {
   const mine = grants.filter((g) => g.action_id === r.id);
   return {
     id: r.id, code: r.code, name: r.name, connectionId: r.connection_id,
+    kind: r.kind ?? "change", ...(r.kind === "api" ? { match: r.write_request } : {}),
     params: r.params_schema, readRequest: r.read_request, writeRequest: r.write_request,
     version: r.version, status: r.status, updatedAt: r.updated_at ?? null,
     roles: {
@@ -124,6 +125,24 @@ function buildApprovals(host: Host) {
     async getConnection(connectionId) {
       const c = await db();
       return rows<any>(await c.from("approval_connections").select("*").eq("id", connectionId).maybeSingle());
+    },
+    async getConnectionByName(teamId, name) {
+      const c = await db();
+      return rows<any>(await c.from("approval_connections").select("*").eq("team_id", teamId).eq("name", name).maybeSingle());
+    },
+    async listActiveActions(connectionId) {
+      const c = await db();
+      return rows<any[]>(
+        await c.from("approval_actions").select("*").eq("connection_id", connectionId).eq("status", "active"),
+      ) ?? [];
+    },
+    async isActiveMember(teamId, userId) {
+      const c = await db();
+      const actor = rows<any>(
+        await c.from("actors").select("id").eq("team_id", teamId).eq("user_id", userId).eq("actor_type", "member").limit(1).maybeSingle(),
+      );
+      if (!actor?.id) return false;
+      return rows<any>(await c.from("members").select("status").eq("id", actor.id).maybeSingle())?.status === "active";
     },
     memberReason,
     async hasOtherApprover(teamId, actionId, excludeUserId) {
@@ -255,7 +274,7 @@ function buildApprovals(host: Host) {
         await c.from("approval_connections").insert({
           team_id: teamId, name: w.name, base_url: w.baseUrl, auth_header: w.authHeader,
           secret_ciphertext: seal(APPROVAL_CONNECTION_SECRET_KIND, w.secret!), status: w.status,
-          created_by: actorId, updated_by: actorId,
+          direct_calls: w.directCalls ?? false, created_by: actorId, updated_by: actorId,
         }).select("*").single(),
       );
       return mapConnection(row);
@@ -277,6 +296,7 @@ function buildApprovals(host: Host) {
         name: w.name, base_url: w.baseUrl, auth_header: w.authHeader, status: w.status,
         updated_by: actorId, updated_at: new Date().toISOString(),
       };
+      if (w.directCalls !== null) patch.direct_calls = w.directCalls;
       if (w.secret) patch.secret_ciphertext = seal(APPROVAL_CONNECTION_SECRET_KIND, w.secret);
       // Bump first: a failed bump leaves the old URL; a failed retarget after
       // the bump makes pending requests stale instead of executing the new URL.
@@ -324,13 +344,20 @@ function buildApprovals(host: Host) {
     async putApprovalAction(teamId: string, rawCode: string, body: unknown) {
       const actorId = await requireAdmin(teamId);
       const code = readActionCode(rawCode);
-      const w = readActionWrite(body);
+      const raw = (body ?? {}) as Record<string, unknown>;
+      const kind = raw.kind === "api" ? "api" : "change";
+      const w = kind === "api"
+        ? (({ match, ...rule }) => ({ ...rule, params: [], readRequest: {}, writeRequest: match }))(readRuleWrite(raw))
+        : readActionWrite(body);
       const c = await db();
       const fields = {
-        name: w.name, params_schema: w.params, connection_id: w.connectionId,
+        name: w.name, params_schema: w.params, connection_id: w.connectionId, kind,
         read_request: w.readRequest, write_request: w.writeRequest, status: w.status, updated_by: actorId,
       };
       const existing = await getActionRow(teamId, code);
+      if (existing && (existing.kind ?? "change") !== kind) {
+        throw new ApiError(400, "validation_failed", "an action cannot change its kind");
+      }
       let row;
       if (!existing) {
         row = rows<any>(
@@ -386,6 +413,7 @@ function buildApprovals(host: Host) {
     },
 
     submitApprovalRequest: (teamId: string, body: unknown) => service.submit(teamId, body),
+    submitApprovalCall: (teamId: string, body: unknown) => service.call(teamId, body),
     listApprovalRequests: (teamId: string, which: "mine" | "to_approve") => service.list(teamId, which),
     getApprovalRequest: (teamId: string, id: string) => service.get(teamId, id),
     approveApprovalRequest: (teamId: string, id: string, body: unknown) => service.approve(teamId, id, body),
