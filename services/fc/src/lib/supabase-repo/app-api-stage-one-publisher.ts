@@ -30,8 +30,8 @@ export async function readDirectKongDeployment(
   assertUuid(teamId);
   const [live, signing] = await Promise.all([
     client.from('apps')
-      .select('id, slug, app_code, function_naming_mode, infra_profile, fc_region, fc_function_name, fc_endpoint, deployed_revision')
-      .eq('id', appId).eq('team_id', teamId).eq('fc_status', 'live').is('deploy_token', null)
+      .select('id, slug, app_code, function_naming_mode, infra_profile, fc_region, fc_function_name, fc_endpoint, deployed_revision, app_links!inner(team_id)')
+      .eq('id', appId).eq('app_links.team_id', teamId).eq('fc_status', 'live').is('deploy_token', null)
       .abortSignal(signal).single(),
     client.from('app_api_signing_keys')
       .select('key_id, public_key_pem, revision, deployed_attempt_id, deployed_revision, deployed_app_revision')

@@ -135,7 +135,10 @@ test('restart looks up the current A/B grant and deployment receipt without read
     const query = url.searchParams;
     const table = url.pathname.split('/').pop();
     if (table !== 'apps') assert.equal(query.get('environment_id'), 'eq.' + environmentId);
-    if (table !== 'app_api_stage_one_routes') assert.equal(query.get('team_id'), 'eq.' + key.teamId);
+    if (table === 'apps') {
+      assert.match(query.get('select')!, /app_links!inner\(team_id\)/);
+      assert.equal(query.get('app_links.team_id'), 'eq.' + key.teamId);
+    } else if (table !== 'app_api_stage_one_routes') assert.equal(query.get('team_id'), 'eq.' + key.teamId);
     switch (table) {
       case 'app_api_stage_one_routes':
         assert.equal(query.get('target_app_id'), 'eq.' + targetAppId);
