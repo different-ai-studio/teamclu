@@ -35,11 +35,18 @@ the publisher outside the VM. Never point those ports at a shared Kong.
     node --import tsx --test test/app-api/publisher-kong-live.test.ts
   ```
 
-The test seeds an isolated control-plane database with PGlite and the actual
-Stage 1 migrations, calls the real Hono management and publisher routes,
-and starts the real continuous publisher as a child process. The test
-authentication adapter accepts only the fixture identity. It checks both
-allowed callers, precise method/path matching, a revoked caller while another
-retains access, and eventual disable. Clean up the disposable Kong, database,
-App process and certificates after the run. Start with a new fixture for
-each invocation.
+Both cases seed separate PGlite control planes with the actual Stage 1 SQL and
+use the real Hono management routes. The continuous case checks two callers,
+precise method and path matching, selective revocation and eventual disable.
+The bounded case uses the scoped private feed, one caller, and a worker that
+exits after two publication receipts. It runs the production SQL deployment
+finalizer with local fixture evidence. The HTTPS fixture App validates Kong's
+RS256 tokens and confirms that Basic credentials are absent.
+
+The bounded case checks the same caller credential before grant, after grant,
+and three times after revocation. Its independent proxy results must be
+`404 → 200 → 404` and both release hashes must exist in the ledger. The
+continuous case leaves Kong empty before the bounded case runs.
+
+Clean up the disposable Kong, database, App process and certificates after each
+suite invocation. Start each invocation with a new Kong fixture.

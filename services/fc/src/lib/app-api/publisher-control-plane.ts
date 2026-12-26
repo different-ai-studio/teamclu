@@ -6,6 +6,7 @@ export const PUBLISHER_BODY_LIMIT = 4096;
 export const PUBLISHER_REQUEST_DEADLINE_MS = 5000;
 export const PUBLISHER_OPERATIONS = ['claim', 'snapshot', 'prepare', 'renew', 'finish'] as const;
 export type PublisherOperation = (typeof PUBLISHER_OPERATIONS)[number];
+export class PublisherScopeViolation extends Error {}
 const HASH = /^[a-f0-9]{64}$/;
 const ERROR_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
 const PUBLICATION_FAILURES = new Set(['PUBLISH_FAILED', 'SIGNING_KEY_UNAVAILABLE', 'SNAPSHOT_UNAVAILABLE']);
@@ -128,7 +129,8 @@ export function createStageOnePublisher(env: NodeJS.ProcessEnv, createRpc: () =>
           if (data === false) return failure(409);
           if (data !== true) return failure(503);
           return { status: 200, body: { ok: true } };
-        } catch {
+        } catch (error) {
+          if (error instanceof PublisherScopeViolation) return failure(409);
           return failure(503);
         }
       },

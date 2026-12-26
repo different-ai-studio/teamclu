@@ -383,7 +383,7 @@ async function waitForVerificationRetry(ms: number, signal?: AbortSignal) {
   }
 }
 
-function getFunctionForVerification(client: any, functionName: string, signal?: AbortSignal): Promise<any> {
+export function getFunctionForVerification(client: any, functionName: string, signal?: AbortSignal): Promise<any> {
   const request = new $fc.GetFunctionRequest({});
   return verificationCall(signal, () => signal
     ? client.getFunctionWithOptions(functionName, request, {}, VERIFICATION_READ_RUNTIME)
@@ -792,10 +792,12 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
     }, signal), () => operation);
   }
 
-  async function readPrivateTrigger(functionName: string, target: OriginTarget, signal?: AbortSignal): Promise<string> {
+  async function readPrivateTrigger(functionName: string, target: OriginTarget, signal?: AbortSignal, bounded = false): Promise<string> {
     const config = requireOriginConfig(cfg);
     resolveAppFunctionName({ ...target, fcFunctionName: functionName });
-    const trigger: any = await verificationCall(signal, () => client.getTrigger(functionName, "http"));
+    const trigger: any = await verificationCall(signal, () => bounded
+      ? client.getTriggerWithOptions(functionName, "http", {}, VERIFICATION_READ_RUNTIME)
+      : client.getTrigger(functionName, "http"));
     const actual = jsonObject(trigger?.body?.triggerConfig);
     const auth = jsonObject(actual?.authConfig);
     const fields = jwtDrift(actual?.authType, auth && {
@@ -813,6 +815,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
     allowCustomDomain: (domain: string) => Promise<boolean>,
     drift?: string[],
     signal?: AbortSignal,
+    bounded = false,
   ): Promise<void> {
     const fields = drift ?? [];
     // Lists are account scoped: scan every page, match routes, and never mutate aliases.
@@ -831,14 +834,22 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
     }
     // Temporary workaround for cn-shenzhen signed list timeouts with limit > 1.
     // Keep full nextToken traversal; see docs/testing/2026-10-05-fc-list-timeout.md.
-    await pages("listTriggers", "triggers", token => client.listTriggers(functionName, new $fc.ListTriggersRequest({ limit: 1, nextToken: token })), async item => {
+    await pages("listTriggers", "triggers", token => {
+      const request = new $fc.ListTriggersRequest({ limit: 1, nextToken: token });
+      return bounded ? client.listTriggersWithOptions(functionName, request, {}, VERIFICATION_READ_RUNTIME)
+        : client.listTriggers(functionName, request);
+    }, async item => {
       if (!item || typeof item.triggerType !== "string" || typeof item.triggerName !== "string") throw new OriginProviderError("listTriggers");
       if (item.triggerType !== "http" || item.triggerName === "http") return;
       // The normal deploy owns only the standard HTTP trigger; every extra
       // HTTP entrypoint is drift, even when it appears independently protected.
       fields.push("extraHttpTriggers");
     });
-    await pages("listCustomDomains", "customDomains", token => client.listCustomDomains(new $fc.ListCustomDomainsRequest({ limit: 1, nextToken: token })), async item => {
+    await pages("listCustomDomains", "customDomains", token => {
+      const request = new $fc.ListCustomDomainsRequest({ limit: 1, nextToken: token });
+      return bounded ? client.listCustomDomainsWithOptions(request, {}, VERIFICATION_READ_RUNTIME)
+        : client.listCustomDomains(request);
+    }, async item => {
       const routes = item?.routeConfig?.routes;
       if (typeof item?.domainName !== "string" || !Array.isArray(routes) || routes.some((route: any) => typeof route?.functionName !== "string")) throw new OriginProviderError("listCustomDomains");
       if (!routes.some((route: any) => route.functionName === functionName)) return;
@@ -1007,18 +1018,18 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
       return endpoint;
     },
 
-    readPrivateOrigin(functionName: string, target: OriginTarget) {
-      return originCall("getTrigger", () => readPrivateTrigger(functionName, target));
+    readPrivateOrigin(functionName: string, target: OriginTarget, signal?: AbortSignal) {
+      return originCall("getTrigger", () => readPrivateTrigger(functionName, target, signal, signal !== undefined));
     },
 
-    async readPrivateOriginSecurity(functionName: string, target: OriginTarget, storedEndpoint: string): Promise<OriginSecuritySummary> {
+    async readPrivateOriginSecurity(functionName: string, target: OriginTarget, storedEndpoint: string, signal?: AbortSignal): Promise<OriginSecuritySummary> {
       const summary: OriginSecuritySummary = { status: "unavailable", internetUrlDisabled: null, customDomainAuth: "none", httpsOnly: null, driftFields: [] };
       try {
-        const endpoint = await this.readPrivateOrigin(functionName, target);
+        const endpoint = await this.readPrivateOrigin(functionName, target, signal);
         summary.internetUrlDisabled = true;
         summary.httpsOnly = true;
         if (endpoint !== privateFcTriggerUrl(storedEndpoint, cfg.region)) summary.driftFields.push("originEndpoint");
-        await verifyExtraEntrypoints(functionName, async () => false, summary.driftFields);
+        await verifyExtraEntrypoints(functionName, async () => false, summary.driftFields, signal, signal !== undefined);
         summary.status = summary.driftFields.length ? "drift" : "protected";
       } catch (error) {
         const message = (error as Error)?.message ?? "";

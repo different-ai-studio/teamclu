@@ -17,7 +17,7 @@ class App(BaseHTTPRequestHandler):
         pass
     def do_GET(self):
         try:
-            token = self.headers['X-TeamClu-Origin-Token']
+            token = self.headers.get('X-TeamClu-Origin-Token', '')
             a, b, c = token.split('.')
             header, claims = json.loads(b64(a)), json.loads(b64(b))
             if (

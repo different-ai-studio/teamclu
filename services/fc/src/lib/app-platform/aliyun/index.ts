@@ -18,12 +18,11 @@ import {
   type S3Client,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import * as $fc from "@alicloud/fc20230330";
 import { getAppsS3Client, readOssArchiveChecksum, resolveAppsOss, type AppsOssProfile } from "./oss.js";
 import type { AppStorageOps } from "../../provisioning/app-storage.js";
 import { aliyunRuntimeDiscovery } from "./runtimes.js";
 import { makeAppStorageOps, withContentMd5 } from "./storage.js";
-import { getFcClient, makeFcOps, readAppsFcVpcConfig, resolveFcEndpoint } from "./fc.js";
+import { getFcClient, getFunctionForVerification, makeFcOps, readAppsFcVpcConfig, resolveFcEndpoint } from "./fc.js";
 import { getSlsClient, makeSlsOps, resolveAppsSls } from "./sls.js";
 import type {
   AppPlatform,
@@ -68,9 +67,9 @@ function aliyunCompute(profile: AppsOssProfile, env: NodeJS.ProcessEnv): Compute
         },
       });
     },
-    getFunction: async (functionName, region) => {
+    getFunction: async (functionName, region, signal) => {
       const client = getFcClient(inRegion(profile, region));
-      return (await client.getFunction(functionName, new $fc.GetFunctionRequest({}))).body;
+      return (await getFunctionForVerification(client, functionName, signal)).body;
     },
     runtimes: aliyunRuntimeDiscovery(region => getFcClient(inRegion(profile, region))),
   };

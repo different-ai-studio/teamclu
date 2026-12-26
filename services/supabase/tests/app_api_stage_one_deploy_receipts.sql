@@ -117,8 +117,22 @@ update amux.apps set deploy_attempt_id='00000000-0000-0010-0000-000000000304',de
  where id='00000000-0000-0010-0000-000000000011';
 select is(jsonb_array_length(amux.app_api_stage_one_publisher_source('00000000-0000-0010-0000-000000000101',2147483647)->'routes'),1,
  'a new preflight reservation does not invalidate the live caller receipt');
+select is(amux.cancel_app_deploy_preflight('00000000-0000-0010-0000-000000000011','first-token'),false,
+ 'a stale token cannot cancel a newer preflight');
+select is((select deploy_token from amux.apps where id='00000000-0000-0010-0000-000000000011'),
+ 'cancelled-preflight','stale cancellation preserves the current reservation');
 select is(amux.cancel_app_deploy_preflight('00000000-0000-0010-0000-000000000011','cancelled-preflight'),true,
- 'unchanged normal cancellation releases the preflight token');
+ 'exact cancellation releases the preflight token');
+select is((select deploy_token from amux.apps where id='00000000-0000-0010-0000-000000000011'),
+ null::text,'successful cancellation clears the token');
+select is(amux.cancel_app_deploy_preflight('00000000-0000-0010-0000-000000000011','cancelled-preflight'),false,
+ 'repeating cancellation has no reservation to release');
+select is((select fc_status from amux.apps where id='00000000-0000-0010-0000-000000000011'),
+ 'live','canceling preflight preserves the live App status');
+select is((select attempt_id from amux.app_api_stage_one_deploy_receipts where app_id='00000000-0000-0010-0000-000000000011'),
+ (select attempt from receipt_test_attempts where label='a-first'),'canceling preflight preserves the original receipt');
+select is((select deployed_attempt_id from amux.app_api_callers where app_id='00000000-0000-0010-0000-000000000011'),
+ (select attempt from receipt_test_attempts where label='a-first'),'canceling preflight preserves the confirmed credential attempt');
 select is(jsonb_array_length(amux.app_api_stage_one_publisher_source('00000000-0000-0010-0000-000000000101',2147483647)->'routes'),1,
  'canceled preflight leaves the live caller receipt eligible');
 update amux.apps set deploy_attempt_id='00000000-0000-0010-0000-000000000305',deploy_token='expired-preflight'

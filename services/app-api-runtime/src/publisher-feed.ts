@@ -68,14 +68,21 @@ function readClaim(result: ObjectResponse, expectedEnvironment: string): Publish
 
 type FinishReceipt = { success: true; snapshotHash: string } | { success: false; errorCode: PublicationError };
 
-export function createPublisherFeed(config: PublisherConfig, publisherInstance: string, fetcher: typeof fetch) {
+export interface PublicationWindow {
+  signal: AbortSignal;
+  assertOpen(): void;
+}
+
+export function createPublisherFeed(config: PublisherConfig, publisherInstance: string, fetcher: typeof fetch, window?: PublicationWindow) {
   async function request(operation: Operation, fields: ObjectResponse): Promise<ObjectResponse> {
+    window?.assertOpen();
+    const timeout = AbortSignal.timeout(FEED_TIMEOUT_MS);
     let response: Response;
     try {
       response = await fetcher(`${config.controlPlaneOrigin}/internal/app-api/stage-one/${operation}`, {
         method: 'POST',
         redirect: 'error',
-        signal: AbortSignal.timeout(FEED_TIMEOUT_MS),
+        signal: window ? AbortSignal.any([timeout, window.signal]) : timeout,
         headers: { 'content-type': 'application/json', 'cache-control': 'no-store', authorization: `Bearer ${config.serviceToken}` },
         body: JSON.stringify({ ...fields, environmentId: config.environmentId, serviceId: config.serviceId }),
       });
@@ -84,7 +91,9 @@ export function createPublisherFeed(config: PublisherConfig, publisherInstance: 
       void response.body?.cancel().catch(() => {});
       throw new FeedError(response.status);
     }
-    return readObject(response, operation === 'snapshot' ? SNAPSHOT_MAX_BYTES : RECEIPT_MAX_BYTES);
+    const result = await readObject(response, operation === 'snapshot' ? SNAPSHOT_MAX_BYTES : RECEIPT_MAX_BYTES);
+    window?.assertOpen();
+    return result;
   }
 
   async function confirm(operation: 'prepare' | 'renew' | 'finish', body: ObjectResponse) {
@@ -107,7 +116,7 @@ export function createPublisherFeed(config: PublisherConfig, publisherInstance: 
           return;
         } catch (error) {
           if (!receipt.success || !(error instanceof FeedError && error.retryable) || attempt >= 2) throw error;
-          await delay(250 * 2 ** attempt);
+          await delay(250 * 2 ** attempt, undefined, { signal: window?.signal });
         }
       }
     },

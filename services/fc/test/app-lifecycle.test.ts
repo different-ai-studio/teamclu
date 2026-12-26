@@ -2,7 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { PGlite } from '@electric-sql/pglite';
+import { createApp } from '../src/app.js';
 import { lifecycleRpc } from '../src/lib/app-lifecycle.js';
+import { makeAppsRepo } from '../src/lib/app-platform/service/apps.js';
 const app = '00000000-0000-0000-0000-000000000001';
 async function db() {
  const pg = new PGlite();
@@ -118,16 +120,73 @@ test('a retry failing from deploy_error also clears its new token', async () => 
  } finally {await pg.close();}
 });
 
-test('preflight cancellation refuses an active lifecycle and preserves deployment status', async () => {
- const pg=await db(); try {
-  assert.equal((await pg.query<any>(`select amux.cancel_app_deploy_preflight($1,'stale') as cancelled`,[app])).rows[0].cancelled,false);
-  assert.equal((await pg.query<any>(`select amux.cancel_app_deploy_preflight($1,'preflight') as cancelled`,[app])).rows[0].cancelled,true);
-  assert.equal((await pg.query<any>('select fc_status from amux.apps')).rows[0].fc_status,'live');
-  await pg.query(`update amux.apps set deploy_token='next'`);
-  await pg.query(`select amux.begin_app_lifecycle($1,'deploy','next')`,[app]);
-  assert.equal((await pg.query<any>(`select amux.cancel_app_deploy_preflight($1,'next') as cancelled`,[app])).rows[0].cancelled,false);
-  assert.equal((await pg.query<any>('select deploy_token from amux.apps')).rows[0].deploy_token,'next');
- } finally {await pg.close();}
+test('DELETE preflight requires App admin and cancels only its reservation before the lifecycle starts', async () => {
+  const pg = await db();
+  try {
+    await pg.exec('grant usage on schema amux to service_role');
+    let cancellations = 0;
+    const api = createApp({
+      createAuthRepository: () => ({}),
+      createRepository: ({ accessToken }) => makeAppsRepo({
+        getCurrentUser: async () => ({ data: { user: { id: accessToken } } }),
+        supabase: {
+          from(table: string) {
+            assert.equal(table, 'apps');
+            return { select: () => ({ eq: (column: string, appId: string) => ({
+              async maybeSingle() {
+                assert.equal(column, 'id');
+                return { data: (await pg.query('select id from amux.apps where id=$1', [appId])).rows[0] };
+              },
+            }) }) };
+          },
+          async rpc(name: string) {
+            assert.equal(name, 'caller_app_access');
+            return { data: [{ level: accessToken === 'owner' ? 'admin' : 'read' }] };
+          },
+        },
+        serviceRoleClient: async () => ({
+          async rpc(name: string, args: { p_app_id: string; p_token: string }) {
+            assert.equal(name, 'cancel_app_deploy_preflight');
+            cancellations++;
+            const data = await pg.transaction(async (tx) => {
+              await tx.exec('set local role service_role');
+              return (await tx.query<{ cancelled: boolean }>(
+                'select amux.cancel_app_deploy_preflight($1,$2) as cancelled', [args.p_app_id, args.p_token],
+              )).rows[0].cancelled;
+            });
+            return { data, error: null };
+          },
+        }),
+      }),
+    });
+    const cancel = (deployToken: string, bearer?: string) => api.request(`/v1/apps/${app}/deploy/preflight`, {
+      method: 'DELETE',
+      headers: { 'content-type': 'application/json', ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) },
+      body: JSON.stringify({ deployToken }),
+    });
+    const reservation = async () => (await pg.query('select fc_status,deploy_token from amux.apps')).rows[0];
+    const assertCancellation = async (token: string, cancelled: boolean) => {
+      const response = await cancel(token, 'owner');
+      assert.equal(response.status, 200, await response.clone().text());
+      assert.deepEqual(await response.json(), { cancelled });
+    };
+
+    assert.equal((await cancel('preflight')).status, 401);
+    assert.equal((await cancel('preflight', 'reader')).status, 403);
+    assert.equal(cancellations, 0);
+    await assertCancellation('stale', false);
+    assert.deepEqual(await reservation(), { fc_status: 'live', deploy_token: 'preflight' });
+    await assertCancellation('preflight', true);
+    assert.deepEqual(await reservation(), { fc_status: 'live', deploy_token: null });
+    await assertCancellation('preflight', false);
+
+    await pg.exec("update amux.apps set deploy_token='next'");
+    await pg.query("select amux.begin_app_lifecycle($1,'deploy','next')", [app]);
+    await assertCancellation('next', false);
+    assert.deepEqual(await reservation(), { fc_status: 'live', deploy_token: 'next' });
+  } finally {
+    await pg.close();
+  }
 });
 
 test('deploy_error never finishes a lifecycle with a different attempt token', async () => {

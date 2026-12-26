@@ -69,11 +69,12 @@ export interface ComputeOps {
   deleteHttpTrigger(functionName: string): Promise<void>;
   ensureHttpTrigger(functionName: string, signal?: AbortSignal): Promise<{ internetUrlDisabled: true }>;
   ensurePrivateOrigin(functionName: string, target: OriginTarget, signal?: AbortSignal): Promise<string>;
-  readPrivateOrigin(functionName: string, target: OriginTarget): Promise<string>;
+  readPrivateOrigin(functionName: string, target: OriginTarget, signal?: AbortSignal): Promise<string>;
   readPrivateOriginSecurity(
     functionName: string,
     target: OriginTarget,
     storedEndpoint: string,
+    signal?: AbortSignal,
   ): Promise<OriginSecuritySummary>;
   ensureCustomDomain(functionName: string, domainName: string, target: OriginTarget, signal?: AbortSignal): Promise<string>;
   readOriginSecurity(
@@ -100,7 +101,7 @@ export interface ComputeDriver {
   joinsPrivateNetwork(): boolean;
   ops(options?: ComputeOptions): ComputeOps;
   /** The provider's raw view of one function, for drift checks. */
-  getFunction(functionName: string, region: string): Promise<unknown>;
+  getFunction(functionName: string, region: string, signal?: AbortSignal): Promise<unknown>;
   /** What the provider can run, per region: documented runtimes and current layers. */
   readonly runtimes: RuntimeDiscovery;
 }

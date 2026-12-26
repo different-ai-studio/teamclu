@@ -2,6 +2,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {PGlite} from '@electric-sql/pglite';
+import { createApp } from '../../src/app.js';
+import { makeStageOneManagementRepo } from '../../src/lib/supabase-repo/app-api-stage-one.js';
 const id=(n:number)=>`00000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
 const E=id(101), A=id(11), B=id(12), U=id(201), V=id(202), R=id(301);
 const migration=new URL('../../../supabase/migrations/20261223090000_app_api_stage_one.sql',import.meta.url);
@@ -56,6 +58,85 @@ test('stage_one_rejects_cross_team; strict literal input and immutable identity'
  await denied(db,'PT409',()=>put(db,U,0,'stale'));
  const off=await put(db,U,1,'off',input({callerAppIds:[],enabled:false}));assert.equal(off.version,2);assert.equal(off.state,'pending');
  }finally{await db.close();}
+});
+test('management HTTP permissions use the verified user and the transaction App scope', async () => {
+  const db = await setup();
+  try {
+    await db.query("insert into amux.app_grants(app_id,principal_user_id,level) values ($1,$2,'read')", [B, V]);
+    const otherTeamApp = id(21);
+    const identities = new Map([['owner', U], ['teammate', V]]);
+    const operations: string[] = [];
+    const app = (allowedApps: string[]) => createApp({
+      stageOneManagement: { environmentId: E, appAllowlist: new Set(allowedApps) },
+      createAuthRepository: () => ({}),
+      createRepository: ({ accessToken }) => makeStageOneManagementRepo({
+        getCurrentUser: async () => {
+          const userId = identities.get(accessToken ?? '');
+          return { data: { user: userId ? { id: userId } : null } };
+        },
+        serviceRoleClient: async () => ({
+          async rpc(name: string, args: Record<string, unknown>) {
+            operations.push(name);
+            try {
+              const params = [args.p_caller_user_id, args.p_environment_id, args.p_target_app_id];
+              let statement = 'select amux.app_api_stage_one_list_routes($1,$3,$2) as value';
+              if (name === 'app_api_stage_one_put_route') {
+                statement = 'select amux.app_api_stage_one_put_route($1,$2,$3,$4,$5,$6,$7,$8) as value';
+                params.push(args.p_route_id, args.p_expected_version, args.p_input, args.p_idempotency_key, args.p_app_allowlist);
+              } else {
+                assert.equal(name, 'app_api_stage_one_list_routes');
+              }
+              const data = await db.transaction(async (tx) => {
+                await tx.exec('set local role service_role');
+                return (await tx.query<{ value: unknown }>(statement, params)).rows[0].value;
+              });
+              return { data, error: null };
+            } catch (error) {
+              return { data: null, error };
+            }
+          },
+        }),
+      }),
+    });
+    const scoped = app([A, B]);
+    const routeCollection = (target: string) => `/v1/apps/${target}/internal-api/routes`;
+    const list = (token?: string, target = B) => scoped.request(`${routeCollection(target)}?environmentId=${E}`, {
+      headers: token ? { authorization: `Bearer ${token}` } : {},
+    });
+    const writeRoute = (client: ReturnType<typeof app>, token: string, callerId = A) => client.request(`${routeCollection(B)}/${R}`, {
+      method: 'PUT',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'idempotency-key': 'management-http' },
+      body: JSON.stringify({ ...input({ callerAppIds: [callerId] }), environmentId: E, expectedVersion: 0 }),
+    });
+
+    assert.equal((await list()).status, 401);
+    assert.equal((await list('unverified')).status, 401);
+    assert.equal((await list('owner', otherTeamApp)).status, 404);
+    assert.equal((await writeRoute(scoped, 'owner', otherTeamApp)).status, 404);
+    assert.deepEqual(operations, []);
+
+    assert.equal((await list('teammate')).status, 403);
+    assert.equal((await writeRoute(scoped, 'teammate')).status, 403);
+    assert.equal((await writeRoute(app([A, B, otherTeamApp]), 'owner', otherTeamApp)).status, 403);
+    assert.deepEqual(await (await list('owner')).json(), { items: [], nextCursor: null });
+
+    const accepted = await writeRoute(scoped, 'owner');
+    assert.equal(accepted.status, 200);
+    const receipt = await accepted.json();
+    assert.deepEqual(receipt, {
+      id: R, targetAppId: B, ...input(), version: 1, desiredGeneration: 1,
+      appliedGeneration: null, state: 'pending', riskCodes: ['publication_pending'], errorCode: null,
+    });
+    assert.deepEqual(await (await list('owner')).json(), { items: [receipt], nextCursor: null });
+
+    await db.query("update amux.app_grants set level='admin' where app_id=$1 and principal_user_id=$2", [B, V]);
+    assert.equal((await list('teammate')).status, 200);
+    await db.query("update amux.app_grants set level='read' where app_id=$1 and principal_user_id=$2", [B, V]);
+    assert.equal((await list('teammate')).status, 403);
+    assert.deepEqual(await (await list('owner')).json(), { items: [receipt], nextCursor: null });
+  } finally {
+    await db.close();
+  }
 });
 test('stage_one_app_delete_and_undeploy_invalidates_routes without reactivation',async()=>{
  for(const op of ['undeploy','delete']){const db=await setup();try{

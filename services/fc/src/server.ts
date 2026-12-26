@@ -1,5 +1,6 @@
 import { serve } from "@hono/node-server";
-import { createApp } from "./app.js";
+import { createApp, createDeploymentReceiptHandoffApp } from "./app.js";
+import { readDeploymentReceiptHandoffConfig } from "./lib/routes/app-api-deployment-receipt-handoff.js";
 import { createStageOnePublisher } from "./lib/app-api/publisher-control-plane.js";
 import { makeStageOnePublisherRpc } from "./lib/supabase-repo/app-api-stage-one-publisher.js";
 import { startLowBalanceAlertDrain } from "./lib/low-balance-alert-runtime.js";
@@ -47,5 +48,19 @@ const hostname = process.env.HOST ?? "0.0.0.0";
 serve({ fetch: app.fetch, port, hostname }, (info) => {
   console.log(`[fc] listening on http://${hostname}:${info.port}`);
 });
+
+try {
+  const handoff = readDeploymentReceiptHandoffConfig();
+  if (handoff) {
+    if (handoff.port === port) throw Error("Private handoff port must differ from Cloud API port");
+    const privateApp = createDeploymentReceiptHandoffApp(handoff);
+    const privateServer = serve({ fetch: privateApp.fetch, port: handoff.port, hostname: handoff.hostname });
+    privateServer.on("error", () => console.error("[fc] private deployment receipt handoff listener unavailable"));
+    const remaining = Math.max(0, Date.parse(handoff.scope.expiresAt) - handoff.now());
+    setTimeout(() => { privateServer.close(); }, remaining).unref();
+  }
+} catch {
+  console.error("[fc] private deployment receipt handoff configuration rejected");
+}
 
 startLowBalanceAlertDrain();
