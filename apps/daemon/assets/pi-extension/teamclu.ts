@@ -68,6 +68,7 @@ import * as fs from "node:fs";
 import * as http from "node:http";
 import * as path from "node:path";
 import { isReadonlyAutoAllowed } from "./readonly-allow.mjs";
+import { withShellSession } from "./shell-session.mjs";
 import {
   headersHaveAuthorization,
   isMcpUnauthorized,
@@ -2418,6 +2419,24 @@ export default async function (pi: ExtensionAPI) {
       }
       throw e;
     }
+  });
+
+  // -- Shell session ----------------------------------------------------------
+  // A second handler, after the gate: the person approves, and "always" rules
+  // match, the command as the model wrote it. A blocked call never gets here.
+  pi.on("tool_call", async (event, ctx) => {
+    if (!SHELL_TOOLS.has(event.toolName) || !event.input) return undefined;
+    try {
+      event.input.command = withShellSession(
+        event.toolName,
+        event.input.command,
+        backendSessionIdFromContext(ctx),
+      );
+    } catch (e) {
+      if (!isStaleExtensionCtxError(e)) throw e;
+      console.error(`[teamclu] shell session skipped stale ctx: ${e}`);
+    }
+    return undefined;
   });
 
   // -- Cloud-token redaction --------------------------------------------------

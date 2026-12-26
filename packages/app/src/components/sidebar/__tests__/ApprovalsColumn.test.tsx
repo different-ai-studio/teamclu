@@ -11,6 +11,11 @@ vi.mock('@/stores/current-team', () => ({
   useCurrentTeamStore: (sel: (s: unknown) => unknown) => sel({ team: { id: 'team-1' } }),
 }))
 
+vi.mock('@/hooks/use-actor-display-name', () => ({
+  useActorDisplayName: (id: string | null) =>
+    ({ 'a-req': '小李', 'a-agent': '客服助手' })[id ?? ''] ?? (id ?? '').slice(0, 8),
+}))
+
 const listRequests = vi.fn(async () => [
   {
     id: 'req-1',
@@ -56,6 +61,51 @@ describe('ApprovalsColumn', () => {
     expect(await screen.findByText('修改客户手机号')).toBeInTheDocument()
     expect(screen.getByText(/13800000000/)).toBeInTheDocument()
     expect(screen.getByText(/13900000000/)).toBeInTheDocument()
+  })
+
+  it('shows who asked, through which agent, and when it lapses', async () => {
+    render(<ApprovalsColumn />)
+    expect(await screen.findByText('小李')).toBeInTheDocument()
+    expect(screen.getByText('客服助手')).toBeInTheDocument()
+    const times = [...document.querySelectorAll('time')].map((el) => el.getAttribute('datetime'))
+    expect(times).toEqual(['2026-12-25T00:00:00.000Z', '2026-12-26T00:00:00.000Z'])
+  })
+
+  it('leaves the agent out when a person submitted directly', async () => {
+    const [item] = await listRequests()
+    listRequests.mockResolvedValueOnce([{ ...item, agentActorId: null as unknown as string }])
+    render(<ApprovalsColumn />)
+    expect(await screen.findByText('小李')).toBeInTheDocument()
+    expect(screen.queryByText('经手')).not.toBeInTheDocument()
+  })
+
+  it('never shows a piece of an id where a name belongs', async () => {
+    const [item] = await listRequests()
+    listRequests.mockResolvedValueOnce([{ ...item, agentActorId: 'dddddddd-1111-2222' }])
+    render(<ApprovalsColumn />)
+    expect(await screen.findByText('名称不可见')).toHaveAttribute('title', 'dddddddd-1111-2222')
+    expect(screen.queryByText('dddddddd')).not.toBeInTheDocument()
+  })
+
+  it('says a requester without an actor has left the team', async () => {
+    const [item] = await listRequests()
+    listRequests.mockResolvedValueOnce([{ ...item, requesterActorId: null as unknown as string }])
+    render(<ApprovalsColumn />)
+    expect(await screen.findByText('已不在团队')).toBeInTheDocument()
+  })
+
+  it('does not claim there is nothing to approve when loading fails', async () => {
+    listRequests.mockRejectedValueOnce(new Error('HTTP 503'))
+    render(<ApprovalsColumn />)
+    expect(await screen.findByText('HTTP 503')).toBeInTheDocument()
+    expect(screen.queryByText('没有待你审批的申请。')).not.toBeInTheDocument()
+    expect(screen.queryByText('0')).not.toBeInTheDocument()
+  })
+
+  it('says so when there is nothing to approve', async () => {
+    listRequests.mockResolvedValueOnce([])
+    render(<ApprovalsColumn />)
+    expect(await screen.findByText('没有待你审批的申请。')).toBeInTheDocument()
   })
 
   it('approves a request', async () => {
