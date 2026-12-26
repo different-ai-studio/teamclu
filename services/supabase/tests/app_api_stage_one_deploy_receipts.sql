@@ -113,6 +113,26 @@ update amux.app_api_signing_keys set deployed_revision=1,deployed_app_revision=r
   where environment_id='00000000-0000-0010-0000-000000000101';
 select is(jsonb_array_length(amux.app_api_stage_one_publisher_source('00000000-0000-0010-0000-000000000101',2147483647)->'routes'),1,
  'normal caller receipt is consumed when an independent B entry fixture is ready');
+savepoint provider_preflight;
+update amux.apps set deploy_attempt_id=gen_random_uuid() where id='00000000-0000-0010-0000-000000000012';
+select is((select deployed_attempt_id from amux.app_api_signing_keys where environment_id='00000000-0000-0010-0000-000000000101'),
+ (select attempt_id from amux.app_api_stage_one_deploy_receipts where signing_key_id is not null),
+ 'a new B reservation does not replace the live signing receipt');
+create temp table active_release as select * from amux.app_api_stage_one_publisher_direct_claim(
+ '00000000-0000-0010-0000-000000000101',60);
+select ok((select amux.app_api_stage_one_publisher_snapshot(environment_id,id,generation,lease_token) is not null from active_release),'read eligible grant');
+select ok((select amux.app_api_stage_one_publisher_prepare(environment_id,id,generation,lease_token,repeat('b',64)) from active_release),'prepare eligible grant');
+select ok((select amux.app_api_stage_one_publisher_finish(environment_id,id,generation,lease_token,true,repeat('b',64),null) from active_release),'ack eligible grant');
+select ok(amux.app_api_stage_one_publisher_can_refresh('00000000-0000-0010-0000-000000000101',
+ '00000000-0000-0010-0000-000000000012','00000000-0000-0010-0000-000000000011'),'current acknowledged A to B can refresh');
+update amux.app_api_environments set generation=generation+1 where id='00000000-0000-0010-0000-000000000101';
+select ok(not amux.app_api_stage_one_publisher_can_refresh('00000000-0000-0010-0000-000000000101',
+ '00000000-0000-0010-0000-000000000012','00000000-0000-0010-0000-000000000011'),'unacknowledged change blocks renewal even with live route');
+update amux.app_api_signing_keys set deployed_revision=null,deployed_app_revision=null
+ where environment_id='00000000-0000-0010-0000-000000000101';
+select is((select deployed_attempt_id from amux.app_api_signing_keys where environment_id='00000000-0000-0010-0000-000000000101'),
+ null::uuid, 'invalidation clears B signing receipt even on an identical build');
+rollback to provider_preflight;
 update amux.apps set deploy_attempt_id='00000000-0000-0010-0000-000000000304',deploy_token='cancelled-preflight'
  where id='00000000-0000-0010-0000-000000000011';
 select is(jsonb_array_length(amux.app_api_stage_one_publisher_source('00000000-0000-0010-0000-000000000101',2147483647)->'routes'),1,

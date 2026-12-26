@@ -44,6 +44,7 @@ function setup(mode = '') {
   const events: string[] = [];
   let reads = 0;
   const refresh = createOriginRefresh({
+    async canRefresh() { return mode !== 'partial revocation pending'; },
     async readDeployment() {
       reads++;
       if (mode === 'revoked' || (mode === 'race' && reads === 2)) return null;
@@ -147,10 +148,11 @@ test('restart looks up the current A/B grant and deployment receipt without read
         assert.equal(query.get('deploy_token'), 'is.null');
         assert.equal(query.get('id'), 'eq.' + targetAppId);
         return Response.json({ id: targetAppId, slug: 'target', fc_region: 'cn-hangzhou', fc_endpoint: endpoint,
-          fc_function_name: 'target', deploy_attempt_id: deployment.attemptId, deployed_revision: revision });
+          fc_function_name: 'target', deploy_attempt_id: randomUUID(), deployed_revision: revision });
       case 'app_api_signing_keys':
         assert.equal(query.get('app_id'), 'eq.' + targetAppId);
         return Response.json({ key_id: key.keyId, public_key_pem: key.publicKeyPem, revision: 1,
+          deployed_attempt_id: mode === 'no receipt' ? null : deployment.attemptId,
           deployed_revision: mode === 'not ready' ? null : 1, deployed_app_revision: revision });
       case 'app_api_stage_one_deploy_receipts':
         assert.equal(query.get('app_id'), 'eq.' + targetAppId);
@@ -164,7 +166,7 @@ test('restart looks up the current A/B grant and deployment receipt without read
   assert.deepEqual((await read())?.key, key);
   mode = 'revoked';
   assert.equal(await read(), null);
-  for (mode of ['wrong key', 'stale', 'not ready']) await assert.rejects(read());
+  for (mode of ['wrong key', 'stale', 'not ready', 'no receipt']) await assert.rejects(read());
 });
 
 test('startup checks the mounted TLS pair and schedules non-overlapping claims and 25s refresh', async t => {
@@ -206,4 +208,10 @@ test('startup checks the mounted TLS pair and schedules non-overlapping claims a
   await scheduled.get(2000)!();
   await scheduled.get(25000)!();
   assert.deepEqual(calls, [...first, ...first]);
+});
+
+test('periodic refresh stops if a second grant is pending withdrawal despite an eligible first grant', async () => {
+  const { refresh, events } = setup('partial revocation pending');
+  await refresh();
+  assert.ok(!events.includes('upload'));
 });

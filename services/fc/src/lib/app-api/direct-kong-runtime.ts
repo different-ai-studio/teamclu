@@ -7,7 +7,7 @@ import { infraEnv } from '../app-platform/infra.js';
 import { signOriginToken, usesPrivateFcOrigin, type OriginAuthConfig } from '../apps-origin-auth.js';
 import { validateAppOrigin, verifyAppPrivateOrigin } from '../provisioning/app-runtime-info.js';
 import { makeStageOnePublisherRpc, readDirectKongDeployment } from '../supabase-repo/app-api-stage-one-publisher.js';
-import { createDirectKongAdmin, createDirectKongFetch, DEV_KONG_ADMIN_ORIGIN } from './direct-kong-admin.js';
+import { createDirectKongAdmin, createDirectKongFetch, DEV_KONG_ADMIN_ORIGIN, type KongMutationHooks } from './direct-kong-admin.js';
 import { createDirectController } from './direct-kong-controller.js';
 import { validatePublicKeyMetadata, type PublicKeyMetadata } from './public-keys.js';
 import { readPublisherInventory } from './publisher-snapshot.js';
@@ -22,6 +22,7 @@ const endpoint = 'https://' + originHost;
 type Deployment = NonNullable<Awaited<ReturnType<typeof readDirectKongDeployment>>>;
 
 interface OriginDependencies {
+  canRefresh(): Promise<boolean>;
   readDeployment(signal: AbortSignal): Promise<Deployment | null>;
   originConfig(deployment: Deployment): OriginAuthConfig;
   verifyOrigin: typeof verifyAppPrivateOrigin;
@@ -70,23 +71,74 @@ export function createOriginRefresh(deps: OriginDependencies) {
     // A grant, attempt or trigger can change during the provider and gateway round trips.
     if (!isDeepStrictEqual(deployment, await deps.readDeployment(signal))) throw Error('Stale Kong deployment');
     signal.throwIfAborted();
+    // Pre-open runs under the publication fence after withdrawing old routes.
+    // Background refresh additionally requires the exact acknowledged source.
+    if (!expected && !(await deps.canRefresh())) return;
+    signal.throwIfAborted();
     const token = await signOriginToken(config, target, originHost);
     const result = await post('origin-token', { originHost, token }, signal);
     if (!isDeepStrictEqual(result, { ok: true })) throw Error('Kong origin upload rejected');
   };
 }
 
-function schedule(task: () => Promise<void>, interval: number, failure: string) {
-  let busy = false;
-  async function tick() {
-    if (busy) return;
-    busy = true;
-    try { await task(); }
-    catch { console.error(failure); }
-    finally { busy = false; }
+export function createKongDrain() {
+  let stopping = false;
+  const timers: NodeJS.Timeout[] = [];
+  const active = new Set<Promise<void>>();
+  function assertRunning() {
+    if (stopping) throw Error('Kong runtime draining');
   }
-  void tick();
-  return setInterval(tick, interval).unref();
+  function schedule(task: () => Promise<void>, interval: number, failure: string) {
+    let busy = false;
+    function tick() {
+      if (busy || stopping) return;
+      busy = true;
+      const pending = task().catch(() => {
+        if (!stopping) console.error(failure);
+      }).finally(() => {
+        active.delete(pending);
+        busy = false;
+      });
+      active.add(pending);
+      return pending;
+    }
+    timers.push(setInterval(tick, interval).unref());
+    void tick();
+  }
+  function guard(hooks: KongMutationHooks): KongMutationHooks {
+    return {
+      async beforeMutation() {
+        assertRunning();
+        await hooks.beforeMutation();
+        // A confirmed begin may have crossed the signal. No HTTP request was
+        // sent yet, so only this known-unused marker can safely be cleared.
+        if (stopping) await hooks.afterMutation();
+        assertRunning();
+      },
+      afterMutation: () => hooks.afterMutation(),
+    };
+  }
+  async function stop() {
+    stopping = true;
+    timers.forEach(clearInterval);
+    await Promise.all(active);
+  }
+  return { schedule, assertRunning, guard, stop };
+}
+
+export function createKongShutdown(
+  stop: () => Promise<void>, close: () => Promise<void>, onTimeout: () => void, graceMs = 25000,
+) {
+  let draining: Promise<void> | undefined;
+  return function shutdown() {
+    if (!draining) {
+      const deadline = setTimeout(onTimeout, graceMs);
+      // Let unrelated hooks finish naturally after draining. Keep the hard
+      // deadline only if something else still holds the event loop open.
+      draining = Promise.all([stop(), close()]).then(() => { deadline.unref(); });
+    }
+    return draining;
+  };
 }
 
 export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env) {
@@ -107,8 +159,18 @@ export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env) {
     origin: DEV_KONG_ADMIN_ORIGIN, ca: readFileSync(join(directory, 'ca.crt')),
     cert: readFileSync(join(directory, 'tls.crt')), key: readFileSync(join(directory, 'tls.key')),
   };
+  const drain = createKongDrain();
+  const send = createDirectKongFetch(tls);
   const refresh = createOriginRefresh({
-    send: createDirectKongFetch(tls),
+    send(input, init) {
+      drain.assertRunning();
+      return send(input, init);
+    },
+    async canRefresh() {
+      return await makeStageOnePublisherRpc()('app_api_stage_one_publisher_can_refresh', {
+        p_environment_id: environmentId, p_target_app_id: targetAppId, p_caller_app_id: callerAppId,
+      }) === true;
+    },
     readDeployment: signal => readDirectKongDeployment(environmentId, targetAppId, callerAppId, signal),
     originConfig({ target, profile }) {
       if (!usesPrivateFcOrigin(infraEnv(profile))) throw Error('Private FC origin required');
@@ -117,11 +179,17 @@ export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env) {
     verifyOrigin: verifyAppPrivateOrigin,
   });
   const controller = createDirectController(env, {
-    rpc: (name, args) => makeStageOnePublisherRpc()(name, args),
-    admin: hooks => createDirectKongAdmin(environmentId, hooks, tls),
+    rpc: async (name, args) => {
+      // Preserve completion of an admitted write or an already prepared ACK.
+      if (name !== 'app_api_stage_one_publisher_end' && name !== 'app_api_stage_one_publisher_finish') {
+        drain.assertRunning();
+      }
+      return makeStageOnePublisherRpc()(name, args);
+    },
+    admin: hooks => createDirectKongAdmin(environmentId, drain.guard(hooks), tls),
     checkKeys: refresh,
   })!;
-  const jobs = schedule(controller.runOnce, 2000, '[fc] direct Kong publication unavailable');
-  const tokens = schedule(refresh, 25000, '[fc] private FC origin refresh unavailable');
-  return () => { clearInterval(jobs); clearInterval(tokens); };
+  drain.schedule(controller.runOnce, 2000, '[fc] direct Kong publication unavailable');
+  drain.schedule(refresh, 25000, '[fc] private FC origin refresh unavailable');
+  return drain.stop;
 }

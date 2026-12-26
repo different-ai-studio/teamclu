@@ -30,11 +30,11 @@ export async function readDirectKongDeployment(
   assertUuid(teamId);
   const [live, signing] = await Promise.all([
     client.from('apps')
-      .select('id, slug, app_code, function_naming_mode, infra_profile, fc_region, fc_function_name, fc_endpoint, deploy_attempt_id, deployed_revision')
+      .select('id, slug, app_code, function_naming_mode, infra_profile, fc_region, fc_function_name, fc_endpoint, deployed_revision')
       .eq('id', appId).eq('team_id', teamId).eq('fc_status', 'live').is('deploy_token', null)
       .abortSignal(signal).single(),
     client.from('app_api_signing_keys')
-      .select('key_id, public_key_pem, revision, deployed_revision, deployed_app_revision')
+      .select('key_id, public_key_pem, revision, deployed_attempt_id, deployed_revision, deployed_app_revision')
       .eq('environment_id', environmentId).eq('app_id', appId).eq('team_id', teamId)
       .abortSignal(signal).single(),
   ]);
@@ -43,7 +43,7 @@ export async function readDirectKongDeployment(
       !app.deployed_revision || binding.deployed_app_revision !== app.deployed_revision ||
       binding.deployed_revision !== 1 || (app.fc_region != null && app.fc_region !== 'cn-hangzhou') ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(app.fc_function_name ?? '')) throw Error('Kong deployment unavailable');
-  assertUuid(app.deploy_attempt_id);
+  assertUuid(binding.deployed_attempt_id);
   const target = { ...appFunctionTargetFromRow(app), slug: app.slug, fcFunctionName: app.fc_function_name };
   if (resolveAppFunctionName(target) !== app.fc_function_name) throw Error('Invalid Kong function');
   const key = { environmentId, teamId, appId, keyId: binding.key_id, revision: binding.revision, publicKeyPem: binding.public_key_pem };
@@ -51,11 +51,11 @@ export async function readDirectKongDeployment(
   const receipt = await client.from('app_api_stage_one_deploy_receipts')
     .select('function_name, app_revision, build_revision, signing_key_id, signing_key_revision, public_key_thumbprint')
     .eq('environment_id', environmentId).eq('app_id', appId).eq('team_id', teamId)
-    .eq('attempt_id', app.deploy_attempt_id).abortSignal(signal).single();
+    .eq('attempt_id', binding.deployed_attempt_id).abortSignal(signal).single();
   const row = receipt.data;
   if (receipt.error || !row || row.function_name !== app.fc_function_name ||
       row.app_revision !== app.deployed_revision || row.build_revision !== app.deployed_revision ||
       row.signing_key_id !== key.keyId || row.signing_key_revision !== key.revision ||
       row.public_key_thumbprint !== thumbprint) throw Error('Kong deployment receipt unavailable');
-  return { key, target, attemptId: app.deploy_attempt_id, endpoint: app.fc_endpoint, profile: app.infra_profile };
+  return { key, target, attemptId: binding.deployed_attempt_id, endpoint: app.fc_endpoint, profile: app.infra_profile };
 }

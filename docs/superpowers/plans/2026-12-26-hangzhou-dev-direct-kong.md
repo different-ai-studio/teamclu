@@ -22,9 +22,9 @@
 
 ## 2. 管理客户端和写入互斥
 
-- [ ] 在 `services/fc/test/app-api/direct-kong-admin.test.ts` 写失败测试。覆盖非受信主机、错误 CA、缺失客户端证书、302、越界分页、超时和 5xx。运行 `cd services/fc && node --import tsx --test test/app-api/direct-kong-admin.test.ts`。
-- [ ] 扩展 `services/fc/src/lib/app-api/kong-admin.ts`，保留回环适配器给隔离测试。新增固定 HTTPS origin、校验服务端身份的 mTLS 客户端，复用所有权和读回规则。同步 `services/app-api-runtime` 生成契约并复跑上述用例。
-- [ ] 在 `services/fc/src/lib/app-api/direct-kong-controller.ts` 和 `services/fc/src/server.ts` 加入显式启用的进程内任务。直接调用现有 RPC 和 `buildPublisherSnapshot`，按环境唯一写入，逐次变更前核对版本。持久记录未确认写入，进程崩溃或写入结果不明时阻止自动接管，核实在途请求和实际配置后按最新代恢复。成功 ACK 丢失只重试同一回执。
+- [x] 在 `services/fc/test/app-api/direct-kong-admin.test.ts` 写失败测试。覆盖非受信主机、错误 CA、缺失客户端证书、302、越界分页、超时和 5xx。运行 `cd services/fc && node --import tsx --test test/app-api/direct-kong-admin.test.ts`。
+- [x] 扩展 `services/fc/src/lib/app-api/kong-admin.ts`，保留回环适配器给隔离测试。新增固定 HTTPS origin、校验服务端身份的 mTLS 客户端，复用所有权和读回规则。同步 `services/app-api-runtime` 生成契约并复跑上述用例。
+- [x] 在 `services/fc/src/lib/app-api/direct-kong-controller.ts` 和 `services/fc/src/server.ts` 加入显式启用的进程内任务。直接调用现有 RPC 和 `buildPublisherSnapshot`，按环境唯一写入，逐次变更前核对版本。持久记录未确认写入，进程崩溃或写入结果不明时阻止自动接管，核实在途请求和实际配置后按最新代恢复。成功 ACK 丢失只重试同一回执。
 - [ ] 改写 #2716 的接线，白名单限制同时覆盖目标和调用方，在解密前过滤。禁止双写和独立发布接口。用 `test/app-api/direct-kong-controller.test.ts` 复现并验证并发抢占、旧代延迟写、失败退避、撤权、重启和默认关闭。执行 FC build、typecheck、定向测试及真实 Postgres Kong 集成测试。
 
 ## 3. FC 入口和凭据
@@ -44,3 +44,5 @@
 - [ ] QA 从原 A 的 FC 进程调用 B。先观察 Kong 404，普通成员 PUT 403，管理员授权并重复同一幂等请求，核对一次发布、版本、哈希、回执时间和代理 200。确认 B 验签和 Basic 凭据移除。凭据缺失、错误为 401，方法和路径不匹配为 404。
 - [ ] 管理员撤权后核对更高版本和独立回执，同一路径连续三次网关 404，确认未到达 B。重启 Cloud API 后复测拒绝。记录回执与代理实际生效间隔，恢复 QA 应用和会话，保留常驻网关。
 - [ ] 失败时先发布更高版本的空配置并实测拒绝。管理面不可用时先隔离 dev 专用代理入口，随后暂停写入、核实未决操作、回退 GitOps。保留数据库和审计。结果写入 `docs/verification/hangzhou-dev-direct-kong.md`。
+
+[分项验证记录与未完成项](../../verification/hangzhou-dev-direct-kong.md)
