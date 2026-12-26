@@ -175,7 +175,8 @@ export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env) {
   const controller = createDirectController(env, {
     rpc: async (name, args) => {
       // Preserve completion of an admitted write or an already prepared ACK.
-      if (name !== 'app_api_stage_one_publisher_end' && name !== 'app_api_stage_one_publisher_finish') {
+      if (name !== 'app_api_stage_one_publisher_end' &&
+          name !== 'app_api_stage_one_publisher_finish' && name !== 'app_api_stage_one_publisher_direct_finish') {
         drain.assertRunning();
       }
       return makeStageOnePublisherRpc()(name, args);

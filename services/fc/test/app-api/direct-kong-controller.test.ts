@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { callerCredentialKind } from '../../src/lib/app-api/caller-credentials.js';
+import { seal } from '../../src/lib/provisioning/app-secrets.js';
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { createDirectController } from '../../src/lib/app-api/direct-kong-controller.js';
 import type { ServiceRpc } from '../../src/lib/app-api/runtime-types.js';
 import type { KongPublicationAdmin } from '../../src/lib/app-api/kong-publisher.js';
@@ -13,28 +15,31 @@ const config = {
   APP_API_STAGE_ONE_PUBLISHER_INVENTORY: '{}',
 };
 
-function setup(mode: 'ok' | 'stale' | 'uncertain' | 'lost' | 'busy' | 'rejected') {
+function setup(mode: 'ok' | 'stale' | 'uncertain' | 'lost' | 'busy' | 'rejected' | 'failure', source: unknown = { routes: [], callers: [] }, env = config) {
   const calls: string[] = [];
-  const finishes: unknown[] = [];
+  const finishes: Record<string, unknown>[] = [];
   const id = randomUUID(), lease_token = randomUUID();
   const rpc: ServiceRpc = async (name, args) => {
-    const operation = name.split('_').at(-1)!;
+    const operation = name.slice('app_api_stage_one_publisher_'.length);
     calls.push(operation);
-    if (operation === 'claim') return [{ id, generation: 4, environment_id: environmentId, state: 'running', lease_token }];
-    if (operation === 'snapshot') return { routes: [], callers: [] };
+    if (operation === 'direct_claim') return [{ id, generation: 4, environment_id: environmentId, state: 'running', lease_token }];
+    if (operation === 'snapshot') return source;
     if (operation === 'renew') return mode !== 'stale';
     if (operation === 'begin') return mode !== 'busy';
-    if (operation === 'finish') {
+    if (operation === 'finish' || operation === 'direct_finish') {
       finishes.push(args);
       if (mode === 'rejected') return false;
       if (mode === 'lost' && finishes.length === 1) throw Error();
     }
     return true;
   };
-  const controller = createDirectController(config, {
-    rpc, checkKeys: async () => {},
+  const controller = createDirectController(env, {
+    rpc, checkKeys: async () => { if (mode === 'failure') throw Error(); },
     admin: hooks => ({
       environmentId,
+      async putService() {}, async replaceServicePlugins() {}, async putConsumer() {},
+      async replaceCallerCredential() {}, async replaceCallerGroups() {}, async putRoute() {},
+      async readCaller() { return true; }, async readRoute() { return true; }, async readService() { return true; },
       async listManaged() { return ['old']; },
       async withdrawRoute() {
         await hooks.beforeMutation();
@@ -56,16 +61,16 @@ test('direct administration is opt-in and excludes legacy publishers', () => {
 test('direct withdrawal records a confirmed mutation before acknowledging the generation', async () => {
   const { controller, calls, finishes } = setup('ok');
   await controller.runOnce();
-  assert.deepEqual(calls.filter(op => ['begin','write','end','finish'].includes(op)), ['begin','write','end','finish']);
+  assert.deepEqual(calls.filter(op => ['begin','write','end','direct_finish'].includes(op)), ['begin','write','end','direct_finish']);
   assert.equal(finishes.length, 1);
-  assert.match(JSON.stringify(finishes), /"p_success":true/);
+  assert.equal(finishes[0].p_success, true);
 });
 
 test('a stale generation or occupied fence cannot issue an Admin write', async () => {
   for (const mode of ['stale','busy'] as const) {
     const { controller, calls } = setup(mode);
     await assert.rejects(controller.runOnce());
-    assert.ok(!calls.includes('write') && !calls.includes('finish'));
+    assert.ok(!calls.includes('write') && !calls.some(op => op.endsWith('finish')));
   }
 });
 
@@ -73,7 +78,7 @@ test('unknown outcome keeps persistent fence and prevents cleanup writes or ACK'
   const { controller, calls } = setup('uncertain');
   await assert.rejects(controller.runOnce());
   assert.equal(calls.filter(c => c === 'write').length, 1);
-  assert.ok(!calls.includes('end') && !calls.includes('finish'));
+  assert.ok(!calls.includes('end') && !calls.some(op => op.endsWith('finish')));
 });
 
 test('lost committed response retries only the same ACK', async () => {
@@ -81,6 +86,8 @@ test('lost committed response retries only the same ACK', async () => {
   await controller.runOnce();
   assert.equal(finishes.length, 2);
   assert.deepEqual(finishes[0], finishes[1]);
+  assert.deepEqual(calls.slice(-2), ['direct_finish', 'direct_finish']);
+  assert.deepEqual(finishes[0].p_routes, []);
   assert.equal(calls.filter(c => c === 'write').length, 1);
 });
 
@@ -94,9 +101,42 @@ test('emit one allowlisted receipt only after durable ACK, never for uncertain o
   const { controller, finishes } = setup('lost');
   await controller.runOnce();
   assert.equal(events.length, 1);
-  const ack = finishes[0] as Record<string, unknown>;
+  const ack = finishes[0];
   assert.deepEqual(JSON.parse(events[0]), {
     event: 'direct_kong_ack', environmentId, generation: 4, jobId: ack.p_job_id,
     snapshotHash: ack.p_snapshot_hash, routeCount: 0,
   });
+});
+
+test('direct success ACK includes only the routes and callers that survived snapshot filtering and readback', async () => {
+  const origin = 'https://stage-one-origin.test';
+  const env = {
+    ...config, APP_SECRETS_ENCRYPTION_KEY: Buffer.alloc(32, 2).toString('base64'),
+    APP_API_STAGE_ONE_PUBLISHER_INVENTORY: JSON.stringify({ [target]: { gatewayHost: 'qa-target.test', upstreamOrigin: origin } }),
+  };
+  const teamId = randomUUID(), id = randomUUID();
+  const secretKind = callerCredentialKind(environmentId, caller);
+  const route = {
+    targetAppId: target, method: 'GET', path: '/internal/api/v1/items', callerAppIds: [caller, randomUUID()],
+    teamId, fcEndpoint: origin, keyId: `${target}-v1`, keyRevision: 1,
+    publicKeyPem: generateKeyPairSync('rsa', { modulusLength: 2048 }).publicKey.export({ type: 'spki', format: 'pem' }),
+  };
+  const { controller, calls, finishes } = setup('ok', {
+    routes: [route, { ...route, targetAppId: randomUUID() }],
+    callers: [{ environmentId, teamId, appId: caller, id, credentialRevision: 1,
+      username: `app-${id}`, secretKind, ciphertext: seal(secretKind, 'publisher-fixture-password', env) }],
+  }, env);
+  await controller.runOnce();
+  assert.equal(calls.at(-1), 'direct_finish');
+  assert.deepEqual(finishes[0].p_routes, [
+    { targetAppId: target, method: 'GET', path: '/internal/api/v1/items', callerAppIds: [caller] },
+  ]);
+});
+
+test('known failure after withdrawal uses the failure RPC without recording a verified snapshot', async () => {
+  const { controller, calls, finishes } = setup('failure');
+  await assert.rejects(controller.runOnce());
+  assert.equal(calls.at(-1), 'finish');
+  assert.equal(finishes[0].p_success, false);
+  assert.ok(!Object.hasOwn(finishes[0], 'p_routes'));
 });

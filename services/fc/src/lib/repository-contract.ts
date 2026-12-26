@@ -1,11 +1,11 @@
-import type { StageOneRouteInput, StageOneRouteView } from "./app-api/stage-one-types.js";
+import type { StageOnePutReceipt, StageOneRouteInput, StageOneRouteView } from "./app-api/stage-one-types.js";
 
 /** Human management of desired grants; service-only transactional RPCs enforce authority. */
 export interface StageOneManagementRepository {
   listStageOneRoutes(targetAppId: string, environmentId: string): Promise<StageOneRouteView[]>;
   putStageOneRoute(targetAppId: string, routeId: string, input: StageOneRouteInput,
     expectedVersion: number, idempotencyKey: string, environmentId: string,
-    appAllowlist?: readonly string[]): Promise<StageOneRouteView>;
+    appAllowlist?: readonly string[]): Promise<StageOnePutReceipt>;
 }
 
 import type { AppDataSqlResult, AppDataTableDetails } from "./provisioning/app-data-sql-contract.js";

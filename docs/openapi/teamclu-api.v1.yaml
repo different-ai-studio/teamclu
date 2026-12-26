@@ -10362,15 +10362,18 @@ paths:
   /v1/apps/{appId}/internal-api/routes:
     get:
       operationId: listAppInternalApiRoutes
-      summary: List desired direct internal API authorizations
+      summary: List internal API authorizations and publication status
       description: |
         Requires current provider App admin. Default off (404) unless
         APP_API_STAGE_ONE_ENABLED=true. environmentId must equal trusted
         APP_API_GATEWAY_ENVIRONMENT_ID. Accepts exactly one environmentId
         query parameter and no other query fields. UUIDs use canonical
-        lowercase syntax. This management-only response does
-        not prove gateway publication or enforcement; publication_pending
-        indicates desired state awaiting a future publisher.
+        lowercase syntax. Poll this endpoint after PUT. The current environment
+        release must confirm the exact method, path, target and caller set
+        for applied, or absence of the disabled route for disabled.
+        Historical releases without route evidence remain pending until a
+        new publication. A successful Admin API readback does not guarantee
+        that every proxy worker has already observed the change.
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
@@ -10411,8 +10414,9 @@ paths:
         segments, query, fragment, wildcard or templates. HEAD and OPTIONS
         require explicit entries. Enabled routes require at least one caller.
         Idempotent replay returns the original receipt after fresh admin
-        validation. enabled=false requests disable; state remains pending and
-        appliedGeneration remains null, without claiming enforced revocation.
+        validation. The original receipt is pending with appliedGeneration
+        null, including when enabled=false requests revocation. Read the
+        latest publication status with listAppInternalApiRoutes.
         UUIDs use canonical lowercase syntax. No credentials, upstreams or
         key paths are accepted or returned.
       tags: [Apps]
@@ -10449,10 +10453,16 @@ paths:
                 environmentId: { type: string, format: uuid }
       responses:
         "200":
-          description: Stored desired state or original idempotent receipt.
+          description: Stored submission receipt, unchanged on idempotent replay.
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/StageOneRouteView" }
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/StageOneRouteView"
+                  - type: object
+                    required: [state]
+                    properties:
+                      state: { const: pending }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
@@ -13506,13 +13516,48 @@ components:
         enabled: { type: boolean }
         version: { type: integer, minimum: 1 }
         desiredGeneration: { type: integer, minimum: 1 }
-        appliedGeneration: { type: "null" }
-        state: { type: string, const: pending }
+        appliedGeneration:
+          type: [integer, "null"]
+          minimum: 1
+          description: Confirmed environment generation covering this route, at least desiredGeneration. Null while pending or failed.
+        state:
+          type: string
+          enum: [pending, applied, disabled, failed]
+          description: Applied confirms a grant. Disabled confirms withdrawal. Failed reports a publication error or a mismatch with the acknowledged snapshot.
         riskCodes:
           type: array
-          description: publication_pending means no publication or enforcement proof.
-          items: { type: string, const: publication_pending }
-        errorCode: { type: "null" }
+          maxItems: 1
+          items: { type: string, enum: [publication_pending, publication_failed] }
+        errorCode:
+          type: [string, "null"]
+          enum: [PUBLISH_FAILED, ROUTE_NOT_PUBLISHED, null]
+      oneOf:
+        - required: [state, appliedGeneration, riskCodes, errorCode]
+          properties:
+            state: { const: pending }
+            appliedGeneration: { type: "null" }
+            riskCodes: { const: [publication_pending] }
+            errorCode: { type: "null" }
+        - required: [state, appliedGeneration, riskCodes, errorCode]
+          properties:
+            state: { const: failed }
+            appliedGeneration: { type: "null" }
+            riskCodes: { const: [publication_failed] }
+            errorCode: { type: string }
+        - required: [state, appliedGeneration, riskCodes, errorCode]
+          properties:
+            state: { const: applied }
+            enabled: { const: true }
+            appliedGeneration: { type: integer }
+            riskCodes: { maxItems: 0 }
+            errorCode: { type: "null" }
+        - required: [state, appliedGeneration, riskCodes, errorCode]
+          properties:
+            state: { const: disabled }
+            enabled: { const: false }
+            appliedGeneration: { type: integer }
+            riskCodes: { maxItems: 0 }
+            errorCode: { type: "null" }
     TeamDocumentTrashItem:
       type: object
       required: [id, kind, path, name, size, fileCount, deletedAt, expiresAt, fileIds]

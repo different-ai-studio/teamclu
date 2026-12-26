@@ -46,11 +46,73 @@ select throws_ok($$select pg_temp.stage_put(p_key:='stale')$$,'PT409','app_api_v
 select throws_ok($$select pg_temp.stage_put(p_input:='{"method":"POST","path":"/internal/api/v1/items","callerAppIds":["00000000-0000-0000-0099-000000000011"],"enabled":true}')$$,'PT409','app_api_idempotency_conflict','same key different request conflicts');
 select throws_ok($$select pg_temp.stage_put(p_version:=1,p_key:='path',p_input:='{"method":"GET","path":"/internal/api/v1/a/../b","callerAppIds":[],"enabled":false}')$$,'PT422','app_api_invalid_input','dot path denied');
 select throws_ok($$insert into amux.app_api_stage_one_route_callers values('00000000-0000-0000-0099-000000000301','00000000-0000-0000-0099-000000000001','00000000-0000-0000-0099-000000000021')$$,'23503',null,'composite FK denies cross-team binding');
+-- Exercise management GET separately from the immutable PUT receipt.
+create function pg_temp.stage_get() returns jsonb language sql as $$
+ select amux.app_api_stage_one_list_routes('00000000-0000-0000-0099-000000000201',
+   '00000000-0000-0000-0099-000000000012','00000000-0000-0000-0099-000000000101')->0;
+$$;
+create function pg_temp.stage_prepare() returns amux.app_api_jobs language plpgsql as $$
+declare j amux.app_api_jobs;
+begin
+ select * into strict j from amux.app_api_stage_one_publisher_direct_claim('00000000-0000-0000-0099-000000000101',60);
+ perform amux.app_api_stage_one_publisher_snapshot(j.environment_id,j.id,j.generation,j.lease_token);
+ perform amux.app_api_stage_one_publisher_prepare(j.environment_id,j.id,j.generation,j.lease_token,repeat('a',64));
+ return j;
+end $$;
+select ok((select amux.app_api_stage_one_publisher_finish(environment_id,id,generation,lease_token,false,null,'SIGNING_KEY_UNAVAILABLE')
+ from pg_temp.stage_prepare()),'record a failed job');
+select ok(pg_temp.stage_get() @> '{"state":"failed","riskCodes":["publication_failed"],"errorCode":"PUBLISH_FAILED","appliedGeneration":null}',
+ 'GET reports a safe failure without publisher diagnostics');
+update amux.app_api_jobs set publisher_retry_at=now() where environment_id='00000000-0000-0000-0099-000000000101';
+create temporary table ack as select * from pg_temp.stage_prepare();
+select is(pg_temp.stage_get()->>'state','pending','retry clears stale failure');
+create function pg_temp.stage_ack(routes jsonb) returns boolean language sql as $$
+ select amux.app_api_stage_one_publisher_direct_finish(environment_id,id,generation,lease_token,true,repeat('a',64),null,routes)
+ from ack;
+$$;
+create temporary table evidence as select jsonb_build_array(jsonb_build_object(
+ 'targetAppId',r->'targetAppId','method',r->'method','path',r->'path','callerAppIds',r->'callerAppIds')) routes
+ from pg_temp.stage_get() r;
+select throws_ok($$select pg_temp.stage_ack(routes||routes) from evidence$$,'23505',null,'duplicate route evidence rejected');
+select is(pg_temp.stage_get()->>'state','pending','invalid evidence rolls back ACK');
+select ok((select pg_temp.stage_ack(routes) from evidence),'direct ACK records actual verified routes');
+select ok((select pg_temp.stage_ack(routes) from evidence),'exact ACK replay succeeds');
+select ok(not pg_temp.stage_ack('[]'),'conflicting replay cannot replace evidence');
+select ok(pg_temp.stage_get() @> '{"state":"applied","appliedGeneration":1,"errorCode":null}'
+ and pg_temp.stage_get()->'riskCodes'='[]','exact publication confirmed');
+select is(pg_temp.stage_put()->>'state','pending','PUT replay preserves the original receipt');
+update amux.app_api_gateway_releases set snapshot_hash=repeat('b',64) where job_id in (select id from ack);
+select is(pg_temp.stage_get()->>'state','pending','wrong hash cannot confirm a release');
+update amux.app_api_gateway_releases set snapshot_hash=repeat('a',64) where job_id in (select id from ack);
 -- Actual current lifecycle procedure invalidates the caller route in its transaction.
 select lives_ok($$select amux.begin_app_lifecycle('00000000-0000-0000-0099-000000000011','undeploy',null)$$,'old uninstall procedure still starts');
 select is((select enabled from amux.app_api_stage_one_routes where id='00000000-0000-0000-0099-000000000301'),false,'stage_one_app_delete_and_undeploy_invalidates_routes');
 select is((select generation from amux.app_api_environments where id='00000000-0000-0000-0099-000000000101'),2::bigint,'one invalidation generation');
 select is((select count(*)::int from amux.app_api_jobs where environment_id='00000000-0000-0000-0099-000000000101' and state='queued'),1,'one replacement reconcile job');
+select is(pg_temp.stage_get()->>'state','pending','new generation invalidates former confirmation');
+truncate ack;
+insert into ack select * from pg_temp.stage_prepare();
+select ok(pg_temp.stage_ack('[]'),'empty publication confirms withdrawal');
+select ok(pg_temp.stage_get() @> '{"state":"disabled","appliedGeneration":2,"errorCode":null}','disabled after confirmed withdrawal');
+select is(pg_temp.stage_put(p_version:=2,p_key:='re-enable')->>'state','pending','new desired grant');
+truncate ack;
+insert into ack select * from pg_temp.stage_prepare();
+select ok((select pg_temp.stage_ack(jsonb_set(routes,'{0,callerAppIds}','["00000000-0000-0000-0099-000000000022"]')) from evidence),
+ 'record divergent verified callers');
+select ok(pg_temp.stage_get() @> '{"state":"failed","riskCodes":["publication_failed"],"errorCode":"ROUTE_NOT_PUBLISHED","appliedGeneration":null}',
+ 'caller mismatch never reports applied');
+select is(pg_temp.stage_put(p_version:=3,p_key:='filtered')->>'state','pending','next desired grant');
+truncate ack;
+insert into ack select * from pg_temp.stage_prepare();
+select ok(pg_temp.stage_ack('[]'),'publication filtered out desired route');
+select is(pg_temp.stage_get()->>'errorCode','ROUTE_NOT_PUBLISHED','filtered route is missing');
+select is(pg_temp.stage_put(p_version:=4,p_key:='old')->>'state','pending','old publisher generation');
+truncate ack;
+insert into ack select * from pg_temp.stage_prepare();
+select ok((select amux.app_api_stage_one_publisher_finish(environment_id,id,generation,lease_token,true,repeat('a',64),null)
+ from ack),'old publisher ACK');
+select ok(not (select pg_temp.stage_ack(routes) from evidence),'replay cannot backfill a legacy ACK');
+select is(pg_temp.stage_get()->>'state','pending','legacy ACK cannot prove publication');
 -- Current provider identity must be checked before the original replay receipt.
 update amux.apps set created_by_user_id='00000000-0000-0000-0099-000000000202' where id='00000000-0000-0000-0099-000000000012';
 select throws_ok($$select pg_temp.stage_put()$$,'PT403','app_api_forbidden','revoked admin cannot replay');

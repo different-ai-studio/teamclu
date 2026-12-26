@@ -3,6 +3,7 @@ import { buildPublisherSnapshot, readPublisherInventory } from './publisher-snap
 import { publishApprovedKongSnapshot, withdrawManagedKongRoutes, type KongPublicationAdmin } from './kong-publisher.js';
 import { readStageOneManagementConfig } from './stage-one.js';
 import { assertUuid, type RuntimeJob, type ServiceRpc } from './runtime-types.js';
+import type { ApprovedRoute } from './kong-route-spec.js';
 import type { PublicKeyMetadata } from './public-keys.js';
 
 interface Dependencies {
@@ -55,13 +56,12 @@ export function createDirectController(env: NodeJS.ProcessEnv, deps: Dependencie
     });
 
     let hash: string;
-    let routeCount: number;
+    let routes: Pick<ApprovedRoute, 'targetAppId' | 'method' | 'path' | 'callerAppIds'>[];
     let failure = 'SNAPSHOT_UNAVAILABLE';
     try {
       const source = await rpc('snapshot', lease);
       const { snapshot, signingKeys } = buildPublisherSnapshot(identity, job.generation, source, inventory, env, appAllowlist);
       hash = snapshot.snapshotHash;
-      routeCount = snapshot.routes.length;
       if (await rpc('prepare', { ...lease, p_snapshot_hash: hash }) !== true) throw Error('Snapshot rejected');
       failure = 'PUBLISH_FAILED';
       await publishApprovedKongSnapshot(snapshot, () => admin, {
@@ -77,6 +77,9 @@ export function createDirectController(env: NodeJS.ProcessEnv, deps: Dependencie
           failure = 'PUBLISH_FAILED';
         },
       });
+      // Record only grants that survived filtering and Kong readback.
+      routes = snapshot.routes.map(({ targetAppId, method, path, callerAppIds }) =>
+        ({ targetAppId, method, path, callerAppIds }));
     } catch {
       // A stale lease or uncertain mutation prohibits even compensating writes.
       await current();
@@ -85,13 +88,13 @@ export function createDirectController(env: NodeJS.ProcessEnv, deps: Dependencie
       await rpc('finish', { ...lease, p_success: false, p_error_code: failure, p_snapshot_hash: null });
       throw Error('Kong publication failed');
     }
-    const ack = { ...lease, p_success: true, p_snapshot_hash: hash, p_error_code: null };
-    const accepted = await rpc('finish', ack).catch(() => rpc('finish', ack));
+    const ack = { ...lease, p_success: true, p_snapshot_hash: hash, p_error_code: null, p_routes: routes };
+    const accepted = await rpc('direct_finish', ack).catch(() => rpc('direct_finish', ack));
     if (accepted !== true) throw Error('Kong acknowledgment rejected');
     // Emit only non-secret fields. The lease, ACK input and snapshot contain protected values.
     console.info(JSON.stringify({
       event: 'direct_kong_ack', environmentId, generation: job.generation, jobId: job.id,
-      snapshotHash: hash, routeCount,
+      snapshotHash: hash, routeCount: routes.length,
     }));
   }
   return { runOnce };
