@@ -11,6 +11,9 @@ function logMqttNetworkDiag(event: string, data?: Record<string, unknown>): void
 
 interface MqttReconnectState {
   nonce: number
+  /** Only the Desktop transport can signal readiness after restoring subscriptions.
+   * Periodic probes can describe the daemon instead. */
+  desktopReadyRevision: number
   /**
    * Shared MQTT connection state as reported by the Rust side. `null` = unknown
    * yet (initial probe in flight, or non-Tauri context). This is the single
@@ -256,6 +259,7 @@ export function resetMqttReconnectRecovery(): void {
 
 export const useMqttReconnectStore = create<MqttReconnectState>((set, get) => ({
   nonce: 0,
+  desktopReadyRevision: 0,
   connected: null,
   lastError: null,
   _wired: false,
@@ -359,6 +363,10 @@ export const useMqttReconnectStore = create<MqttReconnectState>((set, get) => ({
         const { listen } = await import('@tauri-apps/api/event')
         await listen<boolean>('mqtt:connected', (e) => {
           const connected = !!e.payload
+          // A clean broker session cannot replay missed inbox notifications.
+          // Refresh open histories on readiness, including client replacement
+          // where the old generation may never emit a disconnect.
+          if (connected) set((s) => ({ desktopReadyRevision: s.desktopReadyRevision + 1 }))
           setConnected(connected)
           logMqttNetworkDiag('state', { connected, transport: 'tauri' })
         })
