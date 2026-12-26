@@ -18,6 +18,7 @@ function fakeRepo() {
     putApprovalAction: rec("putApprovalAction", { code: "customer.update_phone" }),
     putApprovalActionRoles: rec("putApprovalActionRoles", { code: "customer.update_phone" }),
     submitApprovalRequest: rec("submitApprovalRequest", { decision: "require_approval", request: { id: "r-1" } }),
+    submitApprovalCall: rec("submitApprovalCall", { decision: "allow", result: { httpStatus: 200, body: "{}" } }),
     listApprovalRequests: rec("listApprovalRequests", []),
     getApprovalRequest: rec("getApprovalRequest", { id: "r-1" }),
     approveApprovalRequest: rec("approveApprovalRequest", { id: "r-1", status: "succeeded" }),
@@ -43,6 +44,15 @@ test("submit returns 201 with the pending request", async () => {
   assert.equal(res.statusCode, 201);
   assert.equal(repo.calls[0].method, "submitApprovalRequest");
   assert.equal(repo.calls[0].args[0], "t-1");
+});
+
+test("a call answers 200 when it was sent and 201 when it waits", async () => {
+  const repo = fakeRepo();
+  const body = { connection: "crm", method: "POST", path: "/orders" };
+  assert.equal((await call(repo, "POST", "/v1/teams/t-1/approval-calls", body)).statusCode, 200);
+  assert.deepEqual(repo.calls[0], { method: "submitApprovalCall", args: ["t-1", body] });
+  repo.submitApprovalCall = () => Promise.resolve({ decision: "require_approval" });
+  assert.equal((await call(repo, "POST", "/v1/teams/t-1/approval-calls", body)).statusCode, 201);
 });
 
 test("list requires a known view", async () => {

@@ -8,6 +8,7 @@
  */
 
 import { ApiError } from "../http-utils.js";
+import { readApiMatch, type ApiMatch } from "./api-call.js";
 
 export type ParamField = {
   name: string;
@@ -39,6 +40,15 @@ export type ConnectionWrite = {
   baseUrl: string;
   authHeader: string;
   secret: string | null;
+  status: "active" | "inactive";
+  /** Null when the caller did not say, so an older client leaves it alone. */
+  directCalls: boolean | null;
+};
+
+export type RuleWrite = {
+  name: string;
+  connectionId: string;
+  match: ApiMatch;
   status: "active" | "inactive";
 };
 
@@ -454,6 +464,16 @@ export function readActionWrite(raw: unknown): ActionWrite {
   };
 }
 
+export function readRuleWrite(raw: Record<string, unknown>): RuleWrite {
+  if (typeof raw.connectionId !== "string" || !UUID_RE.test(raw.connectionId)) bad("connectionId must be a uuid");
+  return {
+    name: text(raw.name, "name", 80),
+    connectionId: raw.connectionId,
+    match: readApiMatch(raw.match),
+    status: readStatus(raw.status),
+  };
+}
+
 export type ReadTest = {
   connectionId: string | null;
   connection: ConnectionWrite | null;
@@ -508,12 +528,14 @@ export function readConnectionWrite(raw: unknown, opts: { requireSecret: boolean
   } else if (opts.requireSecret) {
     bad("secret is required");
   }
+  if (raw.directCalls !== undefined && typeof raw.directCalls !== "boolean") bad("directCalls must be a boolean");
   return {
     name: text(raw.name, "name", 80),
     baseUrl: `${url.origin}${url.pathname}`.replace(/\/+$/, ""),
     authHeader,
     secret,
     status: readStatus(raw.status),
+    directCalls: raw.directCalls === undefined ? null : (raw.directCalls as boolean),
   };
 }
 

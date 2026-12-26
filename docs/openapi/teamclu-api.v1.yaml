@@ -5195,6 +5195,63 @@ paths:
                     type: array
                     items: { $ref: "#/components/schemas/ApprovalRequest" }
         "403": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/approval-calls:
+    post:
+      operationId: submitApprovalCall
+      summary: Send one write request to a business system, or hold it for approval
+      description: >
+        Docs: docs/specs/2026-12-26-approval-api-rules-design.md. The connection
+        must allow direct calls. A request that matches an active api rule waits
+        for approval; one that matches none is sent at once with the stored
+        credential. 422 means it was not carried out; 409 business_call_unknown
+        means it may have been, and must not be retried. An agent caller names
+        the session and the human message that asked it.
+      tags: [Approvals]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [connection, method, path]
+              properties:
+                connection: { type: string, description: Connection name }
+                method: { type: string, enum: [POST, PUT, PATCH, DELETE] }
+                path: { type: string, maxLength: 2000, description: "URL-encoded path under baseUrl; may carry a query" }
+                body: { type: [object, array, "null"], items: {}, description: At most 32768 characters as JSON }
+                reason: { type: string, maxLength: 500 }
+                sessionId: { type: string, format: uuid }
+                triggerMessageId: { type: string, format: uuid }
+      responses:
+        "200":
+          description: No rule matched; sent, and the business system accepted it.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  decision: { type: string, enum: [allow] }
+                  result:
+                    type: object
+                    properties:
+                      httpStatus: { type: integer }
+                      body: { type: string }
+        "201":
+          description: A rule matched; pending approval.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  decision: { type: string, enum: [require_approval] }
+                  request: { $ref: "#/components/schemas/ApprovalRequest" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
   /v1/teams/{teamId}/approval-requests/{requestId}:
     get:
       operationId: getApprovalRequest
@@ -5396,7 +5453,10 @@ paths:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/ApprovalActionWrite" }
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/ApprovalActionWrite"
+                - $ref: "#/components/schemas/ApprovalRuleWrite"
       responses:
         "200":
           description: Stored.
@@ -17244,6 +17304,7 @@ components:
         baseUrl: { type: string }
         authHeader: { type: string }
         hasSecret: { type: boolean }
+        directCalls: { type: boolean }
         status: { type: string, enum: [active, inactive] }
         updatedAt: { type: [string, "null"], format: date-time }
     ApprovalConnectionWrite:
@@ -17254,6 +17315,7 @@ components:
         baseUrl: { type: string, description: "https only, no credentials, query or fragment" }
         authHeader: { type: string, default: Authorization }
         secret: { type: string, maxLength: 4096, writeOnly: true }
+        directCalls: { type: boolean, description: "Allow write requests through approval-calls. Off when created; unchanged when omitted on update." }
         status: { type: string, enum: [active, inactive] }
     ApprovalParamField:
       type: object
@@ -17283,6 +17345,21 @@ components:
         readRequest: { $ref: "#/components/schemas/ApprovalRequestTemplate" }
         writeRequest: { $ref: "#/components/schemas/ApprovalRequestTemplate" }
         status: { type: string, enum: [active, inactive] }
+    ApprovalRuleWrite:
+      type: object
+      required: [kind, name, connectionId, match]
+      properties:
+        kind: { type: string, enum: [api] }
+        name: { type: string, maxLength: 80 }
+        connectionId: { type: string, format: uuid }
+        match: { $ref: "#/components/schemas/ApprovalMatch" }
+        status: { type: string, enum: [active, inactive] }
+    ApprovalMatch:
+      type: object
+      required: [method, path]
+      properties:
+        method: { type: string, enum: [POST, PUT, PATCH, DELETE, "*"] }
+        path: { type: string, description: "* is one segment; a last * covers everything below" }
     ApprovalAction:
       allOf:
         - $ref: "#/components/schemas/ApprovalActionWrite"
@@ -17290,6 +17367,8 @@ components:
           properties:
             id: { type: string, format: uuid }
             code: { type: string }
+            kind: { type: string, enum: [change, api] }
+            match: { $ref: "#/components/schemas/ApprovalMatch" }
             version: { type: integer }
             updatedAt: { type: [string, "null"], format: date-time }
             roles:

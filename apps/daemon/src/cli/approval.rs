@@ -1,6 +1,8 @@
-//! `amuxd approval …` — submit a change for approval, and read one request.
+//! `amuxd approval …` — send a write request or submit a change for approval,
+//! and read one request.
 //!
-//! Design: docs/specs/2026-12-24-skill-approval-phase1-design.md §7
+//! Design: docs/specs/2026-12-24-skill-approval-phase1-design.md §7 and
+//! docs/specs/2026-12-26-approval-api-rules-design.md
 //!
 //! A skill names the action and the parameters. The daemon attaches the
 //! session and the triggering message; this command never sends them, and
@@ -10,7 +12,8 @@ use clap::{Args, Subcommand};
 use serde_json::{json, Value};
 
 use super::daemon_http::LocalDaemonClient;
-use super::envelope::{emit, http_envelope, unreachable, usage, Usage};
+use super::envelope::{emit, error_envelope, http_envelope, unreachable, usage, Usage};
+use crate::http::team_cloud::CALL_RESULT_UNKNOWN;
 
 #[derive(Args, Debug)]
 pub struct ApprovalArgs {
@@ -29,6 +32,28 @@ pub struct ApprovalArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum ApprovalAction {
+    /// Send one write request with the credential kept in the cloud.
+    ///
+    /// `data.decision` says what happened: `allow` means it was sent and
+    /// `data.result` is the answer; `require_approval` means a person has to
+    /// approve first and the result comes back to this conversation. Exit 8
+    /// means it may have been sent: check, do not retry.
+    ///
+    /// Example: amuxd approval call crm PATCH /customers/C001 --body-file body.json --reason "客户来电要求更换"
+    Call {
+        /// Name of the business connection, as the team admin set it.
+        connection: String,
+        /// POST, PUT, PATCH or DELETE.
+        method: String,
+        /// Path under the connection's address, URL-encoded, e.g. /customers/C001.
+        path: String,
+        /// JSON body. `-` reads stdin.
+        #[arg(long)]
+        body_file: Option<String>,
+        /// Why this change is needed; the approver reads it.
+        #[arg(long)]
+        reason: Option<String>,
+    },
     /// Submit an action for approval. Always waits for a person; never writes.
     ///
     /// Example: amuxd approval request customer.update_phone --params-file change.json --reason "客户来电要求更换"
@@ -101,8 +126,68 @@ fn read_params(path: &str) -> Result<Value, Usage> {
     Ok(value)
 }
 
+fn read_body(path: &str) -> Result<Value, Usage> {
+    let bad = |message: String| usage("invalid_body", message, Some("amuxd approval call --help"));
+    let raw = if path == "-" {
+        std::io::read_to_string(std::io::stdin())
+    } else {
+        std::fs::read_to_string(path)
+    }
+    .map_err(|e| bad(format!("cannot read {path}: {e}")))?;
+    let value: Value =
+        serde_json::from_str(&raw).map_err(|e| bad(format!("body file is not JSON: {e}")))?;
+    if !value.is_object() && !value.is_array() {
+        return Err(bad("body file must be a JSON object or array".into()));
+    }
+    Ok(value)
+}
+
+/// A call whose answer was lost may have written; that is never retryable.
+fn call_envelope(outcome: anyhow::Result<Result<Value, (u16, String)>>) -> Value {
+    let unknown = match &outcome {
+        Err(_) => true,
+        Ok(Err((_, detail))) => detail.contains(CALL_RESULT_UNKNOWN),
+        Ok(Ok(_)) => false,
+    };
+    if unknown {
+        return error_envelope("outcome_unknown", CALL_RESULT_UNKNOWN, None, 8, false);
+    }
+    http_envelope(outcome, None)
+}
+
 async fn run_async(action: &ApprovalAction) -> Value {
     match action {
+        ApprovalAction::Call {
+            connection,
+            method,
+            path,
+            body_file,
+            reason,
+        } => {
+            let payload = match body_file.as_deref().map(read_body).transpose() {
+                Ok(b) => b,
+                Err(u) => return u.envelope(),
+            };
+            let daemon = match LocalDaemonClient::connect("approval-cli").await {
+                Ok(d) => d,
+                Err(e) => return unreachable(e),
+            };
+            let mut body = json!({
+                "connection": connection.trim(),
+                "method": method.to_ascii_uppercase(),
+                "path": path,
+                "body": payload,
+                "reason": reason,
+            });
+            if let Some(caller) = caller_context(|name| std::env::var(name).ok()) {
+                body["caller"] = caller;
+            }
+            call_envelope(
+                daemon
+                    .send(reqwest::Method::POST, "/v1/team/approval-calls", Some(body))
+                    .await,
+            )
+        }
         ApprovalAction::Request {
             code,
             params_file,
@@ -199,6 +284,48 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn call_takes_the_connection_method_and_path() {
+        match parse(&[
+            "amuxd",
+            "approval",
+            "call",
+            "crm",
+            "PATCH",
+            "/customers/C001",
+            "--body-file",
+            "b.json",
+        ]) {
+            ApprovalAction::Call {
+                connection,
+                method,
+                path,
+                body_file,
+                reason,
+            } => {
+                assert_eq!((connection.as_str(), method.as_str()), ("crm", "PATCH"));
+                assert_eq!(path, "/customers/C001");
+                assert_eq!(body_file.as_deref(), Some("b.json"));
+                assert_eq!(reason, None);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_call_that_may_have_been_sent_is_never_retryable() {
+        for outcome in [
+            Err(anyhow::anyhow!("connection reset")),
+            Ok(Err((409, CALL_RESULT_UNKNOWN.to_string()))),
+        ] {
+            let envelope = call_envelope(outcome);
+            assert_eq!(envelope["error"]["exit"], 8);
+            assert_eq!(envelope["error"]["retryable"], false);
+        }
+        let refused = call_envelope(Ok(Err((422, "the business system answered 400".into()))));
+        assert_eq!(refused["error"]["exit"], 2);
     }
 
     #[test]

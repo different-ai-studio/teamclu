@@ -136,7 +136,8 @@ pub enum Commands {
     ///
     /// Same JSON contract as `amuxd app`. Needs `amuxd start` running.
     Role(role::RoleArgs),
-    /// Submit a skill change for approval, or read one request.
+    /// Send a write request to a business system, or submit a change for
+    /// approval, and read one request.
     ///
     /// Same JSON contract as `amuxd app`. There is no approve command: a
     /// person decides on the desktop. Needs `amuxd start` running.

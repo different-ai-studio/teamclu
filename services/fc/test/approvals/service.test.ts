@@ -46,6 +46,9 @@ function world(opts: { currentPhone?: string; writeStatus?: number; noOtherAppro
     getActionByCode: async (_t, code) => (code === action.code ? { ...action } : null),
     getAction: async () => ({ ...action }),
     getConnection: async () => ({ ...connection }),
+    getConnectionByName: async () => null,
+    listActiveActions: async () => [],
+    isActiveMember: async () => true,
     memberReason: async (_t, userId, actionId, ability) =>
       actionId === action.id &&
       ((ability === "submit" && userId === "u-req") ||
