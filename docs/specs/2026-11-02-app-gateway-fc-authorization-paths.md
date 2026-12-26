@@ -2,12 +2,12 @@
 
 ## 杭州 dev 最新架构决定 · Cloud API 直管内网 Kong
 
-本节取代旧计划中的独立 Publisher、专用 PostgreSQL 实例和仅回环管理通路。首批范围为原同团队 QA A/B。以下为目标架构，部署状态以杭州 dev 发布回执为准。
+本节取代旧计划中的独立 Publisher、专用 PostgreSQL 实例和仅回环管理通路。首批范围为原同团队 QA A/B。部署状态见[杭州 dev 验收记录](../verification/hangzhou-dev-direct-kong.md)。
 
 ```mermaid
 flowchart LR
-  A[App A · FC] -->|私网 HTTP| L[内网 ALB]
-  L -->|HTTP| K[app-internal-gateway]
+  A[App A · FC] -->|私网 HTTP 18080| L[内网 ALB]
+  L -->|HTTP 8000| K[app-internal-gateway]
   K -->|HTTPS · FC 入口认证与 App JWT| B[App B · FC]
   C[Cloud API 内置发布任务] -->|Admin API · 私网 HTTP 8001| K
   subgraph DB[杭州 dev Platform DB]
@@ -19,9 +19,11 @@ flowchart LR
 ```
 
 - Cloud API 在同一事务中保存授权与任务。内置后台任务按环境串行处理最新版本，复用现有编译器和 Admin 客户端，先撤回失效权限，再开放核验通过的路由。读回配置后记录版本与哈希。请求超时且写入结果不明时，先核实在途操作和实际配置再接管，防止旧版本覆盖撤权。管理回执和代理实际生效时间分别验证。
-- 内网 Kong 以 PostgreSQL 模式连接同一个 dev Platform database，拟用 `KONG_PG_SCHEMA=kong_app_internal`。平台迁移按环境准备 schema 和权限，Kong 自带迁移工具管理内部表。迁移与运行使用独立角色，检查有效权限、默认授权、连接预算和升级兼容性。限制 Kong 角色访问平台业务对象。Cloud API 只经 Admin API 改动 Kong 实体。
+- 内网 Kong 以 PostgreSQL 模式连接同一个 dev Platform database，使用 `KONG_PG_SCHEMA=kong_app_internal`。DBA 经 DMS 准备专用 schema 和权限，Kong 自带迁移工具管理内部表。迁移与运行使用独立角色，检查有效权限、默认授权、连接预算和升级兼容性。限制 Kong 角色访问平台业务对象。Cloud API 只经 Admin API 改动 Kong 实体。
 - 管理入口使用 ClusterIP 的 HTTP 8001，不启用 mTLS。管理凭据和短期令牌在此链路明文传输，启用前验证 NetworkPolicy 仅允许 dev Cloud API，其他工作负载不得连接。业务 ALB 仅转发代理请求。Kong 持有目标私钥，Cloud API 通过签名验证检查就绪。FC 现有 HS256 入口认证和 App RS256 验签需在常驻链路共同通过。
 - 杭州 dev 的业务私网 HTTP 监听端口选用 18080。共享 ALB 的 80 端口白名单未包含 QA FC 子网。首次验收从 A 的 FC 实例发出真实请求，核对授权前 404、授权后 200、撤权后连续三次网关 404，并在 Cloud API 重启后复查。
+
+## 历史方案及背景
 
 > 2026-12-23：本文件从旧实施分支恢复，描述已讨论设计，不代表最新dev已实现或环境已部署。执行以[最新实施条件评估](../plans/2026-12-23-app-api-stage-one-readiness.md)和修订实施计划为准。当前dev已存在Cloud API→FC的HS256源站JWT；“公网不签JWT”在本项目新能力中仅表示不签新增RS256内部调用JWT，不得据此删除既有源站防护。
 
