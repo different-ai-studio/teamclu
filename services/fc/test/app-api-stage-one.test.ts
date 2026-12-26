@@ -182,3 +182,38 @@ test('scoped list omits existing routes outside the configured caller scope', as
   const list = await h.request(null, {}, 'GET', `${base}?environmentId=${env}`);
   assert.deepEqual(await list.json(), { items: [view], nextCursor: null });
 });
+
+test('GET exposes confirmed publication or safe failure while PUT only accepts the pending receipt', async () => {
+  for (const row of [
+    { ...view, state: 'applied', appliedGeneration: 3, riskCodes: [] },
+    { ...view, enabled: false, callerAppIds: [], state: 'disabled', appliedGeneration: 1, riskCodes: [] },
+    ...['PUBLISH_FAILED', 'ROUTE_NOT_PUBLISHED'].map(errorCode => ({
+      ...view, state: 'failed', riskCodes: ['publication_failed'], errorCode,
+    })),
+  ]) {
+    const h = harness({ listStageOneRoutes: async () => [{ ...row, privateKeyPath: '/private' }], putStageOneRoute: async () => row });
+    const res = await h.request(null, {}, 'GET', `${base}?environmentId=${env}`);
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { items: [row], nextCursor: null });
+    assert.equal((await h.request()).status, 503);
+  }
+});
+
+test('GET rejects inconsistent publication states and unknown error codes without disclosing details', async () => {
+  const applied = { ...view, state: 'applied', appliedGeneration: 2, riskCodes: [] };
+  const failed = { ...view, state: 'failed', riskCodes: ['publication_failed'], errorCode: 'PUBLISH_FAILED' };
+  for (const row of [
+    { ...applied, enabled: false }, { ...applied, state: 'disabled' },
+    { ...applied, desiredGeneration: 3 }, { ...applied, appliedGeneration: null },
+    { ...applied, appliedGeneration: 1.5 }, { ...applied, appliedGeneration: Number.MAX_SAFE_INTEGER + 1 },
+    { ...applied, errorCode: 'PUBLISH_FAILED' }, { ...applied, state: 'applying' },
+    { ...failed, errorCode: 'raw-secret' }, { ...failed, appliedGeneration: 2 },
+    { ...failed, riskCodes: [] }, { ...failed, errorCode: null },
+    { ...view, appliedGeneration: 2 }, { ...view, riskCodes: ['publication_pending', 'raw-secret'] },
+  ]) {
+    const h = harness({ listStageOneRoutes: async () => [view, row] });
+    const res = await h.request(null, {}, 'GET', `${base}?environmentId=${env}`);
+    assert.equal(res.status, 503);
+    assert.doesNotMatch(await res.text(), /raw-secret/);
+  }
+});

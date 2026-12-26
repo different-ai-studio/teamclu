@@ -8,7 +8,7 @@ import {
 } from './isolated-deployment-receipt-importer.js';
 import { assertQaTargetReadiness, verifyQaTargetReadiness } from './qa-deployment-receipt-probe.js';
 import { assertUuid } from './runtime-types.js';
-import { stageOneRouteView } from './stage-one.js';
+import { stageOnePutReceipt } from './stage-one.js';
 
 const HANDOFF_PATH = '/internal/app-api/stage-one/deployment-receipt-handoff';
 const QA_PATH = '/internal/api/v1/stage-one-qa';
@@ -314,7 +314,7 @@ export async function runQaDeploymentReceiptAcceptance(
       const callerAppIds = enabled ? [caller.appId] : [];
       const init = edit(expectedVersion, enabled, callerAppIds, managementBearer, `stage-one-qa-${runId}-${expectedVersion + 1}`);
       const check = (value: unknown) => {
-        const row = stageOneRouteView(value);
+        const row = stageOnePutReceipt(value);
         if (row.id !== routeId || row.targetAppId !== target.appId || row.version !== expectedVersion + 1 || row.method !== 'GET' ||
             row.path !== QA_PATH || row.enabled !== enabled || row.callerAppIds.length !== callerAppIds.length ||
             row.callerAppIds[0] !== callerAppIds[0]) throw Error();

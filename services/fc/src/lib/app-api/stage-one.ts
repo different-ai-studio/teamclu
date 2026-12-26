@@ -1,5 +1,5 @@
 import { ApiError } from '../http-utils.js';
-import type { StageOneRouteInput, StageOneRouteView } from './stage-one-types.js';
+import type { StageOnePutReceipt, StageOneRouteInput, StageOneRouteView } from './stage-one-types.js';
 
 export const STAGE_ONE_MAX_BODY_BYTES = 65536;
 export type StageOneManagementConfig = { environmentId: string; appAllowlist?: ReadonlySet<string> };
@@ -60,9 +60,34 @@ export function stageOneRouteView(value: any): StageOneRouteView {
   try {
     const input = stageOneInput(value);
     const id = stageOneUuid(value.id), targetAppId = stageOneUuid(value.targetAppId);
-    if (!Number.isSafeInteger(value.version) || value.version < 1 || !Number.isSafeInteger(value.desiredGeneration) || value.desiredGeneration < 1 || value.appliedGeneration !== null || value.state !== 'pending' || value.errorCode !== null || !Array.isArray(value.riskCodes) || value.riskCodes.length !== 1 || value.riskCodes[0] !== 'publication_pending') throw Error();
-    return { id, targetAppId, ...input, version: value.version, desiredGeneration: value.desiredGeneration, appliedGeneration: null, state: 'pending', riskCodes: ['publication_pending'], errorCode: null };
+    const { version, desiredGeneration, appliedGeneration, state, riskCodes, errorCode } = value;
+    if (!Number.isSafeInteger(version) || version < 1 || !Number.isSafeInteger(desiredGeneration) ||
+        desiredGeneration < 1 || !Array.isArray(riskCodes)) throw Error();
+    const route = { id, targetAppId, ...input, version, desiredGeneration };
+    if (state === 'pending' && appliedGeneration === null && errorCode === null &&
+        riskCodes.length === 1 && riskCodes[0] === 'publication_pending') {
+      return { ...route, state, appliedGeneration: null, riskCodes: ['publication_pending'], errorCode: null };
+    }
+    if (state === 'failed' && appliedGeneration === null &&
+        (errorCode === 'PUBLISH_FAILED' || errorCode === 'ROUTE_NOT_PUBLISHED') &&
+        riskCodes.length === 1 && riskCodes[0] === 'publication_failed') {
+      return { ...route, state, appliedGeneration: null, riskCodes: ['publication_failed'], errorCode };
+    }
+    if (!Number.isSafeInteger(appliedGeneration) || appliedGeneration < desiredGeneration ||
+        errorCode !== null || riskCodes.length !== 0) throw Error();
+    if (state === 'applied' && input.enabled) {
+      return { ...route, enabled: true, state, appliedGeneration, riskCodes: [], errorCode: null };
+    }
+    if (state === 'disabled' && !input.enabled) {
+      return { ...route, enabled: false, state, appliedGeneration, riskCodes: [], errorCode: null };
+    }
+    throw Error();
   } catch { throw new ApiError(503, 'unavailable', 'Internal API authorization storage is unavailable'); }
+}
+export function stageOnePutReceipt(value: unknown): StageOnePutReceipt {
+  const view = stageOneRouteView(value);
+  if (view.state !== 'pending') throw new ApiError(503, 'unavailable', 'Internal API authorization storage is unavailable');
+  return view;
 }
 export function stageOneRouteCollection(value: unknown): StageOneRouteView[] {
   if (!Array.isArray(value) || value.length > 1000) throw new ApiError(503, 'unavailable', 'Internal API authorization storage is unavailable');

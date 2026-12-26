@@ -75,11 +75,23 @@ immutable. Changing it requires disabling the old route and creating a new ID.
 Empty caller lists are permitted only on disabled routes; limits are 100 callers
 per route, 1,000 routes per environment and 64 KiB per PUT body.
 
-Responses are desired-state receipts: `state: "pending"`,
+PUT returns a desired-state receipt with `state: "pending"`,
 `appliedGeneration: null`, `riskCodes: ["publication_pending"]`, including disable.
 Replaying an idempotency key checks current admin permission again and returns
-the original receipt, not a fresh read of effective state. Read the list for
-current desired configuration. App deletion/undeploy invalidates related routes
+the original receipt. Use GET to read current desired configuration and the
+last confirmed publication for the current environment generation.
+
+| GET state | Evidence | appliedGeneration | riskCodes | errorCode |
+| --- | --- | --- | --- | --- |
+| `pending` | No current proof or a retry is underway | null | `["publication_pending"]` | null |
+| `applied` | Enabled route matches the verified target, method, path and exact caller set | Confirmed generation | `[]` | null |
+| `disabled` | Disabled route is absent from the verified snapshot | Confirmed generation | `[]` | null |
+| `failed` | Current publication job failed | null | `["publication_failed"]` | `PUBLISH_FAILED` |
+| `failed` | The verified snapshot disagrees with the desired route | null | `["publication_failed"]` | `ROUTE_NOT_PUBLISHED` |
+
+A confirmed generation can exceed a route's desired generation when another
+route changes. GET reads durable publication evidence without probing Kong.
+App deletion/undeploy invalidates related routes
 and queues a newer reconcile job for the publisher to withdraw. No passwords, private key paths or client-supplied upstreams pass
 through these endpoints.
 
@@ -188,9 +200,13 @@ successful instance per generation. Run the internal publisher as the physically
 exclusive writer to Kong Admin and stop the previous instance before takeover.
 
 The job feed returns `409` on stale leases and hash conflicts. Errors from
-storage and validation use bounded, redacted response codes. The management
-route list remains pending because environment-level ACKs can cover snapshots
-that omit individual routes or callers.
+storage and validation use bounded, redacted response codes. Environment-only ACKs cannot confirm
+individual routes. The direct controller calls the service-only
+`app_api_stage_one_publisher_direct_finish` RPC after successful Kong readback.
+Its `p_routes` argument carries only target App IDs, methods, paths and caller
+App IDs from the filtered snapshot. An empty array confirms full withdrawal.
+An uncertain response retries the same ACK. Known failures use the original
+finish RPC without recording a verified snapshot.
 
 ## Publication contract
 

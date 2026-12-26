@@ -1,6 +1,6 @@
 import {
   parseStageOnePut, stageOneAppAllowed, stageOneEnvironment, stageOneIdempotencyKey,
-  stageOneRouteCollection, stageOneRouteView, stageOneUuid,
+  stageOneRouteCollection, stageOnePutReceipt, stageOneUuid,
   STAGE_ONE_MAX_BODY_BYTES, type StageOneManagementConfig,
 } from '../app-api/stage-one.js';
 import { ApiError } from '../http-utils.js';
@@ -32,6 +32,6 @@ export function registerAppApiStageOne(router, config: StageOneManagementConfig 
     const { input, expectedVersion, environmentId } = parseStageOnePut(ctx.rawBody, config);
     input.callerAppIds.forEach(requireAllowedApp);
     const key = stageOneIdempotencyKey(ctx.getHeader('idempotency-key'));
-    return { body: stageOneRouteView(await ctx.repository.putStageOneRoute(appId, routeId, input, expectedVersion, key, environmentId, appAllowlist)) };
+    return { body: stageOnePutReceipt(await ctx.repository.putStageOneRoute(appId, routeId, input, expectedVersion, key, environmentId, appAllowlist)) };
   });
 }

@@ -1,5 +1,5 @@
 import { ApiError } from '../http-utils.js';
-import { stageOneRouteCollection, stageOneRouteView } from '../app-api/stage-one.js';
+import { stageOneRouteCollection, stageOnePutReceipt } from '../app-api/stage-one.js';
 import type { StageOneManagementRepository } from '../repository-contract.js';
 
 type Deps = {
@@ -34,7 +34,7 @@ export function makeStageOneManagementRepo({ getCurrentUser, serviceRoleClient }
       return stageOneRouteCollection(await rpc('app_api_stage_one_list_routes', { p_target_app_id: targetAppId, p_environment_id: environmentId }));
     },
     async putStageOneRoute(targetAppId, routeId, input, expectedVersion, idempotencyKey, environmentId, appAllowlist) {
-      return stageOneRouteView(await rpc('app_api_stage_one_put_route', {
+      return stageOnePutReceipt(await rpc('app_api_stage_one_put_route', {
         p_target_app_id: targetAppId, p_route_id: routeId, p_input: input,
         p_expected_version: expectedVersion, p_idempotency_key: idempotencyKey, p_environment_id: environmentId,
         ...(appAllowlist === undefined ? {} : { p_app_allowlist: appAllowlist }),
