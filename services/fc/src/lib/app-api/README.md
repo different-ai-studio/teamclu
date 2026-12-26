@@ -84,7 +84,7 @@ last confirmed publication for the current environment generation.
 A confirmed generation can exceed a route's desired generation when another
 route changes. GET reads durable publication evidence without probing Kong.
 App deletion/undeploy invalidates related routes
-and queues a newer reconcile job for the publisher to withdraw. No passwords, private key paths or client-supplied upstreams pass
+and queues a newer reconcile job for the Kong Controller to withdraw. No passwords, private key paths or client-supplied upstreams pass
 through these endpoints.
 
 ## Internal boundaries
@@ -125,8 +125,7 @@ simultaneously. `kong-admin.ts` checks ownership tags, rejects foreign paginatio
 and verifies the resulting configuration. Only the Cloud API may write Admin.
 Keep the environment lock and per-mutation write marker checks in place.
 
-Environment-only ACKs cannot confirm
-individual routes. The direct controller calls the service-only
+Environment-only ACKs cannot confirm individual routes. The direct controller calls the service-only
 `app_api_stage_one_publisher_direct_finish` RPC after successful Kong readback.
 Its `p_routes` argument carries only target App IDs, methods, paths and caller
 App IDs from the filtered snapshot. An empty array confirms full withdrawal.
