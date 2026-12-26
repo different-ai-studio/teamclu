@@ -5,11 +5,13 @@ import { useEffect } from "react";
 import { isV2E2EControlActive } from "@/lib/e2e/v2-control-active";
 import { loadSessionMessageHistory } from "@/lib/messages/load-session-message-history";
 import { useCurrentTeamStore } from "@/stores/current-team";
+import { useMqttReconnectStore } from "@/stores/mqtt-reconnect";
 import { useSessionListStore } from "@/stores/session-list-store";
 import { useThreadPanelStore } from "@/stores/thread-panel-store";
 import { useWorkspaceStore } from "@/stores/workspace";
 
 export function ThreadHistoryLoader() {
+  const desktopReadyRevision = useMqttReconnectStore((s) => s.desktopReadyRevision);
   const workspacePath = useWorkspaceStore((s) => s.workspacePath);
   const threadSessionId = useThreadPanelStore((s) =>
     s.isOpen ? s.threadSessionId : null,
@@ -37,7 +39,7 @@ export function ThreadHistoryLoader() {
       signal: controller.signal,
     });
     return () => controller.abort();
-  }, [threadSessionId, teamId, workspacePath]);
+  }, [threadSessionId, teamId, workspacePath, desktopReadyRevision]);
 
   return null;
 }

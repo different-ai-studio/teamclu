@@ -14,12 +14,14 @@ import { useEffect, useRef } from "react";
 import { isChromeExtension } from "@/lib/config/platform";
 import { isV2E2EControlActive } from "@/lib/e2e/v2-control-active";
 import { loadSessionMessageHistory } from "@/lib/messages/load-session-message-history";
+import { useMqttReconnectStore } from "@/stores/mqtt-reconnect";
 import { useSessionListStore } from "@/stores/session-list-store";
 import { useSessionMessageStore } from "@/stores/session-message-store";
 import { useSessionSelectionStore } from "@/stores/session-selection-store";
 import { useWorkspaceStore } from "@/stores/workspace";
 
 export function SessionHistoryLoader() {
+  const desktopReadyRevision = useMqttReconnectStore((s) => s.desktopReadyRevision);
   const workspacePath = useWorkspaceStore((s) => s.workspacePath);
 
   const currentSessionId = useSessionSelectionStore((s) => s.currentSessionId);
@@ -61,7 +63,7 @@ export function SessionHistoryLoader() {
       signal: controller.signal,
     });
     return () => controller.abort();
-  }, [currentSessionId, messageRefreshTrigger, messageRefreshForceFull, workspacePath]);
+  }, [currentSessionId, messageRefreshTrigger, messageRefreshForceFull, workspacePath, desktopReadyRevision]);
 
   return null;
 }

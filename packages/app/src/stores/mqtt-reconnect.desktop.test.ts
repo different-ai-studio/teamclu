@@ -93,6 +93,21 @@ describe('desktop mqtt probe vs local agent', () => {
     tauriListeners.clear()
   })
 
+  it('only Desktop readiness advances history recovery, including replacement connections', async () => {
+    daemonSnapshot.mockResolvedValue({ connected: true, phase: 'Ready' })
+    classify('installed')
+    const revision = () => useMqttReconnectStore.getState().desktopReadyRevision
+    const initial = revision()
+    await wireAndSettle()
+    const onConnection = tauriListeners.get('mqtt:connected')!
+    onConnection({ payload: false })
+    expect(revision()).toBe(initial)
+    onConnection({ payload: true })
+    expect(revision()).toBe(initial + 1)
+    onConnection({ payload: true })
+    expect(revision()).toBe(initial + 2)
+  })
+
   // #1802: the Rust client parks instead of replaying an expired token. The
   // fresh token must reach the desktop client even when the daemon's own
   // connection is fine, and the daemon must be left alone.
