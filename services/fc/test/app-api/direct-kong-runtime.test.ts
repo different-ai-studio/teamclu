@@ -1,9 +1,5 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { jwtVerify } from 'jose';
 import { validatePublicKeyMetadata } from '../../src/lib/app-api/public-keys.js';
@@ -16,7 +12,7 @@ const environmentId = '84e6a790-f9ff-47e5-926b-a7c977bd0b37';
 const targetAppId = '3bfbd199-a447-4f56-888a-b5b838211225';
 const originHost = 'a-gsfngsg-ngsaclkhth.cn-hangzhou-vpc.fcapp.run';
 const endpoint = 'https://' + originHost;
-const admin = 'https://dev-apps-internal-kong-admin.teamclu-dev.svc.cluster.local:8444';
+const admin = 'http://dev-apps-internal-kong-admin.teamclu-dev.svc.cluster.local:8001';
 const config = { activeKey: { version: 'v1', masterKey: randomBytes(32) }, routeDomain: 'example.com' };
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const key = { environmentId, teamId: randomUUID(), appId: targetAppId, keyId: targetAppId + '-v1',
@@ -172,13 +168,8 @@ test('restart looks up the current A/B grant and deployment receipt without read
   for (mode of ['wrong key', 'stale', 'not ready', 'no receipt']) await assert.rejects(read());
 });
 
-test('startup checks the mounted TLS pair and schedules non-overlapping claims and 25s refresh', async t => {
+test('startup without certificates schedules non-overlapping claims and 25s refresh', async t => {
   mockDatabase(t);
-  const directory = mkdtempSync(join(tmpdir(), 'direct-kong-runtime-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  execFileSync('openssl', ['req', '-new', '-x509', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=client',
-    '-days', '1', '-out', 'tls.crt', '-keyout', 'tls.key'], { cwd: directory, stdio: 'pipe' });
-  copyFileSync(join(directory, 'tls.crt'), join(directory, 'ca.crt'));
   const scheduled = new Map<number, () => Promise<void>>();
   t.mock.method(globalThis, 'setInterval', (task: () => Promise<void>, delay: number) => {
     scheduled.set(delay, task);
@@ -196,7 +187,6 @@ test('startup checks the mounted TLS pair and schedules non-overlapping claims a
     APP_API_DIRECT_KONG_ENABLED: 'true', APP_API_STAGE_ONE_ENABLED: 'true',
     APP_API_STAGE_ONE_APP_ALLOWLIST: '2599f935-4f70-4090-9a2a-71fa42362699,' + targetAppId,
     APP_API_GATEWAY_ENVIRONMENT_ID: environmentId, APP_API_DIRECT_KONG_ADMIN_ORIGIN: admin,
-    APP_API_DIRECT_KONG_TLS_DIR: directory,
     APP_API_STAGE_ONE_PUBLISHER_INVENTORY: JSON.stringify({ [targetAppId]: { upstreamOrigin: endpoint, gatewayHost: 'dev.test' } }),
   });
   assert.ok(stop);

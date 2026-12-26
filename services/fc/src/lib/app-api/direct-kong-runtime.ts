@@ -1,7 +1,5 @@
 import { randomUUID, verify } from 'node:crypto';
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { infraEnv } from '../app-platform/infra.js';
 import { signOriginToken, usesPrivateFcOrigin, type OriginAuthConfig } from '../apps-origin-auth.js';
@@ -154,13 +152,9 @@ export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env) {
   if (inventory.size !== 1 || inventory.get(targetAppId)?.upstreamOrigin !== endpoint) {
     throw Error('Invalid direct Kong inventory configuration');
   }
-  const directory = env.APP_API_DIRECT_KONG_TLS_DIR ?? '/run/secrets/kong-admin';
-  const tls = {
-    origin: DEV_KONG_ADMIN_ORIGIN, ca: readFileSync(join(directory, 'ca.crt')),
-    cert: readFileSync(join(directory, 'tls.crt')), key: readFileSync(join(directory, 'tls.key')),
-  };
+  const transport = { origin: DEV_KONG_ADMIN_ORIGIN };
   const drain = createKongDrain();
-  const send = createDirectKongFetch(tls);
+  const send = createDirectKongFetch(transport);
   const refresh = createOriginRefresh({
     send(input, init) {
       drain.assertRunning();
@@ -186,7 +180,7 @@ export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env) {
       }
       return makeStageOnePublisherRpc()(name, args);
     },
-    admin: hooks => createDirectKongAdmin(environmentId, drain.guard(hooks), tls),
+    admin: hooks => createDirectKongAdmin(environmentId, drain.guard(hooks), transport),
     checkKeys: refresh,
   })!;
   drain.schedule(controller.runOnce, 2000, '[fc] direct Kong publication unavailable');
