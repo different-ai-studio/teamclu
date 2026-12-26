@@ -180,3 +180,13 @@ test("Belayo Cloud API deploy keeps database migrations manual", () => {
   assert.doesNotMatch(executableWorkflow, /_selfhost\.schema_migrations/i);
   assert.doesNotMatch(executableWorkflow, /supabase\s+(?:db\s+push|migration\s+up)/i);
 });
+
+test("Cloud API deployment templates omit retired App API service credentials", () => {
+  for (const file of [
+    BELAYO_ENV_FILE,
+    path.join(REPO, "deploy/self-host/docker-compose.yml"),
+    path.join(REPO, "deploy/self-host/.env.example"),
+  ]) {
+    assert.equal(/\bAPP_API_RUNTIME_SERVICE_(ID|TOKEN)\b/.test(fs.readFileSync(file, "utf8")), false, file);
+  }
+});
