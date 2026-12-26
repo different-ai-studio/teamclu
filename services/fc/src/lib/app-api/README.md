@@ -9,9 +9,10 @@ There is no separate Publisher deployment or HTTP feed in this mode.
 Enable `APP_API_DIRECT_KONG_ENABLED=true` only with management enabled, the
 two QA Apps allowlisted, the configured environment and B inventory, and
 `APP_API_STAGE_ONE_PUBLISHER_ENABLED=false`. Leave the handoff port unset.
-`APP_API_DIRECT_KONG_ADMIN_ORIGIN` is pinned to the private TLS service in
-`direct-kong-admin.ts`. Mount ca.crt, tls.crt and tls.key at
-`/run/secrets/kong-admin`. Cloud API needs neither a Kong database login
+`APP_API_DIRECT_KONG_ADMIN_ORIGIN` is pinned to the private HTTP service in
+`direct-kong-admin.ts`. Use only an internal ClusterIP on port 8001.
+Verify ingress policy denies other workloads before activation. Admin HTTP
+carries credentials in cleartext and must never be exposed via the ALB. Cloud API needs neither a Kong database login
 nor the provider's RS256 private key. The dev database setup is under
 `services/supabase/manual/hangzhou-dev`.
 

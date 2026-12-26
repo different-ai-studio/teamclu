@@ -1,80 +1,40 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import type { RequestListener } from 'node:http';
-import https from 'node:https';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { after, before, test, type TestContext } from 'node:test';
+import http, { type RequestListener } from 'node:http';
+import { test, type TestContext } from 'node:test';
 import { createDirectKongAdmin, createDirectKongFetch, KongMutationUncertainError } from '../../src/lib/app-api/direct-kong-admin.js';
 import { environmentOwnerTags } from '../../src/lib/app-api/runtime-types.js';
 
 const environmentId = '12345678-0000-4000-8000-000000000001';
 const host = 'dev-apps-internal-kong-admin.teamclu-dev.svc.cluster.local';
-const origin = `https://${host}:8444`;
+const origin = `http://${host}:8001`;
 const route = 'tc-app-api-' + 'a'.repeat(24);
 const tags = environmentOwnerTags(environmentId);
 const hooks = { async beforeMutation() {}, async afterMutation() {} };
-const directory = mkdtempSync(join(tmpdir(), 'kong-admin-'));
-const pem = (name: string) => readFileSync(join(directory, name));
-const openssl = (...args: string[]) => execFileSync('openssl', args, { cwd: directory, stdio: 'pipe' });
-const config = () => ({ origin, ca: pem('ca.pem'), cert: pem('client.pem'), key: pem('client.key') });
+const config = () => ({ origin });
 
-before(() => {
-  for (const name of ['ca', 'other']) {
-    openssl('req', '-new', '-x509', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=' + name,
-      '-days', '1', '-out', name + '.pem', '-keyout', name + '.key');
-  }
-  for (const name of ['server', 'client', 'wrong']) {
-    openssl('req', '-new', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=' + name,
-      '-out', name + '.csr', '-keyout', name + '.key');
-    writeFileSync(join(directory, 'ext'), name === 'client' ? 'extendedKeyUsage=clientAuth' :
-      'extendedKeyUsage=serverAuth\nsubjectAltName=DNS:' + (name === 'wrong' ? 'wrong.invalid' : host));
-    openssl('x509', '-req', '-in', name + '.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key',
-      '-CAcreateserial', '-days', '1', '-extfile', 'ext', '-out', name + '.pem');
-  }
-});
-after(() => rmSync(directory, { recursive: true, force: true }));
-
-// Change only the destination socket. Keep the actual SNI, certificate checks and HTTP exchange.
-async function fixture(t: TestContext, handler: RequestListener, identity = 'server') {
-  const server = https.createServer({
-    requestCert: true, rejectUnauthorized: true, ca: pem('ca.pem'),
-    cert: pem(identity + '.pem'), key: pem(identity + '.key'),
-  }, handler);
+async function fixture(t: TestContext, handler: RequestListener) {
+  const server = http.createServer(handler);
   await new Promise<void>((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
   t.after(() => { server.closeAllConnections(); server.close(); });
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
-  const request = https.request;
-  t.mock.method(https, 'request', (url: URL, options: https.RequestOptions, cb: Parameters<typeof request>[2]) => {
+  const request = http.request;
+  t.mock.method(http, 'request', (url: URL, options: http.RequestOptions, cb: Parameters<typeof request>[2]) => {
     assert.equal(url.origin, origin);
-    assert.equal(options.servername, host);
+    assert.equal(url.port, '8001');
     return request(url, { ...options, hostname: '127.0.0.1', port: address.port }, cb);
   });
 }
 
-test('direct Admin pins the exact dev origin and requires mTLS and bounded deadlines', () => {
-  for (const bad of [origin + '/', origin + '?x', origin + '#', origin.replace('https:', 'http:'),
-    origin.replace(host, '127.0.0.1'), origin.replace(host, 'x@' + host), origin.replace('8444', '443')]) {
+test('direct Admin pins the exact dev origin and requires bounded deadlines', () => {
+  for (const bad of [origin + '/', origin + '?x', origin + '#', origin.replace('http:', 'https:'),
+    origin.replace(host, '127.0.0.1'), origin.replace(host, 'x@' + host), origin.replace('8001', '8444')]) {
     assert.throws(() => createDirectKongAdmin(environmentId, hooks, { ...config(), origin: bad }), /origin/);
   }
-  for (const invalid of [{ cert: '' }, { ca: '' }, { key: '' }, { timeoutMs: 0 }, { timeoutMs: 10001 }]) {
+  for (const invalid of [{ timeoutMs: 0 }, { timeoutMs: 10001 }]) {
     assert.throws(() => createDirectKongAdmin(environmentId, hooks, { ...config(), ...invalid }));
   }
 });
-
-for (const failure of ['wrong CA', 'wrong hostname', 'wrong client']) {
-  test('direct Admin rejects ' + failure, async t => {
-    let count = 0;
-    await fixture(t, (_, res) => { count++; res.end('{"data":[]}'); }, failure === 'wrong hostname' ? 'wrong' : 'server');
-    const tls = config();
-    if (failure === 'wrong CA') tls.ca = pem('other.pem');
-    if (failure === 'wrong client') { tls.cert = pem('server.pem'); tls.key = pem('server.key'); }
-    await assert.rejects(createDirectKongAdmin(environmentId, hooks, tls).listManaged('routes'), /transport/);
-    assert.equal(count, 0);
-  });
-}
 
 test('direct Admin constrains pagination, ownership and response sizes and never follows redirects', async t => {
   const cases: RequestListener[] = [

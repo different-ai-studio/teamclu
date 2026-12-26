@@ -1,15 +1,11 @@
-import https from 'node:https';
-import { createSecureContext } from 'node:tls';
+import http from 'node:http';
 import { ADMIN_BODY_LIMIT, createKongAdminAdapter } from './kong-admin.js';
 import type { KongPublicationAdmin } from './kong-publisher.js';
 
-export const DEV_KONG_ADMIN_ORIGIN = 'https://dev-apps-internal-kong-admin.teamclu-dev.svc.cluster.local:8444';
+export const DEV_KONG_ADMIN_ORIGIN = 'http://dev-apps-internal-kong-admin.teamclu-dev.svc.cluster.local:8001';
 
 export interface DirectKongAdminConfig {
   origin: string;
-  ca: string | Buffer;
-  cert: string | Buffer;
-  key: string | Buffer;
   timeoutMs?: number;
 }
 
@@ -27,12 +23,9 @@ export class KongMutationUncertainError extends Error {
 
 /** Internal JSON requests only. No global fetch dispatcher, redirect handling or automatic retries. */
 export function createDirectKongFetch(config: DirectKongAdminConfig): typeof fetch {
-  const { origin, ca, cert, key, timeoutMs = 10000 } = config;
+  const { origin, timeoutMs = 10000 } = config;
   if (origin !== DEV_KONG_ADMIN_ORIGIN) throw Error('invalid Kong Admin origin');
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 10000) throw Error('invalid Kong Admin timeout');
-  if (!ca?.length || !cert?.length || !key?.length) throw Error('Kong Admin mTLS credentials required');
-  const secureContext = createSecureContext({ ca, cert, key, minVersion: 'TLSv1.2' });
-
   return async (input, init = {}) => {
     if (typeof input !== 'string' && !(input instanceof URL)) throw Error('invalid Kong Admin input');
     const url = new URL(input);
@@ -51,9 +44,8 @@ export function createDirectKongFetch(config: DirectKongAdminConfig): typeof fet
       return await new Promise<Response>((resolve, reject) => {
         const options = {
           method, headers: Object.fromEntries(headers), signal, agent: false,
-          secureContext, servername: url.hostname, rejectUnauthorized: true,
         };
-        const request = https.request(url, options, response => {
+        const request = http.request(url, options, response => {
           // Wait for the complete HTTP exchange, including bodies discarded by write().
           const status = response.statusCode!;
           const chunks: Buffer[] = [];

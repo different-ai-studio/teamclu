@@ -4,7 +4,7 @@
 
 **目标**　管理员通过现有授权 API 管理 A 到 B 的精确接口。由常驻 Cloud API 直接更新内网 Kong，真实 FC 调用随授权和撤权变化。
 
-**架构**　Cloud API 使用平台 amux 中已有任务和回执，内置后台任务经私有 mTLS 管理通路访问 Kong Admin。Kong 3.9.4 在同一 dev Platform DB 的独立 schema 中持久化。业务请求从 A 经私网 ALB 和 Kong 到 B。
+**架构**　Cloud API 使用平台 amux 中已有任务和回执，内置后台任务经私网 HTTP 8001访问 Kong Admin。Kong 3.9.4 在同一 dev Platform DB 的独立 schema 中持久化。业务请求从 A 经私网 ALB 和 Kong 到 B。
 
 **技术栈**　TypeScript、Hono、PostgreSQL、Kong、ACK、Argo CD、阿里云 FC。[原设计](../../specs/2026-11-02-app-gateway-fc-authorization-paths.md) · [杭州发布流程](../../release/hangzhou-dev.md)
 
@@ -12,7 +12,7 @@
 
 仅杭州 dev，A 为 `2599f935-4f70-4090-9a2a-71fa42362699`，B 为 `3bfbd199-a447-4f56-888a-b5b838211225`。保留同团队、管理员、幂等键、乐观版本及精确 HTTP 方法和路径校验。独立 Publisher 和临时 QA 交接入口均关闭。香蕉和生产排除在本次发布之外。
 
-逐项审查 PUBLIC 继承权限、管理证书与重定向、撤权撞上在途写入、两层 JWT 的密钥边界、代理缓存与回执时间差。每项均需有下列测试证据。
+逐项审查 PUBLIC 继承权限、管理口隔离与重定向、撤权撞上在途写入、两层 JWT 的密钥边界、代理缓存与回执时间差。每项均需有下列测试证据。
 
 ## 1. 数据库和角色
 
@@ -22,8 +22,8 @@
 
 ## 2. 管理客户端和写入互斥
 
-- [x] 在 `services/fc/test/app-api/direct-kong-admin.test.ts` 写失败测试。覆盖非受信主机、错误 CA、缺失客户端证书、302、越界分页、超时和 5xx。运行 `cd services/fc && node --import tsx --test test/app-api/direct-kong-admin.test.ts`。
-- [x] 扩展 `services/fc/src/lib/app-api/kong-admin.ts`，保留回环适配器给隔离测试。新增固定 HTTPS origin、校验服务端身份的 mTLS 客户端，复用所有权和读回规则。同步 `services/app-api-runtime` 生成契约并复跑上述用例。
+- [x] 在 `services/fc/test/app-api/direct-kong-admin.test.ts` 写失败测试。覆盖非受信主机、错误协议、错误端口、302、越界分页、超时和 5xx。运行 `cd services/fc && node --import tsx --test test/app-api/direct-kong-admin.test.ts`。
+- [x] 扩展 `services/fc/src/lib/app-api/kong-admin.ts`，保留回环适配器给隔离测试。新增固定私网 HTTP 8001 的客户端，复用所有权和读回规则。同步 `services/app-api-runtime` 生成契约并复跑上述用例。
 - [x] 在 `services/fc/src/lib/app-api/direct-kong-controller.ts` 和 `services/fc/src/server.ts` 加入显式启用的进程内任务。直接调用现有 RPC 和 `buildPublisherSnapshot`，按环境唯一写入，逐次变更前核对版本。持久记录未确认写入，进程崩溃或写入结果不明时阻止自动接管，核实在途请求和实际配置后按最新代恢复。成功 ACK 丢失只重试同一回执。
 - [ ] 改写 #2716 的接线，白名单限制同时覆盖目标和调用方，在解密前过滤。禁止双写和独立发布接口。用 `test/app-api/direct-kong-controller.test.ts` 复现并验证并发抢占、旧代延迟写、失败退避、撤权、重启和默认关闭。执行 FC build、typecheck、定向测试及真实 Postgres Kong 集成测试。
 
@@ -35,7 +35,7 @@
 
 ## 4. 杭州 dev 部署
 
-- [ ] k8s 负责人在 `teamclu-k8s/gateway/apps-internal-kong/dev/` 和 Cloud API dev overlay 准备独立部署。配置 `KONG_PG_DATABASE=teamclu_platform`、`KONG_PG_SCHEMA=kong_app_internal`，仅挂载所需角色与密钥。Admin 由私有 ClusterIP 和 mTLS 保护，NetworkPolicy 限 dev Cloud API。核对镜像 digest、空路由和数据库重启持久性。
+- [ ] k8s 负责人在 `teamclu-k8s/gateway/apps-internal-kong/dev/` 和 Cloud API dev overlay 准备独立部署。配置 `KONG_PG_DATABASE=teamclu_platform`、`KONG_PG_SCHEMA=kong_app_internal`，仅挂载所需角色与密钥。Admin 由私有 ClusterIP 提供，NetworkPolicy 限 dev Cloud API，并从未授权 Pod 实测拒绝。核对镜像 digest、空路由和数据库重启持久性。
 - [ ] 复用内网 ALB，候选专用 HTTP 18080 仅放行 dev FC 子网和精确目标 Host、内部路径前缀。核查监听冲突、默认拒绝、DNS、跨环境隔离及 ALB 到 Kong 的 HTTP 转发，保留既有 80/443 白名单。管理端口不接入 ALB。
 - [ ] 先验证数据库、镜像和入口依赖，再合入受审 dev 变更。核对迁移账本、Argo Synced/Healthy、Ready Pod digest、管理客户端身份及仅 A/B 白名单。启用进程内任务并验证初始空配置。记录各 PR 和部署版本。
 
