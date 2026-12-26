@@ -1,4 +1,3 @@
-import type { ApprovedKongSnapshot } from './kong-publisher.js';
 /** Public management input and publication status. */
 export type StageOneRouteInput = {
   method: 'GET'|'POST'|'PUT'|'PATCH'|'DELETE'|'HEAD'|'OPTIONS';
@@ -15,5 +14,3 @@ export type StageOneRouteView = StageOnePutReceipt | (StageOneRoute & (
   | { state: 'applied'; enabled: true; appliedGeneration: number; riskCodes: []; errorCode: null }
   | { state: 'disabled'; enabled: false; appliedGeneration: number; riskCodes: []; errorCode: null }
 ));
-/** Service-only snapshot carries credentials. Never use as a business DTO. */
-export type StageOneSnapshot = ApprovedKongSnapshot;

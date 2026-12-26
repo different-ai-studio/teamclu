@@ -4,11 +4,11 @@ import { isDeepStrictEqual } from 'node:util';
 import { infraEnv } from '../app-platform/infra.js';
 import { signOriginToken, usesPrivateFcOrigin, type OriginAuthConfig } from '../apps-origin-auth.js';
 import { validateAppOrigin, verifyAppPrivateOrigin } from '../provisioning/app-runtime-info.js';
-import { makeStageOnePublisherRpc, readDirectKongDeployment } from '../supabase-repo/app-api-stage-one-publisher.js';
+import { makeKongControllerRpc, readDirectKongDeployment } from '../supabase-repo/app-api-kong-controller.js';
 import { createDirectKongAdmin, createDirectKongFetch, DEV_KONG_ADMIN_ORIGIN, type KongMutationHooks } from './direct-kong-admin.js';
 import { createDirectController } from './direct-kong-controller.js';
 import { validatePublicKeyMetadata, type PublicKeyMetadata } from './public-keys.js';
-import { readPublisherInventory } from './publisher-snapshot.js';
+import { readKongInventory } from './kong-snapshot.js';
 import { readStageOneManagementConfig } from './stage-one.js';
 
 // This first rollout admits only the reviewed Hangzhou dev pair and native trigger.
@@ -140,15 +140,15 @@ export function createKongShutdown(
 }
 
 export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env) {
+  if ((env.APP_API_STAGE_ONE_PUBLISHER_ENABLED ?? 'false') !== 'false') throw Error('Invalid direct Kong configuration');
   if (env.APP_API_DIRECT_KONG_ENABLED === undefined || env.APP_API_DIRECT_KONG_ENABLED === 'false') return null;
   const management = readStageOneManagementConfig(env);
   const allowed = management?.appAllowlist;
   if (env.APP_API_DIRECT_KONG_ENABLED !== 'true' || management?.environmentId !== environmentId ||
       allowed?.size !== 2 || !allowed.has(callerAppId) || !allowed.has(targetAppId) ||
-      (env.APP_API_STAGE_ONE_PUBLISHER_ENABLED ?? 'false') !== 'false' ||
       env.APP_API_DEPLOYMENT_RECEIPT_HANDOFF_PORT !== undefined ||
       env.APP_API_DIRECT_KONG_ADMIN_ORIGIN !== DEV_KONG_ADMIN_ORIGIN) throw Error('Invalid direct Kong configuration');
-  const inventory = readPublisherInventory(env.APP_API_STAGE_ONE_PUBLISHER_INVENTORY, environmentId);
+  const inventory = readKongInventory(env, environmentId);
   if (inventory.size !== 1 || inventory.get(targetAppId)?.upstreamOrigin !== endpoint) {
     throw Error('Invalid direct Kong inventory configuration');
   }
@@ -161,7 +161,7 @@ export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env) {
       return send(input, init);
     },
     async canRefresh() {
-      return await makeStageOnePublisherRpc()('app_api_stage_one_publisher_can_refresh', {
+      return await makeKongControllerRpc()('app_api_stage_one_publisher_can_refresh', {
         p_environment_id: environmentId, p_target_app_id: targetAppId, p_caller_app_id: callerAppId,
       }) === true;
     },
@@ -179,7 +179,7 @@ export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env) {
           name !== 'app_api_stage_one_publisher_finish' && name !== 'app_api_stage_one_publisher_direct_finish') {
         drain.assertRunning();
       }
-      return makeStageOnePublisherRpc()(name, args);
+      return makeKongControllerRpc()(name, args);
     },
     admin: hooks => createDirectKongAdmin(environmentId, drain.guard(hooks), transport),
     checkKeys: refresh,

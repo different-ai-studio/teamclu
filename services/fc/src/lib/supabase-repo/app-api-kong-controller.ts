@@ -1,16 +1,15 @@
-import { PUBLISHER_REQUEST_DEADLINE_MS } from '../app-api/publisher-control-plane.js';
 import { validatePublicKeyMetadata } from '../app-api/public-keys.js';
 import { assertUuid, type ServiceRpc } from '../app-api/runtime-types.js';
 import { resolveAppFunctionName } from '../apps-function-identity.js';
 import { createServiceRoleClient } from '../supabase.js';
 import { appFunctionTargetFromRow } from './shared.js';
 
-export function makeStageOnePublisherRpc(): ServiceRpc {
+export function makeKongControllerRpc(): ServiceRpc {
   const client = createServiceRoleClient();
-  const deadline = AbortSignal.timeout(PUBLISHER_REQUEST_DEADLINE_MS);
+  const deadline = AbortSignal.timeout(5_000);
   return async (name, args) => {
     const { data, error } = await client.rpc(name, args).abortSignal(deadline);
-    if (error) throw Error('Publisher RPC failed');
+    if (error) throw Error('Kong controller RPC failed');
     return data;
   };
 }

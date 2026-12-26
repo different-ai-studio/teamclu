@@ -1,8 +1,0 @@
-*
-!package.json
-!package-lock.json
-!tsconfig.json
-!src/
-!src/**
-!Dockerfile
-!.dockerignore

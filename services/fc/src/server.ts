@@ -1,9 +1,6 @@
 import { serve } from "@hono/node-server";
-import { createApp, createDeploymentReceiptHandoffApp } from "./app.js";
-import { readDeploymentReceiptHandoffConfig } from "./lib/routes/app-api-deployment-receipt-handoff.js";
+import { createApp } from "./app.js";
 import { createKongShutdown, startDirectKongRuntime } from "./lib/app-api/direct-kong-runtime.js";
-import { createStageOnePublisher } from "./lib/app-api/publisher-control-plane.js";
-import { makeStageOnePublisherRpc } from "./lib/supabase-repo/app-api-stage-one-publisher.js";
 import { startApprovalNotices } from "./lib/approvals/notice-runtime.js";
 import { startLowBalanceAlertDrain } from "./lib/low-balance-alert-runtime.js";
 import {
@@ -23,7 +20,6 @@ import {
 
 const stopDirectKong = startDirectKongRuntime();
 const app = createApp({
-  stageOnePublisher: stopDirectKong ? null : createStageOnePublisher(process.env, makeStageOnePublisherRpc),
   ...appCopyRuntimeFromEnv(),
   createRepository: makeBusinessRepoFactory(),
   createAuthRepository: makeAuthRepoFactory(),
@@ -63,20 +59,6 @@ if (stopDirectKong) {
   );
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);
-}
-
-try {
-  const handoff = readDeploymentReceiptHandoffConfig();
-  if (handoff) {
-    if (handoff.port === port) throw Error("Private handoff port must differ from Cloud API port");
-    const privateApp = createDeploymentReceiptHandoffApp(handoff);
-    const privateServer = serve({ fetch: privateApp.fetch, port: handoff.port, hostname: handoff.hostname });
-    privateServer.on("error", () => console.error("[fc] private deployment receipt handoff listener unavailable"));
-    const remaining = Math.max(0, Date.parse(handoff.scope.expiresAt) - handoff.now());
-    setTimeout(() => { privateServer.close(); }, remaining).unref();
-  }
-} catch {
-  console.error("[fc] private deployment receipt handoff configuration rejected");
 }
 
 startLowBalanceAlertDrain();

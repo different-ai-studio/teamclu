@@ -2,13 +2,18 @@
 
 The management routes persist direct, same-team, method/exact-path authorization
 lists. In Hangzhou dev Cloud API consumes the durable generation jobs itself.
-There is no separate Publisher deployment or HTTP feed in this mode.
+The Kong Controller runs in the Cloud API process. No service feed or separate worker is needed.
 
 ## Direct Kong administration (Hangzhou dev only)
 
 Enable `APP_API_DIRECT_KONG_ENABLED=true` only with management enabled, the
-two QA Apps allowlisted, the configured environment and B inventory, and
-`APP_API_STAGE_ONE_PUBLISHER_ENABLED=false`. Leave the handoff port unset.
+two QA Apps allowlisted, the configured environment and B inventory.
+Use `APP_API_DIRECT_KONG_INVENTORY` for the JSON map of target App UUID to
+`{gatewayHost, upstreamOrigin}`. During rollout the controller also accepts
+the former `APP_API_STAGE_ONE_PUBLISHER_INVENTORY`. If both are set, their
+values must match exactly. Restore the former inventory name before reverting
+to an older image. Leave the obsolete handoff port and Publisher switch unset.
+The controller rejects a legacy switch value other than `false`.
 `APP_API_DIRECT_KONG_ADMIN_ORIGIN` is pinned to the private HTTP service in
 `direct-kong-admin.ts`. Use only an internal ClusterIP on port 8001.
 Verify ingress policy denies other workloads before activation. Admin HTTP
@@ -32,23 +37,11 @@ rollback block private ingress first, then disable Cloud API direct mode.
 Stopping reconciliation alone does not remove previously stored routes.
 The FC origin token expires independently and is never part of a snapshot.
 
-## Legacy service factory
-
-`createStageOneFeature(env, create)` returns `null` when the flag is absent or
-`false`, ignores malformed feature-specific values, and does not invoke `create`.
-A true flag requires one canonical deployment-global environment UUID and one
-service identity/token. It does not register routes or start a publisher.
-After the SQL migration, existing App lifecycle invalidation triggers remain
-active even when this application flag is off; disabling the flag does not undo DDL.
-
-
 ## Authorization list management
 
-The human management API is separate from the service factory above. It defaults
-to off: absent/`false` `APP_API_STAGE_ONE_ENABLED` means no management route
-registration or new-schema repository access. Enabled management binds requests
-to the trusted `APP_API_GATEWAY_ENVIRONMENT_ID`; it does not require the
-publisher machine token.
+Management defaults to off. Set `APP_API_STAGE_ONE_ENABLED=true` and bind
+requests to the trusted `APP_API_GATEWAY_ENVIRONMENT_ID`. Existing database
+lifecycle triggers remain active even when the management API is off.
 
 Set `APP_API_STAGE_ONE_APP_ALLOWLIST` to a comma-separated list of canonical
 lowercase App UUIDs to limit QA to named Apps. An unset list preserves the
@@ -60,8 +53,7 @@ list. Existing routes with out-of-scope Apps are omitted from the list
 response. SQL continues to enforce current App admin access and same-team
 constraints. Only listed Apps use Stage 1 archive reservations or enrollment
 during deployment. Finalize keeps the archive key stored by an attempt even
-if its App is removed from the list while the build runs. Setting the list
-disables the shared publisher feed even if its enable flag is set.
+if its App is removed from the list while the build runs.
 
 - `GET /v1/apps/{appId}/internal-api/routes?environmentId=...`
 - `PUT /v1/apps/{appId}/internal-api/routes/{routeId}` with `Idempotency-Key`
@@ -92,24 +84,21 @@ last confirmed publication for the current environment generation.
 A confirmed generation can exceed a route's desired generation when another
 route changes. GET reads durable publication evidence without probing Kong.
 App deletion/undeploy invalidates related routes
-and queues a newer reconcile job for the publisher to withdraw. No passwords, private key paths or client-supplied upstreams pass
+and queues a newer reconcile job for the Kong Controller to withdraw. No passwords, private key paths or client-supplied upstreams pass
 through these endpoints.
 
 ## Internal boundaries
 
-- `config.ts`: lazy feature factory and exact environment/service Bearer
-  authentication. Only an authenticated service may construct the trusted
-  `ServiceIdentity` passed to internal read/job helpers. The TypeScript object
-  itself is not a bearer credential and must never be accepted from request JSON.
 - `caller-credentials.ts`: requires injected **current `caller_app_access` admin**
   assertion before credential management writes and injected verified live
   deployment receipt before ACK. Later business transactions must recheck human
   authorization within the write transaction; these callbacks alone do not
   close a permission-revocation race. No human credential-management API is supplied.
-- `runtime-jobs.ts`: exact reviewed `app_api_*` RPC named arguments, current
-  environment validation, claim/renew/valid/finish. `ServiceRpc` returns unwrapped
-  RPC data, or throws on a transport/PostgREST error. It must use the service-role
-  client in the `amux` schema. Scalar boolean `false` is authoritative failure.
+- `direct-kong-runtime.ts` owns reconciliation, native origin token refresh
+  and shutdown. `direct-kong-controller.ts` claims each generation, verifies
+  its lease and source, and records the result through `app-api-kong-controller.ts`.
+  Published SQL function names retain the historical `app_api_stage_one_publisher_`
+  prefix for migration and rollback compatibility.
 - Credential host readers must filter by both environment and App; output is
   checked again before decrypting. Basic username comes from the persisted
   `app_api_callers.username = app-<caller-row-UUID>`, **not** from App UUID.
@@ -117,205 +106,37 @@ through these endpoints.
   existing `provisioning/app-secrets.ts` sealing implementation and
   `APP_SECRETS_ENCRYPTION_KEY`. SQL retains the first ciphertext on every retry.
   Metadata responses are an explicit non-secret allowlist. `readEnv` is only for
-  service deployment/publisher input and contains plaintext credentials.
+  deployment and Kong Controller input and contains plaintext credentials.
 - `public-keys.ts`: validates immutable v1 **public SPKI PEM**, rejects private
   material/unknown input fields, requires RSA >=2048 bits and exports public JWK
-  using standard Node crypto. SQL key identity/material is immutable. No key
-  rotation, private key delivery, key write/ACK wrapper or deployment wiring is
-  implemented.
+  using standard Node crypto. SQL key identity/material is immutable.
 
-## Legacy isolated Publisher feed
+## Publication contract
 
-The feed registers only when `APP_API_STAGE_ONE_ENABLED=true` and
-`APP_API_STAGE_ONE_PUBLISHER_ENABLED=true` with the App allowlist unset. It uses
-`APP_API_GATEWAY_ENVIRONMENT_ID`, `APP_API_RUNTIME_SERVICE_ID`, and
-`APP_API_RUNTIME_SERVICE_TOKEN` from trusted Cloud API configuration. The token
-is a canonical base64url encoding of at least 32 bytes. Credential decryption
-uses the existing `APP_SECRETS_ENCRYPTION_KEY`.
+`kong-snapshot.ts` filters credentials and target origins against the trusted
+inventory and App allowlist. `kong-route-spec.ts` compiles exact host, method
+and literal internal path matches. HEAD and OPTIONS require explicit grants.
+Each upstream uses HTTPS with certificate validation. Kong authenticates the
+persisted Basic username and uses the caller App UUID as the Consumer identity.
 
-Set `APP_API_STAGE_ONE_PUBLISHER_INVENTORY` to an operator-managed JSON object
-keyed by canonical target App UUID. Each value has exactly two properties.
+`kong-publication.ts` withdraws managed routes before updating security settings.
+It keeps inactive entities, using a route expression that requires GET and POST
+simultaneously. `kong-admin.ts` checks ownership tags, rejects foreign pagination
+and verifies the resulting configuration. Only the Cloud API may write Admin.
+Keep the environment lock and per-mutation write marker checks in place.
 
-```json
-{
-  "00000000-0000-4000-8000-000000000012": {
-    "gatewayHost": "provider.internal.example.net",
-    "upstreamOrigin": "https://function.example.net"
-  }
-}
-```
-
-The gateway hostname defines the literal Kong route boundary. The canonical
-HTTPS origin must equal the target's current live `fc_endpoint` exactly,
-without an explicit default port, trailing slash, path, or credentials. Verify
-the target's origin ownership, network reachability, and support for the Stage 1
-JWT with the provider before changing the inventory. Missing or mismatched
-entries contribute no routes. An explicit `{}` inventory produces an empty
-snapshot for withdrawal. An inventory-only change to a pinned snapshot requires
-a new desired generation. The publisher detects changes to database-backed
-readiness during lease operations and creates a new generation on its next claim.
-
-The internal endpoints only accept JSON POSTs under
-`/internal/app-api/stage-one/`. Each body includes `environmentId` and
-`serviceId` matching the configuration, and the request has an
-`Authorization: Bearer <service-token>` header. The service client is
-constructed after bearer, scope, and body validation. Responses use
-`Cache-Control: no-store`. The request limit is 4 KiB, with a five-second
-body read and a separate five-second budget for the database RPCs.
-
-| Endpoint | Additional fields | Success response |
-| --- | --- | --- |
-| `claim` | `publisherInstance`, `leaseSeconds` (1–300) | `{ job: null }` or `{ job: { id, environmentId, generation, leaseToken, mode: "stage-one-internal", requiredRoles: ["internal"] } }` |
-| `snapshot` | `id`, `generation`, `leaseToken` | `{ snapshot, signingKeys }` |
-| `prepare` | lease fields and `snapshotHash` | `{ ok: true }` |
-| `renew` | lease fields and `leaseSeconds` | `{ ok: true }` |
-| `finish` | lease fields plus `success: true, snapshotHash` or `success: false, errorCode` | `{ ok: true }` |
-
-SQL takes one environment-wide snapshot behind the generation/lease fence,
-joining enabled same-team grants to live caller and target deployment revisions,
-caller credential ACKs, exact-kind ciphertext, and provider signing-key ACKs.
-Cloud API verifies operator origins and canonical v1 public keys and opens only
-credentials associated with eligible grants. Invalid encryption configuration or
-an unreadable eligible credential returns a retryable storage error.
-`signingKeys` provides public SPKI PEM metadata for the runtime's local key
-projection check.
-
-The first publisher claim durably assigns the environment to the Stage 1 mode.
-The previous foundation claim, validity, renew, and finish RPCs remain
-compatible in unassigned environments. A previously completed legacy job
-produces a fresh Stage One generation and retains its existing release record.
-Use an instance ID unique to the publisher boot and stable through its retries.
-A replacement instance can reconcile the current successful stage-one generation
-with the same hash. Each lease must snapshot and prepare that hash before it
-acknowledges a release. The service-only database source fingerprint covers the
-exact snapshot rows, including sealed credentials. Prepare, renew, and success
-ACK revalidate this fingerprint against current source data. The next claim
-advances the generation when database inputs change and keeps previous releases
-for audit. Failure retries back off from two seconds to
-one minute. Known failure codes are `PUBLISH_FAILED`, `SIGNING_KEY_UNAVAILABLE`,
-`SNAPSHOT_UNAVAILABLE`. A duplicate finish after an uncertain HTTP response returns the
-original success for the same token and hash while its successful job is still
-current. Each completed attempt is audited. The release row records the latest
-successful instance per generation. Run the internal publisher as the physically
-exclusive writer to Kong Admin and stop the previous instance before takeover.
-
-The job feed returns `409` on stale leases and hash conflicts. Errors from
-storage and validation use bounded, redacted response codes. Environment-only ACKs cannot confirm
-individual routes. The direct controller calls the service-only
+Environment-only ACKs cannot confirm individual routes. The direct controller calls the service-only
 `app_api_stage_one_publisher_direct_finish` RPC after successful Kong readback.
 Its `p_routes` argument carries only target App IDs, methods, paths and caller
 App IDs from the filtered snapshot. An empty array confirms full withdrawal.
 An uncertain response retries the same ACK. Known failures use the original
 finish RPC without recording a verified snapshot.
 
-## Publication contract
-
-`kong-route-spec.ts` and `kong-publisher.ts` select and harden the compiler and
-withdrawal-first publisher from `6d0c369e2`. Inputs must be server-inventory/direct-
-grant derived. This library does not establish that provenance. Full snapshot
-validation runs before Admin construction/writes, checks environment/team/caller
-bindings and exact route collisions, and verifies a deterministic metadata hash.
-Hash input includes credential row identity and revision, never plaintext password.
-SQL environment UUID is shared by all teams in the deployment. Snapshot loading
-must include the **whole environment**, not only the team on the triggering job.
-
-Routes match literal host/method/internal path; no query/percent encoding,
-trailing-slash aliases, dot segments, wildcard or implicit HEAD/OPTIONS. Empty
-caller ACLs are rejected. Upstream is canonical HTTPS/443, certificate verification
-is enabled and SNI derives from its trusted hostname. This is not proof of network
-isolation or provider origin ownership; later trusted inventory/entry validation
-must establish both. Consumer username is bare canonical caller App UUID for JWT
-`consumername`; Basic credential username remains the separate persisted value.
-
-`publishApprovedKongSnapshot(snapshot, createAdmin, externalFence)` requires an
-external `PublicationFence` held across the entire callback. It is not implemented
-here; no no-op production fence exists. SQL `app_api_lease_valid` is only a
-point-in-time generation/token check and **cannot provide external exclusion**.
-The fence must prevent concurrent/old Admin writers and check supersession before
-each mutation. Admin must share the Kong network namespace and is fixed to
-`http://127.0.0.1:8001`; redirects and foreign pagination are denied.
-
-```ts
-await publishApprovedKongSnapshot(
-  trustedSnapshot,
-  assertCurrent => createLoopbackKongAdmin(
-    environmentId, assertCurrent, fetch, externallyVerifiedParentDeleteSupport,
-  ),
-  externallyImplementedFence,
-);
-```
-
-The adapter tags entities with `teamclu-app-api-stage-one` and
-`teamclu-app-api-env-<environment-UUID>`. Existing named parents and supported
-children are checked for ownership before replacement/deletion, including PUT
-collisions. Parent deletion first inventories the complete **declared** cascade
-profile below; it does not claim generic protection for arbitrary plugin schemas.
-
-`createLoopbackKongAdmin(environmentId, assertCurrent, fetcher = fetch,
-parentDeleteSupport?)` takes an optional fourth argument. **Without this argument,
-existing Route/Service/Consumer deletion is denied**; non-destructive/compiler/
-validate-only operations remain available. No production support implementation
-is included. `KongParentDeleteSupport.assertSupportedSchema(environmentId,
-KONG_PARENT_DELETE_SCHEMA_PROFILE)` is a trusted deployment preflight, not a
-Boolean flag, request claim or automatic attestation. The profile string is
-`teamclu-stage-one-kong-3.9.4-cascades-v1`.
-
-Before every parent DELETE, the external preflight must verify the pinned dedicated
-Kong/DB schema and migration lineage have **no other dependent cascade relations**,
-including credential tables retained from previously loaded plugins. The adapter
-also checks live Kong version **3.9.4** and `/plugins/enabled` contains exactly
-`acl`, `basic-auth`, `kong-upstream-jwt`, `request-transformer`. These live checks
-alone are not proof of the DB schema. Existing `KONG_PLUGINS=bundled,kong-upstream-jwt`
-manifests do **not** satisfy this new deletion gate. A fresh manual package may
-choose only the four supported plugins, but must not auto-attest the schema or
-start publication. Expanding the profile requires separately reviewed schema and
-regression coverage; this library does not discover arbitrary credentials.
-
-| Parent | Unfiltered dependent collections checked before DELETE |
-| --- | --- |
-| Route | `/routes/:id/plugins` |
-| Service | `/services/:id/plugins`, `/services/:id/routes`, and each dependent Route's `/routes/:id/plugins` |
-| Consumer | `/consumers/:id/plugins`, `/consumers/:id/basic-auth`, `/consumers/:id/acls` |
-
-Every enumerated child must have the owner/environment tags, a valid ID and the
-exact required parent-ID relation. Additional plugin Route/Service/Consumer
-relations must be well formed and resolve to owned parents. A foreign/malformed
-child, relation, unavailable inventory endpoint, unknown profile, unsupported live
-capability or failed external preflight blocks the parent DELETE without changing
-any of that parent's entities. The existing external fence is rechecked immediately
-before the final parent write. Its exclusive authority must cover other Admin
-writers and keep schema/preflight assumptions valid throughout publication.
-The assertion is rechecked on every individual Admin write. Routes are withdrawn
-first. Service TLS/upstream/plugins and Consumer/credential/ACL state are read
-before reopening; route-level and Consumer-level plugin overrides are rejected.
-All security state is read again before publication returns. Credential readback
-checks the **opaque creation receipt**, not plaintext equality; native Kong must
-still prove actual authentication. Unknown nonempty plugin config fields fail
-closed; supported Kong/fork defaults must be validated against the pinned image.
-If route readback fails, newly opened routes are withdrawn while the fence remains
-current. A stale fence does not issue further cleanup writes into a new generation.
-A failed publication never returns success or marks a SQL job applied. The future
-job driver must ACK only after current fencing/readback and handle bounded failures.
-
 JWT contract: issuer `teamclu-app-internal-kong`, RS256, fixed fork TTL **60s**,
 exact target App UUID audience, authenticated bare Consumer UUID `consumername`,
-`iat/exp/jti`; header `X-TeamClu-Origin-Token` without Bearer. These constants are
-shared with the generated runtime. The current public HS256 origin header
+`iat/exp/jti`; header `X-TeamClu-Origin-Token` without Bearer. The existing HS256 origin header
 `X-Teamclu-Origin-Authorization` remains a separate mechanism.
 
 Canonical signing identity is `<lowercase-App-UUID>-v1`, file name identical,
 private path `/run/secrets/app-jwt/<lowercase-App-UUID>-v1` **without `.pem`**.
 Only public PEM/JWK metadata belongs in control-plane rows/business responses.
-
-## Verification and release gaps
-
-Focused tests cover disabled construction, service isolation, actual SQL RPC
-compatibility, sealed retry/ACK, PEM constraints, exact scope/compiler validation,
-ownership, Admin transport/pagination/redirects, realistic Service GET fields,
-opaque credential receipt, complete security readback, failure and stale fences.
-The runtime mirror is generated; run its `contract:sync` after canonical edits.
-
-Control-plane tests cover gated HTTP registration, service-bound lease calls,
-snapshot scope, exact credential joins, state transitions and PostgreSQL race
-serialization. Kong data-plane acceptance, Docker builds, live FC entry
-verification and Secret projection are separate verification steps.

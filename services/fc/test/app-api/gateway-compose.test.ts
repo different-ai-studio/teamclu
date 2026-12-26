@@ -1,14 +1,18 @@
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, cpSync, writeFileSync, mkdirSync, readFileSync, chmodSync, realpathSync } from 'node:fs';
+import { mkdtempSync, rmSync, cpSync, writeFileSync, mkdirSync, readFileSync, chmodSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { appJwtSigningKey } from '../dist/runtime-types.js';
-const source = resolve('../../deploy/belayo/app-gateways');
+import { appJwtSigningKey } from '../../src/lib/app-api/runtime-types.js';
+const source = fileURLToPath(new URL('../../../../deploy/belayo/app-gateways/', import.meta.url));
+const fixtures: string[] = [];
+after(() => { for (const dir of fixtures) rmSync(dir, {recursive: true, force: true}); });
 const uuid = '11111111-1111-4111-8111-111111111111';
 function fixture() {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'banana-package-')));
+  fixtures.push(dir);
   cpSync(source, join(dir, 'package'), { recursive: true });
   mkdirSync(join(dir, 'keys'), { mode: 0o700 });
   writeFileSync(join(dir, 'password'), 'test-password-do-not-print', { mode: 0o600 });
@@ -19,7 +23,7 @@ function fixture() {
   const save = () => writeFileSync(configFile, JSON.stringify(config), { mode: 0o600 }); save();
   const bin = join(dir, 'bin'); mkdirSync(bin);
   writeFileSync(join(bin, 'docker'), `#!/bin/sh\nprintf "%s\\n" "$*" >> "${dir}/calls"\ncase "$*" in *psql*) printf "%s\\n" "0";; esac\n`, { mode: 0o700 });
-  const run = (...args) => spawnSync(process.execPath, [join(dir, 'package/launch.mjs'), ...args, configFile], { encoding: 'utf8', env: { PATH: `${bin}:/usr/bin:/bin`, HOME: process.env.HOME, TEST_DB_COUNT: config.testDbCount ?? '0', COMPOSE_PROJECT_NAME: 'injected', DOCKER_HOST:'tcp://untrusted.invalid:2375', DOCKER_CONTEXT:'injected-remote', KONG_PG_PASSWORD: 'injected-secret' } });
+  const run = (...args: string[]) => spawnSync(process.execPath, [join(dir, 'package/launch.mjs'), ...args, configFile], { encoding: 'utf8', env: { PATH: `${bin}:/usr/bin:/bin`, HOME: process.env.HOME, COMPOSE_PROJECT_NAME: 'injected', DOCKER_HOST:'tcp://untrusted.invalid:2375', DOCKER_CONTEXT:'injected-remote', KONG_PG_PASSWORD: 'injected-secret' } });
   return { dir, config, configFile, save, run, calls: () => { try { return readFileSync(join(dir, 'calls'), 'utf8'); } catch { return ''; } } };
 }
 test('portable validation and prepare are idempotent and do not invoke Docker', () => {
@@ -37,8 +41,7 @@ test('invalid project/private IP/digest/secret paths fail redacted before Docker
 test('bootstrap requires explicit confirmation and empty dedicated database; install never bootstraps', () => {
   const f = fixture(); assert.notEqual(f.run('bootstrap').status,0); assert.equal(f.calls(),'');
   assert.equal(f.run('bootstrap', '--confirm-empty-dedicated-db').status,0); assert.match(f.calls(),/run --rm bootstrap/);
-  const g = fixture(); g.config.testDbCount = '1'; // fake control outside schema
-  delete g.config.testDbCount; g.save();
+  const g = fixture();
   writeFileSync(join(g.dir,'bin/docker'), `#!/bin/sh\nprintf "%s\\n" "$*" >> "${g.dir}/calls"\ncase "$*" in *psql*) echo 1;; esac\n`, {mode:0o700});
   assert.notEqual(g.run('bootstrap', '--confirm-empty-dedicated-db').status,0); assert.doesNotMatch(g.calls(),/run --rm bootstrap/);
   const h=fixture(); assert.equal(h.run('install').status,0); assert.doesNotMatch(h.calls(),/run --rm bootstrap|down|force-recreate/); assert.match(h.calls(),/--project-name banana-gateways-test/);
@@ -80,7 +83,7 @@ test('actual Compose shell prefixes preserve password bytes without output', () 
   }
 });
 test('ancestor guard rejects foreign owners even with safe or sticky mode', async () => {
-  const { isTrustedAncestor } = await import(new URL('../../../deploy/belayo/app-gateways/protected-path.mjs', import.meta.url));
+  const { isTrustedAncestor } = await import(new URL('../../../../deploy/belayo/app-gateways/protected-path.mjs', import.meta.url).href);
   const stat = (uid, mode, directory = true) => ({ uid, mode, isDirectory: () => directory });
   const invokingUid = 1234;
   assert.equal(isTrustedAncestor('/protected',stat(9876,0o755),invokingUid),false);

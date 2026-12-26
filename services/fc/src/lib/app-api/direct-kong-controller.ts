@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { buildPublisherSnapshot, readPublisherInventory } from './publisher-snapshot.js';
-import { publishApprovedKongSnapshot, withdrawManagedKongRoutes, type KongPublicationAdmin } from './kong-publisher.js';
+import { buildKongSnapshot, readKongInventory } from './kong-snapshot.js';
+import { publishApprovedKongSnapshot, withdrawManagedKongRoutes, type KongPublicationAdmin } from './kong-publication.js';
 import { readStageOneManagementConfig } from './stage-one.js';
 import { assertUuid, type RuntimeJob, type ServiceRpc } from './runtime-types.js';
 import type { ApprovedRoute } from './kong-route-spec.js';
@@ -13,16 +13,15 @@ interface Dependencies {
 }
 
 export function createDirectController(env: NodeJS.ProcessEnv, deps: Dependencies) {
-  if (!env.APP_API_DIRECT_KONG_ENABLED || env.APP_API_DIRECT_KONG_ENABLED === 'false') return null;
+  if ((env.APP_API_STAGE_ONE_PUBLISHER_ENABLED ?? 'false') !== 'false') throw Error('Invalid direct Kong configuration');
+  if (env.APP_API_DIRECT_KONG_ENABLED === undefined || env.APP_API_DIRECT_KONG_ENABLED === 'false') return null;
   const config = readStageOneManagementConfig(env);
-  if (env.APP_API_DIRECT_KONG_ENABLED !== 'true' || !config?.appAllowlist?.size ||
-      (env.APP_API_STAGE_ONE_PUBLISHER_ENABLED ?? 'false') !== 'false') {
+  if (env.APP_API_DIRECT_KONG_ENABLED !== 'true' || !config?.appAllowlist?.size) {
     throw Error('Invalid direct Kong configuration');
   }
   const { environmentId, appAllowlist } = config;
-  const inventory = readPublisherInventory(env.APP_API_STAGE_ONE_PUBLISHER_INVENTORY, environmentId);
+  const inventory = readKongInventory(env, environmentId);
   if ([...inventory.keys()].some(id => !appAllowlist.has(id))) throw Error('Unlisted Kong target');
-  const identity = { environmentId, serviceId: 'cloud-api' };
   const leaseSeconds = 60;
   const rpc = (operation: string, args: Record<string, unknown>) =>
     deps.rpc('app_api_stage_one_publisher_' + operation, { p_environment_id: environmentId, ...args });
@@ -60,7 +59,7 @@ export function createDirectController(env: NodeJS.ProcessEnv, deps: Dependencie
     let failure = 'SNAPSHOT_UNAVAILABLE';
     try {
       const source = await rpc('snapshot', lease);
-      const { snapshot, signingKeys } = buildPublisherSnapshot(identity, job.generation, source, inventory, env, appAllowlist);
+      const { snapshot, signingKeys } = buildKongSnapshot(environmentId, job.generation, source, inventory, env, appAllowlist);
       hash = snapshot.snapshotHash;
       if (await rpc('prepare', { ...lease, p_snapshot_hash: hash }) !== true) throw Error('Snapshot rejected');
       failure = 'PUBLISH_FAILED';
@@ -70,7 +69,6 @@ export function createDirectController(env: NodeJS.ProcessEnv, deps: Dependencie
           return run(current);
         },
       }, {
-        retainInactiveEntities: true,
         async beforeOpeningRoutes() {
           failure = 'SIGNING_KEY_UNAVAILABLE';
           await deps.checkKeys(signingKeys);

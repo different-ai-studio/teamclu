@@ -3,7 +3,7 @@ import { generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
 import { test, type TestContext } from 'node:test';
 import { jwtVerify } from 'jose';
 import { validatePublicKeyMetadata } from '../../src/lib/app-api/public-keys.js';
-import { readDirectKongDeployment } from '../../src/lib/supabase-repo/app-api-stage-one-publisher.js';
+import { readDirectKongDeployment } from '../../src/lib/supabase-repo/app-api-kong-controller.js';
 import { createServiceRoleClient } from '../../src/lib/supabase.js';
 import { originJwks } from '../../src/lib/apps-origin-auth.js';
 import { createOriginRefresh, startDirectKongRuntime } from '../../src/lib/app-api/direct-kong-runtime.js';
@@ -22,16 +22,17 @@ const deployment = { key, attemptId: randomUUID(), endpoint, profile: null,
 
 test('runtime is off by default and rejects unsafe enabling before polling', () => {
   assert.equal(startDirectKongRuntime({}), null);
+  assert.throws(() => startDirectKongRuntime({ APP_API_STAGE_ONE_PUBLISHER_ENABLED: 'true' }), /configuration/);
   assert.equal(startDirectKongRuntime({ APP_API_DIRECT_KONG_ENABLED: 'false' }), null);
   const env = {
     APP_API_DIRECT_KONG_ENABLED: 'true', APP_API_STAGE_ONE_ENABLED: 'true',
     APP_API_STAGE_ONE_APP_ALLOWLIST: '2599f935-4f70-4090-9a2a-71fa42362699,' + targetAppId,
     APP_API_GATEWAY_ENVIRONMENT_ID: environmentId, APP_API_DIRECT_KONG_ADMIN_ORIGIN: admin,
-    APP_API_STAGE_ONE_PUBLISHER_INVENTORY: JSON.stringify({ [targetAppId]: { upstreamOrigin: endpoint, gatewayHost: 'dev.test' } }),
+    APP_API_DIRECT_KONG_INVENTORY: JSON.stringify({ [targetAppId]: { upstreamOrigin: endpoint, gatewayHost: 'dev.test' } }),
   };
   for (const invalid of [{ APP_API_STAGE_ONE_PUBLISHER_ENABLED: 'true' }, { APP_API_GATEWAY_ENVIRONMENT_ID: randomUUID() },
     { APP_API_DEPLOYMENT_RECEIPT_HANDOFF_PORT: '8888' }, { APP_API_STAGE_ONE_APP_ALLOWLIST: targetAppId },
-    { APP_API_STAGE_ONE_PUBLISHER_INVENTORY: '{}' }]) {
+    { APP_API_DIRECT_KONG_INVENTORY: '{}' }]) {
     assert.throws(() => startDirectKongRuntime({ ...env, ...invalid }), /configuration/);
   }
 });
@@ -187,7 +188,7 @@ test('startup without certificates schedules non-overlapping claims and 25s refr
     APP_API_DIRECT_KONG_ENABLED: 'true', APP_API_STAGE_ONE_ENABLED: 'true',
     APP_API_STAGE_ONE_APP_ALLOWLIST: '2599f935-4f70-4090-9a2a-71fa42362699,' + targetAppId,
     APP_API_GATEWAY_ENVIRONMENT_ID: environmentId, APP_API_DIRECT_KONG_ADMIN_ORIGIN: admin,
-    APP_API_STAGE_ONE_PUBLISHER_INVENTORY: JSON.stringify({ [targetAppId]: { upstreamOrigin: endpoint, gatewayHost: 'dev.test' } }),
+    APP_API_DIRECT_KONG_INVENTORY: JSON.stringify({ [targetAppId]: { upstreamOrigin: endpoint, gatewayHost: 'dev.test' } }),
   });
   assert.ok(stop);
   t.after(stop);

@@ -45,7 +45,7 @@ export function makeCallerCredentials(environmentId: string, host: CredentialHos
       try { const row = await host.readCaller(environmentId, appId); return row ? metadata(checked(row, appId)) : null; }
       catch { throw Error('credential unavailable'); }
     },
-    /** Service-authenticated deployment/publisher input; never a public response or log value. */
+    /** Service-authenticated deployment/controller input; never a public response or log value. */
     async readEnv(identity: ServiceIdentity, appId: string): Promise<{ revision: number; env: Record<string, string> }> {
       assertServiceEnvironment(identity, environmentId); assertUuid(appId);
       try {

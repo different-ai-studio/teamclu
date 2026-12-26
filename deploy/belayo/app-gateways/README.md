@@ -145,21 +145,19 @@ canonical v1 path match the runtime contract; this helper does not publish route
 Internal starts with no routes on a freshly bootstrapped DB. It enables exactly
 acl,basic-auth,kong-upstream-jwt,request-transformer. External has Admin disabled
 and no private keys or DB credentials. Do not reuse a formerly bundled-plugin DB
-or infer safe cascading deletion from the loaded-plugin list. Future publisher
-integration needs the actual continuous driver, exclusive fencing, pinned-schema
-trusted preflight, all native plugin/claims tests and ownership readback. The
-current runtime is a library/validate-only CLI: never start it as an imaginary
-publisher, auto-attest schema or copy test fences into this package.
+or infer safe cascading deletion from the loaded-plugin list.
+This installer prepares Kong only. The Cloud API Kong Controller currently
+targets Hangzhou dev. Connecting this package requires a separately reviewed
+private Admin endpoint, configuration and access policy.
 
 Before any traffic, retain container ID/StartedAt via narrowly formatted host
 `docker inspect --format '{{.Id}} {{.State.StartedAt}}' <ID>` using IDs from
 `identity` (do not dump Env). Prove empty internal routes reject requests, Admin
 is unreachable from host/peer containers, real plugins load on Kong3.9.4, both FC
 network directions work, upstream TLS is verified and JWT validation works at B.
-Record actual IP/firewall/UID evidence. No publisher boot identity/generation ACK
-exists in this package; do not label it callable/ready. Future namespace-sharing
-publisher must be recreated and re-handshaken after Kong recreation, invalidating
-all old IDs/ACKs. Key addition must preserve ID/StartedAt.
+Record actual IP/firewall/UID evidence.
+Verify controller readback, publication receipts and real proxy behavior
+before declaring the gateway ready. Key addition must preserve ID/StartedAt.
 
 Dedicated named volume `<project>_kong-database` survives stops/recreates. Back up
 this database with the chosen Postgres image's pg_dump through a protected local
