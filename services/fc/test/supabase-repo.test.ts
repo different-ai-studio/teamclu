@@ -2581,6 +2581,56 @@ function flushMicrotasks() {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
+test("patchSession invalidates each member's list on archive and restore without exposing the session", async () => {
+  const sent: { topic: string; body: string }[] = [];
+  const tableCalls = [];
+  const repo = createRepo(fakeSupabase({
+    tableCalls,
+    tableData: {
+      sessions: [{ id: "session-1", team_id: "team-1" }],
+      session_participants: [{ actor_id: "member-1" }, { actor_id: "member-2" }],
+      actors: [{ user_id: "u1" }, { user_id: "u2" }, { user_id: "u1" }],
+    },
+    rpcData: { apply_generated_session_title: [{ title: "generated", applied: true }] },
+  }), {
+    publishSessionParticipantInbox: async (topic: string, body: string) => { sent.push({ topic, body }); },
+  });
+  await repo.patchSession("session-1", { knowledgeMode: "off" });
+  await flushMicrotasks();
+  assert.equal(sent.length, 0);
+
+  const archivedAt = "2026-12-26T10:00:00Z";
+  for (const patch of [{ archivedAt }, { archivedAt: null, title: "manual", titleLocked: true },
+    { archivedAt, title: "generated" }]) {
+    await repo.patchSession("session-1", patch);
+    await flushMicrotasks();
+    assert.deepEqual(sent.map((item) => item.topic).sort(), ["inbox/u1", "inbox/u2"]);
+    const { ts, ...payload } = JSON.parse(sent[0].body);
+    assert.equal(typeof ts, "number");
+    assert.deepEqual(payload, { v: 2, type: "session.list", team_id: "team-1" });
+    sent.length = 0;
+  }
+  assert.ok(tableCalls.some((c) => c.table === "actors" && c.column === "actor_type" && c.value === "member"));
+});
+
+test("patchSession only notifies after success and tolerates a failed inbox publish", async () => {
+  let attempts = 0;
+  const deps = { publishSessionParticipantInbox: async () => { attempts++; throw new Error("offline"); } };
+  const failed = createRepo(fakeSupabase({ tableErrors: { sessions: new Error("write failed") } }), deps);
+  await assert.rejects(() => failed.patchSession("session-1", { archivedAt: null }), /write failed/);
+  await flushMicrotasks();
+  assert.equal(attempts, 0);
+
+  const repo = createRepo(fakeSupabase({ tableData: {
+    sessions: [{ id: "session-1", team_id: "team-1" }],
+    session_participants: [{ actor_id: "member-1" }],
+    actors: [{ user_id: "u1" }],
+  } }), deps);
+  assert.equal((await repo.patchSession("session-1", { archivedAt: null }))?.id, "session-1");
+  await flushMicrotasks();
+  assert.equal(attempts, 1);
+});
+
 test("upsertSessionParticipant notifies human members only when this call inserts a row", async () => {
   const published: { topic: string; body: string }[] = [];
   const repo = createRepo(fakeSupabase({
