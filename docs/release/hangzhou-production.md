@@ -49,10 +49,43 @@ Include these sections in the release plan and carry them into the source PR.
    verification. Recheck the plan if the selected source or production
    prerequisites change before merge.
 
+### Workload checklist for the release PR
+
+Before opening the source promotion PR, list each affected Hangzhou workload
+from the included dev PRs, source diff, and linked Terraform and GitOps
+changes. Include configuration-only and permission-only changes. Record the
+source SHA and expected artifact for an image change, or the running digest
+you expect to retain for a configuration-only rollout.
+
+Use one row per workload. The release plan records whether each workload ships
+now or is intentionally deferred. When deferring a workload, record the
+reason, owner and tracking item.
+
+| Workload | This release | Image or configuration | Dependencies and rollout | Verification or follow-up |
+| --- | --- | --- | --- | --- |
+| Cloud API | Deploy | New digest from the merged source SHA | Apply any listed Platform migration and verify the ledger before merging the Cloud API GitOps PR | Record the GitOps merge, Ready Pod imageID, and API smoke result |
+| Ops MCP | Deferred | New candidate image from the same source SHA | Feature flag, namespaced RBAC and Kubernetes API token/CA projection will ship in a separate GitOps PR | Record the follow-up issue and owner for testing with a real `prod_ops` session |
+| AI Gateway | Deploy configuration only | Retain the current reviewed image digest | Link the GitOps configuration PR and apply in the recorded order | Check the live configuration, Ready Pod imageID, and affected gateway behavior |
+
+After the `main` build, reconcile the **Publish production images** results
+and `image.json` artifacts against the checklist. Update each image row with
+its actual source SHA, build link and immutable ACR digest. Decide whether to
+deploy or defer any workload published by the build that was missing from
+the plan. Resolve any planned artifact that is missing or comes from an
+unexpected SHA before promoting that workload. Keep configuration-only rows
+in the plan even when the image workflow publishes nothing for them.
+
+For each workload marked **Deploy**, record the applicable GitOps merge,
+Argo CD revision and workload readiness. For an image rollout, also record
+the running imageID. Record the smoke result for the affected behavior.
+Mark the production release complete when each planned rollout has its
+verification and each deferred workload has a tracked handoff.
+
 ## Release from GitHub
 
 1. Merge the reviewed source PR in [TeamClu](https://github.com/different-ai-studio/teamclu)
-   and download the successful production image artifacts.
+   and download the successful production image artifacts. Reconcile them
+   against the [workload checklist](#workload-checklist-for-the-release-pr).
 2. If the release has pending database migrations, coordinate the ledger and
    schema checks with the DBA. Verify the RAM/RRSA, network, Secret references
    and configuration that each migration Job requires before merging that
@@ -64,6 +97,8 @@ Include these sections in the release plan and carry them into the source PR.
    change with the image in the same reviewed rollout PR. Merge it only after
    any applicable migration readback and earlier dependencies are verified.
    With auto-sync on, wait for `Synced` and `Healthy`.
+4. Follow the workload checklist for the other planned rollouts and record
+   their receipts alongside the Cloud API receipt.
 
 Release operators perform these steps in GitHub. The DBA supplies database
 verification. Platform operators handle one-time enrollment and troubleshoot
@@ -100,8 +135,9 @@ cluster access when needed.
 
 Merge source changes through the normal TeamClu CI and PR checks. The **Publish
 production images** workflow observes changes between the before and after
-commits of a push to `main`. Changes in `services/fc/` publish the Cloud API
-image. Top-level SQL changes in `services/supabase/migrations/` or changes in
+commits of a push to `main`. Changes in `services/fc/` select the Cloud API
+image, and changes in `services/ops-mcp/` select the Ops MCP image.
+Top-level SQL changes in `services/supabase/migrations/` or changes in
 `deploy/db-migrate-psql/` publish the psql migration image. When both inputs
 change, both builds use the same `main` commit. Use **Run workflow** on `main`
 to publish current inputs on demand, including AI Gateway and amuxd. This
