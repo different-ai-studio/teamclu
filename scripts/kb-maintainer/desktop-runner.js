@@ -181,6 +181,39 @@ function reportableBlocks(plan) {
   ];
 }
 
+/** Lint warnings do not stop a publish; the maintainer still gets to read them. */
+function qualityWarnings(warnings) {
+  return (warnings || []).map((warning) => {
+    const text = String(warning);
+    const stale = /^pages\/(.+)\.md: stale page$/.exec(text);
+    if (stale) return { kind: "stale", detail: stale[1] };
+    if (text === "index exceeds maxIndexChars") return { kind: "index_too_large", detail: "" };
+    const repeated = /^(duplicate summary|shared heading) "([\s\S]*)": ([\s\S]*)$/.exec(text);
+    if (repeated) {
+      const kind = repeated[1] === "shared heading" ? "shared_heading" : "duplicate_summary";
+      const pages = repeated[3].replace(/pages\/([^,]+)\.md/g, "$1");
+      return { kind, detail: `${repeated[2]} — ${pages}` };
+    }
+    return { kind: "other", detail: text };
+  });
+}
+
+/**
+ * Every source this run looked at, with the hash it had. The app compares the
+ * library against it to say what changed since. Refused sources are in it too:
+ * the run already reported them, so they are not news.
+ */
+function saveReviewedSources(workRoot, plan) {
+  const sources = {};
+  for (const queue of [plan.add, plan.update, plan.unchanged, plan.denied, plan.blocked]) {
+    for (const item of queue || []) sources[item.path] = item.sourceSha256 || null;
+  }
+  fs.writeFileSync(
+    path.join(workRoot, "state", "reviewed-sources.json"),
+    `${JSON.stringify({ schemaVersion: 1, sources }, null, 2)}\n`,
+  );
+}
+
 function summarizePreparedRun({
   runId,
   plan,
@@ -269,6 +302,7 @@ function summarizePreparedRun({
       failedRestricts.length === 0 &&
       added + updated + deleted > 0,
     blockers,
+    warnings: qualityWarnings(lint.warnings),
   };
 }
 
@@ -414,6 +448,7 @@ async function prepare(input, hooks = {}) {
     largeSources.map((source) => [source.path, choices[source.path]]),
   );
   const ingest = await ingestBatch(common);
+  saveReviewedSources(input.workRoot, dry.plan);
   onProgress({ stage: "lint" });
   const config = loadConfig(input.configPath);
   const wikiRoot = path.join(input.workRoot, "wiki");

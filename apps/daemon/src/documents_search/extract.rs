@@ -1,8 +1,8 @@
 //! Text extraction for 资料库 search.
 //!
 //! Plain-text formats are read as UTF-8. Office files are zip+xml, same idea as
-//! the wiki maintainer's extractors. PDF uses a best-effort text-layer scan
-//! (literal strings and Flate streams). Formats with no extractor still enter
+//! the wiki maintainer's extractors. PDF text goes through each font's ToUnicode
+//! map; a file too damaged to parse falls back to a scan for literal strings. Formats with no extractor still enter
 //! the index by filename so a lazy or binary file remains findable.
 
 use std::io::{Cursor, Read};
@@ -277,6 +277,16 @@ fn extract_pdf(bytes: &[u8]) -> Extracted {
             extractor: "pdf-encrypted",
         };
     }
+    if let Some(body) = pdf_text_layer(bytes) {
+        return Extracted {
+            extractor: if body.is_empty() {
+                "pdf-empty"
+            } else {
+                "pdf-text"
+            },
+            body,
+        };
+    }
     let mut chunks = Vec::new();
     collect_pdf_strings(bytes, &mut chunks);
     for stream in pdf_streams(bytes) {
@@ -291,6 +301,43 @@ fn extract_pdf(bytes: &[u8]) -> Extracted {
             "pdf-text"
         },
     }
+}
+
+/// Text of every page, or `None` when the file does not parse as a PDF.
+///
+/// An empty string means it parsed and has no text layer (a scan). That must
+/// not fall through to the literal scan, which would return the document's
+/// metadata, or raw glyph ids, as if they were its content.
+fn pdf_text_layer(bytes: &[u8]) -> Option<String> {
+    // The input is whatever someone uploaded. A parser bug on one file must not
+    // take the search down with it.
+    std::panic::catch_unwind(|| {
+        let doc = lopdf::Document::load_mem(bytes).ok()?;
+        let pages = doc.get_pages();
+        if pages.is_empty() {
+            return None;
+        }
+        let mut body = String::new();
+        let mut chars = 0usize;
+        for number in pages.keys() {
+            let Ok(text) = doc.extract_text(&[*number]) else {
+                continue;
+            };
+            // lopdf's stand-in for a font it has no mapping for.
+            if text.contains("Unimplemented?") {
+                continue;
+            }
+            chars += text.chars().count();
+            body.push_str(&text);
+            body.push('\n');
+            if chars >= MAX_BODY_CHARS {
+                break;
+            }
+        }
+        Some(clip_body(body.trim()))
+    })
+    .ok()
+    .flatten()
 }
 
 fn pdf_streams(bytes: &[u8]) -> Vec<Vec<u8>> {
@@ -444,6 +491,68 @@ mod tests {
         let got = extract_bytes("documents/finance/pay.pdf", pdf);
         assert_eq!(got.extractor, "pdf-text");
         assert!(got.body.contains("payroll calendar"));
+    }
+
+    /// A one-page PDF whose text is glyph ids, the way every Chinese PDF
+    /// exporter writes it.
+    fn cid_pdf(content: &str, to_unicode: &str) -> Vec<u8> {
+        let stream = |s: &str| format!("<< /Length {} >>\nstream\n{s}\nendstream", s.len());
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R \
+             /Resources << /Font << /F1 5 0 R >> >> >>"
+                .to_string(),
+            stream(content),
+            "<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H \
+             /DescendantFonts [7 0 R] /ToUnicode 6 0 R >>"
+                .to_string(),
+            stream(to_unicode),
+            "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X /CIDSystemInfo \
+             << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>"
+                .to_string(),
+            "<< /Producer (Secret Producer) >>".to_string(),
+        ];
+        let mut pdf = String::from("%PDF-1.4\n");
+        let mut offsets = Vec::new();
+        for (i, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.push_str(&format!("{} 0 obj\n{body}\nendobj\n", i + 1));
+        }
+        let xref = pdf.len();
+        pdf.push_str(&format!(
+            "xref\n0 {}\n0000000000 65535 f \n",
+            objects.len() + 1
+        ));
+        for offset in offsets {
+            pdf.push_str(&format!("{offset:010} 00000 n \n"));
+        }
+        pdf.push_str(&format!(
+            "trailer\n<< /Size {} /Root 1 0 R /Info 8 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        ));
+        pdf.into_bytes()
+    }
+
+    const CMAP: &str = "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
+        /CMapName /X def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\n\
+        endcodespacerange\n4 beginbfchar\n<0001> <5DEE>\n<0002> <65C5>\n<0003> <62A5>\n\
+        <0004> <9500>\nendbfchar\nendcmap\n\
+        CMapName currentdict /CMap defineresource pop\nend\nend\n";
+
+    #[test]
+    fn a_chinese_pdf_is_read_through_its_font_map() {
+        let pdf = cid_pdf("BT /F1 12 Tf 10 100 Td <0001000200030004> Tj ET", CMAP);
+        let got = extract_bytes("documents/finance/travel.pdf", &pdf);
+        assert_eq!(got.extractor, "pdf-text");
+        assert!(got.body.contains("差旅报销"), "{:?}", got.body);
+    }
+
+    #[test]
+    fn a_page_without_text_yields_nothing_not_the_metadata() {
+        let got = extract_bytes("documents/scan.pdf", &cid_pdf("0 0 10 10 re f", CMAP));
+        assert_eq!(got.extractor, "pdf-empty");
+        assert_eq!(got.body, "");
     }
 
     #[test]

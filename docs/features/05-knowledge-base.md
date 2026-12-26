@@ -260,6 +260,20 @@ Obsidian 默认忽略点目录，副本对它完全隐形。三条约束：扫�
 - **Knowledge 列**：header 上是「在 Obsidian 中打开」；没装时 disabled + muted。
 - **底部同步栏**：不是 header 刷新按钮的复制品（那个重读本地列表，这个关于云）。信息优先级：冲突 > 大批新增被拦下 > 超大文件跳过 > 失败 > 进行中 > ↑N ↓M。传输中要活过 300ms 才显示；被拦下时整条 bar 变成可点；有列表时 popover 按「需要决策 / 无法同步 / 等待上传 / 等待下载」分组。
 - **文件树**：根层显示「资料库」/「知识库」（磁盘上是 ASCII）。`.obsidian` 与 `knowledge/.conflicts` 被剪掉，但**按 sync key 而不是按名字**匹配 `.conflicts`。被忽略的文件灰显；冲突行标红并给进入决策的入口。
+- **可能过期**：知识库列顶部的折叠条，来自 `GET /v1/knowledge/health`。按页面自己写的日期判断：runbook 看 `last-verified`，其他页面看 `updated`；没写日期的页面不算。
+- **Wiki 更新提醒**：「维护 Wiki」卡片对比资料库和上一次编译看过的资料（`state/reviewed-sources.json`，路径 → SHA-256），提示新增、更新、删除各几份。只在完成最近一次编译的那台维护机上出现；别的机器不知道编译时看过什么，就不提示。上次已经报告过读不了的文件不算新增。
+- **编译后的质量提醒**：lint 的 warning（页面过旧、目录过长、摘要重复、小节重名）在发布前列出来，不阻止发布。
+- **会话里**：输入框下方的「知识库 · 自动 / 关闭」对会话里所有人生效；`@知识库` 只对这一条消息生效，关闭时也会查。回答下方的「参考来源」来自工具实际读过的页面，不是模型自己写的引用。
+
+### 9.1 检索
+
+Agent 用 `knowledge_search` / `knowledge_read` 查知识库，用 `document_search` / `document_read` 查资料库，命令行是 `amuxd knowledge …`。没有索引，也没有向量库，每次直接扫文件；两个库共用 `knowledge/text_match.rs`。
+
+- **查询可以直接写问题。** 「怎么」「需要」这类虚词会去掉，中文按相邻两字比对；`v1.2`、`node.js`、`2026-12-01` 里的标点保留。
+- **排序**：词全部命中的在前；没有这样的页面时，先看命中过半的；再没有，就给最接近的至多 3 页（少见的词权重更高）。后两种都标 `partial`，agent 要先核对再用。标题优先于小节，小节优先于正文。先扫完再截断，`totalMatches` 给出总数。
+- **长页面**：`read` 截断时返回 `truncated` 和 `nextOffset`，带着 `offset` 再读就能接上。
+- **资料库**：PDF 和 Office 的正文也能搜。没下载的文件按需下载，有大小和时间上限；没搜到正文的文件列在 `skipped`，所以「没有结果」不等于「没有」。扫描件没有文字层，搜不到。
+- **回归测试**：`knowledge/retrieval_eval.rs` 用 `eval-20.json` 的问题和一组换了说法的问题跑真实的 `search`。它是手写的小样本，用来发现退化，不代表真实团队的命中率。
 
 ---
 
@@ -299,7 +313,7 @@ engine 判断「文件被本地删除」的依据是「在 state 里、不在扫
 
 `documents/` 默认不下载，manifest 里有就在树里显示，点了才取。`knowledge/` 不变，仍然全量。
 
-关键决策：**D1 未下载的文件在磁盘上「什么都没有」**（否掉零字节占位，因为引擎靠内容哈希判断变更，而清空的文件与未下载的文件在磁盘上一模一样）；**D2 未下载的路径不进 `state.files`，新开 `known` 表**（这是最重要的一条：判断本地删除的依据正是「在 `files` 里、不在扫描结果里」，给 `FileState` 加 `materialized` 标志被否掉，因为总有人忘了检查）；**D3 反向操作只有手动释放**；**D4 释放三条红线**（dirty 绝不释放、不走墓碑路径、只动 `documents/`）；**D5 agent 只看到已下载的**（后果：同一个问题在不同人机器上答案不同）；**D7 离线直接报错，不排队**。
+关键决策：**D1 未下载的文件在磁盘上「什么都没有」**（否掉零字节占位，因为引擎靠内容哈希判断变更，而清空的文件与未下载的文件在磁盘上一模一样）；**D2 未下载的路径不进 `state.files`，新开 `known` 表**（这是最重要的一条：判断本地删除的依据正是「在 `files` 里、不在扫描结果里」，给 `FileState` 加 `materialized` 标志被否掉，因为总有人忘了检查）；**D3 反向操作只有手动释放**；**D4 释放三条红线**（dirty 绝不释放、不走墓碑路径、只动 `documents/`）；**D5 文件工具只看到已下载的**；agent 的 `document_search` / `document_read` 会按需下载，见 9.1；**D7 离线直接报错，不排队**。
 
 ---
 
@@ -352,12 +366,19 @@ engine 判断「文件被本地删除」的依据是「在 state 里、不在扫
 packages/app/src/lib/knowledge/       wiki-link / ignore / 文件名 / 剪枝 / obsidian
 packages/app/src/components/teamshare/KnowledgeSyncFooter.tsx / KnowledgeConflictResolver.tsx
                                     / KnowledgeVersionHistory.tsx / KnowledgeAclDialog.tsx
+                                    / KnowledgeStaleStrip.tsx / WikiMaintainerCard.tsx
+packages/app/src/components/chat/     KnowledgeModeSelect.tsx / KnowledgeSources.tsx
 packages/app/src/components/settings/KnowledgeAclSection.tsx
 packages/app/src/lib/backend/cloud-api/knowledge-acl.ts
 packages/app/src/lib/tabs/knowledge-tabs.ts
 apps/desktop/src/commands/obsidian.rs
 apps/daemon/src/sync/oss/{scanner,engine,ignore_rules,conflict,state,path_validator}.rs
 apps/daemon/src/config/global_team_store.rs
+apps/daemon/src/daemon/server/knowledge/{search,read,text_match,retrieval_eval}.rs
+apps/daemon/src/daemon/server/documents.rs / apps/daemon/src/documents_search/
+apps/daemon/src/runtime/knowledge_sources.rs          回答来源
+apps/daemon/assets/pi-extension/knowledge-gate.mjs    会话开关
+scripts/kb-maintainer/                                Wiki 编译
 services/fc/src/lib/{sync-handlers,sync-acl,sync-guards,sync-path}.ts
 services/fc/src/lib/pg-repo/oss-sync.ts
 ```
@@ -381,13 +402,15 @@ services/fc/src/lib/pg-repo/oss-sync.ts
 
 ## 17. 未来路线
 
-**P2 — 团队内可用**：聊天「存到知识库」右键；freshness 字段解析与 UI 标记。
+**P2 — 团队内可用**：已完成。会话和资料都能整理成草稿，审稿后写入；长资料分段整理，没整理到的部分会写在草稿里。过期页面见第 9 节。
+
+**检索的下一步**：多人会话和定时任务的权限检查（现在按本机设备主人的权限）；扫描件识别后再进检索；用真实团队的提问扩充评测。
 
 **已停用 — 标准骨架**：一键生成 `00-home` / `30-decisions` / `40-runbooks` 等目录的 scaffold（按钮、daemon `/v1/knowledge/scaffold`、`knowledge_scaffold` 动作）已移除。知识库改为以 `knowledge/wiki/` 为主体，由「维护 Wiki」从资料库编译；`wiki/` 以外仍可手写页面。已经生成过骨架的团队原样保留，不做迁移。
 
 **P3 — 跨团队发现**：`knowledge.manifest.yaml` schema + FC catalog 端点；客户端「发现」页；跨 vault 链接解析。
 
-**P4 — 运营闭环**：健康度统计 + 设置页 dashboard；RAG 引用埋点。
+**P4 — 运营闭环**：设置页 dashboard；引用次数统计（来源已经写进消息 metadata，还没有汇总）。
 
 **仍然冻结**：块级/CDC 同步、Markdown 行级 merge/OT/CRDT、活动流 UI、移动端 knowledge 同步、文本压缩上传、拉长 300s 定时器。**部分解冻**：按需下载仅限 `documents/`；`knowledge/` 的按需下载**不是「还没做」，是不该做**。
 

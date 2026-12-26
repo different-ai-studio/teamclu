@@ -66,6 +66,16 @@
     "wikiPagesUpdated": "更新 {{count}} 个页面",
     "wikiPagesDeleted": "删除 {{count}} 个页面",
     "wikiSourcesFailed": "{{count}} 个资料处理失败",
+    "wikiSourcesAdded": "{{count}} 份新增",
+    "wikiSourcesChanged": "{{count}} 份有更新",
+    "wikiSourcesDeleted": "{{count}} 份已删除",
+    "wikiSourcesOutdated": "上次编译后，资料有变化：{{changes}}。维护一次 Wiki 才会写进去。",
+    "wikiWarnTitle": "可以留意，不影响发布",
+    "wikiWarnStale": "很久没更新：{{detail}}",
+    "wikiWarnIndex": "Wiki 目录太长，智能体可能看不到靠后的页面",
+    "wikiWarnSummary": "摘要相同：{{detail}}",
+    "wikiWarnHeading": "多个页面有同名小节：{{detail}}",
+    "wikiWarnMore": "还有 {{count}} 条",
     "wikiPartialPublish": "已通过的页面已保存，可以先发布。失败的资料不会写入，下次维护时再编译。",
     "wikiCompilerWroteNothing": "编译结束了，但这 {{count}} 个资料没有写出 Wiki 页面。换一个编译模型后再编译一次。",
     "wikiCompilerModelFailed": "编译模型报错：{{detail}}",
@@ -1198,6 +1208,23 @@
       "default": "询问",
       "fullAccess": "完全访问权限"
     },
+    "knowledgeMode": {
+      "title": "知识库",
+      "auto": "自动",
+      "autoHint": "需要时查团队知识",
+      "off": "关闭",
+      "offHint": "不查，除非消息里写了 @知识库",
+      "shared": "对这个会话里的所有人生效",
+      "saveFailed": "没有保存，知识库设置未改变"
+    },
+    "knowledgeSources": {
+      "heading": "参考来源 · {{count}}",
+      "missing": "本地没有这份知识，等同步完成后再打开",
+      "changed": "回答引用的是当时内容，当前文件已更新",
+      "openFailed": "打不开这份知识"
+    },
+    "mentionKnowledge": "知识库",
+    "mentionKnowledgeHint": "这条消息查团队知识",
     "mentionPopoverTitle": "提及人或智能体",
     "mentionPopoverNoMatch": "没有匹配 \"{{query}}\" 的结果",
     "shareSession": "分享会话",
@@ -4411,6 +4438,10 @@
       "saved": "已保存",
       "menuEntry": "权限"
     }
+  },
+  "knowledgeStale": {
+    "title": "可能过期 · {{count}}",
+    "more": "还有 {{count}} 页"
   },
   "knowledgeReview": {
     "alreadyExists": "目标已存在。勾选覆盖后再写入。",

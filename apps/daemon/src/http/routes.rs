@@ -320,6 +320,7 @@ pub fn build(state: HttpState) -> Router {
         )
         // Team-share: materialize the global dir + workspace symlink on demand
         // (called by the app right after enabling/joining team-share).
+        .route("/v1/knowledge/health", get(knowledge_inbox::vault_health))
         .route(
             "/v1/knowledge/inbox",
             get(knowledge_inbox::list_inbox).post(knowledge_inbox::propose_inbox),

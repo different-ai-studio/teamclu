@@ -107,6 +107,7 @@ import { encodeWorkspaceId, notifyDaemonSkillsChanged } from '@/lib/daemon/daemo
 import { SkillScanPaths } from './SkillScanPaths'
 import { KnowledgeSyncFooter } from '@/components/teamshare/KnowledgeSyncFooter'
 import { KnowledgeInboxStrip } from '@/components/teamshare/KnowledgeInboxStrip'
+import { KnowledgeStaleStrip } from '@/components/teamshare/KnowledgeStaleStrip'
 import { WikiMaintainerCard } from '@/components/teamshare/WikiMaintainerCard'
 import { useTeamConflictsStore } from '@/stores/team-conflicts'
 import { KnowledgeOpenButton } from './KnowledgeOpenButton'
@@ -1560,6 +1561,9 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
             // and clicking a file opens it exactly as it does in the workspace.
             <>
             {knowledgeTab === 'knowledge' && <KnowledgeInboxStrip />}
+            {knowledgeTab === 'knowledge' && knowledgeTabRoot && (
+              <KnowledgeStaleStrip vaultRoot={knowledgeTabRoot} />
+            )}
             {knowledgeTab === 'documents' && query.trim() ? (
               <DocumentsSearchResults
                 teamId={currentTeamId}

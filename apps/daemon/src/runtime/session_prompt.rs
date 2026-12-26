@@ -41,6 +41,11 @@ pub struct SessionPromptResponse {
     /// `append_system_prompt` is empty on purpose — the caller keeps the append
     /// it cached for that version, so the system prompt bytes do not change.
     pub roster_unchanged: bool,
+    /// Whether agents in this session may look things up in the team library:
+    /// `auto` or `off`. Sent on every resolved answer, unchanged roster
+    /// included, because a person can flip it between two turns. `None` when
+    /// it could not be read; the caller keeps what it had.
+    pub knowledge_mode: Option<String>,
 }
 
 pub struct SessionPromptService {
@@ -79,6 +84,7 @@ impl SessionPromptService {
             roster_resolved: false,
             roster_version: String::new(),
             roster_unchanged: false,
+            knowledge_mode: None,
         };
 
         let roster = match self.backend.get_session_roster(teamclu_session_id).await {
@@ -118,6 +124,13 @@ impl SessionPromptService {
             return base;
         }
 
+        let knowledge_mode = Some(
+            roster
+                .knowledge_mode
+                .clone()
+                .unwrap_or_else(|| "auto".to_string()),
+        );
+
         // Fingerprint the seats only. Rebuilding here also re-reads the app
         // workspace snapshot, which moves on its own; that must not become a
         // new system prompt while the roster is the same.
@@ -133,6 +146,7 @@ impl SessionPromptService {
                 roster_resolved: true,
                 roster_version,
                 roster_unchanged: true,
+                knowledge_mode,
                 ..base
             };
         }
@@ -159,6 +173,7 @@ impl SessionPromptService {
             roster_resolved: true,
             roster_version,
             roster_unchanged: false,
+            knowledge_mode,
             ..base
         }
     }
@@ -492,6 +507,7 @@ mod tests {
             title: None,
             self_agent: None,
             app_context: None,
+            knowledge_mode: None,
             items,
         }
     }

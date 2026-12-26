@@ -1477,6 +1477,7 @@ impl DaemonServer {
                 let prompt_body = skill_approval_prompt(&message.content, &message.metadata_json)
                     .or_else(|| app_action_prompt(&message.content, &message.metadata_json))
                     .unwrap_or_else(|| message.content.clone());
+                let prompt_body = with_knowledge_request(prompt_body, &message.metadata_json);
                 let labeled = label_inbound_message(&sender, &prompt_body);
                 let send_res = self
                     .agents
@@ -1929,6 +1930,27 @@ impl DaemonServer {
     }
 }
 
+/// Marks a prompt whose author asked for the team library with `@知识库`.
+///
+/// The pi extension looks for the bracketed part to let the library tools run
+/// in a session that has them switched off, for this turn only. It travels
+/// inside the prompt because prompts queue: a flag kept on the runtime would be
+/// overwritten by the next message before this turn starts.
+pub(crate) const KNOWLEDGE_REQUESTED_LINE: &str = "[teamclu:knowledge-requested] The user asked \
+    for team knowledge this turn. Search it before answering; if nothing matches, say so.";
+
+fn with_knowledge_request(prompt: String, metadata_json: &str) -> String {
+    let requested = serde_json::from_str::<serde_json::Value>(metadata_json)
+        .ok()
+        .and_then(|m| m.pointer("/knowledge/requested")?.as_bool())
+        .unwrap_or(false);
+    if requested {
+        format!("{prompt}\n\n{KNOWLEDGE_REQUESTED_LINE}")
+    } else {
+        prompt
+    }
+}
+
 /// Daemon LLM titles overwrite placeholders *and* the frontend first-message
 /// auto-title. Refuse Cron-minted titles and an empty/unknown current title
 /// (cache miss — cron sessions often never land in the local store).
@@ -2049,6 +2071,23 @@ pub(crate) fn is_default_session_title(title: &str) -> bool {
                 && m.bytes().all(|b| b.is_ascii_digit())
         }
         None => false,
+    }
+}
+
+#[cfg(test)]
+mod knowledge_request_tests {
+    use super::with_knowledge_request;
+
+    #[test]
+    fn only_a_message_that_asked_is_marked() {
+        let on = with_knowledge_request("hi".into(), r#"{"knowledge":{"requested":true}}"#);
+        assert!(
+            on.starts_with("hi\n\n[teamclu:knowledge-requested]"),
+            "{on}"
+        );
+        for metadata in ["", "{}", r#"{"knowledge":{"requested":false}}"#] {
+            assert_eq!(with_knowledge_request("hi".into(), metadata), "hi");
+        }
     }
 }
 

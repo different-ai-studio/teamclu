@@ -21,10 +21,11 @@ use crate::config::layout::team_state_dir;
 use crate::sync::oss::crypto::sha256_hex;
 use crate::sync::oss::state::{ForbiddenPaths, LocalSyncState};
 
-pub use extract::{extract_bytes, Extracted};
+pub use extract::{extract_bytes, Extracted, MAX_EXTRACT_BYTES};
 pub use query::{search_index, SearchHit, SearchResponse};
 
-const INDEX_VERSION: u32 = 1;
+/// Bump when extraction changes: files are only re-extracted when they change.
+const INDEX_VERSION: u32 = 2;
 const INDEX_FILE: &str = "documents-index-v1.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -63,7 +64,27 @@ pub fn search_team(team_id: &str, query: &str, limit: usize) -> Result<SearchRes
     Ok(search_index(&index.entries, query, limit))
 }
 
+/// `(path, content hash, extracted text)` of the files on this device whose
+/// path passes `keep`. The caller must still check each path against the
+/// member's catalog.
+#[allow(dead_code)] // Used by `documents.rs`, which integration-test crates do not declare.
+pub fn extracted_texts(
+    team_id: &str,
+    keep: fn(&str) -> bool,
+) -> Result<Vec<(String, String, String)>, String> {
+    Ok(reconcile_team(team_id)?
+        .entries
+        .into_values()
+        .filter(|e| e.materialized && keep(&e.path))
+        .map(|e| (e.path, e.content_hash, e.body))
+        .collect())
+}
+
 pub(crate) fn reconcile_team(team_id: &str) -> Result<IndexFile, String> {
+    // The desktop and an agent can search at the same moment; both rewrite the
+    // index through one temp file.
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if !safe_team_id(team_id) {
         return Err("invalid team id".into());
     }
@@ -254,7 +275,10 @@ fn load_index(path: &Path) -> IndexFile {
     let Ok(bytes) = fs::read(path) else {
         return IndexFile::default();
     };
-    serde_json::from_slice(&bytes).unwrap_or_default()
+    serde_json::from_slice::<IndexFile>(&bytes)
+        .ok()
+        .filter(|index| index.version == INDEX_VERSION)
+        .unwrap_or_default()
 }
 
 fn save_index(path: &Path, index: &IndexFile) -> Result<(), String> {

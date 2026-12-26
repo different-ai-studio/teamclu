@@ -438,4 +438,21 @@ describe('MentionPopover', () => {
     fireEvent.mouseDown(screen.getByText('outside'))
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
+
+  it('offers the library, by either name, only where the composer asks for it', async () => {
+    const onSelectKnowledge = vi.fn()
+    const props = {
+      open: true,
+      onOpenChange: vi.fn(),
+      onSelectMember: vi.fn(),
+      onSelectAgent: vi.fn(),
+    }
+    const { rerender } = render(<MentionPopover {...props} searchQuery="know" />)
+    expect(screen.queryByTestId('mention-knowledge')).toBeNull()
+    rerender(
+      <MentionPopover {...props} searchQuery="know" onSelectKnowledge={onSelectKnowledge} />,
+    )
+    fireEvent.keyDown(document, { key: 'Enter' })
+    expect(onSelectKnowledge).toHaveBeenCalledWith('知识库')
+  })
 })

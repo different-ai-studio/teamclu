@@ -1,3 +1,4 @@
+import { knowledgeRequestMetadata } from '@/lib/knowledge/knowledge-request'
 import { runtimeHintsForAgents } from '@/lib/agent/runtime-state-resolve'
 import { getBackend } from '@/lib/backend'
 import { runtimeStart, setModel } from '@/lib/daemon/teamclu-rpc'
@@ -470,7 +471,7 @@ export async function createSessionWithFirstMessage(
       kind: 'text',
       content: trimmed,
       model: args.modelId ?? null,
-      metadata: { mention_actor_ids: mentionActorIds },
+      metadata: { mention_actor_ids: mentionActorIds, ...knowledgeRequestMetadata(trimmed) },
     })
   } catch (error) {
     sessionFlowError('session_with_first_message.insert_message.failed', error, {

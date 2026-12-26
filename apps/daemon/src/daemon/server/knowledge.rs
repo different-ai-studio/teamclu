@@ -50,10 +50,15 @@ const STALE_DAYS_UPDATED: i64 = 90;
 pub(crate) mod inbox;
 #[path = "knowledge/read.rs"]
 mod read;
+#[cfg(test)]
+#[path = "knowledge/retrieval_eval.rs"]
+mod retrieval_eval;
 #[path = "knowledge/search.rs"]
 mod search;
 #[path = "knowledge/source_ref.rs"]
 mod source_ref;
+#[path = "knowledge/text_match.rs"]
+pub(crate) mod text_match;
 
 pub(super) fn err(code: &str, message: impl Into<String>) -> String {
     json!({ "ok": false, "error": message.into(), "errorCode": code }).to_string()
@@ -202,6 +207,18 @@ pub(super) fn str_field<'a>(payload: &'a Value, key: &str) -> Option<&'a str> {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
+}
+
+/// `offset` for a read: where to resume a page an earlier read cut short.
+pub(crate) fn read_offset(payload: &Value, refs: usize) -> Result<usize, String> {
+    let offset = payload.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+    if offset > 0 && refs != 1 {
+        return Err(err(
+            "invalid_query",
+            "offset continues one page; pass exactly one sourceRef with it",
+        ));
+    }
+    Ok(offset)
 }
 
 /// Run one knowledge command and answer on `reply_tx`.
@@ -693,6 +710,14 @@ fn replace_lenient_yaml_scalar(raw: &str, key: &str, value: &str) -> Option<Stri
 
 // --- health (freshness / coverage) -----------------------------------------
 
+/// Stale pages listed by name; the counts always cover all of them.
+const MAX_STALE_LISTED: usize = 50;
+
+/// `health` for the desktop, which lists the stale pages above the vault tree.
+pub(crate) fn vault_health(team_id: &str) -> String {
+    health(&vault_root(team_id))
+}
+
 fn health(root: &Path) -> String {
     if !root.is_dir() {
         return ok(json!({ "vaultExists": false }));
@@ -703,6 +728,7 @@ fn health(root: &Path) -> String {
     let mut stale_runbook = 0usize;
     let mut stale_updated = 0usize;
     let mut total = 0usize;
+    let mut stale: Vec<(i64, Value)> = Vec::new();
     for (rel, abs) in &files {
         total += 1;
         let Ok(raw) = std::fs::read_to_string(abs) else {
@@ -724,7 +750,18 @@ fn health(root: &Path) -> String {
             updated.as_deref()
         };
         if let Some(d) = date {
-            if days_between(d, &today).map(|n| n > window).unwrap_or(false) {
+            if let Some(days) = days_between(d, &today).filter(|n| *n > window) {
+                let path = rel.to_string_lossy().replace('\\', "/");
+                let title = source_ref::page_title(&raw);
+                stale.push((
+                    days,
+                    json!({
+                        "title": if title.is_empty() { path.clone() } else { title },
+                        "path": path,
+                        "date": d,
+                        "days": days,
+                    }),
+                ));
                 if is_runbook {
                     stale_runbook += 1;
                 } else {
@@ -733,6 +770,13 @@ fn health(root: &Path) -> String {
             }
         }
     }
+    // Longest unattended first.
+    stale.sort_by_key(|(days, _)| std::cmp::Reverse(*days));
+    let stale_pages: Vec<Value> = stale
+        .into_iter()
+        .take(MAX_STALE_LISTED)
+        .map(|(_, page)| page)
+        .collect();
     // Measured against the Wiki, not a directory layout: no team is expected
     // to have any particular hand-written folder.
     let wiki_pages_dir = Path::new(WIKI_DIR).join("pages");
@@ -751,6 +795,7 @@ fn health(root: &Path) -> String {
         "totalPages": total,
         "staleRunbooks": stale_runbook,
         "staleUpdatedPages": stale_updated,
+        "stalePages": stale_pages,
         "coverage": coverage,
         "staleWindowDays": {
             "runbook": STALE_DAYS_RUNBOOK,
@@ -1323,6 +1368,10 @@ mod tests {
         let v: Value = serde_json::from_str(&reply).unwrap();
         assert_eq!(v["ok"], true);
         assert!(v["result"]["staleRunbooks"].as_u64().unwrap() >= 1);
+        let listed = v["result"]["stalePages"].as_array().unwrap();
+        assert_eq!(listed.len(), 1, "{v}");
+        assert_eq!(listed[0]["path"], "40-runbooks/old.md");
+        assert_eq!(listed[0]["date"], "2026-01-01");
         assert_eq!(v["result"]["coverage"]["hasWiki"], false);
     }
 

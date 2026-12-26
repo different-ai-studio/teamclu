@@ -8,14 +8,14 @@ pub fn tool_definitions() -> [Value; 2] {
     [
         json!({
             "name": "document_search",
-            "description": "Search the team's documents library (资料库, documents/), not the knowledge vault and not the workspace. Results are limited to directories this user can read. Cloud-only files are fetched on demand when they are small text files. Returns path, title, snippet, sourceRef, and citation. If nothing matches, tell the user you don't know; do not invent files. After a useful hit, call document_read with its sourceRef before quoting the file.",
+            "description": "Search the team's documents library (资料库, documents/), not the knowledge vault and not the workspace. Results are limited to directories this user can read. Covers text files and the text inside PDF, Word, Excel and PowerPoint files; cloud-only files are fetched on demand within a size limit. Returns path, title, snippet, sourceRef, and citation. skipped lists files whose text was not searched, so an empty result with skipped files is not proof of absence. Files with every term rank first, title hits above body hits; when none has them all, the closest files come back marked partial: true — check those really answer the question. totalMatches says how many matched beyond the ones returned. If nothing matches, tell the user you don't know; do not invent files. After a useful hit, call document_read with its sourceRef before quoting the file.",
             "inputSchema": {
                 "type": "object",
                 "required": ["query"],
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "Free text. Whitespace-separated terms are ANDed."
+                        "description": "A question or keywords, Chinese or English. Spaces between terms are optional."
                     },
                     "limit": {
                         "type": "integer",
@@ -32,7 +32,7 @@ pub fn tool_definitions() -> [Value; 2] {
         }),
         json!({
             "name": "document_read",
-            "description": "Read a few documents-library files previously returned by document_search. Pass sourceRef values or documents/ paths. Cloud-only files are fetched on demand. Oversized and binary files are omitted. Total characters across chunks are hard-capped. Only quote what this tool returns, and cite the document path.",
+            "description": "Read a few documents-library files previously returned by document_search. Pass sourceRef values or documents/ paths. Cloud-only files are fetched on demand. PDF and Office files return their extracted text. Files that are too large or have no text (scans, images) are omitted with a reason. Total characters across chunks are hard-capped: a chunk with truncated: true stops early, and calling again with its sourceRef and offset: nextOffset returns the rest. Only quote what this tool returns, and cite the document path.",
             "inputSchema": {
                 "type": "object",
                 "required": ["sourceRefs"],
@@ -43,6 +43,11 @@ pub fn tool_definitions() -> [Value; 2] {
                         "maxItems": 8,
                         "items": { "type": "string" },
                         "description": "doc:v1:… refs or documents/ paths from document_search."
+                    },
+                    "offset": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Continue a truncated chunk: pass its nextOffset with that one sourceRef."
                     },
                     "maxChars": {
                         "type": "integer",

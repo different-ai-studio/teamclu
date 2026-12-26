@@ -259,6 +259,9 @@ pub struct SessionRoster {
     pub self_agent: Option<SessionRosterSelfAgent>,
     #[serde(default)]
     pub app_context: Option<SessionAppContext>,
+    /// `auto` / `off`. Absent from a Cloud API older than the setting.
+    #[serde(default)]
+    pub knowledge_mode: Option<String>,
     pub items: Vec<SessionRosterEntry>,
 }
 

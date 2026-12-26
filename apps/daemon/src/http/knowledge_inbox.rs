@@ -57,6 +57,18 @@ fn inbox_reply(raw: String) -> Result<Json<Value>, HttpError> {
     Err(map_inbox_error(code, message))
 }
 
+/// `GET /v1/knowledge/health` — page counts and the pages past their freshness
+/// window.
+pub async fn vault_health(principal: Principal) -> Result<Json<Value>, HttpError> {
+    require_scope(&principal, "workspace:read")?;
+    let team_id = active_team_id()?;
+    // Reads every page, so not on the async executor.
+    let raw = tokio::task::spawn_blocking(move || crate::knowledge::vault_health(&team_id))
+        .await
+        .map_err(|e| HttpError::internal(e.to_string()))?;
+    inbox_reply(raw)
+}
+
 /// `GET /v1/knowledge/inbox`
 pub async fn list_inbox(principal: Principal) -> Result<Json<Value>, HttpError> {
     require_scope(&principal, "workspace:read")?;

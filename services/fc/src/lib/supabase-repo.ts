@@ -3883,6 +3883,7 @@ export function createSupabaseBusinessRepository(options) {
       if (patch.summary !== undefined) rest.summary = patch.summary;
       if (patch.archivedAt !== undefined) rest.archived_at = patch.archivedAt;
       if (patch.mode !== undefined) rest.mode = patch.mode;
+      if (patch.knowledgeMode !== undefined) rest.knowledge_mode = patch.knowledgeMode;
       const lockTitle = patch.titleLocked === true && typeof patch.title === "string";
       const generatedTitle = typeof patch.title === "string" && !lockTitle;
 
@@ -4288,7 +4289,7 @@ export function createSupabaseBusinessRepository(options) {
     async listSessionRoster(sessionId) {
       const { data: sessionRow, error: sessionErr } = await supabase
         .from("sessions")
-        .select("id, team_id, title, app_id")
+        .select("id, team_id, title, app_id, knowledge_mode")
         .eq("id", sessionId)
         .maybeSingle();
       if (sessionErr) throw sessionErr;
@@ -4474,6 +4475,7 @@ export function createSupabaseBusinessRepository(options) {
         sessionId,
         callerActorId,
         title: sessionRow.title ?? null,
+        knowledgeMode: sessionRow.knowledge_mode ?? "auto",
         selfAgent,
         appContext,
         items: participantRows.map((seat) => {
