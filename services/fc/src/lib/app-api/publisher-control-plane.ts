@@ -1,5 +1,6 @@
 import { authenticateStageOneService, createStageOneFeature, type StageOneConfig } from './config.js';
 import { buildPublisherSnapshot, readPublisherInventory } from './publisher-snapshot.js';
+import { readStageOneManagementConfig } from './stage-one.js';
 import { assertUuid, type JobLease, type RuntimeJob, type ServiceRpc } from './runtime-types.js';
 
 export const PUBLISHER_BODY_LIMIT = 4096;
@@ -85,13 +86,25 @@ function operationParameters(operation: PublisherOperation, body: Record<string,
 }
 
 export function createStageOnePublisher(env: NodeJS.ProcessEnv, createRpc: () => ServiceRpc): StageOnePublisher | null {
-  // App-scoped QA may record deployment evidence without publishing the shared gateway.
-  if (env.APP_API_STAGE_ONE_APP_ALLOWLIST !== undefined) return null;
   if (env.APP_API_STAGE_ONE_ENABLED !== 'true' || env.APP_API_STAGE_ONE_PUBLISHER_ENABLED === undefined ||
       env.APP_API_STAGE_ONE_PUBLISHER_ENABLED === 'false') return null;
+  // Deployment-only QA stays disconnected from the shared gateway by default.
+  const scoped = env.APP_API_STAGE_ONE_APP_ALLOWLIST !== undefined;
+  const scopedPublication = env.APP_API_STAGE_ONE_SCOPED_PUBLISHER_ENABLED;
+  if (scopedPublication !== undefined && !['true', 'false'].includes(scopedPublication)) {
+    throw Error('Invalid Stage 1 scoped publisher flag');
+  }
+  if (scoped && scopedPublication !== 'true') return null;
   if (env.APP_API_STAGE_ONE_PUBLISHER_ENABLED !== 'true') throw Error('Invalid Stage 1 publisher flag');
+  const appAllowlist = readStageOneManagementConfig(env)?.appAllowlist;
+  if (scopedPublication === 'true' && !appAllowlist?.size) {
+    throw Error('Stage 1 scoped publisher requires a nonempty App allowlist');
+  }
   return createStageOneFeature(env, (config: StageOneConfig) => {
     const inventory = readPublisherInventory(env.APP_API_STAGE_ONE_PUBLISHER_INVENTORY, config.environmentId);
+    if (appAllowlist && [...inventory.keys()].some(appId => !appAllowlist.has(appId))) {
+      throw Error('Stage 1 publisher inventory exceeds the App allowlist');
+    }
     return {
       acceptsBearer(authorization) {
         try {
@@ -120,7 +133,7 @@ export function createStageOnePublisher(env: NodeJS.ProcessEnv, createRpc: () =>
               p_environment_id: identity.environmentId, p_job_id: id, p_generation: generation, p_lease_token: lease_token,
             });
             if (rows === null) return failure(409);
-            const projection = buildPublisherSnapshot(identity, generation, rows, inventory, env);
+            const projection = buildPublisherSnapshot(identity, generation, rows, inventory, env, appAllowlist);
             if (operation === 'snapshot') return { status: 200, body: projection };
             if (projection.snapshot.snapshotHash !== args.p_snapshot_hash) return failure(409);
           }

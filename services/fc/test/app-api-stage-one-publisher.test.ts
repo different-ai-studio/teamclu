@@ -176,3 +176,36 @@ test('App-scoped QA never serves publisher operations even when publisher is ena
     assert.equal(h.factoryCalls(), 0);
   }
 });
+
+test('explicit scoped publication enrolls only listed participants and rejects broad configuration', async () => {
+  const outsider = uuid(99);
+  const scopedEnv = {
+    ...env,
+    APP_API_STAGE_ONE_SCOPED_PUBLISHER_ENABLED: 'true',
+    APP_API_STAGE_ONE_APP_ALLOWLIST: [caller, target].join(','),
+  };
+  for (const allowlist of [undefined, '', 'malformed']) {
+    assert.throws(() => harness(undefined, { ...scopedEnv, APP_API_STAGE_ONE_APP_ALLOWLIST: allowlist }), /allowlist|ALLOWLIST/);
+  }
+  assert.throws(() => harness(undefined, {
+    ...scopedEnv,
+    APP_API_STAGE_ONE_PUBLISHER_INVENTORY: JSON.stringify({ [outsider]: { gatewayHost, upstreamOrigin } }),
+  }), /inventory exceeds/);
+
+  const rows = {
+    routes: [{ ...routeRow, callerAppIds: [outsider, caller] }, { ...routeRow, targetAppId: outsider }],
+    callers: [callerRow, {
+      ...callerRow, id: uuid(98), username: `app-${uuid(98)}`, appId: outsider,
+      secretKind: `app_api_caller:${environmentId}:${outsider}:v1`, ciphertext: 'must-not-be-opened',
+    }],
+  };
+  const projection = harness(name => name.endsWith('_snapshot') ? rows : true, scopedEnv);
+  const result = await projection.request('snapshot', { ...base, ...lease });
+  assert.equal(result.status, 200);
+  const { snapshot, signingKeys } = await result.json();
+  assert.deepEqual(snapshot.routes.map((route: { callerAppIds: string[] }) => route.callerAppIds), [[caller]]);
+  assert.deepEqual(snapshot.callers.map((row: { appId: string }) => row.appId), [caller]);
+  assert.deepEqual(signingKeys.map((key: { appId: string }) => key.appId), [target]);
+  const prepared = await projection.request('prepare', { ...base, ...lease, snapshotHash: snapshot.snapshotHash });
+  assert.equal(prepared.status, 200);
+});

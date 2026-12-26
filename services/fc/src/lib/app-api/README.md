@@ -32,7 +32,7 @@ response. SQL continues to enforce current App admin access and same-team
 constraints. Only listed Apps use Stage 1 archive reservations or enrollment
 during deployment. Finalize keeps the archive key stored by an attempt even
 if its App is removed from the list while the build runs. Setting the list
-disables the shared publisher feed even if its enable flag is set.
+disables the publisher feed unless scoped publication is explicitly enabled.
 
 - `GET /v1/apps/{appId}/internal-api/routes?environmentId=...`
 - `PUT /v1/apps/{appId}/internal-api/routes/{routeId}` with `Idempotency-Key`
@@ -85,8 +85,12 @@ through these endpoints.
 
 ## Publisher feed
 
-The feed registers only when `APP_API_STAGE_ONE_ENABLED=true` and
-`APP_API_STAGE_ONE_PUBLISHER_ENABLED=true` with the App allowlist unset. It uses
+The feed requires `APP_API_STAGE_ONE_ENABLED=true` and
+`APP_API_STAGE_ONE_PUBLISHER_ENABLED=true`. With an App allowlist, it also
+requires `APP_API_STAGE_ONE_SCOPED_PUBLISHER_ENABLED=true` and a nonempty list.
+Scoped mode rejects inventory targets outside that list and drops unlisted
+callers before opening credentials. Set it only for a dedicated gateway and
+publisher environment. The feed uses
 `APP_API_GATEWAY_ENVIRONMENT_ID`, `APP_API_RUNTIME_SERVICE_ID`, and
 `APP_API_RUNTIME_SERVICE_TOKEN` from trusted Cloud API configuration. The token
 is a canonical base64url encoding of at least 32 bytes. Credential decryption
