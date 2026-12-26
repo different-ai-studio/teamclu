@@ -335,6 +335,7 @@ interface State {
     mentioned: boolean;
   }) => void;
   clearSessionAttention: (sessionId: string) => void;
+  refreshAfterReconnect: () => Promise<void>;
   /**
    * Inbox debounce flush. Never switches `listKind`. Reloads the visible kind
    * when `kinds` omits a filter or includes it; soft-fetches attention for
@@ -598,9 +599,12 @@ async function loadFirstPageForTeam(
   set: (partial: Partial<State>) => void,
   get: () => State,
 ): Promise<void> {
-  // True once a newer first-page run has started. Checked after every await,
-  // before every write.
-  const superseded = () => generation !== firstPageGeneration;
+  // A sign-out or team change can precede the next first-page request.
+  const userId = useAuthStore.getState().session?.user.id;
+  const superseded = () =>
+    generation !== firstPageGeneration ||
+    useAuthStore.getState().session?.user.id !== userId ||
+    useCurrentTeamStore.getState().team?.id !== teamId;
 
   // Team switch: the rows on screen belong to the team being left. Drop them
   // before the fetch rather than after, so the list never shows another team's
@@ -943,6 +947,15 @@ export const useSessionListStore = create<State>((set, get) => ({
       };
     });
   },
+  refreshAfterReconnect: async () => {
+    if (!useAuthStore.getState().session || !useCurrentTeamStore.getState().team) return;
+    // Missed inbox pings can affect any kind. Fetch the visible page now and
+    // invalidate the others for their next selection. A pre-disconnect page
+    // cannot satisfy this refresh, even for the same team and kind.
+    get().markKindStale();
+    firstPageInFlightScope = null;
+    await get().loadFirstPage();
+  },
   refreshAfterInbox: async (kinds) => {
     const teamId = resolveScopeTeamId(get().scopeTeamId);
     if (!teamId) return;
@@ -1032,7 +1045,7 @@ export const useSessionListStore = create<State>((set, get) => ({
       return;
     }
 
-    const requestScope = `${teamId}:${kind}`;
+    const requestScope = `${session.user.id}:${teamId}:${kind}`;
     if (firstPageInFlight && firstPageInFlightScope === requestScope) {
       return firstPageInFlight;
     }
