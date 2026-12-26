@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { User, Sparkles, Loader2, MessageSquare } from 'lucide-react'
+import { BookOpen, User, Sparkles, Loader2, MessageSquare } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
 import { useSessionSelectionStore } from '@/stores/session-selection-store'
@@ -37,6 +37,8 @@ interface MentionPopoverProps {
   engagedAgentIds?: readonly string[]
   onSelectMember: (person: MentionedPerson, options?: MemberMentionSelectOptions) => void
   onSelectAgent: (agent: AttachedAgent) => void
+  /** Offers `@知识库`, inserting the given label. Omit to leave it out. */
+  onSelectKnowledge?: (label: string) => void
   onBack?: () => void
 }
 
@@ -49,7 +51,9 @@ type ParticipantRow = {
 /** `external` selects like a member — it is a person, not a runtime — so the
  *  composer keeps one insertion path for humans. Where they differ is what the
  *  mention *does*: the daemon pushes the message out to that person's chat. */
-type MentionItem = ParticipantRow & { itemType: 'member' | 'agent' | 'external' }
+type MentionItem =
+  | (ParticipantRow & { itemType: 'member' | 'agent' | 'external' })
+  | { itemType: 'knowledge'; display_name: string }
 
 type PopoverStep = 'browse' | 'confirm'
 
@@ -125,6 +129,7 @@ export function MentionPopover({
   engagedAgentIds,
   onSelectMember,
   onSelectAgent,
+  onSelectKnowledge,
   onBack,
 }: MentionPopoverProps) {
   const { t } = useTranslation()
@@ -192,13 +197,22 @@ export function MentionPopover({
     () => filtered.filter(r => r.actor_type === 'external'),
     [filtered],
   )
+  const knowledgeLabel = t('chat.mentionKnowledge', '知识库')
+  const showKnowledge =
+    Boolean(onSelectKnowledge) &&
+    [knowledgeLabel, '知识库', 'knowledge'].some((name) =>
+      name.toLowerCase().includes(searchQuery.toLowerCase()),
+    )
   const allItems = React.useMemo<MentionItem[]>(
     () => [
       ...members.map(m => ({ ...m, itemType: 'member' as const })),
       ...agents.map(a => ({ ...a, itemType: 'agent' as const })),
       ...externals.map(e => ({ ...e, itemType: 'external' as const })),
+      ...(showKnowledge
+        ? [{ itemType: 'knowledge' as const, display_name: knowledgeLabel }]
+        : []),
     ],
-    [members, agents, externals],
+    [members, agents, externals, showKnowledge, knowledgeLabel],
   )
 
   allItemsRef.current = allItems
@@ -249,6 +263,12 @@ export function MentionPopover({
   }, [])
 
   const handleSelect = React.useCallback((item: MentionItem) => {
+    if (item.itemType === 'knowledge') {
+      onSelectKnowledge?.(item.display_name)
+      resetConfirmState()
+      onOpenChange(false)
+      return
+    }
     if (item.itemType === 'member' || item.itemType === 'external') {
       const person = { id: item.id, name: item.display_name }
       if (needsAgentClearConfirm) {
@@ -266,6 +286,7 @@ export function MentionPopover({
     beginMemberConfirm,
     finalizeMember,
     onSelectAgent,
+    onSelectKnowledge,
     onOpenChange,
     resetConfirmState,
   ])
@@ -362,7 +383,7 @@ export function MentionPopover({
 
   const showLoading = loading && sessionParticipants === undefined
   const showError = Boolean(loadError)
-  const isEmpty = !showLoading && !showError && filtered.length === 0
+  const isEmpty = !showLoading && !showError && allItems.length === 0
   let currentIndex = 0
   const agentName = engagedAgent?.displayName ?? ''
   const memberName = pendingMember?.name ?? ''
@@ -553,6 +574,31 @@ export function MentionPopover({
                 )
               })}
             </>
+          )}
+          {showKnowledge && (
+            <div
+              data-index={currentIndex}
+              data-testid="mention-knowledge"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => handleSelect({ itemType: 'knowledge', display_name: knowledgeLabel })}
+              onMouseEnter={() => {
+                const index = allItems.length - 1
+                setHighlightedIndex(index)
+                highlightedIndexRef.current = index
+              }}
+              className={cn(
+                'flex items-center gap-2 rounded-sm px-2 py-1.5 cursor-pointer select-none transition-colors',
+                highlightedIndex === allItems.length - 1
+                  ? 'bg-accent text-accent-foreground'
+                  : 'text-foreground hover:bg-accent/50',
+              )}
+            >
+              <BookOpen className="h-4 w-4 text-muted-foreground shrink-0" />
+              <span className="text-xs font-medium truncate flex-1">{knowledgeLabel}</span>
+              <span className="text-[10px] text-faint shrink-0">
+                {t('chat.mentionKnowledgeHint', '这条消息查团队知识')}
+              </span>
+            </div>
           )}
         </div>
       )}

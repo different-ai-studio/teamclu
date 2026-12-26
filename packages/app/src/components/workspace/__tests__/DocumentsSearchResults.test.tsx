@@ -107,6 +107,15 @@ describe('DocumentsSearchResults', () => {
     })
   })
 
+  it('does not claim there is no match while files are still being read', async () => {
+    h.searchDocuments.mockResolvedValue({ results: [], indexed: 3, indexing: true, query: '没有' })
+    render(
+      <DocumentsSearchResults teamId="team-1" documentsRoot="/sync/documents" query="没有" />,
+    )
+    expect(await screen.findByTestId('documents-search-indexing')).toBeTruthy()
+    expect(screen.queryByTestId('documents-search-empty')).toBeNull()
+  })
+
   it('shows an error state when search fails', async () => {
     h.searchDocuments.mockRejectedValue(new Error('daemon offline'))
     render(

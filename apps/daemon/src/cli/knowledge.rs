@@ -34,13 +34,13 @@ pub struct KnowledgeArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum KnowledgeAction {
-    /// Search the vault. Every word must appear in a page's title or body;
-    /// title hits first. Nothing found means the vault does not say — do not
-    /// invent an answer.
+    /// Search the vault with a question or keywords. Pages with every term come
+    /// first; hits marked `partial` are only the closest there are. Nothing found means
+    /// the vault does not say — do not invent an answer.
     ///
     /// Example: amuxd knowledge search 渠道 接入 --limit 5
     Search {
-        /// Words to look for (all of them).
+        /// A question, or words to look for.
         #[arg(required = true, num_args = 1..)]
         query: Vec<String>,
         /// Max hits, 1 to 8 (default 8).
@@ -60,6 +60,9 @@ pub enum KnowledgeAction {
         /// Cap on characters across everything returned (default 8000).
         #[arg(long)]
         max_chars: Option<u32>,
+        /// Continue a truncated result: its nextOffset, with that one ref.
+        #[arg(long)]
+        offset: Option<u64>,
     },
     /// The review inbox: pages proposed for the vault.
     #[command(subcommand)]
@@ -72,12 +75,13 @@ pub enum KnowledgeAction {
 
 #[derive(Subcommand, Debug)]
 pub enum DocumentsAction {
-    /// Search documents this member can read. Every word must appear in the
-    /// path, title, or body. Cloud-only text files are fetched first.
+    /// Search documents this member can read, including the text of PDF and
+    /// Office files. Cloud-only files are fetched first, within a size limit;
+    /// `skipped` lists files whose text was not searched.
     ///
     /// Example: amuxd knowledge documents search 年假 --path-prefix handbook/
     Search {
-        /// Words to look for (all of them).
+        /// A question, or words to look for.
         #[arg(required = true, num_args = 1..)]
         query: Vec<String>,
         /// Max hits, 1 to 8 (default 8).
@@ -97,6 +101,9 @@ pub enum DocumentsAction {
         /// Cap on characters across everything returned (default 8000).
         #[arg(long)]
         max_chars: Option<u32>,
+        /// Continue a truncated result: its nextOffset, with that one ref.
+        #[arg(long)]
+        offset: Option<u64>,
     },
 }
 
@@ -188,12 +195,19 @@ fn request(action: &KnowledgeAction) -> Result<Value, Usage> {
                 put("pathPrefix", json!(prefix));
             }
         }
-        KnowledgeAction::Documents(DocumentsAction::Read { refs, max_chars }) => {
+        KnowledgeAction::Documents(DocumentsAction::Read {
+            refs,
+            max_chars,
+            offset,
+        }) => {
             put("cmd", json!("documents"));
             put("action", json!("read"));
             put("sourceRefs", json!(refs));
             if let Some(n) = max_chars {
                 put("maxChars", json!(n));
+            }
+            if let Some(n) = offset {
+                put("offset", json!(n));
             }
         }
         KnowledgeAction::Search {
@@ -208,11 +222,18 @@ fn request(action: &KnowledgeAction) -> Result<Value, Usage> {
                 put("pathPrefix", json!(prefix));
             }
         }
-        KnowledgeAction::Read { refs, max_chars } => {
+        KnowledgeAction::Read {
+            refs,
+            max_chars,
+            offset,
+        } => {
             put("action", json!("read"));
             put("sourceRefs", json!(refs));
             if let Some(n) = max_chars {
                 put("maxChars", json!(n));
+            }
+            if let Some(n) = offset {
+                put("offset", json!(n));
             }
         }
         KnowledgeAction::Inbox(InboxAction::Ls) => put("action", json!("inbox_list")),

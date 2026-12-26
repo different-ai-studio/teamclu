@@ -39,6 +39,7 @@ function world(opts: { currentPhone?: string; writeStatus?: number; noOtherAppro
   const sessionEvents: SessionApprovalEvent[] = [];
   let failSessionPost = false;
   let finishCalls = 0;
+  const due = new Set<string>();
   const store: ApprovalStore = {
     callerIdentity: async () => caller,
     isTeamAdmin: async () => false,
@@ -111,6 +112,8 @@ function world(opts: { currentPhone?: string; writeStatus?: number; noOtherAppro
       rows.set(id, { ...r, status, result_summary: result });
       return true;
     },
+    takeDueNotices: async () => [...due].map((id) => rows.get(id)!),
+    ackNotice: async (id) => void due.delete(id),
   };
   const send = async (req: OutboundRequest) => {
     if (req.method === "GET") return { status: 200, body: JSON.stringify({ phone }), truncated: false };
@@ -129,6 +132,11 @@ function world(opts: { currentPhone?: string; writeStatus?: number; noOtherAppro
   });
   return {
     service, rows, writes, rejectCalls, sessionEvents,
+    due,
+    expire: (id: string) => {
+      rows.set(id, { ...rows.get(id)!, status: "expired" });
+      due.add(id);
+    },
     failNextSessionPost: () => { failSessionPost = true; },
     as: (who: keyof typeof people) => (caller = people[who]),
     changePhone: (p: string) => (phone = p),
@@ -342,4 +350,29 @@ test("a finish error after a stale re-read does not record the request as failed
   assert.equal(w.writes.length, 0);
   assert.notEqual(done.status, "failed");
   assert.notEqual(w.rows.get(request.id)!.status, "failed");
+});
+
+test("a request that expired unattended is announced once and wakes the agent", async () => {
+  const w = world();
+  const { request } = await w.service.submit(TEAM, submitBody);
+  w.expire(request.id);
+  await w.service.deliverDueNotices();
+  await w.service.deliverDueNotices();
+  assert.equal(w.sessionEvents.length, 2);
+  assert.equal(w.sessionEvents[1].request.status, "expired");
+  assert.equal(w.sessionEvents[1].wake, true);
+});
+
+test("a notice that cannot be posted stays due and does not hold up the others", async () => {
+  const w = world();
+  const first = (await w.service.submit(TEAM, submitBody)).request.id;
+  const second = (await w.service.submit(TEAM, submitBody)).request.id;
+  w.expire(first);
+  w.expire(second);
+  w.failNextSessionPost();
+  await w.service.deliverDueNotices();
+  assert.deepEqual([...w.due], [first]);
+  await w.service.deliverDueNotices();
+  assert.equal(w.due.size, 0);
+  assert.equal(w.sessionEvents.length, 4);
 });

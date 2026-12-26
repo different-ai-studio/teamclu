@@ -236,6 +236,7 @@ function contractRepo() {
     async patchSession(sessionId, patch) {
       const s = sessionStore.find(s => s.id === sessionId);
       if (!s) return null;
+      if (patch.knowledgeMode !== undefined) (s as any).knowledgeMode = patch.knowledgeMode;
       if (patch.title === undefined) return s;
       const next = applySessionTitlePatch(s, patch);
       s.title = next.title;

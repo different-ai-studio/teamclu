@@ -3,6 +3,7 @@ import { createApp, createDeploymentReceiptHandoffApp } from "./app.js";
 import { readDeploymentReceiptHandoffConfig } from "./lib/routes/app-api-deployment-receipt-handoff.js";
 import { createStageOnePublisher } from "./lib/app-api/publisher-control-plane.js";
 import { makeStageOnePublisherRpc } from "./lib/supabase-repo/app-api-stage-one-publisher.js";
+import { startApprovalNotices } from "./lib/approvals/notice-runtime.js";
 import { startLowBalanceAlertDrain } from "./lib/low-balance-alert-runtime.js";
 import {
   makeBusinessRepoFactory,
@@ -64,3 +65,4 @@ try {
 }
 
 startLowBalanceAlertDrain();
+startApprovalNotices();

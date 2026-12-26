@@ -2,11 +2,13 @@
 //!
 //! Path-locked to the vault. No index. `maxChars` is a hard budget across all
 //! returned chunks so a single tool call cannot dump the vault into context.
+//! A chunk cut by that budget says so (`truncated`) and carries `nextOffset`;
+//! pass it back as `offset` to read on.
 
 use serde_json::{json, Value};
 
 use super::source_ref::{decode_source_ref, extract_section, page_title};
-use super::{err, ok, resolve_in_vault, str_field};
+use super::{err, ok, read_offset, resolve_in_vault, str_field, text_match};
 
 const DEFAULT_MAX_CHARS: usize = 8000;
 const HARD_MAX_CHARS: usize = 12_000;
@@ -29,6 +31,11 @@ pub(super) fn read(root: &std::path::Path, payload: &Value) -> String {
         .map(|n| n as usize)
         .unwrap_or(DEFAULT_MAX_CHARS)
         .clamp(1, HARD_MAX_CHARS);
+
+    let offset = match read_offset(payload, refs.len()) {
+        Ok(n) => n,
+        Err(e) => return e,
+    };
 
     let mut chunks = Vec::new();
     let mut omitted = Vec::new();
@@ -59,12 +66,12 @@ pub(super) fn read(root: &std::path::Path, payload: &Value) -> String {
             omitted.push(json!({ "sourceRef": raw, "reason": "budget" }));
             continue;
         }
-        let body = if section.chars().count() > remaining {
-            section.chars().take(remaining).collect::<String>()
-        } else {
-            section
-        };
-        used += body.chars().count();
+        let part = text_match::slice(&section, offset, remaining);
+        if part.text.is_empty() && offset > 0 {
+            omitted.push(json!({ "sourceRef": raw, "reason": "past_end" }));
+            continue;
+        }
+        used += part.text.chars().count();
         let title = {
             let t = page_title(&content);
             if t.is_empty() {
@@ -78,7 +85,10 @@ pub(super) fn read(root: &std::path::Path, payload: &Value) -> String {
             "path": path,
             "title": title,
             "heading": heading,
-            "content": body,
+            "content": part.text,
+            "truncated": part.next_offset.is_some(),
+            "nextOffset": part.next_offset,
+            "totalChars": part.total_chars,
             "contentHash": crate::sync::oss::crypto::sha256_hex(content.as_bytes()),
         }));
     }
@@ -176,5 +186,43 @@ mod tests {
         );
         let content = v["result"]["chunks"][0]["content"].as_str().unwrap();
         assert!(content.chars().count() <= 8, "{content}");
+    }
+
+    #[test]
+    fn a_page_cut_short_says_so_and_can_be_continued() {
+        let tmp = vault();
+        let page = |extra: Value| {
+            let mut p = json!({ "sourceRefs": ["40-runbooks/payment.md"] });
+            p.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            run(tmp.path(), p)["result"]["chunks"][0].clone()
+        };
+        let whole = page(json!({}));
+        assert_eq!(whole["truncated"], false);
+        assert_eq!(whole["nextOffset"], Value::Null);
+
+        let first = page(json!({ "maxChars": 8 }));
+        assert_eq!(first["truncated"], true);
+        assert_eq!(first["totalChars"], whole["totalChars"]);
+        let rest = page(json!({ "offset": first["nextOffset"] }));
+        assert_eq!(
+            format!(
+                "{}{}",
+                first["content"].as_str().unwrap(),
+                rest["content"].as_str().unwrap()
+            ),
+            whole["content"].as_str().unwrap()
+        );
+    }
+
+    #[test]
+    fn an_offset_needs_exactly_one_ref() {
+        let tmp = vault();
+        let v = run(
+            tmp.path(),
+            json!({ "sourceRefs": ["a.md", "b.md"], "offset": 5 }),
+        );
+        assert_eq!(v["errorCode"], "invalid_query", "{v}");
     }
 }

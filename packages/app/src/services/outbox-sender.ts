@@ -25,6 +25,7 @@ import {
   sessionFlowLog,
   summarizeText,
 } from "@/lib/session/session-flow-log";
+import { knowledgeRequestMetadata } from "@/lib/knowledge/knowledge-request";
 import { bumpSessionListLastMessage } from "@/lib/session/session-list-preview";
 import { maybeAutoTitleSessionFromFirstMessage } from "@/lib/session/session-auto-title";
 import { useSessionListStore } from "@/stores/session-list-store";
@@ -48,6 +49,7 @@ function buildOutgoingMetadata(entry: OutboxEntry): Record<string, unknown> {
   const displayMentionActorIds = entry.displayMentionActorIds ?? [];
   return {
     mention_actor_ids: entry.mentionActorIds,
+    ...knowledgeRequestMetadata(entry.content),
     ...(displayMentionActorIds.length > 0
       ? { display_mention_actor_ids: displayMentionActorIds }
       : {}),

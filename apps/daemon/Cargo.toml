@@ -68,6 +68,9 @@ include_dir = "0.7"
 notify = { version = "8", features = ["macos_fsevent"] }
 # Archive unpack for team-skill packs (runtime/team_skills.rs)
 zip = { version = "9", default-features = false, features = ["deflate"] }
+# PDF text layer for 资料库 search (`documents_search/extract.rs`): Chinese PDFs
+# store glyph ids, which need the font's ToUnicode map to become text.
+lopdf = { version = "0.48", default-features = false }
 # Runtime, not just tests: the team-skills reconcile unpacks each archive into a
 # staging dir before swapping it over the installed pack.
 tempfile = "3"

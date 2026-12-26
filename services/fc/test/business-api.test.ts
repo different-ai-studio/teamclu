@@ -1199,6 +1199,28 @@ test("PATCH /v1/sessions/:sessionId is 404 when the session is missing", async (
   assert.equal(response.statusCode, 404);
 });
 
+test("PATCH knowledgeMode accepts auto and off only", async () => {
+  const repo = fakeRepo();
+  const patch = (knowledgeMode: unknown) => handleBusinessApiRequest({
+    httpMethod: "PATCH",
+    path: "/v1/sessions/session-1",
+    headers: { Authorization: "Bearer token" },
+    body: JSON.stringify({ knowledgeMode }),
+  }, { createRepository: () => repo });
+  assert.equal((await patch("off")).statusCode, 200);
+  assert.deepEqual(repo.calls.at(-1), {
+    method: "patchSession",
+    sessionId: "session-1",
+    patch: { knowledgeMode: "off" },
+  });
+  for (const bad of ["on", "", null, true]) {
+    const refused = await patch(bad);
+    assert.equal(refused.statusCode, 400);
+    assert.equal(JSON.parse(refused.body).error.code, "validation_failed");
+  }
+  assert.equal(repo.calls.filter((call) => call.method === "patchSession").length, 1);
+});
+
 test("PATCH generated title does not replace a title locked by a person", async () => {
   const repo = fakeRepo();
   const locked = await handleBusinessApiRequest({

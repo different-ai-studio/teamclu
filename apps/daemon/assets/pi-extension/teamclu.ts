@@ -3,8 +3,8 @@
  *
  * Shipped inside amuxd (include_str!), materialized to
  * `~/.amuxd/pi/extensions/teamclu.ts` at pi spawn and loaded via `-e <path>`.
- * `readonly-allow.mjs` is materialized beside it; this file imports that
- * allowlist, so the two files must stay in the same directory.
+ * `readonly-allow.mjs` and `knowledge-gate.mjs` are materialized beside it;
+ * this file imports them, so they must stay in the same directory.
  *
  * ## Env contract (set by amuxd `pi_rpc/process.rs` at spawn)
  *
@@ -67,7 +67,14 @@
 import * as fs from "node:fs";
 import * as http from "node:http";
 import * as path from "node:path";
+import {
+  createKnowledgeGate,
+  KNOWLEDGE_OFF_PROMPT,
+  messageText,
+  withoutKnowledgeMark,
+} from "./knowledge-gate.mjs";
 import { isReadonlyAutoAllowed } from "./readonly-allow.mjs";
+import { withShellSession } from "./shell-session.mjs";
 import {
   headersHaveAuthorization,
   isMcpUnauthorized,
@@ -215,7 +222,9 @@ const SESSION_SCOPED_TOOLS = new Set([
 ]);
 
 const KNOWLEDGE_VAULT_PROMPT =
-  "Team knowledge is a Markdown vault whose main body is a Wiki compiled from the team's documents. For any question about the team's knowledge, knowledge_read wiki/index.md first (maxChars 12000), then knowledge_read the listed pages or knowledge_search with pathPrefix wiki/. Pages elsewhere in the vault are written by hand: search them when the Wiki does not answer, and when they disagree with the Wiki, the Wiki wins. For a source file in the documents library (资料库), use document_search then document_read; those tools enforce directory ACL and fetch cloud-only files. Cite the document path they return. Only treat knowledge_read or document_read content as fact; if nothing matches, say you do not know. Never write under wiki/ — it is rebuilt from documents. Do not read documents/, team-documents/, or team-knowledge/ with file tools.";
+  "Team knowledge is a Markdown vault whose main body is a Wiki compiled from the team's documents. For any question about the team's knowledge, knowledge_read wiki/index.md first (maxChars 12000), then knowledge_read the listed pages or knowledge_search with pathPrefix wiki/. Pages elsewhere in the vault are written by hand: search them when the Wiki does not answer, and when they disagree with the Wiki, the Wiki wins. Search with the subject's own words (年假申请, not a whole question); a result marked partial only matches some of them, so check it fits before using it. When a read says truncated, call it again with offset set to nextOffset before you say something is not there. For a source file in the documents library (资料库), use document_search then document_read; those tools enforce directory ACL, cover the text of PDF and Office files, and fetch cloud-only files. Cite the document path they return. Only treat knowledge_read or document_read content as fact; if nothing matches, say you do not know. Never write under wiki/ — it is rebuilt from documents. Do not read documents/, team-documents/, or team-knowledge/ with file tools.";
+
+const knowledgeGate = createKnowledgeGate();
 
 const TEAM_LIBRARY_FILE_TOOLS = new Set([
   "read",
@@ -561,7 +570,9 @@ async function fetchSessionPromptAppend(backendSessionId: string): Promise<strin
       rosterResolved?: boolean;
       rosterVersion?: string;
       rosterUnchanged?: boolean;
+      knowledgeMode?: string | null;
     };
+    knowledgeGate.setMode(sessionId, body?.knowledgeMode);
     const version = String(body?.rosterVersion ?? "").trim();
     // Same roster: keep the bytes already injected. A freshly built append can
     // differ in the app-workspace snapshot even when the seats did not, and
@@ -2131,7 +2142,7 @@ const TITLE_FOLLOW_MARKER = "Reply only to the user prompt that follows.]";
 const TITLE_END_CONTEXT_MARKER = "[End context]";
 
 function userPromptForTitle(raw: string): string {
-  let text = raw;
+  let text = withoutKnowledgeMark(raw);
   const endCtx = text.lastIndexOf(TITLE_END_CONTEXT_MARKER);
   if (endCtx >= 0) {
     text = text.slice(endCtx + TITLE_END_CONTEXT_MARKER.length);
@@ -2356,7 +2367,14 @@ export default async function (pi: ExtensionAPI) {
         ? await fetchSessionPromptAppend(backendSessionId)
         : undefined;
 
-      const extra = [append, KNOWLEDGE_VAULT_PROMPT].filter(Boolean).join("\n\n");
+      knowledgeGate.onUserMessage(backendSessionId, event.prompt);
+      const extra = [
+        append,
+        KNOWLEDGE_VAULT_PROMPT,
+        knowledgeGate.isOff(backendSessionId) ? KNOWLEDGE_OFF_PROMPT : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n");
       if (base === original && !extra) return undefined;
 
       const systemPrompt = extra ? (base ? `${base}\n\n${extra}` : extra) : base;
@@ -2370,8 +2388,27 @@ export default async function (pi: ExtensionAPI) {
     }
   });
 
+  // A message sent while the agent is answering is steered into the running
+  // turn. pi fires no before_agent_start for it, only this.
+  pi.on("message_start", async (event, ctx) => {
+    if (event.message?.role !== "user") return;
+    try {
+      knowledgeGate.onUserMessage(backendSessionIdFromContext(ctx), messageText(event.message));
+    } catch (e) {
+      if (!isStaleExtensionCtxError(e)) throw e;
+    }
+  });
+
   pi.on("tool_call", async (event, ctx) => {
     try {
+      // Before the ownTools shortcut: the library tools are ours.
+      const knowledgeBlock = knowledgeGate.refusal(
+        backendSessionIdFromContext(ctx),
+        normalizeSessionScopedToolName(event.toolName),
+        event.input ?? {},
+      );
+      if (knowledgeBlock) return { block: true, reason: knowledgeBlock };
+
       if (ownTools.has(event.toolName)) return undefined;
 
       const libraryBlock = teamLibraryToolBlock(event.toolName, event.input ?? {});
@@ -2418,6 +2455,24 @@ export default async function (pi: ExtensionAPI) {
       }
       throw e;
     }
+  });
+
+  // -- Shell session ----------------------------------------------------------
+  // A second handler, after the gate: the person approves, and "always" rules
+  // match, the command as the model wrote it. A blocked call never gets here.
+  pi.on("tool_call", async (event, ctx) => {
+    if (!SHELL_TOOLS.has(event.toolName) || !event.input) return undefined;
+    try {
+      event.input.command = withShellSession(
+        event.toolName,
+        event.input.command,
+        backendSessionIdFromContext(ctx),
+      );
+    } catch (e) {
+      if (!isStaleExtensionCtxError(e)) throw e;
+      console.error(`[teamclu] shell session skipped stale ctx: ${e}`);
+    }
+    return undefined;
   });
 
   // -- Cloud-token redaction --------------------------------------------------

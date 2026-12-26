@@ -1116,6 +1116,13 @@ paths:
                     generated title omits this field and is applied only
                     while the row is unlocked (`UPDATE ... WHERE id = $1 AND
                     title_locked = false`). The lock is not cleared.
+                knowledgeMode:
+                  type: string
+                  enum: ["auto", "off"]
+                  description: |
+                    `off` stops this session's agents from searching or reading
+                    the team library, except on a turn whose message carries
+                    `metadata.knowledge.requested = true`.
                 mode:
                   type: string
                   enum: [solo, collab, control]
@@ -15529,6 +15536,13 @@ components:
             Present on PATCH when `title` was sent. False when a generated
             title was refused because `title_locked` is already true. The
             response `title` is the title still stored.
+        knowledgeMode:
+          type: string
+          enum: ["auto", "off"]
+          description: |
+            Whether agents in this session may look things up in the team
+            library. Present on single-session responses, absent from lists;
+            absent means `auto`.
         mode:
           type: string
           enum: [solo, collab, control]
@@ -16566,6 +16580,10 @@ components:
             - string
             - "null"
           description: Session title for async context anchoring.
+        knowledgeMode:
+          type: string
+          enum: ["auto", "off"]
+          description: The session's `knowledgeMode`. Absent means `auto`.
         selfAgent:
           type:
             - object

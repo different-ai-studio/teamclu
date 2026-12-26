@@ -535,6 +535,7 @@ pub fn run() {
             commands::kb_maintainer::kb_maintainer_discover,
             commands::kb_maintainer::kb_maintainer_list_local_documents,
             commands::kb_maintainer::kb_maintainer_imported_source_paths,
+            commands::kb_maintainer::kb_maintainer_source_changes,
             commands::kb_maintainer::kb_maintainer_upload_checkpoint,
             commands::kb_maintainer::kb_maintainer_ack_checkpoint,
             commands::kb_maintainer::kb_maintainer_local_checkpoint_status,

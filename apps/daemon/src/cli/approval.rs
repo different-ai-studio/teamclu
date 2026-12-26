@@ -48,6 +48,26 @@ pub enum ApprovalAction {
     Show { id: String },
 }
 
+/// The conversation this command runs in, as the pi extension and amuxd put it
+/// in the environment. `None` outside an agent's shell, or under an older
+/// extension; the daemon then falls back to the only turn in flight.
+fn caller_context(env: impl Fn(&str) -> Option<String>) -> Option<Value> {
+    use teamclu_runtime_env::session_context as ctx;
+    let get = |name: &str| {
+        env(name)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    let session = get(ctx::TEAMCLU_BACKEND_SESSION_ID_ENV)?;
+    let session = urlencoding::decode(&session).ok()?.into_owned();
+    Some(json!({
+        "backendSessionId": session,
+        "hostGenerationId": get(ctx::TEAMCLU_HOST_GENERATION_ID_ENV)?,
+        "backendKind": get(ctx::TEAMCLU_AGENT_BACKEND_ENV)?,
+        "token": get(ctx::TEAMCLU_RUNTIME_CONTEXT_TOKEN_ENV)?,
+    }))
+}
+
 fn read_params(path: &str) -> Result<Value, Usage> {
     let raw = if path == "-" {
         let mut s = String::new();
@@ -103,6 +123,9 @@ async fn run_async(action: &ApprovalAction) -> Value {
             let mut body = json!({ "action": code.trim(), "params": params });
             if let Some(reason) = reason.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 body["reason"] = json!(reason);
+            }
+            if let Some(caller) = caller_context(|name| std::env::var(name).ok()) {
+                body["caller"] = caller;
             }
             http_envelope(
                 daemon
@@ -184,6 +207,31 @@ mod tests {
             ApprovalAction::Show { id } => assert_eq!(id, "req-1"),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn the_caller_is_named_only_when_the_whole_context_is_there() {
+        let full = |name: &str| {
+            Some(
+                match name {
+                    "TEAMCLU_BACKEND_SESSION_ID" => "pi%3AC%3A%5Ca%20b.jsonl",
+                    "TEAMCLU_HOST_GENERATION_ID" => "gen-1",
+                    "TEAMCLU_AGENT_BACKEND" => "pi",
+                    "TEAMCLU_RUNTIME_CONTEXT_TOKEN" => "tok",
+                    _ => return None,
+                }
+                .to_string(),
+            )
+        };
+        let caller = caller_context(full).unwrap();
+        assert_eq!(caller["backendSessionId"], "pi:C:\\a b.jsonl");
+        assert_eq!(caller["hostGenerationId"], "gen-1");
+        let without_token = |name: &str| match name {
+            "TEAMCLU_RUNTIME_CONTEXT_TOKEN" => None,
+            _ => full(name),
+        };
+        assert!(caller_context(without_token).is_none());
+        assert!(caller_context(|_| None).is_none());
     }
 
     #[test]

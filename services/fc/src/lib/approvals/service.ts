@@ -57,6 +57,9 @@ export interface ApprovalStore {
   claim(id: string, userId: string, actorId: string, note: string | null): Promise<string>;
   reject(id: string, userId: string, actorId: string, note: string | null): Promise<string>;
   finish(id: string, status: "succeeded" | "failed" | "unknown" | "stale", result: Record<string, unknown>): Promise<boolean>;
+  /** Lease outcomes nobody announced; unacknowledged ones come back later. */
+  takeDueNotices(limit: number): Promise<RequestRow[]>;
+  ackNotice(id: string): Promise<void>;
 }
 export type SessionApprovalEvent = {
   teamId: string;
@@ -107,17 +110,21 @@ export function makeApprovalService(deps: ServiceDeps) {
   const now = deps.now ?? (() => new Date());
   const actionNames = new Map<string, { code: string; name: string; labels: Record<string, string> }>();
 
-  async function notifySession(row: RequestRow, wake: boolean) {
+  async function postToSession(row: RequestRow, wake: boolean) {
     if (!row.session_id || !deps.postSessionEvent) return;
+    await deps.postSessionEvent({
+      teamId: row.team_id,
+      sessionId: row.session_id,
+      triggerMessageId: row.trigger_message_id,
+      agentActorId: row.agent_actor_id,
+      wake,
+      request: await view(row),
+    });
+  }
+
+  async function notifySession(row: RequestRow, wake: boolean) {
     try {
-      await deps.postSessionEvent({
-        teamId: row.team_id,
-        sessionId: row.session_id,
-        triggerMessageId: row.trigger_message_id,
-        agentActorId: row.agent_actor_id,
-        wake,
-        request: await view(row),
-      });
+      await postToSession(row, wake);
     } catch (err) {
       console.error("[approvals] session event failed (swallowed):", err);
     }
@@ -288,6 +295,18 @@ export function makeApprovalService(deps: ServiceDeps) {
       const done = (await store.getRequest(teamId, requestId))!;
       await notifySession(done, true);
       return view(done);
+    },
+
+    /** Announce what ended without a decision. Not tied to a caller. */
+    async deliverDueNotices(limit = 50) {
+      for (const row of await store.takeDueNotices(limit)) {
+        try {
+          await postToSession(row, true);
+          await store.ackNotice(row.id);
+        } catch (err) {
+          console.error(`[approvals] notice for ${row.id} failed, will retry:`, err);
+        }
+      }
     },
 
     async get(teamId: string, requestId: string) {
