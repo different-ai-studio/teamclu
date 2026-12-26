@@ -16,7 +16,7 @@
 
 ## 1. 数据库和角色
 
-- [ ] DBA 在 `services/supabase/tests/kong_app_internal.sql` 与隔离 PostgreSQL 演练脚本中先复现 schema 缺失。检查 dev 数据库 `teamclu_platform`、默认权限、角色继承、扩展和连接余量。
+- [x] DBA 在 `services/supabase/tests/kong_app_internal.sql` 与隔离 PostgreSQL 演练脚本中先复现 schema 缺失。检查 dev 数据库 `teamclu_platform`、默认权限、角色继承、扩展和连接余量。
 - [ ] 在 dev 专用 DBA 流程预置 `kong_app_internal`、迁移角色 `kong_app_internal_migrator` 和运行角色 `kong_app_internal_runtime`。采用受审 SQL，业务 RPC 变更进入 `services/supabase/migrations/`。环境专属账号与密码由 dev 运维管理。Kong 自身表用固定镜像的 `kong migrations bootstrap` 初始化，已有库先执行 `kong migrations list`，遇到未知状态停止。
 - [ ] 在同库的空 schema 和已有业务数据副本上运行 `pg_prove` 及真实 Kong 启动、写入、重启读回。验证业务哨兵数据未改、运行角色无 DDL 权限、双向越权失败、PostgREST 未暴露网关表。记录权限和版本清单。
 
