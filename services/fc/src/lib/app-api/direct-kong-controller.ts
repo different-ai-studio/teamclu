@@ -55,11 +55,13 @@ export function createDirectController(env: NodeJS.ProcessEnv, deps: Dependencie
     });
 
     let hash: string;
+    let routeCount: number;
     let failure = 'SNAPSHOT_UNAVAILABLE';
     try {
       const source = await rpc('snapshot', lease);
       const { snapshot, signingKeys } = buildPublisherSnapshot(identity, job.generation, source, inventory, env, appAllowlist);
       hash = snapshot.snapshotHash;
+      routeCount = snapshot.routes.length;
       if (await rpc('prepare', { ...lease, p_snapshot_hash: hash }) !== true) throw Error('Snapshot rejected');
       failure = 'PUBLISH_FAILED';
       await publishApprovedKongSnapshot(snapshot, () => admin, {
@@ -86,6 +88,11 @@ export function createDirectController(env: NodeJS.ProcessEnv, deps: Dependencie
     const ack = { ...lease, p_success: true, p_snapshot_hash: hash, p_error_code: null };
     const accepted = await rpc('finish', ack).catch(() => rpc('finish', ack));
     if (accepted !== true) throw Error('Kong acknowledgment rejected');
+    // Emit only non-secret fields. The lease, ACK input and snapshot contain protected values.
+    console.info(JSON.stringify({
+      event: 'direct_kong_ack', environmentId, generation: job.generation, jobId: job.id,
+      snapshotHash: hash, routeCount,
+    }));
   }
   return { runOnce };
 }

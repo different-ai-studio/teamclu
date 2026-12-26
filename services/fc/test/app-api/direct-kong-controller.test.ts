@@ -13,7 +13,7 @@ const config = {
   APP_API_STAGE_ONE_PUBLISHER_INVENTORY: '{}',
 };
 
-function setup(mode: 'ok' | 'stale' | 'uncertain' | 'lost' | 'busy') {
+function setup(mode: 'ok' | 'stale' | 'uncertain' | 'lost' | 'busy' | 'rejected') {
   const calls: string[] = [];
   const finishes: unknown[] = [];
   const id = randomUUID(), lease_token = randomUUID();
@@ -26,6 +26,7 @@ function setup(mode: 'ok' | 'stale' | 'uncertain' | 'lost' | 'busy') {
     if (operation === 'begin') return mode !== 'busy';
     if (operation === 'finish') {
       finishes.push(args);
+      if (mode === 'rejected') return false;
       if (mode === 'lost' && finishes.length === 1) throw Error();
     }
     return true;
@@ -81,4 +82,21 @@ test('lost committed response retries only the same ACK', async () => {
   assert.equal(finishes.length, 2);
   assert.deepEqual(finishes[0], finishes[1]);
   assert.equal(calls.filter(c => c === 'write').length, 1);
+});
+
+test('emit one allowlisted receipt only after durable ACK, never for uncertain or rejected writes', async t => {
+  const events: string[] = [];
+  t.mock.method(console, 'info', (line: string) => events.push(line));
+  for (const mode of ['stale', 'busy', 'uncertain', 'rejected'] as const) {
+    await assert.rejects(setup(mode).controller.runOnce());
+  }
+  assert.equal(events.length, 0);
+  const { controller, finishes } = setup('lost');
+  await controller.runOnce();
+  assert.equal(events.length, 1);
+  const ack = finishes[0] as Record<string, unknown>;
+  assert.deepEqual(JSON.parse(events[0]), {
+    event: 'direct_kong_ack', environmentId, generation: 4, jobId: ack.p_job_id,
+    snapshotHash: ack.p_snapshot_hash, routeCount: 0,
+  });
 });
