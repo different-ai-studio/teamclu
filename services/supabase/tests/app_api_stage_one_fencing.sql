@@ -9,15 +9,17 @@ select is((
     and (has_function_privilege('anon',p.oid,'execute') or has_function_privilege('authenticated',p.oid,'execute'))
 ),0,'no client can call publisher RPCs');
 select is((
-  select count(*)::int from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+  select array_agg(replace(p.proname::text,'app_api_stage_one_publisher_','') order by p.proname collate "C")
+  from pg_proc p join pg_namespace n on n.oid=p.pronamespace
   where n.nspname='amux' and p.proname like 'app_api_stage_one_publisher_%'
     and has_function_privilege('service_role',p.oid,'execute')
-),5,'only five publisher entry points are callable as service role');
+),array['begin','can_refresh','claim','direct_claim','end','finish','prepare','renew','snapshot'],
+ 'only the documented lease and direct management RPCs are callable as service role');
 select is((
   select count(*)::int from pg_proc p join pg_namespace n on n.oid=p.pronamespace
   where n.nspname='amux' and p.proname like 'app_api_stage_one_publisher_%'
-    and p.prosecdef and p.proconfig @> array['search_path=pg_catalog, amux']
-),8,'publisher functions fix their search path');
+    and not (p.prosecdef and coalesce(p.proconfig @> array['search_path=pg_catalog, amux'],false))
+),0,'all publisher functions use security definer and a fixed search path');
 select ok(not has_column_privilege('service_role','amux.app_api_jobs','publisher_snapshot_hash','UPDATE'),'hash pin can only be written by RPC');
 select ok(not has_column_privilege('service_role','amux.app_api_environments','stage_one_publisher_managed','UPDATE'),'publisher mode can only be written by RPC');
 select is(amux.app_api_stage_one_publisher_snapshot(gen_random_uuid(),gen_random_uuid(),1,gen_random_uuid()),null::jsonb,'unknown lease cannot read a snapshot');

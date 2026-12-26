@@ -41,6 +41,7 @@ export function readPublisherInventory(raw: string | undefined, environmentId: s
 
 export function buildPublisherSnapshot(
   identity: ServiceIdentity, generation: number, input: unknown, inventory: Inventory, env: NodeJS.ProcessEnv,
+  appAllowlist?: ReadonlySet<string>,
 ) {
   const { environmentId } = identity;
   const rows = input as SnapshotRows;
@@ -104,6 +105,7 @@ export function buildPublisherSnapshot(
     if (!Array.isArray(callerAppIds) || callerAppIds.length > 100) throw Error('Invalid publisher grants');
     const approvedCallers = callerAppIds.flatMap(appId => {
       // Verify scope before opening any ciphertext.
+      if (appAllowlist && !appAllowlist.has(appId)) return [];
       if (sourceCallers.get(appId)?.teamId !== teamId) return [];
       const caller = verifyCaller(appId);
       return caller ? [caller] : [];
@@ -113,6 +115,7 @@ export function buildPublisherSnapshot(
     for (const caller of approvedCallers) callers.set(caller.appId, caller);
     routes.push({
       environmentId, teamId, targetAppId, ...origin, method, path,
+      ...(env.APP_API_DIRECT_KONG_ENABLED === "true" ? { fcOriginAuth: true as const } : {}),
       callerAppIds: approvedCallers.map(caller => caller.appId), keyId, privateKeyPath: binding.privateKeyPath,
     });
   }

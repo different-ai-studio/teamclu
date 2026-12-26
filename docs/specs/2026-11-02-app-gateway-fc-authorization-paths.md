@@ -1,5 +1,28 @@
 # App 双 Kong 网关与 FC 授权路径
 
+## 杭州 dev 最新架构决定 · Cloud API 直管内网 Kong
+
+本节取代旧计划中的独立 Publisher、专用 PostgreSQL 实例和仅回环管理通路。首批范围为原同团队 QA A/B。以下为目标架构，部署状态以杭州 dev 发布回执为准。
+
+```mermaid
+flowchart LR
+  A[App A · FC] -->|私网 HTTP| L[内网 ALB]
+  L -->|HTTP| K[app-internal-gateway]
+  K -->|HTTPS · FC 入口认证与 App JWT| B[App B · FC]
+  C[Cloud API 内置发布任务] -->|私有 Admin API| K
+  subgraph DB[杭州 dev Platform DB]
+    P[(amux · 授权、任务、回执)]
+    G[(kong_app_internal · 网关配置)]
+  end
+  C <--> P
+  K <--> G
+```
+
+- Cloud API 在同一事务中保存授权与任务。内置后台任务按环境串行处理最新版本，复用现有编译器和 Admin 客户端，先撤回失效权限，再开放核验通过的路由。读回配置后记录版本与哈希。请求超时且写入结果不明时，先核实在途操作和实际配置再接管，防止旧版本覆盖撤权。管理回执和代理实际生效时间分别验证。
+- 内网 Kong 以 PostgreSQL 模式连接同一个 dev Platform database，拟用 `KONG_PG_SCHEMA=kong_app_internal`。平台迁移按环境准备 schema 和权限，Kong 自带迁移工具管理内部表。迁移与运行使用独立角色，检查有效权限、默认授权、连接预算和升级兼容性。限制 Kong 角色访问平台业务对象。Cloud API 只经 Admin API 改动 Kong 实体。
+- 管理入口拟用私有 ClusterIP、NetworkPolicy 和双向 TLS，仅向 dev Cloud API 开放。业务 ALB 仅转发代理请求。Kong 持有目标私钥，Cloud API 通过签名验证检查就绪。FC 现有 HS256 入口认证和 App RS256 验签需在常驻链路共同通过。
+- 杭州 dev 的私网 HTTP 监听端口待定。共享 ALB 的 80 端口白名单未包含 QA FC 子网。首次验收从 A 的 FC 实例发出真实请求，核对授权前 404、授权后 200、撤权后连续三次网关 404，并在 Cloud API 重启后复查。
+
 > 2026-12-23：本文件从旧实施分支恢复，描述已讨论设计，不代表最新dev已实现或环境已部署。执行以[最新实施条件评估](../plans/2026-12-23-app-api-stage-one-readiness.md)和修订实施计划为准。当前dev已存在Cloud API→FC的HS256源站JWT；“公网不签JWT”在本项目新能力中仅表示不签新增RS256内部调用JWT，不得据此删除既有源站防护。
 
 保存本次讨论中的授权路径图，作为后续设计和实现的参考。这里描述的是目标方案；尚未部署的能力和待验证事项在文末列出。
@@ -14,7 +37,7 @@ Stage 1 的配置入口是受信维护者管理的授权清单。每项记录调
 
 | 环节 | Stage 1 行为 |
 | --- | --- |
-| A → 内网 Kong | 通过私网 HTTP 和内网 ALB 80 使用 A 的 Basic Auth 凭据认证，Consumer 的可信身份关联 A 及其团队 |
+| A → 内网 Kong | 通过私网 HTTP 和内网 ALB 使用 A 的 Basic Auth 凭据认证，Consumer 的可信身份关联 A 及其团队 |
 | 精确 Route + ACL | 匹配 B 的可信目标标识、HTTP 方法和完整路径，只放行该路由允许的 A；查询参数不参与授权，动态路径模板暂缓 |
 | Kong → B | 认证与 ACL 成功后，用 B 专属密钥签发短时 JWT，清除伪造身份头，隐藏 A 的 Basic Auth 凭据，以 HTTPS 转发到 B 的受信 FC 私网入口 |
 | B 的入口防护 | 在分发内部业务 handler 前检查签名、有效期、签发方及目标 B，调用方身份取自经验证 JWT 的 A 身份 |
@@ -241,8 +264,8 @@ Basic Auth、ACL、凭据隐藏、伪造用户身份头清理和同团队授权�
 | 部署部分 | 选定方式及接入要求 |
 | --- | --- |
 | 公网 App External Kong | DB-less，GitOps 挂载静态声明配置，Admin API 关闭，承接公网 ALB 到 Cloud API 的转发 |
-| 私网 App Internal Kong | Postgres 模式、expressions router，启用 kong-upstream-jwt，Admin API 仅回环；逐 App Consumer、凭据、Route、ACL、Plugin 由唯一受信发布者维护 |
-| 发布通路 | Stage 1 复用受控管理通路收敛 Kong 实体，执行端部署在能访问回环 Admin API 的受控 agent 位置，平台调用沿用 Cloud API 权限边界。实体按归属和稳定标识幂等更新，失败保持拒绝状态；先收紧撤销权限，再清理实体。具体 API 顺序和失败恢复需在实现计划验证 |
+| 私网 App Internal Kong | Postgres 模式、expressions router，启用 kong-upstream-jwt。杭州 dev 复用 Platform DB 中独立的 Kong schema |
+| 发布通路 | Cloud API 内置任务经受保护的 Admin API 管理 Consumer、凭据、Route、ACL 和 Plugin。按环境单写，按实体归属和稳定标识幂等更新 |
 | 配置所有权 | Argo CD 维护 workload、入口和静态路由；动态 App 授权只由受信发布者维护。配置工具须限定实体归属，静态同步不得覆盖动态路由 |
 | 内网入口与传输 | 当前 GitOps 为 `http://<目标主机>.apps-internal.teamclu.cn/internal/api/v1/...` → 内网 ALB 80 → 内网 Kong。ALB 做前缀转发，Kong 做目标、方法和精确路径及 ACL。用户于 2026-12-04 确认 Stage 1 使用私网 HTTP，私网 HTTPS、入口证书和 HTTPS 监听留到后续阶段。发布前验证实际 FC 调用方到内网 ALB 80 的连通性和鉴权 |
 | 网络及签名材料 | 核对运行环境允许 Kong 访问 B 的私网 FC，核对 B 私钥与公钥已就绪。Secret 挂载声明和插件启用分别检查，只有真实签名及验签成功才通过 |

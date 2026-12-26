@@ -4,7 +4,7 @@ import type { KongPublicationAdmin, ApprovedCaller } from './kong-publisher.js';
 import type { KongRouteSpec } from './kong-route-spec.js';
 const ORIGIN='http://127.0.0.1:8001';
 const INERT_ROUTE_EXPRESSION = 'http.method == "GET" && http.method == "POST"';
-const ADMIN_BODY_LIMIT = 4 * 1024 * 1024;
+export const ADMIN_BODY_LIMIT = 4 * 1024 * 1024;
 const segment=(value:string)=>encodeURIComponent(value);
 type Row=Record<string,any>;
 const object=(value:unknown):value is Row=>!!value&&typeof value==='object'&&!Array.isArray(value);
@@ -27,6 +27,18 @@ export interface KongParentDeleteSupport {
 }
 /** Loopback only. Construct INSIDE the supplied external fence so each mutation checks its authority. */
 export function createLoopbackKongAdmin(environmentId:string, assertCurrent:()=>Promise<void>, fetcher:typeof fetch=fetch, parentDeleteSupport?:KongParentDeleteSupport, options?: { updatePluginsInPlace: true }):KongPublicationAdmin {
+  return createKongAdminAdapter(environmentId, ORIGIN, async (url, init) => {
+    try { return await fetcher(url, init); }
+    catch { throw Error('Kong Admin transport unavailable'); }
+  }, assertCurrent, parentDeleteSupport, options);
+}
+
+/** Shared entity policy. Only trusted deployment adapters supply the origin and transport. */
+export function createKongAdminAdapter(
+  environmentId: string, origin: string, send: (url: string, init: RequestInit) => Promise<Response>,
+  assertCurrent: () => Promise<void>, parentDeleteSupport?: KongParentDeleteSupport,
+  options?: { updatePluginsInPlace: true },
+): KongPublicationAdmin {
   assertUuid(environmentId);
   if(typeof assertCurrent!=='function')throw Error('publication assertion required');
   const tags=environmentOwnerTags(environmentId);
@@ -34,15 +46,14 @@ export function createLoopbackKongAdmin(environmentId:string, assertCurrent:()=>
   const requireOwned=(row:Row)=>{if(!owned(row))throw Error('Kong entity ownership mismatch');};
   const tagSpec=(row:Row)=>{requireOwned(row);if(!isDeepStrictEqual([...row.tags].sort(),[...tags].sort()))throw Error('Kong entity ownership mismatch');};
   function urlFor(path:string):URL {
-    const url=new URL(path,ORIGIN);
-    if(url.origin!==ORIGIN||url.username||url.password||url.hash||!url.pathname.startsWith('/'))throw Error('invalid Kong Admin path');
+    const url=new URL(path,origin);
+    if(url.origin!==origin||url.username||url.password||url.hash||!url.pathname.startsWith('/'))throw Error('invalid Kong Admin path');
     return url;
   }
   async function request(path:string,init:RequestInit={},allowMissing=false):Promise<Response> {
     const url=urlFor(path);
     if(init.method&&init.method!=='GET')await assertCurrent();
-    let response:Response;
-    try{response=await fetcher(url.toString(),{...init,redirect:'error',signal:AbortSignal.timeout(10000)});}catch{throw Error('Kong Admin transport unavailable');}
+    const response=await send(url.toString(),{...init,redirect:'error',signal:AbortSignal.timeout(10000)});
     if(allowMissing&&response.status===404)return response;
     // Never consume an error body (it can contain credentials or private configuration).
     if(!response.ok||response.redirected) {
@@ -89,7 +100,13 @@ export function createLoopbackKongAdmin(environmentId:string, assertCurrent:()=>
       if(body.next===undefined||body.next===null)return rows;
       if(typeof body.next!=='string'||!body.next)throw Error('invalid Kong pagination URL');
       let next:URL;try{next=urlFor(body.next);}catch{throw Error('invalid Kong pagination URL');}
-      if(next.pathname!==initial.pathname||next.searchParams.get('tags')!==initial.searchParams.get('tags')||[...initial.searchParams].some(([k,v])=>k!=='offset'&&next.searchParams.get(k)!==v)||[...next.searchParams.keys()].some(k=>k!=='offset'&&!initial.searchParams.has(k)))throw Error('invalid Kong pagination URL');
+      const params = [...next.searchParams];
+      if (next.pathname !== initial.pathname ||
+          new Set(next.searchParams.keys()).size !== params.length ||
+          [...initial.searchParams].some(([key, value]) => key !== 'offset' && next.searchParams.get(key) !== value) ||
+          params.some(([key]) => key !== 'offset' && !initial.searchParams.has(key))) {
+        throw Error('invalid Kong pagination URL');
+      }
       path=next.toString();
     }
     throw Error('Kong pagination limit exceeded');

@@ -7,7 +7,7 @@ const METHODS = new Set(['GET','POST','PUT','PATCH','DELETE','HEAD','OPTIONS']);
 export interface ApprovedRoute {
   environmentId: string; teamId: string; targetAppId: string; gatewayHost: string;
   upstreamOrigin: string; method: string; path: string; callerAppIds: string[];
-  keyId: string; privateKeyPath: string;
+  keyId: string; privateKeyPath: string; fcOriginAuth?: true;
 }
 export interface KongRouteSpec {
   service: { name: string; url: string; tls_verify: true; tls_verify_depth: number; tags: string[] };
@@ -37,6 +37,7 @@ export function compileKongRoute(input: ApprovedRoute): KongRouteSpec {
   return { service, route: { name, service: serviceRef, expression: `http.host == ${JSON.stringify(input.gatewayHost)} && http.method == ${JSON.stringify(input.method)} && http.path == ${JSON.stringify(input.path)}`, priority: 100, strip_path: false, preserve_host: false, protocols: ['http'], tags }, plugins: [
     plugin('basic-auth', { hide_credentials: true, anonymous: null, realm: 'service' }),
     plugin('acl', { allow: input.callerAppIds.map(id=>`app-${id}`).sort(), deny: null, hide_groups_header: true }),
+    ...(input.fcOriginAuth === true ? [plugin("teamclu-fc-origin", {})] : []),
     // Installed fork fixes RS256 / TTL=60. Its schema has no algorithm/TTL option.
     plugin('kong-upstream-jwt', { issuer: APP_INTERNAL_JWT_ISSUER, target_app_id: input.targetAppId, key_id: input.keyId, private_key_location: input.privateKeyPath, header: APP_INTERNAL_JWT_HEADER, include_credential_type: false }),
     plugin('request-transformer', { remove: { headers: ['X-TeamClu-Caller-App','X-TeamClu-User-Id','X-TeamClu-User-Email','X-TeamClu-Org-Id'] } }),

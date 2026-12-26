@@ -1,9 +1,37 @@
 # Stage 1 App API authorization
 
 The management routes persist direct, same-team, method/exact-path authorization
-lists. Cloud API can serve a separately enabled publisher feed. Saving desired
-state creates a job, and the internal publisher must reconcile and acknowledge
-it before there is gateway release evidence.
+lists. In Hangzhou dev Cloud API consumes the durable generation jobs itself.
+There is no separate Publisher deployment or HTTP feed in this mode.
+
+## Direct Kong administration (Hangzhou dev only)
+
+Enable `APP_API_DIRECT_KONG_ENABLED=true` only with management enabled, the
+two QA Apps allowlisted, the configured environment and B inventory, and
+`APP_API_STAGE_ONE_PUBLISHER_ENABLED=false`. Leave the handoff port unset.
+`APP_API_DIRECT_KONG_ADMIN_ORIGIN` is pinned to the private TLS service in
+`direct-kong-admin.ts`. Mount ca.crt, tls.crt and tls.key at
+`/run/secrets/kong-admin`. Cloud API needs neither a Kong database login
+nor the provider's RS256 private key. The dev database setup is under
+`services/supabase/manual/hangzhou-dev`.
+
+All replicas claim under one stable deployment identity. Each lease still
+has a unique token. An uncertain Admin write leaves an environment marker,
+blocks further claims and requires operator investigation. Stop all direct
+writers and isolate the proxy before recovery. Drain outstanding Admin
+requests, compare the affected environment, generation, routes, ACLs and
+credentials with the latest authorized state. Only after confirming the old
+writer cannot complete any request, have the DBA clear both marker columns
+in one transaction conditional on the observed environment, timestamp and
+hash. Resume reconciliation and verify a fresh ACK and real requests before
+restoring traffic. Never clear the marker on elapsed time alone.
+
+A successful ACK records Admin readback. Verify the proxy separately. On
+rollback block private ingress first, then disable Cloud API direct mode.
+Stopping reconciliation alone does not remove previously stored routes.
+The FC origin token expires independently and is never part of a snapshot.
+
+## Legacy service factory
 
 `createStageOneFeature(env, create)` returns `null` when the flag is absent or
 `false`, ignores malformed feature-specific values, and does not invoke `create`.
@@ -83,7 +111,7 @@ through these endpoints.
   rotation, private key delivery, key write/ACK wrapper or deployment wiring is
   implemented.
 
-## Publisher feed
+## Legacy isolated Publisher feed
 
 The feed registers only when `APP_API_STAGE_ONE_ENABLED=true` and
 `APP_API_STAGE_ONE_PUBLISHER_ENABLED=true` with the App allowlist unset. It uses

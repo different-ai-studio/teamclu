@@ -176,3 +176,23 @@ test('App-scoped QA never serves publisher operations even when publisher is ena
     assert.equal(h.factoryCalls(), 0);
   }
 });
+
+test('direct routes bind the FC origin plugin in the receipt and ignore out-of-scope ciphertext', async () => {
+  const { buildPublisherSnapshot, readPublisherInventory } = await import('../src/lib/app-api/publisher-snapshot.js');
+  const { compileKongRoute } = await import('../src/lib/app-api/kong-route-spec.js');
+  const inventory = readPublisherInventory(env.APP_API_STAGE_ONE_PUBLISHER_INVENTORY, environmentId);
+  const outsider = uuid(99);
+  const rows = {
+    routes: [{ ...routeRow, callerAppIds: [caller, outsider] }],
+    callers: [callerRow, { ...callerRow, appId: outsider, id: uuid(90), ciphertext: 'invalid' }],
+  };
+  const make = (direct: boolean) => buildPublisherSnapshot(base, 1, rows, inventory,
+    { ...env, APP_API_DIRECT_KONG_ENABLED: String(direct) }, new Set([caller, target])).snapshot;
+  const snapshot = make(true);
+  assert.deepEqual(snapshot.routes[0].callerAppIds, [caller]);
+  assert.deepEqual(snapshot.callers.map(c => c.appId), [caller]);
+  assert.notEqual(snapshot.snapshotHash, make(false).snapshotHash);
+  const spec = compileKongRoute(snapshot.routes[0]);
+  assert.deepEqual(spec.plugins.find(p => p.name === 'teamclu-fc-origin')?.config, {});
+  assert.ok(!JSON.stringify(spec).includes(password));
+});
