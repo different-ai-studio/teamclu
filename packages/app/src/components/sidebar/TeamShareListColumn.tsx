@@ -6,6 +6,7 @@ import { capabilityPackMatchesQuery } from '@/lib/capability-packs/list-filter'
 import { connectorsNeedingAuth } from '@/lib/capability-packs/auth-prompt'
 import { probeManagedConnector, type ConnectorProbe } from '@/lib/daemon/capability-connectors'
 import { useCapabilityPackAuthStore } from '@/stores/capability-pack-auth'
+import { PackGlyph } from '@/components/teamshare/capability-pack-parts'
 import { CapabilityPackAuthDialogHost } from '@/components/teamshare/CapabilityPackAuthDialog'
 import { QuickFilterChips } from '@/components/ui/quick-filter-chips'
 import { DocumentsLibraryToolbar } from '@/components/workspace/DocumentsLibraryToolbar'
@@ -159,6 +160,8 @@ interface RowProps {
   /** Omitted by the skills list, which identifies rows by name alone. */
   icon?: React.ComponentType<{ className?: string }>
   iconTint?: string
+  /** A ready-made tile, in place of `icon`. */
+  leading?: React.ReactNode
   title: string
   titleMono?: boolean
   subtitle?: string
@@ -275,6 +278,7 @@ function ItemRow({
   active,
   icon: Icon,
   iconTint,
+  leading,
   title,
   titleMono,
   subtitle,
@@ -315,6 +319,7 @@ function ItemRow({
       ) : expandable === false ? (
         <span className="h-5 w-5 shrink-0" />
       ) : null}
+      {leading}
       {Icon && (
         <span
           className={cn(
@@ -1391,13 +1396,15 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
                   : t('teamShare.packsEmpty', 'No capability packs in this team yet.')}
               </p>
               {!q && canManageTeam ? (
-                <button
+                <Button
                   type="button"
-                  className="text-[12.5px] text-ink-2 underline-offset-2 hover:underline"
+                  variant="outline"
+                  size="sm"
+                  className="mt-1 h-7 text-[12px]"
                   onClick={() => openDetail({ kind: 'pack-catalog' })}
                 >
                   {t('teamShare.packsBrowseCatalog', '浏览能力包目录')}
-                </button>
+                </Button>
               ) : !q ? (
                 <p className="text-[12px] text-faint">
                   {t('teamShare.packsEmptyMemberHint', '管理员加入后会出现在这里')}
@@ -1409,7 +1416,7 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
               <ItemRow
                 key={pack.slug}
                 active={selected === pack.slug}
-                icon={Package}
+                leading={<PackGlyph slug={pack.slug} name={pack.displayName} className="h-8 w-8 rounded-lg text-[13.5px]" />}
                 title={pack.displayName}
                 subtitle={pack.summary || undefined}
                 badge={
@@ -1432,7 +1439,10 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
                       {t('teamShare.packsAuthorize', 'Authorize')}
                     </span>
                   ) : pack.installed ? (
-                    t('teamShare.packsInstalled', 'Installed on this machine')
+                    <span className="flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground">
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                      {t('teamShare.packsInstalledShort', 'Installed')}
+                    </span>
                   ) : undefined
                 }
                 onClick={() => select(section, pack.slug)}

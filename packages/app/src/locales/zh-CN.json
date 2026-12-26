@@ -146,14 +146,34 @@
     "packsBrowseCatalog": "浏览能力包目录",
     "packsCatalogTitle": "能力包目录",
     "packsInTeam": "已在团队里",
+    "packsCatalogSubtitle": "把技能和工具打成一包，成员各自安装、各自登录。",
+    "packsGoInstall": "去安装",
+    "packsNotes": "安装说明",
+    "packsSteps": {
+      "add": "加入团队",
+      "addMember": "管理员加入团队",
+      "addBody": "从目录里挑出团队要用的能力包。",
+      "addMemberBody": "需要哪个能力包，告诉团队 owner 或 admin。",
+      "install": "安装到本机",
+      "installBody": "技能和工具一次装好，交给本机智能体。",
+      "signIn": "登录后使用",
+      "signInBody": "用你自己的账号登录，然后在会话里直接吩咐。",
+      "done": "已完成"
+    },
+    "packsCategory": {
+      "work": "办公协作",
+      "create": "图像与音视频",
+      "content": "内容平台",
+      "storage": "网盘",
+      "ops": "运维",
+      "other": "其他"
+    },
     "packsEmptyHero": {
       "title": "把官方能力包装进团队，成员就能装到本机",
       "subtitleAdmin": "能力包把技能和锁定的命令行绑在一起。从目录里加入团队后，每位成员再给自己安装、授权。",
       "subtitleMember": "能力包把技能和锁定的命令行绑在一起。管理员加入团队后，你就可以安装到本机并授权。",
       "capInstall": "技能和命令行一次装上",
-      "capLocal": "凭证留在本机",
-      "capSelf": "成员各自安装",
-      "capAuth": "装好再授权"
+      "capLocal": "凭证留在本机"
     },
     "packsAdd": "添加能力包",
     "packsAddWecom": "添加企业微信能力包",
@@ -171,6 +191,7 @@
     "packsInstall": "安装到本机",
     "packsInstalling": "正在安装…",
     "packsInstalled": "已安装到本机",
+    "packsInstalledShort": "已安装",
     "packsAuthorize": "去授权",
     "packsTest": "测试",
     "packsTesting": "正在打开…",
@@ -219,7 +240,6 @@
     "packsSourceOfficial": "来源 官方安装脚本 · {{bin}}",
     "packsSourceUv": "来源 uv · {{bin}}",
     "packsMissing": "目录里没有这个能力包。",
-    "packsNotInCatalog": "未加入团队",
     "packsPendingCatalog": "还没加入团队目录。管理员加入后，成员可以各自安装到本机。",
     "packsMissingSkills": "还有 {{count}} 个技能不在团队注册表里：{{slugs}}",
     "packsUnpinnedSkills": "注册表里还有 {{count}} 个技能没有钉进这个包：{{slugs}}",
