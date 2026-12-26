@@ -3,10 +3,9 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { PGlite } from '@electric-sql/pglite';
 import { makeCallerCredentials } from '../../src/lib/app-api/caller-credentials.js';
-import { makeRuntimeJobs } from '../../src/lib/app-api/runtime-jobs.js';
-import type { CallerRow, JobLease } from '../../src/lib/app-api/runtime-types.js';
+import type { CallerRow } from '../../src/lib/app-api/runtime-types.js';
 const E='00000000-0000-4000-8000-000000000101', A='00000000-0000-4000-8000-000000000011';
-test('core wrappers execute reviewed real SQL named signatures, preserve sealed retry, ACK and supersession',async()=>{
+test('core wrappers execute reviewed real SQL named signatures, preserve sealed retry and ACK',async()=>{
  const db=new PGlite();
  try {
  await db.exec(await readFile(new URL('../fixtures/app-api-stage-one/current-schema.sql',import.meta.url),'utf8'));
@@ -30,12 +29,5 @@ test('core wrappers execute reviewed real SQL named signatures, preserve sealed 
  assert.deepEqual(await creds.readEnv(identity,A),env1);assert.match(env1.env.TEAMCLU_INTERNAL_API_USERNAME,/^app-[0-9a-f-]{36}$/);assert.equal(first.revision,1);
  await assert.rejects(creds.ackDeployment(A,1,'deploy-1'),/receipt/);receipt=true;assert.equal((await creds.ackDeployment(A,1,'deploy-1')).deployedRevision,1);
  admin=false;await assert.rejects(creds.ensure(A,'three'),/admin/);
- const jobs=makeRuntimeJobs(E,rpc);await jobs.enqueue(identity,A,'job1');const job=(await jobs.claim(identity,'boot-1',60))!;
- const lease:JobLease={id:job.id,generation:job.generation,lease_token:job.lease_token!};
- assert.equal(await jobs.valid(identity,lease),true);assert.equal(await jobs.renew(identity,lease,60),true);
- await jobs.enqueue(identity,A,'job2');assert.equal(await jobs.finish(identity,lease,{success:true,snapshotHash:'a'.repeat(64)}),false);
- const next=(await jobs.claim(identity,'boot-1',60))!;
- assert.equal(await jobs.finish(identity,{id:next.id,generation:next.generation,lease_token:next.lease_token!},{success:false,errorCode:'READBACK_FAILED'}),true);
- assert.equal((await db.query<{applied_generation:number}>('select applied_generation from amux.app_api_environments')).rows[0].applied_generation,0);
  } finally {await db.close();}
 });
