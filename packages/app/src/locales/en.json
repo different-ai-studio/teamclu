@@ -4993,6 +4993,7 @@
   "approvals": {
     "requester": "Requested by",
     "requesterGone": "No longer in the team",
+    "nameUnavailable": "Name unavailable",
     "agent": "Handled by",
     "submittedAt": "Submitted",
     "expiresAt": "Expires",

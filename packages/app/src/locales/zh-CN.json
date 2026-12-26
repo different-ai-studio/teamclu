@@ -4993,6 +4993,7 @@
   "approvals": {
     "requester": "发起人",
     "requesterGone": "已不在团队",
+    "nameUnavailable": "名称不可见",
     "agent": "经手",
     "submittedAt": "提交时间",
     "expiresAt": "有效期至",
