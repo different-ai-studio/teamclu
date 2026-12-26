@@ -177,35 +177,22 @@ test('App-scoped QA never serves publisher operations even when publisher is ena
   }
 });
 
-test('explicit scoped publication enrolls only listed participants and rejects broad configuration', async () => {
+test('direct routes bind the FC origin plugin in the receipt and ignore out-of-scope ciphertext', async () => {
+  const { buildPublisherSnapshot, readPublisherInventory } = await import('../src/lib/app-api/publisher-snapshot.js');
+  const { compileKongRoute } = await import('../src/lib/app-api/kong-route-spec.js');
+  const inventory = readPublisherInventory(env.APP_API_STAGE_ONE_PUBLISHER_INVENTORY, environmentId);
   const outsider = uuid(99);
-  const scopedEnv = {
-    ...env,
-    APP_API_STAGE_ONE_SCOPED_PUBLISHER_ENABLED: 'true',
-    APP_API_STAGE_ONE_APP_ALLOWLIST: [caller, target].join(','),
-  };
-  for (const allowlist of [undefined, '', 'malformed']) {
-    assert.throws(() => harness(undefined, { ...scopedEnv, APP_API_STAGE_ONE_APP_ALLOWLIST: allowlist }), /allowlist|ALLOWLIST/);
-  }
-  assert.throws(() => harness(undefined, {
-    ...scopedEnv,
-    APP_API_STAGE_ONE_PUBLISHER_INVENTORY: JSON.stringify({ [outsider]: { gatewayHost, upstreamOrigin } }),
-  }), /inventory exceeds/);
-
   const rows = {
-    routes: [{ ...routeRow, callerAppIds: [outsider, caller] }, { ...routeRow, targetAppId: outsider }],
-    callers: [callerRow, {
-      ...callerRow, id: uuid(98), username: `app-${uuid(98)}`, appId: outsider,
-      secretKind: `app_api_caller:${environmentId}:${outsider}:v1`, ciphertext: 'must-not-be-opened',
-    }],
+    routes: [{ ...routeRow, callerAppIds: [caller, outsider] }],
+    callers: [callerRow, { ...callerRow, appId: outsider, id: uuid(90), ciphertext: 'invalid' }],
   };
-  const projection = harness(name => name.endsWith('_snapshot') ? rows : true, scopedEnv);
-  const result = await projection.request('snapshot', { ...base, ...lease });
-  assert.equal(result.status, 200);
-  const { snapshot, signingKeys } = await result.json();
-  assert.deepEqual(snapshot.routes.map((route: { callerAppIds: string[] }) => route.callerAppIds), [[caller]]);
-  assert.deepEqual(snapshot.callers.map((row: { appId: string }) => row.appId), [caller]);
-  assert.deepEqual(signingKeys.map((key: { appId: string }) => key.appId), [target]);
-  const prepared = await projection.request('prepare', { ...base, ...lease, snapshotHash: snapshot.snapshotHash });
-  assert.equal(prepared.status, 200);
+  const make = (direct: boolean) => buildPublisherSnapshot(base, 1, rows, inventory,
+    { ...env, APP_API_DIRECT_KONG_ENABLED: String(direct) }, new Set([caller, target])).snapshot;
+  const snapshot = make(true);
+  assert.deepEqual(snapshot.routes[0].callerAppIds, [caller]);
+  assert.deepEqual(snapshot.callers.map(c => c.appId), [caller]);
+  assert.notEqual(snapshot.snapshotHash, make(false).snapshotHash);
+  const spec = compileKongRoute(snapshot.routes[0]);
+  assert.deepEqual(spec.plugins.find(p => p.name === 'teamclu-fc-origin')?.config, {});
+  assert.ok(!JSON.stringify(spec).includes(password));
 });

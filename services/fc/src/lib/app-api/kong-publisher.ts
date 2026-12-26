@@ -37,7 +37,7 @@ type SnapshotInput = Omit<ApprovedKongSnapshot,'snapshotHash'>;
 const compare=(a:string,b:string)=>a<b?-1:a>b?1:0;
 /** Canonical non-secret desired metadata, including persisted credential identity/revision. */
 export function hashKongSnapshot(snapshot: SnapshotInput): string {
-  const routes = snapshot.routes.map(r=>({ environmentId:r.environmentId,teamId:r.teamId,targetAppId:r.targetAppId,gatewayHost:r.gatewayHost,upstreamOrigin:r.upstreamOrigin,method:r.method,path:r.path,callerAppIds:[...r.callerAppIds].sort(),keyId:r.keyId,privateKeyPath:r.privateKeyPath })).sort((a,b)=>compare(JSON.stringify(a),JSON.stringify(b)));
+  const routes = snapshot.routes.map(r=>({ environmentId:r.environmentId,teamId:r.teamId,targetAppId:r.targetAppId,gatewayHost:r.gatewayHost,upstreamOrigin:r.upstreamOrigin,method:r.method,path:r.path,callerAppIds:[...r.callerAppIds].sort(),keyId:r.keyId,privateKeyPath:r.privateKeyPath,fcOriginAuth:r.fcOriginAuth })).sort((a,b)=>compare(JSON.stringify(a),JSON.stringify(b)));
   const callers = snapshot.callers.map(c=>({environmentId:c.environmentId,teamId:c.teamId,appId:c.appId,id:c.id,username:c.username,credentialRevision:c.credentialRevision})).sort((a,b)=>compare(a.appId,b.appId));
   return createHash('sha256').update(JSON.stringify({mode:snapshot.mode,environmentId:snapshot.environmentId,generation:snapshot.generation,routes,callers})).digest('hex');
 }

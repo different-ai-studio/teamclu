@@ -115,6 +115,7 @@ export function buildPublisherSnapshot(
     for (const caller of approvedCallers) callers.set(caller.appId, caller);
     routes.push({
       environmentId, teamId, targetAppId, ...origin, method, path,
+      ...(env.APP_API_DIRECT_KONG_ENABLED === "true" ? { fcOriginAuth: true as const } : {}),
       callerAppIds: approvedCallers.map(caller => caller.appId), keyId, privateKeyPath: binding.privateKeyPath,
     });
   }
