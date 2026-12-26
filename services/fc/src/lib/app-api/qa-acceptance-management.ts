@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import type postgres from 'postgres';
 import { createHonoRouterAdapter } from '../hono-adapter.js';
 import { registerAppApiStageOne } from '../routes/app-api-stage-one.js';
 import { makeStageOneManagementRepo } from '../supabase-repo/app-api-stage-one.js';
@@ -9,6 +10,17 @@ const A = '2599f935-4f70-4090-9a2a-71fa42362699';
 const B = '3bfbd199-a447-4f56-888a-b5b838211225';
 const SHARED_ENVIRONMENT = '0f2f0e5b-119d-4507-bc38-d73374e95f30';
 const PATH = '/internal/api/v1/stage-one-qa';
+
+/** Invoke only the run-scoped operator function on the validated isolated connection. */
+export function createQaOperatorManagementRpc(sql: postgres.Sql, runId: string): ServiceRpc {
+  return async (operation, args) => {
+    // Bind pre-serialized JSON as text so postgres.js does not serialize it again.
+    const [row] = await sql<{ value: unknown }[]>`select teamclu_stage_one_qa.operator_management(
+      ${runId}::uuid, ${operation}, ${JSON.stringify(args)}::text::jsonb
+    ) as value`;
+    return row?.value;
+  };
+}
 
 type Options = {
   environmentId: string;
