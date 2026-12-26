@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  publishSessionParticipantsChanged,
+  publishSessionInboxHint,
   removedMemberUserId,
 } from "../src/lib/session-participant-notify.js";
 
@@ -12,9 +12,10 @@ test("removedMemberUserId keeps a human login and drops agents", () => {
   assert.equal(removedMemberUserId(null), null);
 });
 
-test("publishSessionParticipantsChanged fans out the hint and includes a removed human", async () => {
+test("publishSessionInboxHint fans out the hint and includes a removed human", async () => {
   const sent: { topic: string; body: string }[] = [];
-  await publishSessionParticipantsChanged({
+  await publishSessionInboxHint({
+    type: "session.participants",
     sessionId: "session-1",
     removedUserId: "user-removed",
     now: () => 42,
@@ -33,10 +34,11 @@ test("publishSessionParticipantsChanged fans out the hint and includes a removed
   });
 });
 
-test("publishSessionParticipantsChanged still attempts every recipient when one publish fails", async () => {
+test("publishSessionInboxHint still attempts every recipient when one publish fails", async () => {
   const topics: string[] = [];
   await assert.rejects(
-    () => publishSessionParticipantsChanged({
+    () => publishSessionInboxHint({
+      type: "session.participants",
       sessionId: "session-1",
       lookup: async () => ({ teamId: "team-1", userIds: ["user-a", "user-b"] }),
       publish: async (topic) => {

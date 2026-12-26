@@ -1,7 +1,7 @@
 /**
- * Tell each logged-in human member of a session that its roster changed.
+ * Tell each logged-in human member of a session to refresh the roster or session list.
  *
- * The payload is a hint to refetch the whole roster. It is not a chat message:
+ * The payload is a hint to refetch authoritative data. It is not a chat message:
  * no message id, no mute filter, no APNs, and agents are not recipients.
  */
 
@@ -57,7 +57,8 @@ export async function lookupMemberInboxRecipients(
   return { teamId, userIds };
 }
 
-export async function publishSessionParticipantsChanged(input: {
+export async function publishSessionInboxHint(input: {
+  type: "session.participants" | "session.list";
   sessionId: string;
   removedUserId?: string | null;
   lookup: () => Promise<MemberInboxLookup>;
@@ -66,14 +67,15 @@ export async function publishSessionParticipantsChanged(input: {
 }): Promise<void> {
   const { teamId, userIds } = await input.lookup();
   const recipients = new Set(userIds);
-  if (input.removedUserId) recipients.add(input.removedUserId);
+  if (input.type === "session.participants" && input.removedUserId) recipients.add(input.removedUserId);
   if (recipients.size === 0) return;
 
   const body = JSON.stringify({
     v: 2,
-    type: "session.participants",
+    type: input.type,
     team_id: teamId,
-    session_id: input.sessionId,
+    // Older clients may treat any session_id as an unread message.
+    ...(input.type === "session.participants" ? { session_id: input.sessionId } : {}),
     ts: (input.now ?? Date.now)(),
   });
   const results = await Promise.allSettled(
