@@ -1,5 +1,7 @@
 # App API Stage 1 Implementation Plan
 
+> **杭州 dev 执行入口已更新。** 以[Cloud API 直接管理 Kong 实施计划](../superpowers/plans/2026-12-26-hangzhou-dev-direct-kong.md)为准。下文独立 Publisher、专用 PostgreSQL 实例和仅回环管理方案仅供回查早期设计与验证历史。
+
 > **2026-12-23 重新定基：** 从旧分支 `4eeb87699176910a83906d9757e504665f0be322` 恢复此设计材料，业务代码仍完全基于最新 `origin/dev`。执行前必须先完成下述 Task 0A/0B，并阅读[最新实施条件评估](2026-12-23-app-api-stage-one-readiness.md)。旧分支中“已有模块”只代表复用候选，不能作为当前 dev 的代码或数据库事实。
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task; use superpowers:executing-plans only if execution is explicitly switched to inline. Steps use checkbox (`- [ ]`) syntax for tracking.
