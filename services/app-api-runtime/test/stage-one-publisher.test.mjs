@@ -78,6 +78,7 @@ function simulator({ desiredSnapshot = snapshot(), projected = signingKeys, clai
     plugins.push(...desired.plugins.map((plugin, index) => ({ ...plugin, id: uuid(30 + index), service: { id: serviceId } })));
   }
   let finishAttempts = 0;
+  let nextChildId = 100;
   const abort = new AbortController();
   const hooks = {};
   async function fetcher(input, init) {
@@ -143,8 +144,15 @@ function simulator({ desiredSnapshot = snapshot(), projected = signingKeys, clai
       Object.assign(plugin, body);
       return json(plugin);
     }
+    if (method === 'DELETE' && resource === 'consumers' && childId) {
+      const children = child === 'basic-auth' ? credentials : groups;
+      const index = children.findIndex(({ id }) => id === childId);
+      assert.notEqual(index, -1);
+      children.splice(index, 1);
+      return empty();
+    }
     if (method === 'POST' && child) {
-      const row = { ...body, id: uuid(13) };
+      const row = { ...body, id: uuid(nextChildId++) };
       if (child === 'plugins') plugins.push(row);
       if (child === 'basic-auth') {
         row.password = 'opaque-kong-credential';
@@ -165,8 +173,189 @@ async function start(env, sim) {
   });
 }
 
+const runId = uuid(71);
+const qaConfig = env => ({
+  APP_API_RUNTIME_QA_ENVIRONMENT_ID: env.APP_API_GATEWAY_ENVIRONMENT_ID,
+  APP_API_RUNTIME_QA_SERVICE_ID: env.APP_API_RUNTIME_SERVICE_ID,
+  APP_API_RUNTIME_QA_SERVICE_TOKEN: env.APP_API_RUNTIME_SERVICE_TOKEN,
+  APP_API_RUNTIME_QA_CONTROL_PLANE_URL: env.APP_API_RUNTIME_CONTROL_PLANE_URL,
+  APP_API_RUNTIME_QA_STATE_DIRECTORY: env.APP_API_RUNTIME_STATE_DIRECTORY,
+  APP_API_RUNTIME_QA_SIGNING_KEY_DIRECTORY: env.APP_API_RUNTIME_SIGNING_KEY_DIRECTORY,
+});
+const qaArgs = (deadlineMs = Date.now() + 10_000) => [environmentId, runId, new Date(deadlineMs).toISOString(), '1', '2'];
+async function startOnce(env, sim, args = qaArgs()) {
+  const { runBoundedPublisher } = await import('../dist/stage-one-publisher.js');
+  return runBoundedPublisher(env, args, {
+    signal: sim.abort.signal, controlPlaneFetch: sim.fetcher, adminFetch: sim.fetcher,
+    log: entry => sim.events.push(entry),
+  });
+}
+
 const mutations = calls => calls.filter(({ origin, method }) => origin.endsWith(':8001') && method !== 'GET');
 const finishes = calls => calls.filter(({ path }) => path.endsWith('/finish')).map(({ body }) => body);
+
+test('bounded CLI needs isolated configuration, exact generations and an absolute capped deadline', async () => {
+  const cwd = new URL('..', import.meta.url);
+  const run = spawnSync(process.execPath, ['dist/publish-once.js', ...qaArgs()], { cwd, env: {}, encoding: 'utf8' });
+  assert.equal(run.status, 1, run.stderr);
+  assert.match(run.stderr, /INVALID_CONFIGURATION/);
+  await fixture(async ({ env, state }) => {
+    const qa = qaConfig(env);
+    const sim = { ...simulator(), events: [] };
+    await assert.rejects(startOnce({ ...env, ...qa }, sim), /INVALID_CONFIGURATION/);
+    await assert.rejects(startOnce({ ...qa, APP_API_RUNTIME_QA_CONTROL_PLANE_URL: 'https://fixture.invalid' }, sim), /INVALID_CONFIGURATION/);
+    await assert.rejects(startOnce(qa, sim, [...qaArgs().slice(0, -1), '3']), /INVALID_CONFIGURATION/);
+    await assert.rejects(startOnce(qa, sim, qaArgs(Date.now() + 13 * 60_000)), /INVALID_CONFIGURATION/);
+    await assert.rejects(startOnce(qa, sim, qaArgs(Date.now() - 1)), /DEADLINE_EXCEEDED/);
+    assert.deepEqual(sim.calls, []);
+    assert.deepEqual(await readdir(state), []);
+    const ordinary = spawnSync(process.execPath, ['dist/main.js', 'publish'], { cwd, env: qa, encoding: 'utf8' });
+    assert.equal(ordinary.status, 0, ordinary.stderr);
+    assert.deepEqual(await readdir(state), []);
+  });
+});
+
+test('bounded worker acknowledges the two expected generations in order and stops without another claim', async () => {
+  const sim = { ...simulator(), events: [] };
+  const next = { ...job, generation: 2, id: uuid(72), leaseToken: uuid(73) };
+  const jobs = [job, null, next];
+  sim.hooks.claim = ({ publisherInstance }) => {
+    assert.equal(publisherInstance, runId);
+    return json({ job: jobs.shift() });
+  };
+  for (const operation of ['snapshot', 'prepare', 'renew', 'finish']) {
+    sim.hooks[operation] = body => {
+      const expected = body.generation === 1 ? job : next;
+      assert.equal(body.id, expected.id);
+      assert.equal(body.leaseToken, expected.leaseToken);
+      if (operation === 'snapshot') return json(body.generation === 1
+        ? { snapshot: snapshot(), signingKeys }
+        : { snapshot: snapshot(false, 2), signingKeys: [] });
+      return json({ ok: true });
+    };
+  }
+  await fixture(async ({ env, state }) => {
+    await startOnce(qaConfig(env), sim);
+    assert.deepEqual(jobs, []);
+    assert.equal((await readdir(state)).includes('publisher.lock'), false);
+    assert.equal(sim.routes.get(desired.route.name).expression, 'http.method == "GET" && http.method == "POST"');
+    assert.deepEqual(finishes(sim.calls).map(entry => [entry.generation, entry.snapshotHash]), [[1, snapshot().snapshotHash], [2, snapshot(false, 2).snapshotHash]]);
+    assert.deepEqual(sim.events.filter(event => event.event === 'receipt'), [
+      { event: 'receipt', environmentId, runId, jobId: job.id, generation: 1, snapshotHash: snapshot().snapshotHash },
+      { event: 'receipt', environmentId, runId, jobId: next.id, generation: 2, snapshotHash: snapshot(false, 2).snapshotHash },
+    ]);
+    assert.doesNotMatch(JSON.stringify(sim.events), new RegExp(`${token}|${job.leaseToken}|fixture-password|PRIVATE KEY`));
+  });
+});
+
+test('bounded worker rejects an unplanned claim or stale lease without touching Kong', async () => {
+  for (const stale of [false, true]) {
+    const sim = { ...simulator(), events: [] };
+    if (stale) sim.hooks.prepare = () => json({ error: 'private canary' }, 409);
+    else sim.hooks.claim = () => json({ job: { ...job, generation: 2 } });
+    await fixture(async ({ env }) => {
+      await assert.rejects(startOnce(qaConfig(env), sim), stale ? /STALE_PUBLICATION/ : /UNEXPECTED_GENERATION/);
+      assert.equal(sim.calls.some(({ origin }) => origin.endsWith(':8001')), false);
+      assert.deepEqual(finishes(sim.calls), []);
+      assert.doesNotMatch(JSON.stringify(sim.events), /private canary/);
+    });
+  }
+});
+
+test('bounded worker withdraws and refuses a positive G1 ACK for a missing or empty grant', async () => {
+  for (const privateInput of [{ signingKeys: [] }, { snapshot: snapshot(false), signingKeys: [] }]) {
+    const sim = { ...simulator(), events: [] };
+    sim.hooks.snapshot = () => json(privateInput);
+    sim.hooks.finish = () => json({ ok: true });
+    await fixture(async ({ env }) => {
+      await assert.rejects(startOnce(qaConfig(env), sim), /SNAPSHOT_UNAVAILABLE/);
+      assert.deepEqual(finishes(sim.calls).map(({ generation, success, errorCode }) =>
+        ({ generation, success, errorCode })), [{ generation: 1, success: false, errorCode: 'SNAPSHOT_UNAVAILABLE' }]);
+      assert.equal(sim.calls.some(({ path }) => path.endsWith('/prepare')), false);
+      assert.deepEqual(mutations(sim.calls).map(({ method }) => method), ['PATCH']);
+      assert.equal(sim.routes.get(oldRoute).expression, 'http.method == "GET" && http.method == "POST"');
+      assert.equal(sim.events.some(event => event.event === 'receipt'), false);
+    });
+  }
+});
+
+test('bounded worker withdraws and refuses a positive G2 ACK while a grant remains', async () => {
+  const sim = { ...simulator(), events: [] };
+  const next = { ...job, generation: 2, id: uuid(72), leaseToken: uuid(73) };
+  const jobs = [job, next];
+  sim.hooks.claim = () => json({ job: jobs.shift() });
+  sim.hooks.snapshot = ({ generation }) => json({ snapshot: snapshot(true, generation), signingKeys });
+  for (const operation of ['prepare', 'renew', 'finish']) sim.hooks[operation] = () => json({ ok: true });
+  await fixture(async ({ env }) => {
+    await assert.rejects(startOnce(qaConfig(env), sim), /SNAPSHOT_UNAVAILABLE/);
+    assert.deepEqual(finishes(sim.calls).map(({ generation, success, errorCode }) =>
+      ({ generation, success, errorCode })), [
+      { generation: 1, success: true, errorCode: undefined },
+      { generation: 2, success: false, errorCode: 'SNAPSHOT_UNAVAILABLE' },
+    ]);
+    assert.deepEqual(sim.events.filter(event => event.event === 'receipt').map(event => event.generation), [1]);
+    assert.equal(sim.calls.some(({ path, body }) => path.endsWith('/prepare') && body.generation === 2), false);
+    assert.equal(sim.routes.get(desired.route.name).expression, 'http.method == "GET" && http.method == "POST"');
+  });
+});
+
+test('bounded worker aborts a pending claim without continuing a late claim or polling again', { timeout: 5000 }, async () => {
+  const sim = { ...simulator(), events: [] };
+  const fetcher = sim.fetcher;
+  sim.fetcher = async (input, init) => {
+    if (!input.endsWith('/claim')) return fetcher(input, init);
+    const response = await fetcher(input, init);
+    if (!init.signal.aborted) await once(init.signal, 'abort');
+    return response;
+  };
+  await fixture(async ({ env, state }) => {
+    await assert.rejects(startOnce(qaConfig(env), sim, qaArgs(Date.now() + 150)), /DEADLINE_EXCEEDED/);
+    assert.deepEqual(sim.calls.map(({ path }) => path), ['/internal/app-api/stage-one/claim']);
+    assert.equal((await readdir(state)).includes('publisher.lock'), false);
+  });
+});
+
+test('bounded worker reports no authenticated receipt when finish confirms only after the cutoff', { timeout: 5000 }, async () => {
+  const sim = { ...simulator(), events: [] };
+  sim.hooks.finish = () => json({ ok: true });
+  const fetcher = sim.fetcher;
+  sim.fetcher = async (input, init) => {
+    const response = await fetcher(input, init);
+    if (input.endsWith('/finish') && !init.signal.aborted) await once(init.signal, 'abort');
+    return response;
+  };
+  await fixture(async ({ env, state }) => {
+    await assert.rejects(startOnce(qaConfig(env), sim, qaArgs(Date.now() + 500)), /DEADLINE_EXCEEDED/);
+    assert.equal(finishes(sim.calls).length, 1);
+    assert.equal(finishes(sim.calls)[0].snapshotHash, snapshot().snapshotHash);
+    assert.equal(sim.events.some(event => event.event === 'receipt'), false);
+    assert.equal((await readdir(state)).includes('publisher.lock'), false);
+    assert.ok(sim.calls.at(-1).path.endsWith('/finish'));
+  });
+});
+
+test('bounded worker keeps the fence and emits no receipt when the deadline interrupts an Admin write', { timeout: 5000 }, async () => {
+  const sim = { ...simulator(), events: [] };
+  const fetcher = sim.fetcher;
+  sim.fetcher = async (input, init) => {
+    const response = await fetcher(input, init);
+    if (new URL(input).port === '8001' && init.method === 'PATCH') {
+      if (!init.signal.aborted) await once(init.signal, 'abort');
+      init.signal.throwIfAborted();
+    }
+    return response;
+  };
+  await fixture(async ({ env, state }) => {
+    await assert.rejects(startOnce(qaConfig(env), sim, qaArgs(Date.now() + 500)), /outcome unknown/);
+    assert.deepEqual(mutations(sim.calls).map(({ method }) => method), ['PATCH']);
+    assert.deepEqual(finishes(sim.calls), []);
+    assert.equal(sim.events.some(event => event.event === 'receipt'), false);
+    assert.equal((await readdir(state)).includes('publisher.lock'), true);
+    const rival = { ...simulator(), events: [] };
+    await assert.rejects(startOnce(qaConfig(env), rival), /fence unavailable/);
+    assert.deepEqual(rival.calls, []);
+  });
+});
 
 test('trusted feed pins metadata, renews before each Admin write, withdraws first, opens last and acknowledges only internal', async () => {
   const sim = simulator();
