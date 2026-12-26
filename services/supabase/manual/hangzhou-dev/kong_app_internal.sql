@@ -51,10 +51,23 @@ begin
     end if;
   end loop;
   revoke kong_app_internal_migrator from teamclu_dev_dms_admin;
-  if pg_has_role(current_user, 'kong_app_internal_migrator','SET')
-     or pg_has_role(current_user, 'kong_app_internal_migrator','USAGE') then
-    raise exception 'DBA retained gateway role privileges';
+  -- RDS reports implicit DBA SET/USAGE even for existing logins without
+  -- a membership edge. Always reject explicit SET/INHERIT or any other member.
+  if exists (select from pg_auth_members
+             where roleid in ('kong_app_internal_migrator'::regrole,'kong_app_internal_runtime'::regrole)
+             and (member <> current_user::regrole or set_option or inherit_option)) then
+    raise exception 'unexpected gateway role grant';
   end if;
-
+  foreach actor in array array['kong_app_internal_runtime','kong_app_internal_migrator'] loop
+    if pg_has_role(current_user,actor,'SET') or pg_has_role(current_user,actor,'USAGE') then
+      if not (pg_has_role(current_user,'teamclu_platform_admin','SET')
+              and pg_has_role(current_user,'teamclu_platform_admin','USAGE')
+              and not exists (select from pg_auth_members
+                              where member=current_user::regrole
+                              and roleid='teamclu_platform_admin'::regrole)) then
+        raise exception 'unexpected effective DBA role privileges';
+      end if;
+    end if;
+  end loop;
 end
 $$;

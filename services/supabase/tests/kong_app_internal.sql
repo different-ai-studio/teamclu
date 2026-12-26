@@ -13,6 +13,10 @@ select ok(not has_schema_privilege(r, 'amux', 'USAGE') and
           not exists (select from pg_auth_members where member = r::regrole),
           r || ' has no business access, database CREATE or memberships')
 from unnest(array['kong_app_internal_runtime','kong_app_internal_migrator']) r;
+select ok(not exists (select from pg_auth_members
+          where roleid in ('kong_app_internal_migrator'::regrole,'kong_app_internal_runtime'::regrole)
+          and (member <> 'teamclu_dev_dms_admin'::regrole or set_option or inherit_option)),
+          'DBA retains no explicit SET or INHERIT and no other account is a member');
 select ok(not has_schema_privilege('kong_app_internal_runtime','kong_app_internal','CREATE'),
           'runtime cannot create gateway objects');
 set local role kong_app_internal_migrator;
