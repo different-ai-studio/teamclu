@@ -431,10 +431,56 @@ pub struct ApprovalSubmitBody {
     pub params: Value,
     #[serde(default)]
     pub reason: Option<String>,
+    #[serde(default)]
+    pub caller: Option<ApprovalCaller>,
+}
+
+/// Which conversation ran the command, with the host token that backs it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalCaller {
+    pub backend_session_id: String,
+    pub host_generation_id: String,
+    pub backend_kind: String,
+    pub token: String,
+}
+
+/// Leaves the token out: this ends up in whatever logs the body.
+impl std::fmt::Debug for ApprovalCaller {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApprovalCaller")
+            .field("backend_session_id", &self.backend_session_id)
+            .field("host_generation_id", &self.host_generation_id)
+            .field("backend_kind", &self.backend_kind)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The TeamClu session a caller speaks for. A caller that does not check out is
+/// refused; falling back to "the only turn running" could name someone else.
+fn caller_session(state: &HttpState, caller: &ApprovalCaller) -> Result<String, HttpError> {
+    let service = state
+        .runtime_context
+        .as_ref()
+        .ok_or_else(|| HttpError::runtime_unavailable("runtime context service unavailable"))?;
+    let request = crate::runtime::context_registry::ResolveRuntimeContextRequest {
+        backend_session_id: caller.backend_session_id.clone(),
+        host_generation_id: caller.host_generation_id.clone(),
+        backend_kind: caller.backend_kind.clone(),
+    };
+    service
+        .resolve_with_token(caller.token.trim(), &request)
+        .map(|resolved| resolved.teamclu_session_id)
+        .map_err(|e| {
+            HttpError::forbidden(format!(
+                "cannot tell which conversation is asking ({})",
+                e.code()
+            ))
+        })
 }
 
 /// `POST /v1/team/approval-requests` — submit as this agent, attaching the
-/// in-flight session and the human message that started the turn. A skill
+/// caller's session and the human message that started its turn. A skill
 /// never names those itself.
 pub async fn submit_approval(
     principal: Principal,
@@ -444,7 +490,11 @@ pub async fn submit_approval(
     require_scope(&principal, "workspace:write")?;
     let (backend, team_id) = backend_and_team(&state)?;
     let action = non_empty(&body.action, "action")?;
-    let triggers = state.runtime.active_approval_triggers().await;
+    let mut triggers = state.runtime.active_approval_triggers().await;
+    if let Some(caller) = body.caller.as_ref() {
+        let session = caller_session(&state, caller)?;
+        triggers.retain(|(session_id, _)| *session_id == session);
+    }
     let (session_id, trigger_message_id) = match triggers.as_slice() {
         [] => {
             return Err(HttpError::new(
@@ -456,7 +506,7 @@ pub async fn submit_approval(
         _ => {
             return Err(HttpError::new(
                 ErrorCode::Conflict,
-                "more than one session is answering; wait until only this conversation is running",
+                "cannot tell which running turn this belongs to; run amuxd approval request from the agent's own shell",
             ));
         }
     };

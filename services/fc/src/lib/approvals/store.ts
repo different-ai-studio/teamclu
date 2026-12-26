@@ -66,7 +66,7 @@ function mapAction(r: any, grants: any[]) {
   };
 }
 
-export function makeApprovalsRepo(host: Host) {
+function buildApprovals(host: Host) {
   const db = () => host.serviceRoleClient("read or write skill approvals");
 
   async function callerIdentity(teamId: string): Promise<CallerIdentity> {
@@ -199,6 +199,14 @@ export function makeApprovalsRepo(host: Host) {
       const c = await db();
       return Boolean(rows(await c.rpc("approval_finish", { p_request_id: id, p_status: status, p_result: result })));
     },
+    async takeDueNotices(limit) {
+      const c = await db();
+      return rows<RequestRow[]>(await c.rpc("approval_take_due_notices", { p_limit: limit })) ?? [];
+    },
+    async ackNotice(id) {
+      const c = await db();
+      rows(await c.rpc("approval_ack_notice", { p_request_id: id }));
+    },
   };
 
   async function postSessionEvent(event: SessionApprovalEvent) {
@@ -232,7 +240,7 @@ export function makeApprovalsRepo(host: Host) {
     postSessionEvent,
   });
 
-  return {
+  const repo = {
     async listApprovalConnections(teamId: string) {
       await requireAdmin(teamId);
       const c = await db();
@@ -383,4 +391,10 @@ export function makeApprovalsRepo(host: Host) {
     approveApprovalRequest: (teamId: string, id: string, body: unknown) => service.approve(teamId, id, body),
     rejectApprovalRequest: (teamId: string, id: string, body: unknown) => service.reject(teamId, id, body),
   };
+  return { service, repo };
 }
+
+export const makeApprovalsRepo = (host: Host) => buildApprovals(host).repo;
+
+/** Background job, across teams: never reachable from a request. */
+export const deliverDueApprovalNotices = (host: Host) => buildApprovals(host).service.deliverDueNotices();

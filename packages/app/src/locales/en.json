@@ -5105,6 +5105,12 @@
     "listEmpty": "No threads yet"
   },
   "approvals": {
+    "requester": "Requested by",
+    "requesterGone": "No longer in the team",
+    "nameUnavailable": "Name unavailable",
+    "agent": "Handled by",
+    "submittedAt": "Submitted",
+    "expiresAt": "Expires",
     "empty": "Nothing waiting for your approval.",
     "noReason": "No reason given",
     "note": "Decision note",
