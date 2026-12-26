@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { ADMIN_BODY_LIMIT, createKongAdminAdapter } from './kong-admin.js';
-import type { KongPublicationAdmin } from './kong-publisher.js';
+import type { KongPublicationAdmin } from './kong-publication.js';
 
 export const DEV_KONG_ADMIN_ORIGIN = 'http://dev-apps-internal-kong-admin.teamclu-dev.svc.cluster.local:8001';
 
@@ -101,8 +101,8 @@ export function createDirectKongAdmin(
       pending = false;
       return response;
     } catch {
-      // Keep the durable marker and refuse further use, even if a publisher catches this error.
+      // Keep the durable marker and refuse further use, even if the controller catches this error.
       throw new KongMutationUncertainError();
     }
-  }, beforeMutation, undefined, { updatePluginsInPlace: true });
+  }, beforeMutation);
 }

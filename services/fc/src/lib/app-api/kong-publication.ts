@@ -5,7 +5,7 @@ export interface ApprovedCaller {
   environmentId: string; teamId: string; appId: string; id: string;
   username: string; password: string; credentialRevision: number;
 }
-/** Secrets are for authenticated publisher input only. This is not a public DTO. */
+/** Secrets are for authenticated controller input only. This is not a public DTO. */
 export interface ApprovedKongSnapshot {
   mode: 'stage-one-internal'; environmentId: string; generation: number; snapshotHash: string;
   routes: ApprovedRoute[]; callers: ApprovedCaller[];
@@ -13,8 +13,7 @@ export interface ApprovedKongSnapshot {
 export interface KongPublicationAdmin {
   environmentId: string;
   listManaged(kind: 'routes'|'services'|'consumers'): Promise<string[]>;
-  deleteRoute(name: string): Promise<void>;
-  withdrawRoute?(name: string): Promise<void>;
+  withdrawRoute(name: string): Promise<void>;
   putService(spec: KongRouteSpec['service']): Promise<void>;
   replaceServicePlugins(name: string, plugins: KongRouteSpec['plugins']): Promise<void>;
   putConsumer(caller: ApprovedCaller): Promise<void>;
@@ -24,8 +23,6 @@ export interface KongPublicationAdmin {
   readService(spec: KongRouteSpec): Promise<boolean>;
   readCaller(caller: ApprovedCaller): Promise<boolean>;
   readRoute(spec: KongRouteSpec['route']): Promise<boolean>;
-  deleteService(name: string): Promise<void>;
-  deleteConsumer(name: string): Promise<void>;
 }
 /** Mandatory cross-process exclusion held until callback settles. SQL lease_valid alone is insufficient.
  * Implementation must bind deployment and generation, prevent concurrent Admin writers, and reject
@@ -91,11 +88,8 @@ export async function withdrawManagedKongRoutes(
   if (failed) throw Error('Kong managed route withdrawal incomplete');
 }
 export interface KongPublicationOptions {
-  /** Withdraw using verified in-place route updates and retain inactive owned entities. */
-  retainInactiveEntities?: true;
   beforeOpeningRoutes?(): Promise<void>;
 }
-/** Library only. Selected withdrawal-first ordering from 6d0c369e2; no job ACK or worker is implied. */
 export async function publishApprovedKongSnapshot(snapshot: ApprovedKongSnapshot, createAdmin: (assertCurrent: () => Promise<void>) => KongPublicationAdmin, fence: PublicationFence, options?: KongPublicationOptions): Promise<{generation:number;routeNames:string[]}> {
   // Defensive clone before awaits: caller mutation cannot change validated inputs mid-publication.
   const stable=structuredClone(snapshot), {specs,callers}=prepareKongSnapshot(stable);
@@ -104,15 +98,7 @@ export async function publishApprovedKongSnapshot(snapshot: ApprovedKongSnapshot
     const admin=createAdmin(assertCurrent);
     if(admin.environmentId!==stable.environmentId)throw Error('Admin environment mismatch');
     const step=async<T>(run:()=>Promise<T>)=>{await assertCurrent();return run();};
-    if (options?.retainInactiveEntities) {
-      await withdrawManagedKongRoutes(admin, assertCurrent);
-    } else {
-      for(const name of (await step(()=>admin.listManaged('routes'))).sort())await step(()=>admin.deleteRoute(name));
-      const services=new Set(specs.map(s=>s.service.name));
-      for(const name of (await step(()=>admin.listManaged('services'))).sort())if(!services.has(name))await step(()=>admin.deleteService(name));
-      const consumers=new Set(callers.map(c=>c.appId));
-      for(const name of (await step(()=>admin.listManaged('consumers'))).sort())if(!consumers.has(name))await step(()=>admin.deleteConsumer(name));
-    }
+    await withdrawManagedKongRoutes(admin, assertCurrent);
     for(const spec of specs){await step(()=>admin.putService(spec.service));await step(()=>admin.replaceServicePlugins(spec.service.name,spec.plugins));}
     for(const caller of callers){await step(()=>admin.putConsumer(caller));await step(()=>admin.replaceCallerCredential(caller));await step(()=>admin.replaceCallerGroups(caller.appId,[`app-${caller.appId}`]));}
     const verifySecurity=async()=>{
@@ -127,10 +113,10 @@ export async function publishApprovedKongSnapshot(snapshot: ApprovedKongSnapshot
       await verifySecurity();await assertCurrent();
       return {generation:stable.generation,routeNames:specs.map(s=>s.route.name)};
     } catch(error) {
-      // Only remove this publication's routes while its external fence is still current.
+      // Only withdraw this publication's routes while its external fence is still current.
       for (const name of opened) {
         try {
-          await step(() => options?.retainInactiveEntities ? admin.withdrawRoute!(name) : admin.deleteRoute(name));
+          await step(() => admin.withdrawRoute(name));
         } catch { break; }
       }
       throw error;

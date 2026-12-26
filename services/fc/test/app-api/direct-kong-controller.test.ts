@@ -5,14 +5,14 @@ import { seal } from '../../src/lib/provisioning/app-secrets.js';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { createDirectController } from '../../src/lib/app-api/direct-kong-controller.js';
 import type { ServiceRpc } from '../../src/lib/app-api/runtime-types.js';
-import type { KongPublicationAdmin } from '../../src/lib/app-api/kong-publisher.js';
+import type { KongPublicationAdmin } from '../../src/lib/app-api/kong-publication.js';
 
 const environmentId = randomUUID();
 const caller = randomUUID(), target = randomUUID();
 const config = {
   APP_API_STAGE_ONE_ENABLED: 'true', APP_API_DIRECT_KONG_ENABLED: 'true',
   APP_API_GATEWAY_ENVIRONMENT_ID: environmentId, APP_API_STAGE_ONE_APP_ALLOWLIST: [caller,target].join(','),
-  APP_API_STAGE_ONE_PUBLISHER_INVENTORY: '{}',
+  APP_API_DIRECT_KONG_INVENTORY: '{}',
 };
 
 function setup(mode: 'ok' | 'stale' | 'uncertain' | 'lost' | 'busy' | 'rejected' | 'failure', source: unknown = { routes: [], callers: [] }, env = config) {
@@ -56,6 +56,17 @@ test('direct administration is opt-in and excludes legacy publishers', () => {
   assert.equal(createDirectController({}, undefined!), null);
   assert.throws(() => createDirectController({ ...config, APP_API_STAGE_ONE_PUBLISHER_ENABLED: 'true' }, undefined!));
   assert.throws(() => createDirectController({ ...config, APP_API_STAGE_ONE_APP_ALLOWLIST: '' }, undefined!));
+});
+
+test('controller accepts legacy inventory alone and matching inventory during migration', () => {
+  const legacy = { ...config, APP_API_STAGE_ONE_PUBLISHER_INVENTORY: '{}' };
+  assert.ok(createDirectController({ ...legacy, APP_API_DIRECT_KONG_INVENTORY: undefined }, undefined!));
+  assert.ok(createDirectController(legacy, undefined!));
+});
+
+test('controller refuses conflicting inventory before claiming work', () => {
+  const legacy = JSON.stringify({ [target]: { gatewayHost: 'qa-target.test', upstreamOrigin: 'https://origin.test' } });
+  assert.throws(() => createDirectController({ ...config, APP_API_STAGE_ONE_PUBLISHER_INVENTORY: legacy }, undefined!), /conflicting/i);
 });
 
 test('direct withdrawal records a confirmed mutation before acknowledging the generation', async () => {
@@ -112,7 +123,7 @@ test('direct success ACK includes only the routes and callers that survived snap
   const origin = 'https://stage-one-origin.test';
   const env = {
     ...config, APP_SECRETS_ENCRYPTION_KEY: Buffer.alloc(32, 2).toString('base64'),
-    APP_API_STAGE_ONE_PUBLISHER_INVENTORY: JSON.stringify({ [target]: { gatewayHost: 'qa-target.test', upstreamOrigin: origin } }),
+    APP_API_DIRECT_KONG_INVENTORY: JSON.stringify({ [target]: { gatewayHost: 'qa-target.test', upstreamOrigin: origin } }),
   };
   const teamId = randomUUID(), id = randomUUID();
   const secretKind = callerCredentialKind(environmentId, caller);
@@ -124,7 +135,7 @@ test('direct success ACK includes only the routes and callers that survived snap
   const { controller, calls, finishes } = setup('ok', {
     routes: [route, { ...route, targetAppId: randomUUID() }],
     callers: [{ environmentId, teamId, appId: caller, id, credentialRevision: 1,
-      username: `app-${id}`, secretKind, ciphertext: seal(secretKind, 'publisher-fixture-password', env) }],
+      username: `app-${id}`, secretKind, ciphertext: seal(secretKind, 'controller-fixture-password', env) }],
   }, env);
   await controller.runOnce();
   assert.equal(calls.at(-1), 'direct_finish');

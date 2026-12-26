@@ -1,7 +1,6 @@
 /** Canonical service-only contracts. Never return plaintext snapshot inputs to business APIs. */
 export const APP_INTERNAL_JWT_ISSUER = 'teamclu-app-internal-kong';
 export const APP_INTERNAL_JWT_HEADER = 'X-TeamClu-Origin-Token';
-export const APP_INTERNAL_JWT_TTL_SECONDS = 60;
 export const APP_JWT_SECRET_DIRECTORY = '/run/secrets/app-jwt';
 export const APP_API_OWNER_TAG = 'teamclu-app-api-stage-one';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -36,5 +35,4 @@ export interface RuntimeJob {
   lease_token: string | null; lease_owner: string | null; lease_until: string | null;
   error_code: string | null; created_at: string;
 }
-export interface JobLease { id: string; generation: number; lease_token: string }
 export type ServiceRpc = (name: string, args: Record<string, unknown>) => Promise<unknown>;

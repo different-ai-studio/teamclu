@@ -1,8 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { assertUuid, environmentOwnerTags } from './runtime-types.js';
-import type { KongPublicationAdmin, ApprovedCaller } from './kong-publisher.js';
+import type { KongPublicationAdmin, ApprovedCaller } from './kong-publication.js';
 import type { KongRouteSpec } from './kong-route-spec.js';
-const ORIGIN='http://127.0.0.1:8001';
 const INERT_ROUTE_EXPRESSION = 'http.method == "GET" && http.method == "POST"';
 export const ADMIN_BODY_LIMIT = 4 * 1024 * 1024;
 const segment=(value:string)=>encodeURIComponent(value);
@@ -16,28 +15,10 @@ function matchesConfig(actual: unknown, desired: unknown): boolean {
   if(!object(actual))return false;
   return Object.entries(desired).every(([key,value])=>matchesConfig(actual[key],value)) && Object.entries(actual).every(([key,value])=>key in desired||inert(value));
 }
-export const KONG_PARENT_DELETE_SCHEMA_PROFILE = 'teamclu-stage-one-kong-3.9.4-cascades-v1';
-const SUPPORTED_DELETE_PLUGINS = ['acl','basic-auth','kong-upstream-jwt','request-transformer'];
-/** Trusted deployment preflight, not a feature flag or declaration from request JSON.
- * Must verify the pinned dedicated DB schema/migration lineage has no cascade relations
- * beyond the enumerated profile, including tables left by formerly loaded plugins.
- * No production implementation/default attestation is supplied by this library. */
-export interface KongParentDeleteSupport {
-  assertSupportedSchema(environmentId: string, schemaProfile: typeof KONG_PARENT_DELETE_SCHEMA_PROFILE): Promise<void>;
-}
-/** Loopback only. Construct INSIDE the supplied external fence so each mutation checks its authority. */
-export function createLoopbackKongAdmin(environmentId:string, assertCurrent:()=>Promise<void>, fetcher:typeof fetch=fetch, parentDeleteSupport?:KongParentDeleteSupport, options?: { updatePluginsInPlace: true }):KongPublicationAdmin {
-  return createKongAdminAdapter(environmentId, ORIGIN, async (url, init) => {
-    try { return await fetcher(url, init); }
-    catch { throw Error('Kong Admin transport unavailable'); }
-  }, assertCurrent, parentDeleteSupport, options);
-}
-
 /** Shared entity policy. Only trusted deployment adapters supply the origin and transport. */
 export function createKongAdminAdapter(
   environmentId: string, origin: string, send: (url: string, init: RequestInit) => Promise<Response>,
-  assertCurrent: () => Promise<void>, parentDeleteSupport?: KongParentDeleteSupport,
-  options?: { updatePluginsInPlace: true },
+  assertCurrent: () => Promise<void>,
 ): KongPublicationAdmin {
   assertUuid(environmentId);
   if(typeof assertCurrent!=='function')throw Error('publication assertion required');
@@ -121,49 +102,10 @@ export function createKongAdminAdapter(
     if(row)requireOwned(row);return row;
   }
   const requireEntity=async(kind:string,name:string)=>{const row=await entity(kind,name);if(!row||typeof row.id!=='string'||!row.id)throw Error('invalid Kong entity');return row;};
-  async function assertDeleteCapabilities():Promise<void> {
-    if(!parentDeleteSupport||typeof parentDeleteSupport.assertSupportedSchema!=='function')throw Error('Kong parent deletion schema support required');
-    await assertCurrent();
-    await parentDeleteSupport.assertSupportedSchema(environmentId,KONG_PARENT_DELETE_SCHEMA_PROFILE);
-    // Loaded-plugin checks alone cannot prove absence of retained credential/FK tables.
-    // The external schema assertion above is required independently of this live check.
-    const info=await json('/'),plugins=await json('/plugins/enabled');
-    if(info?.version!=='3.9.4'||!Array.isArray(plugins?.enabled_plugins)||!isDeepStrictEqual([...plugins.enabled_plugins].sort(),SUPPORTED_DELETE_PLUGINS))throw Error('unsupported Kong parent deletion capabilities');
-  }
-  function relation(row:Row,field:string,expectedId?:string):string {
+  function relation(row:Row,field:string):string {
     const reference=row[field];
-    if(!object(reference)||Object.keys(reference).length!==1||typeof reference.id!=='string'||!reference.id||(expectedId!==undefined&&reference.id!==expectedId))throw Error('invalid Kong dependent relation');
+    if(!object(reference)||Object.keys(reference).length!==1||typeof reference.id!=='string'||!reference.id)throw Error('invalid Kong dependent relation');
     return reference.id;
-  }
-  async function dependentPlugins(kind:string,name:string,parentId:string):Promise<void> {
-    const field=kind==='routes'?'route':kind==='services'?'service':'consumer';
-    for(const plugin of await collection(`/${kind}/${segment(name)}/plugins`)) {
-      relation(plugin,field,parentId);
-      if(!SUPPORTED_DELETE_PLUGINS.includes(plugin.name))throw Error('unsupported Kong dependent plugin schema');
-      for(const [other,otherKind] of [['route','routes'],['service','services'],['consumer','consumers']]) {
-        if(other===field||plugin[other]===undefined||plugin[other]===null)continue;
-        const id=relation(plugin,other),linked=await entity(otherKind,id);
-        if(!linked||linked.id!==id)throw Error('invalid Kong dependent relation');
-      }
-    }
-  }
-  async function remove(kind:string,name:string):Promise<void> {
-    const parent=await entity(kind,name,true);if(!parent)return;
-    if(typeof parent.id!=='string'||!parent.id)throw Error('invalid Kong parent relation');
-    await assertDeleteCapabilities();
-    await dependentPlugins(kind,name,parent.id);
-    if(kind==='services') {
-      for(const route of await collection(`/services/${segment(name)}/routes`)) {
-        relation(route,'service',parent.id);
-        // Use the enumerated child's immutable ID, not an unchecked route name.
-        await dependentPlugins('routes',route.id,route.id);
-      }
-    } else if(kind==='consumers') {
-      for(const childKind of ['basic-auth','acls'])for(const child of await collection(`/consumers/${segment(name)}/${childKind}`))relation(child,'consumer',parent.id);
-    }
-    // No parent/child mutation occurs until the entire supported cascade graph passes.
-    // request() rechecks the external fence immediately before the single parent DELETE.
-    await write('DELETE',`/${kind}/${segment(name)}`);
   }
   async function put(kind:string,name:string,spec:Row):Promise<void>{tagSpec(spec);await entity(kind,name,true);await write('PUT',`/${kind}/${segment(name)}`,spec);}
   async function collection(path:string):Promise<Row[]>{const rows=await pages(path);for(const row of rows){requireOwned(row);if(typeof row.id!=='string'||!row.id)throw Error('invalid Kong child entity');}return rows;}
@@ -176,7 +118,6 @@ export function createKongAdminAdapter(
       const rows=await pages(`/${kind}?tags=${encodeURIComponent(tags.join(','))}`);
       return rows.map(row=>{requireOwned(row);const name=kind==='consumers'?row.username:row.name;if(typeof name!=='string')throw Error('invalid managed Kong entity');if(kind==='consumers')assertUuid(name);else if(!/^tc-app-api-[a-f0-9]{24}$/.test(name))throw Error('invalid managed Kong entity');return name;});
     },
-    deleteRoute:name=>remove('routes',name),deleteService:name=>remove('services',name),deleteConsumer:name=>remove('consumers',name),
     async withdrawRoute(name) {
       if (!/^tc-app-api-[a-f0-9]{24}$/.test(name)) throw Error('invalid managed Kong route');
       const route = await entity('routes', name, true);
@@ -192,24 +133,19 @@ export function createKongAdminAdapter(
       const service=await requireEntity('services',name),path=`/services/${segment(name)}/plugins`;
       for(const plugin of plugins){tagSpec(plugin);if(plugin.service.name!==name)throw Error('plugin service mismatch');}
       const old=await collection(path);
-      if (options?.updatePluginsInPlace) {
-        const byName = new Map<string, Row>();
-        for (const row of old) {
-          if (!plugins.some(plugin => plugin.name === row.name) || byName.has(row.name) ||
-              relation(row, 'service') !== service.id || !inert(row.route) || !inert(row.consumer)) {
-            throw Error('unexpected Kong service plugin');
-          }
-          byName.set(row.name, row);
+      const byName = new Map<string, Row>();
+      for (const row of old) {
+        if (!plugins.some(plugin => plugin.name === row.name) || byName.has(row.name) ||
+            relation(row, 'service') !== service.id || !inert(row.route) || !inert(row.consumer)) {
+          throw Error('unexpected Kong service plugin');
         }
-        for (const plugin of plugins) {
-          const existing = byName.get(plugin.name);
-          const body = { name: plugin.name, config: plugin.config, enabled: true, protocols: plugin.protocols, tags, service: { id: service.id } };
-          if (existing) await write('PATCH', `/plugins/${segment(existing.id)}`, body);
-          else await write('POST', path, body);
-        }
-      } else {
-        for(const plugin of old)await write('DELETE',`/plugins/${segment(plugin.id)}`);
-        for(const plugin of plugins)await write('POST',path,{name:plugin.name,config:plugin.config,enabled:true,protocols:plugin.protocols,tags,service:{id:service.id}});
+        byName.set(row.name, row);
+      }
+      for (const plugin of plugins) {
+        const existing = byName.get(plugin.name);
+        const body = { name: plugin.name, config: plugin.config, enabled: true, protocols: plugin.protocols, tags, service: { id: service.id } };
+        if (existing) await write('PATCH', `/plugins/${segment(existing.id)}`, body);
+        else await write('POST', path, body);
       }
     },
     async putConsumer(caller){checkCaller(caller);await put('consumers',caller.appId,{username:caller.appId,tags});},

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { compileKongRoute } from '../../src/lib/app-api/kong-route-spec.js';
-import { prepareKongSnapshot, hashKongSnapshot, publishApprovedKongSnapshot, type KongPublicationAdmin, type ApprovedKongSnapshot, type PublicationFence } from '../../src/lib/app-api/kong-publisher.js';
+import { prepareKongSnapshot, hashKongSnapshot, publishApprovedKongSnapshot, type KongPublicationAdmin, type ApprovedKongSnapshot, type PublicationFence } from '../../src/lib/app-api/kong-publication.js';
 import { appJwtSigningKey } from '../../src/lib/app-api/runtime-types.js';
 const E='11111111-1111-4111-8111-111111111111', A='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',B='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',T='dddddddd-dddd-4ddd-8ddd-dddddddddddd',C='cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 export const route={environmentId:E,teamId:T,targetAppId:B,gatewayHost:'b.apps.internal',upstreamOrigin:'https://fc.example.com',method:'POST',path:'/internal/api/v1/items',callerAppIds:[A],...appJwtSigningKey(B)};
@@ -34,13 +34,13 @@ test('snapshot validates complete scope/team/membership before writes; hash excl
 function fixture(fail?:string) {
  const events:string[]=[];let current=true;
  const act=(name:string)=>async()=>{events.push(name);if(fail===name)throw Error('failure');};
- const admin:KongPublicationAdmin={environmentId:E,listManaged:async kind=>kind==='routes'?['old-route']:[],deleteRoute:act('delete-route'),deleteService:act('delete-service'),deleteConsumer:act('delete-consumer'),putService:act('service'),replaceServicePlugins:act('plugins'),putConsumer:act('consumer'),replaceCallerCredential:act('credential'),replaceCallerGroups:act('groups'),putRoute:act('route'),readService:async()=>{events.push('read-service');return fail!=='read-service';},readCaller:async()=>{events.push('read-caller');return fail!=='read-caller';},readRoute:async()=>{events.push('read-route');return fail!=='read-route';}};
+ const admin:KongPublicationAdmin={environmentId:E,listManaged:async kind=>kind==='routes'?['old-route']:[],withdrawRoute:act('withdraw-route'),putService:act('service'),replaceServicePlugins:act('plugins'),putConsumer:act('consumer'),replaceCallerCredential:act('credential'),replaceCallerGroups:act('groups'),putRoute:act('route'),readService:async()=>{events.push('read-service');return fail!=='read-service';},readCaller:async()=>{events.push('read-caller');return fail!=='read-caller';},readRoute:async()=>{events.push('read-route');return fail!=='read-route';}};
  const fence:PublicationFence={withExclusivePublication:async(_environment,_generation,run)=>run(async()=>{if(!current)throw Error('stale fence');})};
  return {admin,fence,events,stale:()=>{current=false;}};
 }
-test('publisher withdraws entry routes before configuring and reads security before reopening',async()=>{
+test('controller withdraws entry routes before configuring and reads security before reopening',async()=>{
  const f=fixture();const result=await publishApprovedKongSnapshot(snapshot(),()=>f.admin,f.fence);
- assert.equal(f.events[0],'delete-route');assert.ok(f.events.indexOf('read-service')<f.events.indexOf('route'));assert.ok(f.events.indexOf('read-caller')<f.events.indexOf('route'));assert.equal(f.events.at(-1),'read-caller');assert.equal(result.generation,1);
+ assert.equal(f.events[0],'withdraw-route');assert.ok(f.events.indexOf('read-service')<f.events.indexOf('route'));assert.ok(f.events.indexOf('read-caller')<f.events.indexOf('route'));assert.equal(f.events.at(-1),'read-caller');assert.equal(result.generation,1);
 });
 test('publication refuses invalid snapshot or wrong adapter scope without writes; fence mandatory',async()=>{
  const f=fixture();await assert.rejects(publishApprovedKongSnapshot({...snapshot(),snapshotHash:'bad'},()=>f.admin,f.fence));assert.deepEqual(f.events,[]);
@@ -50,12 +50,12 @@ test('publication refuses invalid snapshot or wrong adapter scope without writes
 test('failed mutation/readback never returns applied and readback failure withdraws newly opened routes',async()=>{
  for(const step of ['service','plugins','consumer','credential','groups','read-service','read-caller','read-route']) {
  const f=fixture(step); await assert.rejects(publishApprovedKongSnapshot(snapshot(),()=>f.admin,f.fence));
- if(step==='read-route')assert.equal(f.events.at(-1),'delete-route');else assert.equal(f.events.includes('route'),false);
+ if(step==='read-route')assert.equal(f.events.at(-1),'withdraw-route');else assert.equal(f.events.includes('route'),false);
  }
 });
 test('stale external fence after withdrawal never reopens any route',async()=>{
- const f=fixture();f.admin.deleteRoute=async()=>{f.events.push('delete-route');f.stale();};
- await assert.rejects(publishApprovedKongSnapshot(snapshot(),()=>f.admin,f.fence),/stale/);assert.deepEqual(f.events,['delete-route']);
+ const f=fixture();f.admin.withdrawRoute=async()=>{f.events.push('withdraw-route');f.stale();};
+ await assert.rejects(publishApprovedKongSnapshot(snapshot(),()=>f.admin,f.fence),/stale/);assert.deepEqual(f.events,['withdraw-route']);
 });
 
 test('snapshot rejects colliding exact host method path across different targets',()=>{
