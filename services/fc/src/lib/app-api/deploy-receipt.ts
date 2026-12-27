@@ -124,9 +124,10 @@ export async function finishStageOneDeployment(
     // Transport failure can race a transaction that already committed.
   }
   const { data, error } = result ?? {};
-  if (error?.code === "PT403") throw new ApiError(403, "app_admin_required", "This operation requires app admin access");
+  const verify = "The function may have changed. Ask an administrator to verify the running deployment before retrying.";
+  if (error?.code === "PT403") throw new ApiError(403, "app_admin_required", "App admin access required. " + verify);
   if (error?.code === "PT409" || /^23[0-9A-Z]{3}$/.test(error?.code ?? "")) {
-    throw new ApiError(409, "stage_one_deploy_receipt_conflict", "App deployment receipt could not be committed");
+    throw new ApiError(409, "stage_one_deploy_receipt_conflict", "App deployment receipt could not be committed. " + verify);
   }
   if (!error && data) return data;
   try {

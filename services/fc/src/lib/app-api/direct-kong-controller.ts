@@ -111,6 +111,11 @@ export function createDirectController(env: NodeJS.ProcessEnv, deps: Dependencie
       routes = snapshot.routes.map(({ targetAppId, method, path, callerAppIds }) =>
         ({ targetAppId, method, path, callerAppIds }));
     } catch {
+      // Report the stage even when a lost fence prevents persisting the error.
+      // Never log upstream errors, snapshots, credentials or lease tokens.
+      console.warn(JSON.stringify({
+        event: 'direct_kong_failure', environmentId, generation: job.generation, jobId: job.id, errorCode: failure,
+      }));
       // A stale lease or uncertain mutation prohibits even compensating writes.
       await current();
       // Registry publication already compensates its own opens. Do not remove

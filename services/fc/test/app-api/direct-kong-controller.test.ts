@@ -201,3 +201,15 @@ test('disabled default controller drains before claiming and refuses an unconfir
   await assert.rejects(failed.controller.runOnce());
   assert.deepEqual(failed.calls, ['shutdown']);
 });
+
+test('a failed publication logs only a correlation key and a bounded cause', async t => {
+  const messages: string[] = [];
+  t.mock.method(console,'warn',(line: string) => messages.push(line));
+  const { controller, finishes } = setup('failure');
+  await assert.rejects(controller.runOnce());
+  assert.equal(messages.length,1);
+  assert.deepEqual(JSON.parse(messages[0]), {
+    event:'direct_kong_failure',environmentId,generation:4,jobId:finishes[0].p_job_id,
+    errorCode:'SIGNING_KEY_UNAVAILABLE',
+  });
+});

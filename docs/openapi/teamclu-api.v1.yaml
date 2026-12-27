@@ -14628,6 +14628,18 @@ components:
         appliedGeneration: { type: [integer, "null"] }
         preparationState: { type: [string, "null"] }
         waitingDeployment: { type: [string, "null"], enum: [caller, provider, both, null] }
+        publicationState:
+          type: string
+          enum: [pending, retrying, confirmed, failed, unknown]
+          description: Gateway configuration evidence only. A confirmed withdrawal means access is disabled.
+        observedAt:
+          type: [string, "null"]
+          format: date-time
+          description: Time of the matching gateway acknowledgment, or null without confirmation.
+        guardStatus:
+          type: [string, "null"]
+          enum: [unverified, probe_passed, risk_accepted, null]
+          description: Current deployment negative-probe evidence or explicit risk acceptance. Does not prove a business request succeeded.
         reason: { type: string, enum: [no_match, credentials_pending, acl_pending, unknown, gateway_confirmed, withdrawal_pending] }
         lastProbeAt: { type: "null" }
         guardVerified: { type: "null" }
