@@ -49,6 +49,7 @@ export type Diagnosis = Receipt &
     reason: string
     waitingDeployment: 'caller' | 'provider' | 'both' | null
     publicationState?: 'pending' | 'retrying' | 'confirmed' | 'failed' | 'unknown'
+    dataPlaneState?: 'unknown'
     observedAt?: string | null
     guardStatus?: 'unverified' | 'probe_passed' | 'risk_accepted' | null
     lastProbeAt: null

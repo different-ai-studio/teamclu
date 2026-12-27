@@ -27,6 +27,7 @@ test('review operations authenticate, constrain writes and advertise no business
   }
   const schemas = spec.components.schemas;
   assert.equal(schemas.ApiAccessDiagnosis.properties.invokeEnabled.const,false);
+  assert.equal(schemas.ApiAccessDiagnosis.properties.dataPlaneState.const,'unknown');
   assert.deepEqual(Object.keys(schemas.ApiReviewDecision.properties),['digest']);
   for (const field of ['digest','input','preview','reviewerUserId'])
     assert.ok(!(field in schemas.ApiConfirmationReceipt.properties));
