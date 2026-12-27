@@ -130,8 +130,6 @@ select amux.insert_app_environment(:'a','second',null) as extra \gset
 delete from amux.app_environments where id=:'extra';
 select throws_ok(:'revert','55000','cutover_mismatch','removing second environment never restores eligibility');
 rollback to changed;
-select amux.record_environment_recovery(:'a',:'eid',(select current_deployment_id from amux.app_environments where id=:'eid'),
-  1,'retained_instance',repeat('a',64));
 select amux.reserve_environment_deploy(:'a',:'eid',null,'new',gen_random_uuid(),'deploy_error');
 select throws_ok(:'revert','55000','cutover_busy','deployment in progress');
 select ok(amux.cancel_app_deploy_preflight(:'a','new'),'deployment cancelled');

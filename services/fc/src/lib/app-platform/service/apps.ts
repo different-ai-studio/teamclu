@@ -1868,12 +1868,7 @@ export function makeAppsRepo(host: any) {
           .update({ fc_status: "deploying", updated_at: new Date().toISOString() })
           .eq("id", appId).eq("deploy_token", deployToken).eq("fc_status", existing.fc_status)
           .select("id").maybeSingle();
-        if (claimError) {
-          if (fence && claimError.code === "55000" && claimError.message === "replacement_blocked") {
-            throw new ApiError(409, "replacement_blocked", "Verify a recovery point before replacing this deployment.");
-          }
-          throw claimError;
-        }
+        if (claimError) throw claimError;
         if (!claimed) throw new ApiError(409, "deploy_in_progress", "this deploy is already finalizing or its token changed");
         // Active claims set in_flight atomically in the transition trigger.
         if (!fence) {

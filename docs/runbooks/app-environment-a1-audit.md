@@ -119,17 +119,15 @@ node --import tsx src/lib/app-environments/cli.ts verify --deployment dev --run-
 - 退出 0 表示该步骤全量 PASS 或 PASS_WITH_WARNINGS。退出 2 表示 BLOCKED、SKIPPED 或 UNPROCESSED。退出 1 表示探测异常、目标或证据无效、清单或数据差异。失败后停止，检查文件权限、运行身份、证据和受控日志。SIGINT 或 SIGTERM 在步骤边界停止。已提交的候选按固定初始映射重读，原 run ID 重试。禁止手改检查点、删除映射、重放外部写入或自动覆盖旧基线。
 - 报告使用按部署生成的 ID 摘要及固定分类。私有目录中的 inventory 为不可覆盖的原始字段摘要，candidate 文件记录逐应用映射，shadow 与 verify 保存最近成功的整批回执。再次写入 shadow 会使旧验收失效，失败或中断的 verify 不保留此前成功。验收进程通过 auditRun(options, process.env).load("inventory") 和 load("verify") 读取受保护数据。Receipt 包含完整 appId、initialId、code、sourceRevision、targetRevision、apiRevision、generation、phase 和三个时间戳。切换前仍须按原清单重新采集，在锁内比对 sourceRevision、amux.app_environment_audit 返回的 targetRevision 和完整关联修订。严禁将报告或旧回执单独作为放行依据。
 
-## 历史版本首次替换
+## 历史版本首次发布
 
-**启用前的外部依赖**　部署负责人须在每套部署执行 activate 前交付独立复核服务，验证签发者、证据时效、撤销机制和受控调用权限，留存成功演练与拒绝过期证明的记录。未就绪时停止切换。仓库仅提供受控登记 RPC 和数据库回归测试。CLI 不签发恢复证明，SQL 仅校验登记参数与平台状态，无法验证外部原件、签名或实际恢复能力。
+A1 迁移不更新 FC。历史部署的 `not_rebuildable` 仅提示缺少可验证的重建依据。即使当前实例仍在服，或 OSS 有旧 ZIP，也不能据此认定可以回滚。接管与首次发布均无需独立恢复证明。实际资源归属、独立读回、授权与 Dev 签核仍按原规则校验。
 
-切换后由独立复核服务核验原账号、地域、应用、环境、实际部署 UUID 和代次，关联真实部署回执、内容摘要及成功恢复演练或已验证的旧实例切回记录。核对独立签发者、时效及当前仍在服的同一部署后，仅受控服务角色可调用 amux.record_environment_recovery(p_app,p_environment,p_deployment,p_generation,p_kind,p_evidence_hash)。p_deployment 取当前部署行主键。p_kind 仅在可重建且已验证时用 verified，独立证明可切回但不能重建时用 retained_instance。最后一项为经验证证明原件的 SHA256 小写十六进制。不得采用用户自报、函数存在、候选检查点或人工勾选代替。缺证、代次变化或未决操作均保持禁止替换。
-
-证明原件必须绑定环境当前代次。历史部署本身的代次为 0，不能用它代替 p_generation。登记后，预检按当前代次 G 准入，操作推进至 G+1。相同操作重试、调用提供方前和最终提交均核对准入代次 G。预检取消、租约过期或操作失败后，即使旧部署仍在服务，也须先确认操作已结束，按新的当前代次重新复核、签发和登记。过期预检须先单独取消。禁止把旧摘要改填新代次。切换期间保持管理停写，完成整批验收后再登记。
+完成接管验收后，存量应用沿用现有发布预检和 FC LATEST 原地更新流程，不改绑 HTTP Trigger 或域名。切换代次、租约、冻结或云端结果未决仍可能阻止写入。只在隔离测试应用演练首次发布。更新可能覆盖旧代码并使旧凭据失效，迁移的逻辑退回无法还原业务版本。凭据复用归 A2，FC Version 和 Alias 手动回滚归 C1。
 
 ## 全量切换
 
-先完成 Gate 1 并确认上节独立复核服务已交付，确认兼容 Cloud API 全量部署、旧 worker 已排空或受代次保护，保持新创建模式关闭。迁移 20261227141200 改变源修订，先按上文重新执行 inventory、shadow 预检、shadow --apply、verify。保持独立采集进程连续刷新两份读回。各主机时钟必须同步，观测时间取实际探测起点，不能取文件写入时间。
+先完成 Gate 1，确认兼容 Cloud API 全量部署、旧 worker 已排空或受代次保护，保持新创建模式关闭。迁移 20261227141200 改变源修订，先按上文重新执行 inventory、shadow 预检、shadow --apply、verify。保持独立采集进程连续刷新两份读回。各主机时钟必须同步，观测时间取实际探测起点，不能取文件写入时间。
 
 ```sh
 node --import tsx src/lib/app-environments/cli.ts activate --deployment dev --run-id dev-001 --out /private/a1/reports --apply

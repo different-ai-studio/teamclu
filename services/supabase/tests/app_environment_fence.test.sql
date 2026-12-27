@@ -100,41 +100,25 @@ update amux.apps set fc_status='awaiting_build' where id=:'a';
 update amux.apps set fc_status='deploy_error' where id=:'a' and deploy_token='daemon';
 select is((select status from amux.app_lifecycle_operations where id=:'daemon'),'succeeded','build failure closes lifecycle');
 update amux.app_environment_deployments set generation=0 where id=:'attempt';
-select throws_ok(format('select amux.reserve_environment_deploy(%L,%L,null,%L,gen_random_uuid(),%L)',:'a',:'env','blocked','deploy_error'),
- '55000','replacement_blocked','legacy service without a recovery point');
-select ok(not has_function_privilege('authenticated','amux.record_environment_recovery(uuid,uuid,uuid,bigint,text,text)','execute'),'recovery attestation is service only');
-select throws_ok(format('select amux.record_environment_recovery(%L,%L,%L,4,%L,repeat(''a'',64))',:'a',:'env',:'attempt','verified'),
-  '55000','stale_environment_operation','stale recovery witness rejected');
-update amux.app_environment_deployments set recoverable=true where id=:'attempt';
-update amux.app_environment_migrations set checkpoint='{"recovery":"verified"}' where app_id=:'a';
-select throws_ok(format('select amux.reserve_environment_deploy(%L,%L,null,%L,gen_random_uuid(),%L)',:'a',:'env','shadow','deploy_error'),
- '55000','replacement_blocked','shadow verification alone cannot authorize replacement');
-update amux.app_environment_migrations set checkpoint=checkpoint||jsonb_build_object('rollbackDeploymentId',:'failed',
-  'recoveryEvidenceHash',repeat('a',64)) where app_id=:'a';
-select throws_ok(format('select amux.reserve_environment_deploy(%L,%L,null,%L,gen_random_uuid(),%L)',:'a',:'env','wrong','deploy_error'),
- '55000','replacement_blocked','a different deployment cannot supply rollback evidence');
-select amux.record_environment_recovery(:'a',:'env',:'attempt',5,'retained_instance',repeat('a',64));
-select ok(not (select recoverable from amux.app_environment_deployments where id=:'attempt'),'verified switch-back does not claim rebuildability');
-select amux.reserve_environment_deploy(:'a',:'env',null,'retained',gen_random_uuid(),'deploy_error') as retained \gset
-select ok(amux.cancel_app_deploy_preflight(:'a','retained'),'independent rollback evidence qualifies');
-select throws_ok(format('select amux.reserve_environment_deploy(%L,%L,null,''retry'',gen_random_uuid(),''deploy_error'')',:'a',:'env'),
- '55000','replacement_blocked','cancel invalidates evidence for same deployment');
-select amux.record_environment_recovery(:'a',:'env',:'attempt',6,'verified',repeat('b',64));
-select amux.reserve_environment_deploy(:'a',:'env',null,'verified',gen_random_uuid(),'deploy_error') as verified \gset
-select is(amux.reserve_environment_deploy(:'a',:'env','verified','verified',
- (select attempt_id from amux.app_lifecycle_operations where id=:'verified'),'deploy_error'),:'verified'::uuid,
- 'same-operation reservation retry retains admitted proof');
-select amux.begin_app_lifecycle(:'a','deploy','verified') is not null as started \gset
-update amux.apps set fc_status='awaiting_build' where id=:'a';
-savepoint evidence;
-update amux.app_environment_migrations set checkpoint=checkpoint||'{"recoveryGeneration":5}' where app_id=:'a';
-select throws_ok(format('select amux.assert_environment_fence(%L,%L,%L,7)',:'a',:'env',:'verified'),
- '55000','replacement_blocked','wrong admission generation cannot pass worker fence');
-rollback to evidence;
 update amux.app_environment_migrations set checkpoint='{"recovery":"missing"}' where app_id=:'a';
-select throws_ok(format('update amux.apps set fc_status=''deploying'' where id=%L',:'a'),
- '55000','replacement_blocked','claim rechecks recovery before provider');
-update amux.apps set fc_status='deploy_error' where id=:'a';
+select ok(not (select recoverable from amux.app_environment_deployments where id=:'attempt'),'historical deployment is not rebuildable');
+select amux.reserve_environment_deploy(:'a',:'env',null,'cancelled',gen_random_uuid(),'deploy_error') as cancelled \gset
+select ok(amux.cancel_app_deploy_preflight(:'a','cancelled'),'first replacement may be cancelled without a recovery point');
+select gen_random_uuid() as next_attempt \gset
+select amux.reserve_environment_deploy(:'a',:'env',null,'replace',:'next_attempt','deploy_error') as replacement \gset
+select is(amux.reserve_environment_deploy(:'a',:'env','replace','replace',:'next_attempt','deploy_error'),:'replacement'::uuid,
+ 'same-operation reservation retry stays idempotent');
+select amux.begin_app_lifecycle(:'a','deploy','replace') is not null as started \gset
+update amux.apps set fc_status='awaiting_build' where id=:'a';
+select throws_ok(format('select amux.assert_environment_fence(%L,%L,%L,6)',:'a',:'env',:'replacement'),
+ '55000','stale_environment_operation','stale generation cannot replace the imported deployment');
+update amux.apps set fc_status='deploying' where id=:'a';
+update amux.app_lifecycle_operations set snapshot=snapshot||jsonb_build_object('archiveAttemptId',:'next_attempt') where id=:'replacement';
+select is(amux.finalize_environment_deploy(:'replacement',7,:'result'::jsonb||
+ jsonb_build_object('attempt',:'next_attempt','token','replace','requestHash',repeat('d',64)))->>'fc_status','live',
+ 'first replacement succeeds without recovery evidence');
+select is((select current_deployment_id from amux.app_environments where id=:'env'),:'next_attempt'::uuid,'replacement becomes current');
+select ok(not (select recoverable from amux.app_environment_deployments where id=:'attempt'),'replacement does not upgrade historical recoverability');
 select amux.begin_app_lifecycle(:'a','undeploy')->>'id' as un \gset
 select amux.claim_app_undeploy(:'un')->>'lease_owner' as owner \gset
 update amux.app_lifecycle_operations set lease_until=now()-interval '1 minute' where id=:'un';

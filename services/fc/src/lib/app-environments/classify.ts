@@ -89,7 +89,7 @@ function verifiedBranch(repo: Snapshot["repository"]): string | null {
   return null;
 }
 
-/** Ready permits shadow registration only. Replacement still requires recovery evidence. */
+/** Rebuildability is advisory. Ready permits shadow registration only. */
 export function classify(s: Snapshot): Decision {
   const { historical, runtime, latestAttempt } = s;
   const group = groupFor(s);
@@ -131,7 +131,6 @@ export function classify(s: Snapshot): Decision {
   if (group === "unversioned") warnings.push("missing_revision");
   if (historical) {
     if (historical.recovery !== "verified") warnings.push("not_rebuildable");
-    if (historical.recovery === "missing") warnings.push("replacement_blocked");
     const prior = historical.config;
     if (!prior) warnings.push("missing_deployment_config");
     else {

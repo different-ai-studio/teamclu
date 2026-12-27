@@ -31,45 +31,6 @@ begin
   return e;
 end $$;
 
-create function amux.check_environment_replacement(e amux.app_environments,admitted_generation bigint) returns void
-language plpgsql set search_path=pg_catalog as $$
-begin
-  -- In-place LATEST updates cannot preserve an unverified retained instance.
-  if e.current_deployment_id is not null and not exists (
-    select from amux.app_environment_deployments d join amux.app_environment_migrations m on m.initial_environment_id=d.environment_id
-    where d.id=e.current_deployment_id and d.environment_id=e.id and
-      (d.generation>0 or (
-        m.checkpoint->>'rollbackDeploymentId'=d.id::text
-        and m.checkpoint->'recoveryGeneration'=to_jsonb(admitted_generation)
-        and m.checkpoint->>'recoveryEvidenceHash' ~ '^[0-9a-f]{64}$'
-        and (m.checkpoint->>'recovery'='retained_instance' or
-          (d.recoverable and m.checkpoint->>'recovery'='verified'))))
-  ) then raise exception 'replacement_blocked' using errcode='55000'; end if;
-end $$;
-
--- An independent external verifier attests an independent recovery point or
--- tested switch-back. Never infer this from a running instance alone.
-create function amux.record_environment_recovery(p_app uuid,p_environment uuid,p_deployment uuid,
-  p_generation bigint,p_kind text,p_evidence_hash text) returns void
-language plpgsql security definer set search_path=pg_catalog as $$
-declare e amux.app_environments;
-begin
-  e:=amux.lock_initial_environment(p_app);
-  if e.id is null or e.id is distinct from p_environment or e.generation is distinct from p_generation
-    or e.current_deployment_id is distinct from p_deployment or coalesce(p_kind,'') not in ('verified','retained_instance')
-    or coalesce(p_evidence_hash,'') !~ '^[0-9a-f]{64}$' or exists(
-      select from amux.app_lifecycle_operations where app_id=p_app and status<>'succeeded'
-    ) then raise exception 'stale_environment_operation' using errcode='55000'; end if;
-  update amux.app_environment_deployments set recoverable=p_kind='verified'
-    where environment_id=e.id and id=p_deployment and generation=0 and status='succeeded' and verified_at is not null;
-  if not found then raise exception 'stale_environment_operation' using errcode='55000'; end if;
-  update amux.app_environment_migrations set checkpoint=checkpoint||jsonb_build_object(
-    'recovery',p_kind,'recoveryGeneration',p_generation,'rollbackDeploymentId',p_deployment,'recoveryEvidenceHash',p_evidence_hash)
-    where app_id=p_app;
-end $$;
-revoke all on function amux.record_environment_recovery(uuid,uuid,uuid,bigint,text,text) from public,anon,authenticated;
-grant execute on function amux.record_environment_recovery(uuid,uuid,uuid,bigint,text,text) to service_role;
-
 create function amux.assert_environment_fence(p_app uuid,p_environment uuid,p_op uuid,p_generation bigint)
 returns void language plpgsql security definer set search_path=pg_catalog as $$
 declare e amux.app_environments; o amux.app_lifecycle_operations;
@@ -83,9 +44,6 @@ begin
       select from amux.apps where id=p_app and deploy_token=o.token and deploy_attempt_id=o.attempt_id))) then
     raise exception 'stale_environment_operation' using errcode='55000';
   end if;
-  -- Reservation advances the generation once. Every provider check and
-  -- finalization must still see evidence from that exact admission.
-  if o.kind='deploy' then perform amux.check_environment_replacement(e,o.generation-1); end if;
 end $$;
 
 -- Existing claim/save/finish RPCs and the legacy worker all mutate this row.
@@ -171,9 +129,6 @@ begin
     if not amux.cancel_app_deploy_preflight(p_app,p_previous) then raise exception 'lifecycle_conflict' using errcode='55000'; end if;
   elsif p_previous is not null then raise exception 'stale_environment_operation' using errcode='55000';
   end if;
-  -- A same-operation retry above checks its original generation. New
-  -- reservations (including expired lease replacement) require fresh proof.
-  perform amux.check_environment_replacement(e,e.generation);
   if exists(select from amux.app_lifecycle_operations where app_id=p_app and token=p_token) then
     raise exception 'stale_environment_operation' using errcode='55000';
   end if;
@@ -414,7 +369,7 @@ begin
 end $$;
 
 revoke all on function amux.legacy_begin_app_lifecycle(uuid,text,text,text),amux.legacy_cancel_app_deploy_preflight(uuid,text),
- amux.lock_initial_environment(uuid),amux.check_environment_replacement(amux.app_environments,bigint),
+ amux.lock_initial_environment(uuid),
  amux.guard_environment_operation(),amux.guard_environment_projection(),amux.serialize_environment_write()
  from public,anon,authenticated,service_role;
 revoke all on function amux.begin_app_lifecycle(uuid,text,text,text),amux.cancel_app_deploy_preflight(uuid,text),

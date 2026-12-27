@@ -88,7 +88,7 @@ begin
       ((outcome='success' and attempt=prior) or (outcome='failed' and attempt is distinct from prior)))),false)
     or exists (select from jsonb_array_elements_text(p_plan->'warnings') w(value)
       where value is null or value not in ('branch_unverified','update_failed','initialization_incomplete',
-      'missing_revision','not_rebuildable','replacement_blocked','missing_deployment_config','auth_changed','variables_changed'))
+      'missing_revision','not_rebuildable','missing_deployment_config','auth_changed','variables_changed'))
     then raise exception 'shadow_not_ready'; end if;
 
   -- Persist only references. Neither the source inventory nor a raw plan is a checkpoint.

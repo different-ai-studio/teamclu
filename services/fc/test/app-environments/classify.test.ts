@@ -34,7 +34,7 @@ test("a1_classify G1 keeps deployed SHA and config separate from HEAD and curren
   assert.deepEqual(snapshot, before);
 });
 
-test("a1_classify G2 digest alone permits registration but prevents first replacement", () => {
+test("a1_classify G2 missing recovery is advisory for an imported digest", () => {
   const digest = "c".repeat(64);
   const snapshot: Snapshot = {
     ...live, repository: { state: "unreadable" },
@@ -42,7 +42,7 @@ test("a1_classify G2 digest alone permits registration but prevents first replac
   };
   assert.deepEqual(classify(snapshot), {
     group: "G2", disposition: "ready", servingId: previousId, attemptId: previousId,
-    branch: null, warnings: ["branch_unverified", "not_rebuildable", "replacement_blocked"],
+    branch: null, warnings: ["branch_unverified", "not_rebuildable"],
   });
   assert.equal(snapshot.historical!.revision!.value, digest);
 });
@@ -125,7 +125,7 @@ test("a1_classify inconsistent deployment history cannot be staged", () => {
   assert.equal(classify({ ...live, historical: null, runtime: { state: "unknown" } }).disposition, "block");
 });
 
-test("a1_classify retained instance permits recovery without claiming rebuildability", () => {
+test("a1_classify retained instance does not imply rebuildability", () => {
   const historical = { ...live.historical!, recovery: "retained_instance" as const, revision: null };
   const result = classify({ ...live, historical });
   assert.equal(result.servingId, previousId);
