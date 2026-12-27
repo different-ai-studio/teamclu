@@ -10364,6 +10364,159 @@ paths:
           $ref: "#/components/responses/Error"
         "404":
           $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/internal-api/caller:
+    post:
+      operationId: enrollInternalApiCaller
+      summary: Enroll an App as an internal API caller
+      description: |
+        Registry mode only. Requires current App admin within the configured
+        environment, team and App scope. Enrollment grants no business routes
+        and does not deploy the App. Responses must not be cached.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 200, pattern: '\S' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [environmentId]
+              properties:
+                environmentId: { type: string, format: uuid }
+      responses:
+        "202":
+          description: Original accepted receipt, including on authorized idempotent replay.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnrollmentView" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/internal-api/provider:
+    post:
+      operationId: enrollInternalApiProvider
+      summary: Enroll an App as an internal API provider
+      description: |
+        Registry mode only. Requires current App admin within the configured
+        environment, team and App scope. Enrollment grants no business routes
+        and does not deploy the App. Responses must not be cached.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 200, pattern: '\S' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [environmentId]
+              properties:
+                environmentId: { type: string, format: uuid }
+      responses:
+        "202":
+          description: Original accepted receipt, including on authorized idempotent replay.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnrollmentView" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/internal-api/enrollment:
+    get:
+      operationId: getInternalApiEnrollment
+      summary: Read the current independent caller and provider states
+      description: |
+        Registry mode only. Requires current App admin within the configured
+        environment, team and App scope. Enrollment grants no business routes
+        and does not deploy the App. Responses must not be cached.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - in: query
+          name: environmentId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Current enrollment.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnrollmentView" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/internal-api/enrollment/actions:
+    post:
+      operationId: applyInternalApiEnrollmentAction
+      summary: Retry, suspend or accept the guard risk for a deployed provider attempt
+      description: |
+        Registry mode only. Requires current App admin within the configured
+        environment, team and App scope. Enrollment grants no business routes
+        and does not deploy the App. Responses must not be cached.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 200, pattern: '\S' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [environmentId, role, action, expectedVersion]
+                  properties:
+                    environmentId: { type: string, format: uuid }
+                    role: { type: string, enum: [caller, provider] }
+                    action: { type: string, enum: [retry, suspend] }
+                    expectedVersion: { type: integer, minimum: 1, maximum: 2147483647 }
+                - type: object
+                  additionalProperties: false
+                  required: [environmentId, role, action, expectedVersion, attemptId]
+                  properties:
+                    environmentId: { type: string, format: uuid }
+                    role: { const: provider }
+                    action: { const: acknowledge_guard_risk }
+                    expectedVersion: { type: integer, minimum: 1, maximum: 2147483647 }
+                    attemptId: { type: string, format: uuid }
+      responses:
+        "202":
+          description: Original accepted receipt, including on authorized idempotent replay.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnrollmentView" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /v1/apps/{appId}/internal-api/routes:
     get:
       operationId: listAppInternalApiRoutes
@@ -13504,6 +13657,46 @@ components:
           schema:
             $ref: "#/components/schemas/AgentNotPermittedEnvelope"
   schemas:
+    EnrollmentView:
+      type: object
+      additionalProperties: false
+      required: [appId, environmentId, caller, provider]
+      properties:
+        appId: { type: string, format: uuid }
+        environmentId: { type: string, format: uuid }
+        caller:
+          type: [object, "null"]
+          additionalProperties: false
+          required: [version, state, revision, deployedRevision, attemptId, riskCodes, errorCode, updatedAt]
+          properties:
+            version: { type: integer, minimum: 1 }
+            state: { type: string, enum: [waiting_deploy, ready, failed, suspended] }
+            revision: { const: 1 }
+            deployedRevision: { enum: [1, null] }
+            attemptId: { type: [string, "null"], format: uuid }
+            riskCodes:
+              type: array
+              items: { type: string, enum: [guard_unverified] }
+            errorCode: { type: [string, "null"] }
+            updatedAt: { type: string, format: date-time }
+        provider:
+          type: [object, "null"]
+          additionalProperties: false
+          required: [version, state, revision, deployedRevision, attemptId, riskCodes, errorCode, updatedAt, thumbprint, guardStatus, gatewayHost]
+          properties:
+            version: { type: integer, minimum: 1 }
+            state: { type: string, enum: [provisioning_key, waiting_projection, verifying, waiting_deploy, ready, failed, suspended] }
+            revision: { const: 1 }
+            deployedRevision: { enum: [1, null] }
+            attemptId: { type: [string, "null"], format: uuid }
+            riskCodes:
+              type: array
+              items: { type: string, enum: [guard_unverified] }
+            errorCode: { type: [string, "null"] }
+            updatedAt: { type: string, format: date-time }
+            thumbprint: { type: [string, "null"], pattern: '^[A-Za-z0-9_-]{43}$' }
+            guardStatus: { type: string, enum: [unverified, probe_passed, verified, risk_accepted] }
+            gatewayHost: { type: string, format: hostname }
     StageOneRouteView:
       type: object
       additionalProperties: false
