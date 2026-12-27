@@ -3,7 +3,9 @@ import { useTranslation } from 'react-i18next'
 import { Dialog, DialogTitle, DialogContent, DialogDescription } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import type { AppRow } from '@/lib/backend/types'
 import { getBackend } from '@/lib/backend'
+import { useAppsStore } from '@/stores/apps-store'
 import { useAuthStore } from '@/stores/auth-store'
 import { useCurrentTeamStore } from '@/stores/current-team'
 import type {
@@ -13,6 +15,7 @@ import type {
   Confirmation,
   DocumentDiff,
   Diagnosis,
+  EntryEvidence,
 } from '@/lib/backend/internal-api'
 
 const api = () => getBackend().apps.internalApi
@@ -35,9 +38,17 @@ export function InternalApiDialog({
   close: () => void
 }) {
   const current = useCurrentTeamStore((s) => s.team?.id)
-  const userId = useAuthStore((s) => s.session?.user.id)
+  const user = useAuthStore((s) => s.loading ? undefined : s.session?.user)
+  const member = useCurrentTeamStore((s) => s.currentMember)
+  const teamUserId = useCurrentTeamStore((s) => s.teamUserId)
+  const loading = useCurrentTeamStore((s) => s.loading)
+  const app = useAppsStore((s) => s.items.find((item) => item.id === appId && item.teamId === teamId))
   const l = useLabel()
-  if (!userId || current !== teamId) return null
+  if (!user || user.isAnonymous || current !== teamId || teamUserId !== user.id || !member || loading) return null
+  const context = JSON.stringify([
+    member.id, member.role, member.roles,
+    app?.relationship, app?.canManageDeployment, app?.updatedAt, app?.fcStatus,
+  ])
   return (
     <Dialog
       open
@@ -48,7 +59,7 @@ export function InternalApiDialog({
       <DialogContent className="flex max-h-[85vh] flex-col gap-2 sm:max-w-3xl">
         <DialogTitle className="text-[15px]">{l('title')}</DialogTitle>
         <DialogDescription className="text-[12px]">{l('intro')}</DialogDescription>
-        <AppInternalApiTab teamId={teamId} userId={userId} appId={appId} />
+        <AppInternalApiTab key={context} teamId={teamId} userId={user.id} appId={appId} />
       </DialogContent>
     </Dialog>
   )
@@ -143,6 +154,84 @@ type View = 'catalog' | 'documents' | 'requests' | 'inbox' | 'confirmations'
 export function AppInternalApiTab(scope: Scope) {
   return <Workspace key={JSON.stringify([scope.teamId, scope.userId, scope.appId])} {...scope} />
 }
+// The app list does not carry deployment permissions. Recheck detail on
+// return or list replacement, keeping the existing revoke controls mounted.
+function AppPermission({
+  appId, teamId, children,
+}: {
+  appId: string
+  teamId: string
+  children: (admin?: string, name?: string, check?: React.ReactNode) => React.ReactNode
+}) {
+  const l = useLabel()
+  const { t } = useTranslation()
+  const [unavailable, setUnavailable] = React.useState(false)
+  const listed = useAppsStore((s) => s.items.find((item) => item.id === appId && item.teamId === teamId))
+  const [detail, setDetail] = React.useState<AppRow | null>()
+  const [focused, setFocused] = React.useState(() => !document.hidden)
+  const [revision, recheck] = React.useReducer((n) => n + 1, 0)
+  const [verified, setVerified] = React.useState<{ revision: number; listed?: AppRow }>()
+
+  React.useEffect(() => {
+    const blur = () => setFocused(false)
+    const focus = () => {
+      if (document.hidden) return
+      setFocused(true)
+      recheck()
+    }
+    const visibility = () => document.hidden ? blur() : focus()
+    window.addEventListener('blur', blur)
+    window.addEventListener('focus', focus)
+    document.addEventListener('visibilitychange', visibility)
+    return () => {
+      window.removeEventListener('blur', blur)
+      window.removeEventListener('focus', focus)
+      document.removeEventListener('visibilitychange', visibility)
+    }
+  }, [])
+
+  React.useEffect(() => {
+    if (!focused) return
+    let active = true
+    setUnavailable(false)
+    getBackend().apps.getApp(appId, { includeOriginSecurity: false }).then(
+      (app) => {
+        if (!active) return
+        setDetail(app)
+        setVerified({ revision, listed })
+      },
+      (error) => {
+        if (!active) return
+        setVerified(undefined)
+        const status = error?.status
+        if (!status || status === 408 || status === 429 || status >= 500) {
+          // A failed background read cannot authorize a new report. Preserve
+          // the existing revoke action, which rechecks access on the server.
+          setUnavailable(true)
+        } else {
+          setDetail(null)
+        }
+      },
+    )
+    return () => { active = false }
+  }, [appId, focused, listed, revision])
+
+  const retry = focused && unavailable && (
+    <div role="alert" className={row}>
+      {l('readError')}
+      <Button type="button" size="sm" variant="outline" onClick={recheck}>
+        {t('common.retry')}
+      </Button>
+    </div>
+  )
+  if (detail === undefined) return retry || <p role="status">{l('loading')}</p>
+  if (!detail || detail.teamId !== teamId || detail.id !== appId) return <p role="alert">{l('readError')}</p>
+  const admin = detail.canManageDeployment === true ? appId : undefined
+  const current = focused && verified?.revision === revision && verified.listed === listed
+  const check = admin && current && <EntryCheck app={admin} expire={recheck} />
+  return children(admin, detail.name, retry || check)
+}
+
 function Workspace({ teamId, userId, appId }: Scope) {
   const l = useLabel()
   const [view, select] = React.useState<View>('catalog')
@@ -168,7 +257,7 @@ function Workspace({ teamId, userId, appId }: Scope) {
       locked.current = false
     }
   }
-  function content(admin?: string, name?: string) {
+  function content(admin?: string, name?: string, check?: React.ReactNode) {
     const tabs: View[] = admin
       ? ['catalog', 'documents', 'requests', 'inbox', 'confirmations']
       : ['catalog', 'confirmations']
@@ -180,6 +269,7 @@ function Workspace({ teamId, userId, appId }: Scope) {
             {name} · <span className={mono}>{admin}</span> · {l('single')}
           </div>
         )}
+        {status !== 'busy' && check}
         <nav className={row}>
           {tabs.map((v) => (
             <Button
@@ -224,15 +314,7 @@ function Workspace({ teamId, userId, appId }: Scope) {
         {status && <p role={status === 'writeError' ? 'alert' : 'status'}>{l(status)}</p>}
         <div key={revision} className="space-y-3">
           {appId ? (
-            <Read load={() => getBackend().apps.getApp(appId)}>
-              {(app) =>
-                app?.teamId === teamId && app.id === appId ? (
-                  content(app.canManageDeployment ? appId : undefined, app.name)
-                ) : (
-                  <p>{l('readError')}</p>
-                )
-              }
-            </Read>
+            <AppPermission appId={appId} teamId={teamId}>{content}</AppPermission>
           ) : (
             content()
           )}
@@ -342,6 +424,86 @@ function Catalog({ team, admin }: { team: string; admin?: string }) {
         )}
       </Read>
     </div>
+  )
+}
+// A partial response from a mixed-version server must not break the surrounding
+// workspace (including revoke) or expose arbitrary server text as a label.
+function validEvidence(value: EntryEvidence) {
+  return value &&
+    [true, false, null].includes(value.namespaceReserved) &&
+    ['protected', 'legacy_unverified', 'drift', 'unavailable'].includes(value.originStatus) &&
+    ['probe_passed', 'risk_accepted', 'unverified', null].includes(value.guardStatus) &&
+    typeof value.checkedAt === 'string' && Number.isFinite(Date.parse(value.checkedAt)) &&
+    Array.isArray(value.reasons)
+}
+
+function EntryCheck({ app, expire }: { app: string; expire: () => void }) {
+  const l = useLabel()
+  const [result, setResult] = React.useState<EntryEvidence | 'loading' | 'failed'>()
+  const pending = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  React.useEffect(() => () => {
+    clearTimeout(pending.current)
+    pending.current = undefined
+  }, [])
+
+  React.useEffect(() => {
+    if (typeof result !== 'object') return
+    const expiry = setTimeout(expire, 30_000)
+    return () => clearTimeout(expiry)
+  }, [result, expire])
+
+  async function check() {
+    if (pending.current !== undefined) return
+    setResult('loading')
+    const timer = setTimeout(() => {
+      pending.current = undefined
+      setResult('failed')
+    }, 15_000)
+    pending.current = timer
+    try {
+      const evidence = await api().entryEvidence(app)
+      if (pending.current === timer) setResult(validEvidence(evidence) ? evidence : 'failed')
+    } catch (error) {
+      if (pending.current !== timer) return
+      setResult('failed')
+      if (error && typeof error === 'object' && 'status' in error &&
+        (error.status === 401 || error.status === 403)) expire()
+    } finally {
+      clearTimeout(timer)
+      if (pending.current === timer) pending.current = undefined
+    }
+  }
+
+  return (
+    <section className={card}>
+      <Button type="button" size="sm" variant="outline" disabled={result === 'loading'} onClick={check}>
+        {l('checkEntry')}
+      </Button>
+      {result === 'loading' && <p role="status">{l('loading')}</p>}
+      {result === 'failed' && <p role="alert">{l('entryFailed')}</p>}
+      {typeof result === 'object' && (
+        <>
+          <p>{l('checkedAt')} <time className={mono}>{result.checkedAt}</time></p>
+          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+            <dt>{l('publicPath')}</dt>
+            <dd>
+              {result.namespaceReserved == null
+                ? l('namespaceUnknown')
+                : result.namespaceReserved ? l('namespaceReserved') : l('namespaceOpen')}
+            </dd>
+            <dt>{l('originConfig')}</dt>
+            <dd>{result.originStatus === 'unavailable' ? l('originMissing') : l(result.originStatus)}</dd>
+            <dt>{l('guardReceipt')}</dt>
+            <dd>{l(result.guardStatus ?? 'guardMissing')}</dd>
+          </dl>
+          {result.reasons
+            .filter((reason) => ['public_url', 'extra_trigger', 'domain_alias'].includes(reason))
+            .map((reason) => <p key={reason}>{l(reason)}</p>)}
+          <p className="text-muted-foreground">{l('receiptSource')}</p>
+          <p className="text-ink-2">{l('entryAdvice')}</p>
+        </>
+      )}
+    </section>
   )
 }
 function Guard() {

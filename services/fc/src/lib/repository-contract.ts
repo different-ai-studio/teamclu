@@ -1338,6 +1338,16 @@ export interface ConfirmationRepository {
     controllerUnavailable?: boolean): Promise<Record<string, unknown>>;
 }
 
+export type EntryEvidence = {
+  namespaceReserved: boolean | null;
+  originStatus: 'protected' | 'legacy_unverified' | 'drift' | 'unavailable';
+  guardStatus: 'probe_passed' | 'risk_accepted' | 'unverified' | null;
+  checkedAt: string;
+  reasons: Array<'namespace_unknown' | 'namespace_unreserved' | 'origin_unavailable' | 'legacy_origin' |
+    'origin_drift' | 'public_url' | 'extra_trigger' | 'domain_alias' | 'guard_unverified' | 'risk_accepted'>;
+};
+
 export interface DiagnosticRepository {
+  readEntryEvidence(appId: string, gatewayEnvironmentId: string): Promise<EntryEvidence>;
   diagnoseAccess(appId: string, operationId: string, gatewayEnvironmentId: string): Promise<Record<string,unknown>>;
 }

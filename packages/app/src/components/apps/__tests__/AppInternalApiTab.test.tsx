@@ -1,11 +1,12 @@
 import React from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import en from '@/locales/en.json'
 import zh from '@/locales/zh-CN.json'
 import { AppInternalApiTab } from '../AppInternalApiTab'
 
 const api = vi.hoisted(() => ({
+  entryEvidence: vi.fn(),
   catalog: vi.fn(),
   detail: vi.fn(),
   confirmations: vi.fn(),
@@ -62,6 +63,207 @@ describe('internal API workspace', () => {
     getApp.mockResolvedValue({ id: 'provider', teamId: 'team', name: 'Payments', canManageDeployment: false })
     api.confirmations.mockResolvedValue({ items: [proposal] })
     api.confirmation.mockResolvedValue(proposal)
+  })
+
+  const admin = { id: 'provider', teamId: 'team', canManageDeployment: true }
+  const report = {
+    namespaceReserved: true, originStatus: 'drift', guardStatus: 'risk_accepted',
+    checkedAt: '2026-10-12T10:11:12Z', reasons: ['extra_trigger', 'risk_accepted'],
+  }
+  it('drops evidence on blur and checks app-only role changes on focus without blocking revoke', async () => {
+    getApp.mockResolvedValue(admin)
+    api.entryEvidence.mockResolvedValue(report)
+    api.preview.mockResolvedValue({ enabled: true, state: 'active', bound: true, callerAppIds: ['caller'] })
+    render(<AppInternalApiTab teamId="team" userId="human" appId="provider" />)
+    fireEvent.click(await screen.findByText(operation.summary))
+    const revoke = await button('revoke')
+    fireEvent.click(await button('checkEntry'))
+    await screen.findByText(report.checkedAt)
+    fireEvent.blur(window)
+    expect(screen.queryByText(report.checkedAt)).toBeNull()
+    let finish!: (value: unknown) => void
+    getApp.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+    fireEvent.focus(window)
+    expect(getApp).toHaveBeenNthCalledWith(2, 'provider', { includeOriginSecurity: false })
+    expect(revoke).toBeInTheDocument()
+    expect(revoke).toBeEnabled()
+    expect(screen.queryByText('internalApi.checkEntry')).toBeNull()
+    await act(async () => finish({ ...admin, canManageDeployment: false }))
+    expect(screen.queryByText('internalApi.documents')).toBeNull()
+    expect(screen.queryByText('internalApi.checkEntry')).toBeNull()
+    expect(screen.queryByText(report.checkedAt)).toBeNull()
+  })
+  it('rechecks app permissions when entry access is denied', async () => {
+    getApp.mockResolvedValueOnce(admin).mockResolvedValue({ ...admin, canManageDeployment: false })
+    api.entryEvidence.mockRejectedValue({ status: 403 })
+    render(<AppInternalApiTab teamId="team" userId="human" appId="provider" />)
+    fireEvent.click(await button('checkEntry'))
+    await waitFor(() => expect(screen.queryByText('internalApi.documents')).toBeNull())
+    expect(screen.queryByText('internalApi.checkEntry')).toBeNull()
+    expect(getApp).toHaveBeenNthCalledWith(2, 'provider', { includeOriginSecurity: false })
+  })
+  it.each([{ status: 503 }, new TypeError('network')])(
+    'keeps revoke mounted when background expiry hits a transient error %o and offers retry',
+    async (error) => {
+      getApp.mockResolvedValueOnce(admin).mockRejectedValueOnce(error).mockResolvedValue(admin)
+      api.entryEvidence.mockResolvedValue(report)
+      api.preview.mockResolvedValue({ enabled: true, state: 'active', bound: true, callerAppIds: ['caller'] })
+      render(<AppInternalApiTab teamId="team" userId="human" appId="provider" />)
+      fireEvent.click(await screen.findByText(operation.summary))
+      const revoke = await button('revoke')
+      const check = await button('checkEntry')
+      vi.useFakeTimers()
+      try {
+        await act(async () => { fireEvent.click(check) })
+        expect(screen.getByText(report.checkedAt)).toBeInTheDocument()
+        await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+        expect(screen.queryByText(report.checkedAt)).toBeNull()
+        expect(screen.queryByText('internalApi.checkEntry')).toBeNull()
+        expect(revoke).toBeInTheDocument()
+        expect(revoke).toBeEnabled()
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'common.retry' })) })
+        expect(screen.getByText('internalApi.checkEntry')).toBeEnabled()
+        expect(screen.queryByText(report.checkedAt)).toBeNull()
+        expect(getApp).toHaveBeenNthCalledWith(3, 'provider', { includeOriginSecurity: false })
+        expect(api.entryEvidence).toHaveBeenCalledTimes(1)
+        expect(revoke).toBeInTheDocument()
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  )
+  it.each([401, 403, 404])('removes admin controls on explicit permission loss (%i)', async (status) => {
+    getApp.mockResolvedValueOnce(admin).mockRejectedValueOnce({ status })
+    api.entryEvidence.mockResolvedValue(report)
+    render(<AppInternalApiTab teamId="team" userId="human" appId="provider" />)
+    fireEvent.click(await button('checkEntry'))
+    await screen.findByText(report.checkedAt)
+    fireEvent.blur(window)
+    fireEvent.focus(window)
+    expect(await screen.findByText('internalApi.readError')).toBeInTheDocument()
+    expect(screen.queryByText('internalApi.documents')).toBeNull()
+    expect(screen.queryByText(report.checkedAt)).toBeNull()
+  })
+  it('expires a visible report without automatically fetching more evidence', async () => {
+    getApp.mockResolvedValue(admin)
+    api.entryEvidence.mockResolvedValue(report)
+    render(<AppInternalApiTab teamId="team" userId="human" appId="provider" />)
+    const check = await button('checkEntry')
+    vi.useFakeTimers()
+    try {
+      await act(async () => { fireEvent.click(check) })
+      expect(screen.getByText(report.checkedAt)).toBeInTheDocument()
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+      expect(screen.queryByText(report.checkedAt)).toBeNull()
+      expect(api.entryEvidence).toHaveBeenCalledTimes(1)
+      expect(getApp).toHaveBeenNthCalledWith(2, 'provider', { includeOriginSecurity: false })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+  it('drops a check still in flight on blur even if the same admin returns', async () => {
+    getApp.mockResolvedValue(admin)
+    let finish!: (value: unknown) => void
+    api.entryEvidence.mockReturnValue(new Promise((resolve) => { finish = resolve }))
+    render(<AppInternalApiTab teamId="team" userId="human" appId="provider" />)
+    fireEvent.click(await button('checkEntry'))
+    fireEvent.blur(window)
+    fireEvent.focus(window)
+    await button('checkEntry')
+    await act(async () => finish(report))
+    expect(screen.queryByText(report.checkedAt)).toBeNull()
+  })
+  it('checks unpublished apps on demand and drops results on refresh and role loss', async () => {
+    getApp.mockResolvedValue(admin)
+    api.catalog.mockResolvedValue({ items: [] })
+    api.entryEvidence.mockResolvedValue({
+      ...report,
+      namespaceReserved: false,
+      originStatus: 'legacy_unverified',
+      guardStatus: null,
+      reasons: ['namespace_unreserved'],
+    })
+    render(<AppInternalApiTab teamId="team" userId="human" appId="provider" />)
+    const check = await button('checkEntry')
+    expect(getApp).toHaveBeenCalledExactlyOnceWith('provider', { includeOriginSecurity: false })
+    expect(api.entryEvidence).not.toHaveBeenCalled()
+    fireEvent.click(check)
+    expect(await screen.findByText('internalApi.namespaceOpen')).toBeInTheDocument()
+    expect(screen.getByText('internalApi.legacy_unverified')).toBeInTheDocument()
+    expect(screen.getByText('internalApi.guardMissing')).toBeInTheDocument()
+    getApp.mockResolvedValue({ ...admin, canManageDeployment: false })
+    fireEvent.click(await button('refresh'))
+    expect(screen.queryByText('internalApi.namespaceOpen')).toBeNull()
+    await button('catalog')
+    expect(getApp).toHaveBeenNthCalledWith(2, 'provider', { includeOriginSecurity: false })
+    expect(screen.queryByText('internalApi.checkEntry')).toBeNull()
+  })
+  it('keeps revoke available during checks and after old-server errors, clearing previous evidence', async () => {
+    getApp.mockResolvedValue(admin)
+    api.preview.mockResolvedValue({ enabled: true, state: 'active', bound: true, callerAppIds: ['caller'] })
+    let reject!: (e: unknown) => void
+    api.entryEvidence.mockResolvedValueOnce(report).mockReturnValueOnce(new Promise((_, fail) => { reject = fail }))
+    render(<AppInternalApiTab teamId="team" userId="human" appId="provider" />)
+    fireEvent.click(await screen.findByText(operation.summary))
+    const revoke = await button('revoke')
+    const check = await button('checkEntry')
+    fireEvent.click(check)
+    expect(await screen.findByText(report.checkedAt)).toBeInTheDocument()
+    expect(screen.getByText('internalApi.drift')).toBeInTheDocument()
+    expect(screen.getByText('internalApi.extra_trigger')).toBeInTheDocument()
+    expect(screen.getByText('internalApi.risk_accepted')).toBeInTheDocument()
+    expect(screen.queryByText('internalApi.probe_passed')).toBeNull()
+    fireEvent.click(check)
+    expect(screen.queryByText(report.checkedAt)).toBeNull()
+    expect(revoke).toBeEnabled()
+    reject({ status: 404, message: 'sensitive backend details' })
+    expect(await screen.findByText('internalApi.entryFailed')).toBeInTheDocument()
+    expect(screen.queryByText(/sensitive backend/)).toBeNull()
+    expect(revoke).toBeEnabled()
+  })
+  it('keeps management available when a server returns incomplete evidence', async () => {
+    getApp.mockResolvedValue(admin)
+    api.entryEvidence.mockResolvedValue({ originStatus: 'protected' })
+    render(<AppInternalApiTab teamId="team" userId="human" appId="provider" />)
+    fireEvent.click(await button('checkEntry'))
+    expect(await screen.findByText('internalApi.entryFailed')).toBeInTheDocument()
+    expect(await button('documents')).toBeEnabled()
+  })
+  it('ignores a timed-out response after a successful retry', async () => {
+    getApp.mockResolvedValue(admin)
+    let finish!: (value: unknown) => void
+    api.entryEvidence
+      .mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+      .mockResolvedValueOnce({ ...report, originStatus: 'protected', guardStatus: 'probe_passed', reasons: [] })
+    render(<AppInternalApiTab teamId="team" userId="human" appId="provider" />)
+    const check = await button('checkEntry')
+    vi.useFakeTimers()
+    try {
+      fireEvent.click(check)
+      expect(check).toBeDisabled()
+      act(() => vi.advanceTimersByTime(15000))
+      expect(screen.getByText('internalApi.entryFailed')).toBeInTheDocument()
+      await act(async () => { fireEvent.click(check) })
+      await act(async () => finish(report))
+      expect(screen.getByText('internalApi.guardReceipt')).toBeInTheDocument()
+      expect(screen.getByText('internalApi.protected')).toBeInTheDocument()
+      expect(screen.getByText('internalApi.probe_passed')).toBeInTheDocument()
+      expect(screen.queryByText('internalApi.risk_accepted')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+  it('discards late checks on app switch', async () => {
+    getApp.mockResolvedValue(admin)
+    let finish!: (value: unknown) => void
+    api.entryEvidence.mockReturnValue(new Promise((resolve) => { finish = resolve }))
+    const view = render(<AppInternalApiTab teamId="team" userId="human" appId="provider" />)
+    fireEvent.click(await button('checkEntry'))
+    getApp.mockResolvedValue({ ...admin, id: 'other' })
+    view.rerender(<AppInternalApiTab teamId="team" userId="human" appId="other" />)
+    await button('checkEntry')
+    await act(async () => finish(report))
+    expect(screen.queryByText(report.checkedAt)).toBeNull()
   })
 
   it('lets members read team docs without app access and clears data on team change', async () => {
@@ -169,6 +371,9 @@ describe('internal API workspace', () => {
     })
     render(<AppInternalApiTab teamId="team" userId="human" appId="provider" />)
     fireEvent.click(await screen.findByText(operation.summary))
+    api.entryEvidence.mockResolvedValue(report)
+    fireEvent.click(await button('checkEntry'))
+    expect(await screen.findByText('internalApi.namespaceReserved')).toBeInTheDocument()
     expect(await screen.findByText(/internalApi.gateway_confirmed/)).toBeInTheDocument()
     expect(screen.getByText('internalApi.revoking')).toBeInTheDocument()
     expect(zh.internalApi.revoking).toMatch(/仍可能.*调用方/)

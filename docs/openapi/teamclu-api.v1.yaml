@@ -10233,9 +10233,14 @@ paths:
       summary: Get one app
       tags: [Apps]
       parameters:
+        - in: query
+          name: includeOriginSecurity
+          description: Set false for permission checks that must not wait on FC management reads.
+          schema: { type: boolean, default: true }
         - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
       responses:
+        "400": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "200":
           description: The app.
@@ -10545,6 +10550,25 @@ paths:
         "422": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
         "413": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/internal-api/entry-evidence:
+    get:
+      operationId: readInternalApiEntryEvidence
+      summary: Read provider entry configuration as a human App administrator without invoking the App
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+      responses:
+        "200":
+          description: Configuration and current deployment evidence only. Never proves business traffic or exclusive access.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiEntryEvidence" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /v1/apps/{appId}/internal-api/access/{operationId}/diagnose:
     get:
       operationId: diagnoseInternalApiAccess
@@ -14692,6 +14716,21 @@ components:
         items:
           type: array
           items: { $ref: "#/components/schemas/ApiReview" }
+    ApiEntryEvidence:
+      type: object
+      additionalProperties: false
+      required: [namespaceReserved, originStatus, guardStatus, checkedAt, reasons]
+      properties:
+        namespaceReserved: { type: [boolean, "null"] }
+        originStatus: { type: string, enum: [protected, legacy_unverified, drift, unavailable] }
+        guardStatus: { type: [string, "null"], enum: [probe_passed, risk_accepted, unverified, null] }
+        checkedAt: { type: string, format: date-time, description: Time of this review only }
+        reasons:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            enum: [namespace_unknown, namespace_unreserved, origin_unavailable, legacy_origin, origin_drift, public_url, extra_trigger, domain_alias, guard_unverified, risk_accepted]
     ApiAccessDiagnosis:
       type: object
       required: [operationId, method, path, desired, effective, preparationState, waitingDeployment, reason, desiredGeneration, appliedGeneration, lastProbeAt, guardVerified, invokeEnabled]

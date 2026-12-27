@@ -33,3 +33,10 @@ describe('internal API transport', () => {
     expect(client.get).toHaveBeenCalledExactlyOnceWith('/v1/apps/caller/internal-api/access/op/diagnose')
   })
 })
+
+it('reads provider entry evidence by explicit encoded app id', async () => {
+  const client = { get: vi.fn() }
+  const api = createAppsModule(client as unknown as CloudApiClient).internalApi
+  await api.entryEvidence('a/b')
+  expect(client.get).toHaveBeenCalledExactlyOnceWith('/v1/apps/a%2Fb/internal-api/entry-evidence')
+})

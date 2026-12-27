@@ -947,7 +947,7 @@ export function makeAppsRepo(host: any) {
       });
     },
 
-    async getApp(appId: string) {
+    async getApp(appId: string, options?: { includeOriginSecurity?: boolean }) {
       // RLS returns nothing (PGRST116 on .single()) when the app is not
       // visible to the caller; surface that as null so the route 404s.
       const { data: found, error } = await supabase
@@ -989,7 +989,8 @@ export function makeAppsRepo(host: any) {
       }
       return { ...appView(data), ...fields[0], ...summary, canManageDeployment: permission?.level === "admin", ...extra,
         ...(copyPendingMigrationNames ? { copyPendingMigrationNames } : {}),
-        originSecurity: projectOriginSecurity(await readAppOriginSecurity(data)) };
+        ...(options?.includeOriginSecurity === false ? {} :
+          { originSecurity: projectOriginSecurity(await readAppOriginSecurity(data)) }) };
     },
 
     async createApp(input: {

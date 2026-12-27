@@ -45,6 +45,10 @@ select amux.app_api_operation(:'admin','retire',:'b',jsonb_build_object(
  from amux.app_api_operations where app_id=:'b';
 select ok(not exists(select from amux.app_api_operations where app_id=:'b' and retired_at is null)
  and amux.app_api_internal_namespace_reserved(:'b'),'retiring every operation preserves the namespace');
+update amux.apps set fc_status='uninstalled',fc_endpoint=null where id=:'b';
+select ok(amux.app_api_internal_namespace_reserved(:'b'),'uninstall keeps the historical namespace reserved');
+update amux.apps set fc_status='live',fc_endpoint='https://reinstalled.invalid' where id=:'b';
+select ok(amux.app_api_internal_namespace_reserved(:'b'),'reinstalling the same App cannot expose retired paths');
 rollback to first_publication;
 savepoint path_length;
 select throws_ok($$select pg_temp.catalog('draft',jsonb_set(pg_temp.draft(0,'over'),'{operations,0,path}',

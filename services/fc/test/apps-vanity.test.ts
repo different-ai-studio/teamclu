@@ -1276,7 +1276,8 @@ test("a1_entry the gateway signs only the environment origin and strips its cred
   assert.equal(response.headers.has("x-teamclu-origin-authorization"), false);
 });
 test('first publication protects every public alias without a provider enrollment or a cached decision', async t => {
-  const {client} = codeHostClient([{...CODE_ROW,auth_mode:'none',auth_scope:'all'}]);
+  const row = {...CODE_ROW,auth_mode:'none',auth_scope:'all',auth_audience:'any'};
+  const {client} = codeHostClient([row]);
   const service = createApp(deps(makeVanityLookup({ getServiceRoleClient: () => client })));
   let reserved: boolean | null = false;
   const checks: unknown[] = [];
@@ -1299,6 +1300,13 @@ test('first publication protects every public alias without a provider enrollmen
       assert.equal((await read(hosts[0])).status,200);
       reserved=true;
       for (const host of hosts) assert.equal((await read(host)).status,404);
+      row.auth_mode='platform';
+      for (const host of hosts) {
+        const response = await read(host, '/ordinary');
+        assert.equal(response.status, 302);
+        assert.equal(new URL(response.headers.get('location')!).hostname, 'login.example.com');
+      }
+      row.auth_mode='none';
       reserved=null;
       assert.equal((await read(hosts[2])).status,503);
       assert.equal((await read(hosts[2],'/ordinary')).status,200);
@@ -1308,4 +1316,16 @@ test('first publication protects every public alias without a provider enrollmen
       __resetVanityCache();
     }
   },{SUPABASE_URL:'https://db.invalid',SUPABASE_SERVICE_ROLE_KEY:'test-fixture'});
+});
+
+test('a caller identity alone is stripped from ordinary public requests to a reserved App', async () => {
+  let forwarded: Headers | undefined;
+  const response = await proxyToApp(new Request('https://site.test/ordinary', {
+    headers: { 'X-TeamClu-Caller-App': 'forged' },
+  }), 'https://' + ORIGIN_HOST, async (_, init) => {
+    forwarded = new Headers(init?.headers);
+    return new Response('ok');
+  }, null, originOptions(), APP_ID, async id => id === APP_ID);
+  assert.equal(response.status, 200);
+  assert.equal(forwarded?.has('x-teamclu-caller-app'), false);
 });

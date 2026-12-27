@@ -1,3 +1,4 @@
+import { projectEntryEvidence } from '../../src/lib/app-api/entry-evidence.js';
 import { installOriginEnv } from "../fixtures/apps-origin-auth/config.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -76,6 +77,7 @@ test("origin status correlates the raw slug and full UUID with the canonical Hos
     const result = await readAppOriginSecurity({ ...originRow, fc_endpoint: "http://app-a-76af539e.origins.test" },
       async (name, host, target, _config, actualRegion) => { seen.push(name, host, target, actualRegion); return protectedSummary; });
     assert.deepEqual(result, protectedSummary);
+    assert.equal(projectEntryEvidence({namespaceReserved:true, guardStatus:null}, result).originStatus, "protected");
     assert.deepEqual(seen, ["legacy-name", "app-a-76af539e.origins.test", { appId: originRow.id, slug: originRow.slug, appCode: undefined, functionNamingMode: "legacy" }, "cn-shenzhen"]);
   } finally { restore(); }
 });

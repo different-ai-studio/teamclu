@@ -185,7 +185,13 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
 
   router.get("/v1/apps/:appId", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
-    const out = await ctx.repository.getApp(appId);
+    const flags = new URLSearchParams(ctx.event.rawQueryString).getAll("includeOriginSecurity");
+    if (flags.length > 1 || (flags.length && !["true", "false"].includes(flags[0]))) {
+      throw new ApiError(400, "validation_failed", "Expected one boolean includeOriginSecurity");
+    }
+    const out = flags[0] === "false"
+      ? await ctx.repository.getApp(appId, { includeOriginSecurity: false })
+      : await ctx.repository.getApp(appId);
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
   }));

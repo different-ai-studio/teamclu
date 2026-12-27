@@ -701,8 +701,10 @@ function assertOriginTarget(config: OriginAuthConfig, domainName: string, target
   if (!host || domainName !== host) throw new Error("FC origin configuration mismatch: domainName");
   originJwks(config, target.appId);
 }
-class OriginSecurityDrift extends Error {}
-function driftError(fields: string[]): Error {
+class OriginSecurityDrift extends Error {
+  internetUrlDisabled: boolean | null = null;
+}
+function driftError(fields: string[]): OriginSecurityDrift {
   return new OriginSecurityDrift(`FC origin security drift: ${[...new Set(fields)].join(", ")}`);
 }
 
@@ -808,7 +810,11 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
     if (actual?.disableURLInternet !== true) fields.push("disableURLInternet");
     const endpoint = privateFcTriggerUrl(trigger?.body?.httpTrigger?.urlIntranet, cfg.region);
     if (!endpoint) fields.push("originEndpoint");
-    if (fields.length || !endpoint) throw driftError(fields);
+    if (fields.length || !endpoint) {
+      const error = driftError(fields);
+      if (typeof actual?.disableURLInternet === "boolean") error.internetUrlDisabled = actual.disableURLInternet;
+      throw error;
+    }
     return endpoint;
   }
 
@@ -1052,6 +1058,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
         summary.status = summary.driftFields.length ? "drift" : "protected";
       } catch (error) {
         const message = (error as Error)?.message ?? "";
+        if (error instanceof OriginSecurityDrift) summary.internetUrlDisabled = error.internetUrlDisabled;
         const prefix = "FC origin security drift: ";
         summary.status = message.startsWith(prefix) ? "drift" : "unavailable";
         summary.driftFields.push(...(message.startsWith(prefix)

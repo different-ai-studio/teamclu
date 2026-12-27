@@ -170,17 +170,17 @@ export async function verifyAppPrivateOrigin(
   }
 }
 
-type OriginRow = { app_code?: string | null; function_naming_mode?: unknown; id: string; slug: string; fc_endpoint?: string | null; fc_function_name?: string | null; fc_region?: string | null; infra_profile?: string | null };
-type OriginReader = (functionName: string, host: string, target: OriginTarget, config: OriginAuthConfig, region?: string | null, profile?: InfraProfile) => Promise<OriginSecuritySummary>;
-const readProviderOrigin: OriginReader = async (functionName, host, target, config, region, profile) => {
+type OriginRow = { environment_code?: string; app_code?: string | null; function_naming_mode?: unknown; id: string; slug: string; fc_endpoint?: string | null; fc_function_name?: string | null; fc_region?: string | null; infra_profile?: string | null };
+type OriginReader = (functionName: string, host: string, target: OriginTarget, config: OriginAuthConfig, region?: string | null, profile?: InfraProfile, signal?: AbortSignal) => Promise<OriginSecuritySummary>;
+const readProviderOrigin: OriginReader = async (functionName, host, target, config, region, profile, signal) => {
   const { platform } = resolveAppPlatform(profile);
   if (!platform) throw new Error("provider unavailable");
   return platform.compute.ops({ region: region || platform.region, originAuth: config })
-    .readOriginSecurity(functionName, host, target);
+    .readOriginSecurity(functionName, host, target, signal);
 };
 
 /** No writes and no migration: existing HTTP/default endpoints retain their path. */
-export async function readAppOriginSecurity(row: OriginRow, reader: OriginReader = readProviderOrigin): Promise<OriginSecuritySummary> {
+export async function readAppOriginSecurity(row: OriginRow, reader: OriginReader = readProviderOrigin, signal?: AbortSignal): Promise<OriginSecuritySummary> {
   const summary = projectOriginSecurity();
   let legacy = false;
   try {
@@ -195,12 +195,12 @@ export async function readAppOriginSecurity(row: OriginRow, reader: OriginReader
       const platform = resolveAppPlatform(profile).platform;
       if (!platform || platform.region !== region) return { ...summary, driftFields: ["originAuth"] };
       const ops = platform.compute.ops({ region, originAuth: config });
-      return projectOriginSecurity(await ops.readPrivateOriginSecurity(name, target, row.fc_endpoint));
+      return projectOriginSecurity(await ops.readPrivateOriginSecurity(name, target, row.fc_endpoint, signal));
     }
     legacy = classifyOriginEndpoint(row.fc_endpoint, target, env.APPS_FC_ROUTE_DOMAIN ?? "") === "legacy";
     const { config, host } = validateAppOrigin(target, profile);
     if (!row.fc_function_name) return { ...summary, status: legacy ? "legacy_unverified" : "unavailable", driftFields: ["providerFunction"] };
-    const actual = projectOriginSecurity(await reader(row.fc_function_name, host, target, config, row.fc_region, profile));
+    const actual = projectOriginSecurity(await reader(row.fc_function_name, host, target, config, row.fc_region, profile, signal));
     return { ...actual, status: legacy ? "legacy_unverified" : actual.status };
   } catch {
     return { ...summary, status: legacy ? "legacy_unverified" : "unavailable", driftFields: ["originAuth"] };

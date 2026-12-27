@@ -5143,7 +5143,7 @@ export function createSupabaseBusinessRepository(options) {
 
 
     ...makeCatalogRepo({ getCurrentUser, serviceRoleClient }),
-    ...makeDiagnosticRepo({ getCurrentUser, serviceRoleClient }),
+    ...makeDiagnosticRepo({ getCurrentUser, serviceRoleClient, readAppOriginSecurity }),
     ...makeConfirmationRepo({ getCurrentUser, serviceRoleClient }),
     ...makeCatalogAccessRepo({ getCurrentUser, serviceRoleClient }),
     ...makeStageOneManagementRepo({ getCurrentUser, serviceRoleClient }),

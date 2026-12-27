@@ -1902,7 +1902,7 @@ export interface AppsBackend {
     /** Agents to grant `write` on the new app (they get nothing by default). */
     grantActorIds?: string[];
   }): Promise<AppRow>;
-  getApp(appId: string): Promise<AppRow | null>;
+  getApp(appId: string, options?: { includeOriginSecurity?: boolean }): Promise<AppRow | null>;
   listAppSessions(appId: string): Promise<AppSessionRow[]>;
   /** The app's main session, or null when it has none. */
   getAppMainSession(appId: string): Promise<AppMainSessionRow | null>;

@@ -22,6 +22,7 @@ const query = (b: Parameters<typeof versions>[0]) =>
 
 export function createInternalApi(client: CloudApiClient): InternalApi {
   return {
+    entryEvidence: (app) => client.get(base(app) + 'entry-evidence'),
     catalog(team, q, cursor) {
       const params = new URLSearchParams()
       if (q) params.set('q', q)
