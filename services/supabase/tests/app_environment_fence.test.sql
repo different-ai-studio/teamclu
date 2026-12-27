@@ -206,7 +206,7 @@ set local role service_role;
 select amux.finalize_environment_deploy(:'zip_op',2,jsonb_build_object(
   'token','zip','attempt',:'zip_attempt','status','failed'))->>'fc_status' as closed_status \gset
 reset role;
-select is(:'closed_status','deploy_error','reconciled ZIP does not publish');
+select is(:'closed_status'::text,'deploy_error'::text,'reconciled ZIP does not publish');
 select ok((select status='failed' and finished_at is not null from amux.app_environment_deployments where id=:'zip_attempt'),
   'keeps failed attempt');
 select ok((select status='succeeded' and not in_flight from amux.app_lifecycle_operations where id=:'zip_op'),
