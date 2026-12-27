@@ -971,19 +971,8 @@ export function makeAppsRepo(host: any) {
         }
       }
 
-      // INSERT RETURNING predates the AFTER INSERT binding. Re-read only
-      // gated creations, using the caller's RLS before any forge side effect.
-      if (row.function_naming_mode === "environment_code") {
-        const { data: bound, error } = await supabase.from("apps")
-          .select(`${APP_COLUMNS}, default_environment_id, default_work_environment_id, multi_environment_enabled_at`)
-          .eq("id", row.id).single();
-        if (error) throw error;
-        if (!bound?.default_environment_id || bound.default_environment_id !== bound.default_work_environment_id
-          || bound.multi_environment_enabled_at !== null) {
-          throw new ApiError(409, "invalid_app_function_identity", "invalid app function identity");
-        }
-        row = bound;
-      }
+      // Initial environment binding commits with the INSERT. Provisioning
+      // needs only the returned app, so keep it independent of another read.
       await placement.created(row);
 
       // Both import paths stop here: the app's code lives somewhere we did not

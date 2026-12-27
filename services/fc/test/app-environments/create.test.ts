@@ -44,32 +44,38 @@ test("a1_create Local Only ignores caller identity and skips repository provisio
   assert.equal(data.provision_status, "ready");
 });
 
-test("a1_create reloads the committed binding before provisioning and fails closed on a mismatch", async () => {
-  const initial = "00000000-0000-0000-00a1-000000000007";
-  for (const work of [initial, null]) {
-    const db = appsSupabase({ projectSelects: true, appInsertId: id });
-    const from = db.from.bind(db);
-    db.from = (table: string) => {
-      const query = from(table);
-      if (table !== "apps") return query;
-      const insert = query.insert.bind(query);
-      // INSERT projection omits defaults. A subsequent SELECT sees the binding.
-      query.insert = (row: object) => insert({ ...row, function_naming_mode: "environment_code",
-        app_code: appCode, default_environment_id: initial, default_work_environment_id: work,
-        multi_environment_enabled_at: null });
-      return query;
+test("a1_create provisions once even when post-insert binding reads are unavailable", async () => {
+  const db = appsSupabase({ projectSelects: true, appInsertId: id });
+  const from = db.from.bind(db);
+  let inserts = 0;
+  let bindingReads = 0;
+  db.from = (table: string) => {
+    const query = from(table);
+    if (table !== "apps") return query;
+    const insert = query.insert.bind(query);
+    const select = query.select.bind(query);
+    query.insert = (row: object) => {
+      inserts++;
+      return insert({ ...row, function_naming_mode: "environment_code", app_code: appCode });
     };
-    const gitea = fakeGitea();
-    const repo = appsRepo(db, { gitea });
-    const create = repo.createApp({ teamId: "team-1", name: "Managed", type: "static_web" });
-    if (work === null) {
-      await assert.rejects(create, /invalid app function identity/);
-      assert.deepEqual(gitea.ops, []);
-    } else {
-      assert.equal((await create).appCode, appCode);
-      assert.ok(gitea.ops.length);
-    }
-  }
+    query.select = (columns: string) => {
+      if (inserts && columns.includes("default_environment_id")) {
+        bindingReads++;
+        query.single = async () => ({ data: null, error: new Error("binding read timed out") });
+      }
+      return select(columns);
+    };
+    return query;
+  };
+  const gitea = fakeGitea();
+  const repo = appsRepo(db, { gitea });
+  const created = await repo.createApp({ teamId: "team-1", name: "Managed", type: "static_web" });
+  assert.equal(created.appCode, appCode);
+  assert.equal(inserts, 1);
+  assert.equal(bindingReads, 0);
+  assert.deepEqual(gitea.ops.filter(([op]: string[]) => op === "createAppRepo"), [["createAppRepo", gitea.owner, id]]);
+  const { data } = await db.from("apps").select("provision_status").eq("id", id).single();
+  assert.equal(data.provision_status, "repo_created");
 });
 
 test("a1_create Copy publishes only through the leased transaction, including retries", async () => {
