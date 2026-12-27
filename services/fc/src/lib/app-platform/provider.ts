@@ -83,6 +83,7 @@ export interface ComputeOps {
     functionName: string,
     domainName: string,
     target: OriginTarget,
+    signal?: AbortSignal,
   ): Promise<OriginSecuritySummary>;
   deleteCustomDomain(domainName: string): Promise<void>;
 }
