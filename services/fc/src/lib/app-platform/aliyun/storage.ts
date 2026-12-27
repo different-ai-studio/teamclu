@@ -1,3 +1,5 @@
+import type { ResourceTarget } from "../../app-environments/resources.js";
+import { listVersions, verifiedBucket } from "./inventory.js";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import type { S3Client } from "@aws-sdk/client-s3";
 import { appFilesPrefix, appStorageBucket, defaultStorageQuotaBytes } from "../../provisioning/app-files.js";
@@ -46,8 +48,9 @@ export function readStsRoleArn(env: Env = process.env): string {
  * reason `__tests__/app-storage-policy.test.ts` asserts it verbatim: a wrong
  * policy has no runtime signal at all, it just quietly works too well.
  */
-export function buildAppStoragePolicy(bucket: string, appId: string): string {
-  const prefix = appFilesPrefix(appId);
+export function buildAppStoragePolicy(bucket: string, appId: string, resources?: ResourceTarget): string {
+  if (resources && bucket !== resources.fileBucket) throw new AppStorageUnavailable("storage binding conflict");
+  const prefix = appFilesPrefix(appId, resources);
   return JSON.stringify({
     Version: "1",
     Statement: [
@@ -126,9 +129,12 @@ export interface AssumeRoleDeps {
  */
 export async function assumeAppStorageRole(
   profile: AppsOssProfile,
-  input: { appId: string; bucket: string; roleArn: string; durationSeconds?: number },
+  input: { appId: string; bucket: string; roleArn: string; durationSeconds?: number; resources?: ResourceTarget },
   deps: AssumeRoleDeps = {},
 ): Promise<AppStorageCredentials> {
+  if (input.resources && !input.roleArn.startsWith("acs:ram::" + input.resources.account + ":role/")) {
+    throw new AppStorageUnavailable("storage role account conflict");
+  }
   const doFetch = deps.fetchImpl ?? fetch;
   const credentials = await appsRequestCredentials(profile);
   const now = (deps.now ?? (() => new Date()))();
@@ -143,7 +149,7 @@ export async function assumeAppStorageRole(
     Timestamp: now.toISOString().replace(/\.\d{3}/, ""),
     RoleArn: input.roleArn,
     RoleSessionName: storageSessionName(input.appId),
-    Policy: buildAppStoragePolicy(input.bucket, input.appId),
+    Policy: buildAppStoragePolicy(input.bucket, input.appId, input.resources),
     DurationSeconds: String(input.durationSeconds ?? 3600),
   };
   if (credentials.securityToken) params.SecurityToken = credentials.securityToken;
@@ -177,7 +183,7 @@ export async function assumeAppStorageRole(
     securityToken: c.SecurityToken,
     expiration: c.Expiration,
     bucket: input.bucket,
-    prefix: appFilesPrefix(input.appId),
+    prefix: appFilesPrefix(input.appId, input.resources),
     region: profile.region,
     endpoint: profile.endpoint,
   };
@@ -243,6 +249,18 @@ export function makeAppStorageOps(
     defaultQuotaBytes: defaultStorageQuotaBytes(env),
     region: profile.region,
     endpoint: profile.endpoint,
+
+    async verifyBucket(r, purpose) {
+      if (profile.bucket !== r.artifactBucket) throw new AppStorageUnavailable("archive binding conflict");
+      const bucket = purpose === "artifact" ? r.artifactBucket : r.fileBucket;
+      const client = await verifiedBucket(profile, r.account, r.region, bucket, s3);
+      if (!r.bindings.some(b => b.purpose === purpose)) {
+        const prefix = purpose === "artifact" ? r.artifactPrefix : r.filePrefix;
+        if ((await listVersions(client, bucket, prefix)).length) {
+          throw new AppStorageUnavailable("unbound storage prefix is occupied");
+        }
+      }
+    },
 
     bucketFor(app) {
       return appStorageBucket(app, profile);
@@ -320,6 +338,9 @@ export function makeAppStorageOps(
     },
 
     async removePrefix(bucket, prefix) {
+      if (!/^(?:app|env)-files\/[a-zA-Z0-9_-]+\//.test(prefix)) {
+        throw new AppStorageUnavailable("invalid file prefix");
+      }
       let deleted = 0;
       let token: string | undefined;
       // Bounded the same way measurePrefixUsage is: a purge that cannot finish
@@ -330,6 +351,7 @@ export function makeAppStorageOps(
           new C.ListObjectsV2Command({ Bucket: bucket, Prefix: prefix, ContinuationToken: token, MaxKeys: 1000 }),
         );
         const keys = (out.Contents ?? []).map((o: any) => ({ Key: o.Key }));
+        if (keys.some(({ Key }) => !Key?.startsWith(prefix))) throw new AppStorageUnavailable("unexpected object key");
         if (keys.length > 0) {
           await s3.send(
             withContentMd5(new C.DeleteObjectsCommand({ Bucket: bucket, Delete: { Objects: keys, Quiet: true } })),
@@ -346,7 +368,7 @@ export function makeAppStorageOps(
       return measurePrefixUsage(s3, bucket, prefix);
     },
 
-    assume(app, durationSeconds) {
+    assume(app, durationSeconds, resources) {
       const roleArn = readStsRoleArn(env);
       if (!roleArn) {
         throw new AppStorageUnavailable("APPS_STS_ROLE_ARN is not configured");
@@ -354,7 +376,7 @@ export function makeAppStorageOps(
       return assumeAppStorageRole(profile, {
         appId: app.id,
         bucket: appStorageBucket(app, profile),
-        roleArn,
+        roleArn, resources,
         durationSeconds,
       });
     },

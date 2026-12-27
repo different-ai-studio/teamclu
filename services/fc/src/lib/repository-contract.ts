@@ -1309,6 +1309,17 @@ export interface CatalogRepository {
     input: Record<string, unknown>): Promise<Record<string, unknown>>;
 }
 
+/** One request's selection. Do not mutate a shared repository or gateway scope. */
+export interface AppEnvironmentRepository {
+  withAppEnvironment(appEnvironmentId: string): this;
+}
+
+export type AppEnvironmentSummary = {
+  defaultEnvironmentId?: string | null;
+  defaultWorkEnvironmentId?: string | null;
+  multiEnvironmentEnabledAt?: string | null;
+};
+
 export type OperationAction = 'preview' | 'own' | 'bind' | 'grant' | 'revoke' | 'withdraw' | 'retire';
 export type RequestAction = 'create' | 'list' | 'cancel' | 'inbox' | 'decision';
 export type CatalogAccessInput = {

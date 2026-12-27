@@ -3,9 +3,10 @@ import { promisify } from "node:util";
 import type postgres from "postgres";
 import { quoteWorkbenchIdent as ident } from "./app-data-sql-select.js";
 import { workbenchRolePredicate, workbenchTablePredicate } from "./app-sql-reader-catalog.js";
-import { APP_MIGRATION_ADVISORY_NAMESPACE, appRoleName, appSchemaName, orgDatabaseName, workbenchReaderRole } from "./pg-name.js";
+import { APP_MIGRATION_ADVISORY_NAMESPACE, checkedPgNames, type PgResources } from "./pg-name.js";
 
 export interface WorkbenchReaderTarget {
+  resources?: PgResources;
   orgId: string;
   appId: string;
   slug: string;
@@ -45,14 +46,11 @@ export async function provisionWorkbenchReader(
   target: WorkbenchReaderTarget,
   password: string,
 ): Promise<void> {
-  const { orgId, appId, slug } = target;
+  const { orgId, appId } = target;
   if (!UUID.test(orgId) || !UUID.test(appId) || !/^[A-Za-z0-9_-]{43}$/.test(password)) {
     throw new Error("invalid SQL workbench provisioning target");
   }
-  const database = orgDatabaseName(orgId);
-  const schema = appSchemaName(slug, appId);
-  const role = workbenchReaderRole(appId);
-  const appRole = appRoleName(appId);
+  const { database, schema, reader: role, role: appRole } = checkedPgNames(target);
   const marker = `teamclu-app-sql-v1:${orgId}`;
 
   try {

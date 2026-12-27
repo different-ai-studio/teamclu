@@ -11,7 +11,7 @@ import { STALE_DEPLOY_MS, isStaleDeploy } from "./app-deploy.js";
  * `409 another deployment lifecycle operation is active`, and only hand-written
  * SQL could free the app (Belayo, 2026-11-25: a finalize hung for 4 hours).
  *
- * Why a deploy, unlike an undeploy, may be reclaimed while its provider call is
+ * Legacy only. Why a deploy, unlike an undeploy, may be reclaimed while its provider call is
  * "in flight": the outcome it might have left behind is resolved by deploying
  * again. An undeploy whose outcome is unknown could delete resources twice, so
  * that fence stays with the operator (`report_expired_app_undeploy_calls`). A
@@ -41,6 +41,7 @@ export interface PendingLifecycleOperation {
   id: string;
   kind: string;
   inFlight: boolean;
+  environmentId?: string | null;
   updatedAt: string;
 }
 
@@ -82,6 +83,12 @@ export async function reclaimStaleDeploy(
   if (op) {
     // An undeploy or delete owns the app; it is not ours to clear.
     if (op.kind !== "deploy") return "blocked";
+    // Active builds close their attempt and lifecycle in the app UPDATE
+    // trigger. A provider call with no outcome remains fenced indefinitely.
+    if (op.environmentId) {
+      if (op.inFlight || fcStatus === "deploying") return "blocked";
+      return await store.abandonApp(appId, { fcStatus, deployToken: row.deployToken }, message) ? "reclaimed" : "blocked";
+    }
     if (op.inFlight && now - new Date(op.updatedAt).getTime() <= STALE_DEPLOY_MS) return "blocked";
     if (!(await store.releaseOperation(op, `reclaimed: ${message}`))) return "blocked";
   }
@@ -97,10 +104,15 @@ type Client = { from(table: string): any };
 export function supabaseReclaimStore(admin: Client): ReclaimStore {
   return {
     async pendingOperation(appId) {
-      const { data, error } = await admin.from("app_lifecycle_operations")
-        .select("id, kind, in_flight, updated_at").eq("app_id", appId).neq("status", "succeeded").maybeSingle();
+      const read = (columns: string) => admin.from("app_lifecycle_operations")
+        .select(columns).eq("app_id", appId).neq("status", "succeeded").maybeSingle();
+      const columns = "id, kind, in_flight, updated_at";
+      let { data, error } = await read(columns + ", environment_id");
+      if (error?.code === "42703" && error.message === "column app_lifecycle_operations.environment_id does not exist") {
+        ({ data, error } = await read(columns));
+      }
       if (error) throw error;
-      return data ? { id: data.id, kind: data.kind, inFlight: data.in_flight === true, updatedAt: data.updated_at } : null;
+      return data ? { id: data.id, kind: data.kind, environmentId: data.environment_id, inFlight: data.in_flight === true, updatedAt: data.updated_at } : null;
     },
     async releaseOperation(op, error) {
       const { data, error: err } = await admin.from("app_lifecycle_operations")

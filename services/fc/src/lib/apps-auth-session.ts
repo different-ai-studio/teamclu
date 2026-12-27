@@ -1,3 +1,4 @@
+import { acceptLegacySession, type EntryBinding } from "./app-environments/entry.js";
 import { hkdfSync, randomUUID } from "node:crypto";
 import { SignJWT, jwtVerify } from "jose";
 import { ApiError } from "./http-utils.js";
@@ -293,6 +294,7 @@ export async function verifySsoSession(token: string): Promise<SsoSessionClaims 
 export async function verifyAppSession(
   token: string,
   expectedAppId: string,
+  entry?: EntryBinding,
 ): Promise<AppSessionClaims | null> {
   const payload = await verify(token, AUD_APP);
   if (!payload) return null;
@@ -304,6 +306,8 @@ export async function verifyAppSession(
   };
   if (!claims.sub || !claims.appId) return null;
   if (!expectedAppId || claims.appId !== expectedAppId) return null;
+  if (entry && (entry.environmentId !== undefined || entry.initialEnvironmentId !== undefined) &&
+      !acceptLegacySession(claims.appId, entry.environmentId ?? "", entry.initialEnvironmentId ?? "")) return null;
   if (payload.wecom !== undefined) {
     const scope = parseWecomScope(payload.wecom);
     if (!scope) return null;

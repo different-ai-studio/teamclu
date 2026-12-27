@@ -1107,3 +1107,37 @@ test("old WeCom app cookies refresh linked visitors and omit unlinked placeholde
     }
   });
 });
+
+test("a1_entry a valid old cookie cannot identify a visitor on a different environment", async () => {
+  await withEnv({}, async () => {
+    const initialEnvironmentId = "00000000-0000-4000-8000-000000000001";
+    const bound = { ...app(), initialEnvironmentId, environmentId: initialEnvironmentId };
+    const cookie = await sessionCookie();
+    assert.equal((await applyAuthGate(req("/", { cookie }), bound, deps())).identity?.userId, "user-1");
+    assert.equal((await applyAuthGate(req("/", { cookie }), { ...bound,
+      environmentId: "00000000-0000-4000-8000-000000000002" }, deps())).identity, null);
+    for (const bad of [await sessionCookie(APP_ID, -10), await sessionCookie(TEAM_ID)]) {
+      assert.equal((await applyAuthGate(req("/", { cookie: bad }), bound, deps())).response?.status, 302);
+    }
+    const restricted = { ...bound, authAudience: "org" };
+    assert.equal((await applyAuthGate(req("/", { cookie }), restricted, deps({ resolveVisitorRoles: async () => [] }))).response?.status, 403);
+  });
+});
+
+for (const origin of [ORIGIN, "https://a-k7m2q9vx4n8p.apps.example.com", "https://e-0123456789ab.apps.example.com"]) {
+  test("a1_entry callback and logout retain deep link on " + origin, async () => {
+    await withEnv({}, async () => {
+      const id = "00000000-0000-4000-8000-000000000001";
+      const bound = { ...app(), functionNamingMode: origin.startsWith("https://e-") ? "environment_code" : "app_code",
+        environmentCode: "e-0123456789ab", appCode: "a-k7m2q9vx4n8p", usesAppCodeDomain: true,
+        environmentId: id, initialEnvironmentId: id };
+      const { token } = await mintAuthCode({ sub: "user-9", email: "nine@example.com", appId: APP_ID, redirect: origin });
+      const cb = new Request(origin + APP_AUTH_CALLBACK_PATH + "?code=" + encodeURIComponent(token) + "&next=%2Fdeep%3Fx%3D1");
+      const result = await applyAuthGate(cb, bound, deps());
+      assert.equal(result.response?.headers.get("location"), origin + "/deep?x=1");
+      assert.ok(result.response?.headers.has("set-cookie"));
+      const logout = await applyAuthGate(new Request(origin + APP_AUTH_LOGOUT_PATH), bound, deps());
+      assert.match(logout.response?.headers.get("set-cookie") ?? "", /Max-Age=0/);
+    });
+  });
+}

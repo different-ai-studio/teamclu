@@ -1,7 +1,7 @@
 import OpenApi, { Config, OpenApiRequest, Params } from "@alicloud/openapi-client";
 import { RuntimeOptions } from "@alicloud/tea-util";
 import { ApiError } from "../../http-utils.js";
-import { appRoleName, orgDatabaseName } from "../../provisioning/pg-name.js";
+import { checkedPgNames } from "../../provisioning/pg-name.js";
 import type { AppDataTarget } from "../../provisioning/app-data-db.js";
 import { appsOpenApiCredentials, resolveAppsOss } from "./oss.js";
 
@@ -208,7 +208,8 @@ export async function getAppRdsEvidence(target: AppDataTarget, env: NodeJS.Proce
   }));
   const rds = makeClient("rds.aliyuncs.com", regionId);
   const das = makeClient("das.cn-shanghai.aliyuncs.com", "cn-shanghai");
-  return readRdsEvidence({ database: orgDatabaseName(target.orgId), role: appRoleName(target.appId), instanceId, host }, window,
+  const { database, role } = checkedPgNames(target);
+  return readRdsEvidence({ database, role, instanceId, host }, window,
     async (action, query) => {
       const isDas = action === "DescribeSlowLogRecords";
       const result = await (isDas ? das : rds).callApi(new Params({

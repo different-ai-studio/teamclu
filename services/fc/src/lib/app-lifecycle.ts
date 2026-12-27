@@ -33,6 +33,8 @@ export function assertLifecycleAvailable(status: string | null | undefined) {
 export async function lifecycleRpc(client: any, name: string, args: Record<string, unknown>) {
     const { data, error } = await client.rpc(name, args);
     if (error) {
+        if (error.code === '55000' && error.message === 'stale_environment_operation')
+            throw new ApiError(409, 'stale_environment_operation', 'This operation no longer owns the environment.');
         if (error.code === '55000' && error.message?.includes('provider_outcome_unknown'))
             throw new ApiError(409, 'provider_outcome_unknown', 'Provider outcome unknown; operator reconciliation is required before retry or redeploy.');
         // begin_app_lifecycle raises 55000 for more than one reason, and the

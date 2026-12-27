@@ -334,6 +334,11 @@ export function appsSupabase({ seed = {}, actorRow = { id: "actor-app-1" }, call
           return Promise.resolve({ data: project(matchRows()[0] ?? null), error: null });
         },
         then(resolve: any, reject: any) {
+          if (table === "apps" && ctx.columns?.includes("default_environment_id") && !state.app_environments) {
+            return Promise.resolve({ data: null, error: {
+              code: "42703", message: "column apps.default_environment_id does not exist",
+            } }).then(resolve, reject);
+          }
           if (ctx.projectedWrite || (PROJECTED_TABLES.has(table) && ctx.op === "update")) {
             return Promise.resolve({ data: [], error: null }).then(resolve, reject);
           }

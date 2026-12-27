@@ -19,6 +19,8 @@
  * line, it does not redesign what crosses it. See
  * docs/specs/2026-11-24-app-platform-infra-decoupling-design.md §4 / §8 (P0).
  */
+import type { Source, Receipt } from "../app-environments/evidence.js";
+import type { Resource, Snapshot } from "../app-environments/classify.js";
 import type { OriginSecuritySummary, OriginTarget } from "../apps-origin-auth.js";
 import type { RuntimeDiscovery } from "../provisioning/app-runtime-catalog.js";
 import type { AppStorageOps } from "../provisioning/app-storage.js";
@@ -63,7 +65,7 @@ export interface ComputeOps {
    * Resolve once the platform can serve the function `ensureFunction` wrote,
    * or with `timeout`; throw {@link FunctionNotReadyError} when it failed.
    */
-  waitUntilReady(functionName: string): Promise<FunctionReadiness>;
+  waitUntilReady(functionName: string, opts?: { requireReportedState?: boolean }): Promise<FunctionReadiness>;
   setMinInstances(functionName: string, minInstances: number, signal?: AbortSignal): Promise<{ changed: boolean }>;
   deleteFunction(functionName: string): Promise<void>;
   deleteHttpTrigger(functionName: string): Promise<void>;
@@ -86,6 +88,8 @@ export interface ComputeOps {
 }
 
 export interface ComputeDriver {
+  verifyRemoval?(resources: import("../app-environments/resources.js").ResourceTarget,
+    step: string, target: string): Promise<boolean>;
   /**
    * Whether calls can reach the provider at all. A method, not a field:
    * resolving the endpoint can throw (an explicit endpoint for another region),
@@ -132,7 +136,19 @@ export type LogsDriver =
   | { ops: LogsOps; destination: { project: string; logstore: string }; unavailableReason?: undefined }
   | { ops?: undefined; destination?: undefined; unavailableReason: string };
 
+// Inventory is optional. No provider fallback may infer resource ownership.
+export type InventoryPin = { account: string; region: string; bucket: string; fileBuckets?: string[] };
+export type InventoryCloudSource = Pick<Source,
+  "appId" | "slug" | "appCode" | "codeDomain" | "environmentId" | "environmentCode" | "functionNamingMode" | "fcFunctionName" | "endpoint" |
+  "bucket" | "runtime" | "customDomain" | "verifiedAt">;
+export interface InventoryDriver {
+  compute(source: InventoryCloudSource, receipt?: Receipt): Promise<{ resources: Resource[]; runtime: Snapshot["runtime"] }>;
+  storage(source: InventoryCloudSource): Promise<Resource[]>;
+  versions(bucket: string, prefix: string): Promise<{ prefix: string; deleted: boolean; object?: string; latest?: boolean }[]>;
+}
+
 export interface AppPlatform {
+  inventory?(pin: InventoryPin): InventoryDriver;
   /** Where app functions run and the artifact bucket lives. */
   readonly region: string;
   /** The artifact bucket (`apps/<appId>/code.zip`). */

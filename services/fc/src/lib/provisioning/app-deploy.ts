@@ -1,3 +1,6 @@
+import { checkedPgNames, pgEndpoints } from "./pg-name.js";
+import { checkedLogDestination } from "./app-logs.js";
+import type { ResourceTarget } from "../app-environments/resources.js";
 import { appSqlWorkbenchConfig, automaticWorkbenchPassword } from "./app-sql-reader-config.js";
 import { resolveAppFunctionName, type FunctionNamingMode } from "../apps-function-identity.js";
 import { appCurrentPublicUrl } from "../apps-public-host.js";
@@ -124,6 +127,8 @@ export function parseArtifactVerification(raw: unknown, revision: string) {
 }
 
 type DeployGateRow = {
+  functionNamingMode?: FunctionNamingMode;
+  environmentCode?: string | null;
   appCode?: string | null;
   usesAppCodeDomain?: boolean;
   id: string;
@@ -313,6 +318,8 @@ export interface ImagePushHandle {
 export interface StartDeployInput {
   appCode?: string | null;
   functionNamingMode?: FunctionNamingMode;
+  environmentCode?: string | null;
+  resources?: ResourceTarget;
   appId: string;
   region: string;
   /** Reuse the function already serving a successful deployment. */
@@ -353,6 +360,12 @@ export async function startDeploy(deps: StartDeployDeps, input: StartDeployInput
     fcFunctionName: resolveAppFunctionName({ ...input, slug: input.slug ?? null }),
     fcRegion: input.region,
   };
+  if ((input.functionNamingMode === "environment_code" && !input.resources) ||
+      (input.resources && (input.resources.appId !== input.appId.toLowerCase() ||
+        input.resources.functionNamingMode !== (input.functionNamingMode ?? "legacy") ||
+        input.resources.functionName !== base.fcFunctionName))) {
+    throw new ApiError(409, "function_binding_conflict", "Deployment identity mismatch");
+  }
   if (isContainerKind(input.buildKind ?? "")) {
     if (!deps.mintImagePush) {
       throw new ApiError(
@@ -365,7 +378,12 @@ export async function startDeploy(deps: StartDeployDeps, input: StartDeployInput
     }
     return { ...base, image: await deps.mintImagePush(input.appId, input.gitCommitSha) };
   }
-  const ossObjectName = appOssObjectName(input.appId, input.archiveAttemptId);
+  const ossObjectName = input.resources ? input.resources.artifactKey : appOssObjectName(input.appId, input.archiveAttemptId);
+  if (!ossObjectName || (input.resources && (!input.archiveAttemptId ||
+      ossObjectName !== input.resources.artifactPrefix + (input.resources.functionNamingMode === "environment_code" ? "" : "deploys/") +
+        input.archiveAttemptId + "/code.zip"))) {
+    throw new ApiError(409, "stage_one_deploy_archive_conflict", "Archive reservation required");
+  }
   const presignedPut = await deps.mintUploadUrl(ossObjectName);
   return { ...base, ossObjectName, presignedPut };
 }
@@ -411,6 +429,7 @@ export interface FinalizeDeps {
     ensureFunction: (
       name: string,
       a: {
+        expectedFunction?: { id: string | null; account: string; region: string; log?: string };
         ossObjectName: string;
         env: Record<string, string>;
         declaration?: AppDeployDeclaration;
@@ -424,7 +443,7 @@ export interface FinalizeDeps {
      * report `timeout`; throw when FC says it failed. Absent on a target that
      * serves a function the moment it is written.
      */
-    waitUntilReady?: (name: string) => Promise<{ status: string; reason?: string }>;
+    waitUntilReady?: (name: string, opts?: { requireReportedState?: boolean }) => Promise<{ status: string; reason?: string }>;
     ensurePrivateOrigin?: (name: string, target: OriginTarget, signal?: AbortSignal) => Promise<string>;
     ensureHttpTrigger: (name: string, signal?: AbortSignal) => Promise<{ internetUrlDisabled: true }>;
     /** Absent on a deployment that has no route domain configured. */
@@ -441,14 +460,18 @@ export interface FinalizeDeps {
    * Create the SLS project and logstore the function's `logConfig` points at.
    *
    * Called before the function is created, because Function Compute rejects a
-   * `logConfig` naming a project that does not exist. Best-effort by contract:
-   * see the call site.
+   * `logConfig` naming a project that does not exist. Required for bound logs.
    */
   ensureLogStore?: () => Promise<void>;
+  logDestination?: () => { project: string; logstore: string } | undefined;
 }
 export interface FinalizeInput {
+  /** Active environments may release the fence only on a known outcome. */
+  requireConfirmedDeployment?: boolean;
   appCode?: string | null;
   functionNamingMode?: FunctionNamingMode;
+  environmentCode?: string | null;
+  resources?: ResourceTarget;
   appId: string;
   slug: string;
   /** `public.orgs.id` — required when the app needs a database. */
@@ -527,15 +550,49 @@ export {
   type AppStartSpec,
 } from "./app-runtime-spec.js";
 
-export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): Promise<{ fcEndpoint: string; deploymentEvidence?: FunctionDeployEvidence }> {
+export function unknownDeploymentOutcome() {
+  return Object.assign(new ApiError(503, "provider_outcome_unknown",
+    "Deployment could not be verified. Reconcile the provider state before retrying."),
+    { providerOutcomeUnknown: true, providerOutcome: "unknown" as const });
+}
+
+export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): Promise<{
+  fcEndpoint: string; deploymentEvidence?: FunctionDeployEvidence; providerOutcome?: "confirmed";
+}> {
+  if (!input.requireConfirmedDeployment) return applyDeployment(deps, input);
+  let dispatched = false;
+  try {
+    const result = await applyDeployment(deps, input, () => { dispatched = true; });
+    return { ...result, providerOutcome: "confirmed" };
+  } catch (error) {
+    // Once the write was submitted, later failures (including origin
+    // reconciliation and readback) cannot establish that the old code serves.
+    if (dispatched || input.verificationSignal?.aborted || (error as any)?.providerOutcomeUnknown) {
+      throw unknownDeploymentOutcome();
+    }
+    const safe = error instanceof ApiError ? error :
+      new ApiError(502, "finalize_failed", "Deployment preparation failed");
+    throw Object.assign(safe, { providerOutcome: "not_written" as const });
+  }
+}
+
+async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeWrite?: () => void) {
   const { verificationSignal } = input;
   verificationSignal?.throwIfAborted();
+  const log = input.resources?.bindings.find(b => b.purpose === "log")?.external_id;
+  if (log) checkedLogDestination(log, deps.logDestination?.());
   // First, before anything is provisioned. `parseDeployedImage` has already
   // checked that an image is present iff the runtime is `container`, but not
   // *which* image — and this value is what the function is pointed at. An
   // image the app's own build could not have pushed makes this a rejected
   // deploy, so it must not also be a half-provisioned one: past here a
   // Postgres schema is created and a log store ensured.
+  if (input.resources && input.declaration &&
+      (input.resources.appId !== input.appId.toLowerCase() || (isContainerKind(input.declaration.build.kind)
+        ? input.resources.artifactKey !== null
+        : !input.resources.artifactKey || input.ossObjectName !== input.resources.artifactKey))) {
+    throw new ApiError(409, "stage_one_deploy_archive_conflict", "Archive reservation mismatch");
+  }
   if (input.image && deps.ownsImage && !deps.ownsImage(input.appId, input.image)) {
     throw new ApiError(
       400,
@@ -550,6 +607,7 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
 
   const target = { appId: input.appId, slug: input.slug,
     ...(input.appCode !== undefined ? { appCode: input.appCode } : {}),
+    ...(input.environmentCode !== undefined ? { environmentCode: input.environmentCode } : {}),
     ...(input.functionNamingMode !== undefined ? { functionNamingMode: input.functionNamingMode } : {}),
   };
   resolveAppFunctionName({ ...target, fcFunctionName: input.fcFunctionName });
@@ -583,15 +641,28 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
     if (!orgId) {
       throw new Error("data_app deploy requires the app's org (apps.org_id)");
     }
+    if ((input.functionNamingMode === "environment_code" && !input.resources) ||
+        (input.resources && (input.resources.functionNamingMode !== (input.functionNamingMode ?? "legacy") ||
+          (input.functionNamingMode === "environment_code" && input.resources.environmentCode !== input.environmentCode)))) {
+      throw new Error("missing database environment");
+    }
+    if (input.resources) {
+      const pin = input.resources.databasePin;
+      if (!pin || pin.endpoints !== pgEndpoints(appsAdminUrl, appsAppUrl) ||
+          pin.instance !== (deps.env ?? process.env).APPS_RDS_INSTANCE_ID ||
+          pin.account !== input.resources.account || pin.region !== input.resources.region ||
+          pin.profile !== input.resources.infraProfile) throw new Error("database reservation conflict");
+    }
+    const databaseTarget = { orgId, appId: input.appId, slug: input.slug,
+      ...(input.resources ? { resources: input.resources } : {}) };
+    checkedPgNames(databaseTarget);
     const workbenchReaderPassword = automaticWorkbenchPassword(appSqlWorkbenchConfig(deps.env ?? process.env), { orgId, appId: input.appId });
     // Migrations first, while the live function's password still works: a
     // file that fails here leaves the previous version serving untouched.
     // Provisioning below rotates that password, so it must come after.
     if (migrations.length > 0) {
       await (deps.runMigrations ?? runAppMigrations)(appsAdminUrl, {
-        orgId,
-        appId: input.appId,
-        slug: input.slug,
+        ...databaseTarget,
         migrations,
         gitCommitSha: input.gitCommitSha ?? null,
         workbenchReaderPassword,
@@ -604,9 +675,7 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
     const password = (deps.genPassword ?? (() => randomBytes(18).toString("base64url")))();
     const provision = deps.provisionDb ?? provisionAppPostgres;
     const conn = await provision(appsAdminUrl, {
-      orgId,
-      appId: input.appId,
-      slug: input.slug,
+      ...databaseTarget,
       password,
       workbenchReaderPassword,
     });
@@ -637,16 +706,15 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
   }
   Object.assign(env, platform);
 
-  // Best-effort, and deliberately not fatal. An app deployed without logs is
-  // worse off than one with them; an app that cannot deploy at all because the
-  // deployment's key lacks an SLS permission is worse off than both. The
-  // provisioner remembers the failure and stops offering the log config, so the
-  // function is created without one rather than with a dangling project.
-  if (deps.ensureLogStore) {
+  // Unbound apps may still deploy without logging. A bound app must keep
+  // its confirmed destination even if this profile had a transient outage.
+  if (log || deps.ensureLogStore) {
     try {
+      if (!deps.ensureLogStore) throw new Error("Missing log store provisioner");
       await deps.ensureLogStore();
-    } catch (e) {
-      console.warn(`[apps] deploying without logs — log store not ready: ${e}`);
+    } catch {
+      if (log) throw new ApiError(503, "log_store_unavailable", "The bound log store could not be confirmed");
+      console.warn("[apps] deploying without logs — log store not ready");
     }
   }
 
@@ -654,7 +722,13 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
   let readyEvidence: FunctionDeployEvidence | undefined;
   try {
     verificationSignal?.throwIfAborted();
+    if (log) checkedLogDestination(log, deps.logDestination?.());
+    beforeWrite?.();
     verify = await deps.fcOps.ensureFunction(input.fcFunctionName, {
+      ...(input.resources ? { expectedFunction: {
+        id: input.resources.functionId, account: input.resources.account, region: input.resources.region,
+        ...(log ? { log } : {}),
+      } } : {}),
       ossObjectName: input.ossObjectName,
       env,
       declaration: input.declaration,
@@ -667,7 +741,7 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
       if (!verify) throw new Error("Provider deployment verification unavailable");
       readyEvidence = await verify(true);
     } else {
-      await waitForFunction(deps, input.fcFunctionName);
+      await waitForFunction(deps, input.fcFunctionName, input.requireConfirmedDeployment);
     }
   } catch (error) {
     verificationSignal?.throwIfAborted();
@@ -792,7 +866,12 @@ export function buildAppActionEnv(input: {
  * and the row is not marked live. Running out of time only logs: FC is still
  * working, and that is how every deploy behaved before this wait.
  */
-async function waitForFunction(deps: FinalizeDeps, functionName: string): Promise<void> {
+async function waitForFunction(deps: FinalizeDeps, functionName: string, required = false): Promise<void> {
+  if (required) {
+    const result = await deps.fcOps.waitUntilReady?.(functionName, { requireReportedState: true });
+    if (result?.status !== "ready") throw unknownDeploymentOutcome();
+    return;
+  }
   if (!deps.fcOps.waitUntilReady) return;
   let result: { status: string; reason?: string };
   try {

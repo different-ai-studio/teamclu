@@ -1,3 +1,4 @@
+import { checkedLogDestination } from "../../provisioning/app-logs.js";
 import { appManagedOriginHost, resolveAppFunctionName } from "../../apps-function-identity.js";
 import { privateFcTriggerUrl, originJwks, ORIGIN_VERSION_HEADER, ORIGIN_VERSION_CLAIM_MAPPING, type OriginAuthConfig, type OriginTarget, type OriginSecuritySummary } from "../../apps-origin-auth.js";
 import FcClient, * as $fc from "@alicloud/fc20230330";
@@ -159,6 +160,7 @@ export interface FcOpsConfig {
   logs?: () => { project: string; logstore: string } | undefined;
 }
 export interface EnsureFunctionArgs {
+  expectedFunction?: { id: string | null; account: string; region: string; log?: string };
   ossObjectName: string;
   env: Record<string, string>;
   /** The daemon-validated build and start declaration. Required at runtime. */
@@ -862,7 +864,19 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
     async ensureFunction(functionName: string, args: EnsureFunctionArgs): Promise<void | FunctionDeployVerifier> {
       const tagEnvironment = cfg.tagEnvironment;
       const signal = args.verifyDeployment ? args.verificationSignal : undefined;
-      if (!await functionExists(functionName, signal)) {
+      const exists = await functionExists(functionName, signal);
+      const expected = args.expectedFunction;
+      if (expected) {
+        if (exists !== !!expected.id) throw new ApiError(409, "function_binding_conflict", "FC ownership changed");
+        if (exists) {
+          const body = (await getFunctionForVerification(client, functionName, signal))?.body;
+          if (body?.functionId !== expected.id || body.functionName !== functionName ||
+              body.functionArn !== "acs:fc:" + expected.region + ":" + expected.account + ":functions/" + functionName) {
+            throw new ApiError(409, "function_binding_conflict", "FC ownership changed");
+          }
+        }
+      }
+      if (!exists) {
         const archiveLocation = await codeLocation(args, signal);
         const body = new $fc.CreateFunctionInput({
           environmentVariables: { ...args.env, [DEPLOY_MARKER]: randomBytes(16).toString("hex") },
@@ -875,7 +889,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
           // start command is relative to that directory.
           ...runtimeInput(cfg, args, archiveLocation),
           ...functionNetworkInput(cfg.vpc),
-          ...functionLogInput(cfg.logs?.()),
+          ...functionLogInput(checkedLogDestination(args.expectedFunction?.log, cfg.logs?.())),
           ...(tagEnvironment ? { tags: [new $fc.Tag({ key: "t-env", value: tagEnvironment })] } : {}),
         });
         let response;
@@ -909,7 +923,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
         environmentVariables: { ...args.env, [DEPLOY_MARKER]: randomBytes(16).toString("hex") },
         ...runtimeInput(cfg, args, archiveLocation),
         ...functionNetworkInput(cfg.vpc),
-        ...functionLogInput(cfg.logs?.()),
+        ...functionLogInput(checkedLogDestination(args.expectedFunction?.log, cfg.logs?.())),
       });
       let response;
       try {
@@ -939,7 +953,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
      */
     async waitUntilReady(
       functionName: string,
-      opts: { timeoutMs?: number; intervalMs?: number; sleep?: (ms: number) => Promise<void>; now?: () => number } = {},
+      opts: { requireReportedState?: boolean; timeoutMs?: number; intervalMs?: number; sleep?: (ms: number) => Promise<void>; now?: () => number } = {},
     ): Promise<FunctionReadiness> {
       const timeoutMs = opts.timeoutMs ?? 120_000;
       const intervalMs = opts.intervalMs ?? 2_000;
@@ -952,7 +966,12 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
         if (readiness.status === "failed") {
           throw new FunctionNotReadyError(functionName, readiness.reason);
         }
-        if (readiness.status === "ready") return readiness;
+        if (readiness.status === "ready") {
+          if (opts.requireReportedState && (body.state !== "Active" || body.lastUpdateStatus !== "Successful")) {
+            throw new Error("Function readiness unavailable");
+          }
+          return readiness;
+        }
         if (now() + intervalMs > deadline) return { status: "timeout", reason: readiness.reason };
         await sleep(intervalMs);
       }
@@ -1115,4 +1134,13 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
       }
     },
   };
+}
+
+/** Managed A1 environments require an account-addressable FC endpoint. */
+export function appComputeAccount(region: string, env: NodeJS.ProcessEnv): string | null {
+  const host = fcEndpoint(region, env).replace(/^https:\/\//, "");
+  const account = host.split(".")[0];
+  if (!/^\d+$/.test(account) || (env.ALIYUN_ACCOUNT_ID && env.ALIYUN_ACCOUNT_ID.trim() !== account)) return null;
+  return [account + "." + region + ".fc.aliyuncs.com", account + "." + region + "-internal.fc.aliyuncs.com"]
+    .includes(host) ? account : null;
 }

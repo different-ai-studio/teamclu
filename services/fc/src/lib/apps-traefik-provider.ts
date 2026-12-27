@@ -1,3 +1,4 @@
+import { entryBinding, readEntryRows } from "./app-environments/entry.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { promises as dns } from "node:dns";
 
@@ -169,16 +170,14 @@ export function makeSupabaseTraefikDomainLookup(
   env: NodeJS.ProcessEnv = process.env,
 ): ListTraefikCustomDomains {
   return async () => {
-    const { data, error } = await getClient()
-      .from("apps")
-      .select("id, slug, app_code, uses_app_code_domain, custom_domain, custom_domain_verified_at")
-      .not("custom_domain", "is", null)
-      .not("custom_domain_verified_at", "is", null);
+    const { data, error } = await readEntryRows(getClient(),
+      "id, slug, app_code, function_naming_mode, uses_app_code_domain, custom_domain, custom_domain_verified_at",
+      q => q.not("custom_domain", "is", null).not("custom_domain_verified_at", "is", null));
     if (error) throw new Error(`traefik custom domain lookup failed: ${error.message}`);
     const out: TraefikCustomDomain[] = [];
     for (const row of data ?? []) {
       const domain = String(row.custom_domain ?? "").trim().toLowerCase();
-      const url = appCurrentPublicUrl({ id: row.id, slug: row.slug, appCode: row.app_code, usesAppCodeDomain: row.uses_app_code_domain }, env);
+      const url = appCurrentPublicUrl({ ...entryBinding(row), functionNamingMode: row.function_naming_mode, id: row.id, slug: row.slug, appCode: row.app_code, usesAppCodeDomain: row.uses_app_code_domain }, env);
       if (!domain || !url || !row.custom_domain_verified_at) continue;
       out.push({ domain, vanityHost: new URL(url).hostname });
     }

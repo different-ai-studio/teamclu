@@ -186,3 +186,23 @@ test("rejects clustered indexes and custom replica identity instead of dropping 
   await sql.unsafe(`alter table ${sch}.items replica identity default; alter table ${sch}.items cluster on items_pkey`);
   await assert.rejects(captureSchemaSnapshot(url!, source, [migration]), /unsupported/i);
 }));
+
+test("environment Copy restores, retries, reads and cleans only its reserved schema", pg, () => fixture(async ({source, copy, sql, job}) => {
+  const environmentId = randomUUID();
+  const schema = "env_" + environmentId.replaceAll("-", "");
+  const target = { ...copy, resources: {
+    ...copy, environmentId, functionNamingMode: "environment_code" as const, schema, role: schema,
+    reader: "env_sql_" + environmentId.replaceAll("-", ""), database: orgDatabaseName(copy.orgId),
+  } };
+  const snapshot = await captureSchemaSnapshot(url!, source, [migration]);
+  assert.ok(snapshot);
+  await restoreSchemaSnapshot(url!, target, job, snapshot);
+  await restoreSchemaSnapshot(url!, target, job, snapshot);
+  await verifySchemaSnapshot(url!, target, job, snapshot);
+  assert.deepEqual(await captureSchemaSnapshot(url!, target, [migration]), snapshot);
+  assert.equal(await captureSchemaSnapshot(url!, copy, [migration]), null);
+  await assert.rejects(cleanupSchemaSnapshot(url!, target, randomUUID()), /ownership/i);
+  await cleanupSchemaSnapshot(url!, target, job);
+  assert.equal(await captureSchemaSnapshot(url!, target, [migration]), null);
+  assert.equal((await sql.unsafe(`select count(*)::int from ${appSchemaName(source.slug, source.appId)}.items`))[0].count, 1);
+}));

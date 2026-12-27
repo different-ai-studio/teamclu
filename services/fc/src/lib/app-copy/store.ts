@@ -1,3 +1,6 @@
+import { resourceTarget } from "../app-environments/resources.js";
+import { environmentUnavailable } from "../app-environments/resolve.js";
+import { readFunctionNamingMode } from "../apps-function-identity.js";
 import { ApiError } from "../http-utils.js";
 import { slugify } from "../supabase-repo/shared.js";
 import type { SchemaSnapshot } from "./postgres-snapshot.js";
@@ -27,6 +30,8 @@ interface CopyRow {
   target_org_id: string;
   target_actor_id: string;
   target_app_id: string;
+  target_naming_mode: CopyJob["targetNamingMode"];
+  target_environment_id: string | null;
   target_workspace_id: string;
   target_slug: string;
   name: string;
@@ -58,6 +63,8 @@ function jobFrom(data: unknown): CopyJob | null {
     targetOrgId: row.target_org_id,
     targetActorId: row.target_actor_id,
     targetAppId: row.target_app_id,
+    targetNamingMode: row.target_naming_mode,
+    targetEnvironmentId: row.target_environment_id,
     targetWorkspaceId: row.target_workspace_id,
     targetSlug: row.target_slug,
     name: row.name,
@@ -82,6 +89,8 @@ function requireJob(data: unknown): CopyJob {
 function read({ data, error }: StoreResponse): unknown {
   if (!error) return data;
   switch (error.message) {
+    case "lifecycle_conflict":
+      throw new ApiError(409, "lifecycle_conflict", "Another lifecycle operation is active.");
     case "app_copy_source_not_found":
       throw new ApiError(404, "app_copy_source_not_found", "Source app not found.");
     case "app_copy_not_authorized":
@@ -111,7 +120,7 @@ function read({ data, error }: StoreResponse): unknown {
 }
 
 export class CopyStore {
-  constructor(private readonly client: CopyStoreClient) {}
+  constructor(private readonly client: CopyStoreClient, private readonly env: NodeJS.ProcessEnv = process.env) {}
 
   async enqueue(request: CopyRequest): Promise<CopyJob> {
     return requireJob(read(await this.client.rpc("app_copy_enqueue", {
@@ -147,7 +156,21 @@ export class CopyStore {
   }
 
   async source(id: string): Promise<CopySource | null> {
-    return read(await this.client.rpc("app_copy_worker_source", {p_app: id})) as CopySource | null;
+    const source = read(await this.client.rpc("app_copy_worker_source", {p_app: id})) as
+      (CopySource & { environmentId?: string | null; functionNamingMode?: string }) | null;
+    if (!source) return null;
+    if (source.appId !== id) environmentUnavailable();
+    const mode = readFunctionNamingMode(source.functionNamingMode);
+    const { environmentId } = source;
+    if (environmentId == null) {
+      if (mode === "environment_code") environmentUnavailable();
+      return source;
+    }
+    const { database, schema, role, reader, databasePin } = await resourceTarget({ appId: id, environmentId, mode: "active" },
+      null, this.client, this.env, { slug: source.slug, org_id: source.orgId,
+        infra_profile: source.infraProfile, function_naming_mode: mode });
+    return { ...source, resources: { appId: id, orgId: source.orgId, environmentId, functionNamingMode: mode,
+      database, schema, role, reader, databasePin } };
   }
 
   async snapshot(id: string, leaseToken: string): Promise<SchemaSnapshot | null> {

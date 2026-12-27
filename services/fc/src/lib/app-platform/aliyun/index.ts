@@ -20,6 +20,7 @@ import {
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { getAppsS3Client, readOssArchiveChecksum, resolveAppsOss, type AppsOssProfile } from "./oss.js";
 import type { AppStorageOps } from "../../provisioning/app-storage.js";
+import { aliyunInventory, verifyRemoval } from "./inventory.js";
 import { aliyunRuntimeDiscovery } from "./runtimes.js";
 import { makeAppStorageOps, withContentMd5 } from "./storage.js";
 import { getFcClient, getFunctionForVerification, makeFcOps, readAppsFcVpcConfig, resolveFcEndpoint } from "./fc.js";
@@ -39,6 +40,7 @@ function inRegion(profile: AppsOssProfile, region: string): AppsOssProfile {
 function aliyunCompute(profile: AppsOssProfile, env: NodeJS.ProcessEnv): ComputeDriver {
   let archiveClient: ReturnType<typeof getAppsS3Client> | undefined;
   return {
+    verifyRemoval: (resources, step, target) => verifyRemoval(getFcClient(profile), resources, step, target),
     configured: () => !!resolveFcEndpoint(undefined, env),
     joinsPrivateNetwork: () => !!readAppsFcVpcConfig(env),
     ops: (options = {}) => {
@@ -135,6 +137,7 @@ export function resolveAliyunAppPlatform(env: NodeJS.ProcessEnv = process.env): 
   let objectStore: ObjectStoreDriver | undefined;
   let logs: LogsDriver | undefined;
   const platform: AppPlatform = {
+    inventory: pin => aliyunInventory(profile, pin),
     region: profile.region,
     bucket: profile.bucket,
     get compute() {

@@ -38,3 +38,4 @@ export function resolveAppPlatform(profile?: InfraProfile): AppPlatformResolutio
 export function setAppPlatformForTests(resolver: ((profile: string | null) => AppPlatformResolution) | null): void {
   override = resolver;
 }
+export { appComputeAccount } from "./aliyun/fc.js";

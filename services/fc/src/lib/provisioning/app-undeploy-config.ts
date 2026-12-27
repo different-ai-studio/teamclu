@@ -18,5 +18,5 @@ export function makeAppUndeployDeps(profile?: InfraProfile): AppUndeployDeps {
     const teardown = makeTeardownAppDeps({ bucket: platform.bucket, s3: platform.objectStore.client, fcOps });
     const oauth = readGotrueOAuthConfig();
     const gotrue = oauth.error ? undefined : makeGotrueOAuthClient(oauth.config);
-    return { deleteHttpTrigger: teardown.fcOps?.deleteHttpTrigger, deleteFunction: teardown.fcOps?.deleteFunction, deleteCustomDomain: teardown.fcOps?.deleteCustomDomain, deleteArtifact: teardown.deleteOssObject, disableOAuthClient: gotrue?.disableOAuthClient };
+    return { verifyRemoval: platform.compute.verifyRemoval, deleteHttpTrigger: teardown.fcOps?.deleteHttpTrigger, deleteFunction: teardown.fcOps?.deleteFunction, deleteCustomDomain: teardown.fcOps?.deleteCustomDomain, deleteArtifact: teardown.deleteOssObject, disableOAuthClient: gotrue?.disableOAuthClient };
 }

@@ -6,7 +6,7 @@ import {
 } from "../lib/provisioning/app-sql-reader-config.js";
 import { connectForProvisioning, readAppsAdminUrl, withDatabaseName } from "../lib/provisioning/app-postgres.js";
 import { provisionWorkbenchReader, type WorkbenchReaderTarget } from "../lib/provisioning/app-sql-reader-provision.js";
-import { orgDatabaseName, workbenchReaderRole } from "../lib/provisioning/pg-name.js";
+import { checkPgAdmin, checkedPgNames } from "../lib/provisioning/pg-name.js";
 
 function isTarget(value: unknown): value is WorkbenchReaderTarget {
   if (!value || typeof value !== "object") return false;
@@ -36,7 +36,9 @@ async function main(args: string[]) {
       console.log(`${target.appId}: existing manual reader configuration unchanged`);
       continue;
     }
-    const sql = connectForProvisioning(withDatabaseName(adminUrl, orgDatabaseName(target.orgId)));
+    const { database, reader } = checkedPgNames(target);
+    checkPgAdmin(target, adminUrl);
+    const sql = connectForProvisioning(withDatabaseName(adminUrl, database));
     try {
       if (mode === "--apply") {
         const verify = () => executeWorkbenchSql(adminUrl, target, password, {
@@ -47,7 +49,7 @@ async function main(args: string[]) {
         console.log(`${target.appId}: reader provisioned and verified`);
       } else {
         const [row] = await sql<{ exists: boolean }[]>`
-          select exists(select from pg_roles where rolname = ${workbenchReaderRole(target.appId)})`;
+          select exists(select from pg_roles where rolname = ${reader})`;
         console.log(`${target.appId}: ${row?.exists ? "reader role exists" : "reader role absent"}`);
       }
     } catch (error) {

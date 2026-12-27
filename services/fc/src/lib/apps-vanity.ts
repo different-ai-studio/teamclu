@@ -1,3 +1,4 @@
+import { type EntryBinding, entryBinding, readEntryRows } from "./app-environments/entry.js";
 import { isWecomPlaceholderEmail } from "./apps-auth-session.js";
 import { readFunctionNamingMode, type FunctionNamingMode } from "./apps-function-identity.js";
 import { privateFcTriggerUrl, classifyOriginEndpoint, signOriginToken, ORIGIN_VERSION_HEADER, type OriginAuthConfig, type OriginTarget } from "./apps-origin-auth.js";
@@ -21,7 +22,7 @@ import { appCodeStorageCandidates, appPublicUrl, parseAppPublicHost } from "./ap
  * and Caddy itself), so there is no bearer token to scope RLS with. It reads
  * the control-plane database directly, like the cron and push paths do.
  */
-export interface VanityApp {
+export interface VanityApp extends EntryBinding {
   id: string;
   slug: string;
   appCode?: string | null;
@@ -104,6 +105,7 @@ const LOOKUP_COLUMNS =
 
 function mapVanityRow(r: any): VanityApp {
   return {
+    ...entryBinding(r),
     id: r.id,
     slug: r.slug,
     appCode: r.app_code ?? null,
@@ -123,48 +125,44 @@ function mapVanityRow(r: any): VanityApp {
   };
 }
 
-export function makeSupabaseVanityLookup(getClient: () => any): LookupVanityApp {
+export function makeSupabaseVanityLookup(getClient: () => any, env = process.env): LookupVanityApp {
   return async (host: string) => {
     const name = host.split(":")[0].trim().toLowerCase();
-    const parsed = parseAppPublicHost(host);
+    const parsed = parseAppPublicHost(host, env);
+    const db = getClient();
+    const read = async (filter: (q: any) => any) => {
+      const { data, error } = await readEntryRows(db, LOOKUP_COLUMNS, filter);
+      if (error) throw new Error(`${parsed ? "vanity app" : "custom domain"} lookup failed: ${error.message}`);
+      return data ?? [];
+    };
+    if (parsed?.environmentCode) {
+      const { data, error } = await db.from("app_environments").select("id, app_id")
+        .eq("code", parsed.environmentCode).maybeSingle();
+      if (error) throw new Error("environment host lookup failed");
+      if (!data) return null;
+      const rows = await read(q => q.eq("id", data.app_id).limit(2));
+      if (rows.length !== 1 || rows[0].function_naming_mode !== "environment_code") return null;
+      const app = mapVanityRow(rows[0]);
+      return app.id === data.app_id && app.environmentId === data.id && app.environmentCode === parsed.environmentCode ? app : null;
+    }
     if (parsed?.appCode) {
-      const { data, error } = await getClient()
-        .from("apps")
-        .select(LOOKUP_COLUMNS)
-        .in("app_code", appCodeStorageCandidates(parsed.appCode))
-        .eq("uses_app_code_domain", true)
-        .limit(2);
-      if (error) throw new Error(`vanity app lookup failed: ${error.message}`);
-      return data?.length === 1 ? mapVanityRow(data[0]) : null;
+      const rows = await read(q => q.in("app_code", appCodeStorageCandidates(parsed.appCode))
+        .eq("uses_app_code_domain", true).limit(2));
+      return rows.length === 1 && rows[0].function_naming_mode !== "environment_code" ? mapVanityRow(rows[0]) : null;
     }
     if (parsed) {
-      const { data, error } = await getClient()
-        .from("apps")
-        .select(LOOKUP_COLUMNS)
-        .eq("slug", parsed.slug)
-        .limit(50);
-      if (error) throw new Error(`vanity app lookup failed: ${error.message}`);
-      return selectByIdPrefix((data ?? []).map(mapVanityRow), parsed.idPrefix);
+      let rows = await read(q => q.eq("slug", parsed.slug).limit(50));
+      // If the slug page may be truncated, narrow by a typed UUID range, never LIKE.
+      if (rows.length >= 50) {
+        rows = await read(q => q.eq("slug", parsed.slug)
+          .gte("id", parsed.idPrefix + "-0000-0000-0000-000000000000")
+          .lte("id", parsed.idPrefix + "-ffff-ffff-ffff-ffffffffffff").limit(2));
+      }
+      const hits = rows.filter((r: any) => r.id.startsWith(parsed.idPrefix));
+      return hits.length === 1 && hits[0].function_naming_mode !== "environment_code" ? mapVanityRow(hits[0]) : null;
     }
-
-    // A domain the app's owner bound. `custom_domain` is stored lowercase and
-    // in its ASCII form, which is exactly what a Host header carries, so this
-    // is an equality match rather than anything pattern-shaped.
-    //
-    // `custom_domain_verified_at is not null` is not an optimisation: an
-    // unverified domain must resolve to nothing, or the certificate gate would
-    // mint a certificate for a name whose ownership was never proven.
-    const { data, error } = await getClient()
-      .from("apps")
-      .select(LOOKUP_COLUMNS)
-      .eq("custom_domain", name)
-      .not("custom_domain_verified_at", "is", null)
-      .limit(2);
-    if (error) throw new Error(`custom domain lookup failed: ${error.message}`);
-    const rows = (data ?? []).map(mapVanityRow);
-    // The unique index makes two rows impossible; serving either would be a
-    // coin flip between owners, so serve neither if it ever happens.
-    return rows.length === 1 ? rows[0] : null;
+    const rows = await read(q => q.eq("custom_domain", name).not("custom_domain_verified_at", "is", null).limit(2));
+    return rows.length === 1 ? mapVanityRow(rows[0]) : null;
   };
 }
 
@@ -222,6 +220,8 @@ export function makeVanityLookup(deps: {
   return async (host: string) => {
     const key = cacheKey(host);
     if (!key) return null;
+    // Creation can commit on a different worker. Never cache an e- host miss.
+    if (parseAppPublicHost(key)?.environmentCode) return lookup(host);
     const now = Date.now();
     const hit = hostCache.get(key);
     if (hit && hit.expiresAt > now && !hit.app) return null;

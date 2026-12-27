@@ -114,7 +114,7 @@ export function appTickDeps(overrides: Record<string, unknown> = {}): any {
   };
 }
 
-function appCopyUuid(value: unknown, field: string): string {
+function appUuid(value: unknown, field: string): string {
   if (typeof value !== "string" || value.length !== 36 || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)) {
     throw new ApiError(400, "validation_failed", `${field} must be a UUID`);
   }
@@ -125,6 +125,29 @@ function requireAppCopyWorker(available: (() => boolean) | undefined): void {
   if (available?.() !== true) {
     throw new ApiError(503, "app_copy_unavailable", "App copying is currently unavailable.");
   }
+}
+
+// Keep the target outside provider payloads (including strict SQL and Cron
+// contracts). Never reuse the gateway's environmentId or mutate a shared repo.
+function environmentRequest(handler: (ctx: any) => Promise<any>) {
+  return async (ctx: any) => {
+    // Hono's compatibility query map keeps only the last repeated value.
+    const query = ctx.event?.rawQueryString != null ? new URLSearchParams(ctx.event.rawQueryString) : ctx.query;
+    const ids = query?.getAll?.("appEnvironmentId") ?? [];
+    let json = ctx.json;
+    if (json && Object.hasOwn(json, "appEnvironmentId")) {
+      const { appEnvironmentId, ...payload } = json;
+      ids.push(appEnvironmentId);
+      json = payload;
+    }
+    if (!ids.length) return handler(ctx);
+    if (ids.length !== 1) throw new ApiError(400, "validation_failed", "Specify appEnvironmentId once");
+    const id = appUuid(ids[0], "appEnvironmentId");
+    if (typeof ctx.repository.withAppEnvironment !== "function") {
+      throw new ApiError(503, "app_environment_unavailable", "App environment targeting unavailable");
+    }
+    return handler({ ...ctx, json, repository: ctx.repository.withAppEnvironment(id) });
+  };
 }
 
 export function registerApps(router, tickDeps: any = appTickDeps()) {
@@ -160,19 +183,19 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     return { statusCode: 201, body: out };
   });
 
-  router.get("/v1/apps/:appId", async (ctx) => {
+  router.get("/v1/apps/:appId", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const out = await ctx.repository.getApp(appId);
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
-  });
+  }));
 
   router.get("/v1/apps/:appId/copy-targets", async (ctx) => {
     requireAppCopyWorker(tickDeps.appCopyAvailable);
-    const appId = appCopyUuid(ctx.params.appId, "appId");
+    const appId = appUuid(ctx.params.appId, "appId");
     const cursor = ctx.query.get("cursor");
     const page = await ctx.repository.listAppCopyTargets(appId, {
-      cursor: cursor === null ? null : appCopyUuid(cursor, "cursor"),
+      cursor: cursor === null ? null : appUuid(cursor, "cursor"),
       limit: parseLimit(ctx.query.get("limit")),
     });
     return { body: page };
@@ -180,10 +203,10 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
 
   router.post("/v1/apps/:appId/copies", async (ctx) => {
     requireAppCopyWorker(tickDeps.appCopyAvailable);
-    const appId = appCopyUuid(ctx.params.appId, "appId");
+    const appId = appUuid(ctx.params.appId, "appId");
     const body = ctx.json ?? {};
     const input = {
-      targetTeamId: appCopyUuid(body.targetTeamId, "targetTeamId"),
+      targetTeamId: appUuid(body.targetTeamId, "targetTeamId"),
       name: body.name,
       sharedContentConfirmed: body.sharedContentConfirmed,
       idempotencyKey: ctx.getHeader("Idempotency-Key"),
@@ -193,67 +216,67 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
   });
 
   router.get("/v1/apps/:appId/copies/:copyId", async (ctx) => {
-    const appId = appCopyUuid(ctx.params.appId, "appId");
-    const copyId = appCopyUuid(ctx.params.copyId, "copyId");
+    const appId = appUuid(ctx.params.appId, "appId");
+    const copyId = appUuid(ctx.params.copyId, "copyId");
     const out = await ctx.repository.getAppCopy(appId, copyId);
     if (!out) throw new ApiError(404, "not_found", "copy job not found");
     return { body: out };
   });
 
-  router.get("/v1/apps/:appId/auth-info", async (ctx) => {
+  router.get("/v1/apps/:appId/auth-info", environmentRequest(async (ctx) => {
     return { body: await ctx.repository.getAppAuthInfo(decodeURIComponent(ctx.params.appId)) };
-  });
+  }));
 
-  router.patch("/v1/apps/:appId", async (ctx) => {
+  router.patch("/v1/apps/:appId", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const body = ctx.json ?? {};
     const out = await ctx.repository.updateApp(appId, body);
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
-  });
+  }));
 
-  router.delete("/v1/apps/:appId", async (ctx) => {
+  router.delete("/v1/apps/:appId", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const ok = await ctx.repository.deleteApp(appId);
     if (!ok) throw new ApiError(404, "not_found", "app not found");
     return { body: { ok: true } };
-  });
+  }));
 
-  router.post("/v1/apps/:appId/undeploy", async (ctx) => {
+  router.post("/v1/apps/:appId/undeploy", environmentRequest(async (ctx) => {
     const out = await ctx.repository.undeployApp(decodeURIComponent(ctx.params.appId));
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { statusCode: out.operation?.status === "succeeded" ? 200 : 202, body: out };
-  });
+  }));
 
-  router.post("/v1/apps/:appId/deploy/preflight", async (ctx) => {
+  router.post("/v1/apps/:appId/deploy/preflight", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const out = await ctx.repository.preflightAppDeploy(appId, ctx.json ?? {});
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
-  });
+  }));
 
-  router.delete("/v1/apps/:appId/deploy/preflight", async (ctx) => {
+  router.delete("/v1/apps/:appId/deploy/preflight", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const out = await ctx.repository.cancelAppDeployPreflight(appId, ctx.json ?? {});
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
-  });
+  }));
 
-  router.post("/v1/apps/:appId/deploy", async (ctx) => {
+  router.post("/v1/apps/:appId/deploy", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const body = ctx.json ?? {};
     const out = await ctx.repository.deployApp(appId, body);
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { statusCode: 202, body: out };
-  });
+  }));
 
-  router.post("/v1/apps/:appId/deploy/finalize", async (ctx) => {
+  router.post("/v1/apps/:appId/deploy/finalize", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const body = ctx.json ?? {};
     const out = await ctx.repository.finalizeDeploy(appId, body);
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
-  });
+  }));
 
   // ── An app's main session and visitor actions (spec 2026-11-29) ──────────
   router.get("/v1/apps/:appId/agent", async (ctx) => {
@@ -325,7 +348,7 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     return { body: { items } };
   });
 
-  router.get("/v1/apps/:appId/runtime-info", async (ctx) => {
+  router.get("/v1/apps/:appId/runtime-info", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const language = ctx.query?.get("language") ?? undefined;
     if (language && !["node", "python", "go", "php", "java"].includes(language)) {
@@ -334,12 +357,12 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     const out = await ctx.repository.getAppRuntimeInfo(appId, language);
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
-  });
+  }));
 
   // The deployed function's own output. Read-only and scoped to one app by the
   // repository, which names the function from the app row — the caller never
   // gets to say which function's logs it wants.
-  router.get("/v1/apps/:appId/logs", async (ctx) => {
+  router.get("/v1/apps/:appId/logs", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const out = await ctx.repository.getAppLogs(appId, {
       sinceMinutes: ctx.query.get("sinceMinutes"),
@@ -350,15 +373,15 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     });
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
-  });
+  }));
 
-  router.get("/v1/apps/:appId/fc-observability", async (ctx) => {
+  router.get("/v1/apps/:appId/fc-observability", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const query = Object.fromEntries(APP_FC_QUERY_KEYS.map((key) => [key, ctx.query.get(key)]));
     const out = await ctx.repository.getAppFcObservability(appId, query);
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
-  });
+  }));
 
   // --- App data browser (design 2026-08-27-app-data-browser) ---
   //
@@ -368,16 +391,16 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
   // base64url form of the row's primary-key values, which is what lets a
   // composite key (and a value containing a slash) survive a path segment.
 
-  router.get("/v1/apps/:appId/data/tables", async (ctx) => {
+  router.get("/v1/apps/:appId/data/tables", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const out = await ctx.repository.listAppDataTables(appId);
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
-  });
+  }));
 
   router.post("/v1/apps/:appId/data/sql", {
     noStore: true, rawBody: true, maxBodyBytes: MAX_APP_SQL_BODY_BYTES,
-  }, async (ctx) => {
+  }, environmentRequest(async (ctx) => {
     let input: unknown;
     try {
       input = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(ctx.rawBody));
@@ -388,27 +411,27 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     const out = await ctx.repository.runAppDataSql(appId, input);
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
-  });
+  }));
 
   router.post("/v1/apps/:appId/data/sql/:operationId/cancel", {
     noStore: true, rawBody: true, maxBodyBytes: 1024,
-  }, async (ctx) => {
+  }, environmentRequest(async (ctx) => {
     const out = await ctx.repository.cancelAppDataSql(
       decodeURIComponent(ctx.params.appId), decodeURIComponent(ctx.params.operationId),
     );
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { statusCode: 202, body: out };
-  });
+  }));
 
-  router.get("/v1/apps/:appId/data/tables/:table/details", { noStore: true }, async (ctx) => {
+  router.get("/v1/apps/:appId/data/tables/:table/details", { noStore: true }, environmentRequest(async (ctx) => {
     const out = await ctx.repository.getAppDataTableDetails(
       decodeURIComponent(ctx.params.appId), decodeURIComponent(ctx.params.table),
     );
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
-  });
+  }));
 
-  router.get("/v1/apps/:appId/data/tables/:table/rows", async (ctx) => {
+  router.get("/v1/apps/:appId/data/tables/:table/rows", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const table = decodeURIComponent(ctx.params.table);
     const out = await ctx.repository.readAppDataRows(appId, table, {
@@ -421,42 +444,42 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     });
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
-  });
+  }));
 
-  router.post("/v1/apps/:appId/data/tables/:table/rows", async (ctx) => {
+  router.post("/v1/apps/:appId/data/tables/:table/rows", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const table = decodeURIComponent(ctx.params.table);
     const out = await ctx.repository.insertAppDataRow(appId, table, ctx.json ?? {});
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { statusCode: 201, body: out };
-  });
+  }));
 
-  router.patch("/v1/apps/:appId/data/tables/:table/rows/:rowKey", async (ctx) => {
+  router.patch("/v1/apps/:appId/data/tables/:table/rows/:rowKey", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const table = decodeURIComponent(ctx.params.table);
     const rowKey = decodeURIComponent(ctx.params.rowKey);
     const out = await ctx.repository.updateAppDataRow(appId, table, rowKey, ctx.json ?? {});
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
-  });
+  }));
 
-  router.delete("/v1/apps/:appId/data/tables/:table/rows/:rowKey", async (ctx) => {
+  router.delete("/v1/apps/:appId/data/tables/:table/rows/:rowKey", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const table = decodeURIComponent(ctx.params.table);
     const rowKey = decodeURIComponent(ctx.params.rowKey);
     const out = await ctx.repository.deleteAppDataRow(appId, table, rowKey);
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
-  });
+  }));
 
-  router.get("/v1/apps/:appId/diagnostics/rds", { noStore: true }, async (ctx) => {
+  router.get("/v1/apps/:appId/diagnostics/rds", { noStore: true }, environmentRequest(async (ctx) => {
     const out = await ctx.repository.getAppRdsDiagnostics(decodeURIComponent(ctx.params.appId), {
       from: ctx.query.get("from"),
       to: ctx.query.get("to"),
     });
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
-  });
+  }));
 
   router.get("/v1/apps/:appId/membership", async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
@@ -465,16 +488,16 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     return { body: out };
   });
 
-  router.get("/v1/apps/:appId/custom-domain", async (ctx) => {
+  router.get("/v1/apps/:appId/custom-domain", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const out = await ctx.repository.getAppCustomDomain(appId);
     // Admin only: the DNS records carry the verification token. Everyone else
     // reads the domain and its state off the app row.
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
-  });
+  }));
 
-  router.put("/v1/apps/:appId/custom-domain", async (ctx) => {
+  router.put("/v1/apps/:appId/custom-domain", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const body = ctx.json ?? {};
     const out = await ctx.repository.setAppCustomDomain(appId, body.domain);
@@ -482,21 +505,21 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     // every other app mutation — telling the two apart leaks app existence.
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
-  });
+  }));
 
-  router.post("/v1/apps/:appId/custom-domain/verify", async (ctx) => {
+  router.post("/v1/apps/:appId/custom-domain/verify", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const out = await ctx.repository.verifyAppCustomDomain(appId);
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
-  });
+  }));
 
-  router.delete("/v1/apps/:appId/custom-domain", async (ctx) => {
+  router.delete("/v1/apps/:appId/custom-domain", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const out = await ctx.repository.deleteAppCustomDomain(appId);
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
-  });
+  }));
 
   router.get("/v1/apps/:appId/access", async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
@@ -531,24 +554,24 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
   // this file that does not run under a user JWT; it is marked `app-token` and
   // the repository method it calls is the entire authorization check.
 
-  router.get("/v1/apps/:appId/storage/usage", async (ctx) => {
+  router.get("/v1/apps/:appId/storage/usage", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const out = await ctx.repository.getAppStorageUsage(appId);
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
-  });
+  }));
 
-  router.post("/v1/apps/:appId/storage/usage/refresh", async (ctx) => {
+  router.post("/v1/apps/:appId/storage/usage/refresh", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const out = await ctx.repository.refreshAppStorageUsage(appId);
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
-  });
+  }));
 
   // `delimiter=/` browses ONE level: everything deeper collapses into `folders`.
   // Without it the listing is fully recursive, which is what the control panel's
   // count wants and what a browser must not do.
-  router.get("/v1/apps/:appId/storage/objects", async (ctx) => {
+  router.get("/v1/apps/:appId/storage/objects", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const out = await ctx.repository.listAppFiles(appId, {
       prefix: ctx.query.get("prefix"),
@@ -558,28 +581,28 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     });
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
-  });
+  }));
 
   // Deleting a folder is deleting every key under a prefix. `write`, like a
   // single file — a folder is not a different kind of object, and emptying the
   // WHOLE app is the separate admin-only purge below.
-  router.delete("/v1/apps/:appId/storage/folder", async (ctx) => {
+  router.delete("/v1/apps/:appId/storage/folder", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const prefix = ctx.query.get("prefix") ?? "";
     const out = await ctx.repository.deleteAppFolder(appId, prefix);
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
-  });
+  }));
 
-  router.get("/v1/apps/:appId/storage/objects/:key/url", async (ctx) => {
+  router.get("/v1/apps/:appId/storage/objects/:key/url", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const path = decodeFilePath(decodeURIComponent(ctx.params.key));
     const out = await ctx.repository.createAppFileDownloadUrl(appId, path);
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
-  });
+  }));
 
-  router.post("/v1/apps/:appId/storage/sign-upload", async (ctx) => {
+  router.post("/v1/apps/:appId/storage/sign-upload", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const body = ctx.json ?? {};
     requireString(body.path, "path");
@@ -589,24 +612,24 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     });
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
-  });
+  }));
 
-  router.delete("/v1/apps/:appId/storage/objects/:key", async (ctx) => {
+  router.delete("/v1/apps/:appId/storage/objects/:key", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const path = decodeFilePath(decodeURIComponent(ctx.params.key));
     const out = await ctx.repository.deleteAppFile(appId, path);
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
-  });
+  }));
 
-  router.post("/v1/apps/:appId/storage/purge", async (ctx) => {
+  router.post("/v1/apps/:appId/storage/purge", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const out = await ctx.repository.purgeAppFiles(appId);
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
-  });
+  }));
 
-  router.put("/v1/apps/:appId/storage/quota", async (ctx) => {
+  router.put("/v1/apps/:appId/storage/quota", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const raw = (ctx.json ?? {}).quotaBytes;
     if (raw !== null && typeof raw !== "number") {
@@ -615,7 +638,7 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     const out = await ctx.repository.setAppStorageQuota(appId, raw);
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
-  });
+  }));
 
   // --- App environment (design 2026-09-10-app-control-panel §9) ---
   //
@@ -623,14 +646,14 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
   // underscores, so unlike a file path or a table row key there is nothing here
   // that needs encoding to survive one.
 
-  router.get("/v1/apps/:appId/env", async (ctx) => {
+  router.get("/v1/apps/:appId/env", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const out = await ctx.repository.listAppEnv(appId);
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
-  });
+  }));
 
-  router.put("/v1/apps/:appId/env/:key", async (ctx) => {
+  router.put("/v1/apps/:appId/env/:key", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const key = decodeURIComponent(ctx.params.key);
     const body = ctx.json ?? {};
@@ -642,15 +665,15 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     const out = await ctx.repository.putAppEnv(appId, key, body);
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
-  });
+  }));
 
-  router.delete("/v1/apps/:appId/env/:key", async (ctx) => {
+  router.delete("/v1/apps/:appId/env/:key", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const key = decodeURIComponent(ctx.params.key);
     const ok = await ctx.repository.deleteAppEnv(appId, key);
     if (!ok) throw new ApiError(404, "not_found", "env variable not found");
     return { body: { ok: true } };
-  });
+  }));
 
   // --- App scheduled tasks (design 2026-09-10-app-control-panel §5/§6) ---
   //
@@ -659,14 +682,14 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
   // 404 for the same reason every other app route does it: telling "you may
   // not" apart from "it does not exist" leaks which apps exist.
 
-  router.get("/v1/apps/:appId/cron-jobs", async (ctx) => {
+  router.get("/v1/apps/:appId/cron-jobs", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const items = await ctx.repository.listAppCronJobs(appId);
     if (items === null) throw new ApiError(404, "not_found", "app not found");
     return { body: { items } };
-  });
+  }));
 
-  router.post("/v1/apps/:appId/cron-jobs", async (ctx) => {
+  router.post("/v1/apps/:appId/cron-jobs", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const body = ctx.json ?? {};
     requireString(body.name, "name");
@@ -674,35 +697,35 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     const out = await ctx.repository.createAppCronJob(appId, body);
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { statusCode: 201, body: out };
-  });
+  }));
 
-  router.patch("/v1/apps/:appId/cron-jobs/:jobId", async (ctx) => {
+  router.patch("/v1/apps/:appId/cron-jobs/:jobId", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const jobId = decodeURIComponent(ctx.params.jobId);
     const out = await ctx.repository.updateAppCronJob(appId, jobId, ctx.json ?? {});
     if (!out) throw new ApiError(404, "not_found", "cron job not found");
     return { body: out };
-  });
+  }));
 
-  router.delete("/v1/apps/:appId/cron-jobs/:jobId", async (ctx) => {
+  router.delete("/v1/apps/:appId/cron-jobs/:jobId", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const jobId = decodeURIComponent(ctx.params.jobId);
     const ok = await ctx.repository.deleteAppCronJob(appId, jobId);
     if (!ok) throw new ApiError(404, "not_found", "cron job not found");
     return { body: { ok: true } };
-  });
+  }));
 
   // Runs the job's request immediately and answers with the outcome. The
   // schedule is untouched — see runAppCronJobNow.
-  router.post("/v1/apps/:appId/cron-jobs/:jobId/run", async (ctx) => {
+  router.post("/v1/apps/:appId/cron-jobs/:jobId/run", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const jobId = decodeURIComponent(ctx.params.jobId);
     const out = await ctx.repository.runAppCronJobNow(appId, jobId);
     if (!out) throw new ApiError(404, "not_found", "cron job not found");
     return { body: out };
-  });
+  }));
 
-  router.get("/v1/apps/:appId/cron-jobs/:jobId/runs", async (ctx) => {
+  router.get("/v1/apps/:appId/cron-jobs/:jobId/runs", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const jobId = decodeURIComponent(ctx.params.jobId);
     // parseLimit's own default is the 50-row list default, which is not this
@@ -716,7 +739,7 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     );
     if (items === null) throw new ApiError(404, "not_found", "app not found");
     return { body: { items } };
-  });
+  }));
 
   // The one-minute heartbeat. Both container targets drive this same path from
   // a compose sidecar, so a job behaves identically wherever it runs.
@@ -739,7 +762,7 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
       store: makeUndeployStore(client),
       deps: (profile: string | null) => ({
         ...tickDeps.makeAppUndeployDeps(profile),
-        deleteStagedArchives: (appId, signal) => cleanupStagedAppArchives(client, appId, signal),
+        deleteStagedArchives: (appId, signal, resources) => cleanupStagedAppArchives(client, appId, signal, resources, true),
       }),
       maxTickMs: 25_000,
     });
