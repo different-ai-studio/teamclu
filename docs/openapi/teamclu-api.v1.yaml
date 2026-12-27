@@ -1047,7 +1047,10 @@ paths:
               $ref: "#/components/schemas/SessionCreate"
       responses:
         "201":
-          description: Created session with participants.
+          description: |
+            Created session with participants. After seeding the initial seats,
+            the server sends a best-effort `session.list` inbox hint to human
+            participants, even when the session has no messages.
           headers:
             X-Request-Id:
               $ref: "#/components/headers/RequestId"

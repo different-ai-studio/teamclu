@@ -229,6 +229,16 @@ export function appsSupabase({ seed = {}, actorRow = { id: "actor-app-1" }, call
           ctx.op = "upsert";
           if (PROJECTED_TABLES.has(table)) ctx.projectedWrite = true;
           calls.push({ table, op: "upsert", row, options });
+          // Session creation seeds a batch. A subsequent inbox lookup must
+          // see individual seats, not one object with numeric property names.
+          if (table === "session_participants" && Array.isArray(row) && options?.ignoreDuplicates) {
+            for (const seat of row) {
+              if (!state.session_participants.some((existing: any) =>
+                existing.session_id === seat.session_id && existing.actor_id === seat.actor_id
+              )) state.session_participants.push({ ...seat });
+            }
+            return builder;
+          }
           const upserted = { ...row, id: row.id ?? `${table}-id-${(state[table]?.length ?? 0) + 1}` };
           if (!upserted.created_at) upserted.created_at = new Date().toISOString();
           if (!upserted.updated_at) upserted.updated_at = new Date().toISOString();

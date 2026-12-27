@@ -1126,29 +1126,37 @@ describe("session-list-store", () => {
     expect(useSessionListStore.getState().rows.map((row) => row.id)).toEqual(["mine"]);
   });
 
-  it("reconciles an online archive and restore from inbox hints without another message", async () => {
+  it("shows a new empty session once, then reconciles archive and restore without a message", async () => {
     const { useSessionListStore: store } = await import("./session-list-store");
     const { handleInboxEnvelope, SESSION_LIST_REFRESH_MS, resetSessionListRefreshForTests } =
       await import("@/lib/messages/inbox-handler");
-    let archived = false;
+    const empty = { ...sessionRow({ last_message_at: null }), last_message_preview: null };
+    let visible = false;
     mocks.listCurrentActorSessionsV2.mockImplementation(async ({ kind }) => ({
-      rows: !archived && kind === "regular" ? [sessionRow()] : [],
+      rows: visible && kind === "regular" ? [empty] : [],
       nextCursor: null,
     }));
     await store.getState().load();
-    expect(store.getState().rows.map((row) => row.id)).toEqual(["session-1"]);
+    expect(store.getState().rows).toEqual([]);
     const hint = {
       topic: "inbox/user-1",
       bytes: new TextEncoder().encode(JSON.stringify({ v: 2, type: "session.list", team_id: "team-1" })),
     };
     vi.useFakeTimers();
     try {
-      archived = true;
+      visible = true;
+      handleInboxEnvelope(hint, "user-1", store.getState());
+      handleInboxEnvelope(hint, "user-1", store.getState());
+      await vi.advanceTimersByTimeAsync(SESSION_LIST_REFRESH_MS);
+      expect(store.getState().rows).toEqual([empty]);
+      expect(store.getState().attentionBySessionId).toEqual({});
+
+      visible = false;
       handleInboxEnvelope(hint, "user-1", store.getState());
       await vi.advanceTimersByTimeAsync(SESSION_LIST_REFRESH_MS);
       expect(store.getState().rows).toEqual([]);
 
-      archived = false;
+      visible = true;
       handleInboxEnvelope(hint, "user-1", store.getState());
       await vi.advanceTimersByTimeAsync(SESSION_LIST_REFRESH_MS);
       expect(store.getState().rows.map((row) => row.id)).toEqual(["session-1"]);
