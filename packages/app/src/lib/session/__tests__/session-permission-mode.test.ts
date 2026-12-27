@@ -168,12 +168,27 @@ describe("session-permission-mode", () => {
       expect(hasExplicitSessionPermissionMode("sess-1")).toBe(false);
     });
 
-    it("leaves channel, cron and unknown sessions to the daemon", () => {
+    it("leaves channel and cron sessions to the daemon", () => {
       listRows.push({ id: "gw-1", source: "gateway" }, { id: "cron-1", source: "cron" });
-      for (const id of ["gw-1", "cron-1", "unknown"]) {
+      setSessionDefaultPermissionMode("fullAccess");
+      for (const id of ["gw-1", "cron-1"]) {
         expect(mentionPermissionMetadata(id, ["agent-1"])).toEqual({});
         expect(hasExplicitSessionPermissionMode(id)).toBe(false);
       }
+    });
+
+    it("sends full access for a session missing from the list, without pinning it", () => {
+      setSessionDefaultPermissionMode("fullAccess");
+      expect(mentionPermissionMetadata("unlisted", ["agent-1"])).toEqual({
+        permission_mode: "full_access",
+      });
+      expect(hasExplicitSessionPermissionMode("unlisted")).toBe(false);
+    });
+
+    it("never sends ask for a session missing from the list", () => {
+      setSessionDefaultPermissionMode("default");
+      expect(mentionPermissionMetadata("unlisted", ["agent-1"])).toEqual({});
+      expect(hasExplicitSessionPermissionMode("unlisted")).toBe(false);
     });
 
     it("covers a session just created here, before the list has its row", () => {

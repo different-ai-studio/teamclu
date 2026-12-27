@@ -191,9 +191,14 @@ export function setSessionPermissionMode(
  * A mention can start the agent on its own machine before our runtimeStart
  * arrives, so the choice has to travel on the message, like the model does.
  * Sending also fixes the shown mode on the session: a later change of the
- * device default must not move a session that already ran with it. A channel,
- * cron or unknown session sends nothing unless the user picked a mode for it;
- * the daemon has its own rule for those.
+ * device default must not move a session that already ran with it. A channel
+ * or cron session sends nothing unless the user picked a mode for it; the
+ * daemon has its own rule for those.
+ *
+ * A session missing from the loaded list (an older page, opened from search or
+ * a notification) may still be a channel or cron one, so it is neither pinned
+ * nor sent an ask: only full access travels, which cannot tighten an
+ * unattended session.
  */
 export function permissionModeForOutgoingMention(
   sessionId: string,
@@ -201,11 +206,14 @@ export function permissionModeForOutgoingMention(
 ): SessionPermissionMode | null {
   const id = sessionId.trim();
   if (!id) return null;
-  if (!hasExplicitSessionPermissionMode(id)) {
-    if (!options?.newInteractiveSession && !isKnownInteractiveSession(id)) return null;
+  if (hasExplicitSessionPermissionMode(id)) return getSessionPermissionMode(id);
+  const row = useSessionListStore.getState().rows?.find((item) => item.id === id);
+  if (row && isUnattendedSessionSource(row.source)) return null;
+  if (row || options?.newInteractiveSession) {
     setSessionPermissionMode(id, getSessionPermissionMode(id));
+    return getSessionPermissionMode(id);
   }
-  return getSessionPermissionMode(id);
+  return getSessionPermissionMode(id) === "fullAccess" ? "fullAccess" : null;
 }
 
 export function useSessionPermissionMode(
