@@ -226,6 +226,12 @@ export async function activate(
           checks.set(id, { ...pending(id), status: "BLOCKED", reasonCodes: ["refresh_observations"] });
           continue;
         }
+        // A confirmed side effect is sufficient to stop this writer even
+        // when subsequent platform or gateway probes would be unavailable.
+        if (owned && proof.mutations > 0) {
+          impacted = c;
+          return fail();
+        }
         const t = await io.target(id);
         const row: Snapshot = { ...s, target: t, proof, api: await io.api(id) };
         if (owned) impacted = c;

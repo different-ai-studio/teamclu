@@ -491,3 +491,25 @@ test("a1_activate unverified writer with no own proof freezes on resume", async 
   assert.deepEqual(f.calls, [a]);
   assert.deepEqual(f.frozen, [a]);
 });
+test("a1_activate checked writer freezes on known mutations before a failing API probe", async (t) => {
+  const f = await setup(t);
+  await f.prepare();
+  const controller = new AbortController();
+  const rpc = f.services.activate;
+  f.services.activate = async (req) => {
+    const generation = await rpc(req);
+    controller.abort();
+    return generation;
+  };
+  assert.equal(await f.invoke("activate", true, controller.signal), 2);
+  f.state.mutation = true;
+  let probes = 0;
+  f.services.api = async () => {
+    probes++;
+    throw Error("unavailable");
+  };
+  assert.equal(await f.invoke("resume"), 1);
+  assert.deepEqual(f.frozen, [a]);
+  assert.deepEqual(f.calls, [a]);
+  assert.equal(probes, 0);
+});
